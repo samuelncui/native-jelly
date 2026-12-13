@@ -895,6 +895,8 @@ SMP_INTERPOSER_LDFLAG = -Wl,--export-dynamic-symbol=$(SMP_CALLBACK_HOOK)
 # src/es_swap.c exports ioctl so libkadaptor's ES-renderer writes reach
 # rust-modules/src/player/es_carrier.rs (lossless audio to a receiver).
 SMP_INTERPOSER_LDFLAG += -Wl,--export-dynamic-symbol=ioctl
+# PROBE (fork branch only): src/gst_probe.c exports gst_pipeline_new.
+SMP_INTERPOSER_LDFLAG += -Wl,--export-dynamic-symbol=gst_pipeline_new
 # src/access.c defines libc's access so the 2020 Realtek GPU driver's per-GL-call probes of four
 # /tmp debug-switch files are answered without a syscall (~8.5 us each, 7-8 ms a frame on webOS 5
 # k6lp). The export is what lets libmali's PLT slot bind to it; ci/check-elf.sh asserts it and
