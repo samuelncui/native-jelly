@@ -1,0 +1,46 @@
+name: fork debug build
+
+# A fork-only workflow (not for upstream): builds the debug flavour (developer triggers on, no
+# telemetry, nothing published) of a given ref on an arm64 runner, because the webOS NDK has no
+# x86_64 Linux build, and uploads the .ipk as an artifact. Mirrors build-package.yml's toolchain
+# steps without its release gates and secrets.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Ref to check out and build.'
+        type: string
+        required: true
+        default: main
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Install pinned nightly Rust
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY" --profile minimal --component rust-src
+          rustup run "$RUST_NIGHTLY" rustc --version
+        env:
+          RUST_NIGHTLY: nightly-2026-07-02
+      - id: ndk
+        uses: ./.github/actions/webos-ndk
+      - name: Build + package (debug flavour)
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+          RUST_NIGHTLY: nightly-2026-07-02
+          FLAVOR: debug
+        run: |
+          make -j"$(nproc)"
+          make ipk
+          ls -la pkg/*.ipk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nativejelly-debug-ipk
+          path: pkg/*.ipk
+          if-no-files-found: error
