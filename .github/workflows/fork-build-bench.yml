@@ -2,10 +2,11 @@ name: fork build bench
 
 # A fork-only workflow (not for upstream): `make build-bench` on two revisions in one job, one after
 # the other on the same runner, for the before/after table AGENTS.md asks of a PR that touches the
-# Makefile. An arm64 runner, because the webOS NDK has no x86_64 Linux build and the bench's ARM
-# staticlib row needs it; each tree is cross-built first, untimed, so that row has an archive to
-# rebuild. On Linux build-bench samples the load average; its swap sample reads `sysctl
-# vm.swapusage`, which only macOS has, so swap reads as unknown and never warns.
+# Makefile. On ubuntu-latest (x86_64), the runner CI's host unit tests use: the host test build does
+# not compile on an aarch64 host (nj_gfx's tests, failing on an arm64 runner, 2026-12-14). Nothing is
+# cross-built, so the bench skips its ARM staticlib row by its own rule (no archive here). On Linux
+# build-bench samples the load average; its swap sample reads `sysctl vm.swapusage`, which only macOS
+# has, so swap reads as unknown and never warns.
 
 on:
   workflow_dispatch:
@@ -28,11 +29,10 @@ on:
 
 jobs:
   bench:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
       RUST_NIGHTLY: nightly-2026-07-02
-      FLAVOR: debug
       RUNS: ${{ inputs.runs }}
     defaults:
       run:
@@ -52,21 +52,10 @@ jobs:
           rustup run "$RUST_NIGHTLY" rustc --version
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev
-      - name: Provision the webOS NDK
-        run: |
-          sdk="$RUNNER_TEMP/ndk/arm-webos-linux-gnueabi_sdk-buildroot"
-          mkdir -p "$RUNNER_TEMP/ndk"
-          make -C head setup-env WEBOS_SDK="$sdk"
-          echo "WEBOS_SDK=$sdk" >> "$GITHUB_ENV"
-      - name: Cross-build both trees (untimed)
-        run: |
-          for tree in base head; do
-            make -C "$tree" -j"$(nproc)"
-          done
       - name: build-bench, base then head
         run: |
           {
-            echo "Measured on a GitHub ubuntu-24.04-arm runner, $(nproc) cores, base then head in one job."
+            echo "Measured on a GitHub ubuntu-latest (x86_64) runner, $(nproc) cores, base then head in one job; the ARM staticlib row is skipped (nothing cross-built)."
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           for tree in base head; do
