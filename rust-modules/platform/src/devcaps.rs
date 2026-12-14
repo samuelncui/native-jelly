@@ -128,6 +128,8 @@ pub enum AudioRoute {
     /// A mono or stereo track as stereo PCM in LG's standard input (2 channels, S16, 48 kHz),
     /// which the TV decodes nothing of (`ff_audio_convert::STEREO_OUT`).
     StereoLpcm,
+    /// EXPERIMENT: decoded PCM to Starfish at its own channels, rate and width (`tv_pcm` words).
+    TvPcm,
     /// Converted by the Jellyfin server (the open recovery's conversion, asked for up front).
     ServerTranscode,
 }
@@ -264,7 +266,7 @@ pub fn resolve_auto(row: AudioRow, f: &AutoFacts) -> AudioRoute {
 
 static AUDIO_ROUTES: [std::sync::atomic::AtomicU8; 4] = [const { std::sync::atomic::AtomicU8::new(0) }; 4];
 
-const ROUTES: [AudioRoute; 9] = [
+const ROUTES: [AudioRoute; 10] = [
     AudioRoute::Auto,
     AudioRoute::GstPassthrough,
     AudioRoute::GstLpcm,
@@ -274,6 +276,7 @@ const ROUTES: [AudioRoute; 9] = [
     AudioRoute::ServerTranscode,
     AudioRoute::ConvertEac3,
     AudioRoute::StereoLpcm,
+    AudioRoute::TvPcm,
 ];
 
 /// A row's route as last recorded (restored at boot, written when it changes).

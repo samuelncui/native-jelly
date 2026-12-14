@@ -418,6 +418,31 @@ pub(crate) fn eac3_rate_override() -> Option<crate::catalog::session::Eac3Rate> 
     nj_base::devtrig::read("passthrough").and_then(|v| parse_eac3_rate(&v))
 }
 
+/// EXPERIMENT: the PCM switches in the same trigger (`pcm_rate=<Hz>`, `pcm_pad=1`,
+/// `tv_pcm_bits=16|24|32`, `tv_pcm_ch=keep|2`, `tv_pcm_rate=<Hz>`), and `nativejelly-tvpcm-info`
+/// holding a whole `pcmInfo` object for the `tv_pcm` route. `None` when none is given.
+pub(crate) fn pcm_experiment() -> Option<crate::ff::audio_convert::PcmExp> {
+    let words = nj_base::devtrig::read("passthrough").unwrap_or_default();
+    let info = nj_base::devtrig::read("tvpcm-info").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let mut e = crate::ff::audio_convert::PcmExp { tv_info: info, ..Default::default() };
+    let mut any = e.tv_info.is_some();
+    for w in words.split(',').map(str::trim) {
+        let Some((k, v)) = w.split_once('=') else { continue };
+        let n = v.trim().parse::<u32>().ok();
+        match (k.trim(), v.trim()) {
+            ("pcm_rate", _) if n.is_some() => e.rate = n.unwrap_or(0),
+            ("pcm_pad", "1") => e.pad = true,
+            ("tv_pcm_bits", _) if n.is_some() => e.tv_bits = n.unwrap_or(16),
+            ("tv_pcm_ch", "2") => e.tv_stereo = true,
+            ("tv_pcm_ch", "keep") => e.tv_stereo = false,
+            ("tv_pcm_rate", _) if n.is_some() => e.tv_rate = n.unwrap_or(0),
+            _ => continue,
+        }
+        any = true;
+    }
+    any.then_some(e)
+}
+
 /// EXPERIMENT: `stereo_lpcm_rate=<Hz>` in the same trigger: Stereo LPCM takes and declares that
 /// source rate as it is (to measure which rates the TV's own PCM input plays).
 pub(crate) fn stereo_lpcm_rate_override() -> Option<u32> {

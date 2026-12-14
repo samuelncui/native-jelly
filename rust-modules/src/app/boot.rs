@@ -949,6 +949,10 @@ pub(crate) unsafe fn construct(
         crate::route::restore_audio_route(row, route);
         nj_base::eventlog::log(&format!("dev: audio route override {row:?} = {route:?} (not saved)"));
     }
+    if let Some(e) = crate::dev::pcm_experiment() {
+        nj_base::eventlog::log(&format!("dev: EXPERIMENT PCM switches {e:?} (not saved)"));
+        *crate::ff::audio_convert::EXP.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+    }
     if let Some(hz) = crate::dev::stereo_lpcm_rate_override() {
         crate::ff::audio_convert::STEREO_RATE.store(hz, std::sync::atomic::Ordering::Relaxed);
         nj_base::eventlog::log(&format!("dev: EXPERIMENT Stereo LPCM declared at {hz} Hz as it is (not saved)"));

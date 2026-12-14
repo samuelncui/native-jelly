@@ -1205,6 +1205,12 @@ fn with_iec_pcm_info(p: &str, audio: &str) -> String {
     if audio != "PCM" {
         return p.to_string();
     }
+    // EXPERIMENT: `tv_pcm` declares what the `tv_pcm_*` words and `nativejelly-tvpcm-info` say.
+    if crate::ff::audio_convert::TV_PCM_OUT.load(Ordering::Acquire) {
+        let info = crate::ff::audio_convert::tv_pcm_info();
+        log(&format!("start_bufferfeed: EXPERIMENT tv_pcm pcmInfo {info}"));
+        return p.replacen(r#""provider":"nativejelly""#, &format!(r#""provider":"nativejelly","pcmInfo":{info}"#), 1);
+    }
     // EXPERIMENT: Stereo LPCM declared at the rate `stereo_lpcm_rate=` names, in kHz (44.1, 88.2).
     let hz = crate::ff::audio_convert::STEREO_RATE.load(Ordering::Relaxed);
     let khz = if crate::ff::audio_convert::STEREO_OUT.load(Ordering::Acquire) && hz != 0 {
@@ -1784,7 +1790,7 @@ fn start_bufferfeed_inner(
             // EXPERIMENT (soft decoding): a DTS track the route decodes in the app (FFmpeg's dca,
             // XLL included) rather than passing it on or leaving it to the TV.
             let dts_decode = ac == "DTS"
-                && matches!(route, Some(AudioRoute::GstLpcm | AudioRoute::StereoLpcm | AudioRoute::ConvertAc3 | AudioRoute::ConvertEac3));
+                && matches!(route, Some(AudioRoute::GstLpcm | AudioRoute::StereoLpcm | AudioRoute::TvPcm | AudioRoute::ConvertAc3 | AudioRoute::ConvertEac3));
             crate::ff::audio_convert::FORCE_CONVERT.store(dts_decode, Ordering::Release);
             let (ac, converted, diagnostic) = if dts_decode { ("AC3", true, 1) } else { (ac, converted, diagnostic) };
             if dts_decode {
@@ -1805,7 +1811,13 @@ fn start_bufferfeed_inner(
             crate::ff::audio_convert::EAC3_OUT.store(eac3, Ordering::Release);
             // Stereo LPCM: the converter gives LG's stereo PCM input, which the Load declares as
             // `PCM` (S16LE stereo 48 kHz, `with_iec_pcm_info`).
-            let stereo_pcm = decoded && route == Some(AudioRoute::StereoLpcm);
+            // EXPERIMENT: decoded PCM to Starfish as it is (`tv_pcm`), declared by `tv_pcm_*` words.
+            let tv_pcm = decoded && route == Some(AudioRoute::TvPcm);
+            crate::ff::audio_convert::TV_PCM_OUT.store(tv_pcm, Ordering::Release);
+            if tv_pcm {
+                crate::ff::audio_convert::TV_PCM_CHANNELS.store(u32::try_from(crate::route::stream_achannels(ps)).unwrap_or(0), Ordering::Release);
+            }
+            let stereo_pcm = (decoded && route == Some(AudioRoute::StereoLpcm)) || tv_pcm;
             crate::ff::audio_convert::STEREO_OUT.store(stereo_pcm, Ordering::Release);
             let truehd = thd_source
                 && !pcm_bypass
