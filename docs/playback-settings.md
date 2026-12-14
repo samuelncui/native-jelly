@@ -35,10 +35,20 @@ the routes they offer:
 | Row | Routes |
 |---|---|
 | Dolby Digital / Digital Plus | none: the TV plays them, and its own Digital Sound Output decides whether a receiver gets them unchanged |
-| Dolby TrueHD | Automatic, GStreamer passthrough, System passthrough (webOS 6 only), Convert to AC-3, Server transcode |
+| Dolby TrueHD | Automatic, GStreamer passthrough, System passthrough (greyed out off webOS 6), Convert to AC-3, Server transcode |
 | DTS (the core alone) | Automatic, GStreamer passthrough, System passthrough, Decode on TV, Server transcode |
 | DTS-HD (MA, HRA, DTS:X; by the track's profile, `metadata::Stream::is_dts_hd`) | as DTS |
 | LPCM | Automatic, LPCM via GStreamer, Convert to AC-3, Server transcode |
+
+A choice this set can never take stays listed, greyed out with its reason under it, and OK does
+nothing on it (`devcaps::unavailable`): TrueHD's System passthrough off webOS 6; Decode on TV when
+GStreamer's registry holds no DTS decoder (`dts_audiodec`, `omxdtsdec` or `avdec_dca` ranked above
+zero); both GStreamer routes when the App's start-up check (`devcaps::readiness`, on a thread of
+its own after `ff::boot`) finds one of their needs missing: GStreamer itself, the `audiosink`
+class's `pcm-bypass` and `pcm-multi-ch` properties (read from the class, no element made), the
+LG event functions in libaabase and libaudcommon and libpf's import of `gst_pipeline_new` (read
+from the ELF files, never loaded), and a writable `/dev/lg/audio_uimc`. What another setting
+fixes (no receiver, no eARC, WOW Orchestra) never greys a choice out.
 
 A chosen route is followed as chosen. **Automatic** takes, in this build, the routes there were
 before the rows: TrueHD and LPCM converted to AC-3, DTS to the TV's decoder. **Server transcode**

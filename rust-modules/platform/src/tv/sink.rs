@@ -122,6 +122,11 @@ pub trait VideoSink: Sync {
     /// Debug builds only (`bypass-nozero`): the bitstream carrier neither waits for the eARC output
     /// to leave the TV's mix nor silences its buffers there, to hear what the mix makes of them.
     unsafe fn audio_bypass_nozero(&self, _mt: &MainThread, _on: bool) {}
+    /// What this set's GStreamer offers the bypass (`FACT_*` in `src/audio_bypass.c`), worked out
+    /// once, on any thread, without making an element. 0 where there is no such GStreamer.
+    fn audio_bypass_facts(&self) -> u32 {
+        0
+    }
     /// Attach to the newest pipeline libpf made (the first call may start GStreamer). 1 on success.
     unsafe fn audio_bypass_attach(&self, mt: &MainThread) -> c_int;
     /// One chunk of the carrier at `pts`, the timestamp the same audio would have been fed to

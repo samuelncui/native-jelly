@@ -469,6 +469,25 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
     }
 }
 /// `PickerKind`'s picker options.
+/// Why this television can never take an option, as Settings says it beside the greyed-out row;
+/// `None` for an option it can take. Reads the App start-up check (`devcaps::readiness`), waiting
+/// for it if it has not finished.
+fn option_unavailable(value: &Value) -> Option<&'static str> {
+    let Value::AudioRoute(row, route) = value else { return None };
+    let ready = nj_platform::devcaps::readiness::get();
+    nj_platform::devcaps::unavailable(*row, *route, crate::player::es_carrier::carrier_firmware(), &ready).map(unavailable_label)
+}
+
+fn unavailable_label(why: nj_platform::devcaps::Unavailable) -> &'static str {
+    use nj_platform::devcaps::Unavailable;
+    use nj_platform::i18n::msg;
+    match why {
+        Unavailable::NeedsWebos6 => msg::settings_playback_unavailable_webos6(),
+        Unavailable::NoDtsDecoder => msg::settings_playback_unavailable_dts_decoder(),
+        Unavailable::NoGstreamer => msg::settings_playback_unavailable_gstreamer(),
+    }
+}
+
 fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>) -> Vec<(String, Value)> {
     match field {
         PickerKind::Quality => crate::route::available_quality_ladder().iter()
@@ -490,7 +509,7 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::AudioDolby => vec![(nj_platform::i18n::msg::settings_playback_route_tv().into(), Value::DolbyNote)],
         PickerKind::AudioTruehd | PickerKind::AudioDts | PickerKind::AudioDtshd | PickerKind::AudioLpcm => {
             let row = audio_row(field);
-            row.choices(crate::player::es_carrier::carrier_firmware()).iter()
+            row.choices().iter()
                 .map(|&route| (route_label(route).into(), Value::AudioRoute(row, route))).collect()
         }
         PickerKind::SkipInterval => SkipInterval::LADDER.into_iter()

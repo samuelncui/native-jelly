@@ -289,3 +289,19 @@ fn the_local_subtitle_pickers_never_touch_the_jellyfin_preferences() {
         assert_eq!(field.kind().title(), nj_platform::i18n::msg::settings_playback_title(), "{field:?}: the crumb names the page it opened from");
     }
 }
+
+#[test]
+fn a_greyed_out_option_says_why_and_cannot_be_picked() {
+    let grey = Value::AudioRoute(AudioRow::Truehd, AudioRoute::GstPassthrough);
+    let options = field_options(PickerKind::AudioTruehd, Quality::Original, DirectPlayMode::Auto, None);
+    let unavailable = |v: &Value| (*v == grey).then_some("no");
+    let mut table: FormTable<OptionId, PickAction, SettingsPage> = FormTable::new(BAND);
+    table.set(option_form(options, &Value::AudioRoute(AudioRow::Truehd, AudioRoute::Auto), false, false, &unavailable), None);
+    let at = table.index_of(&OptionId::Choice(grey.clone())).expect("a greyed-out option is still listed");
+    assert!(table.activate(at).is_none(), "OK on it picks nothing");
+    let row = &table.table.sections[0].rows[at];
+    assert!(row.dim, "drawn greyed out");
+    assert_eq!(row.detail, "no", "its reason under it");
+    let auto = table.index_of(&OptionId::Choice(Value::AudioRoute(AudioRow::Truehd, AudioRoute::Auto))).unwrap();
+    assert!(table.activate(auto).is_some(), "the others still pick");
+}

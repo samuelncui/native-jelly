@@ -71,6 +71,18 @@
     "value": "Handled by the TV",
     "description": "Audio output choice: tv."
   },
+  "settings.playback.unavailable_webos6": {
+    "value": "Needs webOS 6",
+    "description": "Why an audio output choice is greyed out: TrueHD's system passthrough needs webOS 6."
+  },
+  "settings.playback.unavailable_dts_decoder": {
+    "value": "This TV has no DTS decoder",
+    "description": "Why an audio output choice is greyed out: the TV has no DTS decoder."
+  },
+  "settings.playback.unavailable_gstreamer": {
+    "value": "Not supported by this TV's GStreamer audio output",
+    "description": "Why an audio output choice is greyed out: the App's start-up check found the TV's GStreamer audio output missing something the GStreamer routes need."
+  },
   "settings.playback.hbr_support": {
     "value": "Atmos, TrueHD and DTS:X (root)",
     "description": "Playback preference title: HBR (8-channel high-bitrate) audio support on a rooted TV."
