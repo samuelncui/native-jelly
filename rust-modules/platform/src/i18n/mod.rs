@@ -19,11 +19,19 @@ pub enum Preference {
     Ru,
     #[serde(rename = "zh-Hans")]
     ZhHans,
+    #[serde(rename = "zh-Hant")]
+    ZhHant,
 }
 /// Every language the app ships, `System` excluded — the grid a text-fit test sums over.
 #[cfg(any(test, feature = "test-support"))]
-pub const SHIPPED: [Preference; 5] =
-    [Preference::En, Preference::Es, Preference::Be, Preference::Ru, Preference::ZhHans];
+pub const SHIPPED: [Preference; 6] = [
+    Preference::En,
+    Preference::Es,
+    Preference::Be,
+    Preference::Ru,
+    Preference::ZhHans,
+    Preference::ZhHant,
+];
 impl<'de> Deserialize<'de> for Preference {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = serde_json::Value::deserialize(d)?;
@@ -38,6 +46,7 @@ impl Preference {
             "be" => Self::Be,
             "ru" => Self::Ru,
             "zh-Hans" => Self::ZhHans,
+            "zh-Hant" => Self::ZhHant,
             _ => Self::System,
         }
     }
@@ -49,6 +58,7 @@ impl Preference {
             Self::Be => "be",
             Self::Ru => "ru",
             Self::ZhHans => "zh-Hans",
+            Self::ZhHant => "zh-Hant",
         }
     }
     /// Serde's `skip_serializing_if`: System is what an absent preference already means.
@@ -63,6 +73,7 @@ impl Preference {
             Self::Be => "Беларуская",
             Self::Ru => "Русский",
             Self::ZhHans => "简体中文",
+            Self::ZhHant => "繁體中文",
         }
     }
 }
@@ -73,6 +84,7 @@ pub enum Language {
     Be,
     Ru,
     ZhHans,
+    ZhHant,
     /// Generated expanded labels; selectable only by the host simulator.
     #[cfg_attr(not(any(test, feature = "test-support", feature = "hostsim")), allow(dead_code))]
     Pseudo,
@@ -85,13 +97,14 @@ impl Language {
             Self::Be => "be",
             Self::Ru => "ru",
             Self::ZhHans => "zh-Hans",
+            Self::ZhHant => "zh-Hant",
         }
     }
     /// The bare ISO 639 language subtag — what a TV or process locale such as `zh-CN` shares
     /// with [`Self::tag`] when it may also supply the regional formatting.
     fn language_subtag(self) -> &'static str {
         match self {
-            Self::ZhHans => "zh",
+            Self::ZhHans | Self::ZhHant => "zh",
             other => other.tag(),
         }
     }
@@ -102,6 +115,7 @@ impl Language {
             Self::Be => "be-BY",
             Self::Ru => "ru-RU",
             Self::ZhHans => "zh-CN",
+            Self::ZhHant => "zh-TW",
         }
     }
     fn parse(s: &str) -> Self {
@@ -112,16 +126,17 @@ impl Language {
             "es" if l.id.script.is_none_or(|s| s.as_str() == "Latn") => Self::Es,
             "be" if l.id.script.is_none_or(|s| s.as_str() == "Cyrl") => Self::Be,
             "ru" if l.id.script.is_none_or(|s| s.as_str() == "Cyrl") => Self::Ru,
-            // Simplified Chinese only: an explicit `Hans`, or no script with a region that
-            // writes Simplified (or none). Traditional (`Hant`, TW/HK/MO) is not shipped and
-            // takes the ordinary unsupported-language fallback.
-            "zh" if match l.id.script {
-                Some(s) => s.as_str() == "Hans",
-                None => l.id.region.is_none_or(|r| !["TW", "HK", "MO"].contains(&r.as_str())),
-            } =>
-            {
-                Self::ZhHans
-            }
+            // The script decides; with no script, the region does: Taiwan, Hong Kong and Macau
+            // write Traditional, every other region (and none) Simplified.
+            "zh" => match l.id.script.as_ref().map(|s| s.as_str()) {
+                Some("Hant") => Self::ZhHant,
+                Some("Hans") => Self::ZhHans,
+                Some(_) => Self::En,
+                None if l.id.region.as_ref().is_some_and(|r| ["TW", "HK", "MO"].contains(&r.as_str())) => {
+                    Self::ZhHant
+                }
+                None => Self::ZhHans,
+            },
             _ => Self::En,
         }
     }
@@ -136,6 +151,10 @@ pub enum Clock {
 pub struct LocaleContext {
     preference: Preference,
     language: Language,
+    /// The region of the UI locale the language was resolved from (`HK` for `zh-HK`), or, when that
+    /// was an explicit choice naming none, the region of the television's own UI locale. A
+    /// Traditional Chinese interface reads it to pick Hong Kong glyph forms.
+    ui_region: Option<String>,
     format_locale: String,
     clock: Clock,
     plural: PluralRules,
@@ -169,6 +188,10 @@ impl LocaleContext {
             preference.tag().into()
         };
         let language = Language::parse(&selected);
+        let region_of = |tag: &str| {
+            tag.parse::<Locale>().ok().and_then(|l| l.id.region.map(|r| r.as_str().to_string()))
+        };
+        let ui_region = region_of(&selected).or_else(|| ui.and_then(normalize).and_then(|t| region_of(&t)));
         let format_locale = fmt
             .and_then(normalize)
             .or_else(|| {
@@ -202,6 +225,7 @@ impl LocaleContext {
         Self {
             preference,
             language,
+            ui_region,
             format_locale,
             clock: match clock {
                 Some("12") => Clock::H12,
@@ -218,6 +242,9 @@ impl LocaleContext {
     }
     pub fn language(&self) -> Language {
         self.language
+    }
+    pub fn ui_region(&self) -> Option<&str> {
+        self.ui_region.as_deref()
     }
     pub fn format_locale(&self) -> &str {
         &self.format_locale
@@ -277,6 +304,7 @@ pub fn saved_preference() -> Preference {
         3 => Preference::Be,
         4 => Preference::Ru,
         5 => Preference::ZhHans,
+        6 => Preference::ZhHant,
         _ => Preference::System,
     }
 }
@@ -289,6 +317,7 @@ pub fn set_saved_preference(value: Preference) {
         Preference::Be => 3,
         Preference::Ru => 4,
         Preference::ZhHans => 5,
+        Preference::ZhHant => 6,
     };
     SAVED_PREFERENCE.store(value, std::sync::atomic::Ordering::Release);
 }
@@ -325,11 +354,13 @@ pub fn language_on_this_thread_for_test(preference: Preference) -> ThreadLocaleG
     static BE: OnceLock<LocaleContext> = OnceLock::new();
     static RU: OnceLock<LocaleContext> = OnceLock::new();
     static ZH_HANS: OnceLock<LocaleContext> = OnceLock::new();
+    static ZH_HANT: OnceLock<LocaleContext> = OnceLock::new();
     let slot = match preference {
         Preference::Es => &ES,
         Preference::Be => &BE,
         Preference::Ru => &RU,
         Preference::ZhHans => &ZH_HANS,
+        Preference::ZhHant => &ZH_HANT,
         Preference::En | Preference::System => &EN,
     };
     let cx = slot.get_or_init(|| LocaleContext::resolve(preference, None, None, None, None));

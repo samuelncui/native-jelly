@@ -132,28 +132,39 @@ fn all_catalog_glyphs_exist_in_the_bundled_faces() {
 }
 
 #[test]
-fn simplified_chinese_resolves_from_the_tv_and_traditional_does_not() {
+fn chinese_resolves_by_script_then_by_region() {
     for tag in ["zh-CN", "zh_CN.UTF-8", "zh-Hans", "zh-Hans-TW", "zh", "zh-SG"] {
         let cx = LocaleContext::resolve(Preference::System, Some(tag), None, None, None);
         assert_eq!(cx.language(), Language::ZhHans, "{tag}");
     }
-    for tag in ["zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-CN"] {
+    for tag in ["zh-TW", "zh_TW.UTF-8", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-CN"] {
         let cx = LocaleContext::resolve(Preference::System, Some(tag), None, None, None);
-        assert_eq!(cx.language(), Language::En, "{tag}");
+        assert_eq!(cx.language(), Language::ZhHant, "{tag}");
     }
+    // A script neither form names is not guessed at.
+    let latn = LocaleContext::resolve(Preference::System, Some("zh-Latn"), None, None, None);
+    assert_eq!(latn.language(), Language::En);
     let cx = LocaleContext::resolve(Preference::ZhHans, None, None, None, None);
     assert_eq!(cx.format_locale(), "zh-CN");
     assert_eq!(cx.plural(1), PluralCategory::Other);
     assert_eq!(cx.plural(2), PluralCategory::Other);
-    // A Chinese TV locale with a region supplies the formatting region too.
+    let tw = LocaleContext::resolve(Preference::ZhHant, None, None, None, None);
+    assert_eq!(tw.format_locale(), "zh-TW");
+    assert_eq!(tw.plural(1), PluralCategory::Other);
+    assert_eq!(tw.ui_region(), None, "an explicit choice names no region");
+    // …so the television's own UI region stands in: 繁體中文 chosen on a Hong Kong set is HK.
+    let chosen_on_hk = LocaleContext::resolve(Preference::ZhHant, Some("zh-HK"), None, None, None);
+    assert_eq!(chosen_on_hk.ui_region(), Some("HK"));
+    // A Chinese TV locale with a region supplies the formatting region, and keeps the region.
     let sg = LocaleContext::resolve(Preference::System, Some("zh-SG"), None, None, None);
     assert_eq!(sg.format_locale(), "zh-SG");
-    assert_eq!(Preference::from_tag(Preference::ZhHans.tag()), Preference::ZhHans);
-    assert_eq!(serde_json::to_value(Preference::ZhHans).unwrap(), serde_json::json!("zh-Hans"));
-    assert_eq!(
-        serde_json::from_value::<Preference>(serde_json::json!("zh-Hans")).unwrap(),
-        Preference::ZhHans
-    );
+    let hk = LocaleContext::resolve(Preference::System, Some("zh-HK"), None, None, None);
+    assert_eq!((hk.format_locale(), hk.ui_region()), ("zh-HK", Some("HK")));
+    for p in [Preference::ZhHans, Preference::ZhHant] {
+        assert_eq!(Preference::from_tag(p.tag()), p);
+        assert_eq!(serde_json::to_value(p).unwrap(), serde_json::json!(p.tag()));
+        assert_eq!(serde_json::from_value::<Preference>(serde_json::json!(p.tag())).unwrap(), p);
+    }
 }
 
 #[test]

@@ -811,8 +811,10 @@ const CJK_FONT: &str = "appfont-cjk.ttc";
 ///
 /// SDL2_ttf has no shaper, so OpenType `locl` cannot choose a form; the face does, through its
 /// `cmap` (Korean and Simplified Chinese differ at 9015 codepoints). The face follows the UI
-/// language and is set once at boot, before any text is drawn ([`set_cjk_face`]). Korean is the
-/// default for every other language — upstream's choice for an LG submission, kept as is.
+/// language and is set once at boot, before any text is drawn ([`set_cjk_face`], `app::boot`'s
+/// `cjk_face`): Simplified Chinese takes SC, Traditional Chinese takes TC, or HK on a set whose UI
+/// region is Hong Kong or Macau. Korean is the default for every other language — upstream's
+/// choice for an LG submission, kept as is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CjkFace {
     Korean = 0,

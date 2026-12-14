@@ -1636,8 +1636,8 @@ is *implemented and gated* rather than *verified*, and the checklist should say 
 
 ### 12.2 What ships
 
-`pkg/resources/<locale path>/appinfo.json`, thirteen of them — `de es fr it ja ko nl pl pt ru sv tr`
-and `zh/Hans/CN` — each carrying exactly two properties, UTF-8 without BOM:
+`pkg/resources/<locale path>/appinfo.json`, fifteen of them — `de es fr it ja ko nl pl pt ru sv tr`,
+`zh/Hans/CN`, `zh/Hant/TW` and `zh/Hant/HK` — each carrying exactly two properties, UTF-8 without BOM:
 
 ```json
 {
@@ -1658,10 +1658,10 @@ Three decisions in that file are deliberate and each has a gate behind it in `ci
   sentence is a **trademark disclaimer** (*"not affiliated with Plex"*), so it is graded against
   the English rather than rewritten — and the mark itself stays Latin `Plex` in every locale, which
   is asserted, because a transliteration would both weaken the disclaimer and misuse the mark.
-  Chinese ships as **Simplified Chinese only, in `zh/Hans/CN`**, at the owner's request
-  (2026-12-14). A bare `zh` folder would also be read on a Traditional Chinese set, and putting
-  a Simplified legal sentence there is a guess about the reader's script; the script- and
-  region-qualified folder names exactly the readers the sentence is written for.
+  Chinese ships in **script- and region-qualified folders only** — `zh/Hans/CN`, `zh/Hant/TW`
+  and `zh/Hant/HK` — at the owner's request (2026-12-14). A bare `zh` folder would be read on
+  sets of both scripts, and putting one script's legal sentence there is a guess about the
+  reader's; each qualified folder names exactly the readers its sentence is written for.
 
 **The folder path is the locale, nested one subtag per level.** LG says a locale "consists of
 Language, Script, and Country/Region information (e.g., ko-KR, mn-Cy-MN)", and the folder tree on
@@ -1728,7 +1728,7 @@ section closed anything at all.
    SAM may cache the contents of `appinfo.json` at boot. If the tile does not change on a live
    language switch, re-check after a reboot before concluding the file is unread.
 3. **Bare language vs script- and region-qualified.** Check `zh/Hans/CN` on a set whose menu
-   language is 简体中文 as well as `ko` on a Korean one: the nested folder is the documented shape,
+   language is 简体中文 and `zh/Hant/TW` on a 繁體中文 one, as well as `ko` on a Korean one: the nested folder is the documented shape,
    but which of a set's locale subtags SAM matches against has not been seen on a television.
 4. **Does anything on a webOS TV display `appDescription` at all** for a sideloaded app, or is it
    Content-Store-listing metadata only? If the latter, this closes #41's listing half and nothing

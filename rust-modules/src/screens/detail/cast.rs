@@ -260,7 +260,7 @@ mod tests {
     fn combined_crew_captions_fit_two_caption_lines_at_both_safe_edges() {
         let measure = LabelMeasure;
         let safe = crate::ui::consts::SAFE;
-        for preference in [nj_platform::i18n::Preference::En, nj_platform::i18n::Preference::Es, nj_platform::i18n::Preference::Be, nj_platform::i18n::Preference::Ru, nj_platform::i18n::Preference::ZhHans] {
+        for preference in [nj_platform::i18n::Preference::En, nj_platform::i18n::Preference::Es, nj_platform::i18n::Preference::Be, nj_platform::i18n::Preference::Ru, nj_platform::i18n::Preference::ZhHans, nj_platform::i18n::Preference::ZhHant] {
             let locale = nj_platform::i18n::LocaleContext::resolve(preference, None, None, None, None);
             let caption = nj_platform::i18n::msg::browse_crew_director_writer_in(&locale);
             for center in [safe.x + RowStyle::CAST.w * 0.5,
@@ -270,8 +270,8 @@ mod tests {
                 assert!(!view.truncates(frame.w), "combined {preference:?} job must remain complete");
                 assert!(view.measure_h(frame.w) <= frame.h);
                 // The premise only holds where the combined job is longer than one line; the
-                // Chinese one ("导演、编剧") fits a single line, which the asserts above still grade.
-                if preference != nj_platform::i18n::Preference::ZhHans {
+                // Chinese ones ("导演、编剧") fit a single line, which the asserts above still grade.
+                if !matches!(preference, nj_platform::i18n::Preference::ZhHans | nj_platform::i18n::Preference::ZhHant) {
                     assert!(view.measure_h(frame.w) > ROLE_LEADING, "exercise the old one-line truncation");
                 }
             }
