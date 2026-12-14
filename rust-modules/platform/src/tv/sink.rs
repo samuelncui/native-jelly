@@ -119,6 +119,11 @@ pub trait VideoSink: Sync {
     /// What the bypass pipeline will carry, before its first push: the 8-channel 192 kHz bitstream
     /// carrier (`pcm` false), or `channels` of PCM at `rate` as interleaved 32-bit samples.
     unsafe fn audio_bypass_format(&self, mt: &MainThread, pcm: bool, rate: u32, channels: u32);
+    /// What this set's GStreamer offers the bypass (`FACT_*` in `src/audio_bypass.c`), worked out
+    /// once, on any thread, without making an element. 0 where there is no such GStreamer.
+    fn audio_bypass_facts(&self) -> u32 {
+        0
+    }
     /// Attach to the newest pipeline libpf made (the first call may start GStreamer). 1 on success.
     unsafe fn audio_bypass_attach(&self, mt: &MainThread) -> c_int;
     /// One chunk of the carrier at `pts`, the timestamp the same audio would have been fed to

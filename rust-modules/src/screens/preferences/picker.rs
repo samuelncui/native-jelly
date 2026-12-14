@@ -60,14 +60,20 @@ pub(crate) struct PickerPage {
 }
 
 /// The picker's rows as a [`Form`], from plain inputs: one `Choice` per option (checked when it is
-/// `current`), then — only after a failed account write — the Retry button in its own section.
-fn option_form(options: Vec<(String, Value)>, current: &Value, busy: bool, retry: bool) -> Form<OptionId, PickAction, SettingsPage> {
+/// `current`; greyed out, still focusable and not selectable, with its reason under it, when
+/// `unavailable` gives one), then — only after a failed account write — the Retry button in its
+/// own section.
+fn option_form(options: Vec<(String, Value)>, current: &Value, busy: bool, retry: bool,
+               unavailable: &dyn Fn(&Value) -> Option<&'static str>) -> Form<OptionId, PickAction, SettingsPage> {
     let mut choices = FormSection::new("");
     for (i, (label, value)) in options.into_iter().enumerate() {
+        let why = unavailable(&value);
         let mut row = Row::new(&label).checked(value == *current).dim(busy);
+        if let Some(why) = why { row = row.detail(why); }
         // A language's name is the server's text, not the app's.
         if matches!(&value, Value::Language(code) if !code.is_empty()) { row = row.server_label(); }
-        choices = choices.item_keyed(OptionId::Choice(value.clone()), RowKey(i as u32), RowKind::Choice, PickAction::Pick(value), row);
+        choices = choices.item_keyed(OptionId::Choice(value.clone()), RowKey(i as u32), RowKind::Choice, PickAction::Pick(value), row)
+            .disabled(why.is_some());
     }
     let retry = FormSection::new("").visible(retry).item_keyed(OptionId::Retry, RowKey(RETRY_KEY), RowKind::Button, PickAction::Retry,
         Row::new(nj_platform::i18n::msg::settings_audio_retry()).detail(nj_platform::i18n::msg::settings_audio_retry_detail()));
@@ -138,7 +144,7 @@ impl PickerPage {
             self.form.selected_id().cloned().unwrap_or_else(|| OptionId::Choice(current.clone())) };
         let show_retry = self.account() && !self.state.io.busy && !self.state.io.status.is_empty();
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
-        self.form.set(option_form(options, &current, self.state.io.busy, show_retry), Some(&keep));
+        self.form.set(option_form(options, &current, self.state.io.busy, show_retry, &option_unavailable), Some(&keep));
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
     }
     fn pop(&self, fx: &mut Effects<'_, InnerHost>) {

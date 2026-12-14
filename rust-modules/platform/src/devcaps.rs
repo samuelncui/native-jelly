@@ -46,6 +46,7 @@ pub mod dv;
 pub mod hdr;
 pub mod volume;
 pub mod sound_output;
+pub mod readiness;
 
 /// The AUDIO codec set the buffer-feed PIPELINE decodes. This is the software half of a
 /// two-sided test — what our demuxer/payload path can feed, before asking whether this
@@ -142,16 +143,40 @@ impl AudioRow {
         self as usize
     }
 
-    /// The routes this row offers, Auto first. The TrueHD system route exists only where the DD+
-    /// carrier's ioctl hook runs (`webos6`, the firmware it was measured on).
-    pub fn choices(self, webos6: bool) -> &'static [AudioRoute] {
+    /// The routes this row offers, Auto first. A route this set can never take is still listed,
+    /// greyed out with its reason ([`unavailable`]).
+    pub fn choices(self) -> &'static [AudioRoute] {
         use AudioRoute::*;
         match self {
-            AudioRow::Truehd if webos6 => &[Auto, GstPassthrough, SystemPassthrough, ConvertAc3, ServerTranscode],
-            AudioRow::Truehd => &[Auto, GstPassthrough, ConvertAc3, ServerTranscode],
+            AudioRow::Truehd => &[Auto, GstPassthrough, SystemPassthrough, ConvertAc3, ServerTranscode],
             AudioRow::Dts | AudioRow::Dtshd => &[Auto, GstPassthrough, SystemPassthrough, DecodeOnTv, ServerTranscode],
             AudioRow::Lpcm => &[Auto, GstLpcm, ConvertAc3, ServerTranscode],
         }
+    }
+}
+
+/// Why this television can never take a route: Settings greys it out and says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    /// TrueHD's system route rides the DD+ carrier, whose ioctl hook runs on webOS 6 only.
+    NeedsWebos6,
+    /// GStreamer's registry holds no DTS decoder (an LG G6, for one: Starfish refuses the Load).
+    NoDtsDecoder,
+    /// The start-up check found something the GStreamer routes need missing.
+    NoGstreamer,
+}
+
+/// Whether `route` on `row` is one this set can never take. `webos6` is the DD+ carrier's
+/// firmware (`es_carrier::carrier_firmware`); `ready` the App start-up check. Only facts that do
+/// not change while the App runs grey a route out: no receiver, no eARC or WOW Orchestra leave it
+/// selectable, since another setting fixes those.
+pub fn unavailable(row: AudioRow, route: AudioRoute, webos6: bool, ready: &readiness::Readiness) -> Option<Unavailable> {
+    match route {
+        AudioRoute::GstPassthrough | AudioRoute::GstLpcm if !ready.gst_routes() => Some(Unavailable::NoGstreamer),
+        AudioRoute::SystemPassthrough if row == AudioRow::Truehd && !webos6 => Some(Unavailable::NeedsWebos6),
+        // Only a registry that could be read says there is no decoder.
+        AudioRoute::DecodeOnTv if ready.gst && !ready.dts_decoder => Some(Unavailable::NoDtsDecoder),
+        _ => None,
     }
 }
 
@@ -1046,6 +1071,30 @@ pub fn measured() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_the_set_can_never_do_greys_a_route_out() {
+        use AudioRoute::*;
+        let ready = readiness::Readiness { gst: true, sink: true, dts_decoder: true, lg_events: true, libpf_hook: true, converter: true };
+        for row in AudioRow::ALL {
+            for &route in row.choices() {
+                assert_eq!(unavailable(row, route, true, &ready), None, "{row:?} {route:?} on a ready webOS 6 set");
+            }
+        }
+        assert_eq!(unavailable(AudioRow::Truehd, SystemPassthrough, false, &ready), Some(Unavailable::NeedsWebos6));
+        assert_eq!(unavailable(AudioRow::Dts, SystemPassthrough, false, &ready), None, "the DTS core rides no carrier");
+        let no_hook = readiness::Readiness { libpf_hook: false, ..ready };
+        assert_eq!(unavailable(AudioRow::Truehd, GstPassthrough, true, &no_hook), Some(Unavailable::NoGstreamer));
+        assert_eq!(unavailable(AudioRow::Lpcm, GstLpcm, true, &no_hook), Some(Unavailable::NoGstreamer));
+        let no_dts = readiness::Readiness { dts_decoder: false, ..ready };
+        assert_eq!(unavailable(AudioRow::Dtshd, DecodeOnTv, true, &no_dts), Some(Unavailable::NoDtsDecoder));
+        let unread = readiness::Readiness { gst: false, dts_decoder: false, ..ready };
+        assert_eq!(unavailable(AudioRow::Dts, DecodeOnTv, true, &unread), None, "an unread registry proves nothing");
+        for row in AudioRow::ALL {
+            assert!(unavailable(row, Auto, false, &readiness::Readiness::default()).is_none());
+            assert!(unavailable(row, ServerTranscode, false, &readiness::Readiness::default()).is_none());
+        }
+    }
 
     /// The dev set's real file, trimmed but formatting-verbatim (the ` : ` spacing, the license
     /// blurb, the fields nothing consumes): the parser has to survive the platform's own

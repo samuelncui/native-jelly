@@ -151,6 +151,12 @@ static struct {
     void *(*query_new_latency)(void);
     int (*element_query)(void *, void *);
     void (*query_parse_latency)(void *, int *, GstClockTime *, GstClockTime *);
+    void *(*factory_find)(const char *);
+    void *(*feature_load)(void *);
+    unsigned (*feature_get_rank)(void *);
+    unsigned long (*factory_get_element_type)(void *);
+    void *(*type_class_ref)(unsigned long);
+    void (*type_class_unref)(void *);
 } gst;
 
 static void *resolve(void *const *libs, int n, const char *name) {
@@ -230,6 +236,12 @@ static int load_gst(void) {
     R(query_new_latency, "gst_query_new_latency");
     R(element_query, "gst_element_query");
     R(query_parse_latency, "gst_query_parse_latency");
+    R(factory_find, "gst_element_factory_find");
+    R(feature_load, "gst_plugin_feature_load");
+    R(feature_get_rank, "gst_plugin_feature_get_rank");
+    R(factory_get_element_type, "gst_element_factory_get_element_type");
+    R(type_class_ref, "g_type_class_ref");
+    R(type_class_unref, "g_type_class_unref");
 #undef R
     if (missing)
         return 0;
@@ -474,36 +486,83 @@ static struct {
     int control_fd, ipc_fd;
 } B = {.control_fd = -1, .ipc_fd = -1};
 
-/* GStreamer as libpf loaded it, once: the one thing the bypass cannot run without. What it will
- * find on this set is logged, for a bypass that stays silent, and decides nothing: the owner chose
- * the route (docs/playback-settings.md). */
-static int gst_ready(void) {
-    static int ready = -1;
-    if (ready >= 0)
-        return ready;
-    ready = load_gst();
-    if (!ready)
-        return 0;
-    void *sink = gst.factory_make("audiosink", NULL);
-    int props = 0;
-    if (sink) {
-        gst.ref_sink(sink);
-        void *klass = ((struct type_instance *)sink)->g_class;
-        props = gst.class_find_property(klass, "pcm-bypass") && gst.class_find_property(klass, "pcm-multi-ch");
-        gst.unref(sink);
+/* What nj_bypass_facts reports (rust-modules/platform/src/devcaps/readiness.rs reads the same
+ * bits). */
+#define FACT_GST 1u        /* every GStreamer and GLib function above resolved, gst_init succeeded */
+#define FACT_SINK 2u       /* LG's audiosink class has its pcm-bypass and pcm-multi-ch properties */
+#define FACT_DTS_DECODER 4u /* a DTS decoder is registered with a rank above zero */
+
+/* A factory's class, without making an element: loading the feature loads its plugin (which
+ * registers its types and opens no device), and the class is all a property lookup needs. NULL
+ * when the factory is absent; release with type_class_unref. */
+static void *factory_class(const char *name) {
+    void *factory = gst.factory_find(name);
+    if (!factory)
+        return NULL;
+    void *loaded = gst.feature_load(factory);
+    gst.unref(factory);
+    if (!loaded)
+        return NULL;
+    unsigned long type = gst.factory_get_element_type(loaded);
+    gst.unref(loaded);
+    return type ? gst.type_class_ref(type) : NULL;
+}
+
+/* Whether any decoder of DTS this firmware may carry is registered and ranked to be picked. */
+static int dts_decoder(const char **found) {
+    static const char *const names[] = {"dts_audiodec", "omxdtsdec", "avdec_dca"};
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
+        void *factory = gst.factory_find(names[i]);
+        if (!factory)
+            continue;
+        unsigned rank = gst.feature_get_rank(factory);
+        gst.unref(factory);
+        if (rank > 0) {
+            *found = names[i];
+            return 1;
+        }
     }
+    return 0;
+}
+
+static unsigned facts;
+static pthread_once_t facts_once = PTHREAD_ONCE_INIT;
+
+static void compute_facts(void) {
+    if (!load_gst())
+        return;
+    facts = FACT_GST;
+    void *klass = factory_class("audiosink");
+    if (klass) {
+        if (gst.class_find_property(klass, "pcm-bypass") && gst.class_find_property(klass, "pcm-multi-ch"))
+            facts |= FACT_SINK;
+        gst.type_class_unref(klass);
+    }
+    const char *decoder = NULL;
+    if (dts_decoder(&decoder))
+        facts |= FACT_DTS_DECODER;
     int control = open(CONTROL_DEVICE, O_RDONLY | O_CLOEXEC);
     int earc = earc_mixing(control);
     if (control >= 0)
         close(control);
     unsigned uids[64];
     int converters = list_converters(uids, 64);
-    int ipc = access(IPC_DEVICE, R_OK | W_OK) == 0;
-    LOG("audiosink %s, eARC output %s, %s %s, converter list %s",
-        !sink ? "absent" : props ? "with its pass-through properties" : "without its pass-through properties",
-        earc < 0 ? "unreadable" : earc ? "mixing" : "not mixing", IPC_DEVICE, ipc ? "writable" : "not writable",
+    LOG("audiosink %s, DTS decoder %s, eARC output %s, converter list %s",
+        !klass ? "absent" : facts & FACT_SINK ? "with its pass-through properties" : "without its pass-through properties",
+        decoder ? decoder : "none", earc < 0 ? "unreadable" : earc ? "mixing" : "not mixing",
         converters < 0 ? "unreadable" : "readable");
-    return ready;
+}
+
+/* GStreamer as libpf loads it, and what this set's GStreamer offers, worked out once on whichever
+ * thread asks first (the app's start-up check, or the first bypass): FACT_* bits. Nothing here
+ * makes an element or opens a device for writing. */
+unsigned nj_bypass_facts(void) {
+    pthread_once(&facts_once, compute_facts);
+    return facts;
+}
+
+static int gst_ready(void) {
+    return (nj_bypass_facts() & FACT_GST) != 0;
 }
 
 unsigned nj_bypass_pipelines(void) {

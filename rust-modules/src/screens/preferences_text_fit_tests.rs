@@ -113,6 +113,28 @@ fn every_field_readout_and_detail_fits_its_column_in_every_language() {
     crate::ui::table::assert_no_fit_failures(&out);
 }
 
+/// Every audio output choice, with every reason a greyed-out choice can show under it, fits in
+/// every language.
+#[test]
+fn every_audio_choice_and_greyed_out_reason_fits_in_every_language() {
+    use nj_platform::devcaps::Unavailable;
+    let _serial = nj_base::testlock::serial();
+    let mut out = Vec::new();
+    for language in SHIPPED {
+        let _guard = language_on_this_thread_for_test(language);
+        for field in [PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm] {
+            let mut section = Section::new("");
+            for (label, _) in field_options(field, Quality::Original, DirectPlayMode::Auto, None) {
+                for why in [Unavailable::NeedsWebos6, Unavailable::NoDtsDecoder, Unavailable::NoGstreamer] {
+                    section = section.row(Row::new(&label).detail(unavailable_label(why)).dim(true));
+                }
+            }
+            out.extend(table_of(section).app_fit_failures(frame_w(), &format!("{} {field:?} picker", language.tag())));
+        }
+    }
+    crate::ui::table::assert_no_fit_failures(&out);
+}
+
 /// Every picker level's rows, through `field_options`, including the full language
 /// catalog once per shipped language. A picker row has the whole panel to itself, so this is a
 /// separate check from the field row's trailing value.

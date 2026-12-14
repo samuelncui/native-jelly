@@ -73,6 +73,7 @@ mod sys {
         pub(super) fn acb_resume();
 
         pub(super) fn nj_bypass_format(pcm: c_int, rate: c_uint, channels: c_uint);
+        pub(super) fn nj_bypass_facts() -> c_uint;
         pub(super) fn nj_bypass_pipelines() -> c_uint;
         pub(super) fn nj_bypass_attach() -> c_int;
         pub(super) fn nj_bypass_push(p: *const u8, size: c_uint, pts: i64) -> c_char;
@@ -260,6 +261,10 @@ impl nj_platform::tv::sink::VideoSink for StarfishSink {
     #[inline]
     unsafe fn audio_bypass_format(&self, _: &MainThread, pcm: bool, rate: u32, channels: u32) {
         sys::nj_bypass_format(c_int::from(pcm), rate, channels)
+    }
+    fn audio_bypass_facts(&self) -> u32 {
+        // SAFETY: takes no arguments; the C side computes once under pthread_once, on any thread.
+        unsafe { sys::nj_bypass_facts() }
     }
     #[inline]
     fn audio_bypass_pipelines(&self) -> u32 {
