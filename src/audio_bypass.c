@@ -334,7 +334,7 @@ void *gst_pipeline_new(const char *name) {
 #define ACMOD_7_1 3
 
 static struct {
-    int (*push)(void *, void *, void *, void *);
+    void *push; /* the real module_appsrc_push_event, entered by a branch, never called from C */
     int (*get_bool)(void *, const char *, int);
     void (*set_bool)(void *, const char *, int);
     int (*get_int)(void *, const char *, int);
@@ -360,22 +360,65 @@ static void ev_resolve(void) {
 #undef E
 }
 
-/* Exported on every firmware, and its signature is known only from webOS 25/26 (Kodi's
- * xbmc/xbmc#30556: source and event). Four word-sized arguments are taken and forwarded, so the ARM
- * EABI argument registers r0-r3 reach the real function unchanged whatever it takes in them. */
-int module_appsrc_push_event(void *source, void *event, void *arg2, void *arg3) {
-    ev_caller = __builtin_return_address(0);
+/* module_appsrc_push_event is exported from the executable, so every caller in the process enters
+ * it first, on every firmware whose LG audio library defines it (libaabase: webOS 22, 23, 24 and 26
+ * in the firmware symbol records), bypass or not. Its signature is known only from webOS 25/26
+ * (Kodi's xbmc/xbmc#30556: int f(void *source, void *event)). So the exported entry is a branch, not
+ * a C call: it saves r0-r3 and lr, asks nj_appsrc_event_target for the real function (rewriting the
+ * event first only while a bypass is attached, which happens only on webOS 25/26), restores them and
+ * branches there with the caller's own arguments, stack and return address, whatever the real
+ * function takes or returns (ARM EABI: arguments in r0-r3 then on the stack, ip is free at a call).
+ * If the real function cannot be found it returns -1 (only a library that calls it but does not
+ * define it, which no firmware record shows). */
+void *nj_appsrc_event_target(void *source, void *event, void *caller) __attribute__((used, visibility("hidden")));
+void *nj_appsrc_event_target(void *source, void *event, void *caller) {
+    (void)source;
+    ev_caller = caller;
     pthread_once(&ev_once, ev_resolve);
-    if (!ev.push)
-        return -1;
-    if (g_armed && ev.get_bool && ev.set_bool && ev.get_int && ev.set_int && ev.get_bool(event, WIRE_ORDER, 0)) {
+    if (ev.push && g_armed && ev.get_bool && ev.set_bool && ev.get_int && ev.set_int &&
+        ev.get_bool(event, WIRE_ORDER, 0)) {
         ev.set_bool(event, WIRE_ORDER, 0);
         ev.set_int(event, "data-rate", ev.get_int(event, "rate", 0));
         if (ev.get_int(event, "channels", 0) == 8)
             ev.set_int(event, "acmod", ACMOD_7_1);
     }
-    return ev.push(source, event, arg2, arg3);
+    return ev.push;
 }
+
+#if defined(__arm__)
+#if defined(__thumb__)
+#define NJ_ISA ".thumb\n"
+#else
+#define NJ_ISA ".arm\n"
+#endif
+__asm__(".pushsection .text.module_appsrc_push_event,\"ax\",%progbits\n"
+        ".global module_appsrc_push_event\n"
+        ".type module_appsrc_push_event, %function\n"
+        ".balign 4\n"
+        ".arm\n"
+        "module_appsrc_push_event:\n"
+        ".fnstart\n"
+        ".save {r0-r4, lr}\n"
+        "    push {r0-r4, lr}\n" /* r4 keeps sp 8-byte aligned (AAPCS) */
+        "    mov r2, lr\n"
+        "    bl nj_appsrc_event_target\n"
+        "    mov ip, r0\n"
+        "    pop {r0-r4, lr}\n"
+        "    cmp ip, #0\n"
+        "    bxne ip\n"
+        "    mvn r0, #0\n"
+        "    bx lr\n"
+        ".fnend\n"
+        ".size module_appsrc_push_event, . - module_appsrc_push_event\n"
+        ".popsection\n" NJ_ISA);
+#undef NJ_ISA
+#else
+/* Not the television (a host syntax check): a plain two-argument forward. */
+int module_appsrc_push_event(void *source, void *event) {
+    void *target = nj_appsrc_event_target(source, event, __builtin_return_address(0));
+    return target ? ((int (*)(void *, void *))target)(source, event) : -1;
+}
+#endif
 
 /* ---- the bypass ---- */
 
