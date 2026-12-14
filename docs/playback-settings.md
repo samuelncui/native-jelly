@@ -75,8 +75,8 @@ format for it, at a higher rate than AC-3 allows.
 
 **Stereo LPCM** gives the TV a mono or stereo LPCM track as PCM in its standard input (2 channels,
 S16, 48 kHz: the `PCM` declaration with `pcmInfo`, as the DTS system route uses): 24-bit samples
-are dithered (TPDF) to 16. A track at another rate has no route yet and the open recovery asks
-the server; resampling with the bundled libswresample is the next step. On the TV's
+are dithered (TPDF) to 16. A track at another rate is refused when the converter opens, and the
+open recovery asks the server. On the TV's
 speakers and under WOW Orchestra the TV decodes and mixes whatever it gets, so an encode by the app
 would be the only lossy step on the way; and Jellyfin avoids 2-channel AC-3 and E-AC-3 for stereo
 sources (its code notes they almost always fail to play).
