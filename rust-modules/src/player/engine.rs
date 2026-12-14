@@ -1722,6 +1722,10 @@ fn start_bufferfeed_inner(
             let is_truehd = converted && nj_platform::devcaps::audio_codec_id(&codec).as_ref() == "truehd";
             let thd_bypass = is_truehd && caps.truehd_bypass;
             let thd_source = is_truehd && caps.truehd_passthrough;
+            // LPCM as multichannel PCM through the same audiosink (the `lpcm-bypass` debug trigger):
+            // the converter decodes it to PCM for the bypass instead of encoding AC-3.
+            let pcm_bypass = converted && nj_platform::devcaps::audio_codec_id(&codec).starts_with("pcm") && caps.lpcm_bypass;
+            crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
             let truehd = thd_source
                 && crate::player::es_carrier::available()
                 && crate::player::es_carrier::hbr_available()
@@ -1731,7 +1735,7 @@ fn start_bufferfeed_inner(
                 crate::player::es_carrier::set_truehd();
                 log("start_bufferfeed: TrueHD as MAT bursts over the DD+ pass-through carrier (HBR)");
             }
-            let converted = converted && !truehd && !thd_bypass;
+            let converted = converted && !truehd && !thd_bypass && !pcm_bypass;
             if converted {
                 log(&format!("start_bufferfeed: {codec} audio is converted to AC3 on the television"));
             }
@@ -1744,8 +1748,10 @@ fn start_bufferfeed_inner(
             if carrier {
                 log(&format!("start_bufferfeed: DTS-HD over the DD+ pass-through carrier ({})", if hbr { "HBR" } else { "192 kHz" }));
             }
-            let bypass = thd_bypass || dts_bypass;
-            if bypass {
+            let bypass = thd_bypass || dts_bypass || pcm_bypass;
+            if pcm_bypass {
+                crate::player::bypass::arm_pcm();
+            } else if bypass {
                 crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps));
             }
             let ac = if bypass { "" } else if carrier || truehd { "AC3 PLUS" } else if dts_iec { "PCM" } else { ac };

@@ -2013,7 +2013,7 @@ fn arm_active_stall_guard(
 #[path = "ff_acquisition.rs"]
 mod acquisition;
 #[path = "ff_audio_convert.rs"]
-mod audio_convert;
+pub(crate) mod audio_convert;
 use acquisition::{AcquisitionRuntime, Phase, SegmentAcquisition};
 
 /// A rollback-reserve deadline is monotone in one direction: a floor downshift that reaches an

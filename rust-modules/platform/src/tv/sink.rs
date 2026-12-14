@@ -116,6 +116,9 @@ pub trait VideoSink: Sync {
     /// How many pipelines libpf has made in this process: a Load makes one, so a count that moved
     /// since before the Load says the newest one is that Load's.
     fn audio_bypass_pipelines(&self) -> u32;
+    /// What the bypass pipeline will carry, before its first push: the 8-channel 192 kHz bitstream
+    /// carrier (`pcm` false), or `channels` of PCM at `rate` as interleaved 32-bit samples.
+    unsafe fn audio_bypass_format(&self, mt: &MainThread, pcm: bool, rate: u32, channels: u32);
     /// Attach to the newest pipeline libpf made (the first call may start GStreamer). 1 on success.
     unsafe fn audio_bypass_attach(&self, mt: &MainThread) -> c_int;
     /// One chunk of the carrier at `pts`, the timestamp the same audio would have been fed to
@@ -171,6 +174,7 @@ macro_rules! refuse_every_verb {
             unsafe fn plane_unload(&self, _mt: &MainThread) {}
             unsafe fn plane_pause(&self, _mt: &MainThread) {}
             unsafe fn plane_resume(&self, _mt: &MainThread) {}
+            unsafe fn audio_bypass_format(&self, _mt: &MainThread, _pcm: bool, _rate: u32, _channels: u32) {}
             fn audio_bypass_pipelines(&self) -> u32 { 0 }
             unsafe fn audio_bypass_attach(&self, _mt: &MainThread) -> c_int { 0 }
             unsafe fn audio_bypass_push(&self, _mt: &MainThread, _p: *const u8, _size: c_uint, _pts: i64) -> c_char {

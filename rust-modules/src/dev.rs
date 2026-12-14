@@ -401,13 +401,20 @@ pub(crate) fn playback_quality_override() -> Option<crate::catalog::session::Pla
 
 /// A test-only override of *DTS to receiver* and *Dolby TrueHD to receiver* from
 /// `nativejelly-passthrough`, comma-separated words: `dts` / `truehd` for On, `dts-bypass` /
-/// `truehd-bypass` for the no-root pass-through. Those formats take that route for this boot, so a
+/// `truehd-bypass` for the no-root pass-through (and `lpcm-bypass`, read by [`lpcm_bypass_trigger`],
+/// for LPCM as multichannel PCM through it). Those formats take that route for this boot, so a
 /// pipeline case reaches it without the Settings page. In memory only, for
 /// [`playback_quality_override`]'s reason: a test must not change the owner's saved preference.
 /// Answers `(dts, truehd)`; a format the trigger does not name is Off, unknown words are ignored,
 /// and an empty or absent trigger produces no override.
 pub(crate) fn passthrough_override() -> Option<(crate::catalog::session::DtsPassthrough, crate::catalog::session::DtsPassthrough)> {
     parse_passthrough(&nj_base::devtrig::read("passthrough")?)
+}
+
+/// `lpcm-bypass` in `nativejelly-passthrough`: LPCM goes through the audio bypass as multichannel
+/// PCM for this boot (measured before it becomes a setting).
+pub(crate) fn lpcm_bypass_trigger() -> bool {
+    nj_base::devtrig::read("passthrough").is_some_and(|v| v.split(',').any(|w| w.trim() == "lpcm-bypass"))
 }
 
 fn parse_passthrough(value: &str) -> Option<(crate::catalog::session::DtsPassthrough, crate::catalog::session::DtsPassthrough)> {

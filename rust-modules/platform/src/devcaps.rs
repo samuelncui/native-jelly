@@ -143,6 +143,14 @@ static DTS_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// The same choice for Dolby TrueHD.
 static TRUEHD_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// LPCM as multichannel PCM through the same audiosink (a debug trigger while it is measured).
+static LPCM_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record whether LPCM goes through the audio bypass as PCM.
+pub fn set_lpcm_bypass(on: bool) {
+    LPCM_BYPASS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The DTS and TrueHD no-root pass-through choices as last recorded.
 pub fn bypass_choice() -> (bool, bool) {
     (DTS_BYPASS.load(std::sync::atomic::Ordering::Relaxed), TRUEHD_BYPASS.load(std::sync::atomic::Ordering::Relaxed))
@@ -290,6 +298,8 @@ pub struct Caps {
     pub dts_bypass: bool,
     /// The owner chose the no-root pass-through for Dolby TrueHD.
     pub truehd_bypass: bool,
+    /// LPCM goes to the audio bypass as multichannel PCM ([`set_lpcm_bypass`]).
+    pub lpcm_bypass: bool,
 }
 
 /// The value [`caps`] answers before [`probe`] has run: [`Caps::assumed`].
@@ -324,6 +334,7 @@ impl Caps {
             truehd_passthrough: false,
             dts_bypass: false,
             truehd_bypass: false,
+            lpcm_bypass: false,
         }
     }
 
@@ -674,6 +685,7 @@ fn parse(s: &str) -> Option<Caps> {
         truehd_passthrough: false,
         dts_bypass: false,
         truehd_bypass: false,
+        lpcm_bypass: false,
     })
 }
 
@@ -897,6 +909,7 @@ pub fn effective_caps(rows: &[Refusal]) -> std::sync::Arc<Caps> {
     }
     next.dts_bypass = dts_bypass;
     next.truehd_bypass = truehd_bypass;
+    next.lpcm_bypass = LPCM_BYPASS.load(std::sync::atomic::Ordering::Relaxed);
     std::sync::Arc::new(next)
 }
 

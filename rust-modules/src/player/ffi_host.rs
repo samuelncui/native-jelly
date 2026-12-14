@@ -1041,6 +1041,7 @@ impl VideoSink for HostSink {
         acb_resume()
     }
     // The simulator has no LG audiosink: the bypass never attaches here.
+    unsafe fn audio_bypass_format(&self, _: &MainThread, _pcm: bool, _rate: u32, _channels: u32) {}
     fn audio_bypass_pipelines(&self) -> u32 {
         0
     }

@@ -44,6 +44,8 @@ use super::{log, sink};
 struct Stream {
     truehd: bool,
     atmos: bool,
+    /// LPCM as multichannel PCM ([`arm_pcm`]), not a bitstream on the carrier.
+    pcm: bool,
     pipeline_id: String,
 }
 
@@ -62,14 +64,20 @@ static BUS: Mutex<Option<Box<dyn nj_platform::tv::AudioSession>>> = Mutex::new(N
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 /// libpf's pipeline count before this playback's Load: attach only to a pipeline made after it.
 static PIPELINES_BEFORE: AtomicU32 = AtomicU32::new(0);
+/// This playback sends PCM, not the carrier: the AUs are interleaved samples from the converter.
+static PCM: AtomicBool = AtomicBool::new(false);
+/// The PCM format was handed to the pipeline for this playback.
+static FORMAT_SET: AtomicBool = AtomicBool::new(false);
 
 /// The playback being started plays its sound through the bypass: pack for it, and remember libpf's
 /// pipeline count so [`tick`] attaches to this Load's pipeline.
 pub(crate) fn arm(truehd: bool, atmos: bool) {
     super::es_carrier::set_bypass(truehd);
+    PCM.store(false, Ordering::Release);
+    FORMAT_SET.store(false, Ordering::Release);
     PIPELINES_BEFORE.store(sink().audio_bypass_pipelines(), Ordering::Release);
     ATTACHED.store(false, Ordering::Release);
-    *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stream { truehd, atmos, pipeline_id: own_pipeline_id() });
+    *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stream { truehd, atmos, pcm: false, pipeline_id: own_pipeline_id() });
     log(&format!(
         "bypass: armed for {}{} (8 channels, 192 kHz, Load without audio)",
         if truehd { "TrueHD as MAT" } else { "DTS as type IV" },
@@ -77,9 +85,26 @@ pub(crate) fn arm(truehd: bool, atmos: bool) {
     ));
 }
 
+/// The playback being started plays an LPCM track through the bypass as multichannel PCM: the
+/// converter decodes it to interleaved 32-bit samples at the source's rate and channels
+/// (`ff::audio_convert::PCM_OUT`) instead of encoding AC-3, and the pipeline takes them as raw PCM,
+/// as Kodi's xbmc/xbmc#30556 does. Measured behind the `lpcm-bypass` debug trigger first.
+pub(crate) fn arm_pcm() {
+    crate::ff::audio_convert::PCM_OUT.store(true, Ordering::Release);
+    crate::ff::audio_convert::PCM_RATE.store(0, Ordering::Release);
+    crate::ff::audio_convert::PCM_CHANNELS.store(0, Ordering::Release);
+    PCM.store(true, Ordering::Release);
+    FORMAT_SET.store(false, Ordering::Release);
+    PIPELINES_BEFORE.store(sink().audio_bypass_pipelines(), Ordering::Release);
+    ATTACHED.store(false, Ordering::Release);
+    *STREAM.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Stream { truehd: false, atmos: false, pcm: true, pipeline_id: own_pipeline_id() });
+    log("bypass: armed for LPCM as multichannel PCM (the source's rate and channels, Load without audio)");
+}
+
 /// Is the playback's sound going through the bypass?
 pub(crate) fn on() -> bool {
-    super::es_carrier::bypass()
+    super::es_carrier::bypass() || PCM.load(Ordering::Acquire)
 }
 
 /// Every pump frame. `loaded`: the Load has returned (the engine is past `Stage::Loading`).
@@ -110,6 +135,29 @@ pub(crate) fn push(mt: &MainThread, au: &[u8], pts: i64) -> u8 {
     if !ATTACHED.load(Ordering::Acquire) {
         return b'B';
     }
+    if PCM.load(Ordering::Acquire) {
+        if !FORMAT_SET.load(Ordering::Acquire) {
+            let rate = crate::ff::audio_convert::PCM_RATE.load(Ordering::Acquire);
+            let channels = crate::ff::audio_convert::PCM_CHANNELS.load(Ordering::Acquire);
+            if rate == 0 || channels == 0 {
+                return b'B';
+            }
+            // SAFETY: main thread, before the first push makes the pipeline.
+            unsafe { sink().audio_bypass_format(mt, true, rate, channels) };
+            FORMAT_SET.store(true, Ordering::Release);
+            log(&format!("bypass: PCM {channels} channels at {rate} Hz, S32LE"));
+        }
+        // SAFETY: main thread; `au` is readable for the call, which copies it.
+        let reply = unsafe { sink().audio_bypass_push(mt, au.as_ptr(), au.len() as u32, pts) } as u8;
+        if reply == b'E' {
+            log("bypass: the audio pipeline refused a PCM chunk");
+        }
+        return reply;
+    }
+    if !FORMAT_SET.swap(true, Ordering::AcqRel) {
+        // SAFETY: main thread, before the first push makes the pipeline.
+        unsafe { sink().audio_bypass_format(mt, false, 192_000, 8) };
+    }
     CHUNK.with_borrow_mut(|chunk| {
         if !super::es_carrier::expand(au, chunk) {
             log(&format!("bypass: an audio AU of {} bytes is no packed chunk; silence sent", au.len()));
@@ -137,6 +185,8 @@ pub(crate) fn flush(mt: &MainThread) {
 /// the client that registered it, which then leaves the bus.
 pub(crate) fn stop(mt: &MainThread) {
     let stream = STREAM.lock().unwrap_or_else(|e| e.into_inner()).take();
+    PCM.store(false, Ordering::Release);
+    crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
     if !ATTACHED.swap(false, Ordering::AcqRel) {
         return;
     }
@@ -171,13 +221,14 @@ fn umi_pipeline(pipeline_id: &str) -> String {
 fn connect_calls(stream: &Stream) -> [(&'static str, String); 3] {
     let pipeline = umi_pipeline(&stream.pipeline_id);
     let codec = if stream.truehd { "truehd" } else { "pcm" };
+    let channels = if stream.pcm { crate::ff::audio_convert::PCM_CHANNELS.load(Ordering::Acquire).max(2) } else { 8 };
     let immersive = if stream.truehd && stream.atmos { "atmos" } else { "none" };
     [
         ("UMI/register", format!("{{{pipeline}}}")),
         (
             "tv/setQualityAttribute",
             format!(
-                r#"{{"categoryType":"audioInputInfo","requestType":"setAudioInputInfo","pipelineInfo":{{{pipeline},"resource":"AMIXER4","sourceType":"MEDIA","sourceAttribute":"MEDIA","contentType":"movie","pipelinetype":"audiovideo"}},"categoryInfo":{{"codec":"{codec}","channel":"8","immersive":"{immersive}"}}}}"#
+                r#"{{"categoryType":"audioInputInfo","requestType":"setAudioInputInfo","pipelineInfo":{{{pipeline},"resource":"AMIXER4","sourceType":"MEDIA","sourceAttribute":"MEDIA","contentType":"movie","pipelinetype":"audiovideo"}},"categoryInfo":{{"codec":"{codec}","channel":"{channels}","immersive":"{immersive}"}}}}"#
             ),
         ),
         ("UMI/connect", format!(r#"{{{pipeline},{UMI_MIXER},{UMI_ATTRIBUTE},"activate":true}}"#)),
@@ -225,7 +276,7 @@ mod tests {
 
     #[test]
     fn the_connect_calls_carry_the_streams_own_pipeline_id() {
-        let stream = Stream { truehd: true, atmos: true, pipeline_id: "_abc".into() };
+        let stream = Stream { truehd: true, atmos: true, pcm: false, pipeline_id: "_abc".into() };
         let calls = connect_calls(&stream);
         let methods: Vec<&str> = calls.iter().map(|(m, _)| *m).collect();
         assert_eq!(methods, ["UMI/register", "tv/setQualityAttribute", "UMI/connect"]);
@@ -251,7 +302,7 @@ mod tests {
 
     #[test]
     fn dts_hd_is_reported_as_kodi_reports_it_and_never_as_atmos() {
-        let stream = Stream { truehd: false, atmos: true, pipeline_id: "_x".into() };
+        let stream = Stream { truehd: false, atmos: true, pcm: false, pipeline_id: "_x".into() };
         let quality: serde_json::Value = serde_json::from_str(&connect_calls(&stream)[1].1).unwrap();
         assert_eq!((quality["categoryInfo"]["codec"].as_str(), quality["categoryInfo"]["immersive"].as_str()), (Some("pcm"), Some("none")));
     }

@@ -26,6 +26,48 @@ use super::*;
 /// The source rates AC-3 can carry.
 const AC3_RATES: [i32; 3] = [48_000, 44_100, 32_000];
 
+/// The next converter this process opens decodes to PCM for the audio bypass instead of encoding
+/// AC-3 (`player::bypass`, multichannel PCM through the app's own LG audiosink): set by the engine
+/// before the demuxer opens the track, for one playback.
+pub(crate) static PCM_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The PCM the converter opened in that mode gives: rate (Hz) and channels, 0 before one opened.
+pub(crate) static PCM_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(crate) static PCM_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// One PCM chunk for the bypass: 32 ms, as the carrier's.
+const PCM_CHUNK_MS: i32 = 32;
+
+/// The identity route for PCM to the bypass: every source channel to itself, in source order, for
+/// the layouts LG's audiosink takes (stereo, 5.1 and 7.1, as Kodi's xbmc/xbmc#30556 sends them).
+pub(super) fn plan_pcm(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
+    let mask = match order {
+        ORDER_NATIVE if mask.count_ones() as i32 == channels => mask,
+        ORDER_UNSPEC => default_mask(channels)?,
+        _ => return None,
+    };
+    let out_name = match channels {
+        2 => "stereo",
+        6 => "5.1",
+        8 => "7.1",
+        _ => return None,
+    };
+    let routes = (0..channels as usize).map(|c| vec![(c, 1.0)]).collect();
+    Some(Mix { out_channels: channels as usize, out_mask: mask, out_name, routes })
+}
+
+/// One chunk of samples as interleaved signed 32-bit little-endian (`S32LE`), the sink's PCM
+/// format: a 16- or 24-bit source is carried exactly.
+pub(super) fn interleave_s32(planes: &[Vec<f32>], out: &mut Vec<u8>) {
+    let n = planes.first().map_or(0, Vec::len);
+    out.clear();
+    out.reserve(n * planes.len() * 4);
+    for i in 0..n {
+        for plane in planes {
+            let v = (f64::from(plane[i]) * 2_147_483_648.0).round().clamp(-2_147_483_648.0, 2_147_483_647.0) as i32;
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
 /// How far a packet's timestamp may stray from the sample count before the count is re-anchored.
 pub(super) const REANCHOR_NS: i64 = 100_000_000;
 
@@ -323,6 +365,8 @@ pub(super) struct Converter {
     bad_packets: u32,
     /// "TRUEHD 8ch -> AC3 5.1 640k", for the log.
     pub desc: String,
+    /// Decode to PCM for the audio bypass ([`PCM_OUT`]): no AC-3 encoder.
+    pcm: bool,
 }
 
 // The contexts are only ever touched by the demux thread that owns the Converter.
@@ -333,14 +377,20 @@ impl Converter {
     pub(super) unsafe fn open(cp: *const AVCodecParameters) -> Result<Converter, String> {
         let name = std::ffi::CStr::from_ptr(avcodec_get_name((*cp).codec_id)).to_string_lossy().into_owned();
         let rate = (*cp).sample_rate;
-        if !AC3_RATES.contains(&rate) {
+        let pcm = PCM_OUT.load(std::sync::atomic::Ordering::Acquire);
+        if !pcm && !AC3_RATES.contains(&rate) {
             return Err(format!("{name} at {rate} Hz: AC-3 carries 48, 44.1 and 32 kHz only"));
         }
         let layout = &(*cp).ch_layout;
-        let Some(mix) = plan_mix(layout.order, layout.nb_channels, layout.u_mask) else {
+        let planned = if pcm {
+            plan_pcm(layout.order, layout.nb_channels, layout.u_mask)
+        } else {
+            plan_mix(layout.order, layout.nb_channels, layout.u_mask)
+        };
+        let Some(mix) = planned else {
             return Err(format!(
-                "{name} layout order={} channels={} mask={:#x} has no AC-3 mix",
-                layout.order, layout.nb_channels, layout.u_mask
+                "{name} layout order={} channels={} mask={:#x} has no {} route",
+                layout.order, layout.nb_channels, layout.u_mask, if pcm { "PCM bypass" } else { "AC-3" }
             ));
         };
         let codec = avcodec_find_decoder((*cp).codec_id);
@@ -359,6 +409,7 @@ impl Converter {
             in_channels: layout.nb_channels,
             bad_packets: 0,
             desc: String::new(),
+            pcm,
             mix,
         };
         if c.dec.is_null() || c.dec_frame.is_null() || c.enc_frame.is_null() || c.pkt.is_null() {
@@ -366,6 +417,13 @@ impl Converter {
         }
         if avcodec_parameters_to_context(c.dec, cp) < 0 || avcodec_open2(c.dec, codec, std::ptr::null_mut()) < 0 {
             return Err(format!("{name} decoder would not open"));
+        }
+        if pcm {
+            c.frame_size = (rate * PCM_CHUNK_MS / 1000).max(1) as usize;
+            PCM_RATE.store(rate as u32, std::sync::atomic::Ordering::Release);
+            PCM_CHANNELS.store(c.mix.out_channels as u32, std::sync::atomic::Ordering::Release);
+            c.desc = format!("{} {}ch -> PCM S32LE {}ch {rate} Hz (audio bypass)", name.to_uppercase(), c.in_channels, c.mix.out_channels);
+            return Ok(c);
         }
         let ac3 = avcodec_find_encoder_by_name(b"ac3\0".as_ptr() as *const c_char);
         if ac3.is_null() {
@@ -499,6 +557,14 @@ impl Converter {
     }
 
     unsafe fn encode(&mut self, out: &mut Vec<(i64, Vec<u8>)>) -> Result<(), String> {
+        if self.pcm {
+            while let Some((pts, planes)) = self.fifo.pop(self.frame_size) {
+                let mut bytes = Vec::new();
+                interleave_s32(&planes, &mut bytes);
+                out.push((pts, bytes));
+            }
+            return Ok(());
+        }
         while let Some((pts, planes)) = self.fifo.pop(self.frame_size) {
             let f = self.enc_frame;
             if av_frame_make_writable(f) < 0 {

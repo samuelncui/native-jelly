@@ -267,3 +267,27 @@ fn lossless_sources_convert_to_ac3_that_a_decoder_accepts() {
     assert!(refused.contains("96000"), "{refused}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pcm_for_the_bypass_keeps_every_channel_in_place_for_the_layouts_the_sink_takes() {
+    for (channels, name) in [(2, "stereo"), (6, "5.1"), (8, "7.1")] {
+        let mix = plan_pcm(ORDER_UNSPEC, channels, 0).expect("a layout the sink takes");
+        assert_eq!((mix.out_channels, mix.out_name), (channels as usize, name));
+        for (c, routes) in mix.routes.iter().enumerate() {
+            assert_eq!(routes, &vec![(c, 1.0)], "channel {c} of {channels} stays where it is");
+        }
+    }
+    for channels in [1, 3, 4, 5, 7] {
+        assert!(plan_pcm(ORDER_UNSPEC, channels, 0).is_none(), "{channels} channels");
+    }
+}
+
+#[test]
+fn pcm_for_the_bypass_is_interleaved_s32le_and_carries_24_bit_exactly() {
+    let step = 1.0 / 8_388_608.0; // one 24-bit step
+    let planes = vec![vec![0.0f32, -1.0], vec![step as f32, 0.5]];
+    let mut out = Vec::new();
+    interleave_s32(&planes, &mut out);
+    let words: Vec<i32> = out.chunks(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    assert_eq!(words, vec![0, 256, i32::MIN, 1 << 30], "frame by frame, channel by channel");
+}

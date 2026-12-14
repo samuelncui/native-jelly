@@ -424,7 +424,24 @@ int module_appsrc_push_event(void *source, void *event) {
 
 #define RATE 192000u
 #define CHANNELS 8u
-#define LIMIT (RATE * CHANNELS) /* bytes queued in appsrc: half a second of the 16-bit carrier */
+
+/* What the pipeline carries (nj_bypass_format, main thread, before the push that makes it): the
+ * IEC 61937 carrier at 8 x 192 kHz in 16 bit, or PCM at its own rate and channels in 32 bit, the
+ * way Kodi's xbmc/xbmc#30556 sends PCM (`pcm-bypass` on the sink, no bitstream caps). */
+static struct {
+    int pcm;
+    unsigned rate, channels;
+} F = {0, RATE, CHANNELS};
+
+/* Bytes queued in appsrc: rate x channels, half a second of the 16-bit carrier, a quarter of a
+ * second of 32-bit PCM (as Kodi's). */
+#define LIMIT (F.rate * F.channels)
+
+void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
+    F.pcm = pcm != 0;
+    F.rate = pcm ? rate : RATE;
+    F.channels = pcm ? channels : CHANNELS;
+}
 
 static struct {
     void *starfish;  /* Starfish's pipeline (ref) */
@@ -579,7 +596,8 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
     (void)user;
     unsigned index = B.buffers++;
     if (index == 0) {
-        gst.object_set(B.sink, "pcm-multi-ch", 0, NULL);
+        if (!F.pcm)
+            gst.object_set(B.sink, "pcm-multi-ch", 0, NULL);
         unsigned uids[64];
         int n = list_converters(uids, 64);
         unsigned uid = 0;
@@ -591,12 +609,12 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
                 uid = uids[i];
         }
         if (uid && B.ipc_fd >= 0)
-            configure_converter(B.ipc_fd, uid, RATE, CHANNELS, 16);
+            configure_converter(B.ipc_fd, uid, F.rate, F.channels, F.pcm ? 32 : 16);
         else
             LOG("no new sample-rate converter (%d listed)", n);
         nj_bypass_connect();
         LOG("first buffer at the sink; eARC output %s", earc_mixing(B.control_fd) == 1 ? "still mixing" : "switched");
-    } else if (index == 1) {
+    } else if (index == 1 && !F.pcm) {
         gst.object_set(B.sink, "pcm-multi-ch", 1, NULL);
     }
     GstClockTime pts = ((struct buffer_head *)info->data)->pts;
@@ -605,8 +623,8 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
         note_lead((int64_t)pts - (int64_t)(gst.clock_get_time(clock) - gst.get_base_time(B.sink)));
         gst.unref(clock);
     }
-    if (index == 0 || earc_mixing(B.control_fd) != 1)
-        return PAD_PROBE_OK;
+    if (F.pcm || index == 0 || earc_mixing(B.control_fd) != 1)
+        return PAD_PROBE_OK; /* PCM is sound in the mix too: only a bitstream is silenced there */
     void *buffer = gst.make_writable(info->data);
     info->data = buffer;
     gst.buffer_memset(buffer, 0, 0, gst.buffer_get_size(buffer));
@@ -615,13 +633,21 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
 
 static int create_pipeline(void) {
     char desc[1024];
-    snprintf(desc, sizeof desc,
-             "appsrc name=source format=time max-bytes=%u caps=\"audio/x-raw,format=S16LE,acmod=(uint)0,"
-             "es=(boolean)true,codec-str=(string)mat,clock-x4=(boolean)true,data-rate=(int)%u,"
-             "data-channels=(int)%u,data-bps=(int)16,layout=interleaved,rate=%u,channels=%u,"
-             "channel-mask=(bitmask)0xc3f\" ! audiosink name=sink mixer=true index=%d lipsync=true "
-             "pcm-multi-ch=true",
-             LIMIT, RATE, CHANNELS, RATE, CHANNELS, MIXER_PORT);
+    if (F.pcm)
+        snprintf(desc, sizeof desc,
+                 "appsrc name=source format=time max-bytes=%u caps=\"audio/x-raw,format=S32LE,"
+                 "layout=interleaved,rate=%u,channels=%u,channel-mask=(bitmask)0x%x\" ! audiosink "
+                 "name=sink mixer=true index=%d lipsync=true pcm-bypass=true",
+                 LIMIT, F.rate, F.channels, F.channels == 8 ? 0xc3fu : F.channels == 6 ? 0x3fu : 0x3u,
+                 MIXER_PORT);
+    else
+        snprintf(desc, sizeof desc,
+                 "appsrc name=source format=time max-bytes=%u caps=\"audio/x-raw,format=S16LE,acmod=(uint)0,"
+                 "es=(boolean)true,codec-str=(string)mat,clock-x4=(boolean)true,data-rate=(int)%u,"
+                 "data-channels=(int)%u,data-bps=(int)16,layout=interleaved,rate=%u,channels=%u,"
+                 "channel-mask=(bitmask)0xc3f\" ! audiosink name=sink mixer=true index=%d lipsync=true "
+                 "pcm-multi-ch=true",
+                 LIMIT, RATE, CHANNELS, RATE, CHANNELS, MIXER_PORT);
     void *err = NULL;
     B.pipeline = gst.parse_launch(desc, &err);
     if (!B.pipeline) {
@@ -649,7 +675,7 @@ static int create_pipeline(void) {
     }
     B.target = STATE_PAUSED;
     gst.set_state(B.pipeline, STATE_PAUSED);
-    LOG("audio pipeline made (%u Hz, %u channels, MAT carrier)", RATE, CHANNELS);
+    LOG("audio pipeline made (%u Hz, %u channels, %s)", F.rate, F.channels, F.pcm ? "PCM S32LE" : "MAT carrier");
     return 1;
 }
 
@@ -733,7 +759,7 @@ void nj_bypass_tick(void) {
     }
     if (B.stale_base_valid && base == B.stale_base)
         return;
-    if (earc_mixing(B.control_fd) == 1)
+    if (!F.pcm && earc_mixing(B.control_fd) == 1)
         return; /* not yet switched to the bitstream: on_buffer's connect has not taken effect */
     void *clock = gst.get_clock(B.starfish);
     if (!clock)

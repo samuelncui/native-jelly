@@ -951,6 +951,10 @@ pub(crate) unsafe fn construct(
         crate::route::restore_truehd_passthrough(truehd);
         nj_base::eventlog::log(&format!("dev: passthrough override dts={dts:?} truehd={truehd:?} (not saved)"));
     }
+    if crate::dev::lpcm_bypass_trigger() {
+        nj_platform::devcaps::set_lpcm_bypass(true);
+        nj_base::eventlog::log("dev: LPCM through the audio bypass as multichannel PCM (not saved)");
+    }
     crate::route::restore_episode_navigation(session.episode_navigation());
     // The subtitle tone rides the same file and the same moment: a preference, restored once.
     crate::player::restore_subtitle_tone(session.subtitle_tone());
