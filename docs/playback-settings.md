@@ -61,7 +61,7 @@ reading counts as no:
 | Dolby TrueHD | GStreamer passthrough (eARC receiver¹, Digital Sound Output on Pass Through, the receiver names `TrueHD`); System passthrough (webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `TrueHD` named); Convert to AC-3 (under WOW Orchestra², Convert to E-AC-3) |
 | DTS | GStreamer passthrough (eARC receiver¹, Pass Through, `DTS` named); System passthrough (an `external_arc` output on Pass Through, `DTS` named); Decode on TV (unless the registry, read, holds no DTS decoder); Server transcode |
 | DTS-HD | as DTS, GStreamer passthrough needing `DTSHD_MA` named; System passthrough sends the core |
-| LPCM | LPCM via GStreamer (eARC receiver¹, a track of 2, 6 or 8 channels the receiver's PCM entry takes); Stereo LPCM (a mono or stereo track on the TV's speakers, WOW Orchestra² included); Convert to AC-3 (under WOW Orchestra², Convert to E-AC-3) |
+| LPCM | LPCM via GStreamer (eARC receiver¹, a track of 2, 6 or 8 channels the receiver's PCM entry takes; on the TV's speakers, WOW Orchestra² included, a stereo track when the start-up check passed); Stereo LPCM (on the TV's speakers, a mono track, or a stereo one without the GStreamer routes); Convert to AC-3 (under WOW Orchestra², Convert to E-AC-3) |
 
 ¹ The output is the `external_arc` family (WOW Orchestra's `tv_speaker_external_arc` is not),
 `getARCState` says `eARC`, and the start-up check passed. The sample rate is not read before the
@@ -72,6 +72,13 @@ sends the soundbar its own mix, re-encoded as Dolby MAT. Measured on a G6 with a
 AC-3 5.1 kept every channel's level there; LPCM via GStreamer reached the mix 16–19 dB down with
 the centre nearly gone, and GStreamer passthrough was silent. E-AC-3 is the owner's choice of
 format for it, at a higher rate than AC-3 allows.
+
+**On the TV's speakers and under WOW Orchestra a stereo LPCM track goes through the sink as it is**
+(LPCM via GStreamer, `pcm-multi-ch`): the TV's mix takes any rate there, each renderer converting
+its input to the mixer's rate, and on an LG G6 32 to 192 kHz played on both. The TV's own stereo
+PCM input below takes fewer rates (32, 44.1 and 48 kHz played on the G6; 88.2 and 96 kHz were
+silent although the Load was accepted), so it stays the fallback: a mono track, and a set whose
+GStreamer routes are missing.
 
 **Stereo LPCM** gives the TV a mono or stereo LPCM track as PCM in its standard input (2 channels,
 S16, 48 kHz: the `PCM` declaration with `pcmInfo`, as the DTS system route uses): 24-bit samples
