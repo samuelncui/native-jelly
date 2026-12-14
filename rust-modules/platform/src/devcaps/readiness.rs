@@ -41,9 +41,13 @@ impl Readiness {
 }
 
 static READINESS: OnceLock<Readiness> = OnceLock::new();
+/// The player's question to GStreamer (`nj_bypass_facts`): devcaps may not name the video sink.
+static FACTS: OnceLock<fn() -> u32> = OnceLock::new();
 
 /// Run the check on a thread of its own, so the App's start does not wait for GStreamer to load.
-pub fn start() {
+/// `facts` asks this set's GStreamer (`player::bypass::gst_facts`).
+pub fn start(facts: fn() -> u32) {
+    let _ = FACTS.set(facts);
     let _ = std::thread::Builder::new().name("nj-readiness".into()).spawn(|| {
         get();
     });
@@ -56,7 +60,8 @@ pub fn get() -> Readiness {
 }
 
 fn check() -> Readiness {
-    let facts = crate::tv::sink::installed().audio_bypass_facts();
+    // Never started (a host test, a controlled boot): no GStreamer to ask.
+    let facts = FACTS.get().map_or(0, |ask| ask());
     let defines = |lib: &str, names: &[&str]| {
         read_lib(lib).is_some_and(|elf| names.iter().all(|n| lookup(&elf, n) == Some(Sym::Defined)))
     };
