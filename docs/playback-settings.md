@@ -104,7 +104,7 @@ bypass it stays in pass-through (`2,6,0,0,0` after TrueHD, `2,1,8,0,0` after DTS
 shows no signal until the next playback sets it; the E-AC-3 and AAC playbacks after one played
 normally. Picture and sound share one clock, base time and latency (both pipelines answered 475 ms):
 buffers reach Starfish's video sink about 40 ms ahead of their running time and LG's audiosink,
-which holds about 250 ms itself, about 225 ms after it, up to about 430 ms right after a seek, both
+which holds about 250 ms itself, about 225 ms after it, up to about 460 ms right after a seek, both
 before the 475 ms at which they are rendered. The event log's `bypass: sync:` lines carry the
 audio side and both latencies; the picture was not measured against the sound in the room, as the
 test set's screen stays off.
@@ -114,7 +114,7 @@ automatic fallback: on a set or receiver that cannot take it the title plays wit
 event log's `bypass:` lines say how far it got (the sink's pass-through properties, the eARC output
 type, the converter device and the audio service's answers are logged once), and the owner sets
 the default back. One build serves every version: the exported hooks only forward when no bypass
-runs, `module_appsrc_push_event` (which LG's libaabase defines on webOS 22 to 26) by a branch that
+runs, `module_appsrc_push_event` (which LG's libaabase defines on webOS 22, 23, 24 and 26 in the firmware symbol records) by a branch that
 leaves the caller's registers and stack as they were, since its signature is known only from webOS
 25/26. Tested on an LG G6 (webOS 26, release 11.2.0) with an LG soundbar on eARC: TrueHD
 Atmos showed as Dolby Atmos, DTS-HD MA and a DTS core alone as DTS and DTS:X as DTS:X, each heard by
