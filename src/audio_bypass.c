@@ -140,6 +140,7 @@ static struct {
     void (*object_set)(void *, const char *, ...);
     void (*object_get)(void *, const char *, ...);
     void (*signal_emit_by_name)(void *, const char *, ...);
+    GstClockTime (*clock_get_time)(void *);
 } gst;
 
 static void *resolve(void *const *libs, int n, const char *name) {
@@ -215,6 +216,7 @@ static int load_gst(void) {
     R(object_set, "g_object_set");
     R(object_get, "g_object_get");
     R(signal_emit_by_name, "g_signal_emit_by_name");
+    R(clock_get_time, "gst_clock_get_time");
 #undef R
     if (missing)
         return 0;
@@ -378,6 +380,8 @@ static struct {
     unsigned stale_seqnum;
     int stale_seqnum_valid;
     unsigned buffers; /* reached the sink (streaming thread only) */
+    int64_t ahead_min, ahead_max; /* this window's buffer lead over the clock (streaming thread) */
+    unsigned ahead_count;
     unsigned preexisting[64];
     int npre;
     int control_fd, ipc_fd;
@@ -470,6 +474,30 @@ int nj_bypass_attach(void) {
     return 1;
 }
 
+/* A/V sync evidence: how far ahead of its running time on Starfish's clock each buffer reaches the
+ * sink (negative: late, so it cannot sound with its picture). Logged as the window's least and most
+ * every 10 s of carrier (312 chunks of 32 ms). */
+#define LEAD_WINDOW 312
+static void note_lead(void *buffer) {
+    GstClockTime pts = ((struct buffer_head *)buffer)->pts;
+    if (B.target != STATE_PLAYING || pts == CLOCK_TIME_NONE)
+        return; /* paused or past a flush, the base time is the old one */
+    void *clock = gst.get_clock(B.sink);
+    if (!clock)
+        return;
+    int64_t lead = (int64_t)pts - (int64_t)(gst.clock_get_time(clock) - gst.get_base_time(B.sink));
+    gst.unref(clock);
+    if (B.ahead_count == 0 || lead < B.ahead_min)
+        B.ahead_min = lead;
+    if (B.ahead_count == 0 || lead > B.ahead_max)
+        B.ahead_max = lead;
+    if (++B.ahead_count < LEAD_WINDOW)
+        return;
+    LOG("sync: buffers reach the sink %lld to %lld ms ahead of their time", (long long)(B.ahead_min / 1000000),
+        (long long)(B.ahead_max / 1000000));
+    B.ahead_count = 0;
+}
+
 static int on_buffer(void *pad, struct probe_info *info, void *user) {
     (void)pad;
     (void)user;
@@ -495,6 +523,7 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
     } else if (index == 1) {
         gst.object_set(B.sink, "pcm-multi-ch", 1, NULL);
     }
+    note_lead(info->data);
     if (index == 0 || earc_mixing(B.control_fd) != 1)
         return PAD_PROBE_OK;
     void *buffer = gst.make_writable(info->data);
@@ -531,6 +560,7 @@ static int create_pipeline(void) {
     if (B.npre < 0)
         B.npre = 0;
     B.buffers = 0;
+    B.ahead_count = 0;
     void *pad = gst.get_static_pad(B.sink, "sink");
     if (pad) {
         gst.pad_add_probe(pad, PAD_PROBE_TYPE_BUFFER, on_buffer, NULL, NULL);
