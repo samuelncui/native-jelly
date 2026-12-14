@@ -328,7 +328,7 @@ void *gst_pipeline_new(const char *name) {
 #define ACMOD_7_1 3
 
 static struct {
-    int (*push)(void *, void *);
+    int (*push)(void *, void *, void *, void *);
     int (*get_bool)(void *, const char *, int);
     void (*set_bool)(void *, const char *, int);
     int (*get_int)(void *, const char *, int);
@@ -354,7 +354,10 @@ static void ev_resolve(void) {
 #undef E
 }
 
-int module_appsrc_push_event(void *source, void *event) {
+/* Exported on every firmware, and its signature is known only from webOS 25/26 (Kodi's
+ * xbmc/xbmc#30556: source and event). Four word-sized arguments are taken and forwarded, so the ARM
+ * EABI argument registers r0-r3 reach the real function unchanged whatever it takes in them. */
+int module_appsrc_push_event(void *source, void *event, void *arg2, void *arg3) {
     ev_caller = __builtin_return_address(0);
     pthread_once(&ev_once, ev_resolve);
     if (!ev.push)
@@ -365,7 +368,7 @@ int module_appsrc_push_event(void *source, void *event) {
         if (ev.get_int(event, "channels", 0) == 8)
             ev.set_int(event, "acmod", ACMOD_7_1);
     }
-    return ev.push(source, event);
+    return ev.push(source, event, arg2, arg3);
 }
 
 /* ---- the bypass ---- */
