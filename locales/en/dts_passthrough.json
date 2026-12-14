@@ -4,7 +4,7 @@
     "description": "Playback preference title: send DTS audio unchanged to an external receiver."
   },
   "settings.playback.dts_passthrough.copy": {
-    "value": "Send DTS soundtracks unchanged to an AV receiver or soundbar, which decodes them. On HDMI eARC/ARC, DTS-HD MA travels inside the TV's Dolby Digital Plus pass-through; DTS:X and high-bitrate DTS-HD MA also need HBR support, which the Atmos, TrueHD and DTS:X setting below can add on a rooted TV. Otherwise, and on optical, DTS plays as its 5.1 core. Leave it off if your receiver does not decode DTS. Used only while the TV's sound goes to that output; set Digital Sound Output to Pass Through.",
+    "value": "Send DTS soundtracks unchanged to an AV receiver or soundbar, which decodes them. On webOS 25 and 26 over HDMI eARC, DTS-HD MA and DTS:X go out at full rate. On other TVs over HDMI eARC/ARC, DTS-HD MA travels inside the TV's Dolby Digital Plus pass-through; DTS:X and high-bitrate DTS-HD MA also need HBR support, which the Atmos, TrueHD and DTS:X setting below can add on a rooted TV. Otherwise, and on optical, DTS plays as its 5.1 core. Leave it off if your receiver does not decode DTS. Used only while the TV's sound goes to that output; set Digital Sound Output to Pass Through.",
     "description": "Playback preference explanation."
   },
   "settings.playback.truehd_passthrough": {
@@ -12,7 +12,7 @@
     "description": "Playback preference title: send Dolby TrueHD and Atmos audio unchanged to an external receiver."
   },
   "settings.playback.truehd_passthrough.copy": {
-    "value": "Send Dolby TrueHD and Atmos soundtracks unchanged to an AV receiver or soundbar, which decodes them. This needs HBR support, which the Atmos, TrueHD and DTS:X setting below can add on a rooted TV; without it, or with this off, TrueHD is converted to Dolby Digital on the TV. Used only while the TV's sound goes to that output; set Digital Sound Output to Pass Through.",
+    "value": "Send Dolby TrueHD and Atmos soundtracks unchanged to an AV receiver or soundbar, which decodes them. On webOS 25 and 26 it goes out over HDMI eARC without HBR support. On other TVs it needs HBR support, which the Atmos, TrueHD and DTS:X setting below can add on a rooted TV; without it, or with this off, TrueHD is converted to Dolby Digital on the TV. Used only while the TV's sound goes to that output; set Digital Sound Output to Pass Through.",
     "description": "Playback preference explanation for the TrueHD setting."
   },
   "settings.playback.hbr_support": {

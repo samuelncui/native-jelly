@@ -889,7 +889,8 @@ pkg/nativejelly-storage: LICENSE $(STORAGE_INPUTS) rust-modules/Cargo.toml rust-
 # libplayerAPIs' libpf callback thunk reaches callbackFunctionHook through a preemptible JUMP_SLOT.
 # Export exactly our C interposer from the executable's .dynsym so that relocation binds here; the
 # interposer resolves the firmware implementation with RTLD_NEXT before every Load. Do not widen
-# this to -E/--export-dynamic: no other executable-private symbol is part of the native ABI.
+# this to -E/--export-dynamic: only the interposers exported by name below are part of the native
+# ABI.
 SMP_CALLBACK_HOOK = _ZN17StarfishMediaAPIs20callbackFunctionHookEixPKc
 SMP_INTERPOSER_LDFLAG = -Wl,--export-dynamic-symbol=$(SMP_CALLBACK_HOOK)
 # src/es_swap.c exports ioctl so libkadaptor's ES-renderer writes reach
@@ -922,8 +923,9 @@ ACCESS_INTERPOSER_LDFLAG = -Wl,--export-dynamic-symbol=access
 # interposers). Nothing here uses
 # `#[used]`/`link_section`/`__attribute__((constructor))`. If a future feature needs a symbol that
 # only `dlsym(RTLD_DEFAULT, ...)` reaches inside this binary, it must be exported or KEEP()ed
-# explicitly. `ci/check-elf.sh` only asserts that the Starfish interposer is exported (and that
-# Load-with-context is not a loader dependency); it does not assert that nothing else is defined.
+# explicitly. `ci/check-elf.sh` asserts that the Starfish, ioctl, access and audio bypass interposers
+# are exported (and that Load-with-context is not a loader dependency); it does not assert that
+# nothing else is defined.
 GC_SECTIONS_LDFLAG = -Wl,--gc-sections
 pkg/nativejelly: $(OBJS) $(RUST_LIB) $(FFMPEG_STAGED) $(LIBASS_STAGED) $(SENTRY_NATIVE_STAMP) Makefile ci/arm-cc.py ci/check-link-evidence.py
 	$(CC) $(CFLAGS) -Wl,--build-id=sha1 $(GC_SECTIONS_LDFLAG) $(SMP_INTERPOSER_LDFLAG) $(ACCESS_INTERPOSER_LDFLAG) \

@@ -18,18 +18,22 @@ TV's ordinary audio path is used.
 
 **What reaches the receiver**
 
-| Soundtrack | Without HBR | With HBR (rooted TV, see below) |
-|---|---|---|
-| DTS | DTS 5.1 core | DTS |
-| DTS-HD MA | full DTS-HD MA up to about 6 Mb/s on webOS 6 over HDMI; otherwise its DTS 5.1 core | full rate |
-| DTS:X | its DTS-HD MA or DTS core layers, as above | DTS:X |
-| Dolby TrueHD / Atmos | converted to Dolby Digital on the TV | TrueHD and Atmos |
+| Soundtrack | webOS 25 and 26 over HDMI eARC | Other TVs without HBR | With HBR (rooted TV, see below) |
+|---|---|---|---|
+| DTS | DTS | DTS 5.1 core | DTS |
+| DTS-HD MA | full rate | full DTS-HD MA up to about 6 Mb/s on webOS 6 over HDMI; otherwise its DTS 5.1 core | full rate |
+| DTS:X | DTS:X | its DTS-HD MA or DTS core layers, as above | DTS:X |
+| Dolby TrueHD / Atmos | TrueHD and Atmos | converted to Dolby Digital on the TV | TrueHD and Atmos |
+
+On webOS 25 and 26 the app plays these through the TV's own audio output in a pipeline of its
+own, with no root and no HBR ("The audio bypass" in `docs/playback-settings.md`); on optical they
+take the other TVs' column.
 
 A TV that had the earlier single *Lossless audio to receiver* setting on starts with both turned on.
 
-**HBR on rooted TVs.** Full-rate DTS-HD MA, DTS:X and TrueHD/Atmos need the TV's HDMI eARC link in
-its 8-channel high-bitrate mode, which LG does not open to apps. On a rooted TV the `earc_route`
-kernel module from [dts_restore_plus](https://github.com/josippapez/dts_restore_plus) can. Native
+**HBR on rooted TVs.** Elsewhere, full-rate DTS-HD MA, DTS:X and TrueHD/Atmos need the TV's HDMI
+eARC link in its 8-channel high-bitrate mode, which LG does not open to an app's playback. On a
+rooted TV the `earc_route` kernel module from [dts_restore_plus](https://github.com/josippapez/dts_restore_plus) can. Native
 Jelly does not install kernel modules itself: it uses HBR automatically whenever a package on the TV
 provides the module's `/dev/earc_route` lease node in Native Jelly's sandbox, and behaves exactly as
 without HBR when none does.
