@@ -13,7 +13,7 @@
 //! pacing, pause and seek drive the sound as they drive the picture.
 //!
 //! Main thread: [`arm`] before the Load (the demuxer then packs for the bypass), [`tick`] every pump
-//! frame (attaches once the Load has returned and the media id is known, then follows Starfish's
+//! frame (attaches once the Load has returned and made its pipeline, then follows Starfish's
 //! pipeline), [`flush`] on an in-place seek, [`stop`] at teardown. The stream is registered with the
 //! audio service from GStreamer's streaming thread right before its first buffer reaches the sink
 //! ([`nj_bypass_connect`], as LG's own player does it) and unregistered after [`stop`]. A bypass that
@@ -30,12 +30,23 @@ use nj_base::task::MainThread;
 
 use super::{log, sink};
 
-/// The stream being played, from [`arm`]; the media id is the Starfish Load's, read at attach.
+/// The stream being played, from [`arm`]. `pipeline_id` is its own id with the audio service, not
+/// the Starfish Load's media id: registered under the media id, the stream was gone from the audio
+/// service again during playback (`UMI/getStatus` listed no pipeline 12 s in, and the soundbar got
+/// silence; an LG G6, webOS 26, 2026-12-14), as the media framework manages that id itself.
 #[derive(Clone)]
 struct Stream {
     truehd: bool,
     atmos: bool,
-    media_id: String,
+    pipeline_id: String,
+}
+
+/// A pipeline id of the bypass's own for one playback: 31 hex digits, unique in this process.
+fn own_pipeline_id() -> String {
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let mixed = nanos ^ (u128::from(std::process::id()) << 96) ^ (u128::from(SEQ.fetch_add(1, Ordering::Relaxed)) << 80);
+    format!("{:031x}", mixed & ((1u128 << 124) - 1))
 }
 
 static STREAM: Mutex<Option<Stream>> = Mutex::new(None);
@@ -47,8 +58,32 @@ static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
 /// Pictures to wait for the bypass pipeline to play before giving up on it (about 3 s at 24 fps).
 const STALL_FRAMES: i32 = 75;
 
-/// May this playback use the bypass? Not after it failed to play in this app run.
+/// The webOS majors the parts the bypass cannot detect were seen working on: the converter set-up
+/// through `/dev/lg/audio_uimc` (a private ioctl layout) and the audio service's UMI sequence.
+/// 11 is webOS 26 (an LG G6, release 11.2.0, this app); 10 is webOS 25 (an LG C5, Kodi's
+/// xbmc/xbmc#30556). Elsewhere the routes before it stay, as for the DD+ carrier's measured
+/// firmware.
+const MEASURED_MAJORS: [u32; 2] = [10, 11];
+
+fn firmware_measured(major: u32) -> bool {
+    MEASURED_MAJORS.contains(&major)
+}
+
+/// May this playback use the bypass? On a measured firmware whose audiosink has the pass-through
+/// mode and whose devices are reachable, and not after it failed to play in this app run.
+/// `/tmp/nativejelly-bypass` (a debug build) overrides the firmware check: `off` never, `on` also
+/// on an unmeasured firmware, to try one.
 pub(crate) fn available(mt: &MainThread) -> bool {
+    let major = nj_platform::tv::device::info().major;
+    let allowed = match nj_base::devtrig::read("bypass").as_deref().map(str::trim) {
+        Some("off") => false,
+        Some("on") => true,
+        _ => firmware_measured(major),
+    };
+    if !allowed {
+        log(&format!("bypass: not on this set (webOS major {major}); the earlier routes"));
+        return false;
+    }
     // SAFETY: a memoized capability read on the main thread.
     !UNAVAILABLE.load(Ordering::Acquire) && unsafe { sink().audio_bypass_supported(mt) }
 }
@@ -59,7 +94,7 @@ pub(crate) fn arm(truehd: bool, atmos: bool) {
     super::es_carrier::set_bypass(truehd);
     PIPELINES_BEFORE.store(sink().audio_bypass_pipelines(), Ordering::Release);
     ATTACHED.store(false, Ordering::Release);
-    *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stream { truehd, atmos, media_id: String::new() });
+    *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stream { truehd, atmos, pipeline_id: own_pipeline_id() });
     log(&format!(
         "bypass: armed for {}{} (8 channels, 192 kHz, Load without audio)",
         if truehd { "TrueHD as MAT" } else { "DTS-HD as type IV" },
@@ -81,15 +116,9 @@ pub(crate) fn tick(mt: &MainThread, loaded: bool) {
         if !loaded || sink().audio_bypass_pipelines() == PIPELINES_BEFORE.load(Ordering::Acquire) {
             return;
         }
-        let Some(id) = super::SHARED.media_id.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-            return;
-        };
         // SAFETY: main thread, after this playback's Load returned and made the newest pipeline.
         if unsafe { sink().audio_bypass_attach(mt) } == 0 {
             return;
-        }
-        if let Some(stream) = STREAM.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            stream.media_id = id.to_string_lossy().into_owned();
         }
         ATTACHED.store(true, Ordering::Release);
     }
@@ -158,7 +187,7 @@ pub(crate) fn stop(mt: &MainThread) {
     let connected = unsafe { sink().audio_bypass_close(mt) };
     log(&format!("bypass: stopped (the sink took a buffer: {connected})"));
     let Some(stream) = stream.filter(|_| connected) else { return };
-    let pipeline = umi_pipeline(&stream.media_id);
+    let pipeline = umi_pipeline(&stream.pipeline_id);
     let disconnect = format!("{{{pipeline},{UMI_MIXER}}}");
     let unregister = format!("{{{pipeline},{UMI_ATTRIBUTE}}}");
     let spawned = nj_base::task::spawn_small("bypass unregister", move || {
@@ -174,15 +203,15 @@ const UMI_MIXER: &str = r#""source":"AMIXER","sourcePort":4,"sink":"MAIN""#;
 const UMI_ATTRIBUTE: &str =
     r#""pipelineAttribute":{"sourceType":"MEDIA","sourceAttribute":"MEDIA","playFormatType":"media"}"#;
 
-fn umi_pipeline(media_id: &str) -> String {
-    format!(r#""pipelineId":"{media_id}","streamType":"umimedia""#)
+fn umi_pipeline(pipeline_id: &str) -> String {
+    format!(r#""pipelineId":"{pipeline_id}","streamType":"umimedia""#)
 }
 
 /// The three calls LG's player makes when its pipeline's sound starts, for [`Stream`]: register the
 /// pipeline, report the input (TrueHD as `truehd`; DTS-HD as `pcm`, which Kodi reports and which the
 /// G6 passes as DTS-HD MA and DTS:X; 8 channels; Atmos), connect mixer port 4 to the main output.
 fn connect_calls(stream: &Stream) -> [(&'static str, String); 3] {
-    let pipeline = umi_pipeline(&stream.media_id);
+    let pipeline = umi_pipeline(&stream.pipeline_id);
     let codec = if stream.truehd { "truehd" } else { "pcm" };
     let immersive = if stream.truehd && stream.atmos { "atmos" } else { "none" };
     [
@@ -200,7 +229,7 @@ fn connect_calls(stream: &Stream) -> [(&'static str, String); 3] {
 fn log_answers(methods: &[&str], answers: &[Result<String, String>]) {
     for (method, answer) in methods.iter().zip(answers) {
         match answer {
-            Ok(_) => log(&format!("bypass: {method} accepted")),
+            Ok(reply) => log(&format!("bypass: {method} accepted: {}", reply.chars().take(300).collect::<String>())),
             Err(why) => log(&format!("bypass: {method} refused: {why}")),
         }
     }
@@ -229,8 +258,17 @@ mod tests {
     use super::{connect_calls, Stream};
 
     #[test]
-    fn the_connect_calls_are_lg_players_with_this_loads_media_id() {
-        let stream = Stream { truehd: true, atmos: true, media_id: "_abc".into() };
+    fn the_bypass_runs_only_on_the_firmware_it_was_seen_working_on() {
+        assert!(super::firmware_measured(11), "webOS 26: LG G6, this app");
+        assert!(super::firmware_measured(10), "webOS 25: LG C5, Kodi");
+        for major in [0, 3, 4, 5, 6, 7, 8, 9, 12] {
+            assert!(!super::firmware_measured(major), "webOS major {major}: not measured");
+        }
+    }
+
+    #[test]
+    fn the_connect_calls_carry_the_streams_own_pipeline_id() {
+        let stream = Stream { truehd: true, atmos: true, pipeline_id: "_abc".into() };
         let calls = connect_calls(&stream);
         let methods: Vec<&str> = calls.iter().map(|(m, _)| *m).collect();
         assert_eq!(methods, ["UMI/register", "tv/setQualityAttribute", "UMI/connect"]);
@@ -248,8 +286,15 @@ mod tests {
     }
 
     #[test]
+    fn each_playback_gets_its_own_pipeline_id() {
+        let (a, b) = (super::own_pipeline_id(), super::own_pipeline_id());
+        assert_ne!(a, b);
+        assert!(a.len() == 31 && a.chars().all(|c| c.is_ascii_hexdigit()), "{a}");
+    }
+
+    #[test]
     fn dts_hd_is_reported_as_kodi_reports_it_and_never_as_atmos() {
-        let stream = Stream { truehd: false, atmos: true, media_id: "_x".into() };
+        let stream = Stream { truehd: false, atmos: true, pipeline_id: "_x".into() };
         let quality: serde_json::Value = serde_json::from_str(&connect_calls(&stream)[1].1).unwrap();
         assert_eq!((quality["categoryInfo"]["codec"].as_str(), quality["categoryInfo"]["immersive"].as_str()), (Some("pcm"), Some("none")));
     }

@@ -46,7 +46,7 @@ Four routes, chosen per title, best first:
 
 | Route | Carries | Needs |
 |---|---|---|
-| Audio bypass | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | webOS 25/26: LG's audiosink with its pass-through mode, no root |
+| Audio bypass | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | webOS 25 or 26 and LG's audiosink with its pass-through mode, no root |
 | DD+ carrier, HBR | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | webOS 6, and `/dev/earc_route` from the HBR install (this page's row, or the companion app) on a rooted TV |
 | DD+ carrier, 192 kHz | DTS-HD MA up to ~6 Mb/s per frame (larger frames send their core) | webOS 6, and a receiver LG passes Dolby Digital Plus through to |
 | PCM core | the DTS 5.1 core | any receiver on ARC/eARC or optical |
@@ -75,8 +75,12 @@ the stream with the audio service as LG's own player does (`UMI/register`,
 is disconnected and unregistered at the end. The executable also exports `module_appsrc_push_event`,
 LG's audiosink format event, and rewrites it while a bypass runs as Kodi does. Unlike Kodi, the app
 writes no ALSA control: the eARC output type (`Sndout EARC Outputtype`) is only read. It is chosen
-when the sink has its pass-through properties (`pcm-bypass`, `pcm-multi-ch`) and the eARC output
-type, the converter device and `/proc/aaudio/instances` can be read. A bypass that has not played by
+only on the webOS versions it was seen working on, 26 (an LG G6, this app) and 25 (an LG C5, Kodi),
+because the converter's ioctl layout and the audio service's behaviour cannot be detected, and
+there only when the sink has its pass-through properties (`pcm-bypass`, `pcm-multi-ch`) and the eARC
+output type, the converter device and `/proc/aaudio/instances` can be read. One build serves every
+version: the exported hooks only forward when no bypass runs. `/tmp/nativejelly-bypass=off` turns
+it off and `=on` also tries it on another version (a debug build). A bypass that has not played by
 the 75th picture is switched off for the app run and the title reloads at the same position on the
 next route. Tested on an LG G6 (webOS 26, release 11.2.0) with an LG soundbar on eARC.
 
