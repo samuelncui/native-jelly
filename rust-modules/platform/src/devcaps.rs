@@ -185,7 +185,7 @@ pub fn unavailable(row: AudioRow, route: AudioRoute, webos6: bool, ready: &readi
 pub struct AutoFacts {
     /// Where the set sends its sound (`sound_output::latest`).
     pub output: sound_output::SoundOutput,
-    /// Its link to the receiver: Digital Sound Output, eARC, the receiver's formats.
+    /// Its link to the receiver: Digital Sound Output, eARC, the receiver's descriptors.
     pub link: sound_output::Link,
     /// The App start-up check.
     pub ready: readiness::Readiness,
@@ -193,35 +193,127 @@ pub struct AutoFacts {
     pub truehd_system: bool,
     /// The track's channels, 0 when unknown.
     pub channels: u32,
+    /// The track's sample rate in Hz, 0 when unknown.
+    pub rate: u32,
 }
 
-/// The route Automatic takes for `row`: the first of the row's routes, in its order of preference
-/// (docs/playback-settings.md), whose conditions all hold, else the server's transcode.
-///
-/// The two GStreamer routes need an eARC receiver: the output is the `external_arc` family (WOW
-/// Orchestra's `tv_speaker_external_arc` is not), the link runs as eARC and the start-up check
-/// passed. The pass-throughs need Digital Sound Output on Pass Through and the receiver's formats
-/// to name the format. Nothing here is probed, so an unknown reading counts as no.
-pub fn resolve_auto(row: AudioRow, f: &AutoFacts) -> AudioRoute {
-    let arc = f.output.label().starts_with("external_arc");
-    let gst = arc && f.link.earc == Some(true) && f.ready.gst_routes();
-    let passthrough = f.link.digital_passthrough == Some(true);
-    let hdmi_receiver = arc && passthrough;
-    let decoder = !f.ready.gst || f.ready.dts_decoder;
-    match row {
-        AudioRow::Truehd if gst && passthrough && f.link.has("TrueHD") => AudioRoute::GstPassthrough,
-        AudioRow::Truehd if f.truehd_system && hdmi_receiver && f.link.has("TrueHD") => AudioRoute::SystemPassthrough,
-        AudioRow::Truehd => AudioRoute::ConvertAc3,
-        AudioRow::Dts if gst && passthrough && f.link.has("DTS") => AudioRoute::GstPassthrough,
-        AudioRow::Dtshd if gst && passthrough && f.link.has("DTSHD_MA") => AudioRoute::GstPassthrough,
-        // The DTS core as IEC 61937 bursts: an HDMI receiver that names DTS (optical states no
-        // formats, so Automatic never picks it there; the owner can).
-        AudioRow::Dts | AudioRow::Dtshd if hdmi_receiver && f.link.has("DTS") => AudioRoute::SystemPassthrough,
-        AudioRow::Dts | AudioRow::Dtshd if decoder => AudioRoute::DecodeOnTv,
-        AudioRow::Dts | AudioRow::Dtshd => AudioRoute::ServerTranscode,
-        AudioRow::Lpcm if gst && matches!(f.channels, 2 | 6 | 8) && f.link.takes_pcm(f.channels, 0) => AudioRoute::GstLpcm,
-        AudioRow::Lpcm => AudioRoute::ConvertAc3,
+/// The source rates a bitstream goes to a receiver at: the ones the App's IEC 61937 packing is
+/// verified at on the set (docs/playback-settings.md). Others take the next route.
+pub const PASSTHROUGH_RATES: [u32; 2] = [48_000, 96_000];
+
+/// The rates more than two channels go out at over eARC, the bitstream's 8-channel 192 kHz carrier
+/// included: an LG G6 plays multichannel PCM at 32 kHz and the 44.1 kHz family silent there.
+pub const EARC_MULTICHANNEL_RATES: [u32; 3] = [48_000, 96_000, 192_000];
+
+/// The rates the AC-3 encoder takes.
+const AC3_RATES: [u32; 3] = [32_000, 44_100, 48_000];
+
+/// A receiver with no PCM descriptor takes this much (CTA-861: every HDMI sink must): stereo at
+/// 32, 44.1 and 48 kHz, as rate bits.
+const BASIC_PCM: (u8, u8) = (2, 0b111);
+
+/// `value` fitted to `set`: itself when in it, else the next higher entry, else the highest.
+/// `None` for an empty set.
+pub fn fit(value: u32, set: &[u32]) -> Option<u32> {
+    if set.contains(&value) {
+        return Some(value);
     }
+    set.iter().copied().filter(|v| *v > value).min().or_else(|| set.iter().copied().max())
+}
+
+/// Which receiver descriptors a row's bitstream is.
+fn row_codec(row: AudioRow) -> &'static str {
+    match row {
+        AudioRow::Truehd => "truehd",
+        AudioRow::Dts => "dts",
+        AudioRow::Dtshd => "dtshd_ma",
+        AudioRow::Lpcm => "pcm",
+    }
+}
+
+/// The routes that can carry `row`'s track now, each with the channels it delivers, in the fixed
+/// order of preference (docs/playback-settings.md): the bitstream as it is, PCM via GStreamer, the
+/// track's own lossy core, conversion to AC-3, the server's transcode. Nothing here is probed, so an
+/// unknown reading counts as no.
+pub fn candidates(row: AudioRow, f: &AutoFacts) -> Vec<(AudioRoute, u32)> {
+    let (src, rate) = (f.channels, f.rate);
+    let receiver = f.output.label().starts_with("external_arc");
+    // WOW Orchestra (`tv_speaker_external_arc`) mixes on the set as its speakers do.
+    let mixed = f.output.label().starts_with("tv_speaker");
+    let passthrough = f.link.digital_passthrough == Some(true);
+    let hdmi_receiver = receiver && passthrough;
+    let declared = |names: &[&str]| names.iter().any(|n| f.link.channels(n) > 0);
+    let names = sound_output::sad_names(row_codec(row));
+    let mut out = Vec::new();
+
+    // The bitstream to the receiver over GStreamer: eARC on Pass Through, at a rate the packing is
+    // verified at and the receiver declares, on the 8-channel 192 kHz carrier.
+    if f.ready.gst_routes()
+        && row != AudioRow::Lpcm
+        && hdmi_receiver
+        && f.link.earc == Some(true)
+        && PASSTHROUGH_RATES.contains(&rate)
+        && EARC_MULTICHANNEL_RATES.contains(&192_000)
+        && f.link.declares(names, 0, rate)
+    {
+        out.push((AudioRoute::GstPassthrough, src));
+    }
+    // The system route: TrueHD on webOS 6's DD+ carrier, a DTS track as IEC 61937 bursts to an
+    // HDMI receiver that names DTS (optical states no formats, so Automatic never picks it there;
+    // the owner can). For DTS-HD only the core goes, so it ranks with the lossy cores.
+    let system = match row {
+        AudioRow::Truehd => f.truehd_system && hdmi_receiver && declared(names),
+        AudioRow::Dts | AudioRow::Dtshd => hdmi_receiver && declared(sound_output::sad_names("dts")),
+        AudioRow::Lpcm => false,
+    };
+    if system && row != AudioRow::Dtshd {
+        out.push((AudioRoute::SystemPassthrough, src));
+    }
+    // The set's own DTS decoder; only a registry that could be read says there is none.
+    if matches!(row, AudioRow::Dts | AudioRow::Dtshd) && (!f.ready.gst || f.ready.dts_decoder) {
+        out.push((AudioRoute::DecodeOnTv, src));
+    }
+    // PCM via GStreamer, the track's channels as they are (2, 6 or 8): on the set's own mix at any
+    // rate; to a receiver as far as its PCM descriptors go, past stereo only at the eARC rates.
+    if row == AudioRow::Lpcm && f.ready.gst_routes() && matches!(src, 2 | 6 | 8) {
+        let fits = if mixed {
+            true
+        } else if receiver {
+            let (most, bits) = match f.link.channels("PCM") {
+                0 => BASIC_PCM,
+                most => (most, f.link.rates("PCM", src)),
+            };
+            let bit = sound_output::SAD_RATES.iter().position(|r| *r == rate);
+            u32::from(most) >= src
+                && bit.is_some_and(|b| bits & (1 << b) != 0)
+                && (src <= 2 || EARC_MULTICHANNEL_RATES.contains(&rate))
+        } else {
+            false
+        };
+        if fits {
+            out.push((AudioRoute::GstLpcm, src));
+        }
+    }
+    if system && row == AudioRow::Dtshd {
+        out.push((AudioRoute::SystemPassthrough, src.min(6)));
+    }
+    // The App's AC-3 encoder: TrueHD and PCM, which it decodes; an unknown rate keeps it.
+    if matches!(row, AudioRow::Truehd | AudioRow::Lpcm) && (rate == 0 || AC3_RATES.contains(&rate)) {
+        out.push((AudioRoute::ConvertAc3, src.min(6)));
+    }
+    // The server, whenever nothing before it can: it counts no channels, so it never outranks one.
+    out.push((AudioRoute::ServerTranscode, 0));
+    out
+}
+
+/// The route Automatic takes for `row`, with the channels it delivers: of the [`candidates`], the
+/// one delivering the most channels, the earliest on a tie.
+pub fn resolve_auto(row: AudioRow, f: &AutoFacts) -> (AudioRoute, u32) {
+    candidates(row, f)
+        .into_iter()
+        .rev()
+        .max_by_key(|(_, channels)| *channels)
+        .unwrap_or((AudioRoute::ServerTranscode, 0))
 }
 
 static AUDIO_ROUTES: [std::sync::atomic::AtomicU8; 4] = [const { std::sync::atomic::AtomicU8::new(0) }; 4];
@@ -962,11 +1054,19 @@ pub fn effective_caps(rows: &[Refusal]) -> std::sync::Arc<Caps> {
     // DTS is admitted past the set's own decoder row when a DTS row sends it on itself: the
     // GStreamer route always, the system route only to a receiver (elsewhere the bursts are noise),
     // and Automatic when, on the readings already in, it would pick one of those two.
-    let facts = AutoFacts { output: sound_output::latest(), link: sound_output::link(), ready: readiness::get(), ..AutoFacts::default() };
+    // The track is not known yet: ask as for a 48 kHz 5.1 one, DTS's usual shape.
+    let facts = AutoFacts {
+        output: sound_output::latest(),
+        link: sound_output::link(),
+        ready: readiness::get(),
+        channels: 6,
+        rate: 48_000,
+        ..AutoFacts::default()
+    };
     let sends_dts = |row: AudioRow| match routes[row.index()] {
         AudioRoute::GstPassthrough => true,
         AudioRoute::SystemPassthrough => receiver,
-        AudioRoute::Auto => matches!(resolve_auto(row, &facts), AudioRoute::GstPassthrough | AudioRoute::SystemPassthrough),
+        AudioRoute::Auto => matches!(resolve_auto(row, &facts).0, AudioRoute::GstPassthrough | AudioRoute::SystemPassthrough),
         _ => false,
     };
     if sends_dts(AudioRow::Dts) || sends_dts(AudioRow::Dtshd) {
@@ -1110,60 +1210,111 @@ mod tests {
     use super::*;
 
     #[test]
-    fn automatic_takes_the_first_route_whose_conditions_hold() {
+    fn fit_keeps_a_value_in_the_set_and_else_takes_the_next_step_up() {
+        let rates = [48_000, 96_000, 192_000];
+        for (value, want) in [(48_000, Some(48_000)), (44_100, Some(48_000)), (176_400, Some(192_000)), (384_000, Some(192_000))] {
+            assert_eq!(fit(value, &rates), want, "{value}");
+        }
+        assert_eq!(fit(192_000, &[48_000]), Some(48_000), "above the top: the top");
+        assert_eq!(fit(48_000, &[]), None);
+    }
+
+    /// The S80TR's descriptors on eARC and on plain ARC, as `getARCState` gives them.
+    fn s80tr(earc: bool) -> sound_output::Link {
+        let sads: &[(&str, &str)] = if earc {
+            &[("AAC", "350750"), ("DTSHD_MA", "5f7e01"), ("DTSX_P1", "5f7e03"), ("DTS", "3d1e00"), ("PCM", "0f7f07"),
+              ("DD", "150750"), ("DD+", "570403"), ("MAT2PCM", "7f7e01")]
+        } else {
+            &[("DD+", "570603"), ("DD", "150750"), ("PCM", "097f07")]
+        };
+        let entries: Vec<String> = sads.iter().map(|(f, h)| format!(r#"{{"audioCodingType":"{f}","hexSAD":"{h}"}}"#)).collect();
+        let reply = format!(r#"{{"arcActivation":"{}","advancedEarcCapability":[{}]}}"#, if earc { "eARC" } else { "ARC" }, entries.join(","));
+        let (earc, sads) = sound_output::parse_arc_state(&reply);
+        sound_output::Link { digital_passthrough: Some(true), earc, sads }
+    }
+
+    #[test]
+    fn automatic_takes_the_widest_route_that_can_carry_the_track() {
         use AudioRoute::*;
         let ready = readiness::Readiness { gst: true, sink: true, dts_decoder: false, lg_events: true, libpf_hook: true, converter: true };
-        let earc = AutoFacts {
-            output: sound_output::SoundOutput::named("external_arc"),
-            link: sound_output::Link {
-                digital_passthrough: Some(true),
-                earc: Some(true),
-                formats: ["PCM", "DD", "DD+", "TrueHD", "DTS", "DTSHD_MA"].map(String::from).to_vec(),
-                pcm_channels: 8,
-                pcm_rate: 192_000,
-            },
-            ready,
-            truehd_system: false,
-            channels: 8,
+        let failed = readiness::Readiness { converter: false, ..ready };
+        let earc = s80tr(true);
+        let arc = s80tr(false);
+        let digital_auto = sound_output::Link { digital_passthrough: Some(false), ..earc.clone() };
+        let no_pcm = sound_output::Link { sads: earc.sads.iter().filter(|s| s.format != "PCM").cloned().collect(), ..earc.clone() };
+        // Stereo up to 192 kHz, eight channels up to 96 kHz.
+        let two_pcm = sound_output::Link {
+            sads: sound_output::parse_arc_state(r#"{"advancedEarcCapability":[
+                {"audioCodingType":"PCM","hexSAD":"097f07"},{"audioCodingType":"PCM","hexSAD":"0f1f07"}]}"#).1,
+            ..earc.clone()
         };
-        for (row, want) in [(AudioRow::Truehd, GstPassthrough), (AudioRow::Dts, GstPassthrough), (AudioRow::Dtshd, GstPassthrough), (AudioRow::Lpcm, GstLpcm)] {
-            assert_eq!(resolve_auto(row, &earc), want, "{row:?} to an eARC receiver that takes it");
+        let (bar, wow, spk, opt) = ("external_arc_sound_mode_sync", "tv_speaker_external_arc", "tv_speaker", "external_optical");
+        let (t, d, h, l) = (AudioRow::Truehd, AudioRow::Dts, AudioRow::Dtshd, AudioRow::Lpcm);
+        #[rustfmt::skip]
+        let table: &[(&str, AudioRow, &str, &sound_output::Link, readiness::Readiness, u32, u32, (AudioRoute, u32))] = &[
+            ("TrueHD 48 kHz, eARC",             t, bar, &earc, ready, 8, 48_000, (GstPassthrough, 8)),
+            ("TrueHD 96 kHz, eARC",             t, bar, &earc, ready, 8, 96_000, (GstPassthrough, 8)),
+            ("TrueHD 44.1 kHz, eARC",           t, bar, &earc, ready, 8, 44_100, (ConvertAc3, 6)),
+            ("TrueHD 192 kHz, eARC",            t, bar, &earc, ready, 8, 192_000, (ServerTranscode, 0)),
+            ("TrueHD, digital output Auto",     t, bar, &digital_auto, ready, 8, 48_000, (ConvertAc3, 6)),
+            ("TrueHD, plain ARC",               t, bar, &arc, ready, 8, 48_000, (ConvertAc3, 6)),
+            ("TrueHD, WOW",                     t, wow, &earc, ready, 8, 48_000, (ConvertAc3, 6)),
+            ("TrueHD, speakers",                t, spk, &earc, ready, 8, 48_000, (ConvertAc3, 6)),
+            ("TrueHD, check failed",            t, bar, &earc, failed, 8, 48_000, (ConvertAc3, 6)),
+            ("DTS 48 kHz, eARC",                d, bar, &earc, ready, 6, 48_000, (GstPassthrough, 6)),
+            ("DTS 32 kHz, eARC: not declared",  d, bar, &earc, ready, 6, 32_000, (SystemPassthrough, 6)),
+            ("DTS, check failed",               d, bar, &earc, failed, 6, 48_000, (SystemPassthrough, 6)),
+            ("DTS, digital output Auto",        d, bar, &digital_auto, ready, 6, 48_000, (ServerTranscode, 0)),
+            ("DTS, speakers, no decoder",       d, spk, &earc, ready, 6, 48_000, (ServerTranscode, 0)),
+            ("DTS-HD 48 kHz, eARC",             h, bar, &earc, ready, 8, 48_000, (GstPassthrough, 8)),
+            ("DTS-HD 44.1 kHz, eARC: the core", h, bar, &earc, ready, 8, 44_100, (SystemPassthrough, 6)),
+            ("DTS-HD, plain ARC names no DTS",  h, bar, &arc, ready, 8, 48_000, (ServerTranscode, 0)),
+            ("LPCM 5.1 48 kHz, eARC",           l, bar, &earc, ready, 6, 48_000, (GstLpcm, 6)),
+            ("LPCM 7.1 96 kHz, eARC",           l, bar, &earc, ready, 8, 96_000, (GstLpcm, 8)),
+            ("LPCM 5.1 44.1 kHz, eARC",         l, bar, &earc, ready, 6, 44_100, (ConvertAc3, 6)),
+            ("LPCM 5.1 88.2 kHz, eARC",         l, bar, &earc, ready, 6, 88_200, (ServerTranscode, 0)),
+            ("LPCM 2.0 44.1 kHz, eARC",         l, bar, &earc, ready, 2, 44_100, (GstLpcm, 2)),
+            ("LPCM 2.0 44.1 kHz, plain ARC",    l, bar, &arc, ready, 2, 44_100, (GstLpcm, 2)),
+            ("LPCM 5.1 48 kHz, plain ARC",      l, bar, &arc, ready, 6, 48_000, (ConvertAc3, 6)),
+            ("LPCM 2.0, digital output Auto",   l, bar, &digital_auto, ready, 2, 48_000, (GstLpcm, 2)),
+            ("LPCM 7.1 176.4 kHz, WOW",         l, wow, &earc, ready, 8, 176_400, (GstLpcm, 8)),
+            ("LPCM 5.1 32 kHz, speakers",       l, spk, &earc, ready, 6, 32_000, (GstLpcm, 6)),
+            ("LPCM mono, speakers",             l, spk, &earc, ready, 1, 48_000, (ConvertAc3, 1)),
+            ("LPCM 2.0, optical",               l, opt, &earc, ready, 2, 48_000, (ConvertAc3, 2)),
+            ("LPCM 2.0, check failed",          l, bar, &earc, failed, 2, 48_000, (ConvertAc3, 2)),
+            ("LPCM 2.0 48 kHz, no PCM entry",   l, bar, &no_pcm, ready, 2, 48_000, (GstLpcm, 2)),
+            ("LPCM 2.0 96 kHz, no PCM entry",   l, bar, &no_pcm, ready, 2, 96_000, (ServerTranscode, 0)),
+            ("LPCM 5.1 48 kHz, no PCM entry",   l, bar, &no_pcm, ready, 6, 48_000, (ConvertAc3, 6)),
+            ("LPCM 7.1 96 kHz, two entries",    l, bar, &two_pcm, ready, 8, 96_000, (GstLpcm, 8)),
+            ("LPCM 7.1 192 kHz, two entries",   l, bar, &two_pcm, ready, 8, 192_000, (ServerTranscode, 0)),
+            ("LPCM 2.0 192 kHz, two entries",   l, bar, &two_pcm, ready, 2, 192_000, (GstLpcm, 2)),
+        ];
+        for (case, row, output, link, ready, channels, rate, want) in table {
+            let f = AutoFacts {
+                output: sound_output::SoundOutput::named(output),
+                link: (*link).clone(),
+                ready: *ready,
+                truehd_system: false,
+                channels: *channels,
+                rate: *rate,
+            };
+            assert_eq!(resolve_auto(*row, &f), *want, "{case}");
         }
-        // Plain ARC: no GStreamer route; DTS goes as the core to the HDMI receiver.
-        let arc = AutoFacts { link: sound_output::Link { earc: Some(false), ..earc.link.clone() }, ..earc.clone() };
-        assert_eq!(resolve_auto(AudioRow::Truehd, &arc), ConvertAc3);
-        assert_eq!(resolve_auto(AudioRow::Dtshd, &arc), SystemPassthrough);
-        assert_eq!(resolve_auto(AudioRow::Lpcm, &arc), ConvertAc3);
-        // ... and on webOS 6, TrueHD over the carrier.
-        assert_eq!(resolve_auto(AudioRow::Truehd, &AutoFacts { truehd_system: true, ..arc.clone() }), SystemPassthrough);
-        // Digital Sound Output not on Pass Through: no pass-through at all, LPCM still goes.
-        let pcm_out = AutoFacts { link: sound_output::Link { digital_passthrough: Some(false), ..earc.link.clone() }, ..earc.clone() };
-        assert_eq!(resolve_auto(AudioRow::Truehd, &pcm_out), ConvertAc3);
-        assert_eq!(resolve_auto(AudioRow::Dts, &pcm_out), ServerTranscode, "no decoder on this set");
-        assert_eq!(resolve_auto(AudioRow::Lpcm, &pcm_out), GstLpcm);
-        // The receiver takes fewer channels than the track has.
-        let six = AutoFacts { link: sound_output::Link { pcm_channels: 6, ..earc.link.clone() }, ..earc.clone() };
-        assert_eq!(resolve_auto(AudioRow::Lpcm, &six), ConvertAc3);
-        assert_eq!(resolve_auto(AudioRow::Lpcm, &AutoFacts { channels: 6, ..six.clone() }), GstLpcm);
-        assert_eq!(resolve_auto(AudioRow::Lpcm, &AutoFacts { channels: 0, ..earc.clone() }), ConvertAc3, "unknown channels");
-        // The TV's speakers and WOW Orchestra: no receiver.
-        for output in ["tv_speaker", "tv_speaker_external_arc"] {
-            let tv = AutoFacts { output: sound_output::SoundOutput::named(output), ..earc.clone() };
-            assert_eq!(resolve_auto(AudioRow::Truehd, &tv), ConvertAc3, "{output}");
-            assert_eq!(resolve_auto(AudioRow::Dts, &tv), ServerTranscode, "{output}: no DTS decoder");
-            assert_eq!(resolve_auto(AudioRow::Dts, &AutoFacts { ready: readiness::Readiness { dts_decoder: true, ..ready }, ..tv.clone() }), DecodeOnTv);
-            assert_eq!(resolve_auto(AudioRow::Lpcm, &tv), ConvertAc3, "{output}");
-        }
+        // webOS 6: TrueHD over the DD+ carrier to an HDMI receiver that names it.
+        let webos6 = AutoFacts {
+            output: sound_output::SoundOutput::named(bar), link: earc.clone(), ready: failed, truehd_system: true, channels: 8, rate: 44_100,
+        };
+        assert_eq!(resolve_auto(t, &webos6), (SystemPassthrough, 8));
+        // A set with a DTS decoder: the TV decodes where nothing goes to a receiver.
+        let decoder = readiness::Readiness { dts_decoder: true, ..ready };
+        let tv = AutoFacts { output: sound_output::SoundOutput::named(spk), link: earc.clone(), ready: decoder, truehd_system: false, channels: 6, rate: 48_000 };
+        assert_eq!(resolve_auto(d, &tv), (DecodeOnTv, 6));
         // Nothing read yet: the routes that were the defaults before (an unread registry is no
-        // proof the set lacks a DTS decoder).
+        // proof the set lacks a DTS decoder; an unknown rate keeps the AC-3 encoder).
         let unknown = AutoFacts::default();
-        assert_eq!(resolve_auto(AudioRow::Truehd, &unknown), ConvertAc3);
-        assert_eq!(resolve_auto(AudioRow::Dts, &unknown), DecodeOnTv);
-        assert_eq!(resolve_auto(AudioRow::Lpcm, &unknown), ConvertAc3);
-        // A failed start-up check rules the GStreamer routes out.
-        let failed = AutoFacts { ready: readiness::Readiness { converter: false, ..ready }, ..earc.clone() };
-        assert_eq!(resolve_auto(AudioRow::Truehd, &failed), ConvertAc3);
-        assert_eq!(resolve_auto(AudioRow::Dts, &failed), SystemPassthrough);
+        assert_eq!(resolve_auto(t, &unknown), (ConvertAc3, 0));
+        assert_eq!(resolve_auto(d, &unknown), (DecodeOnTv, 0));
+        assert_eq!(resolve_auto(l, &unknown), (ConvertAc3, 0));
     }
 
     #[test]

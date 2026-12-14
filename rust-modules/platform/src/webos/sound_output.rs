@@ -81,14 +81,15 @@ fn serve(requests: std::sync::mpsc::Receiver<()>) {
             .ok()
             .and_then(|reply| crate::devcaps::sound_output::parse_digital_output(&reply));
         let arc = registration.call(GET_ARC_STATE, "{}", LINK_BUDGET);
-        let (earc, formats, pcm_channels, pcm_rate) = match &arc {
+        let (earc, sads) = match &arc {
             Ok(reply) => crate::devcaps::sound_output::parse_arc_state(reply),
-            Err(_) => (None, Vec::new(), 0, 0),
+            Err(_) => (None, Vec::new()),
         };
-        let link = crate::devcaps::sound_output::Link { digital_passthrough: digital, earc, formats, pcm_channels, pcm_rate };
+        let link = crate::devcaps::sound_output::Link { digital_passthrough: digital, earc, sads };
+        let receiver: Vec<String> = link.sads.iter().map(|s| format!("{} {}ch {:#04x}", s.format, s.channels, s.rates)).collect();
         let link_line = format!(
-            "digital output pass-through {:?}, eARC {:?}, receiver {:?}, PCM {}ch {} Hz{}",
-            link.digital_passthrough, link.earc, link.formats, link.pcm_channels, link.pcm_rate,
+            "digital output pass-through {:?}, eARC {:?}, receiver [{}]{}",
+            link.digital_passthrough, link.earc, receiver.join(", "),
             if arc.is_err() { " (getARCState did not answer)" } else { "" }
         );
         crate::devcaps::sound_output::publish_link(link);

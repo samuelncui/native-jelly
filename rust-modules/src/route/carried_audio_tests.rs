@@ -93,6 +93,7 @@ fn none_round_trips_publication_projection_pending() {
         ordinal: 0,
         codec: "aac".into(),
         channels: 2,
+        rate: 0,
         can_normalize_loudness: false,
         immersive: false,
         dts_hd: false,
@@ -203,8 +204,8 @@ fn opus_load_channels_follow_the_exact_carried_track() {
 fn a_fixture_that_states_its_width_carries_it_for_any_codec() {
     let mut ps = PlaybackSession::IDLE;
     ps.stream_acodec = "pcm_s24le".into();
-    assert!(set_synthetic_audio_channels(&mut ps, 8, false));
-    assert_eq!(stream_achannels(&ps), 8, "Automatic's LPCM route reads it");
-    assert!(set_synthetic_audio_channels(&mut ps, 0, false));
-    assert_eq!(stream_achannels(&ps), 0, "unstated is unknown");
+    assert!(set_synthetic_audio_channels(&mut ps, 8, 44_100, false));
+    assert_eq!((stream_achannels(&ps), stream_arate(&ps)), (8, 44_100), "Automatic reads both");
+    assert!(set_synthetic_audio_channels(&mut ps, 0, 48_000, false));
+    assert_eq!((stream_achannels(&ps), stream_arate(&ps)), (0, 0), "unstated is unknown");
 }

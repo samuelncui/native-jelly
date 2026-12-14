@@ -4603,17 +4603,25 @@ pub(crate) fn stream_achannels(ps: &PlaybackSession) -> i64 {
             == nj_platform::devcaps::audio_codec_id(&ps.stream_acodec)
     }).map_or(0, |track| track.channels)
 }
+/// The carried track's sample rate in Hz, under the same codec check as [`stream_achannels`]; 0
+/// when unknown.
+pub(crate) fn stream_arate(ps: &PlaybackSession) -> i64 {
+    ps.cur_audio.as_ref().filter(|track| {
+        nj_platform::devcaps::audio_codec_id(&track.codec)
+            == nj_platform::devcaps::audio_codec_id(&ps.stream_acodec)
+    }).map_or(0, |track| track.rate)
+}
 /// An explicit pipeline fixture has no server-selected track. Its declaration
 /// is validated against the probed staged decoder policy and again against the
 /// actual container before feed. It never changes shipping route capabilities.
-pub(crate) fn set_synthetic_audio_channels(ps: &mut PlaybackSession, channels: i64, allow_wide: bool) -> bool {
+pub(crate) fn set_synthetic_audio_channels(ps: &mut PlaybackSession, channels: i64, rate: i64, allow_wide: bool) -> bool {
     ps.cur_audio = None;
     if nj_platform::devcaps::audio_codec_id(&ps.stream_acodec) != "opus" {
-        // A fixture that states its track's width carries it, as a server's track does (the
-        // server's own probe of the same file): Automatic's LPCM route needs it.
+        // A fixture that states its track's width and rate carries them, as a server's track does
+        // (the server's own probe of the same file): Automatic reads both.
         if channels > 0 {
             ps.cur_audio = Some(CarriedAudio::from_stream(&crate::metadata::Stream {
-                codec: ps.stream_acodec.clone(), channels, ..Default::default()
+                codec: ps.stream_acodec.clone(), channels, sample_rate: rate, ..Default::default()
             }, 0));
         }
         return true;
@@ -8899,6 +8907,7 @@ pub(crate) fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSessio
         ordinal: 1,
         codec: "ac3".into(),
         channels: 2,
+        rate: 0,
         can_normalize_loudness: capable,
         immersive: false,
         dts_hd: false,

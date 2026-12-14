@@ -146,6 +146,8 @@ pub(crate) struct CarriedAudio {
     pub(crate) ordinal: i32,
     pub(crate) codec: String,
     pub(crate) channels: i64,
+    /// The sample rate in Hz, 0 when unknown.
+    pub(crate) rate: i64,
     /// PMS 1.43.4+ Plex Pass: can the server honor `boostDialog`/`normalizeLoudness` for this
     /// track (issue #266; wire field is `plex::Stream::can_normalize_loudness`).
     pub(crate) can_normalize_loudness: bool,
@@ -169,6 +171,7 @@ impl CarriedAudio {
             // payload disagree with the direct play it restores.
             codec: s.codec.to_lowercase(),
             channels: s.channels,
+            rate: s.sample_rate,
             can_normalize_loudness: s.can_normalize_loudness,
             immersive: s.has_atmos(),
             dts_hd: s.is_dts_hd(),
@@ -186,6 +189,7 @@ impl CarriedAudio {
             ordinal,
             codec: String::new(),
             channels: 0,
+            rate: 0,
             can_normalize_loudness: false,
             immersive: false,
             dts_hd: false,

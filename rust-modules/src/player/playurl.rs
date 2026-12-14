@@ -60,6 +60,10 @@ pub(crate) struct PlayUrl {
     /// unknown.
     #[serde(default)]
     pub(crate) achannels: i64,
+    /// Explicit source sample rate in Hz, read by Automatic as it reads a server's track (it
+    /// carries only with `achannels`). Zero means unknown.
+    #[serde(default)]
+    pub(crate) arate: i64,
     /// Explicit permission for a bounded 3–8 channel pipeline experiment. This
     /// does not affect Auto/Force capabilities and is unavailable without dev triggers.
     #[serde(default)]

@@ -56,20 +56,27 @@ from the ELF files, never loaded), and a writable `/dev/lg/audio_uimc`. What ano
 fixes (no receiver, no eARC, WOW Orchestra) never greys a choice out.
 
 A chosen route is followed as chosen. **Automatic** (`devcaps::resolve_auto`, at each playback's
-start) takes the first of the row's routes whose conditions all hold, on a fresh reading of the
-sound output, the link read beside it and the start-up check; nothing is probed, and an unknown
+start) lists the routes that can carry the track now (`devcaps::candidates`), in one fixed order for
+every row, each with the channels it delivers, and takes the one delivering the most channels, the
+earliest on a tie. It reads a fresh reading of the sound output, the link read beside it (the
+receiver's descriptors from `getARCState`, every entry with its channels and rates), the start-up
+check, and the track's channels and sample rate from the server; nothing is probed, and an unknown
 reading counts as no:
 
-| Row | In order |
-|---|---|
-| Dolby TrueHD | GStreamer passthrough (eARC receiver¹, Digital Sound Output on Pass Through, the receiver names `TrueHD`); System passthrough (webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `TrueHD` named); Convert to AC-3 |
-| DTS | GStreamer passthrough (eARC receiver¹, Pass Through, `DTS` named); System passthrough (an `external_arc` output on Pass Through, `DTS` named); Decode on TV (unless the registry, read, holds no DTS decoder); Server transcode |
-| DTS-HD | as DTS, GStreamer passthrough needing `DTSHD_MA` named; System passthrough sends the core |
-| LPCM | LPCM via GStreamer (eARC receiver¹, a track of 2, 6 or 8 channels the receiver's PCM entry takes); Convert to AC-3 |
+| In order | Can carry the track when | Channels |
+|---|---|---|
+| GStreamer passthrough (TrueHD, DTS, DTS-HD) | an eARC receiver¹ on Pass Through declares the format at the track's rate, and the rate is 48 or 96 kHz (`PASSTHROUGH_RATES`, the rates the packing is verified at) | the track's |
+| System passthrough (TrueHD, DTS) | TrueHD: webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `MAT2PCM` or `TrueHD` declared. DTS: an `external_arc` output on Pass Through, `DTS` declared | the track's |
+| Decode on TV (DTS, DTS-HD) | unless the registry, read, holds no DTS decoder | the track's |
+| LPCM via GStreamer (LPCM; 2, 6 or 8 channels) | the start-up check passed, and either the set mixes it (`tv_speaker*`, WOW Orchestra included), at any rate, or an `external_arc` output whose PCM descriptors take the track's channels at its rate, past stereo only at 48, 96 or 192 kHz (`EARC_MULTICHANNEL_RATES`: an LG G6 plays multichannel PCM at 32 kHz and the 44.1 kHz family silent over eARC). A receiver with no PCM descriptor takes stereo at 32, 44.1 and 48 kHz | the track's |
+| System passthrough (DTS-HD: the core) | as for DTS | at most 6 |
+| Convert to AC-3 (TrueHD, LPCM) | the rate is 32, 44.1 or 48 kHz, or unknown | at most 6 |
+| Server transcode | always; it counts no channels, so it is taken only when nothing before it can | — |
 
 ¹ The output is the `external_arc` family (WOW Orchestra's `tv_speaker_external_arc` is not),
-`getARCState` says `eARC`, and the start-up check passed. The sample rate is not read before the
-Load: a track the AC-3 encoder cannot take falls to the open recovery, which asks the server.
+`getARCState` says `eARC`, and the start-up check passed. Descriptor names map to formats in one
+place (`sound_output::sad_names`); a format with no name there counts as not declared. The log line
+`start_bufferfeed: Automatic` names the route, the channels and the rate it chose.
 **Server transcode**
 refuses the track in the demuxer before any audio is fed (`ff::AUDIO_TO_SERVER`), so the open
 recovery has the server convert it. The rows replaced *DTS to receiver* and *Dolby TrueHD to
@@ -78,7 +85,7 @@ it migrates from: On is System passthrough (for TrueHD on a set other than webOS
 conversion it always was there), the no-root pass-through is GStreamer passthrough, Off is
 Automatic. `devcaps::effective_caps` carries the routes in `Caps::audio_routes` and admits DTS past
 the set's own decoder row when a DTS row sends it on itself, Automatic included when the readings
-already in would pick a pass-through. Many sets have no DTS decoder (a
+already in would pick a pass-through for a 48 kHz 5.1 track (the track is not known there). Many sets have no DTS decoder (a
 webOS 6 C1 and an LG G6 refuse a `DTS` Load with `type=18 num=601`) and none plays TrueHD from an
 app. System passthrough is used only while `com.webos.service.audio/getSoundOutput` reports an
 HDMI ARC or optical output (`external_arc`, its soundbar variants such as `external_arc_sound_alive`

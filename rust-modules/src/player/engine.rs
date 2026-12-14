@@ -1147,7 +1147,7 @@ fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str
 /// sound to the set's speakers since, and a bitstream there is noise. Any other output is taken as
 /// last read (and a fresh reading asked for the next start): Automatic picks no bitstream route
 /// for it, so a stale one costs a lossless route at worst, never noise.
-fn auto_route(row: nj_platform::devcaps::AudioRow, channels: i64) -> nj_platform::devcaps::AudioRoute {
+fn auto_route(row: nj_platform::devcaps::AudioRow, channels: i64, rate: i64) -> nj_platform::devcaps::AudioRoute {
     use nj_platform::devcaps::{readiness, sound_output, AutoFacts};
     let asked = sound_output::seq();
     let last = sound_output::latest();
@@ -1161,16 +1161,17 @@ fn auto_route(row: nj_platform::devcaps::AudioRow, channels: i64) -> nj_platform
             && crate::player::es_carrier::available()
             && crate::player::es_carrier::hbr_available(),
         channels: u32::try_from(channels).unwrap_or(0),
+        rate: u32::try_from(rate).unwrap_or(0),
     };
-    let route = nj_platform::devcaps::resolve_auto(row, &facts);
+    let (route, delivered) = nj_platform::devcaps::resolve_auto(row, &facts);
     log(&format!(
-        "start_bufferfeed: Automatic {row:?} -> {route:?} (output {}, digital pass-through {:?}, eARC {:?}, receiver {:?} PCM {} ch, {} ch track, GStreamer routes {}, DTS decoder {})",
+        "start_bufferfeed: Automatic {row:?} -> {route:?} {delivered} ch {} Hz (output {}, digital pass-through {:?}, eARC {:?}, {} ch {} Hz track, GStreamer routes {}, DTS decoder {})",
+        facts.rate,
         facts.output.label(),
         facts.link.digital_passthrough,
         facts.link.earc,
-        facts.link.formats,
-        facts.link.pcm_channels,
         facts.channels,
+        facts.rate,
         facts.ready.gst_routes(),
         facts.ready.dts_decoder,
     ));
@@ -1766,7 +1767,7 @@ fn start_bufferfeed_inner(
                 None
             };
             let route = row.map(|r| match caps.audio_routes[r.index()] {
-                AudioRoute::Auto => auto_route(r, crate::route::stream_achannels(ps)),
+                AudioRoute::Auto => auto_route(r, crate::route::stream_achannels(ps), crate::route::stream_arate(ps)),
                 chosen => chosen,
             });
             if let (Some(r), Some(chosen)) = (row, route) {
@@ -2115,7 +2116,7 @@ fn install_synthetic_playurl(
     ) {
         return Err(crate::route::RouteStartResult::StartFailed);
     }
-    if !crate::route::set_synthetic_audio_channels(ps, play.achannels, play.allow_wide_opus) {
+    if !crate::route::set_synthetic_audio_channels(ps, play.achannels, play.arate, play.allow_wide_opus) {
         return Err(crate::route::RouteStartResult::StartFailed);
     }
     let url = play.url.clone();
