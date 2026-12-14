@@ -955,10 +955,6 @@ pub(crate) unsafe fn construct(
         nj_platform::devcaps::set_lpcm_bypass(true);
         nj_base::eventlog::log("dev: LPCM through the audio bypass as multichannel PCM (not saved)");
     }
-    if crate::dev::truehd_pcm_trigger() {
-        nj_platform::devcaps::set_truehd_pcm_bypass(true);
-        nj_base::eventlog::log("dev: TrueHD decoded through the audio bypass as multichannel PCM (not saved)");
-    }
     crate::route::restore_episode_navigation(session.episode_navigation());
     // The subtitle tone rides the same file and the same moment: a preference, restored once.
     crate::player::restore_subtitle_tone(session.subtitle_tone());

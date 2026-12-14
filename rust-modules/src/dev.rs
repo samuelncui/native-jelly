@@ -417,12 +417,6 @@ pub(crate) fn lpcm_bypass_trigger() -> bool {
     passthrough_word("lpcm-bypass")
 }
 
-/// `truehd-pcm` in `nativejelly-passthrough`: TrueHD is decoded by the app and goes through the
-/// audio bypass as multichannel PCM for this boot (measured before it becomes a setting).
-pub(crate) fn truehd_pcm_trigger() -> bool {
-    passthrough_word("truehd-pcm")
-}
-
 fn passthrough_word(word: &str) -> bool {
     nj_base::devtrig::read("passthrough").is_some_and(|v| v.split(',').any(|w| w.trim() == word))
 }

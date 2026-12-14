@@ -85,11 +85,11 @@ pub(crate) fn arm(truehd: bool, atmos: bool) {
     ));
 }
 
-/// The playback being started plays its track (`what`: LPCM, or TrueHD the app decodes) through the
-/// bypass as multichannel PCM: the converter decodes it to interleaved 32-bit samples at the
-/// source's rate and channels (`ff::audio_convert::PCM_OUT`) instead of encoding AC-3, and the
-/// pipeline takes them as raw PCM, as Kodi's xbmc/xbmc#30556 does. Measured behind the
-/// `lpcm-bypass` and `truehd-pcm` debug triggers first.
+/// The playback being started plays its LPCM track (`what`, for the log) through the bypass as
+/// multichannel PCM: the converter reads it into interleaved 32-bit samples at the source's rate
+/// and channels (`ff::audio_convert::PCM_OUT`) instead of encoding AC-3, and the pipeline takes
+/// them as raw PCM, as Kodi's xbmc/xbmc#30556 does. Measured behind the `lpcm-bypass` debug
+/// trigger first.
 pub(crate) fn arm_pcm(what: &str) {
     crate::ff::audio_convert::PCM_OUT.store(true, Ordering::Release);
     crate::ff::audio_convert::PCM_RATE.store(0, Ordering::Release);

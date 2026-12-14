@@ -58,8 +58,7 @@ Without the bypass or HBR, or with *Dolby TrueHD to receiver* off, TrueHD keeps 
 conversion (`ff_audio_convert.rs`). The two settings can be forced for one boot of a debug build
 with `/tmp/nativejelly-passthrough` (not saved): `dts` / `truehd` for On, `dts-bypass` /
 `truehd-bypass` for the bypass, comma-separated, so a pipeline case reaches these routes without
-the Settings page. `lpcm-bypass` there sends an LPCM track, and `truehd-pcm` a TrueHD track the
-app decodes (Atmos objects dropped, its 7.1 bed kept), through the same audiosink as
+the Settings page. `lpcm-bypass` there sends an LPCM track through the same audiosink as
 multichannel PCM (interleaved 32-bit at the source's rate and channels, `pcm-bypass` on the sink,
 as Kodi's xbmc/xbmc#30556 does PCM) instead of the AC-3 conversion; it is a measurement, not a
 setting yet.
