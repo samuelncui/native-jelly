@@ -24,6 +24,12 @@ impl SoundOutput {
         self.0.as_deref().is_some_and(|s| s.starts_with("external_arc") || s.starts_with("external_optical"))
     }
 
+    /// HDMI ARC/eARC only: the link the audio bypass (8 channels at 192 kHz) can go out on, which
+    /// optical cannot carry.
+    pub fn is_hdmi_receiver(&self) -> bool {
+        self.0.as_deref().is_some_and(|s| s.starts_with("external_arc"))
+    }
+
     /// For the log: the set's own word, or `unknown` before it has answered.
     pub fn label(&self) -> &str {
         self.0.as_deref().unwrap_or("unknown")
@@ -120,6 +126,9 @@ mod tests {
             assert!(!SoundOutput::named(other).is_receiver(), "{other}");
         }
         assert!(!SoundOutput::default().is_receiver());
+        assert!(SoundOutput::named("external_arc_sound_alive").is_hdmi_receiver());
+        assert!(!SoundOutput::named("external_optical").is_hdmi_receiver(), "optical cannot carry 8 channels at 192 kHz");
+        assert!(!SoundOutput::default().is_hdmi_receiver());
         assert_eq!(SoundOutput::default().label(), "unknown");
     }
 }

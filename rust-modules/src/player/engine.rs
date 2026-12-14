@@ -1722,7 +1722,9 @@ fn start_bufferfeed_inner(
                 && nj_platform::devcaps::audio_codec_id(&codec).as_ref() == "truehd"
                 && caps.truehd_passthrough;
             let bypass_ok = (thd_source || ac == "DTS") && crate::player::bypass::available(pa.mt());
-            let thd_bypass = thd_source && bypass_ok && receiver_ready(caps.truehd_passthrough, "TrueHD");
+            // The bypass's 8 channels at 192 kHz go out on HDMI only; on optical the routes before it.
+            let hdmi = || nj_platform::devcaps::sound_output::latest().is_hdmi_receiver();
+            let thd_bypass = thd_source && bypass_ok && receiver_ready(caps.truehd_passthrough, "TrueHD") && hdmi();
             let truehd = thd_source
                 && !thd_bypass
                 && crate::player::es_carrier::available()
@@ -1738,7 +1740,7 @@ fn start_bufferfeed_inner(
                 log(&format!("start_bufferfeed: {codec} audio is converted to AC3 on the television"));
             }
             dts_iec = ac == "DTS" && !thd_bypass && receiver_ready(caps.dts_passthrough, "DTS");
-            let dts_bypass = dts_iec && bypass_ok;
+            let dts_bypass = dts_iec && bypass_ok && hdmi();
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
             // `pump` falls back to the core if LG's DD+ route turns out not to be in pass-through.
             let carrier = dts_iec && !dts_bypass && crate::player::es_carrier::available();
