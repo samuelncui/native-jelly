@@ -1,5 +1,5 @@
-//! Lossless audio to an eARC receiver without root, on sets whose LG audiosink has a pass-through
-//! mode (webOS 25/26; measured on an LG G6, webOS 26 release 11.2.0, with an LG soundbar on eARC).
+//! Lossless audio to an eARC receiver without root, where LG's audiosink has a pass-through mode
+//! (tested on an LG G6, webOS 26 release 11.2.0, with an LG soundbar on eARC).
 //! Kodi's route (xbmc/xbmc#30556): the app plays the bitstream through LG's audiosink in its own
 //! GStreamer pipeline, which the set's audio service then routes to eARC untouched
 //! (`docs/playback-settings.md`, "Lossless audio to receiver").

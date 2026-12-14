@@ -1,4 +1,4 @@
-/* Lossless audio to an eARC receiver without root (webOS 25/26): the GStreamer half of
+/* Lossless audio to an eARC receiver without root (tested on webOS 26): the GStreamer half of
  * rust-modules/src/player/bypass.rs, after Kodi's CAudioBypassWebOS (xbmc/xbmc#30556).
  *
  * Derived in part from Kodi's xbmc/cores/VideoPlayer/AudioBypassWebOS.cpp at fcb9eae8e1cb
