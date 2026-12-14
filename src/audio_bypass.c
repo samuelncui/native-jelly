@@ -141,7 +141,6 @@ static struct {
     void (*object_get)(void *, const char *, ...);
     void (*signal_emit_by_name)(void *, const char *, ...);
     GstClockTime (*clock_get_time)(void *);
-    void (*pad_remove_probe)(void *, unsigned long);
     void *(*query_new_latency)(void);
     int (*element_query)(void *, void *);
     void (*query_parse_latency)(void *, int *, GstClockTime *, GstClockTime *);
@@ -221,7 +220,6 @@ static int load_gst(void) {
     R(object_get, "g_object_get");
     R(signal_emit_by_name, "g_signal_emit_by_name");
     R(clock_get_time, "gst_clock_get_time");
-    R(pad_remove_probe, "gst_pad_remove_probe");
     R(query_new_latency, "gst_query_new_latency");
     R(element_query, "gst_element_query");
     R(query_parse_latency, "gst_query_parse_latency");
@@ -376,13 +374,6 @@ int module_appsrc_push_event(void *source, void *event) {
 #define CHANNELS 8u
 #define LIMIT (RATE * CHANNELS) /* bytes queued in appsrc: half a second of the 16-bit carrier */
 
-/* How far ahead of their running time on Starfish's clock a sink's buffers reach it (negative:
- * after it), the least and most over a window. */
-struct lead {
-    int64_t min, max;
-    unsigned count;
-};
-
 static struct {
     void *starfish;  /* Starfish's pipeline (ref) */
     void *video_pad; /* its video sink's sink pad (ref), whose segment times our buffers */
@@ -395,10 +386,9 @@ static struct {
     unsigned stale_seqnum;
     int stale_seqnum_valid;
     unsigned buffers; /* reached the sink (streaming thread only) */
-    struct lead audio_lead; /* streaming thread of our pipeline */
-    struct lead video_lead; /* streaming thread of Starfish's video sink */
-    unsigned long video_probe;
-    unsigned ticks;
+    int64_t ahead_min, ahead_max; /* this window's buffer lead over the clock (streaming thread) */
+    unsigned ahead_count;
+    unsigned ticks; /* frames our pipeline has played on the current base time */
     unsigned preexisting[64];
     int npre;
     int control_fd, ipc_fd;
@@ -491,75 +481,43 @@ int nj_bypass_attach(void) {
     return 1;
 }
 
-/* A/V sync evidence, as logs: how far ahead of its running time on Starfish's clock each buffer
- * reaches our audio sink and Starfish's video sink, the least and most over about 10 s of each.
- * Counted only while our pipeline is set to play, when the base time is current. */
-static void note_lead(struct lead *w, int64_t lead, unsigned window, const char *sink) {
-    if (w->count == 0 || lead < w->min)
-        w->min = lead;
-    if (w->count == 0 || lead > w->max)
-        w->max = lead;
-    if (++w->count < window)
+/* A/V sync evidence, as logs. Both pipelines render each buffer at its running time plus their
+ * latency, which they answer alike (475 ms on an LG G6, webOS 26, 2026-12-14); the picture and the
+ * sound stay together while every buffer reaches its sink before that. Buffers reach Starfish's
+ * video sink about 40 ms ahead of their running time and LG's audiosink, which holds about 250 ms
+ * itself, about 225 ms after it; up to 426 ms after it right after a seek. Logged: how far ahead of
+ * its running time each buffer reaches our sink, the least and most over 10 s of carrier, while our
+ * pipeline is set to play (the base time is current then); and both pipelines' latency 2 s after
+ * ours starts to play. */
+static void note_lead(int64_t lead) {
+    if (B.ahead_count == 0 || lead < B.ahead_min)
+        B.ahead_min = lead;
+    if (B.ahead_count == 0 || lead > B.ahead_max)
+        B.ahead_max = lead;
+    if (++B.ahead_count < 312) /* 10 s of 32 ms chunks */
         return;
-    LOG("sync: buffers reach %s %lld to %lld ms ahead of their time", sink, (long long)(w->min / 1000000),
-        (long long)(w->max / 1000000));
-    w->count = 0;
+    LOG("sync: buffers reach the sink %lld to %lld ms ahead of their time", (long long)(B.ahead_min / 1000000),
+        (long long)(B.ahead_max / 1000000));
+    B.ahead_count = 0;
 }
 
-/* `running` on the clock of `element` less the clock's running time there. 0 with *known false when
- * it cannot be told. */
-static int64_t lead_on(void *element, GstClockTime running, int *known) {
-    *known = 0;
-    if (B.target != STATE_PLAYING || running == CLOCK_TIME_NONE)
-        return 0;
-    void *clock = gst.get_clock(element);
-    if (!clock)
-        return 0;
-    int64_t lead = (int64_t)running - (int64_t)(gst.clock_get_time(clock) - gst.get_base_time(element));
-    gst.unref(clock);
-    *known = 1;
-    return lead;
-}
-
-/* Starfish's video sink pad: its buffers' running time in its own segment. */
-static int on_video_buffer(void *pad, struct probe_info *info, void *user) {
-    (void)user;
-    static void *segment; /* Starfish's streaming thread only */
-    GstClockTime pts = ((struct buffer_head *)info->data)->pts;
-    void *event = pts == CLOCK_TIME_NONE ? NULL : gst.pad_get_sticky_event(pad, EVENT_SEGMENT, 0);
-    if (!event)
-        return PAD_PROBE_OK;
-    if (!segment)
-        segment = gst.segment_new();
-    gst.event_copy_segment(event, segment);
-    gst.mini_object_unref(event);
-    int known = 0;
-    int64_t lead = lead_on(B.starfish, gst.segment_to_running_time(segment, FORMAT_TIME, pts), &known);
-    if (known)
-        note_lead(&B.video_lead, lead, 240, "Starfish's video sink"); /* 10 s at 24 fps */
-    return PAD_PROBE_OK;
-}
-
-/* The latency each pipeline answers, which its sinks add to every buffer's running time. */
 static void log_latency(void) {
     void *pipelines[2] = {B.starfish, B.pipeline};
-    char text[2][80];
+    char text[2][64];
     for (int i = 0; i < 2; i++) {
         void *query = gst.query_new_latency();
         int live = 0;
         GstClockTime min = 0, max = 0;
         if (query && gst.element_query(pipelines[i], query)) {
             gst.query_parse_latency(query, &live, &min, &max);
-            snprintf(text[i], sizeof text[i], "live %d, min %lld ms, max %lld ms", live,
-                     (long long)(min == CLOCK_TIME_NONE ? -1 : (int64_t)(min / 1000000)),
-                     (long long)(max == CLOCK_TIME_NONE ? -1 : (int64_t)(max / 1000000)));
+            snprintf(text[i], sizeof text[i], "%lld ms", (long long)(min == CLOCK_TIME_NONE ? -1 : (int64_t)(min / 1000000)));
         } else {
             snprintf(text[i], sizeof text[i], "no answer");
         }
         if (query)
             gst.mini_object_unref(query);
     }
-    LOG("sync: latency of Starfish's pipeline %s; of ours %s", text[0], text[1]);
+    LOG("sync: latency of Starfish's pipeline %s, of ours %s", text[0], text[1]);
 }
 
 static int on_buffer(void *pad, struct probe_info *info, void *user) {
@@ -587,10 +545,12 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
     } else if (index == 1) {
         gst.object_set(B.sink, "pcm-multi-ch", 1, NULL);
     }
-    int known = 0;
-    int64_t lead = lead_on(B.sink, ((struct buffer_head *)info->data)->pts, &known);
-    if (known)
-        note_lead(&B.audio_lead, lead, 312, "our audio sink"); /* 10 s of 32 ms chunks */
+    GstClockTime pts = ((struct buffer_head *)info->data)->pts;
+    void *clock = B.target == STATE_PLAYING && pts != CLOCK_TIME_NONE ? gst.get_clock(B.sink) : NULL;
+    if (clock) {
+        note_lead((int64_t)pts - (int64_t)(gst.clock_get_time(clock) - gst.get_base_time(B.sink)));
+        gst.unref(clock);
+    }
     if (index == 0 || earc_mixing(B.control_fd) != 1)
         return PAD_PROBE_OK;
     void *buffer = gst.make_writable(info->data);
@@ -627,7 +587,7 @@ static int create_pipeline(void) {
     if (B.npre < 0)
         B.npre = 0;
     B.buffers = 0;
-    B.audio_lead.count = 0;
+    B.ahead_count = 0;
     void *pad = gst.get_static_pad(B.sink, "sink");
     if (pad) {
         gst.pad_add_probe(pad, PAD_PROBE_TYPE_BUFFER, on_buffer, NULL, NULL);
@@ -697,11 +657,8 @@ void nj_bypass_tick(void) {
         return;
     if (!B.video_pad && B.pad_lookups < 600) {
         B.video_pad = find_video_pad(B.starfish);
-        if (B.video_pad) {
+        if (B.video_pad)
             LOG("timed by Starfish's video sink pad %p", B.video_pad);
-            B.video_lead.count = 0;
-            B.video_probe = gst.pad_add_probe(B.video_pad, PAD_PROBE_TYPE_BUFFER, on_video_buffer, NULL, NULL);
-        }
     }
     if (!B.pipeline)
         return;
@@ -716,7 +673,7 @@ void nj_bypass_tick(void) {
     }
     GstClockTime base = gst.get_base_time(B.starfish);
     if (B.target == STATE_PLAYING && base == gst.get_base_time(B.pipeline)) {
-        if (++B.ticks % 600 == 120) /* 2 s after it plays, then every 10 s */
+        if (++B.ticks == 120) /* 2 s after it plays */
             log_latency();
         return;
     }
@@ -772,9 +729,6 @@ int nj_bypass_close(void) {
         gst.unref(B.pipeline);
     }
     B.pipeline = B.source = B.sink = NULL;
-    if (B.video_pad && B.video_probe)
-        gst.pad_remove_probe(B.video_pad, B.video_probe);
-    B.video_probe = 0;
     if (B.video_pad)
         gst.unref(B.video_pad);
     if (B.starfish)
