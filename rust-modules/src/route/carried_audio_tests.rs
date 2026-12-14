@@ -11,6 +11,24 @@ use super::*;
 use super::test_support::*;
 use super::test_support::apply_plan;
 
+/// A TrueHD Atmos direct play: the Load declares no Atmos (only E-AC3 carries `immersive`), and
+/// the track's own Atmos still reaches the audio bypass, which reports it to the audio service.
+#[test]
+fn a_truehd_atmos_track_is_atmos_for_the_bypass_and_not_for_the_load() {
+    let mut ps = PlaybackSession::IDLE;
+    assert!(set_stream_declaration_for_test(
+        &mut ps,
+        "hevc",
+        "truehd",
+        23.976,
+        crate::metadata::Dovi::NONE,
+        true,
+        nj_platform::devcaps::dv::DvCapability::Supported,
+    ));
+    assert!(!stream_immersive(&ps));
+    assert!(stream_track_atmos(&ps));
+}
+
 /// `has_atmos` (and therefore `CarriedAudio::immersive`) reads `Stream.profile` alone — Dolby's
 /// own spec says the channel layout cannot tell Atmos apart from plain surround, and PMS composes
 /// `"dolby digital plus + dolby atmos"` for a JOC track regardless of its ordinary 5.1 layout.

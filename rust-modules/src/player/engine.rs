@@ -1748,7 +1748,7 @@ fn start_bufferfeed_inner(
             }
             let bypass = thd_bypass || dts_bypass;
             if bypass {
-                crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_immersive(ps));
+                crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps));
             }
             let ac = if bypass { "" } else if carrier || truehd { "AC3 PLUS" } else if dts_iec { "PCM" } else { ac };
             // `needAudio:false` under the bypass, which the read-out names as such (code 0).

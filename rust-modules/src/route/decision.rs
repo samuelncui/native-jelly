@@ -4742,6 +4742,13 @@ pub(crate) fn stream_immersive(ps: &PlaybackSession) -> bool {
     // source flag exists, so neither diagnostics nor Load may repeat that source-only claim.
     s.stream_acodec.eq_ignore_ascii_case("eac3") && s.stream_immersive
 }
+/// Does the audio track being fed carry Dolby Atmos, whatever its codec? The track's own fact
+/// (its profile, [`crate::metadata::Stream::has_atmos`]), for the audio bypass, which reports a
+/// TrueHD track's Atmos to the set's audio service. [`stream_immersive`] is the Load's narrower
+/// question, which only E-AC3 can answer yes.
+pub(crate) fn stream_track_atmos(ps: &PlaybackSession) -> bool {
+    ps.stream_immersive
+}
 /// Override the audio codec used to build the Load payload — set by a native audio-track
 /// switch to the chosen track's codec before the direct-play reload.
 pub(crate) fn set_stream_acodec(ps: &mut PlaybackSession, codec: &str) {
