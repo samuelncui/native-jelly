@@ -382,13 +382,17 @@ static void ev_resolve(void) {
  * function takes or returns (ARM EABI: arguments in r0-r3 then on the stack, ip is free at a call).
  * If the real function cannot be found it returns -1 (only a library that calls it but does not
  * define it, which no firmware record shows). */
+/* EXPERIMENT (lpcm-mode rewrite=1): rewrite a PCM bypass's format event even without
+ * ch-mapping-lfe-c, which only pcm-bypass sets. Set by nj_bypass_pcm_props (bit 3). */
+static volatile int ev_rewrite_always;
+
 void *nj_appsrc_event_target(void *source, void *event, void *caller) __attribute__((used, visibility("hidden")));
 void *nj_appsrc_event_target(void *source, void *event, void *caller) {
     (void)source;
     ev_caller = caller;
     pthread_once(&ev_once, ev_resolve);
     if (ev.push && g_armed && ev.get_bool && ev.set_bool && ev.get_int && ev.set_int &&
-        ev.get_bool(event, WIRE_ORDER, 0)) {
+        (ev.get_bool(event, WIRE_ORDER, 0) || ev_rewrite_always)) {
         ev.set_bool(event, WIRE_ORDER, 0);
         ev.set_int(event, "data-rate", ev.get_int(event, "rate", 0));
         if (ev.get_int(event, "channels", 0) == 8)
@@ -458,9 +462,12 @@ static unsigned pcm_props = 1;
 
 void nj_bypass_pcm_props(unsigned bits) {
     pcm_props = bits;
+    ev_rewrite_always = (bits & 8) != 0;
 }
 
 void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
+    if (!pcm)
+        ev_rewrite_always = 0; /* EXPERIMENT: the bitstream keeps its own rule */
     F.pcm = pcm != 0;
     F.rate = pcm ? rate : RATE;
     F.channels = pcm ? channels : CHANNELS;

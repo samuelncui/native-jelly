@@ -155,7 +155,7 @@ pub(crate) fn push(mt: &MainThread, au: &[u8], pts: i64) -> u8 {
             let props = lpcm_mode().0;
             // SAFETY: main thread, before the first push makes the pipeline.
             unsafe { sink().audio_bypass_pcm_props(mt, props) };
-            log(&format!("bypass: EXPERIMENT lpcm-mode sink properties {props:#x} (1 pcm-bypass, 2 pcm-multi-ch, 4 toggle), codec {}", lpcm_mode().1));
+            log(&format!("bypass: EXPERIMENT lpcm-mode sink properties {props:#x} (1 pcm-bypass, 2 pcm-multi-ch, 4 toggle, 8 rewrite), codec {}", lpcm_mode().1));
             FORMAT_SET.store(true, Ordering::Release);
             log(&format!("bypass: PCM {channels} channels at {rate} Hz, S32LE"));
         }
@@ -234,7 +234,8 @@ fn umi_pipeline(pipeline_id: &str) -> String {
 }
 
 /// EXPERIMENT: `/tmp/nativejelly-lpcm-mode` (debug builds), e.g. `sink=multich codec=pcm`. `sink`
-/// is `bypass` (the default, Kodi's), `multich`, `both`, `none` or `multich-toggle`; `codec` is
+/// is `bypass` (the default, Kodi's), `multich`, `both`, `none` or `multich-toggle`; `rewrite=1`
+/// rewrites the format event (data-rate, 7.1 acmod) whatever the sink sets; `codec` is
 /// what `tv/setQualityAttribute` reports for PCM (default `pcm`). Release builds: the defaults.
 #[cfg_attr(not(feature = "devtriggers"), allow(unused_mut))]
 fn lpcm_mode() -> (u32, String) {
@@ -245,7 +246,7 @@ fn lpcm_mode() -> (u32, String) {
 /// `TVManager::_setDolbyOTTMode`) on before the stream connects and off when it stops.
 #[cfg_attr(not(feature = "devtriggers"), allow(unused_mut))]
 fn lpcm_mode_full() -> ((u32, String), bool) {
-    let (mut props, mut codec, mut ott) = (1u32, "pcm".to_string(), false);
+    let (mut props, mut codec, mut ott, mut rewrite) = (1u32, "pcm".to_string(), false, false);
     #[cfg(feature = "devtriggers")]
     if let Some(text) = nj_base::devtrig::read("lpcm-mode") {
         for word in text.split_whitespace() {
@@ -257,9 +258,13 @@ fn lpcm_mode_full() -> ((u32, String), bool) {
                 Some(("sink", "multich-toggle")) => props = 2 | 4,
                 Some(("codec", c)) if !c.is_empty() => codec = c.to_string(),
                 Some(("ott", "1")) => ott = true,
+                Some(("rewrite", "1")) => rewrite = true,
                 _ => {}
             }
         }
+    }
+    if rewrite {
+        props |= 8;
     }
     ((props, codec), ott)
 }
