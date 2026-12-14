@@ -1205,9 +1205,17 @@ fn with_iec_pcm_info(p: &str, audio: &str) -> String {
     if audio != "PCM" {
         return p.to_string();
     }
+    // EXPERIMENT: Stereo LPCM declared at the rate `stereo_lpcm_rate=` names, in kHz (44.1, 88.2).
+    let hz = crate::ff::audio_convert::STEREO_RATE.load(Ordering::Relaxed);
+    let khz = if crate::ff::audio_convert::STEREO_OUT.load(Ordering::Acquire) && hz != 0 {
+        let k = f64::from(hz) / 1000.0;
+        if k.fract() == 0.0 { format!("{}", k as u32) } else { format!("{k}") }
+    } else {
+        "48".to_string()
+    };
     p.replacen(
         r#""provider":"nativejelly""#,
-        r#""provider":"nativejelly","pcmInfo":{"format":"S16LE","channelMode":"stereo","layout":"interleaved","sampleRate":48,"bitsPerSample":16}"#,
+        &format!(r#""provider":"nativejelly","pcmInfo":{{"format":"S16LE","channelMode":"stereo","layout":"interleaved","sampleRate":{khz},"bitsPerSample":16}}"#),
         1,
     )
 }

@@ -418,6 +418,14 @@ pub(crate) fn eac3_rate_override() -> Option<crate::catalog::session::Eac3Rate> 
     nj_base::devtrig::read("passthrough").and_then(|v| parse_eac3_rate(&v))
 }
 
+/// EXPERIMENT: `stereo_lpcm_rate=<Hz>` in the same trigger: Stereo LPCM takes and declares that
+/// source rate as it is (to measure which rates the TV's own PCM input plays).
+pub(crate) fn stereo_lpcm_rate_override() -> Option<u32> {
+    nj_base::devtrig::read("passthrough").and_then(|v| {
+        v.split(',').filter_map(|w| w.trim().strip_prefix("stereo_lpcm_rate=")).find_map(|r| r.trim().parse().ok())
+    })
+}
+
 fn parse_eac3_rate(value: &str) -> Option<crate::catalog::session::Eac3Rate> {
     value.split(',').filter_map(|w| w.trim().strip_prefix("eac3_rate=")).find_map(|rate| {
         serde_json::from_value(serde_json::Value::String(rate.trim().to_owned())).ok()

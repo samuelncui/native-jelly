@@ -43,6 +43,9 @@ pub(crate) static EAC3_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::A
 /// Settings → Audio output's *Stereo LPCM*, and Automatic for a mono or stereo LPCM track on the
 /// TV's own speakers or under WOW Orchestra. Set by the engine before the demuxer opens the track.
 pub(crate) static STEREO_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// EXPERIMENT (`stereo_lpcm_rate=<Hz>` in the passthrough trigger): the one source rate Stereo
+/// LPCM takes and declares as it is, instead of 48 kHz. 0 is 48 kHz.
+pub(crate) static STEREO_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// One PCM chunk for the bypass: 32 ms, as the carrier's.
 const PCM_CHUNK_MS: i32 = 32;
 
@@ -453,8 +456,12 @@ impl Converter {
         let stereo = !pcm && STEREO_OUT.load(std::sync::atomic::Ordering::Acquire);
         let eac3 = EAC3_OUT.load(std::sync::atomic::Ordering::Acquire);
         let (enc_name, label): (&[u8], &str) = if eac3 { (b"eac3\0", "E-AC-3") } else { (b"ac3\0", "AC-3") };
-        if stereo && rate != 48_000 {
-            return Err(format!("{name} at {rate} Hz: the TV's stereo PCM input is declared at 48 kHz"));
+        let declared = match STEREO_RATE.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => 48_000,
+            hz => hz as i32,
+        };
+        if stereo && rate != declared {
+            return Err(format!("{name} at {rate} Hz: the TV's stereo PCM input is declared at {declared} Hz"));
         }
         if !pcm && !stereo && !AC3_RATES.contains(&rate) {
             return Err(format!("{name} at {rate} Hz: AC-3 carries 48, 44.1 and 32 kHz only"));
@@ -508,7 +515,7 @@ impl Converter {
             // 32 ms a chunk, as the carrier's.
             c.frame_size = 1536;
             c.desc = format!(
-                "{} {}ch {rate} Hz -> PCM S16LE stereo 48000 Hz{} (the TV's PCM input)",
+                "{} {}ch {rate} Hz -> PCM S16LE stereo {rate} Hz{} (the TV's PCM input)",
                 name.to_uppercase(),
                 c.in_channels,
                 if c.dither { ", dithered" } else { "" }
