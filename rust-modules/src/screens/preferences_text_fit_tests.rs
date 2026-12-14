@@ -215,7 +215,9 @@ fn copy_view<'a>(copy: &'a str) -> crate::ui::text_view::TextView<'a> {
 /// COMPLETE in every shipped language: never cut at the line cap, never taller than the room
 /// between the title and the action band, and short enough to read as a note (at most
 /// [`MAX_COPY_LINES`] lines). A picker's own explanation, the Force note that replaces it while
-/// Force Direct Play is on, and a status line with the Force note appended are all covered.
+/// Force Direct Play is on, and a status line with the Force note appended are all covered. The
+/// receiver pickers (DTS, TrueHD, HBR) explain routes, not one value, and are held to the column
+/// and the line cap only: their DTS help was once cut mid-sentence on an LG G6.
 #[test]
 fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     const MAX_COPY_LINES: usize = 5;
@@ -223,7 +225,8 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     let layout = RouteLayout::screen();
     let all_fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition,
         PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
-        PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack];
+        PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack,
+        PickerKind::DtsPassthrough, PickerKind::TruehdPassthrough, PickerKind::HbrSupport];
     let mut out = Vec::new();
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
@@ -246,7 +249,8 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
                     if view.truncates(layout.narrative.w) { out.push(format!("{at}: the copy is cut at the line cap")); }
                     if h > room { out.push(format!("{at}: the copy is {h}px tall, the column has {room}px")); }
                     // A status line is the failure text, not an explanation: only the explanation is held to the note length.
-                    if status.is_empty() && lines > MAX_COPY_LINES { out.push(format!("{at}: {lines} lines, more than {MAX_COPY_LINES}")); }
+                    let note = !matches!(subject, Subject::Picker(PickerKind::DtsPassthrough | PickerKind::TruehdPassthrough | PickerKind::HbrSupport));
+                    if note && status.is_empty() && lines > MAX_COPY_LINES { out.push(format!("{at}: {lines} lines, more than {MAX_COPY_LINES}")); }
                 }
             }
         }
