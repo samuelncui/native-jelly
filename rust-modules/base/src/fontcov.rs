@@ -213,7 +213,10 @@ fn cmap_bytes<R: Read + Seek>(r: &mut R) -> Result<Vec<u8>, CovErr> {
         if &rec[0..4] == b"cmap" {
             let off = be32(rec, 8).ok_or(CovErr::Malformed("short cmap record"))?;
             let len = be32(rec, 12).ok_or(CovErr::Malformed("short cmap record"))?;
-            return read_at(r, base + off as u64, len as usize);
+            // A table offset is from the start of the FILE, in a collection too — only the
+            // directory sits at `base`. Adding `base` read 32 bytes past a collection's face-0
+            // cmap, which decoded as "no usable Unicode cmap subtable".
+            return read_at(r, off as u64, len as usize);
         }
     }
     Err(CovErr::Malformed("no cmap table"))
