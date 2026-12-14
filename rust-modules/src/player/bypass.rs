@@ -36,6 +36,13 @@ use nj_base::task::MainThread;
 
 use super::{log, sink};
 
+/// What this set's GStreamer offers the bypass (`FACT_*` in `src/audio_bypass.c`), for the App
+/// start-up check (`devcaps::readiness`). Any thread; worked out once. Asks the installed sink
+/// itself, not [`sink`], whose release fence answers nothing: the facts do not touch the playback.
+pub(crate) fn gst_facts() -> u32 {
+    nj_platform::tv::sink::installed().audio_bypass_facts()
+}
+
 /// The stream being played, from [`arm`]. `pipeline_id` is its own id with the audio service, not
 /// the Starfish Load's media id: registered under the media id, the stream was gone from the audio
 /// service again during playback (`UMI/getStatus` listed no pipeline 12 s in, and the soundbar got

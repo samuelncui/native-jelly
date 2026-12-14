@@ -1022,7 +1022,7 @@ pub(crate) unsafe fn construct(
         crate::ff::boot(); // Live playback resource boot; controlled Home cannot invoke ABI probes.
         // What this set's GStreamer audio routes and DTS decoding can do, on a thread of its own so
         // the start does not wait for it (Settings greys out what it cannot, Automatic skips it).
-        nj_platform::devcaps::readiness::start();
+        nj_platform::devcaps::readiness::start(crate::player::bypass::gst_facts);
     }
     // dev: the animation-diagnostic overlay is OFF by default; /tmp/nativejelly-anim enables it (its
     // trace goes to /tmp/nativejelly-anim.log, a separate stream from the main event log)
