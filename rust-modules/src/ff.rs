@@ -4025,12 +4025,18 @@ fn dts_core_channels(core: &[u8]) -> Option<u32> {
     AMODE_CHANNELS.get(usize::from(amode)).map(|ch| ch + lfe)
 }
 
-/// One 48 kHz DTS core frame as an IEC 61937 burst, little-endian S16 stereo: the bytes FFmpeg's
-/// spdif muxer writes and dts_restore_plus's passthrough feeds LG's PCM input. A receiver on S/PDIF
-/// or ARC sees the original DTS bitstream; nothing is decoded. `None` when the core is not 48 kHz,
-/// has an unusual block count, or does not fit its period (a 1536 kb/s core needs 2044 of 2040 bytes).
-fn dts_iec61937<'a>(core: &[u8], out: &'a mut Vec<u8>) -> Option<&'a [u8]> {
-    if core.len() < 9 || core[..4] != [0x7f, 0xfe, 0x80, 0x01] || (core[8] >> 2) & 0x0f != 13 {
+/// One DTS core frame as an IEC 61937 burst, little-endian S16 stereo: the bytes FFmpeg's spdif
+/// muxer writes and dts_restore_plus's passthrough feeds LG's PCM input. A receiver on S/PDIF or ARC
+/// sees the original DTS bitstream; nothing is decoded. The carrier runs at the core's own rate, so
+/// `None` when the core is not at `rate` (the rate the Load declared, in Hz), has an unusual block
+/// count, or does not fit its period (a 1536 kb/s core needs 2044 of 2040 bytes).
+fn dts_iec61937<'a>(core: &[u8], rate: u32, out: &'a mut Vec<u8>) -> Option<&'a [u8]> {
+    if core.len() < 9 || core[..4] != [0x7f, 0xfe, 0x80, 0x01] {
+        return None;
+    }
+    // The core header's SFREQ: 3, 8 and 13 are 32, 44.1 and 48 kHz.
+    let core_rate = match (core[8] >> 2) & 0x0f { 3 => 32_000, 8 => 44_100, 13 => 48_000, _ => 0 };
+    if core_rate != rate {
         return None;
     }
     let blocks = ((usize::from(core[4]) << 8 | usize::from(core[5])) >> 2 & 0x7f) + 1;
@@ -4089,17 +4095,23 @@ mod dts_core_tests {
         core[8] = 13 << 2;
         core[1002] = 0xab;
         let mut scratch = Vec::new();
-        let out = super::dts_iec61937(&core, &mut scratch).unwrap();
+        let out = super::dts_iec61937(&core, 48_000, &mut scratch).unwrap();
         assert_eq!(out.len(), 2048);
         assert_eq!(out[..8], [0x72, 0xf8, 0x1f, 0x4e, 0x0b, 0x00, 0x60, 0x1f]);
         assert_eq!(out[8..12], [0xfe, 0x7f, 0x01, 0x80]);
         assert_eq!((out[8 + 1002], out[9 + 1002]), (0, 0xab));
         assert!(out[8 + 1004..].iter().all(|b| *b == 0));
-        assert!(super::dts_iec61937(&vec![0u8; 2041], &mut scratch).is_none());
+        assert!(super::dts_iec61937(&vec![0u8; 2041], 48_000, &mut scratch).is_none());
         let mut big = core.clone(); big.resize(2041, 0);
-        assert!(super::dts_iec61937(&big, &mut scratch).is_none(), "1536 kb/s cores do not fit");
-        let mut khz44 = core.clone(); khz44[8] = 12 << 2;
-        assert!(super::dts_iec61937(&khz44, &mut scratch).is_none());
+        assert!(super::dts_iec61937(&big, 48_000, &mut scratch).is_none(), "1536 kb/s cores do not fit");
+        // A 44.1 kHz core goes on a 44.1 kHz carrier, the same burst; never on a 48 kHz one.
+        let mut khz44 = core.clone(); khz44[8] = 8 << 2;
+        assert!(super::dts_iec61937(&khz44, 48_000, &mut scratch).is_none());
+        assert_eq!(super::dts_iec61937(&khz44, 44_100, &mut scratch).unwrap()[..8], [0x72, 0xf8, 0x1f, 0x4e, 0x0b, 0x00, 0x60, 0x1f]);
+        let mut khz32 = core.clone(); khz32[8] = 3 << 2;
+        assert!(super::dts_iec61937(&khz32, 32_000, &mut scratch).is_some());
+        let mut khz24 = core.clone(); khz24[8] = 12 << 2;
+        assert!(super::dts_iec61937(&khz24, 48_000, &mut scratch).is_none(), "24 kHz has no carrier here");
     }
 
     #[test]
@@ -4107,14 +4119,14 @@ mod dts_core_tests {
         let mut scratch = Vec::new();
         let mut frame = vec![0xa5; 7000];
         frame[..9].copy_from_slice(&[0x7f, 0xfe, 0x80, 0x01, 0xfc, 0xfc, 0, 0, 13 << 2]);
-        assert_eq!(super::dts_iec61937(&frame, &mut scratch).unwrap().len(), 8192);
+        assert_eq!(super::dts_iec61937(&frame, 48_000, &mut scratch).unwrap().len(), 8192);
         let allocation = scratch.as_ptr();
 
         for (block_bits, len, period, kind) in [
             (0xfc, 1003, 8192, 0x0d), (0x3c, 1004, 2048, 0x0b), (0x7c, 999, 4096, 0x0c),
         ] {
             frame[5] = block_bits;
-            let burst = super::dts_iec61937(&frame[..len], &mut scratch).unwrap();
+            let burst = super::dts_iec61937(&frame[..len], 48_000, &mut scratch).unwrap();
             assert_eq!(burst.len(), period);
             assert_eq!(burst.as_ptr(), allocation);
             assert_eq!(burst[4], kind);
@@ -9204,7 +9216,7 @@ pub(crate) fn demux(
     path: String,
     acodec: String,
     achannels: i64,
-    dts_iec: bool,
+    dts_iec_rate: u32,
     expected_p7: bool,
     runtime_ns: i64,
     abr: Option<(crate::route::HlsAbrControl, crate::route::WorkerTicket)>,
@@ -9639,7 +9651,8 @@ pub(crate) fn demux(
                 let dts_audio = ai >= 0 && std::ffi::CStr::from_ptr(avcodec_get_name(
                     (*stream_codecpar(*streams.add(ai as usize))).codec_id
                 )).to_bytes() == b"dts";
-                let dts_iec = dts_audio && dts_iec;
+                // `dts_iec_rate` is the carrier rate the Load declared, 0 for no bursts.
+                let dts_iec = dts_audio && dts_iec_rate != 0;
                 // The audio queue copies each burst before the next packet reuses this buffer.
                 let mut dts_burst_buf = Vec::new();
                 // Lossless audio: the engine declared AC3 PLUS; feed silent E-AC-3 and queue the
@@ -10179,7 +10192,7 @@ pub(crate) fn demux(
                             };
                         let dts_burst = match dts_core.as_deref() {
                             Some(core) if dts_iec => {
-                                let Some(burst) = dts_iec61937(core, &mut dts_burst_buf) else {
+                                let Some(burst) = dts_iec61937(core, dts_iec_rate, &mut dts_burst_buf) else {
                                     crate::player::log("ff: DTS core does not fit an IEC 61937 burst; refusing audio feed");
                                     if headroom.first_audio_ns.is_none() {
                                         // An unsupported source, not decoder evidence: the open

@@ -66,7 +66,7 @@ reading counts as no:
 | In order | Can carry the track when | Channels |
 |---|---|---|
 | GStreamer passthrough (TrueHD, DTS, DTS-HD) | an eARC receiver¹ on Pass Through declares the format at the track's rate, and the rate is 48 or 96 kHz (`PASSTHROUGH_RATES`, the rates the packing is verified at) | the track's |
-| System passthrough (TrueHD, DTS) | TrueHD: webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `MAT2PCM` or `TrueHD` declared. DTS: an `external_arc` output on Pass Through, `DTS` declared | the track's |
+| System passthrough (TrueHD, DTS) | TrueHD: webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `MAT2PCM` or `TrueHD` declared. DTS: an `external_arc` output on Pass Through, `DTS` declared at the track's rate, and that rate 32, 44.1 or 48 kHz (`SYSTEM_DTS_RATES`: the bursts ride LG's stereo PCM input at the core's own rate, declared as `pcmInfo.sampleRate`) | the track's |
 | Decode on TV (DTS, DTS-HD) | unless the registry, read, holds no DTS decoder | the track's |
 | LPCM via GStreamer (LPCM; 2, 6 or 8 channels) | the start-up check passed, and either the set mixes it (`tv_speaker*`, WOW Orchestra included), at any rate, or an `external_arc` output whose PCM descriptors take the track's channels at its rate, past stereo only at 48, 96 or 192 kHz (`EARC_MULTICHANNEL_RATES`: an LG G6 plays multichannel PCM at 32 kHz and the 44.1 kHz family silent over eARC). A receiver with no PCM descriptor takes stereo at 32, 44.1 and 48 kHz | the track's |
 | System passthrough (DTS-HD: the core) | as for DTS | at most 6 |
@@ -176,12 +176,13 @@ has not been seen on a set, so the app keeps DTS for it only under the `dtsresto
 (`/tmp/nativejelly-dtsrestore`, a debug build). A set whose own DTS decoder LG ranks in, such as the
 C3 on webOS 11.2 (`dts_audiodec=290`), is unaffected.
 
-**The PCM core.** The app packs each 48 kHz DTS core frame into an IEC 61937 burst (as FFmpeg's
-`spdif` muxer does) and declares the stream `PCM` with `pcmInfo` S16LE stereo 48 (kHz). LG allocates
-a PCM decoder instead, and a receiver set to passthrough sees DTS. Only the 5.1 core is sent, so the
-receiver shows DTS, not DTS-HD MA. A core that does not fit the burst period (1536 kb/s at 512
-samples per frame needs 2044 of 2040 bytes) is refused before any audio is fed, so the open recovery
-converts it on the server.
+**The PCM core.** The app packs each DTS core frame into an IEC 61937 burst (as FFmpeg's `spdif`
+muxer does) and declares the stream `PCM` with `pcmInfo` S16LE stereo at the core's own rate (32,
+44.1 or 48 kHz, from the track's sample rate; 48 when the track's rate is unknown or another).
+LG allocates a PCM decoder instead, and a receiver set to passthrough sees DTS. Only the 5.1 core is
+sent, so the receiver shows DTS, not DTS-HD MA. A core that does not fit the burst period (1536 kb/s
+at 512 samples per frame needs 2044 of 2040 bytes), or whose rate is not the declared one, is
+refused before any audio is fed, so the open recovery converts it on the server.
 
 **The DD+ carrier** (`player/es_carrier.rs`). LG's own audio library (liblxa, with libkadaptor and
 libpf) runs inside this process, and for a Dolby Digital Plus title it packs each E-AC-3 frame into

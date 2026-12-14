@@ -205,6 +205,16 @@ pub const PASSTHROUGH_RATES: [u32; 2] = [48_000, 96_000];
 /// included: an LG G6 plays multichannel PCM at 32 kHz and the 44.1 kHz family silent there.
 pub const EARC_MULTICHANNEL_RATES: [u32; 3] = [48_000, 96_000, 192_000];
 
+/// The rates a DTS core goes out at over the system route: the IEC 61937 bursts ride LG's stereo
+/// PCM input at the core's own rate, and libpf declares only these of the core's rates.
+pub const SYSTEM_DTS_RATES: [u32; 3] = [32_000, 44_100, 48_000];
+
+/// The rate the system route's PCM carrier is declared at, and the one core rate its bursts are
+/// built for: the track's own when the route takes it, else 48 kHz (an unknown track's usual).
+pub fn system_dts_rate(track_rate: u32) -> u32 {
+    if SYSTEM_DTS_RATES.contains(&track_rate) { track_rate } else { 48_000 }
+}
+
 /// The rates the AC-3 encoder takes.
 const AC3_RATES: [u32; 3] = [32_000, 44_100, 48_000];
 
@@ -259,11 +269,14 @@ pub fn candidates(row: AudioRow, f: &AutoFacts) -> Vec<(AudioRoute, u32)> {
         out.push((AudioRoute::GstPassthrough, src));
     }
     // The system route: TrueHD on webOS 6's DD+ carrier, a DTS track as IEC 61937 bursts to an
-    // HDMI receiver that names DTS (optical states no formats, so Automatic never picks it there;
-    // the owner can). For DTS-HD only the core goes, so it ranks with the lossy cores.
+    // HDMI receiver that declares DTS at the track's rate, one the carrier can be declared at
+    // (optical states no formats, so Automatic never picks it there; the owner can). For DTS-HD
+    // only the core goes, so it ranks with the lossy cores.
     let system = match row {
         AudioRow::Truehd => f.truehd_system && hdmi_receiver && declared(names),
-        AudioRow::Dts | AudioRow::Dtshd => hdmi_receiver && declared(sound_output::sad_names("dts")),
+        AudioRow::Dts | AudioRow::Dtshd => {
+            hdmi_receiver && SYSTEM_DTS_RATES.contains(&rate) && f.link.declares(sound_output::sad_names("dts"), 0, rate)
+        }
         AudioRow::Lpcm => false,
     };
     if system && row != AudioRow::Dtshd {
@@ -1210,6 +1223,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_system_route_declares_the_tracks_own_rate_where_libpf_names_it() {
+        for (track, want) in [(44_100, 44_100), (32_000, 32_000), (48_000, 48_000), (96_000, 48_000), (0, 48_000)] {
+            assert_eq!(system_dts_rate(track), want, "{track}");
+        }
+    }
+
+    #[test]
     fn fit_keeps_a_value_in_the_set_and_else_takes_the_next_step_up() {
         let rates = [48_000, 96_000, 192_000];
         for (value, want) in [(48_000, Some(48_000)), (44_100, Some(48_000)), (176_400, Some(192_000)), (384_000, Some(192_000))] {
@@ -1262,7 +1282,9 @@ mod tests {
             ("TrueHD, speakers",                t, spk, &earc, ready, 8, 48_000, (ConvertAc3, 6)),
             ("TrueHD, check failed",            t, bar, &earc, failed, 8, 48_000, (ConvertAc3, 6)),
             ("DTS 48 kHz, eARC",                d, bar, &earc, ready, 6, 48_000, (GstPassthrough, 6)),
-            ("DTS 32 kHz, eARC: not declared",  d, bar, &earc, ready, 6, 32_000, (SystemPassthrough, 6)),
+            ("DTS 44.1 kHz, eARC: the system route", d, bar, &earc, ready, 6, 44_100, (SystemPassthrough, 6)),
+            ("DTS 32 kHz, eARC: not declared",  d, bar, &earc, ready, 6, 32_000, (ServerTranscode, 0)),
+            ("DTS 96 kHz, eARC: no system rate", d, bar, &earc, failed, 6, 96_000, (ServerTranscode, 0)),
             ("DTS, check failed",               d, bar, &earc, failed, 6, 48_000, (SystemPassthrough, 6)),
             ("DTS, digital output Auto",        d, bar, &digital_auto, ready, 6, 48_000, (ServerTranscode, 0)),
             ("DTS, speakers, no decoder",       d, spk, &earc, ready, 6, 48_000, (ServerTranscode, 0)),

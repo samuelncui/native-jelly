@@ -1136,7 +1136,13 @@ fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str
         p = p.replace(r#""needAudio":true"#, r#""needAudio":false"#);
     }
     let p = with_dolby_hdr_info(&p, video, crate::route::stream_dv_presentation(ps));
-    with_iec_pcm_info(&with_immersive(&p, audio, crate::route::stream_immersive(ps)), audio)
+    let iec_rate = nj_platform::devcaps::system_dts_rate(iec_track_rate(ps));
+    with_iec_pcm_info(&with_immersive(&p, audio, crate::route::stream_immersive(ps)), audio, iec_rate)
+}
+
+/// The track's sample rate as the system route reads it, 0 when unknown.
+fn iec_track_rate(ps: &crate::route::PlaybackSession) -> u32 {
+    u32::try_from(crate::route::stream_arate(ps)).unwrap_or(0)
 }
 
 /// Automatic's route for `row`, from where the set sends its sound, the link read beside it (the
@@ -1197,18 +1203,20 @@ fn receiver_ready(what: &str) -> bool {
     ready
 }
 
-/// The `PCM` declaration DTS passthrough uses: LG's 2-channel 48 kHz S16 input, the one PCM shape
-/// libpf's tables name (`LUT_ChannelModeType` stops at stereo, `LUT_SampleRateType` at 48 kHz) and
-/// the IEC 61937 carrier of a DTS core. Declared as `DTS`, the C1 (webOS 6) refuses the Load with
-/// `601 Resource Allocation Error`. `sampleRate` is in kilohertz, the unit libpf matches it in.
-/// Spliced at the `provider` anchor like [`with_opus_info`]; any other declaration is unchanged.
-fn with_iec_pcm_info(p: &str, audio: &str) -> String {
+/// The `PCM` declaration DTS passthrough uses: LG's 2-channel S16 input, the IEC 61937 carrier of a
+/// DTS core, at the core's own `rate` in Hz (`devcaps::system_dts_rate`: 32, 44.1 or 48 kHz; a
+/// burst paced at another rate than its core's is no DTS to a receiver). Declared as `DTS`, the C1
+/// (webOS 6) refuses the Load with `601 Resource Allocation Error`. `sampleRate` is in kilohertz,
+/// the unit libpf matches it in (`44.1`, a number). Spliced at the `provider` anchor like
+/// [`with_opus_info`]; any other declaration is unchanged.
+fn with_iec_pcm_info(p: &str, audio: &str, rate: u32) -> String {
     if audio != "PCM" {
         return p.to_string();
     }
+    let khz = if rate % 1000 == 0 { format!("{}", rate / 1000) } else { format!("{:.1}", f64::from(rate) / 1000.0) };
     p.replacen(
         r#""provider":"nativejelly""#,
-        r#""provider":"nativejelly","pcmInfo":{"format":"S16LE","channelMode":"stereo","layout":"interleaved","sampleRate":48,"bitsPerSample":16}"#,
+        &format!(r#""provider":"nativejelly","pcmInfo":{{"format":"S16LE","channelMode":"stereo","layout":"interleaved","sampleRate":{khz},"bitsPerSample":16}}"#),
         1,
     )
 }
@@ -1702,6 +1710,8 @@ fn start_bufferfeed_inner(
     // report it. "-" is the video-only case, where there is no audio ES to name.
     let mut audio_declared: &str = "-";
     let mut dts_iec = false;
+    // The rate the DTS core's bursts are built for and their PCM carrier declared at, 0 for none.
+    let mut dts_iec_rate = 0u32;
     // ...and the video name beside it, for the same reason and to keep the codec->name mapping
     // written ONCE (`LoadVideo`): the `load:` line below would otherwise re-read the route and
     // re-derive it.
@@ -1801,6 +1811,11 @@ fn start_bufferfeed_inner(
                 && (dts_bypass || (route == Some(AudioRoute::SystemPassthrough) && receiver_ready("DTS")));
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
             // `pump` falls back to the core if LG's DD+ route turns out not to be in pass-through.
+            dts_iec_rate = match (dts_iec, dts_bypass) {
+                (false, _) => 0,
+                (true, true) => 48_000,
+                (true, false) => nj_platform::devcaps::system_dts_rate(iec_track_rate(ps)),
+            };
             let carrier = dts_iec && !dts_bypass && crate::player::es_carrier::available();
             let hbr = if truehd { true } else { crate::player::es_carrier::set_on(carrier) };
             if carrier {
@@ -1965,7 +1980,7 @@ fn start_bufferfeed_inner(
             let abr = crate::route::hls_abr_control(ps);
             let auto_original = crate::route::auto_original_watch(ps);
             stream_th = nj_base::task::spawn("demux", move || {
-                crate::ff::demux(origin, path, acodec, achannels, dts_iec, expected_p7, runtime_ns, abr, auto_original, aqp, aqap, hsp)
+                crate::ff::demux(origin, path, acodec, achannels, dts_iec_rate, expected_p7, runtime_ns, abr, auto_original, aqp, aqap, hsp)
             });
             if stream_th.is_none() {
                 // Nothing will ever fill the AU queues, so there is no session to start. `hs` is
@@ -6325,6 +6340,19 @@ mod sink_envelope_tests {
         }));
         for audio in ["DTS", "AC3", "AAC"] {
             assert!(!build_av_payload(&ps, "H264", audio, ENVELOPE_FHD60).contains("pcmInfo"), "{audio}");
+        }
+    }
+
+    #[test]
+    fn dts_passthrough_declares_the_cores_own_rate_in_khz() {
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        crate::route::set_stream_acodec(&mut ps, "dts");
+        for (track, want) in [(44_100, serde_json::json!(44.1)), (32_000, serde_json::json!(32)), (48_000, serde_json::json!(48)), (96_000, serde_json::json!(48)), (0, serde_json::json!(48))] {
+            assert!(crate::route::set_synthetic_audio_channels(&mut ps, 6, track, false));
+            let payload = build_av_payload(&ps, "H264", "PCM", ENVELOPE_FHD60);
+            let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+            let info = &v["args"][0]["option"]["externalStreamingInfo"]["contents"]["pcmInfo"];
+            assert_eq!(info["sampleRate"], want, "{track}");
         }
     }
 
