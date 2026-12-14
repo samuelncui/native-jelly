@@ -456,6 +456,7 @@ static struct {
     int64_t ahead_min, ahead_max; /* this window's buffer lead over the clock (streaming thread) */
     unsigned ahead_count;
     unsigned ticks; /* frames our pipeline has played on the current base time */
+    int sf_state, sf_pending; /* Starfish's state as last logged */
     unsigned preexisting[64];
     int npre;
     int control_fd, ipc_fd;
@@ -543,6 +544,7 @@ int nj_bypass_attach(void) {
     B.pad_lookups = 0;
     B.played = 0;
     B.stale_seqnum_valid = 0;
+    B.sf_state = B.sf_pending = -1;
     B.control_fd = open(CONTROL_DEVICE, O_RDONLY | O_CLOEXEC);
     B.ipc_fd = open(IPC_DEVICE, O_RDWR | O_CLOEXEC);
     g_armed = 1;
@@ -742,7 +744,16 @@ void nj_bypass_tick(void) {
         return;
     int state = 0, pending = 0;
     gst.get_state(B.starfish, &state, &pending, 0);
-    if (state != STATE_PLAYING) {
+    if (state != B.sf_state || pending != B.sf_pending) {
+        LOG("Starfish's pipeline %d (pending %d)", state, pending);
+        B.sf_state = state;
+        B.sf_pending = pending;
+    }
+    /* Starfish's own Seek flushes while it plays: GStreamer then marks the pipeline PAUSED with
+     * PLAYING pending until every sink reports it has prerolled again, which LG's hardware video
+     * sink may never do while the picture plays on. Pending PLAYING counts as playing, or the
+     * bypass stayed paused after a seek made during playback (an LG G6, 2026-12-14). */
+    if (state != STATE_PLAYING && pending != STATE_PLAYING) {
         if (B.target == STATE_PLAYING) {
             B.target = STATE_PAUSED;
             int ret = gst.set_state(B.pipeline, STATE_PAUSED);
