@@ -58,7 +58,7 @@ typedef uint64_t GstClockTime;
 enum { STATE_NULL = 1, STATE_PAUSED = 3, STATE_PLAYING = 4 };
 enum { FORMAT_TIME = 3 };
 enum { ITERATOR_DONE = 0, ITERATOR_OK = 1, ITERATOR_RESYNC = 2 };
-enum { PAD_PROBE_TYPE_BUFFER = 1 << 4, PAD_PROBE_DROP = 0, PAD_PROBE_OK = 1 };
+enum { PAD_PROBE_TYPE_BUFFER = 1 << 4, PAD_PROBE_OK = 1 };
 /* GST_EVENT_SEGMENT: number 70, downstream | serialized | sticky */
 #define EVENT_SEGMENT ((70 << 8) | (1 << 1) | (1 << 2) | (1 << 3))
 
@@ -381,7 +381,7 @@ static struct {
     int stale_seqnum_valid;
     unsigned buffers; /* reached the sink (streaming thread only) */
     int64_t ahead_min, ahead_max; /* this window's buffer lead over the clock (streaming thread) */
-    unsigned ahead_count, late_dropped;
+    unsigned ahead_count;
     unsigned preexisting[64];
     int npre;
     int control_fd, ipc_fd;
@@ -474,41 +474,28 @@ int nj_bypass_attach(void) {
     return 1;
 }
 
-/* A buffer reaching the sink later than this after its running time is dropped: LG's audiosink plays
- * a late buffer anyway and every one after it as late, so after a seek or a pause whose sound came
- * in after the picture had started, the sound stayed 220 ms to 1 s behind the picture for the rest
- * of the playback (an LG G6, webOS 26, 2026-12-14). GStreamer's audio sinks resync at 40 ms. */
-#define LATE_NS 40000000LL
-/* The window over which the lead is logged: 10 s of carrier (312 chunks of 32 ms). */
+/* A/V sync evidence: how far ahead of its running time on Starfish's clock each buffer reaches the
+ * sink (negative: late, so it cannot sound with its picture). Logged as the window's least and most
+ * every 10 s of carrier (312 chunks of 32 ms). */
 #define LEAD_WINDOW 312
-
-/* How far ahead of its running time on Starfish's clock a buffer reaches the sink (negative: late),
- * logged as the window's least and most with the late buffers dropped: the bypass's A/V sync
- * evidence. 0 with "known" false while the pipeline is not set to play, when the base time is the
- * one from before a pause or flush. */
-static int64_t lead_of(void *buffer, int *known) {
-    *known = 0;
+static void note_lead(void *buffer) {
     GstClockTime pts = ((struct buffer_head *)buffer)->pts;
     if (B.target != STATE_PLAYING || pts == CLOCK_TIME_NONE)
-        return 0;
+        return; /* paused or past a flush, the base time is the old one */
     void *clock = gst.get_clock(B.sink);
     if (!clock)
-        return 0;
+        return;
     int64_t lead = (int64_t)pts - (int64_t)(gst.clock_get_time(clock) - gst.get_base_time(B.sink));
     gst.unref(clock);
-    *known = 1;
     if (B.ahead_count == 0 || lead < B.ahead_min)
         B.ahead_min = lead;
     if (B.ahead_count == 0 || lead > B.ahead_max)
         B.ahead_max = lead;
-    if (lead < -LATE_NS)
-        B.late_dropped++;
-    if (++B.ahead_count >= LEAD_WINDOW) {
-        LOG("sync: buffers reach the sink %lld to %lld ms ahead of their time, %u late ones dropped",
-            (long long)(B.ahead_min / 1000000), (long long)(B.ahead_max / 1000000), B.late_dropped);
-        B.ahead_count = B.late_dropped = 0;
-    }
-    return lead;
+    if (++B.ahead_count < LEAD_WINDOW)
+        return;
+    LOG("sync: buffers reach the sink %lld to %lld ms ahead of their time", (long long)(B.ahead_min / 1000000),
+        (long long)(B.ahead_max / 1000000));
+    B.ahead_count = 0;
 }
 
 static int on_buffer(void *pad, struct probe_info *info, void *user) {
@@ -536,10 +523,7 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
     } else if (index == 1) {
         gst.object_set(B.sink, "pcm-multi-ch", 1, NULL);
     }
-    int known = 0;
-    int64_t lead = lead_of(info->data, &known);
-    if (index > 1 && known && lead < -LATE_NS)
-        return PAD_PROBE_DROP;
+    note_lead(info->data);
     if (index == 0 || earc_mixing(B.control_fd) != 1)
         return PAD_PROBE_OK;
     void *buffer = gst.make_writable(info->data);
@@ -576,7 +560,7 @@ static int create_pipeline(void) {
     if (B.npre < 0)
         B.npre = 0;
     B.buffers = 0;
-    B.ahead_count = B.late_dropped = 0;
+    B.ahead_count = 0;
     void *pad = gst.get_static_pad(B.sink, "sink");
     if (pad) {
         gst.pad_add_probe(pad, PAD_PROBE_TYPE_BUFFER, on_buffer, NULL, NULL);
