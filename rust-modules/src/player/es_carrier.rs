@@ -190,9 +190,25 @@ pub(crate) fn set_on(on: bool) -> bool {
 /// runs the link at that rate without any lease), TrueHD as MAT when `truehd`, DTS-HD as type IV
 /// otherwise; the ioctl hook stays unarmed, since LG makes no ES write for a title without audio.
 /// [`set_on`]`(false)` ends it.
+/// EXPERIMENT (`dts_carrier=2ch`): DTS (core or DTS-HD) goes on a 2-channel 192 kHz carrier with
+/// the standard type IV period (subtype 2, 8192 bytes a 512-sample frame), as Kodi sends DTS-HD HRA,
+/// instead of the 8-channel HBR layout. TrueHD keeps HBR.
+pub(crate) static DTS_2CH: AtomicBool = AtomicBool::new(false);
+static BYPASS_CH: AtomicU32 = AtomicU32::new(8);
+
+/// The bypass carrier's channels: 8 (HBR), or 2 under `dts_carrier=2ch` for DTS.
+pub(crate) fn bypass_channels() -> u32 {
+    BYPASS_CH.load(Ordering::Acquire)
+}
+
 pub(crate) fn set_bypass(truehd: bool) {
     set_on(false);
-    WIDE.store(true, Ordering::Release);
+    let two = !truehd && DTS_2CH.load(Ordering::Acquire);
+    BYPASS_CH.store(if two { 2 } else { 8 }, Ordering::Release);
+    if two {
+        crate::player::log("es_carrier: EXPERIMENT DTS on a 2-channel 192 kHz carrier (type IV subtype 2)");
+    }
+    WIDE.store(!two, Ordering::Release);
     TRUEHD.store(truehd, Ordering::Release);
     BYPASS.store(true, Ordering::Release);
     ON.store(true, Ordering::Release);
@@ -222,7 +238,7 @@ pub(crate) fn take_chunk() -> Option<Vec<u8>> {
 /// where no burst is. `false` for an AU that is not one (a segment past the chunk or cut short).
 pub(crate) fn expand(au: &[u8], out: &mut Vec<u8>) -> bool {
     out.clear();
-    out.resize(BYPASS_CHUNK, 0);
+    out.resize(CHUNK * bypass_channels() as usize / 2, 0);
     let mut rest = au;
     while !rest.is_empty() {
         let Some((head, tail)) = rest.split_first_chunk::<8>() else { return false };

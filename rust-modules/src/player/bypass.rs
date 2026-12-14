@@ -168,7 +168,7 @@ pub(crate) fn push(mt: &MainThread, au: &[u8], pts: i64) -> u8 {
     }
     if !FORMAT_SET.swap(true, Ordering::AcqRel) {
         // SAFETY: main thread, before the first push makes the pipeline.
-        unsafe { sink().audio_bypass_format(mt, false, super::es_carrier::carrier_rate(), 8) };
+        unsafe { sink().audio_bypass_format(mt, false, super::es_carrier::carrier_rate(), super::es_carrier::bypass_channels()) };
     }
     CHUNK.with_borrow_mut(|chunk| {
         if !super::es_carrier::expand(au, chunk) {
@@ -286,7 +286,7 @@ fn connect_calls(stream: &Stream) -> [(&'static str, String); 3] {
     let pipeline = umi_pipeline(&stream.pipeline_id);
     let mode_codec = lpcm_mode().1;
     let codec = if stream.truehd { "truehd" } else if stream.pcm { mode_codec.as_str() } else { "pcm" };
-    let channels = if stream.pcm { crate::ff::audio_convert::PCM_CHANNELS.load(Ordering::Acquire).max(2) } else { 8 };
+    let channels = if stream.pcm { crate::ff::audio_convert::PCM_CHANNELS.load(Ordering::Acquire).max(2) } else { super::es_carrier::bypass_channels() };
     let immersive = if stream.truehd && stream.atmos { "atmos" } else { "none" };
     [
         ("UMI/register", format!("{{{pipeline}}}")),

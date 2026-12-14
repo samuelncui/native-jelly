@@ -470,7 +470,7 @@ void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
         ev_rewrite_always = 0; /* EXPERIMENT: the bitstream keeps its own rule */
     F.pcm = pcm != 0;
     F.rate = pcm || rate ? rate : RATE; /* EXPERIMENT carrier_rate=auto: the bitstream's carrier too */
-    F.channels = pcm ? channels : CHANNELS;
+    F.channels = pcm || channels ? channels : CHANNELS; /* EXPERIMENT dts_carrier=2ch */
 }
 
 static struct {
@@ -724,9 +724,9 @@ static int create_pipeline(void) {
                  "appsrc name=source format=time max-bytes=%u caps=\"audio/x-raw,format=S16LE,acmod=(uint)0,"
                  "es=(boolean)true,codec-str=(string)mat,clock-x4=(boolean)true,data-rate=(int)%u,"
                  "data-channels=(int)%u,data-bps=(int)16,layout=interleaved,rate=%u,channels=%u,"
-                 "channel-mask=(bitmask)0xc3f\" ! audiosink name=sink mixer=true index=%d lipsync=true "
+                 "channel-mask=(bitmask)0x%x\" ! audiosink name=sink mixer=true index=%d lipsync=true "
                  "pcm-multi-ch=true",
-                 LIMIT, F.rate, CHANNELS, F.rate, CHANNELS, MIXER_PORT);
+                 LIMIT, F.rate, F.channels, F.rate, F.channels, F.channels == 2 ? 0x3u : 0xc3fu, MIXER_PORT);
     void *err = NULL;
     B.pipeline = gst.parse_launch(desc, &err);
     if (!B.pipeline) {
