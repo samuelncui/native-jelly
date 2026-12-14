@@ -97,7 +97,19 @@ pub(crate) fn tv_pcm_info() -> String {
 pub(super) fn plan_pad(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
     let mask = match order {
         ORDER_NATIVE if mask.count_ones() as i32 == channels => mask,
-        ORDER_UNSPEC => default_mask(channels)?,
+        // A track that names no layout (Matroska PCM): FFmpeg's default for the count
+        // (`av_channel_layout_default`: 2.1, 4.0, 5.0, 6.1), as an inference.
+        ORDER_UNSPEC => {
+            let m = default_mask(channels).or(match channels {
+                3 => Some(FL | FR | LFE),
+                4 => Some(FL | FR | FC | BC),
+                5 => Some(FL | FR | FC | BL | BR),
+                7 => Some(FL | FR | FC | LFE | BC | SL | SR),
+                _ => None,
+            })?;
+            crate::player::log(&format!("ff: audio convert: EXPERIMENT {channels} ch with no layout: inferred from the count as {m:#x}"));
+            m
+        }
         _ => return None,
     };
     if channels == 1 {
