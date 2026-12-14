@@ -433,9 +433,11 @@ static struct {
     unsigned rate, channels;
 } F = {0, RATE, CHANNELS};
 
-/* Bytes queued in appsrc: rate x channels, half a second of the 16-bit carrier, a quarter of a
- * second of 32-bit PCM (as Kodi's). */
-#define LIMIT (F.rate * F.channels)
+/* Bytes queued in appsrc: half a second of either format. The player starts Starfish's clock after
+ * a seek only once 300 ms of audio was taken (PRIME_AUDIO_NS in player/engine.rs), so a shorter
+ * queue never lets it start: Kodi's quarter second of 32-bit PCM left an LPCM bypass on an LG G6
+ * paused for good after every seek (2026-12-14). */
+#define LIMIT (F.rate * F.channels * (F.pcm ? 4u : 2u) / 2u)
 
 void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
     F.pcm = pcm != 0;
@@ -749,11 +751,7 @@ void nj_bypass_tick(void) {
         B.sf_state = state;
         B.sf_pending = pending;
     }
-    /* Starfish's own Seek flushes while it plays: GStreamer then marks the pipeline PAUSED with
-     * PLAYING pending until every sink reports it has prerolled again, which LG's hardware video
-     * sink may never do while the picture plays on. Pending PLAYING counts as playing, or the
-     * bypass stayed paused after a seek made during playback (an LG G6, 2026-12-14). */
-    if (state != STATE_PLAYING && pending != STATE_PLAYING) {
+    if (state != STATE_PLAYING) {
         if (B.target == STATE_PLAYING) {
             B.target = STATE_PAUSED;
             int ret = gst.set_state(B.pipeline, STATE_PAUSED);
