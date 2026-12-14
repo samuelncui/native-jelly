@@ -1,10 +1,19 @@
-//! One call to the set's audio service, `luna://com.webos.service.audio/<method>`, for the audio
+//! Calls to the set's audio service, `luna://com.webos.service.audio/<method>`, for the audio
 //! bypass (`player::bypass`): the `UMI/register`, `tv/setQualityAttribute`, `UMI/connect`,
 //! `UMI/disconnect` and `UMI/unregister` sequence LG's own player sends when its pipeline's sound
 //! starts and stops. On an LG G6 (webOS 26, release 11.2.0) those methods are in the
-//! `default.permission` group (`api-permissions.d/default.permission.api.json`). Blocking, one
-//! round trip per call: call it from a worker or the GStreamer streaming thread, never the frame
-//! thread.
+//! `default.permission` group (`api-permissions.d/default.permission.api.json`).
+//!
+//! **Under a name, never anonymously.** `UMI/register` builds a string from the caller's service
+//! name, and from a nameless client it aborts the whole audio daemon (`ConnectionManager::_register`
+//! throws `std::logic_error`; four restarts of audiod, measured on the G6, 2026-12-14). The app id
+//! is already held by the process, so the calls go out under a name in
+//! `com.webos.avconnector.*`, the pattern the role file appinstalld generates for a native app
+//! allows and lets call `com.webos.service.audio` (`/var/luna-service2-dev/roles.d/<id>.app.json`).
+//! If that registration is refused, nothing is called.
+//!
+//! Blocking, one round trip per call: call it from a worker or the GStreamer streaming thread,
+//! never the frame thread.
 
 #[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
 const SERVICE: &str = "luna://com.webos.service.audio/";
@@ -30,9 +39,13 @@ pub fn calls(calls: &[(&str, &str)]) -> Vec<Result<String, String>> {
 pub fn calls(calls: &[(&str, &str)]) -> Vec<Result<String, String>> {
     use super::ls2;
     const BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-    let registration = match ls2::register() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    // Unique per registration: a disconnect on a worker may overlap the next title's connect.
+    let name = format!("com.webos.avconnector.nativejelly-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+    let registration = match ls2::register_named(&name) {
         Ok(registration) => registration,
-        Err(e) => return calls.iter().map(|_| Err(format!("bus: {e}"))).collect(),
+        Err(e) => return calls.iter().map(|_| Err(format!("bus name {name} refused: {e}"))).collect(),
     };
     calls
         .iter()

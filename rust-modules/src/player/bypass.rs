@@ -156,7 +156,7 @@ pub(crate) fn stop(mt: &MainThread) {
     }
     // SAFETY: main thread, attached; nothing reaches the pipeline after this.
     let connected = unsafe { sink().audio_bypass_close(mt) };
-    log(&format!("bypass: stopped (registered with the audio service: {connected})"));
+    log(&format!("bypass: stopped (the sink took a buffer: {connected})"));
     let Some(stream) = stream.filter(|_| connected) else { return };
     let pipeline = umi_pipeline(&stream.media_id);
     let disconnect = format!("{{{pipeline},{UMI_MIXER}}}");
