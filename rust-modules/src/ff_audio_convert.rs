@@ -72,8 +72,9 @@ pub(super) fn plan_stereo(order: c_int, channels: i32, mask: u64) -> Option<Mix>
         ORDER_UNSPEC => default_mask(channels)?,
         _ => return None,
     };
+    // One entry per SOURCE channel, each naming the outputs it feeds (as `mix_into` reads them).
     let routes = match channels {
-        1 => vec![vec![(0, 1.0)], vec![(0, 1.0)]],
+        1 => vec![vec![(0, 1.0), (1, 1.0)]],
         2 if mask == FL | FR => vec![vec![(0, 1.0)], vec![(1, 1.0)]],
         _ => return None,
     };

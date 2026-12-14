@@ -315,7 +315,14 @@ fn stereo_pcm_takes_mono_and_stereo_only() {
     let stereo = plan_stereo(ORDER_UNSPEC, 2, 0).expect("stereo");
     assert_eq!(stereo.routes, vec![vec![(0, 1.0)], vec![(1, 1.0)]]);
     let mono = plan_stereo(ORDER_UNSPEC, 1, 0).expect("mono");
-    assert_eq!(mono.routes, vec![vec![(0, 1.0)], vec![(0, 1.0)]], "mono on both sides");
+    assert_eq!(mono.routes, vec![vec![(0, 1.0), (1, 1.0)]], "one source channel, on both sides");
+    // Through the mixer as the converter runs it (a mono plan listed per output was refused as
+    // "shorter than it says" on an LG G6).
+    let pcm: Vec<u8> = [1000i16, -2000].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut out = vec![Vec::new(), Vec::new()];
+    assert!(mix_into(fmt::S16, &[&pcm[..]], 1, 2, &mono, &mut out), "pcm_s16 mono mixes");
+    assert_eq!(out[0], out[1], "both sides the same");
+    assert!((out[0][0] - 1000.0 / 32768.0).abs() < 1e-6);
     assert!(plan_stereo(ORDER_UNSPEC, 6, 0).is_none(), "a downmix is not this route's");
 }
 
