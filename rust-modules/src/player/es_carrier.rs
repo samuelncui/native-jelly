@@ -411,6 +411,36 @@ fn dtshd_burst(frame: &[u8], core_len: usize, wide: bool) -> Option<Vec<u8>> {
 /// frame with the first frame's timestamp whenever [`Packer::frame`] answers `Some`.
 /// One carrier frame: 1536 samples at 48 kHz.
 const FRAME_NS: i64 = 32_000_000;
+
+/// EXPERIMENT (`carrier_rate=auto`): the bypass's carrier follows the source's rate family, as
+/// IEC 61937 HBR does (4 x the base rate: 192 kHz for the 48 kHz family, 176.4 kHz for 44.1, 128
+/// kHz for 32), instead of a fixed 192 kHz. Off: 192 kHz.
+pub(crate) static CARRIER_AUTO: AtomicBool = AtomicBool::new(false);
+static CARRIER_RATE: AtomicU32 = AtomicU32::new(192_000);
+
+/// The carrier rate the packers last chose (192 kHz unless `carrier_rate=auto` saw otherwise).
+pub(crate) fn carrier_rate() -> u32 {
+    CARRIER_RATE.load(Ordering::Acquire)
+}
+
+fn set_carrier_family(base_hz: u32) {
+    if !CARRIER_AUTO.load(Ordering::Acquire) {
+        return;
+    }
+    let rate = match base_hz {
+        44_100 | 22_050 | 11_025 | 88_200 | 176_400 => 176_400,
+        32_000 => 128_000,
+        _ => 192_000,
+    };
+    if CARRIER_RATE.swap(rate, Ordering::AcqRel) != rate {
+        crate::player::log(&format!("es_carrier: EXPERIMENT carrier {rate} Hz for a {base_hz} Hz source"));
+    }
+}
+
+/// One carrier chunk's duration at the current carrier rate (the same bytes: 8 ch x 16 bit).
+fn chunk_ns() -> i64 {
+    (BYPASS_CHUNK as i64) * 1_000_000_000 / (i64::from(carrier_rate()) * 16)
+}
 /// A source timestamp further than this from the contiguous one restarts the carrier timeline.
 const REANCHOR_NS: i64 = 100_000_000;
 
@@ -428,6 +458,17 @@ pub(crate) struct Packer {
 impl Packer {
     /// Add one 512-sample DTS-HD frame. `Err` when it cannot be packed at all.
     pub(crate) fn frame(&mut self, frame: &[u8], core_len: usize, pts: i64) -> Result<Option<i64>, ()> {
+        // The core's rate (SFREQ, bits 66-69 of its header) picks the carrier family.
+        if frame.len() > 8 && frame[..4] == [0x7f, 0xfe, 0x80, 0x01] {
+            let hz = match (frame[8] >> 2) & 0x0f {
+                3 => 32_000,
+                6 => 11_025,
+                7 => 22_050,
+                8 => 44_100,
+                _ => 48_000,
+            };
+            set_carrier_family(hz);
+        }
         let mut burst = dtshd_burst(frame, core_len, WIDE.load(Ordering::Acquire)).ok_or(())?;
         let used = 20 + usize::from(u16::from_be_bytes([burst[18], burst[19]]));
         burst.truncate(used);
@@ -444,7 +485,7 @@ impl Packer {
             Some(next) if (self.first_pts - next).abs() <= REANCHOR_NS => next,
             _ => self.first_pts,
         };
-        self.next_pts = Some(pts + FRAME_NS);
+        self.next_pts = Some(pts + if CARRIER_AUTO.load(Ordering::Acquire) { chunk_ns() } else { FRAME_NS });
         Ok(Some(pts))
     }
 
@@ -558,6 +599,8 @@ impl Mat {
                 _ => return Err(()),
             };
             self.spf = 40 << (ratebits & 3);
+            // ratebits 8 and up are the 44.1 kHz family (FFmpeg's spdifenc: 705.6 kHz, 1/1102.5 s).
+            set_carrier_family(if ratebits & 8 != 0 { 44_100 } else { 48_000 });
         }
         if self.spf == 0 {
             return Err(());
@@ -618,7 +661,8 @@ impl Mat {
         }
         self.prev_size = total;
         self.prev_time = input_timing;
-        Ok((before..self.stream.done).map(|k| anchor + k as i64 * FRAME_NS).collect())
+        let step = if CARRIER_AUTO.load(Ordering::Acquire) { chunk_ns() } else { FRAME_NS };
+        Ok((before..self.stream.done).map(|k| anchor + k as i64 * step).collect())
     }
 
     pub(crate) fn reset(&mut self) {

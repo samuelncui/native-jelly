@@ -436,6 +436,7 @@ pub(crate) fn pcm_experiment() -> Option<crate::ff::audio_convert::PcmExp> {
             ("tv_pcm_ch", "2") => e.tv_stereo = true,
             ("tv_pcm_ch", "keep") => e.tv_stereo = false,
             ("tv_pcm_rate", _) if n.is_some() => e.tv_rate = n.unwrap_or(0),
+            ("carrier_rate", "auto") => crate::player::es_carrier::CARRIER_AUTO.store(true, std::sync::atomic::Ordering::Release),
             _ => continue,
         }
         any = true;
