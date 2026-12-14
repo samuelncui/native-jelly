@@ -45,10 +45,9 @@ pub struct Port {
     /// Run a shell command as root through Homebrew Channel (rooted TVs only) and answer its
     /// output, or why it could not run. Blocking, up to a minute: call it from a worker thread.
     pub root_exec: fn(&str) -> Result<String, String>,
-    /// Call the set's audio service (`com.webos.service.audio`): each `(method, payload)` in
-    /// order, one answer each (`Ok` with the reply, `Err` with the refusal or why nothing was
-    /// asked). Blocking, one round trip per call: never on the frame thread.
-    pub audio_calls: fn(&[(&str, &str)]) -> Vec<Result<String, String>>,
+    /// Open a client of the set's audio service (`com.webos.service.audio`) that lives until it
+    /// is dropped, or why none could be opened. Blocking: never on the frame thread.
+    pub audio_session: fn() -> Result<Box<dyn AudioSession>, String>,
     /// The Starfish-shaped verb sink (see `sink::VideoSink`); the OS-neutral sink is step L15b.
     /// Read only by [`sink::installed`], the one way out of `tv` for it.
     pub sink: &'static dyn sink::VideoSink,
@@ -85,7 +84,7 @@ static ABSENT: Port = Port {
     refresh_volume: nothing,
     refresh_sound_output: nothing,
     root_exec: |_| Err("no television".into()),
-    audio_calls: |calls| calls.iter().map(|_| Err("no television".into())).collect(),
+    audio_session: || Err("no television".into()),
     sink: &sink::NoSink,
 };
 
@@ -115,4 +114,12 @@ pub fn system_locale() -> LocaleReply { (port().system_locale)() }
 pub fn refresh_volume() { (port().refresh_volume)() }
 pub fn refresh_sound_output() { (port().refresh_sound_output)() }
 pub fn root_exec(command: &str) -> Result<String, String> { (port().root_exec)(command) }
-pub fn audio_calls(calls: &[(&str, &str)]) -> Vec<Result<String, String>> { (port().audio_calls)(calls) }
+pub fn audio_session() -> Result<Box<dyn AudioSession>, String> { (port().audio_session)() }
+
+/// A client of the set's audio service, open until dropped: the service ties what a client
+/// registered to that client, so one session spans a stream from its registration to its removal.
+pub trait AudioSession: Send {
+    /// Each `(method, payload)` in order, one answer each: `Ok` with the reply when the service
+    /// answered `returnValue: true`, `Err` with its words otherwise. Blocking, one round trip each.
+    fn calls(&self, calls: &[(&str, &str)]) -> Vec<Result<String, String>>;
+}

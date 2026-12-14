@@ -9,8 +9,9 @@
 //! throws `std::logic_error`; four restarts of audiod, measured on the G6, 2026-12-14). The app id
 //! is already held by the process, so the calls go out under a name in
 //! `com.webos.avconnector.*`, the pattern the role file appinstalld generates for a native app
-//! allows and lets call `com.webos.service.audio` (`/var/luna-service2-dev/roles.d/<id>.app.json`).
-//! If that registration is refused, nothing is called.
+//! allows and lets call `com.webos.service.audio` (`/var/luna-service2-dev/roles.d/<id>.app.json`),
+//! and the one LG's own media libraries register in the app's process. If that registration is
+//! refused, nothing is called.
 //!
 //! Blocking, one round trip per call: call it from a worker or the GStreamer streaming thread,
 //! never the frame thread.
@@ -29,33 +30,48 @@ fn parse(reply: &str) -> Result<String, String> {
     Err(value.get("errorText").and_then(serde_json::Value::as_str).unwrap_or(reply).to_string())
 }
 
-/// Each `(method, payload)` in order, over one bus registration; one answer per call.
+/// A client of the audio service under its own bus name, held until dropped: the service ties a
+/// registered pipeline to the client that registered it and removes the pipeline when that client
+/// leaves the bus. Registered and dropped around each batch of calls, the stream was connected
+/// (`connectStatus: true`) and then gone from `UMI/getStatus` seconds later, with silence at the
+/// receiver (an LG G6, webOS 26, 2026-12-14); the caller therefore keeps one session from
+/// `UMI/register` to `UMI/unregister`.
 #[cfg(any(feature = "hostsim", test, feature = "test-support"))]
-pub fn calls(calls: &[(&str, &str)]) -> Vec<Result<String, String>> {
-    calls.iter().map(|_| Err("not a television".into())).collect()
+pub fn open() -> Result<Box<dyn crate::tv::AudioSession>, String> {
+    Err("not a television".into())
 }
 
 #[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
-pub fn calls(calls: &[(&str, &str)]) -> Vec<Result<String, String>> {
-    use super::ls2;
-    const BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+pub fn open() -> Result<Box<dyn crate::tv::AudioSession>, String> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static SEQ: AtomicU32 = AtomicU32::new(0);
-    // Unique per registration: a disconnect on a worker may overlap the next title's connect.
+    // Unique per session: the previous title's session may still be closing on its worker.
     let name = format!("com.webos.avconnector.nativejelly-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-    let registration = match ls2::register_named(&name) {
-        Ok(registration) => registration,
-        Err(e) => return calls.iter().map(|_| Err(format!("bus name {name} refused: {e}"))).collect(),
-    };
-    calls
-        .iter()
-        .map(|(method, payload)| {
-            let reply = registration
-                .call(&format!("{SERVICE}{method}"), payload, BUDGET)
-                .map_err(|_| format!("{method}: no answer"))?;
-            parse(&reply)
-        })
-        .collect()
+    let registration = super::ls2::register_named(&name).map_err(|e| format!("bus name {name} refused: {e}"))?;
+    Ok(Box::new(Session(registration)))
+}
+
+#[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
+struct Session(super::ls2::Registration);
+
+// SAFETY: the registration owns its bus handle and glib context; a session is used by one thread at
+// a time (the bypass's streaming thread for the connect, then one worker for the removal), and
+// luna-service2 handles may move between threads that do not use them concurrently.
+#[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
+unsafe impl Send for Session {}
+
+#[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
+impl crate::tv::AudioSession for Session {
+    fn calls(&self, calls: &[(&str, &str)]) -> Vec<Result<String, String>> {
+        const BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+        calls
+            .iter()
+            .map(|(method, payload)| {
+                let reply = self.0.call(&format!("{SERVICE}{method}"), payload, BUDGET).map_err(|_| format!("{method}: no answer"))?;
+                parse(&reply)
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]

@@ -50,6 +50,9 @@ fn own_pipeline_id() -> String {
 }
 
 static STREAM: Mutex<Option<Stream>> = Mutex::new(None);
+/// The audio service client that registered the stream, held until the stream is removed: the
+/// service drops a pipeline when the client that registered it leaves the bus.
+static BUS: Mutex<Option<Box<dyn nj_platform::tv::AudioSession>>> = Mutex::new(None);
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 /// libpf's pipeline count before this playback's Load: attach only to a pipeline made after it.
 static PIPELINES_BEFORE: AtomicU32 = AtomicU32::new(0);
@@ -177,7 +180,8 @@ pub(crate) fn stalled(mt: &MainThread, frames: i32) -> bool {
     true
 }
 
-/// Teardown: stop the pipeline, and unregister the stream from the audio service on a worker.
+/// Teardown: stop the pipeline, and remove the stream from the audio service on a worker, through
+/// the client that registered it, which then leaves the bus.
 pub(crate) fn stop(mt: &MainThread) {
     let stream = STREAM.lock().unwrap_or_else(|e| e.into_inner()).take();
     if !ATTACHED.swap(false, Ordering::AcqRel) {
@@ -186,12 +190,13 @@ pub(crate) fn stop(mt: &MainThread) {
     // SAFETY: main thread, attached; nothing reaches the pipeline after this.
     let connected = unsafe { sink().audio_bypass_close(mt) };
     log(&format!("bypass: stopped (the sink took a buffer: {connected})"));
-    let Some(stream) = stream.filter(|_| connected) else { return };
+    let bus = BUS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let (Some(stream), Some(bus)) = (stream, bus) else { return };
     let pipeline = umi_pipeline(&stream.pipeline_id);
     let disconnect = format!("{{{pipeline},{UMI_MIXER}}}");
     let unregister = format!("{{{pipeline},{UMI_ATTRIBUTE}}}");
     let spawned = nj_base::task::spawn_small("bypass unregister", move || {
-        let answers = nj_platform::tv::audio_calls(&[("UMI/disconnect", &disconnect), ("UMI/unregister", &unregister)]);
+        let answers = bus.calls(&[("UMI/disconnect", &disconnect), ("UMI/unregister", &unregister)]);
         log_answers(&["UMI/disconnect", "UMI/unregister"], &answers);
     });
     if !spawned {
@@ -245,11 +250,19 @@ pub extern "C" fn nj_bypass_connect() {
             log("bypass: first buffer with no stream armed");
             return;
         };
+        let bus = match nj_platform::tv::audio_session() {
+            Ok(bus) => bus,
+            Err(why) => {
+                log(&format!("bypass: no audio service client ({why}); the stream is not registered"));
+                return;
+            }
+        };
         let calls = connect_calls(&stream);
         let refs: Vec<(&str, &str)> = calls.iter().map(|(m, p)| (*m, p.as_str())).collect();
-        let answers = nj_platform::tv::audio_calls(&refs);
+        let answers = bus.calls(&refs);
         let methods: Vec<&str> = calls.iter().map(|(m, _)| *m).collect();
         log_answers(&methods, &answers);
+        *BUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(bus);
     });
 }
 

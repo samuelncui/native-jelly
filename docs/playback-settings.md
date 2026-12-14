@@ -71,8 +71,10 @@ together. When the first buffer reaches the sink, the bypass sets the sink's new
 converter to the carrier's format (`PCMCVT_SET_ALLFMT` through `/dev/lg/audio_uimc`) and registers
 the stream with the audio service as LG's own player does (`UMI/register`,
 `tv/setQualityAttribute` with codec `truehd` or `pcm`, `UMI/connect`, all in the
-`default.permission` group); buffers are silenced until the eARC output stops mixing, and the stream
-is disconnected and unregistered at the end. The executable also exports `module_appsrc_push_event`,
+`default.permission` group), through one bus client under a name in `com.webos.avconnector.*`
+that it keeps until the stream is removed: the service aborts on a nameless caller and drops a
+pipeline as soon as the client that registered it leaves the bus. Buffers are silenced until the
+eARC output stops mixing, and the stream is disconnected and unregistered at the end. The executable also exports `module_appsrc_push_event`,
 LG's audiosink format event, and rewrites it while a bypass runs as Kodi does. Unlike Kodi, the app
 writes no ALSA control: the eARC output type (`Sndout EARC Outputtype`) is only read. It is chosen
 only on the webOS versions it was seen working on, 26 (an LG G6, this app) and 25 (an LG C5, Kodi),
