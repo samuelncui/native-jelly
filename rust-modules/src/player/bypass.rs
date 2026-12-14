@@ -152,6 +152,10 @@ pub(crate) fn push(mt: &MainThread, au: &[u8], pts: i64) -> u8 {
             }
             // SAFETY: main thread, before the first push makes the pipeline.
             unsafe { sink().audio_bypass_format(mt, true, rate, channels) };
+            let props = lpcm_mode().0;
+            // SAFETY: main thread, before the first push makes the pipeline.
+            unsafe { sink().audio_bypass_pcm_props(mt, props) };
+            log(&format!("bypass: EXPERIMENT lpcm-mode sink properties {props:#x} (1 pcm-bypass, 2 pcm-multi-ch, 4 toggle), codec {}", lpcm_mode().1));
             FORMAT_SET.store(true, Ordering::Release);
             log(&format!("bypass: PCM {channels} channels at {rate} Hz, S32LE"));
         }
@@ -223,12 +227,36 @@ fn umi_pipeline(pipeline_id: &str) -> String {
     format!(r#""pipelineId":"{pipeline_id}","streamType":"umimedia""#)
 }
 
+/// EXPERIMENT: `/tmp/nativejelly-lpcm-mode` (debug builds), e.g. `sink=multich codec=pcm`. `sink`
+/// is `bypass` (the default, Kodi's), `multich`, `both`, `none` or `multich-toggle`; `codec` is
+/// what `tv/setQualityAttribute` reports for PCM (default `pcm`). Release builds: the defaults.
+#[cfg_attr(not(feature = "devtriggers"), allow(unused_mut))]
+fn lpcm_mode() -> (u32, String) {
+    let (mut props, mut codec) = (1u32, "pcm".to_string());
+    #[cfg(feature = "devtriggers")]
+    if let Some(text) = nj_base::devtrig::read("lpcm-mode") {
+        for word in text.split_whitespace() {
+            match word.split_once('=') {
+                Some(("sink", "bypass")) => props = 1,
+                Some(("sink", "multich")) => props = 2,
+                Some(("sink", "both")) => props = 3,
+                Some(("sink", "none")) => props = 0,
+                Some(("sink", "multich-toggle")) => props = 2 | 4,
+                Some(("codec", c)) if !c.is_empty() => codec = c.to_string(),
+                _ => {}
+            }
+        }
+    }
+    (props, codec)
+}
+
 /// The three calls LG's player makes when its pipeline's sound starts, for [`Stream`]: register the
 /// pipeline, report the input (TrueHD as `truehd`; DTS-HD as `pcm`, which Kodi reports and which the
 /// G6 passes as DTS-HD MA and DTS:X; 8 channels; Atmos), connect mixer port 4 to the main output.
 fn connect_calls(stream: &Stream) -> [(&'static str, String); 3] {
     let pipeline = umi_pipeline(&stream.pipeline_id);
-    let codec = if stream.truehd { "truehd" } else { "pcm" };
+    let mode_codec = lpcm_mode().1;
+    let codec = if stream.truehd { "truehd" } else if stream.pcm { mode_codec.as_str() } else { "pcm" };
     let channels = if stream.pcm { crate::ff::audio_convert::PCM_CHANNELS.load(Ordering::Acquire).max(2) } else { 8 };
     let immersive = if stream.truehd && stream.atmos { "atmos" } else { "none" };
     [
