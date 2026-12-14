@@ -27,6 +27,11 @@ Audio passthrough remains the television's Digital Sound Output setting.
 
 ## Lossless audio to receiver
 
+The audio routes are designed against four rules, in this order of concern: resample as little as
+possible and never turn lossless audio lossy where it can be avoided; as few branches as possible;
+one clear, uniform logic rather than a case per situation; and it has to hold on many different TV
+models, not only the one it was measured on.
+
 **Playback → Audio output** has a row per format, each with its own route (saved on this
 television as `audio_output`: `truehd`, `dts`, `dtshd`, `lpcm`; each `auto`, `gst_passthrough`,
 `gst_lpcm`, `system_passthrough`, `decode_on_tv`, `convert_ac3` or `server_transcode`). The rows and
