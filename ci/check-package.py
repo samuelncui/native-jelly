@@ -779,7 +779,15 @@ def png_size(p: Path) -> tuple[int, int]:
 # This runs against the TRACKED tree in every invocation, including the one that has no package
 # staged — the tracked-only branch below is what `release.yml`'s `prepare` runs before a tag
 # exists, and a translation is exactly the kind of thing that gets edited by hand.
-LOCALE_RE = re.compile(r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$")
+# The folder path is the locale, nested one subtag per level — `resources/<language>/<Script>/
+# <REGION>/appinfo.json`, with the script and region levels optional — as the folder tree on webOS
+# OSE's appinfo.json page draws it. A hyphenated folder (`zh-Hans`) is not a shape that tree has.
+LOCALE_RE = re.compile(r"^[a-z]{2,3}(/[A-Z][a-z]{3})?(/([A-Z]{2}|[0-9]{3}))?$")
+
+
+def resource_locales(res: Path) -> list:
+    """Every folder under `res` that holds an appinfo.json, as a `/`-joined path (`zh/Hans/CN`)."""
+    return sorted(f.parent.relative_to(res).as_posix() for f in res.rglob("appinfo.json"))
 LOCALIZED_KEYS = {"title", "appDescription"}
 
 
@@ -789,16 +797,17 @@ def check_tracked_resources(expect_title: str) -> list:
     if not src.is_dir():
         check(False, "pkg/resources/ exists — the localized appinfo tree (LG checklist #41)")
         return []
-    locales = sorted(p.name for p in src.iterdir() if p.is_dir())
+    locales = resource_locales(src)
     check(bool(locales), f"pkg/resources/ carries at least one locale (saw {len(locales)})")
+    # A leaf folder with no descriptor is a translation that was meant to ship and does not.
+    for leaf in sorted(p for p in src.rglob("*") if p.is_dir() and not any(c.is_dir() for c in p.iterdir())):
+        check((leaf / "appinfo.json").is_file(),
+              f"pkg/resources/{leaf.relative_to(src).as_posix()}/appinfo.json exists")
     english = json.loads((ROOT / "pkg/appinfo.json").read_text())["appDescription"]
     for loc in locales:
         f = src / loc / "appinfo.json"
         check(LOCALE_RE.fullmatch(loc) is not None,
-              f"pkg/resources/{loc} is a locale tag (language[-Script][-REGION])")
-        if not f.is_file():
-            check(False, f"pkg/resources/{loc}/appinfo.json exists")
-            continue
+              f"pkg/resources/{loc} is a locale path (language[/Script][/REGION])")
         raw = f.read_bytes()
         check(not raw.startswith(b"\xef\xbb\xbf"),
               f"{loc}/appinfo.json is UTF-8 without BOM (LG's stated requirement)")
@@ -1485,7 +1494,7 @@ print("== localized appinfo (staged) ==")
 # suffix, so the file in the tree carries the bare brand name whatever is being packaged.
 tracked_locales = check_tracked_resources(json.loads((ROOT / "pkg/appinfo.json").read_text())["title"])
 staged_res = PAYLOAD / "resources"
-staged_locales = sorted(p.name for p in staged_res.iterdir() if p.is_dir()) if staged_res.is_dir() else []
+staged_locales = resource_locales(staged_res) if staged_res.is_dir() else []
 # A SET EQUALITY, not a subset. A locale added to the tree and never staged is the ipk-vs-deploy
 # divergence that shipped a fontless package for months, and a locale left in the stage after being
 # deleted from the tree is a translation nobody can find the source of.

@@ -78,7 +78,8 @@ New translations and changes remain subject to language review.
 Add a catalog directory using its BCP-47 language tag, translating all source keys. This currently
 also requires a code change: extend the compiler's locale list and plural requirements, the
 runtime language and preference enums, the Settings choices, and tests. Select CLDR plural rules
-for that language, add launcher metadata, and verify every character in both bundled font faces.
+for that language, add launcher metadata (`pkg/resources/<language>[/<Script>][/<REGION>]/appinfo.json`, one folder per subtag),
+and verify every character in both bundled font faces.
 The current renderer supports the shipped Latin and Cyrillic languages and Simplified Chinese.
 Chinese characters come from the bundled CJK fallback face (`appfont-cjk.ttf`, cut from Noto Sans
 CJK KR), so a few ideographs use Korean-preferred rather than mainland-standard glyph forms.
@@ -103,9 +104,8 @@ durations. Locale data and catalogs are bundled, so translating the UI requires 
 
 Plex requests carry the resolved UI language in `X-Plex-Language`. Servers may still return their
 own stored language. This preference does not change media audio/subtitle selection or library
-sorting. Launcher metadata follows webOS's system language independently of the app override. There is
-no Chinese launcher description (`docs/distribution.md` §12.2), so a Chinese television shows the
-English one.
+sorting. Launcher metadata follows webOS's system language independently of the app override. Its
+Simplified Chinese description lives in `pkg/resources/zh/Hans/CN/` (`docs/distribution.md` §12.2).
 
 Controlled record/replay runs use the captured session's language preference; System resolves to
 English and regional formatting is pinned to en-US/24-hour in both modes. They do not read live
