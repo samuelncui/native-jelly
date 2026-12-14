@@ -81,7 +81,7 @@ pub(crate) fn tick(mt: &MainThread, loaded: bool) {
         if !loaded || sink().audio_bypass_pipelines() == PIPELINES_BEFORE.load(Ordering::Acquire) {
             return;
         }
-        let Some(id) = super::shared::SHARED.media_id.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        let Some(id) = super::SHARED.media_id.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
             return;
         };
         // SAFETY: main thread, after this playback's Load returned and made the newest pipeline.

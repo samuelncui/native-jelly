@@ -399,6 +399,22 @@ pub(crate) fn playback_quality_override() -> Option<crate::catalog::session::Pla
     parse_playback_quality(&value)
 }
 
+/// A test-only override of *DTS to receiver* and *Dolby TrueHD to receiver* from
+/// `nativejelly-passthrough` (`dts`, `truehd`, or both comma-separated): those formats are sent to
+/// the receiver for this boot, so a pipeline case reaches the lossless routes without the Settings
+/// page. In memory only, for [`playback_quality_override`]'s reason: a test must not change the
+/// owner's saved preference. Answers `(dts, truehd)`; unknown words are ignored, and an empty or
+/// absent trigger produces no override.
+pub(crate) fn passthrough_override() -> Option<(bool, bool)> {
+    parse_passthrough(&nj_base::devtrig::read("passthrough")?)
+}
+
+fn parse_passthrough(value: &str) -> Option<(bool, bool)> {
+    let words: Vec<&str> = value.split(',').map(str::trim).collect();
+    let (dts, truehd) = (words.contains(&"dts"), words.contains(&"truehd"));
+    (dts || truehd).then_some((dts, truehd))
+}
+
 /// The inverse of [`parse_playback_quality`], and it lives here so the two cannot drift.
 ///
 /// The log line a test greps must carry the SAME string the trigger accepts. `Quality::label()`
@@ -837,6 +853,15 @@ mod tests {
                 "{invalid:?} must not silently target another server"
             );
         }
+    }
+
+    #[test]
+    fn passthrough_trigger_names_the_formats_it_turns_on() {
+        assert_eq!(super::parse_passthrough("dts,truehd"), Some((true, true)));
+        assert_eq!(super::parse_passthrough(" truehd "), Some((false, true)));
+        assert_eq!(super::parse_passthrough("dts"), Some((true, false)));
+        assert_eq!(super::parse_passthrough(""), None);
+        assert_eq!(super::parse_passthrough("on"), None, "no format named, no override");
     }
 
     #[test]
