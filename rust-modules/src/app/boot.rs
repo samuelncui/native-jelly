@@ -949,6 +949,10 @@ pub(crate) unsafe fn construct(
         crate::route::restore_audio_route(row, route);
         nj_base::eventlog::log(&format!("dev: audio route override {row:?} = {route:?} (not saved)"));
     }
+    if let Some(rate) = crate::dev::eac3_rate_override() {
+        nj_platform::devcaps::set_eac3_rate(rate);
+        nj_base::eventlog::log(&format!("dev: E-AC-3 bitrate override {rate:?} (not saved)"));
+    }
     crate::route::restore_episode_navigation(session.episode_navigation());
     // The subtitle tone rides the same file and the same moment: a preference, restored once.
     crate::player::restore_subtitle_tone(session.subtitle_tone());

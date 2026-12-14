@@ -412,6 +412,18 @@ pub(crate) fn passthrough_override() -> Vec<(crate::catalog::session::AudioRow, 
     nj_base::devtrig::read("passthrough").map(|v| parse_passthrough(&v)).unwrap_or_default()
 }
 
+/// `eac3_rate=standard` (1 Mb/s) or `eac3_rate=high` (2 Mb/s) in the same trigger: the E-AC-3
+/// bitrate row for this boot only, never saved.
+pub(crate) fn eac3_rate_override() -> Option<crate::catalog::session::Eac3Rate> {
+    nj_base::devtrig::read("passthrough").and_then(|v| parse_eac3_rate(&v))
+}
+
+fn parse_eac3_rate(value: &str) -> Option<crate::catalog::session::Eac3Rate> {
+    value.split(',').filter_map(|w| w.trim().strip_prefix("eac3_rate=")).find_map(|rate| {
+        serde_json::from_value(serde_json::Value::String(rate.trim().to_owned())).ok()
+    })
+}
+
 fn parse_passthrough(value: &str) -> Vec<(crate::catalog::session::AudioRow, crate::catalog::session::AudioRoute)> {
     use crate::catalog::session::{AudioRoute as R, AudioRow as W};
     let mut out = Vec::new();
@@ -883,6 +895,11 @@ mod tests {
             vec![(W::Dts, R::GstPassthrough), (W::Dtshd, R::GstPassthrough), (W::Lpcm, R::GstLpcm)]);
         assert_eq!(super::parse_passthrough("truehd"), vec![(W::Truehd, R::SystemPassthrough)]);
         assert!(super::parse_passthrough("").is_empty());
+        use crate::catalog::session::Eac3Rate;
+        assert_eq!(super::parse_eac3_rate("lpcm=gst_lpcm, eac3_rate=standard"), Some(Eac3Rate::Standard));
+        assert_eq!(super::parse_eac3_rate("eac3_rate=high"), Some(Eac3Rate::High));
+        assert_eq!(super::parse_eac3_rate("eac3_rate=fast,truehd"), None);
+        assert!(super::parse_passthrough("eac3_rate=standard").is_empty(), "not a row");
         assert!(super::parse_passthrough("on,dts=sideways,flac=auto").is_empty(), "nothing it does not know");
     }
 
