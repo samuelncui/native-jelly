@@ -4159,6 +4159,7 @@ mod payload_tests {
             vcodec: "hevc".into(),
             acodec: "eac3".into(),
             achannels: 0,
+            arate: 0,
             allow_wide_opus: false,
             fps: 23.976,
             dovi: crate::player::playurl::PlayDovi {
