@@ -20,7 +20,7 @@ on:
         description: 'Revision with the change.'
         type: string
         required: true
-        default: audio-bypass
+        default: audio-bypass-pr1
       runs:
         description: 'Runs per timed scenario (build-bench --runs).'
         type: string
