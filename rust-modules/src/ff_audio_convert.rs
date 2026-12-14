@@ -43,6 +43,9 @@ pub(crate) static EAC3_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::A
 /// Settings → Audio output's *Stereo LPCM*, and Automatic for a mono or stereo LPCM track on the
 /// TV's own speakers or under WOW Orchestra. Set by the engine before the demuxer opens the track.
 pub(crate) static STEREO_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// EXPERIMENT (soft decoding): the demuxer converts the track although its codec is not one it
+/// converts by default (DTS through FFmpeg's dca). Set by the engine for one playback.
+pub(crate) static FORCE_CONVERT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// EXPERIMENT (`stereo_lpcm_rate=<Hz>` in the passthrough trigger): the one source rate Stereo
 /// LPCM takes and declares as it is, instead of 48 kHz. 0 is 48 kHz.
 pub(crate) static STEREO_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -79,6 +82,25 @@ pub(super) fn plan_stereo(order: c_int, channels: i32, mask: u64) -> Option<Mix>
     let routes = match channels {
         1 => vec![vec![(0, 1.0), (1, 1.0)]],
         2 if mask == FL | FR => vec![vec![(0, 1.0)], vec![(1, 1.0)]],
+        // EXPERIMENT (soft decoding): a wider track folded to stereo, ITU style (centre and each
+        // surround at -3 dB into its side, LFE dropped), scaled so a full-scale sum cannot clip.
+        3..=8 => {
+            const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            let k = 1.0 / (1.0 + 2.0 * H);
+            (0..64)
+                .map(|bit| 1u64 << bit)
+                .filter(|b| mask & b != 0)
+                .map(|b| match b {
+                    FL | FLC => vec![(0, k)],
+                    FR | FRC => vec![(1, k)],
+                    FC => vec![(0, k * H), (1, k * H)],
+                    BL | SL => vec![(0, k * H)],
+                    BR | SR => vec![(1, k * H)],
+                    BC => vec![(0, k * H * H), (1, k * H * H)],
+                    _ => vec![],
+                })
+                .collect()
+        }
         _ => return None,
     };
     Some(Mix { out_channels: 2, out_mask: FL | FR, out_name: "stereo", routes })
@@ -405,6 +427,9 @@ pub(super) fn eac3_bitrate(channels: usize, rate: i32, standard: bool) -> i64 {
 /// Should the demuxer convert the selected track? `declared` is the codec the route carries, which
 /// the Load declared as AC-3 (`player::engine::load_audio_codec`).
 pub(super) fn wants_conversion(declared: &str) -> bool {
+    if FORCE_CONVERT.load(std::sync::atomic::Ordering::Acquire) {
+        return true;
+    }
     let id = nj_platform::devcaps::audio_codec_id(declared);
     nj_platform::devcaps::CONVERTED_AUDIO_CODECS.split(',').any(|c| c == id)
 }
@@ -442,6 +467,8 @@ pub(super) struct Converter {
     stereo: bool,
     dither: bool,
     seed: u32,
+    /// EXPERIMENT: the first decoded frame's format has been logged.
+    logged_format: bool,
 }
 
 // The contexts are only ever touched by the demux thread that owns the Converter.
@@ -481,6 +508,12 @@ impl Converter {
                 if pcm { "PCM bypass" } else if stereo { "stereo PCM" } else { "AC-3" }
             ));
         };
+        crate::player::log(&format!(
+            "ff: audio convert: EXPERIMENT source {name} profile {} {} ch {rate} Hz, {} bits",
+            (*cp).profile,
+            layout.nb_channels,
+            (*cp).bits_per_raw_sample.max((*cp).bits_per_coded_sample)
+        ));
         let codec = avcodec_find_decoder((*cp).codec_id);
         if codec.is_null() {
             return Err(format!("no {name} decoder in this build"));
@@ -501,6 +534,7 @@ impl Converter {
             stereo,
             dither: false,
             seed: 0x2545_f491,
+            logged_format: false,
             mix,
         };
         if c.dec.is_null() || c.dec_frame.is_null() || c.enc_frame.is_null() || c.pkt.is_null() {
@@ -631,6 +665,20 @@ impl Converter {
             let format = peek_i32(f, OFF_FRAME_FORMAT);
             let rate = peek_i32(f, OFF_FRAME_SAMPLE_RATE);
             let channels = peek_i32(f, OFF_FRAME_CH_LAYOUT + 4);
+            if !self.logged_format {
+                self.logged_format = true;
+                // FFmpeg's dca gives S32P (or S16P) when it decodes DTS-HD MA's lossless XLL layer,
+                // FLTP when it decodes only the lossy core.
+                let what = match format {
+                    fmt::FLTP => "FLTP (a lossy decode: for DTS, the core only)",
+                    fmt::S32P | fmt::S16P | fmt::S32 | fmt::S16 => "integer PCM (lossless: for DTS-HD MA, the XLL layer)",
+                    _ => "another format",
+                };
+                crate::player::log(&format!(
+                    "ff: audio convert: EXPERIMENT first decoded frame: {channels} ch, {rate} Hz, sample format {format} = {what}; out {} ch",
+                    self.mix.out_channels
+                ));
+            }
             if rate != self.rate || channels != self.in_channels {
                 av_frame_unref(f);
                 return Err(format!("source changed to {rate} Hz / {channels}ch mid-stream"));

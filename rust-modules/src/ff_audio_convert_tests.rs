@@ -323,7 +323,9 @@ fn stereo_pcm_takes_mono_and_stereo_only() {
     assert!(mix_into(fmt::S16, &[&pcm[..]], 1, 2, &mono, &mut out), "pcm_s16 mono mixes");
     assert_eq!(out[0], out[1], "both sides the same");
     assert!((out[0][0] - 1000.0 / 32768.0).abs() < 1e-6);
-    assert!(plan_stereo(ORDER_UNSPEC, 6, 0).is_none(), "a downmix is not this route's");
+    let folded = plan_stereo(ORDER_UNSPEC, 6, 0).expect("5.1 folds to stereo");
+    assert_eq!((folded.out_channels, folded.routes.len()), (2, 6), "one route per source channel");
+    assert!(folded.routes[3].is_empty(), "LFE dropped");
 }
 
 #[test]

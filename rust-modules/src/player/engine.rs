@@ -1763,7 +1763,8 @@ fn start_bufferfeed_inner(
             let caps = crate::route::attempt_caps(ps);
             let id = nj_platform::devcaps::audio_codec_id(&codec);
             let is_truehd = converted && id.as_ref() == "truehd";
-            let is_pcm = converted && id.starts_with("pcm");
+            // EXPERIMENT (soft decoding): FLAC and ALAC ride the LPCM row.
+            let is_pcm = converted && (id.starts_with("pcm") || matches!(id.as_ref(), "flac" | "alac"));
             let row = if is_truehd {
                 Some(AudioRow::Truehd)
             } else if ac == "DTS" {
@@ -1780,20 +1781,31 @@ fn start_bufferfeed_inner(
             if let (Some(r), Some(chosen)) = (row, route) {
                 log(&format!("start_bufferfeed: audio route {r:?} = {chosen:?} (set to {:?})", caps.audio_routes[r.index()]));
             }
+            // EXPERIMENT (soft decoding): a DTS track the route decodes in the app (FFmpeg's dca,
+            // XLL included) rather than passing it on or leaving it to the TV.
+            let dts_decode = ac == "DTS"
+                && matches!(route, Some(AudioRoute::GstLpcm | AudioRoute::StereoLpcm | AudioRoute::ConvertAc3 | AudioRoute::ConvertEac3));
+            crate::ff::audio_convert::FORCE_CONVERT.store(dts_decode, Ordering::Release);
+            let (ac, converted, diagnostic) = if dts_decode { ("AC3", true, 1) } else { (ac, converted, diagnostic) };
+            if dts_decode {
+                log("start_bufferfeed: EXPERIMENT DTS decoded in the app (dca)");
+            }
+            // Every decoded route takes any track the converter decodes (TrueHD, DTS, LPCM, FLAC).
+            let decoded = is_pcm || is_truehd || dts_decode;
             let to_server = route == Some(AudioRoute::ServerTranscode);
             crate::ff::AUDIO_TO_SERVER.store(to_server, Ordering::Release);
             let thd_bypass = is_truehd && route == Some(AudioRoute::GstPassthrough);
             let thd_source = is_truehd && route == Some(AudioRoute::SystemPassthrough);
             // LPCM as PCM through the same audiosink: the converter reads it into PCM for the
             // bypass instead of encoding AC-3.
-            let pcm_bypass = is_pcm && route == Some(AudioRoute::GstLpcm);
+            let pcm_bypass = decoded && route == Some(AudioRoute::GstLpcm);
             crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
             // Convert to E-AC-3: the converter encodes E-AC-3, which the Load declares as `AC3 PLUS`.
             let eac3 = converted && route == Some(AudioRoute::ConvertEac3);
             crate::ff::audio_convert::EAC3_OUT.store(eac3, Ordering::Release);
             // Stereo LPCM: the converter gives LG's stereo PCM input, which the Load declares as
             // `PCM` (S16LE stereo 48 kHz, `with_iec_pcm_info`).
-            let stereo_pcm = is_pcm && route == Some(AudioRoute::StereoLpcm);
+            let stereo_pcm = decoded && route == Some(AudioRoute::StereoLpcm);
             crate::ff::audio_convert::STEREO_OUT.store(stereo_pcm, Ordering::Release);
             let truehd = thd_source
                 && !pcm_bypass
@@ -1823,7 +1835,7 @@ fn start_bufferfeed_inner(
             }
             let bypass = thd_bypass || dts_bypass || pcm_bypass;
             if pcm_bypass {
-                crate::player::bypass::arm_pcm("LPCM");
+                crate::player::bypass::arm_pcm(if is_truehd { "TrueHD (decoded)" } else if dts_decode { "DTS (decoded)" } else { "LPCM" });
             } else if bypass {
                 crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps));
             }
