@@ -120,6 +120,10 @@ pub(crate) fn lookup(elf: &[u8], name: &str) -> Option<Sym> {
         return None;
     }
     let (shoff, shentsize, shnum) = (u32_at(elf, 32)?, u16_at(elf, 46)?, u16_at(elf, 48)?);
+    // The whole section header table inside the file, each header at least as long as ELF32's.
+    if shentsize < 40 || shoff.checked_add(shnum.checked_mul(shentsize)?)? > elf.len() {
+        return None;
+    }
     let section = |i: usize| -> Option<(u32, usize, usize, usize)> {
         let at = shoff.checked_add(i.checked_mul(shentsize)?)?;
         Some((u32_at(elf, at + 4)? as u32, u32_at(elf, at + 16)?, u32_at(elf, at + 20)?, u32_at(elf, at + 24)?))
