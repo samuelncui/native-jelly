@@ -103,8 +103,8 @@ pub fn set_audio_converter(available: bool) {
 }
 
 /// How one audio format leaves the app, as the owner set it in Settings → Audio output, one per
-/// [`AudioRow`]. `Auto` picks a route from what the set reads (`route::audio`), the others are
-/// followed as chosen.
+/// [`AudioRow`]. `Auto` takes the routes there were before the rows (TrueHD and LPCM to AC-3, DTS to
+/// the TV's decoder; `player::engine`), the others are followed as chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioRoute {
