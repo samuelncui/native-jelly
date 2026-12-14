@@ -1,0 +1,87 @@
+name: fork build bench
+
+# A fork-only workflow (not for upstream): `make build-bench` on two revisions in one job, one after
+# the other on the same runner, for the before/after table AGENTS.md asks of a PR that touches the
+# Makefile. An arm64 runner, because the webOS NDK has no x86_64 Linux build and the bench's ARM
+# staticlib row needs it; each tree is cross-built first, untimed, so that row has an archive to
+# rebuild. On Linux build-bench samples the load average; its swap sample reads `sysctl
+# vm.swapusage`, which only macOS has, so swap reads as unknown and never warns.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Revision before the change.'
+        type: string
+        required: true
+        default: ffe15d59306b717be3a093b0721fe00d2dab1344
+      head:
+        description: 'Revision with the change.'
+        type: string
+        required: true
+        default: audio-bypass
+      runs:
+        description: 'Runs per timed scenario (build-bench --runs).'
+        type: string
+        required: true
+        default: '1'
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    env:
+      RUST_NIGHTLY: nightly-2026-07-02
+      FLAVOR: debug
+      RUNS: ${{ inputs.runs }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.head }}
+          path: head
+      - name: Install pinned nightly Rust and the libraries the host test build links
+        run: |
+          rustup toolchain install "$RUST_NIGHTLY" --profile minimal --component clippy --component rust-src
+          rustup run "$RUST_NIGHTLY" rustc --version
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev
+      - name: Provision the webOS NDK
+        run: |
+          sdk="$RUNNER_TEMP/ndk/arm-webos-linux-gnueabi_sdk-buildroot"
+          mkdir -p "$RUNNER_TEMP/ndk"
+          make -C head setup-env WEBOS_SDK="$sdk"
+          echo "WEBOS_SDK=$sdk" >> "$GITHUB_ENV"
+      - name: Cross-build both trees (untimed)
+        run: |
+          for tree in base head; do
+            make -C "$tree" -j"$(nproc)"
+          done
+      - name: build-bench, base then head
+        run: |
+          {
+            echo "Measured on a GitHub ubuntu-24.04-arm runner, $(nproc) cores, base then head in one job."
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          for tree in base head; do
+            out="$RUNNER_TEMP/bench-$tree"
+            make -C "$tree" build-bench ARGS="--runs $RUNS --cold --json $out.json" 2>&1 | tee "$out.txt"
+            {
+              echo "## $tree ($(git -C "$tree" rev-parse --short HEAD))"
+              echo
+              sed -n '/^\*\*build-bench\*\*/,$p' "$out.txt"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: build-bench
+          path: ${{ runner.temp }}/bench-*
+          if-no-files-found: warn
