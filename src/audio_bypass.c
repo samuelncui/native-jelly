@@ -747,14 +747,24 @@ void nj_bypass_tick(void) {
     if (state != STATE_PLAYING) {
         if (B.target == STATE_PLAYING) {
             B.target = STATE_PAUSED;
-            gst.set_state(B.pipeline, STATE_PAUSED);
+            int ret = gst.set_state(B.pipeline, STATE_PAUSED);
+            LOG("paused with Starfish (state change %d, %u buffers at the sink)", ret, B.buffers);
         }
         return;
     }
     GstClockTime base = gst.get_base_time(B.starfish);
     if (B.target == STATE_PLAYING && base == gst.get_base_time(B.pipeline)) {
-        if (++B.ticks == 120) /* 2 s after it plays */
+        ++B.ticks;
+        if (B.ticks == 120) /* 2 s after it plays */
             log_latency();
+        if (B.ticks % 120 == 60) { /* a pipeline that stops taking buffers shows here */
+            int ours = 0, ours_pending = 0;
+            gst.get_state(B.pipeline, &ours, &ours_pending, 0);
+            uint64_t level = 0;
+            gst.object_get(B.source, "current-level-bytes", &level, NULL);
+            LOG("state: ours %d (pending %d), appsrc holds %llu bytes, %u buffers at the sink", ours, ours_pending,
+                (unsigned long long)level, B.buffers);
+        }
         return;
     }
     if (B.stale_base_valid && base == B.stale_base)
@@ -769,12 +779,12 @@ void nj_bypass_tick(void) {
     gst.unref(clock);
     gst.set_start_time(B.pipeline, CLOCK_TIME_NONE);
     gst.set_base_time(B.pipeline, base);
-    gst.set_state(B.pipeline, STATE_PLAYING);
+    int ret = gst.set_state(B.pipeline, STATE_PLAYING);
     B.target = STATE_PLAYING;
     B.stale_base_valid = 0;
     B.ticks = 0;
-    if (!B.played)
-        LOG("playing on Starfish's clock (base time %llu)", (unsigned long long)base);
+    LOG("%s on Starfish's clock (base time %llu, state change %d, %u buffers at the sink so far)",
+        B.played ? "playing again" : "playing", (unsigned long long)base, ret, B.buffers);
     B.played = 1;
 }
 
