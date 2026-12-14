@@ -1139,17 +1139,51 @@ fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str
     with_iec_pcm_info(&with_immersive(&p, audio, crate::route::stream_immersive(ps)), audio)
 }
 
+/// Automatic's route for `row`, from where the set sends its sound, the link read beside it (the
+/// last round's, which changes only when the owner rewires or changes a setting), and the App
+/// start-up check. Logs what it read.
+///
+/// A receiver output is read again first, as [`receiver_ready`] does: the owner may have moved the
+/// sound to the set's speakers since, and a bitstream there is noise. Any other output is taken as
+/// last read (and a fresh reading asked for the next start): Automatic picks no bitstream route
+/// for it, so a stale one costs a lossless route at worst, never noise.
+fn auto_route(row: nj_platform::devcaps::AudioRow, channels: i64) -> nj_platform::devcaps::AudioRoute {
+    use nj_platform::devcaps::{readiness, sound_output, AutoFacts};
+    let asked = sound_output::seq();
+    let last = sound_output::latest();
+    sound_output::refresh();
+    let output = if last.is_receiver() { sound_output::fresh_since(asked, std::time::Duration::from_millis(1200)) } else { last };
+    let facts = AutoFacts {
+        output,
+        link: sound_output::link(),
+        ready: readiness::get(),
+        truehd_system: crate::player::es_carrier::carrier_firmware()
+            && crate::player::es_carrier::available()
+            && crate::player::es_carrier::hbr_available(),
+        channels: u32::try_from(channels).unwrap_or(0),
+    };
+    let route = nj_platform::devcaps::resolve_auto(row, &facts);
+    log(&format!(
+        "start_bufferfeed: Automatic {row:?} -> {route:?} (output {}, digital pass-through {:?}, eARC {:?}, receiver {:?} PCM {} ch, {} ch track, GStreamer routes {}, DTS decoder {})",
+        facts.output.label(),
+        facts.link.digital_passthrough,
+        facts.link.earc,
+        facts.link.formats,
+        facts.link.pcm_channels,
+        facts.channels,
+        facts.ready.gst_routes(),
+        facts.ready.dts_decoder,
+    ));
+    route
+}
+
 /// Is the sound going to a receiver for this start, so `what` (DTS or TrueHD) may go out as a
-/// bitstream? Only with the owner's setting for that format in the attempt's caps (`wanted`:
-/// `Caps::dts_passthrough` or `Caps::truehd_passthrough`), and on a fresh reading of the
-/// TV's sound output rather than the one the attempt's caps saw: the owner may have moved the sound
-/// to the set's speakers since, and there the bursts are full-scale noise. One bus round trip; an
-/// output that does not answer in time is unknown, which keeps the ordinary declaration. Logged
-/// once per start, with the output the decision read.
-fn receiver_ready(wanted: bool, what: &str) -> bool {
-    if !wanted {
-        return false;
-    }
+/// bitstream over the system route? Asked on a fresh reading of the TV's sound output rather than
+/// the one the attempt's caps saw: the owner may have moved the sound to the set's speakers since,
+/// and there the bursts are full-scale noise. One bus round trip; an output that does not answer in
+/// time is unknown, which keeps the ordinary declaration. Logged once per start, with the output
+/// the decision read.
+fn receiver_ready(what: &str) -> bool {
     let asked = nj_platform::devcaps::sound_output::seq();
     nj_platform::devcaps::sound_output::refresh();
     let output = nj_platform::devcaps::sound_output::fresh_since(asked, std::time::Duration::from_millis(1200));
@@ -1715,9 +1749,8 @@ fn start_bufferfeed_inner(
                 return Err(crate::route::RouteStartResult::StartFailed);
             };
             // Settings → Audio output: the route of this track's row (TrueHD, DTS, DTS-HD by the
-            // track's profile, LPCM). A chosen route is followed as chosen; Automatic takes, until
-            // it reads the set, the routes there were before the settings (TrueHD and LPCM to AC-3,
-            // DTS to the TV's decoder).
+            // track's profile, LPCM). A chosen route is followed as chosen; Automatic picks one
+            // from what the set reads (`devcaps::resolve_auto`).
             use nj_platform::devcaps::{AudioRoute, AudioRow};
             let caps = crate::route::attempt_caps(ps);
             let id = nj_platform::devcaps::audio_codec_id(&codec);
@@ -1733,8 +1766,7 @@ fn start_bufferfeed_inner(
                 None
             };
             let route = row.map(|r| match caps.audio_routes[r.index()] {
-                AudioRoute::Auto if matches!(r, AudioRow::Dts | AudioRow::Dtshd) => AudioRoute::DecodeOnTv,
-                AudioRoute::Auto => AudioRoute::ConvertAc3,
+                AudioRoute::Auto => auto_route(r, crate::route::stream_achannels(ps)),
                 chosen => chosen,
             });
             if let (Some(r), Some(chosen)) = (row, route) {
@@ -1743,7 +1775,7 @@ fn start_bufferfeed_inner(
             let to_server = route == Some(AudioRoute::ServerTranscode);
             crate::ff::AUDIO_TO_SERVER.store(to_server, Ordering::Release);
             let thd_bypass = is_truehd && route == Some(AudioRoute::GstPassthrough);
-            let thd_source = is_truehd && route == Some(AudioRoute::SystemPassthrough) && caps.truehd_passthrough;
+            let thd_source = is_truehd && route == Some(AudioRoute::SystemPassthrough);
             // LPCM as PCM through the same audiosink: the converter reads it into PCM for the
             // bypass instead of encoding AC-3.
             let pcm_bypass = is_pcm && route == Some(AudioRoute::GstLpcm);
@@ -1752,7 +1784,7 @@ fn start_bufferfeed_inner(
                 && !pcm_bypass
                 && crate::player::es_carrier::available()
                 && crate::player::es_carrier::hbr_available()
-                && receiver_ready(caps.truehd_passthrough, "TrueHD")
+                && receiver_ready("TrueHD")
                 && crate::player::es_carrier::set_on(true);
             if truehd {
                 crate::player::es_carrier::set_truehd();
@@ -1765,7 +1797,7 @@ fn start_bufferfeed_inner(
             let dts_bypass = ac == "DTS" && route == Some(AudioRoute::GstPassthrough);
             dts_iec = ac == "DTS"
                 && !thd_bypass
-                && (dts_bypass || (route == Some(AudioRoute::SystemPassthrough) && receiver_ready(caps.dts_passthrough, "DTS")));
+                && (dts_bypass || (route == Some(AudioRoute::SystemPassthrough) && receiver_ready("DTS")));
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
             // `pump` falls back to the core if LG's DD+ route turns out not to be in pass-through.
             let carrier = dts_iec && !dts_bypass && crate::player::es_carrier::available();
@@ -6263,9 +6295,6 @@ mod sink_envelope_tests {
         for audio in ["DTS", "AC3", "AAC"] {
             assert!(!build_av_payload(&ps, "H264", audio, ENVELOPE_FHD60).contains("pcmInfo"), "{audio}");
         }
-        let off = nj_platform::devcaps::Caps::assumed();
-        assert!(!receiver_ready(off.dts_passthrough, "DTS"), "never without the setting in the attempt's caps");
-        assert!(!receiver_ready(off.truehd_passthrough, "TrueHD"), "never without the setting in the attempt's caps");
     }
 
     #[test]

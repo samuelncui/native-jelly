@@ -10,7 +10,9 @@ or soundbar, Native Jelly can send these soundtracks to it unchanged, and the re
 2. Set *Settings → Sound → Advanced Settings → Digital Sound Output* to **Pass Through**.
 3. In Native Jelly, open *Settings → Video & playback*. Under **Audio output** each format has a
    row (Dolby TrueHD, DTS, DTS-HD, LPCM); choose how it leaves the app, or leave it on
-   **Automatic**. Dolby Digital and Dolby Digital Plus follow the TV's own Digital Sound Output.
+   **Automatic**, which picks the lossless route when the TV and receiver take it (for each row's
+   order, see `docs/playback-settings.md`). Dolby Digital and Dolby Digital Plus follow the TV's own
+   Digital Sound Output.
 
 **System passthrough** sends the soundtrack through the TV's own sound output, and is used only
 while the sound goes to a receiver: the output is checked again at the start of every playback, as

@@ -50,15 +50,30 @@ LG event functions in libaabase and libaudcommon and libpf's import of `gst_pipe
 from the ELF files, never loaded), and a writable `/dev/lg/audio_uimc`. What another setting
 fixes (no receiver, no eARC, WOW Orchestra) never greys a choice out.
 
-A chosen route is followed as chosen. **Automatic** takes, in this build, the routes there were
-before the rows: TrueHD and LPCM converted to AC-3, DTS to the TV's decoder. **Server transcode**
+A chosen route is followed as chosen. **Automatic** (`devcaps::resolve_auto`, at each playback's
+start) takes the first of the row's routes whose conditions all hold, on a fresh reading of the
+sound output, the link read beside it and the start-up check; nothing is probed, and an unknown
+reading counts as no:
+
+| Row | In order |
+|---|---|
+| Dolby TrueHD | GStreamer passthrough (eARC receiver¹, Digital Sound Output on Pass Through, the receiver names `TrueHD`); System passthrough (webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `TrueHD` named); Convert to AC-3 |
+| DTS | GStreamer passthrough (eARC receiver¹, Pass Through, `DTS` named); System passthrough (an `external_arc` output on Pass Through, `DTS` named); Decode on TV (unless the registry, read, holds no DTS decoder); Server transcode |
+| DTS-HD | as DTS, GStreamer passthrough needing `DTSHD_MA` named; System passthrough sends the core |
+| LPCM | LPCM via GStreamer (eARC receiver¹, a track of 2, 6 or 8 channels the receiver's PCM entry takes); Convert to AC-3 |
+
+¹ The output is the `external_arc` family (WOW Orchestra's `tv_speaker_external_arc` is not),
+`getARCState` says `eARC`, and the start-up check passed. The sample rate is not read before the
+Load: a track the AC-3 encoder cannot take falls to the open recovery, which asks the server.
+**Server transcode**
 refuses the track in the demuxer before any audio is fed (`ff::AUDIO_TO_SERVER`), so the open
 recovery has the server convert it. The rows replaced *DTS to receiver* and *Dolby TrueHD to
 receiver* (`dts_passthrough`, `truehd_passthrough`); a row the owner has not set reads as the one
 it migrates from: On is System passthrough (for TrueHD on a set other than webOS 6, the AC-3
 conversion it always was there), the no-root pass-through is GStreamer passthrough, Off is
 Automatic. `devcaps::effective_caps` carries the routes in `Caps::audio_routes` and admits DTS past
-the set's own decoder row when a DTS row sends it on itself. Many sets have no DTS decoder (a
+the set's own decoder row when a DTS row sends it on itself, Automatic included when the readings
+already in would pick a pass-through. Many sets have no DTS decoder (a
 webOS 6 C1 and an LG G6 refuse a `DTS` Load with `type=18 num=601`) and none plays TrueHD from an
 app. System passthrough is used only while `com.webos.service.audio/getSoundOutput` reports an
 HDMI ARC or optical output (`external_arc`, its soundbar variants such as `external_arc_sound_alive`
