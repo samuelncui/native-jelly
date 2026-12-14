@@ -231,9 +231,9 @@ pub struct AutoFacts {
 /// Orchestra's `tv_speaker_external_arc` is not), the link runs as eARC and the start-up check
 /// passed. The pass-throughs need Digital Sound Output on Pass Through and the receiver's formats
 /// to name the format. Under WOW Orchestra (`tv_speaker_external_arc*`) the conversions are
-/// E-AC-3 rather than AC-3, and on the TV's speakers (WOW included) a stereo LPCM track goes through
-/// the sink as it is (LPCM via GStreamer), a mono one, or a stereo one on a set without the
-/// GStreamer routes, to the TV's own stereo PCM input. Nothing here is probed, so an unknown reading counts as no.
+/// E-AC-3 rather than AC-3, and on the TV's speakers (WOW included) an LPCM track of 2, 6 or 8
+/// channels goes through the sink as it is (LPCM via GStreamer); a mono one, or a stereo one on a
+/// set without the GStreamer routes, to the TV's own stereo PCM input. Nothing here is probed, so an unknown reading counts as no.
 pub fn resolve_auto(row: AudioRow, f: &AutoFacts) -> AudioRoute {
     let arc = f.output.label().starts_with("external_arc");
     let gst = arc && f.link.earc == Some(true) && f.ready.gst_routes();
@@ -258,10 +258,10 @@ pub fn resolve_auto(row: AudioRow, f: &AutoFacts) -> AudioRoute {
         AudioRow::Dts | AudioRow::Dtshd if decoder => AudioRoute::DecodeOnTv,
         AudioRow::Dts | AudioRow::Dtshd => AudioRoute::ServerTranscode,
         AudioRow::Lpcm if gst && matches!(f.channels, 2 | 6 | 8) && f.link.takes_pcm(f.channels, 0) => AudioRoute::GstLpcm,
-        // The TV's own mix takes a stereo track at its own rate through the sink (its renderer
-        // converts the rate); the TV's own stereo PCM input, which takes fewer rates, is for a mono
-        // track and for a set whose GStreamer routes are missing.
-        AudioRow::Lpcm if tv && f.channels == 2 && f.ready.gst_routes() => AudioRoute::GstLpcm,
+        // The TV's own mix takes a track at its own rate and width through the sink (each renderer
+        // converts the rate), uncompressed; the TV's own stereo PCM input, which takes fewer rates,
+        // is for a mono track, and the encoders for a set whose GStreamer routes are missing.
+        AudioRow::Lpcm if tv && matches!(f.channels, 2 | 6 | 8) && f.ready.gst_routes() => AudioRoute::GstLpcm,
         AudioRow::Lpcm if tv && matches!(f.channels, 1 | 2) => AudioRoute::StereoLpcm,
         AudioRow::Lpcm => convert,
     }
@@ -1197,11 +1197,13 @@ mod tests {
             assert_eq!(resolve_auto(AudioRow::Truehd, &tv), convert, "{output}");
             assert_eq!(resolve_auto(AudioRow::Dts, &tv), ServerTranscode, "{output}: no DTS decoder");
             assert_eq!(resolve_auto(AudioRow::Dts, &AutoFacts { ready: readiness::Readiness { dts_decoder: true, ..ready }, ..tv.clone() }), DecodeOnTv);
-            assert_eq!(resolve_auto(AudioRow::Lpcm, &tv), convert, "{output}: 7.1");
+            assert_eq!(resolve_auto(AudioRow::Lpcm, &tv), GstLpcm, "{output}: 7.1 as it is");
+            assert_eq!(resolve_auto(AudioRow::Lpcm, &AutoFacts { channels: 6, ..tv.clone() }), GstLpcm, "{output}: 5.1 as it is");
             assert_eq!(resolve_auto(AudioRow::Lpcm, &AutoFacts { channels: 2, ..tv.clone() }), GstLpcm, "{output}: stereo as it is");
             assert_eq!(resolve_auto(AudioRow::Lpcm, &AutoFacts { channels: 1, ..tv.clone() }), StereoLpcm, "{output}: mono");
             let no_gst = AutoFacts { channels: 2, ready: readiness::Readiness { converter: false, ..ready }, ..tv.clone() };
             assert_eq!(resolve_auto(AudioRow::Lpcm, &no_gst), StereoLpcm, "{output}: stereo without the GStreamer routes");
+            assert_eq!(resolve_auto(AudioRow::Lpcm, &AutoFacts { channels: 8, ..no_gst.clone() }), convert, "{output}: 7.1 without them");
         }
         // Nothing read yet: the routes that were the defaults before (an unread registry is no
         // proof the set lacks a DTS decoder).

@@ -30,7 +30,8 @@ every TV plays and passes to a receiver. **Convert to E-AC-3** encodes Dolby Dig
 2 Mb/s (384 kb/s for stereo; FFmpeg's encoder stops at 5.1 and has no Atmos); Automatic uses it
 under WOW Orchestra. *E-AC-3 bitrate* can lower it to 1 Mb/s in the standard frames every
 decoder takes: a receiver that plays no sound with E-AC-3 should try that, then Convert to AC-3. On the TV's speakers and
-under WOW Orchestra, Automatic sends a stereo LPCM track through LPCM via GStreamer as it is.
+under WOW Orchestra, Automatic sends an LPCM track of 2, 6 or 8 channels through LPCM via GStreamer
+as it is.
 **Stereo LPCM** gives the TV a mono or stereo LPCM track as its own stereo PCM (48 kHz, 16 bit);
 Automatic uses it there for a mono track, and for stereo on a TV without the GStreamer routes. **Server transcode** has the Jellyfin server convert it.
 
