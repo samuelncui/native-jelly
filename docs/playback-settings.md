@@ -70,13 +70,22 @@ the segment on Starfish's video sink, so priming, pacing, pause and seek move so
 together. When the first buffer reaches the sink, the bypass sets the sink's new sample-rate
 converter to the carrier's format (`PCMCVT_SET_ALLFMT` through `/dev/lg/audio_uimc`) and registers
 the stream with the audio service as LG's own player does (`UMI/register`,
-`tv/setQualityAttribute` with codec `truehd` or `pcm`, `UMI/connect`, all in the
+`tv/setQualityAttribute` with codec `truehd` or `pcm`, and immersive `atmos` for a TrueHD track
+whose profile names Atmos, without which the soundbar shows Dolby Audio; `UMI/connect`, all in the
 `default.permission` group), through one bus client under a name in `com.webos.avconnector.*`
 that it keeps until the stream is removed: the service aborts on a nameless caller and drops a
 pipeline as soon as the client that registered it leaves the bus. Buffers are silenced until the
 eARC output stops mixing, and the stream is disconnected and unregistered at the end. The executable also exports `module_appsrc_push_event`,
 LG's audiosink format event, and rewrites it while a bypass runs as Kodi does. Unlike Kodi, the app
-writes no ALSA control: the eARC output type (`Sndout EARC Outputtype`) is only read. It is chosen
+writes no ALSA control: the eARC output type (`Sndout EARC Outputtype`) is only read. After a
+bypass it stays in pass-through (`2,6,0,0,0` after TrueHD, `2,1,8,0,0` after DTS) and the soundbar
+shows no signal until the next playback sets it; the E-AC-3 and AAC playbacks after one played
+normally. Picture and sound share one clock, base time and latency (both pipelines answered 475 ms):
+buffers reach Starfish's video sink about 40 ms ahead of their running time and LG's audiosink,
+which holds about 250 ms itself, about 225 ms after it, up to about 430 ms right after a seek, both
+before the 475 ms at which they are rendered. The event log's `bypass: sync:` lines carry the
+audio side and both latencies; the picture was not measured against the sound in the room, as the
+test set's screen stays off. It is chosen
 only on the webOS versions it was seen working on, 26 (an LG G6, this app) and 25 (an LG C5, Kodi),
 because the converter's ioctl layout and the audio service's behaviour cannot be detected, and
 there only when the sink has its pass-through properties (`pcm-bypass`, `pcm-multi-ch`) and the eARC
@@ -84,7 +93,9 @@ output type, the converter device and `/proc/aaudio/instances` can be read. One 
 version: the exported hooks only forward when no bypass runs. `/tmp/nativejelly-bypass=off` turns
 it off and `=on` also tries it on another version (a debug build). A bypass that has not played by
 the 75th picture is switched off for the app run and the title reloads at the same position on the
-next route. Tested on an LG G6 (webOS 26, release 11.2.0) with an LG soundbar on eARC.
+next route. Tested on an LG G6 (webOS 26, release 11.2.0) with an LG soundbar on eARC: TrueHD
+Atmos showed as Dolby Atmos, DTS-HD MA as DTS and DTS:X as DTS:X, each heard by a microphone, also
+after a pause and a seek, when the soundbar locked again about 0.2 s after the picture resumed.
 
 **dts_restore_plus on newer TVs (issue #50, unverified).** On the webOS 25/26 sets it targets,
 [dts_restore_plus](https://github.com/josippapez/dts_restore_plus) adds its own DTS decoder to LG's

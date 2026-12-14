@@ -21,7 +21,8 @@
 //! ordinary declaration ([`stalled`]).
 //!
 //! The eARC output is left as the audio service sets it: Kodi writes the ALSA control `Sndout EARC
-//! Outputtype` back to mixed PCM around each pipeline, and this app writes no ALSA control.
+//! Outputtype` back to mixed PCM around each pipeline, and this app writes no ALSA control. It stays
+//! in pass-through after a bypass until the next playback sets it, which then plays normally.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
