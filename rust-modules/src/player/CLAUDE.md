@@ -215,8 +215,9 @@ something.
   `acb_send_atmos` in `src/starfish.c`. `AcbAPI_setMediaVideoData`/`setState`/
   `setDisplayWindow` take a `long *taskId` out-param as their last arg — the 3-arg ABI is required
   (2-arg calls corrupt memory / segfault).
-- **The audio bypass replaces Starfish's audio for a DTS or TrueHD title to a receiver on webOS
-  25/26** (`bypass.rs`, `src/audio_bypass.c`): the Load declares `needAudio:false`, and each audio-lane
+- **The audio bypass replaces Starfish's audio for a DTS or TrueHD title when the owner sets that
+  format's receiver setting to *eARC, no root*** (`bypass.rs`, `src/audio_bypass.c`; followed as
+  chosen, nothing detected, no fallback): the Load declares `needAudio:false`, and each audio-lane
   AU, a packed 8-channel carrier chunk from `es_carrier`, goes to the app's own `appsrc ! audiosink`
   pipeline instead of `Feed`, timed by Starfish's clock, base time and video-sink segment. The
   executable exports `gst_pipeline_new` (to find the Load's pipeline) and `module_appsrc_push_event`

@@ -27,34 +27,38 @@ Audio passthrough remains the television's Digital Sound Output setting.
 
 ## Lossless audio to receiver
 
-**Playback → DTS to receiver** and **Playback → Dolby TrueHD to receiver** (off by default, saved on
-this television; persisted as `dts_passthrough` and `truehd_passthrough`) send DTS / DTS-HD and Dolby
-TrueHD to an external receiver unconverted. They were one setting until issue #50 (a soundbar may
-decode one family and not the other); an unset `truehd_passthrough` follows `dts_passthrough`, so a
-TV that had the single setting on keeps both. `devcaps::effective_caps` folds each into its own
-`Caps` flag (`dts_passthrough`, `truehd_passthrough`), and `engine::receiver_ready` reads the
-format's own flag. Many sets
-have no DTS decoder (a webOS 6 C1 refuses a `DTS` Load with `type=18 num=601`) and none plays TrueHD
-from an app. Each is used only while `com.webos.service.audio/getSoundOutput` reports an
+**Playback → DTS to receiver** and **Playback → Dolby TrueHD to receiver** (Off by default, saved on
+this television; persisted as `dts_passthrough` and `truehd_passthrough`: `off`, `on` or `bypass`)
+send DTS / DTS-HD and Dolby TrueHD to an external receiver unconverted. **On** takes the receiver
+routes below; **eARC, no root** takes the audio bypass. They were one setting until issue #50 (a
+soundbar may decode one family and not the other); an unset `truehd_passthrough` follows
+`dts_passthrough`'s On, so a TV that had the single setting on keeps both, and a DTS set to the
+bypass leaves TrueHD Off. `devcaps::effective_caps` folds each into its own `Caps` flags
+(`dts_passthrough` / `truehd_passthrough` for On, `dts_bypass` / `truehd_bypass` for the bypass),
+and `engine::receiver_ready` reads On's. Many sets have no DTS decoder (a webOS 6 C1 and an LG G6
+refuse a `DTS` Load with `type=18 num=601`) and none plays TrueHD from an app. On is used only
+while `com.webos.service.audio/getSoundOutput` reports an
 HDMI ARC or optical output (`external_arc`, its soundbar variants such as `external_arc_sound_alive`
 or `external_arc_sound_mode_sync`, or `external_optical`): on the TV's speakers the bursts would be
 noise. The output is read again when each DTS or TrueHD playback starts, and an output that does
 not answer within about a second counts as unknown, so a switch from the receiver to the speakers
 since the last playback never plays the bursts.
 
-Four routes, chosen per title, best first:
+The bypass is the owner's choice and follows it on any set and sound output; On's three routes are
+chosen per title, best first:
 
 | Route | Carries | Needs |
 |---|---|---|
-| Audio bypass | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | webOS 25 or 26, LG's audiosink with its pass-through mode and HDMI ARC/eARC (not optical), no root |
+| Audio bypass (eARC, no root) | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | chosen in the setting; works where LG's audiosink has its pass-through mode and an eARC receiver takes it (tested on webOS 26), plays silence elsewhere |
 | DD+ carrier, HBR | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | webOS 6, and `/dev/earc_route` from the HBR install (this page's row, or the companion app) on a rooted TV |
 | DD+ carrier, 192 kHz | DTS-HD MA up to ~6 Mb/s per frame (larger frames send their core) | webOS 6, and a receiver LG passes Dolby Digital Plus through to |
 | PCM core | the DTS 5.1 core | any receiver on ARC/eARC or optical |
 
 Without the bypass or HBR, or with *Dolby TrueHD to receiver* off, TrueHD keeps the on-TV AC-3
-conversion (`ff_audio_convert.rs`). The *DTS to receiver* and *Dolby TrueHD to receiver* settings
-can be forced on for one boot of a debug build with `/tmp/nativejelly-passthrough=dts,truehd`
-(not saved), so a pipeline case reaches these routes without the Settings page.
+conversion (`ff_audio_convert.rs`). The two settings can be forced for one boot of a debug build
+with `/tmp/nativejelly-passthrough` (not saved): `dts` / `truehd` for On, `dts-bypass` /
+`truehd-bypass` for the bypass, comma-separated, so a pipeline case reaches these routes without
+the Settings page.
 
 **The audio bypass** (`player/bypass.rs`, `src/audio_bypass.c`), after Kodi's webOS passthrough
 ([xbmc/xbmc#30556](https://github.com/xbmc/xbmc/pull/30556)). The title's Load declares no audio
@@ -85,17 +89,16 @@ buffers reach Starfish's video sink about 40 ms ahead of their running time and 
 which holds about 250 ms itself, about 225 ms after it, up to about 430 ms right after a seek, both
 before the 475 ms at which they are rendered. The event log's `bypass: sync:` lines carry the
 audio side and both latencies; the picture was not measured against the sound in the room, as the
-test set's screen stays off. It is chosen
-only on the webOS versions it was seen working on, 26 (an LG G6, this app) and 25 (an LG C5, Kodi),
-because the converter's ioctl layout and the audio service's behaviour cannot be detected, and
-there only when the sink has its pass-through properties (`pcm-bypass`, `pcm-multi-ch`) and the eARC
-output type, the converter device and `/proc/aaudio/instances` can be read. One build serves every
-version: the exported hooks only forward when no bypass runs, `module_appsrc_push_event` (which LG's
-libaabase defines on webOS 22 to 26) by a branch that leaves the caller's registers and stack as
-they were, since its signature is known only from webOS 25/26. `/tmp/nativejelly-bypass=off` turns
-it off and `=on` also tries it on another version (a debug build). A bypass that has not played by
-the 75th picture is switched off for the app run and the title reloads at the same position on the
-next route. Tested on an LG G6 (webOS 26, release 11.2.0) with an LG soundbar on eARC: TrueHD
+test set's screen stays off.
+
+It runs whenever the setting chooses it, with no firmware, capability or sound-output check and no
+automatic fallback: on a set or receiver that cannot take it the title plays without sound, the
+event log's `bypass:` lines say how far it got (the sink's pass-through properties, the eARC output
+type, the converter device and the audio service's answers are logged once), and the owner sets
+the default back. One build serves every version: the exported hooks only forward when no bypass
+runs, `module_appsrc_push_event` (which LG's libaabase defines on webOS 22 to 26) by a branch that
+leaves the caller's registers and stack as they were, since its signature is known only from webOS
+25/26. Tested on an LG G6 (webOS 26, release 11.2.0) with an LG soundbar on eARC: TrueHD
 Atmos showed as Dolby Atmos, DTS-HD MA and a DTS core alone as DTS and DTS:X as DTS:X, each heard by
 a microphone, also after a pause and a seek, when the soundbar locked again within about 0.6 s of
 the picture resuming.

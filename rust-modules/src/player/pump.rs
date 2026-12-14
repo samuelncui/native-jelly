@@ -1130,13 +1130,6 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
         return;
     }
     super::bypass::tick(mt, eng.stage != Stage::Loading);
-    if super::bypass::stalled(mt, SHARED.frames.load(Relaxed)) {
-        settle_reload(
-            super::engine::reload_at(ps, pa, SHARED.playpos_ns.load(Relaxed).max(0)),
-            "reload without the audio bypass",
-        );
-        return;
-    }
     // wait for the media-thread ctor
     if unsafe { super::sink().ready(mt) } == 0 {
         // Same `!eng.preview_abandon` reasoning as the loadCompleted arms below: an abandoned

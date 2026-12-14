@@ -944,14 +944,12 @@ pub(crate) unsafe fn construct(
     crate::route::restore_instant_dpad_seeking(session.instant_dpad_seeking());
     crate::route::restore_dts_passthrough(session.dts_passthrough());
     crate::route::restore_truehd_passthrough(session.truehd_passthrough());
-    // dev: /tmp/nativejelly-passthrough=dts,truehd — those formats to the receiver for this boot
-    // only, never saved (`dev::passthrough_override`).
+    // dev: /tmp/nativejelly-passthrough=dts,truehd-bypass — those routes for this boot only,
+    // never saved (`dev::passthrough_override`).
     if let Some((dts, truehd)) = crate::dev::passthrough_override() {
-        use crate::catalog::session::DtsPassthrough;
-        let on = |b: bool| if b { DtsPassthrough::On } else { DtsPassthrough::Off };
-        crate::route::restore_dts_passthrough(on(dts));
-        crate::route::restore_truehd_passthrough(on(truehd));
-        nj_base::eventlog::log(&format!("dev: passthrough override dts={dts} truehd={truehd} (not saved)"));
+        crate::route::restore_dts_passthrough(dts);
+        crate::route::restore_truehd_passthrough(truehd);
+        nj_base::eventlog::log(&format!("dev: passthrough override dts={dts:?} truehd={truehd:?} (not saved)"));
     }
     crate::route::restore_episode_navigation(session.episode_navigation());
     // The subtitle tone rides the same file and the same moment: a preference, restored once.

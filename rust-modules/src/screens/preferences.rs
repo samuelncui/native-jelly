@@ -478,11 +478,9 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
             .map(|v| ((if v == EpisodeNavigation::On { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_on() }
                 else { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_off() }).into(), Value::EpisodeNavigation(v))).collect(),
         PickerKind::DtsPassthrough => DtsPassthrough::LADDER.into_iter()
-            .map(|v| ((if v.is_on() { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_on() }
-                else { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_off() }).into(), Value::DtsPassthrough(v))).collect(),
+            .map(|v| (passthrough_label(v).into(), Value::DtsPassthrough(v))).collect(),
         PickerKind::TruehdPassthrough => DtsPassthrough::LADDER.into_iter()
-            .map(|v| ((if v.is_on() { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_on() }
-                else { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_off() }).into(), Value::TruehdPassthrough(v))).collect(),
+            .map(|v| (passthrough_label(v).into(), Value::TruehdPassthrough(v))).collect(),
         PickerKind::SkipInterval => SkipInterval::LADDER.into_iter()
             .map(|i| (skip_interval_label(i), Value::SkipInterval(i))).collect(),
         PickerKind::HbrSupport => hbr_options(crate::player::es_carrier::hbr_available()),
@@ -589,6 +587,15 @@ fn next_episode_label(mode: NextEpisodeMode) -> &'static str {
         NextEpisodeMode::Countdown => nj_platform::i18n::msg::settings_playback_next_episode_countdown(),
         NextEpisodeMode::AfterCredits => nj_platform::i18n::msg::settings_playback_next_episode_after_credits(),
         NextEpisodeMode::Off => nj_platform::i18n::msg::settings_playback_next_episode_off(),
+    }
+}
+
+/// A receiver setting's choice: Off, On, or the no-root pass-through.
+fn passthrough_label(value: DtsPassthrough) -> &'static str {
+    match value {
+        DtsPassthrough::Off => nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_off(),
+        DtsPassthrough::On => nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_on(),
+        DtsPassthrough::Bypass => nj_platform::i18n::msg::settings_playback_passthrough_bypass(),
     }
 }
 fn skip_interval_label(interval: SkipInterval) -> String {

@@ -637,7 +637,7 @@ pub struct Session {
     /// at the default like [`Session::skip_interval`].
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
     pub(crate) dts_passthrough: DtsPassthrough,
-    /// **Dolby TrueHD to a receiver unconverted** (MAT, through the audio bypass on webOS 25/26 or
+    /// **Dolby TrueHD to a receiver unconverted** (MAT, through the audio bypass when chosen, or
     /// over HBR). `None` until the owner sets it, and then it follows [`Session::dts_passthrough`]:
     /// before the two were split (issue #50) one setting covered both formats, so an install that
     /// turned it on keeps TrueHD on too.
@@ -1479,19 +1479,24 @@ fn de_soft_instant_dpad_seeking<'de, D: Deserializer<'de>>(d: D) -> Result<Insta
 }
 fn is_default_instant_dpad_seeking(value: &InstantDpadSeeking) -> bool { *value == InstantDpadSeeking::default() }
 
-/// Send DTS to a receiver as IEC 61937 bursts (`devcaps::set_dts_passthrough`). Off by default:
-/// the bursts are noise to anything but a DTS decoder, and only the owner knows one is attached.
-/// Unknown persisted values use the default.
+/// How DTS (or, for `truehd_passthrough`, Dolby TrueHD) reaches a receiver
+/// (`devcaps::set_dts_passthrough`). Off by default: the bursts are noise to anything but a
+/// decoder for them, and only the owner knows one is attached. `On` is the receiver routes
+/// before the audio bypass; `Bypass` is the no-root pass-through through the app's own LG
+/// audiosink (`player::bypass`), followed as chosen on any set. Unknown persisted values use the
+/// default.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum DtsPassthrough {
     #[default]
     Off,
     On,
+    Bypass,
 }
 impl DtsPassthrough {
-    pub(crate) const LADDER: [Self; 2] = [Self::Off, Self::On];
+    pub(crate) const LADDER: [Self; 3] = [Self::Off, Self::On, Self::Bypass];
     pub(crate) fn is_on(self) -> bool { self == Self::On }
+    pub(crate) fn is_bypass(self) -> bool { self == Self::Bypass }
 }
 fn de_soft_dts_passthrough<'de, D: Deserializer<'de>>(d: D) -> Result<DtsPassthrough, D::Error> {
     let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(DtsPassthrough::default()); };
@@ -2741,7 +2746,11 @@ impl Session {
         let mut next = self.clone(); next.dts_passthrough = value; next
     }
     /// TrueHD's setting: its own once set, else the DTS one (see the field).
-    pub(crate) fn truehd_passthrough(&self) -> DtsPassthrough { self.truehd_passthrough.unwrap_or(self.dts_passthrough) }
+    /// Unset, it follows the DTS setting's `On` (one setting used to cover both, issue #50); a DTS
+    /// set to the no-root pass-through says nothing about the receiver's TrueHD.
+    pub(crate) fn truehd_passthrough(&self) -> DtsPassthrough {
+        self.truehd_passthrough.unwrap_or(if self.dts_passthrough.is_on() { DtsPassthrough::On } else { DtsPassthrough::Off })
+    }
     pub(crate) fn with_truehd_passthrough(&self, value: DtsPassthrough) -> Self {
         let mut next = self.clone(); next.truehd_passthrough = Some(value); next
     }
@@ -6410,6 +6419,20 @@ mod playback_navigation_preferences_tests {
         assert!(!serde_json::to_string(&Session::default()).unwrap().contains("truehd_passthrough"));
         let junk: Session = serde_json::from_str(r#"{"dts_passthrough":"on","truehd_passthrough":7}"#).unwrap();
         assert_eq!(junk.truehd_passthrough(), DtsPassthrough::On, "an unreadable value is unset");
+    }
+
+    #[test]
+    fn the_no_root_pass_through_is_stored_as_chosen_and_never_spills_onto_truehd() {
+        let s: Session = serde_json::from_str(r#"{"dts_passthrough":"bypass"}"#).unwrap();
+        assert_eq!(s.dts_passthrough(), DtsPassthrough::Bypass);
+        assert_eq!(s.truehd_passthrough(), DtsPassthrough::Off, "unset TrueHD follows only the old On");
+        let both = s.with_truehd_passthrough(DtsPassthrough::Bypass);
+        let back: Session = serde_json::from_str(&serde_json::to_string(&both).unwrap()).unwrap();
+        assert_eq!((back.dts_passthrough(), back.truehd_passthrough()), (DtsPassthrough::Bypass, DtsPassthrough::Bypass));
+        for (raw, value) in [("off", DtsPassthrough::Off), ("on", DtsPassthrough::On)] {
+            let old: Session = serde_json::from_str(&format!("{{\"dts_passthrough\":\"{raw}\"}}")).unwrap();
+            assert_eq!(old.dts_passthrough(), value, "a saved {raw} keeps its meaning");
+        }
     }
 
     #[test]

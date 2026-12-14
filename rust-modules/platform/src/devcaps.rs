@@ -137,6 +137,23 @@ pub fn set_truehd_passthrough(on: bool) {
     }
 }
 
+/// The owner chose the no-root pass-through (the app's own LG audiosink) for DTS: folded into every
+/// attempt's snapshot as chosen, with no output rule.
+static DTS_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The same choice for Dolby TrueHD.
+static TRUEHD_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The DTS and TrueHD no-root pass-through choices as last recorded.
+pub fn bypass_choice() -> (bool, bool) {
+    (DTS_BYPASS.load(std::sync::atomic::Ordering::Relaxed), TRUEHD_BYPASS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Record the no-root pass-through choices.
+pub fn set_bypass_choice(dts: bool, truehd: bool) {
+    DTS_BYPASS.store(dts, std::sync::atomic::Ordering::Relaxed);
+    TRUEHD_BYPASS.store(truehd, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The widest DTS track passthrough admits: a DTS-HD MA or DTS:X 7.1 track, whose 5.1 core is what
 /// reaches the receiver (`ff::dts_core_packet`).
 pub const DTS_PASSTHROUGH_MAX_CHANNELS: u32 = 8;
@@ -268,6 +285,11 @@ pub struct Caps {
     /// route for them). Its own switch since issue #50: a soundbar can decode TrueHD and not DTS.
     /// False in `assumed()` and in the table read; [`effective_caps`] sets it for a play attempt.
     pub truehd_passthrough: bool,
+    /// The owner chose the no-root pass-through for DTS: it plays through the app's own LG
+    /// audiosink, with DTS admitted as for passthrough ([`Caps::with_dts_passthrough`]).
+    pub dts_bypass: bool,
+    /// The owner chose the no-root pass-through for Dolby TrueHD.
+    pub truehd_bypass: bool,
 }
 
 /// The value [`caps`] answers before [`probe`] has run: [`Caps::assumed`].
@@ -300,6 +322,8 @@ impl Caps {
             dv_first_picture: DvFirstPicture::AnyIrap,
             dts_passthrough: false,
             truehd_passthrough: false,
+            dts_bypass: false,
+            truehd_bypass: false,
         }
     }
 
@@ -648,6 +672,8 @@ fn parse(s: &str) -> Option<Caps> {
         dv_first_picture: DvFirstPicture::AnyIrap,
         dts_passthrough: false,
         truehd_passthrough: false,
+        dts_bypass: false,
+        truehd_bypass: false,
     })
 }
 
@@ -864,6 +890,13 @@ pub fn effective_caps(rows: &[Refusal]) -> std::sync::Arc<Caps> {
             next.truehd_passthrough = truehd;
         }
     }
+    let (dts_bypass, truehd_bypass) = bypass_choice();
+    if dts_bypass {
+        next = next.with_dts_passthrough();
+        next.dts_passthrough = false;
+    }
+    next.dts_bypass = dts_bypass;
+    next.truehd_bypass = truehd_bypass;
     std::sync::Arc::new(next)
 }
 

@@ -5,8 +5,9 @@
 //! (`docs/playback-settings.md`, "Lossless audio to receiver").
 //!
 //! The title's Load declares no audio, so Starfish plays the picture alone. The demuxer packs the
-//! track as for the DD+ carrier ([`super::es_carrier`]: TrueHD as MAT, DTS as type IV (a core alone or with its HD extension), always on
-//! the 8-channel 192 kHz carrier) and queues each 32 ms chunk as the AU of the audio lane;
+//! track as for the DD+ carrier ([`super::es_carrier`]: TrueHD as MAT, DTS, a core alone or with
+//! its HD extension, as type IV, always on the 8-channel 192 kHz carrier) and queues each 32 ms
+//! chunk as the AU of the audio lane;
 //! `engine::feed_audio_lane` hands each one to [`push`] instead of Starfish's Feed, with the
 //! timestamp it would have been fed with. `src/audio_bypass.c` plays them on Starfish's clock and
 //! base time, each at its running time in Starfish's video segment, so the pump's priming, feed
@@ -16,9 +17,13 @@
 //! frame (attaches once the Load has returned and made its pipeline, then follows Starfish's
 //! pipeline), [`flush`] on an in-place seek, [`stop`] at teardown. The stream is registered with the
 //! audio service from GStreamer's streaming thread right before its first buffer reaches the sink
-//! ([`nj_bypass_connect`], as LG's own player does it) and unregistered after [`stop`]. A bypass that
-//! has not played by the 75th picture is switched off for the app run and the title reloads on the
-//! ordinary declaration ([`stalled`]).
+//! ([`nj_bypass_connect`], as LG's own player does it) and unregistered after [`stop`].
+//!
+//! **The owner chooses it, nothing detects it.** *DTS to receiver* or *Dolby TrueHD to receiver* set
+//! to the no-root pass-through arms the bypass for that format on any set and any sound output: no
+//! firmware, capability or output check, and no automatic fallback. A set or receiver that cannot
+//! take it plays silence, the event log says where it stopped (`bypass:` lines), and the owner sets
+//! the default back (`docs/playback-settings.md`).
 //!
 //! The eARC output is left as the audio service sets it: Kodi writes the ALSA control `Sndout EARC
 //! Outputtype` back to mixed PCM around each pipeline, and this app writes no ALSA control. It stays
@@ -57,40 +62,6 @@ static BUS: Mutex<Option<Box<dyn nj_platform::tv::AudioSession>>> = Mutex::new(N
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 /// libpf's pipeline count before this playback's Load: attach only to a pipeline made after it.
 static PIPELINES_BEFORE: AtomicU32 = AtomicU32::new(0);
-/// The bypass did not play in this app run: later titles take the ordinary declaration.
-static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
-/// Pictures to wait for the bypass pipeline to play before giving up on it (about 3 s at 24 fps).
-const STALL_FRAMES: i32 = 75;
-
-/// The webOS majors the parts the bypass cannot detect were seen working on: the converter set-up
-/// through `/dev/lg/audio_uimc` (a private ioctl layout) and the audio service's UMI sequence.
-/// 11 is webOS 26 (an LG G6, release 11.2.0, this app); 10 is webOS 25 (an LG C5, Kodi's
-/// xbmc/xbmc#30556). Elsewhere the routes before it stay, as for the DD+ carrier's measured
-/// firmware.
-const MEASURED_MAJORS: [u32; 2] = [10, 11];
-
-fn firmware_measured(major: u32) -> bool {
-    MEASURED_MAJORS.contains(&major)
-}
-
-/// May this playback use the bypass? On a measured firmware whose audiosink has the pass-through
-/// mode and whose devices are reachable, and not after it failed to play in this app run.
-/// `/tmp/nativejelly-bypass` (a debug build) overrides the firmware check: `off` never, `on` also
-/// on an unmeasured firmware, to try one.
-pub(crate) fn available(mt: &MainThread) -> bool {
-    let major = nj_platform::tv::device::info().major;
-    let allowed = match nj_base::devtrig::read("bypass").as_deref().map(str::trim) {
-        Some("off") => false,
-        Some("on") => true,
-        _ => firmware_measured(major),
-    };
-    if !allowed {
-        log(&format!("bypass: not on this set (webOS major {major}); the earlier routes"));
-        return false;
-    }
-    // SAFETY: a memoized capability read on the main thread.
-    !UNAVAILABLE.load(Ordering::Acquire) && unsafe { sink().audio_bypass_supported(mt) }
-}
 
 /// The playback being started plays its sound through the bypass: pack for it, and remember libpf's
 /// pipeline count so [`tick`] attaches to this Load's pipeline.
@@ -160,25 +131,6 @@ pub(crate) fn flush(mt: &MainThread) {
         // SAFETY: main thread, attached.
         unsafe { sink().audio_bypass_flush(mt) };
     }
-}
-
-/// Called each pump frame with the pictures shown so far: `true` once when the bypass has shown
-/// [`STALL_FRAMES`] pictures without its pipeline ever playing. It is then off for this app run, and
-/// the caller reloads the title at the same position on the ordinary declaration.
-pub(crate) fn stalled(mt: &MainThread, frames: i32) -> bool {
-    // SAFETY: main thread.
-    if !on() || frames < STALL_FRAMES || unsafe { sink().audio_bypass_played(mt) } {
-        return false;
-    }
-    if UNAVAILABLE.swap(true, Ordering::AcqRel) {
-        return false;
-    }
-    log(&format!(
-        "bypass: not playing after {frames} pictures (attached: {}); off for this app run",
-        ATTACHED.load(Ordering::Acquire)
-    ));
-    super::es_carrier::set_on(false);
-    true
 }
 
 /// Teardown: stop the pipeline, and remove the stream from the audio service on a worker, through
@@ -270,15 +222,6 @@ pub extern "C" fn nj_bypass_connect() {
 #[cfg(test)]
 mod tests {
     use super::{connect_calls, Stream};
-
-    #[test]
-    fn the_bypass_runs_only_on_the_firmware_it_was_seen_working_on() {
-        assert!(super::firmware_measured(11), "webOS 26: LG G6, this app");
-        assert!(super::firmware_measured(10), "webOS 25: LG C5, Kodi");
-        for major in [0, 3, 4, 5, 6, 7, 8, 9, 12] {
-            assert!(!super::firmware_measured(major), "webOS major {major}: not measured");
-        }
-    }
 
     #[test]
     fn the_connect_calls_carry_the_streams_own_pipeline_id() {

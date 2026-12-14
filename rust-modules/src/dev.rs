@@ -400,19 +400,30 @@ pub(crate) fn playback_quality_override() -> Option<crate::catalog::session::Pla
 }
 
 /// A test-only override of *DTS to receiver* and *Dolby TrueHD to receiver* from
-/// `nativejelly-passthrough` (`dts`, `truehd`, or both comma-separated): those formats are sent to
-/// the receiver for this boot, so a pipeline case reaches the lossless routes without the Settings
-/// page. In memory only, for [`playback_quality_override`]'s reason: a test must not change the
-/// owner's saved preference. Answers `(dts, truehd)`; unknown words are ignored, and an empty or
-/// absent trigger produces no override.
-pub(crate) fn passthrough_override() -> Option<(bool, bool)> {
+/// `nativejelly-passthrough`, comma-separated words: `dts` / `truehd` for On, `dts-bypass` /
+/// `truehd-bypass` for the no-root pass-through. Those formats take that route for this boot, so a
+/// pipeline case reaches it without the Settings page. In memory only, for
+/// [`playback_quality_override`]'s reason: a test must not change the owner's saved preference.
+/// Answers `(dts, truehd)`; a format the trigger does not name is Off, unknown words are ignored,
+/// and an empty or absent trigger produces no override.
+pub(crate) fn passthrough_override() -> Option<(crate::catalog::session::DtsPassthrough, crate::catalog::session::DtsPassthrough)> {
     parse_passthrough(&nj_base::devtrig::read("passthrough")?)
 }
 
-fn parse_passthrough(value: &str) -> Option<(bool, bool)> {
+fn parse_passthrough(value: &str) -> Option<(crate::catalog::session::DtsPassthrough, crate::catalog::session::DtsPassthrough)> {
+    use crate::catalog::session::DtsPassthrough;
     let words: Vec<&str> = value.split(',').map(str::trim).collect();
-    let (dts, truehd) = (words.contains(&"dts"), words.contains(&"truehd"));
-    (dts || truehd).then_some((dts, truehd))
+    let pick = |format: &str| {
+        if words.contains(&format!("{format}-bypass").as_str()) {
+            DtsPassthrough::Bypass
+        } else if words.contains(&format) {
+            DtsPassthrough::On
+        } else {
+            DtsPassthrough::Off
+        }
+    };
+    let (dts, truehd) = (pick("dts"), pick("truehd"));
+    (dts != DtsPassthrough::Off || truehd != DtsPassthrough::Off).then_some((dts, truehd))
 }
 
 /// The inverse of [`parse_playback_quality`], and it lives here so the two cannot drift.
@@ -856,10 +867,13 @@ mod tests {
     }
 
     #[test]
-    fn passthrough_trigger_names_the_formats_it_turns_on() {
-        assert_eq!(super::parse_passthrough("dts,truehd"), Some((true, true)));
-        assert_eq!(super::parse_passthrough(" truehd "), Some((false, true)));
-        assert_eq!(super::parse_passthrough("dts"), Some((true, false)));
+    fn passthrough_trigger_names_the_formats_and_their_route() {
+        use crate::catalog::session::DtsPassthrough::{Bypass, Off, On};
+        assert_eq!(super::parse_passthrough("dts,truehd"), Some((On, On)));
+        assert_eq!(super::parse_passthrough(" truehd "), Some((Off, On)));
+        assert_eq!(super::parse_passthrough("dts"), Some((On, Off)));
+        assert_eq!(super::parse_passthrough("dts-bypass,truehd-bypass"), Some((Bypass, Bypass)));
+        assert_eq!(super::parse_passthrough("dts-bypass,truehd"), Some((Bypass, On)));
         assert_eq!(super::parse_passthrough(""), None);
         assert_eq!(super::parse_passthrough("on"), None, "no format named, no override");
     }

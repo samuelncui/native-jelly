@@ -16,10 +16,11 @@
 //! title. With the HBR lease ([`set_on`]) LG runs the link at 8 channels x 192 kHz and every chunk is
 //! four times larger. Tested on an LG C1 (webOS 6) with a Sony STR-DN1080.
 //!
-//! In bypass mode ([`set_bypass`], webOS 25/26, [`super::bypass`]) the same packers run, but the
-//! engine declares no audio, the demuxer queues each packed chunk ([`take_chunk`]) as the carrier
-//! frame's AU in place of the silent frame, and the ioctl hook stays unarmed: the app's own audiosink
-//! pipeline plays the chunks ([`expand`]) at 8 channels x 192 kHz with no HBR lease.
+//! In bypass mode ([`set_bypass`], the owner's *eARC, no root* choice, [`super::bypass`]) the same
+//! packers run, but the engine declares no audio, the demuxer queues each packed chunk
+//! ([`take_chunk`]) as the carrier frame's AU in place of the silent frame, and the ioctl hook stays
+//! unarmed: the app's own audiosink pipeline plays the chunks ([`expand`]) at 8 channels x 192 kHz
+//! with no HBR lease.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

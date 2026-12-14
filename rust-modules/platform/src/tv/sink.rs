@@ -113,21 +113,16 @@ pub trait VideoSink: Sync {
     // pipeline. Main thread, in this order: `attach` once the Load has returned, then `push`,
     // `tick` (every pump frame) and `flush` (a seek), and `close` before the object is released.
 
-    /// LG's audiosink has its pass-through mode and the devices the bypass needs are reachable.
-    /// The first call may start GStreamer; the answer is memoized.
-    unsafe fn audio_bypass_supported(&self, mt: &MainThread) -> bool;
     /// How many pipelines libpf has made in this process: a Load makes one, so a count that moved
     /// since before the Load says the newest one is that Load's.
     fn audio_bypass_pipelines(&self) -> u32;
-    /// Attach to the newest pipeline libpf made. 1 on success.
+    /// Attach to the newest pipeline libpf made (the first call may start GStreamer). 1 on success.
     unsafe fn audio_bypass_attach(&self, mt: &MainThread) -> c_int;
     /// One chunk of the carrier at `pts`, the timestamp the same audio would have been fed to
     /// Starfish with. `'O'` taken, `'B'` not now (retry), `'E'` failed. `p`/`size` a readable buffer.
     unsafe fn audio_bypass_push(&self, mt: &MainThread, p: *const u8, size: c_uint, pts: i64) -> c_char;
     /// Follow Starfish's pipeline: pause with it, and take its clock and base time when it plays.
     unsafe fn audio_bypass_tick(&self, mt: &MainThread);
-    /// The bypass pipeline has been playing since `attach`.
-    unsafe fn audio_bypass_played(&self, mt: &MainThread) -> bool;
     /// A seek: drop what is queued and wait for Starfish's new segment and base time.
     unsafe fn audio_bypass_flush(&self, mt: &MainThread);
     /// Stop and release everything; true when the sink had taken a buffer, so the stream was
@@ -176,14 +171,12 @@ macro_rules! refuse_every_verb {
             unsafe fn plane_unload(&self, _mt: &MainThread) {}
             unsafe fn plane_pause(&self, _mt: &MainThread) {}
             unsafe fn plane_resume(&self, _mt: &MainThread) {}
-            unsafe fn audio_bypass_supported(&self, _mt: &MainThread) -> bool { false }
             fn audio_bypass_pipelines(&self) -> u32 { 0 }
             unsafe fn audio_bypass_attach(&self, _mt: &MainThread) -> c_int { 0 }
             unsafe fn audio_bypass_push(&self, _mt: &MainThread, _p: *const u8, _size: c_uint, _pts: i64) -> c_char {
             b'E' as c_char
         }
             unsafe fn audio_bypass_tick(&self, _mt: &MainThread) {}
-            unsafe fn audio_bypass_played(&self, _mt: &MainThread) -> bool { false }
             unsafe fn audio_bypass_flush(&self, _mt: &MainThread) {}
             unsafe fn audio_bypass_close(&self, _mt: &MainThread) -> bool { false }
     };

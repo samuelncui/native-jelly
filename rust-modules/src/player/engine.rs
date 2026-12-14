@@ -1714,19 +1714,15 @@ fn start_bufferfeed_inner(
                 SHARED.demux_failed.store(true, Ordering::Release);
                 return Err(crate::route::RouteStartResult::StartFailed);
             };
-            // Lossless audio, best route first: the app's own audiosink (`player::bypass`, webOS 25/26),
-            // else TrueHD as MAT bursts on the HBR carrier instead of the AC-3 converter, only when
-            // the earc_route lease is granted (MAT needs the 8-channel link).
+            // Lossless audio. The no-root pass-through (`player::bypass`) is the owner's choice and
+            // is followed as chosen: no firmware, capability or sound-output check. Otherwise TrueHD
+            // as MAT bursts on the HBR carrier instead of the AC-3 converter, only when the
+            // earc_route lease is granted (MAT needs the 8-channel link).
             let caps = crate::route::attempt_caps(ps);
-            let thd_source = converted
-                && nj_platform::devcaps::audio_codec_id(&codec).as_ref() == "truehd"
-                && caps.truehd_passthrough;
-            let bypass_ok = (thd_source || ac == "DTS") && crate::player::bypass::available(pa.mt());
-            // The bypass's 8 channels at 192 kHz go out on HDMI only; on optical the routes before it.
-            let hdmi = || nj_platform::devcaps::sound_output::latest().is_hdmi_receiver();
-            let thd_bypass = thd_source && bypass_ok && receiver_ready(caps.truehd_passthrough, "TrueHD") && hdmi();
+            let is_truehd = converted && nj_platform::devcaps::audio_codec_id(&codec).as_ref() == "truehd";
+            let thd_bypass = is_truehd && caps.truehd_bypass;
+            let thd_source = is_truehd && caps.truehd_passthrough;
             let truehd = thd_source
-                && !thd_bypass
                 && crate::player::es_carrier::available()
                 && crate::player::es_carrier::hbr_available()
                 && receiver_ready(caps.truehd_passthrough, "TrueHD")
@@ -1739,8 +1735,8 @@ fn start_bufferfeed_inner(
             if converted {
                 log(&format!("start_bufferfeed: {codec} audio is converted to AC3 on the television"));
             }
-            dts_iec = ac == "DTS" && !thd_bypass && receiver_ready(caps.dts_passthrough, "DTS");
-            let dts_bypass = dts_iec && bypass_ok && hdmi();
+            let dts_bypass = ac == "DTS" && caps.dts_bypass;
+            dts_iec = ac == "DTS" && !thd_bypass && (dts_bypass || receiver_ready(caps.dts_passthrough, "DTS"));
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
             // `pump` falls back to the core if LG's DD+ route turns out not to be in pass-through.
             let carrier = dts_iec && !dts_bypass && crate::player::es_carrier::available();

@@ -8,30 +8,31 @@ or soundbar, Native Jelly can send these soundtracks to it unchanged, and the re
 1. Connect the receiver by HDMI eARC/ARC or optical, and make it the TV's sound output
    (*Settings → Sound → Sound Out*).
 2. Set *Settings → Sound → Advanced Settings → Digital Sound Output* to **Pass Through**.
-3. In Native Jelly, open *Settings → Video & playback* and turn on **DTS to receiver**, **Dolby
-   TrueHD to receiver**, or both. Leave a format off if your receiver or soundbar does not decode it:
-   that format then plays the way it does without a receiver.
+3. In Native Jelly, open *Settings → Video & playback* and set **DTS to receiver**, **Dolby TrueHD
+   to receiver**, or both, to **On** or to **eARC, no root**. Leave a format Off if your receiver or
+   soundbar does not decode it: that format then plays the way it does without a receiver.
 
-The settings are used only while the sound goes to a receiver, and the output is checked again at the
-start of every playback: on the TV's own speakers these bitstreams would be loud noise, so there the
-TV's ordinary audio path is used.
+**On** is used only while the sound goes to a receiver, and the output is checked again at the start
+of every playback: on the TV's own speakers these bitstreams would be loud noise, so there the TV's
+ordinary audio path is used.
+
+**eARC, no root** plays the soundtrack unchanged through the TV's own audio output, in a pipeline
+of the app's own, with no root and no HBR ("The audio bypass" in `docs/playback-settings.md`). It
+needs an eARC receiver and was tested on webOS 26 (an LG G6). Nothing is checked: on a TV or
+receiver that cannot take it there is no sound, and setting the format back to Off restores it.
 
 **What reaches the receiver**
 
-| Soundtrack | webOS 25 and 26 over HDMI eARC | Other TVs without HBR | With HBR (rooted TV, see below) |
+| Soundtrack | eARC, no root (where the TV and receiver take it) | On, without HBR | On, with HBR (rooted TV, see below) |
 |---|---|---|---|
 | DTS | DTS | DTS 5.1 core | DTS |
 | DTS-HD MA | full rate | full DTS-HD MA up to about 6 Mb/s on webOS 6 over HDMI; otherwise its DTS 5.1 core | full rate |
 | DTS:X | DTS:X | its DTS-HD MA or DTS core layers, as above | DTS:X |
 | Dolby TrueHD / Atmos | TrueHD and Atmos | converted to Dolby Digital on the TV | TrueHD and Atmos |
 
-On webOS 25 and 26 the app plays these through the TV's own audio output in a pipeline of its
-own, with no root and no HBR ("The audio bypass" in `docs/playback-settings.md`); on optical they
-take the other TVs' column.
-
 A TV that had the earlier single *Lossless audio to receiver* setting on starts with both turned on.
 
-**HBR on rooted TVs.** Elsewhere, full-rate DTS-HD MA, DTS:X and TrueHD/Atmos need the TV's HDMI
+**HBR on rooted TVs.** With On, full-rate DTS-HD MA, DTS:X and TrueHD/Atmos need the TV's HDMI
 eARC link in its 8-channel high-bitrate mode, which LG does not open to an app's playback. On a
 rooted TV the `earc_route` kernel module from [dts_restore_plus](https://github.com/josippapez/dts_restore_plus) can. Native
 Jelly does not install kernel modules itself: it uses HBR automatically whenever a package on the TV

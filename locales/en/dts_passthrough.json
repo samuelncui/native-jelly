@@ -4,7 +4,7 @@
     "description": "Playback preference title: send DTS audio unchanged to an external receiver."
   },
   "settings.playback.dts_passthrough.copy": {
-    "value": "Send DTS soundtracks unchanged to an AV receiver or soundbar, which decodes them. On webOS 25 and 26 over HDMI eARC, DTS-HD MA and DTS:X go out at full rate. On other TVs over HDMI eARC/ARC, DTS-HD MA travels inside the TV's Dolby Digital Plus pass-through; DTS:X and high-bitrate DTS-HD MA also need HBR support, which the Atmos, TrueHD and DTS:X setting below can add on a rooted TV. Otherwise, and on optical, DTS plays as its 5.1 core. Leave it off if your receiver does not decode DTS. Used only while the TV's sound goes to that output; set Digital Sound Output to Pass Through.",
+    "value": "Send DTS soundtracks unchanged to an AV receiver or soundbar, which decodes them. On: over HDMI eARC/ARC, DTS-HD MA travels inside the TV's Dolby Digital Plus pass-through where the TV has one; DTS:X and high-bitrate DTS-HD MA also need HBR support, which the Atmos, TrueHD and DTS:X setting below can add on a rooted TV. Otherwise, and on optical, DTS plays as its 5.1 core. On is used only while the TV's sound goes to that output. eARC, no root: the app plays DTS-HD MA and DTS:X at full rate through the TV's own audio output. It needs an eARC receiver; on a TV or receiver that cannot take it there is no sound, so set this back to Off. Leave it off if your receiver does not decode DTS, and set Digital Sound Output to Pass Through.",
     "description": "Playback preference explanation."
   },
   "settings.playback.truehd_passthrough": {
@@ -12,8 +12,12 @@
     "description": "Playback preference title: send Dolby TrueHD and Atmos audio unchanged to an external receiver."
   },
   "settings.playback.truehd_passthrough.copy": {
-    "value": "Send Dolby TrueHD and Atmos soundtracks unchanged to an AV receiver or soundbar, which decodes them. On webOS 25 and 26 it goes out over HDMI eARC without HBR support. On other TVs it needs HBR support, which the Atmos, TrueHD and DTS:X setting below can add on a rooted TV; without it, or with this off, TrueHD is converted to Dolby Digital on the TV. Used only while the TV's sound goes to that output; set Digital Sound Output to Pass Through.",
+    "value": "Send Dolby TrueHD and Atmos soundtracks unchanged to an AV receiver or soundbar, which decodes them. On needs HBR support, which the Atmos, TrueHD and DTS:X setting below can add on a rooted TV, and is used only while the TV's sound goes to that output; without it, or with this off, TrueHD is converted to Dolby Digital on the TV. eARC, no root: the app plays TrueHD and Atmos through the TV's own audio output. It needs an eARC receiver; on a TV or receiver that cannot take it there is no sound, so set this back to Off. Set Digital Sound Output to Pass Through.",
     "description": "Playback preference explanation for the TrueHD setting."
+  },
+  "settings.playback.passthrough_bypass": {
+    "value": "eARC, no root",
+    "description": "Choice of the DTS and TrueHD receiver settings: the app plays the bitstream through the TV's own audio output to an eARC receiver, no root needed."
   },
   "settings.playback.hbr_support": {
     "value": "Atmos, TrueHD and DTS:X (root)",

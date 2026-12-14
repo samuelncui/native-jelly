@@ -365,7 +365,7 @@ static void ev_resolve(void) {
  * in the firmware symbol records), bypass or not. Its signature is known only from webOS 25/26
  * (Kodi's xbmc/xbmc#30556: int f(void *source, void *event)). So the exported entry is a branch, not
  * a C call: it saves r0-r3 and lr, asks nj_appsrc_event_target for the real function (rewriting the
- * event first only while a bypass is attached, which happens only on webOS 25/26), restores them and
+ * event first only while a bypass the owner chose is attached), restores them and
  * branches there with the caller's own arguments, stack and return address, whatever the real
  * function takes or returns (ARM EABI: arguments in r0-r3 then on the stack, ip is free at a call).
  * If the real function cannot be found it returns -1 (only a library that calls it but does not
@@ -446,22 +446,24 @@ static struct {
     int control_fd, ipc_fd;
 } B = {.control_fd = -1, .ipc_fd = -1};
 
-int nj_bypass_supported(void) {
-    static int supported = -1;
-    if (supported >= 0)
-        return supported;
-    supported = 0;
-    if (!load_gst())
+/* GStreamer as libpf loaded it, once: the one thing the bypass cannot run without. What it will
+ * find on this set is logged, for a bypass that stays silent, and decides nothing: the owner chose
+ * the route (docs/playback-settings.md). */
+static int gst_ready(void) {
+    static int ready = -1;
+    if (ready >= 0)
+        return ready;
+    ready = load_gst();
+    if (!ready)
         return 0;
     void *sink = gst.factory_make("audiosink", NULL);
-    if (!sink) {
-        LOG("no audiosink element");
-        return 0;
+    int props = 0;
+    if (sink) {
+        gst.ref_sink(sink);
+        void *klass = ((struct type_instance *)sink)->g_class;
+        props = gst.class_find_property(klass, "pcm-bypass") && gst.class_find_property(klass, "pcm-multi-ch");
+        gst.unref(sink);
     }
-    gst.ref_sink(sink);
-    void *klass = ((struct type_instance *)sink)->g_class;
-    int props = gst.class_find_property(klass, "pcm-bypass") && gst.class_find_property(klass, "pcm-multi-ch");
-    gst.unref(sink);
     int control = open(CONTROL_DEVICE, O_RDONLY | O_CLOEXEC);
     int earc = earc_mixing(control);
     if (control >= 0)
@@ -469,11 +471,11 @@ int nj_bypass_supported(void) {
     unsigned uids[64];
     int converters = list_converters(uids, 64);
     int ipc = access(IPC_DEVICE, R_OK | W_OK) == 0;
-    LOG("audiosink pass-through properties %s, eARC output %s, %s %s, converter list %s",
-        props ? "present" : "absent", earc < 0 ? "unreadable" : earc ? "mixing" : "not mixing", IPC_DEVICE,
-        ipc ? "writable" : "not writable", converters < 0 ? "unreadable" : "readable");
-    supported = props && earc >= 0 && ipc && converters >= 0;
-    return supported;
+    LOG("audiosink %s, eARC output %s, %s %s, converter list %s",
+        !sink ? "absent" : props ? "with its pass-through properties" : "without its pass-through properties",
+        earc < 0 ? "unreadable" : earc ? "mixing" : "not mixing", IPC_DEVICE, ipc ? "writable" : "not writable",
+        converters < 0 ? "unreadable" : "readable");
+    return ready;
 }
 
 unsigned nj_bypass_pipelines(void) {
@@ -519,7 +521,7 @@ static void *find_video_pad(void *bin) {
 
 int nj_bypass_attach(void) {
     void *p = g_libpf_pipeline;
-    if (!p || !nj_bypass_supported())
+    if (!p || !gst_ready())
         return 0;
     B.starfish = gst.ref(p);
     B.video_pad = NULL;
@@ -748,10 +750,6 @@ void nj_bypass_tick(void) {
     if (!B.played)
         LOG("playing on Starfish's clock (base time %llu)", (unsigned long long)base);
     B.played = 1;
-}
-
-int nj_bypass_played(void) {
-    return B.played;
 }
 
 void nj_bypass_flush(void) {
