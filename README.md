@@ -37,7 +37,7 @@ interface and architecture are his work; see [credits](docs/credits.md).
   playlist** to rename the playlist or reorder its entries.
 - Type, Sort and Filter stay visible as you scroll through a library grid. Click a control
   with the pointer, or press Left from the first column to reach Filter. Down returns to the grid.
-- English, Spanish, Belarusian and Russian
+- English, Spanish, Belarusian, Russian and Simplified Chinese
 
 ## Install
 

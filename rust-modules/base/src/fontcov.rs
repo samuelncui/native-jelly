@@ -489,16 +489,44 @@ pub mod advances {
         }
 
         /// `s` at pixel size `size`, one whole-pixel advance per character (see the item doc).
+        /// A character this face lacks is measured in the bundled fallback face, which is the
+        /// face `text.rs`'s run splitter draws it with — regular weight for bold runs too, since
+        /// the fallback ships one weight. Only a character neither face carries keeps this
+        /// face's `.notdef` advance, the box the television would draw.
         pub fn width(&self, s: &str, size: i32) -> f32 {
             s.chars()
                 .map(|ch| {
-                    let g = self.glyph.get(&(ch as u32)).copied().unwrap_or(0) as usize;
-                    // Glyphs past `numberOfHMetrics` share the last advance (the `hmtx` rule).
-                    let units = self.advance.get(g).or(self.advance.last()).copied().unwrap_or(0);
-                    (units as f32 * size as f32 / self.upem).round()
+                    let (face, g) = match self.glyph.get(&(ch as u32)) {
+                        Some(&g) => (self, g),
+                        None => match fallback().glyph.get(&(ch as u32)) {
+                            Some(&g) => (fallback(), g),
+                            None => (self, 0),
+                        },
+                    };
+                    face.px(g, size)
                 })
                 .sum()
         }
+
+        fn px(&self, g: u32, size: i32) -> f32 {
+            // Glyphs past `numberOfHMetrics` share the last advance (the `hmtx` rule).
+            let units = self.advance.get(g as usize).or(self.advance.last()).copied().unwrap_or(0);
+            (units as f32 * size as f32 / self.upem).round()
+        }
+    }
+
+    fn load(slot: &'static std::sync::OnceLock<Face>, name: &str) -> &'static Face {
+        slot.get_or_init(|| {
+            let p = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pkg")).join(name);
+            let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            Face::parse(&bytes).unwrap_or_else(|| panic!("{}: unreadable metrics tables", p.display()))
+        })
+    }
+
+    /// The bundled CJK fallback face (`appfont-cjk.ttf`), the second link of the chain.
+    fn fallback() -> &'static Face {
+        static CJK: std::sync::OnceLock<Face> = std::sync::OnceLock::new();
+        load(&CJK, "appfont-cjk.ttf")
     }
 
     /// One of the two shipped text faces, parsed once for the test binary.
@@ -507,11 +535,7 @@ pub mod advances {
         static REG: OnceLock<Face> = OnceLock::new();
         static BOLD: OnceLock<Face> = OnceLock::new();
         let (slot, name) = if bold { (&BOLD, "appfont-bold.ttf") } else { (&REG, "appfont.ttf") };
-        slot.get_or_init(|| {
-            let p = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pkg")).join(name);
-            let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-            Face::parse(&bytes).unwrap_or_else(|| panic!("{}: unreadable metrics tables", p.display()))
-        })
+        load(slot, name)
     }
 
     /// The text measure over the shipped faces' real advances: `nj_machine::machine::Measure` is

@@ -643,7 +643,7 @@ fn translated_first_run_disclosures_fit_above_one_row_of_complete_answers() {
     struct ReadingMeasure;
     impl Measure for ReadingMeasure {
         fn width(&self, text: &core::ffi::CStr, size: i32, _bold: bool) -> f32 {
-            text.to_string_lossy().chars().count() as f32 * size as f32 * 0.6
+            crate::ui::fit::estimated_width(&text.to_string_lossy(), size, 0.6)
         }
         fn cap_h(&self, size: i32) -> f32 { size as f32 * 0.7 }
         fn line_h(&self, size: i32) -> f32 { size as f32 * 1.2 }
@@ -657,6 +657,7 @@ fn translated_first_run_disclosures_fit_above_one_row_of_complete_answers() {
         ("es", LocaleContext::resolve(Preference::Es, None, None, None, None)),
         ("be", LocaleContext::resolve(Preference::Be, None, None, None, None)),
         ("ru", LocaleContext::resolve(Preference::Ru, None, None, None, None)),
+        ("zh-Hans", LocaleContext::resolve(Preference::ZhHans, None, None, None, None)),
         ("pseudo", LocaleContext::pseudo_for_test()),
     ] {
         let mut table = TableView::new();

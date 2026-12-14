@@ -107,20 +107,53 @@ fn settings_replies_are_typed_and_refusals_do_not_look_like_success() {
     assert!(normalize("es-ES\r\nX-Test: injected").is_none());
     assert!(normalize("POSIX").is_none());
 }
+/// Every catalog character is drawn by a bundled face: Inter (regular and bold) for everything
+/// Inter carries, and the bundled `appfont-cjk.ttf` only for CJK ideographs, CJK punctuation and
+/// fullwidth forms. Anything else outside Inter would silently fall back to the CJK face's Latin,
+/// Cyrillic or symbol glyphs, which is a wrong-typeface defect rather than coverage.
 #[test]
-fn all_catalog_glyphs_exist_in_both_shipped_text_faces() {
+fn all_catalog_glyphs_exist_in_the_bundled_faces() {
+    fn cjk(cp: u32) -> bool {
+        matches!(cp, 0x3000..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+    }
+    let fallback = nj_base::fontcov::shipped("appfont-cjk.ttf").as_ref().unwrap();
     for name in ["appfont.ttf", "appfont-bold.ttf"] {
         let cov = nj_base::fontcov::shipped(name).as_ref().unwrap();
-        for s in msg::CORPUS.iter().copied().chain(["ІіЎўЁё’"]) {
+        for s in msg::CORPUS.iter().copied().chain(["ІіЎўЁё’", "简体中文"]) {
             for ch in s.chars().filter(|c| !c.is_control()) {
+                let cp = ch as u32;
                 assert!(
-                    cov.contains(ch as u32),
-                    "{name}: missing {ch:?} U+{:04X}",
-                    ch as u32
+                    cov.contains(cp) || (cjk(cp) && fallback.contains(cp)),
+                    "{name}: no bundled face draws {ch:?} U+{cp:04X}"
                 );
             }
         }
     }
+}
+
+#[test]
+fn simplified_chinese_resolves_from_the_tv_and_traditional_does_not() {
+    for tag in ["zh-CN", "zh_CN.UTF-8", "zh-Hans", "zh-Hans-TW", "zh", "zh-SG"] {
+        let cx = LocaleContext::resolve(Preference::System, Some(tag), None, None, None);
+        assert_eq!(cx.language(), Language::ZhHans, "{tag}");
+    }
+    for tag in ["zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-CN"] {
+        let cx = LocaleContext::resolve(Preference::System, Some(tag), None, None, None);
+        assert_eq!(cx.language(), Language::En, "{tag}");
+    }
+    let cx = LocaleContext::resolve(Preference::ZhHans, None, None, None, None);
+    assert_eq!(cx.format_locale(), "zh-CN");
+    assert_eq!(cx.plural(1), PluralCategory::Other);
+    assert_eq!(cx.plural(2), PluralCategory::Other);
+    // A Chinese TV locale with a region supplies the formatting region too.
+    let sg = LocaleContext::resolve(Preference::System, Some("zh-SG"), None, None, None);
+    assert_eq!(sg.format_locale(), "zh-SG");
+    assert_eq!(Preference::from_tag(Preference::ZhHans.tag()), Preference::ZhHans);
+    assert_eq!(serde_json::to_value(Preference::ZhHans).unwrap(), serde_json::json!("zh-Hans"));
+    assert_eq!(
+        serde_json::from_value::<Preference>(serde_json::json!("zh-Hans")).unwrap(),
+        Preference::ZhHans
+    );
 }
 
 #[test]

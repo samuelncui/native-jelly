@@ -359,11 +359,7 @@ impl<'a> TextView<'a> {
         // property, which includes it — so the standard glue character silently did nothing.
         // `detail`'s people column is the case: the atoms of "Starring A B, C D" are the PEOPLE,
         // and a break inside one puts a surname alone on the next line.
-        let words: Vec<&str> = self
-            .text
-            .split(|c: char| c.is_whitespace() && c != '\u{a0}')
-            .filter(|w| !w.is_empty())
-            .collect();
+        let (words, spaced) = break_atoms(&self.text);
         let mut lines: Vec<String> = Vec::new();
         let mut cur = String::new();
         let mut i = 0;
@@ -400,8 +396,10 @@ impl<'a> TextView<'a> {
             }
             let trial = if cur.is_empty() {
                 word.to_string()
-            } else {
+            } else if spaced[i] && word_offset == 0 {
                 format!("{cur} {word}")
+            } else {
+                format!("{cur}{word}")
             };
             if !cur.is_empty() && self.measure(&trial) > avail(lines.len()) {
                 lines.push(std::mem::take(&mut cur));
@@ -683,8 +681,88 @@ impl<'a> TextView<'a> {
     }
 }
 
+/// The atoms a line may break between, each with whether a space separates it from the previous
+/// atom. Spaces are break opportunities (except U+00A0, see `wrap_uncached`); so is the boundary
+/// on either side of a CJK character, because Chinese and Japanese write no spaces between words.
+/// The basic line-start/line-end prohibitions hold at those boundaries: closing punctuation
+/// (`，。、：！？）」》…` and friends) never starts a line and opening punctuation never ends one,
+/// so such a mark stays glued to its neighbour. Korean breaks at spaces, so Hangul is not split.
+fn break_atoms(text: &str) -> (Vec<&str>, Vec<bool>) {
+    fn cjk(c: char) -> bool {
+        matches!(c as u32,
+            0x2E80..=0x2FDF   // CJK radicals, Kangxi radicals
+            | 0x3000..=0x303F // CJK symbols and punctuation
+            | 0x3040..=0x30FF // Hiragana, Katakana
+            | 0x31F0..=0x31FF // Katakana phonetic extensions
+            | 0x3400..=0x4DBF // CJK ext-A
+            | 0x4E00..=0x9FFF // CJK unified ideographs
+            | 0xF900..=0xFAFF // CJK compatibility ideographs
+            | 0xFF00..=0xFFEF // halfwidth and fullwidth forms
+            | 0x20000..=0x3FFFF)
+    }
+    fn no_start(c: char) -> bool {
+        "，。、：；！？）」』】》〉〕”’…·%),.:;!?]}".contains(c)
+    }
+    fn no_end(c: char) -> bool {
+        "（「『【《〈〔“‘([{".contains(c)
+    }
+    let mut atoms = Vec::new();
+    let mut spaced = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() && c != '\u{a0}').filter(|w| !w.is_empty()) {
+        let mut start = 0;
+        let mut prev: Option<char> = None;
+        for (at, c) in word.char_indices() {
+            if let Some(p) = prev {
+                if (cjk(p) || cjk(c)) && !no_start(c) && !no_end(p) {
+                    spaced.push(start == 0);
+                    atoms.push(&word[start..at]);
+                    start = at;
+                }
+            }
+            prev = Some(c);
+        }
+        spaced.push(start == 0);
+        atoms.push(&word[start..]);
+    }
+    (atoms, spaced)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cjk_text_breaks_between_characters_but_not_before_closing_punctuation() {
+        struct Measure;
+        impl nj_machine::machine::Measure for Measure {
+            fn width(&self, s: &std::ffi::CStr, _: i32, _: bool) -> f32 {
+                s.to_string_lossy().chars().count() as f32 * 10.0
+            }
+            fn cap_h(&self, _: i32) -> f32 { 20.0 }
+            fn line_h(&self, _: i32) -> f32 { 28.0 }
+        }
+        let _guard = ForbidLive::enter();
+        let lines = |text: &str, width: f32| {
+            TextView::new(text, theme::size::BODY, theme::TEXT_PRIMARY)
+                .with_measure(&Measure)
+                .wrap(width)
+                .lines
+                .iter()
+                .map(|l| l.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        // An unspaced sentence wraps at the column instead of eliding to one line.
+        assert_eq!(lines("服务器未加密连接需要你的同意", 50.0), ["服务器未加", "密连接需要", "你的同意"]);
+        // `，` and `。` never begin a line: they travel with the character before them.
+        assert_eq!(lines("一二三四，五六七八。", 40.0), ["一二三", "四，五六", "七八。"]);
+        // `（` never ends a line, and mixed Latin keeps its spaces and stays whole.
+        assert_eq!(lines("使用 Jellyfin 登录（推荐）", 90.0), ["使用", "Jellyfin", "登录（推荐）"]);
+        assert_eq!(lines("一二（三", 30.0), ["一二", "（三"]);
+        // Joining the lines loses nothing but spaces.
+        let text = "第1季第3集 · 剩余12分钟，继续播放？";
+        assert_eq!(lines(text, 60.0).concat().replace(' ', ""), text.replace(' ', ""));
+        // Korean breaks at spaces, as before.
+        assert_eq!(lines("한국어 문장", 40.0), ["한국어", "문장"]);
+    }
+
     #[test]
     fn long_word_wrapping_preserves_utf8_and_respects_line_limits() {
         struct Measure;
@@ -724,7 +802,7 @@ mod tests {
     /// silently drifting one screen away from every other.
     #[test]
     fn the_more_mark_is_uppercase_in_supported_locales() {
-        for preference in [nj_platform::i18n::Preference::En, nj_platform::i18n::Preference::Es, nj_platform::i18n::Preference::Be, nj_platform::i18n::Preference::Ru] {
+        for preference in nj_platform::i18n::SHIPPED {
         let locale = nj_platform::i18n::LocaleContext::resolve(preference, None, None, None, None);
         let s = nj_platform::i18n::msg::browse_action_more_in(&locale);
         assert_eq!(
