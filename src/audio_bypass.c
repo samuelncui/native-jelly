@@ -685,7 +685,9 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
             if (!old)
                 uid = uids[i];
         }
-        if (uid && B.ipc_fd >= 0)
+        if (F.pcm && pcm_props & 16)
+            LOG("EXPERIMENT: sample-rate converter left as it is (nocvt)");
+        else if (uid && B.ipc_fd >= 0)
             configure_converter(B.ipc_fd, uid, F.rate, F.channels, F.pcm ? 32 : 16);
         else
             LOG("no new sample-rate converter (%d listed)", n);
