@@ -81,8 +81,15 @@ runtime language and preference enums, the Settings choices, and tests. Select C
 for that language, add launcher metadata (`pkg/resources/<language>[/<Script>][/<REGION>]/appinfo.json`, one folder per subtag),
 and verify every character in both bundled font faces.
 The current renderer supports the shipped Latin and Cyrillic languages and Simplified Chinese.
-Chinese characters come from the bundled CJK fallback face (`appfont-cjk.ttf`, cut from Noto Sans
-CJK KR), so a few ideographs use Korean-preferred rather than mainland-standard glyph forms.
+Chinese characters come from the bundled CJK fallback collection (`appfont-cjk.ttc`, five
+regional faces of Noto Sans CJK). The renderer does no shaping, so the regional glyph forms come
+from which face opens, as Android selects faces of `NotoSansCJK-Regular.ttc` by language: the
+Simplified Chinese interface opens the SC face, and every other interface language keeps the
+Korean forms — upstream's choice for an LG submission, unchanged. Titles and overviews follow the
+interface language too; Jellyfin's `OriginalLanguage` is a bare `zh` and names the work's original
+language rather than the metadata's, so it cannot choose a form. Subtitles keep the Korean forms
+for now (libass opens face 0); choosing a form from the subtitle track's language is separate
+work.
 Multi-line text breaks at spaces and beside CJK characters; closing punctuation such as `，。）`
 never starts a line and opening punctuation never ends one. Chinese catalog text uses full-width
 punctuation and no spaces between Chinese and numbers. Arabic/Hebrew and other scripts requiring

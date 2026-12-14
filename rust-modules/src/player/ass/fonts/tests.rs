@@ -226,7 +226,7 @@ fn latin_resolves_to_inter_bold_and_no_noto_face_competes_for_it() {
 
 #[test]
 fn symbols_subtitles_use_are_drawn_by_inter_bold_or_the_cjk_default() {
-    let (inter, cjk) = (cov("appfont-bold.ttf"), cov("appfont-cjk.ttf"));
+    let (inter, cjk) = (cov("appfont-bold.ttf"), cov("appfont-cjk.ttc"));
     for ch in "♪♫…–—“”‘’«»¿¡•©®™".chars() {
         assert!(inter.contains(ch as u32) || cjk.contains(ch as u32), "U+{:04X} {ch}", ch as u32);
     }
@@ -301,7 +301,7 @@ fn every_language_has_exactly_one_bucket_and_the_claim_holds() {
     let codes = |v: &serde_json::Value| -> Vec<String> {
         v.as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect()
     };
-    let (inter, cjk) = (cov("appfont-bold.ttf"), cov("appfont-cjk.ttf"));
+    let (inter, cjk) = (cov("appfont-bold.ttf"), cov("appfont-cjk.ttc"));
     let mut seen: Vec<String> = Vec::new();
     let mut claim = |bucket: &str, listed: Vec<String>, covered: &dyn Fn(u32) -> bool| {
         for code in listed {

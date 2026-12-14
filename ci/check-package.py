@@ -835,12 +835,21 @@ def check_tracked_resources(expect_title: str) -> list:
     return locales
 
 
-def font_family(p: Path) -> str:
-    """nameID 1 out of a TrueType `name` table, without fontTools."""
+def font_families(p: Path) -> list:
+    """nameID 1 of every face in `p` — one for a plain sfnt, each face of a `ttcf` collection."""
     b = p.read_bytes()
-    (numtables,) = struct.unpack(">H", b[4:6])
+    if b[:4] != b"ttcf":
+        return [font_family(b, 0)]
+    (n,) = struct.unpack(">I", b[8:12])
+    return [font_family(b, struct.unpack(">I", b[12 + 4 * i:16 + 4 * i])[0]) for i in range(n)]
+
+
+def font_family(b: bytes, base: int) -> str:
+    """nameID 1 out of the TrueType `name` table of the face whose directory is at `base`, without
+    fontTools. Table offsets are from the start of the file, in a collection too."""
+    (numtables,) = struct.unpack(">H", b[base + 4:base + 6])
     for i in range(numtables):
-        off = 12 + 16 * i
+        off = base + 12 + 16 * i
         if b[off:off + 4] == b"name":
             toff, = struct.unpack(">I", b[off + 8:off + 12])
             count, stroff = struct.unpack(">HH", b[toff + 2:toff + 6])
@@ -1421,17 +1430,18 @@ print("== shipped fonts ==")
 # Landed 2026-08-01: Inter (SIL OFL 1.1). This is now a REAL gate, not an XFAIL — its job is to
 # stop Monotype Arial coming back through a stale local copy, which is exactly how it would
 # return (the files are named appfont*.ttf, so nothing about the filename reveals the swap).
-ALLOWED = {"Inter", "Arimo", "Roboto", "Noto Sans", "Source Sans 3", "Noto Sans CJK KR"}
-for f in ("pkg/appfont.ttf", "pkg/appfont-bold.ttf", "pkg/appfont-cjk.ttf"):
-    fam = font_family(ROOT / f)
-    check(fam in ALLOWED, f"{f} family={fam!r} is redistributable (allowed: {sorted(ALLOWED)})")
+ALLOWED = {"Inter", "Arimo", "Roboto", "Noto Sans", "Source Sans 3", "Noto Sans CJK KR",
+           "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK HK"}
+for f in ("pkg/appfont.ttf", "pkg/appfont-bold.ttf", "pkg/appfont-cjk.ttc"):
+    for fam in font_families(ROOT / f):
+        check(fam in ALLOWED, f"{f} family={fam!r} is redistributable (allowed: {sorted(ALLOWED)})")
 # The fallback face, checked for PRESENCE separately: the payload assertion below only runs when
 # an .ipk has been built, and this file is the difference between a Korean library rendering and
 # rendering as tofu. The floor is deliberately crude — a subsetted or truncated stand-in is caught
 # properly by `fontcov.rs`'s cmap gate in `make check`; this only catches "it is not there".
-_cjk = ROOT / "pkg/appfont-cjk.ttf"
+_cjk = ROOT / "pkg/appfont-cjk.ttc"
 check(_cjk.exists() and _cjk.stat().st_size > 15_000_000,
-      "pkg/appfont-cjk.ttf present and whole — the CJK fallback face (see rust-modules/base/src/fontcov.rs)")
+      "pkg/appfont-cjk.ttc present and whole — the CJK fallback collection (see rust-modules/base/src/fontcov.rs)")
 check((ROOT / "pkg/OFL.txt").exists(),
       "pkg/OFL.txt present — the OFL requires the licence to travel with the font")
 # One OFL text covers both faces: Inter's and Noto CJK's licence bodies are byte-identical after
@@ -1452,8 +1462,8 @@ for _face in _subs_manifest["faces"]:
     _path = SUBS_DIR / _face["file"]
     check(_path.is_file() and _hashlib.sha256(_path.read_bytes()).hexdigest() == _face["sha256"],
           f"pkg/fonts/subs/{_face['file']} is the manifest's face (same SHA-256)")
-    check(font_family(_path) == _face["family"] and _face["family"].startswith("Noto Sans "),
-          f"{_face['file']} family={font_family(_path)!r} is a Noto Sans face")
+    check(font_families(_path)[0] == _face["family"] and _face["family"].startswith("Noto Sans "),
+          f"{_face['file']} family={font_families(_path)[0]!r} is a Noto Sans face")
 check("Noto Sans Thai" in _subs_notices and "pkg/fonts/subs" in _subs_notices,
       "THIRD-PARTY-NOTICES.md attributes the Noto Sans subtitle faces (OFL 1.1 §2)")
 
@@ -1518,9 +1528,9 @@ for loc in staged_locales:
 print("== ipk payload ==")
 expected = {
     "nativejelly", "sentry-crash", "libass-plx.so.0", "appinfo.json", "icon.png", "largeIcon.png", "splash.png",
-    # appfont-cjk.ttf is the fallback face. Its absence is not a cosmetic loss: every Korean,
+    # appfont-cjk.ttc is the fallback collection. Its absence is not a cosmetic loss: every Korean,
     # Japanese and Chinese title in the library becomes tofu, which is LG checklist #6 and #48.
-    "appfont.ttf", "appfont-bold.ttf", "appfont-cjk.ttf", "OFL.txt",
+    "appfont.ttf", "appfont-bold.ttf", "appfont-cjk.ttc", "OFL.txt",
     "THIRD-PARTY-NOTICES.md", "LICENSE", "LICENSING.md", "TRADEMARKS.md", *NEEDED_LICENCES,
 }
 data_blob = None

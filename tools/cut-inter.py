@@ -4,9 +4,9 @@ variable font.
 
     python3 tools/cut-inter.py path/to/Inter[opsz,wght].ttf
 
-A THIRD face ships and does not come from here: `pkg/appfont-cjk.ttf` is Noto Sans CJK KR, cut by
-`tools/cut-noto-cjk.py` from a pinned upstream asset. It matches this file's old `appfont*.ttf`
-glob, which is why the wording above is now explicit. None of the three fixes below apply to it —
+A THIRD face ships and does not come from here: `pkg/appfont-cjk.ttc` is Noto Sans CJK (five
+regional faces), cut by `tools/cut-noto-cjk.py` from a pinned upstream asset. It matched this
+file's old `appfont*.ttf` glob while it was a `.ttf`, which is why the wording above is explicit. None of the three fixes below apply to it —
 that script's docstring says why, one by one.
 
 Why this is a script and not a one-off: the two fixes below restore conditions the UI was tuned

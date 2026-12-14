@@ -349,6 +349,34 @@ pub(crate) fn replay_budget(raw: Option<&str>) -> u32 {
     }
 }
 
+/// The CJK fallback face for a UI language: the Simplified Chinese interface gets Simplified glyph
+/// forms, and every other language keeps the Korean forms the app has always drawn (`text.rs`'s
+/// `CjkFace` says why Korean is the default).
+pub(crate) fn cjk_face(language: nj_platform::i18n::Language) -> nj_gfx::text::CjkFace {
+    match language {
+        nj_platform::i18n::Language::ZhHans => nj_gfx::text::CjkFace::SimplifiedChinese,
+        _ => nj_gfx::text::CjkFace::Korean,
+    }
+}
+
+#[cfg(test)]
+mod cjk_face_tests {
+    use nj_gfx::text::CjkFace;
+    use nj_platform::i18n::{LocaleContext, Preference};
+
+    #[test]
+    fn only_the_chinese_interface_leaves_the_korean_forms() {
+        for preference in nj_platform::i18n::SHIPPED {
+            let language = LocaleContext::resolve(preference, None, None, None, None).language();
+            let want = if preference == Preference::ZhHans { CjkFace::SimplifiedChinese } else { CjkFace::Korean };
+            assert_eq!(super::cjk_face(language), want, "{preference:?}");
+        }
+        // The collection's face order (`tools/cut-noto-cjk.py::FACES`), which these index.
+        assert_eq!(CjkFace::Korean as i32, 0, "face 0 is what an index-less reader (libass) opens");
+        assert_eq!(CjkFace::SimplifiedChinese as i32, 2);
+    }
+}
+
 #[cfg(test)]
 mod replay_budget_tests {
     #[test]
@@ -864,6 +892,10 @@ pub(crate) unsafe fn construct(
     crate::dev::scenarios::clock_fact::arm_at_boot();
     #[cfg(not(test))]
     nj_platform::i18n::initialize(session.language, controlled);
+    // The CJK fallback's regional glyph forms follow the UI language; the CJK face opens lazily,
+    // on the first Han/Kana/Hangul run, which is after this.
+    #[cfg(not(test))]
+    nj_gfx::text::set_cjk_face(cjk_face(nj_platform::i18n::current().language()));
     let forced_login = !controlled && crate::dev::scenarios::login_forced();
     // A kept Jellyfin sign-in boots exactly as the injected dev primary does — one server, its
     // token, no plex.tv — under its own seat. The injected token still wins, as it does over a
