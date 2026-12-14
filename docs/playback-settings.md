@@ -74,9 +74,16 @@ the earlier words: `dts` / `truehd` for System passthrough, `dts-bypass` / `true
 GStreamer passthrough, `lpcm-bypass` for LPCM via GStreamer, so a pipeline case reaches these
 routes without the Settings page. LPCM via GStreamer sends an LPCM track through the same
 audiosink as multichannel PCM (interleaved 32-bit at the source's rate and channels, 2.0, 5.1 or
-7.1, `pcm-bypass` on the sink, as Kodi's xbmc/xbmc#30556 does PCM) instead of the AC-3 conversion;
-on an LG G6 2.0, 5.1, 7.1 and 96 kHz reached the eARC output as PCM (output type `2,1,2`, `2,1,6`,
-`2,1,8`), also after a pause and a seek.
+7.1, as Kodi's xbmc/xbmc#30556 does PCM) instead of the AC-3 conversion. The sink takes it with
+`pcm-multi-ch` (LG's Netflix property), not Kodi's `pcm-bypass` (its Stadia one): under WOW
+Orchestra `pcm-bypass` reached the soundbar 15–23 dB down with the centre nearly gone, while
+`pcm-multi-ch` matched LG's own AC-3 channel for channel; on eARC and the TV's speakers both
+played. `pcm-multi-ch` sets no wire-order flag, so a PCM bypass's format event is rewritten
+whatever it carries (data rate, 7.1 channel mode), or an eARC receiver is told 48 kHz and plays
+other rates silent. On an LG G6, PCM at 32 to 192 kHz played on eARC, under WOW Orchestra and on
+the TV's speakers, and 2.0, 5.1 and 7.1 reached the eARC output as PCM (output type `2,1,2`,
+`2,1,6`, `2,1,8`), also after a pause and a seek. The centre and LFE were placed by a per-channel
+tone test; where the receiver puts the left and right surrounds was not verified.
 
 **The audio bypass** (`player/bypass.rs`, `src/audio_bypass.c`), after Kodi's webOS passthrough
 ([xbmc/xbmc#30556](https://github.com/xbmc/xbmc/pull/30556)). The title's Load declares no audio
@@ -98,7 +105,8 @@ whose profile names Atmos, without which the soundbar shows Dolby Audio; `UMI/co
 that it keeps until the stream is removed: the service aborts on a nameless caller and drops a
 pipeline as soon as the client that registered it leaves the bus. Buffers are silenced until the
 eARC output stops mixing, and the stream is disconnected and unregistered at the end. The executable also exports `module_appsrc_push_event`,
-LG's audiosink format event, and rewrites it while a bypass runs as Kodi does. Unlike Kodi, the app
+LG's audiosink format event, and rewrites it as Kodi does while a bypass runs (always for PCM,
+for the bitstream when it carries LG's wire-order flag). Unlike Kodi, the app
 writes no ALSA control: the eARC output type (`Sndout EARC Outputtype`) is only read. After a
 bypass it stays in pass-through (`2,6,0,0,0` after TrueHD, `2,1,8,0,0` after DTS) and the soundbar
 shows no signal until the next playback sets it; the E-AC-3 and AAC playbacks after one played
