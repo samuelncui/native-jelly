@@ -1,6 +1,12 @@
 /* Lossless audio to an eARC receiver without root (webOS 25/26): the GStreamer half of
  * rust-modules/src/player/bypass.rs, after Kodi's CAudioBypassWebOS (xbmc/xbmc#30556).
  *
+ * Derived in part from Kodi's xbmc/cores/VideoPlayer/AudioBypassWebOS.cpp at fcb9eae8e1cb
+ * (xbmc/xbmc#30556), Copyright (C) 2026 Team Kodi, GPL-2.0-or-later, used here under
+ * GPL-3.0-or-later: the module_appsrc_push_event rewrite, the converter message sent through
+ * /dev/lg/audio_uimc, the eARC output type read, and the audiosink caps and properties, translated
+ * from C++ to C and adapted to Starfish's clock and segment.
+ *
  * Starfish plays the picture alone (the Load declares no audio). This file runs a second pipeline
  * in the same process, `appsrc ! audiosink` with LG's audiosink in its pass-through mode, which
  * carries the IEC 61937 stream (TrueHD as MAT, DTS as type IV) at 8 channels x 192 kHz to the
