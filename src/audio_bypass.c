@@ -450,9 +450,7 @@ static struct {
     void *pipeline, *source, *sink;
     int target;          /* the state last asked of our pipeline */
     int played;          /* our pipeline has been PLAYING this session */
-    GstClockTime stale_base;
-    int stale_base_valid;
-    unsigned stale_seqnum;
+    unsigned stale_seqnum; /* Starfish's video segment from before a flush: wait for a newer one */
     int stale_seqnum_valid;
     unsigned buffers; /* reached the sink (streaming thread only) */
     int64_t ahead_min, ahead_max; /* this window's buffer lead over the clock (streaming thread) */
@@ -544,7 +542,7 @@ int nj_bypass_attach(void) {
     B.video_pad = NULL;
     B.pad_lookups = 0;
     B.played = 0;
-    B.stale_base_valid = B.stale_seqnum_valid = 0;
+    B.stale_seqnum_valid = 0;
     B.control_fd = open(CONTROL_DEVICE, O_RDONLY | O_CLOEXEC);
     B.ipc_fd = open(IPC_DEVICE, O_RDWR | O_CLOEXEC);
     g_armed = 1;
@@ -767,8 +765,20 @@ void nj_bypass_tick(void) {
         }
         return;
     }
-    if (B.stale_base_valid && base == B.stale_base)
-        return;
+    if (B.stale_seqnum_valid) {
+        /* After a flush, play again once Starfish's new segment is on its video pad, on whatever
+         * base time Starfish has then. Its own Seek flushes without always going through PAUSED,
+         * so its base time can stay what it was: waiting for a new one left the pipeline paused
+         * for good (an LG G6, 2026-12-14). A base time that changes later is followed above. */
+        unsigned seqnum = 0;
+        void *segment = video_segment(&seqnum);
+        if (!segment)
+            return;
+        gst.segment_free(segment);
+        if (seqnum == B.stale_seqnum)
+            return;
+        B.stale_seqnum_valid = 0;
+    }
     if (!F.pcm && earc_mixing(B.control_fd) == 1)
         return; /* not yet switched to the bitstream: on_buffer's connect has not taken effect */
     void *clock = gst.get_clock(B.starfish);
@@ -781,7 +791,6 @@ void nj_bypass_tick(void) {
     gst.set_base_time(B.pipeline, base);
     int ret = gst.set_state(B.pipeline, STATE_PLAYING);
     B.target = STATE_PLAYING;
-    B.stale_base_valid = 0;
     B.ticks = 0;
     LOG("%s on Starfish's clock (base time %llu, state change %d, %u buffers at the sink so far)",
         B.played ? "playing again" : "playing", (unsigned long long)base, ret, B.buffers);
@@ -797,8 +806,6 @@ void nj_bypass_flush(void) {
         gst.send_event(B.source, gst.event_new_flush_start());
         gst.send_event(B.source, gst.event_new_flush_stop(0));
     }
-    B.stale_base = gst.get_base_time(B.starfish);
-    B.stale_base_valid = 1;
     unsigned seqnum = 0;
     void *segment = video_segment(&seqnum);
     if (segment) {

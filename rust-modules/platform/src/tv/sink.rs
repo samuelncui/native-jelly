@@ -126,7 +126,7 @@ pub trait VideoSink: Sync {
     unsafe fn audio_bypass_push(&self, mt: &MainThread, p: *const u8, size: c_uint, pts: i64) -> c_char;
     /// Follow Starfish's pipeline: pause with it, and take its clock and base time when it plays.
     unsafe fn audio_bypass_tick(&self, mt: &MainThread);
-    /// A seek: drop what is queued and wait for Starfish's new segment and base time.
+    /// A seek: drop what is queued and wait for Starfish's new segment, then play on its base time.
     unsafe fn audio_bypass_flush(&self, mt: &MainThread);
     /// Stop and release everything; true when the sink had taken a buffer, so the stream was
     /// registered with the audio service.
