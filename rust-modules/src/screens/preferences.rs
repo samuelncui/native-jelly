@@ -641,6 +641,7 @@ fn route_label(route: AudioRoute) -> &'static str {
         AudioRoute::DecodeOnTv => msg::settings_playback_route_decode_on_tv(),
         AudioRoute::ConvertAc3 => msg::settings_playback_route_convert_ac3(),
         AudioRoute::ConvertEac3 => msg::settings_playback_route_convert_eac3(),
+        AudioRoute::StereoLpcm => msg::settings_playback_route_stereo_lpcm(),
         AudioRoute::ServerTranscode => msg::settings_playback_route_server_transcode(),
     }
 }

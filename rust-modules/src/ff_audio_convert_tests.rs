@@ -166,9 +166,9 @@ fn bitrates_follow_the_output_width() {
 
 #[test]
 fn eac3_bitrates_follow_the_width_within_the_encoders_ceiling_at_each_rate() {
-    assert_eq!((eac3_bitrate(1, 48_000), eac3_bitrate(2, 48_000), eac3_bitrate(6, 48_000)), (192_000, 384_000, 1_024_000));
-    assert_eq!(eac3_bitrate(6, 44_100), 940_800, "2048 words a 1536-sample frame at 44.1 kHz");
-    assert_eq!(eac3_bitrate(6, 32_000), 682_656, "rounded as the encoder rounds");
+    assert_eq!((eac3_bitrate(1, 48_000), eac3_bitrate(2, 48_000), eac3_bitrate(6, 48_000)), (192_000, 384_000, 2_048_000));
+    assert_eq!(eac3_bitrate(6, 44_100), 1_881_600, "2048 words a 768-sample frame at 44.1 kHz");
+    assert_eq!(eac3_bitrate(6, 32_000), 1_365_328, "rounded as the encoder rounds");
     assert_eq!(eac3_bitrate(2, 32_000), 384_000, "under the ceiling, as asked");
 }
 
@@ -285,10 +285,10 @@ fn lossless_sources_convert_to_eac3_that_a_decoder_accepts() {
     std::fs::create_dir_all(&dir).unwrap();
     EAC3_OUT.store(true, std::sync::atomic::Ordering::Release);
     let cases = [
-        ("thd51.mkv", "truehd", "5.1(side)", 48_000, 6, "TRUEHD 6ch -> EAC3 5.1 1024k"),
-        ("pcm71.mkv", "pcm_s24le", "7.1", 48_000, 6, "PCM_S24LE 8ch -> EAC3 5.1 1024k"),
+        ("thd51.mkv", "truehd", "5.1(side)", 48_000, 6, "TRUEHD 6ch -> EAC3 5.1 2048k"),
+        ("pcm71.mkv", "pcm_s24le", "7.1", 48_000, 6, "PCM_S24LE 8ch -> EAC3 5.1 2048k"),
         ("flac20.mkv", "flac", "stereo", 44_100, 2, "FLAC 2ch -> EAC3 stereo 384k"),
-        ("pcm51.mkv", "pcm_s24le", "5.1(side)", 44_100, 6, "PCM_S24LE 6ch -> EAC3 5.1 940k"),
+        ("pcm51.mkv", "pcm_s24le", "5.1(side)", 44_100, 6, "PCM_S24LE 6ch -> EAC3 5.1 1881k"),
     ];
     for (name, codec, layout, rate, out_channels, desc) in cases {
         let Some(path) = fixture(&dir, name, codec, layout, rate, 3) else { break };
@@ -298,10 +298,67 @@ fn lossless_sources_convert_to_eac3_that_a_decoder_accepts() {
         assert!(frames.windows(2).all(|w| w[1].0 > w[0].0), "{name}: timestamps rise");
         let (got_codec, channels, got_rate, secs) = probe_ac3(&dir, &frames);
         assert_eq!((got_codec.as_str(), channels, got_rate), ("eac3", out_channels, rate), "{name}");
+        // `probe_ac3` counts 1536 samples a packet; 5.1 goes in three-block frames of 768.
+        let secs = if out_channels > 2 { secs / 2.0 } else { secs };
         assert!((secs - 3.0).abs() < 0.1, "{name}: {secs:.3} s of E-AC-3 for a 3 s source");
     }
     EAC3_OUT.store(false, std::sync::atomic::Ordering::Release);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stereo_pcm_takes_mono_and_stereo_only_at_rates_that_decimate_to_48_khz() {
+    let stereo = plan_stereo(ORDER_UNSPEC, 2, 0).expect("stereo");
+    assert_eq!(stereo.routes, vec![vec![(0, 1.0)], vec![(1, 1.0)]]);
+    let mono = plan_stereo(ORDER_UNSPEC, 1, 0).expect("mono");
+    assert_eq!(mono.routes, vec![vec![(0, 1.0)], vec![(0, 1.0)]], "mono on both sides");
+    assert!(plan_stereo(ORDER_UNSPEC, 6, 0).is_none(), "a downmix is not this route's");
+    assert_eq!([48_000, 96_000, 192_000].map(stereo_decimation), [Some(1), Some(2), Some(4)]);
+    assert_eq!(stereo_decimation(44_100), None);
+}
+
+#[test]
+fn the_decimator_keeps_the_passband_cuts_above_it_and_has_no_seam_between_chunks() {
+    let tone = |hz: f64, rate: f64, from: usize, n: usize| -> Vec<f32> {
+        (from..from + n).map(|i| (2.0 * std::f64::consts::PI * hz * i as f64 / rate).sin() as f32 * 0.5).collect()
+    };
+    let rms = |v: &[f32]| (v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    for factor in [2usize, 4] {
+        let rate = 48_000.0 * factor as f64;
+        let chunk = 1536 * factor;
+        for (hz, keep) in [(1_000.0, true), (10_000.0, true), (30_000.0, false)] {
+            let mut d = Decimator::new(factor, 1);
+            let mut out = Vec::new();
+            for c in 0..4 {
+                out.extend(d.run(&[tone(hz, rate, c * chunk, chunk)]).remove(0));
+            }
+            let level = rms(&out[200..]) / (0.5 / 2f64.sqrt());
+            if keep {
+                assert!((level - 1.0).abs() < 0.02, "{factor}x {hz} Hz kept: {level}");
+            } else {
+                assert!(level < 0.01, "{factor}x {hz} Hz cut: {level}");
+            }
+            if keep && hz == 1_000.0 {
+                // The same tone decimated in one piece: chunking changes nothing.
+                let whole = Decimator::new(factor, 1).run(&[tone(hz, rate, 0, 4 * chunk)]).remove(0);
+                assert!(out.iter().zip(&whole).all(|(a, b)| (a - b).abs() < 1e-5), "{factor}x seams");
+            }
+        }
+    }
+}
+
+#[test]
+fn s16_is_exact_for_a_16_bit_source_and_dither_stays_within_a_step() {
+    let samples: Vec<f32> = [-32_768i32, -1, 0, 1, 12_345, 32_767].iter().map(|&v| v as f32 / 32_768.0).collect();
+    let mut seed = 1;
+    let mut out = Vec::new();
+    interleave_s16(&[samples.clone(), samples.clone()], false, &mut seed, &mut out);
+    let got: Vec<i16> = out.chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    assert_eq!(got.iter().step_by(2).map(|&v| i32::from(v)).collect::<Vec<_>>(), vec![-32_768, -1, 0, 1, 12_345, 32_767]);
+    interleave_s16(&[vec![0.25; 1000]], true, &mut seed, &mut out);
+    let got: Vec<i16> = out.chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+    assert!(got.iter().all(|&v| (i32::from(v) - 8192).abs() <= 1), "TPDF of one step either side");
+    assert!(got.iter().any(|&v| v != 8192), "dither moves some samples");
 }
 
 #[test]

@@ -12,7 +12,7 @@
     "description": "Settings → Audio output row title: Dolby TrueHD."
   },
   "settings.playback.audio_truehd.copy": {
-    "value": "Automatic picks GStreamer passthrough when an eARC receiver takes TrueHD and Digital Sound Output is Pass Through; with WOW Orchestra, Convert to E-AC-3; else Convert to AC-3. GStreamer passthrough sends TrueHD and Atmos unchanged and needs an eARC receiver. Convert to AC-3 / E-AC-3: 5.1 at 640 kb/s / 1 Mb/s, without Atmos. Server transcode: the server converts it.",
+    "value": "Automatic picks GStreamer passthrough when an eARC receiver takes TrueHD and Digital Sound Output is Pass Through; with WOW Orchestra, Convert to E-AC-3; else Convert to AC-3. GStreamer passthrough sends TrueHD and Atmos unchanged and needs an eARC receiver. Convert to AC-3 / E-AC-3: 5.1 at 640 kb/s / 2 Mb/s, without Atmos; a receiver silent on E-AC-3 needs AC-3.",
     "description": "Explanation of the Dolby TrueHD audio output row and its choices."
   },
   "settings.playback.audio_dts": {
@@ -36,7 +36,7 @@
     "description": "Settings → Audio output row title: LPCM."
   },
   "settings.playback.audio_lpcm.copy": {
-    "value": "Automatic picks LPCM via GStreamer when an eARC receiver takes the track's channels and rate; with WOW Orchestra, Convert to E-AC-3; else Convert to AC-3. LPCM via GStreamer sends the PCM unchanged, up to 7.1, and needs an eARC receiver. Convert to AC-3 / E-AC-3: 5.1 at 640 kb/s / 1 Mb/s; above 48 kHz the server converts it.",
+    "value": "Automatic: LPCM via GStreamer when an eARC receiver takes the track; on the TV's speakers or WOW Orchestra, Stereo LPCM for a mono or stereo track, E-AC-3 (WOW) or AC-3 for more; else AC-3. Stereo LPCM gives the TV the PCM itself (48 kHz, 16 bit). Convert to AC-3 / E-AC-3: 5.1 at 640 kb/s / 2 Mb/s; a receiver silent on E-AC-3 needs AC-3.",
     "description": "Explanation of the LPCM audio output row and its choices."
   },
   "settings.playback.route_auto": {
@@ -66,6 +66,10 @@
   "settings.playback.route_convert_eac3": {
     "value": "Convert to E-AC-3",
     "description": "Audio output choice: convert eac3."
+  },
+  "settings.playback.route_stereo_lpcm": {
+    "value": "Stereo LPCM",
+    "description": "Audio output choice: stereo LPCM through the TV's own PCM input."
   },
   "settings.playback.route_server_transcode": {
     "value": "Server transcode",

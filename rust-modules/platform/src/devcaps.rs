@@ -125,6 +125,9 @@ pub enum AudioRoute {
     /// Decoded by the app and encoded to E-AC-3 5.1 at a higher rate (`ff_audio_convert`): what
     /// Automatic sends under WOW Orchestra, where the TV mixes everything itself.
     ConvertEac3,
+    /// A mono or stereo track as stereo PCM in LG's standard input (2 channels, S16, 48 kHz),
+    /// which the TV decodes nothing of (`ff_audio_convert::STEREO_OUT`).
+    StereoLpcm,
     /// Converted by the Jellyfin server (the open recovery's conversion, asked for up front).
     ServerTranscode,
 }
@@ -153,7 +156,7 @@ impl AudioRow {
         match self {
             AudioRow::Truehd => &[Auto, GstPassthrough, SystemPassthrough, ConvertAc3, ConvertEac3, ServerTranscode],
             AudioRow::Dts | AudioRow::Dtshd => &[Auto, GstPassthrough, SystemPassthrough, DecodeOnTv, ServerTranscode],
-            AudioRow::Lpcm => &[Auto, GstLpcm, ConvertAc3, ConvertEac3, ServerTranscode],
+            AudioRow::Lpcm => &[Auto, GstLpcm, StereoLpcm, ConvertAc3, ConvertEac3, ServerTranscode],
         }
     }
 }
@@ -205,7 +208,8 @@ pub struct AutoFacts {
 /// Orchestra's `tv_speaker_external_arc` is not), the link runs as eARC and the start-up check
 /// passed. The pass-throughs need Digital Sound Output on Pass Through and the receiver's formats
 /// to name the format. Under WOW Orchestra (`tv_speaker_external_arc*`) the conversions are
-/// E-AC-3 rather than AC-3. Nothing here is probed, so an unknown reading counts as no.
+/// E-AC-3 rather than AC-3, and on the TV's speakers (WOW included) a mono or stereo LPCM track
+/// goes to the TV as stereo PCM. Nothing here is probed, so an unknown reading counts as no.
 pub fn resolve_auto(row: AudioRow, f: &AutoFacts) -> AudioRoute {
     let arc = f.output.label().starts_with("external_arc");
     let gst = arc && f.link.earc == Some(true) && f.ready.gst_routes();
@@ -215,6 +219,9 @@ pub fn resolve_auto(row: AudioRow, f: &AutoFacts) -> AudioRoute {
     // WOW Orchestra: the TV decodes and mixes everything, and sends a receiver its own mix.
     let wow = f.output.label().starts_with("tv_speaker_external_arc");
     let convert = if wow { AudioRoute::ConvertEac3 } else { AudioRoute::ConvertAc3 };
+    // The TV's own speakers, WOW Orchestra included: it decodes and mixes whatever it gets, so
+    // PCM it can take as it is loses nothing an encode would.
+    let tv = f.output.label().starts_with("tv_speaker");
     match row {
         AudioRow::Truehd if gst && passthrough && f.link.has("TrueHD") => AudioRoute::GstPassthrough,
         AudioRow::Truehd if f.truehd_system && hdmi_receiver && f.link.has("TrueHD") => AudioRoute::SystemPassthrough,
@@ -227,13 +234,14 @@ pub fn resolve_auto(row: AudioRow, f: &AutoFacts) -> AudioRoute {
         AudioRow::Dts | AudioRow::Dtshd if decoder => AudioRoute::DecodeOnTv,
         AudioRow::Dts | AudioRow::Dtshd => AudioRoute::ServerTranscode,
         AudioRow::Lpcm if gst && matches!(f.channels, 2 | 6 | 8) && f.link.takes_pcm(f.channels, 0) => AudioRoute::GstLpcm,
+        AudioRow::Lpcm if tv && matches!(f.channels, 1 | 2) => AudioRoute::StereoLpcm,
         AudioRow::Lpcm => convert,
     }
 }
 
 static AUDIO_ROUTES: [std::sync::atomic::AtomicU8; 4] = [const { std::sync::atomic::AtomicU8::new(0) }; 4];
 
-const ROUTES: [AudioRoute; 8] = [
+const ROUTES: [AudioRoute; 9] = [
     AudioRoute::Auto,
     AudioRoute::GstPassthrough,
     AudioRoute::GstLpcm,
@@ -242,6 +250,7 @@ const ROUTES: [AudioRoute; 8] = [
     AudioRoute::ConvertAc3,
     AudioRoute::ServerTranscode,
     AudioRoute::ConvertEac3,
+    AudioRoute::StereoLpcm,
 ];
 
 /// A row's route as last recorded (restored at boot, written when it changes).
@@ -1160,7 +1169,10 @@ mod tests {
             assert_eq!(resolve_auto(AudioRow::Truehd, &tv), convert, "{output}");
             assert_eq!(resolve_auto(AudioRow::Dts, &tv), ServerTranscode, "{output}: no DTS decoder");
             assert_eq!(resolve_auto(AudioRow::Dts, &AutoFacts { ready: readiness::Readiness { dts_decoder: true, ..ready }, ..tv.clone() }), DecodeOnTv);
-            assert_eq!(resolve_auto(AudioRow::Lpcm, &tv), convert, "{output}");
+            assert_eq!(resolve_auto(AudioRow::Lpcm, &tv), convert, "{output}: 7.1");
+            for channels in [1, 2] {
+                assert_eq!(resolve_auto(AudioRow::Lpcm, &AutoFacts { channels, ..tv.clone() }), StereoLpcm, "{output}: {channels} ch");
+            }
         }
         // Nothing read yet: the routes that were the defaults before (an unread registry is no
         // proof the set lacks a DTS decoder).

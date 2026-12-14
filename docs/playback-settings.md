@@ -38,7 +38,7 @@ the routes they offer:
 | Dolby TrueHD | Automatic, GStreamer passthrough, System passthrough (greyed out off webOS 6), Convert to AC-3, Convert to E-AC-3, Server transcode |
 | DTS (the core alone) | Automatic, GStreamer passthrough, System passthrough, Decode on TV, Server transcode |
 | DTS-HD (MA, HRA, DTS:X; by the track's profile, `metadata::Stream::is_dts_hd`) | as DTS |
-| LPCM | Automatic, LPCM via GStreamer, Convert to AC-3, Convert to E-AC-3, Server transcode |
+| LPCM | Automatic, LPCM via GStreamer, Stereo LPCM, Convert to AC-3, Convert to E-AC-3, Server transcode |
 
 A choice this set can never take stays listed, greyed out with its reason under it, and OK does
 nothing on it (`devcaps::unavailable`): TrueHD's System passthrough off webOS 6; Decode on TV when
@@ -60,7 +60,7 @@ reading counts as no:
 | Dolby TrueHD | GStreamer passthrough (eARC receiver¹, Digital Sound Output on Pass Through, the receiver names `TrueHD`); System passthrough (webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `TrueHD` named); Convert to AC-3 (under WOW Orchestra², Convert to E-AC-3) |
 | DTS | GStreamer passthrough (eARC receiver¹, Pass Through, `DTS` named); System passthrough (an `external_arc` output on Pass Through, `DTS` named); Decode on TV (unless the registry, read, holds no DTS decoder); Server transcode |
 | DTS-HD | as DTS, GStreamer passthrough needing `DTSHD_MA` named; System passthrough sends the core |
-| LPCM | LPCM via GStreamer (eARC receiver¹, a track of 2, 6 or 8 channels the receiver's PCM entry takes); Convert to AC-3 (under WOW Orchestra², Convert to E-AC-3) |
+| LPCM | LPCM via GStreamer (eARC receiver¹, a track of 2, 6 or 8 channels the receiver's PCM entry takes); Stereo LPCM (a mono or stereo track on the TV's speakers, WOW Orchestra² included); Convert to AC-3 (under WOW Orchestra², Convert to E-AC-3) |
 
 ¹ The output is the `external_arc` family (WOW Orchestra's `tv_speaker_external_arc` is not),
 `getARCState` says `eARC`, and the start-up check passed. The sample rate is not read before the
@@ -71,6 +71,23 @@ sends the soundbar its own mix, re-encoded as Dolby MAT. Measured on a G6 with a
 AC-3 5.1 kept every channel's level there; LPCM via GStreamer reached the mix 16–19 dB down with
 the centre nearly gone, and GStreamer passthrough was silent. E-AC-3 is the owner's choice of
 format for it, at a higher rate than AC-3 allows.
+
+**Stereo LPCM** gives the TV a mono or stereo LPCM track as PCM in its standard input (2 channels,
+S16, 48 kHz: the `PCM` declaration with `pcmInfo`, as the DTS system route uses): 24-bit samples
+are dithered (TPDF) to 16, and 96 and 192 kHz are decimated to 48 by a windowed-sinc low-pass; other
+rates have no route (the build has no resampler) and the open recovery asks the server. On the TV's
+speakers and under WOW Orchestra the TV decodes and mixes whatever it gets, so an encode by the app
+would be the only lossy step on the way; and Jellyfin avoids 2-channel AC-3 and E-AC-3 for stereo
+sources (its code notes they almost always fail to play).
+
+**E-AC-3 rate.** 2048 kb/s for 5.1 in three-block frames of 768 samples (the encoder's ceiling for
+that frame at 44.1 kHz, 1881.6 kb/s), 384 kb/s for stereo, 192 for mono. FFmpeg's E-AC-3 encoder
+has AHT, SPX and TPNP off, so at 640 kb/s it is no better than AC-3; above it, decoded back with
+FFmpeg, the error against the source fell about 7 dB at 1024 kb/s and about 10 dB more at 2048
+kb/s, and no further at 6144. Measured with an LG G6 and an LG soundbar: 2048 kb/s played decoded
+by the TV under WOW Orchestra and by the soundbar on eARC; 6144 kb/s in one-block frames lost two
+surround tones by 6–7 dB on the TV and was silent on the soundbar. A receiver that plays no sound
+with Convert to E-AC-3 needs Convert to AC-3.
 **Server transcode**
 refuses the track in the demuxer before any audio is fed (`ff::AUDIO_TO_SERVER`), so the open
 recovery has the server convert it. The rows replaced *DTS to receiver* and *Dolby TrueHD to

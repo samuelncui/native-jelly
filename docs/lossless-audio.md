@@ -27,8 +27,10 @@ everything itself: GStreamer passthrough has no sound, and LPCM via GStreamer be
 
 **Convert to AC-3** decodes the track in the app and encodes Dolby Digital 5.1 (640 kb/s), which
 every TV plays and passes to a receiver. **Convert to E-AC-3** encodes Dolby Digital Plus 5.1 at
-1 Mb/s (384 kb/s for stereo; FFmpeg's encoder stops at 5.1 and has no Atmos); Automatic uses it
-under WOW Orchestra. **Server transcode** has the Jellyfin server convert it.
+2 Mb/s (384 kb/s for stereo; FFmpeg's encoder stops at 5.1 and has no Atmos); Automatic uses it
+under WOW Orchestra, and a receiver that plays no sound with it needs Convert to AC-3. **Stereo
+LPCM** gives the TV a mono or stereo LPCM track as its own stereo PCM (48 kHz, 16 bit); Automatic
+uses it on the TV's speakers and under WOW Orchestra. **Server transcode** has the Jellyfin server convert it.
 
 **What reaches the receiver**
 

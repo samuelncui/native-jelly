@@ -38,6 +38,11 @@ pub(crate) static PCM_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic
 /// *Convert to E-AC-3*, and Automatic under WOW Orchestra): set by the engine before the demuxer
 /// opens the track, for one playback.
 pub(crate) static EAC3_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The next converter this process opens gives the TV stereo PCM in LG's standard input (2
+/// channels, S16, 48 kHz; the shape `player::engine` declares as `PCM`) instead of encoding:
+/// Settings → Audio output's *Stereo LPCM*, and Automatic for a mono or stereo LPCM track on the
+/// TV's own speakers or under WOW Orchestra. Set by the engine before the demuxer opens the track.
+pub(crate) static STEREO_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// One PCM chunk for the bypass: 32 ms, as the carrier's.
 const PCM_CHUNK_MS: i32 = 32;
 
@@ -57,6 +62,112 @@ pub(super) fn plan_pcm(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
     };
     let routes = (0..channels as usize).map(|c| vec![(c, 1.0)]).collect();
     Some(Mix { out_channels: channels as usize, out_mask: mask, out_name, routes })
+}
+
+/// The stereo route for LG's PCM input: a stereo track as it is, a mono one on both sides.
+/// Anything wider is not this route's (a downmix is a decoding route of its own).
+pub(super) fn plan_stereo(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
+    let mask = match order {
+        ORDER_NATIVE if mask.count_ones() as i32 == channels => mask,
+        ORDER_UNSPEC => default_mask(channels)?,
+        _ => return None,
+    };
+    let routes = match channels {
+        1 => vec![vec![(0, 1.0)], vec![(0, 1.0)]],
+        2 if mask == FL | FR => vec![vec![(0, 1.0)], vec![(1, 1.0)]],
+        _ => return None,
+    };
+    Some(Mix { out_channels: 2, out_mask: FL | FR, out_name: "stereo", routes })
+}
+
+/// How many source samples make one 48 kHz sample for LG's PCM input: 48, 96 and 192 kHz
+/// decimate by 1, 2 and 4; no other rate is carried (the build has no resampler).
+pub(super) fn stereo_decimation(rate: i32) -> Option<usize> {
+    match rate {
+        48_000 => Some(1),
+        96_000 => Some(2),
+        192_000 => Some(4),
+        _ => None,
+    }
+}
+
+/// A decimating low-pass FIR (Blackman-windowed sinc, cut at 21 kHz of the 48 kHz output),
+/// with each channel's history kept across chunks so a stream decimates without seams.
+pub(super) struct Decimator {
+    factor: usize,
+    taps: Vec<f32>,
+    hist: Vec<Vec<f32>>,
+}
+
+impl Decimator {
+    pub(super) fn new(factor: usize, channels: usize) -> Self {
+        let n = 48 * factor + 1;
+        let fc = 21_000.0 / (48_000.0 * factor as f64);
+        let mid = (n / 2) as f64;
+        let last = (n - 1) as f64;
+        let mut taps: Vec<f64> = (0..n)
+            .map(|i| {
+                let x = i as f64 - mid;
+                let sinc = if x == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * x).sin() / (std::f64::consts::PI * x) };
+                let phase = 2.0 * std::f64::consts::PI * i as f64 / last;
+                sinc * (0.42 - 0.5 * phase.cos() + 0.08 * (2.0 * phase).cos())
+            })
+            .collect();
+        let sum: f64 = taps.iter().sum();
+        for t in &mut taps {
+            *t /= sum;
+        }
+        Self { factor, taps: taps.into_iter().map(|t| t as f32).collect(), hist: vec![vec![0.0; n - 1]; channels] }
+    }
+
+    /// One chunk of source samples per channel (a multiple of the factor) to its 48 kHz samples.
+    pub(super) fn run(&mut self, planes: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        if self.factor == 1 {
+            return planes.to_vec();
+        }
+        let (n, factor, taps) = (self.taps.len(), self.factor, &self.taps);
+        planes
+            .iter()
+            .zip(&mut self.hist)
+            .map(|(plane, hist)| {
+                let mut buf = std::mem::take(hist);
+                buf.extend_from_slice(plane);
+                let out = (0..plane.len() / factor)
+                    .map(|k| buf[k * factor..k * factor + n].iter().zip(taps).map(|(s, t)| s * t).sum())
+                    .collect();
+                *hist = buf[buf.len() - (n - 1)..].to_vec();
+                out
+            })
+            .collect()
+    }
+
+    pub(super) fn reset(&mut self) {
+        for h in &mut self.hist {
+            h.fill(0.0);
+        }
+    }
+}
+
+/// One chunk as interleaved signed 16-bit little-endian, LG's PCM input. `dither` adds TPDF
+/// noise of one 16-bit step before rounding (a source wider than 16 bit, or a decimated one);
+/// without it a 16-bit source at 48 kHz is carried exactly. `seed` is the generator's state.
+pub(super) fn interleave_s16(planes: &[Vec<f32>], dither: bool, seed: &mut u32, out: &mut Vec<u8>) {
+    let n = planes.first().map_or(0, Vec::len);
+    out.clear();
+    out.reserve(n * planes.len() * 2);
+    for i in 0..n {
+        for plane in planes {
+            let noise = if dither { uniform(seed) - uniform(seed) } else { 0.0 };
+            let v = (f64::from(plane[i]) * 32_768.0 + noise).round().clamp(-32_768.0, 32_767.0) as i16;
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
+/// A uniform value in [0, 1) from a linear congruential generator: dither, not cryptography.
+fn uniform(seed: &mut u32) -> f64 {
+    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    f64::from(*seed >> 8) / f64::from(1u32 << 24)
 }
 
 /// One chunk of samples as interleaved signed 32-bit little-endian (`S32LE`), the sink's PCM
@@ -337,18 +448,19 @@ pub(super) fn ac3_bitrate(channels: usize) -> i64 {
     }
 }
 
-/// The E-AC-3 bit rate for an output width at `rate`: 1024 kb/s for 5.1, 384 kb/s for stereo,
-/// 192 kb/s for mono, within the encoder's ceiling for six-block frames at that rate (2048 words
-/// a frame of 1536 samples: 1024 kb/s at 48 kHz, 940.8 at 44.1, 682.7 at 32; FFmpeg's
-/// `ac3enc.c`, `validate_options`).
+/// The E-AC-3 bit rate for an output width at `rate`: 2048 kb/s for 5.1, in three-block frames of
+/// 768 samples (1881.6 kb/s at 44.1 kHz, 1365.3 at 32: the encoder's ceiling for that frame,
+/// 2048 words, in its own integer order, or a rate a hair over it falls back to shorter frames);
+/// 384 kb/s for stereo and 192 for mono in six-block frames. Measured: an LG G6 decoding it under
+/// WOW Orchestra and an LG soundbar decoding it on eARC both played 2048 kb/s; one-block frames
+/// (6144 kb/s) lost two surround tones by 6-7 dB on the G6 and played silence on the soundbar.
 pub(super) fn eac3_bitrate(channels: usize, rate: i32) -> i64 {
-    let wanted = match channels {
-        1 => 192_000,
-        2 => 384_000,
-        _ => 1_024_000,
+    let (wanted, frame_samples) = match channels {
+        1 => (192_000, 1536),
+        2 => (384_000, 1536),
+        _ => (2_048_000, 768),
     };
-    // In the encoder's own integer order, or a rate a hair over it falls back to shorter frames.
-    wanted.min(2048 * i64::from(rate) / 1536 * 16)
+    wanted.min(2048 * i64::from(rate) / frame_samples * 16)
 }
 
 /// Should the demuxer convert the selected track? `declared` is the codec the route carries, which
@@ -386,6 +498,11 @@ pub(super) struct Converter {
     pub desc: String,
     /// Decode to PCM for the audio bypass ([`PCM_OUT`]): no AC-3 encoder.
     pcm: bool,
+    /// Stereo S16 at 48 kHz for LG's PCM input ([`STEREO_OUT`]): its decimator, whether to
+    /// dither, and the dither's generator state.
+    stereo: Option<Decimator>,
+    dither: bool,
+    seed: u32,
 }
 
 // The contexts are only ever touched by the demux thread that owns the Converter.
@@ -397,21 +514,29 @@ impl Converter {
         let name = std::ffi::CStr::from_ptr(avcodec_get_name((*cp).codec_id)).to_string_lossy().into_owned();
         let rate = (*cp).sample_rate;
         let pcm = PCM_OUT.load(std::sync::atomic::Ordering::Acquire);
+        let stereo = !pcm && STEREO_OUT.load(std::sync::atomic::Ordering::Acquire);
         let eac3 = EAC3_OUT.load(std::sync::atomic::Ordering::Acquire);
         let (enc_name, label): (&[u8], &str) = if eac3 { (b"eac3\0", "E-AC-3") } else { (b"ac3\0", "AC-3") };
-        if !pcm && !AC3_RATES.contains(&rate) {
+        let factor = stereo_decimation(rate);
+        if stereo && factor.is_none() {
+            return Err(format!("{name} at {rate} Hz: the TV's stereo PCM input takes 48 kHz, which only 48, 96 and 192 kHz reach"));
+        }
+        if !pcm && !stereo && !AC3_RATES.contains(&rate) {
             return Err(format!("{name} at {rate} Hz: AC-3 carries 48, 44.1 and 32 kHz only"));
         }
         let layout = &(*cp).ch_layout;
         let planned = if pcm {
             plan_pcm(layout.order, layout.nb_channels, layout.u_mask)
+        } else if stereo {
+            plan_stereo(layout.order, layout.nb_channels, layout.u_mask)
         } else {
             plan_mix(layout.order, layout.nb_channels, layout.u_mask)
         };
         let Some(mix) = planned else {
             return Err(format!(
                 "{name} layout order={} channels={} mask={:#x} has no {} route",
-                layout.order, layout.nb_channels, layout.u_mask, if pcm { "PCM bypass" } else { "AC-3" }
+                layout.order, layout.nb_channels, layout.u_mask,
+                if pcm { "PCM bypass" } else if stereo { "stereo PCM" } else { "AC-3" }
             ));
         };
         let codec = avcodec_find_decoder((*cp).codec_id);
@@ -431,6 +556,9 @@ impl Converter {
             bad_packets: 0,
             desc: String::new(),
             pcm,
+            stereo: None,
+            dither: false,
+            seed: 0x2545_f491,
             mix,
         };
         if c.dec.is_null() || c.dec_frame.is_null() || c.enc_frame.is_null() || c.pkt.is_null() {
@@ -438,6 +566,21 @@ impl Converter {
         }
         if avcodec_parameters_to_context(c.dec, cp) < 0 || avcodec_open2(c.dec, codec, std::ptr::null_mut()) < 0 {
             return Err(format!("{name} decoder would not open"));
+        }
+        if stereo {
+            let factor = factor.unwrap_or(1);
+            let bits = (*cp).bits_per_raw_sample.max((*cp).bits_per_coded_sample);
+            c.dither = factor > 1 || bits > 16;
+            c.stereo = Some(Decimator::new(factor, 2));
+            // 32 ms of 48 kHz output a chunk, as the carrier's.
+            c.frame_size = 1536 * factor;
+            c.desc = format!(
+                "{} {}ch {rate} Hz -> PCM S16LE stereo 48000 Hz{} (the TV's PCM input)",
+                name.to_uppercase(),
+                c.in_channels,
+                if c.dither { ", dithered" } else { "" }
+            );
+            return Ok(c);
         }
         if pcm {
             c.frame_size = (rate * PCM_CHUNK_MS / 1000).max(1) as usize;
@@ -579,6 +722,14 @@ impl Converter {
     }
 
     unsafe fn encode(&mut self, out: &mut Vec<(i64, Vec<u8>)>) -> Result<(), String> {
+        if let Some(decimator) = self.stereo.as_mut() {
+            while let Some((pts, planes)) = self.fifo.pop(self.frame_size) {
+                let mut bytes = Vec::new();
+                interleave_s16(&decimator.run(&planes), self.dither, &mut self.seed, &mut bytes);
+                out.push((pts, bytes));
+            }
+            return Ok(());
+        }
         if self.pcm {
             while let Some((pts, planes)) = self.fifo.pop(self.frame_size) {
                 let mut bytes = Vec::new();
@@ -614,6 +765,9 @@ impl Converter {
     pub(super) unsafe fn reset(&mut self) {
         avcodec_flush_buffers(self.dec);
         self.fifo.reset();
+        if let Some(decimator) = self.stereo.as_mut() {
+            decimator.reset();
+        }
     }
 }
 
