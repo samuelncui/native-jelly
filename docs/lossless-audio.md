@@ -38,8 +38,8 @@ every TV plays and passes to a receiver. **Server transcode** has the Jellyfin s
 | Dolby TrueHD / Atmos | TrueHD and Atmos | converted to Dolby Digital on the TV | TrueHD and Atmos |
 
 A TV that had *DTS to receiver* or *Dolby TrueHD to receiver* (or the earlier single *Lossless audio
-to receiver*) on starts with those rows on System passthrough, and with the no-root choice on
-GStreamer passthrough; every other row starts on Automatic.
+to receiver*) on starts with those rows on System passthrough; every other row starts on
+Automatic.
 
 **HBR on rooted TVs.** With System passthrough, full-rate DTS-HD MA, DTS:X and TrueHD/Atmos need the TV's HDMI
 eARC link in its 8-channel high-bitrate mode, which LG does not open to an app's playback. On a

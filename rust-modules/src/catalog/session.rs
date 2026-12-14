@@ -637,10 +637,10 @@ pub struct Session {
     /// at the default like [`Session::skip_interval`].
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
     pub(crate) dts_passthrough: DtsPassthrough,
-    /// **Dolby TrueHD to a receiver unconverted** (MAT, through the audio bypass when chosen, or
-    /// over HBR). `None` until the owner sets it, and then it follows [`Session::dts_passthrough`]:
-    /// before the two were split (issue #50) one setting covered both formats, so an install that
-    /// turned it on keeps TrueHD on too.
+    /// **Dolby TrueHD to a receiver unconverted**, the earlier setting the TrueHD row migrates
+    /// from; read, no longer written. `None` when it was never set, and then it follows the DTS
+    /// setting's `On`: before the two were split (issue #50) one setting covered both formats, so an
+    /// install that turned it on keeps TrueHD on too.
     #[serde(default, deserialize_with = "de_soft_truehd_passthrough", skip_serializing_if = "Option::is_none")]
     pub(crate) truehd_passthrough: Option<DtsPassthrough>,
     /// **Settings → Audio output**, one route per format ([`AudioOutputs`]). Supersedes
