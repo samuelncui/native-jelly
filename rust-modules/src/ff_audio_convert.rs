@@ -80,77 +80,9 @@ pub(super) fn plan_stereo(order: c_int, channels: i32, mask: u64) -> Option<Mix>
     Some(Mix { out_channels: 2, out_mask: FL | FR, out_name: "stereo", routes })
 }
 
-/// How many source samples make one 48 kHz sample for LG's PCM input: 48, 96 and 192 kHz
-/// decimate by 1, 2 and 4; no other rate is carried (the build has no resampler).
-pub(super) fn stereo_decimation(rate: i32) -> Option<usize> {
-    match rate {
-        48_000 => Some(1),
-        96_000 => Some(2),
-        192_000 => Some(4),
-        _ => None,
-    }
-}
-
-/// A decimating low-pass FIR (Blackman-windowed sinc, cut at 21 kHz of the 48 kHz output),
-/// with each channel's history kept across chunks so a stream decimates without seams.
-pub(super) struct Decimator {
-    factor: usize,
-    taps: Vec<f32>,
-    hist: Vec<Vec<f32>>,
-}
-
-impl Decimator {
-    pub(super) fn new(factor: usize, channels: usize) -> Self {
-        let n = 48 * factor + 1;
-        let fc = 21_000.0 / (48_000.0 * factor as f64);
-        let mid = (n / 2) as f64;
-        let last = (n - 1) as f64;
-        let mut taps: Vec<f64> = (0..n)
-            .map(|i| {
-                let x = i as f64 - mid;
-                let sinc = if x == 0.0 { 2.0 * fc } else { (2.0 * std::f64::consts::PI * fc * x).sin() / (std::f64::consts::PI * x) };
-                let phase = 2.0 * std::f64::consts::PI * i as f64 / last;
-                sinc * (0.42 - 0.5 * phase.cos() + 0.08 * (2.0 * phase).cos())
-            })
-            .collect();
-        let sum: f64 = taps.iter().sum();
-        for t in &mut taps {
-            *t /= sum;
-        }
-        Self { factor, taps: taps.into_iter().map(|t| t as f32).collect(), hist: vec![vec![0.0; n - 1]; channels] }
-    }
-
-    /// One chunk of source samples per channel (a multiple of the factor) to its 48 kHz samples.
-    pub(super) fn run(&mut self, planes: &[Vec<f32>]) -> Vec<Vec<f32>> {
-        if self.factor == 1 {
-            return planes.to_vec();
-        }
-        let (n, factor, taps) = (self.taps.len(), self.factor, &self.taps);
-        planes
-            .iter()
-            .zip(&mut self.hist)
-            .map(|(plane, hist)| {
-                let mut buf = std::mem::take(hist);
-                buf.extend_from_slice(plane);
-                let out = (0..plane.len() / factor)
-                    .map(|k| buf[k * factor..k * factor + n].iter().zip(taps).map(|(s, t)| s * t).sum())
-                    .collect();
-                *hist = buf[buf.len() - (n - 1)..].to_vec();
-                out
-            })
-            .collect()
-    }
-
-    pub(super) fn reset(&mut self) {
-        for h in &mut self.hist {
-            h.fill(0.0);
-        }
-    }
-}
-
 /// One chunk as interleaved signed 16-bit little-endian, LG's PCM input. `dither` adds TPDF
-/// noise of one 16-bit step before rounding (a source wider than 16 bit, or a decimated one);
-/// without it a 16-bit source at 48 kHz is carried exactly. `seed` is the generator's state.
+/// noise of one 16-bit step before rounding (a source wider than 16 bit); without it a 16-bit
+/// source is carried exactly. `seed` is the generator's state.
 pub(super) fn interleave_s16(planes: &[Vec<f32>], dither: bool, seed: &mut u32, out: &mut Vec<u8>) {
     let n = planes.first().map_or(0, Vec::len);
     out.clear();
@@ -501,9 +433,9 @@ pub(super) struct Converter {
     pub desc: String,
     /// Decode to PCM for the audio bypass ([`PCM_OUT`]): no AC-3 encoder.
     pcm: bool,
-    /// Stereo S16 at 48 kHz for LG's PCM input ([`STEREO_OUT`]): its decimator, whether to
-    /// dither, and the dither's generator state.
-    stereo: Option<Decimator>,
+    /// Stereo S16 at 48 kHz for LG's PCM input ([`STEREO_OUT`]), whether to dither, and the
+    /// dither's generator state.
+    stereo: bool,
     dither: bool,
     seed: u32,
 }
@@ -520,9 +452,8 @@ impl Converter {
         let stereo = !pcm && STEREO_OUT.load(std::sync::atomic::Ordering::Acquire);
         let eac3 = EAC3_OUT.load(std::sync::atomic::Ordering::Acquire);
         let (enc_name, label): (&[u8], &str) = if eac3 { (b"eac3\0", "E-AC-3") } else { (b"ac3\0", "AC-3") };
-        let factor = stereo_decimation(rate);
-        if stereo && factor.is_none() {
-            return Err(format!("{name} at {rate} Hz: the TV's stereo PCM input takes 48 kHz, which only 48, 96 and 192 kHz reach"));
+        if stereo && rate != 48_000 {
+            return Err(format!("{name} at {rate} Hz: the TV's stereo PCM input is declared at 48 kHz"));
         }
         if !pcm && !stereo && !AC3_RATES.contains(&rate) {
             return Err(format!("{name} at {rate} Hz: AC-3 carries 48, 44.1 and 32 kHz only"));
@@ -559,7 +490,7 @@ impl Converter {
             bad_packets: 0,
             desc: String::new(),
             pcm,
-            stereo: None,
+            stereo,
             dither: false,
             seed: 0x2545_f491,
             mix,
@@ -571,12 +502,10 @@ impl Converter {
             return Err(format!("{name} decoder would not open"));
         }
         if stereo {
-            let factor = factor.unwrap_or(1);
             let bits = (*cp).bits_per_raw_sample.max((*cp).bits_per_coded_sample);
-            c.dither = factor > 1 || bits > 16;
-            c.stereo = Some(Decimator::new(factor, 2));
-            // 32 ms of 48 kHz output a chunk, as the carrier's.
-            c.frame_size = 1536 * factor;
+            c.dither = bits > 16;
+            // 32 ms a chunk, as the carrier's.
+            c.frame_size = 1536;
             c.desc = format!(
                 "{} {}ch {rate} Hz -> PCM S16LE stereo 48000 Hz{} (the TV's PCM input)",
                 name.to_uppercase(),
@@ -726,10 +655,10 @@ impl Converter {
     }
 
     unsafe fn encode(&mut self, out: &mut Vec<(i64, Vec<u8>)>) -> Result<(), String> {
-        if let Some(decimator) = self.stereo.as_mut() {
+        if self.stereo {
             while let Some((pts, planes)) = self.fifo.pop(self.frame_size) {
                 let mut bytes = Vec::new();
-                interleave_s16(&decimator.run(&planes), self.dither, &mut self.seed, &mut bytes);
+                interleave_s16(&planes, self.dither, &mut self.seed, &mut bytes);
                 out.push((pts, bytes));
             }
             return Ok(());
@@ -769,9 +698,6 @@ impl Converter {
     pub(super) unsafe fn reset(&mut self) {
         avcodec_flush_buffers(self.dec);
         self.fifo.reset();
-        if let Some(decimator) = self.stereo.as_mut() {
-            decimator.reset();
-        }
     }
 }
 

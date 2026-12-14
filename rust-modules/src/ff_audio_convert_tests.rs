@@ -311,44 +311,12 @@ fn lossless_sources_convert_to_eac3_that_a_decoder_accepts() {
 }
 
 #[test]
-fn stereo_pcm_takes_mono_and_stereo_only_at_rates_that_decimate_to_48_khz() {
+fn stereo_pcm_takes_mono_and_stereo_only() {
     let stereo = plan_stereo(ORDER_UNSPEC, 2, 0).expect("stereo");
     assert_eq!(stereo.routes, vec![vec![(0, 1.0)], vec![(1, 1.0)]]);
     let mono = plan_stereo(ORDER_UNSPEC, 1, 0).expect("mono");
     assert_eq!(mono.routes, vec![vec![(0, 1.0)], vec![(0, 1.0)]], "mono on both sides");
     assert!(plan_stereo(ORDER_UNSPEC, 6, 0).is_none(), "a downmix is not this route's");
-    assert_eq!([48_000, 96_000, 192_000].map(stereo_decimation), [Some(1), Some(2), Some(4)]);
-    assert_eq!(stereo_decimation(44_100), None);
-}
-
-#[test]
-fn the_decimator_keeps_the_passband_cuts_above_it_and_has_no_seam_between_chunks() {
-    let tone = |hz: f64, rate: f64, from: usize, n: usize| -> Vec<f32> {
-        (from..from + n).map(|i| (2.0 * std::f64::consts::PI * hz * i as f64 / rate).sin() as f32 * 0.5).collect()
-    };
-    let rms = |v: &[f32]| (v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
-    for factor in [2usize, 4] {
-        let rate = 48_000.0 * factor as f64;
-        let chunk = 1536 * factor;
-        for (hz, keep) in [(1_000.0, true), (10_000.0, true), (30_000.0, false)] {
-            let mut d = Decimator::new(factor, 1);
-            let mut out = Vec::new();
-            for c in 0..4 {
-                out.extend(d.run(&[tone(hz, rate, c * chunk, chunk)]).remove(0));
-            }
-            let level = rms(&out[200..]) / (0.5 / 2f64.sqrt());
-            if keep {
-                assert!((level - 1.0).abs() < 0.02, "{factor}x {hz} Hz kept: {level}");
-            } else {
-                assert!(level < 0.01, "{factor}x {hz} Hz cut: {level}");
-            }
-            if keep && hz == 1_000.0 {
-                // The same tone decimated in one piece: chunking changes nothing.
-                let whole = Decimator::new(factor, 1).run(&[tone(hz, rate, 0, 4 * chunk)]).remove(0);
-                assert!(out.iter().zip(&whole).all(|(a, b)| (a - b).abs() < 1e-5), "{factor}x seams");
-            }
-        }
-    }
 }
 
 #[test]
