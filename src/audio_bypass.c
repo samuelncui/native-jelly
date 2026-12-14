@@ -451,14 +451,6 @@ static struct {
  * paused for good after every seek (2026-12-14). */
 #define LIMIT (F.rate * F.channels * (F.pcm ? 4u : 2u) / 2u)
 
-/* Debug builds only (the `bypass-nozero` trigger): the bitstream neither waits for the eARC output
- * to leave the TV's mix nor is silenced there. Never set in a release build. */
-static int nozero;
-
-void nj_bypass_nozero(int on) {
-    nozero = on != 0;
-}
-
 void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
     F.pcm = pcm != 0;
     F.rate = pcm ? rate : RATE;
@@ -692,7 +684,7 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
         note_lead((int64_t)pts - (int64_t)(gst.clock_get_time(clock) - gst.get_base_time(B.sink)));
         gst.unref(clock);
     }
-    if (F.pcm || nozero || index == 0 || earc_mixing(B.control_fd) != 1)
+    if (F.pcm || index == 0 || earc_mixing(B.control_fd) != 1)
         return PAD_PROBE_OK; /* PCM is sound in the mix too: only a bitstream is silenced there */
     void *buffer = gst.make_writable(info->data);
     info->data = buffer;
@@ -855,7 +847,7 @@ void nj_bypass_tick(void) {
             return;
         B.stale_seqnum_valid = 0;
     }
-    if (!F.pcm && !nozero && earc_mixing(B.control_fd) == 1)
+    if (!F.pcm && earc_mixing(B.control_fd) == 1)
         return; /* not yet switched to the bitstream: on_buffer's connect has not taken effect */
     void *clock = gst.get_clock(B.starfish);
     if (!clock)

@@ -165,15 +165,6 @@ pub(crate) fn push(mt: &MainThread, au: &[u8], pts: i64) -> u8 {
     if !FORMAT_SET.swap(true, Ordering::AcqRel) {
         // SAFETY: main thread, before the first push makes the pipeline.
         unsafe { sink().audio_bypass_format(mt, false, 192_000, 8) };
-        #[cfg(feature = "devtriggers")]
-        {
-            let nozero = nj_base::devtrig::flag("bypass-nozero");
-            // SAFETY: main thread, before the first push makes the pipeline.
-            unsafe { sink().audio_bypass_nozero(mt, nozero) };
-            if nozero {
-                log("bypass: /tmp/nativejelly-bypass-nozero: no wait for the eARC output to leave the mix, no silencing");
-            }
-        }
     }
     CHUNK.with_borrow_mut(|chunk| {
         if !super::es_carrier::expand(au, chunk) {

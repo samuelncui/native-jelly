@@ -119,9 +119,6 @@ pub trait VideoSink: Sync {
     /// What the bypass pipeline will carry, before its first push: the 8-channel 192 kHz bitstream
     /// carrier (`pcm` false), or `channels` of PCM at `rate` as interleaved 32-bit samples.
     unsafe fn audio_bypass_format(&self, mt: &MainThread, pcm: bool, rate: u32, channels: u32);
-    /// Debug builds only (`bypass-nozero`): the bitstream carrier neither waits for the eARC output
-    /// to leave the TV's mix nor silences its buffers there, to hear what the mix makes of them.
-    unsafe fn audio_bypass_nozero(&self, _mt: &MainThread, _on: bool) {}
     /// What this set's GStreamer offers the bypass (`FACT_*` in `src/audio_bypass.c`), worked out
     /// once, on any thread, without making an element. 0 where there is no such GStreamer.
     fn audio_bypass_facts(&self) -> u32 {
