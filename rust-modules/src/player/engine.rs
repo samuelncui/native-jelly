@@ -1780,6 +1780,9 @@ fn start_bufferfeed_inner(
             // bypass instead of encoding AC-3.
             let pcm_bypass = is_pcm && route == Some(AudioRoute::GstLpcm);
             crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
+            // Convert to E-AC-3: the converter encodes E-AC-3, which the Load declares as `AC3 PLUS`.
+            let eac3 = converted && route == Some(AudioRoute::ConvertEac3);
+            crate::ff::audio_convert::EAC3_OUT.store(eac3, Ordering::Release);
             let truehd = thd_source
                 && !pcm_bypass
                 && crate::player::es_carrier::available()
@@ -1792,7 +1795,7 @@ fn start_bufferfeed_inner(
             }
             let converted = converted && !truehd && !thd_bypass && !pcm_bypass;
             if converted {
-                log(&format!("start_bufferfeed: {codec} audio is converted to AC3 on the television"));
+                log(&format!("start_bufferfeed: {codec} audio is converted to {} on the television", if eac3 { "E-AC-3" } else { "AC3" }));
             }
             let dts_bypass = ac == "DTS" && route == Some(AudioRoute::GstPassthrough);
             dts_iec = ac == "DTS"
@@ -1811,9 +1814,10 @@ fn start_bufferfeed_inner(
             } else if bypass {
                 crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps));
             }
-            let ac = if bypass { "" } else if carrier || truehd { "AC3 PLUS" } else if dts_iec { "PCM" } else { ac };
+            let eac3 = converted && eac3;
+            let ac = if bypass { "" } else if carrier || truehd || eac3 { "AC3 PLUS" } else if dts_iec { "PCM" } else { ac };
             // `needAudio:false` under the bypass, which the read-out names as such (code 0).
-            SHARED.dg_load_a.store(if bypass { 0 } else { diagnostic }, Ordering::Relaxed);
+            SHARED.dg_load_a.store(if bypass { 0 } else if eac3 { 2 } else { diagnostic }, Ordering::Relaxed);
             audio_declared = if bypass { "none (audio bypass)" } else { ac };
             // The sink envelope — `adaptiveStreaming`'s maxWidth/maxHeight/maxFrameRate — used
             // to be the panel max (4K60) for every codec and every source, on the reasoning that

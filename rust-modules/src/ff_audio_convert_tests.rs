@@ -165,6 +165,14 @@ fn bitrates_follow_the_output_width() {
 }
 
 #[test]
+fn eac3_bitrates_follow_the_width_within_the_encoders_ceiling_at_each_rate() {
+    assert_eq!((eac3_bitrate(1, 48_000), eac3_bitrate(2, 48_000), eac3_bitrate(6, 48_000)), (192_000, 384_000, 1_024_000));
+    assert_eq!(eac3_bitrate(6, 44_100), 940_800, "2048 words a 1536-sample frame at 44.1 kHz");
+    assert_eq!(eac3_bitrate(6, 32_000), 682_656, "rounded as the encoder rounds");
+    assert_eq!(eac3_bitrate(2, 32_000), 384_000, "under the ceiling, as asked");
+}
+
+#[test]
 fn only_the_converted_formats_are_converted() {
     for codec in ["truehd", "TrueHD", "flac", "pcm_bluray", "vorbis"] {
         assert!(wants_conversion(codec), "{codec}");
@@ -265,6 +273,34 @@ fn lossless_sources_convert_to_ac3_that_a_decoder_accepts() {
     let Some(hi) = fixture(&dir, "flac96.mkv", "flac", "stereo", 96_000, 1) else { return };
     let refused = unsafe { convert_file(&hi) }.err().expect("96 kHz has no AC-3 rate");
     assert!(refused.contains("96000"), "{refused}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "requires the bundled host FFmpeg; run make check-ffmpeg"]
+fn lossless_sources_convert_to_eac3_that_a_decoder_accepts() {
+    let _guard = nj_base::testlock::serial();
+    super::image_subtitle_tests::bind_host_ffmpeg();
+    let dir = std::env::temp_dir().join(format!("nj-audio-convert-eac3-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    EAC3_OUT.store(true, std::sync::atomic::Ordering::Release);
+    let cases = [
+        ("thd51.mkv", "truehd", "5.1(side)", 48_000, 6, "TRUEHD 6ch -> EAC3 5.1 1024k"),
+        ("pcm71.mkv", "pcm_s24le", "7.1", 48_000, 6, "PCM_S24LE 8ch -> EAC3 5.1 1024k"),
+        ("flac20.mkv", "flac", "stereo", 44_100, 2, "FLAC 2ch -> EAC3 stereo 384k"),
+        ("pcm51.mkv", "pcm_s24le", "5.1(side)", 44_100, 6, "PCM_S24LE 6ch -> EAC3 5.1 940k"),
+    ];
+    for (name, codec, layout, rate, out_channels, desc) in cases {
+        let Some(path) = fixture(&dir, name, codec, layout, rate, 3) else { break };
+        let converted = unsafe { convert_file(&path) };
+        let (got_desc, frames) = converted.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(got_desc, desc);
+        assert!(frames.windows(2).all(|w| w[1].0 > w[0].0), "{name}: timestamps rise");
+        let (got_codec, channels, got_rate, secs) = probe_ac3(&dir, &frames);
+        assert_eq!((got_codec.as_str(), channels, got_rate), ("eac3", out_channels, rate), "{name}");
+        assert!((secs - 3.0).abs() < 0.1, "{name}: {secs:.3} s of E-AC-3 for a 3 s source");
+    }
+    EAC3_OUT.store(false, std::sync::atomic::Ordering::Release);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

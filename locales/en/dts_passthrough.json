@@ -12,7 +12,7 @@
     "description": "Settings → Audio output row title: Dolby TrueHD."
   },
   "settings.playback.audio_truehd.copy": {
-    "value": "Automatic picks GStreamer passthrough when an eARC receiver takes TrueHD and Digital Sound Output is Pass Through, else Convert to AC-3. GStreamer passthrough: the app sends TrueHD and Atmos unchanged; it needs an eARC receiver, and without eARC or with WOW Orchestra there is no sound. Convert to AC-3: 5.1 at 640 kb/s, without Atmos. Server transcode: the server converts it.",
+    "value": "Automatic picks GStreamer passthrough when an eARC receiver takes TrueHD and Digital Sound Output is Pass Through; with WOW Orchestra, Convert to E-AC-3; else Convert to AC-3. GStreamer passthrough sends TrueHD and Atmos unchanged and needs an eARC receiver. Convert to AC-3 / E-AC-3: 5.1 at 640 kb/s / 1 Mb/s, without Atmos. Server transcode: the server converts it.",
     "description": "Explanation of the Dolby TrueHD audio output row and its choices."
   },
   "settings.playback.audio_dts": {
@@ -36,7 +36,7 @@
     "description": "Settings → Audio output row title: LPCM."
   },
   "settings.playback.audio_lpcm.copy": {
-    "value": "Automatic picks LPCM via GStreamer when an eARC receiver takes the track's channels and rate, else Convert to AC-3. LPCM via GStreamer sends the PCM unchanged, up to 7.1; it needs an eARC receiver, and with WOW Orchestra it becomes the TV's mix. Convert to AC-3: 5.1 at 640 kb/s; above 48 kHz the server converts it.",
+    "value": "Automatic picks LPCM via GStreamer when an eARC receiver takes the track's channels and rate; with WOW Orchestra, Convert to E-AC-3; else Convert to AC-3. LPCM via GStreamer sends the PCM unchanged, up to 7.1, and needs an eARC receiver. Convert to AC-3 / E-AC-3: 5.1 at 640 kb/s / 1 Mb/s; above 48 kHz the server converts it.",
     "description": "Explanation of the LPCM audio output row and its choices."
   },
   "settings.playback.route_auto": {
@@ -62,6 +62,10 @@
   "settings.playback.route_convert_ac3": {
     "value": "Convert to AC-3",
     "description": "Audio output choice: convert ac3."
+  },
+  "settings.playback.route_convert_eac3": {
+    "value": "Convert to E-AC-3",
+    "description": "Audio output choice: convert eac3."
   },
   "settings.playback.route_server_transcode": {
     "value": "Server transcode",

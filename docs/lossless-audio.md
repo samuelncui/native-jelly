@@ -26,7 +26,9 @@ sound, and setting the row back to Automatic restores it. With WOW Orchestra the
 everything itself: GStreamer passthrough has no sound, and LPCM via GStreamer becomes the TV's mix.
 
 **Convert to AC-3** decodes the track in the app and encodes Dolby Digital 5.1 (640 kb/s), which
-every TV plays and passes to a receiver. **Server transcode** has the Jellyfin server convert it.
+every TV plays and passes to a receiver. **Convert to E-AC-3** encodes Dolby Digital Plus 5.1 at
+1 Mb/s (384 kb/s for stereo; FFmpeg's encoder stops at 5.1 and has no Atmos); Automatic uses it
+under WOW Orchestra. **Server transcode** has the Jellyfin server convert it.
 
 **What reaches the receiver**
 

@@ -640,6 +640,7 @@ fn route_label(route: AudioRoute) -> &'static str {
         AudioRoute::SystemPassthrough => msg::settings_playback_route_system_passthrough(),
         AudioRoute::DecodeOnTv => msg::settings_playback_route_decode_on_tv(),
         AudioRoute::ConvertAc3 => msg::settings_playback_route_convert_ac3(),
+        AudioRoute::ConvertEac3 => msg::settings_playback_route_convert_eac3(),
         AudioRoute::ServerTranscode => msg::settings_playback_route_server_transcode(),
     }
 }

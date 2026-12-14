@@ -4,7 +4,8 @@
 //! own bytes and converts nothing. The idea is SchulzCode/WebOS-Jellyfin-Native's (0BSD).
 //!
 //! **Output.** Mono, stereo or 5.1 AC-3 at the source's own rate (AC-3 takes 48, 44.1 and 32 kHz
-//! only; any other rate is refused): 640 kb/s for 5.1, 256 kb/s for stereo, 192 kb/s for mono. 7.1
+//! only; any other rate is refused): 640 kb/s for 5.1, 256 kb/s for stereo, 192 kb/s for mono; or
+//! E-AC-3 when the route asks for it ([`EAC3_OUT`], [`eac3_bitrate`]), at the same rates. 7.1
 //! folds into 5.1 (each back channel joins its side channel at -3 dB). Measured on the webOS
 //! 6.5.3 set, 2026-11-17: TrueHD 7.1 -> AC-3 5.1 costs ~14 % of one Cortex-A55 core, FLAC 5.1
 //! ~4 %, at 10x and 32x real time.
@@ -33,6 +34,10 @@ pub(crate) static PCM_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// The PCM the converter opened in that mode gives: rate (Hz) and channels, 0 before one opened.
 pub(crate) static PCM_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub(crate) static PCM_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The next converter this process opens encodes E-AC-3 instead of AC-3 (Settings → Audio output's
+/// *Convert to E-AC-3*, and Automatic under WOW Orchestra): set by the engine before the demuxer
+/// opens the track, for one playback.
+pub(crate) static EAC3_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// One PCM chunk for the bypass: 32 ms, as the carrier's.
 const PCM_CHUNK_MS: i32 = 32;
 
@@ -332,6 +337,20 @@ pub(super) fn ac3_bitrate(channels: usize) -> i64 {
     }
 }
 
+/// The E-AC-3 bit rate for an output width at `rate`: 1024 kb/s for 5.1, 384 kb/s for stereo,
+/// 192 kb/s for mono, within the encoder's ceiling for six-block frames at that rate (2048 words
+/// a frame of 1536 samples: 1024 kb/s at 48 kHz, 940.8 at 44.1, 682.7 at 32; FFmpeg's
+/// `ac3enc.c`, `validate_options`).
+pub(super) fn eac3_bitrate(channels: usize, rate: i32) -> i64 {
+    let wanted = match channels {
+        1 => 192_000,
+        2 => 384_000,
+        _ => 1_024_000,
+    };
+    // In the encoder's own integer order, or a rate a hair over it falls back to shorter frames.
+    wanted.min(2048 * i64::from(rate) / 1536 * 16)
+}
+
 /// Should the demuxer convert the selected track? `declared` is the codec the route carries, which
 /// the Load declared as AC-3 (`player::engine::load_audio_codec`).
 pub(super) fn wants_conversion(declared: &str) -> bool {
@@ -378,6 +397,8 @@ impl Converter {
         let name = std::ffi::CStr::from_ptr(avcodec_get_name((*cp).codec_id)).to_string_lossy().into_owned();
         let rate = (*cp).sample_rate;
         let pcm = PCM_OUT.load(std::sync::atomic::Ordering::Acquire);
+        let eac3 = EAC3_OUT.load(std::sync::atomic::Ordering::Acquire);
+        let (enc_name, label): (&[u8], &str) = if eac3 { (b"eac3\0", "E-AC-3") } else { (b"ac3\0", "AC-3") };
         if !pcm && !AC3_RATES.contains(&rate) {
             return Err(format!("{name} at {rate} Hz: AC-3 carries 48, 44.1 and 32 kHz only"));
         }
@@ -425,15 +446,15 @@ impl Converter {
             c.desc = format!("{} {}ch -> PCM S32LE {}ch {rate} Hz (audio bypass)", name.to_uppercase(), c.in_channels, c.mix.out_channels);
             return Ok(c);
         }
-        let ac3 = avcodec_find_encoder_by_name(b"ac3\0".as_ptr() as *const c_char);
+        let ac3 = avcodec_find_encoder_by_name(enc_name.as_ptr() as *const c_char);
         if ac3.is_null() {
-            return Err("no AC-3 encoder in this build".into());
+            return Err(format!("no {label} encoder in this build"));
         }
         c.enc = avcodec_alloc_context3(ac3);
         if c.enc.is_null() {
             return Err("allocation failed".into());
         }
-        let bitrate = ac3_bitrate(c.mix.out_channels);
+        let bitrate = if eac3 { eac3_bitrate(c.mix.out_channels, rate) } else { ac3_bitrate(c.mix.out_channels) };
         // Format, rate and layout go in through a library-allocated AVCodecParameters (its fields
         // are modelled and asserted; AVCodecContext's are not, and FFmpeg 9 has no `sample_fmt`
         // option): read the fresh context out, set the three, copy it back. The bit rate is an
@@ -455,16 +476,16 @@ impl Converter {
         };
         avcodec_parameters_free(&mut { par });
         if !copied {
-            return Err("AC-3 encoder parameters would not copy".into());
+            return Err(format!("{label} encoder parameters would not copy"));
         }
         let b = std::ffi::CString::new(bitrate.to_string()).unwrap();
         let r = av_opt_set(c.enc as *mut c_void, b"b\0".as_ptr() as *const c_char, b.as_ptr(), 0);
         if r < 0 {
-            return Err(format!("AC-3 encoder refused b={bitrate} ({r})"));
+            return Err(format!("{label} encoder refused b={bitrate} ({r})"));
         }
         let r = avcodec_open2(c.enc, ac3, std::ptr::null_mut());
         if r < 0 {
-            return Err(format!("AC-3 encoder would not open ({r})"));
+            return Err(format!("{label} encoder would not open ({r})"));
         }
         // Read the encoder's settings back through the library's own copy (sizes are its
         // problem): the rate, width, format and frame size it actually opened with.
@@ -480,7 +501,7 @@ impl Converter {
         let frame_size = (*par).frame_size;
         avcodec_parameters_free(&mut { par });
         if !ok {
-            return Err("AC-3 encoder self-check failed".into());
+            return Err(format!("{label} encoder self-check failed"));
         }
         c.frame_size = frame_size as usize;
         let f = c.enc_frame;
@@ -497,9 +518,10 @@ impl Converter {
             return Err("AC-3 frame buffer allocation failed".into());
         }
         c.desc = format!(
-            "{} {}ch -> AC3 {} {}k",
+            "{} {}ch -> {} {} {}k",
             name.to_uppercase(),
             c.in_channels,
+            if eac3 { "EAC3" } else { "AC3" },
             c.mix.out_name,
             bitrate / 1000
         );
