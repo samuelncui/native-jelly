@@ -3052,6 +3052,19 @@ pub(crate) const DIRECT_REBUFFER_MAX_HOLD_MS: u32 = 10_000;
 /// healthy one is — or the hold must have lasted [`DIRECT_REBUFFER_MAX_HOLD_MS`]. A stream the
 /// demuxer proved audioless needs only the video lane. The decoder prime (`PRIME_NS`,
 /// `PRIME_AUDIO_NS`) is still required by the caller on top of this.
+/// Has Starfish's decoder enough to start on? Both lanes to their prime depth when audio is
+/// expected; video to its prime depth alone under the audio bypass, whose Load has no audio; else
+/// the video-only escape's longer depth, for a segment the demuxer proved audioless.
+pub(crate) fn prime_decoder_ready(vbuf: i64, abuf: i64, audio_expected: bool, bypass: bool) -> bool {
+    if audio_expected {
+        vbuf >= PRIME_NS && abuf >= PRIME_AUDIO_NS
+    } else if bypass {
+        vbuf >= PRIME_NS
+    } else {
+        vbuf >= PRIME_VIDEO_MAX_NS
+    }
+}
+
 pub(crate) fn direct_rebuffer_ready(
     playable_vbuf: i64,
     playable_abuf: i64,
@@ -3152,12 +3165,15 @@ pub(crate) fn try_prime(mt: &MainThread, eng: &mut Engine) {
     // An A/V stream requires both lanes even while audio is temporarily empty. Only a segment the
     // demuxer proved audioless may use the video-only escape; `abuf <= 0` alone is starvation, not
     // evidence that no audio exists.
-    let audio_expected = SHARED.hls_audio_expected.load(Ordering::Acquire) || playable_abuf > 0;
-    let decoder_ready = if audio_expected {
-        accepted_vbuf >= PRIME_NS && accepted_abuf >= PRIME_AUDIO_NS
-    } else {
-        accepted_vbuf >= PRIME_VIDEO_MAX_NS
-    };
+    //
+    // The audio bypass plays the sound outside Starfish, whose Load declares no audio: there is no
+    // audio lane for its clock to wait on. Counting the bypass's audio deadlocked a seek on an LG
+    // G6 (2026-12-14): a few chunks taken before the bypass waited for Starfish's new segment made
+    // the stream count as audible, the bypass then refused audio until Starfish played, and
+    // Starfish waited for audio, PAUSED for good.
+    let bypass = super::bypass::on();
+    let audio_expected = !bypass && (SHARED.hls_audio_expected.load(Ordering::Acquire) || playable_abuf > 0);
+    let decoder_ready = prime_decoder_ready(accepted_vbuf, accepted_abuf, audio_expected, bypass);
     let recovery = SHARED.hls_recovery();
     // A downshift has no discretionary trial reserve, yet it can queue candidate AUs while an
     // internal hold is active. Validate one seqlock generation around the ENTIRE tail/decoder/
@@ -5254,6 +5270,19 @@ mod prime_livelock_tests {
             !eng.prime_play,
             "balanced accepted A/V plus validated queued runway did not release ResumePrime",
         );
+    }
+
+    /// Under the audio bypass Starfish's Load has no audio, so its decoder starts on video alone at
+    /// the ordinary prime depth, however much audio the bypass took (an LG G6 seek stayed PAUSED
+    /// for good while this waited for bypass audio the bypass was refusing).
+    #[test]
+    fn the_audio_bypass_primes_starfish_on_video_alone() {
+        assert!(prime_decoder_ready(PRIME_NS, 0, false, true), "no audio needed");
+        assert!(!prime_decoder_ready(PRIME_NS - 1, PRIME_AUDIO_NS * 4, false, true), "video still is");
+        assert!(prime_decoder_ready(PRIME_NS, PRIME_AUDIO_NS, true, false), "an A/V Load needs both");
+        assert!(!prime_decoder_ready(PRIME_NS, PRIME_AUDIO_NS - 1, true, false));
+        assert!(!prime_decoder_ready(PRIME_VIDEO_MAX_NS - 1, 0, false, false), "the audioless escape waits longer");
+        assert!(prime_decoder_ready(PRIME_VIDEO_MAX_NS, 0, false, false));
     }
 
     /// Issue #63's release rule. The #63 resume measured `v=1960ms a=2155ms runway=0ms` and played;
