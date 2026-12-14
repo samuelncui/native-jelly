@@ -210,9 +210,15 @@ pub(crate) fn stop(mt: &MainThread) {
     let pipeline = umi_pipeline(&stream.pipeline_id);
     let disconnect = format!("{{{pipeline},{UMI_MIXER}}}");
     let unregister = format!("{{{pipeline},{UMI_ATTRIBUTE}}}");
+    let ott_off = stream.pcm && lpcm_mode_full().1;
     let spawned = nj_base::task::spawn_small("bypass unregister", move || {
         let answers = bus.calls(&[("UMI/disconnect", &disconnect), ("UMI/unregister", &unregister)]);
         log_answers(&["UMI/disconnect", "UMI/unregister"], &answers);
+        if ott_off {
+            let ott = ott_calls(false);
+            let refs: Vec<(&str, &str)> = ott.iter().map(|(m, p)| (*m, p.as_str())).collect();
+            log(&format!("bypass: EXPERIMENT setDolbyOTTMode off: {:?}", bus.calls(&refs)));
+        }
     });
     if !spawned {
         log("bypass: no worker for UMI/disconnect and UMI/unregister");
@@ -232,7 +238,14 @@ fn umi_pipeline(pipeline_id: &str) -> String {
 /// what `tv/setQualityAttribute` reports for PCM (default `pcm`). Release builds: the defaults.
 #[cfg_attr(not(feature = "devtriggers"), allow(unused_mut))]
 fn lpcm_mode() -> (u32, String) {
-    let (mut props, mut codec) = (1u32, "pcm".to_string());
+    lpcm_mode_full().0
+}
+
+/// [`lpcm_mode`] plus `ott=1`: call audiod's `setDolbyOTTMode` (LG's Netflix path; firmware
+/// `TVManager::_setDolbyOTTMode`) on before the stream connects and off when it stops.
+#[cfg_attr(not(feature = "devtriggers"), allow(unused_mut))]
+fn lpcm_mode_full() -> ((u32, String), bool) {
+    let (mut props, mut codec, mut ott) = (1u32, "pcm".to_string(), false);
     #[cfg(feature = "devtriggers")]
     if let Some(text) = nj_base::devtrig::read("lpcm-mode") {
         for word in text.split_whitespace() {
@@ -243,11 +256,18 @@ fn lpcm_mode() -> (u32, String) {
                 Some(("sink", "none")) => props = 0,
                 Some(("sink", "multich-toggle")) => props = 2 | 4,
                 Some(("codec", c)) if !c.is_empty() => codec = c.to_string(),
+                Some(("ott", "1")) => ott = true,
                 _ => {}
             }
         }
     }
-    (props, codec)
+    ((props, codec), ott)
+}
+
+/// The OTT-mode calls for `on`: under both names the method may be registered as.
+fn ott_calls(on: bool) -> [(&'static str, String); 2] {
+    let payload = format!(r#"{{"ottmode":{on},"atmoslocking":false,"callerId":"{}"}}"#, nj_base::paths::app_id());
+    [("tv/setDolbyOTTMode", payload.clone()), ("setDolbyOTTMode", payload)]
 }
 
 /// The three calls LG's player makes when its pipeline's sound starts, for [`Stream`]: register the
@@ -297,6 +317,12 @@ pub extern "C" fn nj_bypass_connect() {
                 return;
             }
         };
+        if stream.pcm && lpcm_mode_full().1 {
+            let ott = ott_calls(true);
+            let refs: Vec<(&str, &str)> = ott.iter().map(|(m, p)| (*m, p.as_str())).collect();
+            let answers = bus.calls(&refs);
+            log(&format!("bypass: EXPERIMENT setDolbyOTTMode on: {answers:?}"));
+        }
         let calls = connect_calls(&stream);
         let refs: Vec<(&str, &str)> = calls.iter().map(|(m, p)| (*m, p.as_str())).collect();
         let answers = bus.calls(&refs);
