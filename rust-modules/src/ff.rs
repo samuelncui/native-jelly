@@ -1711,7 +1711,7 @@ pub(crate) fn boot() {
         // decoder is checked when a track is opened (`ff_audio_convert.rs`).
         let converter = !bad && !avcodec_find_encoder_by_name(b"ac3\0".as_ptr() as *const c_char).is_null();
         nj_platform::devcaps::set_audio_converter(converter);
-        crate::player::log(&format!("ff: audio converter (lossless -> AC3) {}", if converter { "on" } else { "off" }));
+        crate::player::log(&format!("ff: audio converter (decoders, and an AC-3 encoder) {}", if converter { "on" } else { "off" }));
     }
     // Phase A dev trigger: /tmp/nativejelly-ffprobe holds a media URL to open + dump streams,
     // confirming the FFmpeg-3.3 struct offsets against known media before we build on them.

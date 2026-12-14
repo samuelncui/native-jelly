@@ -44,7 +44,7 @@ use super::{log, sink};
 struct Stream {
     truehd: bool,
     atmos: bool,
-    /// LPCM as multichannel PCM ([`arm_pcm`]), not a bitstream on the carrier.
+    /// Multichannel PCM ([`arm_pcm`]), not a bitstream on the carrier.
     pcm: bool,
     pipeline_id: String,
 }
@@ -85,11 +85,12 @@ pub(crate) fn arm(truehd: bool, atmos: bool) {
     ));
 }
 
-/// The playback being started plays an LPCM track through the bypass as multichannel PCM: the
-/// converter decodes it to interleaved 32-bit samples at the source's rate and channels
-/// (`ff::audio_convert::PCM_OUT`) instead of encoding AC-3, and the pipeline takes them as raw PCM,
-/// as Kodi's xbmc/xbmc#30556 does. Measured behind the `lpcm-bypass` debug trigger first.
-pub(crate) fn arm_pcm() {
+/// The playback being started plays its track (`what`: LPCM, or TrueHD the app decodes) through the
+/// bypass as multichannel PCM: the converter decodes it to interleaved 32-bit samples at the
+/// source's rate and channels (`ff::audio_convert::PCM_OUT`) instead of encoding AC-3, and the
+/// pipeline takes them as raw PCM, as Kodi's xbmc/xbmc#30556 does. Measured behind the
+/// `lpcm-bypass` and `truehd-pcm` debug triggers first.
+pub(crate) fn arm_pcm(what: &str) {
     crate::ff::audio_convert::PCM_OUT.store(true, Ordering::Release);
     crate::ff::audio_convert::PCM_RATE.store(0, Ordering::Release);
     crate::ff::audio_convert::PCM_CHANNELS.store(0, Ordering::Release);
@@ -99,7 +100,7 @@ pub(crate) fn arm_pcm() {
     ATTACHED.store(false, Ordering::Release);
     *STREAM.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(Stream { truehd: false, atmos: false, pcm: true, pipeline_id: own_pipeline_id() });
-    log("bypass: armed for LPCM as multichannel PCM (the source's rate and channels, Load without audio)");
+    log(&format!("bypass: armed for {what} as multichannel PCM (the source's rate and channels, Load without audio)"));
 }
 
 /// Is the playback's sound going through the bypass?

@@ -1725,8 +1725,12 @@ fn start_bufferfeed_inner(
             // LPCM as multichannel PCM through the same audiosink (the `lpcm-bypass` debug trigger):
             // the converter decodes it to PCM for the bypass instead of encoding AC-3.
             let pcm_bypass = converted && nj_platform::devcaps::audio_codec_id(&codec).starts_with("pcm") && caps.lpcm_bypass;
+            // TrueHD decoded to multichannel PCM the same way (the `truehd-pcm` debug trigger); the
+            // bitstream bypass wins when both are asked for.
+            let pcm_bypass = pcm_bypass || (is_truehd && !thd_bypass && caps.truehd_pcm_bypass);
             crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
             let truehd = thd_source
+                && !pcm_bypass
                 && crate::player::es_carrier::available()
                 && crate::player::es_carrier::hbr_available()
                 && receiver_ready(caps.truehd_passthrough, "TrueHD")
@@ -1750,7 +1754,7 @@ fn start_bufferfeed_inner(
             }
             let bypass = thd_bypass || dts_bypass || pcm_bypass;
             if pcm_bypass {
-                crate::player::bypass::arm_pcm();
+                crate::player::bypass::arm_pcm(if is_truehd { "TrueHD (decoded)" } else { "LPCM" });
             } else if bypass {
                 crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps));
             }

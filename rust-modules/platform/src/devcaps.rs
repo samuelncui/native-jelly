@@ -151,6 +151,15 @@ pub fn set_lpcm_bypass(on: bool) {
     LPCM_BYPASS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// TrueHD decoded by the app and sent through the same audiosink as multichannel PCM (a debug
+/// trigger while it is measured).
+static TRUEHD_PCM_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record whether TrueHD goes through the audio bypass as decoded PCM.
+pub fn set_truehd_pcm_bypass(on: bool) {
+    TRUEHD_PCM_BYPASS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The DTS and TrueHD no-root pass-through choices as last recorded.
 pub fn bypass_choice() -> (bool, bool) {
     (DTS_BYPASS.load(std::sync::atomic::Ordering::Relaxed), TRUEHD_BYPASS.load(std::sync::atomic::Ordering::Relaxed))
@@ -300,6 +309,8 @@ pub struct Caps {
     pub truehd_bypass: bool,
     /// LPCM goes to the audio bypass as multichannel PCM ([`set_lpcm_bypass`]).
     pub lpcm_bypass: bool,
+    /// TrueHD goes to the audio bypass decoded, as multichannel PCM ([`set_truehd_pcm_bypass`]).
+    pub truehd_pcm_bypass: bool,
 }
 
 /// The value [`caps`] answers before [`probe`] has run: [`Caps::assumed`].
@@ -335,6 +346,7 @@ impl Caps {
             dts_bypass: false,
             truehd_bypass: false,
             lpcm_bypass: false,
+            truehd_pcm_bypass: false,
         }
     }
 
@@ -686,6 +698,7 @@ fn parse(s: &str) -> Option<Caps> {
         dts_bypass: false,
         truehd_bypass: false,
         lpcm_bypass: false,
+        truehd_pcm_bypass: false,
     })
 }
 
@@ -910,6 +923,7 @@ pub fn effective_caps(rows: &[Refusal]) -> std::sync::Arc<Caps> {
     next.dts_bypass = dts_bypass;
     next.truehd_bypass = truehd_bypass;
     next.lpcm_bypass = LPCM_BYPASS.load(std::sync::atomic::Ordering::Relaxed);
+    next.truehd_pcm_bypass = TRUEHD_PCM_BYPASS.load(std::sync::atomic::Ordering::Relaxed);
     std::sync::Arc::new(next)
 }
 
