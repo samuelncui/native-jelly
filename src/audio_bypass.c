@@ -445,10 +445,10 @@ static struct {
     unsigned rate, channels;
 } F = {0, RATE, CHANNELS};
 
-/* Bytes queued in appsrc: half a second of either format. The player starts Starfish's clock after
- * a seek only once 300 ms of audio was taken (PRIME_AUDIO_NS in player/engine.rs), so a shorter
- * queue never lets it start: Kodi's quarter second of 32-bit PCM left an LPCM bypass on an LG G6
- * paused for good after every seek (2026-12-14). */
+/* Bytes queued in appsrc: half a second of either format, as the bitstream carrier always queued
+ * (Kodi's quarter second of 32-bit PCM was the measured LPCM default before; both play). Starfish's
+ * clock after a seek does not wait on this audio: its Load has none (prime_decoder_ready in
+ * player/engine.rs). */
 #define LIMIT (F.rate * F.channels * (F.pcm ? 4u : 2u) / 2u)
 
 void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
