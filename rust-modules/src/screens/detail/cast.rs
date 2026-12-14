@@ -269,7 +269,11 @@ mod tests {
                 let view = role_view(caption, &measure);
                 assert!(!view.truncates(frame.w), "combined {preference:?} job must remain complete");
                 assert!(view.measure_h(frame.w) <= frame.h);
-                assert!(view.measure_h(frame.w) > ROLE_LEADING, "exercise the old one-line truncation");
+                // The premise only holds where the combined job is longer than one line; the
+                // Chinese one ("导演、编剧") fits a single line, which the asserts above still grade.
+                if preference != nj_platform::i18n::Preference::ZhHans {
+                    assert!(view.measure_h(frame.w) > ROLE_LEADING, "exercise the old one-line truncation");
+                }
             }
         }
     }

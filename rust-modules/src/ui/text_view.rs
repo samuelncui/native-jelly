@@ -687,7 +687,7 @@ impl<'a> TextView<'a> {
 /// The basic line-start/line-end prohibitions hold at those boundaries: closing punctuation
 /// (`，。、：！？）」》…` and friends) never starts a line and opening punctuation never ends one,
 /// so such a mark stays glued to its neighbour. Korean breaks at spaces, so Hangul is not split.
-fn break_atoms(text: &str) -> (Vec<&str>, Vec<bool>) {
+pub(crate) fn break_atoms(text: &str) -> (Vec<&str>, Vec<bool>) {
     fn cjk(c: char) -> bool {
         matches!(c as u32,
             0x2E80..=0x2FDF   // CJK radicals, Kangxi radicals
