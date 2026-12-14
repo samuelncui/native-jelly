@@ -215,6 +215,13 @@ something.
   `acb_send_atmos` in `src/starfish.c`. `AcbAPI_setMediaVideoData`/`setState`/
   `setDisplayWindow` take a `long *taskId` out-param as their last arg — the 3-arg ABI is required
   (2-arg calls corrupt memory / segfault).
+- **The audio bypass replaces Starfish's audio for a DTS or TrueHD title to a receiver on webOS
+  25/26** (`bypass.rs`, `src/audio_bypass.c`): the Load declares `needAudio:false`, and each audio-lane
+  AU, a packed 8-channel carrier chunk from `es_carrier`, goes to the app's own `appsrc ! audiosink`
+  pipeline instead of `Feed`, timed by Starfish's clock, base time and video-sink segment. The
+  executable exports `gst_pipeline_new` (to find the Load's pipeline) and `module_appsrc_push_event`
+  for it. The route, the registration with the audio service and its limits:
+  `docs/playback-settings.md`.
 - **The Load payload's codecs must come from the `/decision` OUTPUT, not the source file.** A
   transcode changes the codec/rate; building the Starfish Load config from the *source* metadata gives
   the decoder the wrong description → **silent audio / glitches**. Read the output codecs from the

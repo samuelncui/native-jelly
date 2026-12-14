@@ -42,16 +42,43 @@ noise. The output is read again when each DTS or TrueHD playback starts, and an 
 not answer within about a second counts as unknown, so a switch from the receiver to the speakers
 since the last playback never plays the bursts.
 
-Three routes, chosen per title, best first:
+Four routes, chosen per title, best first:
 
 | Route | Carries | Needs |
 |---|---|---|
+| Audio bypass | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | webOS 25/26: LG's audiosink with its pass-through mode, no root |
 | DD+ carrier, HBR | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | webOS 6, and `/dev/earc_route` from the HBR install (this page's row, or the companion app) on a rooted TV |
 | DD+ carrier, 192 kHz | DTS-HD MA up to ~6 Mb/s per frame (larger frames send their core) | webOS 6, and a receiver LG passes Dolby Digital Plus through to |
 | PCM core | the DTS 5.1 core | any receiver on ARC/eARC or optical |
 
-Without HBR, or with *Dolby TrueHD to receiver* off, TrueHD keeps the on-TV AC-3 conversion
-(`ff_audio_convert.rs`).
+Without the bypass or HBR, or with *Dolby TrueHD to receiver* off, TrueHD keeps the on-TV AC-3
+conversion (`ff_audio_convert.rs`). The *DTS to receiver* and *Dolby TrueHD to receiver* settings
+can be forced on for one boot of a debug build with `/tmp/nativejelly-passthrough=dts,truehd`
+(not saved), so a pipeline case reaches these routes without the Settings page.
+
+**The audio bypass** (`player/bypass.rs`, `src/audio_bypass.c`), after Kodi's webOS passthrough
+([xbmc/xbmc#30556](https://github.com/xbmc/xbmc/pull/30556)). The title's Load declares no audio
+(`needAudio:false`), so Starfish plays the picture alone, and the app plays the sound through LG's
+`audiosink` in a GStreamer pipeline of its own, in the same process as Starfish's: `appsrc !
+audiosink mixer=true index=4 lipsync=true pcm-multi-ch=true` with IEC 61937 caps at 8 channels x
+192 kHz (`codec-str=mat`). The demuxer packs the track as for the DD+ carrier (TrueHD as MAT, DTS-HD
+as type IV, both on the 8-channel carrier) and queues each 32 ms chunk as an audio-lane AU, which the
+pump hands to the bypass instead of Starfish's `Feed`. The executable exports `gst_pipeline_new`, so
+libpf's call binds there and the newest pipeline libpf made is the Load's: the bypass runs on that
+pipeline's clock and base time, and times each buffer by its feed timestamp in the running time of
+the segment on Starfish's video sink, so priming, pacing, pause and seek move sound and picture
+together. When the first buffer reaches the sink, the bypass sets the sink's new sample-rate
+converter to the carrier's format (`PCMCVT_SET_ALLFMT` through `/dev/lg/audio_uimc`) and registers
+the stream with the audio service as LG's own player does (`UMI/register`,
+`tv/setQualityAttribute` with codec `truehd` or `pcm`, `UMI/connect`, all in the
+`default.permission` group); buffers are silenced until the eARC output stops mixing, and the stream
+is disconnected and unregistered at the end. The executable also exports `module_appsrc_push_event`,
+LG's audiosink format event, and rewrites it while a bypass runs as Kodi does. Unlike Kodi, the app
+writes no ALSA control: the eARC output type (`Sndout EARC Outputtype`) is only read. It is chosen
+when the sink has its pass-through properties (`pcm-bypass`, `pcm-multi-ch`) and the eARC output
+type, the converter device and `/proc/aaudio/instances` can be read. A bypass that has not played by
+the 75th picture is switched off for the app run and the title reloads at the same position on the
+next route. Tested on an LG G6 (webOS 26, release 11.2.0) with an LG soundbar on eARC.
 
 **dts_restore_plus on newer TVs (issue #50, unverified).** On the webOS 25/26 sets it targets,
 [dts_restore_plus](https://github.com/josippapez/dts_restore_plus) adds its own DTS decoder to LG's
