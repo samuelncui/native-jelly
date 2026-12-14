@@ -43,6 +43,7 @@ pub mod toast;
 pub mod volume;
 pub mod sound_output;
 pub mod hbr; // root commands through Homebrew Channel's exec service, for HBR audio support
+pub mod audio_service; // the audio service's UMI and quality calls, for the audio bypass
 
 const OS_INFO: &str = "/var/run/nyx/os_info.json";
 

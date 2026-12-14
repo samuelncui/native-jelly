@@ -895,6 +895,12 @@ SMP_INTERPOSER_LDFLAG = -Wl,--export-dynamic-symbol=$(SMP_CALLBACK_HOOK)
 # src/es_swap.c exports ioctl so libkadaptor's ES-renderer writes reach
 # rust-modules/src/player/es_carrier.rs (lossless audio to a receiver).
 SMP_INTERPOSER_LDFLAG += -Wl,--export-dynamic-symbol=ioctl
+# src/audio_bypass.c exports gst_pipeline_new (libpf's call binds here, so the newest pipeline libpf
+# made is Starfish's, whose clock and video segment time the audio bypass) and
+# module_appsrc_push_event (LG's audiosink format event, rewritten while a bypass is attached), for
+# rust-modules/src/player/bypass.rs. Both forward to the library's own definition.
+SMP_INTERPOSER_LDFLAG += -Wl,--export-dynamic-symbol=gst_pipeline_new
+SMP_INTERPOSER_LDFLAG += -Wl,--export-dynamic-symbol=module_appsrc_push_event
 # src/access.c defines libc's access so the 2020 Realtek GPU driver's per-GL-call probes of four
 # /tmp debug-switch files are answered without a syscall (~8.5 us each, 7-8 ms a frame on webOS 5
 # k6lp). The export is what lets libmali's PLT slot bind to it; ci/check-elf.sh asserts it and
@@ -912,7 +918,8 @@ ACCESS_INTERPOSER_LDFLAG = -Wl,--export-dynamic-symbol=access
 # constructors are roots by construction, the Starfish interposer is a root because
 # --export-dynamic-symbol exports it, and everything else the app needs is reached by a relocation
 # (the ffmpeg/curl/ACB/Starfish entry points are dlsym'd out of OTHER libraries, never out of this
-# executable, whose .dynsym defines only _init, _fini and the ioctl, access and Starfish interposers). Nothing here uses
+# executable, whose .dynsym defines only _init, _fini and the ioctl, access, audio bypass and Starfish
+# interposers). Nothing here uses
 # `#[used]`/`link_section`/`__attribute__((constructor))`. If a future feature needs a symbol that
 # only `dlsym(RTLD_DEFAULT, ...)` reaches inside this binary, it must be exported or KEEP()ed
 # explicitly. `ci/check-elf.sh` only asserts that the Starfish interposer is exported (and that

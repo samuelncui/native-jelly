@@ -1090,10 +1090,13 @@ fn with_opus_info(p: &str, channels: i64) -> Option<String> {
 
 /// The pipeline reads the true dimensions from the SPS (Phase 0 HEVC probe), so mw/mh are only
 /// the sink envelope.
+/// `audio` empty declares no audio (`needAudio:false`): the audio bypass plays the sound itself
+/// (`player::bypass`), and the rest of the payload stays the A/V one.
 fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str, env: SinkEnvelope) -> String {
+    let declared = if audio.is_empty() { String::new() } else { format!(r#","audio":"{audio}""#) };
     let mut p = PAYLOAD_AV
         .replace(r#""video":"H264""#, &format!(r#""video":"{video}""#))
-        .replace(r#""audio":"AC3""#, &format!(r#""audio":"{audio}""#))
+        .replace(r#","audio":"AC3""#, &declared)
         .replace(r#""maxWidth":1920"#, &format!(r#""maxWidth":{}"#, env.w))
         .replace(r#""maxHeight":1080"#, &format!(r#""maxHeight":{}"#, env.h))
         .replace(
@@ -1128,6 +1131,9 @@ fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str
             "esInfo: videoFps {num}/{den} + adaptiveResolution (src {:.3})",
             crate::route::stream_fps(ps)
         ));
+    }
+    if audio.is_empty() {
+        p = p.replace(r#""needAudio":true"#, r#""needAudio":false"#);
     }
     let p = with_dolby_hdr_info(&p, video, crate::route::stream_dv_presentation(ps));
     with_iec_pcm_info(&with_immersive(&p, audio, crate::route::stream_immersive(ps)), audio)
@@ -1708,12 +1714,17 @@ fn start_bufferfeed_inner(
                 SHARED.demux_failed.store(true, Ordering::Release);
                 return Err(crate::route::RouteStartResult::StartFailed);
             };
-            // Lossless audio: TrueHD as MAT bursts on the HBR carrier instead of the AC-3 converter; only
-            // when the earc_route lease is granted (MAT needs the 8-channel link).
+            // Lossless audio, best route first: the app's own audiosink (`player::bypass`, webOS 25/26),
+            // else TrueHD as MAT bursts on the HBR carrier instead of the AC-3 converter, only when
+            // the earc_route lease is granted (MAT needs the 8-channel link).
             let caps = crate::route::attempt_caps(ps);
-            let truehd = converted
+            let thd_source = converted
                 && nj_platform::devcaps::audio_codec_id(&codec).as_ref() == "truehd"
-                && caps.truehd_passthrough
+                && caps.truehd_passthrough;
+            let bypass_ok = (thd_source || ac == "DTS") && crate::player::bypass::available(pa.mt());
+            let thd_bypass = thd_source && bypass_ok && receiver_ready(caps.truehd_passthrough, "TrueHD");
+            let truehd = thd_source
+                && !thd_bypass
                 && crate::player::es_carrier::available()
                 && crate::player::es_carrier::hbr_available()
                 && receiver_ready(caps.truehd_passthrough, "TrueHD")
@@ -1722,21 +1733,27 @@ fn start_bufferfeed_inner(
                 crate::player::es_carrier::set_truehd();
                 log("start_bufferfeed: TrueHD as MAT bursts over the DD+ pass-through carrier (HBR)");
             }
-            let converted = converted && !truehd;
+            let converted = converted && !truehd && !thd_bypass;
             if converted {
                 log(&format!("start_bufferfeed: {codec} audio is converted to AC3 on the television"));
             }
-            dts_iec = ac == "DTS" && receiver_ready(caps.dts_passthrough, "DTS");
+            dts_iec = ac == "DTS" && !thd_bypass && receiver_ready(caps.dts_passthrough, "DTS");
+            let dts_bypass = dts_iec && bypass_ok;
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
             // `pump` falls back to the core if LG's DD+ route turns out not to be in pass-through.
-            let carrier = dts_iec && crate::player::es_carrier::available();
+            let carrier = dts_iec && !dts_bypass && crate::player::es_carrier::available();
             let hbr = if truehd { true } else { crate::player::es_carrier::set_on(carrier) };
             if carrier {
                 log(&format!("start_bufferfeed: DTS-HD over the DD+ pass-through carrier ({})", if hbr { "HBR" } else { "192 kHz" }));
             }
-            let ac = if carrier || truehd { "AC3 PLUS" } else if dts_iec { "PCM" } else { ac };
-            SHARED.dg_load_a.store(diagnostic, Ordering::Relaxed);
-            audio_declared = ac;
+            let bypass = thd_bypass || dts_bypass;
+            if bypass {
+                crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_immersive(ps));
+            }
+            let ac = if bypass { "" } else if carrier || truehd { "AC3 PLUS" } else if dts_iec { "PCM" } else { ac };
+            // `needAudio:false` under the bypass, which the read-out names as such (code 0).
+            SHARED.dg_load_a.store(if bypass { 0 } else { diagnostic }, Ordering::Relaxed);
+            audio_declared = if bypass { "none (audio bypass)" } else { ac };
             // The sink envelope — `adaptiveStreaming`'s maxWidth/maxHeight/maxFrameRate — used
             // to be the panel max (4K60) for every codec and every source, on the reasoning that
             // the pipeline reads the true dims from the SPS and the block is "just a ceiling".
@@ -2320,6 +2337,8 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
     // Lossless audio: release the earc_route lease and stop swapping as soon as playback ends, so the
     // HBR hooks never outlive the title (a reload re-arms them in start_bufferfeed).
     crate::player::es_carrier::set_on(false);
+    // The audio bypass holds Starfish's pipeline and its own: both go before the object does.
+    crate::player::bypass::stop(pa.mt());
     // A start still queued behind the previous object's `Unload` is the playback this stop ends.
     // Always sent: the machine owns whether anything is queued (a no-op otherwise), and no copy of
     // that fact in the session can go stale across a landing that replaced the session.
@@ -3614,7 +3633,13 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine) {
         if slice.spent(fed, starved) {
             break;
         }
-        let r = nj_base::diag::spans::span("sfa", || unsafe { sink().feed(mt, data, len as u32, fp, es) });
+        let r = if super::bypass::on() {
+            // SAFETY: `data`/`len` are the popped AU's, alive while it is pending.
+            let au = unsafe { std::slice::from_raw_parts(data, len.max(0) as usize) };
+            super::bypass::push(mt, au, fp) as c_char
+        } else {
+            nj_base::diag::spans::span("sfa", || unsafe { sink().feed(mt, data, len as u32, fp, es) })
+        };
         // Accepted only — see the video lane's note.
         if (r as u8) == b'O' && fp > eng.max_fed_audio_pts {
             eng.max_fed_audio_pts = fp;

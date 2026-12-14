@@ -1040,6 +1040,27 @@ impl VideoSink for HostSink {
     unsafe fn plane_resume(&self, _: &MainThread) {
         acb_resume()
     }
+    // The simulator has no LG audiosink: the bypass is never available here.
+    unsafe fn audio_bypass_supported(&self, _: &MainThread) -> bool {
+        false
+    }
+    fn audio_bypass_pipelines(&self) -> u32 {
+        0
+    }
+    unsafe fn audio_bypass_attach(&self, _: &MainThread) -> c_int {
+        0
+    }
+    unsafe fn audio_bypass_push(&self, _: &MainThread, _p: *const u8, _size: c_uint, _pts: i64) -> c_char {
+        b'E' as c_char
+    }
+    unsafe fn audio_bypass_tick(&self, _: &MainThread) {}
+    unsafe fn audio_bypass_played(&self, _: &MainThread) -> bool {
+        false
+    }
+    unsafe fn audio_bypass_flush(&self, _: &MainThread) {}
+    unsafe fn audio_bypass_close(&self, _: &MainThread) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

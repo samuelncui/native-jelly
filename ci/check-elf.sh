@@ -76,6 +76,20 @@ awk '$4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" { ok=1 } END { exit !ok }
   || fail "ioctl hook is not a GLOBAL/DEFAULT .dynsym function"
 ok "ioctl hook exported GLOBAL/DEFAULT"
 
+echo "== audio bypass hooks =="
+# src/audio_bypass.c defines gst_pipeline_new (libpf's call binds here, which is how the audio
+# bypass finds Starfish's pipeline) and module_appsrc_push_event (LG's audiosink format event).
+# Same rule as ioctl: only exported definitions preempt the libraries' PLT slots (Makefile:
+# SMP_INTERPOSER_LDFLAG), or the bypass never finds a pipeline to run on.
+for sym in gst_pipeline_new module_appsrc_push_event; do
+  ROWS=$(awk -v s="$sym" '$NF == s && $7 != "UND" { print }' <<<"$DYN_SYMS")
+  [ "$(wc -l <<<"$ROWS" | tr -d ' ')" -eq 1 ] && [ -n "$ROWS" ] \
+    || fail "$sym hook is not defined exactly once in .dynsym"
+  awk '$4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" { ok=1 } END { exit !ok }' <<<"$ROWS" \
+    || fail "$sym hook is not a GLOBAL/DEFAULT .dynsym function"
+done
+ok "audio bypass hooks exported GLOBAL/DEFAULT"
+
 echo "== libc access interposer =="
 # src/access.c answers the 2020 Realtek GPU driver's per-GL-call probes of four /tmp debug files
 # without a syscall. Same rule as ioctl: only an exported definition preempts libmali's PLT slot

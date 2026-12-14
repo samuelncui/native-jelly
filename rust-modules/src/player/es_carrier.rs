@@ -30,12 +30,18 @@ const BURST: usize = 8192;
 /// (`vendor/earc_route`), whose hooks widen LG's eARC link to 8 channels while this process holds
 /// its lease.
 const HBR: usize = 4;
+/// One carrier frame (32 ms) at the 8-channel 192 kHz rate: what the audio bypass plays per AU.
+pub(crate) const BYPASS_CHUNK: usize = CHUNK * HBR;
 /// A silent 48 kHz stereo E-AC-3 frame (1536 samples, 96 kb/s), made with
 /// `ffmpeg -f lavfi -i anullsrc=r=48000:cl=stereo -c:a eac3 -b:a 96k -f eac3`; every frame of
 /// that encode is identical, so one frame repeats for the whole title.
 pub(crate) static SILENT_EAC3: &[u8] = include_bytes!("silent-eac3.bin");
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// The packed chunks go to the app's own audio sink ([`super::bypass`]) instead of LG's ES writes:
+/// the demuxer takes each chunk as it is packed ([`take_chunk`]) and queues it as the carrier
+/// frame's AU, and the ioctl hook stays unarmed.
+static BYPASS: AtomicBool = AtomicBool::new(false);
 /// What `src/es_swap.c` reads before it touches an ioctl argument at all: non-zero only while
 /// [`ON`], so with the carrier off the exported `ioctl` is a plain forward of every call.
 #[no_mangle]
@@ -113,7 +119,7 @@ const SILENT_ROUTE_FRAMES: i32 = 75;
 /// plays our silent E-AC-3 itself (TV speakers, or a receiver without DD+ on its eARC/ARC), so the
 /// caller reloads at the same position and the carrier stays off for this app run.
 pub(crate) fn silent_route(frames: i32) -> bool {
-    if !ON.load(Ordering::Acquire) || frames < SILENT_ROUTE_FRAMES {
+    if !ON.load(Ordering::Acquire) || BYPASS.load(Ordering::Acquire) || frames < SILENT_ROUTE_FRAMES {
         return false;
     }
     let writes = SWAPPED.load(Ordering::Relaxed) + MISSED.load(Ordering::Relaxed) + RETRIED.load(Ordering::Relaxed);
@@ -168,9 +174,61 @@ pub(crate) fn set_on(on: bool) -> bool {
     }
     WIDE.store(wide, Ordering::Release);
     TRUEHD.store(false, Ordering::Release);
+    BYPASS.store(false, Ordering::Release);
     ON.store(on, Ordering::Release);
     nj_es_armed.store(i32::from(on), Ordering::Release);
     wide
+}
+
+/// Pack for the audio bypass ([`super::bypass`]): always the 8-channel 192 kHz carrier (its sink
+/// runs the link at that rate without any lease), TrueHD as MAT when `truehd`, DTS-HD as type IV
+/// otherwise; the ioctl hook stays unarmed, since LG makes no ES write for a title without audio.
+/// [`set_on`]`(false)` ends it.
+pub(crate) fn set_bypass(truehd: bool) {
+    set_on(false);
+    WIDE.store(true, Ordering::Release);
+    TRUEHD.store(truehd, Ordering::Release);
+    BYPASS.store(true, Ordering::Release);
+    ON.store(true, Ordering::Release);
+}
+
+/// Is the playback being started packing for the audio bypass?
+pub(crate) fn bypass() -> bool {
+    ON.load(Ordering::Acquire) && BYPASS.load(Ordering::Acquire)
+}
+
+/// The oldest packed chunk, as the AU the demuxer queues for it in bypass mode: its non-zero
+/// segments, each as offset (u32 LE), length (u32 LE) and bytes. [`expand`] rebuilds the chunk.
+/// Called right after the packer answered, on the demux thread that packs, so each chunk leaves
+/// with the timestamp it was packed for.
+pub(crate) fn take_chunk() -> Option<Vec<u8>> {
+    let chunk = QUEUE.lock().ok()?.pop_front()?;
+    let mut au = Vec::with_capacity(chunk.iter().map(|(_, b)| 8 + b.len()).sum());
+    for (at, part) in &chunk {
+        au.extend_from_slice(&at.to_le_bytes());
+        au.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        au.extend_from_slice(part);
+    }
+    Some(au)
+}
+
+/// Rebuild a [`take_chunk`] AU into `out`: one 8-channel 192 kHz carrier chunk (32 ms), zeros
+/// where no burst is. `false` for an AU that is not one (a segment past the chunk or cut short).
+pub(crate) fn expand(au: &[u8], out: &mut Vec<u8>) -> bool {
+    out.clear();
+    out.resize(BYPASS_CHUNK, 0);
+    let mut rest = au;
+    while !rest.is_empty() {
+        let Some((head, tail)) = rest.split_first_chunk::<8>() else { return false };
+        let at = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        if len > tail.len() || at + len > out.len() {
+            return false;
+        }
+        out[at..at + len].copy_from_slice(&tail[..len]);
+        rest = &tail[len..];
+    }
+    true
 }
 
 /// This playback's carrier carries TrueHD (only ever with HBR on).
@@ -637,6 +695,37 @@ mod tests {
         assert_eq!(super::SWAPPED.load(std::sync::atomic::Ordering::Relaxed), 1);
         drop(cur);
         super::set_on(false);
+    }
+
+    #[test]
+    fn the_bypass_takes_each_packed_chunk_whole_at_the_hbr_carrier() {
+        let _g = globals();
+        super::set_bypass(false);
+        assert!(super::bypass() && super::on() && !super::truehd_on());
+        assert_eq!(super::nj_es_armed.load(std::sync::atomic::Ordering::Acquire), 0, "LG makes no ES write to swap");
+        let mut p = super::Packer::default();
+        let frame = vec![7u8; 300];
+        for t in 0..2 {
+            assert_eq!(p.frame(&frame, 0, t * 10_666_667).unwrap(), None);
+        }
+        assert_eq!(p.frame(&frame, 0, 2 * 10_666_667).unwrap(), Some(0));
+        let au = super::take_chunk().expect("the chunk the packer just pushed");
+        assert!(au.len() < 3 * (8 + 20 + 300 + 1), "segments only, no zero padding: {}", au.len());
+        assert!(super::take_chunk().is_none(), "one chunk per carrier frame");
+        let mut out = Vec::new();
+        assert!(super::expand(&au, &mut out));
+        assert_eq!(out.len(), super::BYPASS_CHUNK);
+        let period = super::BURST * super::HBR;
+        for i in 0..3 {
+            let b = &out[i * period..(i + 1) * period];
+            assert_eq!(b[..6], [0xf8, 0x72, 0x4e, 0x1f, 0x04, 0x11], "type IV, subtype 4 (HBR)");
+            assert_eq!(b[20..320], frame[..]);
+            assert!(b[320..].iter().all(|x| *x == 0));
+        }
+        assert!(!super::silent_route(1000), "no ES write is expected, so none is missed");
+        assert!(!super::expand(&au[..au.len() - 1], &mut out), "a cut segment is refused");
+        super::set_on(false);
+        assert!(!super::bypass());
     }
 
     #[test]

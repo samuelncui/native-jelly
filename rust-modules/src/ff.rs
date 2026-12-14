@@ -9633,8 +9633,14 @@ pub(crate) fn demux(
                 // DTS-HD frames for player::es_carrier's ES-renderer swap.
                 let es_carrier = dts_iec && crate::player::es_carrier::on();
                 let mut carrier = crate::player::es_carrier::Packer::default();
+                // The audio bypass (`player::bypass`) plays the packed chunks itself: each carrier
+                // frame's AU is its own chunk, taken as it is packed, instead of a silent E-AC-3 frame.
+                let carrier_bypass = (es_carrier || thd_carrier) && crate::player::es_carrier::bypass();
                 if es_carrier {
-                    crate::player::log("ff: DTS-HD frames as IEC 61937 type IV bursts, 3 per silent E-AC-3 carrier frame");
+                    crate::player::log("ff: DTS-HD frames as IEC 61937 type IV bursts, 3 per carrier frame");
+                }
+                if carrier_bypass {
+                    crate::player::log("ff: each carrier frame's AU carries its packed chunk (audio bypass)");
                 }
                 if dts_audio {
                     crate::player::log("ff: DTS core extraction on (DTS-HD extensions discarded)");
@@ -10188,7 +10194,17 @@ pub(crate) fn demux(
                         } else {
                             Some(raw) // AUDIO lane, verbatim
                         };
+                        let carried: Vec<(i64, Vec<u8>)> = if carrier_bypass {
+                            carrier_au
+                                .iter()
+                                .chain(mat_aus.iter())
+                                .map(|(t, _)| (*t, crate::player::es_carrier::take_chunk().unwrap_or_default()))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         let aus: Vec<(i64, &[u8])> = match single {
+                            _ if carrier_bypass => carried.iter().map(|(t, b)| (*t, b.as_slice())).collect(),
                             _ if es_carrier => carrier_au.into_iter().collect(),
                             _ if thd_carrier => mat_aus,
                             Some(au) => vec![(pts, au)],

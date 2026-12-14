@@ -39,6 +39,7 @@ static PORT: nj_platform::tv::Port = nj_platform::tv::Port {
     refresh_volume: nj_platform::webos::volume::refresh,
     refresh_sound_output: nj_platform::webos::sound_output::refresh,
     root_exec: nj_platform::webos::hbr::exec,
+    audio_calls: nj_platform::webos::audio_service::calls,
     sink: SINK,
 };
 

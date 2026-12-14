@@ -1129,6 +1129,14 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
         );
         return;
     }
+    super::bypass::tick(mt, eng.stage != Stage::Loading);
+    if super::bypass::stalled(mt, SHARED.frames.load(Relaxed)) {
+        settle_reload(
+            super::engine::reload_at(ps, pa, SHARED.playpos_ns.load(Relaxed).max(0)),
+            "reload without the audio bypass",
+        );
+        return;
+    }
     // wait for the media-thread ctor
     if unsafe { super::sink().ready(mt) } == 0 {
         // Same `!eng.preview_abandon` reasoning as the loadCompleted arms below: an abandoned
@@ -1672,6 +1680,7 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
             }
         }
         drain_aq(eng);
+        super::bypass::flush(mt); // the audio bypass waits for Starfish's new segment and base time
         // in-place direct-play seek: publish the target and let the DEMUX THREAD av_seek_frame
         // between two reads (ff.rs's inner loop). Nothing here interrupts the socket: the pump
         // used to shutdown(2) it to break the read so the outer loop would reopen+seek, but our
