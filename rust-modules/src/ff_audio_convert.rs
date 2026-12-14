@@ -83,8 +83,12 @@ pub(crate) fn tv_pcm_info() -> String {
     let hz = if e.tv_rate != 0 { e.tv_rate } else if e.rate != 0 { e.rate } else { 48_000 };
     let k = f64::from(hz) / 1000.0;
     let khz = if k.fract() == 0.0 { format!("{}", k as u32) } else { format!("{k}") };
-    let mode = match channels { 1 => "mono", 2 => "stereo", _ => "multi" };
-    format!(r#"{{"format":"S{bits}LE","channelMode":"{mode}","channels":{channels},"layout":"interleaved","sampleRate":{khz},"bitsPerSample":{bits}}}"#)
+    // libpf's `setPCMinfo` (webOS 26): `channelMode` is `mono`/`stereo`, or `"<N>-channel"` read
+    // with sscanf (6 or more turns on pcm-multi-ch); `format` gives the sample width (it is passed to
+    // the caps verbatim); `bitsPerSample` takes 8 or 16 only and is not used for the caps;
+    // `sampleRate` takes 48, 44.1, 32, 24, 22.05, 16, 12 or 8 kHz, anything else falls to 44100.
+    let mode = match channels { 1 => "mono".to_string(), 2 => "stereo".to_string(), n => format!("{n}-channel") };
+    format!(r#"{{"format":"S{bits}LE","channelMode":"{mode}","layout":"interleaved","sampleRate":{khz},"bitsPerSample":16}}"#)
 }
 
 /// EXPERIMENT (`pcm_pad=1`): a layout LG's sink does not take (1, 3, 4, 5 or 7 channels) placed
