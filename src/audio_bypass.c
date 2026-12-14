@@ -21,8 +21,9 @@
  * --export-dynamic-symbol), each forwarded to the library's own:
  *  - gst_pipeline_new: libpf's call binds here, so the newest pipeline libpf made is Starfish's.
  *  - module_appsrc_push_event: LG's audiosink tells its audio module the stream format through it.
- *    While a bypass is attached, an event carrying LG's wire-order flag is rewritten as Kodi does
- *    (flag off, data rate = sample rate, 7.1 channel mode for 8 channels); otherwise untouched.
+ *    While a bypass is attached it is rewritten as Kodi does (wire-order flag off, data rate =
+ *    sample rate, 7.1 channel mode for 8 channels): always for PCM, for the bitstream only when it
+ *    carries LG's wire-order flag; otherwise untouched.
  *
  * Main thread: every nj_bypass_* entry. GStreamer's streaming thread: on_buffer, which configures
  * the sink's new sample-rate converter (/dev/lg/audio_uimc), has bypass.rs register the stream with
@@ -382,13 +383,18 @@ static void ev_resolve(void) {
  * function takes or returns (ARM EABI: arguments in r0-r3 then on the stack, ip is free at a call).
  * If the real function cannot be found it returns -1 (only a library that calls it but does not
  * define it, which no firmware record shows). */
+/* The bypass carries PCM (nj_bypass_format), so its format event is rewritten whatever it carries.
+ * PCM goes with pcm-multi-ch (LG's Netflix property), which sets no wire-order flag; without the
+ * rewrite an eARC receiver was told 48 kHz and played 96 and 44.1 kHz silent (an LG G6). */
+static volatile int ev_pcm;
+
 void *nj_appsrc_event_target(void *source, void *event, void *caller) __attribute__((used, visibility("hidden")));
 void *nj_appsrc_event_target(void *source, void *event, void *caller) {
     (void)source;
     ev_caller = caller;
     pthread_once(&ev_once, ev_resolve);
     if (ev.push && g_armed && ev.get_bool && ev.set_bool && ev.get_int && ev.set_int &&
-        ev.get_bool(event, WIRE_ORDER, 0)) {
+        (ev_pcm || ev.get_bool(event, WIRE_ORDER, 0))) {
         ev.set_bool(event, WIRE_ORDER, 0);
         ev.set_int(event, "data-rate", ev.get_int(event, "rate", 0));
         if (ev.get_int(event, "channels", 0) == 8)
@@ -438,8 +444,11 @@ int module_appsrc_push_event(void *source, void *event) {
 #define CHANNELS 8u
 
 /* What the pipeline carries (nj_bypass_format, main thread, before the push that makes it): the
- * IEC 61937 carrier at 8 x 192 kHz in 16 bit, or PCM at its own rate and channels in 32 bit, the
- * way Kodi's xbmc/xbmc#30556 sends PCM (`pcm-bypass` on the sink, no bitstream caps). */
+ * IEC 61937 carrier at 8 x 192 kHz in 16 bit, or PCM at its own rate and channels in 32 bit, as
+ * Kodi's xbmc/xbmc#30556 sends PCM but with `pcm-multi-ch` on the sink rather than its
+ * `pcm-bypass`: under WOW Orchestra (the TV's speakers and an LG soundbar together) pcm-bypass
+ * reached the soundbar 15-23 dB down with the centre nearly gone, pcm-multi-ch at the level LG's
+ * own AC-3 does; on eARC and the TV's speakers both played (an LG G6, 2026-12-14). */
 static struct {
     int pcm;
     unsigned rate, channels;
@@ -453,6 +462,7 @@ static struct {
 
 void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
     F.pcm = pcm != 0;
+    ev_pcm = F.pcm;
     F.rate = pcm ? rate : RATE;
     F.channels = pcm ? channels : CHANNELS;
 }
@@ -698,7 +708,7 @@ static int create_pipeline(void) {
         snprintf(desc, sizeof desc,
                  "appsrc name=source format=time max-bytes=%u caps=\"audio/x-raw,format=S32LE,"
                  "layout=interleaved,rate=%u,channels=%u,channel-mask=(bitmask)0x%x\" ! audiosink "
-                 "name=sink mixer=true index=%d lipsync=true pcm-bypass=true",
+                 "name=sink mixer=true index=%d lipsync=true pcm-multi-ch=true",
                  LIMIT, F.rate, F.channels, F.channels == 8 ? 0xc3fu : F.channels == 6 ? 0x3fu : 0x3u,
                  MIXER_PORT);
     else
