@@ -132,6 +132,29 @@ pub enum AudioRoute {
     ServerTranscode,
 }
 
+/// The bit rate Settings → Audio output's *E-AC-3 bitrate* row gives a 5.1 E-AC-3 conversion
+/// (`ff_audio_convert::eac3_bitrate`): 2 Mb/s in three-block frames, or 1 Mb/s in the standard
+/// six-block frames every decoder takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Eac3Rate {
+    #[default]
+    High,
+    Standard,
+}
+
+static EAC3_STANDARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The E-AC-3 rate as last recorded (restored at boot, written when it changes).
+pub fn eac3_rate() -> Eac3Rate {
+    if EAC3_STANDARD.load(std::sync::atomic::Ordering::Relaxed) { Eac3Rate::Standard } else { Eac3Rate::High }
+}
+
+/// Record the E-AC-3 rate.
+pub fn set_eac3_rate(rate: Eac3Rate) {
+    EAC3_STANDARD.store(rate == Eac3Rate::Standard, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The formats Settings → Audio output has a row for, in its order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioRow {

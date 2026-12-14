@@ -9331,6 +9331,18 @@ pub(crate) fn restore_audio_routes(session: &crate::catalog::session::Session) {
     for row in crate::catalog::session::AudioRow::ALL {
         restore_audio_route(row, session.audio_route(row));
     }
+    nj_platform::devcaps::set_eac3_rate(session.eac3_rate());
+}
+/// The *E-AC-3 bitrate* row; `devcaps` holds the copy the converter reads.
+pub(crate) fn eac3_rate() -> crate::catalog::session::Eac3Rate {
+    nj_platform::devcaps::eac3_rate()
+}
+pub(crate) fn set_eac3_rate(rate: crate::catalog::session::Eac3Rate) -> bool {
+    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_eac3_rate(rate)))
+        .is_some_and(|write| matches!(write.classify(),
+            crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
+    if saved { nj_platform::devcaps::set_eac3_rate(rate); nj_machine::idle::invalidate(); }
+    saved
 }
 pub(crate) fn set_audio_route(row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute) -> bool {
     let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_audio_route(row, route)))

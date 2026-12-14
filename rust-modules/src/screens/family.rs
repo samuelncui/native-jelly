@@ -117,6 +117,8 @@ pub(crate) enum PickerKind {
     AudioDts,
     AudioDtshd,
     AudioLpcm,
+    /// The rate every E-AC-3 conversion uses.
+    Eac3Rate,
     HbrSupport,
 }
 
@@ -136,7 +138,7 @@ impl PickerKind {
     /// The page that lists this field (its picker is pushed from there and returns there).
     pub(crate) fn parent(self) -> SettingsPage {
         match self {
-            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::EpisodeNavigation | PickerKind::AudioDolby | PickerKind::AudioTruehd | PickerKind::AudioDts | PickerKind::AudioDtshd | PickerKind::AudioLpcm | PickerKind::HbrSupport => SettingsPage::Playback,
+            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::EpisodeNavigation | PickerKind::AudioDolby | PickerKind::AudioTruehd | PickerKind::AudioDts | PickerKind::AudioDtshd | PickerKind::AudioLpcm | PickerKind::Eac3Rate | PickerKind::HbrSupport => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::DefaultAudioTrack => SettingsPage::AudioSubtitles,
         }
     }

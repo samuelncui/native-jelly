@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use crate::jf::preferences::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate, SubtitleMode};
 use crate::player::hbr_support::HbrError;
-use crate::route::{DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, InstantDpadSeeking, AudioRoute, AudioRow, EpisodeNavigation, SubtitlePosition, SubtitleSize};
+use crate::route::{DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, InstantDpadSeeking, AudioRoute, AudioRow, Eac3Rate, EpisodeNavigation, SubtitlePosition, SubtitleSize};
 use crate::ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
 use crate::ui::frame::Budget;
 use nj_machine::machine::{Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId,
@@ -52,6 +52,7 @@ impl PickerKind {
         Self::AudioDts => nj_platform::i18n::msg::settings_playback_audio_dts(),
         Self::AudioDtshd => nj_platform::i18n::msg::settings_playback_audio_dtshd(),
         Self::AudioLpcm => nj_platform::i18n::msg::settings_playback_audio_lpcm(),
+        Self::Eac3Rate => nj_platform::i18n::msg::settings_playback_eac3_rate(),
         Self::HbrSupport => nj_platform::i18n::msg::settings_playback_hbr_support(),
         Self::EpisodeNavigation => nj_platform::i18n::msg::settings_playback_episode_navigation(),
         Self::SkipInterval => nj_platform::i18n::msg::settings_playback_skip_interval(),
@@ -72,6 +73,7 @@ impl PickerKind {
         Self::AudioDts => nj_platform::i18n::msg::settings_playback_audio_dts_copy(),
         Self::AudioDtshd => nj_platform::i18n::msg::settings_playback_audio_dtshd_copy(),
         Self::AudioLpcm => nj_platform::i18n::msg::settings_playback_audio_lpcm_copy(),
+        Self::Eac3Rate => nj_platform::i18n::msg::settings_playback_eac3_rate_copy(),
         Self::HbrSupport => nj_platform::i18n::msg::settings_playback_hbr_support_copy(),
         Self::EpisodeNavigation => nj_platform::i18n::msg::settings_playback_episode_navigation_copy(),
         Self::SkipInterval => nj_platform::i18n::msg::settings_playback_skip_interval_copy(),
@@ -80,7 +82,7 @@ impl PickerKind {
     /// The field-list page this field belongs to.
     fn kind(self) -> Kind {
         match self {
-            Self::Quality | Self::DirectPlay | Self::SubtitleSize | Self::SubtitlePosition | Self::NextEpisode | Self::SkipInterval | Self::InstantDpadSeeking | Self::EpisodeNavigation | Self::AudioDolby | Self::AudioTruehd | Self::AudioDts | Self::AudioDtshd | Self::AudioLpcm | Self::HbrSupport => Kind::Playback,
+            Self::Quality | Self::DirectPlay | Self::SubtitleSize | Self::SubtitlePosition | Self::NextEpisode | Self::SkipInterval | Self::InstantDpadSeeking | Self::EpisodeNavigation | Self::AudioDolby | Self::AudioTruehd | Self::AudioDts | Self::AudioDtshd | Self::AudioLpcm | Self::Eac3Rate | Self::HbrSupport => Kind::Playback,
             Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::DefaultAudioTrack => Kind::AudioSubtitles,
         }
     }
@@ -96,7 +98,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), NextEpisode(NextEpisodeMode), SkipInterval(SkipInterval), EpisodeNavigation(EpisodeNavigation), InstantDpadSeeking(InstantDpadSeeking), AudioRoute(AudioRow, AudioRoute), DolbyNote, HbrSupport(bool), Language(String), Mode(SubtitleMode), DefaultTrack(bool) }
+enum Value { Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), NextEpisode(NextEpisodeMode), SkipInterval(SkipInterval), EpisodeNavigation(EpisodeNavigation), InstantDpadSeeking(InstantDpadSeeking), AudioRoute(AudioRow, AudioRoute), Eac3Rate(Eac3Rate), DolbyNote, HbrSupport(bool), Language(String), Mode(SubtitleMode), DefaultTrack(bool) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -227,6 +229,7 @@ impl Txn {
             Value::NextEpisode(mode) => PreferenceCmd::NextEpisode { mode, reply },
             Value::InstantDpadSeeking(value) => PreferenceCmd::InstantDpadSeeking { value, reply },
             Value::AudioRoute(row, route) => PreferenceCmd::AudioRoute { row, route, reply },
+            Value::Eac3Rate(rate) => PreferenceCmd::Eac3Rate { rate, reply },
             Value::EpisodeNavigation(value) => PreferenceCmd::EpisodeNavigation { value, reply },
             Value::SkipInterval(interval) => PreferenceCmd::SkipInterval { interval, reply },
             Value::HbrSupport(install) => {
@@ -323,6 +326,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::AudioDolby) => 12,
             Self::Field(PickerKind::AudioDtshd) => 13,
             Self::Field(PickerKind::AudioLpcm) => 14,
+            Self::Field(PickerKind::Eac3Rate) => 15,
             Self::Retry => 6,
         })
     }
@@ -363,6 +367,8 @@ pub(crate) struct PreferencesPage {
     instant_dpad_seeking: InstantDpadSeeking,
     /// Settings → Audio output's routes the rows were last built from, by `AudioRow::index`.
     audio_routes: [AudioRoute; 4],
+    /// The E-AC-3 rate the rows were last built from.
+    eac3_rate: Eac3Rate,
     /// Whether HBR support was present when the rows were last built (`es_carrier::hbr_available`).
     hbr: bool,
 }
@@ -373,7 +379,7 @@ impl PreferencesPage {
                 quality: crate::route::quality(), direct_play: crate::route::direct_play_mode(), values: Vec::new() },
             copy: String::new(), txn: Txn::new(false),
             look: (crate::route::subtitle_size(), crate::route::subtitle_position()),
-            next_episode: crate::route::next_episode_mode(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation() };
+            next_episode: crate::route::next_episode_mode(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation() };
         s.rebuild(None);
         s
     }
@@ -401,6 +407,7 @@ impl PreferencesPage {
         self.next_episode = crate::route::next_episode_mode();
         self.instant_dpad_seeking = crate::route::instant_dpad_seeking();
         self.audio_routes = AudioRow::ALL.map(crate::route::audio_route);
+        self.eac3_rate = crate::route::eac3_rate();
         self.hbr = crate::player::es_carrier::hbr_available();
         self.episode_navigation = crate::route::episode_navigation();
         self.skip_interval = crate::route::skip_interval();
@@ -437,8 +444,8 @@ impl PreferencesPage {
 /// Which fields `kind`'s list shows: Audio & Subtitles has none until a snapshot has loaded.
 fn fields_of(inputs: &FieldListInputs<'_>) -> &'static [PickerKind] {
     match inputs.kind {
-        Kind::Playback if inputs.hbr_row => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::EpisodeNavigation, PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm, PickerKind::HbrSupport],
-        Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::EpisodeNavigation, PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm],
+        Kind::Playback if inputs.hbr_row => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::EpisodeNavigation, PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm, PickerKind::Eac3Rate, PickerKind::HbrSupport],
+        Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::EpisodeNavigation, PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm, PickerKind::Eac3Rate],
         Kind::AudioSubtitles if inputs.prefs.is_some() => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack],
         _ => &[],
     }
@@ -459,6 +466,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
             Value::AudioRoute(row, crate::route::audio_route(row))
         }
         PickerKind::HbrSupport => Value::HbrSupport(crate::player::es_carrier::hbr_available()),
+        PickerKind::Eac3Rate => Value::Eac3Rate(crate::route::eac3_rate()),
         PickerKind::EpisodeNavigation => Value::EpisodeNavigation(crate::route::episode_navigation()),
         PickerKind::SkipInterval => Value::SkipInterval(crate::route::skip_interval()),
         PickerKind::AudioLanguage => Value::Language(prefs.and_then(|p| p.audio_language.clone()).unwrap_or_default()),
@@ -515,6 +523,10 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::SkipInterval => SkipInterval::LADDER.into_iter()
             .map(|i| (skip_interval_label(i), Value::SkipInterval(i))).collect(),
         PickerKind::HbrSupport => hbr_options(crate::player::es_carrier::hbr_available()),
+        PickerKind::Eac3Rate => vec![
+            (nj_platform::i18n::msg::settings_playback_eac3_rate_high().into(), Value::Eac3Rate(Eac3Rate::High)),
+            (nj_platform::i18n::msg::settings_playback_eac3_rate_standard().into(), Value::Eac3Rate(Eac3Rate::Standard)),
+        ],
         PickerKind::SubtitleMode => SubtitleMode::ALL.into_iter()
             .map(|mode| (subtitle_mode_label(mode).into(), Value::Mode(mode))).collect(),
         PickerKind::DefaultAudioTrack => [true, false].into_iter()
@@ -708,6 +720,7 @@ impl Machine<InnerHost> for PreferencesPage {
                     || self.next_episode != crate::route::next_episode_mode()
                     || self.instant_dpad_seeking != crate::route::instant_dpad_seeking()
                     || self.audio_routes != AudioRow::ALL.map(crate::route::audio_route)
+                    || self.eac3_rate != crate::route::eac3_rate()
                     || self.hbr != crate::player::es_carrier::hbr_available()
                     || self.episode_navigation != crate::route::episode_navigation()
                     || self.skip_interval != crate::route::skip_interval() {

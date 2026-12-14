@@ -71,6 +71,22 @@
     "value": "Stereo LPCM",
     "description": "Audio output choice: stereo LPCM through the TV's own PCM input."
   },
+  "settings.playback.eac3_rate": {
+    "value": "E-AC-3 bitrate",
+    "description": "Playback preference title: the bit rate of 5.1 E-AC-3 conversions."
+  },
+  "settings.playback.eac3_rate.copy": {
+    "value": "The rate of 5.1 E-AC-3, chosen or Automatic's under WOW Orchestra. 2 Mb/s sounds better. If a receiver plays no sound with E-AC-3, try 1 Mb/s, which every decoder takes, then Convert to AC-3.",
+    "description": "E-AC-3 bitrate explanation: what it applies to and what to try when a receiver is silent."
+  },
+  "settings.playback.eac3_rate_high": {
+    "value": "2 Mb/s",
+    "description": "E-AC-3 bitrate choice: 2 Mb/s (default)."
+  },
+  "settings.playback.eac3_rate_standard": {
+    "value": "1 Mb/s",
+    "description": "E-AC-3 bitrate choice: 1 Mb/s, standard frames."
+  },
   "settings.playback.route_server_transcode": {
     "value": "Server transcode",
     "description": "Audio output choice: server transcode."

@@ -39,6 +39,7 @@ the routes they offer:
 | DTS (the core alone) | Automatic, GStreamer passthrough, System passthrough, Decode on TV, Server transcode |
 | DTS-HD (MA, HRA, DTS:X; by the track's profile, `metadata::Stream::is_dts_hd`) | as DTS |
 | LPCM | Automatic, LPCM via GStreamer, Stereo LPCM, Convert to AC-3, Convert to E-AC-3, Server transcode |
+| E-AC-3 bitrate | 2 Mb/s (default), 1 Mb/s: the rate of every 5.1 E-AC-3 conversion, chosen or Automatic's |
 
 A choice this set can never take stays listed, greyed out with its reason under it, and OK does
 nothing on it (`devcaps::unavailable`): TrueHD's System passthrough off webOS 6; Decode on TV when
@@ -80,14 +81,18 @@ speakers and under WOW Orchestra the TV decodes and mixes whatever it gets, so a
 would be the only lossy step on the way; and Jellyfin avoids 2-channel AC-3 and E-AC-3 for stereo
 sources (its code notes they almost always fail to play).
 
-**E-AC-3 rate.** 2048 kb/s for 5.1 in three-block frames of 768 samples (the encoder's ceiling for
-that frame at 44.1 kHz, 1881.6 kb/s), 384 kb/s for stereo, 192 for mono. FFmpeg's E-AC-3 encoder
+**E-AC-3 rate.** The *E-AC-3 bitrate* row: 2 Mb/s (the default) is 2048 kb/s for 5.1 in
+three-block frames of 768 samples (the encoder's ceiling for that frame at 44.1 kHz, 1881.6 kb/s);
+1 Mb/s is 1024 kb/s in the standard six-block frames every decoder takes (940.8 at 44.1 kHz).
+There is no 1.5 Mb/s: it would use the same shortened frames as 2 Mb/s, so it buys no
+compatibility. Stereo is 384 kb/s and mono 192 either way. An unset or unreadable value is
+2 Mb/s. FFmpeg's E-AC-3 encoder
 has AHT, SPX and TPNP off, so at 640 kb/s it is no better than AC-3; above it, decoded back with
 FFmpeg, the error against the source fell about 7 dB at 1024 kb/s and about 10 dB more at 2048
 kb/s, and no further at 6144. Measured with an LG G6 and an LG soundbar: 2048 kb/s played decoded
 by the TV under WOW Orchestra and by the soundbar on eARC; 6144 kb/s in one-block frames lost two
 surround tones by 6–7 dB on the TV and was silent on the soundbar. A receiver that plays no sound
-with Convert to E-AC-3 needs Convert to AC-3.
+with Convert to E-AC-3 should try 1 Mb/s, then Convert to AC-3.
 **Server transcode**
 refuses the track in the demuxer before any audio is fed (`ff::AUDIO_TO_SERVER`), so the open
 recovery has the server convert it. The rows replaced *DTS to receiver* and *Dolby TrueHD to

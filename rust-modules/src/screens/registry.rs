@@ -158,6 +158,7 @@ pub(crate) enum PreferenceCmd {
     InstantDpadSeeking { value: crate::catalog::session::InstantDpadSeeking, reply: std::sync::mpsc::Sender<bool> },
     /// One Settings → Audio output row's route.
     AudioRoute { row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute, reply: std::sync::mpsc::Sender<bool> },
+    Eac3Rate { rate: crate::catalog::session::Eac3Rate, reply: std::sync::mpsc::Sender<bool> },
     /// Download, verify and install (`true`) or remove the HBR support on a rooted webOS 6 TV
     /// (`player::hbr_support`). Seconds, not milliseconds; the error says why it did not finish.
     HbrSupport { install: bool, reply: std::sync::mpsc::Sender<Result<(), crate::player::hbr_support::HbrError>> },

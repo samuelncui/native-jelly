@@ -166,10 +166,14 @@ fn bitrates_follow_the_output_width() {
 
 #[test]
 fn eac3_bitrates_follow_the_width_within_the_encoders_ceiling_at_each_rate() {
-    assert_eq!((eac3_bitrate(1, 48_000), eac3_bitrate(2, 48_000), eac3_bitrate(6, 48_000)), (192_000, 384_000, 2_048_000));
-    assert_eq!(eac3_bitrate(6, 44_100), 1_881_600, "2048 words a 768-sample frame at 44.1 kHz");
-    assert_eq!(eac3_bitrate(6, 32_000), 1_365_328, "rounded as the encoder rounds");
-    assert_eq!(eac3_bitrate(2, 32_000), 384_000, "under the ceiling, as asked");
+    assert_eq!((eac3_bitrate(1, 48_000, false), eac3_bitrate(2, 48_000, false), eac3_bitrate(6, 48_000, false)), (192_000, 384_000, 2_048_000));
+    assert_eq!(eac3_bitrate(6, 44_100, false), 1_881_600, "2048 words a 768-sample frame at 44.1 kHz");
+    assert_eq!(eac3_bitrate(6, 32_000, false), 1_365_328, "rounded as the encoder rounds");
+    assert_eq!(eac3_bitrate(2, 32_000, false), 384_000, "under the ceiling, as asked");
+    // 1 Mb/s: the standard six-block frames; stereo and mono do not follow the row.
+    assert_eq!(eac3_bitrate(6, 48_000, true), 1_024_000);
+    assert_eq!(eac3_bitrate(6, 44_100, true), 940_800);
+    assert_eq!(eac3_bitrate(2, 48_000, true), 384_000);
 }
 
 #[test]

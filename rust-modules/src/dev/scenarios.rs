@@ -1002,6 +1002,7 @@ fn settings_boot_arm(app: &mut App, fr: &mut Frame) {
                 "picker-audio-dts" | "picker-dts-passthrough" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::AudioDts),
                 "picker-audio-dtshd" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::AudioDtshd),
                 "picker-audio-lpcm" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::AudioLpcm),
+                "picker-eac3-rate" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::Eac3Rate),
                 "audio" => crate::screens::family::SettingsPage::AudioSubtitles,
                 _other => {
                     #[cfg(feature = "devtriggers")]

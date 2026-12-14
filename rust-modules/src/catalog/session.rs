@@ -1519,7 +1519,7 @@ fn de_soft_truehd_passthrough<'de, D: Deserializer<'de>>(d: D) -> Result<Option<
     Ok(serde_json::from_value(v).ok())
 }
 
-pub(crate) use nj_platform::devcaps::{AudioRoute, AudioRow};
+pub(crate) use nj_platform::devcaps::{AudioRoute, AudioRow, Eac3Rate};
 
 /// Settings → Audio output: each format's route, `None` for a row the owner has not set (it reads
 /// as its migrated legacy setting, else Automatic). An unreadable row is an unset one.
@@ -1533,6 +1533,9 @@ pub(crate) struct AudioOutputs {
     dtshd: Option<AudioRoute>,
     #[serde(default, deserialize_with = "de_soft_route", skip_serializing_if = "Option::is_none")]
     lpcm: Option<AudioRoute>,
+    /// The *E-AC-3 bitrate* row; unset (or unreadable) is 2 Mb/s.
+    #[serde(default, deserialize_with = "de_soft_eac3_rate", skip_serializing_if = "Option::is_none")]
+    eac3_rate: Option<Eac3Rate>,
 }
 impl AudioOutputs {
     fn is_unset(&self) -> bool { *self == Self::default() }
@@ -1544,6 +1547,10 @@ impl AudioOutputs {
     }
 }
 fn de_soft_route<'de, D: Deserializer<'de>>(d: D) -> Result<Option<AudioRoute>, D::Error> {
+    let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(None); };
+    Ok(serde_json::from_value(v).ok())
+}
+fn de_soft_eac3_rate<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Eac3Rate>, D::Error> {
     let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(None); };
     Ok(serde_json::from_value(v).ok())
 }
@@ -2820,6 +2827,10 @@ impl Session {
     }
     pub(crate) fn with_audio_route(&self, row: AudioRow, route: AudioRoute) -> Self {
         let mut next = self.clone(); *next.audio_output.slot(row) = Some(route); next
+    }
+    pub(crate) fn eac3_rate(&self) -> Eac3Rate { self.audio_output.eac3_rate.unwrap_or_default() }
+    pub(crate) fn with_eac3_rate(&self, rate: Eac3Rate) -> Self {
+        let mut next = self.clone(); next.audio_output.eac3_rate = Some(rate); next
     }
     #[cfg(test)]
     pub(crate) fn with_truehd_passthrough(&self, value: DtsPassthrough) -> Self {
@@ -6490,6 +6501,19 @@ mod playback_navigation_preferences_tests {
         assert!(!serde_json::to_string(&Session::default()).unwrap().contains("truehd_passthrough"));
         let junk: Session = serde_json::from_str(r#"{"dts_passthrough":"on","truehd_passthrough":7}"#).unwrap();
         assert_eq!(junk.truehd_passthrough(), DtsPassthrough::On, "an unreadable value is unset");
+    }
+
+    #[test]
+    fn the_eac3_rate_is_2_mbps_until_set_and_an_unreadable_one_reads_as_unset() {
+        use super::Eac3Rate;
+        assert_eq!(Session::default().eac3_rate(), Eac3Rate::High);
+        let set = Session::default().with_eac3_rate(Eac3Rate::Standard);
+        let json = serde_json::to_string(&set).unwrap();
+        assert!(json.contains(r#""eac3_rate":"standard""#), "{json}");
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.eac3_rate(), Eac3Rate::Standard);
+        let junk: Session = serde_json::from_str(r#"{"audio_output":{"eac3_rate":"fast","lpcm":"gst_lpcm"}}"#).unwrap();
+        assert_eq!((junk.eac3_rate(), junk.audio_route(super::AudioRow::Lpcm)), (Eac3Rate::High, super::AudioRoute::GstLpcm));
     }
 
     #[test]

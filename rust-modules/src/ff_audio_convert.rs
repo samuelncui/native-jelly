@@ -448,16 +448,19 @@ pub(super) fn ac3_bitrate(channels: usize) -> i64 {
     }
 }
 
-/// The E-AC-3 bit rate for an output width at `rate`: 2048 kb/s for 5.1, in three-block frames of
-/// 768 samples (1881.6 kb/s at 44.1 kHz, 1365.3 at 32: the encoder's ceiling for that frame,
-/// 2048 words, in its own integer order, or a rate a hair over it falls back to shorter frames);
-/// 384 kb/s for stereo and 192 for mono in six-block frames. Measured: an LG G6 decoding it under
-/// WOW Orchestra and an LG soundbar decoding it on eARC both played 2048 kb/s; one-block frames
-/// (6144 kb/s) lost two surround tones by 6-7 dB on the G6 and played silence on the soundbar.
-pub(super) fn eac3_bitrate(channels: usize, rate: i32) -> i64 {
+/// The E-AC-3 bit rate for an output width at `rate`. 5.1 follows the *E-AC-3 bitrate* row:
+/// 2048 kb/s in three-block frames of 768 samples (`standard` false), or 1024 kb/s in the
+/// standard six-block frames every decoder takes; each within the encoder's ceiling for its frame
+/// at that rate (2048 words: 1881.6 or 940.8 kb/s at 44.1 kHz), in its own integer order, or a
+/// rate a hair over it falls back to shorter frames. Stereo 384 kb/s, mono 192, both six-block.
+/// Measured: an LG G6 decoding it under WOW Orchestra and an LG soundbar decoding it on eARC both
+/// played 2048 kb/s; one-block frames (6144 kb/s) lost two surround tones by 6-7 dB on the G6 and
+/// played silence on the soundbar.
+pub(super) fn eac3_bitrate(channels: usize, rate: i32, standard: bool) -> i64 {
     let (wanted, frame_samples) = match channels {
         1 => (192_000, 1536),
         2 => (384_000, 1536),
+        _ if standard => (1_024_000, 1536),
         _ => (2_048_000, 768),
     };
     wanted.min(2048 * i64::from(rate) / frame_samples * 16)
@@ -597,7 +600,8 @@ impl Converter {
         if c.enc.is_null() {
             return Err("allocation failed".into());
         }
-        let bitrate = if eac3 { eac3_bitrate(c.mix.out_channels, rate) } else { ac3_bitrate(c.mix.out_channels) };
+        let standard = nj_platform::devcaps::eac3_rate() == nj_platform::devcaps::Eac3Rate::Standard;
+        let bitrate = if eac3 { eac3_bitrate(c.mix.out_channels, rate, standard) } else { ac3_bitrate(c.mix.out_channels) };
         // Format, rate and layout go in through a library-allocated AVCodecParameters (its fields
         // are modelled and asserted; AVCodecContext's are not, and FFmpeg 9 has no `sample_fmt`
         // option): read the fresh context out, set the three, copy it back. The bit rate is an
