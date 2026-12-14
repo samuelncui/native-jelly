@@ -451,6 +451,15 @@ static struct {
  * player/engine.rs). */
 #define LIMIT (F.rate * F.channels * (F.pcm ? 4u : 2u) / 2u)
 
+/* EXPERIMENT (debug trigger lpcm-mode): which of the sink's PCM properties a PCM pipeline sets.
+ * Bit 0 pcm-bypass (Kodi's, the default), bit 1 pcm-multi-ch, bit 2 toggle pcm-multi-ch off on the
+ * first buffer and on again on the second, as the bitstream carrier does. */
+static unsigned pcm_props = 1;
+
+void nj_bypass_pcm_props(unsigned bits) {
+    pcm_props = bits;
+}
+
 void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
     F.pcm = pcm != 0;
     F.rate = pcm ? rate : RATE;
@@ -657,7 +666,7 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
     (void)user;
     unsigned index = B.buffers++;
     if (index == 0) {
-        if (!F.pcm)
+        if (!F.pcm || pcm_props & 4)
             gst.object_set(B.sink, "pcm-multi-ch", 0, NULL);
         unsigned uids[64];
         int n = list_converters(uids, 64);
@@ -675,7 +684,7 @@ static int on_buffer(void *pad, struct probe_info *info, void *user) {
             LOG("no new sample-rate converter (%d listed)", n);
         nj_bypass_connect();
         LOG("first buffer at the sink; eARC output %s", earc_mixing(B.control_fd) == 1 ? "still mixing" : "switched");
-    } else if (index == 1 && !F.pcm) {
+    } else if (index == 1 && (!F.pcm || pcm_props & 4)) {
         gst.object_set(B.sink, "pcm-multi-ch", 1, NULL);
     }
     GstClockTime pts = ((struct buffer_head *)info->data)->pts;
@@ -698,9 +707,9 @@ static int create_pipeline(void) {
         snprintf(desc, sizeof desc,
                  "appsrc name=source format=time max-bytes=%u caps=\"audio/x-raw,format=S32LE,"
                  "layout=interleaved,rate=%u,channels=%u,channel-mask=(bitmask)0x%x\" ! audiosink "
-                 "name=sink mixer=true index=%d lipsync=true pcm-bypass=true",
+                 "name=sink mixer=true index=%d lipsync=true%s%s",
                  LIMIT, F.rate, F.channels, F.channels == 8 ? 0xc3fu : F.channels == 6 ? 0x3fu : 0x3u,
-                 MIXER_PORT);
+                 MIXER_PORT, pcm_props & 1 ? " pcm-bypass=true" : "", pcm_props & 2 ? " pcm-multi-ch=true" : "");
     else
         snprintf(desc, sizeof desc,
                  "appsrc name=source format=time max-bytes=%u caps=\"audio/x-raw,format=S16LE,acmod=(uint)0,"

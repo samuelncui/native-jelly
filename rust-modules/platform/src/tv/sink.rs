@@ -121,6 +121,9 @@ pub trait VideoSink: Sync {
     unsafe fn audio_bypass_format(&self, mt: &MainThread, pcm: bool, rate: u32, channels: u32);
     /// What this set's GStreamer offers the bypass (`FACT_*` in `src/audio_bypass.c`), worked out
     /// once, on any thread, without making an element. 0 where there is no such GStreamer.
+    /// EXPERIMENT (debug trigger `lpcm-mode`): the PCM pipeline's sink properties, as
+    /// `nj_bypass_pcm_props` takes them.
+    unsafe fn audio_bypass_pcm_props(&self, _mt: &MainThread, _bits: u32) {}
     fn audio_bypass_facts(&self) -> u32 {
         0
     }
