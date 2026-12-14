@@ -90,7 +90,9 @@ only on the webOS versions it was seen working on, 26 (an LG G6, this app) and 2
 because the converter's ioctl layout and the audio service's behaviour cannot be detected, and
 there only when the sink has its pass-through properties (`pcm-bypass`, `pcm-multi-ch`) and the eARC
 output type, the converter device and `/proc/aaudio/instances` can be read. One build serves every
-version: the exported hooks only forward when no bypass runs. `/tmp/nativejelly-bypass=off` turns
+version: the exported hooks only forward when no bypass runs, `module_appsrc_push_event` (which LG's
+libaabase defines on webOS 22 to 26) by a branch that leaves the caller's registers and stack as
+they were, since its signature is known only from webOS 25/26. `/tmp/nativejelly-bypass=off` turns
 it off and `=on` also tries it on another version (a debug build). A bypass that has not played by
 the 75th picture is switched off for the app run and the title reloads at the same position on the
 next route. Tested on an LG G6 (webOS 26, release 11.2.0) with an LG soundbar on eARC: TrueHD
