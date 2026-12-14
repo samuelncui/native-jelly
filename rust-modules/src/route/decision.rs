@@ -4609,6 +4609,13 @@ pub(crate) fn stream_achannels(ps: &PlaybackSession) -> i64 {
 pub(crate) fn set_synthetic_audio_channels(ps: &mut PlaybackSession, channels: i64, allow_wide: bool) -> bool {
     ps.cur_audio = None;
     if nj_platform::devcaps::audio_codec_id(&ps.stream_acodec) != "opus" {
+        // A fixture that states its track's width carries it, as a server's track does (the
+        // server's own probe of the same file): Automatic's LPCM route needs it.
+        if channels > 0 {
+            ps.cur_audio = Some(CarriedAudio::from_stream(&crate::metadata::Stream {
+                codec: ps.stream_acodec.clone(), channels, ..Default::default()
+            }, 0));
+        }
         return true;
     }
     if !attempt_caps(ps).opus_fixture_supports(channels, allow_wide) {

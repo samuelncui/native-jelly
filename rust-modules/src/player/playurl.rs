@@ -55,8 +55,9 @@ pub(crate) struct PlayUrl {
     /// engine does the LG-side renaming, which is the trap this tier exists to keep testing.
     #[serde(default)]
     pub(crate) acodec: String,
-    /// Explicit source width for Opus pipeline tests. Zero means unknown for the
-    /// legacy codecs; Opus requires mono/stereo rather than guessing a header.
+    /// Explicit source width: Opus pipeline tests need it (mono/stereo rather than guessing a
+    /// header), and Automatic's LPCM route reads it as it reads a server's track. Zero means
+    /// unknown.
     #[serde(default)]
     pub(crate) achannels: i64,
     /// Explicit permission for a bounded 3–8 channel pipeline experiment. This

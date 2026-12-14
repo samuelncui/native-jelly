@@ -198,3 +198,13 @@ fn opus_load_channels_follow_the_exact_carried_track() {
     ps.cur_audio = Some(CarriedAudio::named(7, -1));
     assert_eq!(stream_achannels(&ps), 0, "a named track has no layout evidence");
 }
+
+#[test]
+fn a_fixture_that_states_its_width_carries_it_for_any_codec() {
+    let mut ps = PlaybackSession::IDLE;
+    ps.stream_acodec = "pcm_s24le".into();
+    assert!(set_synthetic_audio_channels(&mut ps, 8, false));
+    assert_eq!(stream_achannels(&ps), 8, "Automatic's LPCM route reads it");
+    assert!(set_synthetic_audio_channels(&mut ps, 0, false));
+    assert_eq!(stream_achannels(&ps), 0, "unstated is unknown");
+}
