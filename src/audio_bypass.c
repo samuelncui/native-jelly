@@ -3,7 +3,7 @@
  *
  * Starfish plays the picture alone (the Load declares no audio). This file runs a second pipeline
  * in the same process, `appsrc ! audiosink` with LG's audiosink in its pass-through mode, which
- * carries the IEC 61937 stream (TrueHD as MAT, DTS-HD as type IV) at 8 channels x 192 kHz to the
+ * carries the IEC 61937 stream (TrueHD as MAT, DTS as type IV) at 8 channels x 192 kHz to the
  * eARC receiver. It runs on Starfish's clock and base time, and each buffer's time is its feed
  * timestamp in the running time of Starfish's video segment, so picture and sound share one
  * timeline through pause and seek.

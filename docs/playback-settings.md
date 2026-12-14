@@ -61,8 +61,8 @@ can be forced on for one boot of a debug build with `/tmp/nativejelly-passthroug
 (`needAudio:false`), so Starfish plays the picture alone, and the app plays the sound through LG's
 `audiosink` in a GStreamer pipeline of its own, in the same process as Starfish's: `appsrc !
 audiosink mixer=true index=4 lipsync=true pcm-multi-ch=true` with IEC 61937 caps at 8 channels x
-192 kHz (`codec-str=mat`). The demuxer packs the track as for the DD+ carrier (TrueHD as MAT, DTS-HD
-as type IV, both on the 8-channel carrier) and queues each 32 ms chunk as an audio-lane AU, which the
+192 kHz (`codec-str=mat`). The demuxer packs the track as for the DD+ carrier (TrueHD as MAT, DTS,
+a core alone or with its HD extension, as type IV, both on the 8-channel carrier) and queues each 32 ms chunk as an audio-lane AU, which the
 pump hands to the bypass instead of Starfish's `Feed`. The executable exports `gst_pipeline_new`, so
 libpf's call binds there and the newest pipeline libpf made is the Load's: the bypass runs on that
 pipeline's clock and base time, and times each buffer by its feed timestamp in the running time of
@@ -94,8 +94,9 @@ version: the exported hooks only forward when no bypass runs. `/tmp/nativejelly-
 it off and `=on` also tries it on another version (a debug build). A bypass that has not played by
 the 75th picture is switched off for the app run and the title reloads at the same position on the
 next route. Tested on an LG G6 (webOS 26, release 11.2.0) with an LG soundbar on eARC: TrueHD
-Atmos showed as Dolby Atmos, DTS-HD MA as DTS and DTS:X as DTS:X, each heard by a microphone, also
-after a pause and a seek, when the soundbar locked again about 0.2 s after the picture resumed.
+Atmos showed as Dolby Atmos, DTS-HD MA and a DTS core alone as DTS and DTS:X as DTS:X, each heard by
+a microphone, also after a pause and a seek, when the soundbar locked again within about 0.6 s of
+the picture resuming.
 
 **dts_restore_plus on newer TVs (issue #50, unverified).** On the webOS 25/26 sets it targets,
 [dts_restore_plus](https://github.com/josippapez/dts_restore_plus) adds its own DTS decoder to LG's

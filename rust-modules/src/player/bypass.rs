@@ -5,7 +5,7 @@
 //! (`docs/playback-settings.md`, "Lossless audio to receiver").
 //!
 //! The title's Load declares no audio, so Starfish plays the picture alone. The demuxer packs the
-//! track as for the DD+ carrier ([`super::es_carrier`]: TrueHD as MAT, DTS-HD as type IV, always on
+//! track as for the DD+ carrier ([`super::es_carrier`]: TrueHD as MAT, DTS as type IV (a core alone or with its HD extension), always on
 //! the 8-channel 192 kHz carrier) and queues each 32 ms chunk as the AU of the audio lane;
 //! `engine::feed_audio_lane` hands each one to [`push`] instead of Starfish's Feed, with the
 //! timestamp it would have been fed with. `src/audio_bypass.c` plays them on Starfish's clock and
@@ -101,7 +101,7 @@ pub(crate) fn arm(truehd: bool, atmos: bool) {
     *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stream { truehd, atmos, pipeline_id: own_pipeline_id() });
     log(&format!(
         "bypass: armed for {}{} (8 channels, 192 kHz, Load without audio)",
-        if truehd { "TrueHD as MAT" } else { "DTS-HD as type IV" },
+        if truehd { "TrueHD as MAT" } else { "DTS as type IV" },
         if atmos { ", Atmos" } else { "" }
     ));
 }
