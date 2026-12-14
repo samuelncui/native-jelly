@@ -151,6 +151,9 @@ pub(crate) struct CarriedAudio {
     pub(crate) can_normalize_loudness: bool,
     /// Dolby Atmos (`metadata::Stream::has_atmos`) — the Load payload's `contents.immersive`.
     pub(crate) immersive: bool,
+    /// A DTS track with an HD extension (DTS-HD MA, DTS-HD HRA, DTS:X), by its profile: the DTS-HD
+    /// row of Settings → Audio output, not the DTS one.
+    pub(crate) dts_hd: bool,
 }
 
 impl CarriedAudio {
@@ -168,6 +171,7 @@ impl CarriedAudio {
             channels: s.channels,
             can_normalize_loudness: s.can_normalize_loudness,
             immersive: s.has_atmos(),
+            dts_hd: s.is_dts_hd(),
         }
     }
 
@@ -184,6 +188,7 @@ impl CarriedAudio {
             channels: 0,
             can_normalize_loudness: false,
             immersive: false,
+            dts_hd: false,
         }
     }
 }
@@ -358,7 +363,7 @@ pub(super) fn transcode_spec<'a>(
 }
 
 
-pub(crate) use crate::catalog::session::{PlaybackQuality as Quality, DirectPlayMode, NextEpisodeMode, SkipInterval, RootBack, InstantDpadSeeking, DtsPassthrough, EpisodeNavigation, SubtitleSize, SubtitlePosition};
+pub(crate) use crate::catalog::session::{PlaybackQuality as Quality, DirectPlayMode, NextEpisodeMode, SkipInterval, RootBack, InstantDpadSeeking, DtsPassthrough, AudioRoute, AudioRow, EpisodeNavigation, SubtitleSize, SubtitlePosition};
 
 
 /// The ladder IN ORDER, best first. The ONE place row order lives, so the picker's index mapping

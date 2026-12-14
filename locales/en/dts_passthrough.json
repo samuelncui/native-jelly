@@ -1,23 +1,75 @@
 {
-  "settings.playback.dts_passthrough": {
-    "value": "DTS to receiver",
-    "description": "Playback preference title: send DTS audio unchanged to an external receiver."
+  "settings.playback.audio_dolby": {
+    "value": "Dolby Digital / Digital Plus",
+    "description": "Settings → Audio output row title: Dolby Digital / Digital Plus."
   },
-  "settings.playback.dts_passthrough.copy": {
-    "value": "Send DTS unchanged to an AV receiver or soundbar. On: DTS-HD MA rides the TV's Dolby Digital Plus pass-through where it has one; full-rate DTS-HD MA and DTS:X need HBR support (the root setting below); otherwise, and on optical, the 5.1 core is sent. eARC, no root: the app sends DTS-HD MA and DTS:X at full rate itself. It needs an eARC receiver; if there is no sound, set this back to Off. Set Digital Sound Output to Pass Through.",
-    "description": "Playback preference explanation."
+  "settings.playback.audio_dolby.copy": {
+    "value": "The TV plays Dolby Digital and Dolby Digital Plus (with Atmos) itself. Whether they reach a receiver unchanged or as PCM follows the TV's own Digital Sound Output setting (Auto, PCM or Pass Through).",
+    "description": "Explanation of the Dolby Digital / Digital Plus audio output row and its choices."
   },
-  "settings.playback.truehd_passthrough": {
-    "value": "Dolby TrueHD to receiver",
-    "description": "Playback preference title: send Dolby TrueHD and Atmos audio unchanged to an external receiver."
+  "settings.playback.audio_truehd": {
+    "value": "Dolby TrueHD",
+    "description": "Settings → Audio output row title: Dolby TrueHD."
   },
-  "settings.playback.truehd_passthrough.copy": {
-    "value": "Send Dolby TrueHD and Atmos unchanged to an AV receiver or soundbar. On needs HBR support (the root setting below); without it, or with this off, TrueHD is converted to Dolby Digital on the TV. eARC, no root: the app sends TrueHD and Atmos itself. It needs an eARC receiver; if there is no sound, set this back to Off. Set Digital Sound Output to Pass Through.",
-    "description": "Playback preference explanation for the TrueHD setting."
+  "settings.playback.audio_truehd.copy": {
+    "value": "Automatic picks GStreamer passthrough when an eARC receiver takes TrueHD and Digital Sound Output is Pass Through, else Convert to AC-3. GStreamer passthrough: the app sends TrueHD and Atmos unchanged; it needs an eARC receiver, and without eARC or with WOW Orchestra there is no sound. Convert to AC-3: 5.1 at 640 kb/s, without Atmos. Server transcode: the server converts it.",
+    "description": "Explanation of the Dolby TrueHD audio output row and its choices."
   },
-  "settings.playback.passthrough_bypass": {
-    "value": "eARC, no root",
-    "description": "Choice of the DTS and TrueHD receiver settings: the app plays the bitstream through the TV's own audio output to an eARC receiver, no root needed."
+  "settings.playback.audio_dts": {
+    "value": "DTS",
+    "description": "Settings → Audio output row title: DTS."
+  },
+  "settings.playback.audio_dts.copy": {
+    "value": "Automatic picks GStreamer passthrough for an eARC receiver that takes DTS, else System passthrough for an HDMI receiver that takes it, else the TV's decoder if it has one, else the server. GStreamer passthrough needs an eARC receiver. System passthrough sends the 5.1 core through the TV's output, optical too. Decode on TV: no sound on TVs without a DTS decoder.",
+    "description": "Explanation of the DTS audio output row and its choices."
+  },
+  "settings.playback.audio_dtshd": {
+    "value": "DTS-HD",
+    "description": "Settings → Audio output row title: DTS-HD."
+  },
+  "settings.playback.audio_dtshd.copy": {
+    "value": "DTS-HD MA, DTS-HD HRA and DTS:X. GStreamer passthrough sends them unchanged at full rate and needs an eARC receiver. System passthrough and Decode on TV keep only the 5.1 core (on webOS 6 System passthrough can send full rate). Automatic picks as for DTS. DTS:X objects pass only unchanged.",
+    "description": "Explanation of the DTS-HD audio output row and its choices."
+  },
+  "settings.playback.audio_lpcm": {
+    "value": "LPCM",
+    "description": "Settings → Audio output row title: LPCM."
+  },
+  "settings.playback.audio_lpcm.copy": {
+    "value": "Automatic picks LPCM via GStreamer when an eARC receiver takes the track's channels and rate, else Convert to AC-3. LPCM via GStreamer sends the PCM unchanged, up to 7.1; it needs an eARC receiver, and with WOW Orchestra it becomes the TV's mix. Convert to AC-3: 5.1 at 640 kb/s; above 48 kHz the server converts it.",
+    "description": "Explanation of the LPCM audio output row and its choices."
+  },
+  "settings.playback.route_auto": {
+    "value": "Automatic",
+    "description": "Audio output choice: auto."
+  },
+  "settings.playback.route_gst_passthrough": {
+    "value": "GStreamer passthrough",
+    "description": "Audio output choice: gst passthrough."
+  },
+  "settings.playback.route_gst_lpcm": {
+    "value": "LPCM via GStreamer",
+    "description": "Audio output choice: gst lpcm."
+  },
+  "settings.playback.route_system_passthrough": {
+    "value": "System passthrough",
+    "description": "Audio output choice: system passthrough."
+  },
+  "settings.playback.route_decode_on_tv": {
+    "value": "Decode on TV",
+    "description": "Audio output choice: decode on tv."
+  },
+  "settings.playback.route_convert_ac3": {
+    "value": "Convert to AC-3",
+    "description": "Audio output choice: convert ac3."
+  },
+  "settings.playback.route_server_transcode": {
+    "value": "Server transcode",
+    "description": "Audio output choice: server transcode."
+  },
+  "settings.playback.route_tv": {
+    "value": "Handled by the TV",
+    "description": "Audio output choice: tv."
   },
   "settings.playback.hbr_support": {
     "value": "Atmos, TrueHD and DTS:X (root)",

@@ -4749,6 +4749,12 @@ pub(crate) fn stream_immersive(ps: &PlaybackSession) -> bool {
 pub(crate) fn stream_track_atmos(ps: &PlaybackSession) -> bool {
     ps.stream_immersive
 }
+/// The track being fed is DTS with an HD extension (its profile, [`crate::metadata::Stream::is_dts_hd`]):
+/// Settings → Audio output's DTS-HD row decides its route, not the DTS one. An unknown track is
+/// the core alone.
+pub(crate) fn stream_track_dts_hd(ps: &PlaybackSession) -> bool {
+    ps.cur_audio.as_ref().is_some_and(|a| a.dts_hd)
+}
 /// Override the audio codec used to build the Load payload — set by a native audio-track
 /// switch to the chosen track's codec before the direct-play reload.
 pub(crate) fn set_stream_acodec(ps: &mut PlaybackSession, codec: &str) {
@@ -8888,6 +8894,7 @@ pub(crate) fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSessio
         channels: 2,
         can_normalize_loudness: capable,
         immersive: false,
+        dts_hd: false,
     });
     ps.auto_original = route.base_present.then(|| AutoOriginalCandidate {
         direct: route.remux.is_none(),
@@ -9295,37 +9302,34 @@ pub(crate) fn restore_instant_dpad_seeking(value: InstantDpadSeeking) {
     nj_base::testlock::assert_held("playback navigation preference");
     INSTANT_DPAD_SEEKING.store(value.index(), Ordering::Relaxed);
 }
-fn passthrough_of(on: bool, bypass: bool) -> DtsPassthrough {
-    if bypass { DtsPassthrough::Bypass } else if on { DtsPassthrough::On } else { DtsPassthrough::Off }
+/// A row's route as Settings → Audio output has it; `devcaps` holds the one copy every play
+/// attempt reads.
+pub(crate) fn audio_route(row: crate::catalog::session::AudioRow) -> crate::catalog::session::AudioRoute {
+    nj_platform::devcaps::audio_route(row)
 }
-/// The DTS passthrough setting; `devcaps` holds the one copy every play attempt reads.
-pub(crate) fn dts_passthrough() -> DtsPassthrough {
-    passthrough_of(nj_platform::devcaps::dts_passthrough(), nj_platform::devcaps::bypass_choice().0)
+/// Install a row's route (at boot, from a write, from a debug trigger). A TrueHD system route on a
+/// set without the DD+ carrier's measured firmware (webOS 6), which a migrated On can name, is the
+/// AC-3 conversion it has always meant there.
+pub(crate) fn restore_audio_route(row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute) {
+    use crate::catalog::session::{AudioRoute, AudioRow};
+    let route = if row == AudioRow::Truehd && route == AudioRoute::SystemPassthrough && !crate::player::es_carrier::carrier_firmware() {
+        AudioRoute::ConvertAc3
+    } else {
+        route
+    };
+    nj_platform::devcaps::set_audio_route(row, route);
 }
-pub(crate) fn restore_dts_passthrough(value: DtsPassthrough) {
-    nj_platform::devcaps::set_dts_passthrough(value.is_on());
-    nj_platform::devcaps::set_bypass_choice(value.is_bypass(), nj_platform::devcaps::bypass_choice().1);
+/// Every row from the saved session.
+pub(crate) fn restore_audio_routes(session: &crate::catalog::session::Session) {
+    for row in crate::catalog::session::AudioRow::ALL {
+        restore_audio_route(row, session.audio_route(row));
+    }
 }
-/// The TrueHD passthrough setting, held beside DTS's in `devcaps`.
-pub(crate) fn truehd_passthrough() -> DtsPassthrough {
-    passthrough_of(nj_platform::devcaps::truehd_passthrough(), nj_platform::devcaps::bypass_choice().1)
-}
-pub(crate) fn restore_truehd_passthrough(value: DtsPassthrough) {
-    nj_platform::devcaps::set_truehd_passthrough(value.is_on());
-    nj_platform::devcaps::set_bypass_choice(nj_platform::devcaps::bypass_choice().0, value.is_bypass());
-}
-pub(crate) fn set_truehd_passthrough(value: DtsPassthrough) -> bool {
-    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_truehd_passthrough(value)))
+pub(crate) fn set_audio_route(row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute) -> bool {
+    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_audio_route(row, route)))
         .is_some_and(|write| matches!(write.classify(),
             crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
-    if saved { restore_truehd_passthrough(value); nj_machine::idle::invalidate(); }
-    saved
-}
-pub(crate) fn set_dts_passthrough(value: DtsPassthrough) -> bool {
-    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_dts_passthrough(value)))
-        .is_some_and(|write| matches!(write.classify(),
-            crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
-    if saved { restore_dts_passthrough(value); nj_machine::idle::invalidate(); }
+    if saved { restore_audio_route(row, route); nj_machine::idle::invalidate(); }
     saved
 }
 pub(crate) fn set_instant_dpad_seeking(value: InstantDpadSeeking) -> bool {

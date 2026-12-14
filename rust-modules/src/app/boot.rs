@@ -942,18 +942,12 @@ pub(crate) unsafe fn construct(
     crate::route::restore_skip_interval(session.skip_interval());
     crate::route::restore_root_back(session.root_back());
     crate::route::restore_instant_dpad_seeking(session.instant_dpad_seeking());
-    crate::route::restore_dts_passthrough(session.dts_passthrough());
-    crate::route::restore_truehd_passthrough(session.truehd_passthrough());
-    // dev: /tmp/nativejelly-passthrough=dts,truehd-bypass — those routes for this boot only,
-    // never saved (`dev::passthrough_override`).
-    if let Some((dts, truehd)) = crate::dev::passthrough_override() {
-        crate::route::restore_dts_passthrough(dts);
-        crate::route::restore_truehd_passthrough(truehd);
-        nj_base::eventlog::log(&format!("dev: passthrough override dts={dts:?} truehd={truehd:?} (not saved)"));
-    }
-    if crate::dev::lpcm_bypass_trigger() {
-        nj_platform::devcaps::set_lpcm_bypass(true);
-        nj_base::eventlog::log("dev: LPCM through the audio bypass as multichannel PCM (not saved)");
+    crate::route::restore_audio_routes(&session);
+    // dev: /tmp/nativejelly-passthrough=truehd=gst_passthrough,dts-bypass,… — those audio routes for
+    // this boot only, never saved (`dev::passthrough_override`).
+    for (row, route) in crate::dev::passthrough_override() {
+        crate::route::restore_audio_route(row, route);
+        nj_base::eventlog::log(&format!("dev: audio route override {row:?} = {route:?} (not saved)"));
     }
     crate::route::restore_episode_navigation(session.episode_navigation());
     // The subtitle tone rides the same file and the same moment: a preference, restored once.

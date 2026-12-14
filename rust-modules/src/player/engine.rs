@@ -1714,17 +1714,39 @@ fn start_bufferfeed_inner(
                 SHARED.demux_failed.store(true, Ordering::Release);
                 return Err(crate::route::RouteStartResult::StartFailed);
             };
-            // Lossless audio. The no-root pass-through (`player::bypass`) is the owner's choice and
-            // is followed as chosen: no firmware, capability or sound-output check. Otherwise TrueHD
-            // as MAT bursts on the HBR carrier instead of the AC-3 converter, only when the
-            // earc_route lease is granted (MAT needs the 8-channel link).
+            // Settings → Audio output: the route of this track's row (TrueHD, DTS, DTS-HD by the
+            // track's profile, LPCM). A chosen route is followed as chosen; Automatic takes, until
+            // it reads the set, the routes there were before the settings (TrueHD and LPCM to AC-3,
+            // DTS to the TV's decoder).
+            use nj_platform::devcaps::{AudioRoute, AudioRow};
             let caps = crate::route::attempt_caps(ps);
-            let is_truehd = converted && nj_platform::devcaps::audio_codec_id(&codec).as_ref() == "truehd";
-            let thd_bypass = is_truehd && caps.truehd_bypass;
-            let thd_source = is_truehd && caps.truehd_passthrough;
-            // LPCM as multichannel PCM through the same audiosink (the `lpcm-bypass` debug trigger):
-            // the converter decodes it to PCM for the bypass instead of encoding AC-3.
-            let pcm_bypass = converted && nj_platform::devcaps::audio_codec_id(&codec).starts_with("pcm") && caps.lpcm_bypass;
+            let id = nj_platform::devcaps::audio_codec_id(&codec);
+            let is_truehd = converted && id.as_ref() == "truehd";
+            let is_pcm = converted && id.starts_with("pcm");
+            let row = if is_truehd {
+                Some(AudioRow::Truehd)
+            } else if ac == "DTS" {
+                Some(if crate::route::stream_track_dts_hd(ps) { AudioRow::Dtshd } else { AudioRow::Dts })
+            } else if is_pcm {
+                Some(AudioRow::Lpcm)
+            } else {
+                None
+            };
+            let route = row.map(|r| match caps.audio_routes[r.index()] {
+                AudioRoute::Auto if matches!(r, AudioRow::Dts | AudioRow::Dtshd) => AudioRoute::DecodeOnTv,
+                AudioRoute::Auto => AudioRoute::ConvertAc3,
+                chosen => chosen,
+            });
+            if let (Some(r), Some(chosen)) = (row, route) {
+                log(&format!("start_bufferfeed: audio route {r:?} = {chosen:?} (set to {:?})", caps.audio_routes[r.index()]));
+            }
+            let to_server = route == Some(AudioRoute::ServerTranscode);
+            crate::ff::AUDIO_TO_SERVER.store(to_server, Ordering::Release);
+            let thd_bypass = is_truehd && route == Some(AudioRoute::GstPassthrough);
+            let thd_source = is_truehd && route == Some(AudioRoute::SystemPassthrough) && caps.truehd_passthrough;
+            // LPCM as PCM through the same audiosink: the converter reads it into PCM for the
+            // bypass instead of encoding AC-3.
+            let pcm_bypass = is_pcm && route == Some(AudioRoute::GstLpcm);
             crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
             let truehd = thd_source
                 && !pcm_bypass
@@ -1740,8 +1762,10 @@ fn start_bufferfeed_inner(
             if converted {
                 log(&format!("start_bufferfeed: {codec} audio is converted to AC3 on the television"));
             }
-            let dts_bypass = ac == "DTS" && caps.dts_bypass;
-            dts_iec = ac == "DTS" && !thd_bypass && (dts_bypass || receiver_ready(caps.dts_passthrough, "DTS"));
+            let dts_bypass = ac == "DTS" && route == Some(AudioRoute::GstPassthrough);
+            dts_iec = ac == "DTS"
+                && !thd_bypass
+                && (dts_bypass || (route == Some(AudioRoute::SystemPassthrough) && receiver_ready(caps.dts_passthrough, "DTS")));
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
             // `pump` falls back to the core if LG's DD+ route turns out not to be in pass-through.
             let carrier = dts_iec && !dts_bypass && crate::player::es_carrier::available();

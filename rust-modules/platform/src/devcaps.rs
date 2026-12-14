@@ -102,64 +102,81 @@ pub fn set_audio_converter(available: bool) {
     AUDIO_CONVERTER.store(available, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The owner's DTS passthrough setting, restored at boot and written when it changes. Folded into
-/// an attempt's snapshot by [`effective_caps`] only while the set reports a receiver output
-/// ([`sound_output`]).
-static DTS_PASSTHROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The DTS passthrough setting as last recorded.
-pub fn dts_passthrough() -> bool {
-    DTS_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+/// How one audio format leaves the app, as the owner set it in Settings → Audio output, one per
+/// [`AudioRow`]. `Auto` picks a route from what the set reads (`route::audio`), the others are
+/// followed as chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioRoute {
+    #[default]
+    Auto,
+    /// The bitstream untouched through the app's own LG audiosink (`player::bypass`), eARC only.
+    GstPassthrough,
+    /// PCM untouched through the same audiosink, eARC only (LPCM in this build).
+    GstLpcm,
+    /// Through the TV's own sound output: the DTS core as IEC 61937 bursts, the DD+ carrier and HBR
+    /// on webOS 6.
+    SystemPassthrough,
+    /// Declared to Starfish, which decodes it.
+    DecodeOnTv,
+    /// Decoded by the app and encoded to AC-3 5.1 (`ff_audio_convert`).
+    ConvertAc3,
+    /// Converted by the Jellyfin server (the open recovery's conversion, asked for up front).
+    ServerTranscode,
 }
 
-/// Record the DTS passthrough setting, and when it is on, ask where the sound goes.
-pub fn set_dts_passthrough(on: bool) {
-    DTS_PASSTHROUGH.store(on, std::sync::atomic::Ordering::Relaxed);
-    if on {
-        sound_output::refresh();
+/// The formats Settings → Audio output has a row for, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioRow {
+    Truehd,
+    Dts,
+    /// DTS with an HD extension: DTS-HD MA, DTS-HD HRA, DTS:X.
+    Dtshd,
+    Lpcm,
+}
+
+impl AudioRow {
+    pub const ALL: [AudioRow; 4] = [AudioRow::Truehd, AudioRow::Dts, AudioRow::Dtshd, AudioRow::Lpcm];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The routes this row offers, Auto first. The TrueHD system route exists only where the DD+
+    /// carrier's ioctl hook runs (`webos6`, the firmware it was measured on).
+    pub fn choices(self, webos6: bool) -> &'static [AudioRoute] {
+        use AudioRoute::*;
+        match self {
+            AudioRow::Truehd if webos6 => &[Auto, GstPassthrough, SystemPassthrough, ConvertAc3, ServerTranscode],
+            AudioRow::Truehd => &[Auto, GstPassthrough, ConvertAc3, ServerTranscode],
+            AudioRow::Dts | AudioRow::Dtshd => &[Auto, GstPassthrough, SystemPassthrough, DecodeOnTv, ServerTranscode],
+            AudioRow::Lpcm => &[Auto, GstLpcm, ConvertAc3, ServerTranscode],
+        }
     }
 }
 
-/// The owner's TrueHD passthrough setting, kept like [`DTS_PASSTHROUGH`] and folded into an
-/// attempt's snapshot under the same receiver-output rule.
-static TRUEHD_PASSTHROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AUDIO_ROUTES: [std::sync::atomic::AtomicU8; 4] = [const { std::sync::atomic::AtomicU8::new(0) }; 4];
 
-/// The TrueHD passthrough setting as last recorded.
-pub fn truehd_passthrough() -> bool {
-    TRUEHD_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+const ROUTES: [AudioRoute; 7] = [
+    AudioRoute::Auto,
+    AudioRoute::GstPassthrough,
+    AudioRoute::GstLpcm,
+    AudioRoute::SystemPassthrough,
+    AudioRoute::DecodeOnTv,
+    AudioRoute::ConvertAc3,
+    AudioRoute::ServerTranscode,
+];
+
+/// A row's route as last recorded (restored at boot, written when it changes).
+pub fn audio_route(row: AudioRow) -> AudioRoute {
+    ROUTES.get(usize::from(AUDIO_ROUTES[row.index()].load(std::sync::atomic::Ordering::Relaxed))).copied().unwrap_or_default()
 }
 
-/// Record the TrueHD passthrough setting, and when it is on, ask where the sound goes.
-pub fn set_truehd_passthrough(on: bool) {
-    TRUEHD_PASSTHROUGH.store(on, std::sync::atomic::Ordering::Relaxed);
-    if on {
-        sound_output::refresh();
-    }
-}
-
-/// The owner chose the no-root pass-through (the app's own LG audiosink) for DTS: folded into every
-/// attempt's snapshot as chosen, with no output rule.
-static DTS_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The same choice for Dolby TrueHD.
-static TRUEHD_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// LPCM as multichannel PCM through the same audiosink (a debug trigger while it is measured).
-static LPCM_BYPASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Record whether LPCM goes through the audio bypass as PCM.
-pub fn set_lpcm_bypass(on: bool) {
-    LPCM_BYPASS.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// The DTS and TrueHD no-root pass-through choices as last recorded.
-pub fn bypass_choice() -> (bool, bool) {
-    (DTS_BYPASS.load(std::sync::atomic::Ordering::Relaxed), TRUEHD_BYPASS.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// Record the no-root pass-through choices.
-pub fn set_bypass_choice(dts: bool, truehd: bool) {
-    DTS_BYPASS.store(dts, std::sync::atomic::Ordering::Relaxed);
-    TRUEHD_BYPASS.store(truehd, std::sync::atomic::Ordering::Relaxed);
+/// Record a row's route, and ask where the sound goes (its readings feed the routes).
+pub fn set_audio_route(row: AudioRow, route: AudioRoute) {
+    let at = ROUTES.iter().position(|r| *r == route).unwrap_or(0) as u8;
+    AUDIO_ROUTES[row.index()].store(at, std::sync::atomic::Ordering::Relaxed);
+    sound_output::refresh();
 }
 
 /// The widest DTS track passthrough admits: a DTS-HD MA or DTS:X 7.1 track, whose 5.1 core is what
@@ -285,21 +302,16 @@ pub struct Caps {
     /// `dvfirstpicture` dev trigger asks. Carried by the attempt's caps; it never reaches the
     /// server profile.
     pub dv_first_picture: DvFirstPicture,
-    /// DTS goes to an external receiver as IEC 61937 bursts, not to the set's decoder
-    /// ([`Caps::with_dts_passthrough`]). False in `assumed()` and in the table read;
-    /// [`effective_caps`] sets it for a play attempt.
+    /// A DTS row takes the system route (IEC 61937 bursts through the TV) and the set reports a
+    /// receiver output. False in `assumed()` and in the table read; [`effective_caps`] sets it for a
+    /// play attempt.
     pub dts_passthrough: bool,
-    /// Dolby TrueHD may go to an external receiver unconverted (MAT bursts, where the player has a
-    /// route for them). Its own switch since issue #50: a soundbar can decode TrueHD and not DTS.
-    /// False in `assumed()` and in the table read; [`effective_caps`] sets it for a play attempt.
+    /// The TrueHD row takes the system route (MAT on the HBR carrier) and the set reports a receiver
+    /// output. False in `assumed()` and in the table read; set by [`effective_caps`].
     pub truehd_passthrough: bool,
-    /// The owner chose the no-root pass-through for DTS: it plays through the app's own LG
-    /// audiosink, with DTS admitted as for passthrough ([`Caps::with_dts_passthrough`]).
-    pub dts_bypass: bool,
-    /// The owner chose the no-root pass-through for Dolby TrueHD.
-    pub truehd_bypass: bool,
-    /// LPCM goes to the audio bypass as multichannel PCM ([`set_lpcm_bypass`]).
-    pub lpcm_bypass: bool,
+    /// Each [`AudioRow`]'s route as the owner set it, by [`AudioRow::index`]. All `Auto` in
+    /// `assumed()` and in the table read; set by [`effective_caps`].
+    pub audio_routes: [AudioRoute; 4],
 }
 
 /// The value [`caps`] answers before [`probe`] has run: [`Caps::assumed`].
@@ -332,9 +344,7 @@ impl Caps {
             dv_first_picture: DvFirstPicture::AnyIrap,
             dts_passthrough: false,
             truehd_passthrough: false,
-            dts_bypass: false,
-            truehd_bypass: false,
-            lpcm_bypass: false,
+            audio_routes: [AudioRoute::Auto; 4],
         }
     }
 
@@ -683,9 +693,7 @@ fn parse(s: &str) -> Option<Caps> {
         dv_first_picture: DvFirstPicture::AnyIrap,
         dts_passthrough: false,
         truehd_passthrough: false,
-        dts_bypass: false,
-        truehd_bypass: false,
-        lpcm_bypass: false,
+        audio_routes: [AudioRoute::Auto; 4],
     })
 }
 
@@ -890,26 +898,19 @@ pub fn effective_caps(rows: &[Refusal]) -> std::sync::Arc<Caps> {
         _ => boot.clone(),
     };
     next.audio_converter |= AUDIO_CONVERTER.load(std::sync::atomic::Ordering::Relaxed);
-    let dts = DTS_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed);
-    let truehd = TRUEHD_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed);
-    if dts || truehd {
-        // The reading this attempt uses is the one already in; the nudge keeps the next fresh.
-        sound_output::refresh();
-        if sound_output::latest().is_receiver() {
-            if dts {
-                next = next.with_dts_passthrough();
-            }
-            next.truehd_passthrough = truehd;
-        }
-    }
-    let (dts_bypass, truehd_bypass) = bypass_choice();
-    if dts_bypass {
+    let routes = AudioRow::ALL.map(audio_route);
+    // The reading this attempt uses is the one already in; the nudge keeps the next fresh.
+    sound_output::refresh();
+    let receiver = sound_output::latest().is_receiver();
+    let dts_rows = [routes[AudioRow::Dts.index()], routes[AudioRow::Dtshd.index()]];
+    // DTS is admitted past the set's own decoder row when a DTS row sends it on itself: the
+    // GStreamer route always, the system route only to a receiver (elsewhere the bursts are noise).
+    if dts_rows.iter().any(|r| *r == AudioRoute::GstPassthrough || (*r == AudioRoute::SystemPassthrough && receiver)) {
         next = next.with_dts_passthrough();
-        next.dts_passthrough = false;
     }
-    next.dts_bypass = dts_bypass;
-    next.truehd_bypass = truehd_bypass;
-    next.lpcm_bypass = LPCM_BYPASS.load(std::sync::atomic::Ordering::Relaxed);
+    next.dts_passthrough = receiver && dts_rows.contains(&AudioRoute::SystemPassthrough);
+    next.truehd_passthrough = receiver && routes[AudioRow::Truehd.index()] == AudioRoute::SystemPassthrough;
+    next.audio_routes = routes;
     std::sync::Arc::new(next)
 }
 

@@ -216,8 +216,8 @@ fn copy_view<'a>(copy: &'a str) -> crate::ui::text_view::TextView<'a> {
 /// between the title and the action band, and short enough to read as a note (at most
 /// [`MAX_COPY_LINES`] lines). A picker's own explanation, the Force note that replaces it while
 /// Force Direct Play is on, and a status line with the Force note appended are all covered. The
-/// receiver pickers (DTS, TrueHD, HBR) explain routes, not one value, and are held to the column
-/// and the line cap only: their DTS help was once cut mid-sentence on an LG G6.
+/// audio output pickers (TrueHD, DTS, DTS-HD, LPCM, HBR) explain routes, not one value, and are
+/// held to the column and the line cap only: the DTS help was once cut mid-sentence on an LG G6.
 #[test]
 fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     const MAX_COPY_LINES: usize = 5;
@@ -226,7 +226,8 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     let all_fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition,
         PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
         PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack,
-        PickerKind::DtsPassthrough, PickerKind::TruehdPassthrough, PickerKind::HbrSupport];
+        PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm,
+        PickerKind::HbrSupport];
     let mut out = Vec::new();
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
@@ -249,7 +250,7 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
                     if view.truncates(layout.narrative.w) { out.push(format!("{at}: the copy is cut at the line cap")); }
                     if h > room { out.push(format!("{at}: the copy is {h}px tall, the column has {room}px")); }
                     // A status line is the failure text, not an explanation: only the explanation is held to the note length.
-                    let note = !matches!(subject, Subject::Picker(PickerKind::DtsPassthrough | PickerKind::TruehdPassthrough | PickerKind::HbrSupport));
+                    let note = !matches!(subject, Subject::Picker(PickerKind::AudioTruehd | PickerKind::AudioDts | PickerKind::AudioDtshd | PickerKind::AudioLpcm | PickerKind::HbrSupport));
                     if note && status.is_empty() && lines > MAX_COPY_LINES { out.push(format!("{at}: {lines} lines, more than {MAX_COPY_LINES}")); }
                 }
             }

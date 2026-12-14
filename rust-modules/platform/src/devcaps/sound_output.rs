@@ -1,6 +1,6 @@
 //! Where the television sends its sound, as last read by the port's sound-output reader.
 //!
-//! DTS passthrough (`devcaps::set_dts_passthrough`) feeds a DTS core as IEC 61937 bursts in stereo
+//! The DTS system route (Settings → Audio output, `devcaps::AudioRoute`) feeds a DTS core as IEC 61937 bursts in stereo
 //! PCM. A receiver's DTS decoder plays those; the set's own speakers, headphones or a Bluetooth
 //! sink would play them as full-scale noise. Nothing counts as a receiver until the set has said so.
 

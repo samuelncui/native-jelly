@@ -95,6 +95,7 @@ fn none_round_trips_publication_projection_pending() {
         channels: 2,
         can_normalize_loudness: false,
         immersive: false,
+        dts_hd: false,
     });
     install_route_projection(&mut installed, &projection);
     assert!(

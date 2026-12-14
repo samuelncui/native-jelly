@@ -110,8 +110,13 @@ pub(crate) enum PickerKind {
     DefaultAudioTrack,
     InstantDpadSeeking,
     EpisodeNavigation,
-    DtsPassthrough,
-    TruehdPassthrough,
+    /// Settings → Audio output: Dolby Digital / Digital Plus (a note, the TV handles them), then a
+    /// route per format.
+    AudioDolby,
+    AudioTruehd,
+    AudioDts,
+    AudioDtshd,
+    AudioLpcm,
     HbrSupport,
 }
 
@@ -131,7 +136,7 @@ impl PickerKind {
     /// The page that lists this field (its picker is pushed from there and returns there).
     pub(crate) fn parent(self) -> SettingsPage {
         match self {
-            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::EpisodeNavigation | PickerKind::DtsPassthrough | PickerKind::TruehdPassthrough | PickerKind::HbrSupport => SettingsPage::Playback,
+            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::EpisodeNavigation | PickerKind::AudioDolby | PickerKind::AudioTruehd | PickerKind::AudioDts | PickerKind::AudioDtshd | PickerKind::AudioLpcm | PickerKind::HbrSupport => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::DefaultAudioTrack => SettingsPage::AudioSubtitles,
         }
     }

@@ -27,41 +27,56 @@ Audio passthrough remains the television's Digital Sound Output setting.
 
 ## Lossless audio to receiver
 
-**Playback → DTS to receiver** and **Playback → Dolby TrueHD to receiver** (Off by default, saved on
-this television; persisted as `dts_passthrough` and `truehd_passthrough`: `off`, `on` or `bypass`)
-send DTS / DTS-HD and Dolby TrueHD to an external receiver unconverted. **On** takes the receiver
-routes below; **eARC, no root** takes the audio bypass. They were one setting until issue #50 (a
-soundbar may decode one family and not the other); an unset `truehd_passthrough` follows
-`dts_passthrough`'s On, so a TV that had the single setting on keeps both, and a DTS set to the
-bypass leaves TrueHD Off. `devcaps::effective_caps` folds each into its own `Caps` flags
-(`dts_passthrough` / `truehd_passthrough` for On, `dts_bypass` / `truehd_bypass` for the bypass),
-and `engine::receiver_ready` reads On's. Many sets have no DTS decoder (a webOS 6 C1 and an LG G6
-refuse a `DTS` Load with `type=18 num=601`) and none plays TrueHD from an app. On is used only
-while `com.webos.service.audio/getSoundOutput` reports an
+**Playback → Audio output** has a row per format, each with its own route (saved on this
+television as `audio_output`: `truehd`, `dts`, `dtshd`, `lpcm`; each `auto`, `gst_passthrough`,
+`gst_lpcm`, `system_passthrough`, `decode_on_tv`, `convert_ac3` or `server_transcode`). The rows and
+the routes they offer:
+
+| Row | Routes |
+|---|---|
+| Dolby Digital / Digital Plus | none: the TV plays them, and its own Digital Sound Output decides whether a receiver gets them unchanged |
+| Dolby TrueHD | Automatic, GStreamer passthrough, System passthrough (webOS 6 only), Convert to AC-3, Server transcode |
+| DTS (the core alone) | Automatic, GStreamer passthrough, System passthrough, Decode on TV, Server transcode |
+| DTS-HD (MA, HRA, DTS:X; by the track's profile, `metadata::Stream::is_dts_hd`) | as DTS |
+| LPCM | Automatic, LPCM via GStreamer, Convert to AC-3, Server transcode |
+
+A chosen route is followed as chosen. **Automatic** takes, in this build, the routes there were
+before the rows: TrueHD and LPCM converted to AC-3, DTS to the TV's decoder. **Server transcode**
+refuses the track in the demuxer before any audio is fed (`ff::AUDIO_TO_SERVER`), so the open
+recovery has the server convert it. The rows replaced *DTS to receiver* and *Dolby TrueHD to
+receiver* (`dts_passthrough`, `truehd_passthrough`); a row the owner has not set reads as the one
+it migrates from: On is System passthrough (for TrueHD on a set other than webOS 6, the AC-3
+conversion it always was there), the no-root pass-through is GStreamer passthrough, Off is
+Automatic. `devcaps::effective_caps` carries the routes in `Caps::audio_routes` and admits DTS past
+the set's own decoder row when a DTS row sends it on itself. Many sets have no DTS decoder (a
+webOS 6 C1 and an LG G6 refuse a `DTS` Load with `type=18 num=601`) and none plays TrueHD from an
+app. System passthrough is used only while `com.webos.service.audio/getSoundOutput` reports an
 HDMI ARC or optical output (`external_arc`, its soundbar variants such as `external_arc_sound_alive`
 or `external_arc_sound_mode_sync`, or `external_optical`): on the TV's speakers the bursts would be
-noise. The output is read again when each DTS or TrueHD playback starts, and an output that does
-not answer within about a second counts as unknown, so a switch from the receiver to the speakers
-since the last playback never plays the bursts.
+noise. The output is read again when each playback starts, and an output that does not answer
+within about a second counts as unknown, so a switch from the receiver to the speakers since the
+last playback never plays the bursts.
 
-The bypass is the owner's choice and follows it on any set and sound output; On's three routes are
-chosen per title, best first:
+GStreamer passthrough is the audio bypass; System passthrough takes, per title, the best of the
+other three:
 
 | Route | Carries | Needs |
 |---|---|---|
-| Audio bypass (eARC, no root) | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | chosen in the setting; works where LG's audiosink has its pass-through mode and an eARC receiver takes it (tested on webOS 26), plays silence elsewhere |
+| Audio bypass (GStreamer passthrough) | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | chosen in the setting; works where LG's audiosink has its pass-through mode and an eARC receiver takes it (tested on webOS 26), plays silence elsewhere |
 | DD+ carrier, HBR | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | webOS 6, and `/dev/earc_route` from the HBR install (this page's row, or the companion app) on a rooted TV |
 | DD+ carrier, 192 kHz | DTS-HD MA up to ~6 Mb/s per frame (larger frames send their core) | webOS 6, and a receiver LG passes Dolby Digital Plus through to |
 | PCM core | the DTS 5.1 core | any receiver on ARC/eARC or optical |
 
-Without the bypass or HBR, or with *Dolby TrueHD to receiver* off, TrueHD keeps the on-TV AC-3
-conversion (`ff_audio_convert.rs`). The two settings can be forced for one boot of a debug build
-with `/tmp/nativejelly-passthrough` (not saved): `dts` / `truehd` for On, `dts-bypass` /
-`truehd-bypass` for the bypass, comma-separated, so a pipeline case reaches these routes without
-the Settings page. `lpcm-bypass` there sends an LPCM track through the same audiosink as
-multichannel PCM (interleaved 32-bit at the source's rate and channels, `pcm-bypass` on the sink,
-as Kodi's xbmc/xbmc#30556 does PCM) instead of the AC-3 conversion; it is a measurement, not a
-setting yet.
+Without the bypass or HBR, TrueHD keeps the on-TV AC-3 conversion (`ff_audio_convert.rs`). The
+rows can be forced for one boot of a debug build with `/tmp/nativejelly-passthrough` (not saved),
+comma-separated `row=route` pairs as stored (`truehd=gst_passthrough,dtshd=server_transcode`), or
+the earlier words: `dts` / `truehd` for System passthrough, `dts-bypass` / `truehd-bypass` for
+GStreamer passthrough, `lpcm-bypass` for LPCM via GStreamer, so a pipeline case reaches these
+routes without the Settings page. LPCM via GStreamer sends an LPCM track through the same
+audiosink as multichannel PCM (interleaved 32-bit at the source's rate and channels, 2.0, 5.1 or
+7.1, `pcm-bypass` on the sink, as Kodi's xbmc/xbmc#30556 does PCM) instead of the AC-3 conversion;
+on an LG G6 2.0, 5.1, 7.1 and 96 kHz reached the eARC output as PCM (output type `2,1,2`, `2,1,6`,
+`2,1,8`), also after a pause and a seek.
 
 **The audio bypass** (`player/bypass.rs`, `src/audio_bypass.c`), after Kodi's webOS passthrough
 ([xbmc/xbmc#30556](https://github.com/xbmc/xbmc/pull/30556)). The title's Load declares no audio
@@ -150,7 +165,7 @@ install the module; it only uses a lease node something else has put in its sand
 app opt-in, so that something is still the same installer
 (`companion/hbr/nativejelly-hbr.sh`), run as root through Homebrew Channel's `exec` either by the
 companion app in `companion/hbr/` (Native Jelly HBR) or, on explicit request, by Native Jelly itself:
-with DTS or TrueHD to receiver on, on webOS 6, the Playback page shows *Atmos, TrueHD and DTS:X (root)*, and
+with a TrueHD, DTS or DTS-HD row on System passthrough, on webOS 6, the Playback page shows *Atmos, TrueHD and DTS:X (root)*, and
 *Download and install* (after a confirmation) downloads the module and loader from this repository
 at a pinned commit, refuses them unless their SHA-256 values match the ones compiled in, and runs
 the installer, which checks its root-owned copies against the same values before loading anything

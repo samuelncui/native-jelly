@@ -871,6 +871,14 @@ impl Stream {
     pub(crate) fn has_atmos(&self) -> bool {
         self.profile.to_ascii_lowercase().contains("atmos")
     }
+
+    /// A DTS track with an HD extension, by its profile (`DTS-HD MA`, `DTS-HD HRA`, `DTS:X`), as
+    /// Jellyfin's probe names it: Settings → Audio output's DTS-HD row. A bare `DTS` (or no profile)
+    /// is the core alone.
+    pub(crate) fn is_dts_hd(&self) -> bool {
+        let p = self.profile.to_ascii_lowercase();
+        p.contains("dts-hd") || p.contains("dts:x") || p.contains("dts-x")
+    }
 }
 
 #[derive(Default, Clone)]

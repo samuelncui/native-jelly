@@ -19,11 +19,11 @@
 //! audio service from GStreamer's streaming thread right before its first buffer reaches the sink
 //! ([`nj_bypass_connect`], as LG's own player does it) and unregistered after [`stop`].
 //!
-//! **The owner chooses it, nothing detects it.** *DTS to receiver* or *Dolby TrueHD to receiver* set
-//! to the no-root pass-through arms the bypass for that format on any set and any sound output: no
-//! firmware, capability or output check, and no automatic fallback. A set or receiver that cannot
-//! take it plays silence, the event log says where it stopped (`bypass:` lines), and the owner sets
-//! the default back (`docs/playback-settings.md`).
+//! **Chosen, it is followed as chosen.** A row of Settings → Audio output set to GStreamer
+//! passthrough (LPCM: LPCM via GStreamer) arms the bypass for that format on any set and any sound
+//! output: no firmware, capability or output check, and no automatic fallback. A set or receiver
+//! that cannot take it plays silence, the event log says where it stopped (`bypass:` lines), and
+//! the owner sets the row back to Automatic (`docs/playback-settings.md`).
 //!
 //! The eARC output is left as the audio service sets it: Kodi writes the ALSA control `Sndout EARC
 //! Outputtype` back to mixed PCM around each pipeline, and this app writes no ALSA control. It stays

@@ -45,6 +45,7 @@ fn install(ps: &mut PlaybackSession, lb: &JfLoopback) {
                 channels: 6,
                 can_normalize_loudness: false,
                 immersive: false,
+                dts_hd: false,
             }),
             ..Default::default()
         },

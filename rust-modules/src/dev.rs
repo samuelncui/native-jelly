@@ -399,42 +399,39 @@ pub(crate) fn playback_quality_override() -> Option<crate::catalog::session::Pla
     parse_playback_quality(&value)
 }
 
-/// A test-only override of *DTS to receiver* and *Dolby TrueHD to receiver* from
-/// `nativejelly-passthrough`, comma-separated words: `dts` / `truehd` for On, `dts-bypass` /
-/// `truehd-bypass` for the no-root pass-through (and `lpcm-bypass`, read by [`lpcm_bypass_trigger`],
-/// for LPCM as multichannel PCM through it). Those formats take that route for this boot, so a
-/// pipeline case reaches it without the Settings page. In memory only, for
-/// [`playback_quality_override`]'s reason: a test must not change the owner's saved preference.
-/// Answers `(dts, truehd)`; a format the trigger does not name is Off, unknown words are ignored,
-/// and an empty or absent trigger produces no override.
-pub(crate) fn passthrough_override() -> Option<(crate::catalog::session::DtsPassthrough, crate::catalog::session::DtsPassthrough)> {
-    parse_passthrough(&nj_base::devtrig::read("passthrough")?)
+/// A test-only override of Settings → Audio output from `nativejelly-passthrough`, comma-separated:
+/// `row=route` with a row of `truehd`, `dts`, `dtshd`, `lpcm` and a route as stored (`auto`,
+/// `gst_passthrough`, `gst_lpcm`, `system_passthrough`, `decode_on_tv`, `convert_ac3`,
+/// `server_transcode`); the earlier words still work: `dts` / `truehd` for the system route on
+/// that format (both DTS rows for `dts`), `dts-bypass` / `truehd-bypass` for the GStreamer one,
+/// `lpcm-bypass` for LPCM through GStreamer. Those rows take that route for this boot, so a pipeline
+/// case reaches it without the Settings page. In memory only, for [`playback_quality_override`]'s
+/// reason: a test must not change the owner's saved preference. Unknown words are ignored; an
+/// empty or absent trigger produces no override.
+pub(crate) fn passthrough_override() -> Vec<(crate::catalog::session::AudioRow, crate::catalog::session::AudioRoute)> {
+    nj_base::devtrig::read("passthrough").map(|v| parse_passthrough(&v)).unwrap_or_default()
 }
 
-/// `lpcm-bypass` in `nativejelly-passthrough`: LPCM goes through the audio bypass as multichannel
-/// PCM for this boot (measured before it becomes a setting).
-pub(crate) fn lpcm_bypass_trigger() -> bool {
-    passthrough_word("lpcm-bypass")
-}
-
-fn passthrough_word(word: &str) -> bool {
-    nj_base::devtrig::read("passthrough").is_some_and(|v| v.split(',').any(|w| w.trim() == word))
-}
-
-fn parse_passthrough(value: &str) -> Option<(crate::catalog::session::DtsPassthrough, crate::catalog::session::DtsPassthrough)> {
-    use crate::catalog::session::DtsPassthrough;
-    let words: Vec<&str> = value.split(',').map(str::trim).collect();
-    let pick = |format: &str| {
-        if words.contains(&format!("{format}-bypass").as_str()) {
-            DtsPassthrough::Bypass
-        } else if words.contains(&format) {
-            DtsPassthrough::On
-        } else {
-            DtsPassthrough::Off
+fn parse_passthrough(value: &str) -> Vec<(crate::catalog::session::AudioRow, crate::catalog::session::AudioRoute)> {
+    use crate::catalog::session::{AudioRoute as R, AudioRow as W};
+    let mut out = Vec::new();
+    for word in value.split(',').map(str::trim) {
+        match word {
+            "dts" => out.extend([(W::Dts, R::SystemPassthrough), (W::Dtshd, R::SystemPassthrough)]),
+            "dts-bypass" => out.extend([(W::Dts, R::GstPassthrough), (W::Dtshd, R::GstPassthrough)]),
+            "truehd" => out.push((W::Truehd, R::SystemPassthrough)),
+            "truehd-bypass" => out.push((W::Truehd, R::GstPassthrough)),
+            "lpcm-bypass" => out.push((W::Lpcm, R::GstLpcm)),
+            pair => {
+                let Some((row, route)) = pair.split_once('=') else { continue };
+                let row = match row.trim() { "truehd" => W::Truehd, "dts" => W::Dts, "dtshd" => W::Dtshd, "lpcm" => W::Lpcm, _ => continue };
+                if let Ok(route) = serde_json::from_value::<R>(serde_json::Value::String(route.trim().to_owned())) {
+                    out.push((row, route));
+                }
+            }
         }
-    };
-    let (dts, truehd) = (pick("dts"), pick("truehd"));
-    (dts != DtsPassthrough::Off || truehd != DtsPassthrough::Off).then_some((dts, truehd))
+    }
+    out
 }
 
 /// The inverse of [`parse_playback_quality`], and it lives here so the two cannot drift.
@@ -878,15 +875,15 @@ mod tests {
     }
 
     #[test]
-    fn passthrough_trigger_names_the_formats_and_their_route() {
-        use crate::catalog::session::DtsPassthrough::{Bypass, Off, On};
-        assert_eq!(super::parse_passthrough("dts,truehd"), Some((On, On)));
-        assert_eq!(super::parse_passthrough(" truehd "), Some((Off, On)));
-        assert_eq!(super::parse_passthrough("dts"), Some((On, Off)));
-        assert_eq!(super::parse_passthrough("dts-bypass,truehd-bypass"), Some((Bypass, Bypass)));
-        assert_eq!(super::parse_passthrough("dts-bypass,truehd"), Some((Bypass, On)));
-        assert_eq!(super::parse_passthrough(""), None);
-        assert_eq!(super::parse_passthrough("on"), None, "no format named, no override");
+    fn passthrough_trigger_names_rows_and_routes_and_keeps_the_earlier_words() {
+        use crate::catalog::session::{AudioRoute as R, AudioRow as W};
+        assert_eq!(super::parse_passthrough("truehd=gst_passthrough, dtshd=server_transcode"),
+            vec![(W::Truehd, R::GstPassthrough), (W::Dtshd, R::ServerTranscode)]);
+        assert_eq!(super::parse_passthrough("dts-bypass,lpcm-bypass"),
+            vec![(W::Dts, R::GstPassthrough), (W::Dtshd, R::GstPassthrough), (W::Lpcm, R::GstLpcm)]);
+        assert_eq!(super::parse_passthrough("truehd"), vec![(W::Truehd, R::SystemPassthrough)]);
+        assert!(super::parse_passthrough("").is_empty());
+        assert!(super::parse_passthrough("on,dts=sideways,flac=auto").is_empty(), "nothing it does not know");
     }
 
     #[test]

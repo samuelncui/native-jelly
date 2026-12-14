@@ -67,6 +67,7 @@ pub(super) fn test_original_candidate(subtitle_ordinal: Option<i32>) -> AutoOrig
             channels: 6,
             can_normalize_loudness: false,
             immersive: true,
+            dts_hd: false,
         }),
         subtitle_ordinal,
     }

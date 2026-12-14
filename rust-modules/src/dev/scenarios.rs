@@ -997,8 +997,11 @@ fn settings_boot_arm(app: &mut App, fr: &mut Frame) {
                 "picker-skip-interval" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::SkipInterval),
                 "picker-instant-dpad-seeking" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::InstantDpadSeeking),
                 "picker-episode-navigation" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::EpisodeNavigation),
-                "picker-dts-passthrough" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::DtsPassthrough),
-                "picker-truehd-passthrough" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::TruehdPassthrough),
+                "picker-audio-dolby" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::AudioDolby),
+                "picker-audio-truehd" | "picker-truehd-passthrough" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::AudioTruehd),
+                "picker-audio-dts" | "picker-dts-passthrough" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::AudioDts),
+                "picker-audio-dtshd" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::AudioDtshd),
+                "picker-audio-lpcm" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::AudioLpcm),
                 "audio" => crate::screens::family::SettingsPage::AudioSubtitles,
                 _other => {
                     #[cfg(feature = "devtriggers")]

@@ -2623,6 +2623,7 @@ mod tests {
                     channels: 8,
                     can_normalize_loudness: true,
                     immersive: true,
+                    dts_hd: false,
                 }),
                 keep_open: false,
             }

@@ -59,15 +59,9 @@ pub(super) fn execute(command: PreferenceCmd) {
                 nj_machine::idle::invalidate();
             });
         }
-        PreferenceCmd::DtsPassthrough { value, reply } => {
+        PreferenceCmd::AudioRoute { row, route, reply } => {
             let _ = nj_base::storage_worker::submit_retained(move || {
-                let _ = reply.send(crate::route::set_dts_passthrough(value));
-                nj_machine::idle::invalidate();
-            });
-        }
-        PreferenceCmd::TruehdPassthrough { value, reply } => {
-            let _ = nj_base::storage_worker::submit_retained(move || {
-                let _ = reply.send(crate::route::set_truehd_passthrough(value));
+                let _ = reply.send(crate::route::set_audio_route(row, route));
                 nj_machine::idle::invalidate();
             });
         }
