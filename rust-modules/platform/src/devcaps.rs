@@ -554,7 +554,7 @@ struct Table {
     #[serde(default, rename = "videoCodecs")]
     video_codecs: Vec<VideoRow>,
     #[serde(default, rename = "audioCodecs")]
-    audio_codecs: Vec<AudioRow>,
+    audio_codecs: Vec<AudioCodecRow>,
 }
 #[derive(serde::Deserialize)]
 struct VideoRow {
@@ -571,7 +571,7 @@ struct VideoRow {
     max_frame_rate: f64,
 }
 #[derive(serde::Deserialize)]
-struct AudioRow {
+struct AudioCodecRow {
     #[serde(default)]
     name: String,
     #[serde(default)]
