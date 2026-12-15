@@ -37,6 +37,84 @@ use crate::ui::screen::{Mounter, ReturnState, Screen};
 /// because a screen may name `registry` but never a sibling screen, and `ui` cannot name the row.
 pub(crate) mod tile_facts;
 
+/// **One item's Jellyfin favourite mark, as a page shows it** — the detail page's hero disc and the
+/// person page's action. The page asks for it once it is in view ([`Self::read`]), a press flips it
+/// at once and sends the write ([`Self::toggle`]), and a write the server refuses puts it back
+/// ([`Self::poll`]), as the Live TV channel list does. Screen-owned and outside every page's logical
+/// state: a recorded session is a Plex one, which never reads it.
+#[derive(Default)]
+pub(crate) struct FavouriteMark {
+    known: Option<bool>,
+    read: Option<std::sync::mpsc::Receiver<Option<bool>>>,
+    writes: Option<(std::sync::mpsc::Sender<(String, bool, bool)>, std::sync::mpsc::Receiver<(String, bool, bool)>)>,
+}
+
+impl FavouriteMark {
+    /// The mark, once read: `None` until then, and after a read that failed.
+    pub(crate) fn known(&self) -> Option<bool> { self.known }
+
+    /// Read item `id`'s mark from `sid`, unless it is known or on its way.
+    pub(crate) fn read(&mut self, sid: crate::catalog::ServerId, id: &str) -> Option<AppFx> {
+        if self.known.is_some() || self.read.is_some() { return None; }
+        let (reply, receipt) = std::sync::mpsc::channel();
+        self.read = Some(receipt);
+        Some(AppFx::FavouriteState { sid, id: id.into(), reply })
+    }
+
+    /// Flip the known mark and write it; nothing while it is not known.
+    pub(crate) fn toggle(&mut self, sid: crate::catalog::ServerId, id: &str) -> Option<AppFx> {
+        let on = !self.known?;
+        self.known = Some(on);
+        let reply = self.writes.get_or_insert_with(std::sync::mpsc::channel).0.clone();
+        Some(AppFx::Favourite { sid, id: id.into(), on, reply })
+    }
+
+    /// Take the answers that arrived: the read's mark, and a refused write's undoing. Whether the
+    /// mark changed.
+    pub(crate) fn poll(&mut self) -> bool {
+        let before = self.known;
+        if let Some(receipt) = &self.read {
+            match receipt.try_recv() {
+                Ok(known) => { self.known = known; self.read = None; }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.read = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((_, answers)) = &self.writes {
+            while let Ok((_, on, taken)) = answers.try_recv() {
+                if !taken && self.known == Some(on) { self.known = Some(!on); }
+            }
+        }
+        self.known != before
+    }
+}
+
+#[cfg(test)]
+mod favourite_mark_tests {
+    use super::*;
+
+    /// Unknown until read, flipped on the press, and put back only when the server refuses.
+    #[test]
+    fn a_mark_flips_at_once_and_a_refused_write_puts_it_back() {
+        let sid = crate::catalog::ServerId::UNSET;
+        let mut mark = FavouriteMark::default();
+        assert!(mark.toggle(sid, "1").is_none(), "nothing to flip before the mark is read");
+        let Some(AppFx::FavouriteState { reply, .. }) = mark.read(sid, "1") else { panic!("a read") };
+        assert!(mark.read(sid, "1").is_none(), "one read at a time");
+        reply.send(Some(false)).unwrap();
+        assert!(mark.poll());
+        assert_eq!(mark.known(), Some(false));
+        let Some(AppFx::Favourite { on: true, reply, .. }) = mark.toggle(sid, "1") else { panic!("a write") };
+        assert_eq!(mark.known(), Some(true), "on show before the server answers");
+        reply.send(("1".into(), true, true)).unwrap();
+        assert!(!mark.poll(), "a write the server took changes nothing");
+        let Some(AppFx::Favourite { on: false, reply, .. }) = mark.toggle(sid, "1") else { panic!("a write") };
+        reply.send(("1".into(), false, false)).unwrap();
+        assert!(mark.poll());
+        assert_eq!(mark.known(), Some(true), "a refused unmark is put back");
+    }
+}
+
 /// The application's effects (spec §3.1). `Store` since phase 4; `Consent` and `Loop` since 5b.
 pub(crate) enum AppFx {
     Session(crate::auth::SessionCmd),
@@ -61,6 +139,13 @@ pub(crate) enum AppFx {
         id: String,
         on: bool,
         reply: std::sync::mpsc::Sender<(String, bool, bool)>,
+    },
+    /// Read whether item `id` is a favourite of `sid`'s user
+    /// ([`crate::jf::favourites::is_favourite`]) off the loop; `None` when it cannot be read.
+    FavouriteState {
+        sid: crate::catalog::ServerId,
+        id: String,
+        reply: std::sync::mpsc::Sender<Option<bool>>,
     },
     /// Read the Favourites tab of `sid` ([`crate::jf::favourites::list`]) off the loop; `None`
     /// when it cannot be read.

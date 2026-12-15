@@ -1583,6 +1583,12 @@ impl Bridge {
                     nj_machine::idle::invalidate();
                 });
             }
+            AppFx::FavouriteState { sid, id, reply } => {
+                nj_base::task::spawn_small("favourite-state", move || {
+                    let _ = reply.send(crate::jf::favourites::is_favourite(sid, &id));
+                    nj_machine::idle::invalidate();
+                });
+            }
             AppFx::Favourites { sid, reply } => {
                 nj_base::task::spawn_small("favourites", move || {
                     let _ = reply.send(crate::jf::favourites::list(sid));

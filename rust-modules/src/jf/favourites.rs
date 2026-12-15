@@ -2,8 +2,9 @@
 //! client of that user shares.
 //!
 //! [`list`] reads what the Favourites tab shows — the favourite movies, shows, episodes and people,
-//! each its own request asked beside the others — and [`set`] writes one item's mark
-//! (`POST`/`DELETE /UserFavoriteItems/{id}`); the Live TV channels mark through it.
+//! each its own request asked beside the others — [`is_favourite`] reads one item's mark, and
+//! [`set`] writes it (`POST`/`DELETE /UserFavoriteItems/{id}`). The detail page, the person page
+//! and the Live TV channels all mark through [`set`].
 use super::api::{Q, LIST_FIELDS};
 use super::models::{BaseItemDto, QueryResult};
 use super::signed_in::SignedIn;
@@ -107,6 +108,17 @@ fn item_guid(id: &str) -> Option<String> {
         let guid = super::ids::normalize(id);
         (guid.len() == 32).then_some(guid)
     })
+}
+
+/// Whether item `id` (a row key or an item id) is a favourite of `sid`'s signed-in user: `GET
+/// /Items/{id}`'s `UserData.IsFavorite`. `None` when it cannot be read.
+pub(crate) fn is_favourite(sid: ServerId, id: &str) -> Option<bool> {
+    let guid = item_guid(id)?;
+    let session = SignedIn::capture(sid).ok()?;
+    let path = Q::new(format!("/Items/{guid}")).s("userId", &session.user).build();
+    let body = session.send(Method::Get, &path, None).ok()?;
+    let item: BaseItemDto = serde_json::from_slice(&body).ok()?;
+    Some(item.user_data.is_some_and(|data| data.is_favorite))
 }
 
 /// Mark item `id` (a row key or an item id) a favourite of `sid`'s signed-in user (`on`), or
