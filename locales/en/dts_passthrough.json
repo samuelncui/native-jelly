@@ -252,5 +252,21 @@
   "settings.audio.need_dts_decoder": {
     "value": "The TV supports DTS decoding",
     "description": "A TV ability an audio route needs (a condition, met or not)."
+  },
+  "settings.audio.eac3_rate": {
+    "value": "E-AC-3 bitrate",
+    "description": "Settings → Advanced audio row title: the bitrate Convert to E-AC-3 encodes 5.1 at."
+  },
+  "settings.audio.eac3_rate.copy": {
+    "value": "Used by \"Convert to E-AC-3\" for TrueHD, DTS, DTS-HD and PCM.",
+    "description": "Under the E-AC-3 bitrate title: which routes it applies to."
+  },
+  "settings.audio.eac3_rate_high": {
+    "value": "2 Mb/s",
+    "description": "E-AC-3 bitrate option (the default)."
+  },
+  "settings.audio.eac3_rate_standard": {
+    "value": "1 Mb/s",
+    "description": "E-AC-3 bitrate option."
   }
 }

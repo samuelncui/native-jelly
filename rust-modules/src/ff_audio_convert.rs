@@ -534,6 +534,21 @@ impl Fifo {
 }
 
 /// The AC-3 bit rate for an output width.
+/// The E-AC-3 bit rate for an output width at `rate`. 5.1 follows Settings → E-AC-3 bitrate:
+/// 2048 kb/s in three-block frames of 768 samples (`standard` false), or 1024 kb/s in the
+/// standard six-block frames every decoder takes; each within the encoder's ceiling for its frame
+/// at that rate (2048 words), or a rate a hair over it falls back to shorter frames. Stereo
+/// 384 kb/s, mono 192, both six-block.
+pub(super) fn eac3_bitrate(channels: usize, rate: i32, standard: bool) -> i64 {
+    let (wanted, frame_samples) = match channels {
+        1 => (192_000, 1536),
+        2 => (384_000, 1536),
+        _ if standard => (1_024_000, 1536),
+        _ => (2_048_000, 768),
+    };
+    wanted.min(2048 * i64::from(rate) / frame_samples * 16)
+}
+
 pub(super) fn ac3_bitrate(channels: usize) -> i64 {
     match channels {
         1 => 192_000,
@@ -617,7 +632,8 @@ impl Converter {
                 target => target,
             }
         } else {
-            nj_platform::devcaps::ac3_rate(rate as u32) as i32
+            // E-AC-3 always at 48 kHz (Settings → Advanced audio, Convert to E-AC-3).
+            if EAC3_OUT.load(std::sync::atomic::Ordering::Acquire) { 48_000 } else { nj_platform::devcaps::ac3_rate(rate as u32) as i32 }
         };
         let layout = &(*cp).ch_layout;
         let target_channels = PCM_TARGET_CHANNELS.load(std::sync::atomic::Ordering::Acquire) as usize;
@@ -703,15 +719,18 @@ impl Converter {
             );
             return Ok(c);
         }
-        let ac3 = avcodec_find_encoder_by_name(b"ac3\0".as_ptr() as *const c_char);
+        let eac3 = EAC3_OUT.load(std::sync::atomic::Ordering::Acquire);
+        let (enc_name, label): (&[u8], &str) = if eac3 { (b"eac3\0", "E-AC-3") } else { (b"ac3\0", "AC-3") };
+        let ac3 = avcodec_find_encoder_by_name(enc_name.as_ptr() as *const c_char);
         if ac3.is_null() {
-            return Err("no AC-3 encoder in this build".into());
+            return Err(format!("no {label} encoder in this build"));
         }
         c.enc = avcodec_alloc_context3(ac3);
         if c.enc.is_null() {
             return Err("allocation failed".into());
         }
-        let bitrate = ac3_bitrate(c.mix.out_channels);
+        let standard = nj_platform::devcaps::eac3_rate() == nj_platform::devcaps::Eac3Rate::Standard;
+        let bitrate = if eac3 { eac3_bitrate(c.mix.out_channels, out_rate, standard) } else { ac3_bitrate(c.mix.out_channels) };
         // Format, rate and layout go in through a library-allocated AVCodecParameters (its fields
         // are modelled and asserted; AVCodecContext's are not, and FFmpeg 9 has no `sample_fmt`
         // option): read the fresh context out, set the three, copy it back. The bit rate is an
@@ -733,16 +752,16 @@ impl Converter {
         };
         avcodec_parameters_free(&mut { par });
         if !copied {
-            return Err("AC-3 encoder parameters would not copy".into());
+            return Err(format!("{label} encoder parameters would not copy"));
         }
         let b = std::ffi::CString::new(bitrate.to_string()).unwrap();
         let r = av_opt_set(c.enc as *mut c_void, b"b\0".as_ptr() as *const c_char, b.as_ptr(), 0);
         if r < 0 {
-            return Err(format!("AC-3 encoder refused b={bitrate} ({r})"));
+            return Err(format!("{label} encoder refused b={bitrate} ({r})"));
         }
         let r = avcodec_open2(c.enc, ac3, std::ptr::null_mut());
         if r < 0 {
-            return Err(format!("AC-3 encoder would not open ({r})"));
+            return Err(format!("{label} encoder would not open ({r})"));
         }
         // Read the encoder's settings back through the library's own copy (sizes are its
         // problem): the rate, width, format and frame size it actually opened with.
@@ -758,7 +777,7 @@ impl Converter {
         let frame_size = (*par).frame_size;
         avcodec_parameters_free(&mut { par });
         if !ok {
-            return Err("AC-3 encoder self-check failed".into());
+            return Err(format!("{label} encoder self-check failed"));
         }
         c.frame_size = frame_size as usize;
         let f = c.enc_frame;
@@ -775,9 +794,10 @@ impl Converter {
             return Err("AC-3 frame buffer allocation failed".into());
         }
         c.desc = format!(
-            "{} {}ch -> AC3 {} {}k{}",
+            "{} {}ch -> {} {} {}k{}",
             name.to_uppercase(),
             c.in_channels,
+            if eac3 { "EAC3" } else { "AC3" },
             c.mix.out_name,
             bitrate / 1000,
             if c.resampler.is_some() { format!(" ({rate} Hz -> {out_rate} Hz, libswresample)") } else { String::new() }

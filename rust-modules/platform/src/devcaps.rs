@@ -260,6 +260,28 @@ pub struct Pick {
 /// PCM at 32 kHz and the 44.1 kHz family silent there; a set without that fault can tick them all.
 pub const EARC_RATES_DEFAULT: [u32; 3] = [48_000, 96_000, 192_000];
 
+/// Settings → E-AC-3 bitrate, for Convert to E-AC-3's 5.1: 2 Mb/s (`high`, the default) or 1 Mb/s
+/// (`standard`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Eac3Rate {
+    #[default]
+    High,
+    Standard,
+}
+
+static EAC3_STANDARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Settings → E-AC-3 bitrate as last recorded.
+pub fn eac3_rate() -> Eac3Rate {
+    if EAC3_STANDARD.load(std::sync::atomic::Ordering::Relaxed) { Eac3Rate::Standard } else { Eac3Rate::High }
+}
+
+/// Record Settings → E-AC-3 bitrate (restored at boot, written when it changes).
+pub fn set_eac3_rate(rate: Eac3Rate) {
+    EAC3_STANDARD.store(rate == Eac3Rate::Standard, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The rates a setting can tick, as `sound_output::SAD_RATES` bits.
 static EARC_RATES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0b101_0100);
 

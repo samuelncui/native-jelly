@@ -49,7 +49,7 @@ repository, which is also attached to each release.
 **Configuration.** Built with `--disable-everything` plus an explicit component list, **without**
 `--enable-gpl`, `--enable-version3` or `--enable-nonfree`, so no GPL-licensed or non-free FFmpeg
 component is present. Only demuxers, parsers, bitstream filters, subtitle decoders, the lossless
-and raw audio decoders (TrueHD/MLP, FLAC, ALAC, Vorbis, PCM), the AC-3 encoder and the audio
+and raw audio decoders (TrueHD/MLP, FLAC, ALAC, Vorbis, PCM), the DTS decoder, the AC-3 and E-AC-3 encoders and the audio
 resampling library (libswresample) are enabled.
 Video, and audio the television takes as it is, are decoded by its hardware; audio it cannot decode
 is decoded by this FFmpeg and re-encoded to AC-3 on the set. The one

@@ -9336,6 +9336,7 @@ pub(crate) fn restore_audio_routes(session: &crate::catalog::session::Session) {
         restore_audio_route(row, session.audio_route(row, liblxa, hbr));
     }
     nj_platform::devcaps::set_earc_rates(&session.earc_rates());
+    nj_platform::devcaps::set_eac3_rate(session.eac3_rate());
     if session.with_audio_output_migrated(liblxa, hbr).is_some() {
         let _ = nj_base::storage_worker::submit_retained(move || {
             let moved = crate::catalog::session::update_with_outcome(|s| s.with_audio_output_migrated(liblxa, hbr));
@@ -9343,6 +9344,29 @@ pub(crate) fn restore_audio_routes(session: &crate::catalog::session::Session) {
                 if moved.is_some() { "written" } else { "nothing to write" }));
         });
     }
+}
+/// Settings → eARC multichannel sample rates, as `devcaps` holds them for every play attempt.
+pub(crate) fn earc_rates() -> Vec<u32> {
+    nj_platform::devcaps::earc_rates()
+}
+pub(crate) fn set_earc_rates(rates: Vec<u32>) -> bool {
+    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_earc_rates(rates.clone())))
+        .is_some_and(|write| matches!(write.classify(),
+            crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
+    if saved { nj_platform::devcaps::set_earc_rates(&rates); nj_machine::idle::invalidate(); }
+    nj_base::eventlog::log(&format!("settings: eARC multichannel rates {rates:?} {}", if saved { "saved" } else { "not saved" }));
+    saved
+}
+/// Settings → E-AC-3 bitrate; `devcaps` holds the copy the converter reads.
+pub(crate) fn eac3_rate() -> crate::catalog::session::Eac3Rate {
+    nj_platform::devcaps::eac3_rate()
+}
+pub(crate) fn set_eac3_rate(rate: crate::catalog::session::Eac3Rate) -> bool {
+    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_eac3_rate(rate)))
+        .is_some_and(|write| matches!(write.classify(),
+            crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
+    if saved { nj_platform::devcaps::set_eac3_rate(rate); nj_machine::idle::invalidate(); }
+    saved
 }
 pub(crate) fn set_audio_route(row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute) -> bool {
     let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_audio_route(row, route)))

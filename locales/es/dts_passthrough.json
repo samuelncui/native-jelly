@@ -60,5 +60,9 @@
   "settings.audio.need_gstreamer": "Salida de audio GStreamer disponible",
   "settings.audio.need_liblxa": "liblxa detectada",
   "settings.audio.need_hbr": "HBR Plugin instalado",
-  "settings.audio.need_dts_decoder": "El TV decodifica DTS"
+  "settings.audio.need_dts_decoder": "El TV decodifica DTS",
+  "settings.audio.eac3_rate": "Tasa de bits E-AC-3",
+  "settings.audio.eac3_rate.copy": "Para \"Convertir a E-AC-3\" de TrueHD, DTS, DTS-HD y PCM.",
+  "settings.audio.eac3_rate_high": "2 Mb/s",
+  "settings.audio.eac3_rate_standard": "1 Mb/s"
 }

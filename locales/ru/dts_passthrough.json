@@ -60,5 +60,9 @@
   "settings.audio.need_gstreamer": "Аудиовыход GStreamer доступен",
   "settings.audio.need_liblxa": "liblxa обнаружена",
   "settings.audio.need_hbr": "HBR Plugin установлен",
-  "settings.audio.need_dts_decoder": "ТВ поддерживает декодирование DTS"
+  "settings.audio.need_dts_decoder": "ТВ поддерживает декодирование DTS",
+  "settings.audio.eac3_rate": "Битрейт E-AC-3",
+  "settings.audio.eac3_rate.copy": "Для «Преобразовать в E-AC-3» у TrueHD, DTS, DTS-HD и PCM.",
+  "settings.audio.eac3_rate_high": "2 Мбит/с",
+  "settings.audio.eac3_rate_standard": "1 Мбит/с"
 }

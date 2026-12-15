@@ -160,6 +160,8 @@ pub(crate) enum PreferenceCmd {
     AudioRoute { row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute, reply: std::sync::mpsc::Sender<bool> },
     /// Settings → eARC multichannel sample rates, in Hz.
     EarcRates { rates: Vec<u32>, reply: std::sync::mpsc::Sender<bool> },
+    /// Settings → E-AC-3 bitrate.
+    Eac3Rate { rate: crate::catalog::session::Eac3Rate, reply: std::sync::mpsc::Sender<bool> },
     /// Download, verify and install (`true`) or remove the HBR support on a rooted webOS 6 TV
     /// (`player::hbr_support`). Seconds, not milliseconds; the error says why it did not finish.
     HbrSupport { install: bool, reply: std::sync::mpsc::Sender<Result<(), crate::player::hbr_support::HbrError>> },

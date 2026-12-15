@@ -336,3 +336,11 @@ fn pcm_for_the_tv_keeps_the_sources_width() {
     interleave_bits(&planes, 32, false, &mut seed, &mut out);
     assert_eq!(out.len(), 16);
 }
+
+#[test]
+fn e_ac3_runs_at_the_bitrate_settings_choice_within_the_encoders_ceiling() {
+    assert_eq!(eac3_bitrate(6, 48_000, false), 2_048_000, "2 Mb/s");
+    assert_eq!(eac3_bitrate(6, 48_000, true), 1_024_000, "1 Mb/s");
+    assert_eq!((eac3_bitrate(2, 48_000, false), eac3_bitrate(1, 48_000, false)), (384_000, 192_000));
+    assert!(eac3_bitrate(6, 44_100, false) < 2_048_000, "the three-block ceiling at 44.1 kHz");
+}

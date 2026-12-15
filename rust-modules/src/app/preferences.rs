@@ -65,6 +65,12 @@ pub(super) fn execute(command: PreferenceCmd) {
                 nj_machine::idle::invalidate();
             });
         }
+        PreferenceCmd::Eac3Rate { rate, reply } => {
+            let _ = nj_base::storage_worker::submit_retained(move || {
+                let _ = reply.send(crate::route::set_eac3_rate(rate));
+                nj_machine::idle::invalidate();
+            });
+        }
         PreferenceCmd::EarcRates { rates, reply } => {
             let _ = nj_base::storage_worker::submit_retained(move || {
                 let _ = reply.send(crate::route::set_earc_rates(rates));
