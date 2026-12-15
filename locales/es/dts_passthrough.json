@@ -92,5 +92,8 @@
   "settings.audio.hbr_panel_removed": "Después de quitarlo, \"liblxa + HBR Plugin\" no está disponible.",
   "settings.audio.hbr_panel_skip": "Sin el complemento, \"liblxa + HBR Plugin\" no está disponible.",
   "settings.audio.hbr_key_install": "OK: descargar e instalar",
-  "settings.audio.hbr_key_remove": "OK: quitar"
+  "settings.audio.hbr_key_remove": "OK: quitar",
+  "widgets.info.audio_track": "Pista de audio",
+  "widgets.info.audio_output": "Salida de audio",
+  "widgets.info.output_format": "Formato de salida"
 }

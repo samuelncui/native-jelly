@@ -577,6 +577,12 @@ unsafe fn frame_plane(frame: *const c_void, i: usize) -> *mut u8 {
     *((frame as *const u8).add(OFF_FRAME_DATA + i * std::mem::size_of::<*mut u8>()) as *const *mut u8)
 }
 
+/// The rate an encoder route sends at, for a track at `rate` Hz: E-AC-3 always 48 kHz; AC-3 the
+/// track's rate fitted to the encoder's (`devcaps::ac3_rate`: 32, 44.1 or 48 kHz).
+fn encoder_rate(eac3: bool, rate: u32) -> u32 {
+    if eac3 { 48_000 } else { nj_platform::devcaps::ac3_rate(rate) }
+}
+
 /// The decoder, the AC-3 encoder and the mix between them, for one opened track.
 pub(super) struct Converter {
     dec: *mut AVCodecContext,
@@ -609,6 +615,8 @@ pub(super) struct Converter {
     bits: u32,
     dither: bool,
     seed: u32,
+    /// What goes out, by the Info card's name: "PCM", "AC-3" or "E-AC-3".
+    out_codec: &'static str,
 }
 
 // The contexts are only ever touched by the demux thread that owns the Converter.
@@ -632,8 +640,7 @@ impl Converter {
                 target => target,
             }
         } else {
-            // E-AC-3 always at 48 kHz (Settings → Advanced audio, Convert to E-AC-3).
-            if EAC3_OUT.load(std::sync::atomic::Ordering::Acquire) { 48_000 } else { nj_platform::devcaps::ac3_rate(rate as u32) as i32 }
+            encoder_rate(EAC3_OUT.load(std::sync::atomic::Ordering::Acquire), rate as u32) as i32
         };
         let layout = &(*cp).ch_layout;
         let target_channels = PCM_TARGET_CHANNELS.load(std::sync::atomic::Ordering::Acquire) as usize;
@@ -673,6 +680,7 @@ impl Converter {
             bits: TV_PCM_BITS.load(std::sync::atomic::Ordering::Acquire),
             dither: false,
             seed: 0x2545_f491,
+            out_codec: "PCM",
             frame_size: 0,
             rate,
             in_channels: layout.nb_channels,
@@ -725,6 +733,7 @@ impl Converter {
         if ac3.is_null() {
             return Err(format!("no {label} encoder in this build"));
         }
+        c.out_codec = if eac3 { "E-AC-3" } else { "AC-3" };
         c.enc = avcodec_alloc_context3(ac3);
         if c.enc.is_null() {
             return Err("allocation failed".into());
@@ -803,6 +812,15 @@ impl Converter {
             if c.resampler.is_some() { format!(" ({rate} Hz -> {out_rate} Hz, libswresample)") } else { String::new() }
         );
         Ok(c)
+    }
+
+    /// What this converter sends: its codec, the mix's channels and the output rate.
+    pub(super) fn output(&self) -> crate::player::AudioFormat {
+        crate::player::AudioFormat {
+            codec: self.out_codec.to_owned(),
+            channels: self.mix.out_channels as u32,
+            rate: self.out_rate as u32,
+        }
     }
 
     /// Decode one demuxed packet and append the finished AC-3 frames to `out` as (content time ns,

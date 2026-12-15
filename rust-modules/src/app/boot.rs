@@ -947,8 +947,8 @@ pub(crate) unsafe fn construct(
     nj_platform::devcaps::note_liblxa(crate::player::es_carrier::available(), crate::player::es_carrier::hbr_available());
     crate::player::hbr_support::refresh_root();
     crate::route::restore_audio_routes(&session);
-    // dev: /tmp/nativejelly-passthrough=truehd=gst_passthrough,dts-bypass,… — those audio routes for
-    // this boot only, never saved (`dev::passthrough_override`).
+    // dev: /tmp/nativejelly-passthrough=truehd=gst_passthrough,dts=liblxa,eac3_rate=standard,… — those
+    // audio settings for this boot only, never saved (`dev::passthrough_override`).
     for (row, route) in crate::dev::passthrough_override() {
         crate::route::restore_audio_route(row, route);
         nj_base::eventlog::log(&format!("dev: audio route override {row:?} = {route:?} (not saved)"));
@@ -956,6 +956,10 @@ pub(crate) unsafe fn construct(
     if let Some(rates) = crate::dev::earc_rates_override() {
         nj_platform::devcaps::set_earc_rates(&rates);
         nj_base::eventlog::log(&format!("dev: eARC multichannel rates override {:?} (not saved)", nj_platform::devcaps::earc_rates()));
+    }
+    if let Some(rate) = crate::dev::eac3_rate_override() {
+        nj_platform::devcaps::set_eac3_rate(rate);
+        nj_base::eventlog::log(&format!("dev: E-AC-3 bitrate override {rate:?} (not saved)"));
     }
     crate::route::restore_episode_navigation(session.episode_navigation());
     // The subtitle tone rides the same file and the same moment: a preference, restored once.

@@ -1804,7 +1804,14 @@ fn start_bufferfeed_inner(
             if let (Some(r), Some(p)) = (row, pick) {
                 log(&format!("start_bufferfeed: audio route {r:?} = {:?} {} ch {} Hz (set to {:?})", p.route, p.channels, p.rate, nj_platform::devcaps::audio_route(r)));
             }
-            crate::player::set_audio_output(row.zip(pick));
+            crate::player::set_audio_output(row.zip(route));
+            // The track as it is, until the demuxer fills in its channels and rate or the
+            // converter or the DTS core says what goes out instead.
+            crate::player::set_audio_format(Some(crate::player::AudioFormat {
+                codec: crate::appkit::track_menu::audio_codec_name(&codec, crate::route::stream_track_atmos(ps), crate::route::stream_track_dts_hd(ps)),
+                channels: 0,
+                rate: 0,
+            }));
             let to_server = route == Some(AudioRoute::ServerTranscode);
             crate::ff::AUDIO_TO_SERVER.store(to_server, Ordering::Release);
             // A DTS track decoded in the app (FFmpeg's dca, DTS-HD MA's lossless layer included) for
@@ -2488,6 +2495,7 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
     crate::player::es_carrier::set_on(false);
     if !for_reload {
         crate::player::set_audio_output(None);
+        crate::player::set_audio_format(None);
     }
     // The next start says again whether its DTS is decoded in the app.
     crate::ff::audio_convert::FORCE_CONVERT.store(false, Ordering::Release);

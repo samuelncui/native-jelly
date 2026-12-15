@@ -4085,6 +4085,18 @@ fn dts_core_channels(core: &[u8]) -> Option<u32> {
     AMODE_CHANNELS.get(usize::from(amode)).map(|ch| ch + lfe)
 }
 
+/// What a DTS core sent alone carries, from its own header: "DTS", its channels ([`dts_core_channels`])
+/// and its SFREQ's rate (ETSI TS 102 114 Table 5-5). `None` for a header it cannot read.
+fn dts_core_format(core: &[u8]) -> Option<crate::player::AudioFormat> {
+    let channels = dts_core_channels(core)?;
+    let rate = match (core.get(8)? >> 2) & 0x0f {
+        1 => 8_000, 2 => 16_000, 3 => 32_000, 6 => 11_025, 7 => 22_050, 8 => 44_100,
+        11 => 12_000, 12 => 24_000, 13 => 48_000,
+        _ => return None,
+    };
+    Some(crate::player::AudioFormat { codec: "DTS".into(), channels, rate })
+}
+
 /// One DTS core frame as an IEC 61937 burst, little-endian S16 stereo: the bytes FFmpeg's spdif
 /// muxer writes and dts_restore_plus's passthrough feeds LG's PCM input. A receiver on S/PDIF or ARC
 /// sees the original DTS bitstream; nothing is decoded. The carrier runs at the core's own rate, so
@@ -4123,7 +4135,15 @@ fn dts_iec61937<'a>(core: &[u8], rate: u32, out: &'a mut Vec<u8>) -> Option<&'a 
 
 #[cfg(test)]
 mod dts_core_tests {
-    use super::{dts_core_channels, dts_core_packet};
+    use super::{dts_core_channels, dts_core_format, dts_core_packet};
+
+    /// A core sent alone is shown as what its header says: the Info card's *Output format*.
+    #[test]
+    fn a_core_sent_alone_reads_its_channels_and_rate_from_its_header() {
+        let frame = include_bytes!("../../tests/fixtures/dts-core-frame.dts");
+        let f = dts_core_format(&dts_core_packet(frame).unwrap()).unwrap();
+        assert_eq!((f.codec.as_str(), f.channels, f.rate), ("DTS", 6, 48_000));
+    }
 
     /// A 5.1 core (FFmpeg's encoder: AMODE 9, LFF 2) reads six channels, stereo two; AMODE 13
     /// (7 channels) and a user-defined AMODE do not fit.
@@ -9688,6 +9708,18 @@ pub(crate) fn demux(
                         }
                     }
                 }
+                // What goes out (the Info card's *Output format*): the converter's output, or the
+                // stream as it is. A DTS core sent alone replaces it at its first frame.
+                if ai >= 0 {
+                    match &converter {
+                        Some(c) => crate::player::set_audio_format(Some(c.output())),
+                        None => {
+                            let acp = stream_codecpar(*streams.add(ai as usize));
+                            crate::player::fill_audio_format((*acp).ch_layout.nb_channels.max(0) as u32, (*acp).sample_rate.max(0) as u32);
+                        }
+                    }
+                }
+                let mut core_noted = false;
                 let vst = *streams.add(vi as usize);
                 let vcp = stream_codecpar(vst);
                 // AAC needs ADTS framing for LG's decoder (mp4/mkv carry raw AAC). Precompute the
@@ -10207,6 +10239,12 @@ pub(crate) fn demux(
                             }
                         }
                         if es_carrier {
+                            if !core_noted && crate::player::es_carrier::core_only() {
+                                core_noted = true;
+                                if let Some(f) = dts_core_packet(raw).as_deref().and_then(dts_core_format) {
+                                    crate::player::set_audio_format(Some(f));
+                                }
+                            }
                             let core_len = dts_core_packet(raw).map_or(0, |c| c.len());
                             match carrier.frame(raw, core_len, pts) {
                                 Ok(first) => carrier_au = first.map(|t| (t, crate::player::es_carrier::SILENT_EAC3)),
@@ -10245,6 +10283,12 @@ pub(crate) fn demux(
                                     SHARED.demux_failed.store(true, Ordering::Release);
                                     av_packet_unref(pkt);
                                     break;
+                                }
+                                if !core_noted {
+                                    core_noted = true;
+                                    if let Some(f) = dts_core_format(&core) {
+                                        crate::player::set_audio_format(Some(f));
+                                    }
                                 }
                                 Some(core)
                             } else {

@@ -166,7 +166,7 @@
     "description": "Line under Core via liblxa."
   },
   "settings.audio.note_passthrough": {
-    "value": "The TV forwards it to the receiver, which decodes it",
+    "value": "The TV sends it to the receiver, which decodes it",
     "description": "Line under Passthrough."
   },
   "settings.audio.note_core_system": {
@@ -387,5 +387,17 @@
   "settings.audio.hbr_key_remove": {
     "value": "OK: Remove",
     "description": "Key hint on Do not install while installed."
+  },
+  "widgets.info.audio_track": {
+    "value": "Audio track",
+    "description": "Info card, during playback: label of the line that names the playing audio track's codec, channels and sample rate."
+  },
+  "widgets.info.audio_output": {
+    "value": "Audio output",
+    "description": "Info card, during playback: label of the line that names the route the track takes (the same names as Settings → Advanced audio)."
+  },
+  "widgets.info.output_format": {
+    "value": "Output format",
+    "description": "Info card, during playback: label of the line that names the codec, channels and sample rate the app actually sends."
   }
 }

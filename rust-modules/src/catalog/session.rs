@@ -1573,6 +1573,14 @@ impl AudioOutputs {
         match row { AudioRow::Truehd => self.truehd, AudioRow::Dts => self.dts, AudioRow::Dtshd => self.dtshd, AudioRow::Lpcm => self.lpcm }
     }
 }
+/// A row by the key it is stored under.
+fn row_name(row: AudioRow) -> &'static str {
+    match row { AudioRow::Truehd => "truehd", AudioRow::Dts => "dts", AudioRow::Dtshd => "dtshd", AudioRow::Lpcm => "lpcm" }
+}
+/// A stored value by the name it is stored as.
+fn stored_name<T: Serialize>(value: &T) -> String {
+    serde_json::to_value(value).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
 fn de_soft_route<'de, D: Deserializer<'de>>(d: D) -> Result<Option<StoredRoute>, D::Error> {
     let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(None); };
     if v.as_str() == Some("system_passthrough") {
@@ -2897,6 +2905,36 @@ impl Session {
             }
         }
         moved.then_some(next)
+    }
+    /// The boot log's line: each row's route as this TV reads it, by its stored name, then the
+    /// E-AC-3 bitrate and the eARC multichannel rates. `audio routes: truehd=convert_ac3
+    /// dts=decode_on_tv dtshd=decode_on_tv lpcm=convert_ac3 eac3_rate=high earc_rates=48000,96000,192000`
+    pub(crate) fn audio_routes_line(&self, liblxa: bool, hbr: bool) -> String {
+        let rows: Vec<String> = AudioRow::ALL.iter()
+            .map(|&row| format!("{}={}", row_name(row), stored_name(&self.audio_route(row, liblxa, hbr))))
+            .collect();
+        let rates: Vec<String> = self.earc_rates().iter().map(u32::to_string).collect();
+        format!("audio routes: {} eac3_rate={} earc_rates={}", rows.join(" "), stored_name(&self.eac3_rate()), rates.join(","))
+    }
+    /// The migration's log line: each row it writes, as it was stored (or the earlier receiver
+    /// setting an unset row stood for) and as written. `truehd: unset (truehd_passthrough=on) ->
+    /// liblxa_hbr`
+    pub(crate) fn audio_migration_line(&self, next: &Session) -> String {
+        let moved: Vec<String> = AudioRow::ALL.iter().filter(|&&row| self.audio_output.get(row) != next.audio_output.get(row)).map(|&row| {
+            let before = match self.audio_output.get(row) {
+                Some(StoredRoute::Route(route)) => stored_name(&route),
+                Some(StoredRoute::SystemPassthrough) => "system_passthrough".to_owned(),
+                None if row == AudioRow::Truehd => format!("unset (truehd_passthrough={})", stored_name(&self.truehd_passthrough())),
+                None if row == AudioRow::Lpcm => "unset".to_owned(),
+                None => format!("unset (dts_passthrough={})", stored_name(&self.dts_passthrough)),
+            };
+            let after = next.audio_output.get(row).map_or_else(|| "unset".to_owned(), |r| match r {
+                StoredRoute::Route(route) => stored_name(&route),
+                StoredRoute::SystemPassthrough => "system_passthrough".to_owned(),
+            });
+            format!("{}: {before} -> {after}", row_name(row))
+        }).collect();
+        moved.join(", ")
     }
     pub(crate) fn with_audio_route(&self, row: AudioRow, route: AudioRoute) -> Self {
         let mut next = self.clone(); *next.audio_output.slot(row) = Some(StoredRoute::Route(route)); next
@@ -6581,6 +6619,23 @@ mod playback_navigation_preferences_tests {
         assert!(!serde_json::to_string(&Session::default()).unwrap().contains("truehd_passthrough"));
         let junk: Session = serde_json::from_str(r#"{"dts_passthrough":"on","truehd_passthrough":7}"#).unwrap();
         assert_eq!(junk.truehd_passthrough(), DtsPassthrough::On, "an unreadable value is unset");
+    }
+
+    /// The boot log names each row's route by its stored name; the migration's line says what
+    /// each moved row was and what it became.
+    #[test]
+    fn the_boot_log_names_the_routes_and_the_migration_says_what_moved() {
+        let fresh = Session::default();
+        assert_eq!(fresh.audio_routes_line(false, false),
+            "audio routes: truehd=convert_ac3 dts=decode_on_tv dtshd=decode_on_tv lpcm=convert_ac3 eac3_rate=high earc_rates=48000,96000,192000");
+        let old: Session = serde_json::from_str(r#"{"dts_passthrough":"on","audio_output":{"lpcm":"system_passthrough"}}"#).unwrap();
+        let moved = old.with_audio_output_migrated(true, true).unwrap();
+        assert_eq!(old.audio_migration_line(&moved),
+            "truehd: unset (truehd_passthrough=on) -> liblxa_hbr, dts: unset (dts_passthrough=on) -> liblxa, \
+             dtshd: unset (dts_passthrough=on) -> liblxa_hbr, lpcm: system_passthrough -> convert_ac3");
+        assert_eq!(moved.audio_routes_line(false, false),
+            "audio routes: truehd=liblxa_hbr dts=liblxa dtshd=liblxa_hbr lpcm=convert_ac3 eac3_rate=high earc_rates=48000,96000,192000",
+            "written: the TV no longer decides");
     }
 
     #[test]

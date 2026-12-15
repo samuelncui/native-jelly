@@ -1005,6 +1005,7 @@ fn settings_boot_arm(app: &mut App, fr: &mut Frame) {
                 "picker-audio-lpcm" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::AudioLpcm),
                 "picker-earc-rates" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::EarcRates),
                 "picker-eac3-rate" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::Eac3Rate),
+                "picker-hbr-plugin" => crate::screens::family::SettingsPage::Picker(crate::screens::family::PickerKind::HbrSupport),
                 "audio" => crate::screens::family::SettingsPage::AudioSubtitles,
                 _other => {
                     #[cfg(feature = "devtriggers")]

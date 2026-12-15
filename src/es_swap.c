@@ -6,7 +6,7 @@
  *
  * Only while a playback has armed the carrier (nj_es_armed, set by es_carrier::set_on, and only
  * where LG's liblxa is) is the argument read at all. An ES-renderer write (word 8 == 1) is then
- * offered to nj_es_swap, which touches only a write of the size it knows (24576 or 98304 bytes)
+ * offered to nj_es_swap, which touches only a write of the size it knows (24576 bytes)
  * and may point words 0 and 2 at a queued burst; nj_es_swap_done puts liblxa's own words back
  * after the syscall. */
 #include <stdarg.h>

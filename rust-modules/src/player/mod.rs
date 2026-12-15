@@ -330,16 +330,53 @@ pub(crate) fn set_native_seek_refused(refused: bool) {
     NATIVE_SEEK_REFUSED.store(refused, Relaxed);
 }
 
-/// The audio route this playback took, with the channels and rate it goes out at (`None` for a
-/// track the TV plays as it is, and between playbacks): the info panel's *Audio output*.
-static AUDIO_OUTPUT: std::sync::Mutex<Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::Pick)>> = std::sync::Mutex::new(None);
+/// The audio route this playback took (`None` for a track no Advanced audio row covers, and
+/// between playbacks): the Info card's *Audio output*.
+static AUDIO_OUTPUT: std::sync::Mutex<Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>> = std::sync::Mutex::new(None);
 
-pub(crate) fn audio_output() -> Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::Pick)> {
+pub(crate) fn audio_output() -> Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)> {
     *AUDIO_OUTPUT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn set_audio_output(pick: Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::Pick)>) {
-    *AUDIO_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()) = pick;
+pub(crate) fn set_audio_output(route: Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>) {
+    *AUDIO_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()) = route;
+}
+
+/// What the app actually sends the TV for the playing track, as the pipeline set it up: the
+/// converter's output, the DTS core's own header, or the demuxed stream as it is (the server's
+/// transcode included). The Info card's *Output format*.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AudioFormat {
+    /// The name the Info card shows: "PCM", "AC-3", "E-AC-3", "DTS", "Dolby TrueHD Atmos".
+    pub(crate) codec: String,
+    pub(crate) channels: u32,
+    /// In Hz.
+    pub(crate) rate: u32,
+}
+
+static AUDIO_FORMAT: std::sync::Mutex<Option<AudioFormat>> = std::sync::Mutex::new(None);
+
+pub(crate) fn audio_format() -> Option<AudioFormat> {
+    AUDIO_FORMAT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Record what goes out, and log it once per change: the line the Info card reads. The engine
+/// names the track as it is at the start (no channels or rate yet, not logged); the demuxer then
+/// fills those in ([`fill_audio_format`]) or the converter or the DTS core replaces it.
+pub(crate) fn set_audio_format(format: Option<AudioFormat>) {
+    let mut slot = AUDIO_FORMAT.lock().unwrap_or_else(|e| e.into_inner());
+    if *slot != format {
+        if let Some(f) = format.as_ref().filter(|f| f.channels > 0 || f.rate > 0) {
+            log(&format!("audio out: {} {} ch {} Hz", f.codec, f.channels, f.rate));
+        }
+        *slot = format;
+    }
+}
+
+/// The demuxed stream goes out as it is: its channels and rate, under the name the engine gave.
+pub(crate) fn fill_audio_format(channels: u32, rate: u32) {
+    let named = audio_format().map(|f| AudioFormat { channels, rate, ..f });
+    set_audio_format(named);
 }
 
 /// This session's direct-play seek mode.

@@ -92,5 +92,8 @@
   "settings.audio.hbr_panel_removed": "После удаления «liblxa + HBR Plugin» недоступен.",
   "settings.audio.hbr_panel_skip": "Без плагина «liblxa + HBR Plugin» недоступен.",
   "settings.audio.hbr_key_install": "OK: загрузить и установить",
-  "settings.audio.hbr_key_remove": "OK: удалить"
+  "settings.audio.hbr_key_remove": "OK: удалить",
+  "widgets.info.audio_track": "Аудиодорожка",
+  "widgets.info.audio_output": "Аудиовыход",
+  "widgets.info.output_format": "Формат вывода"
 }

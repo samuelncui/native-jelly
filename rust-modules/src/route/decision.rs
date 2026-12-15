@@ -4603,6 +4603,11 @@ pub(crate) fn stream_achannels(ps: &PlaybackSession) -> i64 {
             == nj_platform::devcaps::audio_codec_id(&ps.stream_acodec)
     }).map_or(0, |track| track.channels)
 }
+/// The playing audio track as the source has it (codec, channels, rate in Hz; 0 when unknown),
+/// whatever the server sends: the Info card's *Audio track*. `None` with no audio track.
+pub(crate) fn source_audio_track(ps: &PlaybackSession) -> Option<(String, u32, u32)> {
+    ps.cur_audio.as_ref().map(|t| (t.codec.clone(), t.channels.max(0) as u32, t.rate.max(0) as u32))
+}
 /// The carried track's sample rate in Hz, under the same codec check as [`stream_achannels`]; 0
 /// when unknown.
 pub(crate) fn stream_arate(ps: &PlaybackSession) -> i64 {
@@ -9337,11 +9342,17 @@ pub(crate) fn restore_audio_routes(session: &crate::catalog::session::Session) {
     }
     nj_platform::devcaps::set_earc_rates(&session.earc_rates());
     nj_platform::devcaps::set_eac3_rate(session.eac3_rate());
+    nj_base::eventlog::log(&session.audio_routes_line(liblxa, hbr));
     if session.with_audio_output_migrated(liblxa, hbr).is_some() {
         let _ = nj_base::storage_worker::submit_retained(move || {
-            let moved = crate::catalog::session::update_with_outcome(|s| s.with_audio_output_migrated(liblxa, hbr));
-            nj_base::eventlog::log(&format!("settings: audio output migrated from the receiver settings (liblxa {liblxa}, HBR Plugin {hbr}): {}",
-                if moved.is_some() { "written" } else { "nothing to write" }));
+            let mut line = String::new();
+            let moved = crate::catalog::session::update_with_outcome(|s| {
+                let next = s.with_audio_output_migrated(liblxa, hbr)?;
+                line = s.audio_migration_line(&next);
+                Some(next)
+            });
+            nj_base::eventlog::log(&format!("settings: audio routes migrated (liblxa {liblxa}, HBR Plugin {hbr}): {}",
+                if moved.is_some() { line.as_str() } else { "nothing to write" }));
         });
     }
 }

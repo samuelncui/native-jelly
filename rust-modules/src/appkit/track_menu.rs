@@ -1863,17 +1863,43 @@ pub(crate) fn audio_route_note(row: nj_platform::devcaps::AudioRow, route: nj_pl
     }
 }
 
-/// How the playing track's sound goes out, for the player's Info card: "GStreamer · 6 ch ·
-/// 48 kHz" (channels and rate left out while unknown).
-pub(crate) fn audio_output_label(row: nj_platform::devcaps::AudioRow, p: nj_platform::devcaps::Pick) -> String {
-    let mut out = audio_route_label(row, p.route).to_owned();
-    if p.channels > 0 {
-        out.push_str(" \u{b7} ");
-        out.push_str(&nj_platform::i18n::msg::widgets_tracks_channels(i64::from(p.channels)));
+/// The Info card's *Audio output*: the route this playback took, by its row's name, or "System"
+/// for a track no Advanced audio row covers (the TV decodes it, as Dolby Digital's only choice).
+pub(crate) fn audio_output_label(out: Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>) -> &'static str {
+    match out {
+        Some((row, route)) => audio_route_label(row, route),
+        None => nj_platform::i18n::msg::settings_audio_route_system(),
     }
-    if p.rate > 0 {
+}
+
+/// A codec as the Info card's audio lines name it, in the words Settings uses: "AC-3",
+/// "E-AC-3", "Dolby TrueHD Atmos", "DTS-HD", "PCM". `atmos` and `dts_hd` are the track's own.
+pub(crate) fn audio_codec_name(codec: &str, atmos: bool, dts_hd: bool) -> String {
+    let id = nj_platform::devcaps::audio_codec_id(codec);
+    let name = match id.as_ref() {
+        "ac3" => "AC-3".to_owned(),
+        "eac3" => "E-AC-3".to_owned(),
+        "truehd" => "Dolby TrueHD".to_owned(),
+        "dts" if dts_hd => "DTS-HD".to_owned(),
+        "alac" => "ALAC".to_owned(),
+        pcm if pcm.starts_with("pcm") => "PCM".to_owned(),
+        _ => crate::metadata::friendly_codec(codec),
+    };
+    if atmos && matches!(id.as_ref(), "truehd" | "eac3") { format!("{name} Atmos") } else { name }
+}
+
+/// One of the Info card's audio values: "Dolby TrueHD Atmos · 8 ch · 48 kHz". The track and the
+/// output are written the same way, so the two lines show any decode or conversion. A channel
+/// count or rate not known is left out.
+pub(crate) fn audio_format_label(codec: &str, channels: u32, rate: u32) -> String {
+    let mut out = codec.to_owned();
+    if channels > 0 {
         out.push_str(" \u{b7} ");
-        out.push_str(&khz_label(&[p.rate]));
+        out.push_str(&nj_platform::i18n::msg::widgets_tracks_channels(i64::from(channels)));
+    }
+    if rate > 0 {
+        out.push_str(" \u{b7} ");
+        out.push_str(&khz_label(&[rate]));
     }
     out
 }
@@ -2125,13 +2151,23 @@ mod tests {
     use crate::ui::table::TableView;
 
     #[test]
-    fn the_playing_track_names_its_audio_route_channels_and_rate() {
-        use nj_platform::devcaps::{AudioRoute, AudioRow, Pick};
-        let want = format!("{} \u{b7} {} \u{b7} {}", audio_route_label(AudioRow::Lpcm, AudioRoute::GstLpcm),
-            nj_platform::i18n::msg::widgets_tracks_channels(6), khz_label(&[48_000]));
-        assert_eq!(audio_output_label(AudioRow::Lpcm, Pick { route: AudioRoute::GstLpcm, channels: 6, rate: 48_000 }), want);
-        assert_eq!(audio_output_label(AudioRow::Truehd, Pick { route: AudioRoute::ServerTranscode, channels: 0, rate: 0 }),
-            audio_route_label(AudioRow::Truehd, AudioRoute::ServerTranscode), "nothing unknown is shown");
+    fn the_info_card_names_the_track_the_route_and_what_goes_out_the_same_way() {
+        use nj_platform::devcaps::{AudioRoute, AudioRow};
+        let ch = |n| nj_platform::i18n::msg::widgets_tracks_channels(n);
+        assert_eq!(audio_format_label(&audio_codec_name("truehd", true, false), 8, 48_000),
+            format!("Dolby TrueHD Atmos \u{b7} {} \u{b7} 48 kHz", ch(8)));
+        // The values the converter, the DTS core and the stream as it is give.
+        assert_eq!(audio_format_label(&audio_codec_name("pcm_s24le", false, false), 6, 44_100),
+            format!("PCM \u{b7} {} \u{b7} 44.1 kHz", ch(6)));
+        assert_eq!(audio_codec_name("ac3", false, false), "AC-3");
+        assert_eq!(audio_codec_name("eac3", false, false), "E-AC-3");
+        assert_eq!(audio_codec_name("dca", false, false), "DTS");
+        assert_eq!(audio_codec_name("dts", false, true), "DTS-HD");
+        assert_eq!(audio_codec_name("flac", false, false), "FLAC");
+        assert_eq!(audio_format_label("AC-3", 0, 0), "AC-3", "nothing unknown is shown");
+        assert_eq!(audio_output_label(Some((AudioRow::Truehd, AudioRoute::ServerTranscode))),
+            audio_route_label(AudioRow::Truehd, AudioRoute::ServerTranscode));
+        assert_eq!(audio_output_label(None), nj_platform::i18n::msg::settings_audio_route_system(), "a track no row covers");
         // The same way under its own name on each row.
         assert_eq!(audio_route_label(AudioRow::Lpcm, AudioRoute::GstLpcm), audio_route_label(AudioRow::Truehd, AudioRoute::GstPassthrough));
         assert_ne!(audio_route_label(AudioRow::Truehd, AudioRoute::GstLpcm), audio_route_label(AudioRow::Lpcm, AudioRoute::GstLpcm));

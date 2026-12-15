@@ -402,12 +402,10 @@ pub(crate) fn playback_quality_override() -> Option<crate::catalog::session::Pla
 /// A test-only override of Settings → Advanced audio from `nativejelly-passthrough`, comma-separated:
 /// `row=route` with a row of `truehd`, `dts`, `dtshd`, `lpcm` and a route as stored
 /// (`gst_passthrough`, `liblxa_hbr`, `liblxa`, `decode_on_tv`, `passthrough`, `gst_lpcm`, `tv_pcm`,
-/// `convert_eac3`, `convert_ac3`, `server_transcode`); the earlier words still work: `dts` for
-/// Passthrough on both DTS rows, `truehd` for liblxa + HBR Plugin, `dts-bypass` / `truehd-bypass`
-/// for GStreamer, `lpcm-bypass` for GStreamer on the PCM row. Those rows take that route for this boot, so a pipeline
-/// case reaches it without the Settings page. In memory only, for [`playback_quality_override`]'s
-/// reason: a test must not change the owner's saved preference. Unknown words are ignored; an
-/// empty or absent trigger produces no override.
+/// `convert_eac3`, `convert_ac3`, `server_transcode`). Those rows take that route for this boot, so
+/// a pipeline case reaches it without the Settings page. In memory only, for
+/// [`playback_quality_override`]'s reason: a test must not change the owner's saved preference.
+/// Unknown words are ignored; an empty or absent trigger produces no override.
 pub(crate) fn passthrough_override() -> Vec<(crate::catalog::session::AudioRow, crate::catalog::session::AudioRoute)> {
     nj_base::devtrig::read("passthrough").map(|v| parse_passthrough(&v)).unwrap_or_default()
 }
@@ -418,6 +416,17 @@ pub(crate) fn passthrough_override() -> Vec<(crate::catalog::session::AudioRow, 
 /// trigger names no such word.
 pub(crate) fn earc_rates_override() -> Option<Vec<u32>> {
     nj_base::devtrig::read("passthrough").and_then(|v| parse_earc_rates(&v))
+}
+
+/// A test-only override of Settings → E-AC-3 bitrate from the same trigger, for this boot and in
+/// memory only: `eac3_rate=high` or `eac3_rate=standard`, as stored.
+pub(crate) fn eac3_rate_override() -> Option<crate::catalog::session::Eac3Rate> {
+    nj_base::devtrig::read("passthrough").and_then(|v| parse_eac3_rate(&v))
+}
+
+fn parse_eac3_rate(value: &str) -> Option<crate::catalog::session::Eac3Rate> {
+    let rate = value.split(',').map(str::trim).find_map(|w| w.strip_prefix("eac3_rate="))?;
+    serde_json::from_value(serde_json::Value::String(rate.to_owned())).ok()
 }
 
 fn parse_earc_rates(value: &str) -> Option<Vec<u32>> {
@@ -432,24 +441,11 @@ fn parse_earc_rates(value: &str) -> Option<Vec<u32>> {
 
 fn parse_passthrough(value: &str) -> Vec<(crate::catalog::session::AudioRow, crate::catalog::session::AudioRoute)> {
     use crate::catalog::session::{AudioRoute as R, AudioRow as W};
-    let mut out = Vec::new();
-    for word in value.split(',').map(str::trim) {
-        match word {
-            "dts" => out.extend([(W::Dts, R::Passthrough), (W::Dtshd, R::Passthrough)]),
-            "dts-bypass" => out.extend([(W::Dts, R::GstPassthrough), (W::Dtshd, R::GstPassthrough)]),
-            "truehd" => out.push((W::Truehd, R::LiblxaHbr)),
-            "truehd-bypass" => out.push((W::Truehd, R::GstPassthrough)),
-            "lpcm-bypass" => out.push((W::Lpcm, R::GstLpcm)),
-            pair => {
-                let Some((row, route)) = pair.split_once('=') else { continue };
-                let row = match row.trim() { "truehd" => W::Truehd, "dts" => W::Dts, "dtshd" => W::Dtshd, "lpcm" => W::Lpcm, _ => continue };
-                if let Ok(route) = serde_json::from_value::<R>(serde_json::Value::String(route.trim().to_owned())) {
-                    out.push((row, route));
-                }
-            }
-        }
-    }
-    out
+    value.split(',').filter_map(|pair| {
+        let (row, route) = pair.trim().split_once('=')?;
+        let row = match row.trim() { "truehd" => W::Truehd, "dts" => W::Dts, "dtshd" => W::Dtshd, "lpcm" => W::Lpcm, _ => return None };
+        serde_json::from_value::<R>(serde_json::Value::String(route.trim().to_owned())).ok().map(|route| (row, route))
+    }).collect()
 }
 
 /// The inverse of [`parse_playback_quality`], and it lives here so the two cannot drift.
@@ -897,15 +893,18 @@ mod tests {
         use crate::catalog::session::{AudioRoute as R, AudioRow as W};
         assert_eq!(super::parse_passthrough("truehd=gst_passthrough, dtshd=server_transcode"),
             vec![(W::Truehd, R::GstPassthrough), (W::Dtshd, R::ServerTranscode)]);
-        assert_eq!(super::parse_passthrough("dts-bypass,lpcm-bypass"),
-            vec![(W::Dts, R::GstPassthrough), (W::Dtshd, R::GstPassthrough), (W::Lpcm, R::GstLpcm)]);
-        assert_eq!(super::parse_passthrough("truehd"), vec![(W::Truehd, R::LiblxaHbr)]);
-        assert_eq!(super::parse_passthrough("dts,dts=liblxa"), vec![(W::Dts, R::Passthrough), (W::Dtshd, R::Passthrough), (W::Dts, R::Liblxa)]);
+        assert_eq!(super::parse_passthrough("dts=liblxa,lpcm=tv_pcm,truehd=convert_eac3"),
+            vec![(W::Dts, R::Liblxa), (W::Lpcm, R::TvPcm), (W::Truehd, R::ConvertEac3)]);
+        assert!(super::parse_passthrough("dts,truehd,dts-bypass,lpcm-bypass").is_empty(), "the earlier words are gone");
         assert!(super::parse_passthrough("").is_empty());
-        assert_eq!(super::parse_earc_rates("lpcm=gst_lpcm, earc_rates=44100,48000, 96000,dts-bypass"), Some(vec![44_100, 48_000, 96_000]));
-        assert_eq!(super::parse_earc_rates("earc_rates=none,lpcm=auto"), Some(Vec::new()));
+        assert_eq!(super::parse_earc_rates("lpcm=gst_lpcm, earc_rates=44100,48000, 96000,dts=gst_passthrough"), Some(vec![44_100, 48_000, 96_000]));
+        assert_eq!(super::parse_earc_rates("earc_rates=none,lpcm=tv_pcm"), Some(Vec::new()));
         assert_eq!(super::parse_earc_rates("lpcm=gst_lpcm"), None);
-        assert_eq!(super::parse_passthrough("earc_rates=44100,48000,lpcm-bypass"), vec![(W::Lpcm, R::GstLpcm)], "the rates are no route");
+        assert_eq!(super::parse_passthrough("earc_rates=44100,48000,lpcm=gst_lpcm"), vec![(W::Lpcm, R::GstLpcm)], "the rates are no route");
+        assert_eq!(super::parse_eac3_rate("truehd=convert_eac3,eac3_rate=standard"), Some(crate::catalog::session::Eac3Rate::Standard));
+        assert_eq!(super::parse_eac3_rate("eac3_rate=high"), Some(crate::catalog::session::Eac3Rate::High));
+        assert_eq!(super::parse_eac3_rate("eac3_rate=fast"), None);
+        assert!(super::parse_passthrough("eac3_rate=standard").is_empty(), "the bitrate is no route");
         assert!(super::parse_passthrough("on,dts=sideways,flac=auto").is_empty(), "nothing it does not know");
     }
 

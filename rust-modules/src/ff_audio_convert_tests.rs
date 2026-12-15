@@ -344,3 +344,14 @@ fn e_ac3_runs_at_the_bitrate_settings_choice_within_the_encoders_ceiling() {
     assert_eq!((eac3_bitrate(2, 48_000, false), eac3_bitrate(1, 48_000, false)), (384_000, 192_000));
     assert!(eac3_bitrate(6, 44_100, false) < 2_048_000, "the three-block ceiling at 44.1 kHz");
 }
+
+/// Convert to E-AC-3 always sends 48 kHz, whatever the track's rate; Convert to AC-3 the track's
+/// rate fitted to the encoder's.
+#[test]
+fn e_ac3_always_goes_out_at_48_khz() {
+    for track in [32_000, 44_100, 48_000, 88_200, 96_000, 192_000] {
+        assert_eq!(encoder_rate(true, track), 48_000, "E-AC-3 from {track}");
+    }
+    assert_eq!(encoder_rate(false, 44_100), 44_100, "AC-3 keeps 44.1");
+    assert_eq!(encoder_rate(false, 96_000), 48_000);
+}

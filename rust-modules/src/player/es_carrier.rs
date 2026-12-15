@@ -118,6 +118,16 @@ pub(crate) fn liblxa_detected() -> bool {
 /// carrier, 24576 bytes (LG writes that size with the HBR lease too; 98304 is only what the swap
 /// makes of it)? Any other write is left as it is, so a TV whose liblxa writes differently plays
 /// its own DD+ and the carrier falls back ([`silent_route`]).
+///
+/// The 40-byte argument layout was measured on one TV only (webOS 6). Other firmware with liblxa
+/// is trusted on these checks together, not on a version list:
+/// - the request code, 0x40285207, itself encodes a 40-byte argument (`src/es_swap.c`);
+/// - word 8 is 1, the ES renderer;
+/// - the size is 24576;
+/// - the hook is armed only while a title declared as AC3 PLUS plays, so no PCM goes to the ES
+///   renderer then (a 48 kHz 8-channel PCM block is also 24576 bytes);
+/// - a write that fits none of this leaves the carrier silent, and [`silent_route`] falls back.
+/// Word 0 is not read to check the content: with another layout it need not be a pointer.
 fn write_fits(size: usize) -> bool {
     size == CHUNK
 }
@@ -218,6 +228,11 @@ pub(crate) fn set_on_with(on: bool, hbr: bool) -> bool {
 /// Send each DTS frame's core alone for this playback (liblxa, Core via liblxa). After [`set_on`].
 pub(crate) fn set_core_only(on: bool) {
     CORE_ALWAYS.store(on, Ordering::Release);
+}
+
+/// Does this playback send each DTS frame's core alone ([`set_core_only`])?
+pub(crate) fn core_only() -> bool {
+    CORE_ALWAYS.load(Ordering::Acquire)
 }
 
 /// Pack for the audio bypass ([`super::bypass`]): TrueHD as MAT when `truehd`, DTS-HD as type IV
