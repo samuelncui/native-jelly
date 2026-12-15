@@ -477,13 +477,17 @@ impl<'a> Jf<'a> {
                     .s("ParentId", &section_guid)
                     .s("IncludeItemTypes", jf_type)
                     .build())?;
-                f.genres.iter().map(|g| LibrarySection {
+                let mut genres: Vec<LibrarySection> = f.genres.iter().map(|g| LibrarySection {
                     key: ids::intern(&g.id).to_string(),
                     kind: "genre".into(),
                     title: g.name.clone(),
                     size: 0,
                     ..Default::default()
-                }).collect()
+                }).collect();
+                // The library's whole genre list, shown by name: in the UI language's order. The
+                // server's is its SortName, a Latin transliteration compared by code point.
+                nj_platform::i18n::sort_by_name(&mut genres, |g| &g.title);
+                genres
             }
             "firstCharacter" => {
                 // One sorted read of every name, grouped by its first character — the server's own

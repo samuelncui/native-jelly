@@ -106,6 +106,19 @@ fn both_language_pickers_offer_the_servers_languages_and_an_empty_preference() {
     }
 }
 
+/// The server's languages follow "No preference" in the UI language's name order, the order the
+/// subtitle download languages use, whatever order the server listed them in.
+#[test]
+fn language_pickers_list_the_servers_languages_in_name_order() {
+    let culture = |code: &str, name: &str| crate::jf::preferences::Culture { code: code.into(), name: name.into() };
+    let prefs = AudioPreferences { cultures: std::sync::Arc::new(vec![
+        culture("zul", "Zulu"), culture("ewe", "Éwé"), culture("eng", "English"),
+    ]), ..Default::default() };
+    let options = field_options(PickerKind::AudioLanguage, Quality::Original, DirectPlayMode::Auto, Some(&prefs));
+    let names: Vec<&str> = options.iter().skip(1).map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["English", "Éwé", "Zulu"]);
+}
+
 /// A stored code the server no longer lists still shows, so the checked row is never missing.
 #[test]
 fn a_stored_language_the_server_does_not_list_is_still_offered() {

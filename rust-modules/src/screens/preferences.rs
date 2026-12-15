@@ -524,11 +524,14 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
             .map(|mode| (subtitle_mode_label(mode).into(), Value::Mode(mode))).collect(),
         PickerKind::DefaultAudioTrack => [true, false].into_iter()
             .map(|on| (default_track_label(on).into(), Value::DefaultTrack(on))).collect(),
-        // The server's languages (`jf::preferences`), keyed by the code it stores.
+        // The server's languages (`jf::preferences`), keyed by the code it stores, in the UI
+        // language's name order after "No preference".
         PickerKind::AudioLanguage | PickerKind::SubtitleLanguage => {
+            let mut languages: Vec<(String, Value)> = prefs.into_iter().flat_map(|p| p.cultures.iter())
+                .map(|c| (c.name.clone(), Value::Language(c.code.clone()))).collect();
+            nj_platform::i18n::sort_by_name(&mut languages, |(name, _)| name);
             let mut result = vec![(nj_platform::i18n::msg::settings_audio_no_preference().into(), Value::Language(String::new()))];
-            result.extend(prefs.into_iter().flat_map(|p| p.cultures.iter())
-                .map(|c| (c.name.clone(), Value::Language(c.code.clone()))));
+            result.extend(languages);
             let current = resolve_value(field, quality, direct_play, prefs);
             if !result.iter().any(|(_, v)| *v == current) {
                 if let Value::Language(code) = current { result.push((code.clone(), Value::Language(code))); }
