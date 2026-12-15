@@ -904,9 +904,10 @@ impl PersonScreen {
         LinkedHeading::entry(nj_platform::i18n::msg::browse_person_filmography(), self.entry_count_c.to_str().unwrap_or(""))
     }
 
-    fn entry_rect(&self, _p: &Person, measure: &dyn Measure) -> Rect {
+    fn entry_rect(&self, p: &Person, measure: &dyn Measure) -> Rect {
         let x = col_x(self.header.exp_d);
-        let Some(ey) = self.header.entry_y else {
+        // The action line may hold the Favourite alone: no entry, no face.
+        let Some(ey) = self.header.entry_y.filter(|_| has_entry(p)) else {
             return Rect::new(x, HEADER_TOP, 0.0, 1.0);
         };
         let entry = self.entry_heading();
@@ -1298,9 +1299,11 @@ impl PersonScreen {
         if let Some(y) = flow.entry_y {
             // Same x the name/roles/life column starts at (`col_x_`, above) — never bare
             // `MARGIN_X`, which is the pre-phase-7 regression `entry_rect`'s doc explains.
-            let entry = self.entry_heading();
-            let measured = entry.measure(measure);
-            entry.draw(p, col_x_, y, f32::from(focus_elem == Some(ENTRY_ELEM)), &measured, measure);
+            if has_entry(person) {
+                let entry = self.entry_heading();
+                let measured = entry.measure(measure);
+                entry.draw(p, col_x_, y, f32::from(focus_elem == Some(ENTRY_ELEM)), &measured, measure);
+            }
             if self.favourite_offered() {
                 let icon = if self.favourite.known() == Some(true) { Icon::Star } else { Icon::StarOutline };
                 crate::ui::widgets::Button::new(self.favourite_label().as_ptr(), theme::size::LABEL,
@@ -2404,6 +2407,18 @@ mod tests {
         assert_eq!(fav.y, entry.y, "one line");
         assert!((fav.x - (entry.x + entry.w + FAV_GAP)).abs() < 0.01, "after the entry");
         store.run(PersonCmd::Close);
+
+        // A person with no filmography (or one still loading): Favourite stands alone on the line,
+        // and no Filmography face or stop sits under it.
+        let (store, mut s) = seed(1, 0);
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
+        let p = store.view().current().unwrap();
+        assert!(!has_entry(p));
+        s.remeasure_header(p, &m);
+        let fav = s.favourite_rect(p, &m).expect("offered once the mark is read");
+        assert_eq!(fav.x, col_x(s.header.exp_d), "where the entry would start");
+        let entry = s.entry_rect(p, &m);
+        assert_eq!(entry.w, 0.0, "no entry face beside a lone Favourite: {entry:?}");
 
         let flow = header_flow(false, "A short biography.", true, false, true, true, &m);
         let y = HEADER_TOP + flow.entry_y.unwrap();

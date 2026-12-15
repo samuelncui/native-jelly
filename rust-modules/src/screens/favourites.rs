@@ -278,17 +278,17 @@ impl FavouritesScreen {
             crate::ui::consts::K_SCROLL, t, &mut present);
     }
 
-    fn draw_status(&self, p: Painter) {
+    /// The read-out in place of the shelves, its spinner turning on the frame clock `ms`.
+    fn status_overlay(&self, ms: u32) -> StatusOverlay<'static> {
         let band = Rect::new(0.0, CONTENT_TOP, SCR_W, SCR_H - CONTENT_TOP - MARGIN_Y);
-        let overlay = if !self.landed && !self.failed {
-            StatusOverlay::new(band, msg::jellyfin_favourites_loading_c(), StatusKind::Working)
+        if !self.landed && !self.failed {
+            StatusOverlay::new(band, msg::jellyfin_favourites_loading_c(), StatusKind::Working).phase(ms)
         } else if self.failed {
             StatusOverlay::new(band, msg::jellyfin_favourites_failed_c(), StatusKind::Failed)
         } else {
             StatusOverlay::new(band, msg::jellyfin_favourites_empty_c(), StatusKind::Empty)
                 .reason(msg::jellyfin_favourites_empty_detail_c())
-        };
-        overlay.draw(&Env::inert(), p);
+        }
     }
 
     fn tile<H: AppLike>(&self, row: usize, col: usize, focused: bool, f: &mut DrawFrame<'_, '_, H>, p: Painter) {
@@ -423,7 +423,6 @@ impl<H: AppLike> Focusable<H> for FavouritesScreen {
 impl<H: AppLike> Screen<H> for FavouritesScreen {
     fn name(&self) -> &'static str { NAME }
     fn strip_reachable(&self) -> bool { true }
-    fn glides(&self) -> bool { true }
     fn state(&self) -> &dyn LogicalState { self }
     fn crumb(&self, _: &Cx<'_, H>) -> Option<Cow<'_, str>> { None }
     fn prepare(&mut self, _: &mut Budget, _: &Cx<'_, H>) {}
@@ -432,7 +431,7 @@ impl<H: AppLike> Screen<H> for FavouritesScreen {
         let p = f.painter.alpha(f.page_alpha);
         self.ground.draw(p, Rect::FULL);
         if self.rows.is_empty() {
-            self.draw_status(p);
+            self.status_overlay(f.cx.tick.ms).draw(&Env::inert(), p);
             return;
         }
         let kinds = self.kinds();
@@ -617,6 +616,21 @@ mod tests {
         assert_eq!(cx_free(&s, second), elem(&s, Kind::Person, 0), "a vanished shelf hands focus to the first");
         s.land(Favourites::default());
         assert_eq!(cx_free(&s, second), HomeTab::Favourites.strip_elem(), "nothing left: the pill");
+    }
+
+    /// The loading spinner turns with the frame clock rather than standing still.
+    #[test]
+    fn the_loading_spinner_turns_with_the_frame_clock() {
+        let s = screen();
+        assert_eq!(s.status_overlay(1234).phase, 1234);
+        assert_ne!(s.status_overlay(0).phase, s.status_overlay(500).phase);
+    }
+
+    /// Wheel and pointer-edge glides are not this page's to take: it leaves `glides` at the
+    /// default, so the loop turns a wheel into arrow keys and hover reaches the edge band.
+    #[test]
+    fn the_page_leaves_wheel_and_edge_glides_to_the_loop() {
+        assert!(!<FavouritesScreen as Screen<TestHost>>::glides(&screen()));
     }
 
     #[test]
