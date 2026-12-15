@@ -643,7 +643,7 @@ pub struct Session {
     /// install that turned it on keeps TrueHD on too.
     #[serde(default, deserialize_with = "de_soft_truehd_passthrough", skip_serializing_if = "Option::is_none")]
     pub(crate) truehd_passthrough: Option<DtsPassthrough>,
-    /// **Settings → Audio output**, one route per format ([`AudioOutputs`]). Supersedes
+    /// **Settings → Advanced audio**, one route per format ([`AudioOutputs`]). Supersedes
     /// `dts_passthrough` / `truehd_passthrough`, which are only read to migrate a row the owner has
     /// not set since.
     #[serde(default, deserialize_with = "de_soft_audio_output", skip_serializing_if = "AudioOutputs::is_unset")]
@@ -1490,7 +1490,7 @@ fn de_soft_instant_dpad_seeking<'de, D: Deserializer<'de>>(d: D) -> Result<Insta
 }
 fn is_default_instant_dpad_seeking(value: &InstantDpadSeeking) -> bool { *value == InstantDpadSeeking::default() }
 
-/// The receiver settings before Settings → Audio output (`dts_passthrough`, `truehd_passthrough`),
+/// The receiver settings before Settings → Advanced audio (`dts_passthrough`, `truehd_passthrough`),
 /// read only to migrate a row the owner has not set since ([`Session::audio_route`]): how DTS (or
 /// Dolby TrueHD) reached a receiver. Off by default: the bursts are noise to anything but a
 /// decoder for them, and only the owner knows one is attached. `On` is the receiver routes
@@ -1521,8 +1521,8 @@ fn de_soft_truehd_passthrough<'de, D: Deserializer<'de>>(d: D) -> Result<Option<
 
 pub(crate) use nj_platform::devcaps::{AudioRoute, AudioRow, Eac3Rate};
 
-/// Settings → Audio output: each format's route, `None` for a row the owner has not set (it reads
-/// as its migrated legacy setting, else Automatic). An unreadable row is an unset one.
+/// Settings → Advanced audio: each format's route, `None` for a row the owner has not set (it reads
+/// as its migrated legacy setting, else the row's default). An unreadable row is an unset one.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AudioOutputs {
     #[serde(default, deserialize_with = "de_soft_route", skip_serializing_if = "Option::is_none")]
@@ -1600,8 +1600,9 @@ fn de_soft_audio_output<'de, D: Deserializer<'de>>(d: D) -> Result<AudioOutputs,
     let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(AudioOutputs::default()); };
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
-/// The route an earlier receiver setting stands for: On is the system route, the no-root
-/// pass-through the GStreamer one, Off nothing (the row reads as Automatic).
+/// The route an earlier receiver setting stands for on this TV: On is liblxa (with the HBR Plugin
+/// where the row offers it) or Passthrough, TrueHD's On liblxa + HBR Plugin or Convert to AC-3; the
+/// no-root pass-through is GStreamer; Off is nothing (the row's default). The PCM row never reads them.
 fn legacy_route(row: AudioRow, value: DtsPassthrough, liblxa: bool, hbr: bool) -> Option<AudioRoute> {
     use AudioRoute::*;
     match (value, row) {
@@ -2860,7 +2861,7 @@ impl Session {
         self.truehd_passthrough.unwrap_or(if self.dts_passthrough.is_on() { DtsPassthrough::On } else { DtsPassthrough::Off })
     }
     /// A row's route: the owner's setting, else the earlier receiver setting it migrates from
-    /// (`dts_passthrough` for both DTS rows, `truehd_passthrough` for TrueHD), else Automatic.
+    /// (`dts_passthrough` for both DTS rows, `truehd_passthrough` for TrueHD), else the row's default.
     pub(crate) fn audio_route(&self, row: AudioRow, liblxa: bool, hbr: bool) -> AudioRoute {
         self.read_audio_route(row, liblxa, hbr).unwrap_or_else(|| row.default_route())
     }
@@ -6670,8 +6671,8 @@ mod playback_navigation_preferences_tests {
                 [R::ConvertAc3, R::DecodeOnTv, R::DecodeOnTv, R::ConvertAc3],
                 [R::ConvertAc3, R::DecodeOnTv, R::DecodeOnTv, R::ConvertAc3],
                 [R::ConvertAc3, R::DecodeOnTv, R::DecodeOnTv, R::ConvertAc3]),
-            // Earlier fork builds' rows: system_passthrough by its row; Automatic, and a route the
-            // row does not offer, as unset.
+            // Earlier fork builds' rows: system_passthrough by its row; their `auto`, and a route
+            // the row does not offer, as unset.
             (r#"{"audio_output":{"truehd":"system_passthrough","dts":"system_passthrough","dtshd":"system_passthrough","lpcm":"system_passthrough"}}"#,
                 [R::ConvertAc3, R::Passthrough, R::Passthrough, R::ConvertAc3],
                 [R::ConvertAc3, R::Liblxa, R::Liblxa, R::ConvertAc3],

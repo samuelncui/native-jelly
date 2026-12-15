@@ -25,7 +25,7 @@ use std::sync::Once;
 /// Feed audio (es=2) to the pipeline. Cleared by the /tmp/nativejelly-noaudio dev trigger to
 /// A/B whether the audio ES (E-AC3/Atmos) is what stalls the sink on 4K HEVC.
 static FEED_AUDIO: AtomicBool = AtomicBool::new(true);
-/// Settings → Audio output sends this playback's audio track to the server (`AudioRoute::
+/// Settings → Advanced audio sends this playback's audio track to the server (`AudioRoute::
 /// ServerTranscode`): the demuxer refuses it before any audio is fed, through the door a track the
 /// converter cannot open uses, so the open recovery asks the server to convert it. Set by the
 /// engine before the demuxer opens the track.
@@ -9685,7 +9685,7 @@ pub(crate) fn demux(
                     crate::player::log("ff: TrueHD as MAT bursts on the HBR carrier");
                 }
                 if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && AUDIO_TO_SERVER.load(Ordering::Acquire) {
-                    crate::player::log("ff: audio track to the server (Settings → Audio output); refusing audio feed");
+                    crate::player::log("ff: audio track to the server (Settings → Advanced audio); refusing audio feed");
                     SHARED.native_audio_header_refused.store(true, Ordering::Release);
                     SHARED.demux_failed.store(true, Ordering::Release);
                     avformat_close_input(&mut fmt);

@@ -4771,7 +4771,7 @@ pub(crate) fn stream_track_atmos(ps: &PlaybackSession) -> bool {
     ps.stream_immersive
 }
 /// The track being fed is DTS with an HD extension (its profile, [`crate::metadata::Stream::is_dts_hd`]):
-/// Settings → Audio output's DTS-HD row decides its route, not the DTS one. An unknown track is
+/// Settings → Advanced audio's DTS-HD row decides its route, not the DTS one. An unknown track is
 /// the core alone.
 pub(crate) fn stream_track_dts_hd(ps: &PlaybackSession) -> bool {
     ps.cur_audio.as_ref().is_some_and(|a| a.dts_hd)
@@ -9324,7 +9324,7 @@ pub(crate) fn restore_instant_dpad_seeking(value: InstantDpadSeeking) {
     nj_base::testlock::assert_held("playback navigation preference");
     INSTANT_DPAD_SEEKING.store(value.index(), Ordering::Relaxed);
 }
-/// A row's route as Settings → Audio output has it; `devcaps` holds the one copy every play
+/// A row's route as Settings → Advanced audio has it; `devcaps` holds the one copy every play
 /// attempt reads.
 pub(crate) fn audio_route(row: crate::catalog::session::AudioRow) -> crate::catalog::session::AudioRoute {
     nj_platform::devcaps::audio_route(row)

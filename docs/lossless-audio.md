@@ -63,8 +63,9 @@ opt-in:
 - **From Native Jelly.** *Advanced audio → HBR Plugin → Install* (greyed out until Homebrew Channel
   reports the TV as rooted). Native Jelly downloads the module from this repository at a pinned
   commit, refuses it unless its SHA-256 matches the one built into the app, and installs it as root
-  through the Homebrew Channel, loaded now and at every start of the TV. **Do not install** removes
-  it again.
+  through the Homebrew Channel, loaded now and at every start of the TV. The module is built for
+  the kernel of webOS 6 TVs; on another kernel the install is refused with the reason and nothing is
+  left on the TV. **Do not install** removes it again.
 - **With Native Jelly HBR**, a small companion app in [`companion/hbr/`](../companion/hbr/) that does
   the same in five guided steps.
 

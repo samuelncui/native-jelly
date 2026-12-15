@@ -2,7 +2,7 @@
 //! (tested on an LG G6, webOS 26 release 11.2.0, with an LG soundbar on eARC).
 //! Kodi's route (xbmc/xbmc#30556): the app plays the bitstream through LG's audiosink in its own
 //! GStreamer pipeline, which the set's audio service then routes to eARC untouched
-//! (`docs/playback-settings.md`, "Lossless audio to receiver").
+//! (`docs/playback-settings.md`, "The audio bypass").
 //!
 //! The title's Load declares no audio, so Starfish plays the picture alone. The demuxer packs the
 //! track as for the DD+ carrier ([`super::es_carrier`]: TrueHD as MAT and DTS-HD as type IV on the
@@ -19,11 +19,11 @@
 //! audio service from GStreamer's streaming thread right before its first buffer reaches the sink
 //! ([`nj_bypass_connect`], as LG's own player does it) and unregistered after [`stop`].
 //!
-//! **Chosen, it is followed as chosen.** A row of Settings → Audio output set to GStreamer
-//! passthrough (LPCM: LPCM via GStreamer) arms the bypass for that format on any set and any sound
-//! output: no firmware, capability or output check, and no automatic fallback. A set or receiver
-//! that cannot take it plays silence, the event log says where it stopped (`bypass:` lines), and
-//! the owner sets the row back to Automatic (`docs/playback-settings.md`).
+//! **Chosen, it is followed as chosen.** A row of Settings → Advanced audio set to *GStreamer* or
+//! *PCM via GStreamer* arms the bypass for that format on a set that passes the start-up check
+//! (`devcaps::readiness`; elsewhere the route is greyed out): no sound-output check and no
+//! fallback. A receiver that cannot take it plays silence, the event log says where it stopped
+//! (`bypass:` lines), and the owner picks another route (`docs/playback-settings.md`).
 //!
 //! The eARC output is left as the audio service sets it: Kodi writes the ALSA control `Sndout EARC
 //! Outputtype` back to mixed PCM around each pipeline, and this app writes no ALSA control. It stays

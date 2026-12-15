@@ -25,7 +25,7 @@ Disabled needs no confirmation.
 
 Audio passthrough remains the television's Digital Sound Output setting.
 
-## Lossless audio to receiver
+## Audio routes
 
 The audio routes are designed against four rules, in this order of concern: resample as little as
 possible and never turn lossless audio lossy where it can be avoided; as few branches as possible;
@@ -267,7 +267,9 @@ where liblxa is, the Advanced audio page shows the *HBR Plugin* row, and *Instal
 until Homebrew Channel's `getConfiguration` reports the TV as rooted; it asks for a confirmation) downloads the module and loader from this repository
 at a pinned commit, refuses them unless their SHA-256 values match the ones compiled in, and runs
 the installer, which checks its root-owned copies against the same values before loading anything
-(`player/hbr_support.rs`). It installs the module, its boot hook and the node
+(`player/hbr_support.rs`). The installer runs `boot` before it writes the boot hook: when the
+loader refuses (its kernel check, for a kernel the module was not built for), it removes what it
+copied and reports the loader's reason, so nothing is left on the TV. It installs the module, its boot hook and the node
 (`/dev/earc_route`), opened only when `/sys/dev/char/<major>:<minor>/uevent` names `earc_route`,
 because its number changes per load. During a playback the app writes `2` to the node and writes
 4x larger bursts, and closes it when playback ends. Without the node nothing changes. Tested on an

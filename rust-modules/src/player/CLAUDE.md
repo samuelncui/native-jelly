@@ -25,8 +25,10 @@ is not one any `shutdown(2)` of ours can reach. Exactly one of the two ever has 
 and pinned to majors 63/63/61, and is built `--disable-network` with `file` as its only protocol —
 so the AVIO is not merely how bytes reach it today, it is the only way they *can*. See the root
 `docs/agent-reference.md` linking section for why. It
-emits Annex-B video AUs (param sets prepended at each keyframe) and, for AV1, Section-5 temporal units (TD OBU first, the av1C sequence header and metadata OBUs in-band on keyframes; `/tmp/nativejelly-av1obu` = notd,noseq,raw tokens varies it on a debug build), for VP9 the demuxed packet unchanged (a frame carries its own headers and libpf's `video/x-vp9` caps have no `codec_data`), and AC3/EAC3, ADTS-framed AAC, or DTS core audio frames — or AC-3 it encoded itself from audio the
-TV cannot decode (TrueHD, FLAC, ALAC, Vorbis, LPCM; `ff_audio_convert.rs`, declared `AC3` in the Load),
+emits Annex-B video AUs (param sets prepended at each keyframe) and, for AV1, Section-5 temporal units (TD OBU first, the av1C sequence header and metadata OBUs in-band on keyframes; `/tmp/nativejelly-av1obu` = notd,noseq,raw tokens varies it on a debug build), for VP9 the demuxed packet unchanged (a frame carries its own headers and libpf's `video/x-vp9` caps have no `codec_data`), and AC3/EAC3, ADTS-framed AAC, or DTS core audio frames — or what its converter makes of audio the TV cannot
+decode or the owner's route converts (TrueHD, DTS through FFmpeg's `dca`, FLAC, ALAC, Vorbis, PCM;
+`ff_audio_convert.rs`): AC-3 (declared `AC3`), E-AC-3 (`AC3 PLUS`), or PCM handed to the TV's own
+decoder (`PCM` with its `pcmInfo`), or interleaved PCM for the audio bypass,
 and seeks by time via `av_seek_frame` (libavformat's own Cues index).
 
 The C3 native Opus feed (`OPUS` plus `opusInfo`, validated source headers and raw
@@ -215,11 +217,14 @@ something.
   `acb_send_atmos` in `src/starfish.c`. `AcbAPI_setMediaVideoData`/`setState`/
   `setDisplayWindow` take a `long *taskId` out-param as their last arg — the 3-arg ABI is required
   (2-arg calls corrupt memory / segfault).
-- **The audio bypass replaces Starfish's audio for a DTS or TrueHD title when the owner sets that
-  format's row in *Audio output* to *GStreamer passthrough*** (or LPCM's to *LPCM via GStreamer*; `bypass.rs`, `src/audio_bypass.c`; followed as
-  chosen, nothing detected, no fallback): the Load declares `needAudio:false`, and each audio-lane
-  AU, a packed 8-channel carrier chunk from `es_carrier`, goes to the app's own `appsrc ! audiosink`
-  pipeline instead of `Feed`, timed by Starfish's clock, base time and video-sink segment. The
+- **The audio bypass replaces Starfish's audio when the owner sets a format's row in Settings →
+  Advanced audio to *GStreamer* or *PCM via GStreamer*** (`bypass.rs`, `src/audio_bypass.c`; followed
+  as chosen on a set that passes the start-up check `devcaps::readiness`, greyed out elsewhere, no
+  sound-output check, no fallback): the Load declares `needAudio:false`, and each audio-lane AU (a
+  carrier chunk from `es_carrier`, 8 channels for TrueHD and DTS-HD, 2 channels at four times the
+  core's rate for a DTS row's core; or PCM from the converter) goes to the app's own
+  `appsrc ! audiosink` pipeline instead of `Feed`, timed by Starfish's clock, base time and
+  video-sink segment. The
   executable exports `gst_pipeline_new` (to find the Load's pipeline) and `module_appsrc_push_event`
   for it. The route, the registration with the audio service and its limits:
   `docs/playback-settings.md`.

@@ -154,7 +154,7 @@ pub(crate) struct CarriedAudio {
     /// Dolby Atmos (`metadata::Stream::has_atmos`) — the Load payload's `contents.immersive`.
     pub(crate) immersive: bool,
     /// A DTS track with an HD extension (DTS-HD MA, DTS-HD HRA, DTS:X), by its profile: the DTS-HD
-    /// row of Settings → Audio output, not the DTS one.
+    /// row of Settings → Advanced audio, not the DTS one.
     pub(crate) dts_hd: bool,
 }
 

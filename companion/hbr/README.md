@@ -10,8 +10,9 @@ kernel module, which can. While Native Jelly plays a lossless track it holds the
 sound works exactly as before. Without this app, Native Jelly still sends DTS and most DTS-HD MA, and
 plays TrueHD as Dolby Digital.
 
-Native Jelly can also do this itself, on request: with a Dolby TrueHD, DTS or DTS-HD row on *System passthrough*, choose
-*Settings → Video & playback → Atmos, TrueHD and DTS:X (root) → Download and install*. It downloads
+Native Jelly can also do this itself, on request: on a TV where it finds LG's liblxa, choose
+*Settings → Video & playback → Advanced audio → HBR Plugin → Install* (greyed out until the Homebrew
+Channel reports the TV as rooted). It downloads
 the same files from this repository at a pinned commit, checks their SHA-256 values and runs the same
 installer. Either way installs the same thing, and either can remove it.
 
@@ -46,7 +47,7 @@ that one: it saves and sets only `es_out`, `es_ch` and `es_rate`, never touches 
       it comes back after every restart.
    4. **Sound output**: connect the receiver by HDMI eARC and choose it in *Settings › Sound › Sound
       Out*. Set *Advanced Settings › Digital Sound Output* to **Pass Through**.
-   5. **Native Jelly setting**: *Settings › Video & playback* › **Dolby TrueHD**, **DTS** and/or **DTS-HD** › **System passthrough**.
+   5. **Native Jelly setting**: *Settings › Video & playback › Advanced audio* › **Dolby TrueHD** and/or **DTS-HD** › **liblxa + HBR Plugin**.
 
 Use the remote's left and right buttons to move between steps, and down to reach a step's buttons.
 

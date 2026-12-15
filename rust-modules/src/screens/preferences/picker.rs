@@ -9,7 +9,7 @@
 //!
 //! **The transaction.** The page owns it end to end: it adopts the parent's confirmed snapshot (or
 //! loads one when there is none), asks the Direct Play *Forced* question before persisting it, and
-//! asks for permission before *Download and install* fetches and loads the HBR kernel module,
+//! asks for permission before *Install* fetches and loads the HBR kernel module,
 //! submits through the same `AppFx::Preferences` paths, and pops on a DURABLE receipt. Choosing the
 //! checked option pops without a write — except Size and Position,
 //! which publish their live value before the write lands: there the checked row must also match the
