@@ -34,7 +34,8 @@ models, not only the one it was measured on.
 
 **Playback → Audio output** has a row per format, each with its own route (saved on this
 television as `audio_output`: `truehd`, `dts`, `dtshd`, `lpcm`; each `auto`, `gst_passthrough`,
-`gst_lpcm`, `system_passthrough`, `decode_on_tv`, `convert_ac3` or `server_transcode`). The rows and
+`gst_lpcm`, `tv_pcm`, `system_passthrough`, `decode_on_tv`, `convert_ac3` or `server_transcode`;
+the earlier `stereo_lpcm` reads as `tv_pcm`). The rows and
 the routes they offer, then **eARC multichannel rates** (stored as `audio_output.earc_rates`, the
 rates in Hz; unset is 48, 96 and 192 kHz):
 
@@ -44,7 +45,7 @@ rates in Hz; unset is 48, 96 and 192 kHz):
 | Dolby TrueHD | Automatic, GStreamer passthrough, System passthrough (greyed out off webOS 6), Convert to AC-3, Server transcode |
 | DTS (the core alone) | Automatic, GStreamer passthrough, System passthrough, Decode on TV, Server transcode |
 | DTS-HD (MA, HRA, DTS:X; by the track's profile, `metadata::Stream::is_dts_hd`) | as DTS |
-| LPCM | Automatic, LPCM via GStreamer, Convert to AC-3, Server transcode |
+| LPCM | Automatic, LPCM via GStreamer, PCM handed to the TV, Convert to AC-3, Server transcode |
 | eARC multichannel rates | a multi-select of 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz: OK ticks or unticks a rate and stays, Back saves |
 
 **eARC multichannel rates** says which rates audio with more than two channels goes over eARC at:
@@ -84,6 +85,7 @@ reading counts as no:
 | System passthrough (TrueHD, DTS) | only where the GStreamer routes are not (the start-up check failed): an LG G6 on webOS 26 mixes the PCM input this route rides, so a receiver gets full-scale noise. TrueHD: webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `MAT2PCM` or `TrueHD` declared. DTS and DTS-HD (the core): an `external_arc` output on Pass Through, `DTS` declared at the track's rate, and that rate 32, 44.1 or 48 kHz (`SYSTEM_DTS_RATES`: the bursts ride LG's stereo PCM input at the core's own rate, declared as `pcmInfo.sampleRate`) | TrueHD: the track's; DTS: the core's, at most 6 |
 | Decode on TV (DTS, DTS-HD) | unless the registry, read, holds no DTS decoder | the core's, at most 6 (the App feeds only the core) |
 | LPCM via GStreamer (LPCM, 1 to 8 channels) | the start-up check passed, and either the set mixes it (`tv_speaker*`, WOW Orchestra included; at the track's rate, the set converts it), or an `external_arc` output: the channels fitted to the 2, 6 or 8 its PCM descriptors take (a downmix when that is fewer than the track's: stereo, or 7.1 into 5.1), the rate fitted (`devcaps::fit`: the rate itself when declared, else the next declared rate up, else the highest) to the rates the receiver declares for that many, past stereo also to eARC multichannel rates (`devcaps::gst_lpcm`). A receiver with no PCM descriptor takes stereo at 32, 44.1 and 48 kHz | 2, 6 or 8 (`devcaps::pcm_channels`: 1, 3, 4, 5 and 7 channels padded by position, the missing channels silent, mono on both sides) |
+| PCM handed to the TV (LPCM) | the start-up check passed (a set without the GStreamer routes keeps its earlier choice until this route is measured there; the owner can pick it) and the output is the TV's speakers (`tv_speaker*`, WOW Orchestra included) or an `external_arc` receiver. The app decodes the track and feeds the TV's own PCM input, declared `PCM` with `pcmInfo` (`S16LE`/`S24LE`/`S32LE` by the source's width, `stereo` or `<N>-channel`, the rate in kHz); the rate fitted to 32, 44.1 or 48 kHz (`devcaps::ac3_rate`, higher rates resampled to 48) | on the speakers the track's, fitted to 2, 6 or 8; elsewhere 2, folded in the app (the TV folds multichannel PCM to stereo there) |
 | Convert to AC-3 (TrueHD, LPCM) | always (the App decodes both); the rate fitted to 32, 44.1 or 48 kHz (`devcaps::ac3_rate`: 88.2 to 192 kHz resampled to 48) | at most 6 |
 | Server transcode | always; it counts no channels, so it is taken only when nothing before it can | — |
 

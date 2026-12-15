@@ -120,6 +120,11 @@ pub enum AudioRoute {
     SystemPassthrough,
     /// Declared to Starfish, which decodes it.
     DecodeOnTv,
+    /// Decoded by the app and handed to the TV's own PCM input, declared with its channels, rate
+    /// and width ([`tv_pcm`]); stored as `tv_pcm`, which the earlier 16-bit stereo route
+    /// (`stereo_lpcm`) reads as.
+    #[serde(alias = "stereo_lpcm")]
+    TvPcm,
     /// Decoded by the app and encoded to AC-3 5.1 (`ff_audio_convert`).
     ConvertAc3,
     /// Converted by the Jellyfin server (the open recovery's conversion, asked for up front).
@@ -150,7 +155,7 @@ impl AudioRow {
         match self {
             AudioRow::Truehd => &[Auto, GstPassthrough, SystemPassthrough, ConvertAc3, ServerTranscode],
             AudioRow::Dts | AudioRow::Dtshd => &[Auto, GstPassthrough, SystemPassthrough, DecodeOnTv, ServerTranscode],
-            AudioRow::Lpcm => &[Auto, GstLpcm, ConvertAc3, ServerTranscode],
+            AudioRow::Lpcm => &[Auto, GstLpcm, TvPcm, ConvertAc3, ServerTranscode],
         }
     }
 }
@@ -242,6 +247,15 @@ pub fn earc_rates() -> Vec<u32> {
 /// Record Settings → eARC multichannel sample rates (restored at boot, written when they change).
 pub fn set_earc_rates(rates: &[u32]) {
     EARC_RATES.store(rate_bits(rates), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// PCM handed to the TV for `f`'s track: on the set's own speakers (`tv_speaker*`, WOW Orchestra
+/// included) the track's channels fitted to 2, 6 or 8; on every other output 2, folded in the app
+/// (the TV folds multichannel PCM to stereo there anyway). The rate fitted to the 32, 44.1 and
+/// 48 kHz LG's PCM input names (higher rates resampled to 48 kHz); 0 while unknown.
+pub fn tv_pcm(f: &AutoFacts) -> Pick {
+    let channels = if f.output.label().starts_with("tv_speaker") { pcm_channels(f.channels).unwrap_or(2) } else { 2 };
+    Pick { route: AudioRoute::TvPcm, channels, rate: ac3_rate(f.rate) }
 }
 
 /// The channels PCM goes out with: the track's when 2, 6 or 8, else the next of those up (the
@@ -377,6 +391,13 @@ pub fn candidates(row: AudioRow, f: &AutoFacts) -> Vec<Pick> {
             push(pick.route, pick.channels, pick.rate);
         }
     }
+    // PCM handed to the TV ([`tv_pcm`]), on the speakers and to a receiver. A set without the
+    // GStreamer routes keeps its earlier choices until this route is measured there; the owner
+    // can still pick it.
+    if row == AudioRow::Lpcm && f.ready.gst_routes() && (receiver || f.output.label().starts_with("tv_speaker")) {
+        let pick = tv_pcm(f);
+        push(pick.route, pick.channels, pick.rate);
+    }
     // The App's AC-3 encoder: TrueHD and PCM, which it decodes, at the track's rate fitted to the
     // encoder's (88.2 to 192 kHz resampled to 48); an unknown rate stays unknown.
     if matches!(row, AudioRow::Truehd | AudioRow::Lpcm) {
@@ -404,7 +425,7 @@ pub fn playable_route(row: AudioRow, route: AudioRoute, webos6: bool, ready: &re
 
 static AUDIO_ROUTES: [std::sync::atomic::AtomicU8; 4] = [const { std::sync::atomic::AtomicU8::new(0) }; 4];
 
-const ROUTES: [AudioRoute; 7] = [
+const ROUTES: [AudioRoute; 8] = [
     AudioRoute::Auto,
     AudioRoute::GstPassthrough,
     AudioRoute::GstLpcm,
@@ -412,6 +433,7 @@ const ROUTES: [AudioRoute; 7] = [
     AudioRoute::DecodeOnTv,
     AudioRoute::ConvertAc3,
     AudioRoute::ServerTranscode,
+    AudioRoute::TvPcm,
 ];
 
 /// A row's route as last recorded (restored at boot, written when it changes).
@@ -1308,6 +1330,13 @@ mod tests {
     }
 
     #[test]
+    fn the_earlier_stereo_route_reads_as_pcm_handed_to_the_tv() {
+        assert_eq!(serde_json::from_str::<AudioRoute>(r#""stereo_lpcm""#).unwrap(), AudioRoute::TvPcm);
+        assert_eq!(serde_json::to_string(&AudioRoute::TvPcm).unwrap(), r#""tv_pcm""#);
+        assert!(ROUTES.contains(&AudioRoute::TvPcm), "the in-memory table holds it");
+    }
+
+    #[test]
     fn pcm_goes_out_with_two_six_or_eight_channels() {
         for (track, want) in [(1, Some(2)), (2, Some(2)), (3, Some(6)), (5, Some(6)), (6, Some(6)), (7, Some(8)), (8, Some(8)), (0, None), (9, None)] {
             assert_eq!(pcm_channels(track), want, "{track}");
@@ -1456,6 +1485,18 @@ mod tests {
         for (track, want) in [(96_000, 48_000), (176_400, 48_000), (44_100, 44_100), (22_050, 32_000), (0, 0)] {
             assert_eq!(resolve_auto(l, &facts(bar, &arc, ready, 6, track)), Pick { route: ConvertAc3, channels: 6, rate: want }, "{track}");
         }
+        // PCM handed to the TV: the track's channels on the speakers, stereo elsewhere, the rate
+        // fitted to LG's PCM input; Automatic takes it only where nothing before it carries more.
+        assert_eq!(tv_pcm(&facts(spk, &earc, ready, 6, 96_000)), Pick { route: TvPcm, channels: 6, rate: 48_000 });
+        assert_eq!(tv_pcm(&facts(spk, &earc, ready, 3, 44_100)), Pick { route: TvPcm, channels: 6, rate: 44_100 });
+        assert_eq!(tv_pcm(&facts(bar, &arc, ready, 8, 32_000)), Pick { route: TvPcm, channels: 2, rate: 32_000 });
+        assert_eq!(tv_pcm(&facts(wow, &earc, ready, 1, 22_050)), Pick { route: TvPcm, channels: 2, rate: 32_000 });
+        let no_gst_lpcm = AutoFacts { earc_rates: Vec::new(), ..facts(bar, &earc, ready, 2, 48_000) };
+        assert!(candidates(l, &facts(spk, &earc, ready, 6, 48_000)).contains(&Pick { route: TvPcm, channels: 6, rate: 48_000 }));
+        assert_eq!(resolve_auto(l, &facts(spk, &earc, ready, 6, 48_000)).route, GstLpcm, "GStreamer first");
+        assert_eq!(resolve_auto(l, &facts(opt, &earc, ready, 2, 48_000)).route, ConvertAc3, "not on an untested output");
+        assert_eq!(resolve_auto(l, &facts(bar, &earc, failed, 2, 48_000)).route, ConvertAc3, "a set without GStreamer keeps its choice");
+        assert_eq!(resolve_auto(l, &no_gst_lpcm).route, GstLpcm, "stereo never asks the eARC rates");
         // PCM via GStreamer fits its channels to what the receiver takes: on plain ARC a 5.1 track
         // is lossless stereo (Automatic still takes the 6-channel encoder over it).
         let stereo = candidates(l, &facts(bar, &arc, ready, 6, 96_000));

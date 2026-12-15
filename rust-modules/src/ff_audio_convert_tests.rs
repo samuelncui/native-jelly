@@ -317,3 +317,22 @@ fn pcm_for_the_bypass_is_interleaved_s32le_and_carries_24_bit_exactly() {
     let words: Vec<i32> = out.chunks(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
     assert_eq!(words, vec![0, 256, i32::MIN, 1 << 30], "frame by frame, channel by channel");
 }
+
+#[test]
+fn pcm_for_the_tv_keeps_the_sources_width() {
+    for (codec, bits) in [("pcm_s16le", 16), ("pcm_u8", 16), ("pcm_s24le", 24), ("pcm_s24be", 24), ("pcm_s32le", 32), ("pcm_f32le", 32), ("PCM_F64LE", 32)] {
+        assert_eq!(tv_pcm_bits(codec), bits, "{codec}");
+    }
+    let step24 = 1.0 / 8_388_608.0;
+    let planes = vec![vec![0.5f32, step24 as f32], vec![-1.0, 0.0]];
+    let mut seed = 1;
+    let mut out = Vec::new();
+    interleave_bits(&planes, 24, false, &mut seed, &mut out);
+    assert_eq!(out, vec![0x00, 0x00, 0x40, 0x00, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00], "packed, frame by frame");
+    interleave_bits(&planes, 16, false, &mut seed, &mut out);
+    assert_eq!(out, vec![0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00], "a 24-bit step rounds away undithered");
+    interleave_bits(&planes, 16, true, &mut seed, &mut out);
+    assert_eq!(out.len(), 8, "dither changes values, not the length");
+    interleave_bits(&planes, 32, false, &mut seed, &mut out);
+    assert_eq!(out.len(), 16);
+}

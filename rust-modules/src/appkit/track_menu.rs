@@ -1819,6 +1819,7 @@ pub(crate) fn audio_route_label(route: nj_platform::devcaps::AudioRoute) -> &'st
         AudioRoute::Auto => msg::settings_playback_route_auto(),
         AudioRoute::GstPassthrough => msg::settings_playback_route_gst_passthrough(),
         AudioRoute::GstLpcm => msg::settings_playback_route_gst_lpcm(),
+        AudioRoute::TvPcm => msg::settings_playback_route_tv_pcm(),
         AudioRoute::SystemPassthrough => msg::settings_playback_route_system_passthrough(),
         AudioRoute::DecodeOnTv => msg::settings_playback_route_decode_on_tv(),
         AudioRoute::ConvertAc3 => msg::settings_playback_route_convert_ac3(),

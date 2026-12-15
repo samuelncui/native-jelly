@@ -36,7 +36,7 @@
     "description": "Settings → Audio output row title: LPCM."
   },
   "settings.playback.audio_lpcm.copy": {
-    "value": "Automatic picks LPCM via GStreamer when the TV mixes the sound or the receiver takes the track's channels, else Convert to AC-3. LPCM via GStreamer sends 2, 6 or 8 channels; past stereo a receiver needs eARC and gets a rate from eARC multichannel rates. With WOW Orchestra it becomes the TV's mix. Convert to AC-3: 5.1 at 640 kb/s; above 48 kHz resampled to 48.",
+    "value": "Automatic picks LPCM via GStreamer when the TV mixes the sound or the receiver takes the track's channels, else Convert to AC-3. LPCM via GStreamer sends 2, 6 or 8 channels; past stereo a receiver needs eARC and gets a rate from eARC multichannel rates. With WOW Orchestra it becomes the TV's mix. PCM handed to the TV: the TV's own input, the track's channels on its speakers, stereo elsewhere, at up to 48 kHz. Convert to AC-3: 5.1 at 640 kb/s; above 48 kHz resampled to 48.",
     "description": "Explanation of the LPCM audio output row and its choices."
   },
   "settings.playback.earc_rates": {
@@ -69,6 +69,10 @@
   "settings.playback.route_gst_lpcm": {
     "value": "LPCM via GStreamer",
     "description": "Audio output choice: gst lpcm."
+  },
+  "settings.playback.route_tv_pcm": {
+    "value": "PCM handed to the TV",
+    "description": "Audio output choice: the app decodes the track and hands PCM to the TV's own audio input (with the track's channels on the TV speakers, as stereo elsewhere)."
   },
   "settings.playback.route_system_passthrough": {
     "value": "System passthrough",

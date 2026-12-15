@@ -1140,6 +1140,16 @@ fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str
     with_iec_pcm_info(&with_immersive(&p, audio, crate::route::stream_immersive(ps)), audio, iec_rate)
 }
 
+/// The `pcmInfo` of PCM handed to the TV (libpf's `setPCMinfo`, sf-pcminfo): `format` S16LE,
+/// S24LE or S32LE by width; `channelMode` "stereo" or "<N>-channel" (six or more turn
+/// `pcm-multi-ch` on by themselves); `sampleRate` in kHz, one of the values libpf names (32, 44.1,
+/// 48: anything else silently becomes 44.1); `bitsPerSample` is read only as 8 or 16 and unused.
+fn tv_pcm_info(channels: u32, rate: u32, bits: u32) -> String {
+    let mode = if channels <= 2 { "stereo".to_owned() } else { format!("{channels}-channel") };
+    let khz = if rate % 1000 == 0 { format!("{}", rate / 1000) } else { format!("{:.1}", f64::from(rate) / 1000.0) };
+    format!(r#"{{"format":"S{bits}LE","channelMode":"{mode}","layout":"interleaved","sampleRate":{khz},"bitsPerSample":16}}"#)
+}
+
 /// The track's sample rate as the system route reads it, 0 when unknown.
 fn iec_track_rate(ps: &crate::route::PlaybackSession) -> u32 {
     u32::try_from(crate::route::stream_arate(ps)).unwrap_or(0)
@@ -1198,6 +1208,7 @@ fn route_pick(row: nj_platform::devcaps::AudioRow, chosen: nj_platform::devcaps:
             ));
             pick
         }
+        AudioRoute::TvPcm => nj_platform::devcaps::tv_pcm(&auto_facts(channels, rate)),
         AudioRoute::GstLpcm => nj_platform::devcaps::gst_lpcm(&auto_facts(channels, rate)).unwrap_or(Pick {
             channels: nj_platform::devcaps::pcm_channels(track.channels).unwrap_or(track.channels),
             ..track
@@ -1234,6 +1245,16 @@ fn receiver_ready(what: &str) -> bool {
 fn with_iec_pcm_info(p: &str, audio: &str, rate: u32) -> String {
     if audio != "PCM" {
         return p.to_string();
+    }
+    // PCM handed to the TV: what the converter feeds, as the engine set it for this playback.
+    if crate::ff::audio_convert::TV_PCM_OUT.load(Ordering::Acquire) {
+        let info = tv_pcm_info(
+            crate::ff::audio_convert::PCM_TARGET_CHANNELS.load(Ordering::Acquire),
+            crate::ff::audio_convert::PCM_TARGET_RATE.load(Ordering::Acquire),
+            crate::ff::audio_convert::TV_PCM_BITS.load(Ordering::Acquire),
+        );
+        log(&format!("start_bufferfeed: PCM to the TV, pcmInfo {info}"));
+        return p.replacen(r#""provider":"nativejelly""#, &format!(r#""provider":"nativejelly","pcmInfo":{info}"#), 1);
     }
     let khz = if rate % 1000 == 0 { format!("{}", rate / 1000) } else { format!("{:.1}", f64::from(rate) / 1000.0) };
     p.replacen(
@@ -1811,9 +1832,17 @@ fn start_bufferfeed_inner(
             // bypass instead of encoding AC-3.
             let pcm_bypass = is_pcm && route == Some(AudioRoute::GstLpcm);
             crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
-            // The rate and channels LPCM via GStreamer goes out with, which the converter resamples
-            // and downmixes to.
-            let pcm_out = pick.filter(|_| pcm_bypass);
+            // PCM handed to the TV: the converter gives the TV's own PCM input, which the Load
+            // declares as `PCM` with its channels, rate and width (`with_iec_pcm_info`). An unknown
+            // rate goes at 48 kHz, unknown channels as stereo, so the declaration names what is fed.
+            let tv_pcm = is_pcm && route == Some(AudioRoute::TvPcm);
+            crate::ff::audio_convert::TV_PCM_OUT.store(tv_pcm, Ordering::Release);
+            crate::ff::audio_convert::TV_PCM_BITS.store(crate::ff::audio_convert::tv_pcm_bits(&codec), Ordering::Release);
+            // The rate and channels LPCM via GStreamer, or PCM to the TV, goes out with, which the
+            // converter resamples and downmixes to.
+            let pcm_out = pick.filter(|_| pcm_bypass || tv_pcm).map(|p| if tv_pcm {
+                nj_platform::devcaps::Pick { rate: if p.rate == 0 { 48_000 } else { p.rate }, channels: if p.channels == 0 { 2 } else { p.channels }, ..p }
+            } else { p });
             crate::ff::audio_convert::PCM_TARGET_RATE.store(pcm_out.map_or(0, |p| p.rate), Ordering::Release);
             crate::ff::audio_convert::PCM_TARGET_CHANNELS.store(pcm_out.map_or(0, |p| p.channels), Ordering::Release);
             let truehd = thd_source
@@ -1828,7 +1857,8 @@ fn start_bufferfeed_inner(
             }
             let converted = converted && !truehd && !thd_bypass && !pcm_bypass;
             if converted {
-                log(&format!("start_bufferfeed: {codec} audio is converted to AC3 on the television"));
+                let to = if tv_pcm { "PCM for the TV's own input" } else { "AC3" };
+                log(&format!("start_bufferfeed: {codec} audio is converted to {to} on the television"));
             }
             let dts_bypass = ac == "DTS" && route == Some(AudioRoute::GstPassthrough);
             let dts_iec = ac == "DTS"
@@ -1852,9 +1882,10 @@ fn start_bufferfeed_inner(
             } else if bypass {
                 crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps));
             }
-            let ac = if bypass { "" } else if carrier || truehd { "AC3 PLUS" } else if dts_iec { "PCM" } else { ac };
+            let tv_pcm = converted && tv_pcm;
+            let ac = if bypass { "" } else if carrier || truehd { "AC3 PLUS" } else if dts_iec || tv_pcm { "PCM" } else { ac };
             // `needAudio:false` under the bypass, which the read-out names as such (code 0).
-            SHARED.dg_load_a.store(if bypass { 0 } else { diagnostic }, Ordering::Relaxed);
+            SHARED.dg_load_a.store(if bypass { 0 } else if tv_pcm { 5 } else { diagnostic }, Ordering::Relaxed);
             audio_declared = if bypass { "none (audio bypass)" } else { ac };
             // The sink envelope — `adaptiveStreaming`'s maxWidth/maxHeight/maxFrameRate — used
             // to be the panel max (4K60) for every codec and every source, on the reasoning that
@@ -6369,6 +6400,15 @@ mod sink_envelope_tests {
         for audio in ["DTS", "AC3", "AAC"] {
             assert!(!build_av_payload(&ps, "H264", audio, ENVELOPE_FHD60).contains("pcmInfo"), "{audio}");
         }
+    }
+
+    #[test]
+    fn pcm_for_the_tv_declares_its_channels_rate_and_width_as_libpf_reads_them() {
+        let v: serde_json::Value = serde_json::from_str(&tv_pcm_info(6, 44_100, 24)).unwrap();
+        assert_eq!(v, serde_json::json!({"format": "S24LE", "channelMode": "6-channel", "layout": "interleaved", "sampleRate": 44.1, "bitsPerSample": 16}));
+        let v: serde_json::Value = serde_json::from_str(&tv_pcm_info(2, 48_000, 16)).unwrap();
+        assert_eq!((v["channelMode"].as_str(), v["sampleRate"].as_u64(), v["format"].as_str()), (Some("stereo"), Some(48), Some("S16LE")));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&tv_pcm_info(8, 32_000, 32)).unwrap()["channelMode"], "8-channel");
     }
 
     #[test]

@@ -39,6 +39,62 @@ pub(crate) static PCM_TARGET_RATE: std::sync::atomic::AtomicU32 = std::sync::ato
 /// The channels that PCM goes out with (`devcaps::gst_lpcm`): fewer than the track's layout fills
 /// means a downmix (stereo, or 7.1 into 5.1). 0 keeps the layout's. Set with [`PCM_TARGET_RATE`].
 pub(crate) static PCM_TARGET_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The next converter this process opens decodes to PCM for the TV's own PCM input instead
+/// (`devcaps::tv_pcm`), interleaved at [`TV_PCM_BITS`], at [`PCM_TARGET_RATE`] with
+/// [`PCM_TARGET_CHANNELS`]: set by the engine for one playback, as [`PCM_OUT`] is.
+pub(crate) static TV_PCM_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The width of that PCM: 16, 24 (packed) or 32 bits, which the Load declares as `S16LE`, `S24LE`
+/// or `S32LE` ([`tv_pcm_bits`]).
+pub(crate) static TV_PCM_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16);
+
+/// The width PCM handed to the TV keeps for a source codec: 16 bits for 8- and 16-bit PCM, 24 for
+/// 24-bit, 32 for 32-bit and floating point.
+pub(crate) fn tv_pcm_bits(codec: &str) -> u32 {
+    let codec = codec.to_ascii_lowercase();
+    if codec.contains("s24") || codec.contains("u24") {
+        24
+    } else if codec.contains("s32") || codec.contains("u32") || codec.contains("f32") || codec.contains("f64") || codec.contains("s64") {
+        32
+    } else {
+        16
+    }
+}
+
+/// A triangular-PDF dither step in [-1, 1) of one 16-bit LSB, from a small LCG.
+fn uniform(seed: &mut u32) -> f64 {
+    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    f64::from(*seed >> 8) / f64::from(1u32 << 24)
+}
+
+/// One chunk as interleaved little-endian PCM of `bits`: 16 (TPDF-dithered when `dither`, for
+/// samples the app changed), 24 packed in three bytes, or 32.
+pub(super) fn interleave_bits(planes: &[Vec<f32>], bits: u32, dither: bool, seed: &mut u32, out: &mut Vec<u8>) {
+    let n = planes.first().map_or(0, Vec::len);
+    out.clear();
+    match bits {
+        32 => interleave_s32(planes, out),
+        24 => {
+            out.reserve(n * planes.len() * 3);
+            for i in 0..n {
+                for plane in planes {
+                    let v = (f64::from(plane[i]) * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
+                    out.extend_from_slice(&v.to_le_bytes()[..3]);
+                }
+            }
+        }
+        _ => {
+            out.reserve(n * planes.len() * 2);
+            for i in 0..n {
+                for plane in planes {
+                    let noise = if dither { uniform(seed) - uniform(seed) } else { 0.0 };
+                    let v = (f64::from(plane[i]) * 32_768.0 + noise).round().clamp(-32_768.0, 32_767.0) as i16;
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+    }
+}
+
 /// One PCM chunk for the bypass: 32 ms, as the carrier's.
 const PCM_CHUNK_MS: i32 = 32;
 
@@ -520,6 +576,12 @@ pub(super) struct Converter {
     out_rate: i32,
     resampled: Fifo,
     chunk: usize,
+    /// PCM for the TV's own input ([`TV_PCM_OUT`]): its width, whether to dither 16 bits (the
+    /// samples were resampled or mixed), and the dither's generator state.
+    tv: bool,
+    bits: u32,
+    dither: bool,
+    seed: u32,
 }
 
 // The contexts are only ever touched by the demux thread that owns the Converter.
@@ -530,7 +592,9 @@ impl Converter {
     pub(super) unsafe fn open(cp: *const AVCodecParameters) -> Result<Converter, String> {
         let name = std::ffi::CStr::from_ptr(avcodec_get_name((*cp).codec_id)).to_string_lossy().into_owned();
         let rate = (*cp).sample_rate;
-        let pcm = PCM_OUT.load(std::sync::atomic::Ordering::Acquire);
+        let tv = TV_PCM_OUT.load(std::sync::atomic::Ordering::Acquire);
+        // PCM out (the bypass's or the TV's): no encoder, the route's rate and channels.
+        let pcm = tv || PCM_OUT.load(std::sync::atomic::Ordering::Acquire);
         if rate <= 0 {
             return Err(format!("{name} states no sample rate"));
         }
@@ -577,6 +641,10 @@ impl Converter {
             resampled: Fifo::new(mix.out_channels, out_rate),
             out_rate,
             chunk: (rate * PCM_CHUNK_MS / 1000).max(1) as usize,
+            tv,
+            bits: TV_PCM_BITS.load(std::sync::atomic::Ordering::Acquire),
+            dither: false,
+            seed: 0x2545_f491,
             frame_size: 0,
             rate,
             in_channels: layout.nb_channels,
@@ -594,6 +662,21 @@ impl Converter {
         }
         if out_rate != rate {
             c.resampler = Some(Resampler::new(c.mix.out_channels, c.mix.out_mask, rate, out_rate)?);
+        }
+        if tv {
+            c.frame_size = (out_rate * PCM_CHUNK_MS / 1000).max(1) as usize;
+            let identity = c.mix.out_channels as i32 == c.in_channels
+                && c.mix.routes.iter().enumerate().all(|(i, r)| *r == vec![(i, 1.0)]);
+            c.dither = c.bits == 16 && (c.resampler.is_some() || !identity);
+            c.desc = format!(
+                "{} {}ch {rate} Hz -> PCM S{}LE {}ch {out_rate} Hz{} (the TV's PCM input)",
+                name.to_uppercase(),
+                c.in_channels,
+                c.bits,
+                c.mix.out_channels,
+                if c.resampler.is_some() { ", libswresample" } else { "" }
+            );
+            return Ok(c);
         }
         if pcm {
             c.frame_size = (out_rate * PCM_CHUNK_MS / 1000).max(1) as usize;
@@ -767,7 +850,11 @@ impl Converter {
         if self.pcm {
             while let Some((pts, planes)) = self.take(self.frame_size) {
                 let mut bytes = Vec::new();
-                interleave_s32(&planes, &mut bytes);
+                if self.tv {
+                    interleave_bits(&planes, self.bits, self.dither, &mut self.seed, &mut bytes);
+                } else {
+                    interleave_s32(&planes, &mut bytes);
+                }
                 out.push((pts, bytes));
             }
             return Ok(());
