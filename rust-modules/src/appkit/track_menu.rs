@@ -1878,6 +1878,12 @@ pub(crate) fn audio_output_label(row: nj_platform::devcaps::AudioRow, p: nj_plat
     out
 }
 
+/// A sample rate's number in kilohertz: "48", "44.1".
+pub(crate) fn khz_number(rate: u32) -> String {
+    let k = f64::from(rate) / 1000.0;
+    if k.fract() == 0.0 { format!("{}", k as u32) } else { format!("{k:.1}") }
+}
+
 /// Sample rates in kilohertz, "48, 96, 192 kHz", or *None* for none: Settings → eARC
 /// multichannel rates and the info panel's *Audio output*.
 pub(crate) fn khz_label(rates: &[u32]) -> String {

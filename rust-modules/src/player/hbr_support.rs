@@ -49,6 +49,32 @@ pub(crate) enum HbrError {
     Refused(String),
 }
 
+/// Homebrew Channel's answer to whether this TV is rooted: 0 not asked yet or no answer, 1 no,
+/// 2 yes ([`refresh_root`]).
+static ROOTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Ask Homebrew Channel, off the calling thread, whether this TV is rooted (where the HBR Plugin
+/// row is offered: at boot, and after an install or removal).
+pub(crate) fn refresh_root() {
+    if !offered() {
+        return;
+    }
+    let started = nj_base::task::spawn_small("root status", || {
+        let answer = nj_platform::tv::root_status();
+        ROOTED.store(match answer { Some(true) => 2, Some(false) => 1, None => 0 }, std::sync::atomic::Ordering::Relaxed);
+        nj_base::eventlog::log(&format!("hbr: Homebrew Channel says root {answer:?}"));
+        nj_machine::idle::invalidate();
+    });
+    if !started {
+        nj_base::eventlog::log("hbr: root status worker not started");
+    }
+}
+
+/// Is this TV rooted, as Homebrew Channel last said? False until it has answered yes.
+pub(crate) fn rooted() -> bool {
+    ROOTED.load(std::sync::atomic::Ordering::Relaxed) == 2
+}
+
 /// May this TV show the HBR Plugin row at all? Where LG's liblxa is: the plugin widens the carrier
 /// liblxa writes. Whether it installs is the module loader's check of the kernel it was built for.
 pub(crate) fn offered() -> bool {

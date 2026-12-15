@@ -1346,6 +1346,7 @@ pub(crate) mod word {
     /// `overlay=` word so a scene can tell them from the root.
     pub(crate) const PLAYBACK: &str = "playback";
     pub(crate) const AUDIO: &str = "audio";
+    pub(crate) const ADVANCED_AUDIO: &str = "advanced-audio";
     pub(crate) const PICKER: &str = "picker";
     pub(crate) const CONSENT: &str = "consent";
     pub(crate) const ONBOARD: &str = "onboard";

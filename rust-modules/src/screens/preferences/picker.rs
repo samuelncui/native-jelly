@@ -63,6 +63,8 @@ pub(crate) struct PickerPage {
     awaiting: Option<Value>,
     /// The multi-select's ticks (`devcaps::rate_bits`), saved on BACK; the stored set until then.
     ticked: u8,
+    /// Advanced audio: what the focused option is, beside the list (`option_panel`).
+    panel: Option<crate::ui::route_screen::CursorPanel>,
 }
 
 /// The picker's rows as a [`Form`], from plain inputs: one `Choice` per option (checked when
@@ -71,7 +73,7 @@ pub(crate) struct PickerPage {
 /// failed account write — the Retry button in its own section.
 fn option_form(options: Vec<(String, Value)>, checked: &dyn Fn(&Value) -> bool, busy: bool, retry: bool,
                unavailable: &dyn Fn(&Value) -> Option<&'static str>,
-               detail: &dyn Fn(&Value) -> Option<&'static str>) -> Form<OptionId, PickAction, SettingsPage> {
+               detail: &dyn Fn(&Value) -> Option<String>) -> Form<OptionId, PickAction, SettingsPage> {
     let mut choices = FormSection::new("");
     for (i, (label, value)) in options.into_iter().enumerate() {
         let why = unavailable(&value);
@@ -95,7 +97,7 @@ impl PickerPage {
                 checked: u32::MAX, confirming: false, affirmative: false, alert_scroll: 0 },
             copy: String::new(), txn: Txn::new(true),
             alert: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, nj_platform::i18n::msg::settings_cancel_c(), nj_platform::i18n::msg::settings_playback_enable_force_c()), awaiting: None,
-            ticked: nj_platform::devcaps::rate_bits(&crate::route::earc_rates()) };
+            ticked: nj_platform::devcaps::rate_bits(&crate::route::earc_rates()), panel: None };
         s.rebuild(true);
         s
     }
@@ -122,7 +124,18 @@ impl PickerPage {
     }
     fn view(&self) -> TableScreen<'_> {
         TableScreen::new(Header::new(RouteLayout::screen(), Some(self.state.field.kind().title()),
-            self.state.field.title(), &self.copy), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
+            self.state.field.title(), &self.copy).with_panel(self.panel.as_ref()), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
+    }
+    /// Advanced audio follows the cursor: the focused option's panel, while no status takes the copy.
+    fn refresh_panel(&mut self) {
+        self.panel = None;
+        if self.state.field.kind() != Kind::AdvancedAudio || !self.state.io.status.is_empty() {
+            return;
+        }
+        let Some(OptionId::Choice(value)) = self.form.selected_id().cloned() else { return };
+        let options = field_options(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs());
+        let label = options.iter().find(|(_, v)| *v == value).map_or_else(String::new, |(l, _)| l.clone());
+        self.panel = Some(option_panel(self.state.field, &label, &value));
     }
     fn focus(&self, fx: &mut Effects<'_, InnerHost>, group: GroupId) {
         fx.push(Fx::Deliver(MachineId::Instance(InstanceId(0)),
@@ -171,15 +184,20 @@ impl PickerPage {
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
         let checked = |v: &Value| if self.multi() { self.is_ticked(v) } else { *v == current };
         let unavailable = |v: &Value| option_unavailable(v);
-        // A rate of the multi-select says what its tick does.
-        let detail = |v: &Value| match v {
-            Value::EarcRate(_) if self.is_ticked(v) => Some(nj_platform::i18n::msg::settings_playback_detail_rate_on()),
-            Value::EarcRate(_) => Some(nj_platform::i18n::msg::settings_playback_detail_rate_off()),
-            v => option_detail(v),
+        // A rate of the multi-select says what it is sent at with the ticks as they stand.
+        let notes: Vec<(Value, String)> = options.iter()
+            .filter_map(|(_, v)| match v { Value::EarcRate(rate) => Some((v.clone(), earc_rate_note(*rate, self.ticked))), _ => None })
+            .collect();
+        let detail = |v: &Value| -> Option<String> {
+            match v {
+                Value::EarcRate(_) => notes.iter().find(|(n, _)| n == v).map(|(_, note)| note.clone()),
+                v => option_detail(v).map(str::to_owned),
+            }
         };
         let form = option_form(options, &checked, self.state.io.busy, show_retry, &unavailable, &detail);
         self.form.set(form, Some(&keep));
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
+        self.refresh_panel();
     }
     fn pop(&self, fx: &mut Effects<'_, InnerHost>) {
         fx.push(Fx::Nav(nj_machine::machine::NavOp::Pop));
@@ -320,6 +338,7 @@ impl Machine<InnerHost> for PickerPage {
             ScreenEvent::FocusMoved { to, .. } => {
                 form_focus(&mut self.form, to.elem);
                 self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
+                self.refresh_panel();
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => { self.activate(*key, fx); Handled::Yes }

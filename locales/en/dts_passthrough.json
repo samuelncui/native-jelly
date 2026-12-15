@@ -3,49 +3,25 @@
     "value": "Dolby Digital / Digital Plus",
     "description": "Settings → Audio output row title: Dolby Digital / Digital Plus."
   },
-  "settings.playback.audio_dolby.copy": {
-    "value": "The TV plays these itself; whether a receiver gets them unchanged follows the TV's Digital Sound Output.",
-    "description": "Explanation of the Dolby Digital / Digital Plus audio output row and its choices."
-  },
   "settings.playback.audio_truehd": {
     "value": "Dolby TrueHD",
     "description": "Settings → Audio output row title: Dolby TrueHD."
-  },
-  "settings.playback.audio_truehd.copy": {
-    "value": "How Dolby TrueHD tracks (with Atmos) go out. Automatic sends them unchanged when the receiver takes them, else decodes or converts.",
-    "description": "Explanation of the Dolby TrueHD audio output row and its choices."
   },
   "settings.playback.audio_dts": {
     "value": "DTS",
     "description": "Settings → Audio output row title: DTS."
   },
-  "settings.playback.audio_dts.copy": {
-    "value": "How DTS tracks go out. Automatic sends them unchanged when the receiver takes them, else decodes or converts.",
-    "description": "Explanation of the DTS audio output row and its choices."
-  },
   "settings.playback.audio_dtshd": {
     "value": "DTS-HD",
     "description": "Settings → Audio output row title: DTS-HD."
-  },
-  "settings.playback.audio_dtshd.copy": {
-    "value": "How DTS-HD tracks (MA, HRA, DTS:X) go out. Automatic sends them unchanged when the receiver takes them, else decodes or converts.",
-    "description": "Explanation of the DTS-HD audio output row and its choices."
   },
   "settings.playback.audio_lpcm": {
     "value": "PCM / FLAC / ALAC",
     "description": "Settings → Advanced audio row title: PCM, FLAC and ALAC tracks."
   },
-  "settings.playback.audio_lpcm.copy": {
-    "value": "How PCM tracks go out. Automatic picks the way that keeps the channels without loss.",
-    "description": "Explanation of the PCM audio output row: what it covers and what Automatic does."
-  },
   "settings.playback.earc_rates": {
     "value": "eARC multichannel rates",
     "description": "Settings → Audio output row title: the sample rates audio with more than two channels is sent at over eARC (a multi-select)."
-  },
-  "settings.playback.earc_rates.copy": {
-    "value": "Which sample rates audio with more than two channels uses over eARC. Untick a rate that is silent; tick all if your TV has no such problem.",
-    "description": "Explanation of the eARC multichannel sample rates multi-select."
   },
   "settings.playback.earc_rates.none": {
     "value": "None",
@@ -58,16 +34,8 @@
       "rates": "str"
     }
   },
-  "settings.playback.detail_rate_on": {
-    "value": "Sent at this rate; OK unticks",
-    "description": "One-line detail under the audio output choice: a ticked eARC rate row."
-  },
-  "settings.playback.detail_rate_off": {
-    "value": "Raised to the next ticked rate; OK ticks",
-    "description": "One-line detail under the audio output choice: an unticked eARC rate row."
-  },
   "settings.playback.hbr_support": {
-    "value": "Atmos, TrueHD and DTS:X (root)",
+    "value": "HBR Plugin",
     "description": "Playback preference title: HBR (8-channel high-bitrate) audio support on a rooted TV."
   },
   "settings.playback.hbr_support.copy": {
@@ -182,15 +150,15 @@
     "description": "Line under System (Dolby and DTS rows)."
   },
   "settings.audio.note_gstreamer": {
-    "value": "Sends the original encoding to the receiver through GStreamer",
+    "value": "Sends to the receiver through GStreamer",
     "description": "Line under GStreamer on the TrueHD, DTS and DTS-HD rows."
   },
   "settings.audio.note_liblxa_hbr": {
-    "value": "Sends the original encoding to the receiver through liblxa and the HBR Plugin",
+    "value": "Sends to the receiver through liblxa + HBR Plugin",
     "description": "Line under liblxa + HBR Plugin."
   },
   "settings.audio.note_liblxa": {
-    "value": "Sends the original encoding to the receiver through liblxa",
+    "value": "Sends to the receiver through liblxa",
     "description": "Line under liblxa (DTS row)."
   },
   "settings.audio.note_core_liblxa": {
@@ -198,7 +166,7 @@
     "description": "Line under Core via liblxa."
   },
   "settings.audio.note_passthrough": {
-    "value": "The TV forwards the original encoding to the receiver to decode",
+    "value": "The TV forwards it to the receiver, which decodes it",
     "description": "Line under Passthrough."
   },
   "settings.audio.note_core_system": {
@@ -206,7 +174,7 @@
     "description": "Line under Core via System."
   },
   "settings.audio.note_core_passthrough": {
-    "value": "Takes only the DTS core; the TV forwards it to the receiver to decode",
+    "value": "Takes only the DTS core; the TV sends it to the receiver to decode",
     "description": "Line under Core via Passthrough."
   },
   "settings.audio.note_pcm_gstreamer": {
@@ -268,5 +236,156 @@
   "settings.audio.eac3_rate_standard": {
     "value": "1 Mb/s",
     "description": "E-AC-3 bitrate option."
+  },
+  "settings.audio.advanced": {
+    "value": "Advanced audio settings",
+    "description": "Video & playback row and page title: the audio route rows and their settings."
+  },
+  "settings.audio.conditions": {
+    "value": "Conditions",
+    "description": "Left panel: the group title of the TV abilities an option needs, each met or not."
+  },
+  "settings.audio.need_root": {
+    "value": "The TV is rooted",
+    "description": "A condition the HBR Plugin install needs (met or not)."
+  },
+  "settings.audio.includes_atmos": {
+    "value": "Includes Atmos",
+    "description": "Under a row title: the tracks the row also covers."
+  },
+  "settings.audio.includes_dtshd": {
+    "value": "Includes DTS-HD MA, DTS-HD HRA and DTS:X",
+    "description": "Under the DTS-HD row title: the tracks the row covers."
+  },
+  "settings.audio.earc_use": {
+    "value": "Used for multichannel PCM that GStreamer sends over eARC",
+    "description": "Under the eARC multichannel sample rates title: what the setting applies to."
+  },
+  "settings.audio.hbr_use": {
+    "value": "Used by \"liblxa + HBR Plugin\" for TrueHD and DTS-HD.",
+    "description": "Under the HBR Plugin title: what uses it."
+  },
+  "settings.audio.earc_receiver": {
+    "value": "Receiver supports PCM {count} channels, {rates} kHz",
+    "description": "Left panel of eARC multichannel sample rates: the receiver's PCM, as read at run time.",
+    "args": {
+      "count": "i64",
+      "rates": "str"
+    }
+  },
+  "settings.audio.earc_plain_arc": {
+    "value": "The receiver connects through ARC; this setting has no effect",
+    "description": "Left panel of eARC multichannel sample rates on plain ARC."
+  },
+  "settings.audio.earc_no_receiver": {
+    "value": "No receiver connected; this setting has no effect",
+    "description": "Left panel of eARC multichannel sample rates without a receiver."
+  },
+  "settings.audio.earc_keys": {
+    "value": "OK: tick or untick   Back: save and exit",
+    "description": "Key hint on the eARC multichannel sample rates page."
+  },
+  "settings.audio.rate_sent": {
+    "value": "Sent at this rate",
+    "description": "Under a ticked rate on eARC multichannel sample rates."
+  },
+  "settings.audio.rate_resampled": {
+    "value": "Resampled to {rate} kHz",
+    "description": "Under an unticked rate: the ticked rate it is sent at instead.",
+    "args": {
+      "rate": "str"
+    }
+  },
+  "settings.audio.rate_none": {
+    "value": "Multichannel is not sent over eARC",
+    "description": "Under a rate when no rate is ticked."
+  },
+  "settings.audio.eac3_panel_high": {
+    "value": "Convert to E-AC-3 encodes at 2 Mb/s",
+    "description": "Left panel of the 2 Mb/s option."
+  },
+  "settings.audio.eac3_panel_standard": {
+    "value": "Convert to E-AC-3 encodes at 1 Mb/s",
+    "description": "Left panel of the 1 Mb/s option."
+  },
+  "settings.audio.panel_system_dolby": {
+    "value": "The app does not decode or convert the audio. The TV decodes it or passes it through, as set in its sound settings.",
+    "description": "Left panel of System on the Dolby row."
+  },
+  "settings.audio.panel_gstreamer": {
+    "value": "For newer webOS TVs. Root access is not necessary; the receiver must connect through eARC.",
+    "description": "Left panel of GStreamer on the TrueHD, DTS and DTS-HD rows."
+  },
+  "settings.audio.panel_liblxa_hbr": {
+    "value": "For older webOS TVs. It needs the HBR Plugin, and the HBR Plugin needs a rooted TV.",
+    "description": "Left panel of liblxa + HBR Plugin."
+  },
+  "settings.audio.panel_older": {
+    "value": "For older webOS TVs. Root access is not necessary.",
+    "description": "Left panel of liblxa and Core via liblxa."
+  },
+  "settings.audio.panel_dts_decoder": {
+    "value": "The TV must support DTS decoding.",
+    "description": "Left panel of System and Core via System on the DTS rows."
+  },
+  "settings.audio.panel_passthrough": {
+    "value": "Set the TV's Digital Sound Output to Pass Through.",
+    "description": "Left panel of Passthrough and Core via Passthrough."
+  },
+  "settings.audio.panel_newer": {
+    "value": "For newer webOS TVs. Root access is not necessary.",
+    "description": "Left panel of PCM via GStreamer, and GStreamer on the PCM row."
+  },
+  "settings.audio.panel_tv_pcm": {
+    "value": "The channel count depends on the current output. The TV's decoder takes PCM up to 48 kHz; the app resamples higher rates to 48 kHz.",
+    "description": "Left panel of PCM via System, and System on the PCM row."
+  },
+  "settings.audio.panel_convert_eac3": {
+    "value": "Up to 5.1 channels, at the bitrate in \"E-AC-3 bitrate\". The TV's decoder plays the result.",
+    "description": "Left panel of Convert to E-AC-3."
+  },
+  "settings.audio.panel_convert_ac3": {
+    "value": "Up to 5.1 channels, at 640 kb/s. The TV's decoder plays the result.",
+    "description": "Left panel of Convert to AC-3."
+  },
+  "settings.audio.panel_server": {
+    "value": "The server converts the audio to AC-3 or AAC. The app plays the result.",
+    "description": "Left panel of Server transcode."
+  },
+  "settings.audio.hbr_option_install": {
+    "value": "Install",
+    "description": "HBR Plugin option."
+  },
+  "settings.audio.hbr_option_skip": {
+    "value": "Do not install",
+    "description": "HBR Plugin option (removes it when installed)."
+  },
+  "settings.audio.hbr_note_install": {
+    "value": "Downloads the HBR Plugin and installs it on the TV",
+    "description": "Under Install."
+  },
+  "settings.audio.hbr_note_remove": {
+    "value": "Removes the HBR Plugin from the TV",
+    "description": "Under Do not install while the plugin is installed."
+  },
+  "settings.audio.hbr_panel_install": {
+    "value": "It widens the TV's pass-through channel to 8 channels for \"liblxa + HBR Plugin\". Installation needs a rooted TV, and the plugin runs in the TV's system kernel.",
+    "description": "Left panel of Install."
+  },
+  "settings.audio.hbr_panel_removed": {
+    "value": "After removal, \"liblxa + HBR Plugin\" is not available.",
+    "description": "Left panel of Do not install while installed."
+  },
+  "settings.audio.hbr_panel_skip": {
+    "value": "Without the plugin, \"liblxa + HBR Plugin\" is not available.",
+    "description": "Left panel of Do not install while not installed."
+  },
+  "settings.audio.hbr_key_install": {
+    "value": "OK: Download and install",
+    "description": "Key hint on Install."
+  },
+  "settings.audio.hbr_key_remove": {
+    "value": "OK: Remove",
+    "description": "Key hint on Do not install while installed."
   }
 }

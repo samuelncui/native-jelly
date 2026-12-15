@@ -297,7 +297,7 @@ fn a_greyed_out_option_keeps_its_line_and_cannot_be_picked() {
     let unavailable = |v: &Value| (*v == grey).then_some("no");
     let mut table: FormTable<OptionId, PickAction, SettingsPage> = FormTable::new(BAND);
     let checked = |v: &Value| *v == Value::AudioRoute(AudioRow::Truehd, AudioRoute::ConvertAc3);
-    table.set(option_form(options, &checked, false, false, &unavailable, &option_detail), None);
+    table.set(option_form(options, &checked, false, false, &unavailable, &|v: &Value| option_detail(v).map(str::to_owned)), None);
     let at = table.index_of(&OptionId::Choice(grey.clone())).expect("a greyed-out option is still listed");
     assert!(table.activate(at).is_none(), "OK on it picks nothing");
     let row = &table.table.sections[0].rows[at];
@@ -316,6 +316,9 @@ fn the_earc_rates_picker_lists_every_rate_and_ticks_the_set() {
     let checked = |v: &Value| matches!(v, Value::EarcRate(r) if nj_platform::devcaps::rate_bits(&[*r]) & ticked != 0);
     let mut table: FormTable<OptionId, PickAction, SettingsPage> = FormTable::new(BAND);
     table.set(option_form(options, &checked, false, false, &|_: &Value| None, &|_: &Value| None), None);
+    assert_eq!(earc_rate_note(44_100, ticked), nj_platform::i18n::msg::settings_audio_rate_resampled("48"));
+    assert_eq!(earc_rate_note(192_000, ticked), nj_platform::i18n::msg::settings_audio_rate_sent());
+    assert_eq!(earc_rate_note(48_000, 0), nj_platform::i18n::msg::settings_audio_rate_none());
     let ticks: Vec<bool> = table.table.sections[0].rows.iter().map(|r| r.checked).collect();
     assert_eq!(ticks, vec![false, false, true, false, false, false, true]);
     assert_eq!(crate::appkit::track_menu::khz_label(&[48_000, 96_000, 192_000]), "48, 96, 192 kHz");

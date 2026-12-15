@@ -244,9 +244,11 @@ impl<'a> Capabilities<'a> {
         codecs
     }
 
-    /// Audio codecs a re-encode may target, preferred first: the surround codecs before AAC.
+    /// Audio codecs a re-encode may target, preferred first: AC-3 (5.1), then AAC. Never a codec
+    /// the server could copy instead: with `dts` here the server sent a DTS-HD MA track back as it
+    /// was rather than converting it.
     pub(crate) fn transcode_audio_codecs(&self) -> Vec<&'static str> {
-        ["ac3", "eac3", "aac", "dts"].into_iter().filter(|c| self.device.audio_has(c)).collect()
+        ["ac3", "aac"].into_iter().filter(|c| self.device.audio_has(c)).collect()
     }
 
     /// Whether the panel takes Dolby Vision, as the webOS port probed it.

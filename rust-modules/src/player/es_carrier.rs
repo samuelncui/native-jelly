@@ -98,24 +98,28 @@ pub(crate) fn available() -> bool {
     liblxa_detected() && !UNAVAILABLE.load(Ordering::Acquire)
 }
 
-/// Is LG's liblxa on this TV: a `liblxa.so*` in `/usr/lib`? Read as a directory listing, never
-/// loaded. It is what writes the DD+ bursts this module swaps; a TV without it has no write to swap.
+/// Is LG's liblxa on this TV: a `liblxa.so*` in `/usr/lib` or `/lib`? Read as directory
+/// listings, never loaded. It is what writes the DD+ bursts this module swaps; a TV without it has
+/// no write to swap.
 pub(crate) fn liblxa_detected() -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
-        let found = std::fs::read_dir("/usr/lib")
-            .map(|dir| dir.flatten().any(|e| e.file_name().to_string_lossy().starts_with("liblxa.so")))
-            .unwrap_or(false);
+        let found = ["/usr/lib", "/lib"].iter().any(|dir| {
+            std::fs::read_dir(dir)
+                .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("liblxa.so")))
+                .unwrap_or(false)
+        });
         crate::player::log(&format!("es_carrier: liblxa {}", if found { "found" } else { "not found" }));
         found
     })
 }
 
-/// Is this ES-renderer write one the carrier knows: the DD+ burst on the 192 kHz stereo carrier
-/// (24576 bytes), or the same at 8 channels (98304)? Any other write is left as it is, so a TV
-/// whose liblxa writes differently plays its own DD+ and the carrier falls back ([`silent_route`]).
+/// Is this ES-renderer write the one the carrier knows: LG's DD+ burst on the 192 kHz stereo
+/// carrier, 24576 bytes (LG writes that size with the HBR lease too; 98304 is only what the swap
+/// makes of it)? Any other write is left as it is, so a TV whose liblxa writes differently plays
+/// its own DD+ and the carrier falls back ([`silent_route`]).
 fn write_fits(size: usize) -> bool {
-    size == CHUNK || size == CHUNK * HBR
+    size == CHUNK
 }
 
 /// Is the carrier on for the playback being started?
@@ -146,6 +150,10 @@ pub(crate) fn silent_route(frames: i32) -> bool {
         return false;
     }
     set_on(false);
+    // The TV abilities follow: liblxa is unavailable for this app run, so a liblxa route stored
+    // for any row sends its track to the server on the reload (`devcaps::playable_route`).
+    nj_platform::devcaps::note_liblxa(available(), hbr_available());
+    crate::player::log("es_carrier: no DD+ write the carrier knows; liblxa off for this app run");
     true
 }
 
@@ -697,8 +705,7 @@ mod tests {
     #[test]
     fn only_the_writes_the_carrier_knows_are_touched() {
         assert!(super::write_fits(super::CHUNK), "the 192 kHz stereo DD+ burst");
-        assert!(super::write_fits(super::CHUNK * super::HBR), "the same at 8 channels");
-        for size in [0, 6144, 12288, super::CHUNK - 4, super::CHUNK * 2] {
+        for size in [0, 6144, 12288, super::CHUNK - 4, super::CHUNK * 2, super::CHUNK * super::HBR] {
             assert!(!super::write_fits(size), "{size}: left as it is");
         }
     }

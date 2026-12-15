@@ -40,7 +40,7 @@ pub(crate) use picker::{PickerPage, SHAPE as PICKER_SHAPE};
 pub(crate) const SHAPE: &str = "PreferencesV3{kind:u8,selection:u32,busy:bool,status:str,quality:u8,direct_play:u8,values:[str]}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind { Playback, AudioSubtitles }
+pub(crate) enum Kind { Playback, AudioSubtitles, AdvancedAudio }
 impl PickerKind {
     fn title(self) -> &'static str { match self {
         Self::Quality => nj_platform::i18n::msg::settings_playback_quality(), Self::DirectPlay => nj_platform::i18n::msg::settings_playback_direct_play(),
@@ -69,14 +69,13 @@ impl PickerKind {
         Self::SubtitlePosition => nj_platform::i18n::msg::settings_playback_subtitle_position_copy(),
         Self::NextEpisode => nj_platform::i18n::msg::settings_playback_next_episode_copy(),
         Self::InstantDpadSeeking => nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_copy(),
-        Self::AudioDolby => nj_platform::i18n::msg::settings_playback_audio_dolby_copy(),
-        Self::AudioTruehd => nj_platform::i18n::msg::settings_playback_audio_truehd_copy(),
-        Self::AudioDts => nj_platform::i18n::msg::settings_playback_audio_dts_copy(),
-        Self::AudioDtshd => nj_platform::i18n::msg::settings_playback_audio_dtshd_copy(),
-        Self::AudioLpcm => nj_platform::i18n::msg::settings_playback_audio_lpcm_copy(),
-        Self::EarcRates => nj_platform::i18n::msg::settings_playback_earc_rates_copy(),
+        // Advanced audio: what the title does not say, under it (its cursor panel says the rest).
+        Self::AudioDolby | Self::AudioTruehd => nj_platform::i18n::msg::settings_audio_includes_atmos(),
+        Self::AudioDtshd => nj_platform::i18n::msg::settings_audio_includes_dtshd(),
+        Self::AudioDts | Self::AudioLpcm => "",
+        Self::EarcRates => nj_platform::i18n::msg::settings_audio_earc_use(),
         Self::Eac3Rate => nj_platform::i18n::msg::settings_audio_eac3_rate_copy(),
-        Self::HbrSupport => nj_platform::i18n::msg::settings_playback_hbr_support_copy(),
+        Self::HbrSupport => nj_platform::i18n::msg::settings_audio_hbr_use(),
         Self::EpisodeNavigation => nj_platform::i18n::msg::settings_playback_episode_navigation_copy(),
         Self::SkipInterval => nj_platform::i18n::msg::settings_playback_skip_interval_copy(),
         Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::DefaultAudioTrack => nj_platform::i18n::msg::settings_audio_account_note(),
@@ -84,7 +83,8 @@ impl PickerKind {
     /// The field-list page this field belongs to.
     fn kind(self) -> Kind {
         match self {
-            Self::Quality | Self::DirectPlay | Self::SubtitleSize | Self::SubtitlePosition | Self::NextEpisode | Self::SkipInterval | Self::InstantDpadSeeking | Self::EpisodeNavigation | Self::AudioDolby | Self::AudioTruehd | Self::AudioDts | Self::AudioDtshd | Self::AudioLpcm | Self::EarcRates | Self::Eac3Rate | Self::HbrSupport => Kind::Playback,
+            Self::Quality | Self::DirectPlay | Self::SubtitleSize | Self::SubtitlePosition | Self::NextEpisode | Self::SkipInterval | Self::InstantDpadSeeking | Self::EpisodeNavigation => Kind::Playback,
+            Self::AudioDolby | Self::AudioTruehd | Self::AudioDts | Self::AudioDtshd | Self::AudioLpcm | Self::EarcRates | Self::Eac3Rate | Self::HbrSupport => Kind::AdvancedAudio,
             Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::DefaultAudioTrack => Kind::AudioSubtitles,
         }
     }
@@ -93,10 +93,11 @@ impl Kind {
     fn title(self) -> &'static str {
         match self {
             Kind::Playback => nj_platform::i18n::msg::settings_playback_title(), Kind::AudioSubtitles => nj_platform::i18n::msg::settings_audio_title(),
+            Kind::AdvancedAudio => nj_platform::i18n::msg::settings_audio_advanced(),
         }
     }
     fn word(self) -> &'static str {
-        match self { Kind::Playback => word::PLAYBACK, Kind::AudioSubtitles => word::AUDIO }
+        match self { Kind::Playback => word::PLAYBACK, Kind::AudioSubtitles => word::AUDIO, Kind::AdvancedAudio => word::ADVANCED_AUDIO }
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +137,7 @@ fn copy_text<'a>(subject: Subject, status: &'a str, direct_play: DirectPlayMode)
     Cow::Borrowed(match subject {
         Subject::Page(Kind::AudioSubtitles) => nj_platform::i18n::msg::settings_audio_account_note(),
         Subject::Page(Kind::Playback) => nj_platform::i18n::msg::settings_playback_copy(),
+        Subject::Page(Kind::AdvancedAudio) => "",
         Subject::Picker(field) => field.copy(),
     })
 }
@@ -313,7 +315,7 @@ impl Txn {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowId { Field(PickerKind), Retry }
+enum RowId { Field(PickerKind), AdvancedAudio, Retry }
 impl FormId for RowId {
     /// Hand-assigned, per page: each field's position in ITS page's list (what its table index was
     /// before the page moved onto a form, so a recorded focus on a field row is unchanged), Retry
@@ -336,6 +338,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::AudioLpcm) => 14,
             Self::Field(PickerKind::EarcRates) => 15,
             Self::Field(PickerKind::Eac3Rate) => 16,
+            Self::AdvancedAudio => 17,
             Self::Retry => 6,
         })
     }
@@ -381,6 +384,8 @@ pub(crate) struct PreferencesPage {
     eac3_rate: nj_platform::devcaps::Eac3Rate,
     /// Whether HBR support was present when the rows were last built (`es_carrier::hbr_available`).
     hbr: bool,
+    /// Advanced audio: what the focused row is, beside the list (`field_panel`).
+    panel: Option<crate::ui::route_screen::CursorPanel>,
 }
 impl PreferencesPage {
     pub(crate) fn new(entry: EntryId, kind: Kind) -> Self {
@@ -389,13 +394,20 @@ impl PreferencesPage {
                 quality: crate::route::quality(), direct_play: crate::route::direct_play_mode(), values: Vec::new() },
             copy: String::new(), txn: Txn::new(false),
             look: (crate::route::subtitle_size(), crate::route::subtitle_position()),
-            next_episode: crate::route::next_episode_mode(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), earc_rates: crate::route::earc_rates(), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation() };
+            next_episode: crate::route::next_episode_mode(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), earc_rates: crate::route::earc_rates(), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation(), panel: None };
         s.rebuild(None);
         s
     }
     fn view(&self) -> TableScreen<'_> {
         TableScreen::new(Header::new(RouteLayout::screen(), Some(nj_platform::i18n::msg::settings_title()),
-            self.state.kind.title(), &self.copy), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
+            self.state.kind.title(), &self.copy).with_panel(self.panel.as_ref()), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
+    }
+    /// Advanced audio follows the cursor: the focused row's panel, while no status takes the copy.
+    fn refresh_panel(&mut self) {
+        self.panel = match (self.state.kind, self.form.selected_id()) {
+            (Kind::AdvancedAudio, Some(RowId::Field(field))) if self.state.io.status.is_empty() => Some(field_panel(*field)),
+            _ => None,
+        };
     }
     fn focus(&self, fx: &mut Effects<'_, InnerHost>) {
         let key = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
@@ -426,13 +438,14 @@ impl PreferencesPage {
         let inputs = FieldListInputs {
             kind: self.state.kind, quality: self.state.quality, direct_play: self.state.direct_play,
             prefs: self.txn.prefs(), busy: self.state.io.busy, show_retry: !self.state.io.status.is_empty(),
-            hbr_row: nj_platform::devcaps::noted_liblxa().0 && crate::player::hbr_support::offered(),
+            hbr_row: crate::player::hbr_support::offered(),
         };
         self.state.values = fields_of(&inputs).iter()
             .map(|&f| field_readout(f, inputs.quality, inputs.direct_play, inputs.prefs)).collect();
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
         self.form.set(field_form(&inputs), keep.as_ref());
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
+        self.refresh_panel();
     }
     fn rebuild_keeping(&mut self) {
         let keep = self.form.selected_id().copied();
@@ -452,11 +465,13 @@ impl PreferencesPage {
     }
 }
 
-/// Which fields `kind`'s list shows: Audio & Subtitles has none until a snapshot has loaded.
+/// Which fields `kind`'s list shows: Audio & Subtitles has none until a snapshot has loaded; the
+/// HBR Plugin row only where LG's liblxa is.
 fn fields_of(inputs: &FieldListInputs<'_>) -> &'static [PickerKind] {
     match inputs.kind {
-        Kind::Playback if inputs.hbr_row => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::EpisodeNavigation, PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm, PickerKind::Eac3Rate, PickerKind::EarcRates, PickerKind::HbrSupport],
-        Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::EpisodeNavigation, PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm, PickerKind::Eac3Rate, PickerKind::EarcRates],
+        Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::EpisodeNavigation],
+        Kind::AdvancedAudio if inputs.hbr_row => &[PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm, PickerKind::Eac3Rate, PickerKind::EarcRates, PickerKind::HbrSupport],
+        Kind::AdvancedAudio => &[PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm, PickerKind::Eac3Rate, PickerKind::EarcRates],
         Kind::AudioSubtitles if inputs.prefs.is_some() => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack],
         _ => &[],
     }
@@ -492,8 +507,13 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
 /// option is greyed out. `None` for an option this TV can take. Reads the App start-up check
 /// (`devcaps::readiness`), waiting for it if it has not finished.
 fn option_unavailable(value: &Value) -> Option<&'static str> {
-    let Value::AudioRoute(_, route) = value else { return None };
-    nj_platform::devcaps::unmet(*route, &nj_platform::devcaps::tv_abilities()).map(need_label)
+    match value {
+        Value::AudioRoute(_, route) => nj_platform::devcaps::unmet(*route, &nj_platform::devcaps::tv_abilities()).map(need_label),
+        // Installing the HBR Plugin needs a rooted TV (Homebrew Channel says so); removing it does not.
+        Value::HbrSupport(true) if !crate::player::es_carrier::hbr_available() && !crate::player::hbr_support::rooted() =>
+            Some(nj_platform::i18n::msg::settings_audio_need_root()),
+        _ => None,
+    }
 }
 
 /// The line under an option saying what it does (an audio route, the Dolby row's option); `None`
@@ -502,6 +522,8 @@ fn option_detail(value: &Value) -> Option<&'static str> {
     match value {
         Value::AudioRoute(row, route) => Some(crate::appkit::track_menu::audio_route_note(*row, *route)),
         Value::DolbyNote => Some(nj_platform::i18n::msg::settings_audio_note_system()),
+        Value::HbrSupport(true) => Some(nj_platform::i18n::msg::settings_audio_hbr_note_install()),
+        Value::HbrSupport(false) if crate::player::es_carrier::hbr_available() => Some(nj_platform::i18n::msg::settings_audio_hbr_note_remove()),
         _ => None,
     }
 }
@@ -512,6 +534,108 @@ fn eac3_rate_label(rate: nj_platform::devcaps::Eac3Rate) -> &'static str {
         nj_platform::devcaps::Eac3Rate::High => nj_platform::i18n::msg::settings_audio_eac3_rate_high(),
         nj_platform::devcaps::Eac3Rate::Standard => nj_platform::i18n::msg::settings_audio_eac3_rate_standard(),
     }
+}
+
+/// The conditions group of a route: each TV ability it needs, met or not (`devcaps::needs`). `None`
+/// for a route that needs none.
+fn conditions_of(route: AudioRoute) -> Option<(String, Vec<(bool, String)>)> {
+    let needs = nj_platform::devcaps::needs(route);
+    if needs.is_empty() {
+        return None;
+    }
+    let tv = nj_platform::devcaps::tv_abilities();
+    Some((nj_platform::i18n::msg::settings_audio_conditions().into(),
+        needs.iter().map(|n| (tv.has(*n), need_label(*n).to_owned())).collect()))
+}
+
+/// What a receiver on eARC takes of PCM, for eARC multichannel sample rates: read from the
+/// receiver's descriptors, or why the setting has no effect on this output.
+fn receiver_pcm_line() -> String {
+    use nj_platform::devcaps::sound_output;
+    use nj_platform::i18n::msg;
+    let link = sound_output::link();
+    if !sound_output::latest().is_receiver() {
+        return msg::settings_audio_earc_no_receiver().into();
+    }
+    if link.earc != Some(true) {
+        return msg::settings_audio_earc_plain_arc().into();
+    }
+    let channels = link.channels("PCM").max(2);
+    let rates = nj_platform::devcaps::rates_of(link.rates("PCM", u32::from(channels)));
+    let khz = |r: u32| crate::appkit::track_menu::khz_number(r);
+    let span = match (rates.first(), rates.last()) {
+        (Some(lo), Some(hi)) if lo != hi => format!("{}–{}", khz(*lo), khz(*hi)),
+        (Some(one), _) => khz(*one),
+        _ => "32–48".into(),
+    };
+    msg::settings_audio_earc_receiver(i64::from(channels), &span)
+}
+
+/// A route's panel text: the conditions a user can see to (the TV's age, root, its sound settings),
+/// or what the app does that the line under it does not say.
+fn route_panel_text(route: AudioRoute) -> &'static str {
+    use nj_platform::i18n::msg;
+    match route {
+        AudioRoute::GstPassthrough => msg::settings_audio_panel_gstreamer(),
+        AudioRoute::LiblxaHbr => msg::settings_audio_panel_liblxa_hbr(),
+        AudioRoute::Liblxa => msg::settings_audio_panel_older(),
+        AudioRoute::DecodeOnTv => msg::settings_audio_panel_dts_decoder(),
+        AudioRoute::Passthrough => msg::settings_audio_panel_passthrough(),
+        AudioRoute::GstLpcm => msg::settings_audio_panel_newer(),
+        AudioRoute::TvPcm => msg::settings_audio_panel_tv_pcm(),
+        AudioRoute::ConvertEac3 => msg::settings_audio_panel_convert_eac3(),
+        AudioRoute::ConvertAc3 => msg::settings_audio_panel_convert_ac3(),
+        AudioRoute::ServerTranscode => msg::settings_audio_panel_server(),
+    }
+}
+
+/// What a tick of eARC multichannel sample rates sends `rate` at: itself, the next ticked rate up
+/// (or the highest), or nothing over eARC when none is ticked.
+fn earc_rate_note(rate: u32, ticked: u8) -> String {
+    use nj_platform::i18n::msg;
+    let set = nj_platform::devcaps::rates_of(ticked);
+    match nj_platform::devcaps::fit(rate, &set) {
+        Some(r) if r == rate => msg::settings_audio_rate_sent().into(),
+        Some(r) => msg::settings_audio_rate_resampled(&crate::appkit::track_menu::khz_number(r)),
+        None => msg::settings_audio_rate_none().into(),
+    }
+}
+
+/// Advanced audio's panel for an option of a picker: its name, what it needs or does, and the TV
+/// abilities it needs met or not. `ticked` is eARC multichannel sample rates' working set.
+fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::route_screen::CursorPanel {
+    use nj_platform::i18n::msg;
+    let installed = crate::player::es_carrier::hbr_available();
+    let (body, group): (String, Option<(String, Vec<(bool, String)>)>) = match value {
+        Value::AudioRoute(_, route) => (route_panel_text(*route).into(), conditions_of(*route)),
+        Value::DolbyNote => (msg::settings_audio_panel_system_dolby().into(), None),
+        Value::Eac3Rate(nj_platform::devcaps::Eac3Rate::High) => (msg::settings_audio_eac3_panel_high().into(), None),
+        Value::Eac3Rate(nj_platform::devcaps::Eac3Rate::Standard) => (msg::settings_audio_eac3_panel_standard().into(), None),
+        Value::EarcRate(_) => (format!("{}\n\n{}", receiver_pcm_line(), msg::settings_audio_earc_keys()), None),
+        Value::HbrSupport(true) => (
+            if installed { msg::settings_audio_hbr_panel_install().into() } else { format!("{}\n\n{}", msg::settings_audio_hbr_panel_install(), msg::settings_audio_hbr_key_install()) },
+            Some((msg::settings_audio_conditions().into(), vec![(installed || crate::player::hbr_support::rooted(), msg::settings_audio_need_root().into())])),
+        ),
+        Value::HbrSupport(false) if installed => (format!("{}\n\n{}", msg::settings_audio_hbr_panel_removed(), msg::settings_audio_hbr_key_remove()), None),
+        Value::HbrSupport(false) => (msg::settings_audio_hbr_panel_skip().into(), None),
+        _ => (String::new(), None),
+    };
+    crate::ui::route_screen::CursorPanel { lead: field.copy().into(), heading: label.into(), body, group }
+}
+
+/// Advanced audio's panel for a row of its list: the row's title, what it also covers or is used
+/// by, and for a route row the conditions of the route it is set to.
+fn field_panel(field: PickerKind) -> crate::ui::route_screen::CursorPanel {
+    let body = match field {
+        PickerKind::EarcRates => receiver_pcm_line(),
+        PickerKind::Eac3Rate => nj_platform::i18n::msg::settings_audio_eac3_rate_copy().into(),
+        _ => field.copy().into(),
+    };
+    let group = match resolve_value(field, Quality::Original, DirectPlayMode::Auto, None) {
+        Value::AudioRoute(_, route) => conditions_of(route),
+        _ => None,
+    };
+    crate::ui::route_screen::CursorPanel { lead: String::new(), heading: field.title().into(), body, group }
 }
 
 /// A TV ability, as the condition Settings states it.
@@ -586,6 +710,11 @@ fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::SubtitleSize => subtitle_size_label(crate::route::subtitle_size()).into(),
         PickerKind::SubtitlePosition => subtitle_position_label(crate::route::subtitle_position()).into(),
         PickerKind::EarcRates => rates_label(&crate::route::earc_rates()),
+        PickerKind::HbrSupport => if crate::player::es_carrier::hbr_available() {
+            nj_platform::i18n::msg::settings_playback_hbr_support_installed().into()
+        } else {
+            nj_platform::i18n::msg::settings_playback_hbr_support_not_installed().into()
+        },
         _ => {
             let current = resolve_value(field, quality, direct_play, prefs);
             field_options(field, quality, direct_play, prefs).into_iter().find(|(_, v)| *v == current)
@@ -597,15 +726,10 @@ fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
 /// The HBR row's two options. Installed: *Installed* (checked) and *Remove*. Not installed: *Not
 /// installed* (checked) and *Download and install*, which the picker confirms before anything is
 /// downloaded (`PickerPage::pick`).
-fn hbr_options(installed: bool) -> Vec<(String, Value)> {
+fn hbr_options(_installed: bool) -> Vec<(String, Value)> {
     use nj_platform::i18n::msg;
-    if installed {
-        vec![(msg::settings_playback_hbr_support_installed().into(), Value::HbrSupport(true)),
-             (msg::settings_playback_hbr_support_remove().into(), Value::HbrSupport(false))]
-    } else {
-        vec![(msg::settings_playback_hbr_support_not_installed().into(), Value::HbrSupport(false)),
-             (msg::settings_playback_hbr_support_install().into(), Value::HbrSupport(true))]
-    }
+    vec![(msg::settings_audio_hbr_option_install().into(), Value::HbrSupport(true)),
+         (msg::settings_audio_hbr_option_skip().into(), Value::HbrSupport(false))]
 }
 
 /// What a failed HBR install or removal says under the picker's title.
@@ -645,8 +769,18 @@ fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage>
         if field == PickerKind::Quality && inputs.direct_play == DirectPlayMode::Forced {
             row = row.detail(nj_platform::i18n::msg::settings_playback_overridden());
         }
+        // A stored route this TV cannot take: its read-out greyed, and playback sends the track to
+        // the server (`devcaps::playable_route`).
+        if let Value::AudioRoute(_, route) = resolve_value(field, inputs.quality, inputs.direct_play, inputs.prefs) {
+            if nj_platform::devcaps::unmet(route, &nj_platform::devcaps::tv_abilities()).is_some() {
+                row = row.value_dim(true);
+            }
+        }
         section = section.item(RowId::Field(field), RowKind::Nav(SettingsPage::Picker(field)), Action::Open, row);
     }
+    // Playback's audio rows live one level down, behind one row with no read-out.
+    section = section.item_if(inputs.kind == Kind::Playback, RowId::AdvancedAudio, RowKind::Nav(SettingsPage::AdvancedAudio), Action::Open,
+        Row::new(nj_platform::i18n::msg::settings_audio_advanced()).chevron(true).dim(inputs.busy));
     section = section.item_if(inputs.kind == Kind::AudioSubtitles && !inputs.busy && inputs.show_retry,
         RowId::Retry, RowKind::Button, Action::Retry,
         Row::new(nj_platform::i18n::msg::settings_audio_retry()).detail(nj_platform::i18n::msg::settings_audio_retry_detail()));
@@ -756,6 +890,7 @@ impl Machine<InnerHost> for PreferencesPage {
             ScreenEvent::FocusMoved { to, .. } => {
                 form_focus(&mut self.form, to.elem);
                 self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
+                self.refresh_panel();
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => { self.activate(*key, fx); Handled::Yes }

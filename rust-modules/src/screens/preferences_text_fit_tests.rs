@@ -137,8 +137,9 @@ fn every_audio_choice_and_greyed_out_reason_fits_in_every_language() {
         }
         let mut section = Section::new("");
         for (label, _) in field_options(PickerKind::EarcRates, Quality::Original, DirectPlayMode::Auto, None) {
-            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_playback_detail_rate_on()).checked(true));
-            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_playback_detail_rate_off()));
+            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_audio_rate_sent()).checked(true));
+            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_audio_rate_resampled("192")));
+            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_audio_rate_none()));
         }
         out.extend(table_of(section).app_fit_failures(frame_w(), &format!("{} EarcRates picker", language.tag())));
     }
@@ -160,6 +161,7 @@ fn every_picker_level_fits_its_column_in_every_language() {
             let fields: &[PickerKind] = match kind {
                 Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval],
                 Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack],
+                Kind::AdvancedAudio => &[],
             };
             for &field in fields {
                 let current = resolve_value(field, Quality::Original, DirectPlayMode::Auto, Some(&prefs));

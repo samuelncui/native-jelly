@@ -45,6 +45,8 @@ pub struct Port {
     /// Run a shell command as root through Homebrew Channel (rooted TVs only) and answer its
     /// output, or why it could not run. Blocking, up to a minute: call it from a worker thread.
     pub root_exec: fn(&str) -> Result<String, String>,
+    /// Whether Homebrew Channel says this TV is rooted; `None` when it does not answer. Blocking.
+    pub root_status: fn() -> Option<bool>,
     /// Open a client of the set's audio service (`com.webos.service.audio`) that lives until it
     /// is dropped, or why none could be opened. Blocking: never on the frame thread.
     pub audio_session: fn() -> Result<Box<dyn AudioSession>, String>,
@@ -84,6 +86,7 @@ static ABSENT: Port = Port {
     refresh_volume: nothing,
     refresh_sound_output: nothing,
     root_exec: |_| Err("no television".into()),
+    root_status: || None,
     audio_session: || Err("no television".into()),
     sink: &sink::NoSink,
 };
@@ -114,6 +117,7 @@ pub fn system_locale() -> LocaleReply { (port().system_locale)() }
 pub fn refresh_volume() { (port().refresh_volume)() }
 pub fn refresh_sound_output() { (port().refresh_sound_output)() }
 pub fn root_exec(command: &str) -> Result<String, String> { (port().root_exec)(command) }
+pub fn root_status() -> Option<bool> { (port().root_status)() }
 pub fn audio_session() -> Result<Box<dyn AudioSession>, String> { (port().audio_session)() }
 
 /// A client of the set's audio service, open until dropped: the service ties what a client
