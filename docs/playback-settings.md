@@ -59,8 +59,9 @@ affected.
 
 A choice this set can never take stays listed, greyed out with its reason under it, and OK does
 nothing on it (`devcaps::unavailable`): TrueHD's System passthrough off webOS 6; DTS and DTS-HD's
-System passthrough on a set with the GStreamer routes (an LG G6 on webOS 26 mixes the PCM input it
-rides: loud noise at 48 kHz, silence at 44.1 kHz); Decode on TV when
+System passthrough on a set with the GStreamer routes, where GStreamer passthrough takes its place
+(the reason says so; the evidence: an LG G6 on webOS 26 mixes the PCM input the system route rides,
+loud noise at 48 kHz, silence at 44.1 kHz); Decode on TV when
 GStreamer's registry holds no DTS decoder (`dts_audiodec`, `omxdtsdec` or `avdec_dca` ranked above
 zero); both GStreamer routes when the App's start-up check (`devcaps::readiness`, on a thread of
 its own after `ff::boot`) finds one of their needs missing: GStreamer itself, the `audiosink`
@@ -68,7 +69,9 @@ class's `pcm-bypass` and `pcm-multi-ch` properties (read from the class, no elem
 LG event functions in libaabase and libaudcommon and libpf's import of `gst_pipeline_new` (read
 from the ELF files, never loaded), and a writable `/dev/lg/audio_uimc`. What another setting
 fixes (no receiver, no eARC, WOW Orchestra) never greys a choice out. A stored choice that is greyed
-out stays checked, says "Not on this TV; plays as Automatic" in place of its reason, and plays as
+out stays checked, says it plays as Automatic in place of its reason ("Replaced by GStreamer
+passthrough; plays as Automatic" for DTS System passthrough, "Not on this TV; plays as Automatic"
+otherwise), and plays as
 Automatic (`devcaps::playable_route`): the old DTS "on", migrated to
 System passthrough, does so on a set with the GStreamer routes.
 
@@ -83,7 +86,7 @@ reading counts as no:
 | In order | Can carry the track when | Channels |
 |---|---|---|
 | GStreamer passthrough (TrueHD, DTS, DTS-HD) | an eARC receiver¹ on Pass Through declares the format at the track's rate, and the rate is 48, 96 or 192 kHz (`PASSTHROUGH_RATES`: the 48 kHz family, which the 8-channel 192 kHz carrier holds), with 192 kHz ticked in eARC multichannel rates | the track's |
-| System passthrough (TrueHD, DTS) | only where the GStreamer routes are not (the start-up check failed): an LG G6 on webOS 26 mixes the PCM input this route rides, so a receiver gets full-scale noise. TrueHD: webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `MAT2PCM` or `TrueHD` declared. DTS and DTS-HD (the core): an `external_arc` output on Pass Through, `DTS` declared at the track's rate, and that rate 32, 44.1 or 48 kHz (`SYSTEM_DTS_RATES`: the bursts ride LG's stereo PCM input at the core's own rate, declared as `pcmInfo.sampleRate`) | TrueHD: the track's; DTS: the core's, at most 6 |
+| System passthrough (TrueHD, DTS) | only where the GStreamer routes are not (the start-up check failed), where GStreamer passthrough takes its place; the evidence: an LG G6 on webOS 26 mixes the PCM input this route rides, so a receiver gets full-scale noise. TrueHD: webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `MAT2PCM` or `TrueHD` declared. DTS and DTS-HD (the core): an `external_arc` output on Pass Through, `DTS` declared at the track's rate, and that rate 32, 44.1 or 48 kHz (`SYSTEM_DTS_RATES`: the bursts ride LG's stereo PCM input at the core's own rate, declared as `pcmInfo.sampleRate`) | TrueHD: the track's; DTS: the core's, at most 6 |
 | Decode on TV (DTS, DTS-HD) | unless the registry, read, holds no DTS decoder | the core's, at most 6 (the App feeds only the core) |
 | LPCM via GStreamer (LPCM, 1 to 8 channels) | the start-up check passed, and either the set mixes it (`tv_speaker*`, WOW Orchestra included; at the track's rate, the set converts it), or an `external_arc` output: the channels fitted to the 2, 6 or 8 its PCM descriptors take (a downmix when that is fewer than the track's: stereo, or 7.1 into 5.1), the rate fitted (`devcaps::fit`: the rate itself when declared, else the next declared rate up, else the highest) to the rates the receiver declares for that many, past stereo also to eARC multichannel rates (`devcaps::gst_lpcm`). A receiver with no PCM descriptor takes stereo at 32, 44.1 and 48 kHz | 2, 6 or 8 (`devcaps::pcm_channels`: 1, 3, 4, 5 and 7 channels padded by position, the missing channels silent, mono on both sides) |
 | PCM handed to the TV (LPCM) | the start-up check passed (a set without the GStreamer routes keeps its earlier choice until this route is measured there; the owner can pick it) and the output is the TV's speakers (`tv_speaker*`, WOW Orchestra included) or an `external_arc` receiver. The app decodes the track and feeds the TV's own PCM input, declared `PCM` with `pcmInfo` (`S16LE`/`S24LE`/`S32LE` by the source's width, `stereo` or `<N>-channel`, the rate in kHz); the rate fitted to 32, 44.1 or 48 kHz (`devcaps::ac3_rate`, higher rates resampled to 48) | on the speakers the track's, fitted to 2, 6 or 8; elsewhere 2, folded in the app (the TV folds multichannel PCM to stereo there) |

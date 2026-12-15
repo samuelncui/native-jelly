@@ -130,6 +130,7 @@ fn every_audio_choice_and_greyed_out_reason_fits_in_every_language() {
                 }
                 // The stored choice's line instead of its reason.
                 section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_playback_unavailable_stored()).dim(true).checked(true));
+                section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_playback_unavailable_stored_gst()).dim(true).checked(true));
             }
             out.extend(table_of(section).app_fit_failures(frame_w(), &format!("{} {field:?} picker", language.tag())));
         }

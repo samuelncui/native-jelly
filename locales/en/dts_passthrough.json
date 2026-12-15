@@ -106,13 +106,17 @@
     "value": "Not supported by this TV's GStreamer audio output",
     "description": "Why an audio output choice is greyed out: the App's start-up check found the TV's GStreamer audio output missing something the GStreamer routes need."
   },
+  "settings.playback.unavailable_stored_gst": {
+    "value": "Replaced by GStreamer passthrough; plays as Automatic",
+    "description": "Under the stored DTS System passthrough choice on a TV with the GStreamer route (greyed out): GStreamer passthrough takes its place and playback uses Automatic."
+  },
   "settings.playback.unavailable_stored": {
     "value": "Not on this TV; plays as Automatic",
     "description": "Under the stored audio output choice when this TV can never take it (greyed out): playback uses Automatic instead."
   },
   "settings.playback.unavailable_mixes_pcm": {
-    "value": "Plays noise on this TV; use GStreamer passthrough",
-    "description": "Why DTS System passthrough is greyed out: on a TV with the GStreamer routes the TV mixes the PCM input the system route uses, so the receiver plays noise."
+    "value": "Replaced here by GStreamer passthrough",
+    "description": "Why DTS System passthrough is greyed out: the start-up check found the GStreamer route on this TV, and GStreamer passthrough takes the system route's place. States the detected condition, never a result measured on one model."
   },
   "settings.playback.hbr_support": {
     "value": "Atmos, TrueHD and DTS:X (root)",

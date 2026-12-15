@@ -489,6 +489,17 @@ fn option_unavailable(value: &Value) -> Option<&'static str> {
     nj_platform::devcaps::unavailable(*row, *route, crate::player::es_carrier::carrier_firmware(), &ready).map(unavailable_label)
 }
 
+/// What the STORED choice says in place of its reason when this set can never take it: that it
+/// plays as Automatic, and, where it fits, the detected condition (`devcaps::playable_route`).
+fn stored_unavailable(value: &Value) -> Option<&'static str> {
+    let Value::AudioRoute(row, route) = value else { return None };
+    let ready = nj_platform::devcaps::readiness::get();
+    nj_platform::devcaps::unavailable(*row, *route, crate::player::es_carrier::carrier_firmware(), &ready).map(|why| match why {
+        nj_platform::devcaps::Unavailable::MixesPcmInput => nj_platform::i18n::msg::settings_playback_unavailable_stored_gst(),
+        _ => nj_platform::i18n::msg::settings_playback_unavailable_stored(),
+    })
+}
+
 fn unavailable_label(why: nj_platform::devcaps::Unavailable) -> &'static str {
     use nj_platform::devcaps::Unavailable;
     use nj_platform::i18n::msg;

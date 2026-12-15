@@ -169,8 +169,9 @@ pub enum Unavailable {
     NoDtsDecoder,
     /// The start-up check found something the GStreamer routes need missing.
     NoGstreamer,
-    /// A DTS row's system route on a set with the GStreamer routes: an LG G6 (webOS 26) mixes the
-    /// PCM input it rides, so the receiver gets loud noise (48 kHz) or silence (44.1 kHz).
+    /// A DTS row's system route on a set with the GStreamer routes, where GStreamer passthrough
+    /// takes its place (the evidence: an LG G6 on webOS 26 mixes the PCM input the system route
+    /// rides, so the receiver gets loud noise at 48 kHz or silence at 44.1 kHz).
     MixesPcmInput,
 }
 
