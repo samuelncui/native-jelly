@@ -1533,6 +1533,18 @@ pub(crate) struct AudioOutputs {
     dtshd: Option<AudioRoute>,
     #[serde(default, deserialize_with = "de_soft_route", skip_serializing_if = "Option::is_none")]
     lpcm: Option<AudioRoute>,
+    /// Settings → eARC multichannel sample rates; unset is `devcaps::EARC_RATES_DEFAULT`.
+    #[serde(default, deserialize_with = "de_soft_rates", skip_serializing_if = "Option::is_none")]
+    earc_rates: Option<RateSet>,
+}
+/// A set of sample rates, held as `devcaps::rate_bits` and stored as the list of rates in Hz
+/// (`[48000, 96000, 192000]`); a rate no setting offers is dropped on reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RateSet(u8);
+impl Serialize for RateSet {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        nj_platform::devcaps::rates_of(self.0).serialize(s)
+    }
 }
 impl AudioOutputs {
     fn is_unset(&self) -> bool { *self == Self::default() }
@@ -1546,6 +1558,10 @@ impl AudioOutputs {
 fn de_soft_route<'de, D: Deserializer<'de>>(d: D) -> Result<Option<AudioRoute>, D::Error> {
     let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(None); };
     Ok(serde_json::from_value(v).ok())
+}
+fn de_soft_rates<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RateSet>, D::Error> {
+    let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(None); };
+    Ok(serde_json::from_value::<Vec<u32>>(v).ok().map(|rates| RateSet(nj_platform::devcaps::rate_bits(&rates))))
 }
 fn de_soft_audio_output<'de, D: Deserializer<'de>>(d: D) -> Result<AudioOutputs, D::Error> {
     let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(AudioOutputs::default()); };
@@ -2820,6 +2836,13 @@ impl Session {
     }
     pub(crate) fn with_audio_route(&self, row: AudioRow, route: AudioRoute) -> Self {
         let mut next = self.clone(); *next.audio_output.slot(row) = Some(route); next
+    }
+    /// Settings → eARC multichannel sample rates: the owner's, else the default.
+    pub(crate) fn earc_rates(&self) -> Vec<u32> {
+        self.audio_output.earc_rates.map_or_else(|| nj_platform::devcaps::EARC_RATES_DEFAULT.to_vec(), |set| nj_platform::devcaps::rates_of(set.0))
+    }
+    pub(crate) fn with_earc_rates(&self, rates: Vec<u32>) -> Self {
+        let mut next = self.clone(); next.audio_output.earc_rates = Some(RateSet(nj_platform::devcaps::rate_bits(&rates))); next
     }
     #[cfg(test)]
     pub(crate) fn with_truehd_passthrough(&self, value: DtsPassthrough) -> Self {
@@ -6510,6 +6533,13 @@ mod playback_navigation_preferences_tests {
         let back: Session = serde_json::from_str(&json).unwrap();
         assert_eq!((back.audio_route(W::Dts), back.audio_route(W::Dtshd)), (R::GstPassthrough, R::ServerTranscode), "a set row wins, the others still migrate");
         assert!(!serde_json::to_string(&fresh).unwrap().contains("audio_output"));
+        let rates = fresh.with_earc_rates(vec![48_000, 44_100]);
+        assert!(serde_json::to_string(&rates).unwrap().contains(r#""earc_rates":[44100,48000]"#));
+        assert_eq!(fresh.earc_rates(), vec![48_000, 96_000, 192_000], "unset is the default");
+        let read: Session = serde_json::from_str(r#"{"audio_output":{"earc_rates":[32000,123]}}"#).unwrap();
+        assert_eq!(read.earc_rates(), vec![32_000], "a rate no setting offers is dropped");
+        let none: Session = serde_json::from_str(r#"{"audio_output":{"earc_rates":[]}}"#).unwrap();
+        assert!(none.earc_rates().is_empty(), "nothing ticked stays nothing ticked");
         let junk: Session = serde_json::from_str(r#"{"audio_output":{"truehd":"sideways","lpcm":"gst_lpcm"}}"#).unwrap();
         assert_eq!((junk.audio_route(W::Truehd), junk.audio_route(W::Lpcm)), (R::Auto, R::GstLpcm), "an unreadable row is unset");
     }

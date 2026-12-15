@@ -35,7 +35,8 @@ models, not only the one it was measured on.
 **Playback → Audio output** has a row per format, each with its own route (saved on this
 television as `audio_output`: `truehd`, `dts`, `dtshd`, `lpcm`; each `auto`, `gst_passthrough`,
 `gst_lpcm`, `system_passthrough`, `decode_on_tv`, `convert_ac3` or `server_transcode`). The rows and
-the routes they offer:
+the routes they offer, then **eARC multichannel rates** (stored as `audio_output.earc_rates`, the
+rates in Hz; unset is 48, 96 and 192 kHz):
 
 | Row | Routes |
 |---|---|
@@ -44,6 +45,16 @@ the routes they offer:
 | DTS (the core alone) | Automatic, GStreamer passthrough, System passthrough, Decode on TV, Server transcode |
 | DTS-HD (MA, HRA, DTS:X; by the track's profile, `metadata::Stream::is_dts_hd`) | as DTS |
 | LPCM | Automatic, LPCM via GStreamer, Convert to AC-3, Server transcode |
+| eARC multichannel rates | a multi-select of 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz: OK ticks or unticks a rate and stays, Back saves |
+
+**eARC multichannel rates** says which rates audio with more than two channels goes over eARC at:
+multichannel LPCM via GStreamer to an eARC receiver is resampled to the next ticked rate up (the
+highest when none is higher), and GStreamer passthrough needs 192 kHz ticked (its carrier is 8
+channels at 192 kHz). An LG G6 with an S80TR plays multichannel PCM at 32 kHz and the 44.1 kHz
+family silent over eARC while 48, 96 and 192 kHz play (likely the 8-channel entries of its eARC
+PLL table), hence the default; a set without that fault can tick every rate. Nothing ticked sends no
+multichannel over eARC. Stereo, plain ARC, WOW Orchestra, the TV's speakers and the encoders are not
+affected.
 
 A choice this set can never take stays listed, greyed out with its reason under it, and OK does
 nothing on it (`devcaps::unavailable`): TrueHD's System passthrough off webOS 6; DTS and DTS-HD's
@@ -69,17 +80,18 @@ reading counts as no:
 
 | In order | Can carry the track when | Channels |
 |---|---|---|
-| GStreamer passthrough (TrueHD, DTS, DTS-HD) | an eARC receiver¹ on Pass Through declares the format at the track's rate, and the rate is 48, 96 or 192 kHz (`PASSTHROUGH_RATES`: the 48 kHz family, which the 8-channel 192 kHz carrier holds) | the track's |
+| GStreamer passthrough (TrueHD, DTS, DTS-HD) | an eARC receiver¹ on Pass Through declares the format at the track's rate, and the rate is 48, 96 or 192 kHz (`PASSTHROUGH_RATES`: the 48 kHz family, which the 8-channel 192 kHz carrier holds), with 192 kHz ticked in eARC multichannel rates | the track's |
 | System passthrough (TrueHD, DTS) | only where the GStreamer routes are not (the start-up check failed): an LG G6 on webOS 26 mixes the PCM input this route rides, so a receiver gets full-scale noise. TrueHD: webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `MAT2PCM` or `TrueHD` declared. DTS and DTS-HD (the core): an `external_arc` output on Pass Through, `DTS` declared at the track's rate, and that rate 32, 44.1 or 48 kHz (`SYSTEM_DTS_RATES`: the bursts ride LG's stereo PCM input at the core's own rate, declared as `pcmInfo.sampleRate`) | TrueHD: the track's; DTS: the core's, at most 6 |
 | Decode on TV (DTS, DTS-HD) | unless the registry, read, holds no DTS decoder | the core's, at most 6 (the App feeds only the core) |
-| LPCM via GStreamer (LPCM; 2, 6 or 8 channels) | the start-up check passed, and either the set mixes it (`tv_speaker*`, WOW Orchestra included), at any rate, or an `external_arc` output whose PCM descriptors take the track's channels at its rate, past stereo only at 48, 96 or 192 kHz (`EARC_MULTICHANNEL_RATES`: an LG G6 plays multichannel PCM at 32 kHz and the 44.1 kHz family silent over eARC). A receiver with no PCM descriptor takes stereo at 32, 44.1 and 48 kHz | the track's |
+| LPCM via GStreamer (LPCM, 1 to 8 channels) | the start-up check passed, and either the set mixes it (`tv_speaker*`, WOW Orchestra included; at the track's rate, the set converts it), or an `external_arc` output whose PCM descriptors take that many channels: the rate fitted (`devcaps::fit`: the rate itself when declared, else the next declared rate up, else the highest) to the rates the receiver declares for them, past stereo also to eARC multichannel rates (`devcaps::gst_lpcm`). A receiver with no PCM descriptor takes stereo at 32, 44.1 and 48 kHz | 2, 6 or 8 (`devcaps::pcm_channels`: 1, 3, 4, 5 and 7 channels padded by position, the missing channels silent, mono on both sides) |
 | Convert to AC-3 (TrueHD, LPCM) | the rate is 32, 44.1 or 48 kHz, or unknown | at most 6 |
 | Server transcode | always; it counts no channels, so it is taken only when nothing before it can | — |
 
 ¹ The output is the `external_arc` family (WOW Orchestra's `tv_speaker_external_arc` is not),
 `getARCState` says `eARC`, and the start-up check passed. Descriptor names map to formats in one
 place (`sound_output::sad_names`); a format with no name there counts as not declared. The log line
-`start_bufferfeed: Automatic` names the route, the channels and the rate it chose.
+`start_bufferfeed: Automatic` names the route, the channels and the rate it chose, and the info
+panel's FILE column shows them while the title plays (*Audio output*, `crate::player::audio_output`).
 **Server transcode**
 refuses the track in the demuxer before any audio is fed (`ff::AUDIO_TO_SERVER`), so the open
 recovery has the server convert it. The rows replaced *DTS to receiver* and *Dolby TrueHD to
@@ -113,8 +125,12 @@ comma-separated `row=route` pairs as stored (`truehd=gst_passthrough,dtshd=serve
 the earlier words: `dts` / `truehd` for System passthrough, `dts-bypass` / `truehd-bypass` for
 GStreamer passthrough, `lpcm-bypass` for LPCM via GStreamer, so a pipeline case reaches these
 routes without the Settings page. LPCM via GStreamer sends an LPCM track through the same
-audiosink as multichannel PCM (interleaved 32-bit at the source's rate and channels, 2.0, 5.1 or
-7.1, as Kodi's xbmc/xbmc#30556 does PCM) instead of the AC-3 conversion. The sink takes it with
+audiosink as multichannel PCM (interleaved 32-bit, 2.0, 5.1 or 7.1, as Kodi's xbmc/xbmc#30556 does
+PCM) instead of the AC-3 conversion: at the source's rate, or resampled by the bundled
+libswresample (64-tap filter, phase shift 14, cutoff 0.95) to the rate Automatic fitted; a track
+in another layout is padded by position (a track that names no layout takes FFmpeg's default for
+its count: 2.1, 4.0, 5.0, 6.1). Without libswresample a track that needs resampling is refused
+before any audio is fed, so the open recovery converts it on the server. The sink takes it with
 `pcm-multi-ch` (LG's Netflix property), not Kodi's `pcm-bypass` (its Stadia one): under WOW
 Orchestra `pcm-bypass` reached the soundbar 15–23 dB down with the centre nearly gone, while
 `pcm-multi-ch` matched LG's own AC-3 channel for channel; on eARC and the TV's speakers both

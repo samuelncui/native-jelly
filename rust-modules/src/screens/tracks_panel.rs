@@ -486,6 +486,25 @@ pub(crate) fn file_rows(d: &Detail) -> Vec<Pair> {
     v
 }
 
+/// The FILE column with the playing route's *Audio output* under it: the route Settings → Audio
+/// output took for this track, and the channels and rate it goes out at. Absent while nothing
+/// plays and for a track the TV plays as it is.
+pub(crate) fn with_audio_output(mut rows: Vec<Pair>, out: Option<nj_platform::devcaps::Pick>) -> Vec<Pair> {
+    if let Some(p) = out {
+        let mut value = crate::appkit::track_menu::audio_route_label(p.route).to_owned();
+        if p.channels > 0 {
+            value.push_str(" · ");
+            value.push_str(&nj_platform::i18n::msg::widgets_tracks_channels(i64::from(p.channels)));
+        }
+        if p.rate > 0 {
+            value.push_str(" · ");
+            value.push_str(&crate::appkit::track_menu::khz_label(&[p.rate]));
+        }
+        rows.push(Pair { label: nj_platform::i18n::msg::widgets_tracks_audio_output(), value });
+    }
+    rows
+}
+
 /// The VIDEO column. Reads the video STREAM where the item has one and falls back to the
 /// Media-level summary for the two facts that live on both — a show whose technicals were
 /// backfilled from episode 1 has the summary but no stream.
@@ -900,7 +919,7 @@ struct Content {
 fn content_of(d: &Detail) -> Content {
     Content {
         cols: [
-            (nj_platform::i18n::msg::widgets_tracks_file_heading(), file_rows(d)),
+            (nj_platform::i18n::msg::widgets_tracks_file_heading(), with_audio_output(file_rows(d), crate::player::audio_output())),
             (nj_platform::i18n::msg::widgets_tracks_video_heading(), video_rows(d)),
             ("DOLBY VISION", dovi_rows(d)),
         ],
@@ -1302,6 +1321,20 @@ const RISE: f32 = Popover::RISE;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_column_names_the_playing_audio_route_with_its_channels_and_rate() {
+        use nj_platform::devcaps::{AudioRoute, Pick};
+        assert!(with_audio_output(Vec::new(), None).is_empty(), "nothing playing: no row");
+        let rows = with_audio_output(Vec::new(), Some(Pick { route: AudioRoute::GstLpcm, channels: 6, rate: 48_000 }));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, nj_platform::i18n::msg::widgets_tracks_audio_output());
+        let want = format!("{} · {} · {}", crate::appkit::track_menu::audio_route_label(AudioRoute::GstLpcm),
+            nj_platform::i18n::msg::widgets_tracks_channels(6), crate::appkit::track_menu::khz_label(&[48_000]));
+        assert_eq!(rows[0].value, want);
+        let unknown = with_audio_output(Vec::new(), Some(Pick { route: AudioRoute::ServerTranscode, channels: 0, rate: 0 }));
+        assert_eq!(unknown[0].value, crate::appkit::track_menu::audio_route_label(AudioRoute::ServerTranscode));
+    }
 
     fn audio(lang: &str, codec: &str, layout: &str, ch: i64, kbps: i64) -> Stream {
         Stream {

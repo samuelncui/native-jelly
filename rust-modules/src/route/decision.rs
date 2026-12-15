@@ -9340,6 +9340,18 @@ pub(crate) fn restore_audio_routes(session: &crate::catalog::session::Session) {
     for row in crate::catalog::session::AudioRow::ALL {
         restore_audio_route(row, session.audio_route(row));
     }
+    nj_platform::devcaps::set_earc_rates(&session.earc_rates());
+}
+/// Settings → eARC multichannel sample rates, as `devcaps` holds them for every play attempt.
+pub(crate) fn earc_rates() -> Vec<u32> {
+    nj_platform::devcaps::earc_rates()
+}
+pub(crate) fn set_earc_rates(rates: Vec<u32>) -> bool {
+    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_earc_rates(rates.clone())))
+        .is_some_and(|write| matches!(write.classify(),
+            crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
+    if saved { nj_platform::devcaps::set_earc_rates(&rates); nj_machine::idle::invalidate(); }
+    saved
 }
 pub(crate) fn set_audio_route(row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute) -> bool {
     let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_audio_route(row, route)))

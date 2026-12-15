@@ -249,7 +249,7 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
         PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
         PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack,
         PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm,
-        PickerKind::HbrSupport];
+        PickerKind::EarcRates, PickerKind::HbrSupport];
     let mut out = Vec::new();
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
@@ -272,7 +272,7 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
                     if view.truncates(layout.narrative.w) { out.push(format!("{at}: the copy is cut at the line cap")); }
                     if h > room { out.push(format!("{at}: the copy is {h}px tall, the column has {room}px")); }
                     // A status line is the failure text, not an explanation: only the explanation is held to the note length.
-                    let note = !matches!(subject, Subject::Picker(PickerKind::AudioTruehd | PickerKind::AudioDts | PickerKind::AudioDtshd | PickerKind::AudioLpcm | PickerKind::HbrSupport));
+                    let note = !matches!(subject, Subject::Picker(PickerKind::AudioTruehd | PickerKind::AudioDts | PickerKind::AudioDtshd | PickerKind::AudioLpcm | PickerKind::EarcRates | PickerKind::HbrSupport));
                     if note && status.is_empty() && lines > MAX_COPY_LINES { out.push(format!("{at}: {lines} lines, more than {MAX_COPY_LINES}")); }
                 }
             }

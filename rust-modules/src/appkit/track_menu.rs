@@ -1810,6 +1810,35 @@ fn tone_label(tone: SubtitleTone) -> &'static str {
     }
 }
 
+/// The localized name of an audio route — the one place Settings → Audio output and the info
+/// panel's *Audio output* read it.
+pub(crate) fn audio_route_label(route: nj_platform::devcaps::AudioRoute) -> &'static str {
+    use nj_platform::devcaps::AudioRoute;
+    use nj_platform::i18n::msg;
+    match route {
+        AudioRoute::Auto => msg::settings_playback_route_auto(),
+        AudioRoute::GstPassthrough => msg::settings_playback_route_gst_passthrough(),
+        AudioRoute::GstLpcm => msg::settings_playback_route_gst_lpcm(),
+        AudioRoute::SystemPassthrough => msg::settings_playback_route_system_passthrough(),
+        AudioRoute::DecodeOnTv => msg::settings_playback_route_decode_on_tv(),
+        AudioRoute::ConvertAc3 => msg::settings_playback_route_convert_ac3(),
+        AudioRoute::ServerTranscode => msg::settings_playback_route_server_transcode(),
+    }
+}
+
+/// Sample rates in kilohertz, "48, 96, 192 kHz", or *None* for none: Settings → eARC
+/// multichannel rates and the info panel's *Audio output*.
+pub(crate) fn khz_label(rates: &[u32]) -> String {
+    if rates.is_empty() {
+        return nj_platform::i18n::msg::settings_playback_earc_rates_none().into();
+    }
+    let khz: Vec<String> = rates.iter().map(|r| {
+        let k = f64::from(*r) / 1000.0;
+        if k.fract() == 0.0 { format!("{}", k as u32) } else { format!("{k:.1}") }
+    }).collect();
+    nj_platform::i18n::msg::settings_playback_earc_rates_khz(&khz.join(", "))
+}
+
 /// The localized name of a caption size rung — the one place both the player's Style pages and
 /// Settings' Playback read it.
 pub(crate) fn subtitle_size_label(size: SubtitleSize) -> &'static str {

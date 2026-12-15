@@ -1,6 +1,6 @@
-//! FFmpeg FFI (libavformat / libavcodec / libavutil). The TV ships FFmpeg n3.3
-//! (SONAMEs libavformat.so.57 / libavcodec.so.57 / libavutil.so.55 = 57.71.100 /
-//! 57.89.100 / 55.58.100); we link stub `.so`s carrying those SONAMEs and the device
+//! FFmpeg FFI (libavformat / libavcodec / libavutil, plus libswscale and libswresample).
+//! The TV ships FFmpeg n3.3 (SONAMEs libavformat.so.57 / libavcodec.so.57 / libavutil.so.55 =
+//! 57.71.100 / 57.89.100 / 55.58.100); we link stub `.so`s carrying those SONAMEs and the device
 //! loads the real libraries at runtime — the same stub trick as SDL/GLES/Starfish.
 //!
 //! This module is THE media demuxer: robust MKV/MP4/TS demux, HTTP input, and
@@ -45,6 +45,10 @@ static PUSHED_ANY: AtomicBool = AtomicBool::new(false);
 /// checks this rather than relying on being feature-gated out, so the dependency is enforced
 /// where it exists instead of somewhere else.
 static SWS_OK: AtomicBool = AtomicBool::new(false);
+/// Did libswresample load? It ships in every build, RELEASE included (the audio converter resamples
+/// LPCM to a rate the TV or receiver takes with it), but its absence must not refuse playback the way a missing libavutil
+/// does: only the conversions that need a resampler lose, and they ask [`swresample_ready`].
+static SWR_OK: AtomicBool = AtomicBool::new(false);
 pub(crate) fn set_feed_audio(on: bool) {
     FEED_AUDIO.store(on, Ordering::Relaxed);
 }
@@ -58,6 +62,7 @@ pub enum AVCodec {}
 pub enum AVCodecContext {} // opaque: we only pass the lib-allocated pointer to decode/free
 pub enum AVBitStreamFilter {}
 pub enum AVBufferRef {}
+pub enum SwrContext {} // opaque: allocated by swr_alloc_set_opts2, freed by swr_free
 // AVStream is opaque here: it is 712 bytes with a large "internal but ABI" block, so
 // rather than transcribe every field we read only the three we need at their verified
 // n3.3 offsets (index +0, time_base +40, codecpar +708). Phase A confirms the offsets.
@@ -509,6 +514,9 @@ nj_base::dynlib! {
     fn av_frame_make_writable(frame: *mut c_void) -> c_int;
     fn av_frame_unref(frame: *mut c_void);
     fn av_opt_set(obj: *mut c_void, name: *const c_char, val: *const c_char, search_flags: c_int) -> c_int;
+    // Numeric option setters (libavutil/opt.h), for the resampler's knobs among others.
+    fn av_opt_set_int(obj: *mut c_void, name: *const c_char, val: i64, search_flags: c_int) -> c_int;
+    fn av_opt_set_double(obj: *mut c_void, name: *const c_char, val: f64, search_flags: c_int) -> c_int;
     fn av_get_pix_fmt(name: *const c_char) -> c_int;
     // Container tags. Borrowed, never freed: the entry belongs to the dictionary, which belongs to
     // the AVStream, which `avformat_close_input` frees — so every read must copy before the close.
@@ -541,6 +549,36 @@ nj_base::dynlib! {
         dst: *const *mut u8, dst_stride: *const c_int,
     ) -> c_int;
     fn sws_freeContext(c: *mut c_void);
+}}
+nj_base::dynlib! {
+    // The audio converter's resampler (`ff_audio_convert.rs`: LPCM to a rate the TV or receiver takes). Shipped in RELEASE
+    // and debug alike, but loaded as optional: see `load_libraries` and [`swresample_ready`].
+    // Prototypes are FFmpeg 9.0's libswresample/swresample.h; `AVSampleFormat` is a C enum, passed
+    // as `c_int`, and the layouts are the full 24-byte [`AVChannelLayout`] (`ci/ffabi-assert.c`
+    // pins its size), which `swr_alloc_set_opts2` copies.
+    swresample: [
+        // The ELF the app SHIPS, and the Mach-O the desktop simulator builds beside it
+        // (`HOST=1 ci/build-ffmpeg.sh` — same version, same component list). A candidate
+        // LIST rather than a `cfg`: `dynlib!` already tries each name and reports the ones
+        // it could not open, and only one of these two can ever exist in an app directory.
+        "libswresample-plx.so.7",
+        "libswresample-plx.7.dylib",
+        "linux-host/libswresample-plx.so.7",
+    ] {
+    fn swr_alloc_set_opts2(
+        ps: *mut *mut SwrContext,
+        out_ch_layout: *const AVChannelLayout, out_sample_fmt: c_int, out_sample_rate: c_int,
+        in_ch_layout: *const AVChannelLayout, in_sample_fmt: c_int, in_sample_rate: c_int,
+        log_offset: c_int, log_ctx: *mut c_void,
+    ) -> c_int;
+    fn swr_init(s: *mut SwrContext) -> c_int;
+    fn swr_convert(
+        s: *mut SwrContext,
+        out: *const *mut u8, out_count: c_int,
+        in_: *const *const u8, in_count: c_int,
+    ) -> c_int;
+    fn swr_get_out_samples(s: *mut SwrContext, in_samples: c_int) -> c_int;
+    fn swr_free(s: *mut *mut SwrContext);
 }}
 
 // ---- constants (n3.3) ----
@@ -1581,7 +1619,7 @@ fn ver(v: c_uint) -> String {
     format!("{}.{}.{}", v >> 16, (v >> 8) & 0xff, v & 0xff)
 }
 
-/// Resolve the four FFmpeg libraries by SONAME candidate list. `false` means this device has no
+/// Resolve the bundled FFmpeg libraries by SONAME candidate list. `false` means this device has no
 /// FFmpeg we can use, and NOTHING in this module may be called — not even `avformat_version`.
 ///
 /// Kept separate from the version check that follows it because the two failures are different
@@ -1638,7 +1676,29 @@ fn load_libraries() -> bool {
             nj_base::eventlog::log("ff: no swscale (expected in a RELEASE build) — dev capture JPEG/MPEG1 off")
         }
     }
+    // swresample ships in every build but is optional at load for the same reason: without it only
+    // the conversions that resample lose (the converter reports "no resampler"), and refusing every
+    // playback over that would be the RELEASE breakage above again. AFTER the loop, because it
+    // NEEDs libavutil by SONAME and must find ours already in the global scope.
+    match swresample::load(dir) {
+        nj_base::dynlib::Loaded::Ok(soname) => {
+            SWR_OK.store(true, Ordering::Relaxed);
+            nj_base::eventlog::log(&format!("ff: bound swresample -> {soname}"));
+        }
+        nj_base::dynlib::Loaded::NoLibrary => nj_base::eventlog::log(
+            "ff: libswresample is MISSING from the app directory — audio that needs resampling will not convert",
+        ),
+        nj_base::dynlib::Loaded::Incomplete(soname, n) => nj_base::eventlog::log(&format!(
+            "ff: {soname} is missing {n} symbol(s) we need — named above; no resampler"
+        )),
+    }
     ok
+}
+
+/// Did libswresample load with every symbol bound? The audio converter checks this before calling
+/// any `swr_*` function, and reports "no resampler" when it is false.
+pub(crate) fn swresample_ready() -> bool {
+    SWR_OK.load(Ordering::Relaxed)
 }
 
 /// Did the bundled FFmpeg load and match the ABI table? The diagnostics read-out's first question

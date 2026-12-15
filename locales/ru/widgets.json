@@ -92,6 +92,7 @@
   "widgets.tracks.audio_heading": "ЗВУК",
   "widgets.tracks.subtitles_heading": "СУБТИТРЫ",
   "widgets.tracks.heading": "ИНФОРМАЦИЯ О ДОРОЖКАХ",
+  "widgets.tracks.audio_output": "Аудиовыход",
   "widgets.tracks.channels": "{count} кан.",
   "widgets.tracks.depth": "{depth} бит",
   "widgets.tracks.count": {

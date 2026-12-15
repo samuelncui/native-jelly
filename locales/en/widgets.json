@@ -399,6 +399,10 @@
     "value": "TRACK INFORMATION",
     "description": "Label or formatted fact in the media track information sheet or track selector."
   },
+  "widgets.tracks.audio_output": {
+    "value": "Audio output",
+    "description": "Media track information sheet, FILE column: the label of the playing track's audio route with the channels and sample rate it goes out at (\"GStreamer passthrough · 8 ch · 192 kHz\")."
+  },
   "widgets.tracks.channels": {
     "value": "{count} ch",
     "description": "Label or formatted fact in the media track information sheet or track selector.",

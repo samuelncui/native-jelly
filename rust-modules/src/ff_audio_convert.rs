@@ -33,6 +33,9 @@ pub(crate) static PCM_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// The PCM the converter opened in that mode gives: rate (Hz) and channels, 0 before one opened.
 pub(crate) static PCM_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub(crate) static PCM_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The rate that PCM goes out at (`devcaps::gst_lpcm`): the converter resamples to it when it is
+/// not the source's. 0 keeps the source's. Set by the engine with [`PCM_OUT`].
+pub(crate) static PCM_TARGET_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// One PCM chunk for the bypass: 32 ms, as the carrier's.
 const PCM_CHUNK_MS: i32 = 32;
 
@@ -52,6 +55,113 @@ pub(super) fn plan_pcm(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
     };
     let routes = (0..channels as usize).map(|c| vec![(c, 1.0)]).collect();
     Some(Mix { out_channels: channels as usize, out_mask: mask, out_name, routes })
+}
+
+/// PCM for the bypass in a layout LG's audiosink does not take (1, 3, 4, 5 or 7 channels), placed
+/// by position into stereo, 5.1 or 7.1 with the missing channels silent (`devcaps::pcm_channels`):
+/// mono on both sides, a back centre on both backs at -3 dB. A track that names no layout
+/// (Matroska PCM) takes FFmpeg's default for its count (`av_channel_layout_default`: 2.1, 4.0,
+/// 5.0, 6.1), logged as the inference it is.
+pub(super) fn plan_pad(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
+    let mask = match order {
+        ORDER_NATIVE if mask.count_ones() as i32 == channels => mask,
+        ORDER_UNSPEC => {
+            let m = default_mask(channels).or(match channels {
+                3 => Some(FL | FR | LFE),
+                4 => Some(FL | FR | FC | BC),
+                5 => Some(FL | FR | FC | BL | BR),
+                7 => Some(FL | FR | FC | LFE | BC | SL | SR),
+                _ => None,
+            })?;
+            crate::player::log(&format!("ff: audio convert: {channels} ch with no layout, taken as {m:#x}"));
+            m
+        }
+        _ => return None,
+    };
+    if mask & !(FL | FR | FC | LFE | BL | BR | FLC | FRC | BC | SL | SR) != 0 {
+        return None;
+    }
+    if channels == 1 {
+        return Some(Mix { out_channels: 2, out_mask: FL | FR, out_name: "stereo", routes: vec![vec![(0, 1.0), (1, 1.0)]] });
+    }
+    // 7.1 when the track has both a side and a back pair (or centre); else 5.1, every surround to
+    // the one pair it has.
+    let wide = mask & (SL | SR) != 0 && mask & (BL | BR | BC) != 0;
+    let (out_channels, out_mask, out_name) = if wide { (8, OUT_5_1 | BL | BR, "7.1") } else { (6, OUT_5_1, "5.1") };
+    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    // Native order of the output: FL FR FC LFE, then BL BR SL SR for 7.1, SL SR for 5.1.
+    let (sl, sr, bl, br) = if wide { (6, 7, 4, 5) } else { (4, 5, 4, 5) };
+    let routes = (0..64)
+        .map(|bit| 1u64 << bit)
+        .filter(|b| mask & b != 0)
+        .map(|b| match b {
+            FL | FLC => vec![(0, 1.0)],
+            FR | FRC => vec![(1, 1.0)],
+            FC => vec![(2, 1.0)],
+            LFE => vec![(3, 1.0)],
+            SL => vec![(sl, 1.0)],
+            SR => vec![(sr, 1.0)],
+            BL => vec![(bl, 1.0)],
+            BR => vec![(br, 1.0)],
+            BC => vec![(bl, H), (br, H)],
+            _ => vec![],
+        })
+        .collect();
+    Some(Mix { out_channels, out_mask, out_name, routes })
+}
+
+/// libswresample between two rates at the parameters measured for this route (64-tap filter,
+/// phase shift 14, cutoff 0.95), planar float in and out, the channels unchanged.
+pub(super) struct Resampler {
+    swr: *mut SwrContext,
+    channels: usize,
+}
+
+impl Resampler {
+    pub(super) unsafe fn new(channels: usize, mask: u64, in_rate: i32, out_rate: i32) -> Result<Self, String> {
+        if !super::swresample_ready() {
+            return Err("no resampler (libswresample did not load)".into());
+        }
+        let layout = AVChannelLayout { order: ORDER_NATIVE, nb_channels: channels as c_int, u_mask: mask, opaque: std::ptr::null_mut() };
+        let mut swr: *mut SwrContext = std::ptr::null_mut();
+        if swr_alloc_set_opts2(&mut swr, &layout, fmt::FLTP, out_rate, &layout, fmt::FLTP, in_rate, 0, std::ptr::null_mut()) < 0 || swr.is_null() {
+            return Err("the resampler would not allocate".into());
+        }
+        av_opt_set_int(swr as *mut c_void, b"filter_size\0".as_ptr() as *const c_char, 64, 0);
+        av_opt_set_int(swr as *mut c_void, b"phase_shift\0".as_ptr() as *const c_char, 14, 0);
+        av_opt_set_double(swr as *mut c_void, b"cutoff\0".as_ptr() as *const c_char, 0.95, 0);
+        if swr_init(swr) < 0 {
+            swr_free(&mut swr);
+            return Err("the resampler would not open".into());
+        }
+        Ok(Self { swr, channels })
+    }
+
+    /// Resample one chunk; the output can be a few samples shorter or longer than the rate ratio
+    /// says while the filter fills.
+    pub(super) unsafe fn run(&mut self, planes: &[Vec<f32>]) -> Vec<Vec<f32>> {
+        let n = planes.first().map_or(0, Vec::len) as c_int;
+        let cap = swr_get_out_samples(self.swr, n).max(0) as usize + 16;
+        let mut out: Vec<Vec<f32>> = (0..self.channels).map(|_| vec![0.0; cap]).collect();
+        let outp: Vec<*mut u8> = out.iter_mut().map(|v| v.as_mut_ptr() as *mut u8).collect();
+        let inp: Vec<*const u8> = planes.iter().map(|v| v.as_ptr() as *const u8).collect();
+        let got = swr_convert(self.swr, outp.as_ptr(), cap as c_int, inp.as_ptr(), n).max(0) as usize;
+        for v in &mut out {
+            v.truncate(got);
+        }
+        out
+    }
+
+    /// A seek: drop the filter's history so the next chunk starts clean.
+    pub(super) unsafe fn reset(&mut self) {
+        swr_init(self.swr);
+    }
+}
+
+impl Drop for Resampler {
+    fn drop(&mut self) {
+        unsafe { swr_free(&mut self.swr) };
+    }
 }
 
 /// One chunk of samples as interleaved signed 32-bit little-endian (`S32LE`), the sink's PCM
@@ -367,6 +477,8 @@ pub(super) struct Converter {
     pub desc: String,
     /// Decode to PCM for the audio bypass ([`PCM_OUT`]): no AC-3 encoder.
     pcm: bool,
+    /// The PCM's resampler, when it goes out at another rate than the source's ([`PCM_TARGET_RATE`]).
+    resampler: Option<Resampler>,
 }
 
 // The contexts are only ever touched by the demux thread that owns the Converter.
@@ -384,6 +496,7 @@ impl Converter {
         let layout = &(*cp).ch_layout;
         let planned = if pcm {
             plan_pcm(layout.order, layout.nb_channels, layout.u_mask)
+                .or_else(|| plan_pad(layout.order, layout.nb_channels, layout.u_mask))
         } else {
             plan_mix(layout.order, layout.nb_channels, layout.u_mask)
         };
@@ -411,6 +524,7 @@ impl Converter {
             desc: String::new(),
             pcm,
             mix,
+            resampler: None,
         };
         if c.dec.is_null() || c.dec_frame.is_null() || c.enc_frame.is_null() || c.pkt.is_null() {
             return Err("allocation failed".into());
@@ -420,9 +534,22 @@ impl Converter {
         }
         if pcm {
             c.frame_size = (rate * PCM_CHUNK_MS / 1000).max(1) as usize;
-            PCM_RATE.store(rate as u32, std::sync::atomic::Ordering::Release);
+            let target = PCM_TARGET_RATE.load(std::sync::atomic::Ordering::Acquire) as i32;
+            let out_rate = if target > 0 && target != rate {
+                c.resampler = Some(Resampler::new(c.mix.out_channels, c.mix.out_mask, rate, target)?);
+                target
+            } else {
+                rate
+            };
+            PCM_RATE.store(out_rate as u32, std::sync::atomic::Ordering::Release);
             PCM_CHANNELS.store(c.mix.out_channels as u32, std::sync::atomic::Ordering::Release);
-            c.desc = format!("{} {}ch -> PCM S32LE {}ch {rate} Hz (audio bypass)", name.to_uppercase(), c.in_channels, c.mix.out_channels);
+            c.desc = format!(
+                "{} {}ch {rate} Hz -> PCM S32LE {}ch {out_rate} Hz{} (audio bypass)",
+                name.to_uppercase(),
+                c.in_channels,
+                c.mix.out_channels,
+                if c.resampler.is_some() { ", libswresample" } else { "" }
+            );
             return Ok(c);
         }
         let ac3 = avcodec_find_encoder_by_name(b"ac3\0".as_ptr() as *const c_char);
@@ -559,6 +686,13 @@ impl Converter {
     unsafe fn encode(&mut self, out: &mut Vec<(i64, Vec<u8>)>) -> Result<(), String> {
         if self.pcm {
             while let Some((pts, planes)) = self.fifo.pop(self.frame_size) {
+                let planes = match self.resampler.as_mut() {
+                    Some(r) => r.run(&planes),
+                    None => planes,
+                };
+                if planes.first().is_none_or(Vec::is_empty) {
+                    continue; // the filter is still filling
+                }
                 let mut bytes = Vec::new();
                 interleave_s32(&planes, &mut bytes);
                 out.push((pts, bytes));
@@ -592,6 +726,9 @@ impl Converter {
     pub(super) unsafe fn reset(&mut self) {
         avcodec_flush_buffers(self.dec);
         self.fifo.reset();
+        if let Some(r) = self.resampler.as_mut() {
+            r.reset();
+        }
     }
 }
 

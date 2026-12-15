@@ -92,6 +92,7 @@
   "widgets.tracks.audio_heading": "АЎДЫЯ",
   "widgets.tracks.subtitles_heading": "СУБЦІТРЫ",
   "widgets.tracks.heading": "ЗВЕСТКІ ПРА ДАРОЖКІ",
+  "widgets.tracks.audio_output": "Аўдыявыхад",
   "widgets.tracks.channels": "{count} кан.",
   "widgets.tracks.depth": "{depth} біт",
   "widgets.tracks.count": {

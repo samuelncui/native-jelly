@@ -296,7 +296,8 @@ fn a_greyed_out_option_says_why_and_cannot_be_picked() {
     let options = field_options(PickerKind::AudioTruehd, Quality::Original, DirectPlayMode::Auto, None);
     let unavailable = |v: &Value| (*v == grey).then_some("no");
     let mut table: FormTable<OptionId, PickAction, SettingsPage> = FormTable::new(BAND);
-    table.set(option_form(options, &Value::AudioRoute(AudioRow::Truehd, AudioRoute::Auto), false, false, &unavailable), None);
+    let checked = |v: &Value| *v == Value::AudioRoute(AudioRow::Truehd, AudioRoute::Auto);
+    table.set(option_form(options, &checked, false, false, &unavailable), None);
     let at = table.index_of(&OptionId::Choice(grey.clone())).expect("a greyed-out option is still listed");
     assert!(table.activate(at).is_none(), "OK on it picks nothing");
     let row = &table.table.sections[0].rows[at];
@@ -304,4 +305,19 @@ fn a_greyed_out_option_says_why_and_cannot_be_picked() {
     assert_eq!(row.detail, "no", "its reason under it");
     let auto = table.index_of(&OptionId::Choice(Value::AudioRoute(AudioRow::Truehd, AudioRoute::Auto))).unwrap();
     assert!(table.activate(auto).is_some(), "the others still pick");
+}
+
+#[test]
+fn the_earc_rates_picker_lists_every_rate_and_ticks_the_set() {
+    let options = field_options(PickerKind::EarcRates, Quality::Original, DirectPlayMode::Auto, None);
+    let rates: Vec<Value> = options.iter().map(|(_, v)| v.clone()).collect();
+    assert_eq!(rates, [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000].map(Value::EarcRate).to_vec());
+    let ticked = nj_platform::devcaps::rate_bits(&[48_000, 192_000]);
+    let checked = |v: &Value| matches!(v, Value::EarcRate(r) if nj_platform::devcaps::rate_bits(&[*r]) & ticked != 0);
+    let mut table: FormTable<OptionId, PickAction, SettingsPage> = FormTable::new(BAND);
+    table.set(option_form(options, &checked, false, false, &|_: &Value| None), None);
+    let ticks: Vec<bool> = table.table.sections[0].rows.iter().map(|r| r.checked).collect();
+    assert_eq!(ticks, vec![false, false, true, false, false, false, true]);
+    assert_eq!(crate::appkit::track_menu::khz_label(&[48_000, 96_000, 192_000]), "48, 96, 192 kHz");
+    assert_eq!(crate::appkit::track_menu::khz_label(&[44_100]), "44.1 kHz");
 }

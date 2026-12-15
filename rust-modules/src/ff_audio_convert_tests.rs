@@ -283,6 +283,28 @@ fn pcm_for_the_bypass_keeps_every_channel_in_place_for_the_layouts_the_sink_take
 }
 
 #[test]
+fn pcm_the_sink_does_not_take_is_placed_by_position_into_stereo_5_1_or_7_1() {
+    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let mono = plan_pad(ORDER_UNSPEC, 1, 0).unwrap();
+    assert_eq!((mono.out_channels, mono.routes.clone()), (2, vec![vec![(0, 1.0), (1, 1.0)]]), "mono on both sides");
+    // No layout, three channels: 2.1, into 5.1 with the centre and the surrounds silent.
+    let p = plan_pad(ORDER_UNSPEC, 3, 0).unwrap();
+    assert_eq!((p.out_channels, p.out_mask), (6, OUT_5_1));
+    assert_eq!(p.routes, vec![vec![(0, 1.0)], vec![(1, 1.0)], vec![(3, 1.0)]]);
+    // 4.0: the back centre on both surrounds at -3 dB.
+    let p = plan_pad(NATIVE, 4, FL | FR | FC | BC).unwrap();
+    assert_eq!(p.routes[3], vec![(4, H), (5, H)]);
+    // 5.0 with back surrounds: onto 5.1's surround pair.
+    let p = plan_pad(NATIVE, 5, FL | FR | FC | BL | BR).unwrap();
+    assert_eq!((p.out_channels, p.routes[3].clone(), p.routes[4].clone()), (6, vec![(4, 1.0)], vec![(5, 1.0)]));
+    // No layout, seven channels: 6.1, into 7.1 (FL FR FC LFE BL BR SL SR), the back centre on both backs.
+    let p = plan_pad(ORDER_UNSPEC, 7, 0).unwrap();
+    assert_eq!((p.out_channels, p.out_mask), (8, OUT_5_1 | BL | BR));
+    assert_eq!(p.routes, vec![vec![(0, 1.0)], vec![(1, 1.0)], vec![(2, 1.0)], vec![(3, 1.0)], vec![(4, H), (5, H)], vec![(6, 1.0)], vec![(7, 1.0)]]);
+    assert!(plan_pad(ORDER_UNSPEC, 9, 0).is_none(), "wider than 7.1");
+}
+
+#[test]
 fn pcm_for_the_bypass_is_interleaved_s32le_and_carries_24_bit_exactly() {
     let step = 1.0 / 8_388_608.0; // one 24-bit step
     let planes = vec![vec![0.0f32, -1.0], vec![step as f32, 0.5]];

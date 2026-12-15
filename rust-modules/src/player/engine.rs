@@ -1153,13 +1153,13 @@ fn iec_track_rate(ps: &crate::route::PlaybackSession) -> u32 {
 /// sound to the set's speakers since, and a bitstream there is noise. Any other output is taken as
 /// last read (and a fresh reading asked for the next start): Automatic picks no bitstream route
 /// for it, so a stale one costs a lossless route at worst, never noise.
-fn auto_route(row: nj_platform::devcaps::AudioRow, channels: i64, rate: i64) -> nj_platform::devcaps::AudioRoute {
+fn auto_facts(channels: i64, rate: i64) -> nj_platform::devcaps::AutoFacts {
     use nj_platform::devcaps::{readiness, sound_output, AutoFacts};
     let asked = sound_output::seq();
     let last = sound_output::latest();
     sound_output::refresh();
     let output = if last.is_receiver() { sound_output::fresh_since(asked, std::time::Duration::from_millis(1200)) } else { last };
-    let facts = AutoFacts {
+    AutoFacts {
         output,
         link: sound_output::link(),
         ready: readiness::get(),
@@ -1168,20 +1168,42 @@ fn auto_route(row: nj_platform::devcaps::AudioRow, channels: i64, rate: i64) -> 
             && crate::player::es_carrier::hbr_available(),
         channels: u32::try_from(channels).unwrap_or(0),
         rate: u32::try_from(rate).unwrap_or(0),
-    };
-    let (route, delivered) = nj_platform::devcaps::resolve_auto(row, &facts);
-    log(&format!(
-        "start_bufferfeed: Automatic {row:?} -> {route:?} {delivered} ch {} Hz (output {}, digital pass-through {:?}, eARC {:?}, {} ch {} Hz track, GStreamer routes {}, DTS decoder {})",
-        facts.rate,
-        facts.output.label(),
-        facts.link.digital_passthrough,
-        facts.link.earc,
-        facts.channels,
-        facts.rate,
-        facts.ready.gst_routes(),
-        facts.ready.dts_decoder,
-    ));
-    route
+        earc_rates: nj_platform::devcaps::earc_rates(),
+    }
+}
+
+/// The route `row`'s track takes this start, with the channels and rate it goes out at: Automatic's
+/// pick on the facts read now, or the chosen route. A chosen LPCM via GStreamer is fitted as
+/// Automatic's would be, and goes as it is where the output gives it no fit.
+fn route_pick(row: nj_platform::devcaps::AudioRow, chosen: nj_platform::devcaps::AudioRoute, channels: i64, rate: i64) -> nj_platform::devcaps::Pick {
+    use nj_platform::devcaps::{AudioRoute, Pick};
+    let track = Pick { route: chosen, channels: u32::try_from(channels).unwrap_or(0), rate: u32::try_from(rate).unwrap_or(0) };
+    match chosen {
+        AudioRoute::Auto => {
+            let facts = auto_facts(channels, rate);
+            let pick = nj_platform::devcaps::resolve_auto(row, &facts);
+            log(&format!(
+                "start_bufferfeed: Automatic {row:?} -> {:?} {} ch {} Hz (output {}, digital pass-through {:?}, eARC {:?}, {} ch {} Hz track, eARC rates {:?}, GStreamer routes {}, DTS decoder {})",
+                pick.route,
+                pick.channels,
+                pick.rate,
+                facts.output.label(),
+                facts.link.digital_passthrough,
+                facts.link.earc,
+                facts.channels,
+                facts.rate,
+                facts.earc_rates,
+                facts.ready.gst_routes(),
+                facts.ready.dts_decoder,
+            ));
+            pick
+        }
+        AudioRoute::GstLpcm => nj_platform::devcaps::gst_lpcm(&auto_facts(channels, rate)).unwrap_or(Pick {
+            channels: nj_platform::devcaps::pcm_channels(track.channels).unwrap_or(track.channels),
+            ..track
+        }),
+        _ => track,
+    }
 }
 
 /// Is the sound going to a receiver for this start, so `what` (DTS or TrueHD) may go out as a
@@ -1775,13 +1797,12 @@ fn start_bufferfeed_inner(
             } else {
                 None
             };
-            let route = row.map(|r| match caps.audio_routes[r.index()] {
-                AudioRoute::Auto => auto_route(r, crate::route::stream_achannels(ps), crate::route::stream_arate(ps)),
-                chosen => chosen,
-            });
-            if let (Some(r), Some(chosen)) = (row, route) {
-                log(&format!("start_bufferfeed: audio route {r:?} = {chosen:?} (set to {:?})", nj_platform::devcaps::audio_route(r)));
+            let pick = row.map(|r| route_pick(r, caps.audio_routes[r.index()], crate::route::stream_achannels(ps), crate::route::stream_arate(ps)));
+            let route = pick.map(|p| p.route);
+            if let (Some(r), Some(p)) = (row, pick) {
+                log(&format!("start_bufferfeed: audio route {r:?} = {:?} {} ch {} Hz (set to {:?})", p.route, p.channels, p.rate, nj_platform::devcaps::audio_route(r)));
             }
+            crate::player::set_audio_output(pick);
             let to_server = route == Some(AudioRoute::ServerTranscode);
             crate::ff::AUDIO_TO_SERVER.store(to_server, Ordering::Release);
             let thd_bypass = is_truehd && route == Some(AudioRoute::GstPassthrough);
@@ -1790,6 +1811,9 @@ fn start_bufferfeed_inner(
             // bypass instead of encoding AC-3.
             let pcm_bypass = is_pcm && route == Some(AudioRoute::GstLpcm);
             crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
+            // The rate LPCM via GStreamer goes out at, which the converter resamples to.
+            let pcm_rate = pick.filter(|_| pcm_bypass).map_or(0, |p| p.rate);
+            crate::ff::audio_convert::PCM_TARGET_RATE.store(pcm_rate, Ordering::Release);
             let truehd = thd_source
                 && !pcm_bypass
                 && crate::player::es_carrier::available()
@@ -2413,6 +2437,9 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
     // Lossless audio: release the earc_route lease and stop swapping as soon as playback ends, so the
     // HBR hooks never outlive the title (a reload re-arms them in start_bufferfeed).
     crate::player::es_carrier::set_on(false);
+    if !for_reload {
+        crate::player::set_audio_output(None);
+    }
     // The audio bypass holds Starfish's pipeline and its own: both go before the object does.
     crate::player::bypass::stop(pa.mt());
     // A start still queued behind the previous object's `Unload` is the playback this stop ends.

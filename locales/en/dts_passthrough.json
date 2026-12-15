@@ -36,8 +36,27 @@
     "description": "Settings → Audio output row title: LPCM."
   },
   "settings.playback.audio_lpcm.copy": {
-    "value": "Automatic picks LPCM via GStreamer when the TV mixes the sound or the receiver takes the track's channels and rate, else Convert to AC-3. LPCM via GStreamer sends the PCM unchanged, up to 7.1; past stereo a receiver needs eARC, and with WOW Orchestra it becomes the TV's mix. Convert to AC-3: 5.1 at 640 kb/s; above 48 kHz the server converts it.",
+    "value": "Automatic picks LPCM via GStreamer when the TV mixes the sound or the receiver takes the track's channels, else Convert to AC-3. LPCM via GStreamer sends 2, 6 or 8 channels; past stereo a receiver needs eARC and gets a rate from eARC multichannel rates. With WOW Orchestra it becomes the TV's mix. Convert to AC-3: 5.1 at 640 kb/s; above 48 kHz the server converts it.",
     "description": "Explanation of the LPCM audio output row and its choices."
+  },
+  "settings.playback.earc_rates": {
+    "value": "eARC multichannel rates",
+    "description": "Settings → Audio output row title: the sample rates audio with more than two channels is sent at over eARC (a multi-select)."
+  },
+  "settings.playback.earc_rates.copy": {
+    "value": "Audio with more than two channels goes over eARC at a ticked rate; any other rate is converted to the next ticked rate up. If such audio is silent at some rate, untick it. Tick them all if your TV does not have this problem. Stereo, the TV's speakers and WOW Orchestra are not affected. OK ticks a rate; Back saves.",
+    "description": "Explanation of the eARC multichannel sample rates multi-select."
+  },
+  "settings.playback.earc_rates.none": {
+    "value": "None",
+    "description": "eARC multichannel rates row read-out when no rate is ticked."
+  },
+  "settings.playback.earc_rates.khz": {
+    "value": "{rates} kHz",
+    "description": "A sample rate or a list of them, in kilohertz: an eARC multichannel rates option (\"44.1 kHz\") and the row read-out (\"48, 96, 192 kHz\").",
+    "args": {
+      "rates": "str"
+    }
   },
   "settings.playback.route_auto": {
     "value": "Automatic",
