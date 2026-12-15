@@ -4619,14 +4619,15 @@ pub(crate) fn stream_arate(ps: &PlaybackSession) -> i64 {
 /// An explicit pipeline fixture has no server-selected track. Its declaration
 /// is validated against the probed staged decoder policy and again against the
 /// actual container before feed. It never changes shipping route capabilities.
-pub(crate) fn set_synthetic_audio_channels(ps: &mut PlaybackSession, channels: i64, rate: i64, allow_wide: bool) -> bool {
+pub(crate) fn set_synthetic_audio_channels(ps: &mut PlaybackSession, channels: i64, rate: i64, profile: &str, allow_wide: bool) -> bool {
     ps.cur_audio = None;
     if nj_platform::devcaps::audio_codec_id(&ps.stream_acodec) != "opus" {
-        // A fixture that states its track's width and rate carries them, as a server's track does
-        // (the server's own probe of the same file): Automatic reads both.
-        if channels > 0 {
+        // A fixture that states its track's width, rate or profile carries them, as a server's
+        // track does (the server's own probe of the same file): the routes read them, and the
+        // profile says DTS-HD through the same `Stream::is_dts_hd` a server's track goes through.
+        if channels > 0 || !profile.is_empty() {
             ps.cur_audio = Some(CarriedAudio::from_stream(&crate::metadata::Stream {
-                codec: ps.stream_acodec.clone(), channels, sample_rate: rate, ..Default::default()
+                codec: ps.stream_acodec.clone(), channels, sample_rate: rate, profile: profile.to_owned(), ..Default::default()
             }, 0));
         }
         return true;

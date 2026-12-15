@@ -5,8 +5,8 @@
 //! (`docs/playback-settings.md`, "Lossless audio to receiver").
 //!
 //! The title's Load declares no audio, so Starfish plays the picture alone. The demuxer packs the
-//! track as for the DD+ carrier ([`super::es_carrier`]: TrueHD as MAT, DTS, a core alone or with
-//! its HD extension, as type IV, always on the 8-channel 192 kHz carrier) and queues each 32 ms
+//! track as for the DD+ carrier ([`super::es_carrier`]: TrueHD as MAT and DTS-HD as type IV on the
+//! 8-channel 192 kHz carrier, a DTS row's core on a 2-channel one at four times its rate) and queues each 32 ms
 //! chunk as the AU of the audio lane;
 //! `engine::feed_audio_lane` hands each one to [`push`] instead of Starfish's Feed, with the
 //! timestamp it would have been fed with. `src/audio_bypass.c` plays them on Starfish's clock and
@@ -85,9 +85,11 @@ pub(crate) fn arm(truehd: bool, atmos: bool, dts_core_rate: Option<u32>) {
     PIPELINES_BEFORE.store(sink().audio_bypass_pipelines(), Ordering::Release);
     ATTACHED.store(false, Ordering::Release);
     *STREAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(Stream { truehd, atmos, pcm: false, pipeline_id: own_pipeline_id() });
+    // The carrier as `set_bypass` set it: the values the pipeline's caps are built from.
+    let (rate, channels) = super::es_carrier::bypass_format();
     log(&format!(
-        "bypass: armed for {}{} (8 channels, 192 kHz, Load without audio)",
-        if truehd { "TrueHD as MAT" } else { "DTS as type IV" },
+        "bypass: armed for {}{} ({channels} channels, {rate} Hz, Load without audio)",
+        if truehd { "TrueHD as MAT" } else if channels == 2 { "the DTS core as type I-III" } else { "DTS as type IV" },
         if atmos { ", Atmos" } else { "" }
     ));
 }

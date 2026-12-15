@@ -1808,7 +1808,7 @@ fn start_bufferfeed_inner(
             // The track as it is, until the demuxer fills in its channels and rate or the
             // converter or the DTS core says what goes out instead.
             crate::player::set_audio_format(Some(crate::player::AudioFormat {
-                codec: crate::appkit::track_menu::audio_codec_name(&codec, crate::route::stream_track_atmos(ps), crate::route::stream_track_dts_hd(ps)),
+                codec: crate::player::audio_codec_name(&codec, crate::route::stream_track_atmos(ps), crate::route::stream_track_dts_hd(ps)),
                 channels: 0,
                 rate: 0,
             }));
@@ -1883,9 +1883,7 @@ fn start_bufferfeed_inner(
             let hbr = if truehd {
                 true
             } else {
-                let hbr = crate::player::es_carrier::set_on_with(carrier, route == Some(AudioRoute::LiblxaHbr));
-                crate::player::es_carrier::set_core_only(carrier && route == Some(AudioRoute::Liblxa));
-                hbr
+                crate::player::es_carrier::set_on_with(carrier, route == Some(AudioRoute::LiblxaHbr))
             };
             if carrier {
                 log(&format!("start_bufferfeed: DTS over the DD+ pass-through carrier ({})",
@@ -2210,7 +2208,7 @@ fn install_synthetic_playurl(
     ) {
         return Err(crate::route::RouteStartResult::StartFailed);
     }
-    if !crate::route::set_synthetic_audio_channels(ps, play.achannels, play.arate, play.allow_wide_opus) {
+    if !crate::route::set_synthetic_audio_channels(ps, play.achannels, play.arate, &play.aprofile, play.allow_wide_opus) {
         return Err(crate::route::RouteStartResult::StartFailed);
     }
     let url = play.url.clone();
@@ -4260,6 +4258,7 @@ mod payload_tests {
             acodec: "eac3".into(),
             achannels: 0,
             arate: 0,
+            aprofile: String::new(),
             allow_wide_opus: false,
             fps: 23.976,
             dovi: crate::player::playurl::PlayDovi {
@@ -6442,7 +6441,7 @@ mod sink_envelope_tests {
         let mut ps = crate::route::PlaybackSession::IDLE;
         crate::route::set_stream_acodec(&mut ps, "dts");
         for (track, want) in [(44_100, serde_json::json!(44.1)), (32_000, serde_json::json!(32)), (48_000, serde_json::json!(48)), (96_000, serde_json::json!(48)), (0, serde_json::json!(48))] {
-            assert!(crate::route::set_synthetic_audio_channels(&mut ps, 6, track, false));
+            assert!(crate::route::set_synthetic_audio_channels(&mut ps, 6, track, "", false));
             let payload = build_av_payload(&ps, "H264", "PCM", ENVELOPE_FHD60);
             let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
             let info = &v["args"][0]["option"]["externalStreamingInfo"]["contents"]["pcmInfo"];

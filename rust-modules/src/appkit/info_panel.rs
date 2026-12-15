@@ -271,7 +271,7 @@ impl InfoPanelState {
         let audio_rows = if now_fact.is_some() {
             audio_lines(
                 crate::route::source_audio_track(ps).map(|(codec, ch, rate)| (
-                    crate::appkit::track_menu::audio_codec_name(&codec, crate::route::stream_track_atmos(ps), crate::route::stream_track_dts_hd(ps)),
+                    crate::player::audio_codec_name(&codec, crate::route::stream_track_atmos(ps), crate::route::stream_track_dts_hd(ps)),
                     ch,
                     rate,
                 )),

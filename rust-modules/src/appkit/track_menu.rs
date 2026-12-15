@@ -1872,22 +1872,6 @@ pub(crate) fn audio_output_label(out: Option<(nj_platform::devcaps::AudioRow, nj
     }
 }
 
-/// A codec as the Info card's audio lines name it, in the words Settings uses: "AC-3",
-/// "E-AC-3", "Dolby TrueHD Atmos", "DTS-HD", "PCM". `atmos` and `dts_hd` are the track's own.
-pub(crate) fn audio_codec_name(codec: &str, atmos: bool, dts_hd: bool) -> String {
-    let id = nj_platform::devcaps::audio_codec_id(codec);
-    let name = match id.as_ref() {
-        "ac3" => "AC-3".to_owned(),
-        "eac3" => "E-AC-3".to_owned(),
-        "truehd" => "Dolby TrueHD".to_owned(),
-        "dts" if dts_hd => "DTS-HD".to_owned(),
-        "alac" => "ALAC".to_owned(),
-        pcm if pcm.starts_with("pcm") => "PCM".to_owned(),
-        _ => crate::metadata::friendly_codec(codec),
-    };
-    if atmos && matches!(id.as_ref(), "truehd" | "eac3") { format!("{name} Atmos") } else { name }
-}
-
 /// One of the Info card's audio values: "Dolby TrueHD Atmos · 8 ch · 48 kHz". The track and the
 /// output are written the same way, so the two lines show any decode or conversion. A channel
 /// count or rate not known is left out.
@@ -2154,16 +2138,16 @@ mod tests {
     fn the_info_card_names_the_track_the_route_and_what_goes_out_the_same_way() {
         use nj_platform::devcaps::{AudioRoute, AudioRow};
         let ch = |n| nj_platform::i18n::msg::widgets_tracks_channels(n);
-        assert_eq!(audio_format_label(&audio_codec_name("truehd", true, false), 8, 48_000),
+        assert_eq!(audio_format_label(&crate::player::audio_codec_name("truehd", true, false), 8, 48_000),
             format!("Dolby TrueHD Atmos \u{b7} {} \u{b7} 48 kHz", ch(8)));
         // The values the converter, the DTS core and the stream as it is give.
-        assert_eq!(audio_format_label(&audio_codec_name("pcm_s24le", false, false), 6, 44_100),
+        assert_eq!(audio_format_label(&crate::player::audio_codec_name("pcm_s24le", false, false), 6, 44_100),
             format!("PCM \u{b7} {} \u{b7} 44.1 kHz", ch(6)));
-        assert_eq!(audio_codec_name("ac3", false, false), "AC-3");
-        assert_eq!(audio_codec_name("eac3", false, false), "E-AC-3");
-        assert_eq!(audio_codec_name("dca", false, false), "DTS");
-        assert_eq!(audio_codec_name("dts", false, true), "DTS-HD");
-        assert_eq!(audio_codec_name("flac", false, false), "FLAC");
+        assert_eq!(crate::player::audio_codec_name("ac3", false, false), "AC-3");
+        assert_eq!(crate::player::audio_codec_name("eac3", false, false), "E-AC-3");
+        assert_eq!(crate::player::audio_codec_name("dca", false, false), "DTS");
+        assert_eq!(crate::player::audio_codec_name("dts", false, true), "DTS-HD");
+        assert_eq!(crate::player::audio_codec_name("flac", false, false), "FLAC");
         assert_eq!(audio_format_label("AC-3", 0, 0), "AC-3", "nothing unknown is shown");
         assert_eq!(audio_output_label(Some((AudioRow::Truehd, AudioRoute::ServerTranscode))),
             audio_route_label(AudioRow::Truehd, AudioRoute::ServerTranscode));

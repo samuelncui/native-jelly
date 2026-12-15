@@ -78,9 +78,6 @@ static RETRIED: AtomicU32 = AtomicU32::new(0);
 /// reads back exactly the block it passed. Writes come from one liblxa thread.
 static ORIGINAL: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 static CORE_ONLY: AtomicU32 = AtomicU32::new(0);
-/// Send every DTS frame's core alone (liblxa on a DTS row, Core via liblxa on DTS-HD): the
-/// 2-channel carrier, no HBR Plugin.
-static CORE_ALWAYS: AtomicBool = AtomicBool::new(false);
 /// The bypass carrier's rate and channels: 8 x 192 kHz (HBR layout), or for a DTS row's core
 /// 2 channels at four times the core's rate (176.4 kHz for 44.1, 192 kHz for 48), as FFmpeg's
 /// spdif muxer sends DTS.
@@ -194,7 +191,6 @@ pub(crate) fn set_on(on: bool) -> bool {
 pub(crate) fn set_on_with(on: bool, hbr: bool) -> bool {
     use std::io::Write as _;
     clear();
-    CORE_ALWAYS.store(false, Ordering::Release);
     BYPASS_RATE.store(192_000, Ordering::Release);
     BYPASS_CH.store(8, Ordering::Release);
     for c in [&SWAPPED, &MISSED, &OTHER, &CORE_ONLY, &DROPPED, &RETRIED] {
@@ -225,14 +221,11 @@ pub(crate) fn set_on_with(on: bool, hbr: bool) -> bool {
     wide
 }
 
-/// Send each DTS frame's core alone for this playback (liblxa, Core via liblxa). After [`set_on`].
-pub(crate) fn set_core_only(on: bool) {
-    CORE_ALWAYS.store(on, Ordering::Release);
-}
-
-/// Does this playback send each DTS frame's core alone ([`set_core_only`])?
+/// Does this playback send each DTS frame's core alone? On a 2-channel carrier, always (liblxa
+/// without the HBR lease, and the bypass's carrier for a DTS row); the 8-channel one takes the
+/// whole frame ([`dtshd_burst`]).
 pub(crate) fn core_only() -> bool {
-    CORE_ALWAYS.load(Ordering::Acquire)
+    ON.load(Ordering::Acquire) && !WIDE.load(Ordering::Acquire)
 }
 
 /// Pack for the audio bypass ([`super::bypass`]): TrueHD as MAT when `truehd`, DTS-HD as type IV
@@ -442,24 +435,24 @@ fn done_counts(w: *const u32, ret: i32) {
     }
 }
 
-/// One DTS-HD frame as an IEC 61937 type IV burst for the 192 kHz stereo carrier, big-endian, as
-/// FFmpeg's spdif muxer writes it with `-dtshd_rate 192000 -spdif_flags be`. A frame too large for
-/// the burst sends its core alone (`core_len`), for this frame only. `None` when not even the core
-/// fits.
+/// One DTS-HD frame as an IEC 61937 type IV burst, big-endian, as FFmpeg's spdif muxer writes it
+/// with `-dtshd_rate 192000 -spdif_flags be`. The carrier's width decides what goes: on the
+/// 2-channel carrier every frame's core alone (`core_len`), whether or not the whole frame would
+/// fit, so the receiver never sees the stream switch between the two; on the 8-channel (`wide`) one
+/// the whole frame, its core alone only for a frame too large even there. `None` when what must go
+/// does not fit, or a frame there has no core to send.
 fn dtshd_burst(frame: &[u8], core_len: usize, wide: bool) -> Option<Vec<u8>> {
     const START: [u8; 10] = [0x01, 0, 0, 0, 0, 0, 0, 0, 0xfe, 0xfe];
     let period = if wide { BURST * HBR } else { BURST };
     let fits = |n: usize| START.len() + 2 + n <= period - 8;
-    let core_always = CORE_ALWAYS.load(Ordering::Acquire) && core_len > 0 && core_len <= frame.len();
-    let payload = if core_always && fits(core_len) {
-        &frame[..core_len]
+    let core = (core_len > 0 && core_len <= frame.len() && fits(core_len)).then(|| &frame[..core_len]);
+    let payload = if !wide {
+        core?
     } else if fits(frame.len()) {
         frame
-    } else if core_len > 0 && core_len <= frame.len() && fits(core_len) {
-        CORE_ONLY.fetch_add(1, Ordering::Relaxed);
-        &frame[..core_len]
     } else {
-        return None;
+        CORE_ONLY.fetch_add(1, Ordering::Relaxed);
+        core?
     };
     let out_bytes = START.len() + 2 + payload.len();
     let length_code = (out_bytes + 8 + 15) / 16 * 16 - 8;
@@ -738,7 +731,7 @@ mod tests {
         // on a 2568-byte DTS-HD MA frame: header, start code, size, then the frame verbatim.
         let mut frame = vec![0x5a; 2568];
         frame[..4].copy_from_slice(&[0x7f, 0xfe, 0x80, 0x01]);
-        let out = super::dtshd_burst(&frame, 1000, false).unwrap();
+        let out = super::dtshd_burst(&frame, 2568, false).unwrap();
         assert_eq!(out.len(), 8192);
         assert_eq!(
             out[..20],
@@ -747,7 +740,7 @@ mod tests {
         assert_eq!(out[20..20 + 2568], frame[..]);
         assert!(out[20 + 2568..].iter().all(|b| *b == 0));
         // 2560 bytes: the same length code (rounded so the low nibble is 8), size 0x0a00.
-        let out = super::dtshd_burst(&frame[..2560], 1000, false).unwrap();
+        let out = super::dtshd_burst(&frame[..2560], 2560, false).unwrap();
         assert_eq!(out[6..8], [0x0a, 0x18]);
         assert_eq!(out[18..20], [0x0a, 0x00]);
     }
@@ -764,6 +757,23 @@ mod tests {
         assert_eq!((out.len(), out[4..6].to_vec(), out[18..20].to_vec()), (32768, vec![0x04, 0x11], 9000u16.to_be_bytes().to_vec()));
     }
 
+    /// The carrier's width decides what goes: a DTS-HD frame that would fit the 2-channel
+    /// carrier's 8192-byte burst still sends its core alone there, so the stream never switches
+    /// between whole frames and cores; the 8-channel carrier sends the whole frame. A frame with
+    /// no core cannot go on the 2-channel carrier.
+    #[test]
+    fn the_two_channel_carrier_sends_every_frames_core_and_the_eight_channel_one_the_whole_frame() {
+        let _g = globals();
+        let frame = vec![0x5au8; 3000];
+        let two = super::dtshd_burst(&frame, 1000, false).unwrap();
+        assert_eq!(two[18..20], 1000u16.to_be_bytes(), "the core alone, though 3000 bytes fit");
+        assert_eq!(two.len(), 8192);
+        let eight = super::dtshd_burst(&frame, 1000, true).unwrap();
+        assert_eq!(eight[18..20], 3000u16.to_be_bytes(), "the whole frame");
+        assert!(super::dtshd_burst(&frame, 0, false).is_none(), "no core: nothing for the 2-channel carrier");
+        assert_eq!(super::dtshd_burst(&frame, 0, true).unwrap()[18..20], 3000u16.to_be_bytes());
+    }
+
     #[test]
     fn swap_rebuilds_the_padded_chunk_and_points_the_write_at_it() {
         let _g = globals();
@@ -771,7 +781,7 @@ mod tests {
         let mut p = super::Packer::default();
         let frame = vec![7u8; 300];
         for t in 0..3 {
-            p.frame(&frame, 0, t).unwrap();
+            p.frame(&frame, frame.len(), t).unwrap();
         }
         let mut w = [0u32; 10];
         w[2] = super::CHUNK as u32;
@@ -802,9 +812,9 @@ mod tests {
         let mut p = super::Packer::default();
         let frame = vec![7u8; 300];
         for t in 0..2 {
-            assert_eq!(p.frame(&frame, 0, t * 10_666_667).unwrap(), None);
+            assert_eq!(p.frame(&frame, frame.len(), t * 10_666_667).unwrap(), None);
         }
-        assert_eq!(p.frame(&frame, 0, 2 * 10_666_667).unwrap(), Some(0));
+        assert_eq!(p.frame(&frame, frame.len(), 2 * 10_666_667).unwrap(), Some(0));
         let au = super::take_chunk().expect("the chunk the packer just pushed");
         assert!(au.len() < 3 * (8 + 20 + 300 + 1), "segments only, no zero padding: {}", au.len());
         assert!(super::take_chunk().is_none(), "one chunk per carrier frame");
@@ -832,7 +842,7 @@ mod tests {
         super::set_on(true);
         let mut p = super::Packer::default();
         for t in 0..3 {
-            p.frame(&[9u8; 80], 0, t).unwrap();
+            p.frame(&[9u8; 80], 80, t).unwrap();
         }
         let mut w = [0u32; 10];
         w[0] = 0x1234_5678;
@@ -855,7 +865,7 @@ mod tests {
         super::set_on(true);
         let mut p = super::Packer::default();
         for t in 0..6 {
-            p.frame(&[t as u8; 50], 0, t).unwrap();
+            p.frame(&[t as u8; 50], 50, t).unwrap();
         }
         let mut w = [0u32; 10];
         w[2] = super::CHUNK as u32;
@@ -896,21 +906,21 @@ mod tests {
         super::clear();
         let mut p = super::Packer::default();
         let frame = vec![1u8; 100];
-        assert_eq!(p.frame(&frame, 0, 10), Ok(None));
-        assert_eq!(p.frame(&frame, 0, 20), Ok(None));
-        assert_eq!(p.frame(&frame, 0, 30), Ok(Some(10)));
+        assert_eq!(p.frame(&frame, frame.len(), 10), Ok(None));
+        assert_eq!(p.frame(&frame, frame.len(), 20), Ok(None));
+        assert_eq!(p.frame(&frame, frame.len(), 30), Ok(Some(10)));
         // Stretched or rounded source timestamps: the carrier stays contiguous...
         for t in [44_000_000, 55_000_000, 66_000_000] {
-            p.frame(&frame, 0, t).ok();
+            p.frame(&frame, frame.len(), t).ok();
         }
-        assert_eq!(p.frame(&frame, 0, 0).ok(), Some(None));
-        assert_eq!(p.frame(&frame, 0, 0).ok(), Some(None));
-        assert_eq!(p.frame(&frame, 0, 0).ok(), Some(Some(32_000_010 + 32_000_000)));
+        assert_eq!(p.frame(&frame, frame.len(), 0).ok(), Some(None));
+        assert_eq!(p.frame(&frame, frame.len(), 0).ok(), Some(None));
+        assert_eq!(p.frame(&frame, frame.len(), 0).ok(), Some(Some(32_000_010 + 32_000_000)));
         // ...until the source jumps (a seek or a discontinuity).
         for t in [900_000_000, 910_000_000] {
-            p.frame(&frame, 0, t).ok();
+            p.frame(&frame, frame.len(), t).ok();
         }
-        assert_eq!(p.frame(&frame, 0, 920_000_000), Ok(Some(900_000_000)));
+        assert_eq!(p.frame(&frame, frame.len(), 920_000_000), Ok(Some(900_000_000)));
         let q = super::QUEUE.lock().unwrap();
         assert_eq!(q.back().map(|c| c.iter().map(|(_, v)| v.len()).sum::<usize>()), Some(3 * (20 + 100)));
     }

@@ -64,6 +64,11 @@ pub(crate) struct PlayUrl {
     /// carries only with `achannels`). Zero means unknown.
     #[serde(default)]
     pub(crate) arate: i64,
+    /// The track's profile as a server names it (`"DTS-HD MA"`, `"DTS:X"`), read as a server's
+    /// track is (`metadata::Stream::is_dts_hd`): it puts a DTS track on the DTS-HD row. Empty
+    /// means none.
+    #[serde(default)]
+    pub(crate) aprofile: String,
     /// Explicit permission for a bounded 3–8 channel pipeline experiment. This
     /// does not affect Auto/Force capabilities and is unavailable without dev triggers.
     #[serde(default)]
