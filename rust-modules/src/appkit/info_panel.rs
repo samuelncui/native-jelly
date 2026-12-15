@@ -268,6 +268,12 @@ impl InfoPanelState {
             crate::route::is_remux(ps),
             &crate::route::stream_vcodec(ps),
         );
+        // …and how its sound goes out: the audio route Settings → Audio output took, with the
+        // channels and rate (`player::audio_output`; none for a track the TV plays as it is).
+        let now_fact = match (now_fact, crate::player::audio_output()) {
+            (Some(fact), Some(out)) => Some(format!("{fact} \u{b7} {}", crate::appkit::track_menu::audio_output_label(out))),
+            (fact, _) => fact,
+        };
         // metadata line (genres · year · duration) + capability badges. Built and FIT here, before the
         // title/synopsis layout below, rather than inside its own draw block further down — see
         // `chips_that_fit`'s doc for issue #26 itself; the reason this part specifically has to happen

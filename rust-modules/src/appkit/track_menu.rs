@@ -1304,20 +1304,11 @@ impl TrackMenuState {
                 names.audio(crate::metadata::audio_ordinal(&d.audio, i)),
                 lang,
             );
-            let mut sub = if name.is_empty() {
+            let sub = if name.is_empty() {
                 audio_descriptor(s)
             } else {
                 name
             };
-            // The playing track says how its sound goes out: the audio route, channels and rate.
-            if i as c_int == self.active_audio() {
-                if let Some(out) = crate::player::audio_output() {
-                    if !sub.is_empty() {
-                        sub.push_str(" \u{b7} ");
-                    }
-                    sub.push_str(&audio_output_label(out));
-                }
-            }
             if !sub.is_empty() {
                 row = row.detail(sub);
             }
@@ -1835,8 +1826,8 @@ pub(crate) fn audio_route_label(route: nj_platform::devcaps::AudioRoute) -> &'st
     }
 }
 
-/// How the playing track's sound goes out, for its row on the player's Audio tab: "LPCM via
-/// GStreamer · 6 ch · 48 kHz" (channels and rate left out while unknown).
+/// How the playing track's sound goes out, for the player's Info card: "LPCM via GStreamer · 6 ch ·
+/// 48 kHz" (channels and rate left out while unknown).
 pub(crate) fn audio_output_label(p: nj_platform::devcaps::Pick) -> String {
     let mut out = audio_route_label(p.route).to_owned();
     if p.channels > 0 {

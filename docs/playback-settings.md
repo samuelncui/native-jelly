@@ -91,7 +91,8 @@ reading counts as no:
 `getARCState` says `eARC`, and the start-up check passed. Descriptor names map to formats in one
 place (`sound_output::sad_names`); a format with no name there counts as not declared. The log line
 `start_bufferfeed: Automatic` names the route, the channels and the rate it chose, and the player's
-Audio tab shows them after the playing track's name (`crate::player::audio_output`).
+Info card shows them after the playback fact ("Direct Play · LPCM via GStreamer · 6 ch · 48 kHz",
+`crate::player::audio_output`).
 **Server transcode**
 refuses the track in the demuxer before any audio is fed (`ff::AUDIO_TO_SERVER`), so the open
 recovery has the server convert it. The rows replaced *DTS to receiver* and *Dolby TrueHD to
