@@ -1,4 +1,5 @@
-//! HBR support on rooted webOS 6 TVs, installed from Settings only when the owner asks for it.
+//! The HBR Plugin on rooted TVs with LG's liblxa, installed from Settings only when the owner asks
+//! for it.
 //!
 //! Native Jelly ships no kernel module. When the owner sets a TrueHD, DTS or DTS-HD row of *Audio output* to System passthrough and then
 //! explicitly chooses *Download and install* under the HBR row (whose description says what that
@@ -48,9 +49,10 @@ pub(crate) enum HbrError {
     Refused(String),
 }
 
-/// May this TV show the HBR row at all? The module is built for webOS 6 (kernel 4.4) only.
+/// May this TV show the HBR Plugin row at all? Where LG's liblxa is: the plugin widens the carrier
+/// liblxa writes. Whether it installs is the module loader's check of the kernel it was built for.
 pub(crate) fn offered() -> bool {
-    super::es_carrier::carrier_firmware()
+    super::es_carrier::liblxa_detected()
 }
 
 /// Download, verify and install. Blocking (a download and a root command): a worker thread's job.

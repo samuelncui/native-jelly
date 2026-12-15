@@ -78,8 +78,8 @@ static FORMAT_SET: AtomicBool = AtomicBool::new(false);
 
 /// The playback being started plays its sound through the bypass: pack for it, and remember libpf's
 /// pipeline count so [`tick`] attaches to this Load's pipeline.
-pub(crate) fn arm(truehd: bool, atmos: bool) {
-    super::es_carrier::set_bypass(truehd);
+pub(crate) fn arm(truehd: bool, atmos: bool, dts_core_rate: Option<u32>) {
+    super::es_carrier::set_bypass(truehd, dts_core_rate);
     PCM.store(false, Ordering::Release);
     FORMAT_SET.store(false, Ordering::Release);
     PIPELINES_BEFORE.store(sink().audio_bypass_pipelines(), Ordering::Release);
@@ -164,13 +164,15 @@ pub(crate) fn push(mt: &MainThread, au: &[u8], pts: i64) -> u8 {
     }
     if !FORMAT_SET.swap(true, Ordering::AcqRel) {
         // SAFETY: main thread, before the first push makes the pipeline.
-        unsafe { sink().audio_bypass_format(mt, false, 192_000, 8) };
+        let (rate, channels) = super::es_carrier::bypass_format();
+        unsafe { sink().audio_bypass_format(mt, false, rate, channels) };
+        log(&format!("bypass: the bitstream on a {channels}-channel {rate} Hz carrier"));
     }
     CHUNK.with_borrow_mut(|chunk| {
         if !super::es_carrier::expand(au, chunk) {
             log(&format!("bypass: an audio AU of {} bytes is no packed chunk; silence sent", au.len()));
             chunk.clear();
-            chunk.resize(super::es_carrier::BYPASS_CHUNK, 0);
+            chunk.resize(super::es_carrier::bypass_chunk(), 0);
         }
         // SAFETY: main thread; `chunk` is readable for the call, which copies it.
         let reply = unsafe { sink().audio_bypass_push(mt, chunk.as_ptr(), chunk.len() as u32, pts) } as u8;
@@ -229,7 +231,7 @@ fn umi_pipeline(pipeline_id: &str) -> String {
 fn connect_calls(stream: &Stream) -> [(&'static str, String); 3] {
     let pipeline = umi_pipeline(&stream.pipeline_id);
     let codec = if stream.truehd { "truehd" } else { "pcm" };
-    let channels = if stream.pcm { crate::ff::audio_convert::PCM_CHANNELS.load(Ordering::Acquire).max(2) } else { 8 };
+    let channels = if stream.pcm { crate::ff::audio_convert::PCM_CHANNELS.load(Ordering::Acquire).max(2) } else { super::es_carrier::bypass_format().1 };
     let immersive = if stream.truehd && stream.atmos { "atmos" } else { "none" };
     [
         ("UMI/register", format!("{{{pipeline}}}")),

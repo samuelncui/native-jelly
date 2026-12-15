@@ -444,7 +444,8 @@ int module_appsrc_push_event(void *source, void *event) {
 #define CHANNELS 8u
 
 /* What the pipeline carries (nj_bypass_format, main thread, before the push that makes it): the
- * IEC 61937 carrier at 8 x 192 kHz in 16 bit, or PCM at its own rate and channels in 32 bit, as
+ * IEC 61937 carrier in 16 bit (8 x 192 kHz, or a DTS core's 2 channels at four times its rate),
+ * or PCM at its own rate and channels in 32 bit, as
  * Kodi's xbmc/xbmc#30556 sends PCM but with `pcm-multi-ch` on the sink rather than its
  * `pcm-bypass`: under WOW Orchestra (the TV's speakers and an LG soundbar together) pcm-bypass
  * reached the soundbar 15-23 dB down with the centre nearly gone, pcm-multi-ch at the level LG's
@@ -463,8 +464,8 @@ static struct {
 void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
     F.pcm = pcm != 0;
     ev_pcm = F.pcm;
-    F.rate = pcm ? rate : RATE;
-    F.channels = pcm ? channels : CHANNELS;
+    F.rate = rate ? rate : RATE;
+    F.channels = channels ? channels : CHANNELS;
 }
 
 static struct {
@@ -716,9 +717,9 @@ static int create_pipeline(void) {
                  "appsrc name=source format=time max-bytes=%u caps=\"audio/x-raw,format=S16LE,acmod=(uint)0,"
                  "es=(boolean)true,codec-str=(string)mat,clock-x4=(boolean)true,data-rate=(int)%u,"
                  "data-channels=(int)%u,data-bps=(int)16,layout=interleaved,rate=%u,channels=%u,"
-                 "channel-mask=(bitmask)0xc3f\" ! audiosink name=sink mixer=true index=%d lipsync=true "
+                 "channel-mask=(bitmask)0x%x\" ! audiosink name=sink mixer=true index=%d lipsync=true "
                  "pcm-multi-ch=true",
-                 LIMIT, RATE, CHANNELS, RATE, CHANNELS, MIXER_PORT);
+                 LIMIT, F.rate, F.channels, F.rate, F.channels, F.channels == 2 ? 0x3u : 0xc3fu, MIXER_PORT);
     void *err = NULL;
     B.pipeline = gst.parse_launch(desc, &err);
     if (!B.pipeline) {

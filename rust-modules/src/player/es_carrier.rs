@@ -36,8 +36,6 @@ const BURST: usize = 8192;
 /// (`vendor/earc_route`), whose hooks widen LG's eARC link to 8 channels while this process holds
 /// its lease.
 const HBR: usize = 4;
-/// One carrier frame (32 ms) at the 8-channel 192 kHz rate: what the audio bypass plays per AU.
-pub(crate) const BYPASS_CHUNK: usize = CHUNK * HBR;
 /// A silent 48 kHz stereo E-AC-3 frame (1536 samples, 96 kb/s), made with
 /// `ffmpeg -f lavfi -i anullsrc=r=48000:cl=stereo -c:a eac3 -b:a 96k -f eac3`; every frame of
 /// that encode is identical, so one frame repeats for the whole title.
@@ -80,29 +78,44 @@ static RETRIED: AtomicU32 = AtomicU32::new(0);
 /// reads back exactly the block it passed. Writes come from one liblxa thread.
 static ORIGINAL: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 static CORE_ONLY: AtomicU32 = AtomicU32::new(0);
+/// Send every DTS frame's core alone (liblxa on a DTS row, Core via liblxa on DTS-HD): the
+/// 2-channel carrier, no HBR Plugin.
+static CORE_ALWAYS: AtomicBool = AtomicBool::new(false);
+/// The bypass carrier's rate and channels: 8 x 192 kHz (HBR layout), or for a DTS row's core
+/// 2 channels at four times the core's rate (176.4 kHz for 44.1, 192 kHz for 48), as FFmpeg's
+/// spdif muxer sends DTS.
+static BYPASS_RATE: AtomicU32 = AtomicU32::new(192_000);
+static BYPASS_CH: AtomicU32 = AtomicU32::new(8);
 
 /// The DD+ route never reached LG's ES renderer in this app run (see [`silent_route`]): the
 /// carrier stays off until the app restarts, and DTS/TrueHD use the PCM core and the AC-3 converter.
 static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
 
-/// The webOS major the ES-renderer write (`ioctl` request `0x40285207`, its 40-byte argument and
-/// the 24576-byte DD+ burst) was measured on: an LG C1, webOS 6. Elsewhere the carrier stays off
-/// and `src/es_swap.c` never reads an argument.
-const MEASURED_MAJOR: u32 = 6;
-
-/// May this playback use the carrier at all? Only on the measured firmware, and not after
-/// [`silent_route`] found LG's DD+ route not in pass-through this app run.
+/// May this playback use the carrier at all? Only where LG's liblxa is ([`liblxa_detected`]), and
+/// not after [`silent_route`] found LG's DD+ route not in pass-through this app run. Each write is
+/// still checked before it is touched ([`write_fits`]).
 pub(crate) fn available() -> bool {
-    firmware_measured(nj_platform::tv::device::info().major) && !UNAVAILABLE.load(Ordering::Acquire)
+    liblxa_detected() && !UNAVAILABLE.load(Ordering::Acquire)
 }
 
-/// Is this the firmware the carrier (and the HBR module, built for its kernel) was measured on?
-pub(crate) fn carrier_firmware() -> bool {
-    firmware_measured(nj_platform::tv::device::info().major)
+/// Is LG's liblxa on this TV: a `liblxa.so*` in `/usr/lib`? Read as a directory listing, never
+/// loaded. It is what writes the DD+ bursts this module swaps; a TV without it has no write to swap.
+pub(crate) fn liblxa_detected() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let found = std::fs::read_dir("/usr/lib")
+            .map(|dir| dir.flatten().any(|e| e.file_name().to_string_lossy().starts_with("liblxa.so")))
+            .unwrap_or(false);
+        crate::player::log(&format!("es_carrier: liblxa {}", if found { "found" } else { "not found" }));
+        found
+    })
 }
 
-fn firmware_measured(major: u32) -> bool {
-    major == MEASURED_MAJOR
+/// Is this ES-renderer write one the carrier knows: the DD+ burst on the 192 kHz stereo carrier
+/// (24576 bytes), or the same at 8 channels (98304)? Any other write is left as it is, so a TV
+/// whose liblxa writes differently plays its own DD+ and the carrier falls back ([`silent_route`]).
+fn write_fits(size: usize) -> bool {
+    size == CHUNK || size == CHUNK * HBR
 }
 
 /// Is the carrier on for the playback being started?
@@ -156,8 +169,16 @@ fn lease_node_matches() -> std::io::Result<()> {
 /// requested, takes the earc_route lease BEFORE the Load (LG configures eARC when it connects);
 /// if the lease cannot be taken, stays on the 192 kHz stereo carrier. Returns whether HBR is on.
 pub(crate) fn set_on(on: bool) -> bool {
+    set_on_with(on, true)
+}
+
+/// [`set_on`], taking the HBR lease only when `hbr` (liblxa + HBR Plugin) and the plugin is there.
+pub(crate) fn set_on_with(on: bool, hbr: bool) -> bool {
     use std::io::Write as _;
     clear();
+    CORE_ALWAYS.store(false, Ordering::Release);
+    BYPASS_RATE.store(192_000, Ordering::Release);
+    BYPASS_CH.store(8, Ordering::Release);
     for c in [&SWAPPED, &MISSED, &OTHER, &CORE_ONLY, &DROPPED, &RETRIED] {
         LAST_FAILED.store(false, Ordering::Relaxed);
         c.store(0, Ordering::Relaxed);
@@ -165,7 +186,7 @@ pub(crate) fn set_on(on: bool) -> bool {
     let mut lease = LEASE.lock().unwrap_or_else(|e| e.into_inner());
     *lease = None;
     let mut wide = false;
-    if on && hbr_available() {
+    if on && hbr && hbr_available() {
         match lease_node_matches().and_then(|()| std::fs::OpenOptions::new().write(true).open("/dev/earc_route")).and_then(|mut f| {
             f.write_all(b"2")?;
             Ok(f)
@@ -186,16 +207,35 @@ pub(crate) fn set_on(on: bool) -> bool {
     wide
 }
 
-/// Pack for the audio bypass ([`super::bypass`]): always the 8-channel 192 kHz carrier (its sink
-/// runs the link at that rate without any lease), TrueHD as MAT when `truehd`, DTS-HD as type IV
-/// otherwise; the ioctl hook stays unarmed, since LG makes no ES write for a title without audio.
-/// [`set_on`]`(false)` ends it.
-pub(crate) fn set_bypass(truehd: bool) {
+/// Send each DTS frame's core alone for this playback (liblxa, Core via liblxa). After [`set_on`].
+pub(crate) fn set_core_only(on: bool) {
+    CORE_ALWAYS.store(on, Ordering::Release);
+}
+
+/// Pack for the audio bypass ([`super::bypass`]): TrueHD as MAT when `truehd`, DTS-HD as type IV
+/// otherwise, on the 8-channel 192 kHz carrier (its sink runs the link at that rate without any
+/// lease); a DTS row's core (`dts_core_rate`, the core's rate in Hz) on a 2-channel carrier at four
+/// times that rate. The ioctl hook stays unarmed, since LG makes no ES write for a title without
+/// audio. [`set_on`]`(false)` ends it.
+pub(crate) fn set_bypass(truehd: bool, dts_core_rate: Option<u32>) {
     set_on(false);
-    WIDE.store(true, Ordering::Release);
+    let two = !truehd && dts_core_rate.is_some();
+    BYPASS_RATE.store(dts_core_rate.map_or(192_000, |r| r * 4), Ordering::Release);
+    BYPASS_CH.store(if two { 2 } else { 8 }, Ordering::Release);
+    WIDE.store(!two, Ordering::Release);
     TRUEHD.store(truehd, Ordering::Release);
     BYPASS.store(true, Ordering::Release);
     ON.store(true, Ordering::Release);
+}
+
+/// The bypass carrier's rate in Hz and channels ([`set_bypass`]).
+pub(crate) fn bypass_format() -> (u32, u32) {
+    (BYPASS_RATE.load(Ordering::Acquire), BYPASS_CH.load(Ordering::Acquire))
+}
+
+/// One bypass carrier chunk's bytes: three DTS frames' or 32 ms of MAT bursts, 16-bit.
+pub(crate) fn bypass_chunk() -> usize {
+    CHUNK * BYPASS_CH.load(Ordering::Acquire) as usize / 2
 }
 
 /// Is the playback being started packing for the audio bypass?
@@ -222,7 +262,7 @@ pub(crate) fn take_chunk() -> Option<Vec<u8>> {
 /// where no burst is. `false` for an AU that is not one (a segment past the chunk or cut short).
 pub(crate) fn expand(au: &[u8], out: &mut Vec<u8>) -> bool {
     out.clear();
-    out.resize(BYPASS_CHUNK, 0);
+    out.resize(bypass_chunk(), 0);
     let mut rest = au;
     while !rest.is_empty() {
         let Some((head, tail)) = rest.split_first_chunk::<8>() else { return false };
@@ -292,7 +332,7 @@ pub extern "C" fn nj_es_swap(w: *mut u32) {
     }
     // SAFETY: the C side passes libkadaptor's 40-byte renderer-write argument, words 0..9.
     let size = unsafe { *w.add(2) } as usize;
-    if size != CHUNK {
+    if !write_fits(size) {
         OTHER.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -387,7 +427,10 @@ fn dtshd_burst(frame: &[u8], core_len: usize, wide: bool) -> Option<Vec<u8>> {
     const START: [u8; 10] = [0x01, 0, 0, 0, 0, 0, 0, 0, 0xfe, 0xfe];
     let period = if wide { BURST * HBR } else { BURST };
     let fits = |n: usize| START.len() + 2 + n <= period - 8;
-    let payload = if fits(frame.len()) {
+    let core_always = CORE_ALWAYS.load(Ordering::Acquire) && core_len > 0 && core_len <= frame.len();
+    let payload = if core_always && fits(core_len) {
+        &frame[..core_len]
+    } else if fits(frame.len()) {
         frame
     } else if core_len > 0 && core_len <= frame.len() && fits(core_len) {
         CORE_ONLY.fetch_add(1, Ordering::Relaxed);
@@ -413,6 +456,16 @@ fn dtshd_burst(frame: &[u8], core_len: usize, wide: bool) -> Option<Vec<u8>> {
 const FRAME_NS: i64 = 32_000_000;
 /// A source timestamp further than this from the contiguous one restarts the carrier timeline.
 const REANCHOR_NS: i64 = 100_000_000;
+
+/// Three DTS frames' time: 32 ms at 48 kHz; on the bypass's 2-channel carrier, at the core's rate
+/// (a quarter of the carrier's: 34.8 ms at 44.1 kHz).
+fn packer_frame_ns() -> i64 {
+    if BYPASS.load(Ordering::Acquire) && BYPASS_CH.load(Ordering::Acquire) == 2 {
+        1_536_000_000_000 / i64::from((BYPASS_RATE.load(Ordering::Acquire) / 4).max(1))
+    } else {
+        FRAME_NS
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Packer {
@@ -444,7 +497,7 @@ impl Packer {
             Some(next) if (self.first_pts - next).abs() <= REANCHOR_NS => next,
             _ => self.first_pts,
         };
-        self.next_pts = Some(pts + FRAME_NS);
+        self.next_pts = Some(pts + packer_frame_ns());
         Ok(Some(pts))
     }
 
@@ -629,10 +682,24 @@ impl Mat {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_carrier_runs_only_on_the_firmware_its_write_was_measured_on() {
-        assert!(super::firmware_measured(6), "LG C1, webOS 6: the measured ES-renderer write");
-        for major in [0, 3, 4, 5, 7, 10, 25] {
-            assert!(!super::firmware_measured(major), "webOS {major}: never arm the ioctl hook");
+    fn a_dts_rows_core_rides_two_channels_at_four_times_its_rate() {
+        let _g = globals();
+        super::set_bypass(false, Some(44_100));
+        assert_eq!((super::bypass_format(), super::bypass_chunk()), ((176_400, 2), super::CHUNK));
+        assert_eq!(super::packer_frame_ns(), 34_829_931, "three 512-sample frames at 44.1 kHz");
+        super::set_bypass(false, Some(48_000));
+        assert_eq!((super::bypass_format(), super::packer_frame_ns()), ((192_000, 2), 32_000_000));
+        super::set_bypass(true, None);
+        assert_eq!(super::bypass_format(), (192_000, 8), "TrueHD stays on the 8-channel carrier");
+        super::set_on(false);
+    }
+
+    #[test]
+    fn only_the_writes_the_carrier_knows_are_touched() {
+        assert!(super::write_fits(super::CHUNK), "the 192 kHz stereo DD+ burst");
+        assert!(super::write_fits(super::CHUNK * super::HBR), "the same at 8 channels");
+        for size in [0, 6144, 12288, super::CHUNK - 4, super::CHUNK * 2] {
+            assert!(!super::write_fits(size), "{size}: left as it is");
         }
     }
 
@@ -706,7 +773,8 @@ mod tests {
     #[test]
     fn the_bypass_takes_each_packed_chunk_whole_at_the_hbr_carrier() {
         let _g = globals();
-        super::set_bypass(false);
+        super::set_bypass(false, None);
+        assert_eq!(super::bypass_format(), (192_000, 8));
         assert!(super::bypass() && super::on() && !super::truehd_on());
         assert_eq!(super::nj_es_armed.load(std::sync::atomic::Ordering::Acquire), 0, "LG makes no ES write to swap");
         let mut p = super::Packer::default();
@@ -720,7 +788,7 @@ mod tests {
         assert!(super::take_chunk().is_none(), "one chunk per carrier frame");
         let mut out = Vec::new();
         assert!(super::expand(&au, &mut out));
-        assert_eq!(out.len(), super::BYPASS_CHUNK);
+        assert_eq!(out.len(), super::CHUNK * super::HBR, "the 8-channel 192 kHz carrier");
         let period = super::BURST * super::HBR;
         for i in 0..3 {
             let b = &out[i * period..(i + 1) * period];

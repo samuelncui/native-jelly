@@ -1871,15 +1871,30 @@ fn start_bufferfeed_inner(
                 (true, false) => nj_platform::devcaps::system_dts_rate(iec_track_rate(ps)),
             };
             let carrier = dts_iec && dts_lxa && crate::player::es_carrier::available();
-            let hbr = if truehd { true } else { crate::player::es_carrier::set_on(carrier) };
+            // liblxa + HBR Plugin sends the whole DTS-HD frame on the 8-channel carrier; liblxa (and
+            // Core via liblxa) the core alone on the 2-channel one, with no lease.
+            let hbr = if truehd {
+                true
+            } else {
+                let hbr = crate::player::es_carrier::set_on_with(carrier, route == Some(AudioRoute::LiblxaHbr));
+                crate::player::es_carrier::set_core_only(carrier && route == Some(AudioRoute::Liblxa));
+                hbr
+            };
             if carrier {
-                log(&format!("start_bufferfeed: DTS-HD over the DD+ pass-through carrier ({})", if hbr { "HBR" } else { "192 kHz" }));
+                log(&format!("start_bufferfeed: DTS over the DD+ pass-through carrier ({})",
+                    if hbr { "HBR, the whole frame" } else if route == Some(AudioRoute::Liblxa) { "192 kHz, the core" } else { "192 kHz" }));
             }
             let bypass = thd_bypass || dts_bypass || pcm_bypass;
             if pcm_bypass {
                 crate::player::bypass::arm_pcm(if is_truehd { "TrueHD (decoded)" } else if dts_decode { "DTS (decoded)" } else { "PCM" });
             } else if bypass {
-                crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps));
+                // A DTS row's core goes on a 2-channel carrier at four times its rate; DTS-HD and
+                // TrueHD on the 8-channel 192 kHz one.
+                let dts_core_rate = (dts_bypass && row == Some(AudioRow::Dts)).then(|| match iec_track_rate(ps) {
+                    rate @ (32_000 | 44_100 | 48_000) => rate,
+                    _ => 48_000,
+                });
+                crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps), dts_core_rate);
             }
             let tv_pcm = converted && tv_pcm;
             let eac3 = converted && eac3;
