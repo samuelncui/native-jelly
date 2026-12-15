@@ -34,7 +34,7 @@ pub(crate) struct Channel {
     pub item: BaseItemDto,
     /// As the tuner numbers it (`"7"`, `"7.1"`), else as [`super::convert::lineup_numbers`] does.
     pub number: String,
-    /// Marked a favourite by the signed-in user ([`set_favourite`]).
+    /// Marked a favourite by the signed-in user ([`super::favourites::set`]).
     pub favourite: bool,
     /// In start order and never overlapping, from the one on air when the guide was read (if
     /// any); none has ended by then.
@@ -136,15 +136,6 @@ fn assemble(channels: Vec<BaseItemDto>, upcoming: &[BaseItemDto], now_s: i64) ->
         let favourite = item.user_data.as_ref().is_some_and(|data| data.is_favorite);
         Channel { number, favourite, item, programmes }
     }).collect()
-}
-
-/// Mark channel `id` a favourite of `sid`'s signed-in user (`on`), or unmark it:
-/// `POST`/`DELETE /UserFavoriteItems/{id}`, the server's own favourites, which every client shares.
-pub(crate) fn set_favourite(sid: ServerId, id: &str, on: bool) -> Result<(), Error> {
-    let session = SignedIn::capture(sid)?;
-    let path = Q::new(format!("/UserFavoriteItems/{}", super::ids::normalize(id))).s("userId", &session.user).build();
-    session.send(if on { Method::Post } else { Method::Delete }, &path, None)?;
-    Ok(())
 }
 
 /// Unix seconds as the UTC timestamp the server's date filters read.

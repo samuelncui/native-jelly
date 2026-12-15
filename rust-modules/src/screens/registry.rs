@@ -53,12 +53,12 @@ pub(crate) enum AppFx {
         sid: crate::catalog::ServerId,
         reply: std::sync::mpsc::Sender<Result<crate::jf::livetv::Guide, crate::jf::livetv::Error>>,
     },
-    /// Mark Live TV channel `channel` (its item id) a favourite of `sid`'s user (`on`), or unmark
-    /// it ([`crate::jf::livetv::set_favourite`]) off the loop; the reply echoes both and whether
-    /// the server took it.
-    LiveFavourite {
+    /// Mark item `id` (a row key or an item id) a favourite of `sid`'s user (`on`), or unmark it
+    /// ([`crate::jf::favourites::set`]) off the loop; the reply echoes both and whether the server
+    /// took it. The Live TV channels mark through it.
+    Favourite {
         sid: crate::catalog::ServerId,
-        channel: String,
+        id: String,
         on: bool,
         reply: std::sync::mpsc::Sender<(String, bool, bool)>,
     },
