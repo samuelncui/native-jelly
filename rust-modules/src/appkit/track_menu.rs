@@ -1827,7 +1827,7 @@ pub(crate) fn audio_route_label(route: nj_platform::devcaps::AudioRoute) -> &'st
     }
 }
 
-/// How the playing track's sound goes out, for the player's Info card: "LPCM via GStreamer · 6 ch ·
+/// How the playing track's sound goes out, for the player's Info card: "GStreamer · 6 ch ·
 /// 48 kHz" (channels and rate left out while unknown).
 pub(crate) fn audio_output_label(p: nj_platform::devcaps::Pick) -> String {
     let mut out = audio_route_label(p.route).to_owned();

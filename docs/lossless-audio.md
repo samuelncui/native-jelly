@@ -18,12 +18,12 @@ or soundbar, Native Jelly can send these soundtracks to it unchanged, and the re
 while the sound goes to a receiver: the output is checked again at the start of every playback, as
 on the TV's own speakers these bitstreams would be loud noise.
 
-**GStreamer passthrough** (and **LPCM via GStreamer** for LPCM) plays the soundtrack unchanged
+**GStreamer passthrough** (and **GStreamer** for LPCM) plays the soundtrack unchanged
 through the TV's own audio output, in a pipeline of the app's own, with no root and no HBR ("The
 audio bypass" in `docs/playback-settings.md`). It needs an eARC receiver and was tested on webOS 26
 (an LG G6). When chosen, nothing is checked: on a TV or receiver that cannot take it there is no
 sound, and setting the row back to Automatic restores it. With WOW Orchestra the TV mixes
-everything itself: GStreamer passthrough has no sound, and LPCM via GStreamer becomes the TV's mix.
+everything itself: GStreamer passthrough has no sound, and LPCM sent by GStreamer becomes the TV's mix.
 
 **Convert to AC-3** decodes the track in the app and encodes Dolby Digital 5.1 (640 kb/s), which
 every TV plays and passes to a receiver. **Server transcode** has the Jellyfin server convert it.

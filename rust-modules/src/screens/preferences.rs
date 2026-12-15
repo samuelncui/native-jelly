@@ -500,6 +500,26 @@ fn stored_unavailable(value: &Value) -> Option<&'static str> {
     })
 }
 
+/// The one line under an option saying what it does (an audio route, the Dolby row's note); `None`
+/// for an option that has none. A greyed-out option shows its reason there instead.
+fn option_detail(value: &Value) -> Option<&'static str> {
+    use nj_platform::i18n::msg;
+    Some(match value {
+        Value::AudioRoute(_, route) => match route {
+            AudioRoute::Auto => msg::settings_playback_detail_auto(),
+            AudioRoute::GstPassthrough => msg::settings_playback_detail_gst_passthrough(),
+            AudioRoute::GstLpcm => msg::settings_playback_detail_gst_lpcm(),
+            AudioRoute::SystemPassthrough => msg::settings_playback_detail_system_passthrough(),
+            AudioRoute::TvPcm => msg::settings_playback_detail_tv_pcm(),
+            AudioRoute::DecodeOnTv => msg::settings_playback_detail_decode_on_tv(),
+            AudioRoute::ConvertAc3 => msg::settings_playback_detail_convert(),
+            AudioRoute::ServerTranscode => msg::settings_playback_detail_server_transcode(),
+        },
+        Value::DolbyNote => msg::settings_playback_detail_tv(),
+        _ => return None,
+    })
+}
+
 fn unavailable_label(why: nj_platform::devcaps::Unavailable) -> &'static str {
     use nj_platform::devcaps::Unavailable;
     use nj_platform::i18n::msg;

@@ -4,7 +4,7 @@
     "description": "Settings → Audio output row title: Dolby Digital / Digital Plus."
   },
   "settings.playback.audio_dolby.copy": {
-    "value": "The TV plays Dolby Digital and Dolby Digital Plus (with Atmos) itself. Whether they reach a receiver unchanged or as PCM follows the TV's own Digital Sound Output setting (Auto, PCM or Pass Through).",
+    "value": "The TV plays these itself; whether a receiver gets them unchanged follows the TV's Digital Sound Output.",
     "description": "Explanation of the Dolby Digital / Digital Plus audio output row and its choices."
   },
   "settings.playback.audio_truehd": {
@@ -12,7 +12,7 @@
     "description": "Settings → Audio output row title: Dolby TrueHD."
   },
   "settings.playback.audio_truehd.copy": {
-    "value": "Automatic picks GStreamer passthrough when an eARC receiver takes TrueHD at 48, 96 or 192 kHz and Digital Sound Output is Pass Through, else Convert to AC-3. GStreamer passthrough: the app sends TrueHD and Atmos unchanged; it needs an eARC receiver, and without eARC or with WOW Orchestra there is no sound. Convert to AC-3: 5.1 at 640 kb/s, without Atmos. Server transcode: the server converts it.",
+    "value": "How Dolby TrueHD tracks (with Atmos) go out. Automatic sends them unchanged when the receiver takes them, else decodes or converts.",
     "description": "Explanation of the Dolby TrueHD audio output row and its choices."
   },
   "settings.playback.audio_dts": {
@@ -20,7 +20,7 @@
     "description": "Settings → Audio output row title: DTS."
   },
   "settings.playback.audio_dts.copy": {
-    "value": "Automatic picks GStreamer passthrough for an eARC receiver that takes DTS at 48, 96 or 192 kHz, else, on TVs without the GStreamer routes, System passthrough for an HDMI receiver that takes it, else the TV's decoder if it has one, else the server. GStreamer passthrough needs an eARC receiver. System passthrough sends the 5.1 core through the TV's output, optical too. Decode on TV: no sound on TVs without a DTS decoder.",
+    "value": "How DTS tracks go out. Automatic sends them unchanged when the receiver takes them, else decodes or converts.",
     "description": "Explanation of the DTS audio output row and its choices."
   },
   "settings.playback.audio_dtshd": {
@@ -28,7 +28,7 @@
     "description": "Settings → Audio output row title: DTS-HD."
   },
   "settings.playback.audio_dtshd.copy": {
-    "value": "DTS-HD MA, DTS-HD HRA and DTS:X. GStreamer passthrough sends them unchanged at full rate and needs an eARC receiver. System passthrough and Decode on TV keep only the 5.1 core (on webOS 6 System passthrough can send full rate). Automatic picks as for DTS. DTS:X objects pass only unchanged.",
+    "value": "How DTS-HD tracks (MA, HRA, DTS:X) go out. Automatic sends them unchanged when the receiver takes them, else decodes or converts.",
     "description": "Explanation of the DTS-HD audio output row and its choices."
   },
   "settings.playback.audio_lpcm": {
@@ -36,7 +36,7 @@
     "description": "Settings → Audio output row title: LPCM."
   },
   "settings.playback.audio_lpcm.copy": {
-    "value": "Automatic picks LPCM via GStreamer when the TV mixes the sound or the receiver takes the track's channels, else Convert to AC-3. LPCM via GStreamer sends 2, 6 or 8 channels; past stereo a receiver needs eARC and gets a rate from eARC multichannel rates. With WOW Orchestra it becomes the TV's mix. PCM handed to the TV: the TV's own input, the track's channels on its speakers, stereo elsewhere, at up to 48 kHz. Convert to AC-3: 5.1 at 640 kb/s; above 48 kHz resampled to 48.",
+    "value": "How LPCM tracks go out. Automatic picks the way that keeps the channels without loss.",
     "description": "Explanation of the LPCM audio output row and its choices."
   },
   "settings.playback.earc_rates": {
@@ -44,7 +44,7 @@
     "description": "Settings → Audio output row title: the sample rates audio with more than two channels is sent at over eARC (a multi-select)."
   },
   "settings.playback.earc_rates.copy": {
-    "value": "Audio with more than two channels goes over eARC at a ticked rate; any other rate is converted to the next ticked rate up. If such audio is silent at some rate, untick it. Tick them all if your TV does not have this problem. Stereo, the TV's speakers and WOW Orchestra are not affected. OK ticks a rate; Back saves.",
+    "value": "Which sample rates audio with more than two channels uses over eARC. Untick a rate that is silent; tick all if your TV has no such problem.",
     "description": "Explanation of the eARC multichannel sample rates multi-select."
   },
   "settings.playback.earc_rates.none": {
@@ -67,11 +67,11 @@
     "description": "Audio output choice: gst passthrough."
   },
   "settings.playback.route_gst_lpcm": {
-    "value": "LPCM via GStreamer",
+    "value": "GStreamer",
     "description": "Audio output choice: gst lpcm."
   },
   "settings.playback.route_tv_pcm": {
-    "value": "PCM handed to the TV",
+    "value": "System",
     "description": "Audio output choice: the app decodes the track and hands PCM to the TV's own audio input (with the track's channels on the TV speakers, as stereo elsewhere)."
   },
   "settings.playback.route_system_passthrough": {
@@ -79,7 +79,7 @@
     "description": "Audio output choice: system passthrough."
   },
   "settings.playback.route_decode_on_tv": {
-    "value": "Decode on TV",
+    "value": "System decode",
     "description": "Audio output choice: decode on tv."
   },
   "settings.playback.route_convert_ac3": {
@@ -93,6 +93,50 @@
   "settings.playback.route_tv": {
     "value": "Handled by the TV",
     "description": "Audio output choice: tv."
+  },
+  "settings.playback.detail_auto": {
+    "value": "Picks by this TV and receiver",
+    "description": "One-line detail under the audio output choice: Automatic."
+  },
+  "settings.playback.detail_gst_passthrough": {
+    "value": "Unchanged to an eARC receiver; lossless, keeps Atmos/DTS:X",
+    "description": "One-line detail under the audio output choice: GStreamer passthrough."
+  },
+  "settings.playback.detail_gst_lpcm": {
+    "value": "Sent unchanged; lossless",
+    "description": "One-line detail under the audio output choice: GStreamer on the LPCM row."
+  },
+  "settings.playback.detail_system_passthrough": {
+    "value": "Through the TV's output (DTS: 5.1 core only)",
+    "description": "One-line detail under the audio output choice: System passthrough."
+  },
+  "settings.playback.detail_tv_pcm": {
+    "value": "The TV's player: up to 48 kHz, stereo except on its speakers",
+    "description": "One-line detail under the audio output choice: System (the app's PCM to the TV's player)."
+  },
+  "settings.playback.detail_decode_on_tv": {
+    "value": "The TV decodes it",
+    "description": "One-line detail under the audio output choice: System decode."
+  },
+  "settings.playback.detail_convert": {
+    "value": "Encoded as 5.1; lossy",
+    "description": "One-line detail under the audio output choice: Convert to AC-3 / E-AC-3."
+  },
+  "settings.playback.detail_server_transcode": {
+    "value": "Converted by the Jellyfin server",
+    "description": "One-line detail under the audio output choice: Server transcode."
+  },
+  "settings.playback.detail_tv": {
+    "value": "Passed to the TV unchanged",
+    "description": "One-line detail under the audio output choice: Handled by the TV (Dolby row)."
+  },
+  "settings.playback.detail_rate_on": {
+    "value": "Sent at this rate; OK unticks",
+    "description": "One-line detail under the audio output choice: a ticked eARC rate row."
+  },
+  "settings.playback.detail_rate_off": {
+    "value": "Raised to the next ticked rate; OK ticks",
+    "description": "One-line detail under the audio output choice: an unticked eARC rate row."
   },
   "settings.playback.unavailable_webos6": {
     "value": "Needs webOS 6",

@@ -297,12 +297,12 @@ fn a_greyed_out_option_says_why_and_cannot_be_picked() {
     let unavailable = |v: &Value| (*v == grey).then_some("no");
     let mut table: FormTable<OptionId, PickAction, SettingsPage> = FormTable::new(BAND);
     let checked = |v: &Value| *v == Value::AudioRoute(AudioRow::Truehd, AudioRoute::Auto);
-    table.set(option_form(options, &checked, false, false, &unavailable), None);
+    table.set(option_form(options, &checked, false, false, &unavailable, &option_detail), None);
     let at = table.index_of(&OptionId::Choice(grey.clone())).expect("a greyed-out option is still listed");
     assert!(table.activate(at).is_none(), "OK on it picks nothing");
     let row = &table.table.sections[0].rows[at];
     assert!(row.dim, "drawn greyed out");
-    assert_eq!(row.detail, "no", "its reason under it");
+    assert_eq!(row.detail, "no", "its reason under it, in place of what it does");
     let auto = table.index_of(&OptionId::Choice(Value::AudioRoute(AudioRow::Truehd, AudioRoute::Auto))).unwrap();
     assert!(table.activate(auto).is_some(), "the others still pick");
 }
@@ -315,9 +315,18 @@ fn the_earc_rates_picker_lists_every_rate_and_ticks_the_set() {
     let ticked = nj_platform::devcaps::rate_bits(&[48_000, 192_000]);
     let checked = |v: &Value| matches!(v, Value::EarcRate(r) if nj_platform::devcaps::rate_bits(&[*r]) & ticked != 0);
     let mut table: FormTable<OptionId, PickAction, SettingsPage> = FormTable::new(BAND);
-    table.set(option_form(options, &checked, false, false, &|_: &Value| None), None);
+    table.set(option_form(options, &checked, false, false, &|_: &Value| None, &|_: &Value| None), None);
     let ticks: Vec<bool> = table.table.sections[0].rows.iter().map(|r| r.checked).collect();
     assert_eq!(ticks, vec![false, false, true, false, false, false, true]);
     assert_eq!(crate::appkit::track_menu::khz_label(&[48_000, 96_000, 192_000]), "48, 96, 192 kHz");
     assert_eq!(crate::appkit::track_menu::khz_label(&[44_100]), "44.1 kHz");
+}
+
+#[test]
+fn every_audio_option_says_what_it_does_under_it() {
+    for field in [PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm] {
+        for (label, value) in field_options(field, Quality::Original, DirectPlayMode::Auto, None) {
+            assert!(option_detail(&value).is_some_and(|d| !d.is_empty()), "{field:?} {label}");
+        }
+    }
 }

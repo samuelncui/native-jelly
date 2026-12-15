@@ -122,9 +122,13 @@ fn every_audio_choice_and_greyed_out_reason_fits_in_every_language() {
     let mut out = Vec::new();
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
-        for field in [PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm] {
+        for field in [PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm] {
             let mut section = Section::new("");
-            for (label, _) in field_options(field, Quality::Original, DirectPlayMode::Auto, None) {
+            for (label, value) in field_options(field, Quality::Original, DirectPlayMode::Auto, None) {
+                // What it does, under it.
+                if let Some(detail) = option_detail(&value) {
+                    section = section.row(Row::new(&label).detail(detail).checked(true));
+                }
                 for why in [Unavailable::NeedsWebos6, Unavailable::NoDtsDecoder, Unavailable::NoGstreamer, Unavailable::MixesPcmInput] {
                     section = section.row(Row::new(&label).detail(unavailable_label(why)).dim(true));
                 }
@@ -134,6 +138,12 @@ fn every_audio_choice_and_greyed_out_reason_fits_in_every_language() {
             }
             out.extend(table_of(section).app_fit_failures(frame_w(), &format!("{} {field:?} picker", language.tag())));
         }
+        let mut section = Section::new("");
+        for (label, _) in field_options(PickerKind::EarcRates, Quality::Original, DirectPlayMode::Auto, None) {
+            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_playback_detail_rate_on()).checked(true));
+            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_playback_detail_rate_off()));
+        }
+        out.extend(table_of(section).app_fit_failures(frame_w(), &format!("{} EarcRates picker", language.tag())));
     }
     crate::ui::table::assert_no_fit_failures(&out);
 }
