@@ -125,7 +125,7 @@ fn every_audio_choice_and_greyed_out_reason_fits_in_every_language() {
         for field in [PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm] {
             let mut section = Section::new("");
             for (label, _) in field_options(field, Quality::Original, DirectPlayMode::Auto, None) {
-                for why in [Unavailable::NeedsWebos6, Unavailable::NoDtsDecoder, Unavailable::NoGstreamer] {
+                for why in [Unavailable::NeedsWebos6, Unavailable::NoDtsDecoder, Unavailable::NoGstreamer, Unavailable::MixesPcmInput] {
                     section = section.row(Row::new(&label).detail(unavailable_label(why)).dim(true));
                 }
             }

@@ -485,6 +485,7 @@ fn unavailable_label(why: nj_platform::devcaps::Unavailable) -> &'static str {
         Unavailable::NeedsWebos6 => msg::settings_playback_unavailable_webos6(),
         Unavailable::NoDtsDecoder => msg::settings_playback_unavailable_dts_decoder(),
         Unavailable::NoGstreamer => msg::settings_playback_unavailable_gstreamer(),
+        Unavailable::MixesPcmInput => msg::settings_playback_unavailable_mixes_pcm(),
     }
 }
 

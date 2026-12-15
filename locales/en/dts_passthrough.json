@@ -12,7 +12,7 @@
     "description": "Settings → Audio output row title: Dolby TrueHD."
   },
   "settings.playback.audio_truehd.copy": {
-    "value": "Automatic picks GStreamer passthrough when an eARC receiver takes TrueHD at 48 or 96 kHz and Digital Sound Output is Pass Through, else Convert to AC-3. GStreamer passthrough: the app sends TrueHD and Atmos unchanged; it needs an eARC receiver, and without eARC or with WOW Orchestra there is no sound. Convert to AC-3: 5.1 at 640 kb/s, without Atmos. Server transcode: the server converts it.",
+    "value": "Automatic picks GStreamer passthrough when an eARC receiver takes TrueHD at 48, 96 or 192 kHz and Digital Sound Output is Pass Through, else Convert to AC-3. GStreamer passthrough: the app sends TrueHD and Atmos unchanged; it needs an eARC receiver, and without eARC or with WOW Orchestra there is no sound. Convert to AC-3: 5.1 at 640 kb/s, without Atmos. Server transcode: the server converts it.",
     "description": "Explanation of the Dolby TrueHD audio output row and its choices."
   },
   "settings.playback.audio_dts": {
@@ -20,7 +20,7 @@
     "description": "Settings → Audio output row title: DTS."
   },
   "settings.playback.audio_dts.copy": {
-    "value": "Automatic picks GStreamer passthrough for an eARC receiver that takes DTS at 48 or 96 kHz, else, on TVs without the GStreamer routes, System passthrough for an HDMI receiver that takes it, else the TV's decoder if it has one, else the server. GStreamer passthrough needs an eARC receiver. System passthrough sends the 5.1 core through the TV's output, optical too. Decode on TV: no sound on TVs without a DTS decoder.",
+    "value": "Automatic picks GStreamer passthrough for an eARC receiver that takes DTS at 48, 96 or 192 kHz, else, on TVs without the GStreamer routes, System passthrough for an HDMI receiver that takes it, else the TV's decoder if it has one, else the server. GStreamer passthrough needs an eARC receiver. System passthrough sends the 5.1 core through the TV's output, optical too. Decode on TV: no sound on TVs without a DTS decoder.",
     "description": "Explanation of the DTS audio output row and its choices."
   },
   "settings.playback.audio_dtshd": {
@@ -82,6 +82,10 @@
   "settings.playback.unavailable_gstreamer": {
     "value": "Not supported by this TV's GStreamer audio output",
     "description": "Why an audio output choice is greyed out: the App's start-up check found the TV's GStreamer audio output missing something the GStreamer routes need."
+  },
+  "settings.playback.unavailable_mixes_pcm": {
+    "value": "Plays noise on this TV; use GStreamer passthrough",
+    "description": "Why DTS System passthrough is greyed out: on a TV with the GStreamer routes the TV mixes the PCM input the system route uses, so the receiver plays noise."
   },
   "settings.playback.hbr_support": {
     "value": "Atmos, TrueHD and DTS:X (root)",

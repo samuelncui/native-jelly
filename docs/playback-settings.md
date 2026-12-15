@@ -46,14 +46,18 @@ the routes they offer:
 | LPCM | Automatic, LPCM via GStreamer, Convert to AC-3, Server transcode |
 
 A choice this set can never take stays listed, greyed out with its reason under it, and OK does
-nothing on it (`devcaps::unavailable`): TrueHD's System passthrough off webOS 6; Decode on TV when
+nothing on it (`devcaps::unavailable`): TrueHD's System passthrough off webOS 6; DTS and DTS-HD's
+System passthrough on a set with the GStreamer routes (an LG G6 on webOS 26 mixes the PCM input it
+rides: loud noise at 48 kHz, silence at 44.1 kHz); Decode on TV when
 GStreamer's registry holds no DTS decoder (`dts_audiodec`, `omxdtsdec` or `avdec_dca` ranked above
 zero); both GStreamer routes when the App's start-up check (`devcaps::readiness`, on a thread of
 its own after `ff::boot`) finds one of their needs missing: GStreamer itself, the `audiosink`
 class's `pcm-bypass` and `pcm-multi-ch` properties (read from the class, no element made), the
 LG event functions in libaabase and libaudcommon and libpf's import of `gst_pipeline_new` (read
 from the ELF files, never loaded), and a writable `/dev/lg/audio_uimc`. What another setting
-fixes (no receiver, no eARC, WOW Orchestra) never greys a choice out.
+fixes (no receiver, no eARC, WOW Orchestra) never greys a choice out. A stored choice that is greyed
+out stays checked and plays as Automatic (`devcaps::playable_route`): the old DTS "on", migrated to
+System passthrough, does so on a set with the GStreamer routes.
 
 A chosen route is followed as chosen. **Automatic** (`devcaps::resolve_auto`, at each playback's
 start) lists the routes that can carry the track now (`devcaps::candidates`), in one fixed order for
@@ -65,11 +69,10 @@ reading counts as no:
 
 | In order | Can carry the track when | Channels |
 |---|---|---|
-| GStreamer passthrough (TrueHD, DTS, DTS-HD) | an eARC receiver¹ on Pass Through declares the format at the track's rate, and the rate is 48 or 96 kHz (`PASSTHROUGH_RATES`, the rates the packing is verified at) | the track's |
-| System passthrough (TrueHD, DTS) | only where the GStreamer routes are not (the start-up check failed): an LG G6 on webOS 26 mixes the PCM input this route rides, so a receiver gets full-scale noise. TrueHD: webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `MAT2PCM` or `TrueHD` declared. DTS: an `external_arc` output on Pass Through, `DTS` declared at the track's rate, and that rate 32, 44.1 or 48 kHz (`SYSTEM_DTS_RATES`: the bursts ride LG's stereo PCM input at the core's own rate, declared as `pcmInfo.sampleRate`) | the track's |
-| Decode on TV (DTS, DTS-HD) | unless the registry, read, holds no DTS decoder | the track's |
+| GStreamer passthrough (TrueHD, DTS, DTS-HD) | an eARC receiver¹ on Pass Through declares the format at the track's rate, and the rate is 48, 96 or 192 kHz (`PASSTHROUGH_RATES`: the 48 kHz family, which the 8-channel 192 kHz carrier holds) | the track's |
+| System passthrough (TrueHD, DTS) | only where the GStreamer routes are not (the start-up check failed): an LG G6 on webOS 26 mixes the PCM input this route rides, so a receiver gets full-scale noise. TrueHD: webOS 6 with the DD+ carrier and HBR, an `external_arc` output on Pass Through, `MAT2PCM` or `TrueHD` declared. DTS and DTS-HD (the core): an `external_arc` output on Pass Through, `DTS` declared at the track's rate, and that rate 32, 44.1 or 48 kHz (`SYSTEM_DTS_RATES`: the bursts ride LG's stereo PCM input at the core's own rate, declared as `pcmInfo.sampleRate`) | TrueHD: the track's; DTS: the core's, at most 6 |
+| Decode on TV (DTS, DTS-HD) | unless the registry, read, holds no DTS decoder | the core's, at most 6 (the App feeds only the core) |
 | LPCM via GStreamer (LPCM; 2, 6 or 8 channels) | the start-up check passed, and either the set mixes it (`tv_speaker*`, WOW Orchestra included), at any rate, or an `external_arc` output whose PCM descriptors take the track's channels at its rate, past stereo only at 48, 96 or 192 kHz (`EARC_MULTICHANNEL_RATES`: an LG G6 plays multichannel PCM at 32 kHz and the 44.1 kHz family silent over eARC). A receiver with no PCM descriptor takes stereo at 32, 44.1 and 48 kHz | the track's |
-| System passthrough (DTS-HD: the core) | as for DTS | at most 6 |
 | Convert to AC-3 (TrueHD, LPCM) | the rate is 32, 44.1 or 48 kHz, or unknown | at most 6 |
 | Server transcode | always; it counts no channels, so it is taken only when nothing before it can | — |
 

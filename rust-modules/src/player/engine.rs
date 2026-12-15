@@ -1780,7 +1780,7 @@ fn start_bufferfeed_inner(
                 chosen => chosen,
             });
             if let (Some(r), Some(chosen)) = (row, route) {
-                log(&format!("start_bufferfeed: audio route {r:?} = {chosen:?} (set to {:?})", caps.audio_routes[r.index()]));
+                log(&format!("start_bufferfeed: audio route {r:?} = {chosen:?} (set to {:?})", nj_platform::devcaps::audio_route(r)));
             }
             let to_server = route == Some(AudioRoute::ServerTranscode);
             crate::ff::AUDIO_TO_SERVER.store(to_server, Ordering::Release);
