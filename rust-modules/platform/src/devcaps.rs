@@ -271,8 +271,9 @@ pub fn candidates(row: AudioRow, f: &AutoFacts) -> Vec<(AudioRoute, u32)> {
     // The system route: TrueHD on webOS 6's DD+ carrier, a DTS track as IEC 61937 bursts to an
     // HDMI receiver that declares DTS at the track's rate, one the carrier can be declared at
     // (optical states no formats, so Automatic never picks it there; the owner can). For DTS-HD
-    // only the core goes, so it ranks with the lossy cores.
-    let system = match row {
+    // only the core goes, so it ranks with the lossy cores. Only where the GStreamer routes are
+    // not: an LG G6 (webOS 26) mixes that PCM input, and the bursts come out as full-scale noise.
+    let system = !f.ready.gst_routes() && match row {
         AudioRow::Truehd => f.truehd_system && hdmi_receiver && declared(names),
         AudioRow::Dts | AudioRow::Dtshd => {
             hdmi_receiver && SYSTEM_DTS_RATES.contains(&rate) && f.link.declares(sound_output::sad_names("dts"), 0, rate)
@@ -1282,14 +1283,18 @@ mod tests {
             ("TrueHD, speakers",                t, spk, &earc, ready, 8, 48_000, (ConvertAc3, 6)),
             ("TrueHD, check failed",            t, bar, &earc, failed, 8, 48_000, (ConvertAc3, 6)),
             ("DTS 48 kHz, eARC",                d, bar, &earc, ready, 6, 48_000, (GstPassthrough, 6)),
-            ("DTS 44.1 kHz, eARC: the system route", d, bar, &earc, ready, 6, 44_100, (SystemPassthrough, 6)),
-            ("DTS 32 kHz, eARC: not declared",  d, bar, &earc, ready, 6, 32_000, (ServerTranscode, 0)),
+            ("DTS 44.1 kHz, eARC: no system route beside GStreamer", d, bar, &earc, ready, 6, 44_100, (ServerTranscode, 0)),
+            ("DTS 44.1 kHz, check failed",      d, bar, &earc, failed, 6, 44_100, (SystemPassthrough, 6)),
+            ("DTS 32 kHz, eARC",                d, bar, &earc, ready, 6, 32_000, (ServerTranscode, 0)),
+            ("DTS 32 kHz, check failed: not declared", d, bar, &earc, failed, 6, 32_000, (ServerTranscode, 0)),
             ("DTS 96 kHz, eARC: no system rate", d, bar, &earc, failed, 6, 96_000, (ServerTranscode, 0)),
             ("DTS, check failed",               d, bar, &earc, failed, 6, 48_000, (SystemPassthrough, 6)),
             ("DTS, digital output Auto",        d, bar, &digital_auto, ready, 6, 48_000, (ServerTranscode, 0)),
             ("DTS, speakers, no decoder",       d, spk, &earc, ready, 6, 48_000, (ServerTranscode, 0)),
             ("DTS-HD 48 kHz, eARC",             h, bar, &earc, ready, 8, 48_000, (GstPassthrough, 8)),
-            ("DTS-HD 44.1 kHz, eARC: the core", h, bar, &earc, ready, 8, 44_100, (SystemPassthrough, 6)),
+            ("DTS-HD 44.1 kHz, eARC",           h, bar, &earc, ready, 8, 44_100, (ServerTranscode, 0)),
+            ("DTS-HD 48 kHz, check failed: the core", h, bar, &earc, failed, 8, 48_000, (SystemPassthrough, 6)),
+            ("DTS 48 kHz, check failed, digital output Auto", d, bar, &digital_auto, failed, 6, 48_000, (ServerTranscode, 0)),
             ("DTS-HD, plain ARC names no DTS",  h, bar, &arc, ready, 8, 48_000, (ServerTranscode, 0)),
             ("LPCM 5.1 48 kHz, eARC",           l, bar, &earc, ready, 6, 48_000, (GstLpcm, 6)),
             ("LPCM 7.1 96 kHz, eARC",           l, bar, &earc, ready, 8, 96_000, (GstLpcm, 8)),

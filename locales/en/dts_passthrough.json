@@ -20,7 +20,7 @@
     "description": "Settings → Audio output row title: DTS."
   },
   "settings.playback.audio_dts.copy": {
-    "value": "Automatic picks GStreamer passthrough for an eARC receiver that takes DTS at 48 or 96 kHz, else System passthrough for an HDMI receiver that takes it, else the TV's decoder if it has one, else the server. GStreamer passthrough needs an eARC receiver. System passthrough sends the 5.1 core through the TV's output, optical too. Decode on TV: no sound on TVs without a DTS decoder.",
+    "value": "Automatic picks GStreamer passthrough for an eARC receiver that takes DTS at 48 or 96 kHz, else, on TVs without the GStreamer routes, System passthrough for an HDMI receiver that takes it, else the TV's decoder if it has one, else the server. GStreamer passthrough needs an eARC receiver. System passthrough sends the 5.1 core through the TV's output, optical too. Decode on TV: no sound on TVs without a DTS decoder.",
     "description": "Explanation of the DTS audio output row and its choices."
   },
   "settings.playback.audio_dtshd": {
