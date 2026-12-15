@@ -1709,7 +1709,6 @@ fn start_bufferfeed_inner(
     // The LG-side audio name the payload ended up carrying, hoisted so the `load:` line below can
     // report it. "-" is the video-only case, where there is no audio ES to name.
     let mut audio_declared: &str = "-";
-    let mut dts_iec = false;
     // The rate the DTS core's bursts are built for and their PCM carrier declared at, 0 for none.
     let mut dts_iec_rate = 0u32;
     // ...and the video name beside it, for the same reason and to keep the codec->name mapping
@@ -1806,7 +1805,7 @@ fn start_bufferfeed_inner(
                 log(&format!("start_bufferfeed: {codec} audio is converted to AC3 on the television"));
             }
             let dts_bypass = ac == "DTS" && route == Some(AudioRoute::GstPassthrough);
-            dts_iec = ac == "DTS"
+            let dts_iec = ac == "DTS"
                 && !thd_bypass
                 && (dts_bypass || (route == Some(AudioRoute::SystemPassthrough) && receiver_ready("DTS")));
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
