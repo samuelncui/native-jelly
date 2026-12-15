@@ -700,11 +700,12 @@ pub(crate) fn break_atoms(text: &str) -> (Vec<&str>, Vec<bool>) {
             | 0xFF00..=0xFFEF // halfwidth and fullwidth forms
             | 0x20000..=0x3FFFF)
     }
+    // U+00A0 joins what it sits between, so a break never falls on either side of it.
     fn no_start(c: char) -> bool {
-        "，。、：；！？）」』】》〉〕”’…·%),.:;!?]}".contains(c)
+        "，。、：；！？）」』】》〉〕”’…·%),.:;!?]}\u{a0}".contains(c)
     }
     fn no_end(c: char) -> bool {
-        "（「『【《〈〔“‘([{".contains(c)
+        "（「『【《〈〔“‘([{\u{a0}".contains(c)
     }
     let mut atoms = Vec::new();
     let mut spaced = Vec::new();
@@ -761,6 +762,9 @@ mod tests {
         assert_eq!(lines(text, 60.0).concat().replace(' ', ""), text.replace(' ', ""));
         // Korean breaks at spaces, as before.
         assert_eq!(lines("한국어 문장", 40.0), ["한국어", "문장"]);
+        // A no-break space never sits at a line edge: it stays between the characters it joins
+        // (without the rule this read "导演 宮崎" / "\u{a0}駿", a line opening on a blank).
+        assert_eq!(lines("导演 宮崎\u{a0}駿", 50.0), ["导演 宮", "崎\u{a0}駿"]);
     }
 
     #[test]

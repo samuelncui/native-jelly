@@ -170,7 +170,8 @@ def main() -> None:
     check_input(src)
     out = Path(__file__).resolve().parent.parent / "pkg" / "appfont-cjk.ttc"
 
-    upstream = TTCollection(src)
+    # recalcTimestamp=False travels into every face and into the instancer's copy of the KR face.
+    upstream = TTCollection(src, recalcTimestamp=False)
     names = [f["name"].getDebugName(1) for f in upstream.fonts]
     for _, up, region in FACES:
         if names[up] != f"Noto Sans CJK {region}":

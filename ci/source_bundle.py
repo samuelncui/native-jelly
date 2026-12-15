@@ -74,7 +74,8 @@ def allowed(name):
         return (name[4:] in PKG_FILES or
                 (len(p.parts) == 4 and p.parts[1:3] == ('fonts', 'subs') and
                  (p.suffix == '.ttf' or p.name == 'manifest.json')) or
-                (len(p.parts) == 4 and p.parts[1] == 'resources' and p.name == 'appinfo.json') or
+                # Localized descriptors nest one subtag per folder (`resources/zh/Hant/TW/`).
+                (len(p.parts) >= 4 and p.parts[1] == 'resources' and p.name == 'appinfo.json') or
                 name in {'pkg/dev/icon.png', 'pkg/dev/largeIcon.png',
                          'pkg/nightly/icon.png', 'pkg/nightly/largeIcon.png'})
     return (name.startswith('vendor/nanosvg/') or name == 'vendor/sentry-native/webos-arm32.patch'
