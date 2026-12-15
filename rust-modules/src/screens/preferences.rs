@@ -634,11 +634,11 @@ fn earc_rate_note(rate: u32, ticked: u8) -> String {
 fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::route_screen::CursorPanel {
     use nj_platform::i18n::msg;
     let installed = crate::player::es_carrier::hbr_available();
-    let keys = match value {
-        Value::EarcRate(_) => msg::settings_audio_earc_keys(),
-        Value::HbrSupport(true) if !installed => msg::settings_audio_hbr_key_install(),
-        Value::HbrSupport(false) if installed => msg::settings_audio_hbr_key_remove(),
-        _ => "",
+    let keys: &[&str] = match value {
+        Value::EarcRate(_) => &[msg::settings_audio_earc_key_tick(), msg::settings_audio_earc_key_back()],
+        Value::HbrSupport(true) if !installed => &[msg::settings_audio_hbr_key_install()],
+        Value::HbrSupport(false) if installed => &[msg::settings_audio_hbr_key_remove()],
+        _ => &[],
     };
     let (body, group): (String, Option<(String, Vec<(bool, String)>)>) = match value {
         Value::AudioRoute(_, route) => (route_panel_text(*route).into(), conditions_of(*route)),
@@ -654,7 +654,7 @@ fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::rou
         Value::HbrSupport(false) => (msg::settings_audio_hbr_panel_skip().into(), None),
         _ => (String::new(), None),
     };
-    crate::ui::route_screen::CursorPanel { lead: field.copy().into(), heading: label.into(), body, group, keys: keys.into() }
+    crate::ui::route_screen::CursorPanel { lead: field.copy().into(), heading: label.into(), body, group, keys: keys.iter().map(|k| (*k).to_owned()).collect() }
 }
 
 /// Advanced audio's panel for a row of its list: the row's title, what it also covers or is used
@@ -669,7 +669,7 @@ fn field_panel(field: PickerKind) -> crate::ui::route_screen::CursorPanel {
         Value::AudioRoute(_, route) => conditions_of(route),
         _ => None,
     };
-    crate::ui::route_screen::CursorPanel { lead: String::new(), heading: field.title().into(), body, group, keys: String::new() }
+    crate::ui::route_screen::CursorPanel { lead: String::new(), heading: field.title().into(), body, group, keys: Vec::new() }
 }
 
 /// A TV ability, as the condition Settings states it.

@@ -269,9 +269,13 @@
     "value": "No receiver connected; this setting has no effect",
     "description": "Left panel of eARC multichannel sample rates without a receiver."
   },
-  "settings.audio.earc_keys": {
-    "value": "OK: tick or untick   Back: save and exit",
-    "description": "Key hint on the eARC multichannel sample rates page."
+  "settings.audio.earc_key_tick": {
+    "value": "OK: tick or untick",
+    "description": "Key hint on the eARC multichannel sample rates page, first line: what OK does."
+  },
+  "settings.audio.earc_key_back": {
+    "value": "Back: save and exit",
+    "description": "Key hint on the eARC multichannel sample rates page, second line: what Back does."
   },
   "settings.audio.rate_sent": {
     "value": "Sent at this rate",

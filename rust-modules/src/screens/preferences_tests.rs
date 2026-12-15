@@ -270,11 +270,12 @@ fn an_unknown_sound_output_is_not_read_as_no_receiver() {
 fn the_key_hints_are_their_own_line() {
     use nj_platform::i18n::msg;
     let rate = option_panel(PickerKind::EarcRates, "48 kHz", &Value::EarcRate(48_000));
-    assert_eq!(rate.keys, msg::settings_audio_earc_keys());
-    assert!(!rate.body.contains(msg::settings_audio_earc_keys()));
+    assert_eq!(rate.keys, [msg::settings_audio_earc_key_tick(), msg::settings_audio_earc_key_back()],
+        "two hints, each a whole line");
+    assert!(rate.keys.iter().all(|k| !k.contains("  ") && !rate.body.contains(k.as_str())));
     assert!(!crate::player::es_carrier::hbr_available(), "no plugin in a host test");
     let install = option_panel(PickerKind::HbrSupport, "Install", &Value::HbrSupport(true));
-    assert_eq!(install.keys, msg::settings_audio_hbr_key_install());
+    assert_eq!(install.keys, [msg::settings_audio_hbr_key_install()]);
     assert_eq!(install.body, msg::settings_audio_hbr_panel_install());
     let skip = option_panel(PickerKind::HbrSupport, "Do not install", &Value::HbrSupport(false));
     assert!(skip.keys.is_empty(), "nothing to remove");
