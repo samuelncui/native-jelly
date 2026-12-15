@@ -37,7 +37,7 @@
 //! ## What it reads
 //!
 //! Only the sfnt table directory and the `cmap` table, by seek — never the whole file. That
-//! matters: `pkg/appfont-cjk.ttf` is 21 MB and its cmap is 233 KB. Unicode subtable formats 4, 6,
+//! matters: `pkg/appfont-cjk.ttc` is 22 MB and its cmap is 233 KB. Unicode subtable formats 4, 6,
 //! 12 and 13 are decoded and **unioned**; a mapping to glyph 0 is not coverage and is excluded,
 //! which is the difference between "the cmap has an entry" and "the font can draw it".
 
@@ -179,9 +179,10 @@ fn read_at<R: Read + Seek>(r: &mut R, off: u64, len: usize) -> Result<Vec<u8>, C
 }
 
 /// Locate `cmap` in the sfnt directory and return its bytes. Handles a TrueType **collection**
-/// (`ttcf`) by taking font 0 — the shipped faces are not collections, but the upstream Noto CJK
-/// release ships `.ttc` files beside the `.ttf` we pin, and reading one as a plain sfnt would
-/// otherwise fail with a misleading "not an sfnt".
+/// (`ttcf`) by taking font 0. That is exact for the shipped `appfont-cjk.ttc`: its five regional
+/// faces cover the same 44810 codepoints and differ only in which glyph each one maps to
+/// (`tools/cut-noto-cjk.py` asserts the equal coverage, `regional_faces_share_coverage_and_metrics`
+/// below re-checks it), and coverage is all this module answers.
 fn cmap_bytes<R: Read + Seek>(r: &mut R) -> Result<Vec<u8>, CovErr> {
     let mut base = 0u64;
     let head = read_at(r, 0, 12)?;
@@ -212,7 +213,10 @@ fn cmap_bytes<R: Read + Seek>(r: &mut R) -> Result<Vec<u8>, CovErr> {
         if &rec[0..4] == b"cmap" {
             let off = be32(rec, 8).ok_or(CovErr::Malformed("short cmap record"))?;
             let len = be32(rec, 12).ok_or(CovErr::Malformed("short cmap record"))?;
-            return read_at(r, base + off as u64, len as usize);
+            // A table offset is from the start of the FILE, in a collection too — only the
+            // directory sits at `base`. Adding `base` read 32 bytes past a collection's face-0
+            // cmap, which decoded as "no usable Unicode cmap subtable".
+            return read_at(r, off as u64, len as usize);
         }
     }
     Err(CovErr::Malformed("no cmap table"))
@@ -391,7 +395,7 @@ pub fn shipped(name: &str) -> &'static Result<Coverage, String> {
     let slot = match name {
         "appfont.ttf" => &REG,
         "appfont-bold.ttf" => &BOLD,
-        "appfont-cjk.ttf" => &CJK,
+        "appfont-cjk.ttc" => &CJK,
         "fonts/subs/NotoSansArabic-Bold.ttf" => &ARABIC,
         other => panic!("no shipped-font slot for {other:?} — add one beside the others"),
     };
@@ -423,10 +427,20 @@ pub mod advances {
         advance: Vec<u32>,
     }
 
-    fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
-        let n = be16(font, 4)? as usize;
+    /// Offset of face `index`'s table directory: 0 for a plain sfnt, the collection header's entry
+    /// for a `ttcf`. Table offsets inside a collection are from the start of the FILE.
+    fn face_offset(font: &[u8], index: usize) -> Option<usize> {
+        if font.get(0..4)? != b"ttcf" {
+            return (index == 0).then_some(0);
+        }
+        (index < be32(font, 8)? as usize).then(|| be32(font, 12 + 4 * index))?.map(|o| o as usize)
+    }
+
+    fn table<'a>(font: &'a [u8], index: usize, tag: &[u8; 4]) -> Option<&'a [u8]> {
+        let dir = face_offset(font, index)?;
+        let n = be16(font, dir + 4)? as usize;
         (0..n).find_map(|i| {
-            let rec = font.get(12 + i * 16..12 + i * 16 + 16)?;
+            let rec = font.get(dir + 12 + i * 16..dir + 12 + i * 16 + 16)?;
             if &rec[0..4] != tag {
                 return None;
             }
@@ -480,27 +494,72 @@ pub mod advances {
     }
 
     impl Face {
-        fn parse(font: &[u8]) -> Option<Face> {
-            let upem = be16(table(font, b"head")?, 18)? as f32;
-            let metrics = be16(table(font, b"hhea")?, 34)? as usize;
-            let hmtx = table(font, b"hmtx")?;
+        /// Face `index` of `font` (0 for a plain sfnt).
+        pub fn parse(font: &[u8], index: usize) -> Option<Face> {
+            let upem = be16(table(font, index, b"head")?, 18)? as f32;
+            let metrics = be16(table(font, index, b"hhea")?, 34)? as usize;
+            let hmtx = table(font, index, b"hmtx")?;
             let advance = (0..metrics).map(|i| be16(hmtx, 4 * i)).collect::<Option<Vec<_>>>()?;
             let mut glyph = HashMap::new();
-            cmap(table(font, b"cmap")?, &mut glyph)?;
+            cmap(table(font, index, b"cmap")?, &mut glyph)?;
             Some(Face { upem, glyph, advance })
         }
 
+        /// The glyph this face's cmap gives `cp` — what tells two regional faces apart.
+        pub fn glyph_of(&self, cp: u32) -> Option<u32> {
+            self.glyph.get(&cp).copied()
+        }
+
+        /// Every codepoint this face maps.
+        pub fn codepoints(&self) -> std::collections::BTreeSet<u32> {
+            self.glyph.keys().copied().collect()
+        }
+
+        /// The horizontal advances, in font units, by glyph ID.
+        pub fn advances(&self) -> &[u32] {
+            &self.advance
+        }
+
         /// `s` at pixel size `size`, one whole-pixel advance per character (see the item doc).
+        /// A character this face lacks is measured in the bundled fallback face, which is the
+        /// face `text.rs`'s run splitter draws it with — regular weight for bold runs too, since
+        /// the fallback ships one weight. Only a character neither face carries keeps this
+        /// face's `.notdef` advance, the box the television would draw.
         pub fn width(&self, s: &str, size: i32) -> f32 {
             s.chars()
                 .map(|ch| {
-                    let g = self.glyph.get(&(ch as u32)).copied().unwrap_or(0) as usize;
-                    // Glyphs past `numberOfHMetrics` share the last advance (the `hmtx` rule).
-                    let units = self.advance.get(g).or(self.advance.last()).copied().unwrap_or(0);
-                    (units as f32 * size as f32 / self.upem).round()
+                    let (face, g) = match self.glyph.get(&(ch as u32)) {
+                        Some(&g) => (self, g),
+                        None => match fallback().glyph.get(&(ch as u32)) {
+                            Some(&g) => (fallback(), g),
+                            None => (self, 0),
+                        },
+                    };
+                    face.px(g, size)
                 })
                 .sum()
         }
+
+        fn px(&self, g: u32, size: i32) -> f32 {
+            // Glyphs past `numberOfHMetrics` share the last advance (the `hmtx` rule).
+            let units = self.advance.get(g as usize).or(self.advance.last()).copied().unwrap_or(0);
+            (units as f32 * size as f32 / self.upem).round()
+        }
+    }
+
+    fn load(slot: &'static std::sync::OnceLock<Face>, name: &str) -> &'static Face {
+        slot.get_or_init(|| {
+            let p = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pkg")).join(name);
+            let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            Face::parse(&bytes, 0).unwrap_or_else(|| panic!("{}: unreadable metrics tables", p.display()))
+        })
+    }
+
+    /// The bundled CJK fallback (`appfont-cjk.ttc`), the second link of the chain. Face 0 stands
+    /// for all five: they share one `hmtx`, so an advance is the same whichever face draws it.
+    fn fallback() -> &'static Face {
+        static CJK: std::sync::OnceLock<Face> = std::sync::OnceLock::new();
+        load(&CJK, "appfont-cjk.ttc")
     }
 
     /// One of the two shipped text faces, parsed once for the test binary.
@@ -509,11 +568,7 @@ pub mod advances {
         static REG: OnceLock<Face> = OnceLock::new();
         static BOLD: OnceLock<Face> = OnceLock::new();
         let (slot, name) = if bold { (&BOLD, "appfont-bold.ttf") } else { (&REG, "appfont.ttf") };
-        slot.get_or_init(|| {
-            let p = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pkg")).join(name);
-            let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-            Face::parse(&bytes).unwrap_or_else(|| panic!("{}: unreadable metrics tables", p.display()))
-        })
+        load(slot, name)
     }
 
     /// The text measure over the shipped faces' real advances: `nj_machine::machine::Measure` is
@@ -591,7 +646,7 @@ mod tests {
         ("registered", '\u{00AE}'),
     ];
 
-    // LINK 2 — `appfont-cjk.ttf` (Noto Sans CJK KR, cut by tools/cut-noto-cjk.py). Checklist #6
+    // LINK 2 — `appfont-cjk.ttc` (Noto Sans CJK, five regional faces, cut by tools/cut-noto-cjk.py). Checklist #6
     // and #48 are unreachable without these: a Korean, Japanese or Chinese title is 100 % tofu
     // in link 1.
     const LINK2_BLOCKS: &[(&str, u32, u32)] = &[
@@ -688,7 +743,7 @@ mod tests {
 
     #[test]
     fn bundled_fallback_covers_the_declared_cjk_set() {
-        let c = cov("appfont-cjk.ttf");
+        let c = cov("appfont-cjk.ttc");
         let mut gaps = Vec::new();
         for &(name, lo, hi) in LINK2_BLOCKS {
             let m = missing(&c, lo, hi);
@@ -704,7 +759,7 @@ mod tests {
                 gaps.push(format!("{name}: {n} codepoints, expected at least {floor}"));
             }
         }
-        report("appfont-cjk.ttf", gaps);
+        report("appfont-cjk.ttc", gaps);
     }
 
     /// Pins the cut itself. `tools/cut-noto-cjk.py` pins its INPUT by sha256; this pins its
@@ -713,21 +768,48 @@ mod tests {
     /// reviewer's television.
     #[test]
     fn bundled_fallback_is_the_pinned_cut() {
-        let c = cov("appfont-cjk.ttf");
+        let c = cov("appfont-cjk.ttc");
         assert_eq!(
             c.len(), 44_810,
-            "pkg/appfont-cjk.ttf covers {} codepoints, not the 44810 of Noto Sans CJK KR \
-             (noto-cjk @ Sans2.004, Sans/Variable/TTF/NotoSansCJKkr-VF.ttf, instanced at wght 400). \
+            "pkg/appfont-cjk.ttc covers {} codepoints, not the 44810 of Noto Sans CJK \
+             (noto-cjk @ Sans2.004, Sans/Variable/OTC/NotoSansCJK-VF.ttf.ttc, instanced at wght 400). \
              If the pin moved on purpose, move this number and tools/cut-noto-cjk.py's together.",
             c.len()
         );
+    }
+
+    /// The collection's five faces, in `tools/cut-noto-cjk.py::FACES` order (`text.rs::CjkFace`):
+    /// one coverage, one set of advances, and each its own region's glyphs. The counts are the
+    /// pinned input's measured differences, so a face in the wrong slot — Japanese where Simplified
+    /// Chinese should be — fails here by name rather than as an odd ideograph on a television.
+    #[test]
+    fn regional_faces_share_coverage_and_metrics() {
+        let p = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pkg/appfont-cjk.ttc"));
+        let bytes = std::fs::read(p).unwrap();
+        let faces: Vec<advances::Face> =
+            (0..5).map(|i| advances::Face::parse(&bytes, i).unwrap_or_else(|| panic!("face {i}"))).collect();
+        assert!(advances::Face::parse(&bytes, 5).is_none(), "exactly five faces");
+        let cps = faces[0].codepoints();
+        assert_eq!(cps.len(), 44_810);
+        for (i, f) in faces.iter().enumerate() {
+            assert_eq!(f.codepoints(), cps, "face {i} covers what face 0 does");
+            assert_eq!(f.advances(), faces[0].advances(), "face {i} shares face 0's advances");
+        }
+        let differ = |a: usize, b: usize| cps.iter().filter(|&&cp| faces[a].glyph_of(cp) != faces[b].glyph_of(cp)).count();
+        // 0 KR, 1 JP, 2 SC, 3 TC, 4 HK.
+        assert_eq!(differ(0, 1), 637, "KR vs JP");
+        assert_eq!(differ(0, 2), 9015, "KR vs SC");
+        assert_eq!(differ(2, 3), 8098, "SC vs TC");
+        assert_eq!(differ(3, 4), 2459, "TC vs HK");
+        // 骨 is the textbook case: the Simplified form differs from the Korean one.
+        assert_ne!(faces[0].glyph_of(0x9AA8), faces[2].glyph_of(0x9AA8));
     }
 
     /// The whole point: the chain, not any one link. This is the assertion that would have
     /// failed on 2026-08-22 and passed on 2026-08-23.
     #[test]
     fn the_shipped_chain_can_draw_every_sample_string() {
-        let links = [cov("appfont.ttf"), cov("appfont-cjk.ttf")];
+        let links = [cov("appfont.ttf"), cov("appfont-cjk.ttc")];
         for &(script, s) in SAMPLES {
             let bad: Vec<char> = s
                 .chars()
@@ -746,7 +828,7 @@ mod tests {
     /// fails the moment one of these faces gains either script and would draw it unshaped.
     #[test]
     fn the_latin_and_cjk_faces_carry_no_rtl() {
-        for name in ["appfont.ttf", "appfont-cjk.ttf"] {
+        for name in ["appfont.ttf", "appfont-cjk.ttc"] {
             let c = cov(name);
             for (script, lo, hi) in [("Hebrew", 0x05D0u32, 0x05EAu32), ("Arabic", 0x0620, 0x064A)] {
                 let n = count(&c, lo, hi);

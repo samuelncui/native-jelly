@@ -700,7 +700,7 @@ impl Native {
         if !loaded {
             return Err(Fault::Unavailable);
         }
-        let fallback = asset_dir().join("appfont-cjk.ttf");
+        let fallback = asset_dir().join("appfont-cjk.ttc");
         let fallback = CString::new(fallback.to_string_lossy().as_bytes())
             .map_err(|_| Fault::FontsUnavailable)?;
         let ptr = unsafe { plx_ass_create(fallback.as_ptr()) };
@@ -718,7 +718,7 @@ impl Native {
         // Inter, Inter Bold, the CJK face, then the per-script Noto faces (`fonts.rs`: the order
         // is load-bearing, and the files are read here, per renderer, never kept).
         let mut faces = fonts::bundled(asset_dir())?;
-        faces.insert(2, asset_dir().join("appfont-cjk.ttf"));
+        faces.insert(2, asset_dir().join("appfont-cjk.ttc"));
         for path in faces {
             let bytes = std::fs::read(&path).map_err(|_| Fault::FontsUnavailable)?;
             if bytes.len() > MAX_FONT_BYTES {

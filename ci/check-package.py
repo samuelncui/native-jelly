@@ -779,7 +779,15 @@ def png_size(p: Path) -> tuple[int, int]:
 # This runs against the TRACKED tree in every invocation, including the one that has no package
 # staged — the tracked-only branch below is what `release.yml`'s `prepare` runs before a tag
 # exists, and a translation is exactly the kind of thing that gets edited by hand.
-LOCALE_RE = re.compile(r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$")
+# The folder path is the locale, nested one subtag per level — `resources/<language>/<Script>/
+# <REGION>/appinfo.json`, with the script and region levels optional — as the folder tree on webOS
+# OSE's appinfo.json page draws it. A hyphenated folder (`zh-Hans`) is not a shape that tree has.
+LOCALE_RE = re.compile(r"^[a-z]{2,3}(/[A-Z][a-z]{3})?(/([A-Z]{2}|[0-9]{3}))?$")
+
+
+def resource_locales(res: Path) -> list:
+    """Every folder under `res` that holds an appinfo.json, as a `/`-joined path (`zh/Hans/CN`)."""
+    return sorted(f.parent.relative_to(res).as_posix() for f in res.rglob("appinfo.json"))
 LOCALIZED_KEYS = {"title", "appDescription"}
 
 
@@ -789,16 +797,17 @@ def check_tracked_resources(expect_title: str) -> list:
     if not src.is_dir():
         check(False, "pkg/resources/ exists — the localized appinfo tree (LG checklist #41)")
         return []
-    locales = sorted(p.name for p in src.iterdir() if p.is_dir())
+    locales = resource_locales(src)
     check(bool(locales), f"pkg/resources/ carries at least one locale (saw {len(locales)})")
+    # A leaf folder with no descriptor is a translation that was meant to ship and does not.
+    for leaf in sorted(p for p in src.rglob("*") if p.is_dir() and not any(c.is_dir() for c in p.iterdir())):
+        check((leaf / "appinfo.json").is_file(),
+              f"pkg/resources/{leaf.relative_to(src).as_posix()}/appinfo.json exists")
     english = json.loads((ROOT / "pkg/appinfo.json").read_text())["appDescription"]
     for loc in locales:
         f = src / loc / "appinfo.json"
         check(LOCALE_RE.fullmatch(loc) is not None,
-              f"pkg/resources/{loc} is a locale tag (language[-Script][-REGION])")
-        if not f.is_file():
-            check(False, f"pkg/resources/{loc}/appinfo.json exists")
-            continue
+              f"pkg/resources/{loc} is a locale path (language[/Script][/REGION])")
         raw = f.read_bytes()
         check(not raw.startswith(b"\xef\xbb\xbf"),
               f"{loc}/appinfo.json is UTF-8 without BOM (LG's stated requirement)")
@@ -826,12 +835,21 @@ def check_tracked_resources(expect_title: str) -> list:
     return locales
 
 
-def font_family(p: Path) -> str:
-    """nameID 1 out of a TrueType `name` table, without fontTools."""
+def font_families(p: Path) -> list:
+    """nameID 1 of every face in `p` — one for a plain sfnt, each face of a `ttcf` collection."""
     b = p.read_bytes()
-    (numtables,) = struct.unpack(">H", b[4:6])
+    if b[:4] != b"ttcf":
+        return [font_family(b, 0)]
+    (n,) = struct.unpack(">I", b[8:12])
+    return [font_family(b, struct.unpack(">I", b[12 + 4 * i:16 + 4 * i])[0]) for i in range(n)]
+
+
+def font_family(b: bytes, base: int) -> str:
+    """nameID 1 out of the TrueType `name` table of the face whose directory is at `base`, without
+    fontTools. Table offsets are from the start of the file, in a collection too."""
+    (numtables,) = struct.unpack(">H", b[base + 4:base + 6])
     for i in range(numtables):
-        off = 12 + 16 * i
+        off = base + 12 + 16 * i
         if b[off:off + 4] == b"name":
             toff, = struct.unpack(">I", b[off + 8:off + 12])
             count, stroff = struct.unpack(">HH", b[toff + 2:toff + 6])
@@ -1412,17 +1430,18 @@ print("== shipped fonts ==")
 # Landed 2026-08-01: Inter (SIL OFL 1.1). This is now a REAL gate, not an XFAIL — its job is to
 # stop Monotype Arial coming back through a stale local copy, which is exactly how it would
 # return (the files are named appfont*.ttf, so nothing about the filename reveals the swap).
-ALLOWED = {"Inter", "Arimo", "Roboto", "Noto Sans", "Source Sans 3", "Noto Sans CJK KR"}
-for f in ("pkg/appfont.ttf", "pkg/appfont-bold.ttf", "pkg/appfont-cjk.ttf"):
-    fam = font_family(ROOT / f)
-    check(fam in ALLOWED, f"{f} family={fam!r} is redistributable (allowed: {sorted(ALLOWED)})")
+ALLOWED = {"Inter", "Arimo", "Roboto", "Noto Sans", "Source Sans 3", "Noto Sans CJK KR",
+           "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK HK"}
+for f in ("pkg/appfont.ttf", "pkg/appfont-bold.ttf", "pkg/appfont-cjk.ttc"):
+    for fam in font_families(ROOT / f):
+        check(fam in ALLOWED, f"{f} family={fam!r} is redistributable (allowed: {sorted(ALLOWED)})")
 # The fallback face, checked for PRESENCE separately: the payload assertion below only runs when
 # an .ipk has been built, and this file is the difference between a Korean library rendering and
 # rendering as tofu. The floor is deliberately crude — a subsetted or truncated stand-in is caught
 # properly by `fontcov.rs`'s cmap gate in `make check`; this only catches "it is not there".
-_cjk = ROOT / "pkg/appfont-cjk.ttf"
+_cjk = ROOT / "pkg/appfont-cjk.ttc"
 check(_cjk.exists() and _cjk.stat().st_size > 15_000_000,
-      "pkg/appfont-cjk.ttf present and whole — the CJK fallback face (see rust-modules/base/src/fontcov.rs)")
+      "pkg/appfont-cjk.ttc present and whole — the CJK fallback collection (see rust-modules/base/src/fontcov.rs)")
 check((ROOT / "pkg/OFL.txt").exists(),
       "pkg/OFL.txt present — the OFL requires the licence to travel with the font")
 # One OFL text covers both faces: Inter's and Noto CJK's licence bodies are byte-identical after
@@ -1443,8 +1462,8 @@ for _face in _subs_manifest["faces"]:
     _path = SUBS_DIR / _face["file"]
     check(_path.is_file() and _hashlib.sha256(_path.read_bytes()).hexdigest() == _face["sha256"],
           f"pkg/fonts/subs/{_face['file']} is the manifest's face (same SHA-256)")
-    check(font_family(_path) == _face["family"] and _face["family"].startswith("Noto Sans "),
-          f"{_face['file']} family={font_family(_path)!r} is a Noto Sans face")
+    check(font_families(_path)[0] == _face["family"] and _face["family"].startswith("Noto Sans "),
+          f"{_face['file']} family={font_families(_path)[0]!r} is a Noto Sans face")
 check("Noto Sans Thai" in _subs_notices and "pkg/fonts/subs" in _subs_notices,
       "THIRD-PARTY-NOTICES.md attributes the Noto Sans subtitle faces (OFL 1.1 §2)")
 
@@ -1486,7 +1505,7 @@ print("== localized appinfo (staged) ==")
 # suffix, so the file in the tree carries the bare brand name whatever is being packaged.
 tracked_locales = check_tracked_resources(json.loads((ROOT / "pkg/appinfo.json").read_text())["title"])
 staged_res = PAYLOAD / "resources"
-staged_locales = sorted(p.name for p in staged_res.iterdir() if p.is_dir()) if staged_res.is_dir() else []
+staged_locales = resource_locales(staged_res) if staged_res.is_dir() else []
 # A SET EQUALITY, not a subset. A locale added to the tree and never staged is the ipk-vs-deploy
 # divergence that shipped a fontless package for months, and a locale left in the stage after being
 # deleted from the tree is a translation nobody can find the source of.
@@ -1510,9 +1529,9 @@ for loc in staged_locales:
 print("== ipk payload ==")
 expected = {
     "nativejelly", "sentry-crash", "libass-plx.so.0", "appinfo.json", "icon.png", "largeIcon.png", "splash.png",
-    # appfont-cjk.ttf is the fallback face. Its absence is not a cosmetic loss: every Korean,
+    # appfont-cjk.ttc is the fallback collection. Its absence is not a cosmetic loss: every Korean,
     # Japanese and Chinese title in the library becomes tofu, which is LG checklist #6 and #48.
-    "appfont.ttf", "appfont-bold.ttf", "appfont-cjk.ttf", "OFL.txt",
+    "appfont.ttf", "appfont-bold.ttf", "appfont-cjk.ttc", "OFL.txt",
     "THIRD-PARTY-NOTICES.md", "LICENSE", "LICENSING.md", "TRADEMARKS.md", *NEEDED_LICENCES,
 }
 data_blob = None

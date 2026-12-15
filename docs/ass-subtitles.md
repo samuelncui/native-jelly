@@ -28,7 +28,8 @@ ASS/SSA and image subtitles are unaffected.
 
 Fonts. libass runs with no font provider, so it finds a face by family name among the faces the
 engine adds when a renderer is created (`ass/fonts.rs`): `appfont.ttf` and `appfont-bold.ttf`
-(Inter, the family the synthesized style names), `appfont-cjk.ttf`, then the
+(Inter, the family the synthesized style names), `appfont-cjk.ttc` (all five regional faces,
+"Noto Sans CJK KR/JP/SC/TC/HK"), then the
 22 `fonts/subs/NotoSans<Script>-Bold.ttf` faces listed in `fonts/subs/manifest.json`, in manifest
 order. Each Noto face answers to "PlxSubs" and "Inter" too, carries nothing Inter Bold covers, and
 has Inter Bold's win-metric proportions, so authored ASS naming an unknown family falls to a face

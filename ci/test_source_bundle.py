@@ -12,8 +12,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from source_bundle import (PRIVATE_KEY_PATTERN, SENTRY_DSN_PATTERN, canonical, digest, read_regular,
-                           snapshot, validate, write_archive)
+from source_bundle import (PRIVATE_KEY_PATTERN, SENTRY_DSN_PATTERN, allowed, canonical, digest,
+                           read_regular, snapshot, validate, write_archive)
+
+
+class AllowedTests(unittest.TestCase):
+    def test_localized_descriptors_at_any_depth(self):
+        for name in ('pkg/resources/ko/appinfo.json', 'pkg/resources/zh/Hans/CN/appinfo.json',
+                     'pkg/resources/zh/Hant/TW/appinfo.json'):
+            self.assertTrue(allowed(name), name)
+        self.assertFalse(allowed('pkg/resources/zh/Hant/TW/notes.txt'))
 
 
 class BundleTests(unittest.TestCase):

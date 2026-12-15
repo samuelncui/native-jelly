@@ -189,21 +189,22 @@ copyright statement declares **no Reserved Font Name**, so OFL §3 imposes no re
 family name "Inter" is retained. The fonts also carry the upstream trademark statement
 "Inter UI and Inter is a trademark of rsms."
 
-**Noto Sans CJK KR** — `appfont-cjk.ttf`
+**Noto Sans CJK KR, JP, SC, TC and HK** — `appfont-cjk.ttc`
 Copyright © 2014-2021 Adobe (https://www.adobe.com/), per the font's own name table. Version
 2.004, from `github.com/notofonts/noto-cjk` release `Sans2.004`, asset
-`Sans/Variable/TTF/NotoSansCJKkr-VF.ttf`.
+`Sans/Variable/OTC/NotoSansCJK-VF.ttf.ttc`.
 Licence: **SIL Open Font License 1.1** — the same text that ships in this package as `OFL.txt`.
 The licence body distributed with Noto CJK and the one distributed with Inter are identical; only
 their copyright headers differ, and both copyright statements are reproduced here and inside each
 font's own name table (IDs 0, 7, 13 and 14).
-*Modified*: this is a static instance cut from the variable font at weight 400, with the `GSUB`,
+*Modified*: this is a collection of five static faces cut from the variable collection at weight
+400, sharing one set of outlines and differing in `cmap` and names, with the `GSUB`,
 `GPOS`, `GDEF`, `BASE`, `DSIG`, `vhea` and `vmtx` tables removed — all of them unreadable by
 SDL2_ttf 2.0.x, which performs no shaping and no vertical layout. **No codepoint was removed**:
 all 44810 ship. The recipe is `tools/cut-noto-cjk.py`, which pins the input by sha256.
 The Reserved Font Name declared by this font's copyright statement is **"Source"** (Noto Sans CJK
 derives from Adobe's Source Han Sans), which this package does not use, so OFL §3 imposes no
-rename and the family name "Noto Sans CJK KR" is retained. The font also carries the upstream
+rename and the family names "Noto Sans CJK KR/JP/SC/TC/HK" are retained. The font also carries the upstream
 trademark statement "Source is a trademark of Adobe in the United States and/or other countries."
 
 *Why it ships:* it is the second link of the application's font fallback chain. Inter covers no

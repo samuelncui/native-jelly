@@ -1638,8 +1638,8 @@ is *implemented and gated* rather than *verified*, and the checklist should say 
 
 ### 12.2 What ships
 
-`pkg/resources/<language>/appinfo.json`, twelve of them — `de es fr it ja ko nl pl pt ru sv tr` —
-each carrying exactly two properties, UTF-8 without BOM:
+`pkg/resources/<locale path>/appinfo.json`, fifteen of them — `de es fr it ja ko nl pl pt ru sv tr`,
+`zh/Hans/CN`, `zh/Hant/TW` and `zh/Hant/HK` — each carrying exactly two properties, UTF-8 without BOM:
 
 ```json
 {
@@ -1660,26 +1660,26 @@ Three decisions in that file are deliberate and each has a gate behind it in `ci
   sentence is a **trademark disclaimer** (*"not affiliated with Plex"*), so it is graded against
   the English rather than rewritten — and the mark itself stays Latin `Plex` in every locale, which
   is asserted, because a transliteration would both weaken the disclaimer and misuse the mark.
-  Chinese is absent for a related reason: `zh` alone does not say Hans or Hant, and guessing a
-  script for a legal sentence is worse than shipping English.
+  Chinese ships in **script- and region-qualified folders only** — `zh/Hans/CN`, `zh/Hant/TW`
+  and `zh/Hant/HK` — at the owner's request (2026-12-14). A bare `zh` folder would be read on
+  sets of both scripts, and putting one script's legal sentence there is a guess about the
+  reader's; each qualified folder names exactly the readers its sentence is written for.
 
-**Only plain language folders are used.** LG says a locale "consists of Language, Script, and
-Country/Region information (e.g., ko-KR, mn-Cy-MN)", and the example tree on that page is an image
-this repo cannot read; the OSE page's worked example is a bare `ko`. Region- and script-qualified
-folders are therefore a device-verification question, and the bare-language form is the one both
-sources agree on. `ci/check-package.py`'s `LOCALE_RE` already accepts the **hyphenated** shapes
-(`ko-KR`, `zh-Hans-CN`, `es-419`), so widening the set that way is adding directories and nothing
-else; a **nested** `resources/ko/KR/appinfo.json` is the one shape that would need a code change,
-and it fails loudly (`pkg/resources/ko/appinfo.json exists`) rather than shipping silently. One
-trap in that regex, since it will be met by whoever widens the set: **LG's own example `mn-Cy-MN`
-is rejected**, and correctly — ISO 15924 script subtags are four letters (`Cyrl`), so `Cy` is not a
-tag any BCP-47 reader would resolve. Copying LG's string verbatim fails the gate with a message
-naming the directory; the fix is `mn-Cyrl-MN`, not a looser regex.
+**The folder path is the locale, nested one subtag per level.** LG says a locale "consists of
+Language, Script, and Country/Region information (e.g., ko-KR, mn-Cy-MN)", and the folder tree on
+webOS OSE's appinfo.json page (an image, read 2026-12-14) draws `resources/@Language@/` holding an
+`appinfo.json`, a `@Region@/` folder, or a `@Script@/@Region@/` pair — never a hyphenated folder
+name. So `ko` is `resources/ko/`, and Simplified Chinese for China is `resources/zh/Hans/CN/`.
+`ci/check-package.py`'s `LOCALE_RE` grades the path (`language[/Script][/REGION]`), rejects a
+hyphenated folder such as `zh-Hans`, and a leaf folder with no `appinfo.json` fails by name. One
+trap, since it will be met by whoever widens the set: **LG's own example `mn-Cy-MN` is not a
+valid path either** — ISO 15924 script subtags are four letters (`Cyrl`), so the folder is
+`mn/Cyrl/MN`, not a looser regex.
 
 ### 12.3 How it is packaged and gated
 
 **`ci/mkipk.py::stage_resources` stages the tree; the Makefile does not.** `APP_FILES` is a flat
-`cp … $(STAGE)/` that preserves basenames — it cannot express a two-level tree, and `make deploy`
+`cp … $(STAGE)/` that preserves basenames — it cannot express a nested tree, and `make deploy`
 has no use for these files anyway (a developer install's tile is not what LG's QA looks at). So
 this joins `packageinfo.json` and the real `Installed-Size` as a thing the ipk carries and a
 scp-based dev loop never needed. **Consequence worth stating: the localized descriptors are in the
@@ -1729,11 +1729,9 @@ section closed anything at all.
 2. **Does SAM need a restart or a reinstall to notice?** webOS OSE's own documentation warns that
    SAM may cache the contents of `appinfo.json` at boot. If the tile does not change on a live
    language switch, re-check after a reboot before concluding the file is unread.
-3. **Bare language vs region-qualified.** If `resources/ko/` is not picked up, try `resources/ko-KR/`
-   and `resources/ko/KR/` before concluding the mechanism does not apply to native apps — the two
-   sources disagree about the folder shape and neither example is machine-readable here. `ko-KR` is
-   a rename of a directory and nothing else; **`ko/KR` needs a code change** — `stage_resources`
-   walks exactly one level — so try it by hand in the staged tree before writing that recursion.
+3. **Bare language vs script- and region-qualified.** Check `zh/Hans/CN` on a set whose menu
+   language is 简体中文 and `zh/Hant/TW` on a 繁體中文 one, as well as `ko` on a Korean one: the nested folder is the documented shape,
+   but which of a set's locale subtags SAM matches against has not been seen on a television.
 4. **Does anything on a webOS TV display `appDescription` at all** for a sideloaded app, or is it
    Content-Store-listing metadata only? If the latter, this closes #41's listing half and nothing
    visible on the set, which is still the right answer for a submission but is a different claim.

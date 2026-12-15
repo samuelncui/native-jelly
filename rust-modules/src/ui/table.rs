@@ -1137,12 +1137,12 @@ impl TableView {
                 }
             }
             for row in section.rows.iter().filter(|r| r.is_note()) {
-                // a note WRAPS, so it fits unless one unbreakable word is wider than its column
+                // a note WRAPS (through `TextView`), so it fits unless one unbreakable atom — a
+                // word, or a CJK character with the punctuation glued to it — is wider than its column
                 let budget = Self::note_column_w(frame_w) * headroom;
-                let widest = row
-                    .label
-                    .split(|c: char| c.is_whitespace() && c != '\u{a0}')
-                    .filter(|w| !w.is_empty())
+                let widest = crate::ui::text_view::break_atoms(&row.label)
+                    .0
+                    .into_iter()
                     .map(|w| (measure.width_str(w, theme::size::CAPTION, false), w))
                     .fold((0.0f32, ""), |a, b| if b.0 > a.0 { b } else { a });
                 if widest.0 > budget {

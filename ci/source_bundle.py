@@ -23,7 +23,7 @@ ROOT_FILES = {'Makefile', 'LICENSE', 'LICENSING.md', 'THIRD-PARTY-NOTICES.md',
 # source and companion app it belongs with.
 ROOT_DIRS = {'src', 'include', 'rust-modules', 'assets', 'ci', 'tools', 'docs', 'tests', 'licenses', 'locales', '.agents',
              'companion'}
-PKG_FILES = {'OFL.txt', 'appfont.ttf', 'appfont-bold.ttf', 'appfont-cjk.ttf',
+PKG_FILES = {'OFL.txt', 'appfont.ttf', 'appfont-bold.ttf', 'appfont-cjk.ttc',
              'appinfo.json', 'icon.png', 'icon160.png', 'icon320.png', 'icon400.png',
              'largeIcon.png', 'splash.png', 'telemetry.local.json.example'}
 PRIVATE_NAMES = {'.tv-host', '.tv-mac', '.tv-dpad-pass', '.tv-remote-url',
@@ -74,7 +74,8 @@ def allowed(name):
         return (name[4:] in PKG_FILES or
                 (len(p.parts) == 4 and p.parts[1:3] == ('fonts', 'subs') and
                  (p.suffix == '.ttf' or p.name == 'manifest.json')) or
-                (len(p.parts) == 4 and p.parts[1] == 'resources' and p.name == 'appinfo.json') or
+                # Localized descriptors nest one subtag per folder (`resources/zh/Hant/TW/`).
+                (len(p.parts) >= 4 and p.parts[1] == 'resources' and p.name == 'appinfo.json') or
                 name in {'pkg/dev/icon.png', 'pkg/dev/largeIcon.png',
                          'pkg/nightly/icon.png', 'pkg/nightly/largeIcon.png'})
     return (name.startswith('vendor/nanosvg/') or name == 'vendor/sentry-native/webos-arm32.patch'

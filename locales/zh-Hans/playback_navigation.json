@@ -1,0 +1,8 @@
+{
+  "settings.playback.instant_dpad_seeking": "方向键即时跳转",
+  "settings.playback.instant_dpad_seeking.copy": "控制栏隐藏时，按左/右键会按跳转间隔直接跳转；关闭后会先显示控制栏。控制栏显示时照常跳转。",
+  "settings.playback.instant_dpad_seeking.off": "关",
+  "settings.playback.instant_dpad_seeking.on": "开",
+  "settings.playback.episode_navigation": "上一集/下一集按钮",
+  "settings.playback.episode_navigation.copy": "在字幕和音频旁显示剧集切换按钮。此设置与自动播放下一集互不影响。"
+}

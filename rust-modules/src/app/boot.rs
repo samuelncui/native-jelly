@@ -361,6 +361,50 @@ pub(crate) fn replay_budget(raw: Option<&str>) -> u32 {
     }
 }
 
+/// The CJK fallback face for the resolved UI locale: Simplified Chinese gets the Simplified glyph
+/// forms, Traditional Chinese the Taiwan forms — or the Hong Kong forms on a set whose UI region is
+/// Hong Kong or Macau — and every other language keeps the Korean forms the app has always drawn
+/// (`text.rs`'s `CjkFace` says why Korean is the default).
+pub(crate) fn cjk_face(locale: &nj_platform::i18n::LocaleContext) -> nj_gfx::text::CjkFace {
+    use nj_gfx::text::CjkFace;
+    use nj_platform::i18n::Language;
+    match locale.language() {
+        Language::ZhHans => CjkFace::SimplifiedChinese,
+        Language::ZhHant if matches!(locale.ui_region(), Some("HK" | "MO")) => CjkFace::TraditionalChineseHongKong,
+        Language::ZhHant => CjkFace::TraditionalChineseTaiwan,
+        _ => CjkFace::Korean,
+    }
+}
+
+#[cfg(test)]
+mod cjk_face_tests {
+    use nj_gfx::text::CjkFace;
+    use nj_platform::i18n::{LocaleContext, Preference};
+
+    #[test]
+    fn chinese_interfaces_take_their_own_forms_and_every_other_keeps_the_korean_ones() {
+        let face = |p: Preference, ui: Option<&str>| super::cjk_face(&LocaleContext::resolve(p, ui, None, None, None));
+        for preference in nj_platform::i18n::SHIPPED {
+            let want = match preference {
+                Preference::ZhHans => CjkFace::SimplifiedChinese,
+                Preference::ZhHant => CjkFace::TraditionalChineseTaiwan,
+                _ => CjkFace::Korean,
+            };
+            assert_eq!(face(preference, None), want, "{preference:?}");
+        }
+        assert_eq!(face(Preference::System, Some("zh-TW")), CjkFace::TraditionalChineseTaiwan);
+        assert_eq!(face(Preference::System, Some("zh-HK")), CjkFace::TraditionalChineseHongKong);
+        assert_eq!(face(Preference::System, Some("zh-MO")), CjkFace::TraditionalChineseHongKong);
+        assert_eq!(face(Preference::ZhHant, Some("zh-HK")), CjkFace::TraditionalChineseHongKong);
+        assert_eq!(face(Preference::System, Some("zh-CN")), CjkFace::SimplifiedChinese);
+        // The collection's face order (`tools/cut-noto-cjk.py::FACES`), which these index.
+        assert_eq!(CjkFace::Korean as i32, 0, "face 0 is what an index-less reader (libass) opens");
+        assert_eq!(CjkFace::SimplifiedChinese as i32, 2);
+        assert_eq!(CjkFace::TraditionalChineseTaiwan as i32, 3);
+        assert_eq!(CjkFace::TraditionalChineseHongKong as i32, 4);
+    }
+}
+
 #[cfg(test)]
 mod replay_budget_tests {
     #[test]
@@ -879,6 +923,10 @@ pub(crate) unsafe fn construct(
     crate::dev::scenarios::clock_fact::arm_at_boot();
     #[cfg(not(test))]
     nj_platform::i18n::initialize(session.language, controlled);
+    // The CJK fallback's regional glyph forms follow the UI language; the CJK face opens lazily,
+    // on the first Han/Kana/Hangul run, which is after this.
+    #[cfg(not(test))]
+    nj_gfx::text::set_cjk_face(cjk_face(nj_platform::i18n::current()));
     let forced_login = !controlled && crate::dev::scenarios::login_forced();
     // A kept Jellyfin sign-in boots exactly as the injected dev primary does — one server, its
     // token, no plex.tv — under its own seat. The injected token still wins, as it does over a

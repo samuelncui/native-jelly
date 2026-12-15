@@ -26,7 +26,7 @@
 //! `(string bytes, size, bold)` — run splitting is a pure function of the string, so the key still
 //! determines the texture — and the `ink_t`/`ink_b` cap-band machinery still measures one texture.
 //!
-//! **The chain, in order:** Inter (`appfont.ttf`) → the **bundled** `appfont-cjk.ttf` → the
+//! **The chain, in order:** Inter (`appfont.ttf`) → the **bundled** `appfont-cjk.ttc` → the
 //! television's own `/usr/share/fonts/DroidSansFallback.ttf`, with the bundled Arabic face ahead
 //! of that last one. The bundled CJK face is the guarantee,
 //! because a submission is graded on whatever firmware the reviewer happens to have; the system
@@ -68,9 +68,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString};
 use std::hash::{Hash, Hasher};
-use std::os::raw::{c_char, c_int, c_uint, c_void};
+use std::os::raw::{c_char, c_int, c_long, c_uint, c_void};
 use std::ptr::{addr_of, addr_of_mut};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use nj_base::surface::{LOGICAL_H as SCR_H, LOGICAL_W as SCR_W};
 use crate::overdraw::{gate, Class};
@@ -134,6 +135,11 @@ struct SdlColor {
 extern "C" {
     fn TTF_Init() -> c_int;
     fn TTF_OpenFont(file: *const c_char, ptsize: c_int) -> *mut TtfFont;
+    /// One face of a font COLLECTION — how the CJK link picks its regional glyph forms
+    /// ([`CjkFace`]). Exported on all 14 firmware inventories
+    /// (`tools/fwcompat.py --lib libSDL2_ttf-2.0.so.0 --grep '^TTF_OpenFontIndex$'`, 1.2.0 through
+    /// 11.2.0), unlike the `*32` family below.
+    fn TTF_OpenFontIndex(file: *const c_char, ptsize: c_int, index: c_long) -> *mut TtfFont;
     /// SDL's last error string — what `TTF_GetError` (a macro for this) reads after a failed
     /// `TTF_OpenFont`. Core SDL2, not SDL_ttf, so the SDL_ttf symbol warning below does not apply:
     /// `libSDL2-2.0.so.0` exports it on all 14 firmware inventories
@@ -776,9 +782,10 @@ enum Link {
     /// Inter — `appfont.ttf` / `appfont-bold.ttf`. The app's typeface, and the ONLY link with a
     /// bold companion. 2853 codepoints.
     Base = 0,
-    /// The bundled `appfont-cjk.ttf` (Noto Sans CJK KR, `tools/cut-noto-cjk.py`). 44810
-    /// codepoints: all of Hangul, Kana, Han and CJK punctuation. Shipped rather than borrowed
-    /// because a submission is graded on whichever firmware the reviewer has.
+    /// The bundled `appfont-cjk.ttc` (Noto Sans CJK, five regional faces, `tools/cut-noto-cjk.py`),
+    /// opened at the [`CjkFace`] the UI language chose. 44810 codepoints in every face: all of
+    /// Hangul, Kana, Han and CJK punctuation. Shipped rather than borrowed because a submission is
+    /// graded on whichever firmware the reviewer has.
     Cjk = 1,
     /// The television's own `DroidSansFallback.ttf`. Free insurance behind the bundled face —
     /// measured on webOS 4.10.0 as covering the same Hangul/Han/Kana ground — and it costs
@@ -795,8 +802,34 @@ enum Link {
 }
 const CHAIN: [Link; 4] = [Link::Base, Link::Cjk, Link::Arabic, Link::Sys];
 
-/// The bundled fallback face, cut by `tools/cut-noto-cjk.py` and staged beside the binary.
-const CJK_FONT: &str = "appfont-cjk.ttf";
+/// The bundled fallback collection, cut by `tools/cut-noto-cjk.py` and staged beside the binary.
+const CJK_FONT: &str = "appfont-cjk.ttc";
+
+/// Which face of [`CJK_FONT`] the CJK link opens — the regional default glyph forms for Han.
+/// The discriminants are the collection's face indices (`tools/cut-noto-cjk.py::FACES`).
+///
+/// SDL2_ttf has no shaper, so OpenType `locl` cannot choose a form; the face does, through its
+/// `cmap` (Korean and Simplified Chinese differ at 9015 codepoints). The face follows the UI
+/// language and is set once at boot, before any text is drawn ([`set_cjk_face`], `app::boot`'s
+/// `cjk_face`): Simplified Chinese takes SC, Traditional Chinese takes TC, or HK on a set whose UI
+/// region is Hong Kong or Macau. Korean is the default for every other language — upstream's
+/// choice for an LG submission, kept as is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CjkFace {
+    Korean = 0,
+    Japanese = 1,
+    SimplifiedChinese = 2,
+    TraditionalChineseTaiwan = 3,
+    TraditionalChineseHongKong = 4,
+}
+
+static CJK_FACE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(CjkFace::Korean as i32);
+
+/// Choose the CJK link's face. Boot calls this once, after the UI language resolves and before the
+/// first frame; a face already opened at some size keeps its form, so a later call would mix forms.
+pub fn set_cjk_face(face: CjkFace) {
+    CJK_FACE.store(face as i32, Ordering::Relaxed);
+}
 /// The television's pan-CJK fallback. Distinct from [`DROIDSANS`], which is the *Latin* face and a
 /// defect path: reaching this one is normal and expected on a Korean library.
 const DROIDSANS_FALLBACK: &str = "/usr/share/fonts/DroidSansFallback.ttf";
@@ -892,13 +925,16 @@ unsafe fn link_font(link: Link, sz: c_int, bold: c_int) -> *mut TtfFont {
             failed[li][sz] = true;
             return std::ptr::null_mut();
         };
-        arr[sz] = TTF_OpenFont(c.as_ptr(), sz as c_int);
+        arr[sz] = match link {
+            Link::Cjk => TTF_OpenFontIndex(c.as_ptr(), sz as c_int, CJK_FACE.load(Ordering::Relaxed) as c_long),
+            _ => TTF_OpenFont(c.as_ptr(), sz as c_int),
+        };
         if !arr[sz].is_null() {
             // The same light-hinting contract the base face is opened under (see `font_at`).
             TTF_SetFontHinting(arr[sz], TTF_HINTING_LIGHT);
         } else {
             // Remembered, so a face that will not open is not re-opened on every text-cache miss
-            // (a 21 MB file, every frame a CJK label is uncached). Logged once per link, WITH the
+            // (a 22 MB file, every frame a CJK label is uncached). Logged once per link, WITH the
             // size and SDL's reason: issue #79's set read the CJK cmap fine (`font chain: Cjk …
             // codepoints=44810`) and still drew every CJK run as boxes, and nothing said why.
             failed[li][sz] = true;
@@ -978,7 +1014,7 @@ struct Runs {
 /// the untouched single-render path.
 ///
 /// The ASCII shortcut is the reason an English library pays nothing at all for this feature: it
-/// returns before any coverage is loaded, so `appfont-cjk.ttf`'s cmap is never even opened.
+/// returns before any coverage is loaded, so `appfont-cjk.ttc`'s cmap is never even opened.
 unsafe fn split_runs(s: &str) -> Option<Runs> {
     split_runs_with(s, |link, cp| link_covers(link, cp))
 }
@@ -2199,7 +2235,7 @@ mod tests {
     fn chain() -> [Option<&'static fontcov::Coverage>; 4] {
         [
             fontcov::shipped("appfont.ttf").as_ref().ok(),
-            fontcov::shipped("appfont-cjk.ttf").as_ref().ok(),
+            fontcov::shipped("appfont-cjk.ttc").as_ref().ok(),
             None,
             fontcov::shipped("fonts/subs/NotoSansArabic-Bold.ttf").as_ref().ok(),
         ]
@@ -2300,7 +2336,7 @@ mod tests {
 
     /// Anything Inter fully covers must return `None`, which is the caller's signal to take the
     /// single-render path byte for byte. This is the performance contract of the whole feature:
-    /// an English or Russian library pays nothing, and never even opens the 21 MB fallback.
+    /// an English or Russian library pays nothing, and never even opens the 22 MB fallback.
     #[test]
     fn strings_the_base_face_covers_take_the_untouched_fast_path() {
         for s in [

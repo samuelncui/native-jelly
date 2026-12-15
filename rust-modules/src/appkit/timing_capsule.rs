@@ -404,7 +404,7 @@ mod tests {
         use nj_platform::i18n::{LocaleContext, Preference};
         use nj_machine::machine::Measure;
         let mut out = Vec::new();
-        for (language, region) in [(Preference::En, "en-US"), (Preference::Es, "es-ES"), (Preference::Be, "be-BY"), (Preference::Ru, "ru-RU")] {
+        for (language, region) in [(Preference::En, "en-US"), (Preference::Es, "es-ES"), (Preference::Be, "be-BY"), (Preference::Ru, "ru-RU"), (Preference::ZhHans, "zh-CN"), (Preference::ZhHant, "zh-TW")] {
             let locale = LocaleContext::resolve(language, None, Some(region), None, None);
             for ms in [-60_000, 60_000, 0] {
                 let t = text_in(ms, &locale);
