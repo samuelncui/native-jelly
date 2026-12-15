@@ -57,6 +57,34 @@ mod tests {
         assert!(server.seen().iter().any(|p| p.starts_with("/Items?") && p.contains("Filters=IsUnplayed")), "{:?}", server.seen());
     }
 
+    /// The genre menu is the library's whole genre list, shown by name, so it reads in the UI
+    /// language's order — not the server's, which sorts by a Latin transliteration of each name
+    /// (Боевик, Драма, Фантастика, Комедия, Ужасы for "boevik … fantastika, komediya, uzhasy").
+    #[test]
+    #[cfg(feature = "devtriggers")]
+    fn genres_read_in_the_ui_languages_order() {
+        let _guard = nj_base::testlock::serial();
+        let _ru = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::Ru);
+        assert!(nj_net::net::global_init());
+        fn answer(path: &str) -> String {
+            if path.starts_with("/Items/Filters2?") {
+                return r#"{"Genres":[
+                    {"Name":"Боевик","Id":"10000000000000000000000000000001"},
+                    {"Name":"Драма","Id":"10000000000000000000000000000002"},
+                    {"Name":"Фантастика","Id":"10000000000000000000000000000003"},
+                    {"Name":"Комедия","Id":"10000000000000000000000000000004"},
+                    {"Name":"Ужасы","Id":"10000000000000000000000000000005"}]}"#.into();
+            }
+            "{}".into()
+        }
+        let server = crate::catalog::rendezvous_test_support::Rendezvous::start(&[], answer);
+        let client = crate::catalog::client_for(server.sid).unwrap();
+        let section = crate::jf::ids::intern("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let genres = client.section_directory(section, "genre", Some(1), &[]).expect("an answer");
+        let names: Vec<&str> = genres.directory.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(names, ["Боевик", "Драма", "Комедия", "Ужасы", "Фантастика"]);
+    }
+
     fn table_with_every_section_loaded() -> BrowseState {
         let mut state = BrowseState::default();
         let a = crate::catalog::register_for_test("poll-a", "10.0.0.1", 8096, "tok", "cid-a");
