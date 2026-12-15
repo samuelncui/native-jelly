@@ -2441,6 +2441,33 @@ mod tests {
         }
     }
 
+    /// A Jellyfin person has no plex.tv filmography, so the action line is the Favourite alone:
+    /// no Filmography group or stop waits on credits that never come, and Down from the header
+    /// lands on the Favourite.
+    #[test]
+    fn a_jellyfin_person_s_action_line_is_the_favourite_alone() {
+        let _serial = nj_base::testlock::serial();
+        let mut store = crate::stores::person::PersonStore::default();
+        let guid = "0123456789abcdef0123456789abcdef";
+        store.open_jellyfin_for_test(ServerId::UNSET, "77", guid, "Ada");
+        let mut s = PersonScreen::new(EntryId(0), ServerId::UNSET, "77".into(), guid.into(), "Ada".into(), String::new());
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
+        let measure = FixtureMeasure;
+        s.refresh_store_cache(&cx(&measure, store.view()));
+        let p = store.view().current().unwrap();
+        s.remeasure_header(p, &measure);
+        assert!(!entry_reachable(p), "nothing to wait on: no Filmography entry, and so no ENTRY stop");
+        let mut groups = Vec::new();
+        Focusable::<PersonHost>::groups(&s, &cx(&measure, store.view()), &mut groups);
+        assert!(groups.iter().all(|g| g.id != ENTRY_GROUP), "no Filmography group");
+        assert!(groups.iter().any(|g| g.id == FAV_GROUP));
+        assert!(s.links_c.iter().any(|l| l.from == HEADER_GROUP && l.dir == Dir::Down && l.to == FAV_GROUP),
+            "Down from the header lands on the Favourite");
+        assert!(s.links_c.iter().all(|l| l.from != FAV_GROUP || l.dir != Dir::Left), "nothing to its left");
+        assert_eq!(s.favourite_rect(p, &measure).unwrap().x, col_x(s.header.exp_d));
+        store.run(PersonCmd::Close);
+    }
+
     /// Right from Filmography reaches Favourite; OK flips it at once and sends the write for the
     /// person's own item.
     #[test]

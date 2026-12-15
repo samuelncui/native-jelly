@@ -264,6 +264,9 @@ pub(crate) struct Person {
     /// an empty vector. [`Person::profiled`]'s twin, and the gate the Filmography entry row is
     /// drawn on: an entry naming no count is an entry that cannot promise a list.
     pub(crate) credited: bool,
+    /// Whether plex.tv has a filmography for this person's id at all ([`asks_credits`]): false for a
+    /// Jellyfin server's person, whose credits are settled as none when it opens.
+    asks_credits: bool,
     /// Exact registry identity this source vector was built from. Background roster refresh can
     /// add/remove/re-point while a page remains open, without going through `install_pms::reset`.
     roster_gen: u32,
@@ -769,6 +772,27 @@ fn open(
     name: &str,
     thumb: &str,
 ) {
+    open_as(state, adapter, sid, key, guid, name, thumb, asks_credits(sid));
+}
+
+/// Whether a person opened from `sid` has a plex.tv filmography to ask for. A Jellyfin server's
+/// person is a Jellyfin item, whose id `discover.provider.plex.tv` does not know: asking would fail
+/// and be retried for as long as the page is open, and the page would wait on it for ever.
+fn asks_credits(sid: ServerId) -> bool {
+    !crate::catalog::client_for(sid).is_some_and(|c| c.jf().is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_as(
+    state: &mut PersonState,
+    adapter: &PersonAdapter,
+    sid: ServerId,
+    key: &str,
+    guid: &str,
+    name: &str,
+    thumb: &str,
+    asks_credits: bool,
+) {
     if state
         .current
         .as_ref()
@@ -803,7 +827,9 @@ fn open(
         profiled: false,
         profile_tried: false,
         credits: Vec::new(),
-        credited: false,
+        // Nothing to ask is an answer: no filmography, settled now.
+        credited: !asks_credits,
+        asks_credits,
         roster_gen: crate::catalog::server_roster_gen(),
     });
     // A page with NO source at all has already answered — see `resettle`'s fold. Deriving it
@@ -980,7 +1006,7 @@ impl PersonState {
                     self.supersede(adapter);
                     if let Some(person) = &mut self.current {
                         person.profiled = false;
-                        person.credited = false;
+                        person.credited = !person.asks_credits;
                         session_changed = true;
                     }
                 }
@@ -1889,6 +1915,12 @@ pub(crate) fn install_credits_for_test(&mut self, groups: &[(&str, usize)]) {
 /// page's default focus on the entry row exactly until `credited` says so — a caller that wants a
 /// PENDING person (focus still parked, nothing walkable yet) should not call this at all rather
 /// than call it and expect `credited` to stay false.
+/// Open a person as a Jellyfin server's: one whose id plex.tv has no filmography for.
+#[cfg(test)]
+pub(crate) fn open_jellyfin_for_test(&mut self, adapter: &PersonAdapter, sid: ServerId, key: &str, guid: &str, name: &str) {
+    open_as(self, adapter, sid, key, guid, name, "", false);
+}
+
 pub(crate) fn install_for_test(&mut self, movies: Vec<PmsMovie>, shows: Vec<PmsMovie>) {
     let Some(p) = self.current.as_mut() else {
         return;
@@ -2076,6 +2108,25 @@ mod tests {
             assert!(requests.is_empty());
             assert_eq!(failure, None);
         }
+    }
+
+    /// A Jellyfin person has no plex.tv filmography: its credits are settled as none from the
+    /// start (so the page offers no Filmography entry to wait on), the Discover credits request is
+    /// never addressed, and a session change does not re-arm it. A Plex person still asks.
+    #[test]
+    fn a_jellyfin_person_never_asks_plex_tv_for_a_filmography() {
+        let _g = nj_base::testlock::serial();
+        let mut owner = Owner::default();
+        owner.state.open_jellyfin_for_test(&owner.adapter, S0, "77", "0123456789abcdef0123456789abcdef", "Ada");
+        let p = owner.current().unwrap();
+        assert!(p.credited, "settled as no credits");
+        assert_eq!(address(F_CREDITS, p), None, "no Discover credits request");
+        assert_eq!(filmography_total(p), 0);
+        owner.close();
+        owner.open(S0, "161", "5d77682aeb5d26001f1de4b0", "Plex person", "");
+        let p = owner.current().unwrap();
+        assert!(!p.credited);
+        assert_eq!(address(F_CREDITS, p), Some(vec!["5d77682aeb5d26001f1de4b0".to_string()]), "Plex as before");
     }
 
     #[test]
