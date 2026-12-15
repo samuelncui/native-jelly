@@ -50,6 +50,12 @@ pub(crate) struct FavouriteMark {
 }
 
 impl FavouriteMark {
+    /// A mark already read as `on`.
+    #[cfg(test)]
+    pub(crate) fn known_for_test(on: bool) -> Self {
+        Self { known: Some(on), ..Default::default() }
+    }
+
     /// The mark, once read: `None` until then, and after a read that failed.
     pub(crate) fn known(&self) -> Option<bool> { self.known }
 

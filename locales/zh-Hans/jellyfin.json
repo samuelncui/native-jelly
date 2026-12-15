@@ -111,5 +111,7 @@
   "jellyfin.favourites.loading": "正在加载收藏…",
   "jellyfin.favourites.failed": "Jellyfin 无法加载你的收藏。",
   "jellyfin.favourites.empty": "还没有收藏",
-  "jellyfin.favourites.empty_detail": "你收藏的电影、剧集、单集和人物会显示在这里。"
+  "jellyfin.favourites.empty_detail": "你收藏的电影、剧集、单集和人物会显示在这里。",
+  "jellyfin.favourites.add": "收藏",
+  "jellyfin.favourites.remove": "取消收藏"
 }
