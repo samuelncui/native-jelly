@@ -41,7 +41,9 @@ fn icu() -> Option<&'static Icu> {
             .rev()
             .map(|n| (format!("libicui18n.so.{n}"), format!("_{n}"), n))
             .collect();
-        candidates.push(("libicucore.A.dylib".into(), String::new(), 0));
+        if cfg!(target_os = "macos") {
+            candidates.push(("libicucore.A.dylib".into(), String::new(), 0));
+        }
         let icu = candidates.iter().find_map(|(soname, suffix, version)| {
             let (handle, _) = Handle::open(&[soname.as_str()])?;
             // A null address is refused here: transmuting it into a fn pointer would be UB.
