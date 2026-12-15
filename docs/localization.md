@@ -1,12 +1,14 @@
 # Help translate PlxNative
 
 PlxNative's interface is available in English, Spanish, Belarusian (official Cyrillic
-orthography) and Russian. Help improve a translation or contribute another language through a pull request
+orthography), Russian, Simplified Chinese and Traditional Chinese. Help improve a translation or contribute another language through a pull request
 at https://github.com/GLinnik21/plx-native.
 
 ## Translate a message
 
-Catalogs live in `locales/en`, `locales/es`, `locales/be` and `locales/ru`, split by UI area. English is the
+Catalogs live in `locales/en`, `locales/es`, `locales/be`, `locales/ru`, `locales/zh-Hans` and
+`locales/zh-Hant` (Taiwan usage),
+split by UI area. English is the
 source: each scoped, stable key has a `value`, translator `description`, and optional typed
 `args`. The other languages contain the same keys with translated string or plural values.
 The compiler combines each language's files; file names organize ownership, not message identity.
@@ -39,7 +41,8 @@ Double braces (`{{` and `}}`) render literal braces. A placeholder accepts `str`
 integers are formatted with the TV's regional settings. A plural message's `count` selects a
 CLDR cardinal category for the UI language. Other arguments must appear in every form; count
 may be omitted when the form spells it out. Belarusian and Russian need `one`, `few`, `many`, and `other`;
-Spanish needs `one`, `many`, and `other`; English needs `one` and `other`.
+Spanish needs `one`, `many`, and `other`; English needs `one` and `other`; Simplified and
+Traditional Chinese have only `other`.
 
 Use readable, natural wording. Belarusian switch labels use `Укл.` and `Выкл.`. Preserve the meaning of consent and privacy disclosures exactly.
 Third-party license texts stay verbatim. Screenshots of the affected screen help reviewers assess
@@ -55,14 +58,15 @@ wording can change without renaming its key; change a key only when its meaning 
 
 Some slots have a fixed width and line count, and a translation that overflows one ends in `…`.
 Host tests measure each shipped language with the TV's own glyph widths and fail when such a line
-would not fit. The covered slots are Settings row titles and subtitles, the sign-in failure
+would not fit. A character Inter lacks is measured in the bundled CJK fallback face that draws it,
+so a Chinese character counts its full em. The covered slots are Settings row titles and subtitles, the sign-in failure
 read-out, alert answer buttons, the player's More menu, Subtitles panel and subtitle-timing control,
 the Library's TYPE menu, and the
 collection page's meta line and season marks. When one of these tests fails, shorten
 the wording; do not abbreviate it past readability.
 
-Review the affected screens with the desktop simulator. `NJ_LOCALE=es`, `be`, `ru` or `en`
-selects a language for a simulator launch; `NJ_FORMAT_LOCALE=de-DE` exercises separate
+Review the affected screens with the desktop simulator. `NJ_LOCALE=es`, `be`, `ru`, `zh-Hans`, `zh-Hant`
+or `en` selects a language for a simulator launch; `NJ_FORMAT_LOCALE=de-DE` exercises separate
 regional formatting. `NJ_LOCALE=qps-ploc` expands and accents text to reveal cramped
 layouts. These environment overrides do not operate in the shipping TV build.
 
@@ -75,26 +79,50 @@ New translations and changes remain subject to language review.
 Add a catalog directory using its BCP-47 language tag, translating all source keys. This currently
 also requires a code change: extend the compiler's locale list and plural requirements, the
 runtime language and preference enums, the Settings choices, and tests. Select CLDR plural rules
-for that language, add launcher metadata, and verify every character in both bundled font faces.
-The current renderer supports the shipped Latin and Cyrillic languages; Arabic/Hebrew and other
-scripts requiring shaping or bidirectional layout need renderer work before being offered.
+for that language, add launcher metadata (`pkg/resources/<language>[/<Script>][/<REGION>]/appinfo.json`, one folder per subtag),
+and verify every character in both bundled font faces.
+The current renderer supports the shipped Latin and Cyrillic languages and Chinese.
+Chinese characters come from the bundled CJK fallback collection (`appfont-cjk.ttc`, five
+regional faces of Noto Sans CJK). The renderer does no shaping, so the regional glyph forms come
+from which face opens, as Android selects faces of `NotoSansCJK-Regular.ttc` by language: the
+Simplified Chinese interface opens the SC face, the Traditional Chinese interface the TC face (the
+HK face when the television's UI region is Hong Kong or Macau), and every other interface language
+keeps the Korean forms — upstream's choice for an LG submission, unchanged. Titles and overviews follow the
+interface language too; Jellyfin's `OriginalLanguage` is a bare `zh` and names the work's original
+language rather than the metadata's, so it cannot choose a form. Subtitles keep the Korean forms
+for now (libass opens face 0); choosing a form from the subtitle track's language is separate
+work.
+Multi-line text breaks at spaces and beside CJK characters; closing punctuation such as `，。）`
+never starts a line and opening punctuation never ends one. Chinese catalog text uses full-width
+punctuation and no spaces between Chinese and numbers. Arabic/Hebrew and other scripts requiring
+shaping or bidirectional layout need renderer work before being offered.
 
 ## Runtime behavior
 
 Settings → Language defaults to the television's UI language. Explicit English, Spanish,
-Belarusian and Russian choices apply the next time the app starts. The running UI and Plex request language
+Belarusian, Russian, Simplified Chinese and Traditional Chinese choices apply the next time the app starts. The running UI and Plex request language
 remain unchanged until then; playback is not interrupted. The contribution action displays this
 guide's URL and QR code for opening on another device.
 
 At boot, the native Settings Service supplies `localeInfo.locales.UI`, `locales.FMT` and `clock`.
 UI resolution is saved override, TV UI language, process locale, then English. Unsupported UI
-languages use English. Missing formatting settings use the resolved UI language's regional
+languages use English. Chinese resolves by script: `Hans` is Simplified and `Hant` Traditional; `zh`
+without a script is Traditional in TW, HK and MO and Simplified elsewhere. Missing formatting settings use the resolved UI language's regional
 default. Numeric Gregorian dates and numbers use the formatting locale; playback clocks remain
 durations. Locale data and catalogs are bundled, so translating the UI requires no network.
 
+Lists the app itself sorts by name — the subtitle download languages and the subtitle menu's
+other languages — follow the UI language's collation (`i18n::sort_by_name`): CLDR's order for
+that language through the television's own ICU (`libicui18n`, present on every supported
+firmware), with numbers compared by value and case and accents ignored. Where no ICU loads, names
+compare case-insensitively by code point. Lists the server orders, such as library grids, genres
+and playlists, keep the server's order.
+
 Plex requests carry the resolved UI language in `X-Plex-Language`. Servers may still return their
 own stored language. This preference does not change media audio/subtitle selection or library
-sorting. Launcher metadata follows webOS's system language independently of the app override.
+sorting. Launcher metadata follows webOS's system language independently of the app override. Its
+Chinese descriptions live in `pkg/resources/zh/Hans/CN/`, `zh/Hant/TW/` and `zh/Hant/HK/`
+(`docs/distribution.md` §12.2).
 
 Controlled record/replay runs use the captured session's language preference; System resolves to
 English and regional formatting is pinned to en-US/24-hour in both modes. They do not read live

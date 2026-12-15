@@ -66,6 +66,12 @@ pub(super) struct Downloads {
     tracks_changed: bool,
 }
 
+/// The download languages in the UI language's name order — the whole list the server offers,
+/// shown by name, in no order of its own.
+fn sort_languages(languages: &mut [Culture]) {
+    nj_platform::i18n::sort_by_name(languages, |l| &l.name);
+}
+
 impl Downloads {
     pub(super) fn write(&self, c: &mut Canon) {
         c.u32(self.selected as u32)
@@ -228,7 +234,7 @@ impl Downloads {
                 if self.language_index("eng").is_none() {
                     self.languages.push(Culture { code: "eng".into(), name: "English".into() });
                 }
-                self.languages.sort_by_cached_key(|l| l.name.to_lowercase());
+                sort_languages(&mut self.languages);
                 self.preferred = preferred.and_then(|code| self.language_index(&code));
                 self.selected = self.preferred.or_else(|| self.language_index("eng")).unwrap_or(0);
                 self.search(fx);
@@ -400,6 +406,22 @@ impl Downloads {
 mod tests {
     use super::*;
     use nj_platform::i18n::{language_on_this_thread_for_test, SHIPPED};
+
+    /// The languages read in the UI language's collation order: an accented name among its
+    /// letter (not after Z, where a lower-cased code-point sort put it), and Chinese names by
+    /// pinyin in a Chinese interface.
+    #[test]
+    fn download_languages_sort_in_the_ui_languages_order() {
+        let culture = |name: &str| Culture { code: String::new(), name: name.into() };
+        let names = |l: &[Culture]| l.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let mut latin = vec![culture("Zulu"), culture("Éwé"), culture("English")];
+        sort_languages(&mut latin);
+        assert_eq!(names(&latin), ["English", "Éwé", "Zulu"]);
+        let _zh = language_on_this_thread_for_test(nj_platform::i18n::Preference::ZhHans);
+        let mut han = vec![culture("中文"), culture("粤语"), culture("阿拉伯语")];
+        sort_languages(&mut han);
+        assert_eq!(names(&han), ["阿拉伯语", "粤语", "中文"]);
+    }
 
     #[test]
     fn fit_report() {

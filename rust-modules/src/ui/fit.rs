@@ -51,9 +51,30 @@ pub(crate) fn two_runs(span: f32, gap: f32, pair: Pair) -> (f32, f32) {
     (primary_w, (span - primary_w - gap).max(0.0))
 }
 
+/// A test measure's estimate of `s` at `size`: `latin_em` of the size per character, except an
+/// East Asian wide character (Han, Kana, Hangul, fullwidth forms), which the CJK fallback face
+/// draws a full em wide. A uniform per-character estimate would put a Chinese label at about
+/// half its real width and pass a slot the television overflows.
+#[cfg(test)]
+pub(crate) fn estimated_width(s: &str, size: i32, latin_em: f32) -> f32 {
+    fn wide(c: char) -> bool {
+        matches!(c as u32,
+            0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFF)
+    }
+    s.chars().map(|c| if wide(c) { 1.0 } else { latin_em }).sum::<f32>() * size as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_estimate_counts_a_cjk_character_as_a_full_em() {
+        assert_eq!(estimated_width("ab", 10, 0.6), 12.0);
+        assert_eq!(estimated_width("中文，", 10, 0.6), 30.0);
+        assert_eq!(estimated_width("第1季", 10, 0.5), 25.0);
+    }
 
     const GAP: f32 = 16.0;
     const SPANS: [f32; 6] = [0.0, 50.0, 200.0, 480.0, 900.0, 1200.0];

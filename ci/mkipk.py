@@ -37,7 +37,7 @@ whose absence registers an app perfectly well and costs it its language.
     `pkg/resources/` tree. Same reason as the two above: the ipk is the only artifact that carries
     them, `make deploy` has no use for them (the launcher tile of a developer install is not what
     LG's QA looks at), and the Makefile's `APP_FILES` is a flat `cp … $(STAGE)/` that cannot
-    express a two-level tree. `stage_resources` is where the FLAVOUR suffix is reapplied — see its
+    express a nested tree. `stage_resources` is where the FLAVOUR suffix is reapplied — see its
     docstring for why a flavoured package that skipped that step would lose its badge in every
     non-English locale.
 
@@ -241,17 +241,16 @@ def stage_resources(repo: Path, data: Path, app: dict) -> list:
                          "stage_resources can no longer reapply it; see ci/flavor.py")
     suffix = app["title"][len(base_title):]
     locales = []
-    for loc_dir in sorted(p for p in src.iterdir() if p.is_dir()):
-        f = loc_dir / "appinfo.json"
-        if not f.is_file():
-            continue
+    # The locale is the folder PATH, nested by subtag as webOS reads it: `ko`, `zh/Hans/CN`.
+    for f in sorted(src.rglob("appinfo.json")):
+        rel = f.parent.relative_to(src).as_posix()
         loc = json.loads(f.read_text(encoding="utf-8"))
         if "title" not in loc:
             # Packaging runs BEFORE ci/check-package.py, so say what is wrong rather than dying in
             # a KeyError traceback that names neither the file nor the rule.
             raise SystemExit(f"{f} has no `title` — a localized appinfo.json carries exactly "
                              "`title` and `appDescription` (ci/check-package.py gates it)")
-        out_dir = dest / loc_dir.name
+        out_dir = dest / rel
         out_dir.mkdir(parents=True, exist_ok=True)
         # Rewritten rather than copied, so the staged bytes are this script's output on every host:
         # `ensure_ascii=False` keeps the translations readable in the archive, UTF-8 with no BOM is
@@ -259,7 +258,7 @@ def stage_resources(repo: Path, data: Path, app: dict) -> list:
         body = json.dumps({**loc, "title": loc["title"] + suffix},
                           ensure_ascii=False, indent=2) + "\n"
         (out_dir / "appinfo.json").write_bytes(body.encode("utf-8"))
-        locales.append(loc_dir.name)
+        locales.append(rel)
     return locales
 
 

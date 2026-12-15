@@ -18,6 +18,7 @@ on:
       - 'assets/icons/**'
       - 'vendor/nanosvg/**'
       - 'pkg/appfont*.ttf'
+      - 'pkg/appfont-cjk.ttc'
       - 'pkg/fonts/subs/**'
       - 'tools/cut-noto-subs.py'
       - 'pkg/OFL.txt'
