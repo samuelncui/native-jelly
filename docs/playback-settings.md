@@ -58,9 +58,12 @@ own audio pipeline; *liblxa*, LG's Dolby Digital Plus pass-through; *System*, th
 `devcaps::unmet`): *GStreamer* (both GStreamer routes: the start-up check `devcaps::readiness`
 finds GStreamer, the `audiosink` class's `pcm-bypass` and `pcm-multi-ch` properties, the LG event
 functions in libaabase and libaudcommon, libpf's import of `gst_pipeline_new` and a writable
-`/dev/lg/audio_uimc`), *liblxa* (a `liblxa.so*` file in `/usr/lib` or `/lib`, not loaded, and no
-fallback this app run, see the DD+ carrier), *HBR Plugin* (the `earc_route` lease node in the
-sandbox) and *DTS decoder* (`DTS` in the TV's codec table). A route that lacks one stays listed,
+`/dev/lg/audio_uimc`), *liblxa* (LG's liblxa sound stack, told by its GStreamer sink plugin, see
+the DD+ carrier, and no fallback this app run), *HBR Plugin* (the `earc_route` lease node in the
+sandbox) and *DTS decoder* (`DTS` in the TV's codec table, with no refusal of a DTS Load stored for
+this firmware build: an LG G6 lists `dts` and answers a `DTS` Load with `type=18 num=601`, so on a
+new install its first DTS play is refused once and converted by the server, as on main, and from
+then on the DTS decoder routes read as unavailable). A route that lacks one stays listed,
 greyed out, and OK does nothing on it; the panel beside the list says what the focused route does
 and lists its conditions, each ticked or crossed. A row already set to a greyed-out route keeps
 it, its value greyed, and plays that format through the server's transcode
@@ -79,6 +82,12 @@ the receiver's formats, WOW Orchestra) never greys a route; the panel names it a
 - *System*, *Core via System*: the track to the TV's DTS decoder, the core alone.
 - *Passthrough*, *Core via Passthrough*: the DTS core as IEC 61937 bursts in the TV's PCM input (the
   PCM core, below), only while the sound output is a receiver.
+- The routes through the TV's own output (*Passthrough*, *Core via Passthrough*, *liblxa*, *Core via
+  liblxa*, *liblxa + HBR Plugin*) send DTS on only while the sound goes to a receiver; elsewhere the
+  TV's decoder gets the track. So DTS is declared to the server past the TV's codec table for them
+  only while the output is a receiver (`devcaps::dts_through_tv_output`, the same judgement the
+  engine makes on a fresh reading at the start), and the output is read only when such a route is
+  chosen. TrueHD on *liblxa + HBR Plugin* away from a receiver is converted to AC-3 in the app.
 - *PCM via System* (*System* on the PCM row): the app decodes the track and feeds the TV's own PCM
   input, declared `PCM` with `pcmInfo` (`S16LE`/`S24LE`/`S32LE` by the source's width, 24-bit for a
   decoded bitstream; `stereo` or `<N>-channel`; the rate in kHz).
@@ -86,8 +95,9 @@ the receiver's formats, WOW Orchestra) never greys a route; the panel names it a
   `AC3 PLUS` or `AC3`.
 - *Server transcode*: the format is not declared to the server (`Caps::without_server_rows`), and
   the demuxer refuses the track before any audio is fed (`ff::AUDIO_TO_SERVER`), so the server
-  converts it. Its transcode targets are AC-3 and AAC only, so it never copies a DTS or TrueHD
-  track through.
+  converts it. Its transcode targets are AC-3, E-AC-3 and AAC, AC-3 first: the server encodes
+  AC-3 and only copies an E-AC-3 track (so E-AC-3 and Atmos stay as they are when the video is
+  re-encoded), and with no DTS there it never copies a DTS or TrueHD track through.
 
 **Fitting** (`devcaps::fit`: the value if offered, else the next one up, else the highest; 1, 3, 4,
 5 and 7 channels padded by position to 2, 6 or 8, the missing channels silent, mono on both
@@ -243,10 +253,28 @@ liblxa is trusted on these checks together, not on a version list: the request c
 40-byte argument, word 8 is 1 (the ES renderer), the write is 24576 bytes, and the hook is armed
 only while a title declared `AC3 PLUS` plays, when no PCM reaches the ES renderer (a 48 kHz
 8-channel PCM block is also 24576 bytes). Word 0 is not read to check the content: with another
-layout it need not be a pointer. liblxa is found as a `liblxa.so*` file in `/usr/lib` or `/lib`.
-The firmware file lists show `liblxa.so.2.0.0` on webOS 7.4.0, 8.3.0 and 9.2.0 and not on 10.2.0 or
-11.2.0 (the C3 and G6 have none). The 6.4.0 list does not show it either, although the carrier was
-measured on a webOS 6 C1: whether this detection finds liblxa on that C1 is not verified. LG keeps timing, A/V
+layout it need not be a pointer.
+
+liblxa is found by LG's GStreamer sink plugin, stat only, nothing loaded (`es_carrier::liblxa_from`),
+in this order, the first answer deciding: `/usr/lib/gstreamer-1.0/libgstlxaudiosink.so` (yes), else
+`/usr/lib/gstreamer-1.0/libgstlgaudiosink.so` (no), else a `liblxa.so*` in `/usr/lib` or `/lib`
+(yes). The order and the facts behind it are from PlxNative
+([GLinnik21/plx-native#1093](https://github.com/GLinnik21/plx-native/pull/1093),
+`devcaps::AudioStack`):
+- Read from 19 unpacked firmware images (2016–2025): each carries exactly one LG sink plugin
+  family. `libgstlxaudiosink.so` is the liblxa stack, on 2019–2021 LG chips. `libgstlgaudiosink.so`
+  is on the 2022/23 OLEDs after their webOS 11 update and on the 2024 and 2025 sets, which render
+  in that sink. In every image `liblxa.so.2` is in the BSP partition (`/mnt/bsppart/bsp/usr/lib`,
+  found through `ld.so.conf`), not under `/usr/lib`.
+- Measured on one set only: a running webOS 4.10 set nonetheless answers a stat of
+  `/usr/lib/liblxa.so.2`. The runtime layout is not the image's, so the plugin is the sign and the
+  library only the fallback.
+- Inferred, not read from an image: the 2022/23 OLEDs before webOS 11 run liblxa. The
+  `tools/fwcompat.py` inventories carry `liblxa.so.2.0.0` for webOS 7.4.0, 8.3.0 and 9.2.0 and hold
+  no plugin, so a set there is decided by the fallback.
+
+The carrier was measured on a webOS 6 LG C1. What this detection reads on that C1 at run time has not
+been checked on the set. LG keeps timing, A/V
 sync, pause and seek exactly as for a DD+ title. A write the renderer refuses (`-1`, buffer full) is
 retried by liblxa with the same chunk. If LG makes no ES write by the 75th picture, its DD+ route is
 not in pass-through on this output, or its writes are not the ones the carrier knows: liblxa

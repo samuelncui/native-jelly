@@ -508,7 +508,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
 /// (`devcaps::readiness`), waiting for it if it has not finished.
 fn option_unavailable(value: &Value) -> Option<&'static str> {
     match value {
-        Value::AudioRoute(_, route) => nj_platform::devcaps::unmet(*route, &nj_platform::devcaps::tv_abilities()).map(need_label),
+        Value::AudioRoute(_, route) => nj_platform::devcaps::unmet(*route, &crate::catalog::capabilities::tv_abilities()).map(need_label),
         // Installing the HBR Plugin needs a rooted TV (Homebrew Channel says so); removing it does not.
         Value::HbrSupport(true) if !crate::player::es_carrier::hbr_available() && !crate::player::hbr_support::rooted() =>
             Some(nj_platform::i18n::msg::settings_audio_need_root()),
@@ -543,7 +543,7 @@ fn conditions_of(route: AudioRoute) -> Option<(String, Vec<(bool, String)>)> {
     if needs.is_empty() {
         return None;
     }
-    let tv = nj_platform::devcaps::tv_abilities();
+    let tv = crate::catalog::capabilities::tv_abilities();
     Some((nj_platform::i18n::msg::settings_audio_conditions().into(),
         needs.iter().map(|n| (tv.has(*n), need_label(*n).to_owned())).collect()))
 }
@@ -772,7 +772,7 @@ fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage>
         // A stored route this TV cannot take: its read-out greyed, and playback sends the track to
         // the server (`devcaps::playable_route`).
         if let Value::AudioRoute(_, route) = resolve_value(field, inputs.quality, inputs.direct_play, inputs.prefs) {
-            if nj_platform::devcaps::unmet(route, &nj_platform::devcaps::tv_abilities()).is_some() {
+            if nj_platform::devcaps::unmet(route, &crate::catalog::capabilities::tv_abilities()).is_some() {
                 row = row.value_dim(true);
             }
         }

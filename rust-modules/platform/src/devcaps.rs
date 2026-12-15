@@ -414,14 +414,23 @@ pub fn noted_liblxa() -> (bool, bool) {
     (LIBLXA.load(std::sync::atomic::Ordering::Relaxed), HBR_PLUGIN.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-/// This TV's abilities as last read: the start-up check (waiting for it if it has not finished),
-/// the player's liblxa and HBR Plugin findings, and DTS in the TV's own codec table.
-pub fn tv_abilities() -> TvAbilities {
+/// This TV's abilities as last read, under the install's stored native audio refusals `rows`
+/// (the ones [`effective_caps`] applies): the start-up check, the player's liblxa and HBR Plugin
+/// findings, and a DTS decoder, which is DTS in the TV's own codec table with no refusal of DTS
+/// watched on this build. The table can claim DTS the pipeline refuses (an LG G6 lists `dts` and
+/// answers a `DTS` Load with `type=18 num=601`), so the first such play is refused once and, its
+/// refusal stored, the DTS decoder routes read as unavailable from then on.
+///
+/// Waits for the start-up check ([`readiness::get`]) if it has not finished: right after a cold
+/// boot a caller on the frame thread blocks once until it has.
+pub fn tv_abilities(rows: &[Refusal]) -> TvAbilities {
+    let refused = learning_firmware()
+        .is_some_and(|(_, build)| rows.iter().any(|r| r.watched_on(&build) && audio_codec_id(&r.codec) == "dts"));
     TvAbilities {
         gstreamer: readiness::get().gst_routes(),
         liblxa: LIBLXA.load(std::sync::atomic::Ordering::Relaxed),
         hbr: HBR_PLUGIN.load(std::sync::atomic::Ordering::Relaxed),
-        dts_decoder: caps().audio.split(',').any(|c| c == "dts"),
+        dts_decoder: caps().audio_has("dts") && !refused,
     }
 }
 
@@ -1196,20 +1205,39 @@ pub fn effective_caps(rows: &[Refusal]) -> std::sync::Arc<Caps> {
     next.audio_converter |= AUDIO_CONVERTER.load(std::sync::atomic::Ordering::Relaxed);
     // The stored routes, as chosen; one this TV cannot take sends the track to the server
     // ([`playable_route`], at the start), so DTS is admitted only for a route this TV can take.
-    let tv = tv_abilities();
+    let tv = tv_abilities(rows);
     let routes = AudioRow::ALL.map(audio_route);
     let playable = AudioRow::ALL.map(|row| playable_route(audio_route(row), &tv));
-    // The reading the next start fits PCM to; the nudge keeps it fresh.
-    sound_output::refresh();
-    // DTS is admitted past the TV's own codec table when a DTS row's route sends it on or decodes
-    // it in the app: every route but the TV's decoder and the server's transcode.
-    let takes_dts = |row: AudioRow| !matches!(playable[row.index()], AudioRoute::DecodeOnTv | AudioRoute::ServerTranscode);
-    if takes_dts(AudioRow::Dts) || takes_dts(AudioRow::Dtshd) {
-        next = next.with_dts_passthrough();
-    }
-    next = next.without_server_rows(&playable);
+    // The output is read (three bus calls) only when a route needs it; the nudge keeps the next
+    // start's reading fresh, and this attempt uses the one already in.
+    let mut next = with_audio_routes(next, &playable, || {
+        sound_output::refresh();
+        sound_output::latest().is_receiver()
+    });
     next.audio_routes = routes;
     std::sync::Arc::new(next)
+}
+
+/// Does `route` send DTS through the TV's own sound output (Passthrough, Core via Passthrough,
+/// liblxa, Core via liblxa, liblxa + HBR Plugin)? Those reach only a receiver: with the sound
+/// elsewhere the engine gives the track to the TV's decoder instead (`receiver_ready`), so DTS is
+/// admitted past the TV's codec table for them only while the output is a receiver.
+pub fn dts_through_tv_output(route: AudioRoute) -> bool {
+    matches!(route, AudioRoute::Passthrough | AudioRoute::Liblxa | AudioRoute::LiblxaHbr)
+}
+
+/// `caps` under the routes playback follows: DTS admitted past the TV's own codec table when a DTS
+/// row sends it on or decodes it in the app (a route through the TV's output only while
+/// `receiver()` says the sound goes to a receiver, asked only then), and the formats the server
+/// transcodes no longer declared ([`Caps::without_server_rows`]).
+fn with_audio_routes(caps: Caps, playable: &[AudioRoute; 4], receiver: impl FnOnce() -> bool) -> Caps {
+    let dts_rows = [playable[AudioRow::Dts.index()], playable[AudioRow::Dtshd.index()]];
+    let in_app = dts_rows.iter().any(|&r| {
+        !matches!(r, AudioRoute::DecodeOnTv | AudioRoute::ServerTranscode) && !dts_through_tv_output(r)
+    });
+    let through_tv = dts_rows.iter().any(|&r| dts_through_tv_output(r));
+    let caps = if in_app || (through_tv && receiver()) { caps.with_dts_passthrough() } else { caps };
+    caps.without_server_rows(playable)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1449,6 +1477,49 @@ mod tests {
             assert_eq!(playable_route(*route, tv), if want.is_some() { ServerTranscode } else { *route }, "{route:?}");
         }
         assert_eq!(needs(LiblxaHbr), &[Need::Liblxa, Need::HbrPlugin], "listed in this order");
+    }
+
+    /// A TV whose table lists DTS but whose pipeline refused a DTS Load on this build has no DTS
+    /// decoder: System and Core via System read as unavailable. A refusal from another build, or a
+    /// set that cannot name its build, changes nothing.
+    #[test]
+    fn a_dts_refusal_on_this_build_takes_the_dts_decoder_away() {
+        let with_dts = Caps { audio: "aac,ac3,eac3,dts".into(), ..Caps::assumed() };
+        let _caps = caps_on_this_thread_for_test(with_dts);
+        let refused = |build: &str| Refusal { codec: "dts".into(), channels: 6, build: build.into() };
+        let _fw = firmware_on_this_thread_for_test("g6", "B");
+        assert!(tv_abilities(&[]).dts_decoder, "the table's claim until a play is refused");
+        let tv = tv_abilities(&[refused("B")]);
+        assert!(!tv.dts_decoder);
+        assert_eq!(unmet(AudioRoute::DecodeOnTv, &tv), Some(Need::DtsDecoder));
+        assert!(tv_abilities(&[refused("A")]).dts_decoder, "another build's refusal is not evidence");
+        let opus = Refusal { codec: "opus".into(), channels: 2, build: "B".into() };
+        assert!(tv_abilities(&[opus]).dts_decoder);
+        let _unnamed = firmware_on_this_thread_for_test("", "");
+        assert!(tv_abilities(&[refused("B")]).dts_decoder, "a set that cannot name its build applies none");
+    }
+
+    /// A DTS route through the TV's output declares DTS only while the sound goes to a receiver;
+    /// with the sound on the TV's speakers a TV without a DTS decoder is not told it takes DTS (the
+    /// engine would give it the track). The output is read only when such a route is chosen.
+    #[test]
+    fn a_dts_route_through_the_tv_output_declares_dts_only_to_a_receiver() {
+        use AudioRoute::*;
+        let no_dts = Caps { audio: "aac,ac3,eac3".into(), ..Caps::assumed() };
+        for through in [Passthrough, Liblxa, LiblxaHbr] {
+            let routes = [ConvertAc3, through, through, ConvertAc3];
+            assert!(!with_audio_routes(no_dts.clone(), &routes, || false).audio_has("dts"), "{through:?}, speakers");
+            assert!(with_audio_routes(no_dts.clone(), &routes, || true).audio_has("dts"), "{through:?}, receiver");
+        }
+        for in_app in [GstPassthrough, GstLpcm, TvPcm, ConvertEac3, ConvertAc3] {
+            let routes = [ConvertAc3, in_app, DecodeOnTv, ConvertAc3];
+            let asked = std::cell::Cell::new(false);
+            assert!(with_audio_routes(no_dts.clone(), &routes, || { asked.set(true); false }).audio_has("dts"), "{in_app:?}");
+            assert!(!asked.get(), "{in_app:?}: the output is not read");
+        }
+        let asked = std::cell::Cell::new(false);
+        let _ = with_audio_routes(no_dts.clone(), &[ConvertAc3, DecodeOnTv, DecodeOnTv, ConvertAc3], || { asked.set(true); true });
+        assert!(!asked.get(), "the defaults read no output");
     }
 
     #[test]

@@ -355,3 +355,24 @@ fn e_ac3_always_goes_out_at_48_khz() {
     assert_eq!(encoder_rate(false, 44_100), 44_100, "AC-3 keeps 44.1");
     assert_eq!(encoder_rate(false, 96_000), 48_000);
 }
+
+/// Every seven-channel layout pads to the 7.1 the declaration names (`devcaps::pcm_channels`), not
+/// only one with both a side and a back pair: 6.1(back) has no sides, 6.1(front) no backs.
+#[test]
+fn every_seven_channel_layout_pads_to_the_channels_declared() {
+    for (name, mask) in [("6.1(back)", FL | FR | FC | LFE | BL | BR | BC), ("6.1(front)", FL | FR | LFE | FLC | FRC | SL | SR),
+        ("6.1", FL | FR | FC | LFE | BC | SL | SR)] {
+        let p = plan_pad(NATIVE, 7, mask).unwrap();
+        assert_eq!(p.out_channels as u32, nj_platform::devcaps::pcm_channels(7).unwrap(), "{name}");
+        assert_eq!(p.out_name, "7.1", "{name}");
+    }
+    let back = plan_pad(NATIVE, 7, FL | FR | FC | LFE | BL | BR | BC).unwrap();
+    // Native order FL FR FC LFE BL BR BC: the backs on the backs, the back centre on both at -3 dB.
+    assert_eq!(back.routes[4], vec![(4, 1.0)]);
+    assert_eq!(back.routes[6], vec![(4, std::f32::consts::FRAC_1_SQRT_2), (5, std::f32::consts::FRAC_1_SQRT_2)]);
+    // Fewer than seven still pad to the 5.1 declared.
+    for channels in 3..=6 {
+        let p = plan_pad(ORDER_UNSPEC, channels, 0).unwrap();
+        assert_eq!(p.out_channels as u32, nj_platform::devcaps::pcm_channels(channels as u32).unwrap(), "{channels} ch");
+    }
+}
