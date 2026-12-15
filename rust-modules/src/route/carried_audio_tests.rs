@@ -205,7 +205,7 @@ fn a_fixture_that_states_its_width_carries_it_for_any_codec() {
     let mut ps = PlaybackSession::IDLE;
     ps.stream_acodec = "pcm_s24le".into();
     assert!(set_synthetic_audio_channels(&mut ps, 8, 44_100, "", false));
-    assert_eq!((stream_achannels(&ps), stream_arate(&ps)), (8, 44_100), "Automatic reads both");
+    assert_eq!((stream_achannels(&ps), stream_arate(&ps)), (8, 44_100), "PCM fitting reads both");
     assert!(set_synthetic_audio_channels(&mut ps, 0, 48_000, "", false));
     assert_eq!((stream_achannels(&ps), stream_arate(&ps)), (0, 0), "unstated is unknown");
 }

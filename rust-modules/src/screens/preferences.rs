@@ -377,7 +377,7 @@ pub(crate) struct PreferencesPage {
     skip_interval: SkipInterval,
     episode_navigation: EpisodeNavigation,
     instant_dpad_seeking: InstantDpadSeeking,
-    /// Settings → Audio output's routes the rows were last built from, by `AudioRow::index`.
+    /// Settings → Advanced audio's routes the rows were last built from, by `AudioRow::index`.
     audio_routes: [AudioRoute; 4],
     /// The eARC multichannel rates and E-AC-3 bitrate the rows were last built from.
     earc_rates: Vec<u32>,
@@ -680,7 +680,7 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
             .map(|r| (eac3_rate_label(r).into(), Value::Eac3Rate(r))).collect(),
         PickerKind::EarcRates => nj_platform::devcaps::sound_output::SAD_RATES.into_iter()
             .map(|rate| (rates_label(&[rate]), Value::EarcRate(rate))).collect(),
-        PickerKind::HbrSupport => hbr_options(crate::player::es_carrier::hbr_available()),
+        PickerKind::HbrSupport => hbr_options(),
         PickerKind::SubtitleMode => SubtitleMode::ALL.into_iter()
             .map(|mode| (subtitle_mode_label(mode).into(), Value::Mode(mode))).collect(),
         PickerKind::DefaultAudioTrack => [true, false].into_iter()
@@ -723,10 +723,10 @@ fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
     }
 }
 
-/// The HBR row's two options. Installed: *Installed* (checked) and *Remove*. Not installed: *Not
-/// installed* (checked) and *Download and install*, which the picker confirms before anything is
-/// downloaded (`PickerPage::pick`).
-fn hbr_options(_installed: bool) -> Vec<(String, Value)> {
+/// The HBR Plugin row's two options: *Install*, which the picker confirms before anything is
+/// downloaded (`PickerPage::pick`), and *Do not install*, which removes an installed plugin. The
+/// row's value reads *Installed* or *Not installed*.
+fn hbr_options() -> Vec<(String, Value)> {
     use nj_platform::i18n::msg;
     vec![(msg::settings_audio_hbr_option_install().into(), Value::HbrSupport(true)),
          (msg::settings_audio_hbr_option_skip().into(), Value::HbrSupport(false))]
@@ -798,7 +798,7 @@ fn next_episode_label(mode: NextEpisodeMode) -> &'static str {
     }
 }
 
-/// The Settings → Audio output row a field sets.
+/// The Settings → Advanced audio row a field sets.
 fn audio_row(field: PickerKind) -> AudioRow {
     match field {
         PickerKind::AudioTruehd => AudioRow::Truehd,

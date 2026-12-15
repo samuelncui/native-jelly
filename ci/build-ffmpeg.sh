@@ -157,7 +157,7 @@ fi
 #              (2026-11-17): TrueHD 7.1 -> AC3 5.1 640k costs ~14 % of one Cortex-A55 core.
 #   encoder/   mpeg1video + mpegts are the DEV capture stream only, dropped by RELEASE=1 along
 #   muxer      with swscale, which nothing else uses.
-#   swresample the audio converter resamples LPCM via GStreamer with it, to a rate the receiver
+#   swresample the audio converter resamples PCM with it, to a rate the TV or receiver
 #              takes (Settings → eARC multichannel rates). Shipped in RELEASE too. It is a LIBRARY, not
 #              a component, so `--disable-everything` (which empties only the component lists)
 #              leaves it alone; `--enable-swresample` states it rather than relying on the default.

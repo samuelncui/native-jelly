@@ -1,9 +1,10 @@
 //! The HBR Plugin on rooted TVs with LG's liblxa, installed from Settings only when the owner asks
 //! for it.
 //!
-//! Native Jelly ships no kernel module. When the owner sets a TrueHD, DTS or DTS-HD row of *Audio output* to System passthrough and then
-//! explicitly chooses *Download and install* under the HBR row (whose description says what that
-//! installs and that it runs in the TV's kernel), this:
+//! Native Jelly ships no kernel module. When the owner explicitly chooses *Install* on the HBR Plugin
+//! row of Settings → Advanced audio (shown where liblxa is found; greyed out until Homebrew Channel
+//! reports the TV as rooted) and confirms the question that says what it installs and that it runs
+//! in the TV's kernel, this:
 //!
 //! 1. downloads `earc_route-4.4.ko` and its loader from this repository at the pinned commit
 //!    [`SOURCE_COMMIT`] (`companion/hbr/earc_route/`, GPL-2.0-only, complete source beside it);

@@ -112,7 +112,7 @@ pub(crate) enum PickerKind {
     DefaultAudioTrack,
     InstantDpadSeeking,
     EpisodeNavigation,
-    /// Settings → Audio output: Dolby Digital / Digital Plus (a note, the TV handles them), then a
+    /// Settings → Advanced audio: Dolby Digital / Digital Plus (a note, the TV handles them), then a
     /// route per format.
     AudioDolby,
     AudioTruehd,

@@ -333,7 +333,7 @@ pub fn pcm_channels(channels: u32) -> Option<u32> {
     fit(channels, &[2, 6, 8])
 }
 
-/// LPCM via GStreamer for `f`'s track, as far as the output takes it: the track's rate on the set's
+/// PCM via GStreamer (GStreamer on the PCM row) for `f`'s track, as far as the output takes it: the track's rate on the set's
 /// own mix (`tv_speaker*`, WOW Orchestra included; the set converts it); to an `external_arc`
 /// receiver, the channels fitted to the 2, 6 or 8 its PCM descriptors take (a downmix when that is
 /// fewer than the track's) and the rate to what they declare for that many (a receiver with none
@@ -368,11 +368,11 @@ pub fn gst_lpcm(f: &OutputFacts) -> Option<Pick> {
     Some(Pick { route: AudioRoute::GstLpcm, channels, rate })
 }
 
-/// The rates a DTS core goes out at over the system route: the IEC 61937 bursts ride LG's stereo
+/// The rates a DTS core goes out at over the Passthrough route: the IEC 61937 bursts ride LG's stereo
 /// PCM input at the core's own rate, and libpf declares only these of the core's rates.
 pub const SYSTEM_DTS_RATES: [u32; 3] = [32_000, 44_100, 48_000];
 
-/// The rate the system route's PCM carrier is declared at, and the one core rate its bursts are
+/// The rate the Passthrough route's PCM carrier is declared at, and the one core rate its bursts are
 /// built for: the track's own when the route takes it, else 48 kHz (an unknown track's usual).
 pub fn system_dts_rate(track_rate: u32) -> u32 {
     if SYSTEM_DTS_RATES.contains(&track_rate) { track_rate } else { 48_000 }

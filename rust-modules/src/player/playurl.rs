@@ -56,11 +56,11 @@ pub(crate) struct PlayUrl {
     #[serde(default)]
     pub(crate) acodec: String,
     /// Explicit source width: Opus pipeline tests need it (mono/stereo rather than guessing a
-    /// header), and Automatic's LPCM route reads it as it reads a server's track. Zero means
+    /// header), and PCM's fitting reads it as it reads a server's track. Zero means
     /// unknown.
     #[serde(default)]
     pub(crate) achannels: i64,
-    /// Explicit source sample rate in Hz, read by Automatic as it reads a server's track (it
+    /// Explicit source sample rate in Hz, read by PCM's fitting as it reads a server's track (it
     /// carries only with `achannels`). Zero means unknown.
     #[serde(default)]
     pub(crate) arate: i64,

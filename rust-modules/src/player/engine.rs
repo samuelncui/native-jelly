@@ -1150,19 +1150,18 @@ fn tv_pcm_info(channels: u32, rate: u32, bits: u32) -> String {
     format!(r#"{{"format":"S{bits}LE","channelMode":"{mode}","layout":"interleaved","sampleRate":{khz},"bitsPerSample":16}}"#)
 }
 
-/// The track's sample rate as the system route reads it, 0 when unknown.
+/// The track's sample rate as the Passthrough and liblxa routes read it, 0 when unknown.
 fn iec_track_rate(ps: &crate::route::PlaybackSession) -> u32 {
     u32::try_from(crate::route::stream_arate(ps)).unwrap_or(0)
 }
 
-/// Automatic's route for `row`, from where the set sends its sound, the link read beside it (the
-/// last round's, which changes only when the owner rewires or changes a setting), and the App
-/// start-up check. Logs what it read.
+/// What PCM's channels and rate are fitted to for this start ([`route_pick`]): where the set sends
+/// its sound, the link read beside it (the last round's, which changes only when the owner rewires
+/// or changes a setting), the ticked eARC rates and the track. Logs what it read.
 ///
 /// A receiver output is read again first, as [`receiver_ready`] does: the owner may have moved the
-/// sound to the set's speakers since, and a bitstream there is noise. Any other output is taken as
-/// last read (and a fresh reading asked for the next start): Automatic picks no bitstream route
-/// for it, so a stale one costs a lossless route at worst, never noise.
+/// sound to the set's speakers since. Any other output is taken as last read (and a fresh reading
+/// asked for the next start); a stale one only fits PCM to the speakers' or another output's rule.
 fn output_facts(channels: i64, rate: i64) -> nj_platform::devcaps::OutputFacts {
     use nj_platform::devcaps::{sound_output, OutputFacts};
     let asked = sound_output::seq();
@@ -1195,7 +1194,7 @@ fn route_pick(chosen: nj_platform::devcaps::AudioRoute, channels: i64, rate: i64
 }
 
 /// Is the sound going to a receiver for this start, so `what` (DTS or TrueHD) may go out as a
-/// bitstream over the system route? Asked on a fresh reading of the TV's sound output rather than
+/// bitstream over the Passthrough or liblxa route? Asked on a fresh reading of the TV's sound output rather than
 /// the one the attempt's caps saw: the owner may have moved the sound to the set's speakers since,
 /// and there the bursts are full-scale noise. One bus round trip; an output that does not answer in
 /// time is unknown, which keeps the ordinary declaration. Logged once per start, with the output
@@ -1837,7 +1836,7 @@ fn start_bufferfeed_inner(
             let tv_pcm = decoded && route == Some(AudioRoute::TvPcm);
             crate::ff::audio_convert::TV_PCM_OUT.store(tv_pcm, Ordering::Release);
             crate::ff::audio_convert::TV_PCM_BITS.store(crate::ff::audio_convert::tv_pcm_bits(&codec), Ordering::Release);
-            // The rate and channels LPCM via GStreamer, or PCM to the TV, goes out with, which the
+            // The rate and channels PCM via GStreamer, or PCM via System, goes out with, which the
             // converter resamples and downmixes to.
             let pcm_out = pick.filter(|_| pcm_bypass || tv_pcm).map(|p| if tv_pcm {
                 nj_platform::devcaps::Pick { rate: if p.rate == 0 { 48_000 } else { p.rate }, channels: if p.channels == 0 { 2 } else { p.channels }, ..p }

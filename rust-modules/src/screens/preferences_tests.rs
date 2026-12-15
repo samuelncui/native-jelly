@@ -233,10 +233,8 @@ fn the_hbr_row_shows_only_when_offered() {
 #[test]
 fn hbr_options_are_install_and_do_not_install() {
     use nj_platform::i18n::msg;
-    for installed in [false, true] {
-        assert_eq!(hbr_options(installed), vec![(msg::settings_audio_hbr_option_install().to_string(), Value::HbrSupport(true)),
-            (msg::settings_audio_hbr_option_skip().to_string(), Value::HbrSupport(false))]);
-    }
+    assert_eq!(hbr_options(), vec![(msg::settings_audio_hbr_option_install().to_string(), Value::HbrSupport(true)),
+        (msg::settings_audio_hbr_option_skip().to_string(), Value::HbrSupport(false))]);
 }
 
 #[test]
