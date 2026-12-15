@@ -386,7 +386,8 @@ pub(crate) struct PreferencesPage {
     hbr: bool,
     /// Advanced audio: what the focused row is, beside the list (`field_panel`).
     panel: Option<crate::ui::route_screen::CursorPanel>,
-    /// The sound output reading the panel was built from (`sound_output::seq`), as on the picker.
+    /// The sound output reading the panel was built from (`sound_output::seq`; its round's link
+    /// came with it), as on the picker.
     heard: u64,
 }
 impl PreferencesPage {
@@ -408,6 +409,14 @@ impl PreferencesPage {
     fn view(&self) -> TableScreen<'_> {
         TableScreen::new(Header::new(RouteLayout::screen(), Some(nj_platform::i18n::msg::settings_title()),
             self.state.kind.title(), &self.copy).with_panel(self.panel.as_ref()), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
+    }
+    /// A newer sound output reading (and the link of its round) rebuilds the panel.
+    fn follow_readings(&mut self) {
+        let now = nj_platform::devcaps::sound_output::seq();
+        if now != self.heard {
+            self.heard = now;
+            self.refresh_panel();
+        }
     }
     /// Advanced audio follows the cursor: the focused row's panel, while no status takes the copy.
     fn refresh_panel(&mut self) {
@@ -556,25 +565,28 @@ fn conditions_of(route: AudioRoute) -> Option<(String, Vec<(bool, String)>)> {
 }
 
 /// What a receiver on eARC takes of PCM, for eARC multichannel sample rates: read from the
-/// receiver's descriptors, or why the setting has no effect on this output. `None` while the
-/// sound output is not known yet: no reading is no answer, not "no receiver".
+/// receiver's descriptors, or why the setting has no effect on this output. `None` while what it
+/// rests on is not known yet: no reading is no answer, not "no receiver" or "plain ARC".
 fn receiver_pcm_line() -> Option<String> {
     use nj_platform::devcaps::sound_output;
     let output = sound_output::latest();
     if !output.is_known() {
         return None;
     }
-    Some(receiver_pcm_text(output.is_receiver(), &sound_output::link()))
+    receiver_pcm_text(output.is_receiver(), &sound_output::link())
 }
 
-/// [`receiver_pcm_line`] for a known output: `receiver` and its link.
-fn receiver_pcm_text(receiver: bool, link: &nj_platform::devcaps::sound_output::Link) -> String {
+/// [`receiver_pcm_line`] for a known output: `receiver` and its link. `None` for a receiver whose
+/// link has not been read (`earc` unknown: not asked yet, or `getARCState` did not answer).
+fn receiver_pcm_text(receiver: bool, link: &nj_platform::devcaps::sound_output::Link) -> Option<String> {
     use nj_platform::i18n::msg;
     if !receiver {
-        return msg::settings_audio_earc_no_receiver().into();
+        return Some(msg::settings_audio_earc_no_receiver().into());
     }
-    if link.earc != Some(true) {
-        return msg::settings_audio_earc_plain_arc().into();
+    match link.earc {
+        None => return None,
+        Some(false) => return Some(msg::settings_audio_earc_plain_arc().into()),
+        Some(true) => {}
     }
     let channels = link.channels("PCM").max(2);
     let rates = nj_platform::devcaps::rates_of(link.rates("PCM", u32::from(channels)));
@@ -584,7 +596,7 @@ fn receiver_pcm_text(receiver: bool, link: &nj_platform::devcaps::sound_output::
         (Some(one), _) => khz(*one),
         _ => "32–48".into(),
     };
-    msg::settings_audio_earc_receiver(i64::from(channels), &span)
+    Some(msg::settings_audio_earc_receiver(i64::from(channels), &span))
 }
 
 /// A route's panel text: the conditions a user can see to (the TV's age, root, its sound settings),
@@ -938,11 +950,7 @@ impl Screen<InnerHost> for PreferencesPage {
         Some(Cow::Borrowed(nj_platform::i18n::msg::settings_title()))
     }
     fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, InnerHost>) {
-        let seq = nj_platform::devcaps::sound_output::seq();
-        if seq != self.heard {
-            self.heard = seq;
-            self.refresh_panel();
-        }
+        self.follow_readings();
     }
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, InnerHost>) {
         crate::ui::screen::Part::<InnerHost>::draw(&mut self.view(), f, Rect::FULL);

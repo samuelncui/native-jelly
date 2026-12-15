@@ -126,8 +126,9 @@ pub fn link() -> Link {
     LINK.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The reader's latest link reading, published before its output so a [`fresh_since`] caller sees
-/// both from the same round.
+/// The reader's latest link reading, published before the output of the same round ([`publish`]),
+/// so the output's answer stands for the pair: a [`fresh_since`] caller and a page redrawn on it
+/// see a link read in that round.
 pub fn publish_link(link: Link) {
     *LINK.lock().unwrap_or_else(|e| e.into_inner()) = link;
 }
@@ -147,8 +148,8 @@ pub fn latest() -> SoundOutput {
 
 /// The reader's latest answer; an unknown output withdraws a value that can no longer be vouched for.
 /// A page that shows it (Settings → Advanced audio) is drawn again: an answer usually lands after
-/// the page has opened, and a settled page draws only when asked (`nj_machine::idle`). Its link is
-/// published first ([`publish_link`]), so this one ask covers both.
+/// the page has opened, and a settled page draws only when asked (`nj_machine::idle`). The round's
+/// link is already in ([`publish_link`]), so this one ask covers both.
 pub fn publish(output: SoundOutput) {
     *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = output;
     SEQ.fetch_add(1, std::sync::atomic::Ordering::Release);

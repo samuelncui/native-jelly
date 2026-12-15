@@ -65,8 +65,8 @@ pub(crate) struct PickerPage {
     ticked: u8,
     /// Advanced audio: what the focused option is, beside the list (`option_panel`).
     panel: Option<crate::ui::route_screen::CursorPanel>,
-    /// The sound output reading the panel was built from (`sound_output::seq`): a newer one
-    /// rebuilds it, so the receiver line follows the set's answer.
+    /// The sound output reading the panel was built from (`sound_output::seq`; its round's link came
+    /// with it): a newer one rebuilds it, so the receiver line follows the set's answers.
     heard: u64,
 }
 
@@ -133,6 +133,14 @@ impl PickerPage {
     fn view(&self) -> TableScreen<'_> {
         TableScreen::new(Header::new(RouteLayout::screen(), Some(self.state.field.kind().title()),
             self.state.field.title(), &self.copy).with_panel(self.panel.as_ref()), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
+    }
+    /// A newer sound output reading (and the link of its round) rebuilds the panel.
+    fn follow_readings(&mut self) {
+        let now = nj_platform::devcaps::sound_output::seq();
+        if now != self.heard {
+            self.heard = now;
+            self.refresh_panel();
+        }
     }
     /// Advanced audio follows the cursor: the focused option's panel, while no status takes the copy.
     fn refresh_panel(&mut self) {
@@ -420,11 +428,7 @@ impl Screen<InnerHost> for PickerPage {
         Some(Cow::Borrowed(nj_platform::i18n::msg::settings_title()))
     }
     fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, InnerHost>) {
-        let seq = nj_platform::devcaps::sound_output::seq();
-        if seq != self.heard {
-            self.heard = seq;
-            self.refresh_panel();
-        }
+        self.follow_readings();
     }
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, InnerHost>) {
         crate::ui::screen::Part::<InnerHost>::draw(&mut self.view(), f, Rect::FULL);
