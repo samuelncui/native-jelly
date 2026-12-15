@@ -412,6 +412,24 @@ pub(crate) fn passthrough_override() -> Vec<(crate::catalog::session::AudioRow, 
     nj_base::devtrig::read("passthrough").map(|v| parse_passthrough(&v)).unwrap_or_default()
 }
 
+/// A test-only override of Settings → eARC multichannel rates from the same trigger, for this boot
+/// and in memory only: `earc_rates=44100,48000,96000` (the rates in Hz, the trigger's commas
+/// carrying on the list until a word that is not a number) or `earc_rates=none`. `None` when the
+/// trigger names no such word.
+pub(crate) fn earc_rates_override() -> Option<Vec<u32>> {
+    nj_base::devtrig::read("passthrough").and_then(|v| parse_earc_rates(&v))
+}
+
+fn parse_earc_rates(value: &str) -> Option<Vec<u32>> {
+    let mut words = value.split(',').map(str::trim);
+    let first = words.by_ref().find_map(|w| w.strip_prefix("earc_rates="))?;
+    if first == "none" {
+        return Some(Vec::new());
+    }
+    let rates = std::iter::once(first).chain(words).map_while(|w| w.parse::<u32>().ok()).collect();
+    Some(rates)
+}
+
 fn parse_passthrough(value: &str) -> Vec<(crate::catalog::session::AudioRow, crate::catalog::session::AudioRoute)> {
     use crate::catalog::session::{AudioRoute as R, AudioRow as W};
     let mut out = Vec::new();
@@ -883,6 +901,10 @@ mod tests {
             vec![(W::Dts, R::GstPassthrough), (W::Dtshd, R::GstPassthrough), (W::Lpcm, R::GstLpcm)]);
         assert_eq!(super::parse_passthrough("truehd"), vec![(W::Truehd, R::SystemPassthrough)]);
         assert!(super::parse_passthrough("").is_empty());
+        assert_eq!(super::parse_earc_rates("lpcm=gst_lpcm, earc_rates=44100,48000, 96000,dts-bypass"), Some(vec![44_100, 48_000, 96_000]));
+        assert_eq!(super::parse_earc_rates("earc_rates=none,lpcm=auto"), Some(Vec::new()));
+        assert_eq!(super::parse_earc_rates("lpcm=gst_lpcm"), None);
+        assert_eq!(super::parse_passthrough("earc_rates=44100,48000,lpcm-bypass"), vec![(W::Lpcm, R::GstLpcm)], "the rates are no route");
         assert!(super::parse_passthrough("on,dts=sideways,flac=auto").is_empty(), "nothing it does not know");
     }
 

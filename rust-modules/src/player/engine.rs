@@ -1811,9 +1811,11 @@ fn start_bufferfeed_inner(
             // bypass instead of encoding AC-3.
             let pcm_bypass = is_pcm && route == Some(AudioRoute::GstLpcm);
             crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
-            // The rate LPCM via GStreamer goes out at, which the converter resamples to.
-            let pcm_rate = pick.filter(|_| pcm_bypass).map_or(0, |p| p.rate);
-            crate::ff::audio_convert::PCM_TARGET_RATE.store(pcm_rate, Ordering::Release);
+            // The rate and channels LPCM via GStreamer goes out with, which the converter resamples
+            // and downmixes to.
+            let pcm_out = pick.filter(|_| pcm_bypass);
+            crate::ff::audio_convert::PCM_TARGET_RATE.store(pcm_out.map_or(0, |p| p.rate), Ordering::Release);
+            crate::ff::audio_convert::PCM_TARGET_CHANNELS.store(pcm_out.map_or(0, |p| p.channels), Ordering::Release);
             let truehd = thd_source
                 && !pcm_bypass
                 && crate::player::es_carrier::available()

@@ -1304,11 +1304,20 @@ impl TrackMenuState {
                 names.audio(crate::metadata::audio_ordinal(&d.audio, i)),
                 lang,
             );
-            let sub = if name.is_empty() {
+            let mut sub = if name.is_empty() {
                 audio_descriptor(s)
             } else {
                 name
             };
+            // The playing track says how its sound goes out: the audio route, channels and rate.
+            if i as c_int == self.active_audio() {
+                if let Some(out) = crate::player::audio_output() {
+                    if !sub.is_empty() {
+                        sub.push_str(" \u{b7} ");
+                    }
+                    sub.push_str(&audio_output_label(out));
+                }
+            }
             if !sub.is_empty() {
                 row = row.detail(sub);
             }
@@ -1826,6 +1835,21 @@ pub(crate) fn audio_route_label(route: nj_platform::devcaps::AudioRoute) -> &'st
     }
 }
 
+/// How the playing track's sound goes out, for its row on the player's Audio tab: "LPCM via
+/// GStreamer · 6 ch · 48 kHz" (channels and rate left out while unknown).
+pub(crate) fn audio_output_label(p: nj_platform::devcaps::Pick) -> String {
+    let mut out = audio_route_label(p.route).to_owned();
+    if p.channels > 0 {
+        out.push_str(" \u{b7} ");
+        out.push_str(&nj_platform::i18n::msg::widgets_tracks_channels(i64::from(p.channels)));
+    }
+    if p.rate > 0 {
+        out.push_str(" \u{b7} ");
+        out.push_str(&khz_label(&[p.rate]));
+    }
+    out
+}
+
 /// Sample rates in kilohertz, "48, 96, 192 kHz", or *None* for none: Settings → eARC
 /// multichannel rates and the info panel's *Audio output*.
 pub(crate) fn khz_label(rates: &[u32]) -> String {
@@ -2065,6 +2089,18 @@ mod tests {
     use super::*;
     use crate::player::TrackNames;
     use crate::ui::table::TableView;
+
+    #[test]
+    fn the_playing_track_names_its_audio_route_channels_and_rate() {
+        use nj_platform::devcaps::{AudioRoute, Pick};
+        let want = format!("{} \u{b7} {} \u{b7} {}", audio_route_label(AudioRoute::GstLpcm),
+            nj_platform::i18n::msg::widgets_tracks_channels(6), khz_label(&[48_000]));
+        assert_eq!(audio_output_label(Pick { route: AudioRoute::GstLpcm, channels: 6, rate: 48_000 }), want);
+        assert_eq!(audio_output_label(Pick { route: AudioRoute::ServerTranscode, channels: 0, rate: 0 }),
+            audio_route_label(AudioRoute::ServerTranscode), "nothing unknown is shown");
+        assert_eq!(khz_label(&[48_000, 96_000, 192_000]), "48, 96, 192 kHz");
+        assert_eq!(khz_label(&[44_100]), "44.1 kHz");
+    }
 
     /// The focus element of the `i`-th Audio row — a test names a row by its identity, never by
     /// where it happens to sit.

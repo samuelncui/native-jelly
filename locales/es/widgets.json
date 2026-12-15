@@ -92,7 +92,6 @@
   "widgets.tracks.audio_heading": "AUDIO",
   "widgets.tracks.subtitles_heading": "SUBTÍTULOS",
   "widgets.tracks.heading": "INFORMACIÓN DE PISTAS",
-  "widgets.tracks.audio_output": "Salida de audio",
   "widgets.tracks.channels": "{count} can.",
   "widgets.tracks.depth": "{depth} bits",
   "widgets.tracks.count": {

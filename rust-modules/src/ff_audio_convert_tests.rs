@@ -262,9 +262,13 @@ fn lossless_sources_convert_to_ac3_that_a_decoder_accepts() {
         assert_eq!((got_codec.as_str(), channels, got_rate), ("ac3", out_channels, rate), "{name}");
         assert!((secs - 3.0).abs() < 0.1, "{name}: {secs:.3} s of AC-3 for a 3 s source");
     }
-    let Some(hi) = fixture(&dir, "flac96.mkv", "flac", "stereo", 96_000, 1) else { return };
-    let refused = unsafe { convert_file(&hi) }.err().expect("96 kHz has no AC-3 rate");
-    assert!(refused.contains("96000"), "{refused}");
+    // 96 kHz has no AC-3 rate: resampled to 48 kHz on the way in.
+    let Some(hi) = fixture(&dir, "flac96.mkv", "flac", "stereo", 96_000, 3) else { return };
+    let (got_desc, frames) = unsafe { convert_file(&hi) }.unwrap_or_else(|e| panic!("flac96: {e}"));
+    assert_eq!(got_desc, "FLAC 2ch -> AC3 stereo 256k (96000 Hz -> 48000 Hz, libswresample)");
+    let (got_codec, channels, got_rate, secs) = probe_ac3(&dir, &frames);
+    assert_eq!((got_codec.as_str(), channels, got_rate), ("ac3", 2, 48_000));
+    assert!((secs - 3.0).abs() < 0.1, "flac96: {secs:.3} s of AC-3 for a 3 s source");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -3,8 +3,10 @@
 //! those formats (`devcaps::CONVERTED_AUDIO_CODECS`) then direct-plays: the server sends the file's
 //! own bytes and converts nothing. The idea is SchulzCode/WebOS-Jellyfin-Native's (0BSD).
 //!
-//! **Output.** Mono, stereo or 5.1 AC-3 at the source's own rate (AC-3 takes 48, 44.1 and 32 kHz
-//! only; any other rate is refused): 640 kb/s for 5.1, 256 kb/s for stereo, 192 kb/s for mono. 7.1
+//! **Output.** Mono, stereo or 5.1 AC-3 at the source's own rate when AC-3 takes it (48, 44.1 and
+//! 32 kHz), else resampled by libswresample to the next of those up or to 48 kHz
+//! (`devcaps::ac3_rate`; without libswresample such a track is refused): 640 kb/s for 5.1, 256 kb/s
+//! for stereo, 192 kb/s for mono. 7.1
 //! folds into 5.1 (each back channel joins its side channel at -3 dB). Measured on the webOS
 //! 6.5.3 set, 2026-11-17: TrueHD 7.1 -> AC-3 5.1 costs ~14 % of one Cortex-A55 core, FLAC 5.1
 //! ~4 %, at 10x and 32x real time.
@@ -23,8 +25,6 @@
 //! touches FFmpeg.
 use super::*;
 
-/// The source rates AC-3 can carry.
-const AC3_RATES: [i32; 3] = [48_000, 44_100, 32_000];
 
 /// The next converter this process opens decodes to PCM for the audio bypass instead of encoding
 /// AC-3 (`player::bypass`, multichannel PCM through the app's own LG audiosink): set by the engine
@@ -36,6 +36,9 @@ pub(crate) static PCM_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic
 /// The rate that PCM goes out at (`devcaps::gst_lpcm`): the converter resamples to it when it is
 /// not the source's. 0 keeps the source's. Set by the engine with [`PCM_OUT`].
 pub(crate) static PCM_TARGET_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The channels that PCM goes out with (`devcaps::gst_lpcm`): fewer than the track's layout fills
+/// means a downmix (stereo, or 7.1 into 5.1). 0 keeps the layout's. Set with [`PCM_TARGET_RATE`].
+pub(crate) static PCM_TARGET_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// One PCM chunk for the bypass: 32 ms, as the carrier's.
 const PCM_CHUNK_MS: i32 = 32;
 
@@ -108,6 +111,38 @@ pub(super) fn plan_pad(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
         })
         .collect();
     Some(Mix { out_channels, out_mask, out_name, routes })
+}
+
+/// A stereo downmix for PCM to a receiver that takes two channels: each front to its side, the
+/// centre and the surrounds into both at -3 dB (a back centre at -6 dB to each), the LFE left out;
+/// the sum is clamped (`mix_into`). Mono goes to both sides as it is.
+pub(super) fn plan_downmix(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
+    let mask = match order {
+        ORDER_NATIVE if mask.count_ones() as i32 == channels => mask,
+        ORDER_UNSPEC => default_mask(channels)?,
+        _ => return None,
+    };
+    if mask & !(FL | FR | FC | LFE | BL | BR | FLC | FRC | BC | SL | SR) != 0 {
+        return None;
+    }
+    if mask == FC {
+        return Some(Mix { out_channels: 2, out_mask: FL | FR, out_name: "stereo", routes: vec![vec![(0, 1.0), (1, 1.0)]] });
+    }
+    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let routes = (0..64)
+        .map(|bit| 1u64 << bit)
+        .filter(|b| mask & b != 0)
+        .map(|b| match b {
+            FL | FLC => vec![(0, 1.0)],
+            FR | FRC => vec![(1, 1.0)],
+            FC => vec![(0, H), (1, H)],
+            SL | BL => vec![(0, H)],
+            SR | BR => vec![(1, H)],
+            BC => vec![(0, 0.5), (1, 0.5)],
+            _ => vec![],
+        })
+        .collect();
+    Some(Mix { out_channels: 2, out_mask: FL | FR, out_name: "stereo", routes })
 }
 
 /// libswresample between two rates at the parameters measured for this route (64-tap filter,
@@ -477,8 +512,14 @@ pub(super) struct Converter {
     pub desc: String,
     /// Decode to PCM for the audio bypass ([`PCM_OUT`]): no AC-3 encoder.
     pcm: bool,
-    /// The PCM's resampler, when it goes out at another rate than the source's ([`PCM_TARGET_RATE`]).
+    /// The resampler, when the output runs at another rate than the source's: PCM's
+    /// [`PCM_TARGET_RATE`], AC-3's rate fitted to the encoder's (`devcaps::ac3_rate`).
     resampler: Option<Resampler>,
+    /// The output rate, and the output-rate samples the resampler has made (`fifo` holds the
+    /// source-rate ones it takes them from, a chunk of `chunk` samples at a time).
+    out_rate: i32,
+    resampled: Fifo,
+    chunk: usize,
 }
 
 // The contexts are only ever touched by the demux thread that owns the Converter.
@@ -490,13 +531,29 @@ impl Converter {
         let name = std::ffi::CStr::from_ptr(avcodec_get_name((*cp).codec_id)).to_string_lossy().into_owned();
         let rate = (*cp).sample_rate;
         let pcm = PCM_OUT.load(std::sync::atomic::Ordering::Acquire);
-        if !pcm && !AC3_RATES.contains(&rate) {
-            return Err(format!("{name} at {rate} Hz: AC-3 carries 48, 44.1 and 32 kHz only"));
+        if rate <= 0 {
+            return Err(format!("{name} states no sample rate"));
         }
+        // The output rate: PCM's from the route, AC-3's the source's fitted to the encoder's.
+        let out_rate = if pcm {
+            match PCM_TARGET_RATE.load(std::sync::atomic::Ordering::Acquire) as i32 {
+                0 => rate,
+                target => target,
+            }
+        } else {
+            nj_platform::devcaps::ac3_rate(rate as u32) as i32
+        };
         let layout = &(*cp).ch_layout;
+        let target_channels = PCM_TARGET_CHANNELS.load(std::sync::atomic::Ordering::Acquire) as usize;
         let planned = if pcm {
-            plan_pcm(layout.order, layout.nb_channels, layout.u_mask)
-                .or_else(|| plan_pad(layout.order, layout.nb_channels, layout.u_mask))
+            let natural = plan_pcm(layout.order, layout.nb_channels, layout.u_mask)
+                .or_else(|| plan_pad(layout.order, layout.nb_channels, layout.u_mask));
+            match natural {
+                // Fewer channels than the layout fills: the receiver takes no more.
+                Some(m) if target_channels == 2 && m.out_channels > 2 => plan_downmix(layout.order, layout.nb_channels, layout.u_mask),
+                Some(m) if target_channels == 6 && m.out_channels > 6 => plan_mix(layout.order, layout.nb_channels, layout.u_mask),
+                natural => natural,
+            }
         } else {
             plan_mix(layout.order, layout.nb_channels, layout.u_mask)
         };
@@ -517,6 +574,9 @@ impl Converter {
             enc_frame: av_frame_alloc(),
             pkt: av_packet_alloc(),
             fifo: Fifo::new(mix.out_channels, rate),
+            resampled: Fifo::new(mix.out_channels, out_rate),
+            out_rate,
+            chunk: (rate * PCM_CHUNK_MS / 1000).max(1) as usize,
             frame_size: 0,
             rate,
             in_channels: layout.nb_channels,
@@ -532,15 +592,11 @@ impl Converter {
         if avcodec_parameters_to_context(c.dec, cp) < 0 || avcodec_open2(c.dec, codec, std::ptr::null_mut()) < 0 {
             return Err(format!("{name} decoder would not open"));
         }
+        if out_rate != rate {
+            c.resampler = Some(Resampler::new(c.mix.out_channels, c.mix.out_mask, rate, out_rate)?);
+        }
         if pcm {
-            c.frame_size = (rate * PCM_CHUNK_MS / 1000).max(1) as usize;
-            let target = PCM_TARGET_RATE.load(std::sync::atomic::Ordering::Acquire) as i32;
-            let out_rate = if target > 0 && target != rate {
-                c.resampler = Some(Resampler::new(c.mix.out_channels, c.mix.out_mask, rate, target)?);
-                target
-            } else {
-                rate
-            };
+            c.frame_size = (out_rate * PCM_CHUNK_MS / 1000).max(1) as usize;
             PCM_RATE.store(out_rate as u32, std::sync::atomic::Ordering::Release);
             PCM_CHANNELS.store(c.mix.out_channels as u32, std::sync::atomic::Ordering::Release);
             c.desc = format!(
@@ -571,7 +627,7 @@ impl Converter {
         }
         let copied = avcodec_parameters_from_context(par, c.enc) >= 0 && {
             (*par).format = fmt::FLTP;
-            (*par).sample_rate = rate;
+            (*par).sample_rate = out_rate;
             (*par).ch_layout = AVChannelLayout {
                 order: ORDER_NATIVE,
                 nb_channels: c.mix.out_channels as c_int,
@@ -600,7 +656,7 @@ impl Converter {
             return Err("allocation failed".into());
         }
         let ok = avcodec_parameters_from_context(par, c.enc) >= 0
-            && (*par).sample_rate == rate
+            && (*par).sample_rate == out_rate
             && (*par).ch_layout.nb_channels as usize == c.mix.out_channels
             && (*par).format == fmt::FLTP
             && (*par).frame_size > 0;
@@ -613,7 +669,7 @@ impl Converter {
         let f = c.enc_frame;
         poke_i32(f, OFF_FRAME_NB_SAMPLES, frame_size);
         poke_i32(f, OFF_FRAME_FORMAT, fmt::FLTP);
-        poke_i32(f, OFF_FRAME_SAMPLE_RATE, rate);
+        poke_i32(f, OFF_FRAME_SAMPLE_RATE, out_rate);
         *((f as *mut u8).add(OFF_FRAME_CH_LAYOUT) as *mut AVChannelLayout) = AVChannelLayout {
             order: ORDER_NATIVE,
             nb_channels: c.mix.out_channels as c_int,
@@ -624,11 +680,12 @@ impl Converter {
             return Err("AC-3 frame buffer allocation failed".into());
         }
         c.desc = format!(
-            "{} {}ch -> AC3 {} {}k",
+            "{} {}ch -> AC3 {} {}k{}",
             name.to_uppercase(),
             c.in_channels,
             c.mix.out_name,
-            bitrate / 1000
+            bitrate / 1000,
+            if c.resampler.is_some() { format!(" ({rate} Hz -> {out_rate} Hz, libswresample)") } else { String::new() }
         );
         Ok(c)
     }
@@ -683,23 +740,39 @@ impl Converter {
         Ok(())
     }
 
-    unsafe fn encode(&mut self, out: &mut Vec<(i64, Vec<u8>)>) -> Result<(), String> {
-        if self.pcm {
-            while let Some((pts, planes)) = self.fifo.pop(self.frame_size) {
-                let planes = match self.resampler.as_mut() {
-                    Some(r) => r.run(&planes),
-                    None => planes,
-                };
-                if planes.first().is_none_or(Vec::is_empty) {
-                    continue; // the filter is still filling
+    /// Move what `fifo` holds through the resampler into `resampled`, a chunk at a time; each
+    /// chunk carries its source timestamp, so the output count stays anchored to it.
+    unsafe fn resample(&mut self) {
+        let Some(r) = self.resampler.as_mut() else { return };
+        while let Some((pts, planes)) = self.fifo.pop(self.chunk) {
+            let made = r.run(&planes);
+            if made.first().is_none_or(Vec::is_empty) {
+                continue; // the filter is still filling
+            }
+            if self.resampled.anchor(Some(pts)) {
+                for (c, plane) in self.resampled.chans.iter_mut().zip(made) {
+                    c.extend(plane);
                 }
+            }
+        }
+    }
+
+    /// One output frame of `n` samples at the output rate, if there is one.
+    fn take(&mut self, n: usize) -> Option<(i64, Vec<Vec<f32>>)> {
+        if self.resampler.is_some() { self.resampled.pop(n) } else { self.fifo.pop(n) }
+    }
+
+    unsafe fn encode(&mut self, out: &mut Vec<(i64, Vec<u8>)>) -> Result<(), String> {
+        self.resample();
+        if self.pcm {
+            while let Some((pts, planes)) = self.take(self.frame_size) {
                 let mut bytes = Vec::new();
                 interleave_s32(&planes, &mut bytes);
                 out.push((pts, bytes));
             }
             return Ok(());
         }
-        while let Some((pts, planes)) = self.fifo.pop(self.frame_size) {
+        while let Some((pts, planes)) = self.take(self.frame_size) {
             let f = self.enc_frame;
             if av_frame_make_writable(f) < 0 {
                 return Err("AC-3 frame not writable".into());
@@ -707,7 +780,7 @@ impl Converter {
             for (c, plane) in planes.iter().enumerate() {
                 std::ptr::copy_nonoverlapping(plane.as_ptr(), frame_plane(f, c) as *mut f32, self.frame_size);
             }
-            poke_i64(f, OFF_FRAME_PTS, (i128::from(pts) * i128::from(self.rate) / 1_000_000_000) as i64);
+            poke_i64(f, OFF_FRAME_PTS, (i128::from(pts) * i128::from(self.out_rate) / 1_000_000_000) as i64);
             if avcodec_send_frame(self.enc, f) < 0 {
                 return Err("AC-3 encoder refused a frame".into());
             }
@@ -726,6 +799,7 @@ impl Converter {
     pub(super) unsafe fn reset(&mut self) {
         avcodec_flush_buffers(self.dec);
         self.fifo.reset();
+        self.resampled.reset();
         if let Some(r) = self.resampler.as_mut() {
             r.reset();
         }

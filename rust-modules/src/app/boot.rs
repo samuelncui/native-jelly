@@ -949,6 +949,10 @@ pub(crate) unsafe fn construct(
         crate::route::restore_audio_route(row, route);
         nj_base::eventlog::log(&format!("dev: audio route override {row:?} = {route:?} (not saved)"));
     }
+    if let Some(rates) = crate::dev::earc_rates_override() {
+        nj_platform::devcaps::set_earc_rates(&rates);
+        nj_base::eventlog::log(&format!("dev: eARC multichannel rates override {:?} (not saved)", nj_platform::devcaps::earc_rates()));
+    }
     crate::route::restore_episode_navigation(session.episode_navigation());
     // The subtitle tone rides the same file and the same moment: a preference, restored once.
     crate::player::restore_subtitle_tone(session.subtitle_tone());

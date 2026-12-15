@@ -36,7 +36,7 @@
     "description": "Settings → Audio output row title: LPCM."
   },
   "settings.playback.audio_lpcm.copy": {
-    "value": "Automatic picks LPCM via GStreamer when the TV mixes the sound or the receiver takes the track's channels, else Convert to AC-3. LPCM via GStreamer sends 2, 6 or 8 channels; past stereo a receiver needs eARC and gets a rate from eARC multichannel rates. With WOW Orchestra it becomes the TV's mix. Convert to AC-3: 5.1 at 640 kb/s; above 48 kHz the server converts it.",
+    "value": "Automatic picks LPCM via GStreamer when the TV mixes the sound or the receiver takes the track's channels, else Convert to AC-3. LPCM via GStreamer sends 2, 6 or 8 channels; past stereo a receiver needs eARC and gets a rate from eARC multichannel rates. With WOW Orchestra it becomes the TV's mix. Convert to AC-3: 5.1 at 640 kb/s; above 48 kHz resampled to 48.",
     "description": "Explanation of the LPCM audio output row and its choices."
   },
   "settings.playback.earc_rates": {
