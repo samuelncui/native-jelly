@@ -1156,21 +1156,25 @@ fn iec_track_rate(ps: &crate::route::PlaybackSession) -> u32 {
 }
 
 /// What PCM's channels and rate are fitted to for this start ([`route_pick`]): where the set sends
-/// its sound, the link read beside it (the last round's, which changes only when the owner rewires
-/// or changes a setting), the ticked eARC rates and the track. Logs what it read.
-///
-/// A receiver output is read again first, as [`receiver_ready`] does: the owner may have moved the
-/// sound to the set's speakers since. Any other output is taken as last read (and a fresh reading
-/// asked for the next start); a stale one only fits PCM to the speakers' or another output's rule.
+/// its sound, read afresh now, the link read beside it, the ticked eARC rates and the track.
 fn output_facts(channels: i64, rate: i64) -> nj_platform::devcaps::OutputFacts {
-    use nj_platform::devcaps::{sound_output, OutputFacts};
-    let asked = sound_output::seq();
-    let last = sound_output::latest();
-    sound_output::refresh();
-    let output = if last.is_receiver() { sound_output::fresh_since(asked, std::time::Duration::from_millis(1200)) } else { last };
-    OutputFacts {
-        output,
-        link: sound_output::link(),
+    use nj_platform::devcaps::sound_output;
+    output_facts_read(channels, rate, || {
+        let asked = sound_output::seq();
+        sound_output::refresh();
+        sound_output::fresh_since(asked, std::time::Duration::from_millis(1200))
+    })
+}
+
+/// [`output_facts`] with the output `read` gives. PCM's fit depends on the output whatever the last
+/// reading was (speakers then, a receiver now is the case that matters: the receiver's descriptors
+/// and the eARC rates apply), so every start waits for a fresh one: one bus round trip, usually tens
+/// of milliseconds. An output that does not answer in time is unknown.
+fn output_facts_read(channels: i64, rate: i64, read: impl FnOnce() -> nj_platform::devcaps::sound_output::SoundOutput)
+    -> nj_platform::devcaps::OutputFacts {
+    nj_platform::devcaps::OutputFacts {
+        output: read(),
+        link: nj_platform::devcaps::sound_output::link(),
         channels: u32::try_from(channels).unwrap_or(0),
         rate: u32::try_from(rate).unwrap_or(0),
         earc_rates: nj_platform::devcaps::earc_rates(),
@@ -6435,6 +6439,18 @@ mod sink_envelope_tests {
         let v: serde_json::Value = serde_json::from_str(&tv_pcm_info(2, 48_000, 16)).unwrap();
         assert_eq!((v["channelMode"].as_str(), v["sampleRate"].as_u64(), v["format"].as_str()), (Some("stereo"), Some(48), Some("S16LE")));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&tv_pcm_info(8, 32_000, 32)).unwrap()["channelMode"], "8-channel");
+    }
+
+    /// PCM is fitted to a fresh reading even when the last one was the TV's speakers: moved to a
+    /// receiver since, the first start fits to the receiver, not to the speakers' rule.
+    #[test]
+    fn pcm_is_fitted_to_a_fresh_reading_whatever_the_last_one_was() {
+        use nj_platform::devcaps::sound_output::{self, SoundOutput};
+        let _serial = nj_base::testlock::serial();
+        sound_output::publish(SoundOutput::named("tv_speaker"));
+        let facts = output_facts_read(6, 44_100, || SoundOutput::named("external_arc"));
+        assert!(facts.output.is_receiver(), "the reading made now, not the speakers read before");
+        sound_output::publish(SoundOutput::default());
     }
 
     #[test]

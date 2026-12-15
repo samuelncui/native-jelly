@@ -251,9 +251,10 @@ impl<'a> Capabilities<'a> {
     }
 
     /// Audio codecs a re-encode may target, preferred first. The server encodes the first one it
-    /// can (AC-3 5.1, measured) and copies a track already in one of them, so E-AC-3 (Atmos
-    /// included) here stays as it is when the video is re-encoded. Never DTS: with `dts` here the
-    /// server copied a DTS-HD MA track back as it was rather than converting it.
+    /// can (AC-3 5.1, measured) and copies a track already in one of them, so an E-AC-3 bitstream
+    /// is copied when the video is re-encoded rather than re-encoded to AC-3 (a transcode's Load
+    /// does not declare Atmos). Never DTS: with `dts` here the server copied a DTS-HD MA track
+    /// back as it was rather than converting it.
     pub(crate) fn transcode_audio_codecs(&self) -> Vec<&'static str> {
         ["ac3", "eac3", "aac"].into_iter().filter(|c| self.device.audio_has(c)).collect()
     }

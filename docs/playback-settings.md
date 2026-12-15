@@ -61,9 +61,13 @@ functions in libaabase and libaudcommon, libpf's import of `gst_pipeline_new` an
 `/dev/lg/audio_uimc`), *liblxa* (LG's liblxa sound stack, told by its GStreamer sink plugin, see
 the DD+ carrier, and no fallback this app run), *HBR Plugin* (the `earc_route` lease node in the
 sandbox) and *DTS decoder* (`DTS` in the TV's codec table, with no refusal of a DTS Load stored for
-this firmware build: an LG G6 lists `dts` and answers a `DTS` Load with `type=18 num=601`, so on a
-new install its first DTS play is refused once and converted by the server, as on main, and from
-then on the DTS decoder routes read as unavailable). A route that lacks one stays listed,
+this firmware build; any such refusal, of any width, counts as the TV not decoding DTS). An LG G6
+lists `dts` and answers a `DTS` Load with `type=18 num=601`. That number does not name the audio,
+so it is stored only on proof (`route::open_recovery`): the server's transcode rescued the play
+with the video copied and only the audio converted, and that Load showed its first picture. After
+two such rescues on one firmware build (`LEARNED_REFUSAL_PROOFS`), *System* and *Core via System*
+read as unavailable there. Until then each DTS play on them is refused once and converted by the
+server, as on main; a play the server cannot rescue that way teaches nothing. A route that lacks one stays listed,
 greyed out, and OK does nothing on it; the panel beside the list says what the focused route does
 and lists its conditions, each ticked or crossed. A row already set to a greyed-out route keeps
 it, its value greyed, and plays that format through the server's transcode
@@ -85,8 +89,9 @@ the receiver's formats, WOW Orchestra) never greys a route; the panel names it a
 - The routes through the TV's own output (*Passthrough*, *Core via Passthrough*, *liblxa*, *Core via
   liblxa*, *liblxa + HBR Plugin*) send DTS on only while the sound goes to a receiver; elsewhere the
   TV's decoder gets the track. So DTS is declared to the server past the TV's codec table for them
-  only while the output is a receiver (`devcaps::dts_through_tv_output`, the same judgement the
-  engine makes on a fresh reading at the start), and the output is read only when such a route is
+  only while the output is a receiver (`devcaps::dts_through_tv_output`), judged on the last
+  reading, as main does: the first play after the output changes may be transcoded. The engine
+  judges again on a fresh reading at the start. The output is read only when such a route is
   chosen. TrueHD on *liblxa + HBR Plugin* away from a receiver is converted to AC-3 in the app.
 - *PCM via System* (*System* on the PCM row): the app decodes the track and feeds the TV's own PCM
   input, declared `PCM` with `pcmInfo` (`S16LE`/`S24LE`/`S32LE` by the source's width, 24-bit for a
@@ -96,8 +101,9 @@ the receiver's formats, WOW Orchestra) never greys a route; the panel names it a
 - *Server transcode*: the format is not declared to the server (`Caps::without_server_rows`), and
   the demuxer refuses the track before any audio is fed (`ff::AUDIO_TO_SERVER`), so the server
   converts it. Its transcode targets are AC-3, E-AC-3 and AAC, AC-3 first: the server encodes
-  AC-3 and only copies an E-AC-3 track (so E-AC-3 and Atmos stay as they are when the video is
-  re-encoded), and with no DTS there it never copies a DTS or TrueHD track through.
+  AC-3 and only copies an E-AC-3 track, so an E-AC-3 bitstream is copied when the video is
+  re-encoded rather than re-encoded to AC-3 (a transcode's Load does not declare Atmos); with no
+  DTS there it never copies a DTS or TrueHD track through.
 
 **Fitting** (`devcaps::fit`: the value if offered, else the next one up, else the highest; 1, 3, 4,
 5 and 7 channels padded by position to 2, 6 or 8, the missing channels silent, mono on both
