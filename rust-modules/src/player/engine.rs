@@ -1796,7 +1796,7 @@ fn start_bufferfeed_inner(
             };
             // A stored route this TV cannot take (`devcaps::unmet`) sends the track to the server, as
             // the app has always done with a format it cannot play.
-            let tv = nj_platform::devcaps::tv_abilities();
+            let tv = crate::catalog::capabilities::tv_abilities();
             let pick = row.map(|r| route_pick(nj_platform::devcaps::playable_route(caps.audio_routes[r.index()], &tv),
                 crate::route::stream_achannels(ps), crate::route::stream_arate(ps)));
             let route = pick.map(|p| p.route);
@@ -1866,9 +1866,11 @@ fn start_bufferfeed_inner(
             // Passthrough sends the core's IEC 61937 bursts as PCM. Both only to a receiver: on the
             // TV's speakers the bursts would be noise.
             let dts_lxa = ac == "DTS" && matches!(route, Some(AudioRoute::Liblxa | AudioRoute::LiblxaHbr));
+            // The same judgement the capabilities made (`devcaps::dts_through_tv_output`), on a fresh
+            // reading of the output.
             let dts_iec = ac == "DTS"
                 && !thd_bypass
-                && (dts_bypass || ((dts_lxa || route == Some(AudioRoute::Passthrough)) && receiver_ready("DTS")));
+                && (dts_bypass || (route.is_some_and(nj_platform::devcaps::dts_through_tv_output) && receiver_ready("DTS")));
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
             // `pump` falls back to the core if LG's DD+ route turns out not to be in pass-through.
             dts_iec_rate = match (dts_iec, dts_bypass) {

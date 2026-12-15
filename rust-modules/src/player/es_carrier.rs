@@ -95,20 +95,44 @@ pub(crate) fn available() -> bool {
     liblxa_detected() && !UNAVAILABLE.load(Ordering::Acquire)
 }
 
-/// Is LG's liblxa on this TV: a `liblxa.so*` in `/usr/lib` or `/lib`? Read as directory
-/// listings, never loaded. It is what writes the DD+ bursts this module swaps; a TV without it has
-/// no write to swap.
+/// Is LG's liblxa on this TV, the stack that writes the DD+ bursts this module swaps? Found by LG's
+/// GStreamer sound plugin, not by version ([`liblxa_from`]), stat-only: nothing is loaded.
 pub(crate) fn liblxa_detected() -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| {
-        let found = ["/usr/lib", "/lib"].iter().any(|dir| {
-            std::fs::read_dir(dir)
+        let found = liblxa_from(
+            |path| std::path::Path::new(path).exists(),
+            |dir| std::fs::read_dir(dir)
                 .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("liblxa.so")))
-                .unwrap_or(false)
-        });
+                .unwrap_or(false),
+        );
         crate::player::log(&format!("es_carrier: liblxa {}", if found { "found" } else { "not found" }));
         found
     })
+}
+
+/// The liblxa stack's sink plugin (2019-2021 LG chips).
+const LXAUDIOSINK_PLUGIN: &str = "/usr/lib/gstreamer-1.0/libgstlxaudiosink.so";
+/// The sink plugin of the stack 2022/23 OLEDs run after webOS 11, and 2024 and 2025 sets: it
+/// renders itself, so a `liblxa.so` such a set kept is not the one playing.
+const LGAUDIOSINK_PLUGIN: &str = "/usr/lib/gstreamer-1.0/libgstlgaudiosink.so";
+
+/// liblxa by what this TV has, in this order, the first answer deciding: the `lxaudiosink` plugin
+/// (yes), else the `lgaudiosink` plugin (no), else a `liblxa.so*` in `/usr/lib` or `/lib` (`listed`).
+/// The order and the facts are GLinnik21/plx-native#1093's (`devcaps::audio_stack_from`), read from
+/// 19 unpacked firmware images: each carries exactly one LG sink plugin family; in every image
+/// `liblxa.so.2` is in the BSP partition (`/mnt/bsppart/bsp/usr/lib`, through `ld.so.conf`), not
+/// under `/usr/lib`, although a running webOS 4.10 set answers a stat of `/usr/lib/liblxa.so.2`, so the
+/// plugin is the reliable sign and the library the fallback. `present` and `listed` are the
+/// filesystem: a stat, and whether a directory lists a `liblxa.so*`.
+fn liblxa_from(mut present: impl FnMut(&str) -> bool, mut listed: impl FnMut(&str) -> bool) -> bool {
+    if present(LXAUDIOSINK_PLUGIN) {
+        true
+    } else if present(LGAUDIOSINK_PLUGIN) {
+        false
+    } else {
+        listed("/usr/lib") || listed("/lib")
+    }
 }
 
 /// Is this ES-renderer write the one the carrier knows: LG's DD+ burst on the 192 kHz stereo
@@ -723,6 +747,29 @@ mod tests {
     static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     fn globals() -> std::sync::MutexGuard<'static, ()> {
         GLOBALS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// liblxa is told by LG's sink plugin first, then by the library: the order, the answers and
+    /// the paths asked, for each layout.
+    #[test]
+    fn liblxa_is_told_by_the_sink_plugin_then_by_the_library() {
+        use super::{liblxa_from, LGAUDIOSINK_PLUGIN, LXAUDIOSINK_PLUGIN};
+        let run = |files: &[&str], dirs: &[&str]| {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let found = liblxa_from(
+                |p| { asked.borrow_mut().push(p.to_owned()); files.contains(&p) },
+                |d| { asked.borrow_mut().push(format!("{d}/liblxa.so*")); dirs.contains(&d) },
+            );
+            (found, asked.into_inner())
+        };
+        let all = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(run(&[LXAUDIOSINK_PLUGIN], &[]), (true, all(&[LXAUDIOSINK_PLUGIN])), "2019-2021 LG chips");
+        assert_eq!(run(&[LXAUDIOSINK_PLUGIN, LGAUDIOSINK_PLUGIN], &["/usr/lib"]), (true, all(&[LXAUDIOSINK_PLUGIN])));
+        assert_eq!(run(&[LGAUDIOSINK_PLUGIN], &["/usr/lib"]), (false, all(&[LXAUDIOSINK_PLUGIN, LGAUDIOSINK_PLUGIN])),
+            "webOS 11 and later: a kept liblxa.so is not the stack playing");
+        assert_eq!(run(&[], &["/usr/lib"]), (true, all(&[LXAUDIOSINK_PLUGIN, LGAUDIOSINK_PLUGIN, "/usr/lib/liblxa.so*"])));
+        assert_eq!(run(&[], &["/lib"]), (true, all(&[LXAUDIOSINK_PLUGIN, LGAUDIOSINK_PLUGIN, "/usr/lib/liblxa.so*", "/lib/liblxa.so*"])));
+        assert_eq!(run(&[], &[]), (false, all(&[LXAUDIOSINK_PLUGIN, LGAUDIOSINK_PLUGIN, "/usr/lib/liblxa.so*", "/lib/liblxa.so*"])));
     }
 
     #[test]

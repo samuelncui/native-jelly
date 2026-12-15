@@ -152,9 +152,9 @@ pub(super) fn plan_pad(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
     if channels == 1 {
         return Some(Mix { out_channels: 2, out_mask: FL | FR, out_name: "stereo", routes: vec![vec![(0, 1.0), (1, 1.0)]] });
     }
-    // 7.1 when the track has both a side and a back pair (or centre); else 5.1, every surround to
-    // the one pair it has.
-    let wide = mask & (SL | SR) != 0 && mask & (BL | BR | BC) != 0;
+    // The channels the declaration names (`devcaps::pcm_channels`, the one place that decides):
+    // 7.1 for seven channels, whatever pairs they hold; else 5.1, every surround to the one pair.
+    let wide = nj_platform::devcaps::pcm_channels(channels as u32) == Some(8);
     let (out_channels, out_mask, out_name) = if wide { (8, OUT_5_1 | BL | BR, "7.1") } else { (6, OUT_5_1, "5.1") };
     const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
     // Native order of the output: FL FR FC LFE, then BL BR SL SR for 7.1, SL SR for 5.1.

@@ -76,6 +76,12 @@ pub(crate) fn start_caps() -> std::sync::Arc<Caps> {
     devcaps::effective_caps(&crate::catalog::session::peek().applied_refusals())
 }
 
+/// This TV's abilities under the same stored refusals [`start_caps`] applies
+/// (`devcaps::tv_abilities`): what Settings greys out and playback follows.
+pub(crate) fn tv_abilities() -> devcaps::TvAbilities {
+    devcaps::tv_abilities(&crate::catalog::session::peek().applied_refusals())
+}
+
 impl<'a> Capabilities<'a> {
     /// One attempt's measured capabilities: `device` is the attempt's own snapshot, the Dolby
     /// Vision and HDR10 answers are the platform's.
@@ -244,11 +250,12 @@ impl<'a> Capabilities<'a> {
         codecs
     }
 
-    /// Audio codecs a re-encode may target, preferred first: AC-3 (5.1), then AAC. Never a codec
-    /// the server could copy instead: with `dts` here the server sent a DTS-HD MA track back as it
-    /// was rather than converting it.
+    /// Audio codecs a re-encode may target, preferred first. The server encodes the first one it
+    /// can (AC-3 5.1, measured) and copies a track already in one of them, so E-AC-3 (Atmos
+    /// included) here stays as it is when the video is re-encoded. Never DTS: with `dts` here the
+    /// server copied a DTS-HD MA track back as it was rather than converting it.
     pub(crate) fn transcode_audio_codecs(&self) -> Vec<&'static str> {
-        ["ac3", "aac"].into_iter().filter(|c| self.device.audio_has(c)).collect()
+        ["ac3", "eac3", "aac"].into_iter().filter(|c| self.device.audio_has(c)).collect()
     }
 
     /// Whether the panel takes Dolby Vision, as the webOS port probed it.
