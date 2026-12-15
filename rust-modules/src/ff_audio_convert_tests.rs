@@ -320,7 +320,7 @@ fn pcm_for_the_bypass_is_interleaved_s32le_and_carries_24_bit_exactly() {
 
 #[test]
 fn pcm_for_the_tv_keeps_the_sources_width() {
-    for (codec, bits) in [("pcm_s16le", 16), ("pcm_u8", 16), ("pcm_s24le", 24), ("pcm_s24be", 24), ("pcm_s32le", 32), ("pcm_f32le", 32), ("PCM_F64LE", 32)] {
+    for (codec, bits) in [("pcm_s16le", 16), ("pcm_u8", 16), ("pcm_s24le", 24), ("pcm_s24be", 24), ("pcm_s32le", 32), ("pcm_f32le", 32), ("PCM_F64LE", 32), ("truehd", 24), ("flac", 24)] {
         assert_eq!(tv_pcm_bits(codec), bits, "{codec}");
     }
     let step24 = 1.0 / 8_388_608.0;

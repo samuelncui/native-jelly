@@ -332,13 +332,13 @@ pub(crate) fn set_native_seek_refused(refused: bool) {
 
 /// The audio route this playback took, with the channels and rate it goes out at (`None` for a
 /// track the TV plays as it is, and between playbacks): the info panel's *Audio output*.
-static AUDIO_OUTPUT: std::sync::Mutex<Option<nj_platform::devcaps::Pick>> = std::sync::Mutex::new(None);
+static AUDIO_OUTPUT: std::sync::Mutex<Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::Pick)>> = std::sync::Mutex::new(None);
 
-pub(crate) fn audio_output() -> Option<nj_platform::devcaps::Pick> {
+pub(crate) fn audio_output() -> Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::Pick)> {
     *AUDIO_OUTPUT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn set_audio_output(pick: Option<nj_platform::devcaps::Pick>) {
+pub(crate) fn set_audio_output(pick: Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::Pick)>) {
     *AUDIO_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()) = pick;
 }
 

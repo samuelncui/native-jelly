@@ -9323,36 +9323,26 @@ pub(crate) fn restore_instant_dpad_seeking(value: InstantDpadSeeking) {
 pub(crate) fn audio_route(row: crate::catalog::session::AudioRow) -> crate::catalog::session::AudioRoute {
     nj_platform::devcaps::audio_route(row)
 }
-/// Install a row's route (at boot, from a write, from a debug trigger). A TrueHD system route on a
-/// set without the DD+ carrier's measured firmware (webOS 6), which a migrated On can name, is the
-/// AC-3 conversion it has always meant there.
+/// Install a row's route (at boot, from a write, from a debug trigger).
 pub(crate) fn restore_audio_route(row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute) {
-    use crate::catalog::session::{AudioRoute, AudioRow};
-    let route = if row == AudioRow::Truehd && route == AudioRoute::SystemPassthrough && !crate::player::es_carrier::carrier_firmware() {
-        AudioRoute::ConvertAc3
-    } else {
-        route
-    };
     nj_platform::devcaps::set_audio_route(row, route);
 }
-/// Every row from the saved session.
+/// Every row from the saved session, and Settings → eARC multichannel sample rates. The earlier
+/// receiver settings (`dts_passthrough`, `truehd_passthrough`) are read as routes on this TV
+/// (liblxa, the HBR Plugin) and written once, off this thread (`Session::with_audio_output_migrated`).
 pub(crate) fn restore_audio_routes(session: &crate::catalog::session::Session) {
+    let (liblxa, hbr) = nj_platform::devcaps::noted_liblxa();
     for row in crate::catalog::session::AudioRow::ALL {
-        restore_audio_route(row, session.audio_route(row));
+        restore_audio_route(row, session.audio_route(row, liblxa, hbr));
     }
     nj_platform::devcaps::set_earc_rates(&session.earc_rates());
-}
-/// Settings → eARC multichannel sample rates, as `devcaps` holds them for every play attempt.
-pub(crate) fn earc_rates() -> Vec<u32> {
-    nj_platform::devcaps::earc_rates()
-}
-pub(crate) fn set_earc_rates(rates: Vec<u32>) -> bool {
-    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_earc_rates(rates.clone())))
-        .is_some_and(|write| matches!(write.classify(),
-            crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
-    if saved { nj_platform::devcaps::set_earc_rates(&rates); nj_machine::idle::invalidate(); }
-    nj_base::eventlog::log(&format!("settings: eARC multichannel rates {rates:?} {}", if saved { "saved" } else { "not saved" }));
-    saved
+    if session.with_audio_output_migrated(liblxa, hbr).is_some() {
+        let _ = nj_base::storage_worker::submit_retained(move || {
+            let moved = crate::catalog::session::update_with_outcome(|s| s.with_audio_output_migrated(liblxa, hbr));
+            nj_base::eventlog::log(&format!("settings: audio output migrated from the receiver settings (liblxa {liblxa}, HBR Plugin {hbr}): {}",
+                if moved.is_some() { "written" } else { "nothing to write" }));
+        });
+    }
 }
 pub(crate) fn set_audio_route(row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute) -> bool {
     let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_audio_route(row, route)))

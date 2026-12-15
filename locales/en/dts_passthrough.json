@@ -32,8 +32,8 @@
     "description": "Explanation of the DTS-HD audio output row and its choices."
   },
   "settings.playback.audio_lpcm": {
-    "value": "PCM",
-    "description": "Settings → Audio output row title: PCM tracks (LPCM; FLAC and ALAC join it when the app decodes them)."
+    "value": "PCM / FLAC / ALAC",
+    "description": "Settings → Advanced audio row title: PCM, FLAC and ALAC tracks."
   },
   "settings.playback.audio_lpcm.copy": {
     "value": "How PCM tracks go out. Automatic picks the way that keeps the channels without loss.",
@@ -58,78 +58,6 @@
       "rates": "str"
     }
   },
-  "settings.playback.route_auto": {
-    "value": "Automatic",
-    "description": "Audio output choice: auto."
-  },
-  "settings.playback.route_gst_passthrough": {
-    "value": "GStreamer",
-    "description": "Audio output choice: gst passthrough."
-  },
-  "settings.playback.route_gst_lpcm": {
-    "value": "GStreamer",
-    "description": "Audio output choice: gst lpcm."
-  },
-  "settings.playback.route_tv_pcm": {
-    "value": "System",
-    "description": "Audio output choice: the app decodes the track and hands PCM to the TV's own audio input (with the track's channels on the TV speakers, as stereo elsewhere)."
-  },
-  "settings.playback.route_system_passthrough": {
-    "value": "System passthrough",
-    "description": "Audio output choice: system passthrough."
-  },
-  "settings.playback.route_decode_on_tv": {
-    "value": "System",
-    "description": "Audio output choice: decode on tv."
-  },
-  "settings.playback.route_convert_ac3": {
-    "value": "Convert to AC-3",
-    "description": "Audio output choice: convert ac3."
-  },
-  "settings.playback.route_server_transcode": {
-    "value": "Server transcode",
-    "description": "Audio output choice: server transcode."
-  },
-  "settings.playback.route_tv": {
-    "value": "System",
-    "description": "Audio output choice: tv."
-  },
-  "settings.playback.detail_auto": {
-    "value": "Picks by this TV and receiver",
-    "description": "One-line detail under the audio output choice: Automatic."
-  },
-  "settings.playback.detail_gst_passthrough": {
-    "value": "Unchanged to an eARC receiver; lossless, keeps Atmos/DTS:X",
-    "description": "One-line detail under the audio output choice: GStreamer passthrough."
-  },
-  "settings.playback.detail_gst_lpcm": {
-    "value": "Sent unchanged; lossless",
-    "description": "One-line detail under the audio output choice: GStreamer on the PCM row (the PCM sent as it is)."
-  },
-  "settings.playback.detail_system_passthrough": {
-    "value": "Through the TV's output to the receiver (DTS: 5.1 core only)",
-    "description": "One-line detail under the audio output choice: System passthrough."
-  },
-  "settings.playback.detail_tv_pcm": {
-    "value": "The TV's player: up to 48 kHz, stereo except on its speakers",
-    "description": "One-line detail under the audio output choice: System (the app's PCM to the TV's player)."
-  },
-  "settings.playback.detail_decode_on_tv": {
-    "value": "Unchanged to the TV, which handles it",
-    "description": "One-line detail under the audio output choice: System decode."
-  },
-  "settings.playback.detail_convert": {
-    "value": "Encoded as 5.1; lossy",
-    "description": "One-line detail under the audio output choice: Convert to AC-3 / E-AC-3."
-  },
-  "settings.playback.detail_server_transcode": {
-    "value": "Converted by the Jellyfin server",
-    "description": "One-line detail under the audio output choice: Server transcode."
-  },
-  "settings.playback.detail_tv": {
-    "value": "Unchanged to the TV, which handles it",
-    "description": "One-line detail under the audio output choice: Handled by the TV (Dolby row)."
-  },
   "settings.playback.detail_rate_on": {
     "value": "Sent at this rate; OK unticks",
     "description": "One-line detail under the audio output choice: a ticked eARC rate row."
@@ -137,30 +65,6 @@
   "settings.playback.detail_rate_off": {
     "value": "Raised to the next ticked rate; OK ticks",
     "description": "One-line detail under the audio output choice: an unticked eARC rate row."
-  },
-  "settings.playback.unavailable_webos6": {
-    "value": "Needs webOS 6",
-    "description": "Why an audio output choice is greyed out: TrueHD's system passthrough needs webOS 6."
-  },
-  "settings.playback.unavailable_dts_decoder": {
-    "value": "This TV has no DTS decoder",
-    "description": "Why an audio output choice is greyed out: the TV has no DTS decoder."
-  },
-  "settings.playback.unavailable_gstreamer": {
-    "value": "Not supported by this TV's GStreamer audio output",
-    "description": "Why an audio output choice is greyed out: the App's start-up check found the TV's GStreamer audio output missing something the GStreamer routes need."
-  },
-  "settings.playback.unavailable_stored_gst": {
-    "value": "Replaced by GStreamer; plays as Automatic",
-    "description": "Under the stored DTS System passthrough choice on a TV with the GStreamer route (greyed out): GStreamer passthrough takes its place and playback uses Automatic."
-  },
-  "settings.playback.unavailable_stored": {
-    "value": "Not on this TV; plays as Automatic",
-    "description": "Under the stored audio output choice when this TV can never take it (greyed out): playback uses Automatic instead."
-  },
-  "settings.playback.unavailable_mixes_pcm": {
-    "value": "Replaced here by GStreamer",
-    "description": "Why DTS System passthrough is greyed out: the start-up check found the GStreamer route on this TV, and GStreamer passthrough takes the system route's place. States the detected condition, never a result measured on one model."
   },
   "settings.playback.hbr_support": {
     "value": "Atmos, TrueHD and DTS:X (root)",
@@ -220,5 +124,133 @@
       "why": "str"
     },
     "description": "HBR install failed: the installer's own reason (English, from the TV)."
+  },
+  "settings.audio.route_gstreamer": {
+    "value": "GStreamer",
+    "description": "Audio route name: the track through the app's GStreamer audio output, as it is (a bitstream to the receiver, or PCM)."
+  },
+  "settings.audio.route_liblxa_hbr": {
+    "value": "liblxa + HBR Plugin",
+    "description": "Audio route name: the whole bitstream through LG's liblxa, widened by the HBR Plugin."
+  },
+  "settings.audio.route_liblxa": {
+    "value": "liblxa",
+    "description": "Audio route name (DTS row): the bitstream through LG's liblxa."
+  },
+  "settings.audio.route_core_liblxa": {
+    "value": "Core via liblxa",
+    "description": "Audio route name (DTS-HD row): only the DTS core, through LG's liblxa."
+  },
+  "settings.audio.route_system": {
+    "value": "System",
+    "description": "Audio route name: the track as it is to the TV's decoder."
+  },
+  "settings.audio.route_core_system": {
+    "value": "Core via System",
+    "description": "Audio route name (DTS-HD row): only the DTS core, to the TV's decoder."
+  },
+  "settings.audio.route_passthrough": {
+    "value": "Passthrough",
+    "description": "Audio route name (DTS row): the TV forwards the bitstream to the receiver."
+  },
+  "settings.audio.route_core_passthrough": {
+    "value": "Core via Passthrough",
+    "description": "Audio route name (DTS-HD row): only the DTS core, forwarded by the TV to the receiver."
+  },
+  "settings.audio.route_pcm_gstreamer": {
+    "value": "PCM via GStreamer",
+    "description": "Audio route name: the track decoded to PCM, then through GStreamer."
+  },
+  "settings.audio.route_pcm_system": {
+    "value": "PCM via System",
+    "description": "Audio route name: the track decoded to PCM, then to the TV's decoder."
+  },
+  "settings.audio.route_convert_eac3": {
+    "value": "Convert to E-AC-3",
+    "description": "Audio route name: decoded and encoded again as E-AC-3."
+  },
+  "settings.audio.route_convert_ac3": {
+    "value": "Convert to AC-3",
+    "description": "Audio route name: decoded and encoded again as AC-3."
+  },
+  "settings.audio.route_server_transcode": {
+    "value": "Server transcode",
+    "description": "Audio route name: the Jellyfin server transcodes the audio."
+  },
+  "settings.audio.note_system": {
+    "value": "Gives the original encoding to the TV's decoder",
+    "description": "Line under System (Dolby and DTS rows)."
+  },
+  "settings.audio.note_gstreamer": {
+    "value": "Sends the original encoding to the receiver through GStreamer",
+    "description": "Line under GStreamer on the TrueHD, DTS and DTS-HD rows."
+  },
+  "settings.audio.note_liblxa_hbr": {
+    "value": "Sends the original encoding to the receiver through liblxa and the HBR Plugin",
+    "description": "Line under liblxa + HBR Plugin."
+  },
+  "settings.audio.note_liblxa": {
+    "value": "Sends the original encoding to the receiver through liblxa",
+    "description": "Line under liblxa (DTS row)."
+  },
+  "settings.audio.note_core_liblxa": {
+    "value": "Takes only the DTS core and sends it to the receiver through liblxa",
+    "description": "Line under Core via liblxa."
+  },
+  "settings.audio.note_passthrough": {
+    "value": "The TV forwards the original encoding to the receiver to decode",
+    "description": "Line under Passthrough."
+  },
+  "settings.audio.note_core_system": {
+    "value": "Takes only the DTS core and gives it to the TV's decoder",
+    "description": "Line under Core via System."
+  },
+  "settings.audio.note_core_passthrough": {
+    "value": "Takes only the DTS core; the TV forwards it to the receiver to decode",
+    "description": "Line under Core via Passthrough."
+  },
+  "settings.audio.note_pcm_gstreamer": {
+    "value": "Decodes the track to PCM and sends it through GStreamer",
+    "description": "Line under PCM via GStreamer."
+  },
+  "settings.audio.note_pcm_system": {
+    "value": "Decodes the track to PCM and gives it to the TV's decoder",
+    "description": "Line under PCM via System."
+  },
+  "settings.audio.note_gstreamer_pcm": {
+    "value": "Sends the PCM through GStreamer",
+    "description": "Line under GStreamer on the PCM / FLAC / ALAC row."
+  },
+  "settings.audio.note_system_pcm": {
+    "value": "Gives the PCM to the TV's decoder",
+    "description": "Line under System on the PCM / FLAC / ALAC row."
+  },
+  "settings.audio.note_convert_eac3": {
+    "value": "Decodes the track and encodes it again as E-AC-3",
+    "description": "Line under Convert to E-AC-3."
+  },
+  "settings.audio.note_convert_ac3": {
+    "value": "Decodes the track and encodes it again as AC-3",
+    "description": "Line under Convert to AC-3."
+  },
+  "settings.audio.note_server_transcode": {
+    "value": "The Jellyfin server transcodes the audio",
+    "description": "Line under Server transcode."
+  },
+  "settings.audio.need_gstreamer": {
+    "value": "GStreamer audio output is available",
+    "description": "A TV ability an audio route needs (a condition, met or not)."
+  },
+  "settings.audio.need_liblxa": {
+    "value": "liblxa is detected",
+    "description": "A TV ability an audio route needs (a condition, met or not)."
+  },
+  "settings.audio.need_hbr": {
+    "value": "The HBR Plugin is installed",
+    "description": "A TV ability an audio route needs (a condition, met or not)."
+  },
+  "settings.audio.need_dts_decoder": {
+    "value": "The TV supports DTS decoding",
+    "description": "A TV ability an audio route needs (a condition, met or not)."
   }
 }

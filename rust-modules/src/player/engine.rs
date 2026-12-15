@@ -1163,53 +1163,30 @@ fn iec_track_rate(ps: &crate::route::PlaybackSession) -> u32 {
 /// sound to the set's speakers since, and a bitstream there is noise. Any other output is taken as
 /// last read (and a fresh reading asked for the next start): Automatic picks no bitstream route
 /// for it, so a stale one costs a lossless route at worst, never noise.
-fn auto_facts(channels: i64, rate: i64) -> nj_platform::devcaps::AutoFacts {
-    use nj_platform::devcaps::{readiness, sound_output, AutoFacts};
+fn output_facts(channels: i64, rate: i64) -> nj_platform::devcaps::OutputFacts {
+    use nj_platform::devcaps::{sound_output, OutputFacts};
     let asked = sound_output::seq();
     let last = sound_output::latest();
     sound_output::refresh();
     let output = if last.is_receiver() { sound_output::fresh_since(asked, std::time::Duration::from_millis(1200)) } else { last };
-    AutoFacts {
+    OutputFacts {
         output,
         link: sound_output::link(),
-        ready: readiness::get(),
-        truehd_system: crate::player::es_carrier::carrier_firmware()
-            && crate::player::es_carrier::available()
-            && crate::player::es_carrier::hbr_available(),
         channels: u32::try_from(channels).unwrap_or(0),
         rate: u32::try_from(rate).unwrap_or(0),
         earc_rates: nj_platform::devcaps::earc_rates(),
     }
 }
 
-/// The route `row`'s track takes this start, with the channels and rate it goes out at: Automatic's
-/// pick on the facts read now, or the chosen route. A chosen LPCM via GStreamer is fitted as
-/// Automatic's would be, and goes as it is where the output gives it no fit.
-fn route_pick(row: nj_platform::devcaps::AudioRow, chosen: nj_platform::devcaps::AudioRoute, channels: i64, rate: i64) -> nj_platform::devcaps::Pick {
+/// The route `row`'s track takes this start, with the channels and rate it goes out at. PCM (to
+/// GStreamer or to the TV's decoder) is fitted to the output read now; a GStreamer PCM the output
+/// gives no fit goes as it is, padded to 2, 6 or 8 channels. Every other route sends the track's.
+fn route_pick(chosen: nj_platform::devcaps::AudioRoute, channels: i64, rate: i64) -> nj_platform::devcaps::Pick {
     use nj_platform::devcaps::{AudioRoute, Pick};
     let track = Pick { route: chosen, channels: u32::try_from(channels).unwrap_or(0), rate: u32::try_from(rate).unwrap_or(0) };
     match chosen {
-        AudioRoute::Auto => {
-            let facts = auto_facts(channels, rate);
-            let pick = nj_platform::devcaps::resolve_auto(row, &facts);
-            log(&format!(
-                "start_bufferfeed: Automatic {row:?} -> {:?} {} ch {} Hz (output {}, digital pass-through {:?}, eARC {:?}, {} ch {} Hz track, eARC rates {:?}, GStreamer routes {}, DTS decoder {})",
-                pick.route,
-                pick.channels,
-                pick.rate,
-                facts.output.label(),
-                facts.link.digital_passthrough,
-                facts.link.earc,
-                facts.channels,
-                facts.rate,
-                facts.earc_rates,
-                facts.ready.gst_routes(),
-                facts.ready.dts_decoder,
-            ));
-            pick
-        }
-        AudioRoute::TvPcm => nj_platform::devcaps::tv_pcm(&auto_facts(channels, rate)),
-        AudioRoute::GstLpcm => nj_platform::devcaps::gst_lpcm(&auto_facts(channels, rate)).unwrap_or(Pick {
+        AudioRoute::TvPcm => nj_platform::devcaps::tv_pcm(&output_facts(channels, rate)),
+        AudioRoute::GstLpcm => nj_platform::devcaps::gst_lpcm(&output_facts(channels, rate)).unwrap_or(Pick {
             channels: nj_platform::devcaps::pcm_channels(track.channels).unwrap_or(track.channels),
             ..track
         }),
@@ -1801,14 +1778,14 @@ fn start_bufferfeed_inner(
                 SHARED.demux_failed.store(true, Ordering::Release);
                 return Err(crate::route::RouteStartResult::StartFailed);
             };
-            // Settings → Audio output: the route of this track's row (TrueHD, DTS, DTS-HD by the
-            // track's profile, LPCM). A chosen route is followed as chosen; Automatic picks one
-            // from what the set reads (`devcaps::resolve_auto`).
+            // Settings → Advanced audio: the route of this track's row (TrueHD, DTS, DTS-HD by the
+            // track's profile, PCM / FLAC / ALAC), followed as chosen. One this TV cannot take came
+            // through `devcaps::effective_caps` as the server's transcode.
             use nj_platform::devcaps::{AudioRoute, AudioRow};
             let caps = crate::route::attempt_caps(ps);
             let id = nj_platform::devcaps::audio_codec_id(&codec);
             let is_truehd = converted && id.as_ref() == "truehd";
-            let is_pcm = converted && id.starts_with("pcm");
+            let is_pcm = converted && (id.starts_with("pcm") || matches!(id.as_ref(), "flac" | "alac"));
             let row = if is_truehd {
                 Some(AudioRow::Truehd)
             } else if ac == "DTS" {
@@ -1818,24 +1795,39 @@ fn start_bufferfeed_inner(
             } else {
                 None
             };
-            let pick = row.map(|r| route_pick(r, caps.audio_routes[r.index()], crate::route::stream_achannels(ps), crate::route::stream_arate(ps)));
+            // A stored route this TV cannot take (`devcaps::unmet`) sends the track to the server, as
+            // the app has always done with a format it cannot play.
+            let tv = nj_platform::devcaps::tv_abilities();
+            let pick = row.map(|r| route_pick(nj_platform::devcaps::playable_route(caps.audio_routes[r.index()], &tv),
+                crate::route::stream_achannels(ps), crate::route::stream_arate(ps)));
             let route = pick.map(|p| p.route);
             if let (Some(r), Some(p)) = (row, pick) {
                 log(&format!("start_bufferfeed: audio route {r:?} = {:?} {} ch {} Hz (set to {:?})", p.route, p.channels, p.rate, nj_platform::devcaps::audio_route(r)));
             }
-            crate::player::set_audio_output(pick);
+            crate::player::set_audio_output(row.zip(pick));
             let to_server = route == Some(AudioRoute::ServerTranscode);
             crate::ff::AUDIO_TO_SERVER.store(to_server, Ordering::Release);
+            // A DTS track decoded in the app (FFmpeg's dca, DTS-HD MA's lossless layer included) for
+            // its row's PCM and encoder routes, declared as the converter's output.
+            let dts_decode = ac == "DTS"
+                && matches!(route, Some(AudioRoute::GstLpcm | AudioRoute::TvPcm | AudioRoute::ConvertEac3 | AudioRoute::ConvertAc3));
+            crate::ff::audio_convert::FORCE_CONVERT.store(dts_decode, Ordering::Release);
+            let (ac, converted, diagnostic) = if dts_decode { ("AC3", true, 1) } else { (ac, converted, diagnostic) };
+            if dts_decode {
+                log("start_bufferfeed: DTS decoded in the app");
+            }
+            // Every decoded route takes any track the converter decodes (TrueHD, DTS, PCM, FLAC, ALAC).
+            let decoded = is_pcm || is_truehd || dts_decode;
             let thd_bypass = is_truehd && route == Some(AudioRoute::GstPassthrough);
-            let thd_source = is_truehd && route == Some(AudioRoute::SystemPassthrough);
-            // LPCM as PCM through the same audiosink: the converter reads it into PCM for the
-            // bypass instead of encoding AC-3.
-            let pcm_bypass = is_pcm && route == Some(AudioRoute::GstLpcm);
+            let thd_source = is_truehd && route == Some(AudioRoute::LiblxaHbr);
+            // PCM through the same audiosink: the converter decodes to PCM for the bypass instead of
+            // encoding.
+            let pcm_bypass = decoded && route == Some(AudioRoute::GstLpcm);
             crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
             // PCM handed to the TV: the converter gives the TV's own PCM input, which the Load
             // declares as `PCM` with its channels, rate and width (`with_iec_pcm_info`). An unknown
             // rate goes at 48 kHz, unknown channels as stereo, so the declaration names what is fed.
-            let tv_pcm = is_pcm && route == Some(AudioRoute::TvPcm);
+            let tv_pcm = decoded && route == Some(AudioRoute::TvPcm);
             crate::ff::audio_convert::TV_PCM_OUT.store(tv_pcm, Ordering::Release);
             crate::ff::audio_convert::TV_PCM_BITS.store(crate::ff::audio_convert::tv_pcm_bits(&codec), Ordering::Release);
             // The rate and channels LPCM via GStreamer, or PCM to the TV, goes out with, which the
@@ -1845,6 +1837,9 @@ fn start_bufferfeed_inner(
             } else { p });
             crate::ff::audio_convert::PCM_TARGET_RATE.store(pcm_out.map_or(0, |p| p.rate), Ordering::Release);
             crate::ff::audio_convert::PCM_TARGET_CHANNELS.store(pcm_out.map_or(0, |p| p.channels), Ordering::Release);
+            // Convert to E-AC-3: the converter encodes E-AC-3, which the Load declares as `AC3 PLUS`.
+            let eac3 = decoded && route == Some(AudioRoute::ConvertEac3);
+            crate::ff::audio_convert::EAC3_OUT.store(eac3, Ordering::Release);
             let truehd = thd_source
                 && !pcm_bypass
                 && crate::player::es_carrier::available()
@@ -1857,13 +1852,17 @@ fn start_bufferfeed_inner(
             }
             let converted = converted && !truehd && !thd_bypass && !pcm_bypass;
             if converted {
-                let to = if tv_pcm { "PCM for the TV's own input" } else { "AC3" };
+                let to = if tv_pcm { "PCM for the TV's decoder" } else if eac3 { "E-AC-3" } else { "AC3" };
                 log(&format!("start_bufferfeed: {codec} audio is converted to {to} on the television"));
             }
             let dts_bypass = ac == "DTS" && route == Some(AudioRoute::GstPassthrough);
+            // liblxa (and liblxa + HBR Plugin) carry DTS over the DD+ pass-through carrier;
+            // Passthrough sends the core's IEC 61937 bursts as PCM. Both only to a receiver: on the
+            // TV's speakers the bursts would be noise.
+            let dts_lxa = ac == "DTS" && matches!(route, Some(AudioRoute::Liblxa | AudioRoute::LiblxaHbr));
             let dts_iec = ac == "DTS"
                 && !thd_bypass
-                && (dts_bypass || (route == Some(AudioRoute::SystemPassthrough) && receiver_ready("DTS")));
+                && (dts_bypass || ((dts_lxa || route == Some(AudioRoute::Passthrough)) && receiver_ready("DTS")));
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
             // `pump` falls back to the core if LG's DD+ route turns out not to be in pass-through.
             dts_iec_rate = match (dts_iec, dts_bypass) {
@@ -1871,21 +1870,23 @@ fn start_bufferfeed_inner(
                 (true, true) => 48_000,
                 (true, false) => nj_platform::devcaps::system_dts_rate(iec_track_rate(ps)),
             };
-            let carrier = dts_iec && !dts_bypass && crate::player::es_carrier::available();
+            let carrier = dts_iec && dts_lxa && crate::player::es_carrier::available();
             let hbr = if truehd { true } else { crate::player::es_carrier::set_on(carrier) };
             if carrier {
                 log(&format!("start_bufferfeed: DTS-HD over the DD+ pass-through carrier ({})", if hbr { "HBR" } else { "192 kHz" }));
             }
             let bypass = thd_bypass || dts_bypass || pcm_bypass;
             if pcm_bypass {
-                crate::player::bypass::arm_pcm("LPCM");
+                crate::player::bypass::arm_pcm(if is_truehd { "TrueHD (decoded)" } else if dts_decode { "DTS (decoded)" } else { "PCM" });
             } else if bypass {
                 crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps));
             }
             let tv_pcm = converted && tv_pcm;
-            let ac = if bypass { "" } else if carrier || truehd { "AC3 PLUS" } else if dts_iec || tv_pcm { "PCM" } else { ac };
+            let eac3 = converted && eac3;
+            let ac = if bypass { "" } else if carrier || truehd || eac3 { "AC3 PLUS" } else if dts_iec || tv_pcm { "PCM" } else { ac };
             // `needAudio:false` under the bypass, which the read-out names as such (code 0).
-            SHARED.dg_load_a.store(if bypass { 0 } else if tv_pcm { 5 } else { diagnostic }, Ordering::Relaxed);
+            let code = if bypass { 0 } else if eac3 { 2 } else if tv_pcm { 5 } else { diagnostic };
+            SHARED.dg_load_a.store(code, Ordering::Relaxed);
             audio_declared = if bypass { "none (audio bypass)" } else { ac };
             // The sink envelope — `adaptiveStreaming`'s maxWidth/maxHeight/maxFrameRate — used
             // to be the panel max (4K60) for every codec and every source, on the reasoning that
@@ -2473,6 +2474,8 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
     if !for_reload {
         crate::player::set_audio_output(None);
     }
+    // The next start says again whether its DTS is decoded in the app.
+    crate::ff::audio_convert::FORCE_CONVERT.store(false, Ordering::Release);
     // The audio bypass holds Starfish's pipeline and its own: both go before the object does.
     crate::player::bypass::stop(pa.mt());
     // A start still queued behind the previous object's `Unload` is the playback this stop ends.

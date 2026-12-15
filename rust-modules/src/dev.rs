@@ -399,12 +399,12 @@ pub(crate) fn playback_quality_override() -> Option<crate::catalog::session::Pla
     parse_playback_quality(&value)
 }
 
-/// A test-only override of Settings → Audio output from `nativejelly-passthrough`, comma-separated:
-/// `row=route` with a row of `truehd`, `dts`, `dtshd`, `lpcm` and a route as stored (`auto`,
-/// `gst_passthrough`, `gst_lpcm`, `system_passthrough`, `decode_on_tv`, `convert_ac3`,
-/// `server_transcode`); the earlier words still work: `dts` / `truehd` for the system route on
-/// that format (both DTS rows for `dts`), `dts-bypass` / `truehd-bypass` for the GStreamer one,
-/// `lpcm-bypass` for LPCM through GStreamer. Those rows take that route for this boot, so a pipeline
+/// A test-only override of Settings → Advanced audio from `nativejelly-passthrough`, comma-separated:
+/// `row=route` with a row of `truehd`, `dts`, `dtshd`, `lpcm` and a route as stored
+/// (`gst_passthrough`, `liblxa_hbr`, `liblxa`, `decode_on_tv`, `passthrough`, `gst_lpcm`, `tv_pcm`,
+/// `convert_eac3`, `convert_ac3`, `server_transcode`); the earlier words still work: `dts` for
+/// Passthrough on both DTS rows, `truehd` for liblxa + HBR Plugin, `dts-bypass` / `truehd-bypass`
+/// for GStreamer, `lpcm-bypass` for GStreamer on the PCM row. Those rows take that route for this boot, so a pipeline
 /// case reaches it without the Settings page. In memory only, for [`playback_quality_override`]'s
 /// reason: a test must not change the owner's saved preference. Unknown words are ignored; an
 /// empty or absent trigger produces no override.
@@ -435,9 +435,9 @@ fn parse_passthrough(value: &str) -> Vec<(crate::catalog::session::AudioRow, cra
     let mut out = Vec::new();
     for word in value.split(',').map(str::trim) {
         match word {
-            "dts" => out.extend([(W::Dts, R::SystemPassthrough), (W::Dtshd, R::SystemPassthrough)]),
+            "dts" => out.extend([(W::Dts, R::Passthrough), (W::Dtshd, R::Passthrough)]),
             "dts-bypass" => out.extend([(W::Dts, R::GstPassthrough), (W::Dtshd, R::GstPassthrough)]),
-            "truehd" => out.push((W::Truehd, R::SystemPassthrough)),
+            "truehd" => out.push((W::Truehd, R::LiblxaHbr)),
             "truehd-bypass" => out.push((W::Truehd, R::GstPassthrough)),
             "lpcm-bypass" => out.push((W::Lpcm, R::GstLpcm)),
             pair => {
@@ -899,7 +899,8 @@ mod tests {
             vec![(W::Truehd, R::GstPassthrough), (W::Dtshd, R::ServerTranscode)]);
         assert_eq!(super::parse_passthrough("dts-bypass,lpcm-bypass"),
             vec![(W::Dts, R::GstPassthrough), (W::Dtshd, R::GstPassthrough), (W::Lpcm, R::GstLpcm)]);
-        assert_eq!(super::parse_passthrough("truehd"), vec![(W::Truehd, R::SystemPassthrough)]);
+        assert_eq!(super::parse_passthrough("truehd"), vec![(W::Truehd, R::LiblxaHbr)]);
+        assert_eq!(super::parse_passthrough("dts,dts=liblxa"), vec![(W::Dts, R::Passthrough), (W::Dtshd, R::Passthrough), (W::Dts, R::Liblxa)]);
         assert!(super::parse_passthrough("").is_empty());
         assert_eq!(super::parse_earc_rates("lpcm=gst_lpcm, earc_rates=44100,48000, 96000,dts-bypass"), Some(vec![44_100, 48_000, 96_000]));
         assert_eq!(super::parse_earc_rates("earc_rates=none,lpcm=auto"), Some(Vec::new()));

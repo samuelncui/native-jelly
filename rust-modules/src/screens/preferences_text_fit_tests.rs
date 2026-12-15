@@ -117,7 +117,7 @@ fn every_field_readout_and_detail_fits_its_column_in_every_language() {
 /// every language.
 #[test]
 fn every_audio_choice_and_greyed_out_reason_fits_in_every_language() {
-    use nj_platform::devcaps::Unavailable;
+    use nj_platform::devcaps::Need;
     let _serial = nj_base::testlock::serial();
     let mut out = Vec::new();
     for language in SHIPPED {
@@ -129,12 +129,9 @@ fn every_audio_choice_and_greyed_out_reason_fits_in_every_language() {
                 if let Some(detail) = option_detail(&value) {
                     section = section.row(Row::new(&label).detail(detail).checked(true));
                 }
-                for why in [Unavailable::NeedsWebos6, Unavailable::NoDtsDecoder, Unavailable::NoGstreamer, Unavailable::MixesPcmInput] {
-                    section = section.row(Row::new(&label).detail(unavailable_label(why)).dim(true));
+                for need in [Need::Gstreamer, Need::Liblxa, Need::HbrPlugin, Need::DtsDecoder] {
+                    section = section.row(Row::new(need_label(need)).checked(true));
                 }
-                // The stored choice's line instead of its reason.
-                section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_playback_unavailable_stored()).dim(true).checked(true));
-                section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_playback_unavailable_stored_gst()).dim(true).checked(true));
             }
             out.extend(table_of(section).app_fit_failures(frame_w(), &format!("{} {field:?} picker", language.tag())));
         }

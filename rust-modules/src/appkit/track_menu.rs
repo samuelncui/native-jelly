@@ -1810,27 +1810,63 @@ fn tone_label(tone: SubtitleTone) -> &'static str {
     }
 }
 
-/// The localized name of an audio route — the one place Settings → Audio output and the info
-/// panel's *Audio output* read it.
-pub(crate) fn audio_route_label(route: nj_platform::devcaps::AudioRoute) -> &'static str {
-    use nj_platform::devcaps::AudioRoute;
+/// The name of an audio route on its row — the one place Settings → Advanced audio and the
+/// player's Info card read it. Sent as it is, a route is named by its path (GStreamer, liblxa,
+/// System, Passthrough); changed first, by what the track becomes ("PCM via …", "Core via …",
+/// "Convert to …").
+pub(crate) fn audio_route_label(row: nj_platform::devcaps::AudioRow, route: nj_platform::devcaps::AudioRoute) -> &'static str {
+    use nj_platform::devcaps::{AudioRoute, AudioRow};
     use nj_platform::i18n::msg;
+    let pcm = row == AudioRow::Lpcm;
+    let core = row == AudioRow::Dtshd;
     match route {
-        AudioRoute::Auto => msg::settings_playback_route_auto(),
-        AudioRoute::GstPassthrough => msg::settings_playback_route_gst_passthrough(),
-        AudioRoute::GstLpcm => msg::settings_playback_route_gst_lpcm(),
-        AudioRoute::TvPcm => msg::settings_playback_route_tv_pcm(),
-        AudioRoute::SystemPassthrough => msg::settings_playback_route_system_passthrough(),
-        AudioRoute::DecodeOnTv => msg::settings_playback_route_decode_on_tv(),
-        AudioRoute::ConvertAc3 => msg::settings_playback_route_convert_ac3(),
-        AudioRoute::ServerTranscode => msg::settings_playback_route_server_transcode(),
+        AudioRoute::GstPassthrough => msg::settings_audio_route_gstreamer(),
+        AudioRoute::LiblxaHbr => msg::settings_audio_route_liblxa_hbr(),
+        AudioRoute::Liblxa if core => msg::settings_audio_route_core_liblxa(),
+        AudioRoute::Liblxa => msg::settings_audio_route_liblxa(),
+        AudioRoute::DecodeOnTv if core => msg::settings_audio_route_core_system(),
+        AudioRoute::DecodeOnTv => msg::settings_audio_route_system(),
+        AudioRoute::Passthrough if core => msg::settings_audio_route_core_passthrough(),
+        AudioRoute::Passthrough => msg::settings_audio_route_passthrough(),
+        AudioRoute::GstLpcm if pcm => msg::settings_audio_route_gstreamer(),
+        AudioRoute::GstLpcm => msg::settings_audio_route_pcm_gstreamer(),
+        AudioRoute::TvPcm if pcm => msg::settings_audio_route_system(),
+        AudioRoute::TvPcm => msg::settings_audio_route_pcm_system(),
+        AudioRoute::ConvertEac3 => msg::settings_audio_route_convert_eac3(),
+        AudioRoute::ConvertAc3 => msg::settings_audio_route_convert_ac3(),
+        AudioRoute::ServerTranscode => msg::settings_audio_route_server_transcode(),
+    }
+}
+
+/// The line under a route in its picker: what the app does with the track on this row.
+pub(crate) fn audio_route_note(row: nj_platform::devcaps::AudioRow, route: nj_platform::devcaps::AudioRoute) -> &'static str {
+    use nj_platform::devcaps::{AudioRoute, AudioRow};
+    use nj_platform::i18n::msg;
+    let pcm = row == AudioRow::Lpcm;
+    let core = row == AudioRow::Dtshd;
+    match route {
+        AudioRoute::GstPassthrough => msg::settings_audio_note_gstreamer(),
+        AudioRoute::LiblxaHbr => msg::settings_audio_note_liblxa_hbr(),
+        AudioRoute::Liblxa if core => msg::settings_audio_note_core_liblxa(),
+        AudioRoute::Liblxa => msg::settings_audio_note_liblxa(),
+        AudioRoute::DecodeOnTv if core => msg::settings_audio_note_core_system(),
+        AudioRoute::DecodeOnTv => msg::settings_audio_note_system(),
+        AudioRoute::Passthrough if core => msg::settings_audio_note_core_passthrough(),
+        AudioRoute::Passthrough => msg::settings_audio_note_passthrough(),
+        AudioRoute::GstLpcm if pcm => msg::settings_audio_note_gstreamer_pcm(),
+        AudioRoute::GstLpcm => msg::settings_audio_note_pcm_gstreamer(),
+        AudioRoute::TvPcm if pcm => msg::settings_audio_note_system_pcm(),
+        AudioRoute::TvPcm => msg::settings_audio_note_pcm_system(),
+        AudioRoute::ConvertEac3 => msg::settings_audio_note_convert_eac3(),
+        AudioRoute::ConvertAc3 => msg::settings_audio_note_convert_ac3(),
+        AudioRoute::ServerTranscode => msg::settings_audio_note_server_transcode(),
     }
 }
 
 /// How the playing track's sound goes out, for the player's Info card: "GStreamer · 6 ch ·
 /// 48 kHz" (channels and rate left out while unknown).
-pub(crate) fn audio_output_label(p: nj_platform::devcaps::Pick) -> String {
-    let mut out = audio_route_label(p.route).to_owned();
+pub(crate) fn audio_output_label(row: nj_platform::devcaps::AudioRow, p: nj_platform::devcaps::Pick) -> String {
+    let mut out = audio_route_label(row, p.route).to_owned();
     if p.channels > 0 {
         out.push_str(" \u{b7} ");
         out.push_str(&nj_platform::i18n::msg::widgets_tracks_channels(i64::from(p.channels)));
@@ -2084,12 +2120,16 @@ mod tests {
 
     #[test]
     fn the_playing_track_names_its_audio_route_channels_and_rate() {
-        use nj_platform::devcaps::{AudioRoute, Pick};
-        let want = format!("{} \u{b7} {} \u{b7} {}", audio_route_label(AudioRoute::GstLpcm),
+        use nj_platform::devcaps::{AudioRoute, AudioRow, Pick};
+        let want = format!("{} \u{b7} {} \u{b7} {}", audio_route_label(AudioRow::Lpcm, AudioRoute::GstLpcm),
             nj_platform::i18n::msg::widgets_tracks_channels(6), khz_label(&[48_000]));
-        assert_eq!(audio_output_label(Pick { route: AudioRoute::GstLpcm, channels: 6, rate: 48_000 }), want);
-        assert_eq!(audio_output_label(Pick { route: AudioRoute::ServerTranscode, channels: 0, rate: 0 }),
-            audio_route_label(AudioRoute::ServerTranscode), "nothing unknown is shown");
+        assert_eq!(audio_output_label(AudioRow::Lpcm, Pick { route: AudioRoute::GstLpcm, channels: 6, rate: 48_000 }), want);
+        assert_eq!(audio_output_label(AudioRow::Truehd, Pick { route: AudioRoute::ServerTranscode, channels: 0, rate: 0 }),
+            audio_route_label(AudioRow::Truehd, AudioRoute::ServerTranscode), "nothing unknown is shown");
+        // The same way under its own name on each row.
+        assert_eq!(audio_route_label(AudioRow::Lpcm, AudioRoute::GstLpcm), audio_route_label(AudioRow::Truehd, AudioRoute::GstPassthrough));
+        assert_ne!(audio_route_label(AudioRow::Truehd, AudioRoute::GstLpcm), audio_route_label(AudioRow::Lpcm, AudioRoute::GstLpcm));
+        assert_ne!(audio_route_label(AudioRow::Dts, AudioRoute::Liblxa), audio_route_label(AudioRow::Dtshd, AudioRoute::Liblxa));
         assert_eq!(khz_label(&[48_000, 96_000, 192_000]), "48, 96, 192 kHz");
         assert_eq!(khz_label(&[44_100]), "44.1 kHz");
     }

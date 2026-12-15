@@ -39,6 +39,14 @@ pub(crate) static PCM_TARGET_RATE: std::sync::atomic::AtomicU32 = std::sync::ato
 /// The channels that PCM goes out with (`devcaps::gst_lpcm`): fewer than the track's layout fills
 /// means a downmix (stereo, or 7.1 into 5.1). 0 keeps the layout's. Set with [`PCM_TARGET_RATE`].
 pub(crate) static PCM_TARGET_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The demuxer converts the track although its codec is not one it converts by default: DTS, which
+/// the TV or a receiver would otherwise take, decoded by FFmpeg's dca for a DTS row's PCM and
+/// encoder routes. Set by the engine for one playback.
+pub(crate) static FORCE_CONVERT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The next converter this process opens encodes E-AC-3 rather than AC-3 (Convert to E-AC-3). Set
+/// by the engine for one playback.
+pub(crate) static EAC3_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The next converter this process opens decodes to PCM for the TV's own PCM input instead
 /// (`devcaps::tv_pcm`), interleaved at [`TV_PCM_BITS`], at [`PCM_TARGET_RATE`] with
 /// [`PCM_TARGET_CHANNELS`]: set by the engine for one playback, as [`PCM_OUT`] is.
@@ -48,10 +56,11 @@ pub(crate) static TV_PCM_OUT: std::sync::atomic::AtomicBool = std::sync::atomic:
 pub(crate) static TV_PCM_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16);
 
 /// The width PCM handed to the TV keeps for a source codec: 16 bits for 8- and 16-bit PCM, 24 for
-/// 24-bit, 32 for 32-bit and floating point.
+/// 24-bit, 32 for 32-bit and floating point; 24 for a coded track (TrueHD, DTS, FLAC, ALAC), which
+/// carries up to 24 bits.
 pub(crate) fn tv_pcm_bits(codec: &str) -> u32 {
     let codec = codec.to_ascii_lowercase();
-    if codec.contains("s24") || codec.contains("u24") {
+    if !codec.starts_with("pcm") || codec.contains("s24") || codec.contains("u24") {
         24
     } else if codec.contains("s32") || codec.contains("u32") || codec.contains("f32") || codec.contains("f64") || codec.contains("s64") {
         32
@@ -536,6 +545,9 @@ pub(super) fn ac3_bitrate(channels: usize) -> i64 {
 /// Should the demuxer convert the selected track? `declared` is the codec the route carries, which
 /// the Load declared as AC-3 (`player::engine::load_audio_codec`).
 pub(super) fn wants_conversion(declared: &str) -> bool {
+    if FORCE_CONVERT.load(std::sync::atomic::Ordering::Acquire) {
+        return true;
+    }
     let id = nj_platform::devcaps::audio_codec_id(declared);
     nj_platform::devcaps::CONVERTED_AUDIO_CODECS.split(',').any(|c| c == id)
 }

@@ -942,6 +942,9 @@ pub(crate) unsafe fn construct(
     crate::route::restore_skip_interval(session.skip_interval());
     crate::route::restore_root_back(session.root_back());
     crate::route::restore_instant_dpad_seeking(session.instant_dpad_seeking());
+    // liblxa and the HBR Plugin, as the player finds them: two of the TV abilities the audio routes
+    // need, and what the earlier receiver settings migrate by.
+    nj_platform::devcaps::note_liblxa(crate::player::es_carrier::available(), crate::player::es_carrier::hbr_available());
     crate::route::restore_audio_routes(&session);
     // dev: /tmp/nativejelly-passthrough=truehd=gst_passthrough,dts-bypass,… — those audio routes for
     // this boot only, never saved (`dev::passthrough_override`).

@@ -1,6 +1,6 @@
 //! Whether this television can run the app's own GStreamer audio routes, and whether it decodes
-//! DTS, checked once per App start without side effects. Settings greys out the routes this set can
-//! never take (`devcaps::unavailable`), and Automatic skips them.
+//! DTS, checked once per App start without side effects. Settings greys out the GStreamer routes
+//! where it fails (`devcaps::unmet`), and a stored one sends its track to the server.
 //!
 //! What "without side effects" means here: GStreamer is asked about factories and classes, never
 //! to make an element (`nj_bypass_facts` in `src/audio_bypass.c`); LG's audio libraries and libpf

@@ -418,7 +418,7 @@ impl PreferencesPage {
         let inputs = FieldListInputs {
             kind: self.state.kind, quality: self.state.quality, direct_play: self.state.direct_play,
             prefs: self.txn.prefs(), busy: self.state.io.busy, show_retry: !self.state.io.status.is_empty(),
-            hbr_row: self.audio_routes[..3].contains(&AudioRoute::SystemPassthrough) && crate::player::hbr_support::offered(),
+            hbr_row: nj_platform::devcaps::noted_liblxa().0 && crate::player::hbr_support::offered(),
         };
         self.state.values = fields_of(&inputs).iter()
             .map(|&f| field_readout(f, inputs.quality, inputs.direct_play, inputs.prefs)).collect();
@@ -479,55 +479,33 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::DefaultAudioTrack => Value::DefaultTrack(prefs.is_none_or(|p| p.play_default_audio_track)),
     }
 }
-/// `PickerKind`'s picker options.
-/// Why this television can never take an option, as Settings says it beside the greyed-out row;
-/// `None` for an option it can take. Reads the App start-up check (`devcaps::readiness`), waiting
-/// for it if it has not finished.
+/// The TV ability this option lacks, as the condition Settings names (`devcaps::unmet`): the
+/// option is greyed out. `None` for an option this TV can take. Reads the App start-up check
+/// (`devcaps::readiness`), waiting for it if it has not finished.
 fn option_unavailable(value: &Value) -> Option<&'static str> {
-    let Value::AudioRoute(row, route) = value else { return None };
-    let ready = nj_platform::devcaps::readiness::get();
-    nj_platform::devcaps::unavailable(*row, *route, crate::player::es_carrier::carrier_firmware(), &ready).map(unavailable_label)
+    let Value::AudioRoute(_, route) = value else { return None };
+    nj_platform::devcaps::unmet(*route, &nj_platform::devcaps::tv_abilities()).map(need_label)
 }
 
-/// What the STORED choice says in place of its reason when this set can never take it: that it
-/// plays as Automatic, and, where it fits, the detected condition (`devcaps::playable_route`).
-fn stored_unavailable(value: &Value) -> Option<&'static str> {
-    let Value::AudioRoute(row, route) = value else { return None };
-    let ready = nj_platform::devcaps::readiness::get();
-    nj_platform::devcaps::unavailable(*row, *route, crate::player::es_carrier::carrier_firmware(), &ready).map(|why| match why {
-        nj_platform::devcaps::Unavailable::MixesPcmInput => nj_platform::i18n::msg::settings_playback_unavailable_stored_gst(),
-        _ => nj_platform::i18n::msg::settings_playback_unavailable_stored(),
-    })
-}
-
-/// The one line under an option saying what it does (an audio route, the Dolby row's note); `None`
-/// for an option that has none. A greyed-out option shows its reason there instead.
+/// The line under an option saying what it does (an audio route, the Dolby row's option); `None`
+/// for an option that has none. A greyed-out option keeps it.
 fn option_detail(value: &Value) -> Option<&'static str> {
-    use nj_platform::i18n::msg;
-    Some(match value {
-        Value::AudioRoute(_, route) => match route {
-            AudioRoute::Auto => msg::settings_playback_detail_auto(),
-            AudioRoute::GstPassthrough => msg::settings_playback_detail_gst_passthrough(),
-            AudioRoute::GstLpcm => msg::settings_playback_detail_gst_lpcm(),
-            AudioRoute::SystemPassthrough => msg::settings_playback_detail_system_passthrough(),
-            AudioRoute::TvPcm => msg::settings_playback_detail_tv_pcm(),
-            AudioRoute::DecodeOnTv => msg::settings_playback_detail_decode_on_tv(),
-            AudioRoute::ConvertAc3 => msg::settings_playback_detail_convert(),
-            AudioRoute::ServerTranscode => msg::settings_playback_detail_server_transcode(),
-        },
-        Value::DolbyNote => msg::settings_playback_detail_tv(),
-        _ => return None,
-    })
+    match value {
+        Value::AudioRoute(row, route) => Some(crate::appkit::track_menu::audio_route_note(*row, *route)),
+        Value::DolbyNote => Some(nj_platform::i18n::msg::settings_audio_note_system()),
+        _ => None,
+    }
 }
 
-fn unavailable_label(why: nj_platform::devcaps::Unavailable) -> &'static str {
-    use nj_platform::devcaps::Unavailable;
+/// A TV ability, as the condition Settings states it.
+fn need_label(need: nj_platform::devcaps::Need) -> &'static str {
+    use nj_platform::devcaps::Need;
     use nj_platform::i18n::msg;
-    match why {
-        Unavailable::NeedsWebos6 => msg::settings_playback_unavailable_webos6(),
-        Unavailable::NoDtsDecoder => msg::settings_playback_unavailable_dts_decoder(),
-        Unavailable::NoGstreamer => msg::settings_playback_unavailable_gstreamer(),
-        Unavailable::MixesPcmInput => msg::settings_playback_unavailable_mixes_pcm(),
+    match need {
+        Need::Gstreamer => msg::settings_audio_need_gstreamer(),
+        Need::Liblxa => msg::settings_audio_need_liblxa(),
+        Need::HbrPlugin => msg::settings_audio_need_hbr(),
+        Need::DtsDecoder => msg::settings_audio_need_dts_decoder(),
     }
 }
 
@@ -549,11 +527,11 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::EpisodeNavigation => EpisodeNavigation::LADDER.into_iter()
             .map(|v| ((if v == EpisodeNavigation::On { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_on() }
                 else { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_off() }).into(), Value::EpisodeNavigation(v))).collect(),
-        PickerKind::AudioDolby => vec![(nj_platform::i18n::msg::settings_playback_route_tv().into(), Value::DolbyNote)],
+        PickerKind::AudioDolby => vec![(nj_platform::i18n::msg::settings_audio_route_system().into(), Value::DolbyNote)],
         PickerKind::AudioTruehd | PickerKind::AudioDts | PickerKind::AudioDtshd | PickerKind::AudioLpcm => {
             let row = audio_row(field);
             row.choices().iter()
-                .map(|&route| (route_label(route).into(), Value::AudioRoute(row, route))).collect()
+                .map(|&route| (route_label(row, route).into(), Value::AudioRoute(row, route))).collect()
         }
         PickerKind::SkipInterval => SkipInterval::LADDER.into_iter()
             .map(|i| (skip_interval_label(i), Value::SkipInterval(i))).collect(),

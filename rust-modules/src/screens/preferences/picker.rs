@@ -67,8 +67,8 @@ pub(crate) struct PickerPage {
 
 /// The picker's rows as a [`Form`], from plain inputs: one `Choice` per option (checked when
 /// `checked` says so; with the line `detail` gives under it; greyed out, still focusable and not
-/// selectable, with its reason under it instead, when `unavailable` gives one), then — only after
-/// a failed account write — the Retry button in its own section.
+/// selectable, when `unavailable` names a condition this TV does not meet), then — only after a
+/// failed account write — the Retry button in its own section.
 fn option_form(options: Vec<(String, Value)>, checked: &dyn Fn(&Value) -> bool, busy: bool, retry: bool,
                unavailable: &dyn Fn(&Value) -> Option<&'static str>,
                detail: &dyn Fn(&Value) -> Option<&'static str>) -> Form<OptionId, PickAction, SettingsPage> {
@@ -76,7 +76,7 @@ fn option_form(options: Vec<(String, Value)>, checked: &dyn Fn(&Value) -> bool, 
     for (i, (label, value)) in options.into_iter().enumerate() {
         let why = unavailable(&value);
         let mut row = Row::new(&label).checked(checked(&value)).dim(busy);
-        if let Some(line) = why.or_else(|| detail(&value)) { row = row.detail(line); }
+        if let Some(line) = detail(&value) { row = row.detail(line); }
         // A language's name is the server's text, not the app's.
         if matches!(&value, Value::Language(code) if !code.is_empty()) { row = row.server_label(); }
         choices = choices.item_keyed(OptionId::Choice(value.clone()), RowKey(i as u32), RowKind::Choice, PickAction::Pick(value), row)
@@ -170,9 +170,7 @@ impl PickerPage {
         let show_retry = self.account() && !self.state.io.busy && !self.state.io.status.is_empty();
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
         let checked = |v: &Value| if self.multi() { self.is_ticked(v) } else { *v == current };
-        // The stored choice this set can never take says what it does instead: it plays as
-        // Automatic (`devcaps::playable_route`).
-        let unavailable = |v: &Value| if !self.multi() && *v == current { stored_unavailable(v) } else { option_unavailable(v) };
+        let unavailable = |v: &Value| option_unavailable(v);
         // A rate of the multi-select says what its tick does.
         let detail = |v: &Value| match v {
             Value::EarcRate(_) if self.is_ticked(v) => Some(nj_platform::i18n::msg::settings_playback_detail_rate_on()),
