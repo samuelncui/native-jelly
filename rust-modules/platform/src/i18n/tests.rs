@@ -178,3 +178,64 @@ fn pseudo_locale_exercises_expansion_without_changing_arguments() {
     assert!(!msg::settings_language_contribute_body_in(&cx).contains("github.com"),
         "only the guide caption belongs to the translated catalog, never its address");
 }
+
+fn sorted(preference: Preference, names: &[&'static str]) -> Vec<&'static str> {
+    let cx = LocaleContext::resolve(preference, None, None, None, None);
+    let mut v = names.to_vec();
+    v.sort_by(|a, b| cx.collate(a, b));
+    v
+}
+
+#[test]
+fn names_collate_in_the_ui_language() {
+    // Every television carries ICU; a host running these tests needs it too (libicui18n on Linux,
+    // libicucore on macOS), or the orders below are the code-point fallback's.
+    assert!(
+        LocaleContext::resolve(Preference::En, None, None, None, None).collates_by_locale(),
+        "no system ICU on this host"
+    );
+    // Pinyin, numbers by value, and CLDR's Chinese reordering of Han before Latin.
+    assert_eq!(
+        sorted(Preference::ZhHans, &["中国", "Anime", "长安", "10号", "阿凡达", "八佰", "9号"]),
+        ["9号", "10号", "阿凡达", "八佰", "长安", "中国", "Anime"]
+    );
+    // Traditional Chinese takes CLDR's default for zh-Hant, which is not pinyin: 一 人 大 中 by
+    // stroke, where pinyin would give 大 人 一 中.
+    assert_eq!(sorted(Preference::ZhHant, &["中", "大", "人", "一"]), ["一", "人", "大", "中"]);
+    assert_eq!(sorted(Preference::ZhHans, &["中", "大", "人", "一"]), ["大", "人", "一", "中"]);
+    // The Cyrillic alphabet, Ё between Е and Ж.
+    assert_eq!(
+        sorted(Preference::Ru, &["Яблоко", "Жмурки", "Ёлки", "Бой", "Аватар", "Еда"]),
+        ["Аватар", "Бой", "Еда", "Ёлки", "Жмурки", "Яблоко"]
+    );
+    // Belarusian letters І and Ў in their alphabet places.
+    assert_eq!(
+        sorted(Preference::Be, &["Яма", "Ўзор", "Іван", "Бой", "Аватар"]),
+        ["Аватар", "Бой", "Іван", "Ўзор", "Яма"]
+    );
+    // Spanish Ñ is its own letter after N.
+    assert_eq!(
+        sorted(Preference::Es, &["Ñandú", "Nadie", "Mañana", "Manzana"]),
+        ["Manzana", "Mañana", "Nadie", "Ñandú"]
+    );
+    // Numbers by value; case and accents ignored.
+    assert_eq!(
+        sorted(Preference::En, &["Episode 10", "Zeta", "episode 2", "Épée", "apple"]),
+        ["apple", "Épée", "episode 2", "Episode 10", "Zeta"]
+    );
+    // Every shipped language, and the pseudo-locale, has a collator (none falls over at boot).
+    for preference in SHIPPED {
+        let cx = LocaleContext::resolve(preference, None, None, None, None);
+        assert_eq!(cx.collate("Episode 2", "episode 10"), Ordering::Less, "{preference:?}");
+    }
+    let pseudo = LocaleContext::pseudo_for_test();
+    assert_eq!(pseudo.collate("b", "A"), Ordering::Greater);
+}
+
+#[test]
+fn sort_by_name_follows_the_current_language_and_keeps_ties_in_order() {
+    let _guard = language_on_this_thread_for_test(Preference::ZhHans);
+    let mut rows = vec![("长安", 1), ("阿凡达", 2), ("Abc", 3), ("abc", 4)];
+    sort_by_name(&mut rows, |r| r.0);
+    assert_eq!(rows, [("阿凡达", 2), ("长安", 1), ("Abc", 3), ("abc", 4)]);
+}

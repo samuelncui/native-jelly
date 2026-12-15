@@ -111,6 +111,13 @@ without a script is Traditional in TW, HK and MO and Simplified elsewhere. Missi
 default. Numeric Gregorian dates and numbers use the formatting locale; playback clocks remain
 durations. Locale data and catalogs are bundled, so translating the UI requires no network.
 
+Lists the app itself sorts by name — the subtitle download languages and the subtitle menu's
+other languages — follow the UI language's collation (`i18n::sort_by_name`): CLDR's order for
+that language through the television's own ICU (`libicui18n`, present on every supported
+firmware), with numbers compared by value and case and accents ignored. Where no ICU loads, names
+compare case-insensitively by code point. Lists the server orders, such as library grids, genres
+and playlists, keep the server's order.
+
 Plex requests carry the resolved UI language in `X-Plex-Language`. Servers may still return their
 own stored language. This preference does not change media audio/subtitle selection or library
 sorting. Launcher metadata follows webOS's system language independently of the app override. Its

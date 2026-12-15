@@ -1,9 +1,12 @@
 //! Immutable per-launch localization. Catalog source is JSON; generated accessors are typed.
 use icu_decimal::{input::Decimal, DecimalFormatter};
+use std::cmp::Ordering;
 use icu_locale::Locale;
 use icu_plurals::{PluralCategory, PluralRules};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::OnceLock;
+
+mod collate;
 
 pub const CONTRIBUTE_URL: &str =
     "https://github.com/sostk/native-jelly/blob/main/docs/localization.md";
@@ -108,6 +111,16 @@ impl Language {
             other => other.tag(),
         }
     }
+    /// The ICU locale ID whose default collation orders this language's names; ICU's own CLDR
+    /// data decides the order. The pseudo-locale takes the root collation.
+    fn icu_collation_locale(self) -> &'static str {
+        match self {
+            Self::Pseudo => "root",
+            Self::ZhHans => "zh_Hans",
+            Self::ZhHant => "zh_Hant",
+            other => other.tag(),
+        }
+    }
     fn regional(self) -> &'static str {
         match self {
             Self::En | Self::Pseudo => "en-US",
@@ -163,6 +176,7 @@ pub struct LocaleContext {
         icu_calendar::Gregorian,
         icu_datetime::fieldsets::YMD,
     >,
+    collator: collate::Collation,
 }
 impl LocaleContext {
     /// Exercise expanded catalogs without changing the process-wide locale or environment.
@@ -222,6 +236,7 @@ impl LocaleContext {
         let plural =
             PluralRules::try_new_cardinal(language.tag().parse::<Locale>().unwrap().into())
                 .expect("compiled catalog plural data");
+        let collator = collate::Collation::new(language.icu_collation_locale());
         Self {
             preference,
             language,
@@ -235,6 +250,7 @@ impl LocaleContext {
             plural,
             decimal,
             date,
+            collator,
         }
     }
     pub fn preference(&self) -> Preference {
@@ -264,11 +280,28 @@ impl LocaleContext {
         d.pad_end(-scale);
         self.decimal.format(&d).to_string()
     }
+    /// Compare two names in this UI language's collation order (see [`collate`]).
+    pub fn collate(&self, a: &str, b: &str) -> Ordering {
+        self.collator.compare(a, b)
+    }
+    /// Whether names collate through the system ICU rather than the code-point fallback.
+    pub fn collates_by_locale(&self) -> bool {
+        self.collator.is_system()
+    }
     pub fn date(&self, year: i32, month: u8, day: u8) -> Option<String> {
         let d = icu_calendar::Date::try_new_gregorian(year, month, day).ok()?;
         Some(self.date.format(&d).to_string())
     }
 }
+/// Sort a complete list of names the way the UI language orders them. For lists the client holds
+/// whole and shows by name, whose order carries no meaning of its own — never a page of a server
+/// list, a relevance ranking or a user-arranged order. Stable, so names that collate equal keep
+/// their incoming order.
+pub fn sort_by_name<T>(items: &mut [T], name: impl Fn(&T) -> &str) {
+    let cx = current();
+    items.sort_by(|a, b| cx.collate(name(a), name(b)));
+}
+
 /// Reject control bytes and invalid tags before they can become HTTP headers. POSIX suffixes
 /// are only used at this input boundary; callers retain canonical BCP-47 tags.
 pub fn normalize(s: &str) -> Option<String> {
