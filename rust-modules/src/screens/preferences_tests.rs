@@ -205,7 +205,7 @@ fn the_field_list_rereads_a_subtitle_look_picked_elsewhere() {
 #[test]
 fn every_field_reports_the_page_whose_list_shows_it() {
     let prefs = AudioPreferences::default();
-    for kind in [Kind::Playback, Kind::AudioSubtitles] {
+    for kind in [Kind::Playback, Kind::AudioSubtitles, Kind::AdvancedAudio] {
         let inputs = FieldListInputs { kind, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
             prefs: Some(&prefs), busy: false, show_retry: false, hbr_row: true };
         for &field in fields_of(&inputs) {
@@ -217,28 +217,26 @@ fn every_field_reports_the_page_whose_list_shows_it() {
     assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack]);
 }
 
-/// The HBR row is offered only while DTS or TrueHD to receiver is on, on the firmware its module is built for
-/// (`hbr_row`); without it the Playback list is exactly what it was.
+/// The HBR Plugin row is offered only where LG's liblxa is (`hbr_row`), last on Advanced audio;
+/// without it the list is exactly what it was.
 #[test]
 fn the_hbr_row_shows_only_when_offered() {
-    let playback = |hbr_row| FieldListInputs { kind: Kind::Playback, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
+    let playback = |hbr_row| FieldListInputs { kind: Kind::AdvancedAudio, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
         prefs: None, busy: false, show_retry: false, hbr_row };
     assert_eq!(fields_of(&playback(true)).last(), Some(&PickerKind::HbrSupport));
     assert!(!fields_of(&playback(false)).contains(&PickerKind::HbrSupport));
     assert_eq!(fields_of(&playback(true)).len(), fields_of(&playback(false)).len() + 1);
 }
 
-/// Not installed: the checked option is *Not installed*, and installing is a separate, explicit
-/// choice. Installed: *Installed* is checked and *Remove* is the other choice.
+/// The HBR Plugin page offers Install and Do not install, whatever is installed; the checked one is
+/// the current state.
 #[test]
-fn hbr_options_put_the_current_state_first() {
+fn hbr_options_are_install_and_do_not_install() {
     use nj_platform::i18n::msg;
-    let off = hbr_options(false);
-    assert_eq!(off, vec![(msg::settings_playback_hbr_support_not_installed().to_string(), Value::HbrSupport(false)),
-                         (msg::settings_playback_hbr_support_install().to_string(), Value::HbrSupport(true))]);
-    let on = hbr_options(true);
-    assert_eq!(on, vec![(msg::settings_playback_hbr_support_installed().to_string(), Value::HbrSupport(true)),
-                        (msg::settings_playback_hbr_support_remove().to_string(), Value::HbrSupport(false))]);
+    for installed in [false, true] {
+        assert_eq!(hbr_options(installed), vec![(msg::settings_audio_hbr_option_install().to_string(), Value::HbrSupport(true)),
+            (msg::settings_audio_hbr_option_skip().to_string(), Value::HbrSupport(false))]);
+    }
 }
 
 #[test]

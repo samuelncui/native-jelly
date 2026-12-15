@@ -10,6 +10,12 @@ use crate::devcaps::sound_output::SoundOutput;
 
 #[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
 const GET_SOUND_OUTPUT: &str = "luna://com.webos.service.audio/getSoundOutput";
+/// The TV's digital sound output setting and the eARC state with the receiver's formats, read
+/// beside the output for the audio routes' Automatic choice (`devcaps::sound_output::Link`).
+#[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
+const GET_SETTINGS: &str = "luna://com.webos.settingsservice/getSystemSettings";
+#[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
+const GET_ARC_STATE: &str = "luna://com.webos.service.arccontroller/getARCState";
 
 /// The reply's `soundOutput`, or `None` for a refusal or any other shape.
 #[cfg_attr(any(feature = "hostsim", feature = "test-support"), allow(dead_code))]
@@ -42,6 +48,7 @@ pub fn refresh() {
 fn serve(requests: std::sync::mpsc::Receiver<()>) {
     use super::ls2::{self, Fail};
     const BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+    const LINK_BUDGET: std::time::Duration = std::time::Duration::from_millis(400);
 
     let registration = match ls2::register() {
         Ok(registration) => registration,
@@ -51,6 +58,7 @@ fn serve(requests: std::sync::mpsc::Receiver<()>) {
         }
     };
     let mut logged: Option<String> = None;
+    let mut logged_link: Option<String> = None;
     while requests.recv().is_ok() {
         let (output, outcome) = match registration.call(GET_SOUND_OUTPUT, "{}", BUDGET) {
             Ok(reply) => match parse(&reply) {
@@ -65,6 +73,31 @@ fn serve(requests: std::sync::mpsc::Receiver<()>) {
         if logged.as_deref() != Some(line.as_str()) {
             nj_base::eventlog::log(&format!("sound output: {GET_SOUND_OUTPUT} {line}"));
             logged = Some(line);
+        }
+        // Then the link, after the output so its wait is not lengthened; a play start reads the
+        // link of the last round, which changes only when the owner rewires or changes a setting.
+        let digital = registration
+            .call(GET_SETTINGS, r#"{"category":"sound","keys":["soundOutputDigital"]}"#, LINK_BUDGET)
+            .ok()
+            .and_then(|reply| crate::devcaps::sound_output::parse_digital_output(&reply));
+        let arc = registration.call(GET_ARC_STATE, "{}", LINK_BUDGET);
+        let (earc, sads) = match &arc {
+            Ok(reply) => crate::devcaps::sound_output::parse_arc_state(reply),
+            Err(_) => (None, Vec::new()),
+        };
+        let link = crate::devcaps::sound_output::Link { digital_passthrough: digital, earc, sads };
+        let receiver: Vec<String> = link.sads.iter().map(|s| format!("{} {}ch {:#04x}", s.format, s.channels, s.rates)).collect();
+        let link_line = format!(
+            "digital output pass-through {:?}, eARC {:?}, receiver [{}]{}",
+            link.digital_passthrough, link.earc, receiver.join(", "),
+            if arc.is_err() { " (getARCState did not answer)" } else { "" }
+        );
+        crate::devcaps::sound_output::publish_link(link);
+        if logged_link.as_deref() != Some(link_line.as_str()) {
+            // The raw eARC reply beside the reading, while the fields Kodi reads are confirmed here.
+            let raw = arc.as_deref().map(|r| r.chars().take(400).collect::<String>()).unwrap_or_default();
+            nj_base::eventlog::log(&format!("sound output: {link_line}; getARCState {raw}"));
+            logged_link = Some(link_line);
         }
         if outcome == "refused" {
             return;

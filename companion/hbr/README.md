@@ -10,7 +10,7 @@ kernel module, which can. While Native Jelly plays a lossless track it holds the
 sound works exactly as before. Without this app, Native Jelly still sends DTS and most DTS-HD MA, and
 plays TrueHD as Dolby Digital.
 
-Native Jelly can also do this itself, on request: with *DTS to receiver* or *Dolby TrueHD to receiver* on, choose
+Native Jelly can also do this itself, on request: with a Dolby TrueHD, DTS or DTS-HD row on *System passthrough*, choose
 *Settings → Video & playback → Atmos, TrueHD and DTS:X (root) → Download and install*. It downloads
 the same files from this repository at a pinned commit, checks their SHA-256 values and runs the same
 installer. Either way installs the same thing, and either can remove it.
@@ -46,7 +46,7 @@ that one: it saves and sets only `es_out`, `es_ch` and `es_rate`, never touches 
       it comes back after every restart.
    4. **Sound output**: connect the receiver by HDMI eARC and choose it in *Settings › Sound › Sound
       Out*. Set *Advanced Settings › Digital Sound Output* to **Pass Through**.
-   5. **Native Jelly setting**: *Settings › Video & playback* › **DTS to receiver** and/or **Dolby TrueHD to receiver** › **On**.
+   5. **Native Jelly setting**: *Settings › Video & playback* › **Dolby TrueHD**, **DTS** and/or **DTS-HD** › **System passthrough**.
 
 Use the remote's left and right buttons to move between steps, and down to reach a step's buttons.
 
