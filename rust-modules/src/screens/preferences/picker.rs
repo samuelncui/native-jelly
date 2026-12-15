@@ -169,7 +169,11 @@ impl PickerPage {
         let show_retry = self.account() && !self.state.io.busy && !self.state.io.status.is_empty();
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
         let checked = |v: &Value| if self.multi() { self.is_ticked(v) } else { *v == current };
-        let form = option_form(options, &checked, self.state.io.busy, show_retry, &option_unavailable);
+        // The stored choice this set can never take says what it does instead: it plays as
+        // Automatic (`devcaps::playable_route`).
+        let unavailable = |v: &Value| option_unavailable(v)
+            .map(|why| if !self.multi() && *v == current { nj_platform::i18n::msg::settings_playback_unavailable_stored() } else { why });
+        let form = option_form(options, &checked, self.state.io.busy, show_retry, &unavailable);
         self.form.set(form, Some(&keep));
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
     }

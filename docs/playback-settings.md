@@ -68,7 +68,8 @@ class's `pcm-bypass` and `pcm-multi-ch` properties (read from the class, no elem
 LG event functions in libaabase and libaudcommon and libpf's import of `gst_pipeline_new` (read
 from the ELF files, never loaded), and a writable `/dev/lg/audio_uimc`. What another setting
 fixes (no receiver, no eARC, WOW Orchestra) never greys a choice out. A stored choice that is greyed
-out stays checked and plays as Automatic (`devcaps::playable_route`): the old DTS "on", migrated to
+out stays checked, says "Not on this TV; plays as Automatic" in place of its reason, and plays as
+Automatic (`devcaps::playable_route`): the old DTS "on", migrated to
 System passthrough, does so on a set with the GStreamer routes.
 
 A chosen route is followed as chosen. **Automatic** (`devcaps::resolve_auto`, at each playback's

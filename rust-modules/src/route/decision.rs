@@ -9351,6 +9351,7 @@ pub(crate) fn set_earc_rates(rates: Vec<u32>) -> bool {
         .is_some_and(|write| matches!(write.classify(),
             crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
     if saved { nj_platform::devcaps::set_earc_rates(&rates); nj_machine::idle::invalidate(); }
+    nj_base::eventlog::log(&format!("settings: eARC multichannel rates {rates:?} {}", if saved { "saved" } else { "not saved" }));
     saved
 }
 pub(crate) fn set_audio_route(row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute) -> bool {
