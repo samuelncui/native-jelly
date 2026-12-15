@@ -1026,9 +1026,10 @@ pub(crate) struct CursorPanel {
     pub body: String,
     /// The group's title and its items: (met, statement). Absent when the focused row has none.
     pub group: Option<(String, Vec<(bool, String)>)>,
-    /// What the remote's keys do on the focused item ("OK: tick or untick   Back: save and exit"),
-    /// on its own at the foot of the column, apart from the text above. Empty for none.
-    pub keys: String,
+    /// What the remote's keys do on the focused item, one complete hint per line ("OK: tick or
+    /// untick", "Back: save and exit"), at the foot of the column apart from the text above. A line
+    /// each rather than spaces between them: the text renderer collapses runs of spaces. Empty for none.
+    pub keys: Vec<String>,
 }
 
 impl RouteLayout {
@@ -1048,10 +1049,14 @@ impl RouteLayout {
         let mut bottom = self.action.y - theme::space::XL;
         let (x, w) = (self.narrative.x, self.narrative.w);
         if !panel.keys.is_empty() {
-            let keys = TextView::new(&panel.keys, theme::size::CAPTION, theme::TEXT_TERTIARY).max_lines(2);
-            let h = keys.measure_h(w);
-            keys.draw(p, Rect::new(x, bottom - h, w, h));
-            bottom -= h + theme::space::MD;
+            // The last hint at the foot, each one above the next.
+            for hint in panel.keys.iter().rev() {
+                let line = TextView::new(hint, theme::size::CAPTION, theme::TEXT_TERTIARY).max_lines(1);
+                let h = line.measure_h(w);
+                line.draw(p, Rect::new(x, bottom - h, w, h));
+                bottom -= h;
+            }
+            bottom -= theme::space::MD;
         }
         let mut y = top + title_h + theme::space::MD;
         let room = |y: f32| (bottom - y).max(0.0);
