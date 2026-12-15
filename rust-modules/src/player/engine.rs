@@ -1156,7 +1156,8 @@ fn iec_track_rate(ps: &crate::route::PlaybackSession) -> u32 {
 }
 
 /// What PCM's channels and rate are fitted to for this start ([`route_pick`]): where the set sends
-/// its sound, read afresh now, the link read beside it, the ticked eARC rates and the track.
+/// its sound and the receiver's link, both read afresh now (one round: the link is published just
+/// before the output `fresh_since` waits for), the ticked eARC rates and the track.
 fn output_facts(channels: i64, rate: i64) -> nj_platform::devcaps::OutputFacts {
     use nj_platform::devcaps::sound_output;
     output_facts_read(channels, rate, || {

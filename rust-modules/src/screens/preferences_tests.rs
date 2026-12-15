@@ -258,7 +258,11 @@ fn an_unknown_sound_output_is_not_read_as_no_receiver() {
     assert!(!field_panel(PickerKind::EarcRates).body.contains(none));
     assert!(!option_panel(PickerKind::EarcRates, "48 kHz", &Value::EarcRate(48_000)).body.contains(none));
     let link = nj_platform::devcaps::sound_output::Link::default();
-    assert_eq!(receiver_pcm_text(false, &link), none, "a known output that is not a receiver");
+    assert_eq!(receiver_pcm_text(false, &link).as_deref(), Some(none), "a known output that is not a receiver");
+    let arc = msg::settings_audio_earc_plain_arc();
+    assert_eq!(receiver_pcm_text(true, &link), None, "a receiver whose link is not read yet: no line, not plain ARC");
+    let plain = nj_platform::devcaps::sound_output::Link { earc: Some(false), ..Default::default() };
+    assert_eq!(receiver_pcm_text(true, &plain).as_deref(), Some(arc));
 }
 
 /// The key hints are the panel's own line, not appended to its text.

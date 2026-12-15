@@ -337,3 +337,26 @@ fn every_audio_option_says_what_it_does_under_it() {
         }
     }
 }
+
+/// The eARC rates page follows the set's answers without the cursor moving: one round brings the
+/// receiver's link and the output together, and the receiver's PCM line appears; a round whose link
+/// was not read (eARC unknown) shows no line rather than "plain ARC".
+#[test]
+fn the_earc_rates_panel_follows_each_round_of_readings() {
+    use nj_platform::devcaps::sound_output::{self, Link, Sad, SoundOutput};
+    let _serial = nj_base::testlock::serial();
+    let mut page = PickerPage::new(EntryId(0), PickerKind::EarcRates);
+    let body = |page: &PickerPage| page.panel.as_ref().map(|p| p.body.clone()).unwrap_or_default();
+    let round = |link: Link, output: &str| {
+        sound_output::publish_link(link);
+        sound_output::publish(SoundOutput::named(output));
+    };
+    round(Link { earc: Some(true), sads: vec![Sad { format: "PCM".into(), channels: 8, rates: 0x7f }], ..Default::default() }, "external_arc");
+    page.follow_readings();
+    assert_eq!(body(&page), nj_platform::i18n::msg::settings_audio_earc_receiver(8, "32–192"));
+    round(Link::default(), "external_arc");
+    page.follow_readings();
+    assert_eq!(body(&page), "", "getARCState did not answer: eARC unknown, no line");
+    sound_output::publish_link(Link::default());
+    sound_output::publish(SoundOutput::default());
+}

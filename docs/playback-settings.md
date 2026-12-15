@@ -118,6 +118,16 @@ speakers, the receiver's PCM channels on an eARC or ARC receiver, stereo elsewhe
 48 kHz, at most 5.1, at the E-AC-3 bitrate: 2 Mb/s (three-block frames) or 1 Mb/s (the standard
 six-block frames every decoder takes). The app resamples with the bundled libswresample (64-tap
 filter, phase shift 14, cutoff 0.95) and dithers only a 16-bit output whose samples it changed.
+PCM's fit reads, at the start, the sound output and the receiver's descriptors, both from a round
+of readings asked for then (waiting up to 1.2 s for it). Each round reads the receiver first
+(`getSystemSettings`, `getARCState`) and the output last, so the output's answer stands for the
+pair; the cost is that the output's answer waits for the two receiver calls, tens of milliseconds
+as a rule, and at worst a start takes the output as unknown. The eARC state is not read for the
+fit. An unknown output counts as neither the speakers nor a receiver: *PCM via System* goes in
+stereo and *PCM via GStreamer* as the track is, padded. A receiver with no descriptors read, or
+none for PCM, takes stereo at 32, 44.1 and 48 kHz. A set whose sound output cannot be read (no bus
+registration, or `getSoundOutput` refused) answers every later request at once as unknown, and so
+does the host simulator.
 
 **eARC multichannel rates** (a multi-select of 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz: OK ticks
 or unticks a rate and stays, Back saves) says which rates audio with more than two channels goes
