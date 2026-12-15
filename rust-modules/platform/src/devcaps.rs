@@ -154,7 +154,7 @@ impl AudioRow {
         use AudioRoute::*;
         match self {
             AudioRow::Truehd => &[Auto, GstPassthrough, SystemPassthrough, ConvertAc3, ServerTranscode],
-            AudioRow::Dts | AudioRow::Dtshd => &[Auto, GstPassthrough, SystemPassthrough, DecodeOnTv, ServerTranscode],
+            AudioRow::Dts | AudioRow::Dtshd => &[Auto, GstPassthrough, DecodeOnTv, SystemPassthrough, ServerTranscode],
             AudioRow::Lpcm => &[Auto, GstLpcm, TvPcm, ConvertAc3, ServerTranscode],
         }
     }

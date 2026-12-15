@@ -32,12 +32,12 @@
     "description": "Explanation of the DTS-HD audio output row and its choices."
   },
   "settings.playback.audio_lpcm": {
-    "value": "LPCM",
-    "description": "Settings → Audio output row title: LPCM."
+    "value": "PCM",
+    "description": "Settings → Audio output row title: PCM tracks (LPCM; FLAC and ALAC join it when the app decodes them)."
   },
   "settings.playback.audio_lpcm.copy": {
-    "value": "How LPCM tracks go out. Automatic picks the way that keeps the channels without loss.",
-    "description": "Explanation of the LPCM audio output row and its choices."
+    "value": "How PCM tracks go out. Automatic picks the way that keeps the channels without loss.",
+    "description": "Explanation of the PCM audio output row: what it covers and what Automatic does."
   },
   "settings.playback.earc_rates": {
     "value": "eARC multichannel rates",
@@ -63,7 +63,7 @@
     "description": "Audio output choice: auto."
   },
   "settings.playback.route_gst_passthrough": {
-    "value": "GStreamer passthrough",
+    "value": "GStreamer",
     "description": "Audio output choice: gst passthrough."
   },
   "settings.playback.route_gst_lpcm": {
@@ -79,7 +79,7 @@
     "description": "Audio output choice: system passthrough."
   },
   "settings.playback.route_decode_on_tv": {
-    "value": "System decode",
+    "value": "System",
     "description": "Audio output choice: decode on tv."
   },
   "settings.playback.route_convert_ac3": {
@@ -91,7 +91,7 @@
     "description": "Audio output choice: server transcode."
   },
   "settings.playback.route_tv": {
-    "value": "Handled by the TV",
+    "value": "System",
     "description": "Audio output choice: tv."
   },
   "settings.playback.detail_auto": {
@@ -104,10 +104,10 @@
   },
   "settings.playback.detail_gst_lpcm": {
     "value": "Sent unchanged; lossless",
-    "description": "One-line detail under the audio output choice: GStreamer on the LPCM row."
+    "description": "One-line detail under the audio output choice: GStreamer on the PCM row (the PCM sent as it is)."
   },
   "settings.playback.detail_system_passthrough": {
-    "value": "Through the TV's output (DTS: 5.1 core only)",
+    "value": "Through the TV's output to the receiver (DTS: 5.1 core only)",
     "description": "One-line detail under the audio output choice: System passthrough."
   },
   "settings.playback.detail_tv_pcm": {
@@ -115,7 +115,7 @@
     "description": "One-line detail under the audio output choice: System (the app's PCM to the TV's player)."
   },
   "settings.playback.detail_decode_on_tv": {
-    "value": "The TV decodes it",
+    "value": "Unchanged to the TV, which handles it",
     "description": "One-line detail under the audio output choice: System decode."
   },
   "settings.playback.detail_convert": {
@@ -127,7 +127,7 @@
     "description": "One-line detail under the audio output choice: Server transcode."
   },
   "settings.playback.detail_tv": {
-    "value": "Passed to the TV unchanged",
+    "value": "Unchanged to the TV, which handles it",
     "description": "One-line detail under the audio output choice: Handled by the TV (Dolby row)."
   },
   "settings.playback.detail_rate_on": {
@@ -151,7 +151,7 @@
     "description": "Why an audio output choice is greyed out: the App's start-up check found the TV's GStreamer audio output missing something the GStreamer routes need."
   },
   "settings.playback.unavailable_stored_gst": {
-    "value": "Replaced by GStreamer passthrough; plays as Automatic",
+    "value": "Replaced by GStreamer; plays as Automatic",
     "description": "Under the stored DTS System passthrough choice on a TV with the GStreamer route (greyed out): GStreamer passthrough takes its place and playback uses Automatic."
   },
   "settings.playback.unavailable_stored": {
@@ -159,7 +159,7 @@
     "description": "Under the stored audio output choice when this TV can never take it (greyed out): playback uses Automatic instead."
   },
   "settings.playback.unavailable_mixes_pcm": {
-    "value": "Replaced here by GStreamer passthrough",
+    "value": "Replaced here by GStreamer",
     "description": "Why DTS System passthrough is greyed out: the start-up check found the GStreamer route on this TV, and GStreamer passthrough takes the system route's place. States the detected condition, never a result measured on one model."
   },
   "settings.playback.hbr_support": {
