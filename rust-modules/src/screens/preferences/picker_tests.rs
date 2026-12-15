@@ -292,6 +292,8 @@ fn the_local_subtitle_pickers_never_touch_the_jellyfin_preferences() {
 
 #[test]
 fn a_greyed_out_option_keeps_its_line_and_cannot_be_picked() {
+    // Building a table asks for a redraw (`nj_machine::idle`): serial, like every picker test.
+    let _serial = nj_base::testlock::serial();
     let grey = Value::AudioRoute(AudioRow::Truehd, AudioRoute::GstPassthrough);
     let options = field_options(PickerKind::AudioTruehd, Quality::Original, DirectPlayMode::Auto, None);
     let unavailable = |v: &Value| (*v == grey).then_some("no");
@@ -309,6 +311,8 @@ fn a_greyed_out_option_keeps_its_line_and_cannot_be_picked() {
 
 #[test]
 fn the_earc_rates_picker_lists_every_rate_and_ticks_the_set() {
+    // Building a table asks for a redraw (`nj_machine::idle`): serial, like every picker test.
+    let _serial = nj_base::testlock::serial();
     let options = field_options(PickerKind::EarcRates, Quality::Original, DirectPlayMode::Auto, None);
     let rates: Vec<Value> = options.iter().map(|(_, v)| v.clone()).collect();
     assert_eq!(rates, [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000].map(Value::EarcRate).to_vec());

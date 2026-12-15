@@ -386,6 +386,8 @@ pub(crate) struct PreferencesPage {
     hbr: bool,
     /// Advanced audio: what the focused row is, beside the list (`field_panel`).
     panel: Option<crate::ui::route_screen::CursorPanel>,
+    /// The sound output reading the panel was built from (`sound_output::seq`), as on the picker.
+    heard: u64,
 }
 impl PreferencesPage {
     pub(crate) fn new(entry: EntryId, kind: Kind) -> Self {
@@ -394,7 +396,12 @@ impl PreferencesPage {
                 quality: crate::route::quality(), direct_play: crate::route::direct_play_mode(), values: Vec::new() },
             copy: String::new(), txn: Txn::new(false),
             look: (crate::route::subtitle_size(), crate::route::subtitle_position()),
-            next_episode: crate::route::next_episode_mode(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), earc_rates: crate::route::earc_rates(), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation(), panel: None };
+            next_episode: crate::route::next_episode_mode(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), earc_rates: crate::route::earc_rates(), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation(), panel: None,
+            heard: nj_platform::devcaps::sound_output::seq() };
+        if kind == Kind::AdvancedAudio {
+            // The eARC rates row reads the sound output: ask for a fresh reading as the page opens.
+            nj_platform::devcaps::sound_output::refresh();
+        }
         s.rebuild(None);
         s
     }
@@ -549,12 +556,21 @@ fn conditions_of(route: AudioRoute) -> Option<(String, Vec<(bool, String)>)> {
 }
 
 /// What a receiver on eARC takes of PCM, for eARC multichannel sample rates: read from the
-/// receiver's descriptors, or why the setting has no effect on this output.
-fn receiver_pcm_line() -> String {
+/// receiver's descriptors, or why the setting has no effect on this output. `None` while the
+/// sound output is not known yet: no reading is no answer, not "no receiver".
+fn receiver_pcm_line() -> Option<String> {
     use nj_platform::devcaps::sound_output;
+    let output = sound_output::latest();
+    if !output.is_known() {
+        return None;
+    }
+    Some(receiver_pcm_text(output.is_receiver(), &sound_output::link()))
+}
+
+/// [`receiver_pcm_line`] for a known output: `receiver` and its link.
+fn receiver_pcm_text(receiver: bool, link: &nj_platform::devcaps::sound_output::Link) -> String {
     use nj_platform::i18n::msg;
-    let link = sound_output::link();
-    if !sound_output::latest().is_receiver() {
+    if !receiver {
         return msg::settings_audio_earc_no_receiver().into();
     }
     if link.earc != Some(true) {
@@ -606,28 +622,34 @@ fn earc_rate_note(rate: u32, ticked: u8) -> String {
 fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::route_screen::CursorPanel {
     use nj_platform::i18n::msg;
     let installed = crate::player::es_carrier::hbr_available();
+    let keys = match value {
+        Value::EarcRate(_) => msg::settings_audio_earc_keys(),
+        Value::HbrSupport(true) if !installed => msg::settings_audio_hbr_key_install(),
+        Value::HbrSupport(false) if installed => msg::settings_audio_hbr_key_remove(),
+        _ => "",
+    };
     let (body, group): (String, Option<(String, Vec<(bool, String)>)>) = match value {
         Value::AudioRoute(_, route) => (route_panel_text(*route).into(), conditions_of(*route)),
         Value::DolbyNote => (msg::settings_audio_panel_system_dolby().into(), None),
         Value::Eac3Rate(nj_platform::devcaps::Eac3Rate::High) => (msg::settings_audio_eac3_panel_high().into(), None),
         Value::Eac3Rate(nj_platform::devcaps::Eac3Rate::Standard) => (msg::settings_audio_eac3_panel_standard().into(), None),
-        Value::EarcRate(_) => (format!("{}\n\n{}", receiver_pcm_line(), msg::settings_audio_earc_keys()), None),
+        Value::EarcRate(_) => (receiver_pcm_line().unwrap_or_default(), None),
         Value::HbrSupport(true) => (
-            if installed { msg::settings_audio_hbr_panel_install().into() } else { format!("{}\n\n{}", msg::settings_audio_hbr_panel_install(), msg::settings_audio_hbr_key_install()) },
+            msg::settings_audio_hbr_panel_install().into(),
             Some((msg::settings_audio_conditions().into(), vec![(installed || crate::player::hbr_support::rooted(), msg::settings_audio_need_root().into())])),
         ),
-        Value::HbrSupport(false) if installed => (format!("{}\n\n{}", msg::settings_audio_hbr_panel_removed(), msg::settings_audio_hbr_key_remove()), None),
+        Value::HbrSupport(false) if installed => (msg::settings_audio_hbr_panel_removed().into(), None),
         Value::HbrSupport(false) => (msg::settings_audio_hbr_panel_skip().into(), None),
         _ => (String::new(), None),
     };
-    crate::ui::route_screen::CursorPanel { lead: field.copy().into(), heading: label.into(), body, group }
+    crate::ui::route_screen::CursorPanel { lead: field.copy().into(), heading: label.into(), body, group, keys: keys.into() }
 }
 
 /// Advanced audio's panel for a row of its list: the row's title, what it also covers or is used
 /// by, and for a route row the conditions of the route it is set to.
 fn field_panel(field: PickerKind) -> crate::ui::route_screen::CursorPanel {
     let body = match field {
-        PickerKind::EarcRates => receiver_pcm_line(),
+        PickerKind::EarcRates => receiver_pcm_line().unwrap_or_default(),
         PickerKind::Eac3Rate => nj_platform::i18n::msg::settings_audio_eac3_rate_copy().into(),
         _ => field.copy().into(),
     };
@@ -635,7 +657,7 @@ fn field_panel(field: PickerKind) -> crate::ui::route_screen::CursorPanel {
         Value::AudioRoute(_, route) => conditions_of(route),
         _ => None,
     };
-    crate::ui::route_screen::CursorPanel { lead: String::new(), heading: field.title().into(), body, group }
+    crate::ui::route_screen::CursorPanel { lead: String::new(), heading: field.title().into(), body, group, keys: String::new() }
 }
 
 /// A TV ability, as the condition Settings states it.
@@ -915,7 +937,13 @@ impl Screen<InnerHost> for PreferencesPage {
     fn crumb(&self, _cx: &Cx<'_, InnerHost>) -> Option<Cow<'_, str>> {
         Some(Cow::Borrowed(nj_platform::i18n::msg::settings_title()))
     }
-    fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, InnerHost>) {}
+    fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, InnerHost>) {
+        let seq = nj_platform::devcaps::sound_output::seq();
+        if seq != self.heard {
+            self.heard = seq;
+            self.refresh_panel();
+        }
+    }
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, InnerHost>) {
         crate::ui::screen::Part::<InnerHost>::draw(&mut self.view(), f, Rect::FULL);
     }

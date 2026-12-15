@@ -24,6 +24,11 @@ impl SoundOutput {
         self.0.as_deref().is_some_and(|s| s.starts_with("external_arc") || s.starts_with("external_optical"))
     }
 
+    /// Has the set answered at all? Before it has, the output is unknown, not "no receiver".
+    pub fn is_known(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// For the log: the set's own word, or `unknown` before it has answered.
     pub fn label(&self) -> &str {
         self.0.as_deref().unwrap_or("unknown")
@@ -141,9 +146,13 @@ pub fn latest() -> SoundOutput {
 }
 
 /// The reader's latest answer; an unknown output withdraws a value that can no longer be vouched for.
+/// A page that shows it (Settings → Advanced audio) is drawn again: an answer usually lands after
+/// the page has opened, and a settled page draws only when asked (`nj_machine::idle`). Its link is
+/// published first ([`publish_link`]), so this one ask covers both.
 pub fn publish(output: SoundOutput) {
     *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = output;
     SEQ.fetch_add(1, std::sync::atomic::Ordering::Release);
+    nj_machine::idle::invalidate();
 }
 
 /// The count of answers so far; pass it to [`fresh_since`] after asking with [`refresh`].

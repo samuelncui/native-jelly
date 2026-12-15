@@ -1026,6 +1026,9 @@ pub(crate) struct CursorPanel {
     pub body: String,
     /// The group's title and its items: (met, statement). Absent when the focused row has none.
     pub group: Option<(String, Vec<(bool, String)>)>,
+    /// What the remote's keys do on the focused item ("OK: tick or untick   Back: save and exit"),
+    /// on its own at the foot of the column, apart from the text above. Empty for none.
+    pub keys: String,
 }
 
 impl RouteLayout {
@@ -1042,8 +1045,14 @@ impl RouteLayout {
         self.draw_narrative(p, back_to, title, "", theme::size::LABEL, measure);
         let top = self.narrative_top(back_to.is_some());
         let title_h = Self::narrative_title(title).measure_h(self.narrative.w);
-        let bottom = self.action.y - theme::space::XL;
+        let mut bottom = self.action.y - theme::space::XL;
         let (x, w) = (self.narrative.x, self.narrative.w);
+        if !panel.keys.is_empty() {
+            let keys = TextView::new(&panel.keys, theme::size::CAPTION, theme::TEXT_TERTIARY).max_lines(2);
+            let h = keys.measure_h(w);
+            keys.draw(p, Rect::new(x, bottom - h, w, h));
+            bottom -= h + theme::space::MD;
+        }
         let mut y = top + title_h + theme::space::MD;
         let room = |y: f32| (bottom - y).max(0.0);
         if !panel.lead.is_empty() {

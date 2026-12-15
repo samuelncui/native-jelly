@@ -245,3 +245,35 @@ fn an_hbr_failure_says_why() {
     assert_eq!(hbr_failure(&HbrError::Download), msg::settings_playback_hbr_support_download_failed());
     assert!(hbr_failure(&HbrError::Refused("kernel 5.4".into())).contains("kernel 5.4"));
 }
+
+/// Before the set has answered, the eARC rates panel says nothing about a receiver: no reading is no
+/// answer, not "no receiver". A known output that is not a receiver says the setting has no effect.
+#[test]
+fn an_unknown_sound_output_is_not_read_as_no_receiver() {
+    use nj_platform::i18n::msg;
+    // Serial: another test publishes a reading.
+    let _serial = nj_base::testlock::serial();
+    assert!(!nj_platform::devcaps::sound_output::latest().is_known(), "no reading in a host test");
+    let none = msg::settings_audio_earc_no_receiver();
+    assert!(!field_panel(PickerKind::EarcRates).body.contains(none));
+    assert!(!option_panel(PickerKind::EarcRates, "48 kHz", &Value::EarcRate(48_000)).body.contains(none));
+    let link = nj_platform::devcaps::sound_output::Link::default();
+    assert_eq!(receiver_pcm_text(false, &link), none, "a known output that is not a receiver");
+}
+
+/// The key hints are the panel's own line, not appended to its text.
+#[test]
+fn the_key_hints_are_their_own_line() {
+    use nj_platform::i18n::msg;
+    let rate = option_panel(PickerKind::EarcRates, "48 kHz", &Value::EarcRate(48_000));
+    assert_eq!(rate.keys, msg::settings_audio_earc_keys());
+    assert!(!rate.body.contains(msg::settings_audio_earc_keys()));
+    assert!(!crate::player::es_carrier::hbr_available(), "no plugin in a host test");
+    let install = option_panel(PickerKind::HbrSupport, "Install", &Value::HbrSupport(true));
+    assert_eq!(install.keys, msg::settings_audio_hbr_key_install());
+    assert_eq!(install.body, msg::settings_audio_hbr_panel_install());
+    let skip = option_panel(PickerKind::HbrSupport, "Do not install", &Value::HbrSupport(false));
+    assert!(skip.keys.is_empty(), "nothing to remove");
+    assert!(option_panel(PickerKind::AudioDts, "System", &Value::AudioRoute(nj_platform::devcaps::AudioRow::Dts,
+        nj_platform::devcaps::AudioRoute::DecodeOnTv)).keys.is_empty());
+}

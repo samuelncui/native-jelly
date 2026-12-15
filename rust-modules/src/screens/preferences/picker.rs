@@ -65,6 +65,9 @@ pub(crate) struct PickerPage {
     ticked: u8,
     /// Advanced audio: what the focused option is, beside the list (`option_panel`).
     panel: Option<crate::ui::route_screen::CursorPanel>,
+    /// The sound output reading the panel was built from (`sound_output::seq`): a newer one
+    /// rebuilds it, so the receiver line follows the set's answer.
+    heard: u64,
 }
 
 /// The picker's rows as a [`Form`], from plain inputs: one `Choice` per option (checked when
@@ -97,7 +100,12 @@ impl PickerPage {
                 checked: u32::MAX, confirming: false, affirmative: false, alert_scroll: 0 },
             copy: String::new(), txn: Txn::new(true),
             alert: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, nj_platform::i18n::msg::settings_cancel_c(), nj_platform::i18n::msg::settings_playback_enable_force_c()), awaiting: None,
-            ticked: nj_platform::devcaps::rate_bits(&crate::route::earc_rates()), panel: None };
+            ticked: nj_platform::devcaps::rate_bits(&crate::route::earc_rates()), panel: None,
+            heard: nj_platform::devcaps::sound_output::seq() };
+        if field.kind() == Kind::AdvancedAudio {
+            // The receiver line reads the sound output: ask for a fresh reading as the page opens.
+            nj_platform::devcaps::sound_output::refresh();
+        }
         s.rebuild(true);
         s
     }
@@ -411,7 +419,13 @@ impl Screen<InnerHost> for PickerPage {
     fn crumb(&self, _cx: &Cx<'_, InnerHost>) -> Option<Cow<'_, str>> {
         Some(Cow::Borrowed(nj_platform::i18n::msg::settings_title()))
     }
-    fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, InnerHost>) {}
+    fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, InnerHost>) {
+        let seq = nj_platform::devcaps::sound_output::seq();
+        if seq != self.heard {
+            self.heard = seq;
+            self.refresh_panel();
+        }
+    }
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, InnerHost>) {
         crate::ui::screen::Part::<InnerHost>::draw(&mut self.view(), f, Rect::FULL);
         self.alert.draw(f, self.entry);
