@@ -285,9 +285,10 @@ jobs:
 
   cross-build:
     name: cross-build (armv7) + artifact assertions
-    # MUST be arm64 Linux. webosbrew/native-toolchain publishes darwin-arm64, darwin-x86_64 and
-    # linux-aarch64 for this release — there is NO linux-x86_64 build, so ubuntu-latest cannot
-    # obtain the toolchain at all. See the Makefile's NDK bootstrap block.
+    # arm64 Linux. webosbrew/native-toolchain publishes darwin-arm64, darwin-x86_64 and
+    # linux-aarch64 for this release — there is NO linux-x86_64 build, so ubuntu-latest would have
+    # to build the toolchain from source (~35 min, ci/build-webos-ndk.sh) on every NDK cache miss.
+    # See the Makefile's NDK bootstrap block.
     runs-on: ubuntu-24.04-arm
     # Measured max 5.0 min over the last 40 successful runs; limit ~2x, rounded up to 5 (unset = 360).
     timeout-minutes: 10
