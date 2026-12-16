@@ -9751,15 +9751,16 @@ pub(crate) fn demux(
                     break;
                 };
                 // The Load is declared from what was opened, so the main thread waits for these
-                // facts before it issues it (`player::load_facts`). An E-AC-3 track's Atmos is in
-                // its frames only: read up to its first one; the read loop takes those packets
-                // first.
+                // facts before it issues it (`player::load_facts`). Some facts are in the track's
+                // frames only (`stream_facts::needs_first_frame`): read up to its first one; the
+                // read loop takes those packets first.
                 let mut ahead = std::collections::VecDeque::new();
                 let ast = (ai >= 0).then(|| *streams.add(ai as usize));
-                let eac3 = selected_audio.is_some_and(|acp| {
-                    std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_bytes() == b"eac3"
-                });
-                let first_audio = if eac3 { stream_facts::read_ahead_to_audio(fmt, ai, &mut ahead) } else { None };
+                let first_audio = if selected_audio.is_some_and(|acp| stream_facts::needs_first_frame(acp)) {
+                    stream_facts::read_ahead_to_audio(fmt, ai, &mut ahead)
+                } else {
+                    None
+                };
                 let facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref());
                 crate::player::log(&facts.log_line());
                 let Some(decision) = SHARED.load_handoff.exchange(facts) else {
