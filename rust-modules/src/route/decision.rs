@@ -1009,6 +1009,14 @@ fn publish_applied_route_projection(ps: &PlaybackSession) {
 /// Commit a contract change which requires no PMS/native route replacement.  This is still a
 /// reducer event: otherwise a later rejected action restores the older snapshot and silently
 /// undoes the already-visible quality/subtitle choice.
+/// Tests: a quality pick the route already satisfies, committed in place (`set_quality`'s
+/// `route_unchanged` arm): the user contract advances and is applied with no new engine or route.
+#[cfg(test)]
+pub(crate) fn apply_in_place_quality_for_test(ps: &PlaybackSession) {
+    advance_user_contract_locked(&mut PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner()));
+    commit_in_place_route_projection(ps, true);
+}
+
 fn commit_in_place_route_projection(ps: &PlaybackSession, quality_contract: bool) {
     let projection = route_projection(ps);
     let audio_stream_id = projection.audio.as_ref().map_or(0, |a| a.sid);
