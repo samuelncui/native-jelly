@@ -23,8 +23,7 @@ const READ_AHEAD_BYTES: usize = 5_000_000;
 pub(super) unsafe fn stream_facts(vst: *mut AVStream, ast: Option<*mut AVStream>, first_audio: Option<&[u8]>) -> StreamFacts {
     let name = |id: c_int| std::ffi::CStr::from_ptr(avcodec_get_name(id)).to_string_lossy().into_owned();
     let vcp = stream_codecpar(vst);
-    let rate = stream_avg_frame_rate(vst);
-    let fps = if rate.num > 0 && rate.den > 0 { f64::from(rate.num) / f64::from(rate.den) } else { 0.0 };
+    let fps = declared_fps(stream_avg_frame_rate(vst));
     let dovi = dovi_conf(vcp).map_or(crate::metadata::Dovi::NONE, |d| crate::metadata::Dovi {
         present: true,
         profile: i64::from(d.dv_profile),
@@ -56,6 +55,15 @@ pub(super) unsafe fn stream_facts(vst: *mut AVStream, ast: Option<*mut AVStream>
         facts.audio_bit_rate = (*acp).bit_rate.max(0);
     }
     facts
+}
+
+/// The frame rate as the Load declares it (`engine::fps_rational`), 0 when the container does not
+/// say. `avg_frame_rate` is measured where the container states none — each HLS segment's probe
+/// measures its own — and two measurements of 23.976 need not be the same fraction; what the Load
+/// declares, and so what a segment is compared by, is the rate they both map to.
+fn declared_fps(rate: AVRational) -> f64 {
+    let measured = if rate.num > 0 && rate.den > 0 { f64::from(rate.num) / f64::from(rate.den) } else { 0.0 };
+    crate::player::engine::fps_rational(measured).map_or(0.0, |(num, den)| num as f64 / den as f64)
 }
 
 /// Read packets until the first one of stream `ai`, keeping every packet read in `ahead` for the
@@ -248,6 +256,18 @@ fn joc_bit(frame: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::eac3_joc;
+
+    /// Two measurements of one rate are one Load; a different rate is not.
+    #[test]
+    fn measured_frame_rates_are_compared_as_the_load_declares_them() {
+        use super::{declared_fps, AVRational};
+        let fps = |num, den| declared_fps(AVRational { num, den });
+        assert_eq!(fps(24000, 1001), fps(2997, 125), "two fractions of 23.976");
+        assert_eq!(fps(24000, 1001), 24000.0 / 1001.0);
+        assert_ne!(fps(24000, 1001), fps(24, 1));
+        assert_eq!(fps(25, 1), 25.0);
+        assert_eq!(fps(0, 0), 0.0, "unknown stays unknown");
+    }
 
     /// MSB-first bit writer for hand-built frame headers.
     #[derive(Default)]
