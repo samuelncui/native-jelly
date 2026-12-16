@@ -2096,6 +2096,10 @@ fn arm_active_stall_guard(
 mod acquisition;
 #[path = "ff_audio_convert.rs"]
 pub(crate) mod audio_convert;
+#[path = "ff_audio_lane.rs"]
+mod audio_lane;
+#[path = "ff_video_lane.rs"]
+mod video_lane;
 use acquisition::{AcquisitionRuntime, Phase, SegmentAcquisition};
 
 /// A rollback-reserve deadline is monotone in one direction: a floor downshift that reaches an
@@ -9673,128 +9677,15 @@ pub(crate) fn demux(
                     break;
                 }
                 let streams = (*fmt).streams;
-                if nj_platform::devcaps::audio_codec_id(&acodec) == "opus" {
-                    let valid = if ai >= 0 {
-                        let cp = stream_codecpar(*streams.add(ai as usize));
-                        let name = std::ffi::CStr::from_ptr(avcodec_get_name((*cp).codec_id)).to_string_lossy();
-                        let header = if !(*cp).extradata.is_null() && (19..=4096).contains(&(*cp).extradata_size) {
-                            std::slice::from_raw_parts((*cp).extradata, (*cp).extradata_size as usize)
-                        } else {
-                            &[]
-                        };
-                        opus_stream_matches_load(&name, (*cp).ch_layout.nb_channels, header, achannels)
-                    } else {
-                        false
-                    };
-                    if !valid {
-                        crate::player::log("ff: Opus stream disagrees with the Load layout; refusing audio feed");
-                        // Before `demux_failed`: the pump reads the pair, and an unsupported source
-                        // header must never be read as the decoder's refusal.
-                        SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                        SHARED.demux_failed.store(true, Ordering::Release);
-                        avformat_close_input(&mut fmt);
-                        free_avio(avio);
-                        break;
-                    }
-                }
-                // Audio the television cannot decode, which the route carries for the converter
-                // and the Load declared as AC-3 (`ff_audio_convert.rs`). A track it cannot open is
-                // refused before anything is fed, through the door a refused Opus header uses, so
-                // the open recovery converts it on the server instead.
-                let mut converter: Option<audio_convert::Converter> = None;
-                // Lossless audio: TrueHD on the HBR carrier is packed as MAT, never converted.
-                let thd_carrier = ai >= 0 && crate::player::es_carrier::truehd_on();
-                let mut mat = crate::player::es_carrier::Mat::default();
-                if thd_carrier {
-                    crate::player::log("ff: TrueHD as MAT bursts on the HBR carrier");
-                }
-                if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && audio_to_server {
-                    crate::player::log("ff: audio track to the server (Settings → Audio output); refusing audio feed");
-                    SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                    SHARED.demux_failed.store(true, Ordering::Release);
+                let selected_audio = (ai >= 0).then(|| stream_codecpar(*streams.add(ai as usize)));
+                let route = audio_lane::AudioRoute { acodec: &acodec, achannels, dts_iec_rate, audio_to_server, convert: &convert };
+                let Ok(mut audio) = audio_lane::AudioLane::open(selected_audio, &route) else {
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
-                }
-                if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && audio_convert::wants_conversion(&acodec, &convert) && !thd_carrier {
-                    match audio_convert::Converter::open(stream_codecpar(*streams.add(ai as usize)), &convert) {
-                        Ok(c) => {
-                            crate::player::log(&format!("ff: audio convert on: {}", c.desc));
-                            converter = Some(c);
-                        }
-                        Err(why) => {
-                            crate::player::log(&format!("ff: audio convert refused: {why}"));
-                            SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                            SHARED.demux_failed.store(true, Ordering::Release);
-                            avformat_close_input(&mut fmt);
-                            free_avio(avio);
-                            break;
-                        }
-                    }
-                }
-                // What goes out (the Info card's *Output format*): the converter's output, or the
-                // stream as it is. A DTS core sent alone replaces it at its first frame.
-                if ai >= 0 {
-                    match &converter {
-                        Some(c) => crate::player::set_audio_format(Some(c.output())),
-                        None => {
-                            let acp = stream_codecpar(*streams.add(ai as usize));
-                            crate::player::fill_audio_format((*acp).ch_layout.nb_channels.max(0) as u32, (*acp).sample_rate.max(0) as u32);
-                        }
-                    }
-                }
-                let mut core_noted = false;
+                };
                 let vst = *streams.add(vi as usize);
                 let vcp = stream_codecpar(vst);
-                // AAC needs ADTS framing for LG's decoder (mp4/mkv carry raw AAC). Precompute the
-                // per-frame ADTS fields (freq index + channel config) for the selected audio stream;
-                // None => not AAC (or a non-standard rate) => fed verbatim.
-                let aac_adts: Option<(u8, u8)> = if ai >= 0 {
-                    let acp = stream_codecpar(*streams.add(ai as usize));
-                    if (*acp).codec_id == AV_CODEC_ID_AAC {
-                        adts_params(acp)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                // AAC that arrives ALREADY ADTS-framed (MPEG-TS): fed verbatim, its frames timed
-                // by [`AdtsClock`] where the PES did not stamp them.
-                let ts_adts_audio = aac_adts.is_none()
-                    && ai >= 0
-                    && (*stream_codecpar(*streams.add(ai as usize))).codec_id == AV_CODEC_ID_AAC;
-                let dts_audio = ai >= 0 && std::ffi::CStr::from_ptr(avcodec_get_name(
-                    (*stream_codecpar(*streams.add(ai as usize))).codec_id
-                )).to_bytes() == b"dts";
-                // `dts_iec_rate` is the carrier rate the Load declared, 0 for no bursts.
-                let dts_iec = dts_audio && dts_iec_rate != 0;
-                // The audio queue copies each burst before the next packet reuses this buffer.
-                let mut dts_burst_buf = Vec::new();
-                // Lossless audio: the engine declared AC3 PLUS; feed silent E-AC-3 and queue the
-                // DTS-HD frames for player::es_carrier's ES-renderer swap.
-                let es_carrier = dts_iec && crate::player::es_carrier::on();
-                let mut carrier = crate::player::es_carrier::Packer::default();
-                // The audio bypass (`player::bypass`) plays the packed chunks itself: each carrier
-                // frame's AU is its own chunk, taken as it is packed, instead of a silent E-AC-3 frame.
-                let carrier_bypass = (es_carrier || thd_carrier) && crate::player::es_carrier::bypass();
-                if es_carrier {
-                    crate::player::log("ff: DTS-HD frames as IEC 61937 type IV bursts, 3 per carrier frame");
-                }
-                if carrier_bypass {
-                    crate::player::log("ff: each carrier frame's AU carries its packed chunk (audio bypass)");
-                }
-                if dts_audio && !es_carrier {
-                    crate::player::log("ff: DTS core extraction on (DTS-HD extensions discarded)");
-                }
-                if dts_iec && !es_carrier {
-                    crate::player::log("ff: DTS core as IEC 61937 bursts in S16LE stereo PCM");
-                }
-                if let Some((fi, ch)) = aac_adts {
-                    crate::player::log(&format!(
-                        "ff: AAC → ADTS reframing on (freq_idx={fi} ch={ch})"
-                    ));
-                }
                 let container_us = fmt_duration(fmt);
                 let published = publish_open_duration(container_us, runtime_ns);
                 if container_us <= 0 && published.is_some() {
@@ -9816,30 +9707,11 @@ pub(crate) fn demux(
                 // Refuse a stream the pipeline cannot be fed, BEFORE anything else is opened for it
                 // (subtitle decoders, ASS sources): the exit then has the same shape as the "no video
                 // stream" one above, with nothing to release but the input and its AVIO.
-                let Some(framing) = VideoFraming::of_codec_id((*vcp).codec_id) else {
-                    crate::player::log(&format!(
-                        "ff: no framing for video codec {cname} (codec_id={}); refusing the stream",
-                        (*vcp).codec_id
-                    ));
-                    SHARED.demux_failed.store(true, Ordering::Release);
+                let Some(framing) = video_lane::VideoLane::check(vcp, &cname) else {
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
                 };
-                // What the Load declared (`dg_load_v`, 0 when this start sent a static payload) must
-                // be what the file is: a Load that says one codec over another codec's bitstream is a
-                // black screen, so stop and name both.
-                let declared = SHARED.dg_load_v.load(Ordering::Relaxed);
-                if declared != 0 && declared != framing.load_video().diag_code() {
-                    crate::player::log(&format!(
-                        "ff: the Load declared {} but the file is {cname}; refusing the stream",
-                        crate::player::load_v_name(declared)
-                    ));
-                    SHARED.demux_failed.store(true, Ordering::Release);
-                    avformat_close_input(&mut fmt);
-                    free_avio(avio);
-                    break;
-                }
                 // WHAT THE STREAM ACTUALLY IS, not just what it is called. `codec=hevc` is the same
                 // four letters for an SDR file, an HDR10 file, a Dolby Vision Profile 8.1 file whose
                 // base layer is that same HDR10, and a Profile 5 file that will display in visibly
@@ -9927,83 +9799,12 @@ pub(crate) fn demux(
                     ));
                 }
 
-                // Hand-roll length-prefix -> Annex-B + prepend VPS/SPS/PPS at every keyframe (the
-                // format Starfish decodes). FFmpeg's hevc_mp4toannexb does NOT reliably prepend the
-                // parameter sets on this 3.3 build (it leaves the keyframe starting with SEI), so we
-                // build the AU from the codecpar extradata; libavformat still owns demux + seeking.
-                // AV1 is framed by av1_packet_to_tu as Section-5 temporal units with the av1C config
-                // in-band on keyframes, because the TV pipeline is given no codec_data for AV1.
-                let is_hevc = framing == VideoFraming::AnnexB { hevc: true };
-                // A Dolby Vision Profile 7 with a cross-compatible base layer is converted to
-                // Profile 8.1 while it is fed (`packet_to_annexb` drops the enhancement layer and
-                // rewrites the RPUs), so the pipeline is handed the single-layer stream the Load
-                // payload declares (`crate::metadata::Dovi::converts_to_p81`). Armed whether or
-                // not a node was sent: undeclared, what remains is the HDR10 base layer.
-                let file_dv = dovi_conf(vcp);
-                let dv_p7 = is_hevc && file_dv.is_some_and(|d| dovi_converts_to_p81(&d));
-                // The route may have declared P8 for a server-described P7. A missing or
-                // contradictory container record must not feed an unconverted dual layer
-                // under that declaration. End both queues through the normal demux exit.
-                let needs_conversion = expected_p7
-                    || file_dv.is_some_and(|d| d.dv_profile == 7 || d.el_present_flag != 0);
-                if needs_conversion && !dv_p7 {
-                    crate::player::log("ff: refused P7 conversion — container configuration disagrees with route");
+                let Some(mut video) = video_lane::VideoLane::open(framing, vcp, expected_p7) else {
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     free_sub_decoders(&mut sub_streams);
                     break;
-                }
-                if dv_p7 {
-                    crate::player::log(
-                        "ff: Dolby Vision P7 -> P8.1 conversion armed (EL dropped, RPUs rewritten)",
-                    );
-                }
-                let mut dv_conversion = DvP7Conversion::new(dv_p7);
-                let is_av1 = framing == VideoFraming::Av1;
-                let is_vp9 = framing == VideoFraming::Vp9;
-                let (param_blob, nal_framing) = if is_av1 || is_vp9 {
-                    (Vec::new(), NalFraming::AnnexB)
-                } else {
-                    parse_extradata(
-                        (*vcp).extradata,
-                        (*vcp).extradata_size.max(0) as usize,
-                        is_hevc,
-                    )
                 };
-                let av1_ed: &[u8] = if (*vcp).extradata.is_null() || (*vcp).extradata_size <= 0 {
-                    &[]
-                } else {
-                    std::slice::from_raw_parts((*vcp).extradata, (*vcp).extradata_size as usize)
-                };
-                let av1_cfg = if is_av1 { parse_av1c(av1_ed) } else { Vec::new() };
-                let av1_framing = if is_av1 {
-                    Av1Framing::from_trigger(nj_base::devtrig::read("av1obu").as_deref())
-                } else {
-                    Av1Framing::DEFAULT
-                };
-                #[cfg(feature = "devtriggers")]
-                {
-                    if is_av1 && av1_framing != Av1Framing::DEFAULT {
-                        crate::player::log(&format!(
-                            "ff: av1obu trigger: td={} seq={} raw={}",
-                            av1_framing.td, av1_framing.seq, av1_framing.raw
-                        ));
-                    }
-                }
-                // A VP9 stream's PQ is in the container only; hand it to the pump, which writes it into
-                // the sourceInfo envelope ACB is sent. Always replaced, so a previous stream's colour
-                // cannot outlive it.
-                *SHARED.container_hdr.lock().unwrap() = if is_vp9 { Some(container_hdr(vcp)) } else { None };
-                crate::player::log(&format!(
-                    "ff: param_sets={} bytes nal_framing={:?} is_hevc={} is_av1={} is_vp9={} av1_cfg={}B",
-                    param_blob.len(),
-                    nal_framing,
-                    is_hevc,
-                    is_av1,
-                    is_vp9,
-                    av1_cfg.len()
-                ));
-                let mut aubuf: Vec<u8> = Vec::with_capacity(4 * 1024 * 1024);
 
                 let pkt = av_packet_alloc();
                 if pkt.is_null() {
@@ -10019,7 +9820,6 @@ pub(crate) fn demux(
                 // engine's audio lead-in has been pushed, then released as the consumer drains.
                 // Restarted (and the lane's grant withdrawn) by every seek and at loop exit.
                 let mut headroom = PreAudioHeadroom::default();
-                let mut adts_clock = AdtsClock::default();
                 SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
                 // INNER read loop
                 loop {
@@ -10077,13 +9877,7 @@ pub(crate) fn demux(
                         ));
                         headroom.restart(aq_p);
                         SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
-                        if let Some(conv) = converter.as_mut() {
-                            conv.reset();
-                        }
-                        carrier.reset();
-                        mat.reset();
-                        adts_clock.reset();
-                        crate::player::es_carrier::clear();
+                        audio.reset();
                     }
                     let r = av_read_frame(fmt, pkt);
                     if frame_read_failed(&mut state, r) {
@@ -10094,40 +9888,7 @@ pub(crate) fn demux(
                     }
                     let si = (*pkt).stream_index;
                     if si == vi {
-                        // What kind of keyframe this packet is, if one: only a length-prefixed HEVC
-                        // packet can be a non-IDR IRAP ([`Keyframe`]); every other framing answers a bool.
-                        let kf = if is_av1 {
-                            let pkt_bytes: &[u8] = if (*pkt).data.is_null() {
-                                &[]
-                            } else {
-                                std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize)
-                            };
-                            Keyframe::of(av1_packet_to_tu(
-                                pkt_bytes,
-                                (*pkt).flags & AV_PKT_FLAG_KEY != 0,
-                                &av1_cfg,
-                                av1_framing,
-                                &mut aubuf,
-                            ))
-                        } else if is_vp9 {
-                            let pkt_bytes: &[u8] = if (*pkt).data.is_null() {
-                                &[]
-                            } else {
-                                std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize)
-                            };
-                            Keyframe::of(vp9_packet_to_frame(pkt_bytes, (*pkt).flags & AV_PKT_FLAG_KEY != 0, &mut aubuf))
-                        } else {
-                            packet_to_annexb(
-                                (*pkt).data,
-                                (*pkt).size.max(0) as usize,
-                                nal_framing,
-                                is_hevc,
-                                &mut dv_conversion,
-                                (*pkt).flags & AV_PKT_FLAG_KEY != 0,
-                                &param_blob,
-                                &mut aubuf,
-                            )
-                        };
+                        let (kf, aubuf) = video.frame(pkt);
                         let pts = pts_ns(pkt, vst);
                         if DIAG_FIRST.swap(false, Ordering::Relaxed) {
                             let n = aubuf.len().min(40);
@@ -10197,177 +9958,8 @@ pub(crate) fn demux(
                         headroom.video_pushed(pts);
                     } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = *streams.add(ai as usize);
-                        let pts = if ts_adts_audio && converter.is_none() {
-                            // Already ADTS-framed (MPEG-TS): a frame the PES did not stamp takes
-                            // the frame clock's time ([`AdtsClock`]); one it cannot place is dropped.
-                            let frame: &[u8] = if (*pkt).data.is_null() {
-                                &[]
-                            } else {
-                                std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize)
-                            };
-                            match adts_clock.stamp(pts_ns_opt(pkt, ast), frame) {
-                                Some(t) => t,
-                                None => {
-                                    av_packet_unref(pkt);
-                                    continue;
-                                }
-                            }
-                        } else {
-                            pts_ns(pkt, ast)
-                        };
-                        // The access units this packet becomes, each with its content time: one
-                        // reframed or verbatim packet for audio the pipeline decodes, or the AC-3
-                        // frames the converter finished (none while it fills a frame).
-                        let mut converted: Vec<(i64, Vec<u8>)> = Vec::new();
-                        let framed: Option<Vec<u8>> = if let Some(conv) = converter.as_mut() {
-                            if let Err(why) = conv.push(pkt, pts_ns_opt(pkt, ast), &mut converted) {
-                                crate::player::log(&format!("ff: audio convert: {why}; refusing audio feed"));
-                                if headroom.first_audio_ns.is_none() {
-                                    // Nothing fed yet: the open recovery's to convert on the server.
-                                    SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                                } else {
-                                    SHARED.demux_io_failed.store(true, Ordering::Release);
-                                }
-                                SHARED.demux_failed.store(true, Ordering::Release);
-                                av_packet_unref(pkt);
-                                break;
-                            }
-                            None
-                        } else if let Some((freq_idx, chan_cfg)) = aac_adts {
-                            // prepend a 7-byte ADTS header so LG's decoder can frame the raw AAC
-                            let plen = (*pkt).size as usize;
-                            let mut framed = Vec::with_capacity(7 + plen);
-                            framed.extend_from_slice(&adts_header(freq_idx, chan_cfg, plen));
-                            framed.extend_from_slice(std::slice::from_raw_parts((*pkt).data, plen));
-                            Some(framed)
-                        } else {
-                            None
-                        };
-                        let raw: &[u8] = if (*pkt).data.is_null() {
-                            &[]
-                        } else {
-                            std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize)
-                        };
-                        // A DTS core: borrowed from the packet, or rebuilt from a byte-swapped or
-                        // 14-bit packed one.
-                        let mut carrier_au: Option<(i64, &[u8])> = None;
-                        let mut mat_aus: Vec<(i64, &[u8])> = Vec::new();
-                        if thd_carrier {
-                            match mat.au(raw, pts) {
-                                Ok(ts) => mat_aus = ts.into_iter().map(|t| (t, crate::player::es_carrier::SILENT_EAC3)).collect(),
-                                Err(()) => {
-                                    crate::player::log("ff: TrueHD unit not packable as MAT; refusing audio feed");
-                                    SHARED.demux_failed.store(true, Ordering::Release);
-                                    SHARED.demux_io_failed.store(true, Ordering::Release);
-                                    av_packet_unref(pkt);
-                                    break;
-                                }
-                            }
-                        }
-                        if es_carrier {
-                            if !core_noted && crate::player::es_carrier::core_only() {
-                                core_noted = true;
-                                if let Some(f) = dts_core_packet(raw).as_deref().and_then(dts_core_format) {
-                                    crate::player::set_audio_format(Some(f));
-                                }
-                            }
-                            let core_len = dts_core_packet(raw).map_or(0, |c| c.len());
-                            match carrier.frame(raw, core_len, pts) {
-                                Ok(first) => carrier_au = first.map(|t| (t, crate::player::es_carrier::SILENT_EAC3)),
-                                Err(()) => {
-                                    crate::player::log("ff: DTS-HD frame fits no type IV burst; refusing audio feed");
-                                    SHARED.demux_failed.store(true, Ordering::Release);
-                                    SHARED.demux_io_failed.store(true, Ordering::Release);
-                                    av_packet_unref(pkt);
-                                    break;
-                                }
-                            }
-                        }
-                        let dts_core: Option<std::borrow::Cow<'_, [u8]>> =
-                            if converter.is_none() && framed.is_none() && dts_audio && !es_carrier {
-                                let Some(core) = dts_core_packet(raw) else {
-                                    crate::player::log("ff: DTS packet has no complete supported core; refusing audio feed");
-                                    SHARED.demux_failed.store(true, Ordering::Release);
-                                    SHARED.demux_io_failed.store(true, Ordering::Release);
-                                    av_packet_unref(pkt);
-                                    break;
-                                };
-                                // The planner admitted this track by its CORE's width
-                                // (devcaps::fed_audio_channels); the core's own header proves it.
-                                let fits = dts_core_channels(&core)
-                                    .is_some_and(|ch| ch <= nj_platform::devcaps::DTS_CORE_MAX_CHANNELS);
-                                if !fits {
-                                    crate::player::log(&format!(
-                                        "ff: DTS core declares {:?} channels, wider than the decoder's 5.1; refusing audio feed",
-                                        dts_core_channels(&core)));
-                                    if headroom.first_audio_ns.is_none() {
-                                        // Nothing fed yet: the open recovery's to convert on the server.
-                                        SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                                    } else {
-                                        SHARED.demux_io_failed.store(true, Ordering::Release);
-                                    }
-                                    SHARED.demux_failed.store(true, Ordering::Release);
-                                    av_packet_unref(pkt);
-                                    break;
-                                }
-                                if !core_noted {
-                                    core_noted = true;
-                                    if let Some(f) = dts_core_format(&core) {
-                                        crate::player::set_audio_format(Some(f));
-                                    }
-                                }
-                                Some(core)
-                            } else {
-                                None
-                            };
-                        let dts_burst = match dts_core.as_deref() {
-                            Some(core) if dts_iec => {
-                                let Some(burst) = dts_iec61937(core, dts_iec_rate, &mut dts_burst_buf) else {
-                                    crate::player::log("ff: DTS core does not fit an IEC 61937 burst; refusing audio feed");
-                                    if headroom.first_audio_ns.is_none() {
-                                        // An unsupported source, not decoder evidence: the open
-                                        // recovery converts on the server, as for the converter.
-                                        SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                                    } else {
-                                        SHARED.demux_io_failed.store(true, Ordering::Release);
-                                    }
-                                    SHARED.demux_failed.store(true, Ordering::Release);
-                                    av_packet_unref(pkt);
-                                    break;
-                                };
-                                Some(burst)
-                            }
-                            _ => None,
-                        };
-                        let single: Option<&[u8]> = if converter.is_some() {
-                            None
-                        } else if let Some(framed) = framed.as_deref() {
-                            Some(framed)
-                        } else if let Some(burst) = dts_burst {
-                            Some(burst)
-                        } else if let Some(core) = dts_core.as_deref() {
-                            Some(core)
-                        } else {
-                            Some(raw) // AUDIO lane, verbatim
-                        };
-                        let carried: Vec<(i64, Vec<u8>)> = if carrier_bypass {
-                            carrier_au
-                                .iter()
-                                .chain(mat_aus.iter())
-                                .map(|(t, _)| (*t, crate::player::es_carrier::take_chunk().unwrap_or_default()))
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                        let aus: Vec<(i64, &[u8])> = match single {
-                            _ if carrier_bypass => carried.iter().map(|(t, b)| (*t, b.as_slice())).collect(),
-                            _ if es_carrier => carrier_au.into_iter().collect(),
-                            _ if thd_carrier => mat_aus,
-                            Some(au) => vec![(pts, au)],
-                            None => converted.iter().map(|(t, b)| (*t, b.as_slice())).collect(),
-                        };
-                        let mut stop = false;
-                        for (pts, au) in aus {
+                        let nothing_fed = headroom.first_audio_ns.is_none();
+                        let fed = audio.push(pkt, ast, nothing_fed, |pts, au| {
                             if headroom.first_audio_ns.is_none() {
                                 // Before the push, so the feed thread that pops this AU sees it: the
                                 // audio lane feeds a late-starting track's first AU on this mark.
@@ -10400,12 +9992,10 @@ pub(crate) fn demux(
                                 ));
                                 SHARED.demux_failed.store(true, Ordering::Release);
                                 SHARED.demux_io_failed.store(true, Ordering::Release);
-                                stop = true;
-                                break;
+                                return true;
                             }
                             if pushed != 0 {
-                                stop = true;
-                                break;
+                                return true;
                             }
                             let step = headroom.after_audio(pts);
                             if step.first && headroom.granted {
@@ -10428,10 +10018,13 @@ pub(crate) fn demux(
                                 ));
                             }
                             SHARED.hls_audio_tail_ns.store(pts, Ordering::Release);
-                        }
+                            false
+                        });
                         av_packet_unref(pkt);
-                        if stop {
-                            break;
+                        match fed {
+                            audio_lane::AudioStep::Skipped => continue,
+                            audio_lane::AudioStep::Stopped | audio_lane::AudioStep::Refused => break,
+                            audio_lane::AudioStep::Fed => {}
                         }
                     } else if let Some(sub_pos) =
                         sub_streams.iter().position(|(sidx, _, _)| *sidx == si)
