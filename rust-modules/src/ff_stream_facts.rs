@@ -51,10 +51,47 @@ pub(super) unsafe fn stream_facts(vst: *mut AVStream, ast: Option<*mut AVStream>
         facts.load.dts_hd = acodec == "dts" && PROFILES_DTS_HD.contains(&(*acp).profile);
         facts.load.channels = i64::from((*acp).ch_layout.nb_channels.max(0));
         facts.load.rate = i64::from((*acp).sample_rate.max(0));
+        // The bundled FFmpeg has no AAC decoder, so an MPEG-TS AAC track's probe cannot learn its
+        // layout; its ADTS header states both.
+        if acodec == "aac" && (facts.load.channels == 0 || facts.load.rate == 0) {
+            if let Some((channels, rate)) = first_audio.and_then(adts_layout) {
+                facts.load.channels = channels;
+                facts.load.rate = rate;
+            }
+        }
         facts.load.acodec = acodec;
         facts.audio_bit_rate = (*acp).bit_rate.max(0);
     }
     facts
+}
+
+/// Whether the selected audio track's facts need its first frame: an E-AC-3 track's Atmos is in its
+/// frames only, and an AAC track the probe could not decode (MPEG-TS) states its layout only in
+/// its ADTS headers.
+pub(super) unsafe fn needs_first_frame(acp: *const AVCodecParameters) -> bool {
+    match std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_bytes() {
+        b"eac3" => true,
+        b"aac" => (*acp).ch_layout.nb_channels <= 0 || (*acp).sample_rate <= 0,
+        _ => false,
+    }
+}
+
+/// `(channels, sample rate)` from an ADTS header: the AAC core rate, which is what the Load
+/// declares for HE-AAC too; channel configuration 7 is 7.1.
+fn adts_layout(frame: &[u8]) -> Option<(i64, i64)> {
+    const RATES: [i64; 13] = [
+        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350,
+    ];
+    if !packet_has_adts(frame) {
+        return None;
+    }
+    let rate = *RATES.get(((frame[2] >> 2) & 0x0f) as usize)?;
+    let channels = match ((frame[2] & 0x01) << 2) | (frame[3] >> 6) {
+        0 => return None,
+        7 => 8,
+        n => i64::from(n),
+    };
+    Some((channels, rate))
 }
 
 /// The frame rate as the Load declares it (`engine::fps_rational`), 0 when the container does not
@@ -258,6 +295,18 @@ mod tests {
     use super::eac3_joc;
 
     /// Two measurements of one rate are one Load; a different rate is not.
+    #[test]
+    fn an_adts_header_states_the_layout_the_probe_could_not() {
+        // 48 kHz (index 3), channel configuration 2; then 44.1 kHz (index 4), configuration 7.
+        let stereo = [0xff, 0xf1, 0x4c, 0x80, 0x00, 0x1f, 0xfc];
+        assert_eq!(super::adts_layout(&stereo), Some((2, 48_000)));
+        let wide = [0xff, 0xf1, 0x51, 0xc0, 0x00, 0x1f, 0xfc];
+        assert_eq!(super::adts_layout(&wide), Some((8, 44_100)));
+        assert_eq!(super::adts_layout(&[0u8; 7]), None, "no ADTS sync word");
+        let pce = [0xff, 0xf1, 0x4c, 0x00, 0x00, 0x1f, 0xfc];
+        assert_eq!(super::adts_layout(&pce), None, "configuration 0 defers to a PCE");
+    }
+
     #[test]
     fn measured_frame_rates_are_compared_as_the_load_declares_them() {
         use super::{declared_fps, AVRational};

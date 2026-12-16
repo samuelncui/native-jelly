@@ -261,10 +261,9 @@ fn aac_ac3_and_eac3_segments_feed_through_one_audio_lane() {
             audio_pts.push(audio.iter().map(|au| au.pts_ns).collect());
         }
         let loaded = &segments.lanes.as_ref().expect("the first segment opened the lanes").loaded;
-        // An MPEG-TS AAC track's layout is learnt only by decoding, and the bundled FFmpeg has no
-        // AAC decoder (`UNSIZED_PROBE`): its facts say 0 channels at 0 Hz. AC-3's parser reads both.
-        let (want_channels, want_rate) = if codec == "aac" { (0, 0) } else { (channels, 48_000) };
-        assert_eq!((loaded.acodec.as_str(), loaded.channels, loaded.rate), (codec, want_channels, want_rate));
+        // The bundled FFmpeg has no AAC decoder, so an MPEG-TS AAC track's layout comes from its
+        // ADTS header (`stream_facts::adts_layout`); AC-3's parser reads both.
+        assert_eq!((loaded.acodec.as_str(), loaded.channels, loaded.rate), (codec, channels, 48_000));
         assert_eq!(loaded.vcodec, "h264");
         assert!(!loaded.atmos, "an ffmpeg-made {codec} track carries no Atmos");
         // `SegmentClock` anchors each segment's first audio frame at the segment's boundary and
