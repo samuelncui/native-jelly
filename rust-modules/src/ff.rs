@@ -10356,6 +10356,9 @@ mod body_heal_tests;
 #[cfg(test)]
 #[path = "ff_late_audio_tests.rs"]
 mod late_audio_tests;
+#[cfg(all(test, feature = "hostsim"))]
+#[path = "ff_load_facts_tests.rs"]
+mod load_facts_tests;
 #[cfg(test)]
 #[path = "ff_live_tests.rs"]
 mod live_tests;
