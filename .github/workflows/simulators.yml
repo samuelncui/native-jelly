@@ -53,9 +53,9 @@ jobs:
     # macOS runner queue is what left a broken replay on main unseen for days.
     name: Linux simulator build, replay + launch
     runs-on: ubuntu-latest
-    # The apt bound (15) plus the build, the replay gate and the two host-library suites with margin
-    # (unset = 360); measured in this change's pull request.
-    timeout-minutes: 50
+    # Measured max 32.5 min over the last 40 successful runs, 29 of it one apt stall this change
+    # bounds (typical 4.2); the limit is the apt bound plus the typical build with margin (unset = 360).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install SDL/OpenGL and virtual display
