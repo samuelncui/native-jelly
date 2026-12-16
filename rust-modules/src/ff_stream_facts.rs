@@ -19,11 +19,17 @@ const READ_AHEAD_BYTES: usize = 5_000_000;
 
 /// The facts of the opened stream: its video `vst` and the selected audio track `ast`, if any.
 /// `first_audio` is that track's first frame, read ahead for an E-AC-3 track
-/// ([`read_ahead_to_audio`]).
-pub(super) unsafe fn stream_facts(vst: *mut AVStream, ast: Option<*mut AVStream>, first_audio: Option<&[u8]>) -> StreamFacts {
+/// ([`read_ahead_to_audio`]). `playlist_fps` is an HLS variant's `FRAME-RATE`, 0 without one (and
+/// for a progressive stream).
+pub(super) unsafe fn stream_facts(
+    vst: *mut AVStream,
+    ast: Option<*mut AVStream>,
+    first_audio: Option<&[u8]>,
+    playlist_fps: f64,
+) -> StreamFacts {
     let name = |id: c_int| std::ffi::CStr::from_ptr(avcodec_get_name(id)).to_string_lossy().into_owned();
     let vcp = stream_codecpar(vst);
-    let fps = declared_fps(stream_avg_frame_rate(vst));
+    let fps = load_fps((*vcp).framerate, playlist_fps, stream_avg_frame_rate(vst));
     let dovi = dovi_conf(vcp).map_or(crate::metadata::Dovi::NONE, |d| crate::metadata::Dovi {
         present: true,
         profile: i64::from(d.dv_profile),
@@ -94,13 +100,32 @@ fn adts_layout(frame: &[u8]) -> Option<(i64, i64)> {
     Some((channels, rate))
 }
 
-/// The frame rate as the Load declares it (`engine::fps_rational`), 0 when the container does not
-/// say. `avg_frame_rate` is measured where the container states none — each HLS segment's probe
-/// measures its own — and two measurements of 23.976 need not be the same fraction; what the Load
-/// declares, and so what a segment is compared by, is the rate they both map to.
-fn declared_fps(rate: AVRational) -> f64 {
-    let measured = if rate.num > 0 && rate.den > 0 { f64::from(rate.num) / f64::from(rate.den) } else { 0.0 };
-    crate::player::engine::fps_rational(measured).map_or(0.0, |(num, den)| num as f64 / den as f64)
+/// The frame rate the Load declares, from the first source that states one:
+/// 1. `codecpar.framerate`, the bitstream's own timing — the parser sets it from the SPS/VPS VUI
+///    (FFmpeg `demux.c` copies the parser's `framerate` into the codec parameters), so it does not
+///    depend on how many frames a probe saw;
+/// 2. an HLS variant's `FRAME-RATE`, a gap filler only: RFC 8216 makes it optional and the
+///    variant's maximum;
+/// 3. `avg_frame_rate`, the container's own (Matroska's `DefaultDuration`, MP4's sample table) or
+///    what `avformat_find_stream_info` measured — over an HLS segment, from that segment's frames
+///    alone, so a one-frame tail measures twice the rate. HLS therefore takes the rate once per
+///    variant, at its first segment (`ff::VariantFps`).
+///
+/// 0 when none says. Each is taken as the Load declares it ([`declared_fps`]).
+fn load_fps(vui: AVRational, playlist: f64, avg: AVRational) -> f64 {
+    [rate(vui), playlist, rate(avg)].into_iter().map(declared_fps).find(|fps| *fps > 0.0).unwrap_or(0.0)
+}
+
+/// A rational frame rate as a number, 0 when it is unset.
+fn rate(rate: AVRational) -> f64 {
+    if rate.num > 0 && rate.den > 0 { f64::from(rate.num) / f64::from(rate.den) } else { 0.0 }
+}
+
+/// The frame rate as the Load declares it (`engine::fps_rational`), 0 for unknown. Two measurements
+/// of 23.976 need not be the same fraction, and the playlist writes it to three decimals; what the
+/// Load declares, and so what a variant is compared by, is the rate they all map to.
+fn declared_fps(fps: f64) -> f64 {
+    crate::player::engine::fps_rational(fps).map_or(0.0, |(num, den)| num as f64 / den as f64)
 }
 
 /// Read packets until the first one of stream `ai`, keeping every packet read in `ahead` for the
@@ -309,13 +334,29 @@ mod tests {
 
     #[test]
     fn measured_frame_rates_are_compared_as_the_load_declares_them() {
-        use super::{declared_fps, AVRational};
-        let fps = |num, den| declared_fps(AVRational { num, den });
+        use super::{load_fps, AVRational};
+        let none = AVRational { num: 0, den: 0 };
+        let fps = |num, den| load_fps(none, 0.0, AVRational { num, den });
         assert_eq!(fps(24000, 1001), fps(2997, 125), "two fractions of 23.976");
         assert_eq!(fps(24000, 1001), 24000.0 / 1001.0);
         assert_ne!(fps(24000, 1001), fps(24, 1));
         assert_eq!(fps(25, 1), 25.0);
         assert_eq!(fps(0, 0), 0.0, "unknown stays unknown");
+        assert_eq!(load_fps(none, 23.976, none), 24000.0 / 1001.0, "the playlist's three decimals");
+    }
+
+    /// The bitstream's timing first, the playlist's FRAME-RATE where it states none, the container's
+    /// or measured average last.
+    #[test]
+    fn the_frame_rate_comes_from_the_bitstream_then_the_playlist_then_the_average() {
+        use super::{load_fps, AVRational};
+        let r = |num, den| AVRational { num, den };
+        let none = r(0, 0);
+        assert_eq!(load_fps(r(25, 1), 50.0, r(50, 1)), 25.0, "the VUI timing wins");
+        assert_eq!(load_fps(none, 30.0, r(25, 1)), 30.0, "FRAME-RATE fills the gap");
+        assert_eq!(load_fps(none, 0.0, r(25, 1)), 25.0, "else the average");
+        assert_eq!(load_fps(r(0, 1), 0.0, r(25, 1)), 25.0, "a zero VUI rate is no rate");
+        assert_eq!(load_fps(none, 0.0, none), 0.0);
     }
 
     /// MSB-first bit writer for hand-built frame headers.

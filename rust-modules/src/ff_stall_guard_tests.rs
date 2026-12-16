@@ -356,6 +356,7 @@ fn the_lookahead_wiring_aborts_through_the_shared_reducer_when_the_guard_is_arme
         target_duration_secs: 6,
         start_applied: true,
         start_hint_ns: 0,
+        fps: VariantFps::default(),
     };
     let n1 = crate::hls::Segment {
         sequence: 11,
@@ -791,6 +792,7 @@ fn demux_against_when(
             &mut net,
             "aac",
             &mut None,
+            &mut VariantFps::default(),
             acquisition,
         )
     };
@@ -1224,6 +1226,7 @@ fn a_zero_byte_abort_reaches_the_controller_as_an_abandoned_sample() {
         target_duration_secs: 6,
         start_applied: true,
         start_hint_ns: 0,
+        fps: VariantFps::default(),
     };
     let segment = crate::hls::Segment {
         sequence: 11,
