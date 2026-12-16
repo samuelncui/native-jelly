@@ -114,6 +114,46 @@ pub fn take_exit() -> bool {
     EXIT_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel)
 }
 
+static RESTART_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The environment variable a restarted process finds set, to the pid that replaced itself.
+pub const RESTARTED_ENV: &str = "NJ_RESTARTED";
+
+/// Ask for the process to start again: the run loop ends exactly as for [`request_exit`], the
+/// ordinary shutdown runs, and [`restart_if_requested`] then replaces the process image in place.
+pub fn request_restart() {
+    RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+    request_exit();
+}
+
+/// Has [`request_restart`] been called and not yet carried out? The run loop's log line reads it.
+pub fn restart_requested() -> bool {
+    RESTART_REQUESTED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// **The last step of a clean shutdown**: if a restart was requested, replace this process with a
+/// fresh start of the same program (the port's `exec_self`: same pid, so the television's
+/// application manager still sees the one app it launched). Returns when no restart was requested,
+/// or when the replacement failed — the reason is logged and the caller exits as it always did.
+pub fn restart_if_requested() {
+    if !RESTART_REQUESTED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let reason = (super::port().exec_self)();
+    nj_base::eventlog::log(&format!("restart: exec failed ({reason}); exiting instead"));
+}
+
+/// At boot: say so when this process is the replacement [`restart_if_requested`] started.
+pub fn note_resumed() {
+    if let Some(was) = std::env::var_os(RESTARTED_ENV) {
+        nj_base::eventlog::log(&format!(
+            "restart: resumed pid={} (was {})",
+            std::process::id(),
+            was.to_string_lossy()
+        ));
+    }
+}
+
 #[cfg(test)]
 mod go_home_tests {
     use super::*;
@@ -128,6 +168,21 @@ mod go_home_tests {
         for id in ["", " ", "com.app name", "a\"b", "a\\b", "a/b", "ком.приложение", long.as_str()] {
             assert!(!valid_app_id(id), "{id}");
         }
+    }
+
+    /// A restart is an exit first; with no port to replace the process (a host test, or a failed
+    /// `execve` on the set) the request is spent and control returns for the ordinary exit.
+    #[test]
+    fn a_restart_request_ends_the_loop_and_a_failed_replacement_returns() {
+        let _g = nj_base::testlock::serial();
+        let _ = take_exit();
+        restart_if_requested();
+        assert!(!restart_requested());
+        request_restart();
+        assert!(restart_requested());
+        assert!(take_exit());
+        restart_if_requested();
+        assert!(!restart_requested(), "a failed replacement must not leave the request armed");
     }
 
     #[test]

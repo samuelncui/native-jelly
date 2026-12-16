@@ -487,6 +487,8 @@ mod tests {
                 msg::settings_login_close_c(),
                 msg::settings_playback_enable_force_c(),
                 msg::widgets_repair_action_c(),
+                msg::settings_language_restart_later_c(),
+                msg::settings_language_restart_now_c(),
                 PlaintextQuestion::verbs().0,
                 PlaintextQuestion::verbs().1,
             ];

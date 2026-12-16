@@ -1255,6 +1255,9 @@ pub(crate) enum LoopReq {
     /// Privacy & data → Delete all local data, confirmed: erase, sign out, land on sign-in.
     /// Retires when Session owns the sign-in (phase 6).
     DeleteAllLocalData,
+    /// Settings → Language, *Restart now* after a saved language change: end the loop and start
+    /// the app again in place (`tv::home::request_restart`), so the new language applies.
+    Restart,
     /// The ordered Session erase and local-file sweep completed; leave the old account's UI.
     LocalDataErased,
     /// The first-run Favourites screen (`Route::Onboard`) finished: enter Home. Retires with the

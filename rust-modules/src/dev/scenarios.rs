@@ -47,6 +47,8 @@ pub(crate) mod phcount;
 #[cfg(feature = "devtriggers")]
 pub(crate) mod poster_gate;
 #[cfg(feature = "devtriggers")]
+pub(crate) mod restart_watch;
+#[cfg(feature = "devtriggers")]
 pub(crate) mod tls_selftest;
 #[cfg(feature = "devtriggers")]
 pub(crate) mod toast_probe;

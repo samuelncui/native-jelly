@@ -366,3 +366,7 @@ device-verified" is a useful, honest status. "Verified" without a TV is not.
   the stream the clock sink accepts and composites it UNDER the UI (`player/sim_video.rs`). That
   is a screenshot facility for the documentation's player figure; it says nothing about LG's
   decoder, the video plane or picture timing on the television.
+- The macOS simulator does not restart in place: the in-place restart (`execve` of the app's own
+  image, `platform/src/webos/restart.rs`) needs Linux's `/proc`, so Settings → Language's
+  *Restart now* (and `nativejelly-restart`) simply exits the simulator. Relaunch it by hand; verify
+  the restart itself on the television.
