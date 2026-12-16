@@ -234,6 +234,9 @@ fn prepare(tag: &str) -> Option<(LiveServer, LiveRun)> {
 #[test]
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
 fn a_live_channel_keeps_delivering_access_units() {
+    // The demuxer reads process-wide state another real-demux test also drives: the Load hand-off
+    // (`player::load_facts`) and the raster it publishes.
+    let _serial = nj_base::testlock::serial();
     let Some((server, mut run)) = prepare("live") else { return };
     let mut seen = Seen::default();
     let t0 = Instant::now();
