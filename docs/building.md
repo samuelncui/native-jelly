@@ -79,7 +79,9 @@ The platform entry points are deliberately separate:
 - macOS: `make sim-macos`, `make sim-macos-run`, and `make sim-macos-shot`. This build includes
   host FFmpeg, so the pipeline between the socket and decoder runs on the host. The historical
   `sim`, `sim-run`, and `sim-shot` names remain aliases for these macOS targets.
-- Linux: `make sim-linux` builds the optimized UI/Plex simulator without host FFmpeg. Run the
+- Linux: `make sim-linux` builds the optimized UI/Plex simulator. Its host FFmpeg (demux only,
+  the television's component list) is staged into `pkg/linux-host/`, apart from the ARM libraries
+  of the same names in `pkg/`; `make sim-linux-run` adds playback. Run the
   resulting `rust-modules/target-sim/release/nativejelly-sim` under X11 or Wayland with
   `NJ_APP_DIR=pkg` (or use the matching path below a custom `SIM_TDIR`).
 - Windows/WSLg: `tools/sim.ps1 build|run|shot|send`, backed by the `make sim-wsl` compatibility
