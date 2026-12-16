@@ -3,8 +3,10 @@
 //! the television without driving the UI. The file is removed when seen, so it fires once and a
 //! restarted boot does not find it again. The trigger directory is a shared sticky `/tmp`, and the
 //! app runs as its own uid, so a file written by another user (root over ssh) cannot be removed;
-//! such a trigger is logged and IGNORED rather than restarting forever. Write it as the app's uid,
-//! or `chown` it to that uid.
+//! such a trigger is logged and IGNORED rather than restarting forever. The watcher stops at the
+//! first trigger it sees, so a `chown` after an IGNORED line does nothing in that run: write the
+//! file as the app's uid, or write and `chown` it elsewhere and `mv` it into place. After an
+//! IGNORED line, `rm` the file, relaunch the app and write it again.
 //!
 //! A worker armed at boot polls the file once a second; the request is an atomic the run loop
 //! already reads every frame, so the frame thread does no file I/O for it. Absent from shipping

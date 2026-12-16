@@ -134,8 +134,10 @@ fn clear_signal_mask() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use std::os::fd::AsRawFd;
 
+    #[cfg(target_os = "linux")]
     fn cloexec(fd: i32) -> bool {
         unsafe { libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0 }
     }
