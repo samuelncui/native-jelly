@@ -1427,9 +1427,11 @@ fn with_window_id(mt: &MainThread, p: &str) -> String {
     p.replace(&anchor, &format!(r#"{anchor},"windowId":"{id}""#))
 }
 
-/// Plex decimal fps → (value, scale) rational for the Load esInfo. Broadcast rates map to their
+/// Decimal fps → (value, scale) rational for the Load esInfo. Broadcast rates map to their
 /// exact NTSC/film ratios; integer rates to n/1; anything else to milli-fps. None if fps is unknown.
-fn fps_rational(fps: f64) -> Option<(i64, i64)> {
+/// The demuxer's facts carry the rate this maps to (`ff::stream_facts`), so two measurements of one
+/// rate are one Load.
+pub(crate) fn fps_rational(fps: f64) -> Option<(i64, i64)> {
     if fps <= 0.0 {
         return None;
     }
