@@ -1555,7 +1555,8 @@ mod tests {
         assert_eq!(dp["AudioCodec"], "aac,ac3,eac3,dts");
         assert_eq!(p["TranscodingProfiles"][0]["Container"], "mkv");
         assert_eq!(p["TranscodingProfiles"][0]["VideoCodec"], "h264,hevc");
-        assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "ac3,eac3,aac,dts");
+        assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "ac3,eac3,aac",
+            "AC-3 first, the codec the server encodes; E-AC-3 copied, never DTS: a DTS-HD MA track is not copied back");
         let video = &p["CodecProfiles"][0]["Conditions"];
         assert_eq!(video[0]["Value"], "3840");
         assert_eq!(video[1]["Value"], "2176");
@@ -1724,7 +1725,7 @@ mod tests {
         assert_eq!(t["MinSegments"], 1);
         assert_eq!(t["Context"], "Streaming");
         assert_eq!(t["VideoCodec"], "h264,hevc");
-        assert_eq!(t["AudioCodec"], "ac3,eac3,aac,dts");
+        assert_eq!(t["AudioCodec"], "ac3,eac3,aac");
     }
 
     #[test]

@@ -1014,6 +1014,92 @@ impl RouteLayout {
     }
 }
 
+/// The narrative column's cursor panel: what the focused row or option is, under the page's title.
+/// One structure for every page that uses it: a heading, a description, then a group of items,
+/// each a statement drawn met (a check) or not met (a cross).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct CursorPanel {
+    /// Under the title, before the focused item: what the page's title does not say (the tracks a
+    /// row also covers, what a setting is used by). Empty for none.
+    pub lead: String,
+    pub heading: String,
+    pub body: String,
+    /// The group's title and its items: (met, statement). Absent when the focused row has none.
+    pub group: Option<(String, Vec<(bool, String)>)>,
+    /// What the remote's keys do on the focused item, one complete hint per line ("OK: tick or
+    /// untick", "Back: save and exit"), at the foot of the column apart from the text above. A line
+    /// each rather than spaces between them: the text renderer collapses runs of spaces. Empty for none.
+    pub keys: Vec<String>,
+}
+
+impl RouteLayout {
+    /// [`Self::draw_narrative`] with the [`CursorPanel`] in place of the copy, flowing after the
+    /// title's measured height and stopping before the shared action slot like the copy does.
+    pub(crate) fn draw_narrative_panel(
+        self,
+        p: Painter,
+        back_to: Option<&str>,
+        title: &str,
+        panel: &CursorPanel,
+        measure: &dyn Measure,
+    ) {
+        self.draw_narrative(p, back_to, title, "", theme::size::LABEL, measure);
+        let top = self.narrative_top(back_to.is_some());
+        let title_h = Self::narrative_title(title).measure_h(self.narrative.w);
+        let mut bottom = self.action.y - theme::space::XL;
+        let (x, w) = (self.narrative.x, self.narrative.w);
+        if !panel.keys.is_empty() {
+            // The last hint at the foot, each one above the next.
+            for hint in panel.keys.iter().rev() {
+                let line = TextView::new(hint, theme::size::CAPTION, theme::TEXT_TERTIARY).max_lines(1);
+                let h = line.measure_h(w);
+                line.draw(p, Rect::new(x, bottom - h, w, h));
+                bottom -= h;
+            }
+            bottom -= theme::space::MD;
+        }
+        let mut y = top + title_h + theme::space::MD;
+        let room = |y: f32| (bottom - y).max(0.0);
+        if !panel.lead.is_empty() {
+            let lead = TextView::new(&panel.lead, theme::size::LABEL, theme::TEXT_READING).max_lines(2);
+            let h = lead.measure_h(w).min(room(y));
+            lead.draw(p, Rect::new(x, y, w, h));
+            y += h + theme::space::MD;
+        }
+        let heading = TextView::new(&panel.heading, theme::size::LABEL, theme::TEXT_HEADING).bold().max_lines(2);
+        let h = heading.measure_h(w).min(room(y));
+        heading.draw(p, Rect::new(x, y, w, h));
+        y += h + theme::space::XS;
+        if !panel.body.is_empty() {
+            let body = TextView::new(&panel.body, theme::size::LABEL, theme::TEXT_READING)
+                .leading(theme::size::LABEL as f32 + theme::space::XS)
+                .max_lines(6);
+            let h = body.measure_h(w).min(room(y));
+            body.draw(p, Rect::new(x, y, w, h));
+            y += h;
+        }
+        let Some((group, items)) = &panel.group else { return };
+        y += theme::space::MD;
+        let title = TextView::new(group, theme::size::CAPTION, theme::TEXT_TERTIARY).max_lines(1);
+        let h = title.measure_h(w).min(room(y));
+        title.draw(p, Rect::new(x, y, w, h));
+        y += h + theme::space::XS;
+        let icon = theme::size::LABEL as f32;
+        for (met, item) in items {
+            if room(y) < icon {
+                break;
+            }
+            let (glyph, tint) = if *met { (Icon::Check, theme::TEXT_READING) } else { (Icon::Close, theme::TEXT_TERTIARY) };
+            icons::draw(p, glyph, Rect::new(x, y, icon, icon), tint);
+            let line = TextView::new(item, theme::size::LABEL, tint).max_lines(2);
+            let tx = x + icon + theme::space::SM;
+            let h = line.measure_h(w - icon - theme::space::SM).max(icon).min(room(y));
+            line.draw(p, Rect::new(tx, y, w - icon - theme::space::SM, h));
+            y += h + theme::space::XS;
+        }
+    }
+}
+
 /// **When a route ground reads its host**: on the frame that captured the host (nothing presents
 /// after it until its GPU work is done, `gfx::snapshot_frame_begin`, so the reduction queued with
 /// it costs no presented frame), or else on the first frame the ground is seen. A held, invisible

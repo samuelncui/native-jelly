@@ -46,6 +46,7 @@ pub mod dv;
 pub mod hdr;
 pub mod volume;
 pub mod sound_output;
+pub mod readiness;
 
 /// The AUDIO codec set the buffer-feed PIPELINE decodes. This is the software half of a
 /// two-sided test — what our demuxer/payload path can feed, before asking whether this
@@ -102,39 +103,371 @@ pub fn set_audio_converter(available: bool) {
     AUDIO_CONVERTER.store(available, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The owner's DTS passthrough setting, restored at boot and written when it changes. Folded into
-/// an attempt's snapshot by [`effective_caps`] only while the set reports a receiver output
-/// ([`sound_output`]).
-static DTS_PASSTHROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The DTS passthrough setting as last recorded.
-pub fn dts_passthrough() -> bool {
-    DTS_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+/// How one audio format leaves the app, as the owner set it in Settings → Advanced audio, one per
+/// [`AudioRow`]: followed as chosen. Stored by these names; what a route is CALLED depends on its
+/// row (`AudioRow::label` in the settings screen): GStreamer, liblxa, System, Passthrough on the
+/// rows that send the track as it is, "PCM via …"/"Core via …" where the app changes it first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioRoute {
+    /// The bitstream as it is through the app's own LG audiosink (`player::bypass`): GStreamer.
+    GstPassthrough,
+    /// The whole bitstream through LG's liblxa and the DD+ pass-through carrier, widened to
+    /// 8 channels by the HBR Plugin (`player::es_carrier`): liblxa + HBR Plugin.
+    LiblxaHbr,
+    /// The DTS core through LG's liblxa and the 2-channel DD+ pass-through carrier: liblxa on the
+    /// DTS row, Core via liblxa on DTS-HD.
+    Liblxa,
+    /// Declared to the TV's decoder as it is: System (the DTS rows; DTS-HD sends the core).
+    DecodeOnTv,
+    /// The DTS core as IEC 61937 bursts in PCM the TV forwards to the receiver: Passthrough,
+    /// Core via Passthrough. (An earlier fork build's `system_passthrough` is read by its row:
+    /// `catalog::session::StoredRoute`.)
+    Passthrough,
+    /// PCM through the app's own audiosink, decoded first where the track is not PCM: GStreamer on
+    /// the PCM row, PCM via GStreamer elsewhere.
+    GstLpcm,
+    /// PCM handed to the TV's decoder, declared with its channels, rate and width ([`tv_pcm`]),
+    /// decoded first where the track is not PCM: System on the PCM row, PCM via System elsewhere.
+    /// The earlier 16-bit stereo route (`stereo_lpcm`) reads as it.
+    #[serde(alias = "stereo_lpcm")]
+    TvPcm,
+    /// Decoded by the app and encoded to E-AC-3 (`ff_audio_convert`).
+    ConvertEac3,
+    /// Decoded by the app and encoded to AC-3.
+    ConvertAc3,
+    /// Converted by the Jellyfin server (the open recovery's conversion, asked for up front).
+    ServerTranscode,
 }
 
-/// Record the DTS passthrough setting, and when it is on, ask where the sound goes.
-pub fn set_dts_passthrough(on: bool) {
-    DTS_PASSTHROUGH.store(on, std::sync::atomic::Ordering::Relaxed);
-    if on {
-        sound_output::refresh();
+/// The formats Settings → Advanced audio has a route row for, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioRow {
+    Truehd,
+    Dts,
+    /// DTS with an HD extension: DTS-HD MA, DTS-HD HRA, DTS:X.
+    Dtshd,
+    /// PCM, FLAC and ALAC.
+    Lpcm,
+}
+
+impl AudioRow {
+    pub const ALL: [AudioRow; 4] = [AudioRow::Truehd, AudioRow::Dts, AudioRow::Dtshd, AudioRow::Lpcm];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The routes this row offers, in their order. One this set cannot take is still listed,
+    /// greyed out ([`unmet`]).
+    pub fn choices(self) -> &'static [AudioRoute] {
+        use AudioRoute::*;
+        match self {
+            AudioRow::Truehd => &[GstPassthrough, LiblxaHbr, GstLpcm, TvPcm, ConvertEac3, ConvertAc3, ServerTranscode],
+            AudioRow::Dts => &[GstPassthrough, Liblxa, DecodeOnTv, Passthrough, GstLpcm, TvPcm, ConvertEac3, ConvertAc3, ServerTranscode],
+            AudioRow::Dtshd => &[GstPassthrough, LiblxaHbr, GstLpcm, TvPcm, Liblxa, DecodeOnTv, Passthrough, ConvertEac3, ConvertAc3, ServerTranscode],
+            AudioRow::Lpcm => &[GstLpcm, TvPcm, ConvertEac3, ConvertAc3, ServerTranscode],
+        }
+    }
+
+    /// The route an owner who never set this row gets: what the app has always done with it.
+    pub fn default_route(self) -> AudioRoute {
+        match self {
+            AudioRow::Truehd | AudioRow::Lpcm => AudioRoute::ConvertAc3,
+            AudioRow::Dts | AudioRow::Dtshd => AudioRoute::DecodeOnTv,
+        }
     }
 }
 
-/// The owner's TrueHD passthrough setting, kept like [`DTS_PASSTHROUGH`] and folded into an
-/// attempt's snapshot under the same receiver-output rule.
-static TRUEHD_PASSTHROUGH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The TrueHD passthrough setting as last recorded.
-pub fn truehd_passthrough() -> bool {
-    TRUEHD_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed)
+/// A TV ability a route needs: the only facts that grey a route out (Settings) and send a stored
+/// route's track to the server instead (playback). The output (eARC, Digital Sound Output, the
+/// receiver's formats) and the track never do: an owner's choice is followed as chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// The start-up check found the GStreamer audio output ([`readiness::Readiness::gst_routes`]).
+    Gstreamer,
+    /// LG's liblxa is there for the app to hook (`player::es_carrier`).
+    Liblxa,
+    /// The HBR Plugin is installed (`player::es_carrier::hbr_available`).
+    HbrPlugin,
+    /// The TV's codec table names DTS ([`Caps::audio`]).
+    DtsDecoder,
 }
 
-/// Record the TrueHD passthrough setting, and when it is on, ask where the sound goes.
-pub fn set_truehd_passthrough(on: bool) {
-    TRUEHD_PASSTHROUGH.store(on, std::sync::atomic::Ordering::Relaxed);
-    if on {
-        sound_output::refresh();
+/// The TV abilities, as read at run time ([`Need`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TvAbilities {
+    pub gstreamer: bool,
+    pub liblxa: bool,
+    pub hbr: bool,
+    pub dts_decoder: bool,
+}
+
+impl TvAbilities {
+    pub fn has(&self, need: Need) -> bool {
+        match need {
+            Need::Gstreamer => self.gstreamer,
+            Need::Liblxa => self.liblxa,
+            Need::HbrPlugin => self.hbr,
+            Need::DtsDecoder => self.dts_decoder,
+        }
     }
+}
+
+/// The TV abilities `route` needs, in the order Settings lists them.
+pub fn needs(route: AudioRoute) -> &'static [Need] {
+    match route {
+        AudioRoute::GstPassthrough | AudioRoute::GstLpcm => &[Need::Gstreamer],
+        AudioRoute::LiblxaHbr => &[Need::Liblxa, Need::HbrPlugin],
+        AudioRoute::Liblxa => &[Need::Liblxa],
+        AudioRoute::DecodeOnTv => &[Need::DtsDecoder],
+        _ => &[],
+    }
+}
+
+/// The one judgement: the first ability `route` needs that this TV lacks, `None` when it has them
+/// all. Settings greys such a route out; playback sends a stored one's track to the server
+/// ([`playable_route`]).
+pub fn unmet(route: AudioRoute, tv: &TvAbilities) -> Option<Need> {
+    needs(route).iter().copied().find(|n| !tv.has(*n))
+}
+
+/// The output and track facts PCM's channels and rate are fitted to ([`gst_lpcm`], [`tv_pcm`]).
+#[derive(Clone, Debug, Default)]
+pub struct OutputFacts {
+    /// Where the set sends its sound (`sound_output::latest`).
+    pub output: sound_output::SoundOutput,
+    /// Its link to the receiver: the receiver's descriptors.
+    pub link: sound_output::Link,
+    /// The track's channels, 0 when unknown.
+    pub channels: u32,
+    /// The track's sample rate in Hz, 0 when unknown.
+    pub rate: u32,
+    /// The rates more than two channels go out at over eARC ([`earc_rates`]).
+    pub earc_rates: Vec<u32>,
+}
+
+/// A route with what it delivers: channels, and the sample rate in Hz (0 when unknown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub route: AudioRoute,
+    pub channels: u32,
+    pub rate: u32,
+}
+
+/// Settings → eARC multichannel sample rates, by default: the rates more than two channels go out
+/// at over eARC, the bitstream's 8-channel 192 kHz carrier included. An LG G6 plays multichannel
+/// PCM at 32 kHz and the 44.1 kHz family silent there; a set without that fault can tick them all.
+pub const EARC_RATES_DEFAULT: [u32; 3] = [48_000, 96_000, 192_000];
+
+/// Settings → E-AC-3 bitrate, for Convert to E-AC-3's 5.1: 2 Mb/s (`high`, the default) or 1 Mb/s
+/// (`standard`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Eac3Rate {
+    #[default]
+    High,
+    Standard,
+}
+
+static EAC3_STANDARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Settings → E-AC-3 bitrate as last recorded.
+pub fn eac3_rate() -> Eac3Rate {
+    if EAC3_STANDARD.load(std::sync::atomic::Ordering::Relaxed) { Eac3Rate::Standard } else { Eac3Rate::High }
+}
+
+/// Record Settings → E-AC-3 bitrate (restored at boot, written when it changes).
+pub fn set_eac3_rate(rate: Eac3Rate) {
+    EAC3_STANDARD.store(rate == Eac3Rate::Standard, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The rates a setting can tick, as `sound_output::SAD_RATES` bits.
+static EARC_RATES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0b101_0100);
+
+/// `rates` as `sound_output::SAD_RATES` bits; a rate not among them is dropped.
+pub fn rate_bits(rates: &[u32]) -> u8 {
+    sound_output::SAD_RATES.iter().enumerate().filter(|(_, r)| rates.contains(r)).fold(0, |bits, (i, _)| bits | (1 << i))
+}
+
+/// The rates `bits` names, lowest first.
+pub fn rates_of(bits: u8) -> Vec<u32> {
+    sound_output::SAD_RATES.iter().enumerate().filter(|(i, _)| bits & (1 << i) != 0).map(|(_, r)| *r).collect()
+}
+
+/// Settings → eARC multichannel sample rates as last recorded ([`EARC_RATES_DEFAULT`] until set).
+pub fn earc_rates() -> Vec<u32> {
+    rates_of(EARC_RATES.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Record Settings → eARC multichannel sample rates (restored at boot, written when they change).
+pub fn set_earc_rates(rates: &[u32]) {
+    EARC_RATES.store(rate_bits(rates), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// PCM handed to the TV's decoder for `f`'s track: on the set's own speakers (`tv_speaker*`, WOW
+/// Orchestra included) the track's channels fitted to 2, 6 or 8; to a receiver as many of those as
+/// its PCM descriptors take (a downmix when fewer); elsewhere stereo. The rate fitted to the 32,
+/// 44.1 and 48 kHz LG's PCM input names (`setPCMinfo` takes no other; higher rates resampled to
+/// 48 kHz); 0 while unknown.
+pub fn tv_pcm(f: &OutputFacts) -> Pick {
+    let output = f.output.label();
+    let channels = if output.starts_with("tv_speaker") {
+        pcm_channels(f.channels).unwrap_or(2)
+    } else if output.starts_with("external_arc") {
+        let most = match f.link.channels("PCM") { 0 => BASIC_PCM.0, most => most };
+        let tiers: Vec<u32> = [2, 6, 8].into_iter().filter(|c| *c <= u32::from(most)).collect();
+        fit(f.channels.max(1), &tiers).unwrap_or(2)
+    } else {
+        2
+    };
+    Pick { route: AudioRoute::TvPcm, channels, rate: ac3_rate(f.rate) }
+}
+
+/// The channels PCM goes out with: the track's when 2, 6 or 8, else the next of those up (the
+/// missing channels silent, a mono track on both sides). `None` for an unknown or wider track.
+pub fn pcm_channels(channels: u32) -> Option<u32> {
+    if channels == 0 || channels > 8 {
+        return None;
+    }
+    fit(channels, &[2, 6, 8])
+}
+
+/// PCM via GStreamer (GStreamer on the PCM row) for `f`'s track, as far as the output takes it: the track's rate on the set's
+/// own mix (`tv_speaker*`, WOW Orchestra included; the set converts it); to an `external_arc`
+/// receiver, the channels fitted to the 2, 6 or 8 its PCM descriptors take (a downmix when that is
+/// fewer than the track's) and the rate to what they declare for that many (a receiver with none
+/// takes stereo at 32, 44.1 and 48 kHz) and, past stereo, to the eARC rates. `None` elsewhere, or
+/// for an unknown rate there.
+pub fn gst_lpcm(f: &OutputFacts) -> Option<Pick> {
+    let channels = pcm_channels(f.channels)?;
+    let output = f.output.label();
+    if output.starts_with("tv_speaker") {
+        return Some(Pick { route: AudioRoute::GstLpcm, channels, rate: f.rate });
+    }
+    if !output.starts_with("external_arc") || f.rate == 0 {
+        return None;
+    }
+    let most = match f.link.channels("PCM") {
+        0 => BASIC_PCM.0,
+        most => most,
+    };
+    let tiers: Vec<u32> = [2, 6, 8].into_iter().filter(|c| *c <= u32::from(most)).collect();
+    let rates = |channels: u32| rates_of(if f.link.channels("PCM") == 0 { BASIC_PCM.1 } else { f.link.rates("PCM", channels) });
+    let mut channels = fit(f.channels, &tiers)?;
+    let mut set = rates(channels);
+    if channels > 2 {
+        set.retain(|r| f.earc_rates.contains(r));
+        // No multichannel rate left (none ticked): no multichannel over eARC, so stereo.
+        if set.is_empty() {
+            channels = 2;
+            set = rates(2);
+        }
+    }
+    let rate = fit(f.rate, &set)?;
+    Some(Pick { route: AudioRoute::GstLpcm, channels, rate })
+}
+
+/// The rates a DTS core goes out at over the Passthrough route: the IEC 61937 bursts ride LG's stereo
+/// PCM input at the core's own rate, and libpf declares only these of the core's rates.
+pub const SYSTEM_DTS_RATES: [u32; 3] = [32_000, 44_100, 48_000];
+
+/// The rate the Passthrough route's PCM carrier is declared at, and the one core rate its bursts are
+/// built for: the track's own when the route takes it, else 48 kHz (an unknown track's usual).
+pub fn system_dts_rate(track_rate: u32) -> u32 {
+    if SYSTEM_DTS_RATES.contains(&track_rate) { track_rate } else { 48_000 }
+}
+
+/// The rates the AC-3 encoder takes.
+pub const AC3_RATES: [u32; 3] = [32_000, 44_100, 48_000];
+
+/// The rate the AC-3 encoder runs at for a track at `rate` Hz: [`fit`] to [`AC3_RATES`] (0 stays 0).
+pub fn ac3_rate(rate: u32) -> u32 {
+    if rate == 0 { 0 } else { fit(rate, &AC3_RATES).unwrap_or(48_000) }
+}
+
+/// A receiver with no PCM descriptor takes this much (CTA-861: every HDMI sink must): stereo at
+/// 32, 44.1 and 48 kHz, as rate bits.
+const BASIC_PCM: (u8, u8) = (2, 0b111);
+
+/// `value` fitted to `set`: itself when in it, else the next higher entry, else the highest.
+/// `None` for an empty set.
+pub fn fit(value: u32, set: &[u32]) -> Option<u32> {
+    if set.contains(&value) {
+        return Some(value);
+    }
+    set.iter().copied().filter(|v| *v > value).min().or_else(|| set.iter().copied().max())
+}
+
+static LIBLXA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HBR_PLUGIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record what the player found of LG's liblxa and the HBR Plugin (at boot, and when the plugin is
+/// installed or removed): the two [`Need`]s only the player can see.
+pub fn note_liblxa(liblxa: bool, hbr: bool) {
+    LIBLXA.store(liblxa, std::sync::atomic::Ordering::Relaxed);
+    HBR_PLUGIN.store(hbr, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What [`note_liblxa`] recorded: (liblxa, the HBR Plugin installed).
+pub fn noted_liblxa() -> (bool, bool) {
+    (LIBLXA.load(std::sync::atomic::Ordering::Relaxed), HBR_PLUGIN.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// This TV's abilities as last read, under the install's stored native audio refusals `rows`
+/// (the ones [`effective_caps`] applies): the start-up check, the player's liblxa and HBR Plugin
+/// findings, and a DTS decoder, which is DTS in the TV's own codec table with no refusal of DTS
+/// watched on this build. The table can claim DTS the pipeline refuses (an LG G6 lists `dts` and
+/// answers a `DTS` Load with `type=18 num=601`), so the first such play is refused once and, its
+/// refusal stored, the DTS decoder routes read as unavailable from then on.
+///
+/// Waits for the start-up check ([`readiness::get`]) if it has not finished: right after a cold
+/// boot a caller on the frame thread blocks once until it has.
+pub fn tv_abilities(rows: &[Refusal]) -> TvAbilities {
+    let refused = learning_firmware()
+        .is_some_and(|(_, build)| rows.iter().any(|r| r.watched_on(&build) && audio_codec_id(&r.codec) == "dts"));
+    TvAbilities {
+        gstreamer: readiness::get().gst_routes(),
+        liblxa: LIBLXA.load(std::sync::atomic::Ordering::Relaxed),
+        hbr: HBR_PLUGIN.load(std::sync::atomic::Ordering::Relaxed),
+        dts_decoder: caps().audio_has("dts") && !refused,
+    }
+}
+
+/// `route` as playback follows it: the server's transcode in place of a route this TV cannot take
+/// ([`unmet`]), as the app has always done with a format it cannot play.
+pub fn playable_route(route: AudioRoute, tv: &TvAbilities) -> AudioRoute {
+    if unmet(route, tv).is_some() { AudioRoute::ServerTranscode } else { route }
+}
+
+static AUDIO_ROUTES: [std::sync::atomic::AtomicU8; 4] = [const { std::sync::atomic::AtomicU8::new(0) }; 4];
+
+const ROUTES: [AudioRoute; 10] = [
+    AudioRoute::GstPassthrough,
+    AudioRoute::LiblxaHbr,
+    AudioRoute::Liblxa,
+    AudioRoute::DecodeOnTv,
+    AudioRoute::Passthrough,
+    AudioRoute::GstLpcm,
+    AudioRoute::TvPcm,
+    AudioRoute::ConvertEac3,
+    AudioRoute::ConvertAc3,
+    AudioRoute::ServerTranscode,
+];
+
+/// A row's route as last recorded (restored at boot, written when it changes).
+pub fn audio_route(row: AudioRow) -> AudioRoute {
+    match AUDIO_ROUTES[row.index()].load(std::sync::atomic::Ordering::Relaxed) {
+        0 => row.default_route(),
+        at => ROUTES.get(usize::from(at) - 1).copied().unwrap_or_else(|| row.default_route()),
+    }
+}
+
+/// Record a row's route, and ask where the sound goes (its readings feed PCM's fitting).
+pub fn set_audio_route(row: AudioRow, route: AudioRoute) {
+    let at = ROUTES.iter().position(|r| *r == route).map_or(0, |i| i as u8 + 1);
+    AUDIO_ROUTES[row.index()].store(at, std::sync::atomic::Ordering::Relaxed);
+    sound_output::refresh();
 }
 
 /// The widest DTS track passthrough admits: a DTS-HD MA or DTS:X 7.1 track, whose 5.1 core is what
@@ -260,14 +593,9 @@ pub struct Caps {
     /// `dvfirstpicture` dev trigger asks. Carried by the attempt's caps; it never reaches the
     /// server profile.
     pub dv_first_picture: DvFirstPicture,
-    /// DTS goes to an external receiver as IEC 61937 bursts, not to the set's decoder
-    /// ([`Caps::with_dts_passthrough`]). False in `assumed()` and in the table read;
-    /// [`effective_caps`] sets it for a play attempt.
-    pub dts_passthrough: bool,
-    /// Dolby TrueHD may go to an external receiver unconverted (MAT bursts, where the player has a
-    /// route for them). Its own switch since issue #50: a soundbar can decode TrueHD and not DTS.
-    /// False in `assumed()` and in the table read; [`effective_caps`] sets it for a play attempt.
-    pub truehd_passthrough: bool,
+    /// Each [`AudioRow`]'s route as the owner set it, by [`AudioRow::index`]. All `Auto` in
+    /// `assumed()` and in the table read; set by [`effective_caps`].
+    pub audio_routes: [AudioRoute; 4],
 }
 
 /// The value [`caps`] answers before [`probe`] has run: [`Caps::assumed`].
@@ -298,8 +626,7 @@ impl Caps {
             native_audio_limits: Default::default(),
             audio_converter: false,
             dv_first_picture: DvFirstPicture::AnyIrap,
-            dts_passthrough: false,
-            truehd_passthrough: false,
+            audio_routes: AudioRow::ALL.map(AudioRow::default_route),
         }
     }
 
@@ -509,7 +836,7 @@ struct Table {
     #[serde(default, rename = "videoCodecs")]
     video_codecs: Vec<VideoRow>,
     #[serde(default, rename = "audioCodecs")]
-    audio_codecs: Vec<AudioRow>,
+    audio_codecs: Vec<AudioCodecRow>,
 }
 #[derive(serde::Deserialize)]
 struct VideoRow {
@@ -526,7 +853,7 @@ struct VideoRow {
     max_frame_rate: f64,
 }
 #[derive(serde::Deserialize)]
-struct AudioRow {
+struct AudioCodecRow {
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -646,8 +973,7 @@ fn parse(s: &str) -> Option<Caps> {
         native_audio_limits: Default::default(),
         audio_converter: false,
         dv_first_picture: DvFirstPicture::AnyIrap,
-        dts_passthrough: false,
-        truehd_passthrough: false,
+        audio_routes: AudioRow::ALL.map(AudioRow::default_route),
     })
 }
 
@@ -804,6 +1130,32 @@ impl Caps {
         next
     }
 
+    /// A copy that no longer offers the formats whose rows go to the server's transcode (`routes`,
+    /// as playback follows them): the server is asked to convert them rather than send them as
+    /// they are. DTS only when both DTS rows go there: the two share the codec.
+    pub fn without_server_rows(&self, routes: &[AudioRoute; 4]) -> Caps {
+        let server = |row: AudioRow| routes[row.index()] == AudioRoute::ServerTranscode;
+        let mut next = self.clone();
+        // Only a format this TV or the app would take: one already absent stays as it was.
+        let mut drop = |codecs: &[&str]| {
+            for codec in codecs {
+                if next.audio_has(codec) || next.converts_audio(codec) {
+                    limit_codec(&mut next, codec, 0);
+                }
+            }
+        };
+        if server(AudioRow::Truehd) {
+            drop(&["truehd", "mlp"]);
+        }
+        if server(AudioRow::Dts) && server(AudioRow::Dtshd) {
+            drop(&["dts"]);
+        }
+        if server(AudioRow::Lpcm) {
+            drop(&["flac", "alac", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_bluray", "pcm_dvd"]);
+        }
+        next
+    }
+
     /// This value less the stored `rows` watched on `build`. Pure, monotone and
     /// idempotent: it only ever removes.
     /// DTS for a receiver: its core is sent as IEC 61937 bursts in stereo PCM and decoded by the
@@ -811,7 +1163,6 @@ impl Caps {
     /// stored refusal of the `DTS` declaration no longer apply. Any width is admitted up to
     /// [`DTS_PASSTHROUGH_MAX_CHANNELS`].
     pub fn with_dts_passthrough(mut self) -> Caps {
-        self.dts_passthrough = true;
         self.native_audio_limits.remove("dts");
         self.audio_channels.insert("dts".into(), DTS_PASSTHROUGH_MAX_CHANNELS);
         if !self.audio_has("dts") {
@@ -852,19 +1203,41 @@ pub fn effective_caps(rows: &[Refusal]) -> std::sync::Arc<Caps> {
         _ => boot.clone(),
     };
     next.audio_converter |= AUDIO_CONVERTER.load(std::sync::atomic::Ordering::Relaxed);
-    let dts = DTS_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed);
-    let truehd = TRUEHD_PASSTHROUGH.load(std::sync::atomic::Ordering::Relaxed);
-    if dts || truehd {
-        // The reading this attempt uses is the one already in; the nudge keeps the next fresh.
+    // The stored routes, as chosen; one this TV cannot take sends the track to the server
+    // ([`playable_route`], at the start), so DTS is admitted only for a route this TV can take.
+    let tv = tv_abilities(rows);
+    let routes = AudioRow::ALL.map(audio_route);
+    let playable = AudioRow::ALL.map(|row| playable_route(audio_route(row), &tv));
+    // The output is read (three bus calls) only when a route needs it; the nudge keeps the next
+    // start's reading fresh, and this attempt uses the one already in.
+    let mut next = with_audio_routes(next, &playable, || {
         sound_output::refresh();
-        if sound_output::latest().is_receiver() {
-            if dts {
-                next = next.with_dts_passthrough();
-            }
-            next.truehd_passthrough = truehd;
-        }
-    }
+        sound_output::latest().is_receiver()
+    });
+    next.audio_routes = routes;
     std::sync::Arc::new(next)
+}
+
+/// Does `route` send DTS through the TV's own sound output (Passthrough, Core via Passthrough,
+/// liblxa, Core via liblxa, liblxa + HBR Plugin)? Those reach only a receiver: with the sound
+/// elsewhere the engine gives the track to the TV's decoder instead (`receiver_ready`), so DTS is
+/// admitted past the TV's codec table for them only while the output is a receiver.
+pub fn dts_through_tv_output(route: AudioRoute) -> bool {
+    matches!(route, AudioRoute::Passthrough | AudioRoute::Liblxa | AudioRoute::LiblxaHbr)
+}
+
+/// `caps` under the routes playback follows: DTS admitted past the TV's own codec table when a DTS
+/// row sends it on or decodes it in the app (a route through the TV's output only while
+/// `receiver()` says the sound goes to a receiver, asked only then), and the formats the server
+/// transcodes no longer declared ([`Caps::without_server_rows`]).
+fn with_audio_routes(caps: Caps, playable: &[AudioRoute; 4], receiver: impl FnOnce() -> bool) -> Caps {
+    let dts_rows = [playable[AudioRow::Dts.index()], playable[AudioRow::Dtshd.index()]];
+    let in_app = dts_rows.iter().any(|&r| {
+        !matches!(r, AudioRoute::DecodeOnTv | AudioRoute::ServerTranscode) && !dts_through_tv_output(r)
+    });
+    let through_tv = dts_rows.iter().any(|&r| dts_through_tv_output(r));
+    let caps = if in_app || (through_tv && receiver()) { caps.with_dts_passthrough() } else { caps };
+    caps.without_server_rows(playable)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -999,6 +1372,223 @@ pub fn measured() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_route_declares_the_tracks_own_rate_where_libpf_names_it() {
+        for (track, want) in [(44_100, 44_100), (32_000, 32_000), (48_000, 48_000), (96_000, 48_000), (0, 48_000)] {
+            assert_eq!(system_dts_rate(track), want, "{track}");
+        }
+    }
+
+    #[test]
+    fn the_earlier_stereo_route_reads_as_pcm_handed_to_the_tv() {
+        assert_eq!(serde_json::from_str::<AudioRoute>(r#""stereo_lpcm""#).unwrap(), AudioRoute::TvPcm);
+        assert_eq!(serde_json::to_string(&AudioRoute::TvPcm).unwrap(), r#""tv_pcm""#);
+        assert!(ROUTES.contains(&AudioRoute::TvPcm), "the in-memory table holds it");
+    }
+
+    #[test]
+    fn pcm_goes_out_with_two_six_or_eight_channels() {
+        for (track, want) in [(1, Some(2)), (2, Some(2)), (3, Some(6)), (5, Some(6)), (6, Some(6)), (7, Some(8)), (8, Some(8)), (0, None), (9, None)] {
+            assert_eq!(pcm_channels(track), want, "{track}");
+        }
+    }
+
+    #[test]
+    fn the_earc_rates_setting_keeps_only_rates_a_descriptor_names() {
+        assert_eq!(rates_of(rate_bits(&EARC_RATES_DEFAULT)), EARC_RATES_DEFAULT.to_vec());
+        assert_eq!(rates_of(rate_bits(&[192_000, 32_000, 50_000])), vec![32_000, 192_000]);
+        assert_eq!(rate_bits(&EARC_RATES_DEFAULT), 0b101_0100, "the stored default");
+    }
+
+    #[test]
+    fn fit_keeps_a_value_in_the_set_and_else_takes_the_next_step_up() {
+        let rates = [48_000, 96_000, 192_000];
+        for (value, want) in [(48_000, Some(48_000)), (44_100, Some(48_000)), (176_400, Some(192_000)), (384_000, Some(192_000))] {
+            assert_eq!(fit(value, &rates), want, "{value}");
+        }
+        assert_eq!(fit(192_000, &[48_000]), Some(48_000), "above the top: the top");
+        assert_eq!(fit(48_000, &[]), None);
+    }
+
+    /// The S80TR's descriptors on eARC and on plain ARC, as `getARCState` gives them.
+    fn s80tr(earc: bool) -> sound_output::Link {
+        let sads: &[(&str, &str)] = if earc {
+            &[("AAC", "350750"), ("DTSHD_MA", "5f7e01"), ("DTSX_P1", "5f7e03"), ("DTS", "3d1e00"), ("PCM", "0f7f07"),
+              ("DD", "150750"), ("DD+", "570403"), ("MAT2PCM", "7f7e01")]
+        } else {
+            &[("DD+", "570603"), ("DD", "150750"), ("PCM", "097f07")]
+        };
+        let entries: Vec<String> = sads.iter().map(|(f, h)| format!(r#"{{"audioCodingType":"{f}","hexSAD":"{h}"}}"#)).collect();
+        let reply = format!(r#"{{"arcActivation":"{}","advancedEarcCapability":[{}]}}"#, if earc { "eARC" } else { "ARC" }, entries.join(","));
+        let (earc, sads) = sound_output::parse_arc_state(&reply);
+        sound_output::Link { digital_passthrough: Some(true), earc, sads }
+    }
+
+
+    fn facts(output: &str, link: &sound_output::Link, channels: u32, rate: u32) -> OutputFacts {
+        OutputFacts { output: sound_output::SoundOutput::named(output), link: link.clone(), channels, rate, earc_rates: EARC_RATES_DEFAULT.to_vec() }
+    }
+
+    #[test]
+    fn each_row_lists_its_routes_and_defaults_to_what_the_app_always_did() {
+        use AudioRoute::*;
+        assert_eq!(AudioRow::Truehd.choices(), &[GstPassthrough, LiblxaHbr, GstLpcm, TvPcm, ConvertEac3, ConvertAc3, ServerTranscode]);
+        assert_eq!(AudioRow::Dts.choices(), &[GstPassthrough, Liblxa, DecodeOnTv, Passthrough, GstLpcm, TvPcm, ConvertEac3, ConvertAc3, ServerTranscode]);
+        assert_eq!(AudioRow::Dtshd.choices(), &[GstPassthrough, LiblxaHbr, GstLpcm, TvPcm, Liblxa, DecodeOnTv, Passthrough, ConvertEac3, ConvertAc3, ServerTranscode]);
+        assert_eq!(AudioRow::Lpcm.choices(), &[GstLpcm, TvPcm, ConvertEac3, ConvertAc3, ServerTranscode]);
+        for row in AudioRow::ALL {
+            assert!(row.choices().contains(&row.default_route()), "{row:?}");
+        }
+        assert_eq!(AudioRow::ALL.map(AudioRow::default_route), [ConvertAc3, DecodeOnTv, DecodeOnTv, ConvertAc3]);
+        for route in ROUTES {
+            let stored = serde_json::to_string(&route).unwrap();
+            assert_eq!(serde_json::from_str::<AudioRoute>(&stored).unwrap(), route, "{stored}");
+        }
+        assert!(serde_json::from_str::<AudioRoute>(r#""auto""#).is_err(), "no Automatic in this build");
+    }
+
+    #[test]
+    fn only_the_four_tv_abilities_grey_a_route_out_or_send_it_to_the_server() {
+        use AudioRoute::*;
+        let all = TvAbilities { gstreamer: true, liblxa: true, hbr: true, dts_decoder: true };
+        for row in AudioRow::ALL {
+            for &route in row.choices() {
+                assert_eq!(unmet(route, &all), None, "{row:?} {route:?}");
+                assert_eq!(playable_route(route, &all), route);
+            }
+        }
+        let g6 = TvAbilities { gstreamer: true, ..TvAbilities::default() };
+        let c1 = TvAbilities { liblxa: true, ..TvAbilities::default() };
+        #[rustfmt::skip]
+        let table: &[(AudioRoute, TvAbilities, Option<Need>)] = &[
+            (GstPassthrough, g6, None), (GstPassthrough, c1, Some(Need::Gstreamer)),
+            (GstLpcm, c1, Some(Need::Gstreamer)),
+            (LiblxaHbr, g6, Some(Need::Liblxa)), (LiblxaHbr, c1, Some(Need::HbrPlugin)),
+            (LiblxaHbr, TvAbilities { hbr: true, ..c1 }, None),
+            (Liblxa, c1, None), (Liblxa, g6, Some(Need::Liblxa)),
+            (DecodeOnTv, g6, Some(Need::DtsDecoder)), (DecodeOnTv, TvAbilities { dts_decoder: true, ..g6 }, None),
+            (Passthrough, TvAbilities::default(), None), (TvPcm, TvAbilities::default(), None),
+            (ConvertEac3, TvAbilities::default(), None), (ConvertAc3, TvAbilities::default(), None),
+            (ServerTranscode, TvAbilities::default(), None),
+        ];
+        for (route, tv, want) in table {
+            assert_eq!(unmet(*route, tv), *want, "{route:?} on {tv:?}");
+            assert_eq!(playable_route(*route, tv), if want.is_some() { ServerTranscode } else { *route }, "{route:?}");
+        }
+        assert_eq!(needs(LiblxaHbr), &[Need::Liblxa, Need::HbrPlugin], "listed in this order");
+    }
+
+    /// A TV whose table lists DTS but whose pipeline refused a DTS Load on this build has no DTS
+    /// decoder: System and Core via System read as unavailable. A refusal from another build, or a
+    /// set that cannot name its build, changes nothing.
+    #[test]
+    fn a_dts_refusal_on_this_build_takes_the_dts_decoder_away() {
+        let with_dts = Caps { audio: "aac,ac3,eac3,dts".into(), ..Caps::assumed() };
+        let _caps = caps_on_this_thread_for_test(with_dts);
+        let refused = |build: &str| Refusal { codec: "dts".into(), channels: 6, build: build.into() };
+        let _fw = firmware_on_this_thread_for_test("g6", "B");
+        assert!(tv_abilities(&[]).dts_decoder, "the table's claim until a play is refused");
+        let tv = tv_abilities(&[refused("B")]);
+        assert!(!tv.dts_decoder);
+        assert_eq!(unmet(AudioRoute::DecodeOnTv, &tv), Some(Need::DtsDecoder));
+        assert!(tv_abilities(&[refused("A")]).dts_decoder, "another build's refusal is not evidence");
+        let opus = Refusal { codec: "opus".into(), channels: 2, build: "B".into() };
+        assert!(tv_abilities(&[opus]).dts_decoder);
+        let _unnamed = firmware_on_this_thread_for_test("", "");
+        assert!(tv_abilities(&[refused("B")]).dts_decoder, "a set that cannot name its build applies none");
+    }
+
+    /// A DTS route through the TV's output declares DTS only while the sound goes to a receiver;
+    /// with the sound on the TV's speakers a TV without a DTS decoder is not told it takes DTS (the
+    /// engine would give it the track). The output is read only when such a route is chosen.
+    #[test]
+    fn a_dts_route_through_the_tv_output_declares_dts_only_to_a_receiver() {
+        use AudioRoute::*;
+        let no_dts = Caps { audio: "aac,ac3,eac3".into(), ..Caps::assumed() };
+        for through in [Passthrough, Liblxa, LiblxaHbr] {
+            let routes = [ConvertAc3, through, through, ConvertAc3];
+            assert!(!with_audio_routes(no_dts.clone(), &routes, || false).audio_has("dts"), "{through:?}, speakers");
+            assert!(with_audio_routes(no_dts.clone(), &routes, || true).audio_has("dts"), "{through:?}, receiver");
+        }
+        for in_app in [GstPassthrough, GstLpcm, TvPcm, ConvertEac3, ConvertAc3] {
+            let routes = [ConvertAc3, in_app, DecodeOnTv, ConvertAc3];
+            let asked = std::cell::Cell::new(false);
+            assert!(with_audio_routes(no_dts.clone(), &routes, || { asked.set(true); false }).audio_has("dts"), "{in_app:?}");
+            assert!(!asked.get(), "{in_app:?}: the output is not read");
+        }
+        let asked = std::cell::Cell::new(false);
+        let _ = with_audio_routes(no_dts.clone(), &[ConvertAc3, DecodeOnTv, DecodeOnTv, ConvertAc3], || { asked.set(true); true });
+        assert!(!asked.get(), "the defaults read no output");
+    }
+
+    #[test]
+    fn a_format_sent_to_the_server_is_no_longer_declared() {
+        use AudioRoute::*;
+        let caps = Caps { audio_converter: true, audio: "aac,ac3,eac3,dts".into(), ..Caps::assumed() };
+        assert!(caps.converts_audio("truehd") && caps.converts_audio("flac") && caps.audio_has("dts"));
+        let some = caps.without_server_rows(&[ServerTranscode, DecodeOnTv, ServerTranscode, ConvertAc3]);
+        assert!(!some.converts_audio("truehd") && !some.converts_audio("mlp"), "TrueHD goes to the server");
+        assert!(some.converts_audio("flac"), "the PCM row stays");
+        assert!(some.audio_has("dts"), "DTS-HD alone: the DTS row still takes the shared codec");
+        let all = caps.without_server_rows(&[ServerTranscode; 4]);
+        assert!(!all.audio_has("dts") && !all.converts_audio("pcm_s24le") && !all.converts_audio("alac"));
+        assert!(all.audio_has("ac3") && all.audio_has("aac"), "what the server converts to stays");
+        assert_eq!(caps.without_server_rows(&AudioRow::ALL.map(AudioRow::default_route)), caps, "the defaults send nothing to the server");
+    }
+
+    #[test]
+    fn pcm_is_fitted_to_where_it_goes() {
+        use AudioRoute::*;
+        let (earc, arc) = (s80tr(true), s80tr(false));
+        let no_pcm = sound_output::Link { sads: earc.sads.iter().filter(|s| s.format != "PCM").cloned().collect(), ..earc.clone() };
+        let (bar, wow, spk, opt) = ("external_arc_sound_mode_sync", "tv_speaker_external_arc", "tv_speaker", "external_optical");
+        // GStreamer: the receiver's PCM descriptors, past stereo the ticked eARC rates; the set's own
+        // mix at the track's rate.
+        #[rustfmt::skip]
+        let gst: &[(&str, &str, &sound_output::Link, u32, u32, Option<(u32, u32)>)] = &[
+            ("5.1 44.1 kHz, eARC: to 48",        bar, &earc, 6, 44_100, Some((6, 48_000))),
+            ("5.1 88.2 kHz, eARC: to 96",        bar, &earc, 6, 88_200, Some((6, 96_000))),
+            ("7.1 176.4 kHz, eARC: to 192",      bar, &earc, 8, 176_400, Some((8, 192_000))),
+            ("2.0 44.1 kHz, eARC: as it is",     bar, &earc, 2, 44_100, Some((2, 44_100))),
+            ("5.1 96 kHz, plain ARC: stereo",    bar, &arc, 6, 96_000, Some((2, 96_000))),
+            ("2.1, eARC: padded to 5.1",         bar, &earc, 3, 48_000, Some((6, 48_000))),
+            ("mono, speakers: both sides",       spk, &earc, 1, 48_000, Some((2, 48_000))),
+            ("7.1 176.4 kHz, WOW: as it is",     wow, &earc, 8, 176_400, Some((8, 176_400))),
+            ("2.0 96 kHz, no PCM entry: to 48",  bar, &no_pcm, 2, 96_000, Some((2, 48_000))),
+            ("optical: not this route's",        opt, &earc, 2, 48_000, None),
+            ("unknown rate to a receiver",       bar, &earc, 6, 0, None),
+        ];
+        for (case, output, link, channels, rate, want) in gst {
+            let got = gst_lpcm(&facts(output, link, *channels, *rate)).map(|p| (p.channels, p.rate));
+            assert_eq!(got, *want, "{case}");
+        }
+        let none = OutputFacts { earc_rates: Vec::new(), ..facts(bar, &earc, 6, 44_100) };
+        assert_eq!(gst_lpcm(&none).map(|p| (p.channels, p.rate)), Some((2, 44_100)), "nothing ticked: no multichannel over eARC, so stereo");
+        assert_eq!(gst_lpcm(&OutputFacts { channels: 2, ..none }).map(|p| p.rate), Some(44_100), "stereo never asks the eARC rates");
+        // System: the TV's decoder at 32, 44.1 or 48 kHz; the track's channels on the speakers, the
+        // receiver's PCM channels on a receiver, stereo elsewhere.
+        #[rustfmt::skip]
+        let tv: &[(&str, &str, &sound_output::Link, u32, u32, (u32, u32))] = &[
+            ("5.1 96 kHz, speakers",   spk, &earc, 6, 96_000, (6, 48_000)),
+            ("2.1 44.1 kHz, speakers", spk, &earc, 3, 44_100, (6, 44_100)),
+            ("7.1 48 kHz, eARC",       bar, &earc, 8, 48_000, (8, 48_000)),
+            ("7.1 32 kHz, plain ARC",  bar, &arc, 8, 32_000, (2, 32_000)),
+            ("mono 22.05 kHz, WOW",    wow, &earc, 1, 22_050, (2, 32_000)),
+            ("5.1, optical",           opt, &earc, 6, 48_000, (2, 48_000)),
+        ];
+        for (case, output, link, channels, rate, want) in tv {
+            let got = tv_pcm(&facts(output, link, *channels, *rate));
+            assert_eq!((got.route, got.channels, got.rate), (TvPcm, want.0, want.1), "{case}");
+        }
+    }
+
+    #[test]
+    fn the_encoders_take_the_rate_fitted_to_theirs() {
+        for (track, want) in [(96_000, 48_000), (176_400, 48_000), (44_100, 44_100), (22_050, 32_000), (0, 0)] {
+            assert_eq!(ac3_rate(track), want, "{track}");
+        }
+    }
 
     /// The dev set's real file, trimmed but formatting-verbatim (the ` : ` spacing, the license
     /// blurb, the fields nothing consumes): the parser has to survive the platform's own
@@ -1537,7 +2127,6 @@ mod tests {
         caps.native_audio_limits.insert("dts".into(), 0);
         assert!(!caps.audio_supports("dts", 6) && !caps.forced_feeds_audio("dca"));
         let on = caps.clone().with_dts_passthrough();
-        assert!(on.dts_passthrough);
         assert!(on.audio_has("dca"));
         for channels in [2, 6, 8] {
             assert!(on.audio_supports("dts", channels), "{channels}");
@@ -1549,8 +2138,6 @@ mod tests {
         let mut no_dts = Caps::assumed();
         no_dts.audio.clear();
         assert_eq!(no_dts.with_dts_passthrough().audio, "dts");
-        assert!(!Caps::assumed().dts_passthrough, "off unless an attempt turns it on");
-        assert!(!Caps::assumed().truehd_passthrough, "off unless an attempt turns it on");
     }
 
     #[test]

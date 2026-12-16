@@ -113,6 +113,39 @@ fn every_field_readout_and_detail_fits_its_column_in_every_language() {
     crate::ui::table::assert_no_fit_failures(&out);
 }
 
+/// Every audio output choice, with every reason a greyed-out choice can show under it, fits in
+/// every language.
+#[test]
+fn every_audio_choice_and_greyed_out_reason_fits_in_every_language() {
+    use nj_platform::devcaps::Need;
+    let _serial = nj_base::testlock::serial();
+    let mut out = Vec::new();
+    for language in SHIPPED {
+        let _guard = language_on_this_thread_for_test(language);
+        for field in [PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm] {
+            let mut section = Section::new("");
+            for (label, value) in field_options(field, Quality::Original, DirectPlayMode::Auto, None) {
+                // What it does, under it.
+                if let Some(detail) = option_detail(&value) {
+                    section = section.row(Row::new(&label).detail(detail).checked(true));
+                }
+                for need in [Need::Gstreamer, Need::Liblxa, Need::HbrPlugin, Need::DtsDecoder] {
+                    section = section.row(Row::new(need_label(need)).checked(true));
+                }
+            }
+            out.extend(table_of(section).app_fit_failures(frame_w(), &format!("{} {field:?} picker", language.tag())));
+        }
+        let mut section = Section::new("");
+        for (label, _) in field_options(PickerKind::EarcRates, Quality::Original, DirectPlayMode::Auto, None) {
+            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_audio_rate_sent()).checked(true));
+            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_audio_rate_resampled("192")));
+            section = section.row(Row::new(&label).detail(nj_platform::i18n::msg::settings_audio_rate_none()));
+        }
+        out.extend(table_of(section).app_fit_failures(frame_w(), &format!("{} EarcRates picker", language.tag())));
+    }
+    crate::ui::table::assert_no_fit_failures(&out);
+}
+
 /// Every picker level's rows, through `field_options`, including the full language
 /// catalog once per shipped language. A picker row has the whole panel to itself, so this is a
 /// separate check from the field row's trailing value.
@@ -128,6 +161,7 @@ fn every_picker_level_fits_its_column_in_every_language() {
             let fields: &[PickerKind] = match kind {
                 Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval],
                 Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack],
+                Kind::AdvancedAudio => &[],
             };
             for &field in fields {
                 let current = resolve_value(field, Quality::Original, DirectPlayMode::Auto, Some(&prefs));
@@ -217,7 +251,9 @@ fn copy_view<'a>(copy: &'a str) -> crate::ui::text_view::TextView<'a> {
 /// COMPLETE in every shipped language: never cut at the line cap, never taller than the room
 /// between the title and the action band, and short enough to read as a note (at most
 /// [`MAX_COPY_LINES`] lines). A picker's own explanation, the Force note that replaces it while
-/// Force Direct Play is on, and a status line with the Force note appended are all covered.
+/// Force Direct Play is on, and a status line with the Force note appended are all covered. The
+/// audio output pickers (TrueHD, DTS, DTS-HD, LPCM, HBR) explain routes, not one value, and are
+/// held to the column and the line cap only: the DTS help was once cut mid-sentence on an LG G6.
 #[test]
 fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     const MAX_COPY_LINES: usize = 5;
@@ -225,7 +261,9 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     let layout = RouteLayout::screen();
     let all_fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition,
         PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
-        PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack];
+        PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack,
+        PickerKind::AudioDolby, PickerKind::AudioTruehd, PickerKind::AudioDts, PickerKind::AudioDtshd, PickerKind::AudioLpcm,
+        PickerKind::EarcRates, PickerKind::Eac3Rate, PickerKind::HbrSupport];
     let mut out = Vec::new();
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
@@ -248,7 +286,8 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
                     if view.truncates(layout.narrative.w) { out.push(format!("{at}: the copy is cut at the line cap")); }
                     if h > room { out.push(format!("{at}: the copy is {h}px tall, the column has {room}px")); }
                     // A status line is the failure text, not an explanation: only the explanation is held to the note length.
-                    if status.is_empty() && lines > MAX_COPY_LINES { out.push(format!("{at}: {lines} lines, more than {MAX_COPY_LINES}")); }
+                    let note = !matches!(subject, Subject::Picker(PickerKind::AudioTruehd | PickerKind::AudioDts | PickerKind::AudioDtshd | PickerKind::AudioLpcm | PickerKind::EarcRates | PickerKind::Eac3Rate | PickerKind::HbrSupport));
+                    if note && status.is_empty() && lines > MAX_COPY_LINES { out.push(format!("{at}: {lines} lines, more than {MAX_COPY_LINES}")); }
                 }
             }
         }

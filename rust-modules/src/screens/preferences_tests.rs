@@ -218,7 +218,7 @@ fn the_field_list_rereads_a_subtitle_look_picked_elsewhere() {
 #[test]
 fn every_field_reports_the_page_whose_list_shows_it() {
     let prefs = AudioPreferences::default();
-    for kind in [Kind::Playback, Kind::AudioSubtitles] {
+    for kind in [Kind::Playback, Kind::AudioSubtitles, Kind::AdvancedAudio] {
         let inputs = FieldListInputs { kind, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
             prefs: Some(&prefs), busy: false, show_retry: false, hbr_row: true };
         for &field in fields_of(&inputs) {
@@ -230,28 +230,24 @@ fn every_field_reports_the_page_whose_list_shows_it() {
     assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack]);
 }
 
-/// The HBR row is offered only while DTS or TrueHD to receiver is on, on the firmware its module is built for
-/// (`hbr_row`); without it the Playback list is exactly what it was.
+/// The HBR Plugin row is offered only where LG's liblxa is (`hbr_row`), last on Advanced audio;
+/// without it the list is exactly what it was.
 #[test]
 fn the_hbr_row_shows_only_when_offered() {
-    let playback = |hbr_row| FieldListInputs { kind: Kind::Playback, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
+    let playback = |hbr_row| FieldListInputs { kind: Kind::AdvancedAudio, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
         prefs: None, busy: false, show_retry: false, hbr_row };
     assert_eq!(fields_of(&playback(true)).last(), Some(&PickerKind::HbrSupport));
     assert!(!fields_of(&playback(false)).contains(&PickerKind::HbrSupport));
     assert_eq!(fields_of(&playback(true)).len(), fields_of(&playback(false)).len() + 1);
 }
 
-/// Not installed: the checked option is *Not installed*, and installing is a separate, explicit
-/// choice. Installed: *Installed* is checked and *Remove* is the other choice.
+/// The HBR Plugin page offers Install and Do not install, whatever is installed; the checked one is
+/// the current state.
 #[test]
-fn hbr_options_put_the_current_state_first() {
+fn hbr_options_are_install_and_do_not_install() {
     use nj_platform::i18n::msg;
-    let off = hbr_options(false);
-    assert_eq!(off, vec![(msg::settings_playback_hbr_support_not_installed().to_string(), Value::HbrSupport(false)),
-                         (msg::settings_playback_hbr_support_install().to_string(), Value::HbrSupport(true))]);
-    let on = hbr_options(true);
-    assert_eq!(on, vec![(msg::settings_playback_hbr_support_installed().to_string(), Value::HbrSupport(true)),
-                        (msg::settings_playback_hbr_support_remove().to_string(), Value::HbrSupport(false))]);
+    assert_eq!(hbr_options(), vec![(msg::settings_audio_hbr_option_install().to_string(), Value::HbrSupport(true)),
+        (msg::settings_audio_hbr_option_skip().to_string(), Value::HbrSupport(false))]);
 }
 
 #[test]
@@ -261,4 +257,41 @@ fn an_hbr_failure_says_why() {
     assert_eq!(hbr_failure(&HbrError::NoRoot), msg::settings_playback_hbr_support_no_root());
     assert_eq!(hbr_failure(&HbrError::Download), msg::settings_playback_hbr_support_download_failed());
     assert!(hbr_failure(&HbrError::Refused("kernel 5.4".into())).contains("kernel 5.4"));
+}
+
+/// Before the set has answered, the eARC rates panel says nothing about a receiver: no reading is no
+/// answer, not "no receiver". A known output that is not a receiver says the setting has no effect.
+#[test]
+fn an_unknown_sound_output_is_not_read_as_no_receiver() {
+    use nj_platform::i18n::msg;
+    // Serial: another test publishes a reading.
+    let _serial = nj_base::testlock::serial();
+    assert!(!nj_platform::devcaps::sound_output::latest().is_known(), "no reading in a host test");
+    let none = msg::settings_audio_earc_no_receiver();
+    assert!(!field_panel(PickerKind::EarcRates).body.contains(none));
+    assert!(!option_panel(PickerKind::EarcRates, "48 kHz", &Value::EarcRate(48_000)).body.contains(none));
+    let link = nj_platform::devcaps::sound_output::Link::default();
+    assert_eq!(receiver_pcm_text(false, &link).as_deref(), Some(none), "a known output that is not a receiver");
+    let arc = msg::settings_audio_earc_plain_arc();
+    assert_eq!(receiver_pcm_text(true, &link), None, "a receiver whose link is not read yet: no line, not plain ARC");
+    let plain = nj_platform::devcaps::sound_output::Link { earc: Some(false), ..Default::default() };
+    assert_eq!(receiver_pcm_text(true, &plain).as_deref(), Some(arc));
+}
+
+/// The key hints are the panel's own line, not appended to its text.
+#[test]
+fn the_key_hints_are_their_own_line() {
+    use nj_platform::i18n::msg;
+    let rate = option_panel(PickerKind::EarcRates, "48 kHz", &Value::EarcRate(48_000));
+    assert_eq!(rate.keys, [msg::settings_audio_earc_key_tick(), msg::settings_audio_earc_key_back()],
+        "two hints, each a whole line");
+    assert!(rate.keys.iter().all(|k| !k.contains("  ") && !rate.body.contains(k.as_str())));
+    assert!(!crate::player::es_carrier::hbr_available(), "no plugin in a host test");
+    let install = option_panel(PickerKind::HbrSupport, "Install", &Value::HbrSupport(true));
+    assert_eq!(install.keys, [msg::settings_audio_hbr_key_install()]);
+    assert_eq!(install.body, msg::settings_audio_hbr_panel_install());
+    let skip = option_panel(PickerKind::HbrSupport, "Do not install", &Value::HbrSupport(false));
+    assert!(skip.keys.is_empty(), "nothing to remove");
+    assert!(option_panel(PickerKind::AudioDts, "System", &Value::AudioRoute(nj_platform::devcaps::AudioRow::Dts,
+        nj_platform::devcaps::AudioRoute::DecodeOnTv)).keys.is_empty());
 }
