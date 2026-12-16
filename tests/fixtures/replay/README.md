@@ -356,3 +356,13 @@ frame (37 of 40), and the same flow recorded at `29ad0cf6`, `ffe15d5` and this c
 gave 406, 714 and 312 frames. Replay on the Linux simulator, outbound network denied, three
 consecutive runs: SAME in Targets and Resolve for all three, every difference counter zero, frames
 and grades equal to the recorded ledger.
+
+**The Audio output rename (16 December 2026):** the Video & playback sub-line on the Settings root
+became "Quality, Direct Play and audio output.", which moved recorded behaviour without moving the
+shape: `6-settings-family` was observed being REFUSED (`replay measurement table miss`, both modes,
+Linux simulator) while the other two anchors stayed SAME. The anchor was recorded afresh on the
+unchanged shape (`5200941760072369630`) in the Linux simulator with the Settings pacing above,
+passed `tools/nativejelly-rec check`, was imported with `tools/nativejelly-rec import` and marked
+`anchor: true` again by hand; the closed alphabet trades the old sub-line for the new one. The flow
+now holds 959 frames. Replay on the Linux simulator, three consecutive runs: SAME in Targets and
+Resolve for all three anchors, every difference counter zero.
