@@ -309,6 +309,14 @@ pub struct QueryFilters {
     pub subtitle_languages: Vec<NameValuePair>,
 }
 
+/// `GET /Items/Filters` — the only filters call that lists a library's tags on every supported
+/// server: `/Items/Filters2` fills `Tags` only from 12.x builds newer than 12.0.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct QueryFiltersLegacy {
+    pub tags: Vec<String>,
+}
+
 /// `GET /MediaSegments/{itemId}`. Types on 12.0: `Unknown | Commercial | Preview | Recap | Outro
 /// | Intro`.
 #[derive(Debug, Default, Clone, Deserialize)]

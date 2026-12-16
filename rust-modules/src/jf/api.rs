@@ -472,13 +472,16 @@ impl<'a> Jf<'a> {
                     .s("ParentId", &section_guid)
                     .s("IncludeItemTypes", jf_type)
                     .build())?;
-                f.genres.iter().map(|g| LibrarySection {
-                    key: ids::intern(&g.id).to_string(),
-                    kind: "genre".into(),
-                    title: g.name.clone(),
-                    size: 0,
-                    ..Default::default()
-                }).collect()
+                genre_values(&f)
+            }
+            "tag" => {
+                // Not `Filters2`: 10.10, 10.11 and 12.0 leave its `Tags` empty.
+                let f: QueryFiltersLegacy = self.get(&Q::new("/Items/Filters")
+                    .s("userId", &self.user_id()?)
+                    .s("ParentId", &section_guid)
+                    .s("IncludeItemTypes", jf_type)
+                    .build())?;
+                tag_values(&f)
             }
             "firstCharacter" => {
                 // One sorted read of every name, grouped by its first character — the server's own
@@ -946,6 +949,21 @@ fn collection_outcome<T>(status: Option<i32>, page: Option<T>) -> CollectionOutc
     }
 }
 
+/// One value-filter menu row of `kind`.
+fn value_row(kind: &str, key: String, title: &str) -> LibrarySection {
+    LibrarySection { key, kind: kind.into(), title: title.into(), size: 0, ..Default::default() }
+}
+
+/// The genre menu's rows, keyed by each genre's interned item id (`GenreIds=`).
+fn genre_values(f: &QueryFilters) -> Vec<LibrarySection> {
+    f.genres.iter().map(|g| value_row("genre", ids::intern(&g.id).to_string(), &g.name)).collect()
+}
+
+/// The tag menu's rows, keyed by name: the listing filters by `Tags=<name>`.
+fn tag_values(f: &QueryFiltersLegacy) -> Vec<LibrarySection> {
+    f.tags.iter().map(|t| value_row("tag", t.clone(), t)).collect()
+}
+
 /// A listing's filter terms (`SecState::query_filters`), as Jellyfin says them. The grid's page and
 /// its letter counts both pass through here, so they cannot count different things.
 fn with_listing_filters(mut b: Q, filters: &[(String, String)]) -> Q {
@@ -956,6 +974,8 @@ fn with_listing_filters(mut b: Q, filters: &[(String, String)]) -> Q {
                 Some(g) => b.s("GenreIds", &g),
                 None => b.s("Genres", v),
             },
+            // A tag has no id: Jellyfin filters by the name itself.
+            "tag" => b.s("Tags", v),
             "firstCharacter" => b.s("NameStartsWith", v),
             _ => b,
         };
@@ -1096,5 +1116,42 @@ mod tests {
                 assert!(fields != "SortName" || s.key == "titleSort", "{} unmapped", s.key);
             }
         }
+    }
+
+    /// The grid and its letter counts filter by a tag NAME (`Tags=`) beside the genre id, and the
+    /// value filters intersect with Unwatched in one request.
+    #[test]
+    fn listing_filters_send_a_tag_by_name_beside_the_genre() {
+        let genre = ids::intern("0123456789abcdef0123456789abcdef");
+        let filters = [
+            ("unwatched".to_string(), "1".to_string()),
+            ("genre".to_string(), genre.to_string()),
+            ("tag".to_string(), "Sci Fi & 4K".to_string()),
+        ];
+        let url = with_listing_filters(Q::new("/Items"), &filters).build();
+        assert!(url.contains("Filters=IsUnplayed"), "{url}");
+        assert!(url.contains(&format!("GenreIds={}", ids::guid_of(genre).unwrap())), "{url}");
+        assert!(url.contains(&format!("Tags={}", crate::catalog::urlenc_str("Sci Fi & 4K"))), "{url}");
+        let only_tag = with_listing_filters(Q::new("/Items"), &[("tag".into(), "4K".into())]).build();
+        assert_eq!(only_tag, "/Items?Tags=4K");
+    }
+
+    /// Genres come from `/Items/Filters2`, keyed by interned id; tags from `/Items/Filters`, keyed
+    /// by name.
+    #[test]
+    fn filter_values_key_a_genre_by_id_and_a_tag_by_name() {
+        let f: QueryFilters = serde_json::from_str(
+            r#"{"Genres":[{"Name":"Drama","Id":"0123456789abcdef0123456789abcdef"}],"Tags":[]}"#,
+        ).expect("fixture parses");
+        let genres = genre_values(&f);
+        assert_eq!(genres.len(), 1);
+        assert_eq!(genres[0].key, ids::intern("0123456789abcdef0123456789abcdef").to_string());
+        assert_eq!((genres[0].title.as_str(), genres[0].kind.as_str()), ("Drama", "genre"));
+        let legacy: QueryFiltersLegacy = serde_json::from_str(
+            r#"{"Genres":["Drama"],"Tags":["4K","Marvel"],"OfficialRatings":[],"Years":[2020]}"#,
+        ).expect("fixture parses");
+        let rows: Vec<_> = tag_values(&legacy).into_iter().map(|t| (t.key, t.title, t.kind)).collect();
+        assert_eq!(rows, [("4K".into(), "4K".into(), "tag".into()), ("Marvel".into(), "Marvel".into(), "tag".into())]
+            as [(String, String, String); 2]);
     }
 }

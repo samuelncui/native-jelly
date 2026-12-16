@@ -101,7 +101,7 @@ impl LibraryScreen {
             Readout::Empty => {
                 let caption = if self.wanted_kind.is_some() { nj_platform::i18n::msg::browse_library_no_matches().into() }
                     else if directory.sections().is_empty() { nj_platform::i18n::msg::browse_library_empty().into() }
-                    else if listing.unwatched() || listing.genre().is_some() { nj_platform::i18n::msg::browse_library_no_matches().into() }
+                    else if listing.unwatched() || crate::browse::FilterDim::ALL.iter().any(|&dim| listing.chosen(dim).is_some()) { nj_platform::i18n::msg::browse_library_no_matches().into() }
                     else if let Some(section) = directory.current().and_then(|i| directory.sections().get(i)) {
                         listing.library_type().empty_readout(section.kind, &section.row.title)
                     } else { nj_platform::i18n::msg::browse_library_no_matches().into() };

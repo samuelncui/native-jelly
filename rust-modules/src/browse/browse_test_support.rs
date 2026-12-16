@@ -180,12 +180,12 @@ pub(super) fn registered_directory_source(
 {
     let (cleanup, mut browse, sid, client) = registered_page_source();
     let state = browse.state.state_mut(0).unwrap();
-    state.genres = Arc::new(vec![GenreEntry {
+    state.dims[FilterDim::Genre].values = Arc::new(vec![GenreEntry {
         id: "new".into(),
         title: "New Genre".into(),
     }]);
     state.letters = Arc::new(vec![("N".into(), 7)]);
-    state.genres_done = false;
+    state.dims[FilterDim::Genre].done = false;
     state.letters_done = false;
     (cleanup, browse, sid, client)
 }
@@ -228,7 +228,7 @@ pub(super) fn queue_directories_from(
     token_gen: u32,
 ) {
     let epoch = browse.state.table_epoch();
-    *browse.adapter.genre_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(DirectoryResult {
+    *browse.adapter.values_result[FilterDim::Genre].lock().unwrap_or_else(|e| e.into_inner()) = Some(DirectoryResult {
         asked: Default::default(),
         library_type: browse.state.states[0].library_type,
         epoch,
@@ -249,12 +249,12 @@ pub(super) fn queue_directories_from(
         token_gen,
         list: vec![("S".into(), 99)],
     });
-    browse.adapter.genre_fetching.store(true, Ordering::SeqCst);
+    browse.adapter.values_fetching[FilterDim::Genre].store(true, Ordering::SeqCst);
     browse.adapter.letters_fetching.store(true, Ordering::SeqCst);
     browse.state.land_directory_owned(
-        &browse.adapter.genre_fetching, &browse.adapter.genre_result, |st, list| {
-        st.genres_done = true;
-        st.genres = Arc::new(list);
+        &browse.adapter.values_fetching[FilterDim::Genre], &browse.adapter.values_result[FilterDim::Genre], |st, list| {
+        st.dims[FilterDim::Genre].done = true;
+        st.dims[FilterDim::Genre].values = Arc::new(list);
     });
     browse.state.land_directory_owned(
         &browse.adapter.letters_fetching, &browse.adapter.letter_result, |st, list| {
@@ -264,11 +264,11 @@ pub(super) fn queue_directories_from(
 }
 pub(super) fn assert_new_directories_survive(browse: &TestBrowse) {
     let state = browse.state.states().first().unwrap();
-    assert_eq!(state.genres.len(), 1);
-    assert_eq!(state.genres[0].id, "new");
-    assert_eq!(state.genres[0].title, "New Genre");
+    assert_eq!(state.dims[FilterDim::Genre].values.len(), 1);
+    assert_eq!(state.dims[FilterDim::Genre].values[0].id, "new");
+    assert_eq!(state.dims[FilterDim::Genre].values[0].title, "New Genre");
     assert_eq!(*state.letters, vec![("N".into(), 7)]);
-    assert!(!state.genres_done);
+    assert!(!state.dims[FilterDim::Genre].done);
     assert!(!state.letters_done);
 }
 // ---- the three-state fetch machine ---------------------------------------------------------

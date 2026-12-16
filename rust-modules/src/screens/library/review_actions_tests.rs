@@ -655,7 +655,7 @@ fn a_settled_genre_menu_drafts_nothing_until_its_inputs_change() {
         );
         output
             .iter()
-            .filter(|e| matches!(&e.fx, Fx::App(AppFx::Store(_, crate::stores::StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::Genres, .. })))))
+            .filter(|e| matches!(&e.fx, Fx::App(AppFx::Store(_, crate::stores::StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::Values(crate::browse::FilterDim::Genre), .. })))))
             .count()
     };
     assert_eq!(tick(&mut menu, &fixture, None), 1, "the opened Genre page asks for its list");

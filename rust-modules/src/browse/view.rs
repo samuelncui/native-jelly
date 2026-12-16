@@ -4,7 +4,9 @@
 
 use std::ops::Range;
 
-use super::{Arc, GenreEntry, SecFetch, SecItems, ServerId, SortEntry};
+use super::{Arc, Dims, FilterDim, FilterEntry, SecFetch, SecItems, ServerId, SortEntry};
+#[cfg(test)]
+use super::GenreEntry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ListingId {
@@ -27,11 +29,13 @@ struct ListingData {
     fetch: SecFetch,
     items: SecItems,
     sorts: Arc<Vec<SortEntry>>,
-    genres: Arc<Vec<GenreEntry>>,
+    /// each value filter's menu values
+    values: Dims<Arc<Vec<FilterEntry>>>,
     letters: Arc<Vec<(String, i64)>>,
     sort_idx: usize,
     sort_desc: bool,
-    genre: Option<Arc<GenreEntry>>,
+    /// each value filter's chosen value
+    chosen: Dims<Option<Arc<FilterEntry>>>,
     unwatched: bool,
     cursor: Option<Arc<super::Cursor>>,
 }
@@ -139,11 +143,11 @@ impl ListingSnapshot {
                     title: nj_platform::i18n::msg::browse_library_title().into(),
                     default_desc: false,
                 }]),
-                genres: Arc::new(Vec::new()),
+                values: Dims::default(),
                 letters: Arc::new(letters),
                 sort_idx: 0,
                 sort_desc: false,
-                genre: None,
+                chosen: Dims::default(),
                 unwatched: false,
                 cursor: None,
             }),
@@ -208,17 +212,22 @@ impl<'a> ListingView<'a> {
     pub(crate) fn sorts(self) -> &'a [SortEntry] {
         self.0.data.as_ref().map_or(&[], |s| s.sorts.as_slice())
     }
+    #[cfg(test)]
     pub(crate) fn genres(self) -> &'a [GenreEntry] {
-        self.0.data.as_ref().map_or(&[], |s| s.genres.as_slice())
+        self.values(FilterDim::Genre)
+    }
+    /// A value filter's menu values, in server order.
+    pub(crate) fn values(self, dim: FilterDim) -> &'a [FilterEntry] {
+        self.0.data.as_ref().map_or(&[], |s| s.values[dim].as_slice())
     }
     /// [`Self::sorts`]' shared list itself: a landing replaces it, so a consumer that rebuilds on
     /// change compares this `Arc` by identity instead of comparing every entry.
     pub(crate) fn sorts_shared(self) -> Option<Arc<Vec<SortEntry>>> {
         self.0.data.as_ref().map(|s| s.sorts.clone())
     }
-    /// [`Self::genres`]' shared list itself; see [`Self::sorts_shared`].
-    pub(crate) fn genres_shared(self) -> Option<Arc<Vec<GenreEntry>>> {
-        self.0.data.as_ref().map(|s| s.genres.clone())
+    /// [`Self::values`]' shared list itself; see [`Self::sorts_shared`].
+    pub(crate) fn values_shared(self, dim: FilterDim) -> Option<Arc<Vec<FilterEntry>>> {
+        self.0.data.as_ref().map(|s| s.values[dim].clone())
     }
     pub(crate) fn letters(self) -> &'a [(String, i64)] {
         self.0.data.as_ref().map_or(&[], |s| s.letters.as_slice())
@@ -229,12 +238,16 @@ impl<'a> ListingView<'a> {
     pub(crate) fn sort_desc(self) -> bool {
         self.0.data.as_ref().is_some_and(|s| s.sort_desc)
     }
-    /// The genre filter AS APPLIED — `None` while a type the filters do not apply to is listed
-    /// ([`super::LibraryType::filters`]).
+    #[cfg(test)]
     pub(crate) fn genre(self) -> Option<&'a GenreEntry> {
+        self.chosen(FilterDim::Genre)
+    }
+    /// A value filter AS APPLIED — `None` while a type the filters do not apply to is listed
+    /// ([`super::LibraryType::filters`]).
+    pub(crate) fn chosen(self, dim: FilterDim) -> Option<&'a FilterEntry> {
         let data = self.0.data.as_ref()?;
         data.library_type.filters().then_some(())?;
-        data.genre.as_deref()
+        data.chosen[dim].as_deref()
     }
     /// The Unwatched filter AS APPLIED — `false` while collections are listed, even though the
     /// section keeps the switch for when its own type is listed again.
@@ -315,11 +328,11 @@ impl super::BrowseState {
                     fetch: state.fetch,
                     items: state.items.clone(),
                     sorts: state.sorts.clone(),
-                    genres: state.genres.clone(),
+                    values: Dims(FilterDim::ALL.map(|dim| state.dims[dim].values.clone())),
                     letters: state.live_letters(),
                     sort_idx: state.sort_idx,
                     sort_desc: state.sort_desc,
-                    genre: state.genre.clone(),
+                    chosen: Dims(FilterDim::ALL.map(|dim| state.dims[dim].chosen.clone())),
                     unwatched: state.unwatched,
                     cursor: state.cursor.clone(),
                 }),
@@ -690,12 +703,12 @@ mod tests {
                 title: nj_platform::i18n::msg::browse_library_title().into(),
                 default_desc: false,
             }]);
-            section.genres = Arc::new(vec![GenreEntry {
+            section.dims[FilterDim::Genre].values = Arc::new(vec![GenreEntry {
                 id: "7".into(),
                 title: "Drama".into(),
             }]);
             section.letters = Arc::new(vec![("A".into(), 3), ("B".into(), 4)]);
-            (section.sorts.clone(), section.genres.clone(), section.letters.clone())
+            (section.sorts.clone(), section.dims[FilterDim::Genre].values.clone(), section.letters.clone())
         };
         let initial = owner.listing_snapshot();
         assert!(Arc::ptr_eq(
@@ -703,7 +716,7 @@ mod tests {
             &sorts
         ));
         assert!(Arc::ptr_eq(
-            &initial.data.as_ref().unwrap().genres,
+            &initial.data.as_ref().unwrap().values[FilterDim::Genre],
             &genres
         ));
         assert!(Arc::ptr_eq(
@@ -717,7 +730,7 @@ mod tests {
         assert!(initial.view().rail_available());
         assert_eq!(initial.view().letter_start(1), 3);
         assert_eq!(initial.view().letter_start(99), 7);
-        owner.set_genre_by_id(Some("7"));
+        owner.set_pick_by_id(FilterDim::Genre, Some("7"));
         owner.set_unwatched(true);
         owner.set_sort_by_key("titleSort", true);
         let filtered = owner.listing_snapshot();

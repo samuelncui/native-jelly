@@ -1,5 +1,8 @@
 //! A registered Library menu surface. Navigation owns its lifetime, phase, and input scope.
-use crate::browse::{LibraryType, GenreEntry, SecKind, SortEntry, SrcGroup, SrcRow};
+use crate::browse::{FilterDim, FilterEntry, LibraryType, SecKind, SortEntry, SrcGroup, SrcRow};
+#[cfg(test)]
+use crate::browse::GenreEntry;
+use std::sync::Arc;
 use crate::screens::registry::{AppFx, AppMsg, LibraryLike, LibraryMenuArg, LibraryMenuKind};
 use crate::stores::browse::{BrowseCmd, LibraryWork, QueryEdit, SectionAddress};
 use crate::stores::{StoreCmd, StoreId};
@@ -33,7 +36,8 @@ pub(crate) const SHAPE: [&str; 2] = [
 #[derive(Clone)]
 enum Action {
     Edit(QueryEdit),
-    Genre,
+    /// open a value filter's submenu
+    Values(FilterDim),
     Select(SectionAddress),
     Recheck,
 }
@@ -64,10 +68,12 @@ enum MenuInputs {
         listing: Option<crate::browse::view::ListingId>,
         library_type: LibraryType,
         unwatched: bool,
-        genre: Option<String>,
+        /// each value filter's chosen id, by [`FilterDim`]
+        chosen: [Option<String>; 2],
         sort: (usize, bool),
         sorts: Identity<Vec<SortEntry>>,
-        genres: Identity<Vec<GenreEntry>>,
+        /// each value filter's menu values, by [`FilterDim`]
+        values: [Identity<Vec<FilterEntry>>; 2],
         /// The directory's sections, which name the listed library's kind (the Type menu).
         sections: u32,
     },
@@ -323,7 +329,54 @@ fn type_draft((section_kind, assorted): (SecKind, bool), current: LibraryType) -
     MenuDraft { stamp: stamp.finish(), form: MenuForm::new().section(section), selected }
 }
 
+/// A value filter's row label and submenu title.
+fn dim_label(dim: FilterDim) -> &'static str {
+    match dim {
+        FilterDim::Genre => nj_platform::i18n::msg::browse_library_genre(),
+        FilterDim::Tag => nj_platform::i18n::msg::browse_library_tag(),
+    }
+}
+
+/// A value filter's "All" row: the submenu's first row.
+fn dim_label_all(dim: FilterDim) -> &'static str {
+    match dim {
+        FilterDim::Genre => nj_platform::i18n::msg::browse_library_all_genres(),
+        FilterDim::Tag => nj_platform::i18n::msg::browse_library_all_tags(),
+    }
+}
+
+/// The submenu a value filter opens, and back.
+fn dim_kind(dim: FilterDim) -> LibraryMenuKind {
+    match dim {
+        FilterDim::Genre => LibraryMenuKind::Genre,
+        FilterDim::Tag => LibraryMenuKind::Tag,
+    }
+}
+
+fn kind_dim(kind: LibraryMenuKind) -> Option<FilterDim> {
+    match kind {
+        LibraryMenuKind::Genre => Some(FilterDim::Genre),
+        LibraryMenuKind::Tag => Some(FilterDim::Tag),
+        LibraryMenuKind::Sort | LibraryMenuKind::Filter | LibraryMenuKind::Sources | LibraryMenuKind::Type => None,
+    }
+}
+
+/// One value filter's row in the Filter menu: its dimension, the value applied, and whether the
+/// row is offered at all.
+struct DimRow<'a> {
+    dim: FilterDim,
+    chosen: Option<&'a FilterEntry>,
+    shown: bool,
+}
+
+/// The Filter menu with the genre row alone, as the drafts' tests build it.
+#[cfg(test)]
 fn filter_draft(unwatched: bool, genre: Option<&GenreEntry>, genres_supported: bool) -> MenuDraft {
+    filter_form(unwatched, &[DimRow { dim: FilterDim::Genre, chosen: genre, shown: genres_supported }])
+}
+
+/// The Filter menu: the Unwatched switch, then a row per offered value filter showing its value.
+fn filter_form(unwatched: bool, dims: &[DimRow<'_>]) -> MenuDraft {
     let mut section = MenuSection::new(nj_platform::i18n::msg::browse_library_filter()).item_keyed(
         "unwatched".into(),
         RowKey(0),
@@ -331,22 +384,26 @@ fn filter_draft(unwatched: bool, genre: Option<&GenreEntry>, genres_supported: b
         Action::Edit(QueryEdit::Unwatched(!unwatched)),
         Row::new(nj_platform::i18n::msg::browse_library_unwatched_only()).toggle(unwatched),
     );
-    if genres_supported {
-        let mut row = Row::new(nj_platform::i18n::msg::browse_library_genre())
-            .value(genre.map(|g| g.title.as_str()).unwrap_or(nj_platform::i18n::msg::browse_library_all()))
-            .chevron(true);
-        // A chosen genre is the server's tag title; "All" is the app's.
-        if genre.is_some() { row = row.server_value(); }
-        section = choice(section, "genre".into(), Action::Genre, row);
-    }
     let mut stamp = Stamp::default();
     stamp.tag(9);
-    stamp.bool(genres_supported);
     stamp.bool(unwatched);
-    stamp.tag(u8::from(genre.is_some()));
-    if let Some(genre) = genre {
-        stamp.str(&genre.id);
-        stamp.str(&genre.title);
+    for &DimRow { dim, chosen, shown } in dims {
+        stamp.tag(dim.code());
+        stamp.bool(shown);
+        if !shown {
+            continue;
+        }
+        let mut row = Row::new(dim_label(dim))
+            .value(chosen.map(|entry| entry.title.as_str()).unwrap_or(nj_platform::i18n::msg::browse_library_all()))
+            .chevron(true);
+        // A chosen value is the server's title; "All" is the app's.
+        if chosen.is_some() { row = row.server_value(); }
+        section = choice(section, dim.term().into(), Action::Values(dim), row);
+        stamp.tag(u8::from(chosen.is_some()));
+        if let Some(entry) = chosen {
+            stamp.str(&entry.id);
+            stamp.str(&entry.title);
+        }
     }
     MenuDraft {
         stamp: stamp.finish(),
@@ -355,55 +412,66 @@ fn filter_draft(unwatched: bool, genre: Option<&GenreEntry>, genres_supported: b
     }
 }
 
-/// The genre rows, built on demand: a server can list hundreds of genres (and thousands of tags),
-/// and only the rows on screen are built ([`crate::ui::lazy`]).
-struct GenreRows {
-    genres: std::sync::Arc<Vec<GenreEntry>>,
+/// A value filter's rows, built on demand: a server can list hundreds of genres and thousands of
+/// tags, and only the rows on screen are built ([`crate::ui::lazy`]).
+struct ValueRows {
+    values: Arc<Vec<FilterEntry>>,
     current: Option<String>,
 }
-impl RowSource for GenreRows {
+impl RowSource for ValueRows {
     fn len(&self) -> usize {
-        self.genres.len()
+        self.values.len()
     }
     fn row(&self, i: usize) -> Row {
-        let genre = &self.genres[i];
-        Row::new(&genre.title).checked(self.current.as_deref() == Some(genre.id.as_str())).server_label()
+        let entry = &self.values[i];
+        Row::new(&entry.title).checked(self.current.as_deref() == Some(entry.id.as_str())).server_label()
     }
 }
 
-fn genre_draft(genres: std::sync::Arc<Vec<GenreEntry>>, current: Option<&GenreEntry>) -> MenuDraft {
+#[cfg(test)]
+fn genre_draft(genres: Arc<Vec<GenreEntry>>, current: Option<&GenreEntry>) -> MenuDraft {
+    dim_draft(FilterDim::Genre, genres, current)
+}
+
+/// A value filter's submenu: its "All" row, then one checkable row per server value, in server
+/// order. Single choice: activating a row applies it and closes the menu.
+fn dim_draft(dim: FilterDim, values: Arc<Vec<FilterEntry>>, current: Option<&FilterEntry>) -> MenuDraft {
+    let term = dim.term();
+    let all = format!("{term}:all");
     let section = choice(
-        MenuSection::new(nj_platform::i18n::msg::browse_library_genre()),
-        "genre:all".into(),
-        Action::Edit(QueryEdit::Genre(None)),
-        Row::new(nj_platform::i18n::msg::browse_library_all_genres()).checked(current.is_none()),
+        MenuSection::new(dim_label(dim)),
+        all.clone(),
+        Action::Edit(QueryEdit::pick(dim, None)),
+        Row::new(dim_label_all(dim)).checked(current.is_none()),
     );
     let mut stamp = Stamp::default();
     stamp.tag(10);
+    stamp.tag(dim.code());
     stamp.tag(u8::from(current.is_some()));
     if let Some(current) = current {
         stamp.str(&current.id);
     }
-    let mut selected = current.is_none().then(|| "genre:all".to_string());
-    let mut bindings = Vec::with_capacity(genres.len());
-    for genre in genres.iter() {
-        let active = current.is_some_and(|selected| selected.id == genre.id);
+    let mut selected = current.is_none().then_some(all);
+    let mut bindings = Vec::with_capacity(values.len());
+    for entry in values.iter() {
+        let active = current.is_some_and(|selected| selected.id == entry.id);
+        let identity = format!("{term}:{}", entry.id);
         if active {
-            selected = Some(format!("genre:{}", genre.id));
+            selected = Some(identity.clone());
         }
         stamp.tag(11);
-        stamp.str(&genre.id);
-        stamp.str(&genre.title);
+        stamp.str(&entry.id);
+        stamp.str(&entry.title);
         stamp.bool(active);
         bindings.push(Binding {
-            id: format!("genre:{}", genre.id),
+            id: identity,
             key: RowKey(0),
             kind: RowKind::Choice,
-            action: Action::Edit(QueryEdit::Genre(Some(genre.id.clone()))),
+            action: Action::Edit(QueryEdit::pick(dim, Some(entry.id.clone()))),
             disabled: false,
         });
     }
-    let rows = GenreRows { genres, current: current.map(|genre| genre.id.clone()) };
+    let rows = ValueRows { values, current: current.map(|entry| entry.id.clone()) };
     MenuDraft {
         stamp: stamp.finish(),
         form: MenuForm::new().section(section.rows(rows, bindings)),
@@ -473,10 +541,10 @@ impl LibraryMenu {
                 listing: listing.id(),
                 library_type: listing.library_type(),
                 unwatched: listing.unwatched(),
-                genre: listing.genre().map(|genre| genre.id.clone()),
+                chosen: FilterDim::ALL.map(|dim| listing.chosen(dim).map(|entry| entry.id.clone())),
                 sort: (listing.sort_index(), listing.sort_desc()),
                 sorts: Identity(listing.sorts_shared()),
-                genres: Identity(listing.genres_shared()),
+                values: FilterDim::ALL.map(|dim| Identity(listing.values_shared(dim))),
                 sections: directory.sections_gen(),
             };
             self.form.sync(inputs, || Self::draft(kind, desired, listing, directory))
@@ -518,7 +586,8 @@ impl LibraryMenu {
             LibraryMenuKind::Type => nj_platform::i18n::msg::browse_library_filter_by(),
             LibraryMenuKind::Sort => nj_platform::i18n::msg::browse_library_sort_by(),
             LibraryMenuKind::Filter => nj_platform::i18n::msg::browse_library_filter(),
-            LibraryMenuKind::Genre => nj_platform::i18n::msg::browse_library_genre(),
+            LibraryMenuKind::Genre => dim_label(FilterDim::Genre),
+            LibraryMenuKind::Tag => dim_label(FilterDim::Tag),
             LibraryMenuKind::Sources => nj_platform::i18n::msg::browse_library_libraries(),
         };
         let mut section = MenuSection::new(title);
@@ -528,10 +597,21 @@ impl LibraryMenu {
                 return sort_draft(listing.sorts(), listing.sort_index(), listing.sort_desc());
             }
             LibraryMenuKind::Filter => {
-                return filter_draft(desired_unwatched.unwrap_or(listing.unwatched()), listing.genre(), listing.library_type() == LibraryType::Primary);
+                // Value filters apply to the primary listing only; a tag row waits for its
+                // values, so a library without tags never offers one. A failed tag fetch lands as
+                // an empty list (as a failed genre fetch does) and is not retried for this type:
+                // the row can return after the listed type changes or the browse state resets.
+                let primary = listing.library_type() == LibraryType::Primary;
+                let rows = FilterDim::ALL.map(|dim| DimRow {
+                    dim,
+                    chosen: listing.chosen(dim),
+                    shown: primary && (dim == FilterDim::Genre || !listing.values(dim).is_empty()),
+                });
+                return filter_form(desired_unwatched.unwrap_or(listing.unwatched()), &rows);
             }
-            LibraryMenuKind::Genre => {
-                return genre_draft(listing.genres_shared().unwrap_or_default(), listing.genre());
+            LibraryMenuKind::Genre | LibraryMenuKind::Tag => {
+                let dim = kind_dim(kind).expect("a value-filter menu");
+                return dim_draft(dim, listing.values_shared(dim).unwrap_or_default(), listing.chosen(dim));
             }
             LibraryMenuKind::Sources => {
                 if let Some(current) = directory.current() {
@@ -576,8 +656,8 @@ impl LibraryMenu {
             return;
         };
         match action {
-            Action::Genre => {
-                self.kind = LibraryMenuKind::Genre;
+            Action::Values(dim) => {
+                self.kind = dim_kind(dim);
                 self.stamp.clear();
                 self.redraft(cx);
             }
@@ -636,16 +716,22 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
             }
             ScreenEvent::Tick(tick) => {
                 self.redraft(cx);
-                // Asked on every Tick while the Genre page is open, not only when it re-drafts: the
+                // Asked on every Tick while a value page is open, not only when it re-drafts: the
                 // store answers a fetch already done or in flight for nothing, and a fetch it could
                 // not start (its worker refused) must be asked again — the list it would have
-                // landed is what the page's version waits on.
-                if self.kind == LibraryMenuKind::Genre {
+                // landed is what the page's version waits on. The Filter menu asks for the tags so
+                // it can offer a Tag row.
+                let wanted = match self.kind {
+                    LibraryMenuKind::Filter => (H::listing(cx).library_type() == LibraryType::Primary)
+                        .then_some(FilterDim::Tag),
+                    kind => kind_dim(kind),
+                };
+                if let Some(dim) = wanted {
                     fx.push(Fx::App(AppFx::Store(
                         StoreId::Browse,
                         StoreCmd::Browse(BrowseCmd::Addressed {
                             target: self.arg.target,
-                            work: LibraryWork::Genres,
+                            work: LibraryWork::Values(dim),
                         }),
                     )));
                 }
@@ -675,7 +761,7 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                     ..
                 } = input.kind
                 {
-                    if self.kind == LibraryMenuKind::Genre {
+                    if kind_dim(self.kind).is_some() {
                         self.kind = LibraryMenuKind::Filter;
                         self.stamp.clear();
                         self.redraft(cx);
@@ -1348,6 +1434,96 @@ mod tests {
                 ("filter no genres", lay(filter_draft(false, None, false))),
                 ("genre all", lay(genre_draft(genres.clone().into(), None))),
                 ("genre one", lay(genre_draft(genres.clone().into(), Some(&genres[0])))),
+            ];
+            for (name, draft) in drafts {
+                let mut table = TableView::new();
+                table.set_sections(draft.sections, draft.selected, false);
+                out.extend(table.menu_cap_failure(&measure, &format!("{tag} {name}")));
+                out.extend(table.app_fit_failures(MENU_MAX_W, &format!("{tag} {name}")));
+                out.extend(table.app_fit_failures_hugged(&format!("{tag} {name}")));
+            }
+        }
+        crate::ui::table::assert_no_fit_failures(&out);
+    }
+
+    /// **The Tag submenu is the genre submenu's shape over tags**: its own "All Tags" row and
+    /// identities, the chosen tag checked and seated, and a tag row applying `QueryEdit::Tag`.
+    #[test]
+    fn tag_submenu_lists_all_tags_then_each_tag_checked_by_name() {
+        let tags = vec![
+            FilterEntry { id: "4K".into(), title: "4K".into() },
+            FilterEntry { id: "Marvel".into(), title: "Marvel".into() },
+        ];
+        let draft = lay(dim_draft(FilterDim::Tag, tags.clone().into(), Some(&tags[1])));
+        assert_eq!(draft.sections[0].header, "Tag");
+        assert_eq!(draft.sections[0].rows[0].label, "All Tags");
+        assert!(!draft.sections[0].rows[0].checked);
+        assert!(draft.sections[0].rows[2].checked && draft.sections[0].rows[2].label == "Marvel");
+        assert_eq!(draft.selected, 2);
+        let ids: Vec<_> = draft.rows.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, ["tag:all", "tag:4K", "tag:Marvel"]);
+        assert!(matches!(&draft.rows[0].1, Action::Edit(QueryEdit::Tag(None))));
+        assert!(matches!(&draft.rows[1].1, Action::Edit(QueryEdit::Tag(Some(id))) if id == "4K"));
+
+        let all = lay(dim_draft(FilterDim::Tag, tags.clone().into(), None));
+        assert!(all.sections[0].rows[0].checked);
+        assert_eq!(all.selected, 0);
+        assert_ne!(all.stamp, draft.stamp);
+        let genres = lay(dim_draft(FilterDim::Genre, tags.clone().into(), None));
+        assert_ne!(genres.stamp, all.stamp, "the same values under another dimension are another menu");
+    }
+
+    /// **The Filter menu offers a Tag row only where tags can apply**, after the Genre row, with
+    /// "All" or the chosen tag as its value; it opens the Tag submenu.
+    #[test]
+    fn filter_menu_offers_a_tag_row_beside_genre_only_when_shown() {
+        let drama = FilterEntry { id: "7".into(), title: "Drama".into() };
+        let marvel = FilterEntry { id: "Marvel".into(), title: "Marvel".into() };
+        fn rows<'a>(drama: &'a FilterEntry, tag: Option<&'a FilterEntry>, shown: bool) -> [DimRow<'a>; 2] {
+            [
+                DimRow { dim: FilterDim::Genre, chosen: Some(drama), shown: true },
+                DimRow { dim: FilterDim::Tag, chosen: tag, shown },
+            ]
+        }
+        let hidden = lay(filter_form(false, &rows(&drama, None, false)));
+        let ids: Vec<_> = hidden.rows.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, ["unwatched", "genre"], "no tags, no Tag row");
+
+        let all = lay(filter_form(false, &rows(&drama, None, true)));
+        let ids: Vec<_> = all.rows.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, ["unwatched", "genre", "tag"]);
+        assert_eq!(all.sections[0].rows[2].label, "Tag");
+        assert_eq!(all.sections[0].rows[2].value.as_deref(), Some("All"));
+        assert!(matches!(all.rows[2].1, Action::Values(FilterDim::Tag)));
+        assert!(matches!(all.rows[1].1, Action::Values(FilterDim::Genre)));
+
+        let chosen = lay(filter_form(false, &rows(&drama, Some(&marvel), true)));
+        assert_eq!(chosen.sections[0].rows[2].value.as_deref(), Some("Marvel"));
+        assert_ne!(all.stamp, chosen.stamp);
+        assert_ne!(all.stamp, hidden.stamp);
+    }
+
+    /// The Tag row and submenu's app text fits the popover in every shipped language; tag titles
+    /// are the server's and exempt.
+    #[test]
+    fn every_tag_row_fits_the_popover_in_every_language() {
+        use nj_platform::i18n::{language_on_this_thread_for_test, SHIPPED};
+        let drama = FilterEntry { id: "1".into(), title: "Drama".into() };
+        let tags = vec![FilterEntry { id: "4K".into(), title: "4K".into() }];
+        let measure = nj_base::fontcov::advances::ShippedMeasure;
+        let mut out = Vec::new();
+        for language in SHIPPED {
+            let _guard = language_on_this_thread_for_test(language);
+            let tag = language.tag();
+            let filter = |genre: Option<&FilterEntry>, chosen: Option<&FilterEntry>| filter_form(true, &[
+                DimRow { dim: FilterDim::Genre, chosen: genre, shown: true },
+                DimRow { dim: FilterDim::Tag, chosen, shown: true },
+            ]);
+            let drafts = [
+                ("filter tag all", lay(filter(None, None))),
+                ("filter tag one", lay(filter(Some(&drama), Some(&tags[0])))),
+                ("tag all", lay(dim_draft(FilterDim::Tag, tags.clone().into(), None))),
+                ("tag one", lay(dim_draft(FilterDim::Tag, tags.clone().into(), Some(&tags[0])))),
             ];
             for (name, draft) in drafts {
                 let mut table = TableView::new();
