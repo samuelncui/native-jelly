@@ -167,11 +167,13 @@ fn bitrates_follow_the_output_width() {
 #[test]
 fn only_the_converted_formats_are_converted() {
     for codec in ["truehd", "TrueHD", "flac", "pcm_bluray", "vorbis"] {
-        assert!(wants_conversion(codec), "{codec}");
+        assert!(wants_conversion(codec, &ConvertPlan::default()), "{codec}");
     }
     for codec in ["ac3", "eac3", "aac", "dts", "dca", "opus", ""] {
-        assert!(!wants_conversion(codec), "{codec}");
+        assert!(!wants_conversion(codec, &ConvertPlan::default()), "{codec}");
     }
+    // A DTS row's PCM and encoder routes decode DTS in the app.
+    assert!(wants_conversion("dts", &ConvertPlan { force: true, ..ConvertPlan::default() }));
 }
 
 // ---- through the real bundled FFmpeg (`make check-ffmpeg`) ------------------------------------
@@ -204,7 +206,7 @@ unsafe fn convert_file(path: &std::path::Path) -> Result<(String, Vec<(i64, Vec<
     assert!(avformat_open_input(&mut fmt, url.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut()) >= 0);
     assert!(avformat_find_stream_info(fmt, std::ptr::null_mut()) >= 0);
     let st = *(*fmt).streams;
-    let result = Converter::open(stream_codecpar(st)).map(|mut conv| {
+    let result = Converter::open(stream_codecpar(st), &ConvertPlan::default()).map(|mut conv| {
         let pkt = av_packet_alloc();
         let mut out = Vec::new();
         while av_read_frame(fmt, pkt) >= 0 {

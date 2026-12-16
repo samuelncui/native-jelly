@@ -3,7 +3,8 @@
 //! deliver on this output. `devcaps` says what the TV can do ([`nj_platform::devcaps::unmet`]);
 //! this module chooses what a route sends there.
 
-use nj_platform::devcaps::{rates_of, sound_output, AudioRoute};
+use crate::ff::audio_convert::{tv_pcm_bits, ConvertPlan};
+use nj_platform::devcaps::{rates_of, sound_output, AudioRoute, AudioRow};
 
 /// The output and track facts PCM's channels and rate are fitted to ([`gst_lpcm`], [`tv_pcm`]).
 #[derive(Clone, Debug, Default)]
@@ -122,6 +123,122 @@ pub(crate) fn fit(value: u32, set: &[u32]) -> Option<u32> {
     set.iter().copied().filter(|v| *v > value).min().or_else(|| set.iter().copied().max())
 }
 
+/// Settings → Advanced audio's row for a track: TrueHD and PCM (with FLAC and ALAC) where the
+/// converter takes the codec (`converted`), DTS by the Load's `declared` codec, DTS-HD by the
+/// track's profile (`dts_hd`). `None` for a format no row covers (Dolby, AAC, Opus).
+pub(crate) fn audio_row(codec_id: &str, declared: &str, converted: bool, dts_hd: bool) -> Option<AudioRow> {
+    if converted && codec_id == "truehd" {
+        Some(AudioRow::Truehd)
+    } else if declared == "DTS" {
+        Some(if dts_hd { AudioRow::Dtshd } else { AudioRow::Dts })
+    } else if converted && (codec_id.starts_with("pcm") || matches!(codec_id, "flac" | "alac")) {
+        Some(AudioRow::Lpcm)
+    } else {
+        None
+    }
+}
+
+/// What [`audio_plan`] decides from: the track and the route it plays by on this TV.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AudioPlanInput<'a> {
+    /// The track's codec id (`devcaps::audio_codec_id`) and its server name (for the PCM width).
+    pub(crate) codec_id: &'a str,
+    pub(crate) codec: &'a str,
+    /// The Load's codec for the track (`engine::load_audio_codec`), the read-out's code for it, and
+    /// whether the converter takes it.
+    pub(crate) declared: &'static str,
+    pub(crate) diagnostic: u8,
+    pub(crate) converted: bool,
+    /// The track's row ([`audio_row`]) and the route it plays by with what that delivers here
+    /// (`devcaps::playable_route`, fitted to the output).
+    pub(crate) row: Option<AudioRow>,
+    pub(crate) pick: Option<Pick>,
+    /// The track's rate as a DTS core runs it, Hz (0 when unknown).
+    pub(crate) core_rate: u32,
+}
+
+/// How a track goes out by its route, before what only the set can say at start (the carrier, the
+/// HBR lease, a receiver on the output) is asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AudioPlan {
+    pub(crate) route: Option<AudioRoute>,
+    /// Server transcode: the demuxer refuses the track so the open recovery asks the server.
+    pub(crate) to_server: bool,
+    /// A DTS track decoded in the app (FFmpeg's dca, DTS-HD MA's lossless layer included) for its
+    /// row's PCM and encoder routes, declared as the converter's output.
+    pub(crate) dts_decode: bool,
+    /// The Load's codec, the read-out's code and whether the converter takes the track, after
+    /// `dts_decode`.
+    pub(crate) declared: &'static str,
+    pub(crate) diagnostic: u8,
+    pub(crate) converted: bool,
+    /// What the converter does for this playback.
+    pub(crate) convert: ConvertPlan,
+    /// TrueHD through the bypass (GStreamer), or as MAT on the HBR carrier (liblxa + HBR Plugin).
+    pub(crate) thd_bypass: bool,
+    pub(crate) thd_source: bool,
+    /// Decoded PCM through the bypass (PCM via GStreamer).
+    pub(crate) pcm_bypass: bool,
+    /// DTS through the bypass, or over liblxa's DD+ carrier (liblxa, liblxa + HBR Plugin).
+    pub(crate) dts_bypass: bool,
+    pub(crate) dts_lxa: bool,
+    /// A DTS row's core through the bypass, on the 2-channel carrier at four times this rate (32,
+    /// 44.1 or 48 kHz; an unknown or other rate goes as 48).
+    pub(crate) dts_core_rate: Option<u32>,
+}
+
+/// The plan for `input`'s track: which converter, which bypass or carrier, what the Load declares.
+/// Pure: the engine asks the set the rest at start.
+pub(crate) fn audio_plan(input: &AudioPlanInput<'_>) -> AudioPlan {
+    use AudioRoute::*;
+    let route = input.pick.map(|p| p.route);
+    let is = |r: AudioRoute| route == Some(r);
+    let is_truehd = input.converted && input.codec_id == "truehd";
+    let is_pcm = input.converted && (input.codec_id.starts_with("pcm") || matches!(input.codec_id, "flac" | "alac"));
+    let dts = input.declared == "DTS";
+    let dts_decode = dts && matches!(route, Some(GstLpcm | TvPcm | ConvertEac3 | ConvertAc3));
+    let (declared, converted, diagnostic) =
+        if dts_decode { ("AC3", true, 1) } else { (input.declared, input.converted, input.diagnostic) };
+    // Every decoded route takes any track the converter decodes (TrueHD, DTS, PCM, FLAC, ALAC).
+    let decoded = is_pcm || is_truehd || dts_decode;
+    let pcm_bypass = decoded && is(GstLpcm);
+    let tv_pcm = decoded && is(TvPcm);
+    // The rate and channels PCM goes out with, which the converter resamples and downmixes to; PCM
+    // handed to the TV names what is fed, so an unknown rate goes at 48 kHz, unknown channels as stereo.
+    let pcm_out = input.pick.filter(|_| pcm_bypass || tv_pcm).map(|p| if tv_pcm {
+        Pick { rate: if p.rate == 0 { 48_000 } else { p.rate }, channels: if p.channels == 0 { 2 } else { p.channels }, ..p }
+    } else {
+        p
+    });
+    let dts_bypass = dts && is(GstPassthrough);
+    AudioPlan {
+        route,
+        to_server: is(ServerTranscode),
+        dts_decode,
+        declared,
+        diagnostic,
+        converted,
+        convert: ConvertPlan {
+            force: dts_decode,
+            bypass_pcm: pcm_bypass,
+            tv_pcm,
+            bits: tv_pcm_bits(input.codec),
+            rate: pcm_out.map_or(0, |p| p.rate),
+            channels: pcm_out.map_or(0, |p| p.channels),
+            eac3: decoded && is(ConvertEac3),
+        },
+        thd_bypass: is_truehd && is(GstPassthrough),
+        thd_source: is_truehd && is(LiblxaHbr),
+        pcm_bypass,
+        dts_bypass,
+        dts_lxa: dts && matches!(route, Some(Liblxa | LiblxaHbr)),
+        dts_core_rate: (dts_bypass && input.row == Some(AudioRow::Dts)).then_some(match input.core_rate {
+            rate @ (32_000 | 44_100 | 48_000) => rate,
+            _ => 48_000,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +337,84 @@ mod tests {
         for (track, want) in [(96_000, 48_000), (176_400, 48_000), (44_100, 44_100), (22_050, 32_000), (0, 0)] {
             assert_eq!(ac3_rate(track), want, "{track}");
         }
+    }
+
+    fn plan(codec: &str, row: Option<AudioRow>, route: AudioRoute, channels: u32, rate: u32) -> AudioPlan {
+        let codec_id = nj_platform::devcaps::audio_codec_id(codec);
+        let (declared, diagnostic, converted) = match codec_id.as_ref() {
+            "dts" => ("DTS", 4, false),
+            "eac3" => ("AC3 PLUS", 2, false),
+            "ac3" => ("AC3", 1, false),
+            _ => ("AC3", 1, true),
+        };
+        audio_plan(&AudioPlanInput { codec_id: &codec_id, codec, declared, diagnostic, converted, row,
+            pick: Some(Pick { route, channels, rate }), core_rate: rate })
+    }
+
+    #[test]
+    fn each_row_finds_its_track() {
+        assert_eq!(audio_row("truehd", "AC3", true, false), Some(AudioRow::Truehd));
+        assert_eq!(audio_row("dts", "DTS", false, false), Some(AudioRow::Dts));
+        assert_eq!(audio_row("dts", "DTS", false, true), Some(AudioRow::Dtshd));
+        for pcm in ["pcm_s24le", "flac", "alac"] {
+            assert_eq!(audio_row(pcm, "AC3", true, false), Some(AudioRow::Lpcm), "{pcm}");
+        }
+        assert_eq!(audio_row("truehd", "AC3", false, false), None, "no converter: no TrueHD row");
+        assert_eq!(audio_row("eac3", "AC3 PLUS", false, false), None);
+        assert_eq!(audio_row("aac", "AAC", false, false), None);
+    }
+
+    /// Every route of every row, as the converter, the bypass, the carrier and the Load see it.
+    #[test]
+    fn each_route_plans_its_converter_bypass_and_declaration() {
+        use AudioRoute::*;
+        let (thd, dts, dtshd, pcm) = (Some(AudioRow::Truehd), Some(AudioRow::Dts), Some(AudioRow::Dtshd), Some(AudioRow::Lpcm));
+        // (case, plan, declared, converted, to_server, dts_decode, thd_bypass, thd_source, pcm_bypass, dts_bypass, dts_lxa, dts_core_rate)
+        #[rustfmt::skip]
+        let cases: &[(&str, AudioPlan, &str, bool, bool, bool, bool, bool, bool, bool, bool, Option<u32>)] = &[
+            ("TrueHD GStreamer",       plan("truehd", thd, GstPassthrough, 8, 48_000), "AC3", true, false, false, true, false, false, false, false, None),
+            ("TrueHD liblxa + HBR",    plan("truehd", thd, LiblxaHbr, 8, 48_000),      "AC3", true, false, false, false, true, false, false, false, None),
+            ("TrueHD PCM via GStreamer", plan("truehd", thd, GstLpcm, 8, 48_000),      "AC3", true, false, false, false, false, true, false, false, None),
+            ("TrueHD server",          plan("truehd", thd, ServerTranscode, 8, 48_000), "AC3", true, true, false, false, false, false, false, false, None),
+            ("DTS GStreamer 44.1",     plan("dts", dts, GstPassthrough, 6, 44_100),    "DTS", false, false, false, false, false, false, true, false, Some(44_100)),
+            ("DTS GStreamer 96",       plan("dts", dts, GstPassthrough, 6, 96_000),    "DTS", false, false, false, false, false, false, true, false, Some(48_000)),
+            ("DTS-HD GStreamer",       plan("dts", dtshd, GstPassthrough, 8, 48_000),  "DTS", false, false, false, false, false, false, true, false, None),
+            ("DTS liblxa",             plan("dts", dts, Liblxa, 6, 48_000),            "DTS", false, false, false, false, false, false, false, true, None),
+            ("DTS-HD liblxa + HBR",    plan("dts", dtshd, LiblxaHbr, 8, 48_000),       "DTS", false, false, false, false, false, false, false, true, None),
+            ("DTS on the TV",          plan("dts", dts, DecodeOnTv, 6, 48_000),        "DTS", false, false, false, false, false, false, false, false, None),
+            ("DTS Passthrough",        plan("dts", dts, Passthrough, 6, 48_000),       "DTS", false, false, false, false, false, false, false, false, None),
+            ("DTS PCM via GStreamer",  plan("dts", dts, GstLpcm, 6, 48_000),           "AC3", true, false, true, false, false, true, false, false, None),
+            ("DTS PCM via System",     plan("dts", dts, TvPcm, 6, 48_000),             "AC3", true, false, true, false, false, false, false, false, None),
+            ("DTS-HD to E-AC-3",       plan("dts", dtshd, ConvertEac3, 8, 48_000),     "AC3", true, false, true, false, false, false, false, false, None),
+            ("DTS to AC-3",            plan("dts", dts, ConvertAc3, 6, 48_000),        "AC3", true, false, true, false, false, false, false, false, None),
+            ("DTS server",             plan("dts", dts, ServerTranscode, 6, 48_000),   "DTS", false, true, false, false, false, false, false, false, None),
+            ("PCM via GStreamer",      plan("pcm_s24le", pcm, GstLpcm, 6, 96_000),     "AC3", true, false, false, false, false, true, false, false, None),
+            ("PCM via System",         plan("pcm_s24le", pcm, TvPcm, 6, 48_000),       "AC3", true, false, false, false, false, false, false, false, None),
+            ("FLAC to E-AC-3",         plan("flac", pcm, ConvertEac3, 6, 48_000),      "AC3", true, false, false, false, false, false, false, false, None),
+        ];
+        for (case, p, declared, converted, to_server, dts_decode, thd_bypass, thd_source, pcm_bypass, dts_bypass, dts_lxa, core) in cases {
+            assert_eq!((p.declared, p.converted, p.to_server, p.dts_decode), (*declared, *converted, *to_server, *dts_decode), "{case}");
+            assert_eq!((p.thd_bypass, p.thd_source, p.pcm_bypass, p.dts_bypass, p.dts_lxa, p.dts_core_rate),
+                (*thd_bypass, *thd_source, *pcm_bypass, *dts_bypass, *dts_lxa, *core), "{case}");
+            assert_eq!(p.convert.force, *dts_decode, "{case}: DTS is converted only when decoded");
+            assert_eq!(p.convert.bypass_pcm, *pcm_bypass, "{case}");
+        }
+    }
+
+    /// The converter's output for the PCM and encoder routes: PCM via GStreamer at its pick, PCM via
+    /// System at its pick with 48 kHz and stereo for unknowns and the track's width, E-AC-3 only on
+    /// Convert to E-AC-3, and nothing for a route the converter is not on.
+    #[test]
+    fn the_converter_is_told_its_rate_channels_width_and_encoder() {
+        use AudioRoute::*;
+        let pcm = Some(AudioRow::Lpcm);
+        assert_eq!(plan("pcm_s24le", pcm, GstLpcm, 6, 96_000).convert,
+            ConvertPlan { bypass_pcm: true, bits: 24, rate: 96_000, channels: 6, ..ConvertPlan::default() });
+        assert_eq!(plan("pcm_s16le", pcm, TvPcm, 0, 0).convert,
+            ConvertPlan { tv_pcm: true, bits: 16, rate: 48_000, channels: 2, ..ConvertPlan::default() });
+        assert_eq!(plan("truehd", Some(AudioRow::Truehd), ConvertEac3, 8, 48_000).convert,
+            ConvertPlan { eac3: true, bits: 24, ..ConvertPlan::default() });
+        assert_eq!(plan("truehd", Some(AudioRow::Truehd), ConvertAc3, 8, 48_000).convert, ConvertPlan { bits: 24, ..ConvertPlan::default() });
+        assert_eq!(plan("dts", Some(AudioRow::Dts), GstPassthrough, 6, 48_000).convert, ConvertPlan { bits: 24, ..ConvertPlan::default() });
     }
 }

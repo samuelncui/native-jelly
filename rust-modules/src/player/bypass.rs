@@ -96,11 +96,10 @@ pub(crate) fn arm(truehd: bool, atmos: bool, dts_core_rate: Option<u32>) {
 
 /// The playback being started plays its LPCM track (`what`, for the log) through the bypass as
 /// multichannel PCM: the converter reads it into interleaved 32-bit samples at the source's rate
-/// and channels (`ff::audio_convert::PCM_OUT`) instead of encoding AC-3, and the pipeline takes
+/// and channels (`ff::audio_convert::ConvertPlan::bypass_pcm`) instead of encoding AC-3, and the pipeline takes
 /// them as raw PCM, as Kodi's xbmc/xbmc#30556 does. Measured behind the `lpcm-bypass` debug
 /// trigger first.
 pub(crate) fn arm_pcm(what: &str) {
-    crate::ff::audio_convert::PCM_OUT.store(true, Ordering::Release);
     crate::ff::audio_convert::PCM_RATE.store(0, Ordering::Release);
     crate::ff::audio_convert::PCM_CHANNELS.store(0, Ordering::Release);
     PCM.store(true, Ordering::Release);
@@ -204,7 +203,6 @@ pub(crate) fn flush(mt: &MainThread) {
 pub(crate) fn stop(mt: &MainThread) {
     let stream = STREAM.lock().unwrap_or_else(|e| e.into_inner()).take();
     PCM.store(false, Ordering::Release);
-    crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
     if !ATTACHED.swap(false, Ordering::AcqRel) {
         return;
     }

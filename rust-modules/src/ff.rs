@@ -25,11 +25,6 @@ use std::sync::Once;
 /// Feed audio (es=2) to the pipeline. Cleared by the /tmp/nativejelly-noaudio dev trigger to
 /// A/B whether the audio ES (E-AC3/Atmos) is what stalls the sink on 4K HEVC.
 static FEED_AUDIO: AtomicBool = AtomicBool::new(true);
-/// Settings → Advanced audio sends this playback's audio track to the server (`AudioRoute::
-/// ServerTranscode`): the demuxer refuses it before any audio is fed, through the door a track the
-/// converter cannot open uses, so the open recovery asks the server to convert it. Set by the
-/// engine before the demuxer opens the track.
-pub(crate) static AUDIO_TO_SERVER: AtomicBool = AtomicBool::new(false);
 /// Does the FFmpeg on this device have the ABI these offsets were written for? Set once by
 /// [`boot`]; read by [`demux`]. Starts FALSE so the gate is closed until boot has actually looked
 /// — a demux that somehow ran first should refuse, not assume.
@@ -9293,6 +9288,11 @@ mod pre_audio_headroom_tests {
 /// what keeps the `plex.direct` hostname TLS validates against intact all the way down here
 /// (`net/origin.rs`). `hs` is still passed on both paths — it is the Engine's, and it stays
 /// unused (fd = -1, published as `SHARED.hs_ptr`) when the origin turns out to be https.
+///
+/// `audio_to_server`: Settings → Advanced audio sends this playback's audio track to the server
+/// (`AudioRoute::ServerTranscode`), so the demuxer refuses it before any audio is fed, through the
+/// door a track the converter cannot open uses, and the open recovery asks the server to convert
+/// it. `convert`: what the converter does for this playback.
 pub(crate) fn demux(
     origin: crate::catalog::Origin,
     path: String,
@@ -9306,6 +9306,8 @@ pub(crate) fn demux(
     aq: SendPtr<AuQueue>,
     aqa: SendPtr<AuQueue>,
     hs: SendPtr<HttpStream>,
+    audio_to_server: bool,
+    convert: audio_convert::ConvertPlan,
 ) {
     PUSHED_ANY.store(false, Ordering::Relaxed);
     // Refuse rather than read a struct whose shape we do not know (see `boot`). EOF must still be
@@ -9686,7 +9688,7 @@ pub(crate) fn demux(
                 if thd_carrier {
                     crate::player::log("ff: TrueHD as MAT bursts on the HBR carrier");
                 }
-                if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && AUDIO_TO_SERVER.load(Ordering::Acquire) {
+                if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && audio_to_server {
                     crate::player::log("ff: audio track to the server (Settings → Advanced audio); refusing audio feed");
                     SHARED.native_audio_header_refused.store(true, Ordering::Release);
                     SHARED.demux_failed.store(true, Ordering::Release);
@@ -9694,8 +9696,8 @@ pub(crate) fn demux(
                     free_avio(avio);
                     break;
                 }
-                if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && audio_convert::wants_conversion(&acodec) && !thd_carrier {
-                    match audio_convert::Converter::open(stream_codecpar(*streams.add(ai as usize))) {
+                if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && audio_convert::wants_conversion(&acodec, &convert) && !thd_carrier {
+                    match audio_convert::Converter::open(stream_codecpar(*streams.add(ai as usize)), &convert) {
                         Ok(c) => {
                             crate::player::log(&format!("ff: audio convert on: {}", c.desc));
                             converter = Some(c);
