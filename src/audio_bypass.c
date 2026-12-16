@@ -492,6 +492,7 @@ static struct {
 #define FACT_GST 1u        /* every GStreamer and GLib function above resolved, gst_init succeeded */
 #define FACT_SINK 2u       /* LG's audiosink class has its pcm-bypass and pcm-multi-ch properties */
 #define FACT_DTS_DECODER 4u /* a DTS decoder is registered with a rank above zero */
+#define FACT_LG_DECODERS 8u /* LG's lgaudiodec family is registered (its aac_audiodec, which it always has) */
 
 /* A factory's class, without making an element: loading the feature loads its plugin (which
  * registers its types and opens no device), and the class is all a property lookup needs. NULL
@@ -542,15 +543,22 @@ static void compute_facts(void) {
     const char *decoder = NULL;
     if (dts_decoder(&decoder))
         facts |= FACT_DTS_DECODER;
+    /* LG's decoder plugin registers one `<codec>_audiodec` per codec it decodes; where the family is
+     * there, a missing dts_audiodec is this set saying it has no DTS decoder (devcaps::tv_abilities). */
+    void *lg = gst.factory_find("aac_audiodec");
+    if (lg) {
+        facts |= FACT_LG_DECODERS;
+        gst.unref(lg);
+    }
     int control = open(CONTROL_DEVICE, O_RDONLY | O_CLOEXEC);
     int earc = earc_mixing(control);
     if (control >= 0)
         close(control);
     unsigned uids[64];
     int converters = list_converters(uids, 64);
-    LOG("audiosink %s, DTS decoder %s, eARC output %s, converter list %s",
+    LOG("audiosink %s, DTS decoder %s, LG decoders %s, eARC output %s, converter list %s",
         !klass ? "absent" : facts & FACT_SINK ? "with its pass-through properties" : "without its pass-through properties",
-        decoder ? decoder : "none", earc < 0 ? "unreadable" : earc ? "mixing" : "not mixing",
+        decoder ? decoder : "none", facts & FACT_LG_DECODERS ? "registered" : "not registered", earc < 0 ? "unreadable" : earc ? "mixing" : "not mixing",
         converters < 0 ? "unreadable" : "readable");
 }
 
