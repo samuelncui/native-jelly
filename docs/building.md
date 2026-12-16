@@ -96,7 +96,9 @@ about LG's decoder and video plane. Those need the set.
 
 `.github/workflows/simulators.yml` links and launches the Linux and macOS variants when shared
 simulator inputs change. Linux runs a 1920x1080 screenshot smoke test under Xvfb; macOS performs
-the same smoke test through its native window server. The Windows job parses `tools/sim.ps1` with
+the same smoke test through its native window server. Linux also replays the committed product
+recordings (`tests/fixtures/replay/`), and both jobs run the host FFmpeg and ASS tests over their
+own platform's staged libraries. The Windows job parses `tools/sim.ps1` with
 Windows PowerShell 5.1 and PowerShell 7. Hosted Windows runners cannot boot WSLg, so Linux runtime
 coverage is the runtime half of the Windows/WSLg path until a native Windows binary exists.
 The workflow is path-filtered, so do not make `Simulator CI` a required status check: GitHub leaves

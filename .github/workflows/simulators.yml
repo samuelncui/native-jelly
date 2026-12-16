@@ -56,7 +56,8 @@ jobs:
     runs-on: ubuntu-latest
     # Longer than the replay driver's own bound (6 replays x 300 s = 30 min) plus the build, so a
     # run where every replay hangs still ends with the driver's report and its evidence uploaded, as
-    # the macOS job's 50 did (unset = 360).
+    # the macOS job's 50 did (unset = 360). Measured about 8 min on the fork's runs; 50 is
+    # provisional until enough runs exist to set it with tools/test_ci_durations.py.
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -116,7 +117,8 @@ jobs:
       - name: Replay all committed product recordings
         # The release build this job just made, under a virtual display. Unlike macOS (sandbox-exec)
         # nothing here denies networking: controlled replay refuses IO itself, and its server is
-        # 127.0.0.1:9 (tests/fixtures/replay/README.md).
+        # 127.0.0.1:9 (tests/fixtures/replay/README.md). The driver is called directly rather than
+        # through `make check-replay` because only it takes `--output`, where the evidence goes.
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |

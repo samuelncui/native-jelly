@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GITHUB = ROOT / ".github"
-# Generous ceiling: the largest limit in use is 50 minutes (the macOS simulator).
+# Generous ceiling: the largest limit in use is 50 minutes (the Linux and macOS simulators).
 MAX_MINUTES = 120
 
 

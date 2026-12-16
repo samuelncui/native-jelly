@@ -2053,13 +2053,9 @@ sim-macos: $(FFMPEG_HOST_STAGED) $(LIBASS_HOST_STAGED) pkg/.ffabi-host-ok
 # build on Linux, and the macOS debug build on a Mac, under sandbox-exec's deny-network profile
 # (`tests/replay_fixtures.py`).
 .PHONY: check-replay
-ifeq ($(shell uname -s),Darwin)
-check-replay: sim-macos
-	python3 tests/replay_fixtures.py --sim "$$SIM_MACOS_BIN_ENV"
-else
-check-replay: sim-linux
-	python3 tests/replay_fixtures.py --sim "$$SIM_LINUX_TDIR_ENV/release/nativejelly-sim"
-endif
+REPLAY_SIM_BIN = $(if $(filter Darwin,$(shell uname -s)),$$SIM_MACOS_BIN_ENV,$$SIM_LINUX_TDIR_ENV/release/nativejelly-sim)
+check-replay: $(if $(filter Darwin,$(shell uname -s)),sim-macos,sim-linux)
+	python3 tests/replay_fixtures.py --sim "$(REPLAY_SIM_BIN)"
 
 # **`make screenshots` — the documentation screenshots, regenerated.** Boots the simulator once per
 # scene in `tests/screenshots/scenes.json` against the mock server's DEMO LIBRARY (openly licensed
