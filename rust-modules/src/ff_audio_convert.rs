@@ -5,7 +5,7 @@
 //!
 //! **Output.** Mono, stereo or 5.1 AC-3 at the source's own rate when AC-3 takes it (48, 44.1 and
 //! 32 kHz), else resampled by libswresample to the next of those up or to 48 kHz
-//! (`devcaps::ac3_rate`; without libswresample such a track is refused): 640 kb/s for 5.1, 256 kb/s
+//! (`route::audio_output::ac3_rate`; without libswresample such a track is refused): 640 kb/s for 5.1, 256 kb/s
 //! for stereo, 192 kb/s for mono. 7.1
 //! folds into 5.1 (each back channel joins its side channel at -3 dB). Measured on the webOS
 //! 6.5.3 set, 2026-11-17: TrueHD 7.1 -> AC-3 5.1 costs ~14 % of one Cortex-A55 core, FLAC 5.1
@@ -33,10 +33,10 @@ pub(crate) static PCM_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// The PCM the converter opened in that mode gives: rate (Hz) and channels, 0 before one opened.
 pub(crate) static PCM_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub(crate) static PCM_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// The rate that PCM goes out at (`devcaps::gst_lpcm`): the converter resamples to it when it is
+/// The rate that PCM goes out at (`route::audio_output::gst_lpcm`): the converter resamples to it when it is
 /// not the source's. 0 keeps the source's. Set by the engine with [`PCM_OUT`].
 pub(crate) static PCM_TARGET_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// The channels that PCM goes out with (`devcaps::gst_lpcm`): fewer than the track's layout fills
+/// The channels that PCM goes out with (`route::audio_output::gst_lpcm`): fewer than the track's layout fills
 /// means a downmix (stereo, or 7.1 into 5.1). 0 keeps the layout's. Set with [`PCM_TARGET_RATE`].
 pub(crate) static PCM_TARGET_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The demuxer converts the track although its codec is not one it converts by default: DTS, which
@@ -48,7 +48,7 @@ pub(crate) static FORCE_CONVERT: std::sync::atomic::AtomicBool = std::sync::atom
 pub(crate) static EAC3_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The next converter this process opens decodes to PCM for the TV's own PCM input instead
-/// (`devcaps::tv_pcm`), interleaved at [`TV_PCM_BITS`], at [`PCM_TARGET_RATE`] with
+/// (`route::audio_output::tv_pcm`), interleaved at [`TV_PCM_BITS`], at [`PCM_TARGET_RATE`] with
 /// [`PCM_TARGET_CHANNELS`]: set by the engine for one playback, as [`PCM_OUT`] is.
 pub(crate) static TV_PCM_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The width of that PCM: 16, 24 (packed) or 32 bits, which the Load declares as `S16LE`, `S24LE`
@@ -126,7 +126,7 @@ pub(super) fn plan_pcm(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
 }
 
 /// PCM for the bypass in a layout LG's audiosink does not take (1, 3, 4, 5 or 7 channels), placed
-/// by position into stereo, 5.1 or 7.1 with the missing channels silent (`devcaps::pcm_channels`):
+/// by position into stereo, 5.1 or 7.1 with the missing channels silent (`route::audio_output::pcm_channels`):
 /// mono on both sides, a back centre on both backs at -3 dB. A track that names no layout
 /// (Matroska PCM) takes FFmpeg's default for its count (`av_channel_layout_default`: 2.1, 4.0,
 /// 5.0, 6.1), logged as the inference it is.
@@ -152,9 +152,9 @@ pub(super) fn plan_pad(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
     if channels == 1 {
         return Some(Mix { out_channels: 2, out_mask: FL | FR, out_name: "stereo", routes: vec![vec![(0, 1.0), (1, 1.0)]] });
     }
-    // The channels the declaration names (`devcaps::pcm_channels`, the one place that decides):
+    // The channels the declaration names (`route::audio_output::pcm_channels`, the one place that decides):
     // 7.1 for seven channels, whatever pairs they hold; else 5.1, every surround to the one pair.
-    let wide = nj_platform::devcaps::pcm_channels(channels as u32) == Some(8);
+    let wide = crate::route::audio_output::pcm_channels(channels as u32) == Some(8);
     let (out_channels, out_mask, out_name) = if wide { (8, OUT_5_1 | BL | BR, "7.1") } else { (6, OUT_5_1, "5.1") };
     const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
     // Native order of the output: FL FR FC LFE, then BL BR SL SR for 7.1, SL SR for 5.1.
@@ -578,9 +578,9 @@ unsafe fn frame_plane(frame: *const c_void, i: usize) -> *mut u8 {
 }
 
 /// The rate an encoder route sends at, for a track at `rate` Hz: E-AC-3 always 48 kHz; AC-3 the
-/// track's rate fitted to the encoder's (`devcaps::ac3_rate`: 32, 44.1 or 48 kHz).
+/// track's rate fitted to the encoder's (`route::audio_output::ac3_rate`: 32, 44.1 or 48 kHz).
 fn encoder_rate(eac3: bool, rate: u32) -> u32 {
-    if eac3 { 48_000 } else { nj_platform::devcaps::ac3_rate(rate) }
+    if eac3 { 48_000 } else { crate::route::audio_output::ac3_rate(rate) }
 }
 
 /// The decoder, the AC-3 encoder and the mix between them, for one opened track.
@@ -602,7 +602,7 @@ pub(super) struct Converter {
     /// Decode to PCM for the audio bypass ([`PCM_OUT`]): no AC-3 encoder.
     pcm: bool,
     /// The resampler, when the output runs at another rate than the source's: PCM's
-    /// [`PCM_TARGET_RATE`], AC-3's rate fitted to the encoder's (`devcaps::ac3_rate`).
+    /// [`PCM_TARGET_RATE`], AC-3's rate fitted to the encoder's (`route::audio_output::ac3_rate`).
     resampler: Option<Resampler>,
     /// The output rate, and the output-rate samples the resampler has made (`fifo` holds the
     /// source-rate ones it takes them from, a chunk of `chunk` samples at a time).

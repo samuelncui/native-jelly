@@ -632,7 +632,7 @@ fn route_panel_text(route: AudioRoute) -> &'static str {
 fn earc_rate_note(rate: u32, ticked: u8) -> String {
     use nj_platform::i18n::msg;
     let set = nj_platform::devcaps::rates_of(ticked);
-    match nj_platform::devcaps::fit(rate, &set) {
+    match crate::route::audio_output::fit(rate, &set) {
         Some(r) if r == rate => msg::settings_audio_rate_sent().into(),
         Some(r) => msg::settings_audio_rate_resampled(&crate::appkit::track_menu::khz_number(r)),
         None => msg::settings_audio_rate_none().into(),

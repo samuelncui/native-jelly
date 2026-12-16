@@ -114,16 +114,16 @@ the receiver's formats, WOW Orchestra) never greys a route; the panel names it a
   re-encoded rather than re-encoded to AC-3 (a transcode's Load does not declare Atmos); with no
   DTS there it never copies a DTS or TrueHD track through.
 
-**Fitting** (`devcaps::fit`: the value if offered, else the next one up, else the highest; 1, 3, 4,
+**Fitting** (`route::audio_output::fit`: the value if offered, else the next one up, else the highest; 1, 3, 4,
 5 and 7 channels padded by position to 2, 6 or 8, the missing channels silent, mono on both
 sides). *PCM via GStreamer* on the TV's own mix (`tv_speaker*`, WOW Orchestra included) goes at the
 track's rate; to an `external_arc` receiver its channels are fitted to the 2, 6 or 8 the receiver's
 PCM descriptors take (a downmix when fewer: stereo, or 7.1 into 5.1), its rate to the rates they
 declare for that many and, past stereo, to the ticked eARC multichannel rates; with none ticked it
-folds to stereo (`devcaps::gst_lpcm`). *PCM via System* goes with the track's channels on the TV's
+folds to stereo (`route::audio_output::gst_lpcm`). *PCM via System* goes with the track's channels on the TV's
 speakers, the receiver's PCM channels on an eARC or ARC receiver, stereo elsewhere, at 32, 44.1 or
-48 kHz (`devcaps::tv_pcm`; higher rates to 48). *Convert to AC-3* takes the track's rate fitted to
-32, 44.1 or 48 kHz (`devcaps::ac3_rate`), at most 5.1, 640 kb/s. *Convert to E-AC-3* always goes at
+48 kHz (`route::audio_output::tv_pcm`; higher rates to 48). *Convert to AC-3* takes the track's rate fitted to
+32, 44.1 or 48 kHz (`route::audio_output::ac3_rate`), at most 5.1, 640 kb/s. *Convert to E-AC-3* always goes at
 48 kHz, at most 5.1, at the E-AC-3 bitrate: 2 Mb/s (three-block frames) or 1 Mb/s (the standard
 six-block frames every decoder takes). The app resamples with the bundled libswresample (64-tap
 filter, phase shift 14, cutoff 0.95) and dithers only a 16-bit output whose samples it changed.
