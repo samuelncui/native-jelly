@@ -107,8 +107,11 @@ the receiver's formats, WOW Orchestra) never greys a route; the panel names it a
   decoded bitstream; `stereo` or `<N>-channel`; the rate in kHz).
 - *Convert to E-AC-3*, *Convert to AC-3*: the app decodes the track and encodes it, declared
   `AC3 PLUS` or `AC3`.
-- *Server transcode*: the format is not declared to the server (`Caps::without_server_rows`), and
-  the demuxer refuses the track before any audio is fed (`ff::demux`'s `audio_to_server`), so the server
+- *Server transcode*: the format is not declared to the server (`Caps::without_server_rows`); DTS,
+  which two rows share, only when both go there. With one DTS row there, `dts` stays declared and a
+  `dts` CodecProfile names that row's tracks by profile (`jf::playback::device_profile`): the DTS-HD
+  row's profiles refused, or only they taken for the DTS row. Should the server still send such a
+  track, the demuxer refuses it before any audio is fed (`ff::demux`'s `audio_to_server`), so the server
   converts it. Its transcode targets are AC-3, E-AC-3 and AAC, AC-3 first: the server encodes
   AC-3 and only copies an E-AC-3 track, so an E-AC-3 bitstream is copied when the video is
   re-encoded rather than re-encoded to AC-3 (a transcode's Load does not declare Atmos); with no

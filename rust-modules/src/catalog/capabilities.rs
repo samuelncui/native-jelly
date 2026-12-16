@@ -269,8 +269,17 @@ impl<'a> Capabilities<'a> {
     /// lacks (greyed out) also plays through the server, but there the start is refused once and
     /// `audio_plan`'s server route converts it, as before.
     pub(crate) fn dts_hd_to_server(&self) -> bool {
-        use nj_platform::devcaps::{AudioRoute, AudioRow};
-        self.device.audio_routes[AudioRow::Dtshd.index()] == AudioRoute::ServerTranscode && self.device.audio_has("dts")
+        self.dts_row_on_server(nj_platform::devcaps::AudioRow::Dtshd)
+    }
+
+    /// The same for the DTS row: it goes to the server while the DTS-HD row keeps `dts` declared.
+    /// Like [`Self::dts_hd_to_server`], it reads the saved route.
+    pub(crate) fn dts_core_to_server(&self) -> bool {
+        self.dts_row_on_server(nj_platform::devcaps::AudioRow::Dts)
+    }
+
+    fn dts_row_on_server(&self, row: nj_platform::devcaps::AudioRow) -> bool {
+        self.device.audio_routes[row.index()] == nj_platform::devcaps::AudioRoute::ServerTranscode && self.device.audio_has("dts")
     }
 
     /// Whether the panel takes Dolby Vision, as the webOS port probed it.

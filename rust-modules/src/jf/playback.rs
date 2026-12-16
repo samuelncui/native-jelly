@@ -502,16 +502,25 @@ pub(crate) fn device_profile(caps: &crate::catalog::capabilities::Capabilities, 
             }));
         }
     }
-    // The DTS-HD row alone to the server: `dts` stays declared for the DTS row, so the HD profiles
-    // are refused by name, for direct play and transcode alike, and the server converts such a
+    // One DTS row alone on the server: `dts` stays declared for the other row, so the profiles the
+    // server must convert are named, for direct play and transcode alike, and it converts such a
     // track from the start instead of after the first Load is refused (`audio_plan`'s `to_server`,
-    // which stays as the fallback). Every condition must hold: none of the HD profiles.
+    // which stays as the fallback). The form is jellyfin-web's for HE-AAC: a `VideoAudio` profile
+    // on `AudioProfile`. The DTS-HD row there: every condition must hold, so none of the HD
+    // profiles. The DTS row there: only the HD profiles, required, so a track with no profile counts
+    // as the core. With both rows there `dts` is not declared at all and neither applies.
+    let dts_hd = crate::catalog::capabilities::DTS_HD_PROFILES;
     if caps.dts_hd_to_server() {
         codec.push(json!({
             "Type": "VideoAudio",
             "Codec": "dts",
-            "Conditions": crate::catalog::capabilities::DTS_HD_PROFILES.iter()
-                .map(|p| cond("NotEquals", "AudioProfile", p)).collect::<Vec<_>>(),
+            "Conditions": dts_hd.iter().map(|p| cond("NotEquals", "AudioProfile", p)).collect::<Vec<_>>(),
+        }));
+    } else if caps.dts_core_to_server() {
+        codec.push(json!({
+            "Type": "VideoAudio",
+            "Codec": "dts",
+            "Conditions": [{ "Condition": "EqualsAny", "Property": "AudioProfile", "Value": dts_hd.join("|"), "IsRequired": true }],
         }));
     }
     // `SubtitleProfiles` is how the server is told which deliveries are available, and it picks
@@ -1577,12 +1586,14 @@ mod tests {
         assert!(p["SubtitleProfiles"].as_array().unwrap().iter().any(|s| s["Format"] == "pgssub" && s["Method"] == "Embed"));
     }
 
-    /// The DTS-HD row alone to the server: `dts` stays declared (the DTS row still takes the core),
-    /// so a CodecProfile says a DTS-HD track's profile is not taken, for direct play and transcode
-    /// alike, and the server converts it at once instead of the first Load being refused. Not when
-    /// only the DTS row goes there, nor when both do (then `dts` itself is gone).
+    /// One DTS row alone on the server: `dts` stays declared for the other row, so a CodecProfile
+    /// names the profiles that row takes, for direct play and transcode alike, and the server
+    /// converts the other row's tracks at once instead of the first Load being refused. The DTS-HD
+    /// row on the server refuses each DTS-HD profile (`NotEquals`); the DTS row on the server takes
+    /// only them (`EqualsAny`, required, so a track with no profile counts as the core). With both
+    /// rows there `dts` itself is gone and neither is sent.
     #[test]
-    fn a_dts_hd_row_on_the_server_refuses_its_profiles_while_dts_stays() {
+    fn one_dts_row_on_the_server_names_the_profiles_the_other_row_takes() {
         use nj_platform::devcaps::{AudioRoute, AudioRow};
         let ask = |direct| ProfileAsk { direct, forced: false, ceiling: None, burn: false, hls: None, embed_bitmap: true, live: false };
         let with = |dts: AudioRoute, dtshd: AudioRoute| {
@@ -1593,23 +1604,28 @@ mod tests {
             d.audio_routes = routes;
             d
         };
-        let refused = |d: &nj_platform::devcaps::Caps, direct: bool| -> Vec<String> {
+        // Each AudioProfile condition on `dts`: (condition, value, required).
+        let profile_conditions = |d: &nj_platform::devcaps::Caps, direct: bool| -> Vec<(String, String, bool)> {
             let p = device_profile(&crate::catalog::capabilities::Capabilities::of(d, nj_platform::devcaps::dv::DvCapability::Unknown), &ask(direct));
             p["CodecProfiles"].as_array().unwrap().iter()
                 .filter(|c| c["Codec"] == "dts")
                 .flat_map(|c| c["Conditions"].as_array().unwrap().iter())
                 .filter(|c| c["Property"] == "AudioProfile")
-                .map(|c| { assert_eq!(c["Condition"], "NotEquals"); c["Value"].as_str().unwrap().to_string() })
+                .map(|c| (c["Condition"].as_str().unwrap().into(), c["Value"].as_str().unwrap().into(), c["IsRequired"].as_bool().unwrap()))
                 .collect()
         };
-        let want: Vec<String> = crate::catalog::capabilities::DTS_HD_PROFILES.iter().map(|s| s.to_string()).collect();
+        let hd = crate::catalog::capabilities::DTS_HD_PROFILES;
+        let refuse_hd: Vec<(String, String, bool)> = hd.iter().map(|p| ("NotEquals".into(), p.to_string(), false)).collect();
+        let only_hd = vec![("EqualsAny".to_string(), hd.join("|"), true)];
         let hd_only = with(AudioRoute::DecodeOnTv, AudioRoute::ServerTranscode);
-        assert!(hd_only.audio_has("dts"));
+        let dts_only = with(AudioRoute::ServerTranscode, AudioRoute::DecodeOnTv);
+        let both = with(AudioRoute::ServerTranscode, AudioRoute::ServerTranscode);
+        assert!(hd_only.audio_has("dts") && dts_only.audio_has("dts") && !both.audio_has("dts"));
         for direct in [true, false] {
-            assert_eq!(refused(&hd_only, direct), want, "DTS-HD alone, direct={direct}");
-            assert!(refused(&with(AudioRoute::ServerTranscode, AudioRoute::DecodeOnTv), direct).is_empty(), "DTS alone, direct={direct}");
-            let both = with(AudioRoute::ServerTranscode, AudioRoute::ServerTranscode);
-            assert!(!both.audio_has("dts") && refused(&both, direct).is_empty(), "both, direct={direct}");
+            assert_eq!(profile_conditions(&hd_only, direct), refuse_hd, "DTS-HD alone, direct={direct}");
+            assert_eq!(profile_conditions(&dts_only, direct), only_hd, "DTS alone, direct={direct}");
+            assert!(profile_conditions(&both, direct).is_empty(), "both, direct={direct}");
+            assert!(profile_conditions(&device(), direct).is_empty(), "neither, direct={direct}");
         }
     }
 
