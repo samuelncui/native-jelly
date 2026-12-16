@@ -1,9 +1,11 @@
 name: fork debug build
 
-# A fork-only workflow (not for upstream): builds the debug flavour (developer triggers on, no
-# telemetry, nothing published) of a given ref on an arm64 runner, because the webOS NDK has no
-# x86_64 Linux build, and uploads the .ipk as an artifact. Mirrors build-package.yml's toolchain
-# steps without its release gates and secrets.
+# A fork-only workflow (not for upstream): builds a given ref on an arm64 runner, because the webOS
+# NDK has no x86_64 Linux build, and uploads the .ipk as an artifact. Mirrors build-package.yml's
+# toolchain steps without its release gates and secrets, so nothing is published and no telemetry
+# credential is compiled in. `debug` (the default) has the developer triggers on; `stable` is the
+# id users install (com.sostk.nativejelly) and is always a RELEASE=1 build, passed on every make
+# invocation as the Makefile's release-guard requires.
 
 on:
   workflow_dispatch:
@@ -13,6 +15,11 @@ on:
         type: string
         required: true
         default: main
+      flavor:
+        description: 'debug (developer build) or stable (RELEASE=1, the id users install).'
+        type: choice
+        options: [debug, stable]
+        default: debug
 
 jobs:
   build:
@@ -30,17 +37,22 @@ jobs:
           RUST_NIGHTLY: nightly-2026-07-02
       - id: ndk
         uses: ./.github/actions/webos-ndk
-      - name: Build + package (debug flavour)
+      - name: Build + package (${{ inputs.flavor }} flavour)
         env:
           WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
           RUST_NIGHTLY: nightly-2026-07-02
-          FLAVOR: debug
+          FLAVOR_IN: ${{ inputs.flavor }}
         run: |
-          make -j"$(nproc)"
-          make ipk
+          case "$FLAVOR_IN" in
+            debug) set -- FLAVOR=debug ;;
+            stable) set -- FLAVOR=stable RELEASE=1 ;;
+            *) echo "unknown flavour: $FLAVOR_IN"; exit 1 ;;
+          esac
+          make -j"$(nproc)" "$@"
+          make ipk "$@"
           ls -la pkg/*.ipk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: nativejelly-debug-ipk
+          name: nativejelly-${{ inputs.flavor }}-ipk
           path: pkg/*.ipk
           if-no-files-found: error
