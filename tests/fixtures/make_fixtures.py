@@ -1390,6 +1390,27 @@ PIPE_SHAPES = {
         }
         for mbit in (6, 8, 10, 12, 14, 16, 18, 20)
     },
+    # **Per-codec HLS ladders.** The server copies a source's E-AC-3 on a high rung and encodes
+    # AC-3 on a low one, so one playback's rung switch can change the audio codec, and the Load is
+    # declared from the stream the app opens (`player::load_facts`). These clips carry 5.1 AC-3 or
+    # E-AC-3 at three rasters; `serve_fixtures.py` serves them as the ladders `/__abr/ac3/`,
+    # `/__abr/eac3/` and `/__abr/ac3_eac3/` (AC-3 up to rung 2000, E-AC-3 above it — a rung switch
+    # across that boundary needs a fresh Load). Rate-targeted like the AAC ladder, at the rung the
+    # raster first serves.
+    **{
+        f"pipe_abr_{codec}_{name}": {
+            "kind": "clip", "ext": "ts", "duration": 12, "rate": 0.05, "hls_segment": True,
+            "hls_segments": 6,
+            "declare": {"vcodec": "h264", "acodec": codec, "fps": float(FPS), "atmos": False},
+            "video": {"codec": "h264", "size": size, "vbr": rung - 384},
+            "audio": [{"codec": codec, "ch": 6, "lang": "eng", "br": "384k", "pitch": 220,
+                       "default": True, "title": f"{codec.upper()} 5.1 English"}],
+            "subs": [],
+        }
+        for codec in ("ac3", "eac3")
+        for name, size, rung in (("480p", "854x480", 720), ("720p", "1280x720", 2000),
+                                 ("1080p", "1920x1080", 6000))
+    },
     # **The 4K rung, and the only ABR clip in either pack above 1080p.** The ladder's Uhd point is
     # feasible only for a UHD source, so until this existed no `auto_network` case could reach it
     # — which is what kept the plan's I9 blocked, since `Uhd = 2100` and the 1080p anchor are the
@@ -1580,6 +1601,9 @@ PIPE_MBIT = {
     # 192 kbps audio track, i.e. the rung's own request. That is the point of them.
     **{f"pipe_abr_1080p_{mbit}m": float(mbit) for mbit in (6, 8, 10, 12, 14, 16, 18, 20)},
     "pipe_abr_4k_22m": 22.0,
+    # The per-codec ladders, rate-targeted to their rung (video `vbr` plus 384 kbps of 5.1).
+    **{f"pipe_abr_{codec}_{name}": rung / 1000
+       for codec in ("ac3", "eac3") for name, rung in (("480p", 720), ("720p", 2000), ("1080p", 6000))},
     "pipe_h264_ac3_short": 1.71,        # = pipe_h264_ac3_480p, of which it is a 20 s copy
 }
 

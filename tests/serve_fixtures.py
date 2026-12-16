@@ -71,8 +71,11 @@ RE_RANGE = re.compile(r"^bytes=(\d+)-(\d*)$")
 # deletes it), so nothing about the existing cases changes; a case that declares
 # `source_raster: [3840, 2160]` can reach it.
 ABR_RUNGS = "320|720|2000|4000|6000|8000|10000|12000|14000|16000|18000|20000|22000"
-RE_ABR_PLAYLIST = re.compile(rf"^/__abr/({ABR_RUNGS})/(master|media)\.m3u8$")
-RE_ABR_SEGMENT = re.compile(rf"^/__abr/({ABR_RUNGS})/segment\.ts$")
+# A per-codec ladder (`ABR_LADDER_CLIP`) is named before the rung: `/__abr/ac3/720/master.m3u8`.
+ABR_LADDERS = "ac3|eac3|ac3_eac3"
+RE_ABR_PLAYLIST = re.compile(
+    rf"^/__abr/(?:(?P<ladder>{ABR_LADDERS})/)?(?P<rung>{ABR_RUNGS})/(?P<kind>master|media)\.m3u8$")
+RE_ABR_SEGMENT = re.compile(rf"^/__abr/(?:(?P<ladder>{ABR_LADDERS})/)?(?P<rung>{ABR_RUNGS})/segment\.ts$")
 RE_SEQUENCE = re.compile(r"(?:^|&)sequence=(\d+)")
 RE_ABR_GENERATION = re.compile(r"(?:^|&)fixtureGeneration=(\d+)")
 # What a rung asks PMS for is a BITRATE CEILING and the raster is the consequence; the controller's
@@ -117,6 +120,27 @@ ABR_FALLBACK = "pipe_abr_1080p.ts"
 # it: the acceptance test is a bounding box, so a smaller picture is admitted and the case passes
 # having proved nothing.
 ABR_RASTER_FALLBACK = "1920x1080"
+# **The per-codec ladders** (`make_fixtures.py`'s `pipe_abr_<codec>_<raster>`): the server copies a
+# source's E-AC-3 on a high rung and encodes AC-3 on a low one, so a rung switch can change the audio
+# codec, and the Load is declared from the stream the app opens. Each rung of a ladder serves the
+# clip of its raster in the ladder's codec; `ac3_eac3` is AC-3 up to rung 2000 and E-AC-3 above, so
+# a switch across it needs a fresh Load. A raster the ladders do not carry (240p, 4K) is a 404,
+# never the AAC clip, which would decode as a different stream.
+ABR_LADDER_CLIP = {"854x480": "480p", "1280x720": "720p", "1920x1080": "1080p"}
+
+
+def abr_clip(ladder, rung):
+    """The clip a rung serves: the AAC ladder's own (`ABR_FIXTURE`) without a ladder, else the
+    ladder's clip for the rung's raster, or None when the ladder carries no such raster."""
+    if ladder is None:
+        return ABR_FIXTURE[rung]
+    name = ABR_LADDER_CLIP.get(ABR_RASTER[rung])
+    if name is None:
+        return None
+    codec = ladder if ladder != "ac3_eac3" else ("ac3" if int(rung) <= 2000 else "eac3")
+    return f"pipe_abr_{codec}_{name}.ts"
+
+
 assert set(ABR_FIXTURE) == set(ABR_RUNGS.split("|")) == set(ABR_RASTER), (
     "a rung the route can request but this server cannot answer reads on the TV as a rejected "
     "candidate, which is indistinguishable from a real refusal"
@@ -169,6 +193,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
         rel = self._abr_segment_file(seg) if seg else target.lstrip("/")
         if rel is None:
             return None
+        if seg and seg.group("ladder") and not os.path.isfile(os.path.join(self.server.root, rel)):
+            # A codec ladder never falls back to the AAC clip: that would be another stream.
+            self.server.note(f"!! {rel} missing — re-run `make fixtures-pipeline`")
+            return None
         if seg and not os.path.isfile(os.path.join(self.server.root, rel)):
             # A pack built before the per-rung ladder existed has only `pipe_abr_1080p.ts`. Serve
             # it rather than 404: a 404 on a rung reads to the controller as a REJECTED CANDIDATE,
@@ -176,21 +204,21 @@ class FixtureHandler(BaseHTTPRequestHandler):
             # pack look like a controller bug. Said out loud every time, because the fallback also
             # silently defeats measurement step M4 — the whole point of the per-rung clips is that
             # the rungs deliver different bitrates.
-            if ABR_RASTER[seg.group(1)] != ABR_RASTER_FALLBACK:
+            if ABR_RASTER[seg.group("rung")] != ABR_RASTER_FALLBACK:
                 # **A rung whose RASTER is the point may not fall back.** `hls_raster_within`
                 # grades the decoded picture against the rung's BOX rather than equality, so
                 # serving 1080p at the 4K rung would be ADMITTED and the case would pass having
                 # proved nothing — a false pass with no symptom, which is worse than the rejected
                 # candidate the fallback exists to avoid. 404 instead, and say why: a missing
                 # fixture is an operator error and reads as one.
-                self.server.note(f"!! {rel} missing and rung {seg.group(1)} is "
-                                 f"{ABR_RASTER[seg.group(1)]} — REFUSING the "
+                self.server.note(f"!! {rel} missing and rung {seg.group('rung')} is "
+                                 f"{ABR_RASTER[seg.group('rung')]} — REFUSING the "
                                  f"{ABR_RASTER_FALLBACK} fallback, which would be admitted by the "
                                  f"raster box test and pass the case for the wrong reason. "
                                  f"Re-run `make fixtures-pipeline`.")
                 return None
             self.server.note(f"!! {rel} missing — falling back to pipe_abr_1080p.ts; rung "
-                             f"{seg.group(1)} will NOT deliver its own bitrate. "
+                             f"{seg.group('rung')} will NOT deliver its own bitrate. "
                              f"Re-run `make fixtures-pipeline`.")
             rel = ABR_FALLBACK
         full = os.path.realpath(os.path.join(self.server.root, rel))
@@ -212,11 +240,13 @@ class FixtureHandler(BaseHTTPRequestHandler):
         unsuffixed name, which is what lets an OLD pack keep working: if no `_01` exists the list
         is one long and the behaviour is exactly what it was.
         """
-        requested = seg.group(1)
+        requested = seg.group("rung")
         effective = self.server.abr_response_rung(requested, self._abr_generation())
         if effective is None:
             return None
-        base = ABR_FIXTURE[effective]
+        base = abr_clip(seg.group("ladder"), effective)
+        if base is None:
+            return None
         parts = self.server.abr_parts(base)
         # The sequence lives in the QUERY, which `_resolve` has already stripped off the path it
         # matched — so it is read from `self.path` here rather than from a capture group.
@@ -252,7 +282,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         match = RE_ABR_PLAYLIST.match(target)
         if not match:
             return None
-        requested, kind = match.groups()
+        requested, kind = match.group("rung"), match.group("kind")
         if kind == "master":
             generation, effective = self.server.begin_abr_response(requested)
             child = "media.m3u8"
