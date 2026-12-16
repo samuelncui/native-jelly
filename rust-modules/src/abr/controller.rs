@@ -230,16 +230,17 @@ pub(crate) type RungFamilies = [Option<CodecFamily>; LADDER.len()];
 impl CodecFamily {
     /// **The family a variant's `CODECS` names**, as hls.js reads a level's `codecSet` from the
     /// manifest: one video and at most one audio entry, each mapped to the FFmpeg name the demuxer
-    /// reports. `None` — judge from the demuxed segment instead — without `CODECS` (RFC 8216 makes
-    /// it a SHOULD), with an entry this does not know, or with two of a kind.
-    ///
-    /// The one place this mapping lives; it moves into the format table of `nj_platform::devcaps`
-    /// (handoff/format-table.md) when that table lands.
+    /// reports by the format table (`devcaps::rfc6381_video`, `devcaps::rfc6381_audio`). `None` —
+    /// judge from the demuxed segment instead — without `CODECS` (RFC 8216 makes it a SHOULD), with
+    /// an entry the table does not name, or with two of a kind.
     pub(crate) fn from_codecs(codecs: &[String]) -> Option<CodecFamily> {
+        use nj_platform::devcaps::{rfc6381_audio, rfc6381_video};
         let mut family = CodecFamily::default();
         for codec in codecs {
-            let (video, name) = rfc6381_codec(codec)?;
-            let slot = if video { &mut family.video } else { &mut family.audio };
+            let (slot, name) = match rfc6381_video(codec) {
+                Some(name) => (&mut family.video, name),
+                None => (&mut family.audio, rfc6381_audio(codec)?),
+            };
             if !slot.is_empty() {
                 return None;
             }
@@ -247,30 +248,6 @@ impl CodecFamily {
         }
         (!family.video.is_empty()).then_some(family)
     }
-}
-
-/// One RFC 6381 codec string as (is video, the FFmpeg codec name), or `None` for one not mapped.
-fn rfc6381_codec(codec: &str) -> Option<(bool, &'static str)> {
-    let (entry, rest) = codec.split_once('.').unwrap_or((codec, ""));
-    Some(match entry {
-        "avc1" | "avc3" => (true, "h264"),
-        "hvc1" | "hev1" => (true, "hevc"),
-        "av01" => (true, "av1"),
-        "vp09" => (true, "vp9"),
-        "mp4a" => match rest {
-            "40.34" | "6B" | "6b" => (false, "mp3"),
-            _ if rest.strip_prefix("40.").is_some_and(|object| !object.is_empty() && object.bytes().all(|b| b.is_ascii_digit())) => (false, "aac"),
-            _ => return None,
-        },
-        "ac-3" => (false, "ac3"),
-        "ec-3" => (false, "eac3"),
-        "dtsc" | "dtsh" | "dtsl" | "dtse" => (false, "dts"),
-        "Opus" | "opus" => (false, "opus"),
-        "fLaC" => (false, "flac"),
-        "alac" => (false, "alac"),
-        "mlpa" => (false, "truehd"),
-        _ => return None,
-    })
 }
 
 impl std::fmt::Display for CodecFamily {

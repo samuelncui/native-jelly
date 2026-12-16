@@ -7798,10 +7798,11 @@ fn codecs(list: &[&str]) -> Vec<String> {
     list.iter().map(|codec| (*codec).to_owned()).collect()
 }
 
-/// **A master's CODECS names a family only when every entry is known.** RFC 6381 strings map to
-/// the FFmpeg names the demuxer reports (`LoadFacts`), so a family read from the manifest and one
-/// demuxed from a segment compare equal; without CODECS (a SHOULD in RFC 8216), with an entry not
-/// mapped or with two of a kind there is no family and the first segment decides.
+/// **A master's CODECS names a family only when every entry is known.** RFC 6381 strings map by the
+/// format table (`devcaps::rfc6381_audio`, `rfc6381_video`) to the FFmpeg names the demuxer reports
+/// (`LoadFacts`), so a family read from the manifest and one demuxed from a segment compare equal;
+/// without CODECS (a SHOULD in RFC 8216), with an entry not mapped or with two of a kind there is
+/// no family and the first segment decides.
 #[test]
 fn a_masters_codecs_name_a_family_only_when_every_entry_is_known() {
     let named = |list: &[&str]| CodecFamily::from_codecs(&codecs(list));
@@ -7809,8 +7810,7 @@ fn a_masters_codecs_name_a_family_only_when_every_entry_is_known() {
     for (list, expected) in [
         (&["avc1.640028", "mp4a.40.2"][..], pair("h264", "aac")),
         (&["avc3.64001f", "mp4a.40.5"], pair("h264", "aac")),
-        (&["avc1.640028", "mp4a.40.34"], pair("h264", "mp3")),
-        (&["avc1.640028", "mp4a.6B"], pair("h264", "mp3")),
+        (&["avc1.640028", "mp4a.40.29"], pair("h264", "aac")),
         (&["hvc1.2.4.L153.B0", "ac-3"], pair("hevc", "ac3")),
         (&["hev1.1.6.L120.90", "ec-3"], pair("hevc", "eac3")),
         (&["av01.0.08M.10", "Opus"], pair("av1", "opus")),
@@ -7825,8 +7825,11 @@ fn a_masters_codecs_name_a_family_only_when_every_entry_is_known() {
         (&["avc1.640028"], pair("h264", "")),
         // Absent: judged from the demuxed segment.
         (&[], None),
-        // Not mapped: Dolby Vision's sample entries, MPEG-2 audio, a bare `mp4a.40`, junk.
+        // Not in the format table: Dolby Vision's sample entries, MP3 (no format the app takes),
+        // MPEG-2 audio, a bare `mp4a.40`, junk.
         (&["dvh1.08.06", "ec-3"], None),
+        (&["avc1.640028", "mp4a.40.34"], None),
+        (&["avc1.640028", "mp4a.6B"], None),
         (&["avc1.640028", "mp4a.69"], None),
         (&["avc1.640028", "mp4a.40"], None),
         (&["avc1.640028", "xyz1"], None),
