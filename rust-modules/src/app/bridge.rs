@@ -653,6 +653,7 @@ impl Bridge {
             HomeTab::Others => self.directory.view().preferred(crate::browse::SecKind::Other).is_some(),
             HomeTab::Playlists => self.chrome.playlist_server().is_some(),
             HomeTab::LiveTv => self.chrome.live_server().is_some(),
+            HomeTab::Favourites => self.chrome.playlist_server().is_some(),
             _ => true,
         }
     }
@@ -819,6 +820,7 @@ impl Bridge {
                 AppArg::Search => HomeTab::Search,
                 AppArg::Playlists { .. } => HomeTab::Playlists,
                 AppArg::LiveTv { .. } => HomeTab::LiveTv,
+                AppArg::Favourites { .. } => HomeTab::Favourites,
                 _ => HomeTab::Home,
             };
             d.nav.tabs.strip_fallback = Some(tab.strip_elem());
@@ -1574,10 +1576,22 @@ impl Bridge {
                     nj_machine::idle::invalidate();
                 });
             }
-            AppFx::LiveFavourite { sid, channel, on, reply } => {
-                nj_base::task::spawn_small("live-favourite", move || {
-                    let taken = crate::jf::livetv::set_favourite(sid, &channel, on).is_ok();
-                    let _ = reply.send((channel, on, taken));
+            AppFx::Favourite { sid, id, on, reply } => {
+                nj_base::task::spawn_small("favourite", move || {
+                    let taken = crate::jf::favourites::set(sid, &id, on);
+                    let _ = reply.send((id, on, taken));
+                    nj_machine::idle::invalidate();
+                });
+            }
+            AppFx::FavouriteState { sid, id, reply } => {
+                nj_base::task::spawn_small("favourite-state", move || {
+                    let _ = reply.send(crate::jf::favourites::is_favourite(sid, &id));
+                    nj_machine::idle::invalidate();
+                });
+            }
+            AppFx::Favourites { sid, reply } => {
+                nj_base::task::spawn_small("favourites", move || {
+                    let _ = reply.send(crate::jf::favourites::list(sid));
                     nj_machine::idle::invalidate();
                 });
             }
@@ -2737,6 +2751,7 @@ fn pill_of_arg(arg: &AppArg, rig: &Bridge) -> Option<usize> {
         AppArg::Search => HomeTab::Search,
         AppArg::Playlists { item: None, .. } => HomeTab::Playlists,
         AppArg::LiveTv { .. } => HomeTab::LiveTv,
+        AppArg::Favourites { .. } => HomeTab::Favourites,
         AppArg::Library => {
             let directory = rig.directory.view();
             HomeTab::library(directory.sections().get(directory.current()?)?.kind)
@@ -2780,6 +2795,10 @@ pub(crate) fn nav_tab(
         HomeTab::LiveTv => {
             let Some(sid) = rig.chrome.live_server() else { return };
             AppArg::LiveTv { sid }
+        }
+        HomeTab::Favourites => {
+            let Some(sid) = rig.chrome.playlist_server() else { return };
+            AppArg::Favourites { sid }
         }
     };
     nav_peer(d, arg, ret);

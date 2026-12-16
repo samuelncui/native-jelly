@@ -218,8 +218,14 @@ pub(crate) struct DetailScreen {
     cast: CardRow,
     tabs: TabStrip,
     season_pop: CtlPop<1>,
-    ctl_pop: CtlPop<5>,
+    ctl_pop: CtlPop<{ hero::MAX_CONTROLS }>,
     disc_unfurl: [Spring; 3],
+    /// The page item's Jellyfin favourite mark, behind the hero's Favourite disc. Read when the
+    /// page is entered; not logical state (see [`FavouriteMark`](crate::screens::registry::FavouriteMark)).
+    favourite: crate::screens::registry::FavouriteMark,
+    /// Whether the hero row has room for the Favourite disc ([`hero::favourite_fits`]), measured
+    /// each tick. Presentation, not logical state.
+    favourite_room: bool,
     season_metrics: season::Metrics,
     about_rows: about::Rows,
     /// The page's own keyed ground. Deliberately a bare [`AmbientWash`] and not the shared
@@ -439,6 +445,8 @@ impl DetailScreen {
             season_pop: CtlPop::new(),
             ctl_pop: CtlPop::new(),
             disc_unfurl: [Spring::at(0.0); 3],
+            favourite: Default::default(),
+            favourite_room: false,
             season_metrics: season::Metrics::new(),
             about_rows: about::Rows::new(),
             ground,
@@ -1731,9 +1739,20 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
             }
             ScreenEvent::Tick(t) => {
                 self.tick(*t, cx, fx);
+                let base = hero::HeroSet { favourite: false, ..self.hero_set(meta) };
+                let room = hero::favourite_fits(cx.measure, base, self.named_show(meta));
+                if self.favourite.poll() || room != self.favourite_room {
+                    self.favourite_room = room;
+                    fx.invalidate(Provenance::Landing(fx.from()));
+                }
                 Handled::Yes
             }
             ScreenEvent::Enter(kind) => {
+                if self.jellyfin() {
+                    if let Some(read) = self.favourite.read(self.sid, &self.rk) {
+                        fx.push(Fx::App(read));
+                    }
+                }
                 let refresh = self.refresh;
                 let request_status = meta.detail_request_status(self.sid, &self.rk);
                 // Deferred is newer than every request that could already occupy this address:
@@ -2736,6 +2755,8 @@ impl DetailScreen {
                         hero::HeroCtl::Trailer => crate::ui::icons::Icon::Trailer,
                         hero::HeroCtl::MarkWatched => crate::ui::icons::Icon::Check,
                         hero::HeroCtl::MarkUnwatched => crate::ui::icons::Icon::Minus,
+                        hero::HeroCtl::Favourite if self.favourite.known() == Some(true) => crate::ui::icons::Icon::Star,
+                        hero::HeroCtl::Favourite => crate::ui::icons::Icon::StarOutline,
                         _ => unreachable!(),
                     };
                     let mut button = CircleButton::new(c"".as_ptr())
@@ -3794,7 +3815,15 @@ impl DetailScreen {
             playlist,
             alt: self.alt_available(meta),
             mark,
+            favourite: self.favourite_room
+                && self.favourite.known().is_some()
+                && self.detail(meta).is_some_and(|d| matches!(d.kind.as_str(), "movie" | "show" | "episode")),
         }
+    }
+
+    /// Whether the page's item is on a Jellyfin server, whose favourites the hero can mark.
+    fn jellyfin(&self) -> bool {
+        crate::catalog::client_for(self.sid).is_some_and(|c| c.jf().is_some())
     }
 
     /// **Is a second pinned source holding THIS page's item?** — the *Also available* pill's gate,
@@ -3932,6 +3961,13 @@ impl DetailScreen {
         match ctl {
             hero::HeroCtl::Play => {
                 self.play_hero(false, fx, meta);
+            }
+            hero::HeroCtl::Favourite => {
+                if self.hero_set(meta).favourite {
+                    if let Some(write) = self.favourite.toggle(self.sid, &self.rk) {
+                        fx.push(Fx::App(write));
+                    }
+                }
             }
             hero::HeroCtl::AddToPlaylist => {
                 if self.hero_set(meta).playlist {

@@ -237,8 +237,11 @@ pub enum Icon {
     Plus,
     /// An open padlock — a server reached without encryption (`screens::jf_login`).
     LockOpen,
-    /// A five-point star — a favourite Live TV channel (`screens::livetv`).
+    /// A five-point star — a favourite Live TV channel (`screens::livetv`), and the detail page's
+    /// and person page's Favourite control while the item is one.
     Star,
+    /// The same star's outline — the Favourite control while the item is not a favourite.
+    StarOutline,
 }
 
 /// **Where a mark's INK sits inside its 24-unit viewBox**, as `(left, right)` fractions — and
@@ -332,6 +335,7 @@ fn src(id: Icon) -> &'static str {
         Icon::Plus => include_str!("../../../assets/icons/plus.svg"),
         Icon::LockOpen => include_str!("../../../assets/icons/lock-open.svg"),
         Icon::Star => include_str!("../../../assets/icons/star.svg"),
+        Icon::StarOutline => include_str!("../../../assets/icons/star-outline.svg"),
     }
 }
 

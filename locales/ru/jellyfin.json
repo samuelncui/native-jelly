@@ -106,5 +106,12 @@
   "jellyfin.livetv.no_channel": "Нет канала {number}",
   "jellyfin.livetv.favourites": "Избранное",
   "jellyfin.livetv.hold_to_add": "Удерживайте OK, чтобы добавить в избранное",
-  "jellyfin.livetv.hold_to_remove": "Удерживайте OK, чтобы убрать из избранного"
+  "jellyfin.livetv.hold_to_remove": "Удерживайте OK, чтобы убрать из избранного",
+  "jellyfin.favourites.title": "Избранное",
+  "jellyfin.favourites.loading": "Загрузка избранного…",
+  "jellyfin.favourites.failed": "Jellyfin не удалось загрузить избранное.",
+  "jellyfin.favourites.empty": "В избранном пока пусто",
+  "jellyfin.favourites.empty_detail": "Здесь появятся фильмы, сериалы, серии и люди, которых вы добавили в избранное.",
+  "jellyfin.favourites.add": "В избранное",
+  "jellyfin.favourites.remove": "Убрать из избранного"
 }

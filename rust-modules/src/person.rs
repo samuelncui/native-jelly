@@ -264,6 +264,9 @@ pub(crate) struct Person {
     /// an empty vector. [`Person::profiled`]'s twin, and the gate the Filmography entry row is
     /// drawn on: an entry naming no count is an entry that cannot promise a list.
     pub(crate) credited: bool,
+    /// Whether plex.tv knows this person's id at all ([`asks_discover`]): false for a Jellyfin
+    /// server's person, whose profile and credits are settled as none when it opens.
+    asks_discover: bool,
     /// Exact registry identity this source vector was built from. Background roster refresh can
     /// add/remove/re-point while a page remains open, without going through `install_pms::reset`.
     roster_gen: u32,
@@ -786,6 +789,7 @@ fn open(
     }
     state.supersede(adapter);
     let srcs = sources(sid, key, name);
+    let asks_discover = asks_discover(sid);
     state.current = Some(Person {
         sid,
         key: key.to_string(),
@@ -800,10 +804,12 @@ fn open(
         shelves: Default::default(),
         srcs,
         landed: false,
-        profiled: false,
-        profile_tried: false,
+        // Nothing to ask is an answer: no profile and no filmography, settled now.
+        profiled: !asks_discover,
+        profile_tried: !asks_discover,
         credits: Vec::new(),
-        credited: false,
+        credited: !asks_discover,
+        asks_discover,
         roster_gen: crate::catalog::server_roster_gen(),
     });
     // A page with NO source at all has already answered — see `resettle`'s fold. Deriving it
@@ -814,6 +820,14 @@ fn open(
             seed_dev_profile(p);
         }
     }
+}
+
+/// Whether a person opened from `sid` has a plex.tv profile and filmography to ask for
+/// ([`F_PROFILE`], [`F_CREDITS`]). A Jellyfin server's person is a Jellyfin item, whose id
+/// `discover.provider.plex.tv` does not know: asking would fail and be retried for as long as the
+/// page is open, and the page would hold its Filmography entry open waiting for the answer.
+fn asks_discover(sid: ServerId) -> bool {
+    !crate::catalog::client_for(sid).is_some_and(|c| c.jf().is_some())
 }
 
 /// `/tmp/nativejelly-personbio[=<text>]` — **stand in for the plex.tv biography record**, so the
@@ -979,8 +993,8 @@ impl PersonState {
                     self.session_identity = identity;
                     self.supersede(adapter);
                     if let Some(person) = &mut self.current {
-                        person.profiled = false;
-                        person.credited = false;
+                        person.profiled = !person.asks_discover;
+                        person.credited = !person.asks_discover;
                         session_changed = true;
                     }
                 }
@@ -2040,6 +2054,13 @@ mod tests {
         fn pump(&mut self) -> bool { self.state.pump(&self.adapter) }
         fn sync_roster(&mut self) -> bool { sync_roster(&mut self.state, &self.adapter) }
         fn loading(&self) -> bool { self.state.view().loading() }
+        /// Park EVERY fetch, so a take's RELEASE of a single-flight flag is observable rather than
+        /// immediately masked by the next fetch claiming it — and, more importantly, so the host
+        /// suite spawns NO worker: one would reach for a PMS client that isn't installed and for a
+        /// plex.tv these tests must never touch, and a stray background thread also perturbs the
+        /// process-wide fd count `stream.rs`'s tests assert on. Call it before every
+        /// `owner.pump()`. A session change supersedes the page and clears this backoff, so a test
+        /// that changes the session leaves nothing unanswered before it pumps.
         fn hold_off(&mut self) { self.state.retry_cd = [RETRY_FRAMES; NFETCH]; }
         fn supersede(&mut self) { self.state.supersede(&self.adapter); }
     }
@@ -2076,6 +2097,55 @@ mod tests {
             assert!(requests.is_empty());
             assert_eq!(failure, None);
         }
+    }
+
+    /// A person opened from a Jellyfin server asks plex.tv Discover for nothing: neither its
+    /// profile nor its filmography is addressed, both are settled as none so the header waits on
+    /// no profile and the page on no credits, and a session change re-arms neither. A person
+    /// opened from a Plex server asks for both, as before.
+    #[test]
+    fn a_jellyfin_person_never_asks_plex_tv_discover() {
+        let _g = nj_base::testlock::serial();
+        let _session = crate::catalog::session::TempSession::new("person-jellyfin-discover");
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+        let saved = crate::catalog::session::peek();
+        crate::catalog::session::install_transient_for_test(true);
+        let mut owner = Owner::default();
+        owner.reset();
+        let jf = crate::catalog::register_for_test("person-jf", "127.0.0.1", 1, "jf", "cid");
+        crate::jf::seat::register(crate::catalog::client_for(jf).unwrap().origin());
+        let settled = |p: &Person| {
+            assert_eq!(address(F_PROFILE, p), None, "no Discover profile request");
+            assert_eq!(address(F_CREDITS, p), None, "no Discover credits request");
+            assert!(p.credited && !facts_pending(p), "nothing to wait on");
+            assert_eq!(filmography_total(p), 0);
+        };
+        owner.open(jf, "77", "0123456789abcdef0123456789abcdef", "Ada", "");
+        settled(owner.current().unwrap());
+        // The page's only source answers before the session changes, so the pump after it has
+        // nothing to fetch: a session change clears the backoff `hold_off` sets, and a pump with
+        // anything left to ask would start a real worker that outlives this test.
+        owner.land(at(jf, K_MEDIA), owner.gen(), media(Vec::new(), Vec::new()));
+        owner.hold_off();
+        owner.pump();
+        let p = owner.current().unwrap();
+        assert!((0..NFETCH).all(|i| address(i, p).is_none()), "nothing left for a pump to fetch");
+        crate::catalog::session::save(&saved);
+        assert!(owner.pump(), "the session change reaches the open person");
+        settled(owner.current().unwrap());
+        owner.close();
+        // Registered only now, so it was never a source of the Jellyfin page above.
+        let plex = crate::catalog::register_for_test("person-plex", "127.0.0.1", 2, "plex", "cid");
+        owner.open(plex, "161", "5d77682aeb5d26001f1de4b0", "Plex person", "");
+        let p = owner.current().unwrap();
+        let guid = Some(vec!["5d77682aeb5d26001f1de4b0".to_string()]);
+        assert_eq!(address(F_PROFILE, p), guid, "Plex as before");
+        assert_eq!(address(F_CREDITS, p), guid, "Plex as before");
+        assert!(!p.credited && facts_pending(p));
+        owner.close();
+        crate::jf::seat::reset_for_test();
+        crate::catalog::reset_servers_for_test();
     }
 
     #[test]
@@ -2536,11 +2606,6 @@ mod tests {
 
     // ---- the fetch machine -------------------------------------------------------------------
 
-    /// Park EVERY fetch, so a take's RELEASE of a single-flight flag is observable rather than
-    /// immediately masked by the next fetch claiming it — and, more importantly, so the host suite
-    /// spawns NO worker: one would reach for a PMS client that isn't installed and for a plex.tv
-    /// these tests must never touch, and a stray background thread also perturbs the process-wide
-    /// fd count `stream.rs`'s tests assert on. Call it before every `owner.pump()`.
     fn profile(bio: &str, born: &str, died: &str) -> crate::catalog::discover::PersonProfile {
         crate::catalog::discover::PersonProfile {
             summary: bio.to_string(),

@@ -616,7 +616,7 @@ impl LiveTvScreen {
         let Some(row) = self.rows.get(channel) else { return };
         let (at, on, id) = (row.at, !row.channel.favourite, row.channel.item.id.clone());
         self.set_mark(at, on);
-        fx.push(Fx::App(AppFx::LiveFavourite { sid: self.sid, channel: id, on, reply: self.marks.0.clone() }));
+        fx.push(Fx::App(AppFx::Favourite { sid: self.sid, id, on, reply: self.marks.0.clone() }));
         fx.invalidate(Provenance::Input);
     }
 
@@ -1632,7 +1632,7 @@ mod tests {
         let mut present = nj_machine::present::Present::new();
         f(&mut Effects::new(&mut out, nj_machine::machine::MachineId::Session, &mut present));
         out.into_iter().filter_map(|e| match e.fx {
-            Fx::App(AppFx::LiveFavourite { channel, on, .. }) => Some((channel, on)),
+            Fx::App(AppFx::Favourite { id, on, .. }) => Some((id, on)),
             _ => None,
         }).collect()
     }

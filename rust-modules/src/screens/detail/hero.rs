@@ -43,7 +43,10 @@ pub(crate) const ELEM_TRAILER: u32 = 5;
 pub(crate) const ELEM_VERSION: u32 = 6;
 pub(crate) const ELEM_TRACKS: u32 = 7;
 pub(crate) const ELEM_PLAYLIST: u32 = 8;
-const MAX_CONTROLS: usize = 8;
+pub(crate) const ELEM_FAVOURITE: u32 = 9;
+/// Every control the row can hold at once: Play, Restart, Playlist, Trailer, Version, Tracks, Alt,
+/// the watched toggle and Favourite.
+pub(crate) const MAX_CONTROLS: usize = 9;
 
 /// The hero's one focus group. Local to this screen — nothing outside `screens::detail` ever names
 /// it — so, like `screens::profiles`'s `ROSTER_GROUP`/`FOOTER_GROUP`, any small integer would do;
@@ -113,6 +116,9 @@ pub(crate) enum HeroCtl {
     MarkWatched,
     /// the − face of that same toggle — worn once the item IS watched
     MarkUnwatched,
+    /// the ☆ disc that marks the item a Jellyfin favourite, or ★ that unmarks it — present once the
+    /// item's mark has been read ([`HeroSet::favourite`]). A plain disc: it unfurls no verb.
+    Favourite,
 }
 
 impl HeroCtl {
@@ -128,6 +134,7 @@ impl HeroCtl {
             HeroCtl::Alt => ELEM_ALT,
             HeroCtl::MarkWatched => ELEM_MARK_WATCHED,
             HeroCtl::MarkUnwatched => ELEM_MARK_UNWATCHED,
+            HeroCtl::Favourite => ELEM_FAVOURITE,
         }
     }
     /// The inverse of [`elem`](Self::elem) — `None` for any `u32` outside the identities
@@ -144,6 +151,7 @@ impl HeroCtl {
             ELEM_ALT => Some(HeroCtl::Alt),
             ELEM_MARK_WATCHED => Some(HeroCtl::MarkWatched),
             ELEM_MARK_UNWATCHED => Some(HeroCtl::MarkUnwatched),
+            ELEM_FAVOURITE => Some(HeroCtl::Favourite),
             _ => None,
         }
     }
@@ -164,6 +172,8 @@ pub(crate) struct HeroSet {
     pub(crate) playlist: bool,
     pub(crate) alt: bool,
     pub(crate) mark: PosterMark,
+    /// the Favourite disc, after the watched toggle: a Jellyfin item whose mark has been read
+    pub(crate) favourite: bool,
 }
 
 /// The row's controls, in drawn order, for a given set. A fixed array plus a live count avoids per-frame allocation.
@@ -200,6 +210,10 @@ pub(crate) fn hero_ctls(set: HeroSet) -> ([HeroCtl; MAX_CONTROLS], usize) {
         HeroCtl::MarkWatched
     };
     n += 1;
+    if set.favourite {
+        v[n] = HeroCtl::Favourite;
+        n += 1;
+    }
     (v, n)
 }
 
@@ -430,6 +444,7 @@ pub(crate) fn hero_btn_rect_at(set: HeroSet, i: usize, y: f32, cw: HeroWidths) -
             HeroCtl::Restart => cw.disc[0],
             HeroCtl::Trailer => cw.disc[1],
             HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => cw.disc[2],
+            HeroCtl::Favourite => CD,
         };
         if k >= i {
             break;
@@ -516,6 +531,17 @@ pub(crate) fn hero_widths(
     }
     widths.disc = disc_caps(set, widths, unfurl, labels);
     widths
+}
+
+/// Whether `set`'s row has room for the Favourite disc at its end: with every disc closed and
+/// the playlist pill compacted if it must be, the disc still ends at or before [`FACTS_R`]. A
+/// row with Version, Audio & Subtitles and Also available can be too long for it, and then goes
+/// without, rather than running into the People column.
+pub(crate) fn favourite_fits(measure: &dyn Measure, set: HeroSet, named_show: bool) -> bool {
+    let set = HeroSet { favourite: true, ..set };
+    let widths = hero_widths(measure, set, set.restart, [0.0; 3], named_show);
+    let last = hero_btn_rect_at(set, hero_ctls(set).1 - 1, 0.0, widths);
+    last.x + last.w <= FACTS_R + 0.01
 }
 
 pub(crate) fn hero_credit(d: &Detail) -> Option<(&'static str, Vec<&str>)> {
@@ -880,6 +906,10 @@ mod tests {
     }
 
     fn set_full(restart: bool, alt: bool, mark: PosterMark, trailer: bool) -> HeroSet {
+        set_fav(restart, alt, mark, trailer, false)
+    }
+
+    fn set_fav(restart: bool, alt: bool, mark: PosterMark, trailer: bool, favourite: bool) -> HeroSet {
         HeroSet {
             restart,
             trailer,
@@ -888,6 +918,7 @@ mod tests {
             playlist: false,
             alt,
             mark,
+            favourite,
         }
     }
 
@@ -1304,6 +1335,7 @@ mod tests {
             playlist: false,
             alt: false,
             mark: PosterMark::Watched,
+            favourite: false,
         };
         let (controls, n) = hero_ctls(set);
         assert_eq!(
@@ -1322,6 +1354,7 @@ mod tests {
             playlist: false,
             alt: false,
             mark: PosterMark::None,
+            favourite: false,
         };
         let with = HeroSet {
             alt: true,
@@ -1347,6 +1380,7 @@ mod tests {
                         playlist: false,
                         alt,
                         mark: PosterMark::InProgress,
+                        favourite: false,
                     };
                     let (controls, n) = hero_ctls(set);
                     assert!(controls[..n].iter().all(|ctl| matches!(
@@ -1473,6 +1507,7 @@ mod tests {
             playlist: false,
             alt: false,
             mark: PosterMark::None,
+            favourite: false,
         };
         let wide = HeroSet {
             restart: true,
@@ -1482,6 +1517,7 @@ mod tests {
             playlist: false,
             alt: true,
             mark: PosterMark::None,
+            favourite: false,
         };
         assert_eq!(ctl_at(compact, 1), Some(HeroCtl::MarkWatched));
         assert_eq!(ctl_at(wide, 1), Some(HeroCtl::Restart));
@@ -1498,6 +1534,7 @@ mod tests {
             playlist: false,
             alt: true,
             mark: PosterMark::None,
+            favourite: true,
         };
         let widths = HeroWidths {
             pill: 210.0,
@@ -1531,7 +1568,8 @@ mod tests {
                         PosterMark::InProgress,
                         PosterMark::Watched,
                     ] {
-                        let set = set_full(restart, alt, mark, trailer);
+                        for favourite in [false, true] {
+                        let set = set_fav(restart, alt, mark, trailer, favourite);
                         let (_, n) = hero_ctls(set);
                         for labels in [
                             [10.0, 12.0, 12.0],
@@ -1569,6 +1607,7 @@ mod tests {
                 }
             }
         }
+        }
         assert!(opened, "the sweep must exercise a real open capsule");
     }
 
@@ -1583,6 +1622,7 @@ mod tests {
             playlist: false,
             alt: true,
             mark: PosterMark::Watched,
+            favourite: true,
         };
         let caps = hero_widths(&measure, wide, wide.restart, [1.0, 1.0, 1.0], true).disc;
         let (_, n) = hero_ctls(wide);
@@ -1601,7 +1641,7 @@ mod tests {
         );
         assert!(
             last.x + last.w <= FACTS_R + 0.01,
-            "the 5-control row collapses rather than crossing People"
+            "the 6-control row collapses rather than crossing People"
         );
 
         let roomy = HeroSet {
@@ -1612,6 +1652,7 @@ mod tests {
             playlist: false,
             alt: false,
             mark: PosterMark::Watched,
+            favourite: false,
         };
         let caps = hero_widths(&measure, roomy, roomy.restart, [1.0, 1.0, 1.0], false).disc;
         assert!(caps[1] > CD, "Trailer unfurls when the row has room");
@@ -1652,6 +1693,7 @@ mod tests {
             playlist: false,
             alt: true,
             mark: PosterMark::Watched,
+            favourite: false,
         };
         assert_eq!(hero_widths(&HugeMeasure, set, set.restart, [1.0, 1.0, 1.0], true).disc, [CD; 3]);
     }
@@ -1694,6 +1736,7 @@ mod tests {
             playlist: false,
             alt: true,
             mark: PosterMark::InProgress,
+            favourite: true,
         };
         let (_, n) = hero_ctls(set);
         let last = hero_btn_rect_at(
@@ -1710,6 +1753,58 @@ mod tests {
             },
         );
         assert!(last.x + last.w < FACTS_R);
+    }
+
+    /// The Favourite disc is offered only where it has room ([`favourite_fits`]), so it never
+    /// pushes a row across the People column: swept over every set the row can take — each
+    /// optional control on or off, every watch state, every disc open — with the real labels.
+    /// A few sets with Version, Audio & Subtitles AND Also available cross it without the disc
+    /// already; the sweep holds the disc to not making any row worse.
+    #[test]
+    fn the_favourite_disc_never_pushes_a_row_across_the_people_column() {
+        let measure = crate::ui::fixture::FixtureMeasure;
+        let (mut offered, mut withheld) = (0, 0);
+        for bits in 0..(1u32 << 6) {
+            for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
+                let on = |b: u32| bits & (1 << b) != 0;
+                let base = HeroSet { restart: on(0), trailer: on(1), version: on(2), tracks: on(3), playlist: on(4),
+                    alt: on(5), mark, favourite: false };
+                for named_show in [false, true] {
+                    let end = |set: HeroSet, unfurl: [f32; 3]| {
+                        let widths = hero_widths(&measure, set, set.restart, unfurl, named_show);
+                        let last = hero_btn_rect_at(set, hero_ctls(set).1 - 1, 0.0, widths);
+                        last.x + last.w
+                    };
+                    let set = HeroSet { favourite: favourite_fits(&measure, base, named_show), ..base };
+                    if set.favourite { offered += 1 } else { withheld += 1 }
+                    for unfurl in [[0.0; 3], [1.0; 3]] {
+                        if end(base, unfurl) <= FACTS_R + 0.01 || set.favourite {
+                            assert!(end(set, unfurl) <= FACTS_R + 0.01, "set={set:?} ends at {}", end(set, unfurl));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(offered > withheld && withheld > 0, "offered {offered}, withheld {withheld}");
+        let movie = HeroSet { restart: true, playlist: true, tracks: true, mark: PosterMark::InProgress,
+            ..Default::default() };
+        assert!(favourite_fits(&measure, movie, false), "an ordinary Jellyfin movie gets the disc");
+    }
+
+    /// The Favourite disc is the row's last control, a plain disc with an identity of its own.
+    #[test]
+    fn the_favourite_disc_follows_the_watched_toggle() {
+        let set = set_fav(true, false, PosterMark::Watched, false, true);
+        let (controls, n) = hero_ctls(set);
+        assert_eq!(&controls[..n], &[HeroCtl::Play, HeroCtl::Restart, HeroCtl::MarkUnwatched, HeroCtl::Favourite]);
+        assert_eq!(HeroCtl::of_elem(ELEM_FAVOURITE), Some(HeroCtl::Favourite));
+        assert_eq!(HeroCtl::Favourite.elem(), ELEM_FAVOURITE);
+        assert_eq!(disc_verb(HeroCtl::Favourite, false), None, "no verb to unfurl");
+        assert_eq!(watch_index(set), Some(2));
+        assert_eq!(index_of(set_fav(true, false, PosterMark::Watched, false, false), HeroCtl::Favourite), None);
+        let full = HeroSet { restart: true, trailer: true, version: true, tracks: true, playlist: true, alt: true,
+            mark: PosterMark::None, favourite: true };
+        assert_eq!(hero_ctls(full).1, MAX_CONTROLS, "the fullest row fills the array");
     }
 
     #[test]

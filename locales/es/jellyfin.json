@@ -106,5 +106,12 @@
   "jellyfin.livetv.no_channel": "Ningún canal {number}",
   "jellyfin.livetv.favourites": "Favoritos",
   "jellyfin.livetv.hold_to_add": "Mantén OK para añadir a Favoritos",
-  "jellyfin.livetv.hold_to_remove": "Mantén OK para quitar de Favoritos"
+  "jellyfin.livetv.hold_to_remove": "Mantén OK para quitar de Favoritos",
+  "jellyfin.favourites.title": "Favoritos",
+  "jellyfin.favourites.loading": "Cargando favoritos…",
+  "jellyfin.favourites.failed": "Jellyfin no pudo cargar tus favoritos.",
+  "jellyfin.favourites.empty": "Aún no hay favoritos",
+  "jellyfin.favourites.empty_detail": "Aquí aparecerán las películas, series, episodios y personas que añadas a favoritos.",
+  "jellyfin.favourites.add": "Añadir a favoritos",
+  "jellyfin.favourites.remove": "Quitar de favoritos"
 }
