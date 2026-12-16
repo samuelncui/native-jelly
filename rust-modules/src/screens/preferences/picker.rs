@@ -18,6 +18,8 @@
 //! write is in flight, so the receipt always lands on a page that can publish it to its parent.
 use super::*;
 use crate::ui::decision_prompt::{DecisionPrompt, PromptStep};
+use crate::ui::form::Binding;
+use crate::ui::lazy::RowSource;
 use crate::ui::screen::{At, Dir, Focusable, GroupSpec, Placed, Step};
 use super::super::family::ALERT_GROUP;
 use super::super::registry::ALERT;
@@ -59,6 +61,64 @@ pub(crate) struct PickerPage {
     awaiting: Option<Value>,
 }
 
+/// An audio or subtitle language picker's rows after "No preference", built on demand: the
+/// server's cultures run to a few hundred, and only the rows on screen are built
+/// ([`crate::ui::lazy`]). A stored code the server no longer lists keeps its own row, last.
+struct CultureRows {
+    cultures: std::sync::Arc<Vec<crate::jf::preferences::Culture>>,
+    extra: Option<String>,
+    current: Value,
+    busy: bool,
+}
+impl CultureRows {
+    fn value(&self, i: usize) -> Value {
+        Value::Language(match self.cultures.get(i) {
+            Some(culture) => culture.code.clone(),
+            None => self.extra.clone().unwrap_or_default(),
+        })
+    }
+}
+impl RowSource for CultureRows {
+    fn len(&self) -> usize {
+        self.cultures.len() + usize::from(self.extra.is_some())
+    }
+    fn row(&self, i: usize) -> Row {
+        let (label, code) = match self.cultures.get(i) {
+            Some(culture) => (culture.name.as_str(), culture.code.as_str()),
+            None => (self.extra.as_deref().unwrap_or_default(), self.extra.as_deref().unwrap_or_default()),
+        };
+        let row = Row::new(label).checked(self.value(i) == self.current).dim(self.busy);
+        // a language's name is the server's text, not the app's
+        if code.is_empty() { row } else { row.server_label() }
+    }
+}
+
+/// The language picker's rows as [`option_form`] would declare them from [`field_options`] — "No
+/// preference", the server's cultures, a stored code it no longer lists — with the cultures built
+/// on demand, and the checked option's position.
+fn language_form(prefs: Option<&AudioPreferences>, current: &Value, busy: bool, retry: bool) -> (Form<OptionId, PickAction, SettingsPage>, u32) {
+    let none = Value::Language(String::new());
+    let cultures = prefs.map(|p| p.cultures.clone()).unwrap_or_default();
+    let listed = |code: &str| code.is_empty() || cultures.iter().any(|c| c.code == code);
+    let extra = match current {
+        Value::Language(code) if !listed(code) => Some(code.clone()),
+        _ => None,
+    };
+    let rows = CultureRows { cultures, extra, current: current.clone(), busy };
+    let bindings = (0..rows.len())
+        .map(|i| {
+            let value = rows.value(i);
+            Binding { id: OptionId::Choice(value.clone()), key: RowKey(i as u32 + 1), kind: RowKind::Choice, action: PickAction::Pick(value), disabled: false }
+        })
+        .collect();
+    let checked = if *current == none { 0 } else { (0..rows.len()).find(|&i| rows.value(i) == *current).map_or(u32::MAX, |i| i as u32 + 1) };
+    let choices = FormSection::new("")
+        .item_keyed(OptionId::Choice(none.clone()), RowKey(0), RowKind::Choice, PickAction::Pick(none.clone()),
+            Row::new(nj_platform::i18n::msg::settings_audio_no_preference()).checked(*current == none).dim(busy))
+        .rows(rows, bindings);
+    (Form::new().section(choices).section(retry_section(retry)), checked)
+}
+
 /// The picker's rows as a [`Form`], from plain inputs: one `Choice` per option (checked when it is
 /// `current`), then — only after a failed account write — the Retry button in its own section.
 fn option_form(options: Vec<(String, Value)>, current: &Value, busy: bool, retry: bool) -> Form<OptionId, PickAction, SettingsPage> {
@@ -69,9 +129,13 @@ fn option_form(options: Vec<(String, Value)>, current: &Value, busy: bool, retry
         if matches!(&value, Value::Language(code) if !code.is_empty()) { row = row.server_label(); }
         choices = choices.item_keyed(OptionId::Choice(value.clone()), RowKey(i as u32), RowKind::Choice, PickAction::Pick(value), row);
     }
-    let retry = FormSection::new("").visible(retry).item_keyed(OptionId::Retry, RowKey(RETRY_KEY), RowKind::Button, PickAction::Retry,
-        Row::new(nj_platform::i18n::msg::settings_audio_retry()).detail(nj_platform::i18n::msg::settings_audio_retry_detail()));
-    Form::new().section(choices).section(retry)
+    Form::new().section(choices).section(retry_section(retry))
+}
+
+/// The Retry button, in its own section, shown only after a failed account write.
+fn retry_section(retry: bool) -> FormSection<OptionId, PickAction, SettingsPage> {
+    FormSection::new("").visible(retry).item_keyed(OptionId::Retry, RowKey(RETRY_KEY), RowKind::Button, PickAction::Retry,
+        Row::new(nj_platform::i18n::msg::settings_audio_retry()).detail(nj_platform::i18n::msg::settings_audio_retry_detail()))
 }
 
 impl PickerPage {
@@ -98,13 +162,6 @@ impl PickerPage {
             _ => true,
         }
     }
-    /// Position of the checked option right now. Size and Position publish their live value the
-    /// moment a pick is made (before the write lands), so this can move without a receipt.
-    fn checked_position(&self) -> u32 {
-        let current = self.current();
-        field_options(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs())
-            .iter().position(|(_, v)| *v == current).map_or(u32::MAX, |i| i as u32)
-    }
     fn view(&self) -> TableScreen<'_> {
         TableScreen::new(Header::new(RouteLayout::screen(), Some(self.state.field.kind().title()),
             self.state.field.title(), &self.copy), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
@@ -128,18 +185,38 @@ impl PickerPage {
     fn rebuild(&mut self, seat_current: bool) {
         self.state.quality = crate::route::quality();
         self.state.direct_play = crate::route::direct_play_mode();
+        self.form.forget();
+        self.sync(seat_current);
+    }
+    /// Rebuild the list if the checked value moved since it was built (always after
+    /// [`Self::rebuild`]'s `forget`); `true` when it did. The version is the checked value alone:
+    /// Size and Position publish their live value the moment a pick is made, before the write
+    /// lands, and everything else the rows are built from changes on an event that rebuilds.
+    fn sync(&mut self, seat_current: bool) -> bool {
+        let current = self.current();
+        if self.form.sync(current.clone(), || ()).is_none() {
+            return false;
+        }
         self.copy = copy_text(Subject::Picker(self.state.field), &self.state.io.status, self.state.direct_play).into_owned();
         self.state.confirming = self.alert.is_open(); self.state.affirmative = self.alert.choice();
         self.state.alert_scroll = self.alert.scroll_target_bits();
-        let current = self.current();
-        let options = field_options(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs());
-        self.state.checked = options.iter().position(|(_, v)| *v == current).map_or(u32::MAX, |i| i as u32);
+        let busy = self.state.io.busy;
+        let show_retry = self.account() && !busy && !self.state.io.status.is_empty();
+        let (form, checked) = match self.state.field {
+            PickerKind::AudioLanguage | PickerKind::SubtitleLanguage => language_form(self.txn.prefs(), &current, busy, show_retry),
+            field => {
+                let options = field_options(field, self.state.quality, self.state.direct_play, self.txn.prefs());
+                let checked = options.iter().position(|(_, v)| *v == current).map_or(u32::MAX, |i| i as u32);
+                (option_form(options, &current, busy, show_retry), checked)
+            }
+        };
+        self.state.checked = checked;
         let keep = if seat_current { OptionId::Choice(current.clone()) } else {
             self.form.selected_id().cloned().unwrap_or_else(|| OptionId::Choice(current.clone())) };
-        let show_retry = self.account() && !self.state.io.busy && !self.state.io.status.is_empty();
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
-        self.form.set(option_form(options, &current, self.state.io.busy, show_retry), Some(&keep));
+        self.form.set(form, Some(&keep));
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
+        true
     }
     fn pop(&self, fx: &mut Effects<'_, InnerHost>) {
         fx.push(Fx::Nav(nj_machine::machine::NavOp::Pop));
@@ -259,12 +336,12 @@ impl Machine<InnerHost> for PickerPage {
                         fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session));
                     }
                     // an optimistic Size/Position pick published its value: move the checkmark now
-                    Landed::Nothing if !started && self.checked_position() != self.state.checked => {
-                        self.rebuild(false);
-                        fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session));
+                    Landed::Nothing if !started => {
+                        if self.sync(false) {
+                            fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session));
+                        }
                     }
-                    Landed::Nothing if started => { self.rebuild(true); fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session)); }
-                    Landed::Nothing => {}
+                    Landed::Nothing => { self.rebuild(true); fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session)); }
                 }
                 self.form.table.update(t.dt(), RouteLayout::screen().sectioned_table().h);
                 Handled::Yes

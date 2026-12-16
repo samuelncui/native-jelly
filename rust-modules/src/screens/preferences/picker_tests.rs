@@ -289,3 +289,78 @@ fn the_local_subtitle_pickers_never_touch_the_jellyfin_preferences() {
         assert_eq!(field.kind().title(), nj_platform::i18n::msg::settings_playback_title(), "{field:?}: the crumb names the page it opened from");
     }
 }
+
+/// **The language picker's on-demand rows are the rows the eager form declared**: the same labels,
+/// checks, dims, text origins, ids, keys and actions, in the same order — with the server's list,
+/// with a stored code it no longer lists, and with "No preference" checked.
+#[test]
+fn the_language_rows_built_on_demand_are_the_declared_rows() {
+    let _serial = nj_base::testlock::serial();
+    let cultures = std::sync::Arc::new(vec![
+        crate::jf::preferences::Culture { code: "eng".into(), name: "English".into() },
+        crate::jf::preferences::Culture { code: "fre".into(), name: "French".into() },
+        crate::jf::preferences::Culture { code: "rus".into(), name: "Russian".into() },
+    ]);
+    for (stored, busy) in [(Some("fre"), false), (Some("xyz"), true), (None, false)] {
+        let prefs = AudioPreferences { audio_language: stored.map(String::from), cultures: cultures.clone(), ..Default::default() };
+        let current = resolve_value(PickerKind::AudioLanguage, Quality::P480, DirectPlayMode::Auto, Some(&prefs));
+        let options = field_options(PickerKind::AudioLanguage, Quality::P480, DirectPlayMode::Auto, Some(&prefs));
+        let checked = options.iter().position(|(_, v)| *v == current).map_or(u32::MAX, |i| i as u32);
+        let mut eager = FormTable::<OptionId, PickAction, SettingsPage>::new(BAND);
+        eager.set(option_form(options, &current, busy, true), None);
+        let (form, lazy_checked) = language_form(Some(&prefs), &current, busy, true);
+        let mut lazy = FormTable::<OptionId, PickAction, SettingsPage>::new(BAND);
+        lazy.set(form, None);
+        assert_eq!(lazy_checked, checked, "{stored:?}: the checked position");
+        assert_eq!(lazy.table.n_rows(), eager.table.n_rows(), "{stored:?}");
+        for i in 0..eager.table.n_rows() {
+            let (a, b) = (lazy.table.rows_at(i), eager.table.rows_at(i));
+            assert_eq!((&a.label, a.label_origin, a.checked, a.dim, &a.detail), (&b.label, b.label_origin, b.checked, b.dim, &b.detail), "{stored:?}: row {i}");
+            let (a, b) = (lazy.binding_at(i as usize), eager.binding_at(i as usize));
+            let action = |b: &crate::ui::form::Binding<OptionId, PickAction, SettingsPage>| match &b.action {
+                PickAction::Pick(v) => Some(v.clone()),
+                PickAction::Retry => None,
+            };
+            assert_eq!(a.map(|b| (&b.id, b.key, &b.kind, action(b))), b.map(|b| (&b.id, b.key, &b.kind, action(b))), "{stored:?}: binding {i}");
+        }
+    }
+}
+
+/// **An idle language picker builds nothing on a Tick**: the checked value is all a Tick compares;
+/// the option list is built once, until that value moves, and the cursor stays on its key.
+#[test]
+fn an_idle_language_picker_builds_its_options_only_when_the_checked_value_moves() {
+    let _serial = nj_base::testlock::serial();
+    let _session = crate::catalog::session::TempSession::new("picker-idle-ticks");
+    let cultures = std::sync::Arc::new(
+        (0..400).map(|i| crate::jf::preferences::Culture { code: format!("l{i:03}"), name: format!("Language {i:03}") }).collect::<Vec<_>>(),
+    );
+    let account = Account::new("picker-idle-ticks", 22, AudioPreferences { audio_language: Some("l007".into()), cultures, ..Default::default() });
+    let mut page = audio_picker(&account, PickerKind::AudioLanguage);
+    let built = page.form.builds();
+    let cursor = key_of(&page, &Value::Language("l250".into()));
+    form_focus(&mut page.form, cursor);
+    for _ in 0..100 {
+        drive(&mut page, tick(), cursor);
+    }
+    assert_eq!(page.form.builds(), built, "a hundred idle Ticks build no option list");
+    assert_eq!(page.form.selected_key(), Some(RowKey(cursor)));
+    assert!(page.form.table.sections[0].tail.is_some(), "the cultures are built on demand");
+
+    // the size picker's live value moves under it: one rebuild, the cursor kept on its key
+    let (size, position) = (crate::route::subtitle_size(), crate::route::subtitle_position());
+    crate::route::restore_subtitle_size(crate::route::SubtitleSize::Medium);
+    let mut page = PickerPage::new(EntryId(0), PickerKind::SubtitleSize);
+    let built = page.form.builds();
+    let cursor = page.state.selected;
+    drive(&mut page, tick(), cursor);
+    assert_eq!(page.form.builds(), built);
+    crate::route::restore_subtitle_size(crate::route::SubtitleSize::Large);
+    drive(&mut page, tick(), cursor);
+    assert_eq!(page.form.builds(), built + 1, "the published value rebuilds once");
+    drive(&mut page, tick(), cursor);
+    assert_eq!(page.form.builds(), built + 1, "and then settles");
+    assert_eq!(page.form.selected_key(), Some(RowKey(cursor)), "the cursor stays on its row's key");
+    crate::route::restore_subtitle_size(size);
+    crate::route::restore_subtitle_position(position);
+}

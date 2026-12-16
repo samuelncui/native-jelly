@@ -539,7 +539,7 @@ fn rapid_filter_activations_invert_the_pending_desired_value() {
         },
     );
     let cx = fixture.cx(None);
-    menu.refresh(&cx);
+    menu.redraft(&cx);
     let elem = menu
         .form
         .index_of(&"unwatched".to_string())
@@ -558,7 +558,7 @@ fn rapid_filter_activations_invert_the_pending_desired_value() {
                 &mut present,
             ),
         );
-        menu.refresh(&cx);
+        menu.redraft(&cx);
     }
     let desired: Vec<_> = output
         .iter()
@@ -602,4 +602,82 @@ fn rapid_filter_activations_invert_the_pending_desired_value() {
         commits.is_empty(),
         "returning to committed filter must not requery"
     );
+}
+
+/// **A settled Genre menu drafts nothing on a Tick** (not even its stamp), its genre rows are built
+/// on demand, and the genre list is asked for on every Tick — a fetch the store could not start is
+/// asked again on the next one. A landing that replaces the genre list re-drafts once (a new list
+/// compares by identity, so the same contents in a new list still re-draft: intended), and the
+/// focused row keeps its RowKey.
+#[test]
+fn a_settled_genre_menu_drafts_nothing_until_its_inputs_change() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    let stores = crate::stores::Stores::default();
+    stores.browse.borrow_mut().seed_two_source_table_for_test();
+    stores.capture_browse(&mut fixture.directory);
+    stores.browse_run(BrowseCmd::SetCur(0));
+    let sorts = vec![crate::stores::browse::SortEntry {
+        desc_key: String::new(),
+        key: "titleSort".into(),
+        title: "Title".into(),
+        default_desc: false,
+    }];
+    let genres = |n: usize| {
+        (0..n)
+            .map(|i| crate::stores::browse::GenreEntry { id: format!("g{i}"), title: format!("Genre {i:03}") })
+            .collect::<Vec<_>>()
+    };
+    let land = |fixture: &mut Fixture, list: Vec<crate::stores::browse::GenreEntry>| {
+        stores.browse.borrow_mut().seed_query_choices_for_test(sorts.clone(), list);
+        fixture.listing = stores.capture_browse(&mut fixture.directory).listing;
+    };
+    land(&mut fixture, genres(300));
+    let id = fixture.listing.view().id().unwrap();
+    let entry = EntryId(99);
+    let mut menu = LibraryMenu::new(
+        entry,
+        LibraryMenuArg {
+            host: InstanceId(19),
+            kind: LibraryMenuKind::Genre,
+            target: SectionAddress { epoch: id.epoch, sid: id.sid, section: id.section },
+            anchor: [0; 4],
+        },
+    );
+    let mut present = nj_machine::present::Present::new();
+    let mut tick = |menu: &mut LibraryMenu, fixture: &Fixture, focus: Option<u32>| -> usize {
+        let mut output = Vec::new();
+        let cx = fixture.cx(focus.map(|elem| FocusKey { entry, elem }));
+        menu.step(
+            &ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }),
+            &cx,
+            &mut Effects::new(&mut output, MachineId::Instance(InstanceId(99)), &mut present),
+        );
+        output
+            .iter()
+            .filter(|e| matches!(&e.fx, Fx::App(AppFx::Store(_, crate::stores::StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::Genres, .. })))))
+            .count()
+    };
+    assert_eq!(tick(&mut menu, &fixture, None), 1, "the opened Genre page asks for its list");
+    assert_eq!(menu.form.builds(), 1);
+    assert_eq!(menu.form.table.n_rows(), 301, "All genres and 300 genres");
+    assert!(menu.form.table.sections[0].tail.is_some(), "the genres are built on demand");
+    let focused = menu.form.index_of(&"genre:g150".to_string()).and_then(|i| menu.form.key_at(i)).unwrap().0;
+    for _ in 0..100 {
+        assert_eq!(tick(&mut menu, &fixture, Some(focused)), 1, "every Tick asks again: a refused fetch is retried");
+    }
+    assert_eq!(menu.form.builds(), 1, "a hundred settled Ticks draft nothing");
+
+    land(&mut fixture, genres(300));
+    tick(&mut menu, &fixture, Some(focused));
+    assert_eq!(menu.form.builds(), 2, "the same contents in a new list re-draft once");
+    tick(&mut menu, &fixture, Some(focused));
+    assert_eq!(menu.form.builds(), 2, "and then it settles");
+    assert_eq!(menu.form.selected_id().map(String::as_str), Some("genre:g150"), "the focused row survived");
+    assert_eq!(menu.form.selected_key(), Some(RowKey(focused)), "under the same RowKey");
+
+    land(&mut fixture, genres(301));
+    tick(&mut menu, &fixture, Some(focused));
+    assert_eq!(menu.form.builds(), 3, "a changed list re-drafts");
+    assert_eq!(menu.form.selected_key(), Some(RowKey(focused)), "the focused row keeps its key");
 }

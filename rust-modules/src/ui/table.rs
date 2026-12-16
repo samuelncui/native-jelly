@@ -8,6 +8,7 @@
 //! same widget serves the in-player track menu and the Settings, Privacy and Legal surfaces.
 #![allow(dead_code)]
 use crate::ui::fit;
+use crate::ui::lazy::{is_plain, RowSource};
 use crate::ui::label::{HAlign, Label, VAlign};
 use crate::ui::theme;
 use crate::ui::{Painter, Rect, Spring};
@@ -259,6 +260,10 @@ pub struct Section {
     /// unpinned, so nothing may read as off.
     pub dim: bool,
     pub rows: Vec<Row>,
+    /// Rows built on demand, after [`Self::rows`]: a list of thousands (a server's tags or
+    /// languages) is laid out from its count (each is a plain row) and built only where it is drawn
+    /// ([`crate::ui::lazy`]).
+    pub tail: Option<std::rc::Rc<dyn RowSource>>,
 }
 impl Section {
     pub fn new(header: impl Into<String>) -> Self {
@@ -270,7 +275,20 @@ impl Section {
             accessory_app_prefix: String::new(),
             dim: false,
             rows: Vec::new(),
+            tail: None,
         }
+    }
+    /// Take the rows after [`Self::rows`] from `source`, built on demand ([`Self::tail`]).
+    pub fn tail(mut self, source: impl RowSource + 'static) -> Self {
+        self.tail = Some(std::rc::Rc::new(source));
+        self
+    }
+    /// How many rows the section holds: the built ones and its tail's.
+    pub fn len(&self) -> usize {
+        self.rows.len() + self.tail.as_ref().map_or(0, |t| t.len())
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
     pub fn accessory(mut self, a: impl Into<String>) -> Self {
         self.accessory = a.into();
@@ -303,10 +321,29 @@ impl Section {
     }
 }
 
+/// Every row of `section` in order: the built rows, then its tail's, built afresh (not cached) —
+/// what must read every row's text (the panel width, once per layout; the fit report).
+fn for_rows(section: &Section, mut f: impl FnMut(&Row)) {
+    section.rows.iter().for_each(&mut f);
+    if let Some(tail) = &section.tail {
+        for i in 0..tail.len() {
+            f(&tail.row(i));
+        }
+    }
+}
+
 /// One row by GLOBAL index across `sections` — [`TableView::row_mut`]'s lookup for a list that has
 /// not been handed to a [`TableView`] yet (`track_menu`'s style-lock pass edits its sections first).
 pub(crate) fn row_mut_in(sections: &mut [Section], gi: usize) -> Option<&mut Row> {
-    sections.iter_mut().flat_map(|s| s.rows.iter_mut()).nth(gi)
+    // a tail row is built on demand and cannot be edited in place
+    let mut first = 0;
+    for s in sections {
+        if gi < first + s.len() {
+            return s.rows.get_mut(gi - first);
+        }
+        first += s.len();
+    }
+    None
 }
 
 /// A [`Row::separator`]'s row height. The hairline sits on its centre line, so this IS the gap
@@ -554,6 +591,9 @@ pub struct TableView {
     /// The layout walk, done once per layout ([`Layout`]); a cache of a pure function of the
     /// fields above, so it is in neither the motion canon nor any comparison.
     layout: std::cell::RefCell<Option<Layout>>,
+    /// Tail rows built for the window, by global index; dropped with the layout and pruned to the
+    /// window as the draw moves. A cache, like the layout.
+    built: std::cell::RefCell<Vec<(u32, std::rc::Rc<Row>)>>,
     /// [`Self::measured_width`] for the layout and size class it was measured under: the width hugs
     /// every row's text, so a panel that sizes itself each frame measures it once. A table meets
     /// one measure for its whole life (the live font, or the recording that replays it), so the
@@ -600,8 +640,8 @@ struct LayoutKey {
 struct Layout {
     key: LayoutKey,
     events: Vec<WalkEvent>,
-    /// Per global row: its section, its index in that section, and its event.
-    rows: Vec<(u32, u32, u32)>,
+    /// Per global row: where it is and what the layout needs of it.
+    rows: Vec<RowAt>,
     /// Global indices of the [`Row::note`] rows, the only ones whose height needs a measure.
     notes: Vec<u32>,
     content_h: f32,
@@ -609,6 +649,34 @@ struct Layout {
     /// [`TableView::row_top`] has always answered for those indices — the table's selection is
     /// `-1` while focus is outside the list, and the pill and scroll targets read it.
     last_marks: [Option<f32>; 3],
+}
+
+/// A row's place in the layout: its section, its index there (past the built rows: its tail
+/// index), its walk event, its height and whether it is a separator — everything a query needs
+/// without building a tail row.
+#[derive(Clone, Copy, Debug)]
+struct RowAt {
+    si: u32,
+    ri: u32,
+    ev: u32,
+    h: f32,
+    sep: bool,
+}
+
+/// A row as [`TableView::rows_at`] hands it out: borrowed from the built rows, or a tail row built
+/// on demand and kept while it stays in the window.
+pub(crate) enum RowRef<'a> {
+    Built(&'a Row),
+    Tail(std::rc::Rc<Row>),
+}
+impl std::ops::Deref for RowRef<'_> {
+    type Target = Row;
+    fn deref(&self) -> &Row {
+        match self {
+            RowRef::Built(row) => row,
+            RowRef::Tail(row) => row,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -630,7 +698,7 @@ impl TableView {
     /// The owner records its row data separately. These fields determine layout, the selected
     /// face and subsequent motion; no text/texture cache or renderer pointer is traversed.
     pub(crate) fn write_motion(&self, c: &mut nj_machine::machine::Canon) {
-        let Self { sections: _, sel, list_focused, compact, tall, header_ink, hl_top, hl_bot, scroll, title: _, min_panel_w: _, rev: _, layout: _, width: _ } = self;
+        let Self { sections: _, sel, list_focused, compact, tall, header_ink, hl_top, hl_bot, scroll, title: _, min_panel_w: _, rev: _, layout: _, built: _, width: _ } = self;
         c.u32(*sel as u32).bool(*list_focused).bool(*compact).bool(*tall);
         for component in header_ink { c.f32(*component); }
         for spring in [hl_top, hl_bot, scroll] { c.f32(spring.pos).f32(spring.vel); }
@@ -667,6 +735,7 @@ impl TableView {
             title: None,
             rev: 0,
             layout: std::cell::RefCell::new(None),
+            built: std::cell::RefCell::new(Vec::new()),
             width: std::cell::Cell::new(None),
         }
     }
@@ -717,14 +786,12 @@ impl TableView {
     /// share (spec §7.1). `None` for a header index, a separator, or an index out of range.
     pub fn row_frame(&self, frame: Rect, i: i32) -> Option<Rect> {
         let layout = self.layout();
-        let &(si, ri, ev) = layout.rows.get(usize::try_from(i).ok()?)?;
-        let row = &self.sections[si as usize].rows[ri as usize];
-        (!row.sep).then(|| self.row_band(frame, layout.events[ev as usize].y, row))
+        let at = *layout.rows.get(usize::try_from(i).ok()?)?;
+        (!at.sep).then(|| self.row_band(frame, layout.events[at.ev as usize].y, at.h))
     }
 
-    fn row_band(&self, frame: Rect, cy: f32, row: &Row) -> Rect {
-        Rect::new(frame.x + SIDE, frame.y + TOP_PAD + cy - self.scroll.pos,
-            frame.w - 2.0 * SIDE, row.height_in(self.tall_row_h()))
+    fn row_band(&self, frame: Rect, cy: f32, h: f32) -> Rect {
+        Rect::new(frame.x + SIDE, frame.y + TOP_PAD + cy - self.scroll.pos, frame.w - 2.0 * SIDE, h)
     }
 
     /// Register pointer targets for a long list in a single layout walk.
@@ -739,10 +806,9 @@ impl TableView {
         let layout = self.layout();
         for e in &layout.events[window] {
             let Ok(gi) = usize::try_from(e.gi) else { continue };
-            let (si, ri, _) = layout.rows[gi];
-            let row = &self.sections[si as usize].rows[ri as usize];
-            if row.sep { continue; }
-            let rect = self.row_band(frame, e.y, row);
+            let at = layout.rows[gi];
+            if at.sep { continue; }
+            let rect = self.row_band(frame, e.y, at.h);
             if rect.y + rect.h > frame.y && rect.y < frame.y + frame.h { each(gi, rect); }
         }
     }
@@ -755,11 +821,11 @@ impl TableView {
             return None;
         }
         if delta == 0 {
-            return (!self.rows_at(i).sep).then_some(i);
+            return (!self.is_sep(i)).then_some(i);
         }
         let mut j = i + delta;
         while j >= 0 && j < n {
-            if !self.rows_at(j).sep {
+            if !self.is_sep(j) {
                 return Some(j);
             }
             j += delta;
@@ -777,24 +843,22 @@ impl TableView {
         }
         let top0 = frame.y + TOP_PAD;
         let scroll = self.scroll.pos;
-        let tall = self.tall_row_h();
         let layout = self.layout();
         // Rows whose top is at or above the pointer, in screen space exactly as the draw computes
         // it; of those, the LAST whose band reaches the pointer wins (two rows share a boundary).
         // Bands only end lower going down, so the scan back stops at the first band that ends
         // above the pointer.
-        let above = layout.rows.partition_point(|&(_, _, ev)| top0 + layout.events[ev as usize].y - scroll <= my);
+        let above = layout.rows.partition_point(|at| top0 + layout.events[at.ev as usize].y - scroll <= my);
         let mut seen = 0;
         let mut hit = None;
         for gi in (0..above).rev() {
             seen += 1;
-            let (si, ri, ev) = layout.rows[gi];
-            let row = &self.sections[si as usize].rows[ri as usize];
-            let sy = top0 + layout.events[ev as usize].y - scroll;
-            if my > sy + row.height_in(tall) {
+            let at = layout.rows[gi];
+            let sy = top0 + layout.events[at.ev as usize].y - scroll;
+            if my > sy + at.h {
                 break;
             }
-            if !row.sep && my >= sy {
+            if !at.sep && my >= sy {
                 hit = Some(gi as i32); // headers and grouping hairlines are not click targets
                 break;
             }
@@ -905,7 +969,7 @@ impl TableView {
     /// and then the one action on offer is the one asked for); `0` for an empty table.
     pub fn opening_row(&self) -> i32 {
         let n = self.n_rows();
-        let selectable = || (0..n).filter(|&i| !self.rows_at(i).sep);
+        let selectable = || (0..n).filter(|&i| !self.is_sep(i));
         selectable()
             .find(|&i| !self.rows_at(i).destructive)
             .or_else(|| selectable().next())
@@ -913,7 +977,7 @@ impl TableView {
     }
 
     pub fn n_rows(&self) -> i32 {
-        self.sections.iter().map(|s| s.rows.len()).sum::<usize>() as i32
+        self.sections.iter().map(Section::len).sum::<usize>() as i32
     }
 
     /// The LAST **selectable** row's global index, or `None` for a table with none.
@@ -924,7 +988,7 @@ impl TableView {
     /// ([`crate::ui::route_screen`]'s rule 2) is graded against this, so the band stays reachable
     /// whatever the list ends with.
     pub fn last_row(&self) -> Option<i32> {
-        (0..self.n_rows()).rev().find(|&i| !self.rows_at(i).sep)
+        (0..self.n_rows()).rev().find(|&i| !self.is_sep(i))
     }
 
     /// Is the selection on the last selectable row? — rule 2's own predicate.
@@ -990,7 +1054,10 @@ impl TableView {
                 };
                 width = width.max(2.0 * CONTENT_X + band);
             }
-            for row in section.rows.iter().filter(|row| !row.sep) {
+            for_rows(section, |row| {
+                if row.sep {
+                    return;
+                }
                 let (label, value) = self.row_runs(row, measure);
                 let detail = measure.width_str(&row.detail, theme::size::CAPTION, false);
                 let primary = (label / h).max(detail / h);
@@ -1000,7 +1067,7 @@ impl TableView {
                 };
                 let fixed = self.trailing_width(row, measure) - Self::value_slot(row, measure);
                 width = width.max(2.0 * CONTENT_X + CHECK_W + GAP + fixed + text);
-            }
+            });
         }
         width.ceil()
     }
@@ -1082,7 +1149,17 @@ impl TableView {
                     out.push(FitIssue { role: FitRole::Note, origin: row.label_origin, text: widest.1.to_string(), natural: widest.0, budget });
                 }
             }
-            for row in section.rows.iter().filter(|r| !r.sep) {
+            if let Some(tail) = &section.tail {
+                // the fit report reads every row a table can build, so a source's rows are checked
+                // to be the plain rows the layout assumes here too
+                for i in 0..tail.len() {
+                    assert!(is_plain(&tail.row(i)), "a RowSource's row({i}) must be a plain row");
+                }
+            }
+            for_rows(section, |row| {
+                if row.sep {
+                    return;
+                }
                 let label_budget = self.row_columns(row, frame_w, measure).label_w * headroom;
                 let lw = measure.width_str(&row.label, size, bold);
                 if lw > label_budget {
@@ -1099,7 +1176,7 @@ impl TableView {
                         out.push(FitIssue { role: FitRole::Value, origin: row.readout_origin(), text: value.to_string(), natural: value_nat, budget: value_w });
                     }
                 }
-            }
+            });
         }
         out
     }
@@ -1308,12 +1385,12 @@ impl TableView {
             return 0;
         }
         let i = i.clamp(0, n - 1);
-        if !self.rows_at(i).sep {
+        if !self.is_sep(i) {
             return i;
         }
         (i + 1..n)
-            .find(|&j| !self.rows_at(j).sep)
-            .or_else(|| (0..i).rev().find(|&j| !self.rows_at(j).sep))
+            .find(|&j| !self.is_sep(j))
+            .or_else(|| (0..i).rev().find(|&j| !self.is_sep(j)))
             .unwrap_or(i)
     }
 
@@ -1330,7 +1407,7 @@ impl TableView {
         let mut cur = self.settle_sel(self.sel);
         for _ in 0..delta.abs() {
             let mut j = cur + step;
-            while j >= 0 && j < n && self.rows_at(j).sep {
+            while j >= 0 && j < n && self.is_sep(j) {
                 j += step;
             }
             if j < 0 || j >= n {
@@ -1353,6 +1430,7 @@ impl TableView {
         if self.layout.borrow().as_ref().is_none_or(|l| l.key != key) {
             let layout = self.walk_layout(key);
             *self.layout.borrow_mut() = Some(layout);
+            self.built.borrow_mut().clear();
         }
         std::cell::Ref::map(self.layout.borrow(), |l| l.as_ref().expect("layout was just built"))
     }
@@ -1376,13 +1454,13 @@ impl TableView {
                         first = (si, gi);
                     }
                     let ri = (gi - first.1) as usize;
-                    let row = &self.sections[si].rows[ri];
-                    rows.push((si as u32, ri as u32, events.len() as u32));
-                    if row.is_note() {
+                    let (h, sep, note) = self.shape(si, ri, tall);
+                    rows.push(RowAt { si: si as u32, ri: ri as u32, ev: events.len() as u32, h, sep });
+                    if note {
                         notes.push(gi as u32);
                     }
                     last_row_y = Some(y);
-                    y + row.height_in(tall)
+                    y + h
                 }
             };
             if gi < 0 {
@@ -1393,7 +1471,7 @@ impl TableView {
         // the LAST ROW's bottom, not the last walk event's: a trailing header or divider event (an
         // empty section) is not content; an empty table answers the plain row height
         let content_h = match (last_row_y, rows.last()) {
-            (Some(y), Some(&(si, ri, _))) => y + self.sections[si as usize].rows[ri as usize].height_in(tall),
+            (Some(y), Some(at)) => y + at.h,
             _ => ROW_H,
         };
         Layout { key, events, rows, notes, content_h, last_marks }
@@ -1411,11 +1489,30 @@ impl TableView {
         start..end
     }
 
+    /// Row `ri` of section `si`: its height, whether it is a separator, whether it is a note — from
+    /// the built row, or, for a tail row, without building it (a tail row is a plain row).
+    fn shape(&self, si: usize, ri: usize, tall: f32) -> (f32, bool, bool) {
+        let sec = &self.sections[si];
+        if let Some(row) = sec.rows.get(ri) {
+            return (row.height_in(tall), row.sep, row.is_note());
+        }
+        debug_assert!(sec.tail.is_some(), "a row past the built rows is a tail row");
+        // a tail row is a plain row
+        (ROW_H, false, false)
+    }
+
     /// [`Self::walk_uncached`]'s events, read from the layout, for the ones [`Self::window`] keeps.
     fn walk_window(&self, frame: Rect, mut f: impl FnMut(f32, i32, usize)) {
         let window = self.window(frame);
         let events: Vec<WalkEvent> = self.layout().events[window].to_vec();
         visit(events.len());
+        let rows = events.iter().filter(|e| e.gi >= 0).map(|e| e.gi as u32);
+        if let (Some(lo), Some(hi)) = (rows.clone().min(), rows.max()) {
+            // keep the tail rows built for this window and as many again on either side, so a
+            // scroll back is not a rebuild; drop the rest
+            let margin = hi - lo + 1;
+            self.built.borrow_mut().retain(|(gi, _)| gi + margin >= lo && *gi <= hi + margin);
+        }
         for e in events {
             f(e.y, e.gi, e.si as usize);
         }
@@ -1435,7 +1532,7 @@ impl TableView {
         for (si, sec) in self.sections.iter().enumerate() {
             // an EMPTY section (a `Form` whose items all fell through) has nothing to divide from
             // the one above: no hairline, no gap, and it must not lengthen the content
-            if si > 0 && !sec.rows.is_empty() {
+            if si > 0 && !sec.is_empty() {
                 y += DIV_H;
                 f(y, WALK_DIVIDER, si);
             }
@@ -1443,9 +1540,9 @@ impl TableView {
                 f(y, -1, si);
                 y += HDR_H;
             }
-            for row in &sec.rows {
+            for ri in 0..sec.len() {
                 f(y, gi, si);
-                y += row.height_in(self.tall_row_h());
+                y += self.shape(si, ri, self.tall_row_h()).0;
                 gi += 1;
             }
         }
@@ -1462,7 +1559,7 @@ impl TableView {
         usize::try_from(target)
             .ok()
             .and_then(|i| layout.rows.get(i))
-            .map_or(0.0, |&(_, _, ev)| layout.events[ev as usize].y)
+            .map_or(0.0, |at| layout.events[at.ev as usize].y)
     }
     /// Row `target`'s height ([`ROW_H`] for an index that names no row).
     fn row_height(&self, target: i32) -> f32 {
@@ -1470,7 +1567,7 @@ impl TableView {
         usize::try_from(target)
             .ok()
             .and_then(|i| layout.rows.get(i))
-            .map_or(ROW_H, |&(si, ri, _)| self.sections[si as usize].rows[ri as usize].height_in(self.tall_row_h()))
+            .map_or(ROW_H, |at| at.h)
     }
     fn content_h(&self) -> f32 {
         self.layout().content_h
@@ -1670,7 +1767,8 @@ impl TableView {
                 }
                 return;
             }
-            let row = self.rows_at(gi);
+            let row_ref = self.rows_at(gi);
+            let row: &Row = &row_ref;
             let h = row.height_in(self.tall_row_h());
             if sy + h < vis_top || sy > vis_bot {
                 return; // fully scrolled out; a partial edge row is drawn and scissor-clipped to `frame`
@@ -1910,7 +2008,7 @@ impl TableView {
         usize::try_from(gi)
             .ok()
             .and_then(|i| layout.rows.get(i))
-            .map_or(0, |&(si, _, _)| si as usize)
+            .map_or(0, |at| at.si as usize)
     }
 
     /// **One row, for an in-place edit** — a read-out that changes while the list does not (the
@@ -1921,18 +2019,35 @@ impl TableView {
         usize::try_from(gi).ok().and_then(|gi| row_mut_in(&mut self.sections, gi))
     }
 
-    fn rows_at(&self, gi: i32) -> &Row {
-        let at = usize::try_from(gi).ok().and_then(|i| self.layout().rows.get(i).copied());
-        if let Some((si, ri, _)) = at {
-            return &self.sections[si as usize].rows[ri as usize];
-        }
-        // unreachable for a valid gi (draw early-returns when there are no rows)
-        self.sections
-            .iter()
-            .flat_map(|s| s.rows.iter())
-            .next()
-            .unwrap()
+    /// Is row `gi` a separator (read from the layout, without building a tail row)?
+    fn is_sep(&self, gi: i32) -> bool {
+        usize::try_from(gi).ok().and_then(|i| self.layout().rows.get(i).map(|at| at.sep)).unwrap_or(false)
     }
+
+    /// Row `gi`: borrowed when built, built on demand (and kept while in the window) when it is a
+    /// tail row. Callers that only need its height or whether it is a separator read the layout.
+    pub(crate) fn rows_at(&self, gi: i32) -> RowRef<'_> {
+        let at = usize::try_from(gi).ok().and_then(|i| self.layout().rows.get(i).copied());
+        let Some(at) = at else {
+            // unreachable for a valid gi (draw early-returns when there are no rows)
+            return RowRef::Built(self.sections.iter().flat_map(|s| s.rows.iter()).next().expect("a table with rows"));
+        };
+        let sec = &self.sections[at.si as usize];
+        if let Some(row) = sec.rows.get(at.ri as usize) {
+            return RowRef::Built(row);
+        }
+        let gi = gi as u32;
+        if let Some((_, row)) = self.built.borrow().iter().find(|(g, _)| *g == gi) {
+            return RowRef::Tail(row.clone());
+        }
+        let tail = sec.tail.as_ref().expect("a row past the built rows is a tail row");
+        let ti = at.ri as usize - sec.rows.len();
+        let row = std::rc::Rc::new(tail.row(ti));
+        debug_assert!(is_plain(&row), "a RowSource's row({ti}) must be a plain row");
+        self.built.borrow_mut().push((gi, row.clone()));
+        RowRef::Tail(row)
+    }
+
 }
 
 /// The ink of a row's trailing read-out ([`Row::readout`]): one step behind the row's label, so it

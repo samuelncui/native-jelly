@@ -50,6 +50,7 @@ pub mod hero_logo; // the ONE clearLogo sizing rule + its fallback-to-title band
 pub mod landing_hero; // shared landing hero geometry and scrim curve, also read by route/legibility checks
 pub mod icons;
 pub mod form; // declared, ordered rows with stable keys: Form / FormTable (docs/settings-form.md)
+pub mod lazy; // table rows built on demand from a RowSource: the list window, versions, Identity
 #[cfg(test)]
 mod form_tests;
 #[cfg(test)]

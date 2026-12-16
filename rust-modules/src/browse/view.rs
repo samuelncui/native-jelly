@@ -211,6 +211,15 @@ impl<'a> ListingView<'a> {
     pub(crate) fn genres(self) -> &'a [GenreEntry] {
         self.0.data.as_ref().map_or(&[], |s| s.genres.as_slice())
     }
+    /// [`Self::sorts`]' shared list itself: a landing replaces it, so a consumer that rebuilds on
+    /// change compares this `Arc` by identity instead of comparing every entry.
+    pub(crate) fn sorts_shared(self) -> Option<Arc<Vec<SortEntry>>> {
+        self.0.data.as_ref().map(|s| s.sorts.clone())
+    }
+    /// [`Self::genres`]' shared list itself; see [`Self::sorts_shared`].
+    pub(crate) fn genres_shared(self) -> Option<Arc<Vec<GenreEntry>>> {
+        self.0.data.as_ref().map(|s| s.genres.clone())
+    }
     pub(crate) fn letters(self) -> &'a [(String, i64)] {
         self.0.data.as_ref().map_or(&[], |s| s.letters.as_slice())
     }
@@ -493,7 +502,6 @@ impl<'a> DirectoryView<'a> {
     pub(crate) fn section_count(self) -> usize { self.sections().len() }
     #[allow(dead_code)]
     pub(crate) fn source_list_gen(self) -> u32 { self.0.stamp.map_or(0, |stamp| stamp.1) }
-    #[allow(dead_code)]
     pub(crate) fn sections_gen(self) -> u32 { self.0.sections_gen }
     #[allow(dead_code)]
     pub(crate) fn tabs_gen(self) -> u32 { self.0.tabs_gen }
