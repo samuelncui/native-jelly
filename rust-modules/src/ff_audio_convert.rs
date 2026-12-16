@@ -26,35 +26,36 @@
 use super::*;
 
 
-/// The next converter this process opens decodes to PCM for the audio bypass instead of encoding
-/// AC-3 (`player::bypass`, multichannel PCM through the app's own LG audiosink): set by the engine
-/// before the demuxer opens the track, for one playback.
-pub(crate) static PCM_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The PCM the converter opened in that mode gives: rate (Hz) and channels, 0 before one opened.
+/// What the converter does for one playback, decided by the engine for the track
+/// (`route::audio_output::audio_plan`) and handed to the demux thread with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConvertPlan {
+    /// Convert the track although its codec is not one converted by default: DTS, which the TV or a
+    /// receiver would otherwise take, decoded by FFmpeg's dca for a DTS row's PCM and encoder routes.
+    pub(crate) force: bool,
+    /// Decode to PCM for the audio bypass (`player::bypass`, multichannel PCM through the app's own
+    /// LG audiosink) instead of encoding AC-3.
+    pub(crate) bypass_pcm: bool,
+    /// Decode to PCM for the TV's own PCM input instead (`route::audio_output::tv_pcm`), interleaved
+    /// at `bits`.
+    pub(crate) tv_pcm: bool,
+    /// The width of that PCM: 16, 24 (packed) or 32 bits, which the Load declares as `S16LE`,
+    /// `S24LE` or `S32LE` ([`tv_pcm_bits`]).
+    pub(crate) bits: u32,
+    /// The rate PCM goes out at (`route::audio_output::gst_lpcm`, `tv_pcm`): the converter
+    /// resamples to it when it is not the source's. 0 keeps the source's.
+    pub(crate) rate: u32,
+    /// The channels PCM goes out with: fewer than the track's layout fills means a downmix
+    /// (stereo, or 7.1 into 5.1). 0 keeps the layout's.
+    pub(crate) channels: u32,
+    /// Encode E-AC-3 rather than AC-3 (Convert to E-AC-3).
+    pub(crate) eac3: bool,
+}
+
+/// The PCM the converter opened for the bypass ([`ConvertPlan::bypass_pcm`]) gives: rate (Hz) and
+/// channels, 0 before one opened.
 pub(crate) static PCM_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub(crate) static PCM_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// The rate that PCM goes out at (`route::audio_output::gst_lpcm`): the converter resamples to it when it is
-/// not the source's. 0 keeps the source's. Set by the engine with [`PCM_OUT`].
-pub(crate) static PCM_TARGET_RATE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// The channels that PCM goes out with (`route::audio_output::gst_lpcm`): fewer than the track's layout fills
-/// means a downmix (stereo, or 7.1 into 5.1). 0 keeps the layout's. Set with [`PCM_TARGET_RATE`].
-pub(crate) static PCM_TARGET_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-/// The demuxer converts the track although its codec is not one it converts by default: DTS, which
-/// the TV or a receiver would otherwise take, decoded by FFmpeg's dca for a DTS row's PCM and
-/// encoder routes. Set by the engine for one playback.
-pub(crate) static FORCE_CONVERT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The next converter this process opens encodes E-AC-3 rather than AC-3 (Convert to E-AC-3). Set
-/// by the engine for one playback.
-pub(crate) static EAC3_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The next converter this process opens decodes to PCM for the TV's own PCM input instead
-/// (`route::audio_output::tv_pcm`), interleaved at [`TV_PCM_BITS`], at [`PCM_TARGET_RATE`] with
-/// [`PCM_TARGET_CHANNELS`]: set by the engine for one playback, as [`PCM_OUT`] is.
-pub(crate) static TV_PCM_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The width of that PCM: 16, 24 (packed) or 32 bits, which the Load declares as `S16LE`, `S24LE`
-/// or `S32LE` ([`tv_pcm_bits`]).
-pub(crate) static TV_PCM_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16);
-
 /// The width PCM handed to the TV keeps for a source codec: 16 bits for 8- and 16-bit PCM, 24 for
 /// 24-bit, 32 for 32-bit and floating point; 24 for a coded track (TrueHD, DTS, FLAC, ALAC), which
 /// carries up to 24 bits.
@@ -559,8 +560,8 @@ pub(super) fn ac3_bitrate(channels: usize) -> i64 {
 
 /// Should the demuxer convert the selected track? `declared` is the codec the route carries, which
 /// the Load declared as AC-3 (`player::engine::load_audio_codec`).
-pub(super) fn wants_conversion(declared: &str) -> bool {
-    if FORCE_CONVERT.load(std::sync::atomic::Ordering::Acquire) {
+pub(super) fn wants_conversion(declared: &str, plan: &ConvertPlan) -> bool {
+    if plan.force {
         return true;
     }
     let id = nj_platform::devcaps::audio_codec_id(declared);
@@ -599,17 +600,17 @@ pub(super) struct Converter {
     bad_packets: u32,
     /// "TRUEHD 8ch -> AC3 5.1 640k", for the log.
     pub desc: String,
-    /// Decode to PCM for the audio bypass ([`PCM_OUT`]): no AC-3 encoder.
+    /// Decode to PCM for the audio bypass ([`ConvertPlan::bypass_pcm`]): no AC-3 encoder.
     pcm: bool,
     /// The resampler, when the output runs at another rate than the source's: PCM's
-    /// [`PCM_TARGET_RATE`], AC-3's rate fitted to the encoder's (`route::audio_output::ac3_rate`).
+    /// [`ConvertPlan::rate`], AC-3's rate fitted to the encoder's (`route::audio_output::ac3_rate`).
     resampler: Option<Resampler>,
     /// The output rate, and the output-rate samples the resampler has made (`fifo` holds the
     /// source-rate ones it takes them from, a chunk of `chunk` samples at a time).
     out_rate: i32,
     resampled: Fifo,
     chunk: usize,
-    /// PCM for the TV's own input ([`TV_PCM_OUT`]): its width, whether to dither 16 bits (the
+    /// PCM for the TV's own input ([`ConvertPlan::tv_pcm`]): its width, whether to dither 16 bits (the
     /// samples were resampled or mixed), and the dither's generator state.
     tv: bool,
     bits: u32,
@@ -623,27 +624,27 @@ pub(super) struct Converter {
 unsafe impl Send for Converter {}
 
 impl Converter {
-    /// Open a converter for the stream `cp` describes, or say why not.
-    pub(super) unsafe fn open(cp: *const AVCodecParameters) -> Result<Converter, String> {
+    /// Open a converter for the stream `cp` describes, as `plan` says, or say why not.
+    pub(super) unsafe fn open(cp: *const AVCodecParameters, plan: &ConvertPlan) -> Result<Converter, String> {
         let name = std::ffi::CStr::from_ptr(avcodec_get_name((*cp).codec_id)).to_string_lossy().into_owned();
         let rate = (*cp).sample_rate;
-        let tv = TV_PCM_OUT.load(std::sync::atomic::Ordering::Acquire);
+        let tv = plan.tv_pcm;
         // PCM out (the bypass's or the TV's): no encoder, the route's rate and channels.
-        let pcm = tv || PCM_OUT.load(std::sync::atomic::Ordering::Acquire);
+        let pcm = tv || plan.bypass_pcm;
         if rate <= 0 {
             return Err(format!("{name} states no sample rate"));
         }
         // The output rate: PCM's from the route, AC-3's the source's fitted to the encoder's.
         let out_rate = if pcm {
-            match PCM_TARGET_RATE.load(std::sync::atomic::Ordering::Acquire) as i32 {
+            match plan.rate as i32 {
                 0 => rate,
                 target => target,
             }
         } else {
-            encoder_rate(EAC3_OUT.load(std::sync::atomic::Ordering::Acquire), rate as u32) as i32
+            encoder_rate(plan.eac3, rate as u32) as i32
         };
         let layout = &(*cp).ch_layout;
-        let target_channels = PCM_TARGET_CHANNELS.load(std::sync::atomic::Ordering::Acquire) as usize;
+        let target_channels = plan.channels as usize;
         let planned = if pcm {
             let natural = plan_pcm(layout.order, layout.nb_channels, layout.u_mask)
                 .or_else(|| plan_pad(layout.order, layout.nb_channels, layout.u_mask));
@@ -677,7 +678,7 @@ impl Converter {
             out_rate,
             chunk: (rate * PCM_CHUNK_MS / 1000).max(1) as usize,
             tv,
-            bits: TV_PCM_BITS.load(std::sync::atomic::Ordering::Acquire),
+            bits: plan.bits,
             dither: false,
             seed: 0x2545_f491,
             out_codec: "PCM",
@@ -727,7 +728,7 @@ impl Converter {
             );
             return Ok(c);
         }
-        let eac3 = EAC3_OUT.load(std::sync::atomic::Ordering::Acquire);
+        let eac3 = plan.eac3;
         let (enc_name, label): (&[u8], &str) = if eac3 { (b"eac3\0", "E-AC-3") } else { (b"ac3\0", "AC-3") };
         let ac3 = avcodec_find_encoder_by_name(enc_name.as_ptr() as *const c_char);
         if ac3.is_null() {

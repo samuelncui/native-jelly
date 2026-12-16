@@ -1092,7 +1092,7 @@ fn with_opus_info(p: &str, channels: i64) -> Option<String> {
 /// the sink envelope.
 /// `audio` empty declares no audio (`needAudio:false`): the audio bypass plays the sound itself
 /// (`player::bypass`), and the rest of the payload stays the A/V one.
-fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str, env: SinkEnvelope) -> String {
+fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str, env: SinkEnvelope, convert: &crate::ff::audio_convert::ConvertPlan) -> String {
     let declared = if audio.is_empty() { String::new() } else { format!(r#","audio":"{audio}""#) };
     let mut p = PAYLOAD_AV
         .replace(r#""video":"H264""#, &format!(r#""video":"{video}""#))
@@ -1137,7 +1137,7 @@ fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str
     }
     let p = with_dolby_hdr_info(&p, video, crate::route::stream_dv_presentation(ps));
     let iec_rate = crate::route::audio_output::system_dts_rate(iec_track_rate(ps));
-    with_iec_pcm_info(&with_immersive(&p, audio, crate::route::stream_immersive(ps)), audio, iec_rate)
+    with_iec_pcm_info(&with_immersive(&p, audio, crate::route::stream_immersive(ps)), audio, iec_rate, convert)
 }
 
 /// The `pcmInfo` of PCM handed to the TV (libpf's `setPCMinfo`, sf-pcminfo): `format` S16LE,
@@ -1224,17 +1224,13 @@ fn receiver_ready(what: &str) -> bool {
 /// (webOS 6) refuses the Load with `601 Resource Allocation Error`. `sampleRate` is in kilohertz,
 /// the unit libpf matches it in (`44.1`, a number). Spliced at the `provider` anchor like
 /// [`with_opus_info`]; any other declaration is unchanged.
-fn with_iec_pcm_info(p: &str, audio: &str, rate: u32) -> String {
+fn with_iec_pcm_info(p: &str, audio: &str, rate: u32, convert: &crate::ff::audio_convert::ConvertPlan) -> String {
     if audio != "PCM" {
         return p.to_string();
     }
-    // PCM handed to the TV: what the converter feeds, as the engine set it for this playback.
-    if crate::ff::audio_convert::TV_PCM_OUT.load(Ordering::Acquire) {
-        let info = tv_pcm_info(
-            crate::ff::audio_convert::PCM_TARGET_CHANNELS.load(Ordering::Acquire),
-            crate::ff::audio_convert::PCM_TARGET_RATE.load(Ordering::Acquire),
-            crate::ff::audio_convert::TV_PCM_BITS.load(Ordering::Acquire),
-        );
+    // PCM handed to the TV: what the converter feeds this playback (`convert`).
+    if convert.tv_pcm {
+        let info = tv_pcm_info(convert.channels, convert.rate, convert.bits);
         log(&format!("start_bufferfeed: PCM to the TV, pcmInfo {info}"));
         return p.replacen(r#""provider":"nativejelly""#, &format!(r#""provider":"nativejelly","pcmInfo":{info}"#), 1);
     }
@@ -1736,6 +1732,10 @@ fn start_bufferfeed_inner(
     let mut audio_declared: &str = "-";
     // The rate the DTS core's bursts are built for and their PCM carrier declared at, 0 for none.
     let mut dts_iec_rate = 0u32;
+    // Handed to the demux thread with the track: Settings → Advanced audio sends it to the server, and
+    // what the converter does (`ff::demux`).
+    let mut audio_to_server = false;
+    let mut convert = crate::ff::audio_convert::ConvertPlan::default();
     // ...and the video name beside it, for the same reason and to keep the codec->name mapping
     // written ONCE (`LoadVideo`): the `load:` line below would otherwise re-read the route and
     // re-derive it.
@@ -1786,20 +1786,10 @@ fn start_bufferfeed_inner(
             // Settings → Advanced audio: the route of this track's row (TrueHD, DTS, DTS-HD by the
             // track's profile, PCM / FLAC / ALAC), followed as chosen. One this TV cannot take came
             // through `devcaps::effective_caps` as the server's transcode.
-            use nj_platform::devcaps::{AudioRoute, AudioRow};
+            use nj_platform::devcaps::AudioRoute;
             let caps = crate::route::attempt_caps(ps);
             let id = nj_platform::devcaps::audio_codec_id(&codec);
-            let is_truehd = converted && id.as_ref() == "truehd";
-            let is_pcm = converted && (id.starts_with("pcm") || matches!(id.as_ref(), "flac" | "alac"));
-            let row = if is_truehd {
-                Some(AudioRow::Truehd)
-            } else if ac == "DTS" {
-                Some(if crate::route::stream_track_dts_hd(ps) { AudioRow::Dtshd } else { AudioRow::Dts })
-            } else if is_pcm {
-                Some(AudioRow::Lpcm)
-            } else {
-                None
-            };
+            let row = crate::route::audio_output::audio_row(&id, ac, converted, crate::route::stream_track_dts_hd(ps));
             // A stored route this TV cannot take (`devcaps::unmet`) sends the track to the server, as
             // the app has always done with a format it cannot play.
             let tv = crate::catalog::capabilities::tv_abilities();
@@ -1817,41 +1807,20 @@ fn start_bufferfeed_inner(
                 channels: 0,
                 rate: 0,
             }));
-            let to_server = route == Some(AudioRoute::ServerTranscode);
-            crate::ff::AUDIO_TO_SERVER.store(to_server, Ordering::Release);
-            // A DTS track decoded in the app (FFmpeg's dca, DTS-HD MA's lossless layer included) for
-            // its row's PCM and encoder routes, declared as the converter's output.
-            let dts_decode = ac == "DTS"
-                && matches!(route, Some(AudioRoute::GstLpcm | AudioRoute::TvPcm | AudioRoute::ConvertEac3 | AudioRoute::ConvertAc3));
-            crate::ff::audio_convert::FORCE_CONVERT.store(dts_decode, Ordering::Release);
-            let (ac, converted, diagnostic) = if dts_decode { ("AC3", true, 1) } else { (ac, converted, diagnostic) };
-            if dts_decode {
+            // What the route makes of the track (`route::audio_output::audio_plan`); what only the set
+            // can say (the carrier, the HBR lease, a receiver on the output) is asked below.
+            let plan = crate::route::audio_output::audio_plan(&crate::route::audio_output::AudioPlanInput {
+                codec_id: &id, codec: &codec, declared: ac, diagnostic, converted, row, pick, core_rate: iec_track_rate(ps),
+            });
+            audio_to_server = plan.to_server;
+            convert = plan.convert;
+            if plan.dts_decode {
                 log("start_bufferfeed: DTS decoded in the app");
             }
-            // Every decoded route takes any track the converter decodes (TrueHD, DTS, PCM, FLAC, ALAC).
-            let decoded = is_pcm || is_truehd || dts_decode;
-            let thd_bypass = is_truehd && route == Some(AudioRoute::GstPassthrough);
-            let thd_source = is_truehd && route == Some(AudioRoute::LiblxaHbr);
-            // PCM through the same audiosink: the converter decodes to PCM for the bypass instead of
-            // encoding.
-            let pcm_bypass = decoded && route == Some(AudioRoute::GstLpcm);
-            crate::ff::audio_convert::PCM_OUT.store(false, Ordering::Release);
-            // PCM handed to the TV: the converter gives the TV's own PCM input, which the Load
-            // declares as `PCM` with its channels, rate and width (`with_iec_pcm_info`). An unknown
-            // rate goes at 48 kHz, unknown channels as stereo, so the declaration names what is fed.
-            let tv_pcm = decoded && route == Some(AudioRoute::TvPcm);
-            crate::ff::audio_convert::TV_PCM_OUT.store(tv_pcm, Ordering::Release);
-            crate::ff::audio_convert::TV_PCM_BITS.store(crate::ff::audio_convert::tv_pcm_bits(&codec), Ordering::Release);
-            // The rate and channels PCM via GStreamer, or PCM via System, goes out with, which the
-            // converter resamples and downmixes to.
-            let pcm_out = pick.filter(|_| pcm_bypass || tv_pcm).map(|p| if tv_pcm {
-                crate::route::audio_output::Pick { rate: if p.rate == 0 { 48_000 } else { p.rate }, channels: if p.channels == 0 { 2 } else { p.channels }, ..p }
-            } else { p });
-            crate::ff::audio_convert::PCM_TARGET_RATE.store(pcm_out.map_or(0, |p| p.rate), Ordering::Release);
-            crate::ff::audio_convert::PCM_TARGET_CHANNELS.store(pcm_out.map_or(0, |p| p.channels), Ordering::Release);
-            // Convert to E-AC-3: the converter encodes E-AC-3, which the Load declares as `AC3 PLUS`.
-            let eac3 = decoded && route == Some(AudioRoute::ConvertEac3);
-            crate::ff::audio_convert::EAC3_OUT.store(eac3, Ordering::Release);
+            let (ac, converted, diagnostic) = (plan.declared, plan.converted, plan.diagnostic);
+            let (thd_bypass, thd_source, pcm_bypass) = (plan.thd_bypass, plan.thd_source, plan.pcm_bypass);
+            let thd_decoded = pcm_bypass && id.as_ref() == "truehd";
+            let (tv_pcm, eac3) = (convert.tv_pcm, convert.eac3);
             let truehd = thd_source
                 && !pcm_bypass
                 && crate::player::es_carrier::available()
@@ -1867,11 +1836,11 @@ fn start_bufferfeed_inner(
                 let to = if tv_pcm { "PCM for the TV's decoder" } else if eac3 { "E-AC-3" } else { "AC3" };
                 log(&format!("start_bufferfeed: {codec} audio is converted to {to} on the television"));
             }
-            let dts_bypass = ac == "DTS" && route == Some(AudioRoute::GstPassthrough);
+            let dts_bypass = plan.dts_bypass;
             // liblxa (and liblxa + HBR Plugin) carry DTS over the DD+ pass-through carrier;
             // Passthrough sends the core's IEC 61937 bursts as PCM. Both only to a receiver: on the
             // TV's speakers the bursts would be noise.
-            let dts_lxa = ac == "DTS" && matches!(route, Some(AudioRoute::Liblxa | AudioRoute::LiblxaHbr));
+            let dts_lxa = plan.dts_lxa;
             // The same judgement the capabilities made (`devcaps::dts_through_tv_output`), on a fresh
             // reading of the output.
             let dts_iec = ac == "DTS"
@@ -1898,15 +1867,11 @@ fn start_bufferfeed_inner(
             }
             let bypass = thd_bypass || dts_bypass || pcm_bypass;
             if pcm_bypass {
-                crate::player::bypass::arm_pcm(if is_truehd { "TrueHD (decoded)" } else if dts_decode { "DTS (decoded)" } else { "PCM" });
+                crate::player::bypass::arm_pcm(if thd_decoded { "TrueHD (decoded)" } else if plan.dts_decode { "DTS (decoded)" } else { "PCM" });
             } else if bypass {
                 // A DTS row's core goes on a 2-channel carrier at four times its rate; DTS-HD and
                 // TrueHD on the 8-channel 192 kHz one.
-                let dts_core_rate = (dts_bypass && row == Some(AudioRow::Dts)).then(|| match iec_track_rate(ps) {
-                    rate @ (32_000 | 44_100 | 48_000) => rate,
-                    _ => 48_000,
-                });
-                crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps), dts_core_rate);
+                crate::player::bypass::arm(thd_bypass, thd_bypass && crate::route::stream_track_atmos(ps), plan.dts_core_rate);
             }
             let tv_pcm = converted && tv_pcm;
             let eac3 = converted && eac3;
@@ -1928,7 +1893,7 @@ fn start_bufferfeed_inner(
             // path and is false here for every streamed HEVC playback (device-measured 2026-09-03:
             // three HEVC cells declared FHD before this read the right flag).
             sink_env = sink_envelope_now(ps, lv);
-            let av = build_av_payload(ps, lv.payload_name(), ac, sink_env);
+            let av = build_av_payload(ps, lv.payload_name(), ac, sink_env, &convert);
             stream_payload = if ac == "OPUS" {
                 let channels = crate::route::stream_achannels(ps);
                 let wide = channels > 2 && crate::player::playurl::playurl()
@@ -2066,7 +2031,7 @@ fn start_bufferfeed_inner(
             let abr = crate::route::hls_abr_control(ps);
             let auto_original = crate::route::auto_original_watch(ps);
             stream_th = nj_base::task::spawn("demux", move || {
-                crate::ff::demux(origin, path, acodec, achannels, dts_iec_rate, expected_p7, runtime_ns, abr, auto_original, aqp, aqap, hsp)
+                crate::ff::demux(origin, path, acodec, achannels, dts_iec_rate, expected_p7, runtime_ns, abr, auto_original, aqp, aqap, hsp, audio_to_server, convert)
             });
             if stream_th.is_none() {
                 // Nothing will ever fill the AU queues, so there is no session to start. `hs` is
@@ -2504,8 +2469,6 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
         crate::player::set_audio_output(None);
         crate::player::set_audio_format(None);
     }
-    // The next start says again whether its DTS is decoded in the app.
-    crate::ff::audio_convert::FORCE_CONVERT.store(false, Ordering::Release);
     // The audio bypass holds Starfish's pipeline and its own: both go before the object does.
     crate::player::bypass::stop(pa.mt());
     // A start still queued behind the previous object's `Unload` is the playback this stop ends.
@@ -4097,6 +4060,7 @@ mod native_lifecycle_host_seam_tests {
 #[cfg(test)]
 mod payload_tests {
     use super::{build_av_payload, with_dolby_hdr_info, with_immersive, SinkEnvelope, PAYLOAD_AV, PAYLOAD_H265, PAYLOAD_V};
+    use crate::ff::audio_convert::ConvertPlan;
     use crate::metadata::Dovi;
 
     fn p5() -> Dovi {
@@ -4135,9 +4099,9 @@ mod payload_tests {
             false,
             nj_platform::devcaps::dv::DvCapability::Supported,
         ));
-        assert!(build_av_payload(&ps, "H265", "AC3 PLUS", env).contains("DolbyHdrInfo"));
+        assert!(build_av_payload(&ps, "H265", "AC3 PLUS", env, &ConvertPlan::default()).contains("DolbyHdrInfo"));
         assert!(crate::route::withdraw_dv_presentation(&mut ps, "test"));
-        let payload = build_av_payload(&ps, "H265", "AC3 PLUS", env);
+        let payload = build_av_payload(&ps, "H265", "AC3 PLUS", env, &ConvertPlan::default());
         assert!(!payload.contains("DolbyHdrInfo"), "{payload}");
         assert_eq!(
             crate::route::stream_dv_decision(&ps).capability,
@@ -4158,7 +4122,7 @@ mod payload_tests {
         ));
         assert!(!crate::route::dv_withdrawable(&p5_route));
         assert!(!crate::route::withdraw_dv_presentation(&mut p5_route, "test"));
-        assert!(build_av_payload(&p5_route, "H265", "AC3 PLUS", env).contains("DolbyHdrInfo"));
+        assert!(build_av_payload(&p5_route, "H265", "AC3 PLUS", env, &ConvertPlan::default()).contains("DolbyHdrInfo"));
     }
 
     #[test]
@@ -4178,6 +4142,7 @@ mod payload_tests {
             "H265",
             "AC3 PLUS",
             SinkEnvelope { w: 3840, h: 2160, fps: 60 },
+            &ConvertPlan::default(),
         );
         assert!(payload.contains("DolbyHdrInfo"), "{payload}");
         assert!(payload.contains(r#""profileId":8"#), "{payload}");
@@ -4196,6 +4161,7 @@ mod payload_tests {
             "H265",
             "AC3 PLUS",
             SinkEnvelope { w: 3840, h: 2160, fps: 60 },
+            &ConvertPlan::default(),
         );
         assert!(!payload.contains("DolbyHdrInfo"), "{payload}");
     }
@@ -4227,6 +4193,7 @@ mod payload_tests {
             "H265",
             "AC3 PLUS",
             SinkEnvelope { w: 3840, h: 2160, fps: 60 },
+            &ConvertPlan::default(),
         );
         assert!(!payload.contains("DolbyHdrInfo"), "{payload}");
     }
@@ -4441,7 +4408,7 @@ mod payload_tests {
             &mut ps, "av1", "eac3", 23.976, p10, false,
             nj_platform::devcaps::dv::DvCapability::Supported));
         let payload = build_av_payload(&ps, "AV1", "AC3 PLUS",
-            SinkEnvelope { w: 3840, h: 2160, fps: 60 });
+            SinkEnvelope { w: 3840, h: 2160, fps: 60 }, &ConvertPlan::default());
         assert!(payload.contains(r#""video":"AV1""#), "{payload}");
         assert!(payload.contains(r#""DolbyHdrInfo":{"trackType":"single","encryptionType":"clear","profileId":10}"#), "{payload}");
     }
@@ -6398,6 +6365,7 @@ mod load_in_flight_tests {
 #[cfg(test)]
 mod sink_envelope_tests {
     use super::*;
+    use crate::ff::audio_convert::ConvertPlan;
 
     fn caps(h264: (u32, u32, u32), hevc: (u32, u32, u32)) -> nj_platform::devcaps::Caps {
         let mut c = nj_platform::devcaps::Caps::assumed();
@@ -6417,14 +6385,14 @@ mod sink_envelope_tests {
             assert_eq!(audio_payload_codec(codec), None);
         }
         let ps = crate::route::PlaybackSession::IDLE;
-        let payload = build_av_payload(&ps, "H264", "DTS", ENVELOPE_FHD60);
+        let payload = build_av_payload(&ps, "H264", "DTS", ENVELOPE_FHD60, &ConvertPlan::default());
         assert!(payload.contains(r#""audio":"DTS""#));
     }
 
     #[test]
     fn dts_passthrough_is_declared_as_lgs_stereo_48k_pcm_input() {
         let ps = crate::route::PlaybackSession::IDLE;
-        let payload = build_av_payload(&ps, "H264", "PCM", ENVELOPE_FHD60);
+        let payload = build_av_payload(&ps, "H264", "PCM", ENVELOPE_FHD60, &ConvertPlan::default());
         let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
         let contents = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
         assert_eq!(contents["codec"]["audio"], "PCM");
@@ -6432,8 +6400,19 @@ mod sink_envelope_tests {
             "format": "S16LE", "channelMode": "stereo", "layout": "interleaved", "sampleRate": 48, "bitsPerSample": 16
         }));
         for audio in ["DTS", "AC3", "AAC"] {
-            assert!(!build_av_payload(&ps, "H264", audio, ENVELOPE_FHD60).contains("pcmInfo"), "{audio}");
+            assert!(!build_av_payload(&ps, "H264", audio, ENVELOPE_FHD60, &ConvertPlan::default()).contains("pcmInfo"), "{audio}");
         }
+    }
+
+    /// PCM handed to the TV declares what the converter feeds this playback, not the DTS core's
+    /// stereo carrier.
+    #[test]
+    fn pcm_for_the_tv_is_declared_from_the_playbacks_convert_plan() {
+        let ps = crate::route::PlaybackSession::IDLE;
+        let plan = ConvertPlan { tv_pcm: true, bits: 24, rate: 44_100, channels: 6, ..ConvertPlan::default() };
+        let v: serde_json::Value = serde_json::from_str(&build_av_payload(&ps, "H264", "PCM", ENVELOPE_FHD60, &plan)).unwrap();
+        let want: serde_json::Value = serde_json::from_str(&tv_pcm_info(6, 44_100, 24)).unwrap();
+        assert_eq!(v["args"][0]["option"]["externalStreamingInfo"]["contents"]["pcmInfo"], want);
     }
 
     #[test]
@@ -6463,7 +6442,7 @@ mod sink_envelope_tests {
         crate::route::set_stream_acodec(&mut ps, "dts");
         for (track, want) in [(44_100, serde_json::json!(44.1)), (32_000, serde_json::json!(32)), (48_000, serde_json::json!(48)), (96_000, serde_json::json!(48)), (0, serde_json::json!(48))] {
             assert!(crate::route::set_synthetic_audio_channels(&mut ps, 6, track, "", false));
-            let payload = build_av_payload(&ps, "H264", "PCM", ENVELOPE_FHD60);
+            let payload = build_av_payload(&ps, "H264", "PCM", ENVELOPE_FHD60, &ConvertPlan::default());
             let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
             let info = &v["args"][0]["option"]["externalStreamingInfo"]["contents"]["pcmInfo"];
             assert_eq!(info["sampleRate"], want, "{track}");
@@ -6504,7 +6483,7 @@ mod sink_envelope_tests {
         let ps = crate::route::PlaybackSession::IDLE;
         for video in ["H264", "H265", "AV1", "VP9"] {
             for channels in [1, 2, 6, 8] {
-                let av = build_av_payload(&ps, video, "OPUS", ENVELOPE_FHD60);
+                let av = build_av_payload(&ps, video, "OPUS", ENVELOPE_FHD60, &ConvertPlan::default());
                 let payload = with_opus_info(&av, channels).unwrap();
                 let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
                 let contents = &v["args"][0]["option"]["externalStreamingInfo"]["contents"];
@@ -6592,11 +6571,11 @@ mod sink_envelope_tests {
     #[test]
     fn the_payload_carries_all_three_envelope_numbers() {
         let ps = crate::route::PlaybackSession::IDLE;
-        let p = build_av_payload(&ps, "H264", "AAC", ENVELOPE_FHD60);
+        let p = build_av_payload(&ps, "H264", "AAC", ENVELOPE_FHD60, &ConvertPlan::default());
         assert!(p.contains(r#""maxWidth":1920"#), "{p}");
         assert!(p.contains(r#""maxHeight":1080"#), "{p}");
         assert!(p.contains(r#""maxFrameRate":60"#), "{p}");
-        let p = build_av_payload(&ps, "H265", "AC3 PLUS", ENVELOPE_UHD60);
+        let p = build_av_payload(&ps, "H265", "AC3 PLUS", ENVELOPE_UHD60, &ConvertPlan::default());
         assert!(p.contains(r#""maxWidth":3840"#) && p.contains(r#""maxHeight":2160"#), "{p}");
         assert!(!p.contains(r#""maxFrameRate":30"#), "the template's 30 must be replaced: {p}");
     }
