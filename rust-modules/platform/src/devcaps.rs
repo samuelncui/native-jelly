@@ -290,6 +290,15 @@ pub struct AudioFormat {
     /// Plus), not `EAC3`: the wrong string leaves the audio ES unconfigured and, with audioSync,
     /// the video sink slaves to the dead audio clock and stalls.
     pub load: Option<(&'static str, u8)>,
+    /// The name the track menu and the track lists show for the format's codecs
+    /// ([`track_menu_name`]); `None` shows the codec as it is named, upper-cased.
+    pub track_menu: Option<&'static str>,
+    /// The name the Info card's audio lines show ([`info_card_name`]); `None` shows
+    /// [`Self::track_menu`]'s, so one entry per format says only where the Info card differs.
+    pub info_card: Option<&'static str>,
+    /// A premium format, worth a badge on the Info card's meta line ([`is_premium_audio`]),
+    /// named there as the track menu names it.
+    pub badge: bool,
 }
 
 impl AudioFormat {
@@ -308,6 +317,9 @@ impl AudioFormat {
         kind: AudioKind::Other,
         aliases: &[],
         load: None,
+        track_menu: None,
+        info_card: None,
+        badge: false,
     };
 }
 
@@ -325,7 +337,7 @@ pub const LOAD_PCM: (&str, u8) = ("PCM", 5);
 /// declared in part is named by profile. A format with no row has no choice of route: Dolby and
 /// AAC go to the TV, Opus to its own feed, and MLP and Vorbis, which no route sends on as they are,
 /// to the converter, so each is declared whenever this TV or the app takes it.
-pub const AUDIO_FORMATS: [AudioFormat; 10] = [
+pub const AUDIO_FORMATS: [AudioFormat; 12] = [
     AudioFormat {
         name: "AAC",
         codecs: &["aac"],
@@ -342,6 +354,9 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         transcode_rank: Some(1),
         rfc6381: &[("ac-3", "ac3")],
         load: Some(LOAD_AC3),
+        track_menu: Some("Dolby Digital"),
+        info_card: Some("AC-3"),
+        badge: true,
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -353,6 +368,9 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         kind: AudioKind::Eac3,
         aliases: &["ec-3"],
         load: Some(("AC3 PLUS", 2)),
+        track_menu: Some("Dolby Digital Plus"),
+        info_card: Some("E-AC-3"),
+        badge: true,
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -361,6 +379,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         rfc6381: &[("Opus", "opus"), ("opus", "opus")],
         kind: AudioKind::Opus,
         load: Some(("OPUS", 6)),
+        track_menu: Some("Opus"),
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -372,6 +391,8 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         kind: AudioKind::Dts,
         aliases: &["dca"],
         load: Some(("DTS", 4)),
+        track_menu: Some("DTS"),
+        badge: true,
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -383,6 +404,9 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         rfc6381: &[("dtsh", "dts"), ("dtsl", "dts")],
         kind: AudioKind::Dts,
         load: Some(("DTS", 4)),
+        track_menu: Some("DTS"),
+        info_card: Some("DTS-HD"),
+        badge: true,
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -392,18 +416,36 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         converted: true,
         atmos: Some(Atmos::Profile(30)),
         rfc6381: &[("mlpa", "truehd")],
+        track_menu: Some("Dolby TrueHD"),
+        badge: true,
         ..AudioFormat::BASE
     },
     AudioFormat { name: "MLP", codecs: &["mlp"], converted: true, ..AudioFormat::BASE },
     AudioFormat {
-        name: "PCM",
-        codecs: &["flac", "alac", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_bluray", "pcm_dvd"],
+        name: "FLAC",
+        codecs: &["flac"],
         row: Some(AudioRow::Lpcm),
         converted: true,
-        rfc6381: &[("fLaC", "flac"), ("alac", "alac")],
+        rfc6381: &[("fLaC", "flac")],
+        ..AudioFormat::BASE
+    },
+    AudioFormat {
+        name: "ALAC",
+        codecs: &["alac"],
+        row: Some(AudioRow::Lpcm),
+        converted: true,
+        rfc6381: &[("alac", "alac")],
         ..AudioFormat::BASE
     },
     AudioFormat { name: "Vorbis", codecs: &["vorbis"], converted: true, ..AudioFormat::BASE },
+    AudioFormat {
+        name: "PCM",
+        codecs: &["pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_bluray", "pcm_dvd"],
+        row: Some(AudioRow::Lpcm),
+        converted: true,
+        info_card: Some("PCM"),
+        ..AudioFormat::BASE
+    },
 ];
 
 /// The format of a `codec` track (any spelling) whose profile is `profile`; `None` for audio the
@@ -424,6 +466,25 @@ pub fn is_raw_pcm(codec: &str) -> bool {
 /// [`AudioKind::Other`] for a codec the app does not take.
 pub fn audio_kind(codec: &str) -> AudioKind {
     audio_format(codec, "").map_or(AudioKind::Other, |f| f.kind)
+}
+
+/// The name the track menu and the track lists give a `codec` (any spelling) track: its format's
+/// [`AudioFormat::track_menu`]; `None` where the codec is shown as it is named, upper-cased.
+pub fn track_menu_name(codec: &str) -> Option<&'static str> {
+    audio_format(codec, "").and_then(|f| f.track_menu)
+}
+
+/// The name the Info card's audio lines give a `codec` track whose profile is a DTS-HD one or not
+/// (`dts_hd`): its format's [`AudioFormat::info_card`]; `None` where the card shows the track
+/// menu's name. Any raw PCM codec is PCM there, listed or not ([`is_raw_pcm`]).
+pub fn info_card_name(codec: &str, dts_hd: bool) -> Option<&'static str> {
+    let format = audio_format_named(codec, dts_hd).or_else(|| is_raw_pcm(codec).then(|| audio_format("pcm_s16le", "")).flatten());
+    format.and_then(|f| f.info_card)
+}
+
+/// Is a `codec` track (any spelling) of a premium format, worth the Info card's badge?
+pub fn is_premium_audio(codec: &str) -> bool {
+    audio_format(codec, "").is_some_and(|f| f.badge)
 }
 
 /// The Load declaration (name, read-out code) of a `codec` track the pipeline takes as it is
@@ -1631,6 +1692,36 @@ pub fn measured() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What each surface names a format, as it did before the names moved into the table.
+    #[test]
+    fn each_surface_has_its_own_name_column() {
+        for (codec, menu, card, dts_hd, badge) in [
+            ("truehd", Some("Dolby TrueHD"), None, false, true),
+            ("eac3", Some("Dolby Digital Plus"), Some("E-AC-3"), false, true),
+            ("ec-3", Some("Dolby Digital Plus"), Some("E-AC-3"), false, true),
+            ("ac3", Some("Dolby Digital"), Some("AC-3"), false, true),
+            ("dts", Some("DTS"), None, false, true),
+            ("dts", Some("DTS"), Some("DTS-HD"), true, true),
+            ("dca", Some("DTS"), None, false, true),
+            ("opus", Some("Opus"), None, false, false),
+            ("aac", None, None, false, false),
+            ("flac", None, None, false, false),
+            ("alac", None, None, false, false),
+            ("vorbis", None, None, false, false),
+            ("mlp", None, None, false, false),
+            ("mp3", None, None, false, false),
+            ("pcm_s16le", None, Some("PCM"), false, false),
+            ("pcm_bluray", None, Some("PCM"), false, false),
+            ("pcm_u8", None, Some("PCM"), false, false),
+            ("pcm_f32le", None, Some("PCM"), true, false),
+            ("", None, None, false, false),
+        ] {
+            assert_eq!(track_menu_name(codec), menu, "{codec:?} track menu");
+            assert_eq!(info_card_name(codec, dts_hd), card, "{codec:?} Info card");
+            assert_eq!(is_premium_audio(codec), badge, "{codec:?} badge");
+        }
+    }
 
     /// Every Load declaration, by codec in any spelling and by read-out code; the converter's AC-3
     /// and PCM are the two constants beside the table.
