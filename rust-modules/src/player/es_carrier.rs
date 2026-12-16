@@ -145,6 +145,8 @@ fn lease_node_matches() -> std::io::Result<()> {
 /// if the lease cannot be taken, stays on the 192 kHz stereo carrier. Returns whether HBR is on.
 pub(crate) fn set_on(on: bool) -> bool {
     use std::io::Write as _;
+    #[cfg(test)]
+    nj_base::testlock::assert_held("the ES carrier (es_carrier::set_on)");
     clear();
     for c in [&SWAPPED, &MISSED, &OTHER, &CORE_ONLY, &DROPPED, &RETRIED] {
         LAST_FAILED.store(false, Ordering::Relaxed);
@@ -183,14 +185,31 @@ pub(crate) fn truehd_on() -> bool {
     ON.load(Ordering::Acquire) && TRUEHD.load(Ordering::Acquire)
 }
 
+#[cfg(test)]
+fn probe_touch(what: &str) {
+    use std::io::Write as _;
+    if nj_base::testlock::held() && std::thread::current().name().is_some_and(|n| n.starts_with("player::es_carrier::tests")) {
+        return;
+    }
+    let bt = std::backtrace::Backtrace::force_capture().to_string();
+    let frames: Vec<&str> = bt.lines().filter(|l| l.contains("nativejelly_modules::") && !l.contains("probe_touch")).take(12).collect();
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/root/agent-projects/nj-es-verify/carrier-touch.log") {
+        let _ = writeln!(f, "== {what} thread={:?} held={} queue={}\n{}", std::thread::current().name(), nj_base::testlock::held(), QUEUE.lock().map_or(0, |q| q.len()), frames.join("\n"));
+    }
+}
+
 /// Drop everything queued (a seek: the bursts belong to a position that no longer exists).
 pub(crate) fn clear() {
+    #[cfg(test)]
+    probe_touch("clear");
     if let Ok(mut q) = QUEUE.lock() {
         q.clear();
     }
 }
 
 fn push(chunk: Chunk) {
+    #[cfg(test)]
+    probe_touch("push");
     if let Ok(mut q) = QUEUE.lock() {
         // ponytail: a fixed cap instead of PTS matching. The demuxer reads 10-20 s ahead of the
         // playhead, so the cap must cover that (4096 chunks = 131 s); a drop skips audio LG has not
@@ -572,11 +591,11 @@ mod tests {
         }
     }
 
-    /// The carrier is process-global state (one LG ES renderer per process); tests that touch it
-    /// take this lock so cargo's parallel runner cannot interleave them.
-    static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    fn globals() -> std::sync::MutexGuard<'static, ()> {
-        GLOBALS.lock().unwrap_or_else(|e| e.into_inner())
+    /// The carrier is process-global state (one LG ES renderer per process), which playback in
+    /// other modules' tests also arms and tears down ([`super::set_on`]); tests that touch it take
+    /// the crate's one test lock so cargo's parallel runner cannot interleave them.
+    fn globals() -> nj_base::testlock::Serial {
+        nj_base::testlock::serial()
     }
 
     #[test]
