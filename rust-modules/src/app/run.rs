@@ -3367,6 +3367,7 @@ mod lifecycle_regression_tests {
                 lib_switch_step: Default::default(),
                 search_osc_last: Default::default(),
                 key_osc_last: Default::default(),
+                key_osc_start: Default::default(),
                 settings_osc_last: Default::default(),
                 settings_osc_down: Default::default(),
                 modal_osc_last: Default::default(),

@@ -95,6 +95,8 @@ pub(crate) struct Scenarios {
     pub(crate) lib_switch_step: u32,
     pub(crate) search_osc_last: u32,
     pub(crate) key_osc_last: u32,
+    /// When [`key_osc_tick`] first pressed: its legs are timed from here.
+    pub(crate) key_osc_start: Option<u32>,
     pub(crate) settings_osc_last: u32,
     pub(crate) settings_osc_down: bool,
     pub(crate) modal_osc_last: u32,
@@ -2108,14 +2110,48 @@ pub(crate) fn search_osc_tick(app: &mut App, now: u32) {
 /// `/tmp/nativejelly-keyosc=<down|right>` — press the axis's forward key every 350 ms for 3 s,
 /// then its backward key for 3 s, perpetually, on whatever screen holds focus: `searchosc`'s shape
 /// for screens with no oscillator of their own. `fps:playlists-scroll` sweeps the Playlists grid
-/// (`down`); `fps:detail-cast-scroll` walks a long cast row (`right`, after `detailsec` seats it).
+/// (`down`); `fps:detail-cast-scroll` walks a long cast row (`right`, after `detailsec` and
+/// `detailcol` seat it).
+///
+/// It waits for the boot's own placement — the `detail` and `grid`/`playlists` arms and the
+/// headless detail walk — so its presses never interleave with the walk's, and its legs are timed
+/// from its first press, so the first leg is always the forward one: the walk then spans
+/// `[seat, seat + 9]` whatever the clock read when the page landed.
 pub(crate) fn key_osc_tick(app: &mut App, now: u32) {
     let Some(forward) = app.scenarios.dev.key_osc else { return };
-    if now.wrapping_sub(app.scenarios.key_osc_last) > 350 {
-        app.scenarios.key_osc_last = now;
-        let back = if forward == Key::Down { Key::Up } else { Key::Left };
-        let key = if (now / 3000) % 2 == 0 { forward } else { back };
+    let s = &mut app.scenarios;
+    if !(s.grid_tried && s.detail_tried && s.content_boot.is_none()) {
+        return;
+    }
+    let start = *s.key_osc_start.get_or_insert(now);
+    if now == start || now.wrapping_sub(s.key_osc_last) > 350 {
+        s.key_osc_last = now;
+        let key = key_osc_key(forward, start, now);
         app.inputs.extend(crate::app::bridge::script_key(key, Tick { ms: now, dt_us: 0 }));
+    }
+}
+
+/// The key [`key_osc_tick`] presses at `now` when its first press was at `start`.
+fn key_osc_key(forward: Key, start: u32, now: u32) -> Key {
+    let back = if forward == Key::Down { Key::Up } else { Key::Left };
+    if (now.wrapping_sub(start) / 3000) % 2 == 0 { forward } else { back }
+}
+
+#[cfg(test)]
+mod key_osc_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_leg_is_forward_whatever_the_clock_reads() {
+        // A boot that lands at 4.5 s would have started on the BACKWARD leg under a phase read
+        // off the bare clock, walking left of the seat and never past it.
+        for start in [0, 3_100, 4_500, u32::MAX - 1_000] {
+            assert_eq!(key_osc_key(Key::Right, start, start), Key::Right);
+            assert_eq!(key_osc_key(Key::Right, start, start.wrapping_add(2_999)), Key::Right);
+            assert_eq!(key_osc_key(Key::Right, start, start.wrapping_add(3_000)), Key::Left);
+            assert_eq!(key_osc_key(Key::Right, start, start.wrapping_add(6_000)), Key::Right);
+            assert_eq!(key_osc_key(Key::Down, start, start.wrapping_add(3_500)), Key::Up);
+        }
     }
 }
 
