@@ -1910,8 +1910,9 @@ fn start_bufferfeed_inner(
             let tv_pcm = converted && tv_pcm;
             let eac3 = converted && eac3;
             let ac = if bypass { "" } else if carrier || truehd || eac3 { "AC3 PLUS" } else if dts_iec || tv_pcm { "PCM" } else { ac };
-            // `needAudio:false` under the bypass (code 0); the read-out's Audio row then names what
-            // the bypass sends (`Diag::audio_bypass`), not a missing audio payload.
+            // `needAudio:false` under the bypass (code 0). Once the bypass has attached to the Load's
+            // pipeline (`Diag::bypass_attached`) the read-out's Audio row names what it sends; until
+            // then it reads, in red, that the Load declares no audio.
             let code = if bypass { 0 } else if eac3 { 2 } else if tv_pcm { 5 } else { diagnostic };
             SHARED.dg_load_a.store(code, Ordering::Relaxed);
             audio_declared = if bypass { "none (audio bypass)" } else { ac };

@@ -544,7 +544,8 @@ static void compute_facts(void) {
     if (dts_decoder(&decoder))
         facts |= FACT_DTS_DECODER;
     /* LG's decoder plugin registers one `<codec>_audiodec` per codec it decodes; where the family is
-     * there, a missing dts_audiodec is this set saying it has no DTS decoder (devcaps::tv_abilities). */
+     * there and no DTS decoder above is registered, this set has none (devcaps::tv_abilities) —
+     * unless a trusted dts_restore_plus decodes DTS through its own switch, which devcaps counts. */
     void *lg = gst.factory_find("aac_audiodec");
     if (lg) {
         facts |= FACT_LG_DECODERS;
