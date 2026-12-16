@@ -1574,7 +1574,7 @@ impl AudioOutputs {
     }
 }
 /// A row by the key it is stored under.
-fn row_name(row: AudioRow) -> &'static str {
+pub(crate) fn row_name(row: AudioRow) -> &'static str {
     match row { AudioRow::Truehd => "truehd", AudioRow::Dts => "dts", AudioRow::Dtshd => "dtshd", AudioRow::Lpcm => "lpcm" }
 }
 /// A stored value by the name it is stored as.

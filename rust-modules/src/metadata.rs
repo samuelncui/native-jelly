@@ -870,7 +870,7 @@ impl Stream {
     /// composition and the codec half of it varies (`"dolby digital plus + dolby atmos"` here,
     /// but TrueHD and AC-4 compose the same way). "atmos" is the part that means Atmos.
     pub(crate) fn has_atmos(&self) -> bool {
-        self.profile.to_ascii_lowercase().contains("atmos")
+        nj_platform::devcaps::profile_names_atmos(&self.profile)
     }
 
     /// A DTS track with an HD extension, by its profile (`DTS-HD MA`, `DTS-HD HRA`, `DTS:X`), as

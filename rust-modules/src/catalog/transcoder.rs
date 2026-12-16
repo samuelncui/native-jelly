@@ -11,11 +11,10 @@ use super::probe::Location;
 pub use crate::jf::playback::{
     Ask as PlaybackAsk, Lane, LanguagePrefs, Negotiated, Negotiation, NoAnswer, PlayMethod, Refusal, SubtitleDelivery,
 };
-// `DP_AUDIO_CODECS` — the AUDIO codec set the buffer-feed pipeline decodes — is defined in
-// `devcaps` (the platform layer intersects it with the device's own codec table) and re-exported
-// here for the route layer. The live set is `devcaps::Caps::audio`; normal routing uses
-// [`is_dp_audio_track`] for membership and channel bounds, shared with the device profile.
-pub use nj_platform::devcaps::DP_AUDIO_CODECS;
+// The AUDIO codec set the buffer-feed pipeline decodes is `devcaps::dp_audio_codecs` (the platform
+// layer intersects it with the device's own codec table). The live set is `devcaps::Caps::audio`;
+// normal routing uses [`is_dp_audio_track`] for membership and channel bounds, shared with the
+// device profile.
 pub fn is_dp_audio(codec: &str) -> bool {
     super::capabilities::start_caps().audio_has(codec)
 }

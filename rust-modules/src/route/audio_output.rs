@@ -92,22 +92,16 @@ pub(crate) fn gst_lpcm(f: &OutputFacts) -> Option<Pick> {
     Some(Pick { route: AudioRoute::GstLpcm, channels, rate })
 }
 
-/// The rates a DTS core goes out at over the Passthrough route: the IEC 61937 bursts ride LG's stereo
-/// PCM input at the core's own rate, and libpf declares only these of the core's rates.
-pub(crate) const SYSTEM_DTS_RATES: [u32; 3] = [32_000, 44_100, 48_000];
-
 /// The rate the Passthrough route's PCM carrier is declared at, and the one core rate its bursts are
 /// built for: the track's own when the route takes it, else 48 kHz (an unknown track's usual).
 pub(crate) fn system_dts_rate(track_rate: u32) -> u32 {
-    if SYSTEM_DTS_RATES.contains(&track_rate) { track_rate } else { 48_000 }
+    if nj_platform::devcaps::audio_rates("dts").contains(&track_rate) { track_rate } else { 48_000 }
 }
 
-/// The rates the AC-3 encoder takes.
-pub(crate) const AC3_RATES: [u32; 3] = [32_000, 44_100, 48_000];
-
-/// The rate the AC-3 encoder runs at for a track at `rate` Hz: [`fit`] to [`AC3_RATES`] (0 stays 0).
+/// The rate the AC-3 encoder runs at for a track at `rate` Hz: [`fit`] to the rates it takes
+/// (`devcaps::audio_rates`; 0 stays 0).
 pub(crate) fn ac3_rate(rate: u32) -> u32 {
-    if rate == 0 { 0 } else { fit(rate, &AC3_RATES).unwrap_or(48_000) }
+    if rate == 0 { 0 } else { fit(rate, nj_platform::devcaps::audio_rates("ac3")).unwrap_or(48_000) }
 }
 
 /// A receiver with no PCM descriptor takes this much (CTA-861: every HDMI sink must): stereo at
@@ -226,16 +220,26 @@ pub(crate) fn audio_plan(input: &AudioPlanInput<'_>) -> AudioPlan {
         pcm_bypass,
         dts_bypass,
         dts_lxa: dts && matches!(route, Some(Liblxa | LiblxaHbr)),
-        dts_core_rate: (dts_bypass && input.row == Some(AudioRow::Dts)).then_some(match input.core_rate {
-            rate @ (32_000 | 44_100 | 48_000) => rate,
-            _ => 48_000,
-        }),
+        dts_core_rate: (dts_bypass && input.row == Some(AudioRow::Dts)).then_some(system_dts_rate(input.core_rate)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rates a DTS core goes out at and the AC-3 encoder takes: 32, 44.1 and 48 kHz, as they
+    /// were before they were read from the format table.
+    #[test]
+    fn the_dts_and_ac3_rates_are_32_44_and_48_khz() {
+        for (rate, dts, ac3) in [
+            (0, 48_000, 0), (8_000, 48_000, 32_000), (22_050, 48_000, 32_000), (32_000, 32_000, 32_000),
+            (44_100, 44_100, 44_100), (48_000, 48_000, 48_000), (88_200, 48_000, 48_000), (96_000, 48_000, 48_000),
+        ] {
+            assert_eq!(system_dts_rate(rate), dts, "DTS core at {rate}");
+            assert_eq!(ac3_rate(rate), ac3, "AC-3 at {rate}");
+        }
+    }
     use nj_platform::devcaps::EARC_RATES_DEFAULT;
 
     #[test]

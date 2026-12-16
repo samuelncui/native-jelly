@@ -218,11 +218,10 @@ mod tests {
         let (earc, sads) = parse_arc_state(earc_reply);
         assert_eq!((earc, sads.len()), (Some(true), 8));
         let link = crate::devcaps::sound_output::Link { sads, ..Default::default() };
-        let truehd = crate::devcaps::sound_output::sad_names("truehd");
+        let truehd = &["MAT2PCM", "TrueHD"][..];
         assert!(link.declares(truehd, 8, 48_000) && link.declares(truehd, 8, 192_000) && !link.declares(truehd, 8, 32_000));
-        assert!(link.declares(crate::devcaps::sound_output::sad_names("dts"), 6, 48_000) && !link.declares(crate::devcaps::sound_output::sad_names("dts"), 6, 32_000));
+        assert!(link.declares(&["DTS"], 6, 48_000) && !link.declares(&["DTS"], 6, 32_000));
         assert!(link.declares(&["PCM"], 8, 96_000) && !link.declares(&["PCM"], 8, 50_000));
-        assert!(crate::devcaps::sound_output::sad_names("flac").is_empty());
         // A receiver with two PCM entries: stereo up to 192 kHz, eight channels up to 96 kHz.
         let two = r#"{"arcActivation":"eARC","advancedEarcCapability":[
             {"audioCodingType":"PCM","hexSAD":"097f07"},{"audioCodingType":"PCM","hexSAD":"0f1f07"}]}"#;
