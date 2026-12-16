@@ -715,10 +715,11 @@ pub(crate) fn break_atoms(text: &str) -> (Vec<&str>, Vec<bool>) {
     }
     // U+00A0 joins what it sits between, so a break never falls on either side of it.
     fn no_start(c: char) -> bool {
-        "，。、：；！？）」』】》〉〕”’…·%),.:;!?]}\u{a0}".contains(c)
+        // The halfwidth forms too: the (semi-)voiced sound marks belong to the kana before them.
+        "，。、：；！？）」』】》〉〕”’…·%),.:;!?]}｡､｣ﾞﾟ\u{a0}".contains(c)
     }
     fn no_end(c: char) -> bool {
-        "（「『【《〈〔“‘([{\u{a0}".contains(c)
+        "（「『【《〈〔“‘([{｢\u{a0}".contains(c)
     }
     let mut atoms = Vec::new();
     let mut spaced = Vec::new();
@@ -777,6 +778,9 @@ mod tests {
         assert_eq!(lines("한국어 문장", 40.0), ["한국어", "문장"]);
         // Halfwidth katakana is narrow but still breaks between characters, like fullwidth kana.
         assert_eq!(lines("ｱｲｳｴｵｶｷｸ", 30.0), ["ｱｲｳ", "ｴｵｶ", "ｷｸ"]);
+        // A halfwidth voiced mark stays with its kana, and halfwidth punctuation keeps the rules.
+        assert_eq!(lines("ｱｲｶﾞ", 30.0), ["ｱｲ", "ｶﾞ"]);
+        assert_eq!(lines("ｱｲｳ｡", 30.0), ["ｱｲ", "ｳ｡"]);
         // A no-break space never sits at a line edge: it stays between the characters it joins
         // (without the rule this read "导演 宮崎" / "\u{a0}駿", a line opening on a blank).
         assert_eq!(lines("导演 宮崎\u{a0}駿", 50.0), ["导演 宮", "崎\u{a0}駿"]);
