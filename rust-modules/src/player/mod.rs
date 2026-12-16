@@ -1473,6 +1473,9 @@ pub(crate) struct Diag {
     pub fed_a_pts: i64,
     pub load_v: u8,
     pub load_a: u8,
+    /// The sound goes through the audio bypass (`bypass::on`): the Load declares no audio
+    /// (`load_a` 0) and the audio lane is handed to the app's own GStreamer pipeline, not fed.
+    pub audio_bypass: bool,
     pub feed_state: u8,
     pub cb_err: i32,
     pub cb_err_at: u32,
@@ -1634,6 +1637,7 @@ pub(crate) fn diag(ps: &crate::route::PlaybackSession) -> Diag {
         pushed_any: crate::ff::pushed_any(),
         fed_v,
         fed_a,
+        audio_bypass: bypass::on(),
         frames: SHARED.frames.load(Relaxed),
         seen_frame: SHARED.seen_frame.load(Relaxed),
         aq_video: SHARED.dg_aq_video.load(Relaxed),
