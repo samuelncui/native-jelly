@@ -70,8 +70,13 @@ fn icu() -> Option<&'static Icu> {
 }
 
 /// One language's collator: CLDR's default collation for the ICU locale, numbers compared by
-/// value (`Episode 2` before `Episode 10`), case and accents ignored (primary strength).
-pub(super) struct Collation(Option<(&'static Icu, Mutex<Collator>)>);
+/// value (`Episode 2` before `Episode 10`), case and accents ignored (primary strength). Opened on
+/// the first comparison, not when the locale is resolved at boot: a run that sorts nothing never
+/// probes for ICU at all.
+pub(super) struct Collation {
+    locale: &'static str,
+    opened: OnceLock<Option<(&'static Icu, Mutex<Collator>)>>,
+}
 
 struct Collator(*mut UCollator);
 // SAFETY: the pointer is only used under the `Mutex`, and closed once, on drop.
@@ -85,36 +90,44 @@ impl Drop for Collator {
     }
 }
 
+fn open(locale: &str) -> Option<(&'static Icu, Mutex<Collator>)> {
+    let icu = icu()?;
+    let id = CString::new(locale).ok()?;
+    let mut status: UErrorCode = 0;
+    let ptr = unsafe { (icu.open)(id.as_ptr(), &mut status) };
+    // A positive UErrorCode is a failure; negative ones are warnings (a fallback locale).
+    if ptr.is_null() || status > 0 {
+        return None;
+    }
+    let collator = Collator(ptr);
+    unsafe {
+        (icu.set_strength)(ptr, UCOL_PRIMARY);
+        (icu.set_attribute)(ptr, UCOL_NUMERIC_COLLATION, UCOL_ON, &mut status);
+    }
+    if status > 0 {
+        return None;
+    }
+    Some((icu, Mutex::new(collator)))
+}
+
 impl Collation {
     /// `locale` is an ICU locale ID (`zh`, `zh_Hant`, `ru`, `root`).
-    pub(super) fn new(locale: &str) -> Self {
-        let Some(icu) = icu() else { return Self(None) };
-        let Ok(id) = CString::new(locale) else { return Self(None) };
-        let mut status: UErrorCode = 0;
-        let ptr = unsafe { (icu.open)(id.as_ptr(), &mut status) };
-        // A positive UErrorCode is a failure; negative ones are warnings (a fallback locale).
-        if ptr.is_null() || status > 0 {
-            return Self(None);
-        }
-        let collator = Collator(ptr);
-        unsafe {
-            (icu.set_strength)(ptr, UCOL_PRIMARY);
-            (icu.set_attribute)(ptr, UCOL_NUMERIC_COLLATION, UCOL_ON, &mut status);
-        }
-        if status > 0 {
-            return Self(None);
-        }
-        Self(Some((icu, Mutex::new(collator))))
+    pub(super) fn new(locale: &'static str) -> Self {
+        Self { locale, opened: OnceLock::new() }
+    }
+
+    fn opened(&self) -> Option<&(&'static Icu, Mutex<Collator>)> {
+        self.opened.get_or_init(|| open(self.locale)).as_ref()
     }
 
     /// Whether the system collator is in use, rather than the code-point fallback.
     pub(super) fn is_system(&self) -> bool {
-        self.0.is_some()
+        self.opened().is_some()
     }
 
     pub(super) fn compare(&self, a: &str, b: &str) -> Ordering {
         let fallback = || a.to_lowercase().cmp(&b.to_lowercase());
-        let Some((icu, collator)) = &self.0 else { return fallback() };
+        let Some((icu, collator)) = self.opened() else { return fallback() };
         let (Ok(la), Ok(lb)) = (i32::try_from(a.len()), i32::try_from(b.len())) else { return fallback() };
         let collator = collator.lock().unwrap_or_else(|e| e.into_inner());
         let mut status: UErrorCode = 0;

@@ -113,6 +113,8 @@ fn settings_replies_are_typed_and_refusals_do_not_look_like_success() {
 /// Cyrillic or symbol glyphs, which is a wrong-typeface defect rather than coverage.
 #[test]
 fn all_catalog_glyphs_exist_in_the_bundled_faces() {
+    // Deliberately narrower than `ui::text_view::is_wide` (a width rule in the app crate): this is
+    // the set a catalog may take from the CJK face, so Hangul, kana and Yi are not in it.
     fn cjk(cp: u32) -> bool {
         matches!(cp, 0x3000..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
     }

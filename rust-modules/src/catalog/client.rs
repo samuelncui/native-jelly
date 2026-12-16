@@ -1149,8 +1149,9 @@ mod tests {
     /// rather than inventing a client-side substitute catalog for server-owned strings.
     #[test]
     fn pms_headers_carry_the_literal_selected_ui_language_be_included() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
-        for (pref, tag) in [(Preference::En, "en"), (Preference::Es, "es"), (Preference::Be, "be"), (Preference::Ru, "ru"), (Preference::ZhHans, "zh-Hans"), (Preference::ZhHant, "zh-Hant")] {
+        use nj_platform::i18n::language_on_this_thread_for_test;
+        for pref in nj_platform::i18n::SHIPPED {
+            let tag = pref.tag();
             let _guard = language_on_this_thread_for_test(pref);
             let headers = pms_headers(&[ACCEPT_JSON]);
             let sent = headers.iter().find_map(|h| h.strip_prefix("X-Plex-Language: "));

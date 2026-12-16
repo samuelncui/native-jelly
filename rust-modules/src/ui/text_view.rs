@@ -681,6 +681,27 @@ impl<'a> TextView<'a> {
     }
 }
 
+/// An East Asian wide character: one the CJK face draws a full em wide, two columns where text is
+/// counted in columns. Han ideographs, kana, Hangul, Bopomofo, Yi, CJK punctuation and symbols,
+/// and the fullwidth forms. The one table that width estimates and [`break_atoms`] share.
+pub(crate) fn is_wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F     // Hangul jamo (leading consonants)
+        | 0x2E80..=0xA4CF   // CJK radicals .. kana, Bopomofo, Hangul compatibility jamo, Han, Yi
+        | 0xA960..=0xA97F   // Hangul jamo extended-A
+        | 0xAC00..=0xD7A3   // Hangul syllables
+        | 0xF900..=0xFAFF   // CJK compatibility ideographs
+        | 0xFE30..=0xFE4F   // CJK compatibility forms
+        | 0xFF00..=0xFF60   // fullwidth forms
+        | 0xFFE0..=0xFFE6   // fullwidth signs
+        | 0x20000..=0x3FFFF) // CJK ext-B and beyond
+}
+
+/// Hangul: wide, but Korean separates words with spaces, so it is never split between characters.
+fn is_hangul(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7AF)
+}
+
 /// The atoms a line may break between, each with whether a space separates it from the previous
 /// atom. Spaces are break opportunities (except U+00A0, see `wrap_uncached`); so is the boundary
 /// on either side of a CJK character, because Chinese and Japanese write no spaces between words.
@@ -689,16 +710,7 @@ impl<'a> TextView<'a> {
 /// so such a mark stays glued to its neighbour. Korean breaks at spaces, so Hangul is not split.
 pub(crate) fn break_atoms(text: &str) -> (Vec<&str>, Vec<bool>) {
     fn cjk(c: char) -> bool {
-        matches!(c as u32,
-            0x2E80..=0x2FDF   // CJK radicals, Kangxi radicals
-            | 0x3000..=0x303F // CJK symbols and punctuation
-            | 0x3040..=0x30FF // Hiragana, Katakana
-            | 0x31F0..=0x31FF // Katakana phonetic extensions
-            | 0x3400..=0x4DBF // CJK ext-A
-            | 0x4E00..=0x9FFF // CJK unified ideographs
-            | 0xF900..=0xFAFF // CJK compatibility ideographs
-            | 0xFF00..=0xFFEF // halfwidth and fullwidth forms
-            | 0x20000..=0x3FFFF)
+        is_wide(c) && !is_hangul(c)
     }
     // U+00A0 joins what it sits between, so a break never falls on either side of it.
     fn no_start(c: char) -> bool {
