@@ -254,7 +254,14 @@ something.
   pair of lanes across segments and compares each segment's `LoadFacts` with the loaded ones: a
   segment whose format differs (the server copies E-AC-3 on one rung and encodes AC-3 on another)
   is fed nothing, and the worker asks for a fresh Load at the playhead
-  (`AutomaticRouteIntent::StreamFormatChanged`, a visible switch). The frame rate is the
+  (`AutomaticRouteIntent::StreamFormatChanged`, a visible switch). ABR adapts within the playing
+  codec family (video + audio codec, hls.js's `codecSet`; `abr::CodecFamily`): a rung candidate in
+  another family is discarded with no reload (`RejectCause::CodecFamily`) and the controller does
+  not propose that rung again; only an emergency downshift (a fetch abandoned at the reserve
+  boundary, or `ReservePolicy::TerminalFloor`) crosses, reloads, and the new family is the playing
+  one from then on — no automatic return. The families are learnt per worker: after a seek or
+  that reload a fresh controller learns them again, one discarded candidate per other-family rung
+  it proposes. The frame rate is the
   bitstream's VUI timing (`codecpar.framerate`), else the variant's `FRAME-RATE` (optional and a
   maximum in RFC 8216, so only a gap filler), else the average; HLS takes it once per variant, at
   its first segment, because a probe over a one-frame tail segment measures twice the rate. A wrong
