@@ -795,10 +795,10 @@ pub(crate) fn video_codec_name(codec: &str) -> String {
 ///
 /// That distinction is the whole design of this line. Everything else on the row is a property of
 /// the ITEM (genre, year, runtime), knowable before Play; this is a property of THIS SESSION, and
-/// the only honest source for it is `route`'s own record of what was resolved — `stream_vcodec` is
-/// the codec the `/decision` OUTPUT named, not the one the profile asked for. Predicting it from
-/// the source file is how a client ends up telling the user it is direct playing a file the server
-/// quietly re-encoded.
+/// the only honest source for it is `route`'s own record of the stream — `stream_vcodec` is the
+/// codec of the stream that opened (`player::load_facts`), not the one the profile asked for.
+/// Predicting it from the source file is how a client ends up telling the user it is direct
+/// playing a file the server quietly re-encoded.
 ///
 /// Three answers, because the server has three behaviours and only one of them touches the pixels:
 /// a direct play (we pull the file), a container-only REMUX (the codecs are copied — Plex's own
@@ -1122,9 +1122,9 @@ mod tests {
     ///     state that the server touched the pixels when it did not — `route::is_remux`'s own doc
     ///     is that these are different facts;
     ///   * a re-encode names the codec the server is actually PRODUCING (`route::stream_vcodec` is
-    ///     the `/decision` OUTPUT), spelled the way a viewer reads it, and HEVC output is reachable
-    ///     only on a Pass server — which this function neither knows nor asks, because it reports
-    ///     what happened rather than what was allowed;
+    ///     read from the opened stream), spelled the way a viewer reads it, and HEVC output is
+    ///     reachable only on a Pass server — which this function neither knows nor asks, because
+    ///     it reports what happened rather than what was allowed;
     ///   * and with no stream resolved there is no fact at all: during the resolve window nothing
     ///     has been sent yet, and stating a fact about it would be exactly the prediction the whole
     ///     line refuses to make.
