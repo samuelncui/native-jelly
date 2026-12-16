@@ -648,6 +648,37 @@ fn a_claimed_stream_format_reload_renegotiates_on_a_real_server() {
     install_active_encoder("");
 }
 
+/// **Picking Auto on a live conversion rebuilds it inside the claim.** The pump's
+/// `AdaptiveReload` arm renegotiates the route it has already claimed (phase `Applying`) with
+/// `claimed_transcode_seek`; the guarded `transcode_seek` refuses that phase, and the Manual
+/// worker then kept playing without the adaptive controller Auto promised.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_claimed_adaptive_reload_rebuilds_a_live_conversion_on_a_real_server() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    assert!(nj_net::net::global_init() && crate::curlio::available());
+    let lb = JfLoopback::start(jf_hls_info(), user_config(None, true, None, "Default"));
+    install_jf_hls(&mut ps, &lb, "playback-auto", "playback-auto-abr-old");
+    restore_quality(Quality::P720Low);
+    set_quality(&mut ps, Quality::Auto);
+    assert!(crate::player::pending_adaptive_reload());
+    let action = claim_route_action().expect("the adaptive reload is claimed");
+    assert_eq!(action.intent, RouteIntent::User(UserRouteIntent::AdaptiveReload));
+
+    let new_url = claimed_transcode_seek(&mut ps, 300).expect("the claimed adaptive reload renegotiates");
+    assert_ne!(transcode_session(&ps), "playback-auto-abr-old");
+    assert_eq!(url(&ps), new_url);
+    finish_route_action(&mut ps, &action, RouteApplyResult::Prepared);
+    assert!(hls_abr_control(&ps).is_some(), "the replacement worker gets the adaptive controller");
+
+    lb.finish();
+    restore_quality(Quality::Original);
+    reset_session(&mut ps);
+    crate::player::reset_route_requests_for_test(&ps);
+    install_active_encoder("");
+}
+
 /// A negotiation that fails (an `ErrorCode`, or a body that is not a PlaybackInfo answer) is
 /// preparation, not publication: none of the requested route reaches the session.
 #[test]

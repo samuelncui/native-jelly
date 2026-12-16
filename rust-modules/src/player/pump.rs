@@ -1307,7 +1307,7 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
                     crate::route::UserRouteIntent::AdaptiveReload => {
                         if crate::route::is_transcoding(ps) {
                             let secs = user_target / 1_000_000_000;
-                            if crate::route::transcode_seek(ps, secs).is_some() {
+                            if crate::route::claimed_transcode_seek(ps, secs).is_some() {
                                 crate::route::honour_displaced_pick(ps, action.displaced_pick, "AdaptiveReload");
                                 crate::route::finish_route_action(
                                     ps,
