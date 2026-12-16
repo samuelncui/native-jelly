@@ -9264,6 +9264,58 @@ fn hls_format_change_exit(
 mod format_change_exit_tests {
     use super::*;
 
+    /// A progressive worker whose format changed, with nothing presented yet (so the exit asks at
+    /// once), publishing with `ticket`; the intent claimed afterwards.
+    fn progressive_exit(ticket: &crate::route::WorkerTicket) -> Option<crate::route::ClaimedRouteAction> {
+        SHARED.format_reload_pending.store(true, Ordering::Release);
+        let mut aq = crate::aq::aq_new(1 << 16);
+        progressive_format_change_exit(&mut *aq, Some(ticket));
+        crate::aq::aq_destroy(&mut *aq);
+        crate::route::claim_route_action()
+    }
+
+    /// **An in-place change of the route's contract does not orphan the worker.** A quality pick
+    /// the direct bytes already satisfy commits in place, which moves the applied revision but not
+    /// the engine or the route: the worker's ticket follows it, as after a seek, and the fresh Load
+    /// is still asked for.
+    #[test]
+    fn a_progressive_exit_follows_an_in_place_contract_change() {
+        let _serial = nj_base::testlock::serial();
+        let ps = crate::route::PlaybackSession::IDLE;
+        SHARED.reset_session();
+        crate::route::reset_player_control_for_test(&ps);
+        let ticket = crate::route::worker_ticket();
+        crate::route::apply_in_place_quality_for_test(&ps);
+        let action = progressive_exit(&ticket);
+        assert!(
+            matches!(
+                action.as_ref().map(|a| &a.intent),
+                Some(crate::route::RouteIntent::Automatic(crate::route::AutomaticRouteIntent::StreamFormatChanged { .. }))
+            ),
+            "the format change was lost after an in-place contract change: {action:?}"
+        );
+        crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+        SHARED.reset_session();
+    }
+
+    /// **A worker another engine replaced lets its stream end.** Its ticket is stale for good, so
+    /// nothing will reload it: the end of stream it was holding back is the end of the stream
+    /// (`Shared::format_reload_pending` cleared), not a frozen last frame.
+    #[test]
+    fn a_stale_progressive_exit_lets_the_stream_end() {
+        let _serial = nj_base::testlock::serial();
+        let ps = crate::route::PlaybackSession::IDLE;
+        SHARED.reset_session();
+        crate::route::reset_player_control_for_test(&ps);
+        let ticket = crate::route::worker_ticket();
+        crate::route::reset_player_control_for_test(&ps); // another engine
+        let action = progressive_exit(&ticket);
+        assert!(action.is_none(), "a stale worker published: {action:?}");
+        assert!(!SHARED.format_reload_pending.load(Ordering::Acquire), "the stream can never end");
+        crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+        SHARED.reset_session();
+    }
+
     /// **A busy controller does not let the worker end unheard.** Another transition holds the
     /// claim when the format change is published: the worker asks again until the controller is
     /// free, and the fresh Load is then requested — rather than ending on `Busy` and letting the

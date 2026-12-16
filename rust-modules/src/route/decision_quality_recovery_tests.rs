@@ -165,10 +165,14 @@ fn a_stream_format_reload_reopens_a_direct_stream_at_its_url() {
     let _g = fresh_registry(&mut ps);
     let live = "http://192.0.2.10:8096/LiveTv/LiveStreamFiles/0123/stream.ts";
     ps.url = live.into();
+    set_stream_acodec(&mut ps, "aac");
     let switches = ps.auto_switches;
 
     assert_eq!(reload_for_stream_format(&mut ps, 0).as_deref(), Some(live));
     assert_eq!(url(&ps), live, "the same stream is reopened");
+    // The old audio would pick the reopen's track (`engine::start_bufferfeed`'s `audio_hint`): on a
+    // channel with a second track still in the old codec, the wrong one.
+    assert_eq!(stream_acodec(&ps), "", "the reopen is not steered to the old audio");
     assert_eq!(ps.auto_switches, switches + 1, "charged as a visible switch");
     reset_session(&mut ps);
     assert_eq!(reload_for_stream_format(&mut ps, 0), None);

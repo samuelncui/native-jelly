@@ -44,16 +44,30 @@ const AUDIO_PID: u32 = 0x101;
 /// The audio PID of a segment that moves to a new one.
 const NEW_AUDIO_PID: u32 = 0x102;
 
-/// One MPEG-TS segment: H.264 and one stereo audio track in `acodec` on `audio_pid`, its PMT at
+/// One audio format of a channel: the codec and its channel count.
+#[derive(Clone, Copy, Debug)]
+struct Audio(&'static str, u32);
+
+impl Audio {
+    /// How [`format_of`] names this format's access units.
+    fn label(self) -> String {
+        match self {
+            Audio("aac", ch) => format!("aac{ch}"),
+            Audio(codec, _) => codec.to_owned(),
+        }
+    }
+}
+
+/// One MPEG-TS segment: H.264 and one audio track in `audio` on `audio_pid`, its PMT at
 /// `tables_version`, its timestamps starting `offset` seconds after the first segment's.
-fn segment(dir: &Path, name: &str, acodec: &str, audio_pid: u32, tables_version: u32, offset: u32, secs: u32) -> PathBuf {
+fn segment(dir: &Path, name: &str, audio: Audio, audio_pid: u32, tables_version: u32, offset: u32, secs: u32) -> PathBuf {
     let out = dir.join(name);
     let status = Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-y"])
         .args(["-f", "lavfi", "-t", &secs.to_string(), "-i", "testsrc2=size=320x240:rate=25"])
         .args(["-f", "lavfi", "-t", &secs.to_string(), "-i", "sine=frequency=440:sample_rate=48000"])
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-pix_fmt", "yuv420p"])
-        .args(["-c:a", acodec, "-b:a", "128k", "-ac", "2"])
+        .args(["-c:a", audio.0, "-b:a", "192k", "-ac", &audio.1.to_string()])
         .args(["-streamid", &format!("0:{VIDEO_PID}"), "-streamid", &format!("1:{audio_pid}")])
         .args(["-mpegts_service_id", "1", "-tables_version", &tables_version.to_string()])
         .args(["-output_ts_offset", &offset.to_string(), "-f", "mpegts"])
@@ -89,7 +103,7 @@ struct Switch {
     switch_ns: i64,
 }
 
-fn switching_channel(dir: &Path, first: &str, second: &str, second_pid: u32) -> Switch {
+fn switching_channel(dir: &Path, first: Audio, second: Audio, second_pid: u32) -> Switch {
     let a = segment(dir, "a.ts", first, AUDIO_PID, 0, 0, FIRST_SECS);
     let b = segment(dir, "b.ts", second, second_pid, 1, FIRST_SECS, SECOND_SECS);
     let first_frames = probe_audio(&a, &["-count_packets", "-show_entries", "stream=nb_read_packets"])
@@ -170,27 +184,13 @@ fn serve(s: &mut std::net::TcpStream, body: &[u8], stop: &AtomicBool, count: &st
     }
 }
 
-/// The format of one audio access unit, by its sync word.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Sync {
-    Adts,
-    Ac3,
-    Other,
-}
-
-fn sync_of(au: &[u8]) -> Sync {
+/// The format of one audio access unit, by its sync word: `aac<channels>` by its ADTS header's
+/// channel configuration, `ac3`, or `other`.
+fn format_of(au: &[u8]) -> String {
     match au {
-        [0xFF, b, ..] if b & 0xF0 == 0xF0 => Sync::Adts,
-        [0x0B, 0x77, ..] => Sync::Ac3,
-        _ => Sync::Other,
-    }
-}
-
-fn sync_for(codec: &str) -> Sync {
-    match codec {
-        "aac" => Sync::Adts,
-        "ac3" => Sync::Ac3,
-        _ => Sync::Other,
+        [0xFF, b1, b2, b3, ..] if b1 & 0xF0 == 0xF0 => format!("aac{}", ((b2 & 0x01) << 2) | (b3 >> 6)),
+        [0x0B, 0x77, ..] => "ac3".to_owned(),
+        _ => "other".to_owned(),
     }
 }
 
@@ -199,10 +199,8 @@ struct Seen {
     video_aus: usize,
     video_after_switch: usize,
     audio_after_switch: usize,
-    /// Audio access units by format: (ADTS, AC-3, other).
-    adts: usize,
-    ac3: usize,
-    other: usize,
+    /// Audio access units by format ([`format_of`]).
+    formats: std::collections::BTreeMap<String, usize>,
     /// The first audio AU that is not in the loaded format: its pts and first bytes.
     first_foreign: Option<(i64, String)>,
     lanes_ended: bool,
@@ -217,7 +215,7 @@ struct Run {
 }
 
 impl Run {
-    fn start(port: u16, loaded: &str) -> Run {
+    fn start(port: u16, loaded: Audio) -> Run {
         let (video_cap, audio_cap) = crate::player::engine::aq_caps();
         let mut video = crate::aq::aq_new(video_cap as c_long);
         let mut audio = crate::aq::aq_new(audio_cap as c_long);
@@ -231,11 +229,11 @@ impl Run {
         // No main thread answers the stream's facts here (`player::load_facts`): the Load declares
         // the first segment's audio.
         SHARED.load_handoff.decide_in_advance(crate::player::load_facts::LaneDecision {
-            acodec: loaded.into(),
-            achannels: 2,
+            acodec: loaded.0.into(),
+            achannels: i64::from(loaded.1),
             ..Default::default()
         });
-        let hint = loaded.to_owned();
+        let hint = loaded.0.to_owned();
         // The ticket `engine::start_bufferfeed` hands a progressive demuxer.
         let ticket = crate::route::worker_ticket();
         let thread = std::thread::spawn(move || {
@@ -249,7 +247,7 @@ impl Run {
     }
 
     /// Pop both lanes until both have ended or `wall` has passed.
-    fn consume(&mut self, wall: Duration, loaded: Sync, switch_ns: i64, seen: &mut Seen) {
+    fn consume(&mut self, wall: Duration, loaded: &str, switch_ns: i64, seen: &mut Seen) {
         let until = Instant::now() + wall;
         let mut ended = [false, false];
         while Instant::now() < until && !(ended[0] && ended[1]) {
@@ -270,13 +268,9 @@ impl Run {
                     seen.video_after_switch += usize::from(pts >= switch_ns);
                 } else {
                     seen.audio_after_switch += usize::from(pts >= switch_ns);
-                    let sync = sync_of(au);
-                    match sync {
-                        Sync::Adts => seen.adts += 1,
-                        Sync::Ac3 => seen.ac3 += 1,
-                        Sync::Other => seen.other += 1,
-                    }
-                    if sync != loaded && seen.first_foreign.is_none() {
+                    let format = format_of(au);
+                    *seen.formats.entry(format.clone()).or_default() += 1;
+                    if format != loaded && seen.first_foreign.is_none() {
                         let head: Vec<String> = au.iter().take(8).map(|b| format!("{b:02x}")).collect();
                         seen.first_foreign = Some((pts, head.join(" ")));
                     }
@@ -313,7 +307,7 @@ impl Drop for Run {
 /// Play a channel that switches from `first` to `second` (on `second_pid`) and grade it: the
 /// demuxer feeds every access unit of the first format and none of the second, ends both lanes,
 /// and — once the pipeline has played them out — asks for a fresh Load.
-fn switch_case(tag: &str, first: &str, second: &str, second_pid: u32) {
+fn switch_case(tag: &str, first: Audio, second: Audio, second_pid: u32) {
     // Process-wide state other real-demux and route tests drive: the Load hand-off, the route's
     // intent queue and the session flags.
     let _serial = nj_base::testlock::serial();
@@ -340,7 +334,7 @@ fn switch_case(tag: &str, first: &str, second: &str, second_pid: u32) {
     let server = LiveServer::start(channel.body);
     let mut run = Run::start(server.port, first);
     let mut seen = Seen::default();
-    run.consume(Duration::from_secs(20), sync_for(first), channel.switch_ns, &mut seen);
+    run.consume(Duration::from_secs(20), &first.label(), channel.switch_ns, &mut seen);
     // Nothing is asked for while the pipeline still plays the old format out.
     std::thread::sleep(Duration::from_millis(300));
     let early = crate::route::claim_route_action();
@@ -353,10 +347,10 @@ fn switch_case(tag: &str, first: &str, second: &str, second_pid: u32) {
         std::thread::sleep(Duration::from_millis(10));
     }
     let action = crate::route::claim_route_action();
-    let (old, new) = match sync_for(first) {
-        Sync::Adts => (seen.adts, seen.ac3),
-        _ => (seen.ac3, seen.adts),
-    };
+    let count = |a: Audio| seen.formats.get(&a.label()).copied().unwrap_or(0);
+    let (old, new) = (count(first), count(second));
+    let other = seen.formats.values().sum::<usize>() - old - new;
+    let (first, second) = (first.label(), second.label());
     eprintln!(
         "live-format {tag}: {first}->{second} {seen:?} first_frames={} switch_ns={} finished={} requests={} early={:?} intent={:?}",
         channel.first_frames,
@@ -380,11 +374,11 @@ fn switch_case(tag: &str, first: &str, second: &str, second_pid: u32) {
     );
     assert!(seen.lanes_ended, "{tag}: the lanes did not end at the switch, so the old format was never played out");
     assert_eq!(new, 0, "{tag}: {new} {second} access unit(s) fed under the {first} Load: {seen:?}");
-    assert_eq!(seen.other, 0, "{tag}: audio access units in neither format: {seen:?}");
+    assert_eq!(other, 0, "{tag}: audio access units in neither format: {seen:?}");
     // Every frame of the first format the demuxer delivers is fed. On the same PID FFmpeg closes
     // the old codec's parser without flushing it when the codec changes in place (`demux.c:1435-1439`
     // in 9.0.2), so the one frame an AC-3 parser still holds is lost before it reaches us.
-    let lost_in_ffmpeg = usize::from(second_pid == AUDIO_PID);
+    let lost_in_ffmpeg = usize::from(second_pid == AUDIO_PID && first[..3] != second[..3]);
     assert!(
         old <= channel.first_frames && old + lost_in_ffmpeg >= channel.first_frames,
         "{tag}: {old} of the {} {first} frames before the switch were fed: {seen:?}",
@@ -397,7 +391,7 @@ fn switch_case(tag: &str, first: &str, second: &str, second_pid: u32) {
 #[test]
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
 fn aac_to_ac3_on_a_new_pid_is_played_out_then_reloaded() {
-    switch_case("new-pid", "aac", "ac3", NEW_AUDIO_PID);
+    switch_case("new-pid", Audio("aac", 2), Audio("ac3", 2), NEW_AUDIO_PID);
 }
 
 /// **(b) The same PID, another `stream_type`.** FFmpeg 9.0.2 changes the stream's codec in place
@@ -405,7 +399,7 @@ fn aac_to_ac3_on_a_new_pid_is_played_out_then_reloaded() {
 #[test]
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
 fn aac_to_ac3_on_the_same_pid_is_played_out_then_reloaded() {
-    switch_case("same-pid", "aac", "ac3", AUDIO_PID);
+    switch_case("same-pid", Audio("aac", 2), Audio("ac3", 2), AUDIO_PID);
 }
 
 /// **(c) The reverse, AC-3 to AAC, on the same PID.** An AAC stream type makes FFmpeg probe the
@@ -413,5 +407,13 @@ fn aac_to_ac3_on_the_same_pid_is_played_out_then_reloaded() {
 #[test]
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
 fn ac3_to_aac_on_the_same_pid_is_played_out_then_reloaded() {
-    switch_case("reverse", "ac3", "aac", AUDIO_PID);
+    switch_case("reverse", Audio("ac3", 2), Audio("aac", 2), AUDIO_PID);
+}
+
+/// **(d) The same PID and codec, another layout**: an AAC 2.0 programme and a 5.1 ad (or the
+/// reverse) is common on live TV. Nothing about the stream changes but what its ADTS headers say.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn aac_stereo_to_aac_5_1_on_the_same_pid_is_played_out_then_reloaded() {
+    switch_case("channels", Audio("aac", 2), Audio("aac", 6), AUDIO_PID);
 }
