@@ -77,6 +77,15 @@ pub fn listed(_triggers: &[String], _name: &str) -> bool {
     false
 }
 
+/// A short digest of server-owned text (a tag or genre name, the Library's Filter pill) for a
+/// dev log line: a device test computes the text it expects and compares digests, so the name
+/// itself never reaches the event log (whose call sites log ids, not titles). The first 6 bytes of
+/// SHA-256, as hex.
+#[cfg(feature = "devtriggers")]
+pub fn digest(text: &str) -> String {
+    crate::sha256::sha256(text.as_bytes())[..6].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Is the trigger `name` (bare, without the `nativejelly-` prefix) present?
 #[cfg(feature = "devtriggers")]
 pub fn flag(name: &str) -> bool {
