@@ -63,7 +63,7 @@ fn save(server: &mut Server, base: &PreferenceSnapshot, update: PreferenceUpdate
     request().save_with(base, update, &mut |m, p, b| server.send(m, p, b))
 }
 
-/// Issue #41: a Jellyfin sign-in has no plex.tv credential, so the Audio & Subtitles page could
+/// Issue #41: a Jellyfin sign-in has no plex.tv credential, so the Audio & subtitle languages page could
 /// never capture a request and showed an error on every load and every Retry.
 #[test]
 fn a_jellyfin_sign_in_can_capture_a_preference_request() {

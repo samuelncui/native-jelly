@@ -1300,7 +1300,7 @@ mod tests {
     /// A never-seen page that mounts EMPTY (its rows land async) must not keep the outgoing
     /// page's key as its scope's current focus: in the Settings family every page shares one
     /// `EntryId`, so that stale key read as a row of the new page once rows landed and was
-    /// clamped onto its LAST row (Audio & Subtitles, owner issue 3). Both "never seen" targets —
+    /// clamped onto its LAST row (Audio & subtitle languages, owner issue 3). Both "never seen" targets —
     /// the push's `FirstInGroup` and the tab mint's `FirstInGroupAnimated` — clear the scope.
     #[test]
     fn a_fresh_first_in_group_enter_with_no_group_clears_the_stale_scope() {

@@ -7,7 +7,7 @@ agreed result.
 
 **Status:** PR 1 (`ui/form.rs`) and PR 2 (keyed focus: `TablePart::keys`, `family::form_focus`; the Settings
 root on `root_form` / `FormTable`) and PR 3 (one navigation path: `family::form_activate`, `SettingsPage::Picker`, `preferences::PickerPage`; the
-Playback / Audio & Subtitles field list on a `FormTable`) and PR 4 (Language, Legal index, Consent controls and the Item / Account / More menus on a
+Playback / Audio & subtitle languages field list on a `FormTable`) and PR 4 (Language, Legal index, Consent controls and the Item / Account / More menus on a
 `FormTable`; `FormTable::set_or_open` / `set_sliding` for the menus and the Consent toggles) and PR 5 (the track menu and source list, with note / separator slots, plus the Alternate-sources panel, the onboarding source editor and the Library menu; every parallel rows / actions vector beside a `TableView` deleted) have landed. The migration is complete.
 
 ## Goals (owner)
@@ -19,7 +19,7 @@ Playback / Audio & Subtitles field list on a `FormTable`) and PR 4 (Language, Le
    not push." — every drill-down is a family-stack push; no page owns a private submenu.
 3. Animations are not lost: push/pop spring, focus springs, appear/dismiss, scrims — all as today.
 4. Leaf pages' layout does not change (the pixels of Privacy, Legal, documents, About, Language,
-   Playback, Audio & Subtitles, the pickers stay as they are); only root-like structure moves.
+   Playback, Audio & subtitle languages, the pickers stay as they are); only root-like structure moves.
 
 ## Before the migration (why) — historical
 
@@ -107,7 +107,7 @@ The bullets below are the design, written before the migration. `family::table_f
   preferences.rs:125 today). Added to the mounter, page ids/words, canon encoding and the recorded
   shape (family.rs:89, settings.rs:433).
 - Parent refresh: a picker's durable write bumps a preferences revision (plex/account/
-  preferences.rs) that the parent Playback / Audio & Subtitles page observes and reloads on;
+  preferences.rs) that the parent Playback / Audio & subtitle languages page observes and reloads on;
   `Enter` alone only does the initial load today (preferences.rs:452,463). Test: after BACK the
   parent readout shows the committed value.
 - `PreferencesPage`'s `picker_table`, `submenu`, `leaving`, `state.picker` are DELETED. No page

@@ -270,7 +270,7 @@ fn ok_on_the_checked_size_after_a_failed_write_retries_the_write() {
 
 /// Subtitle size and position are LOCAL per-television settings. Opening their picker must not
 /// start the Jellyfin preferences load (whose failure puts the Audio page's Retry row under the cursor),
-/// must not read as the Audio & Subtitles page, and must not carry the account note.
+/// must not read as the Audio & subtitle languages page, and must not carry the account note.
 #[test]
 fn the_local_subtitle_pickers_never_touch_the_jellyfin_preferences() {
     let _serial = nj_base::testlock::serial();

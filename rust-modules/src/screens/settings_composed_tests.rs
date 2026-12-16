@@ -703,10 +703,10 @@ fn a_typed_app_id_reaches_the_page_through_the_surface() {
     crate::route::restore_root_back(previous);
 }
 
-/// Owner report: entering Audio & Subtitles from the Settings root landed focus on the LAST row
+/// Owner report: entering Audio & subtitle languages from the Settings root landed focus on the LAST row
 /// of the loaded table. The page mounts empty (its rows arrive with the account receipt), so the
 /// push's `FirstInGroup` found no group to seat — and the engine kept the ROOT page's key. Every
-/// page in this family shares the surface's `EntryId`, so that stale key (the Audio & Subtitles
+/// page in this family shares the surface's `EntryId`, so that stale key (the Audio & subtitle languages
 /// row, the root's last) read as a row of the new page once rows landed and was clamped onto
 /// the new table's last row. Drive the real push from the real root row.
 #[test]
@@ -718,7 +718,7 @@ fn audio_subtitles_pushed_from_the_root_seats_its_first_row_when_rows_land() {
     let _signed_in = crate::jf::preferences::LiveSignInForTest::new("http://10.0.0.2:8096", "audio-push-fixture");
     let (request, snapshot) = PreferenceRequest::fixture_for_test("http://10.0.0.2:8096", "audio-push-fixture", AudioPreferences::default());
     let (mut d, mut rig, id) = opened();
-    // Audio & Subtitles is the signed-in root's third row (Favorite libraries, Video & playback,
+    // Audio & subtitle languages is the signed-in root's third row (Favorite libraries, Video & playback,
     // Audio & subtitle languages): walk DOWN twice.
     let mut ms = 32;
     for _ in 0..2 {
@@ -729,7 +729,7 @@ fn audio_subtitles_pushed_from_the_root_seats_its_first_row_when_rows_land() {
     assert_eq!(audio_row, root_key(RootId::AudioSubtitles),
         "the premise: Audio & subtitle languages is the root's row, not the page's first row");
     frame(&mut d, &mut rig, ms, vec![key(Key::Ok, tick(ms))]);
-    assert!(path(&d, id).contains("/audio-subtitles:"), "OK pushed Audio & Subtitles: {}", path(&d, id));
+    assert!(path(&d, id).contains("/audio-subtitles:"), "OK pushed Audio & subtitle languages: {}", path(&d, id));
     frame(&mut d, &mut rig, ms + 16, vec![]);
     let Some(PreferenceCmd::Load { reply }) = rig.preference_commands.pop() else {
         panic!("the pushed page must ask its host for the initial load");

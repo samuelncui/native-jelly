@@ -497,7 +497,7 @@ fn mount_page(
 ///
 ///  * `RootPage` → `RootState`: the selected row's `RowKey` (identity, not position; `remembered` holds
 ///    the same keys for the root), Automatically Sign In, and trailer autoplay.
-///  * `PreferencesPage` (Playback, Audio & Subtitles): the selected field's `RowKey`, confirmed
+///  * `PreferencesPage` (Playback, Audio & subtitle languages): the selected field's `RowKey`, confirmed
 ///    values and pending/error presentation. See `screens::preferences::SHAPE`.
 ///  * `PickerPage` (one preference's choice list, `SettingsPage::Picker`): which field, the
 ///    selected option's position, the checked option, pending/error presentation and the Force
