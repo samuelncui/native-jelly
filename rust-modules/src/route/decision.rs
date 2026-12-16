@@ -100,6 +100,15 @@ pub(crate) struct Cinema {
     pub(crate) index: usize,
 }
 
+/// The opened stream's audio track as the Load declares it: [`PlaybackSession::stream_audio`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StreamAudio {
+    channels: i64,
+    /// Sample rate in Hz.
+    rate: i64,
+    dts_hd: bool,
+}
+
 pub(crate) struct PlaybackSession {
     pub(crate) cinema: Option<Cinema>,
     /// Frozen for one logical playback, including its retries and track changes.
@@ -328,8 +337,9 @@ pub(crate) struct PlaybackSession {
     /// its output as though it were the source and the whole server-side transform was invisible.
     src_vcodec: String,
     src_acodec: String,
-    /// The streamed item's Media video/audio codec (h264/hevc, ac3/eac3/aac), so the player picks
-    /// the H265 Load payload for a native HEVC direct-play and the matching audio codec.
+    /// The streamed video/audio codecs the Load is declared with: the opened stream's
+    /// ([`adopt_stream_facts`], before every Load). Until then a direct play holds the file's (the
+    /// audio one picks the track to feed) and a conversion or an HLS rung nothing.
     stream_vcodec: String,
     stream_acodec: String,
     /// Source video frame rate of a stream that carries the source video (a direct play, and a
@@ -339,9 +349,9 @@ pub(crate) struct PlaybackSession {
     /// payload consumes `stream_dv_decision` below: re-evaluating this record after a late probe
     /// would make a reload describe a different route from the one which passed the gate.
     ///
-    /// `Dovi::NONE` on a re-encode: what arrives then is the server's output, not the file. A
-    /// conversion that copies the video keeps it (`plan::copied_video_dv`), because the DOVI
-    /// record travels in the copied stream.
+    /// A conversion carries the file's too, as the precondition for a node: the opened stream's
+    /// facts keep it only while the stream carries the DOVI record (a copied video does, a
+    /// re-encode does not), [`adopt_stream_facts`]. An HLS rung carries `Dovi::NONE`.
     stream_dovi: crate::metadata::Dovi,
     /// Capability and presentation frozen when `stream_dovi` entered this physical route. An
     /// audio switch, reload, Original recovery and rollback all copy this beside the raw record.
@@ -352,9 +362,8 @@ pub(crate) struct PlaybackSession {
     /// instead of losing it with the first conversion.
     src_dovi: crate::metadata::Dovi,
     src_dv_decision: crate::metadata::DvDecision,
-    /// The file's own video frame rate (0 = unknown), frozen beside `src_dovi` for the same reason:
-    /// `stream_fps` is what the Load declares for the stream now playing, and a route rebuilt
-    /// mid-play needs the file's rate again (`plan::copied_video_fps`).
+    /// The file's own video frame rate (0 = unknown), frozen beside `src_dovi`. `stream_fps` is the
+    /// opened stream's, which the Load declares.
     src_fps: f64,
     /// **Does the audio elementary stream we are feeding carry Dolby Atmos?** The Load payload's
     /// `contents.immersive` node turns on it ([`crate::player::engine`]).
@@ -366,8 +375,12 @@ pub(crate) struct PlaybackSession {
     /// *because* it is the Atmos one.
     ///
     /// `false` on every transcode and remux; see where it is set for why that is deliberate rather
-    /// than an omission.
+    /// than an omission. The opened stream's own answer replaces it before every Load
+    /// ([`adopt_stream_facts`]).
     stream_immersive: bool,
+    /// The audio track the current Engine opened, as its stream states it ([`adopt_stream_facts`]):
+    /// `None` until that Engine's facts arrive, when the carried track's description stands in.
+    stream_audio: Option<StreamAudio>,
     /// HUD strings as fixed NUL-terminated C buffers, so title_cptr()/ctxline_cptr() hand
     /// draw_text (extern "C", *const c_char) a pointer that stays valid for the whole frame.
     ///
@@ -498,6 +511,7 @@ impl PlaybackSession {
         src_dv_decision: crate::metadata::DvDecision::NONE,
         src_fps: 0.0,
         stream_immersive: false,
+        stream_audio: None,
         title: [0; 128],
         ctxline: [0; 96],
         up_next: None,
@@ -595,6 +609,7 @@ impl PlaybackSession {
             src_dv_decision,
             src_fps,
             stream_immersive,
+            stream_audio,
             title,
             ctxline,
             up_next,
@@ -656,6 +671,7 @@ impl PlaybackSession {
             src_dv_decision: *src_dv_decision,
             src_fps: *src_fps,
             stream_immersive: *stream_immersive,
+            stream_audio: *stream_audio,
             title: *title,
             ctxline: *ctxline,
             up_next: up_next.clone(),
@@ -3403,8 +3419,9 @@ pub(crate) fn arm_auto_fixture(
         s.cur_contract.ceiling = Some(rung.ceiling());
         s.url = url.clone();
         s.tsession = encoder.clone();
-        s.stream_vcodec = "h264".into();
-        s.stream_acodec = "aac".into();
+        // Known once the first segment is opened (`adopt_stream_facts`).
+        s.stream_vcodec.clear();
+        s.stream_acodec.clear();
     } };
     install_active_hls(&encoder, &url, rung);
     crate::player::log(&format!(
@@ -3560,11 +3577,11 @@ fn install_auto_hls(
             seconds_per_segment: 2,
         };
         s.cur_contract.ceiling = Some(rung.ceiling());
-        // These five fields are one declaration of what the television is about to receive.
-        // HLS is a full H.264/AAC encode: source FPS, Dolby Vision and E-AC3 JOC/Atmos belong to
-        // the Original elementary streams and may not survive this route transition.
-        s.stream_vcodec = "h264".into();
-        s.stream_acodec = "aac".into();
+        // What the rung sends is known once its first segment is opened (`adopt_stream_facts`).
+        // An HLS rung is the server's encode: the Original's Dolby Vision decision does not carry
+        // over to it.
+        s.stream_vcodec.clear();
+        s.stream_acodec.clear();
         s.stream_fps = 0.0;
         clear_output_dv(s);
         s.stream_immersive = false;
@@ -4621,19 +4638,21 @@ pub(crate) fn pq_id(ps: &PlaybackSession) -> String {
 pub(crate) fn pq_item_id(ps: &PlaybackSession) -> String {
     ps.pq_item_id.clone()
 }
-/// The streamed item's Media video/audio codec, so the player picks the H265 Load payload for a
-/// native HEVC direct-play and the matching audio codec.
+/// The streamed video/audio codecs ([`PlaybackSession::stream_vcodec`]).
 pub(crate) fn stream_vcodec(ps: &PlaybackSession) -> String {
     ps.stream_vcodec.clone()
 }
 pub(crate) fn stream_acodec(ps: &PlaybackSession) -> String {
     ps.stream_acodec.clone()
 }
-/// Channel count of the exact track the route carries, only when its codec
-/// agrees with the Load declaration. A named/default track or converted audio
-/// cannot borrow the source track's width. Native audio switches replace this
-/// snapshot before rebuilding the engine, so mono/stereo changes rebuild OpusHead.
+/// Channel count of the audio track being fed: the opened stream's once the Engine has its facts
+/// ([`adopt_stream_facts`]). Before that, the exact track the route carries, only when its codec
+/// agrees with the route's stream codec: a named/default track or converted audio cannot borrow the
+/// source track's width.
 pub(crate) fn stream_achannels(ps: &PlaybackSession) -> i64 {
+    if let Some(audio) = ps.stream_audio {
+        return audio.channels;
+    }
     ps.cur_audio.as_ref().filter(|track| {
         nj_platform::devcaps::audio_codec_id(&track.codec)
             == nj_platform::devcaps::audio_codec_id(&ps.stream_acodec)
@@ -4644,9 +4663,12 @@ pub(crate) fn stream_achannels(ps: &PlaybackSession) -> i64 {
 pub(crate) fn source_audio_track(ps: &PlaybackSession) -> Option<(String, u32, u32)> {
     ps.cur_audio.as_ref().map(|t| (t.codec.clone(), t.channels.max(0) as u32, t.rate.max(0) as u32))
 }
-/// The carried track's sample rate in Hz, under the same codec check as [`stream_achannels`]; 0
-/// when unknown.
+/// The fed track's sample rate in Hz, from the same sources as [`stream_achannels`]; 0 when
+/// unknown.
 pub(crate) fn stream_arate(ps: &PlaybackSession) -> i64 {
+    if let Some(audio) = ps.stream_audio {
+        return audio.rate;
+    }
     ps.cur_audio.as_ref().filter(|track| {
         nj_platform::devcaps::audio_codec_id(&track.codec)
             == nj_platform::devcaps::audio_codec_id(&ps.stream_acodec)
@@ -4757,8 +4779,8 @@ pub(crate) fn dv_withdrawable(ps: &PlaybackSession) -> bool {
 /// recovery, foreground restore) is a base-layer play. Returns whether anything changed. `why` is
 /// the logged reason.
 ///
-/// The file's own declaration (`src_dv_decision`) follows, so a rebuild that copies the video and
-/// re-derives the stream's declaration from it ([`copied_video_dv`]) keeps the node off, and so does
+/// The file's own declaration (`src_dv_decision`) follows, so a rebuild of the conversion, which
+/// carries the file's declaration to its stream, keeps the node off, and so does
 /// the stored Auto Original candidate (`auto_original`): [`recover_original_direct`] installs its
 /// `dv_decision` verbatim, so a play that fell to HLS and came back to Original would otherwise
 /// declare the node again and meet the same landing. The scope is this play request's installed
@@ -4785,8 +4807,8 @@ pub(crate) fn withdraw_dv_presentation(ps: &mut PlaybackSession, why: &str) -> b
 
 /// A re-encoded server output (an HLS rung) carries no client-frozen source declaration.
 /// Centralizing the paired reset prevents a future route mutation from clearing the raw metadata
-/// while leaving a stale `Declare` behind for Load. A conversion that copies the video asks
-/// `plan::copied_video_dv` instead.
+/// while leaving a stale `Declare` behind for Load. An opened stream without the DOVI record takes
+/// the same reset ([`adopt_stream_facts`]).
 fn clear_output_dv(session: &mut PlaybackSession) {
     session.stream_dovi = crate::metadata::Dovi::NONE;
     session.stream_dv_decision = crate::metadata::DvDecision::NONE;
@@ -4806,14 +4828,38 @@ pub(crate) fn stream_immersive(ps: &PlaybackSession) -> bool {
 pub(crate) fn stream_track_atmos(ps: &PlaybackSession) -> bool {
     ps.stream_immersive
 }
-/// The track being fed is DTS with an HD extension (its profile, [`crate::metadata::Stream::is_dts_hd`]):
-/// Settings → Audio output's DTS-HD row decides its route, not the DTS one. An unknown track is
-/// the core alone.
+/// The track being fed is DTS with an HD extension — the opened stream's parser profile, else the
+/// carried track's ([`crate::metadata::Stream::is_dts_hd`]): Settings → Audio output's DTS-HD row
+/// decides its route, not the DTS one. An unknown track is the core alone.
 pub(crate) fn stream_track_dts_hd(ps: &PlaybackSession) -> bool {
-    ps.cur_audio.as_ref().is_some_and(|a| a.dts_hd)
+    ps.stream_audio.map_or_else(|| ps.cur_audio.as_ref().is_some_and(|a| a.dts_hd), |a| a.dts_hd)
 }
-/// Override the audio codec used to build the Load payload — set by a native audio-track
-/// switch to the chosen track's codec before the direct-play reload.
+
+/// **The Load is declared from the stream the app opened** (`player::load_facts`): write the
+/// demux thread's facts into the stream fields the payload reads, before every Load. The codecs,
+/// frame rate, Atmos and the audio track's width, rate and DTS-HD extension are the stream's; the
+/// route keeps only its policy. Its frozen Dolby Vision decision still has to declare a node, and
+/// the node is sent only when the container carries a DOVI configuration record — a re-encoded
+/// picture, or a server that dropped the record, carries none.
+pub(crate) fn adopt_stream_facts(ps: &mut PlaybackSession, facts: &crate::player::load_facts::LoadFacts) {
+    let crate::player::load_facts::LoadFacts { vcodec, fps, dovi, acodec, atmos, dts_hd, channels, rate } = facts;
+    ps.stream_vcodec = crate::jf::convert::codec(vcodec);
+    ps.stream_acodec = crate::jf::convert::codec(acodec);
+    ps.stream_fps = *fps;
+    ps.stream_immersive = *atmos;
+    ps.stream_audio = Some(StreamAudio { channels: *channels, rate: *rate, dts_hd: *dts_hd });
+    if !dovi.present {
+        clear_output_dv(ps);
+    }
+}
+
+/// A new Engine has opened nothing yet: the audio description falls back to the carried track until
+/// its facts arrive ([`adopt_stream_facts`]).
+pub(crate) fn forget_stream_audio(ps: &mut PlaybackSession) {
+    ps.stream_audio = None;
+}
+/// The chosen track's codec, set by a native audio-track switch before the direct-play reload:
+/// the route's stream codec until the reload's opened stream replaces it ([`adopt_stream_facts`]).
 pub(crate) fn set_stream_acodec(ps: &mut PlaybackSession, codec: &str) {
     { let s = &mut *ps; s.stream_acodec = codec.to_owned() }
 }
@@ -7346,15 +7392,12 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
         } else {
             (plan.machine_id, plan.sid)
         };
-        // A plan with no video codec leaves all four codec fields as they were — the same skip the
-        // `if !plan.vcodec.is_empty()` guard here has always made. Every branch of `build_stream`
-        // that reached a decision fills `vcodec` first (the REFUSING one included, since it is
-        // filled before `/decision` is asked), so an empty one is the no-client exit, the default
-        // `Plan` a panicking resolve lands, or a direct play whose caller named no codec — nothing
-        // truer to put in the stream pair, which is the Load payload's source of truth. The four
-        // move together because `stream_*` is what arrives and `src_*` is what the file is, and the
-        // diagnostics read-out needs both.
-        let (stream_vcodec, stream_acodec, src_vcodec, src_acodec) = if plan.vcodec.is_empty() {
+        // A plan with no stream to open leaves all four codec fields as they were: the no-client
+        // exit, a refusal, or the default `Plan` a panicking resolve lands. A plan with one installs
+        // its own, a conversion's stream pair empty — what it sends is known once the stream is
+        // opened (`adopt_stream_facts`). The four move together because `stream_*` is what arrives
+        // and `src_*` is what the file is, and the diagnostics read-out needs both.
+        let (stream_vcodec, stream_acodec, src_vcodec, src_acodec) = if plan.url.is_empty() {
             (
                 std::mem::take(&mut s.stream_vcodec),
                 std::mem::take(&mut s.stream_acodec),
@@ -7435,6 +7478,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
             src_dv_decision: plan.src_dv_decision,
             src_fps: plan.src_fps,
             stream_immersive: plan.immersive,
+            stream_audio: None,
             title,
             ctxline,
             up_next: plan.up_next,
@@ -7583,9 +7627,6 @@ fn prepare_original_remux(
             return None;
         }
     };
-    let output_codecs = (negotiated.video.output.clone(), negotiated.audio.output.clone());
-    let output_dv = super::plan::copied_video_dv(&negotiated.video, ps.src_dovi, ps.src_dv_decision);
-    let output_fps = super::plan::copied_video_fps(&negotiated.video, ps.src_fps);
     let subtitle = negotiated.subtitle.clone();
     let enhancement = if enhancement_refused || known_refused {
         EnhancementOutcome::Refused
@@ -7604,18 +7645,16 @@ fn prepare_original_remux(
         s.cur_enhancement = enhancement;
         s.cur_auto_original_watched = watched;
         s.cur_audio = candidate.audio.clone();
-        s.stream_vcodec = output_codecs.0.clone();
-        s.stream_acodec = output_codecs.1.clone();
-        s.stream_fps = output_fps;
-        (s.stream_dovi, s.stream_dv_decision) = output_dv;
+        // What the remux sends is known once it is opened (`adopt_stream_facts`); the file's Dolby
+        // Vision decision is the precondition for a node.
+        s.stream_vcodec.clear();
+        s.stream_acodec.clear();
+        s.stream_fps = 0.0;
+        (s.stream_dovi, s.stream_dv_decision) = (s.src_dovi, s.src_dv_decision);
         s.stream_immersive = false;
         s.cur_sub_delivery = subtitle;
     } };
     adopt_subtitle_delivery(ps);
-    crate::player::log(&format!(
-        "playbackinfo output: v={} a={}",
-        output_codecs.0, output_codecs.1
-    ));
     Some(OriginalRemux::Prepared(replacement, enhancement))
 }
 
@@ -7682,23 +7721,14 @@ fn retranscode_contract(ps: &PlaybackSession) -> crate::catalog::EncodeContract 
     }
 }
 
-/// Log the harness-readable pair every enhancement-graded decision produces, shared by
-/// `retranscode_as` (the live reconcile path) and `route::plan`'s cold-start branch — the two
-/// places that classify a fresh `/decision` body and must therefore agree on the exact wording.
-/// `output_codecs` is `None` when no decision body was available to read a codec pair from (the
-/// `decision output:` line is then skipped, matching the caller having nothing to report); the
-/// `enhancement: applied ..` line is printed only when `outcome` is [`EnhancementOutcome::Applied`]
-/// — a harness-readable statement of what actually took effect, distinct from the ask, so an
-/// on-device case grading a live toggle (or a cold-start Burn) has one line to key on instead of
-/// inferring the outcome from the codec/URL lines above.
+/// Log the harness-readable enhancement outcome of a fresh `/decision`: the `enhancement: applied ..`
+/// line is printed only when `outcome` is [`EnhancementOutcome::Applied`] — a statement of what
+/// actually took effect, distinct from the ask, so an on-device case grading a live toggle has one
+/// line to key on. What the stream carries is the `load:` line's, once it is opened.
 pub(super) fn log_enhancement_outcome(
-    output_codecs: Option<(&str, &str)>,
     outcome: EnhancementOutcome,
     audio: crate::catalog::AudioEnhancements,
 ) {
-    if let Some((v, a)) = output_codecs {
-        crate::player::log(&format!("decision output: v={v} a={a}"));
-    }
     if matches!(outcome, EnhancementOutcome::Applied) {
         crate::player::log(&format!(
             "enhancement: applied boost={} loudness={}",
@@ -7719,8 +7749,6 @@ struct RetranscodeClaimInputs {
     /// the video hands on.
     src_dovi: crate::metadata::Dovi,
     src_dv_decision: crate::metadata::DvDecision,
-    /// The file's own frame rate ([`PlaybackSession::src_fps`]), for the same rebuild.
-    src_fps: f64,
     audio_sid: i64,
     subtitle_sid: i64,
     namespace: String,
@@ -7735,15 +7763,10 @@ struct RetranscodeClaimInputs {
 struct AppliedRetranscode {
     qsess: String,
     url: String,
-    vcodec: String,
-    acodec: String,
-    /// The Dolby Vision the rebuilt stream feeds: the file's own when the server copies the video,
-    /// else `NONE` (`plan::copied_video_dv`).
+    /// The file's Dolby Vision decision, the precondition for a node the rebuilt stream's facts
+    /// confirm or drop (`adopt_stream_facts`).
     dovi: crate::metadata::Dovi,
     dv_decision: crate::metadata::DvDecision,
-    /// The rate the Load declares: the file's when the video is copied, else 0
-    /// (`plan::copied_video_fps`).
-    fps: f64,
     contract: crate::catalog::EncodeContract,
     enhancement: EnhancementOutcome,
     /// How the rebuilt conversion delivers the selected subtitle.
@@ -7816,13 +7839,11 @@ fn try_retranscode(
             return RetranscodeWorkerOutcome::Refused;
         }
     };
-    let (dovi, dv_decision) = super::plan::copied_video_dv(&negotiated.video, inputs.src_dovi, inputs.src_dv_decision);
-    let fps = super::plan::copied_video_fps(&negotiated.video, inputs.src_fps);
+    let (dovi, dv_decision) = (inputs.src_dovi, inputs.src_dv_decision);
     let lanes = super::open_recovery::Lanes {
         video_copied: negotiated.video.copied,
         audio_copied: negotiated.audio.copied,
     };
-    let output_codecs = (negotiated.video.output, negotiated.audio.output);
     let subtitle = negotiated.subtitle;
     let url = negotiated.url;
     let replacement_ticket = match (delivery, ceiling.and_then(crate::abr::Rung::from_ceiling)) {
@@ -7858,11 +7879,8 @@ fn try_retranscode(
     RetranscodeWorkerOutcome::Applied(AppliedRetranscode {
         qsess,
         url,
-        vcodec: output_codecs.0,
-        acodec: output_codecs.1,
         dovi,
         dv_decision,
-        fps,
         contract,
         enhancement,
         subtitle,
@@ -7904,7 +7922,6 @@ fn prepare_retranscode_inputs(
         rk,
         src_dovi: ps.src_dovi,
         src_dv_decision: ps.src_dv_decision,
-        src_fps: ps.src_fps,
         caps: attempt_caps(ps),
     })
 }
@@ -7918,9 +7935,10 @@ fn apply_retranscode_outcome_to_projection(p: &mut AppliedRouteProjection, appli
     p.enhancement = applied.enhancement;
     p.tsession = applied.qsess.clone();
     p.url = applied.url.clone();
-    p.stream_vcodec = applied.vcodec.clone();
-    p.stream_acodec = applied.acodec.clone();
-    p.stream_fps = applied.fps;
+    // What the rebuilt conversion sends is known once it is opened (`adopt_stream_facts`).
+    p.stream_vcodec.clear();
+    p.stream_acodec.clear();
+    p.stream_fps = 0.0;
     p.stream_dovi = applied.dovi;
     p.stream_dv_decision = applied.dv_decision;
     p.stream_immersive = false;
@@ -7936,15 +7954,10 @@ fn install_retranscode_outcome(ps: &mut PlaybackSession, applied: &AppliedRetran
     apply_retranscode_outcome_to_projection(&mut projection, applied);
     install_route_projection(ps, &projection);
     adopt_subtitle_delivery(ps);
-    let s = &*ps;
     // Logged HERE, where the outcome actually becomes the session's, and not in the worker: a
     // landing that goes stale before the drain must not print "enhancement: applied" for a route
     // that never took effect.
-    log_enhancement_outcome(
-        Some((s.stream_vcodec.as_str(), s.stream_acodec.as_str())),
-        applied.enhancement,
-        applied.contract.audio,
-    );
+    log_enhancement_outcome(applied.enhancement, applied.contract.audio);
 }
 
 /// Frame-thread PMS I/O which has not moved to a worker yet: the automatic ABR watchdog's encoder

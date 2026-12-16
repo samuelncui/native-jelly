@@ -1,6 +1,6 @@
 //! The video half of a demuxed stream: what each video packet becomes before it is queued for the
-//! pipeline. [`VideoLane::check`] refuses a stream the pipeline cannot be fed or the Load did not
-//! declare; [`VideoLane::open`] prepares the framing once per opened stream; [`VideoLane::frame`]
+//! pipeline. [`VideoLane::check`] refuses a stream the pipeline cannot be fed (the Load is declared
+//! from the same stream afterwards, `player::load_facts`); [`VideoLane::open`] prepares the framing once per opened stream; [`VideoLane::frame`]
 //! turns one packet into the access unit Starfish decodes — Annex-B with the parameter sets
 //! prepended at each keyframe (a Dolby Vision Profile 7 converted to 8.1 on the way), an AV1
 //! Section-5 temporal unit, or a VP9 frame as it is.
@@ -23,7 +23,7 @@ pub(super) struct VideoLane {
 
 impl VideoLane {
     /// The framing of the video stream `vcp` (named `cname`), or `None` — already logged — for a
-    /// stream the pipeline cannot be fed or one the Load declared as another codec.
+    /// stream the pipeline cannot be fed.
     pub(super) unsafe fn check(vcp: *mut AVCodecParameters, cname: &str) -> Option<VideoFraming> {
         let Some(framing) = VideoFraming::of_codec_id((*vcp).codec_id) else {
             crate::player::log(&format!(
@@ -33,18 +33,6 @@ impl VideoLane {
             SHARED.demux_failed.store(true, Ordering::Release);
             return None;
         };
-        // What the Load declared (`dg_load_v`, 0 when this start sent a static payload) must
-        // be what the file is: a Load that says one codec over another codec's bitstream is a
-        // black screen, so stop and name both.
-        let declared = SHARED.dg_load_v.load(Ordering::Relaxed);
-        if declared != 0 && declared != framing.load_video().diag_code() {
-            crate::player::log(&format!(
-                "ff: the Load declared {} but the file is {cname}; refusing the stream",
-                crate::player::load_v_name(declared)
-            ));
-            SHARED.demux_failed.store(true, Ordering::Release);
-            return None;
-        }
         Some(framing)
     }
 

@@ -538,8 +538,8 @@ pub(crate) enum EnhancementRoute {
     /// The ordinary uncapped progressive-MKV remux: no subtitle on screen, or an external one the
     /// client draws itself. A declared Dolby Vision source whose base layer IS self-displayable
     /// (P7/P8, `!dovi.base_layer_unusable()`) takes this route too: a server that copies the video
-    /// keeps the `DolbyHdrInfo` the direct play would have declared ([`copied_video_dv`]); one
-    /// that re-encodes the lane drops it.
+    /// keeps the `DolbyHdrInfo` the direct play would have declared (the opened stream still
+    /// carries the record, `route::adopt_stream_facts`); one that re-encodes the lane drops it.
     Remux,
     /// A forced re-encode carrying `subtitleStreamID=<id>&subtitles=burn` (M7): the only shape that
     /// keeps an EMBEDDED subtitle in view once the audio enhancement is on.
@@ -976,23 +976,22 @@ pub(crate) struct Plan {
     pub machine_id: String, // "" = leave the cached one alone
     pub vcodec: String,
     pub acodec: String,
-    /// The SOURCE file's codecs, kept beside the ones above because on a transcode those are the
-    /// server's OUTPUT. "hevc → h264" is the whole server-side transform, and it is invisible if
-    /// only one half is recorded. Equal to `vcodec`/`acodec` for a direct play and for a remux.
+    /// The SOURCE file's codecs, kept beside the ones above, which a conversion leaves empty: what
+    /// it sends is known once the stream is opened (`route::adopt_stream_facts`). Equal to
+    /// `vcodec`/`acodec` for a direct play.
     pub src_vcodec: String,
     pub src_acodec: String,
     /// The SOURCE file's video frame rate (0 = unknown), whichever route carries it. Beside
-    /// `src_*` and not beside `fps`: `fps` is what the Load declares for THIS stream (the file's
-    /// rate on a direct play and on a conversion that copies the video, 0 on a re-encode), while
-    /// this stays the file's, so a later rebuild of the route ([`copied_video_fps`]) can decide again.
+    /// `src_*` and not beside `fps`: `fps` is the stream's (the file's on a direct play, 0 on a
+    /// conversion until the opened stream states it), while this stays the file's.
     pub src_fps: f64,
     pub fps: f64,
     /// The fed stream's Dolby Vision layering, for the Load payload's `DolbyHdrInfo` node: the
-    /// file's on a direct play and on a conversion that copies the video, `NONE` on a re-encode,
-    /// whose payload describes the server's OUTPUT ([`copied_video_dv`]).
+    /// file's, on a direct play and on a conversion alike; a node is sent only while the opened
+    /// stream carries the record (`route::adopt_stream_facts`).
     pub dovi: crate::metadata::Dovi,
     /// The declaration resolved from one cached capability snapshot. Payload builds, reloads and
-    /// recovery consume this stored answer; a re-encode leaves it at `NONE`.
+    /// recovery consume this stored answer.
     pub dv_decision: crate::metadata::DvDecision,
     /// The FILE's own record and declaration whatever the route, so a later rebuild that copies
     /// the video can hand it on (`PlaybackSession::src_dovi`).
@@ -1105,7 +1104,7 @@ fn queue_and_playing(
 /// the method it will serve — `DirectPlay` (the file's own bytes) or `Transcode` (its
 /// `TranscodingUrl`: a remux when the video lane is copied, a re-encode otherwise). The ask names
 /// the part's media source, so the track indexes apply to it. The Load payload is built from the
-/// codecs the server says will ARRIVE, never from the source.
+/// stream the demuxer opens (`player::load_facts`), never from the source or this answer.
 ///
 /// PURE: runs on the resolve worker. It must neither WRITE nor READ any `static mut` — every
 /// input arrives in `ResolveEnv`, every output leaves in `Plan`, and `apply_plan` installs both
@@ -1417,10 +1416,10 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         }
     };
     crate::player::log(&format!(
-        "playbackinfo: {} video {}->{}{} audio {}->{}{} ceiling={}",
+        "playbackinfo: {} video {}{} audio {}{} ceiling={}",
         n.method.as_str(),
-        n.video.source, n.video.output, if n.video.copied { " (copy)" } else { "" },
-        n.audio.source, n.audio.output, if n.audio.copied { " (copy)" } else { "" },
+        n.video.source, if n.video.copied { " (copy)" } else { "" },
+        n.audio.source, if n.audio.copied { " (copy)" } else { "" },
         ceiling.map_or_else(|| "none".to_string(), |c| format!("{}kbps", c.max_kbps)),
     ));
     let direct = n.method == crate::catalog::PlayMethod::DirectPlay;
@@ -1454,15 +1453,12 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         fill_direct_plan(&mut plan, n.url, vcodec, acodec, audio_sel.as_ref(), dovi, dv_decision, sub_pick);
         return plan;
     }
-    // A conversion: describe what the server will SEND, and keep the shape a seek or a track
-    // switch re-negotiates from (`Session::cur_contract`).
-    (plan.dovi, plan.dv_decision) = copied_video_dv(&n.video, dovi, dv_decision);
-    plan.fps = copied_video_fps(&n.video, plan.src_fps);
-    if plan.dv_decision.presentation.declared().is_some() {
-        crate::player::log("route: the conversion copies the video; keeping the Dolby Vision declaration");
-    }
-    plan.vcodec = n.video.output;
-    plan.acodec = n.audio.output;
+    // A conversion: what the server SENDS is the server's to decide, and the Load is declared from
+    // the stream once it is opened (`route::adopt_stream_facts`), so the stream codecs stay unknown
+    // here. The file's Dolby Vision decision rides along as the precondition for a node, sent only
+    // if the opened stream still carries the record. Keep the shape a seek or a track switch
+    // re-negotiates from (`Session::cur_contract`).
+    (plan.dovi, plan.dv_decision) = (dovi, dv_decision);
     // A remux is a conversion whose video lane is copied; the wire method says `Transcode` for it,
     // as for every TranscodingUrl.
     plan.contract.remux = n.video.copied;
@@ -1478,33 +1474,6 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
     plan.tsession = session;
     plan.encoder_start_secs = encoder_start_secs(env);
     plan
-}
-
-/// The Dolby Vision a conversion's stream carries. A video lane the server COPIES hands on the
-/// file's own HEVC or AV1 elementary stream, DOVI configuration record and RPUs included, so the Load
-/// declares it as the direct play would have (upstream #839; an LG C1 has no DTS decoder, so every
-/// DV file with DTS audio arrives this way). A re-encoded lane carries the server's picture and
-/// nothing is declared. A source whose base layer is unusable is never offered a copy
-/// (`EncodeContract::no_video_copy`), and is refused here too should a server copy it anyway.
-pub(super) fn copied_video_dv(
-    video: &crate::catalog::Lane,
-    dovi: crate::metadata::Dovi,
-    decision: crate::metadata::DvDecision,
-) -> (crate::metadata::Dovi, crate::metadata::DvDecision) {
-    if video.copied && crate::metadata::dv_video_codec(dovi.profile, &video.output) && !dovi.base_layer_unusable() {
-        (dovi, decision)
-    } else {
-        (crate::metadata::Dovi::NONE, crate::metadata::DvDecision::NONE)
-    }
-}
-
-/// The video frame rate the Load may declare for a conversion: the SOURCE's own when the server
-/// copies the video lane (the file's elementary stream, so direct play's rule holds there too), 0
-/// (unknown) when it re-encodes it, whose rate the encoder owns. An H.264 24p stream declared at
-/// the 60 an unknown rate keeps is presented at ~13 fps (`player/CLAUDE.md`; upstream #832). The
-/// one place the rule lives: the plan, the recovery install and the retranscode landing ask it.
-pub(super) fn copied_video_fps(video: &crate::catalog::Lane, src_fps: f64) -> f64 {
-    if video.copied { src_fps } else { 0.0 }
 }
 
 /// The offset a conversion starts at: the resume in whole seconds, the unit a transcode seek

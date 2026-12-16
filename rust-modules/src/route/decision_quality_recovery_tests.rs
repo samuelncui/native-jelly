@@ -220,8 +220,8 @@ fn dv_decision_survives_reload_recovery_and_rollback() {
         hls.contains("/__abr/"),
         "the fixture produced an HLS route: {hls}"
     );
-    assert_eq!(stream_vcodec(&ps), "h264");
-    assert_eq!(stream_acodec(&ps), "aac");
+    assert_eq!(stream_vcodec(&ps), "", "the rung's first segment says, once opened");
+    assert_eq!(stream_acodec(&ps), "");
     assert_eq!(
         stream_fps(&ps),
         0.0,
