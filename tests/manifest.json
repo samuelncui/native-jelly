@@ -233,7 +233,7 @@
       "run_secs": 20,
       "warmup_s": 6,
       "item": "collection_member_movie",
-      "comment": "Detail page of a movie that belongs to a collection with at least two members, so /related carries a collection.related hub and the page draws the collection shelf under its linked heading above Related. detailsec=3 walks focus from the hero to that shelf (hero, extras, cast, collection: the item needs extras and cast too), which scrolls the page and lifts the heading label with the shelf's focus. On the simulator, mock_pms movie 1041 (a member of collection 50001) has that shape. MEASURED on the dev set 2026-09-28 (main c468aaf8, panel off): loop/s robust_min 60-61, median 61; fps robust_max 1, median 0 once the page settles.",
+      "comment": "Detail page of a movie that belongs to a collection with at least two members, so /related carries a collection.related hub and the page draws the collection shelf under its linked heading above Related. detailsec=3 walks focus from the hero to that shelf (hero, cast, the shelf's heading, the shelf: the item needs cast and NO extras, which would add a stop before the heading), which scrolls the page and lifts the heading label with the shelf's focus. On the simulator, mock_pms movie 1041 (a member of collection 50001) has that shape. MEASURED on the dev set 2026-09-28 (main c468aaf8, panel off): loop/s robust_min 60-61, median 61; fps robust_max 1, median 0 once the page settles.",
       "triggers": {
         "nativejelly-detail": "$rk",
         "nativejelly-detailsec": 3
@@ -374,10 +374,11 @@
       "item": "movie_cast_over_24",
       "triggers": {
         "nativejelly-detail": "$rk",
-        "nativejelly-detailsec": 2,
+        "nativejelly-detailsec": 1,
+        "nativejelly-detailcol": 20,
         "nativejelly-keyosc": "right"
       },
-      "comment": "Detail page of a movie whose Cast & Crew row holds MORE than 24 people, so the walk reaches the cells a card row used to animate with one shared spring. detailsec=2 seats focus on the cast row (hero, extras, cast: the item needs extras); keyosc=right walks it right for 3 s and back, one cell every 350 ms, so every cell's focus pop is sampled crossfading. `movie_cast_over_24` is resolved through manifest.local.json like every other `item`; an installation that maps none SKIPS the scene.",
+      "comment": "Detail page of a movie whose Cast & Crew row holds at least 30 people, so the walk crosses the 24th cell, the last a card row used to animate with a spring of its own. detailsec=1 seats focus on the cast row, a movie's first section below the hero (Cast & Crew comes before Extras, so the item may have extras or none); detailcol=20 then steps it to the 21st card. keyosc=right starts once that walk is done and walks right for 3 s (eight or nine cells) and back, one cell every 350 ms, so cells on both sides of the 24th are sampled with their focus pop crossfading. `movie_cast_over_24` is resolved through manifest.local.json like every other `item`; an installation that maps none SKIPS the scene.",
       "fps_floor": 20,
       "_fps_floor_note": "PROVISIONAL until measured on the television: the walk keeps a pop and the row's scroll moving on every step, so a frozen animator reads the 0.5/s keepalive and a healthy one well above 20."
     },
