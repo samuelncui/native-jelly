@@ -2117,6 +2117,8 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         }
         // dev: /tmp/nativejelly-searchosc — `crate::dev::scenarios::search_osc_tick`.
         crate::dev::scenarios::search_osc_tick(app, fr.now);
+        // dev: /tmp/nativejelly-keyosc=<down|right> — `crate::dev::scenarios::key_osc_tick`.
+        crate::dev::scenarios::key_osc_tick(app, fr.now);
         // (The television's keyboard used to be dismissed HERE, by an `else` that called
         // `textinput::stop()` on every frame of every other route — because `search::leave`
         // was reached by no route off the screen. It is the CONTAINER's now: `nav::forward_leave`
@@ -3316,6 +3318,7 @@ mod lifecycle_regression_tests {
                 lib_switch_last: Default::default(),
                 lib_switch_step: Default::default(),
                 search_osc_last: Default::default(),
+                key_osc_last: Default::default(),
                 settings_osc_last: Default::default(),
                 settings_osc_down: Default::default(),
                 modal_osc_last: Default::default(),
@@ -3375,6 +3378,7 @@ mod lifecycle_regression_tests {
                     lib_osc: Default::default(),
                     lib_switch: Default::default(),
                     search_osc: Default::default(),
+                    key_osc: Default::default(),
                     settings_boot: Default::default(),
                     settings_osc: Default::default(),
                     modal_osc: Default::default(),

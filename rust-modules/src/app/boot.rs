@@ -1107,6 +1107,9 @@ pub(crate) unsafe fn construct(
     // library actually matches, or there are no shelves to sweep and the scene grades nothing.
     let search_osc = !controlled && crate::dev::scenarios::searchosc_armed();
     let search_osc_last = 0u32;
+    // dev: /tmp/nativejelly-keyosc=<down|right> — `crate::dev::scenarios::key_osc_tick`.
+    let key_osc = if controlled { None } else { crate::dev::scenarios::keyosc_axis() };
+    let key_osc_last = 0u32;
     // dev: /tmp/nativejelly-settings=<root|home|privacy|legal|playback|picker-quality> opens the Settings modal (and,
     // optionally, one of its real child panels) once Home is available. `settingsosc` turns
     // that settled modal into a continuous render-throughput scene: it alternates the focused
@@ -1481,6 +1484,7 @@ pub(crate) unsafe fn construct(
             lib_switch_last,
             lib_switch_step,
             search_osc_last,
+            key_osc_last,
             settings_osc_last,
             settings_osc_down,
             modal_osc_last,
@@ -1540,6 +1544,7 @@ pub(crate) unsafe fn construct(
                 lib_osc,
                 lib_switch,
                 search_osc,
+                key_osc,
                 settings_boot,
                 settings_osc,
                 modal_osc,

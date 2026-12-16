@@ -2351,7 +2351,11 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0x6c023cc81806fc82.
 // The Live TV tab records each channel's favourite mark and whether it shows only favourites.
 // Previous pin: 0x39e01c6cdad27075.
-const SCREEN_SHAPES_PIN: u64 = 0x36ae7fbdafba5dfd;
+// Home's card rows keep a fixed pool of 16 focus-pop springs for the cells that are moving, in
+// place of one spring per cell for 24 cells and one shared by the rest; the Playlists grid records
+// its cells' keys (the interned item ids) and where each was last seen.
+// Previous pin: 0x36ae7fbdafba5dfd.
+const SCREEN_SHAPES_PIN: u64 = 0x2bbb54d62d3acb77;
 
 #[cfg(test)]
 mod arg_tests {
