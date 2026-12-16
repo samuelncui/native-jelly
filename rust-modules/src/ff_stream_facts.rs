@@ -4,12 +4,7 @@
 
 use super::*;
 use crate::player::load_facts::{LoadFacts, StreamFacts};
-
-/// `AV_PROFILE_TRUEHD_ATMOS`: set by the TrueHD decoder `avformat_find_stream_info` runs.
-const PROFILE_TRUEHD_ATMOS: c_int = 30;
-/// `AV_PROFILE_DTS_HD_HRA`, `_MA`, `_MA_X`, `_MA_X_IMAX`: set by the DTS parser. DTS Express (70)
-/// is a low-bitrate stream with no core extension, not DTS-HD.
-const PROFILES_DTS_HD: [c_int; 4] = [50, 60, 61, 62];
+use nj_platform::devcaps;
 
 /// How far the demuxer reads ahead of the Load for the selected E-AC-3 track's first frame: the
 /// 5 MB libavformat's own probe reads (`probesize`'s default) to describe the track, so in an
@@ -49,17 +44,19 @@ pub(super) unsafe fn stream_facts(
     if let Some(ast) = ast {
         let acp = stream_codecpar(ast);
         let acodec = name((*acp).codec_id);
-        facts.load.atmos = match acodec.as_str() {
-            "eac3" => first_audio.is_some_and(eac3_joc),
-            "truehd" => (*acp).profile == PROFILE_TRUEHD_ATMOS,
-            _ => false,
+        // The track's format and what it signals come from the format table.
+        let format = devcaps::audio_format_by_id(&acodec, (*acp).profile);
+        facts.load.atmos = match format.and_then(|f| f.atmos) {
+            Some(devcaps::Atmos::Joc) => first_audio.is_some_and(eac3_joc),
+            Some(devcaps::Atmos::Profile(id)) => (*acp).profile == id,
+            None => false,
         };
-        facts.load.dts_hd = acodec == "dts" && PROFILES_DTS_HD.contains(&(*acp).profile);
+        facts.load.dts_hd = format.is_some_and(|f| f.row == Some(devcaps::AudioRow::Dtshd));
         facts.load.channels = i64::from((*acp).ch_layout.nb_channels.max(0));
         facts.load.rate = i64::from((*acp).sample_rate.max(0));
         // The bundled FFmpeg has no AAC decoder, so an MPEG-TS AAC track's probe cannot learn its
         // layout; its ADTS header states both.
-        if acodec == "aac" && (facts.load.channels == 0 || facts.load.rate == 0) {
+        if format.is_some_and(|f| f.adts) && (facts.load.channels == 0 || facts.load.rate == 0) {
             if let Some((channels, rate)) = first_audio.and_then(adts_layout) {
                 facts.load.channels = channels;
                 facts.load.rate = rate;
@@ -71,15 +68,14 @@ pub(super) unsafe fn stream_facts(
     facts
 }
 
-/// Whether the selected audio track's facts need its first frame: an E-AC-3 track's Atmos is in its
-/// frames only, and an AAC track the probe could not decode (MPEG-TS) states its layout only in
-/// its ADTS headers.
+/// Whether the selected audio track's facts need its first frame ([`devcaps::AudioFormat`]): an
+/// E-AC-3 track's Atmos is in its frames only ([`devcaps::Atmos::Joc`]), and an AAC track the probe
+/// could not decode (MPEG-TS) states its layout only in its ADTS headers (`adts`).
 pub(super) unsafe fn needs_first_frame(acp: *const AVCodecParameters) -> bool {
-    match std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_bytes() {
-        b"eac3" => true,
-        b"aac" => (*acp).ch_layout.nb_channels <= 0 || (*acp).sample_rate <= 0,
-        _ => false,
-    }
+    let name = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_string_lossy();
+    let Some(format) = devcaps::audio_format_by_id(&name, (*acp).profile) else { return false };
+    format.atmos == Some(devcaps::Atmos::Joc)
+        || (format.adts && ((*acp).ch_layout.nb_channels <= 0 || (*acp).sample_rate <= 0))
 }
 
 /// `(channels, sample rate)` from an ADTS header: the AAC core rate, which is what the Load
