@@ -115,7 +115,6 @@ impl Language {
     /// data decides the order. The pseudo-locale takes the root collation.
     fn icu_collation_locale(self) -> &'static str {
         match self {
-            Self::Pseudo => "root",
             Self::ZhHans => "zh_Hans",
             Self::ZhHant => "zh_Hant",
             other => other.tag(),
