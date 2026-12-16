@@ -8835,9 +8835,12 @@ fn hls_demux(
 
 /// A complete segment whose stream is not the one the Load was declared from — the server copies
 /// E-AC-3 on one rung and encodes AC-3 on another: ask the main thread for a fresh Load at the
-/// playhead (`AutomaticRouteIntent::StreamFormatChanged`) and end this worker, whatever became of
-/// the request. Accepted, the main thread reloads; busy or stale, another transition is already
-/// replacing this worker. A route without adaptive control has no ticket to ask with and fails.
+/// playhead (`AutomaticRouteIntent::StreamFormatChanged`) and end this worker once the request is
+/// settled. Accepted, the main thread reloads; stale, another transition has already replaced this
+/// worker's route. Busy is not settled: the transition holding the controller may yet be refused
+/// and keep this route, so the request is kept and asked again (as the Original recovery does)
+/// until it is accepted, goes stale or the worker is torn down. A route without adaptive control
+/// has no ticket to ask with and fails.
 fn hls_format_change_exit(
     aq: *mut AuQueue,
     abr: Option<(&crate::route::HlsAbrControl, &crate::route::WorkerTicket)>,
@@ -8845,14 +8848,66 @@ fn hls_format_change_exit(
     let Some((control, ticket)) = abr else {
         return Err(HlsExit::Failed("HLS stream format changed on a route without adaptive control"));
     };
-    let position_ns = SHARED.playpos_ns.load(Ordering::Relaxed).max(0);
-    let result = crate::aq::aq_if_not_aborted(aq, || control.request_format_reload(ticket, position_ns))
-        .ok_or(HlsExit::Aborted)?;
-    crate::player::log(&format!(
-        "hls: stream format changed; fresh Load at {}s requested ({result:?})",
-        position_ns / 1_000_000_000
-    ));
-    Ok(())
+    let mut retained = false;
+    loop {
+        let position_ns = SHARED.playpos_ns.load(Ordering::Relaxed).max(0);
+        let result = crate::aq::aq_if_not_aborted(aq, || control.request_format_reload(ticket, position_ns))
+            .ok_or(HlsExit::Aborted)?;
+        if !matches!(result, crate::route::AutomaticIntentResult::Busy) {
+            crate::player::log(&format!(
+                "hls: stream format changed; fresh Load at {}s requested ({result:?})",
+                position_ns / 1_000_000_000
+            ));
+            return Ok(());
+        }
+        if !std::mem::replace(&mut retained, true) {
+            crate::player::log("hls: stream-format reload retained behind another route transition");
+        }
+        hls_wait(aq, std::time::Duration::from_millis(50), None, &mut nj_base::checkpoint::NoCheckpoint)?;
+    }
+}
+
+#[cfg(test)]
+mod format_change_exit_tests {
+    use super::*;
+
+    /// **A busy controller does not let the worker end unheard.** Another transition holds the
+    /// claim when the format change is published: the worker asks again until the controller is
+    /// free, and the fresh Load is then requested — rather than ending on `Busy` and letting the
+    /// playback run out as though the film had finished.
+    #[test]
+    fn a_busy_controller_is_asked_again_until_it_takes_the_format_change() {
+        let _serial = nj_base::testlock::serial();
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        crate::route::reset_player_control_for_test(&ps);
+        SHARED.reset_session();
+        crate::route::restore_quality(crate::route::Quality::Auto);
+        crate::route::arm_auto_fixture(&mut ps, "http://127.0.0.1:9/__abr/clip.mp4", 900_000, "http://127.0.0.1:9/__abr", true, (320, 240))
+            .expect("the fixture starts in HLS");
+        let (control, ticket) = crate::route::hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
+        crate::player::request_adaptive_reload(&ps);
+        let busy = crate::route::claim_route_action().expect("another transition holds the claim");
+        let mut aq = crate::aq::aq_new(1 << 16);
+        let queue = &mut *aq as *mut AuQueue as usize;
+
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| hls_format_change_exit(queue as *mut AuQueue, Some((&control, &ticket))));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!worker.is_finished(), "the worker waits while the controller is busy");
+            crate::route::finish_route_action(&mut ps, &busy, crate::route::RouteApplyResult::Rejected);
+            assert!(matches!(worker.join().expect("the worker"), Ok(())));
+        });
+        let action = crate::route::claim_route_action().expect("the format change was published");
+        assert!(matches!(
+            action.intent,
+            crate::route::RouteIntent::Automatic(crate::route::AutomaticRouteIntent::StreamFormatChanged { .. })
+        ));
+
+        crate::aq::aq_destroy(&mut *aq);
+        SHARED.reset_session();
+        crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+        crate::route::restore_quality(crate::route::Quality::Original);
+    }
 }
 
 /// Whether a demux exit that published no access unit is a playback failure — the ONE rule both
