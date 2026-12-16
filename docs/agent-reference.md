@@ -1008,7 +1008,9 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   unless you close-first — `make run`/`kill` do the `closeByAppId` first (and `luna-send -i` must
   stay subscribed for the launch to take).
 - **The app restarts itself in place, never through SAM** (Settings → Language's *Restart now*,
-  `tv::home::request_restart`; dev trigger `/tmp/nativejelly-restart`). The loop ends, the
+  `tv::home::request_restart`; dev trigger `/tmp/nativejelly-restart`, which the app must be able
+  to remove: `/tmp` is sticky and the app runs as its own uid, so `chown` a root-written trigger to
+  the app's uid, or it is logged `restart-watch IGNORED` and nothing restarts). The loop ends, the
   ordinary teardown runs, and `app::run_application` then calls `restart_if_requested`, which
   `execve`s `/proc/self/exe` with the original argv and environment from `/proc/self/{cmdline,environ}`
   plus `NJ_RESTARTED=<pid>`, after marking every fd above 2 close-on-exec and clearing the signal

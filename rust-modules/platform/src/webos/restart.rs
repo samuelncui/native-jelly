@@ -74,12 +74,14 @@ fn read_list(path: &str) -> io::Result<Vec<CString>> {
     Ok(split_nul(&std::fs::read(path)?))
 }
 
+/// Every entry, empty ones included (an empty argument still counts towards `argc`, which
+/// `main.c` branches on); only the piece after the final NUL terminator is not an entry.
 fn split_nul(bytes: &[u8]) -> Vec<CString> {
-    bytes
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| CString::new(s).ok())
-        .collect()
+    let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    bytes.split(|&b| b == 0).filter_map(|s| CString::new(s).ok()).collect()
 }
 
 /// `env` with [`RESTARTED_ENV`] set to `pid`, replacing an earlier restart's value.
@@ -138,6 +140,8 @@ mod tests {
         unsafe { libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0 }
     }
 
+    // `/proc` exists only on Linux; the macOS host suite skips the two tests that read it.
+    #[cfg(target_os = "linux")]
     #[test]
     fn descriptors_above_stdio_close_on_exec_and_stdio_stays_open() {
         let file = std::fs::File::open("/proc/self/cmdline").unwrap();
@@ -153,6 +157,14 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_argument_survives_so_argc_is_unchanged() {
+        let argv = split_nul(b"/bin/app\0\0{}\0");
+        let argv: Vec<&[u8]> = argv.iter().map(|a| a.as_bytes()).collect();
+        assert_eq!(argv, [&b"/bin/app"[..], b"", b"{}"]);
+        assert!(split_nul(b"").is_empty());
+    }
+
+    #[test]
     fn the_new_environment_carries_one_restart_marker() {
         let env = split_nul(b"HOME=/a\0NJ_RESTARTED=7\0LANG=C\0");
         let env = restarted_env(env, 42);
@@ -160,6 +172,7 @@ mod tests {
         assert_eq!(env, ["HOME=/a", "LANG=C", "NJ_RESTARTED=42"]);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_failed_exec_returns_its_reason_after_handing_over_argv_and_environment() {
         let mut seen = None;
