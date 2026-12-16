@@ -41,6 +41,7 @@ static PORT: nj_platform::tv::Port = nj_platform::tv::Port {
     root_exec: nj_platform::webos::hbr::exec,
     root_status: nj_platform::webos::hbr::rooted,
     audio_session: nj_platform::webos::audio_service::open,
+    audio_libraries: nj_platform::webos::audio_libraries::probe,
     sink: SINK,
 };
 
