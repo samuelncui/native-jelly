@@ -3239,7 +3239,7 @@ mod tests {
     /// locale's keys are held to the English budget: "Conservative" and "Dolby Vision".
     #[test]
     fn every_locale_keeps_its_row_keys_inside_the_gutter() {
-        for lang in ["en", "es", "be", "ru"] {
+        for lang in nj_platform::i18n::SHIPPED.map(nj_platform::i18n::Preference::tag) {
             let path = format!("{}/../locales/{lang}/browse.json", env!("CARGO_MANIFEST_DIR"));
             let text = std::fs::read_to_string(&path).expect("catalog");
             let catalog: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).expect("catalog JSON");
@@ -3249,7 +3249,9 @@ mod tests {
                     continue;
                 }
                 let words = value.get("value").unwrap_or(value).as_str().expect("a plain string");
-                assert!(words.chars().count() <= 12, "{lang} {key} = {words:?} is too wide for the key gutter");
+                // A CJK character takes two columns of the gutter.
+                let columns: usize = words.chars().map(|c| if crate::ui::text_view::is_wide(c) { 2 } else { 1 }).sum();
+                assert!(columns <= 12, "{lang} {key} = {words:?} is too wide for the key gutter");
                 keys += 1;
             }
             assert!(keys >= 27, "{lang}: every row key is in the catalog ({keys})");

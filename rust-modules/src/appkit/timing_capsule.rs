@@ -401,11 +401,12 @@ mod tests {
     fn the_capsule_sentence_fits_its_block_in_every_language() {
         use nj_base::fontcov::advances::ShippedMeasure;
         use crate::ui::fit::HEADROOM;
-        use nj_platform::i18n::{LocaleContext, Preference};
+        use nj_platform::i18n::LocaleContext;
         use nj_machine::machine::Measure;
         let mut out = Vec::new();
-        for (language, region) in [(Preference::En, "en-US"), (Preference::Es, "es-ES"), (Preference::Be, "be-BY"), (Preference::Ru, "ru-RU")] {
-            let locale = LocaleContext::resolve(language, None, Some(region), None, None);
+        for language in nj_platform::i18n::SHIPPED {
+            // No format locale given: each language formats in its own regional default (en-US, zh-CN, ...).
+            let locale = LocaleContext::resolve(language, None, None, None, None);
             for ms in [-60_000, 60_000, 0] {
                 let t = text_in(ms, &locale);
                 let w = ShippedMeasure.width_str(&t, theme::size::TITLE, true);

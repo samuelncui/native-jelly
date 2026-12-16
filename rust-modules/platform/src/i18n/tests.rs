@@ -107,19 +107,65 @@ fn settings_replies_are_typed_and_refusals_do_not_look_like_success() {
     assert!(normalize("es-ES\r\nX-Test: injected").is_none());
     assert!(normalize("POSIX").is_none());
 }
+/// Every catalog character is drawn by a bundled face: Inter (regular and bold) for everything
+/// Inter carries, and the bundled `appfont-cjk.ttc` only for CJK ideographs, CJK punctuation and
+/// fullwidth forms. Anything else outside Inter would silently fall back to the CJK face's Latin,
+/// Cyrillic or symbol glyphs, which is a wrong-typeface defect rather than coverage.
 #[test]
-fn all_catalog_glyphs_exist_in_both_shipped_text_faces() {
+fn all_catalog_glyphs_exist_in_the_bundled_faces() {
+    // Deliberately narrower than `ui::text_view::is_wide` (a width rule in the app crate): this is
+    // the set a catalog may take from the CJK face, so Hangul, kana and Yi are not in it.
+    fn cjk(cp: u32) -> bool {
+        matches!(cp, 0x3000..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+    }
+    let fallback = nj_base::fontcov::shipped("appfont-cjk.ttc").as_ref().unwrap();
     for name in ["appfont.ttf", "appfont-bold.ttf"] {
         let cov = nj_base::fontcov::shipped(name).as_ref().unwrap();
-        for s in msg::CORPUS.iter().copied().chain(["ІіЎўЁё’"]) {
+        for s in msg::CORPUS.iter().copied().chain(["ІіЎўЁё’", "简体中文"]) {
             for ch in s.chars().filter(|c| !c.is_control()) {
+                let cp = ch as u32;
                 assert!(
-                    cov.contains(ch as u32),
-                    "{name}: missing {ch:?} U+{:04X}",
-                    ch as u32
+                    cov.contains(cp) || (cjk(cp) && fallback.contains(cp)),
+                    "{name}: no bundled face draws {ch:?} U+{cp:04X}"
                 );
             }
         }
+    }
+}
+
+#[test]
+fn chinese_resolves_by_script_then_by_region() {
+    for tag in ["zh-CN", "zh_CN.UTF-8", "zh-Hans", "zh-Hans-TW", "zh", "zh-SG"] {
+        let cx = LocaleContext::resolve(Preference::System, Some(tag), None, None, None);
+        assert_eq!(cx.language(), Language::ZhHans, "{tag}");
+    }
+    for tag in ["zh-TW", "zh_TW.UTF-8", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-CN"] {
+        let cx = LocaleContext::resolve(Preference::System, Some(tag), None, None, None);
+        assert_eq!(cx.language(), Language::ZhHant, "{tag}");
+    }
+    // A script neither form names is not guessed at.
+    let latn = LocaleContext::resolve(Preference::System, Some("zh-Latn"), None, None, None);
+    assert_eq!(latn.language(), Language::En);
+    let cx = LocaleContext::resolve(Preference::ZhHans, None, None, None, None);
+    assert_eq!(cx.format_locale(), "zh-CN");
+    assert_eq!(cx.plural(1), PluralCategory::Other);
+    assert_eq!(cx.plural(2), PluralCategory::Other);
+    let tw = LocaleContext::resolve(Preference::ZhHant, None, None, None, None);
+    assert_eq!(tw.format_locale(), "zh-TW");
+    assert_eq!(tw.plural(1), PluralCategory::Other);
+    assert_eq!(tw.ui_region(), None, "an explicit choice names no region");
+    // …so the television's own UI region stands in: 繁體中文 chosen on a Hong Kong set is HK.
+    let chosen_on_hk = LocaleContext::resolve(Preference::ZhHant, Some("zh-HK"), None, None, None);
+    assert_eq!(chosen_on_hk.ui_region(), Some("HK"));
+    // A Chinese TV locale with a region supplies the formatting region, and keeps the region.
+    let sg = LocaleContext::resolve(Preference::System, Some("zh-SG"), None, None, None);
+    assert_eq!(sg.format_locale(), "zh-SG");
+    let hk = LocaleContext::resolve(Preference::System, Some("zh-HK"), None, None, None);
+    assert_eq!((hk.format_locale(), hk.ui_region()), ("zh-HK", Some("HK")));
+    for p in [Preference::ZhHans, Preference::ZhHant] {
+        assert_eq!(Preference::from_tag(p.tag()), p);
+        assert_eq!(serde_json::to_value(p).unwrap(), serde_json::json!(p.tag()));
+        assert_eq!(serde_json::from_value::<Preference>(serde_json::json!(p.tag())).unwrap(), p);
     }
 }
 
@@ -133,4 +179,65 @@ fn pseudo_locale_exercises_expansion_without_changing_arguments() {
     assert!(msg::core_system_default_in(&cx).len() > "System default".len());
     assert!(!msg::settings_language_contribute_body_in(&cx).contains("github.com"),
         "only the guide caption belongs to the translated catalog, never its address");
+}
+
+fn sorted(preference: Preference, names: &[&'static str]) -> Vec<&'static str> {
+    let cx = LocaleContext::resolve(preference, None, None, None, None);
+    let mut v = names.to_vec();
+    v.sort_by(|a, b| cx.collate(a, b));
+    v
+}
+
+#[test]
+fn names_collate_in_the_ui_language() {
+    // Every television carries ICU; a host running these tests needs it too (libicui18n on Linux,
+    // libicucore on macOS), or the orders below are the code-point fallback's.
+    assert!(
+        LocaleContext::resolve(Preference::En, None, None, None, None).collates_by_locale(),
+        "no system ICU on this host"
+    );
+    // Pinyin, numbers by value, and CLDR's Chinese reordering of Han before Latin.
+    assert_eq!(
+        sorted(Preference::ZhHans, &["中国", "Anime", "长安", "10号", "阿凡达", "八佰", "9号"]),
+        ["9号", "10号", "阿凡达", "八佰", "长安", "中国", "Anime"]
+    );
+    // Traditional Chinese takes CLDR's default for zh-Hant, which is not pinyin: 一 人 大 中 by
+    // stroke, where pinyin would give 大 人 一 中.
+    assert_eq!(sorted(Preference::ZhHant, &["中", "大", "人", "一"]), ["一", "人", "大", "中"]);
+    assert_eq!(sorted(Preference::ZhHans, &["中", "大", "人", "一"]), ["大", "人", "一", "中"]);
+    // The Cyrillic alphabet, Ё between Е and Ж.
+    assert_eq!(
+        sorted(Preference::Ru, &["Яблоко", "Жмурки", "Ёлки", "Бой", "Аватар", "Еда"]),
+        ["Аватар", "Бой", "Еда", "Ёлки", "Жмурки", "Яблоко"]
+    );
+    // Belarusian letters І and Ў in their alphabet places.
+    assert_eq!(
+        sorted(Preference::Be, &["Яма", "Ўзор", "Іван", "Бой", "Аватар"]),
+        ["Аватар", "Бой", "Іван", "Ўзор", "Яма"]
+    );
+    // Spanish Ñ is its own letter after N.
+    assert_eq!(
+        sorted(Preference::Es, &["Ñandú", "Nadie", "Mañana", "Manzana"]),
+        ["Manzana", "Mañana", "Nadie", "Ñandú"]
+    );
+    // Numbers by value; case and accents ignored.
+    assert_eq!(
+        sorted(Preference::En, &["Episode 10", "Zeta", "episode 2", "Épée", "apple"]),
+        ["apple", "Épée", "episode 2", "Episode 10", "Zeta"]
+    );
+    // Every shipped language has a collator (none falls over at boot).
+    for preference in SHIPPED {
+        let cx = LocaleContext::resolve(preference, None, None, None, None);
+        assert_eq!(cx.collate("Episode 2", "episode 10"), Ordering::Less, "{preference:?}");
+    }
+    let pseudo = LocaleContext::pseudo_for_test();
+    assert_eq!(pseudo.collate("b", "A"), Ordering::Greater);
+}
+
+#[test]
+fn sort_by_name_follows_the_current_language_and_keeps_ties_in_order() {
+    let _guard = language_on_this_thread_for_test(Preference::ZhHans);
+    let mut rows = vec![("长安", 1), ("阿凡达", 2), ("Abc", 3), ("abc", 4)];
+    sort_by_name(&mut rows, |r| r.0);
+    assert_eq!(rows, [("阿凡达", 2), ("长安", 1), ("Abc", 3), ("abc", 4)]);
 }

@@ -164,7 +164,7 @@ UNCOVERED = (
 # Languages whose native name is drawn by the CJK default face (the file at `path_default`).
 CJK_LANGUAGES = ("ja", "zh", "zh-TW", "ko")
 LANGUAGES_RS = REPO / "rust-modules" / "src" / "catalog" / "languages.rs"
-CJK_FACE = REPO / "pkg" / "appfont-cjk.ttf"
+CJK_FACE = REPO / "pkg" / "appfont-cjk.ttc"
 
 # Latin, digits, punctuation, currency, combining diacriticals: Inter Bold's. See the docstring.
 INTER_RANGES = ((0x0000, 0x024F), (0x0300, 0x036F), (0x2000, 0x206F), (0x20A0, 0x20CF))
@@ -369,7 +369,7 @@ def language_buckets(faces: list) -> dict:
         raise SystemExit(f"{LANGUAGES_RS}: parsed only {len(rows)} languages")
     by_code = dict(rows)
     inter_cps = inter_bold_facts()[0]
-    cjk_cps = cmap_of(TTFont(CJK_FACE, lazy=True))
+    cjk_cps = cmap_of(TTFont(CJK_FACE, lazy=True, fontNumber=0))
     explicit = {code for face in faces for code in face["languages"]}
     explicit |= {code for entry in UNCOVERED for code in entry["languages"]}
     explicit |= set(CJK_LANGUAGES)

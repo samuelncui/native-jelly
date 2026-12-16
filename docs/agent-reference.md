@@ -76,7 +76,7 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   previous major, and — since 2026-09-02 — **everything else in ONE scp from `DEPLOY_FILES`**,
   which is `APP_FILES` (the exact list `ipk` stages into the `.ipk`) minus those three carve-outs:
   this flavour's `appinfo.json`, both icon sizes, `pkg/splash.png`, the three font files
-  (UNCONDITIONALLY, including the 21 MB CJK face — the old `test -f || scp` guard on the fonts
+  (UNCONDITIONALLY, including the 22 MB CJK collection — the old `test -f || scp` guard on the fonts
   meant a changed one could never reach the TV, and a separate md5 guard on the CJK face alone had
   the same failure mode by omission: it kept `pkg/splash.png`, both icons, `pkg/OFL.txt` and
   `THIRD-PARTY-NOTICES.md` off the deploy path for as long as this recipe spelled its file list out
@@ -456,6 +456,11 @@ kills the process at `exec()` — before `main`, before the event log exists. So
   checking for version tolerance.
 - **`src/starfish.c`** resolves ACB and the webOS 5+ SDL exported-window API the same way, and
   picks between them (`vp_mode()`). The two are complementary across all 14 firmwares.
+- **`rust-modules/platform/src/i18n/collate.rs`** opens the television's ICU (`libicui18n.so.N`,
+  50 on 1.2.0 up to 74 on 11.2.0) the same way, through `dynlib::Handle`, trying N from 99 down;
+  the SONAME that opens fixes the `_N` suffix of its five `ucol_*` symbols. It opens at boot, when
+  the locale is resolved (before the frame loop starts), and a firmware without it sorts by
+  lowercased code point instead.
 - Adding a new FFmpeg/curl call means **adding it to the `dynlib!` block**. There is no link error
   to catch you any more — the failure is a logged `Incomplete` at boot and a refusal to demux.
 - **A VARIADIC C function keeps its `...`, in the position `curl.h` puts it** —

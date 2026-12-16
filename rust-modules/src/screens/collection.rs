@@ -1036,12 +1036,12 @@ mod tests {
     fn the_collection_pages_fixed_slots_fit_in_every_language() {
         use nj_base::fontcov::advances::ShippedMeasure;
         use crate::ui::fit::HEADROOM;
-        use nj_platform::i18n::{language_on_this_thread_for_test, msg, Preference};
+        use nj_platform::i18n::{language_on_this_thread_for_test, msg};
         use nj_machine::machine::Measure;
         let m = ShippedMeasure;
         let mark_budget = (CARD_W - 2.0 * 16.0) * HEADROOM;
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for language in nj_platform::i18n::SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
             let season = PmsMovie { kind: 2, season_index: 99, ..Default::default() };
             let mark = member_label(&season);

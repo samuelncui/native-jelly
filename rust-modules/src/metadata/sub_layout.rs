@@ -303,7 +303,11 @@ pub(crate) fn sub_sections(
         }
     }
     mine.sort_by(|(a, ..), (b, ..)| a.kind.rank().cmp(&b.kind.rank()).then(a.i.cmp(&b.i)));
-    other.sort_by_cached_key(|(t, _)| (t.lang.to_ascii_lowercase(), t.kind.rank(), t.i));
+    // By language name in the UI language's collation order, then kind and stream order.
+    let locale = nj_platform::i18n::current();
+    other.sort_by(|(a, _), (b, _)| {
+        locale.collate(&a.lang, &b.lang).then(a.kind.rank().cmp(&b.kind.rank())).then(a.i.cmp(&b.i))
+    });
 
     // Bucket `mine` by language, first-seen order, then reorder the buckets by each one's position
     // in `yours` — the pref's language leads, then the playing audio's, then the current
@@ -522,6 +526,19 @@ mod tests {
 
     /// **Other languages is a page, not a section**: one entry per language sorted by name, a
     /// multi-track one ranked full < SDH < forced.
+    /// "Other languages" reads in the UI language's collation order, not by lower-cased code
+    /// point: an accented name among its letter, and Chinese names by pinyin in a Chinese
+    /// interface. Within one language the kind and stream order still decide.
+    #[test]
+    fn other_languages_sort_in_the_ui_languages_order() {
+        let names = |subs: &[Stream]| model(subs, &[]).other.iter().map(|o| o.name.clone()).collect::<Vec<_>>();
+        let latin = vec![stream(1, 0, "Zulu", "zul", ""), stream(2, 1, "Éwé", "ewe", ""), stream(3, 2, "English", "eng", "")];
+        assert_eq!(names(&latin), ["English", "Éwé", "Zulu"]);
+        let _zh = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::ZhHans);
+        let han = vec![stream(1, 0, "中文", "zho", ""), stream(2, 1, "粤语", "yue", ""), stream(3, 2, "阿拉伯语", "ara", "")];
+        assert_eq!(names(&han), ["阿拉伯语", "粤语", "中文"]);
+    }
+
     #[test]
     fn other_languages_are_one_entry_per_language_sorted_by_name() {
         let subs = vec![

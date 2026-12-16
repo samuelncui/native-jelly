@@ -1095,14 +1095,14 @@ mod tests {
         struct TitleMeasure;
         impl Measure for TitleMeasure {
             fn width(&self, text: &std::ffi::CStr, size: i32, _bold: bool) -> f32 {
-                text.to_string_lossy().chars().count() as f32 * size as f32 * 0.6
+                crate::ui::fit::estimated_width(&text.to_string_lossy(), size, 0.6)
             }
             fn cap_h(&self, size: i32) -> f32 { size as f32 * 0.7 }
             fn line_h(&self, size: i32) -> f32 { size as f32 * 1.2 }
         }
         let measure = TitleMeasure;
         let min_content = RouteLayout::screen().content.w;
-        for preference in [nj_platform::i18n::Preference::En, nj_platform::i18n::Preference::Es, nj_platform::i18n::Preference::Be, nj_platform::i18n::Preference::Ru] {
+        for preference in nj_platform::i18n::SHIPPED {
             let locale = nj_platform::i18n::LocaleContext::resolve(preference, None, None, None, None);
             let title = nj_platform::i18n::msg::browse_person_filmography_in(&locale);
             let layout = RouteLayout::screen_for_title(480.0, min_content, title, &measure);
@@ -1157,14 +1157,14 @@ mod tests {
         struct QuestionMeasure;
         impl nj_machine::machine::Measure for QuestionMeasure {
             fn width(&self, text: &std::ffi::CStr, size: i32, _bold: bool) -> f32 {
-                text.to_string_lossy().chars().count() as f32 * size as f32 * 0.6
+                crate::ui::fit::estimated_width(&text.to_string_lossy(), size, 0.6)
             }
             fn cap_h(&self, size: i32) -> f32 { size as f32 * 0.7 }
             fn line_h(&self, size: i32) -> f32 { size as f32 * 1.2 }
         }
         let measure = QuestionMeasure;
         let layout = RouteLayout::screen();
-        for preference in [nj_platform::i18n::Preference::En, nj_platform::i18n::Preference::Es, nj_platform::i18n::Preference::Be, nj_platform::i18n::Preference::Ru] {
+        for preference in nj_platform::i18n::SHIPPED {
             let locale = nj_platform::i18n::LocaleContext::resolve(preference, None, None, None, None);
             for question in [nj_platform::i18n::msg::settings_consent_crash_title_in(&locale),
                 nj_platform::i18n::msg::settings_consent_product_title_in(&locale)] {

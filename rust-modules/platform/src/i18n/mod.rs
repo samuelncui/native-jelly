@@ -1,9 +1,12 @@
 //! Immutable per-launch localization. Catalog source is JSON; generated accessors are typed.
 use icu_decimal::{input::Decimal, DecimalFormatter};
+use std::cmp::Ordering;
 use icu_locale::Locale;
 use icu_plurals::{PluralCategory, PluralRules};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::OnceLock;
+
+mod collate;
 
 pub const CONTRIBUTE_URL: &str =
     "https://github.com/sostk/native-jelly/blob/main/docs/localization.md";
@@ -17,10 +20,21 @@ pub enum Preference {
     Es,
     Be,
     Ru,
+    #[serde(rename = "zh-Hans")]
+    ZhHans,
+    #[serde(rename = "zh-Hant")]
+    ZhHant,
 }
 /// Every language the app ships, `System` excluded — the grid a text-fit test sums over.
 #[cfg(any(test, feature = "test-support"))]
-pub const SHIPPED: [Preference; 4] = [Preference::En, Preference::Es, Preference::Be, Preference::Ru];
+pub const SHIPPED: [Preference; 6] = [
+    Preference::En,
+    Preference::Es,
+    Preference::Be,
+    Preference::Ru,
+    Preference::ZhHans,
+    Preference::ZhHant,
+];
 impl<'de> Deserialize<'de> for Preference {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = serde_json::Value::deserialize(d)?;
@@ -34,6 +48,8 @@ impl Preference {
             "es" => Self::Es,
             "be" => Self::Be,
             "ru" => Self::Ru,
+            "zh-Hans" => Self::ZhHans,
+            "zh-Hant" => Self::ZhHant,
             _ => Self::System,
         }
     }
@@ -44,6 +60,8 @@ impl Preference {
             Self::Es => "es",
             Self::Be => "be",
             Self::Ru => "ru",
+            Self::ZhHans => "zh-Hans",
+            Self::ZhHant => "zh-Hant",
         }
     }
     /// Serde's `skip_serializing_if`: System is what an absent preference already means.
@@ -57,6 +75,8 @@ impl Preference {
             Self::Es => "Español",
             Self::Be => "Беларуская",
             Self::Ru => "Русский",
+            Self::ZhHans => "简体中文",
+            Self::ZhHant => "繁體中文",
         }
     }
 }
@@ -66,6 +86,8 @@ pub enum Language {
     Es,
     Be,
     Ru,
+    ZhHans,
+    ZhHant,
     /// Generated expanded labels; selectable only by the host simulator.
     #[cfg_attr(not(any(test, feature = "test-support", feature = "hostsim")), allow(dead_code))]
     Pseudo,
@@ -77,6 +99,25 @@ impl Language {
             Self::Es => "es",
             Self::Be => "be",
             Self::Ru => "ru",
+            Self::ZhHans => "zh-Hans",
+            Self::ZhHant => "zh-Hant",
+        }
+    }
+    /// The bare ISO 639 language subtag — what a TV or process locale such as `zh-CN` shares
+    /// with [`Self::tag`] when it may also supply the regional formatting.
+    fn language_subtag(self) -> &'static str {
+        match self {
+            Self::ZhHans | Self::ZhHant => "zh",
+            other => other.tag(),
+        }
+    }
+    /// The ICU locale ID whose default collation orders this language's names; ICU's own CLDR
+    /// data decides the order.
+    fn icu_collation_locale(self) -> &'static str {
+        match self {
+            Self::ZhHans => "zh_Hans",
+            Self::ZhHant => "zh_Hant",
+            other => other.tag(),
         }
     }
     fn regional(self) -> &'static str {
@@ -85,6 +126,8 @@ impl Language {
             Self::Es => "es-ES",
             Self::Be => "be-BY",
             Self::Ru => "ru-RU",
+            Self::ZhHans => "zh-CN",
+            Self::ZhHant => "zh-TW",
         }
     }
     fn parse(s: &str) -> Self {
@@ -95,6 +138,17 @@ impl Language {
             "es" if l.id.script.is_none_or(|s| s.as_str() == "Latn") => Self::Es,
             "be" if l.id.script.is_none_or(|s| s.as_str() == "Cyrl") => Self::Be,
             "ru" if l.id.script.is_none_or(|s| s.as_str() == "Cyrl") => Self::Ru,
+            // The script decides; with no script, the region does: Taiwan, Hong Kong and Macau
+            // write Traditional, every other region (and none) Simplified.
+            "zh" => match l.id.script.as_ref().map(|s| s.as_str()) {
+                Some("Hant") => Self::ZhHant,
+                Some("Hans") => Self::ZhHans,
+                Some(_) => Self::En,
+                None if l.id.region.as_ref().is_some_and(|r| ["TW", "HK", "MO"].contains(&r.as_str())) => {
+                    Self::ZhHant
+                }
+                None => Self::ZhHans,
+            },
             _ => Self::En,
         }
     }
@@ -109,6 +163,10 @@ pub enum Clock {
 pub struct LocaleContext {
     preference: Preference,
     language: Language,
+    /// The region of the UI locale the language was resolved from (`HK` for `zh-HK`), or, when that
+    /// was an explicit choice naming none, the region of the television's own UI locale. A
+    /// Traditional Chinese interface reads it to pick Hong Kong glyph forms.
+    ui_region: Option<String>,
     format_locale: String,
     clock: Clock,
     plural: PluralRules,
@@ -117,6 +175,7 @@ pub struct LocaleContext {
         icu_calendar::Gregorian,
         icu_datetime::fieldsets::YMD,
     >,
+    collator: collate::Collation,
 }
 impl LocaleContext {
     /// Exercise expanded catalogs without changing the process-wide locale or environment.
@@ -142,11 +201,15 @@ impl LocaleContext {
             preference.tag().into()
         };
         let language = Language::parse(&selected);
+        let region_of = |tag: &str| {
+            tag.parse::<Locale>().ok().and_then(|l| l.id.region.map(|r| r.as_str().to_string()))
+        };
+        let ui_region = region_of(&selected).or_else(|| ui.and_then(normalize).and_then(|t| region_of(&t)));
         let format_locale = fmt
             .and_then(normalize)
             .or_else(|| {
                 let selected = selected.parse::<Locale>().ok()?;
-                (selected.id.language.as_str() == language.tag() && selected.id.region.is_some())
+                (selected.id.language.as_str() == language.language_subtag() && selected.id.region.is_some())
                     .then(|| selected.to_string())
             })
             .unwrap_or_else(|| language.regional().into());
@@ -172,9 +235,11 @@ impl LocaleContext {
         let plural =
             PluralRules::try_new_cardinal(language.tag().parse::<Locale>().unwrap().into())
                 .expect("compiled catalog plural data");
+        let collator = collate::Collation::new(language.icu_collation_locale());
         Self {
             preference,
             language,
+            ui_region,
             format_locale,
             clock: match clock {
                 Some("12") => Clock::H12,
@@ -184,6 +249,7 @@ impl LocaleContext {
             plural,
             decimal,
             date,
+            collator,
         }
     }
     pub fn preference(&self) -> Preference {
@@ -191,6 +257,9 @@ impl LocaleContext {
     }
     pub fn language(&self) -> Language {
         self.language
+    }
+    pub fn ui_region(&self) -> Option<&str> {
+        self.ui_region.as_deref()
     }
     pub fn format_locale(&self) -> &str {
         &self.format_locale
@@ -210,11 +279,28 @@ impl LocaleContext {
         d.pad_end(-scale);
         self.decimal.format(&d).to_string()
     }
+    /// Compare two names in this UI language's collation order (see [`collate`]).
+    pub fn collate(&self, a: &str, b: &str) -> Ordering {
+        self.collator.compare(a, b)
+    }
+    /// Whether names collate through the system ICU rather than the code-point fallback.
+    pub fn collates_by_locale(&self) -> bool {
+        self.collator.is_system()
+    }
     pub fn date(&self, year: i32, month: u8, day: u8) -> Option<String> {
         let d = icu_calendar::Date::try_new_gregorian(year, month, day).ok()?;
         Some(self.date.format(&d).to_string())
     }
 }
+/// Sort a complete list of names the way the UI language orders them. For lists the client holds
+/// whole and shows by name, whose order carries no meaning of its own — never a page of a server
+/// list, a relevance ranking or a user-arranged order. Stable, so names that collate equal keep
+/// their incoming order.
+pub fn sort_by_name<T>(items: &mut [T], name: impl Fn(&T) -> &str) {
+    let cx = current();
+    items.sort_by(|a, b| cx.collate(name(a), name(b)));
+}
+
 /// Reject control bytes and invalid tags before they can become HTTP headers. POSIX suffixes
 /// are only used at this input boundary; callers retain canonical BCP-47 tags.
 pub fn normalize(s: &str) -> Option<String> {
@@ -249,6 +335,8 @@ pub fn saved_preference() -> Preference {
         2 => Preference::Es,
         3 => Preference::Be,
         4 => Preference::Ru,
+        5 => Preference::ZhHans,
+        6 => Preference::ZhHant,
         _ => Preference::System,
     }
 }
@@ -260,6 +348,8 @@ pub fn set_saved_preference(value: Preference) {
         Preference::Es => 2,
         Preference::Be => 3,
         Preference::Ru => 4,
+        Preference::ZhHans => 5,
+        Preference::ZhHant => 6,
     };
     SAVED_PREFERENCE.store(value, std::sync::atomic::Ordering::Release);
 }
@@ -295,10 +385,14 @@ pub fn language_on_this_thread_for_test(preference: Preference) -> ThreadLocaleG
     static ES: OnceLock<LocaleContext> = OnceLock::new();
     static BE: OnceLock<LocaleContext> = OnceLock::new();
     static RU: OnceLock<LocaleContext> = OnceLock::new();
+    static ZH_HANS: OnceLock<LocaleContext> = OnceLock::new();
+    static ZH_HANT: OnceLock<LocaleContext> = OnceLock::new();
     let slot = match preference {
         Preference::Es => &ES,
         Preference::Be => &BE,
         Preference::Ru => &RU,
+        Preference::ZhHans => &ZH_HANS,
+        Preference::ZhHant => &ZH_HANT,
         Preference::En | Preference::System => &EN,
     };
     let cx = slot.get_or_init(|| LocaleContext::resolve(preference, None, None, None, None));

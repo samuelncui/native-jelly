@@ -171,15 +171,33 @@ mod tests {
                 assert!(!text.trim().is_empty(), "{tag} {what}: empty");
                 let length = text.chars().count();
                 assert!(length <= LIMIT, "{tag} {what}: {length} characters, over {LIMIT}: {text}");
+                // A CJK character is two columns wide and the toast may break beside it, so
+                // each one is its own unspaced atom; everything else breaks at spaces.
+                let wide = crate::ui::text_view::is_wide;
+                let mut atoms: Vec<(usize, bool)> = Vec::new(); // (columns, space before)
+                for word in text.split_whitespace() {
+                    let mut spaced = true;
+                    let mut run = 0;
+                    for c in word.chars() {
+                        if wide(c) {
+                            if run > 0 { atoms.push((run, spaced)); spaced = false; run = 0; }
+                            atoms.push((2, spaced));
+                            spaced = false;
+                        } else {
+                            run += 1;
+                        }
+                    }
+                    if run > 0 { atoms.push((run, spaced)); }
+                }
                 let mut lines = 1;
                 let mut width = 0;
-                for word in text.split_whitespace() {
-                    let w = word.chars().count();
-                    if width != 0 && width + 1 + w > LINE {
+                for (w, spaced) in atoms {
+                    let gap = usize::from(spaced && width != 0);
+                    if width != 0 && width + gap + w > LINE {
                         lines += 1;
                         width = w;
                     } else {
-                        width += if width == 0 { w } else { 1 + w };
+                        width += gap + w;
                     }
                 }
                 assert!(lines <= LINES, "{tag} {what}: wraps to {lines} lines at {LINE}: {text}");

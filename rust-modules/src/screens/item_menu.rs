@@ -1408,13 +1408,13 @@ mod tests {
         impl Measure for MenuMeasure {
             fn width(&self, text: &std::ffi::CStr, size: i32, bold: bool) -> f32 {
                 assert!(!bold, "compact action labels keep BODY regular");
-                text.to_string_lossy().chars().count() as f32 * size as f32 * 0.6
+                crate::ui::fit::estimated_width(&text.to_string_lossy(), size, 0.6)
             }
             fn cap_h(&self, size: i32) -> f32 { size as f32 * 0.7 }
             fn line_h(&self, size: i32) -> f32 { size as f32 * 1.2 }
         }
         let measure = MenuMeasure;
-        for preference in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for preference in nj_platform::i18n::SHIPPED {
             let locale = LocaleContext::resolve(preference, None, None, None, None);
             let mut form: FormTable<ItemRow, Action, Infallible> = FormTable::new(crate::screens::registry::BAND);
             form.table.compact = true;
