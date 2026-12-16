@@ -5,7 +5,8 @@
 //! burst, the AC-3 frames the converter finished, or a carrier frame — and hands each to the
 //! caller, which owns the queue, the push gate and the headroom.
 //!
-//! The progressive demuxer (`ff::demux`) is the one caller. Every refusal publishes the same
+//! The progressive demuxer (`ff::demux`) and the segmented HLS demuxer (`ff::hls_demux_segment`,
+//! one lane across all segments) call it. Every refusal publishes the same
 //! `SHARED` flags, with the same log line, as it did written inline there. An `open` refusal is the
 //! open recovery's to convert on the server (`native_audio_header_refused`). In `push`, a converter
 //! failure, a DTS core wider than 5.1 and a core no IEC 61937 burst fits are the open recovery's

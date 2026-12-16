@@ -116,10 +116,10 @@ the receiver's formats, WOW Orchestra) never greys a route; the panel names it a
   the DTS row there only they are taken. A row set to a route this TV lacks counts as the server's,
   as playback follows it. Should the server still send such a
   track, the demuxer refuses it before any audio is fed (`ff::demux`'s `audio_to_server`), so the server
-  converts it. Its transcode targets are AC-3, E-AC-3 and AAC, AC-3 first: the server encodes
-  AC-3 and only copies an E-AC-3 track, so an E-AC-3 bitstream is copied when the video is
-  re-encoded rather than re-encoded to AC-3 (a transcode's Load does not declare Atmos); with no
-  DTS there it never copies a DTS or TrueHD track through.
+  converts it. A conversion's audio list (`Capabilities::conversion_audio_codecs`) is what the TV
+  plays under these rows, E-AC-3, AC-3 and AAC first (the table's `transcode_rank`); a row on the
+  server takes its codec off it, so the server never copies such a track through. What the server
+  then copies or encodes is read from the stream that arrives, and the Load is declared from it.
 
 **Fitting** (`route::audio_output::fit`: the value if offered, else the next one up, else the highest; 1, 3, 4,
 5 and 7 channels padded by position to 2, 6 or 8, the missing channels silent, mono on both

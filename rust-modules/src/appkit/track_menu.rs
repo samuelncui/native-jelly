@@ -2926,8 +2926,8 @@ mod enhancement_menu_tests {
     }
 
     /// M7: a usable-base-layer Dolby Vision source is offered the plain remux, with no
-    /// Dolby-Vision-off note: whether the copied remux keeps DV is settled by the server's answer
-    /// (`route::plan::copied_video_dv`), and a copy keeps it.
+    /// Dolby-Vision-off note: whether the copied remux keeps DV is settled by the stream it sends
+    /// (`route::adopt_stream_facts`), and a copy keeps it.
     #[test]
     fn enh_rows_offered_dv_is_plain_remux() {
         let _g = nj_base::testlock::serial();

@@ -1138,8 +1138,20 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
         return;
     }
     super::bypass::tick(mt, eng.stage != Stage::Loading);
-    // wait for the media-thread ctor
-    if unsafe { super::sink().ready(mt) } == 0 {
+    if eng.load_pending {
+        // Phase one of a streamed start (`player::load_facts`): no Load yet, so nothing native to
+        // wait for. The Load is issued on the frame the demux thread's facts arrive; a demuxer that
+        // failed first, or a stream phase two refused, falls through to the open-failure arms
+        // below, which need no native object.
+        if !SHARED.demux_failed.load(Acquire) {
+            if let Some(facts) = SHARED.load_handoff.take_facts() {
+                super::engine::issue_stream_load(ps, eng, mt, facts);
+            }
+            set_state(PlaybackState::Connecting);
+            return;
+        }
+    } else if unsafe { super::sink().ready(mt) } == 0 {
+        // wait for the media-thread ctor
         // Same `!eng.preview_abandon` reasoning as the loadCompleted arms below: an abandoned
         // trailer-preview Load must not drive the D.1.4 deferral logging/budget clock just
         // because this earlier ctor-wait poll happens to run first.
@@ -1295,7 +1307,7 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
                     crate::route::UserRouteIntent::AdaptiveReload => {
                         if crate::route::is_transcoding(ps) {
                             let secs = user_target / 1_000_000_000;
-                            if crate::route::transcode_seek(ps, secs).is_some() {
+                            if crate::route::claimed_transcode_seek(ps, secs).is_some() {
                                 crate::route::honour_displaced_pick(ps, action.displaced_pick, "AdaptiveReload");
                                 crate::route::finish_route_action(
                                     ps,
@@ -1446,6 +1458,42 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
                                     return;
                                 }
                             }
+                        }
+                        crate::route::AutomaticRouteIntent::StreamFormatChanged { ticket, position_ns } => {
+                            let position_ns = position_ns.max(0);
+                            let secs = position_ns / 1_000_000_000;
+                            if ticket != action.ticket {
+                                crate::route::finish_route_action(
+                                    ps,
+                                    &action,
+                                    crate::route::RouteApplyResult::Cancelled,
+                                );
+                                super::log("hls: discarded stream-format reload whose ticket changed before claim");
+                                return;
+                            }
+                            // The worker stopped feeding at a segment the Load does not describe; a
+                            // fresh Load is declared from the stream the reload opens.
+                            if crate::route::reload_for_stream_format(ps, secs).is_some() {
+                                crate::route::finish_route_action(
+                                    ps,
+                                    &action,
+                                    crate::route::RouteApplyResult::Prepared,
+                                );
+                                crate::route::commit_user_seek();
+                                super::log(&format!("hls: stream format changed; reloading at {secs}s"));
+                                settle_reload(
+                                    super::engine::reload_transcode(ps, pa, position_ns),
+                                    "stream-format reload",
+                                );
+                                return;
+                            }
+                            crate::route::finish_route_action(
+                                ps,
+                                &action,
+                                crate::route::RouteApplyResult::Rejected,
+                            );
+                            super::log("hls: the stream-format reload could not rebuild the route");
+                            SHARED.demux_io_failed.store(true, Relaxed);
                         }
                     }
                 }

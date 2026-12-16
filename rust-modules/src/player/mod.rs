@@ -30,6 +30,7 @@ pub(crate) mod es_carrier; // lossless audio to a receiver: DTS-HD/TrueHD bursts
 pub(crate) mod bypass; // lossless audio to an eARC receiver when the owner chooses it: the bursts through the app's own LG audiosink
 pub(crate) mod hbr_support; // HBR on rooted webOS 6 TVs: download, verify and install earc_route on request
 pub(crate) mod lifecycle;
+pub(crate) mod load_facts; // the opened stream's facts and the two-phase start's hand-off
 pub(crate) mod machine;
 pub(crate) mod native_stall; // the pre-picture watchdog for a swallowed native surround Opus feed
 pub(crate) mod playurl; // the `nativejelly-playurl` dev trigger: a stream and its Load declaration, parsed beside the engine that acts on it
@@ -1729,11 +1730,11 @@ pub(crate) fn request_audio_track(ps: &mut crate::route::PlaybackSession, audio_
     crate::route::request_user_route_intent(ps, crate::route::UserRouteIntent::NativeAudioReload);
 }
 /// Everything a native audio switch needs BEFORE its direct-play reload, without queueing one:
-/// the Load payload codec, the demuxer's stream index, and the old track's embedded cues gone.
+/// the chosen track's codec, the demuxer's stream index, and the old track's embedded cues gone.
 /// A claimed action that owes a displaced pick its reload (issue #266) stages it here and runs
 /// the reload itself, so no second intent is queued mid-claim.
 pub(crate) fn stage_native_audio(ps: &mut crate::route::PlaybackSession, audio_idx: i32, codec: &str) {
-    crate::route::set_stream_acodec(ps, codec); // the reload's Load payload uses this audio codec
+    crate::route::set_stream_acodec(ps, codec); // until the reload's stream says (`route::adopt_stream_facts`)
     SHARED.desired_audio_idx.store(audio_idx, Relaxed);
     #[cfg(test)]
     SHARED.sub_cues.lock().unwrap().clear();

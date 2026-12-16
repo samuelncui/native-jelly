@@ -55,7 +55,7 @@ fn a_declared_4k_source_makes_the_uhd_actuator_feasible() {
             "http://host/clip.mp4",
             900_000,
             "http://host/__abr",
-            true,
+            Some(crate::abr::Rung::P480),
             raster,
         );
         auto_catalog(&ps)
@@ -81,7 +81,7 @@ fn the_fixture_can_start_in_hls_instead_of_provoking_a_starvation() {
             "http://host/clip.mp4",
             900_000,
             "http://host/__abr",
-            false,
+            None,
             HD
         ),
         None,
@@ -100,7 +100,7 @@ fn the_fixture_can_start_in_hls_instead_of_provoking_a_starvation() {
         "http://host/clip.mp4",
         900_000,
         "http://host/__abr/",
-        true,
+        Some(crate::abr::Rung::P480),
         HD,
     )
     .expect("a fixture that starts in HLS hands back the playlist to open");
@@ -130,6 +130,32 @@ fn the_fixture_can_start_in_hls_instead_of_provoking_a_starvation() {
     reset_session(&mut ps);
 }
 
+/// **A stream-format reload reopens the committed rung and is a switch the viewer saw.** The
+/// worker committed a rung whose audio the server sends in another codec
+/// (`AutomaticRouteIntent::StreamFormatChanged`); the fixture has no server, so the committed rung's
+/// URL is reopened as it is, and the anti-flap history counts the reload.
+#[test]
+fn a_stream_format_reload_reopens_the_committed_rung_as_a_visible_switch() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    restore_quality(Quality::Auto);
+    arm_auto_fixture(&mut ps, "http://host/clip.mp4", 900_000, "http://host/__abr/ac3_eac3", Some(crate::abr::Rung::P480), HD)
+        .expect("the fixture starts in HLS");
+    let (_, ticket) = hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
+    let committed = "http://host/__abr/ac3_eac3/6000/master.m3u8?X-Plex-Token=fixture-only";
+    replace_active_hls_for(&ticket, "auto-fixture-6000", committed, crate::abr::Rung::from_request_kbps(6000).expect("a rung"), None, Default::default())
+        .expect("the worker's commit");
+    let switches = ps.auto_switches;
+
+    assert_eq!(reload_for_stream_format(&mut ps, 12).as_deref(), Some(committed));
+    assert_eq!(url(&ps), committed, "the reload opens the committed rung");
+    assert_eq!(ps.auto_switches, switches + 1, "charged as a visible switch");
+
+    restore_quality(Quality::Original);
+    install_active_encoder("");
+    reset_session(&mut ps);
+}
+
 /// A source request that returns an HTTP error before its first body byte did not measure a
 /// slow link.  Falling back as though it measured 0 kbps throws away the exact evidence which
 /// admitted Original and opens at the emergency floor; on the incident server that left Auto
@@ -149,7 +175,7 @@ fn an_unopened_auto_original_reuses_admission_evidence_instead_of_inventing_zero
         "http://host/clip.mp4",
         10_000,
         "http://host/__abr",
-        false,
+        None,
         HD,
     );
     { let s = &mut ps; s.auto_bootstrap_rung = Some(crate::abr::Rung::P1080M12) };
@@ -166,7 +192,7 @@ fn an_unopened_auto_original_reuses_admission_evidence_instead_of_inventing_zero
         "http://host/clip.mp4",
         28_000,
         "http://host/__abr",
-        false,
+        None,
         HD,
     );
     let local =
@@ -196,7 +222,7 @@ fn dv_decision_survives_reload_recovery_and_rollback() {
         "http://host/dovi-atmos.mkv",
         28_000,
         "http://host/__abr",
-        false,
+        None,
         (3_840, 2_160),
     );
     assert!(set_stream_declaration_for_test(
@@ -220,8 +246,8 @@ fn dv_decision_survives_reload_recovery_and_rollback() {
         hls.contains("/__abr/"),
         "the fixture produced an HLS route: {hls}"
     );
-    assert_eq!(stream_vcodec(&ps), "h264");
-    assert_eq!(stream_acodec(&ps), "aac");
+    assert_eq!(stream_vcodec(&ps), "", "the rung's first segment says, once opened");
+    assert_eq!(stream_acodec(&ps), "");
     assert_eq!(
         stream_fps(&ps),
         0.0,
@@ -421,6 +447,9 @@ fn a_candidate_is_never_named_after_the_encoder_it_would_replace() {
         rung: crate::abr::Rung::P1080M6,
         direction: crate::abr::Direction::Down,
     };
+    // What the worker learnt about the rungs before it committed.
+    let families = learnt_families();
+    control.learn_active_families(&first_encoder, &families);
 
     let primed = control
         .prime(&first_encoder, proposal, 0, None)
@@ -492,6 +521,10 @@ fn a_candidate_is_never_named_after_the_encoder_it_would_replace() {
         Some((observed, 20_000)),
         "seek/reload must carry the delivered response separately from its request rung",
     );
+    assert_eq!(
+        control.initial_families, families,
+        "the codec families the worker learnt ride the route through its commit to the next worker",
+    );
 
     let after_seek = control
         .prime(&live, proposal, 890_000_000, None)
@@ -506,6 +539,15 @@ fn a_candidate_is_never_named_after_the_encoder_it_would_replace() {
     restore_quality(Quality::Original);
     reset_session(&mut ps);
     install_active_encoder("");
+}
+
+/// The codec families a worker learnt: the top rung copies E-AC-3, a lower one encodes AC-3.
+fn learnt_families() -> crate::abr::RungFamilies {
+    let family = |audio: &str| crate::abr::CodecFamily { video: "h264".into(), audio: audio.into() };
+    let mut families = crate::abr::RungFamilies::default();
+    families[crate::abr::Rung::P1080M12.index()] = Some(family("eac3"));
+    families[crate::abr::Rung::P720.index()] = Some(family("ac3"));
+    families
 }
 
 /// The canned conversion answer the seek and rebuild tests negotiate against.
@@ -586,6 +628,78 @@ fn a_transcode_seek_swaps_to_a_fresh_physical_session_and_retires_the_old_one() 
     lb.finish();
     restore_quality(Quality::Original);
     reset_session(&mut ps);
+    install_active_encoder("");
+}
+
+/// **A stream-format reload on a real server renegotiates inside its own claim.** The pump claims
+/// `StreamFormatChanged` (phase `Applying`) before it asks for the reload, so the reload must not
+/// meet the seek's "a claim is in flight" refusal.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_claimed_stream_format_reload_renegotiates_on_a_real_server() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    assert!(nj_net::net::global_init() && crate::curlio::available());
+    let lb = JfLoopback::start(jf_hls_info(), user_config(None, true, None, "Default"));
+    restore_quality(Quality::Auto);
+    install_jf_hls(&mut ps, &lb, "playback-format", "playback-format-abr-old");
+    let (control, ticket) = hls_abr_control(&ps).expect("the conversion has adaptive control");
+    control.learn_active_families(&ticket, &learnt_families());
+    assert_eq!(
+        publish_automatic_route_intent(AutomaticRouteIntent::StreamFormatChanged {
+            ticket: worker_ticket(),
+            position_ns: 300_000_000_000,
+        }),
+        AutomaticIntentResult::Accepted,
+    );
+    let action = claim_route_action().expect("the worker's format change is claimed");
+    assert!(claim_in_flight());
+
+    let new_url = reload_for_stream_format(&mut ps, 300).expect("the claimed reload renegotiates");
+    assert_ne!(transcode_session(&ps), "playback-format-abr-old");
+    assert_eq!(url(&ps), new_url);
+    finish_route_action(&mut ps, &action, RouteApplyResult::Prepared);
+    let (control, _) = hls_abr_control(&ps).expect("the reloaded conversion has adaptive control");
+    assert_eq!(
+        control.initial_families,
+        learnt_families(),
+        "the reload's fresh worker starts with the families already learnt",
+    );
+
+    lb.finish();
+    restore_quality(Quality::Original);
+    reset_session(&mut ps);
+    install_active_encoder("");
+}
+
+/// **Picking Auto on a live conversion rebuilds it inside the claim.** The pump's
+/// `AdaptiveReload` arm renegotiates the route it has already claimed (phase `Applying`) with
+/// `claimed_transcode_seek`; the guarded `transcode_seek` refuses that phase, and the Manual
+/// worker then kept playing without the adaptive controller Auto promised.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_claimed_adaptive_reload_rebuilds_a_live_conversion_on_a_real_server() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    assert!(nj_net::net::global_init() && crate::curlio::available());
+    let lb = JfLoopback::start(jf_hls_info(), user_config(None, true, None, "Default"));
+    install_jf_hls(&mut ps, &lb, "playback-auto", "playback-auto-abr-old");
+    restore_quality(Quality::P720Low);
+    set_quality(&mut ps, Quality::Auto);
+    assert!(crate::player::pending_adaptive_reload());
+    let action = claim_route_action().expect("the adaptive reload is claimed");
+    assert_eq!(action.intent, RouteIntent::User(UserRouteIntent::AdaptiveReload));
+
+    let new_url = claimed_transcode_seek(&mut ps, 300).expect("the claimed adaptive reload renegotiates");
+    assert_ne!(transcode_session(&ps), "playback-auto-abr-old");
+    assert_eq!(url(&ps), new_url);
+    finish_route_action(&mut ps, &action, RouteApplyResult::Prepared);
+    assert!(hls_abr_control(&ps).is_some(), "the replacement worker gets the adaptive controller");
+
+    lb.finish();
+    restore_quality(Quality::Original);
+    reset_session(&mut ps);
+    crate::player::reset_route_requests_for_test(&ps);
     install_active_encoder("");
 }
 

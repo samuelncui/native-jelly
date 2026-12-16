@@ -1,11 +1,13 @@
 //! The video half of a demuxed stream: what each video packet becomes before it is queued for the
-//! pipeline. [`VideoLane::check`] refuses a stream the pipeline cannot be fed or the Load did not
-//! declare; [`VideoLane::open`] prepares the framing once per opened stream; [`VideoLane::frame`]
+//! pipeline. [`VideoLane::check`] refuses a stream the pipeline cannot be fed (the Load is declared
+//! from the same stream afterwards, `player::load_facts`); [`VideoLane::open`] prepares the framing once per opened stream; [`VideoLane::frame`]
 //! turns one packet into the access unit Starfish decodes — Annex-B with the parameter sets
 //! prepended at each keyframe (a Dolby Vision Profile 7 converted to 8.1 on the way), an AV1
 //! Section-5 temporal unit, or a VP9 frame as it is.
 //!
-//! The progressive demuxer (`ff::demux`) is the one caller; it owns the queue and the headroom.
+//! The progressive demuxer (`ff::demux`) and the segmented HLS demuxer (`ff::hls_demux_segment`,
+//! which refreshes the parameter sets per segment with [`VideoLane::refresh_params`]) call it; they
+//! own the queues and the headroom.
 
 use super::*;
 
@@ -23,7 +25,7 @@ pub(super) struct VideoLane {
 
 impl VideoLane {
     /// The framing of the video stream `vcp` (named `cname`), or `None` — already logged — for a
-    /// stream the pipeline cannot be fed or one the Load declared as another codec.
+    /// stream the pipeline cannot be fed.
     pub(super) unsafe fn check(vcp: *mut AVCodecParameters, cname: &str) -> Option<VideoFraming> {
         let Some(framing) = VideoFraming::of_codec_id((*vcp).codec_id) else {
             crate::player::log(&format!(
@@ -33,18 +35,6 @@ impl VideoLane {
             SHARED.demux_failed.store(true, Ordering::Release);
             return None;
         };
-        // What the Load declared (`dg_load_v`, 0 when this start sent a static payload) must
-        // be what the file is: a Load that says one codec over another codec's bitstream is a
-        // black screen, so stop and name both.
-        let declared = SHARED.dg_load_v.load(Ordering::Relaxed);
-        if declared != 0 && declared != framing.load_video().diag_code() {
-            crate::player::log(&format!(
-                "ff: the Load declared {} but the file is {cname}; refusing the stream",
-                crate::player::load_v_name(declared)
-            ));
-            SHARED.demux_failed.store(true, Ordering::Release);
-            return None;
-        }
         Some(framing)
     }
 
@@ -126,6 +116,19 @@ impl VideoLane {
         ));
         let aubuf: Vec<u8> = Vec::with_capacity(4 * 1024 * 1024);
         Some(VideoLane { is_hevc, is_av1, is_vp9, dv_conversion, param_blob, nal_framing, av1_cfg, av1_framing, aubuf })
+    }
+
+    /// Take the parameter sets `vcp` (the same codec, from another opened context) carries in its
+    /// extradata, when it carries any: each HLS segment opens its own context, whose probe reads
+    /// the sets in band, and a rung switch changes them. An empty extradata keeps the current ones.
+    pub(super) unsafe fn refresh_params(&mut self, vcp: *mut AVCodecParameters) {
+        if self.is_av1 || self.is_vp9 {
+            return;
+        }
+        let (blob, _) = parse_extradata((*vcp).extradata, (*vcp).extradata_size.max(0) as usize, self.is_hevc);
+        if !blob.is_empty() {
+            self.param_blob = blob;
+        }
     }
 
     /// Frame one video packet: what kind of keyframe it is, and the access unit to feed.

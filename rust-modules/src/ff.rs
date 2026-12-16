@@ -112,6 +112,15 @@ const OFF_STREAM_TIME_BASE: usize = 32;
 const OFF_STREAM_METADATA: usize = 72;
 #[cfg(target_pointer_width = "64")]
 const OFF_STREAM_METADATA: usize = 80;
+/// `AVStream.avg_frame_rate` — the video frame rate the Load declares (`player::load_facts`) when
+/// the bitstream states none: the container's own (Matroska's `DefaultDuration`, MP4's sample
+/// table) or what `avformat_find_stream_info` measured. `codecpar.framerate` comes first, but
+/// without a decoder it is set only from an SPS/VPS that carries VUI timing
+/// (`stream_facts::load_fps`).
+#[cfg(target_pointer_width = "32")]
+const OFF_STREAM_AVG_FRAME_RATE: usize = 76;
+#[cfg(target_pointer_width = "64")]
+const OFF_STREAM_AVG_FRAME_RATE: usize = 88;
 /// `AVFormatContext.duration`, in AV_TIME_BASE units. By offset — see the struct's closing note.
 #[cfg(target_pointer_width = "32")]
 const OFF_FMT_DURATION: usize = 64;
@@ -629,6 +638,10 @@ unsafe fn stream_codecpar(s: *mut AVStream) -> *mut AVCodecParameters {
 #[inline]
 unsafe fn stream_time_base(s: *mut AVStream) -> AVRational {
     *((s as *const u8).add(OFF_STREAM_TIME_BASE) as *const AVRational)
+}
+#[inline]
+unsafe fn stream_avg_frame_rate(s: *mut AVStream) -> AVRational {
+    *((s as *const u8).add(OFF_STREAM_AVG_FRAME_RATE) as *const AVRational)
 }
 
 /// PURE: read an [`AVDOVIDecoderConfigurationRecord`] out of the raw side-data bytes.
@@ -2080,6 +2093,8 @@ pub(crate) mod audio_convert;
 mod audio_lane;
 #[path = "ff_video_lane.rs"]
 mod video_lane;
+#[path = "ff_stream_facts.rs"]
+mod stream_facts;
 use acquisition::{AcquisitionRuntime, Phase, SegmentAcquisition};
 
 /// A rollback-reserve deadline is monotone in one direction: a floor downshift that reaches an
@@ -3446,19 +3461,6 @@ impl VideoFraming {
             _ => None,
         }
     }
-
-    /// The Load declaration this framing belongs with. The Load is sent before the demuxer opens the
-    /// file, so a disagreement can only abort and say so afterwards; that still beats the black
-    /// screen it would otherwise be.
-    pub(crate) fn load_video(self) -> crate::player::engine::LoadVideo {
-        use crate::player::engine::LoadVideo;
-        match self {
-            Self::AnnexB { hevc: false } => LoadVideo::H264,
-            Self::AnnexB { hevc: true } => LoadVideo::H265,
-            Self::Av1 => LoadVideo::Av1,
-            Self::Vp9 => LoadVideo::Vp9,
-        }
-    }
 }
 
 /// Hand one demuxed VP9 packet to the decoder as it came, returning `key` unchanged.
@@ -4351,12 +4353,6 @@ fn adts_header(freq_idx: u8, chan_cfg: u8, payload_len: usize) -> [u8; 7] {
     ]
 }
 
-#[derive(Default)]
-struct H264ParamSets {
-    sps: Vec<u8>,
-    pps: Vec<u8>,
-}
-
 fn annexb_start(data: &[u8], from: usize) -> Option<(usize, usize)> {
     let mut i = from;
     while i + 3 <= data.len() {
@@ -4369,74 +4365,6 @@ fn annexb_start(data: &[u8], from: usize) -> Option<(usize, usize)> {
         i += 1;
     }
     None
-}
-
-/// Validate an MPEG-TS H.264 packet as Annex-B, retain its in-band SPS/PPS and prepend whichever
-/// set is missing on an IDR. The progressive demuxer's `packet_to_annexb` reads Annex-B too
-/// ([`NalFraming::AnnexB`]), but it prepends the parameter sets the codec parameters held when
-/// the stream opened; this one keeps the latest in-band pair, which an HLS ladder can change.
-fn ts_h264_access_unit(
-    data: &[u8],
-    params: &mut H264ParamSets,
-    out: &mut Vec<u8>,
-) -> Result<bool, &'static str> {
-    out.clear();
-    let Some((first, _)) = annexb_start(data, 0) else {
-        return Err("H.264 packet is not Annex-B");
-    };
-    if first != 0 {
-        return Err("bytes precede the first Annex-B start code");
-    }
-
-    let mut cursor = 0;
-    let mut is_key = false;
-    let mut has_sps = false;
-    let mut has_pps = false;
-    while let Some((start, prefix)) = annexb_start(data, cursor) {
-        let payload = start + prefix;
-        if payload >= data.len() {
-            return Err("empty Annex-B NAL");
-        }
-        let end = annexb_start(data, payload).map_or(data.len(), |(next, _)| next);
-        let nal_type = data[payload] & 0x1f;
-        match nal_type {
-            5 => is_key = true,
-            7 => {
-                params.sps.clear();
-                params.sps.extend_from_slice(&[0, 0, 0, 1]);
-                params.sps.extend_from_slice(&data[payload..end]);
-                has_sps = true;
-            }
-            8 => {
-                params.pps.clear();
-                params.pps.extend_from_slice(&[0, 0, 0, 1]);
-                params.pps.extend_from_slice(&data[payload..end]);
-                has_pps = true;
-            }
-            _ => {}
-        }
-        cursor = end;
-        if cursor >= data.len() {
-            break;
-        }
-    }
-
-    if is_key {
-        if !has_sps {
-            if params.sps.is_empty() {
-                return Err("IDR has no in-band or cached SPS");
-            }
-            out.extend_from_slice(&params.sps);
-        }
-        if !has_pps {
-            if params.pps.is_empty() {
-                return Err("IDR has no in-band or cached PPS");
-            }
-            out.extend_from_slice(&params.pps);
-        }
-    }
-    out.extend_from_slice(data);
-    Ok(is_key)
 }
 
 fn packet_has_adts(data: &[u8]) -> bool {
@@ -5212,8 +5140,8 @@ struct AudioStamp {
     duration_ns: Option<i64>,
 }
 
-/// MPEG-TS may put a PES timestamp on the second AAC access unit while the first unit carries
-/// only its frame duration. Resolve those holes inside one complete segment before mapping the
+/// MPEG-TS may put a PES timestamp on the second audio access unit (AAC frames share a PES) while
+/// the first unit carries only its frame duration. Resolve those holes inside one complete segment before mapping the
 /// audio lane onto the normalized content timeline. We never borrow video PTS or wall time.
 fn resolve_audio_stamps(stamps: &mut [AudioStamp]) -> Result<usize, &'static str> {
     let missing = stamps.iter().filter(|stamp| stamp.raw_ns.is_none()).count();
@@ -5241,7 +5169,7 @@ fn resolve_audio_stamps(stamps: &mut [AudioStamp]) -> Result<usize, &'static str
             }
         }
     }
-    // A segment with no PES timestamp at all still has an exact AAC frame clock. Anchor its
+    // A segment with no PES timestamp at all still has an exact frame clock. Anchor its
     // first frame locally at zero; SegmentClock supplies the content-time base.
     if stamps[0].raw_ns.is_none() && stamps.iter().all(|stamp| stamp.raw_ns.is_none()) {
         stamps[0].raw_ns = Some(0);
@@ -5254,13 +5182,13 @@ fn resolve_audio_stamps(stamps: &mut [AudioStamp]) -> Result<usize, &'static str
         }
     }
     if stamps.iter().any(|stamp| stamp.raw_ns.is_none()) {
-        return Err("AAC timestamp hole has no duration anchor");
+        return Err("audio timestamp hole has no duration anchor");
     }
     if stamps
         .windows(2)
         .any(|pair| pair[1].raw_ns.expect("resolved") < pair[0].raw_ns.expect("resolved"))
     {
-        return Err("AAC timestamps move backwards");
+        return Err("audio timestamps move backwards");
     }
     Ok(missing)
 }
@@ -5272,6 +5200,81 @@ struct HlsSegmentOutput {
     video_height: i32,
     video_tail_ns: i64,
     audio_tail_ns: Option<i64>,
+    /// The segment is complete but its stream is not the one the Load was declared from
+    /// ([`HlsLanes::loaded`]): it carries no access unit, and the playback needs a fresh Load
+    /// (`AutomaticRouteIntent::StreamFormatChanged`).
+    format_changed: bool,
+    /// The codec family of the segment's stream, which an ABR candidate is admitted by
+    /// (`abr::Controller::admit_family`). Empty for an abandoned fetch, which has no stream.
+    family: crate::abr::CodecFamily,
+}
+
+/// The lanes one HLS playback feeds through: opened at its first segment with the main thread's
+/// answer to that segment's facts (`player::load_facts`), then kept across segments — the audio
+/// converter, MAT and carrier keep cross-frame state, the video lane its framing.
+struct HlsLanes {
+    /// What the Load was declared from. A segment whose facts differ is a stream the Load does not
+    /// describe ([`HlsSegmentOutput::format_changed`]).
+    loaded: crate::player::load_facts::LoadFacts,
+    audio: audio_lane::AudioLane,
+    video: video_lane::VideoLane,
+    /// An audio access unit has been emitted (`AudioLane::push`'s `nothing_fed` is its negation).
+    audio_fed: bool,
+}
+
+impl HlsLanes {
+    /// Publish the first segment's facts, wait for the Load the main thread declares from them,
+    /// and open the lanes with its answer.
+    unsafe fn open(
+        facts: crate::player::load_facts::StreamFacts,
+        framing: VideoFraming,
+        vcp: *mut AVCodecParameters,
+        acp: Option<*mut AVCodecParameters>,
+    ) -> Result<HlsLanes, HlsExit> {
+        crate::player::log(&facts.log_line());
+        let loaded = facts.load.clone();
+        let Some(decision) = SHARED.load_handoff.exchange(facts) else {
+            crate::player::log("hls: the Load was not issued for this stream; ending the demux");
+            return Err(HlsExit::Aborted);
+        };
+        let route = audio_lane::AudioRoute {
+            acodec: &decision.acodec,
+            achannels: decision.achannels,
+            dts_iec_rate: decision.dts_iec_rate,
+            audio_to_server: decision.audio_to_server,
+            convert: &decision.convert,
+        };
+        let Ok(audio) = audio_lane::AudioLane::open(acp, &route) else {
+            return Err(HlsExit::Failed("HLS audio track refused"));
+        };
+        let Some(video) = video_lane::VideoLane::open(framing, vcp, decision.expected_p7) else {
+            return Err(HlsExit::Failed("HLS video stream refused"));
+        };
+        Ok(HlsLanes { loaded, audio, video, audio_fed: false })
+    }
+}
+
+/// The frame rate of one HLS variant (`player::load_facts`), taken once, at its first segment
+/// (`stream_facts::load_fps`): every segment opens its own context, and a probe over a one- or
+/// two-frame tail measures a rate that is not the stream's, so a later segment reuses it. A
+/// variant switch is a new cursor with its own.
+#[derive(Clone, Copy, Debug, Default)]
+struct VariantFps {
+    /// The master playlist's `FRAME-RATE` for the variant, 0 without one.
+    playlist: f64,
+    /// The rate the variant's first segment gave, `None` before it.
+    taken: Option<f64>,
+}
+
+/// One segment's packets in read order, freed with it.
+struct SegmentPackets(Vec<*mut AVPacket>);
+
+impl Drop for SegmentPackets {
+    fn drop(&mut self) {
+        for mut pkt in self.0.drain(..) {
+            unsafe { av_packet_free(&mut pkt) };
+        }
+    }
 }
 
 /// A body with a declared length is complete only after every declared byte reached AVIO.  FFmpeg
@@ -5282,13 +5285,19 @@ fn hls_body_complete(declared_size: i64, delivered: i64) -> bool {
     declared_size < 0 || delivered >= declared_size
 }
 
+/// Fetch and demux one segment into the access units it feeds, through `lanes` (opened here at the
+/// first segment, which waits for the Load — [`HlsLanes::open`]). `audio_hint` picks the audio
+/// track when the segment has several; `fps` is the segment's variant's frame rate. A segment whose
+/// stream differs from the loaded one comes back `format_changed`, with no access unit.
 unsafe fn hls_demux_segment(
     segment: &crate::hls::Segment,
     auth: &crate::hls::InheritedAuth,
     clock: &mut crate::hls::SegmentClock,
     aq: *mut AuQueue,
     net: &mut HlsNet,
-    acodec: &str,
+    audio_hint: &str,
+    lanes: &mut Option<HlsLanes>,
+    fps: &mut VariantFps,
     acquisition: SegmentAcquisition,
 ) -> Result<HlsSegmentOutput, HlsExit> {
     // The ONE runtime for this fetch: the open and the `NotReady` wait below consult it as their
@@ -5428,7 +5437,7 @@ unsafe fn hls_demux_segment(
         std::ptr::null_mut(),
         0,
     );
-    let ai = audio_stream_matching(input.fmt, acodec).unwrap_or_else(|| {
+    let ai = audio_stream_matching(input.fmt, audio_hint).unwrap_or_else(|| {
         av_find_best_stream(
             input.fmt,
             AVMEDIA_TYPE_AUDIO,
@@ -5443,34 +5452,38 @@ unsafe fn hls_demux_segment(
     }
     let vst = *streams.add(vi as usize);
     let vcp = stream_codecpar(vst);
-    if (*vcp).codec_id != AV_CODEC_ID_H264 {
-        return Err(HlsExit::Failed("HLS segment video is not H.264"));
-    }
-    let aac_adts = if ai >= 0 {
-        let acp = stream_codecpar(*streams.add(ai as usize));
-        if (*acp).codec_id != AV_CODEC_ID_AAC {
-            return Err(HlsExit::Failed("HLS segment audio is not AAC"));
-        }
-        adts_params(acp)
-    } else {
-        None
+    let vname = std::ffi::CStr::from_ptr(avcodec_get_name((*vcp).codec_id)).to_string_lossy().into_owned();
+    let Some(framing) = video_lane::VideoLane::check(vcp, &vname) else {
+        return Err(HlsExit::Failed("HLS segment video has no framing"));
     };
-
+    let ast = (ai >= 0).then(|| *streams.add(ai as usize));
     let video_width = (*vcp).width;
     let video_height = (*vcp).height;
     if video_width <= 0 || video_height <= 0 {
         return Err(HlsExit::Failed("HLS segment has invalid video dimensions"));
     }
-    let mut params = H264ParamSets::default();
-    let mut aubuf = Vec::with_capacity(4 * 1024 * 1024);
+    // AAC's frame duration, for a packet the parser left without one.
+    let aac_duration = ast
+        .map(|ast| stream_codecpar(ast))
+        .filter(|acp| (**acp).codec_id == AV_CODEC_ID_AAC)
+        .and_then(|acp| adts_params(acp))
+        .and_then(|(freq_idx, _)| {
+            const RATES: [i64; 13] = [
+                96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000,
+                11_025, 8_000, 7_350,
+            ];
+            RATES
+                .get(freq_idx as usize)
+                .map(|rate| 1_024_i64.saturating_mul(1_000_000_000) / rate)
+        });
+
+    // The whole segment is read before anything is framed: its audio timestamps are resolved
+    // against each other, and the first segment's facts — an E-AC-3 track's Atmos is in its first
+    // frame — decide the Load the lanes open with.
+    let mut packets = SegmentPackets(Vec::new());
     let mut video_packets = 0usize;
-    let mut audio_packets = 0usize;
     let mut audio_stamps = Vec::new();
     let mut first_au_at = None;
-    let mut aus = Vec::new();
-    let mut video_tail_ns = -1;
-    let mut audio_tail_ns = None;
-
     loop {
         input.state.io_failed = false;
         let read = av_read_frame(input.fmt, input.pkt);
@@ -5490,81 +5503,33 @@ unsafe fn hls_demux_segment(
         }
         let si = (*input.pkt).stream_index;
         if si == vi {
-            let Some(raw_pts) = pts_ns_opt(input.pkt, vst) else {
+            if pts_ns_opt(input.pkt, vst).is_none() {
                 av_packet_unref(input.pkt);
                 return Err(HlsExit::Failed("HLS video packet has no timestamp"));
-            };
-            let is_key = ts_h264_access_unit(
-                std::slice::from_raw_parts((*input.pkt).data, (*input.pkt).size.max(0) as usize),
-                &mut params,
-                &mut aubuf,
-            )
-            .map_err(HlsExit::Failed)?;
-            if video_packets == 0 && !is_key {
-                av_packet_unref(input.pkt);
-                return Err(HlsExit::Failed("HLS segment does not begin with an IDR"));
             }
-            let pts = clock.normalize_video(raw_pts).0.saturating_mul(1_000_000);
-            aus.push(HlsAu {
-                data: aubuf.clone(),
-                pts_ns: pts,
-                key: if is_key { 1 } else { 0 },
-                es: 1,
-            });
-            video_tail_ns = video_tail_ns.max(pts);
             video_packets += 1;
             first_au_at.get_or_insert_with(std::time::Instant::now);
-            av_packet_unref(input.pkt);
-        } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
-            let ast = *streams.add(ai as usize);
-            let raw_pts = pts_ns_opt(input.pkt, ast);
-            let packet_duration = ((*input.pkt).duration > 0)
-                .then(|| av_rescale_q((*input.pkt).duration, stream_time_base(ast), NS_TB))
-                .filter(|duration| *duration > 0);
-            let aac_duration = aac_adts.and_then(|(freq_idx, _)| {
-                const RATES: [i64; 13] = [
-                    96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000,
-                    11_025, 8_000, 7_350,
-                ];
-                RATES
-                    .get(freq_idx as usize)
-                    .map(|rate| 1_024_i64.saturating_mul(1_000_000_000) / rate)
-            });
+        } else if let Some(ast) = ast.filter(|_| si == ai && FEED_AUDIO.load(Ordering::Relaxed)) {
             let raw =
                 std::slice::from_raw_parts((*input.pkt).data, (*input.pkt).size.max(0) as usize);
-            let duration_ns = packet_duration
+            let duration_ns = ((*input.pkt).duration > 0)
+                .then(|| av_rescale_q((*input.pkt).duration, stream_time_base(ast), NS_TB))
+                .filter(|duration| *duration > 0)
                 .or_else(|| adts_duration_ns(raw))
                 .or(aac_duration);
-            let data = if packet_has_adts(raw) {
-                raw.to_vec()
-            } else if let Some((freq_idx, chan_cfg)) = aac_adts {
-                let mut framed = Vec::with_capacity(7 + raw.len());
-                framed.extend_from_slice(&adts_header(freq_idx, chan_cfg, raw.len()));
-                framed.extend_from_slice(raw);
-                framed
-            } else {
-                av_packet_unref(input.pkt);
-                return Err(HlsExit::Failed("AAC packet is neither ADTS nor reframable"));
-            };
-            let au = aus.len();
-            aus.push(HlsAu {
-                data,
-                pts_ns: 0,
-                key: 1,
-                es: 2,
-            });
             audio_stamps.push(AudioStamp {
-                au,
-                raw_ns: raw_pts,
+                au: packets.0.len(),
+                raw_ns: pts_ns_opt(input.pkt, ast),
                 duration_ns,
             });
-            audio_packets += 1;
-            av_packet_unref(input.pkt);
         } else {
             av_packet_unref(input.pkt);
+            continue;
         }
-        if crate::aq::aq_is_aborted(aq) {
-            return Err(HlsExit::Aborted);
+        packets.0.push(input.pkt);
+        input.pkt = av_packet_alloc();
+        if input.pkt.is_null() {
+            return Err(HlsExit::Failed("segment packet allocation failed"));
         }
     }
     if crate::aq::aq_is_aborted(aq) {
@@ -5592,31 +5557,88 @@ unsafe fn hls_demux_segment(
         ));
     }
     let synthesized_audio = resolve_audio_stamps(&mut audio_stamps).map_err(HlsExit::Failed)?;
-    for stamp in &audio_stamps {
-        let pts = clock
-            .normalize_audio(stamp.raw_ns.expect("audio stamps resolved"))
-            .0
-            .saturating_mul(1_000_000);
-        aus[stamp.au].pts_ns = pts;
-        audio_tail_ns = Some(audio_tail_ns.map_or(pts, |tail: i64| tail.max(pts)));
-    }
-    // Every AU in this independently decodable segment has been read successfully. Buffer health
-    // is the end of decoded content, not the start timestamp of the final video frame; using the
-    // latter made a complete 2 s / 24 fps segment look 42 ms short and forced an immediate drop.
-    let segment_end_ns = clock.end().0.saturating_mul(1_000_000);
-    video_tail_ns = video_tail_ns.max(segment_end_ns);
-    if audio_packets > 0 {
-        audio_tail_ns = Some(audio_tail_ns.map_or(segment_end_ns, |tail| tail.max(segment_end_ns)));
-    }
-    let first_ms = first_au_at
-        .map(|at| at.duration_since(request_started).as_millis())
-        .unwrap_or_default();
     let transfer = SegmentTransfer {
         bytes: input.state.body_bytes,
         active_us: input.state.body_active_us,
         total_us: request_started.elapsed().as_micros().max(1) as u64,
         audio_expected: ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed),
     };
+
+    // The facts of this segment's stream, against the Load's: the first segment opens the lanes
+    // (and waits for the Load), a later one whose facts differ is a stream the Load does not
+    // describe and is fed nothing.
+    let first_audio = audio_stamps.first().map(|stamp| {
+        let pkt = packets.0[stamp.au];
+        std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize).to_vec()
+    });
+    let mut facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref(), fps.playlist);
+    facts.load.fps = *fps.taken.get_or_insert(facts.load.fps);
+    let format_changed = match lanes.as_ref() {
+        Some(open) => facts.load != open.loaded,
+        None => {
+            *lanes = Some(HlsLanes::open(facts.clone(), framing, vcp, ast.map(|ast| stream_codecpar(ast)))?);
+            false
+        }
+    };
+    if format_changed {
+        crate::player::log(&format!("hls: format change at segment {}; {}", segment.sequence, facts.log_line()));
+    }
+    let family = facts.load.codec_family();
+
+    let mut aus = Vec::new();
+    let mut video_tail_ns = -1;
+    let mut audio_tail_ns = None;
+    let mut audio_aus = 0usize;
+    if let (false, Some(open)) = (format_changed, lanes.as_mut()) {
+        // Each segment opened its own context, whose probe read the parameter sets in band.
+        open.video.refresh_params(vcp);
+        if let Some(ast) = ast {
+            // The lane times a packet by its own timestamp: hand it the resolved one.
+            let tb = stream_time_base(ast);
+            for stamp in &audio_stamps {
+                (*packets.0[stamp.au]).pts = av_rescale_q(stamp.raw_ns.expect("audio stamps resolved"), NS_TB, tb);
+            }
+        }
+        let mut first_video = true;
+        for &pkt in &packets.0 {
+            if (*pkt).stream_index == vi {
+                let raw_pts = pts_ns_opt(pkt, vst).expect("checked as it was read");
+                let (kf, au) = open.video.frame(pkt);
+                if first_video && !kf.is_key() {
+                    return Err(HlsExit::Failed("HLS segment does not begin with an IDR"));
+                }
+                first_video = false;
+                let pts = clock.normalize_video(raw_pts).0.saturating_mul(1_000_000);
+                aus.push(HlsAu { data: au.to_vec(), pts_ns: pts, key: kf.au_key(), es: 1 });
+                video_tail_ns = video_tail_ns.max(pts);
+                continue;
+            }
+            let Some(ast) = ast else { continue };
+            let nothing_fed = !open.audio_fed && audio_aus == 0;
+            let step = open.audio.push(pkt, ast, nothing_fed, |raw_ns, au| {
+                let pts = clock.normalize_audio(raw_ns).0.saturating_mul(1_000_000);
+                aus.push(HlsAu { data: au.to_vec(), pts_ns: pts, key: 1, es: 2 });
+                audio_tail_ns = Some(audio_tail_ns.map_or(pts, |tail: i64| tail.max(pts)));
+                audio_aus += 1;
+                false
+            });
+            if matches!(step, audio_lane::AudioStep::Refused) {
+                return Err(HlsExit::Failed("HLS segment audio refused"));
+            }
+        }
+        open.audio_fed |= audio_aus > 0;
+    }
+    // Every AU in this independently decodable segment has been read successfully. Buffer health
+    // is the end of decoded content, not the start timestamp of the final video frame; using the
+    // latter made a complete 2 s / 24 fps segment look 42 ms short and forced an immediate drop.
+    let segment_end_ns = clock.end().0.saturating_mul(1_000_000);
+    video_tail_ns = video_tail_ns.max(segment_end_ns);
+    if !audio_stamps.is_empty() {
+        audio_tail_ns = Some(audio_tail_ns.map_or(segment_end_ns, |tail| tail.max(segment_end_ns)));
+    }
+    let first_ms = first_au_at
+        .map(|at| at.duration_since(request_started).as_millis())
+        .unwrap_or_default();
     crate::player::log(&format!(
         "hls: segment={} bytes={} raster={}x{} v={} a={} tail_skew_ms={} audio_pts_recovered={} \
          not_ready={} open_ms={} ttfb_ms={} open_probe_ms={} first_au_ms={} total_ms={}",
@@ -5625,7 +5647,7 @@ unsafe fn hls_demux_segment(
         video_width,
         video_height,
         video_packets,
-        audio_packets,
+        audio_aus,
         audio_tail_ns.map_or(0, |audio| (video_tail_ns - audio) / 1_000_000),
         synthesized_audio,
         not_ready_retries,
@@ -5649,6 +5671,8 @@ unsafe fn hls_demux_segment(
         video_height,
         video_tail_ns,
         audio_tail_ns,
+        format_changed,
+        family,
     })
 }
 
@@ -5766,6 +5790,11 @@ struct HlsCursor {
     /// (Jellyfin lists the whole film from zero): the display base for the first cursor, the
     /// handoff boundary for a candidate.
     start_hint_ns: i64,
+    /// This variant's frame rate.
+    fps: VariantFps,
+    /// The master's `CODECS` for this variant (RFC 6381), empty without one: a candidate's codec
+    /// family is judged from it before its first segment (`abr::Controller::admit_master`).
+    codecs: Vec<String>,
 }
 
 fn hls_cursor_open(
@@ -5803,6 +5832,8 @@ fn hls_cursor_open(
         target_duration_secs: 1,
         start_applied: false,
         start_hint_ns,
+        fps: VariantFps { playlist: master.variant.frame_rate, taken: None },
+        codecs: master.variant.codecs,
     })
 }
 
@@ -7092,6 +7123,8 @@ fn hls_stall_abort_outcome(
             video_height: 0,
             video_tail_ns: -1,
             audio_tail_ns: None,
+            format_changed: false,
+            family: crate::abr::CodecFamily::default(),
         },
         clock,
         true,
@@ -7182,7 +7215,8 @@ unsafe fn hls_prefetch_same_encoder(
     cursor: &mut HlsCursor,
     aq: *mut AuQueue,
     net: &mut HlsNet,
-    acodec: &str,
+    audio_hint: &str,
+    lanes: &mut Option<HlsLanes>,
     timeline: crate::hls::SegmentTimeline,
     n_clock: crate::hls::SegmentClock,
     controller: Option<&crate::abr::Controller>,
@@ -7202,18 +7236,21 @@ unsafe fn hls_prefetch_same_encoder(
         Err(_) => return Ok(None),
     };
     let auth = cursor.auth.clone();
-    hls_prefetch_same_encoder_with(cursor, n1, timeline, n_clock, controller, |segment, clock, acquisition| {
+    let mut fps = cursor.fps;
+    let prefetched = hls_prefetch_same_encoder_with(cursor, n1, timeline, n_clock, controller, |segment, clock, acquisition| {
         // SAFETY: this closure is only ever invoked (synchronously, within this call) by
         // `hls_prefetch_same_encoder_with` above, under the same `unsafe` obligations the caller
         // of this whole function already carries (a live `aq`/`net` for the duration of the call).
-        unsafe { hls_demux_segment(segment, &auth, clock, aq, net, acodec, acquisition) }
-    })
+        unsafe { hls_demux_segment(segment, &auth, clock, aq, net, audio_hint, lanes, &mut fps, acquisition) }
+    });
+    cursor.fps = fps;
+    prefetched
 }
 
 fn hls_demux(
     origin: &crate::catalog::Origin,
     path: &str,
-    acodec: &str,
+    audio_hint: &str,
     abr: Option<(crate::route::HlsAbrControl, crate::route::WorkerTicket)>,
     aq: *mut AuQueue,
     aqa: *mut AuQueue,
@@ -7320,7 +7357,9 @@ fn hls_demux(
         // matching slow/fast/unc/n. Nothing is repaired here; that is increment I8.
         let pin = crate::abr::abr_pin();
         let mut controller =
-            crate::abr::Controller::starting_at(initial, prior, catalog).pinned_to(pin);
+            crate::abr::Controller::starting_at(initial, prior, catalog)
+                .pinned_to(pin)
+                .with_families(control.initial_families.clone());
         if let Some((variant, evidence_kbps)) = control.initial_observed {
             controller.observe_active_variant(variant, evidence_kbps);
         }
@@ -7367,6 +7406,7 @@ fn hls_demux(
         crate::hls::SegmentClock,
         bool,
     )> = None;
+    let mut lanes: Option<HlsLanes> = None;
 
     'segments: loop {
         let (segment, output, clock, fetch_abandoned) = if let Some(prefetched_round) =
@@ -7412,7 +7452,9 @@ fn hls_demux(
                     &mut clock,
                     aq,
                     &mut net,
-                    acodec,
+                    audio_hint,
+                    &mut lanes,
+                    &mut cursor.fps,
                     acquisition,
                 )
             } {
@@ -7423,6 +7465,9 @@ fn hls_demux(
                 Err(other) => return Err(other),
             }
         };
+        if output.format_changed {
+            return hls_format_change_exit(aq, adaptive.as_ref().map(|state| (&state.0, &state.1)));
+        }
         let delivered = !output.aus.is_empty();
         // Feed N, then ABR, then same-encoder N+1. Prefetch in front of ABR downloaded a
         // segment a commit would throw away and aged recovery across the GET. Held off-queue:
@@ -7444,7 +7489,8 @@ fn hls_demux(
                         &mut cursor,
                         aq,
                         &mut net,
-                        acodec,
+                        audio_hint,
+                        &mut lanes,
                         timeline,
                         clock,
                         None,
@@ -7570,7 +7616,8 @@ fn hls_demux(
                     &mut cursor,
                     aq,
                     &mut net,
-                    acodec,
+                    audio_hint,
+                    &mut lanes,
                     timeline,
                     clock,
                     Some(&*controller),
@@ -8188,6 +8235,34 @@ fn hls_demux(
             tx.finish("aborted");
             return Err(HlsExit::Aborted);
         }
+        // Codec family first, at the master when its CODECS name the family (hls.js reads a
+        // level's codecs from the manifest): a candidate of another family that is no emergency
+        // is discarded before its first segment is requested, which is what starts the server's
+        // encode. Without CODECS (a SHOULD in RFC 8216) the first segment's facts decide below.
+        if let Some(open) = lanes.as_ref() {
+            let playing = open.loaded.codec_family();
+            let admitted = controller.admit_master(proposal, playing.clone(), &candidate.codecs);
+            control.learn_active_families(active_encoder, controller.families());
+            if admitted == Some(false) {
+                control.abandon(&primed.encoder_session);
+                reject_hls_abr_after_transaction(
+                    controller,
+                    proposal,
+                    crate::abr::RejectCause::CodecFamily,
+                    &mut tx,
+                    now_ms(),
+                );
+                tx.finish("codec_family");
+                crate::player::log(&format!(
+                    "abr: {:?} candidate {}kbps declares {}, the playback {}; no emergency, staying on current rung",
+                    proposal.direction,
+                    proposal.rung.kbps(),
+                    candidate.codecs.join(","),
+                    playing,
+                ));
+                continue;
+            }
+        }
         if exploration_expired(&mut exploration_reserve) {
             control.abandon(&primed.encoder_session);
             reject_hls_abr_after_transaction(
@@ -8373,7 +8448,9 @@ fn hls_demux(
                 &mut candidate_clock,
                 aq,
                 &mut net,
-                acodec,
+                audio_hint,
+                &mut lanes,
+                &mut candidate.fps,
                 // `SegmentAcquisition::Candidate` never carries a prefix `StallGuard`. PMS may
                 // pause a sized response while its JIT encoder catches up, so a prefix-rate
                 // extrapolation is not proof that the unseen remainder will miss
@@ -8422,6 +8499,33 @@ fn hls_demux(
             }
         };
         tx.mark_media(&candidate_output, false);
+        // Codec family first, as hls.js: a candidate in another codec family than the playing one
+        // is committed only by an emergency downshift, and the playback then reloads onto it
+        // (`format_changed` below). Any other is discarded with no reload, and the controller,
+        // having learnt the rung's family, does not propose it again. The demuxed facts decide
+        // where the master named no family, and stand over what its CODECS said.
+        let playing = lanes.as_ref().map(|open| open.loaded.codec_family()).unwrap_or_default();
+        let admitted = controller.admit_family(proposal, playing.clone(), candidate_output.family.clone());
+        control.learn_active_families(active_encoder, controller.families());
+        if !admitted {
+            control.abandon(&primed.encoder_session);
+            reject_hls_abr_after_transaction(
+                controller,
+                proposal,
+                crate::abr::RejectCause::CodecFamily,
+                &mut tx,
+                now_ms(),
+            );
+            tx.finish("codec_family");
+            crate::player::log(&format!(
+                "abr: {:?} candidate {}kbps is {}, the playback {}; no emergency, staying on current rung",
+                proposal.direction,
+                proposal.rung.kbps(),
+                candidate_output.family,
+                playing,
+            ));
+            continue;
+        }
         staged_timeline.commit(candidate_clock);
         let mut candidate_outputs = vec![(
             candidate_output,
@@ -8437,7 +8541,11 @@ fn hls_demux(
         // Publishing the setup object first and later rejecting the candidate mixed two encoder
         // owners on one decoder timeline, forced cursor-by-count repair, and produced the observed
         // raster/A-V excursion. A candidate now has exactly two outcomes: commit then feed every
-        // staged object, or discard all of them while the old cursor remains untouched.
+        // staged object, or discard all of them: no candidate AU reaches the queues and the old
+        // cursor and timeline do not advance. The discarded segments were still demuxed through the
+        // playback's one `HlsLanes`, so its lanes have seen them; the TS audio HLS carries (AAC,
+        // AC-3, E-AC-3, MP3) keeps no state across packets there, and the video lane refreshes its
+        // parameter sets from each segment.
         let first_raster_ready = hls_raster_within(
             candidate_outputs[0].0.video_width,
             candidate_outputs[0].0.video_height,
@@ -8548,7 +8656,9 @@ fn hls_demux(
                     &mut repeatable_clock,
                     aq,
                     &mut net,
-                    acodec,
+                    audio_hint,
+                    &mut lanes,
+                    &mut candidate.fps,
                     SegmentAcquisition::candidate(repeatable_deadline),
                 )
             } {
@@ -8674,8 +8784,12 @@ fn hls_demux(
                 }
             };
         }
+        // A candidate whose stream is not the loaded one (an emergency across codec families, or
+        // another format of the playing family) is committed as usual and fed nothing: the
+        // playback reloads onto it below.
+        let format_changed = candidate_outputs.iter().any(|(output, _, _)| output.format_changed);
         let feed_started = std::time::Instant::now();
-        for (output, _, _) in &candidate_outputs {
+        for (output, _, _) in candidate_outputs.iter().filter(|_| !format_changed) {
             if let Err(error) = hls_feed_segment(output, aq, aqa) {
                 control.abandon(&primed.encoder_session);
                 tx.finish(if matches!(error, HlsExit::Aborted) {
@@ -8808,8 +8922,88 @@ fn hls_demux(
             observed.0,
             observed.1,
         ));
+        if format_changed {
+            return hls_format_change_exit(aq, Some((&*control, &*active_encoder)));
+        }
     }
     Ok(())
+}
+
+/// A complete segment whose stream is not the one the Load was declared from — the server copies
+/// E-AC-3 on one rung and encodes AC-3 on another: ask the main thread for a fresh Load at the
+/// playhead (`AutomaticRouteIntent::StreamFormatChanged`) and end this worker once the request is
+/// settled. Accepted, the main thread reloads; stale, another transition has already replaced this
+/// worker's route. Busy is not settled: the transition holding the controller may yet be refused
+/// and keep this route, so the request is kept and asked again (as the Original recovery does)
+/// until it is accepted, goes stale or the worker is torn down. A route without adaptive control
+/// has no ticket to ask with and fails.
+fn hls_format_change_exit(
+    aq: *mut AuQueue,
+    abr: Option<(&crate::route::HlsAbrControl, &crate::route::WorkerTicket)>,
+) -> Result<(), HlsExit> {
+    let Some((control, ticket)) = abr else {
+        return Err(HlsExit::Failed("HLS stream format changed on a route without adaptive control"));
+    };
+    let mut retained = false;
+    loop {
+        let position_ns = SHARED.playpos_ns.load(Ordering::Relaxed).max(0);
+        let result = crate::aq::aq_if_not_aborted(aq, || control.request_format_reload(ticket, position_ns))
+            .ok_or(HlsExit::Aborted)?;
+        if !matches!(result, crate::route::AutomaticIntentResult::Busy) {
+            crate::player::log(&format!(
+                "hls: stream format changed; fresh Load at {}s requested ({result:?})",
+                position_ns / 1_000_000_000
+            ));
+            return Ok(());
+        }
+        if !std::mem::replace(&mut retained, true) {
+            crate::player::log("hls: stream-format reload retained behind another route transition");
+        }
+        hls_wait(aq, std::time::Duration::from_millis(50), None, &mut nj_base::checkpoint::NoCheckpoint)?;
+    }
+}
+
+#[cfg(test)]
+mod format_change_exit_tests {
+    use super::*;
+
+    /// **A busy controller does not let the worker end unheard.** Another transition holds the
+    /// claim when the format change is published: the worker asks again until the controller is
+    /// free, and the fresh Load is then requested — rather than ending on `Busy` and letting the
+    /// playback run out as though the film had finished.
+    #[test]
+    fn a_busy_controller_is_asked_again_until_it_takes_the_format_change() {
+        let _serial = nj_base::testlock::serial();
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        crate::route::reset_player_control_for_test(&ps);
+        SHARED.reset_session();
+        crate::route::restore_quality(crate::route::Quality::Auto);
+        crate::route::arm_auto_fixture(&mut ps, "http://127.0.0.1:9/__abr/clip.mp4", 900_000, "http://127.0.0.1:9/__abr", Some(crate::abr::Rung::P480), (320, 240))
+            .expect("the fixture starts in HLS");
+        let (control, ticket) = crate::route::hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
+        crate::player::request_adaptive_reload(&ps);
+        let busy = crate::route::claim_route_action().expect("another transition holds the claim");
+        let mut aq = crate::aq::aq_new(1 << 16);
+        let queue = &mut *aq as *mut AuQueue as usize;
+
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| hls_format_change_exit(queue as *mut AuQueue, Some((&control, &ticket))));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!worker.is_finished(), "the worker waits while the controller is busy");
+            crate::route::finish_route_action(&mut ps, &busy, crate::route::RouteApplyResult::Rejected);
+            assert!(matches!(worker.join().expect("the worker"), Ok(())));
+        });
+        let action = crate::route::claim_route_action().expect("the format change was published");
+        assert!(matches!(
+            action.intent,
+            crate::route::RouteIntent::Automatic(crate::route::AutomaticRouteIntent::StreamFormatChanged { .. })
+        ));
+
+        crate::aq::aq_destroy(&mut *aq);
+        SHARED.reset_session();
+        crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+        crate::route::restore_quality(crate::route::Quality::Original);
+    }
 }
 
 /// Whether a demux exit that published no access unit is a playback failure — the ONE rule both
@@ -9293,32 +9487,35 @@ mod pre_audio_headroom_tests {
 /// (`net/origin.rs`). `hs` is still passed on both paths — it is the Engine's, and it stays
 /// unused (fd = -1, published as `SHARED.hs_ptr`) when the origin turns out to be https.
 ///
-/// `audio_to_server`: Settings → Audio output sends this playback's audio track to the server
-/// (`AudioRoute::ServerTranscode`), so the demuxer refuses it before any audio is fed, through the
-/// door a track the converter cannot open uses, and the open recovery asks the server to convert
-/// it. `convert`: what the converter does for this playback.
+/// **The Load waits for this thread** (`player::load_facts`): once the container is open and its
+/// tracks are selected, the stream's facts go to `SHARED.load_handoff` and the lanes are opened
+/// with the main thread's answer ([`crate::player::load_facts::LaneDecision`]) — the audio the Load
+/// declared, Settings → Audio output's route for it (a track sent to the server is refused before
+/// any audio is fed, through the door a track the converter cannot open uses, so the open recovery
+/// asks the server to convert it), and what the converter does. Segmented HLS does the same with
+/// its first segment (`HlsLanes::open`).
+///
+/// `audio_hint`: the codec of the track the route carries, which picks the audio track to feed
+/// when no track was chosen by ordinal; empty for none known.
 pub(crate) fn demux(
     origin: crate::catalog::Origin,
     path: String,
-    acodec: String,
-    achannels: i64,
-    dts_iec_rate: u32,
-    expected_p7: bool,
+    audio_hint: String,
     runtime_ns: i64,
     abr: Option<(crate::route::HlsAbrControl, crate::route::WorkerTicket)>,
     auto_original: Option<crate::route::AutoOriginalWatch>,
     aq: SendPtr<AuQueue>,
     aqa: SendPtr<AuQueue>,
     hs: SendPtr<HttpStream>,
-    audio_to_server: bool,
-    convert: audio_convert::ConvertPlan,
 ) {
     PUSHED_ANY.store(false, Ordering::Relaxed);
     // Refuse rather than read a struct whose shape we do not know (see `boot`). EOF must still be
     // set on both lanes or `pump` waits forever on a queue nothing will ever fill — the same
-    // contract the panic barrier below exists to keep.
+    // contract the panic barrier below exists to keep. And it is a failure before the stream's
+    // facts: the Load waits for those, so the pump's `load_pending` arm reads only `demux_failed`.
     if !ABI_OK.load(Ordering::Relaxed) {
         crate::player::log("demux: refusing — FFmpeg ABI on this device is not the one built for");
+        SHARED.demux_failed.store(true, Ordering::Release);
         crate::aq::aq_set_eof(aq.0);
         crate::aq::aq_set_eof(aqa.0);
         return;
@@ -9336,7 +9533,7 @@ pub(crate) fn demux(
     {
         crate::player::log("hls: segmented demux start");
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            hls_demux(&origin, &path, &acodec, abr, aq_p, aqa_p, hs_p)
+            hls_demux(&origin, &path, &audio_hint, abr, aq_p, aqa_p, hs_p)
         }));
         match outcome {
             Ok(Ok(())) | Ok(Err(HlsExit::Aborted)) => {}
@@ -9627,9 +9824,9 @@ pub(crate) fn demux(
                         )
                     })
                 } else {
-                    // default: feed the track matching the Load payload's codec (Media[0].audioCodec),
-                    // NOT av_find_best_stream — a codec mismatch stalls the audio ES and wedges video.
-                    audio_stream_matching(fmt, &acodec).unwrap_or_else(|| {
+                    // default: the track the route carries (Media[0].audioCodec), NOT
+                    // av_find_best_stream, which may pick another of the file's tracks.
+                    audio_stream_matching(fmt, &audio_hint).unwrap_or_else(|| {
                         av_find_best_stream(
                             fmt,
                             AVMEDIA_TYPE_AUDIO,
@@ -9658,12 +9855,6 @@ pub(crate) fn demux(
                 }
                 let streams = (*fmt).streams;
                 let selected_audio = (ai >= 0).then(|| stream_codecpar(*streams.add(ai as usize)));
-                let route = audio_lane::AudioRoute { acodec: &acodec, achannels, dts_iec_rate, audio_to_server, convert: &convert };
-                let Ok(mut audio) = audio_lane::AudioLane::open(selected_audio, &route) else {
-                    avformat_close_input(&mut fmt);
-                    free_avio(avio);
-                    break;
-                };
                 let vst = *streams.add(vi as usize);
                 let vcp = stream_codecpar(vst);
                 let container_us = fmt_duration(fmt);
@@ -9688,6 +9879,39 @@ pub(crate) fn demux(
                 // (subtitle decoders, ASS sources): the exit then has the same shape as the "no video
                 // stream" one above, with nothing to release but the input and its AVIO.
                 let Some(framing) = video_lane::VideoLane::check(vcp, &cname) else {
+                    avformat_close_input(&mut fmt);
+                    free_avio(avio);
+                    break;
+                };
+                // The Load is declared from what was opened, so the main thread waits for these
+                // facts before it issues it (`player::load_facts`). Some facts are in the track's
+                // frames only (`stream_facts::needs_first_frame`): read up to its first one; the
+                // read loop takes those packets first.
+                let mut ahead = std::collections::VecDeque::new();
+                let ast = (ai >= 0).then(|| *streams.add(ai as usize));
+                let first_audio = if selected_audio.is_some_and(|acp| stream_facts::needs_first_frame(acp)) {
+                    stream_facts::read_ahead_to_audio(fmt, ai, &mut ahead)
+                } else {
+                    None
+                };
+                let facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref(), 0.0);
+                crate::player::log(&facts.log_line());
+                let Some(decision) = SHARED.load_handoff.exchange(facts) else {
+                    crate::player::log("ff: the Load was not issued for this stream; ending the demux");
+                    stream_facts::drop_read_ahead(&mut ahead);
+                    avformat_close_input(&mut fmt);
+                    free_avio(avio);
+                    break;
+                };
+                let route = audio_lane::AudioRoute {
+                    acodec: &decision.acodec,
+                    achannels: decision.achannels,
+                    dts_iec_rate: decision.dts_iec_rate,
+                    audio_to_server: decision.audio_to_server,
+                    convert: &decision.convert,
+                };
+                let Ok(mut audio) = audio_lane::AudioLane::open(selected_audio, &route) else {
+                    stream_facts::drop_read_ahead(&mut ahead);
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
@@ -9779,15 +10003,17 @@ pub(crate) fn demux(
                     ));
                 }
 
-                let Some(mut video) = video_lane::VideoLane::open(framing, vcp, expected_p7) else {
+                let Some(mut video) = video_lane::VideoLane::open(framing, vcp, decision.expected_p7) else {
+                    stream_facts::drop_read_ahead(&mut ahead);
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
                 };
 
-                let pkt = av_packet_alloc();
+                let mut pkt = av_packet_alloc();
                 if pkt.is_null() {
                     crate::player::log("ff: packet_alloc failed");
+                    stream_facts::drop_read_ahead(&mut ahead);
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
@@ -9856,8 +10082,19 @@ pub(crate) fn demux(
                         headroom.restart(aq_p);
                         SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
                         audio.reset();
+                        // Packets read ahead of the Load belong to the position left behind.
+                        stream_facts::drop_read_ahead(&mut ahead);
                     }
-                    let r = av_read_frame(fmt, pkt);
+                    // A packet read ahead of the Load is taken as it was read: it becomes the
+                    // loop's packet, and the one it replaces is freed.
+                    let r = match ahead.pop_front() {
+                        Some(read) => {
+                            av_packet_free(&mut pkt);
+                            pkt = read;
+                            0
+                        }
+                        None => av_read_frame(fmt, pkt),
+                    };
                     if frame_read_failed(&mut state, r) {
                         // Genuine end of stream, teardown, or an unrecovered I/O error published by
                         // `frame_read_failed`. NOT an app seek — that is serviced at the top of this
@@ -10194,8 +10431,8 @@ pub(crate) fn demux(
                         avcodec_free_context(dec); // frees + nulls; reopened fresh on the next outer pass
                     }
                 }
-                let mut pkt_m = pkt;
-                av_packet_free(&mut pkt_m);
+                av_packet_free(&mut pkt);
+                stream_facts::drop_read_ahead(&mut ahead);
                 avformat_close_input(&mut fmt);
                 free_avio(avio);
                 let _ = &state; // keep the AvioState alive until after free_avio
@@ -10356,6 +10593,12 @@ mod body_heal_tests;
 #[cfg(test)]
 #[path = "ff_late_audio_tests.rs"]
 mod late_audio_tests;
+#[cfg(test)]
+#[path = "ff_hls_lanes_tests.rs"]
+mod hls_lanes_tests;
+#[cfg(all(test, feature = "hostsim"))]
+#[path = "ff_load_facts_tests.rs"]
+mod load_facts_tests;
 #[cfg(test)]
 #[path = "ff_live_tests.rs"]
 mod live_tests;
