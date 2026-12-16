@@ -70,7 +70,6 @@
 use std::collections::hash_map::DefaultHasher;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::ffi::{CStr, CString};
 use std::hash::{Hash, Hasher};
 use std::os::raw::{c_char, c_int, c_uint, c_void};
@@ -1463,7 +1462,7 @@ pub fn text_bounds(s: *const c_char, sz: c_int, bold: c_int) -> (f32,f32) {
             // a layout, and the fonts-fell-through-to-DroidSans failure this project has already
             // had was invisible for exactly that reason. Without a font the answer is the
             // average-advance estimate, and the fault is recorded once for the frame tail to log.
-            MEASURE_FAULT.store(true, Ordering::Relaxed);
+            MEASURE_FAULT.with(|fault| fault.set(true));
             return (unmeasured_width(CStr::from_ptr(s).to_bytes().len(), sz), sz as f32);
         }
         let text = CStr::from_ptr(s);
@@ -1515,9 +1514,15 @@ fn measure_native_bounds(s: &CStr, sz: c_int, bold: c_int) -> ((f32, f32), bool)
     }
 }
 
-/// Set when a width was asked for before any font opened (or after every font failed): the
-/// restructure's `Fault::Measure`. `take_measure_fault` is read at the frame tail, which logs it once.
-static MEASURE_FAULT: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Set when a width was asked for before any font opened (or after every font failed): the
+    /// restructure's `Fault::Measure`. `take_measure_fault` is read at the frame tail, which logs it
+    /// once. Per thread, like the bounds cache (`MEASURED_BOUNDS`): text is measured only on the
+    /// render thread (the module doc; `TEXT_OK` is set by `init_text` there), which is also where
+    /// the frame tail reads it, while each host test thread sees only its own measurements, so a
+    /// parallel test measuring without a font no longer trips another test's assertion.
+    static MEASURE_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// The width a string gets with no font to measure it: half an em per byte — the average advance
 /// of a Latin face — so the layout is roughly right and visibly so, rather than collapsed.
@@ -1525,9 +1530,9 @@ fn unmeasured_width(bytes: usize, sz: c_int) -> f32 {
     bytes as f32 * sz as f32 * 0.5
 }
 
-/// Whether a measurement happened without a font since the last call (and clears it).
+/// Whether a measurement happened without a font on this thread since the last call (and clears it).
 pub fn take_measure_fault() -> bool {
-    MEASURE_FAULT.swap(false, Ordering::Relaxed)
+    MEASURE_FAULT.with(|fault| fault.replace(false))
 }
 
 /// The device / simulator `Measure` (restructure spec §4.3): synchronous, over the loaded fonts,
@@ -1613,6 +1618,28 @@ impl MeasuredBounds {
 mod measured_width_tests {
     use super::*;
     use std::cell::Cell;
+
+    /// A measurement without a font on one thread is that thread's fault alone: a host test
+    /// thread asserting it measured nothing live must not see a parallel test's fault.
+    #[test]
+    fn a_measure_fault_belongs_to_the_thread_that_measured() {
+        use std::sync::mpsc::channel;
+        take_measure_fault();
+        let (measured, wait_measured) = channel();
+        let (checked, wait_checked) = channel::<()>();
+        let other = std::thread::spawn(move || {
+            text_bounds(c"no font loaded".as_ptr(), 26, 0);
+            measured.send(()).unwrap();
+            // Read only after this thread's check below, so a shared flag would still be set then.
+            wait_checked.recv().unwrap();
+            assert!(take_measure_fault(), "the measuring thread sees its own fault");
+        });
+        wait_measured.recv().unwrap();
+        let leaked = take_measure_fault();
+        checked.send(()).unwrap();
+        assert!(!leaked, "another thread's fault leaked into this one");
+        other.join().unwrap();
+    }
 
     #[test]
     fn native_bounds_cache_keeps_mixed_font_height_and_retries_partial_runs() {
