@@ -1,7 +1,7 @@
 //! **One navigation architecture, enforced structurally** (docs/settings-form.md, "Navigation").
 //!
 //! For every form page the Settings family mounts — the root (signed out, and signed in to a
-//! multi-user account), Playback, and Audio & Subtitles with a loaded snapshot — and for every
+//! multi-user account), Playback, and Audio & subtitle languages with a loaded snapshot — and for every
 //! `Nav` row of each, driven through the REAL dispatcher and focus engine: OK, RIGHT (rule 8) and a
 //! pointer click each push exactly that row's destination, and BACK re-seats focus on the same
 //! row. A page that grew a private submenu, or a `Nav` row whose activation path differs from its

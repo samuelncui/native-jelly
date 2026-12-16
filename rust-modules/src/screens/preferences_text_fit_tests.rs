@@ -1,4 +1,4 @@
-//! **Every Playback / Audio & Subtitles field row, and every picker level it opens onto, fits its
+//! **Every Playback / Audio & subtitle languages field row, and every picker level it opens onto, fits its
 //! column in every shipped language.** Lives beside the page (not in `settings_text_fit_tests.rs`)
 //! because `ci/check-deps.sh` forbids a screen from naming a sibling screen.
 //!

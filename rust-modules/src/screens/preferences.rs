@@ -1,5 +1,5 @@
 //! Playback defaults and Jellyfin user preferences on the shared Settings table: the two field-list
-//! pages (Playback, Audio & Subtitles) and, in [`picker`], the choice list each field pushes.
+//! pages (Playback, Audio & subtitle languages) and, in [`picker`], the choice list each field pushes.
 //!
 //! **One navigation architecture.** A field row is a `Nav` item of the page's [`FormTable`]:
 //! activating it pushes `SettingsPage::Picker(field)` through [`form_activate`], the family's one
@@ -427,7 +427,7 @@ impl PreferencesPage {
     }
 }
 
-/// Which fields `kind`'s list shows: Audio & Subtitles has none until a snapshot has loaded.
+/// Which fields `kind`'s list shows: Audio & subtitle languages has none until a snapshot has loaded.
 fn fields_of(inputs: &FieldListInputs<'_>) -> &'static [PickerKind] {
     match inputs.kind {
         Kind::Playback if inputs.hbr_row => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::EpisodeNavigation, PickerKind::DtsPassthrough, PickerKind::TruehdPassthrough, PickerKind::HbrSupport],
@@ -563,7 +563,7 @@ struct FieldListInputs<'a> {
     hbr_row: bool,
 }
 /// The page's field list as a [`Form`]: each field a `Nav` item onto its picker page, plus the
-/// Audio & Subtitles Retry button, built from [`FieldListInputs`] alone.
+/// Audio & subtitle languages Retry button, built from [`FieldListInputs`] alone.
 fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage> {
     let mut section = FormSection::new("");
     for &field in fields_of(inputs) {

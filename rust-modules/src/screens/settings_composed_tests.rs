@@ -703,10 +703,10 @@ fn a_typed_app_id_reaches_the_page_through_the_surface() {
     crate::route::restore_root_back(previous);
 }
 
-/// Owner report: entering Audio & Subtitles from the Settings root landed focus on the LAST row
+/// Owner report: entering Audio & subtitle languages from the Settings root landed focus on the LAST row
 /// of the loaded table. The page mounts empty (its rows arrive with the account receipt), so the
 /// push's `FirstInGroup` found no group to seat — and the engine kept the ROOT page's key. Every
-/// page in this family shares the surface's `EntryId`, so that stale key (the Audio & Subtitles
+/// page in this family shares the surface's `EntryId`, so that stale key (the Audio & subtitle languages
 /// row, the root's last) read as a row of the new page once rows landed and was clamped onto
 /// the new table's last row. Drive the real push from the real root row.
 #[test]
@@ -718,8 +718,8 @@ fn audio_subtitles_pushed_from_the_root_seats_its_first_row_when_rows_land() {
     let _signed_in = crate::jf::preferences::LiveSignInForTest::new("http://10.0.0.2:8096", "audio-push-fixture");
     let (request, snapshot) = PreferenceRequest::fixture_for_test("http://10.0.0.2:8096", "audio-push-fixture", AudioPreferences::default());
     let (mut d, mut rig, id) = opened();
-    // Audio & Subtitles is the signed-in root's third row (Favorite libraries, Video & playback,
-    // Audio & subtitles): walk DOWN twice.
+    // Audio & subtitle languages is the signed-in root's third row (Favorite libraries, Video & playback,
+    // Audio & subtitle languages): walk DOWN twice.
     let mut ms = 32;
     for _ in 0..2 {
         frame(&mut d, &mut rig, ms, vec![key(Key::Down, tick(ms))]);
@@ -727,9 +727,9 @@ fn audio_subtitles_pushed_from_the_root_seats_its_first_row_when_rows_land() {
     }
     let audio_row = d.focus().expect("a root row is focused").elem;
     assert_eq!(audio_row, root_key(RootId::AudioSubtitles),
-        "the premise: Audio & subtitles is the root's row, not the page's first row");
+        "the premise: Audio & subtitle languages is the root's row, not the page's first row");
     frame(&mut d, &mut rig, ms, vec![key(Key::Ok, tick(ms))]);
-    assert!(path(&d, id).contains("/audio-subtitles:"), "OK pushed Audio & Subtitles: {}", path(&d, id));
+    assert!(path(&d, id).contains("/audio-subtitles:"), "OK pushed Audio & subtitle languages: {}", path(&d, id));
     frame(&mut d, &mut rig, ms + 16, vec![]);
     let Some(PreferenceCmd::Load { reply }) = rig.preference_commands.pop() else {
         panic!("the pushed page must ask its host for the initial load");
@@ -836,8 +836,8 @@ fn a_pop_after_the_list_changed_reseats_on_the_row_the_page_landed_on() {
     ms = walk_to(&mut d, &mut rig, ms, root_key(RootId::AudioSubtitles));
     frame(&mut d, &mut rig, ms + 16, vec![key(Key::Ok, tick(ms + 16))]);
     ms = settle_frames(&mut d, &mut rig, ms + 16);
-    assert!(path(&d, id).contains("audio"), "premise: the Audio & subtitles page is pushed: {}", path(&d, id));
-    sign_out(); // Audio & subtitles is a signed-in row: it is gone when we come back
+    assert!(path(&d, id).contains("audio"), "premise: the Audio & subtitle languages page is pushed: {}", path(&d, id));
+    sign_out(); // Audio & subtitle languages is a signed-in row: it is gone when we come back
     ms = settle_frames(&mut d, &mut rig, ms);
     frame(&mut d, &mut rig, ms + 16, vec![key(Key::Back, tick(ms + 16))]);
     settle_frames(&mut d, &mut rig, ms + 16);

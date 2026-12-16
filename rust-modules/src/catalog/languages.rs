@@ -1,6 +1,6 @@
 //! Plex Web's account language list (two- or five-character codes), kept as test data: the
 //! font-coverage tests in `player/ass/fonts/tests.rs` walk its native names. Settings does not use
-//! it: since #41 the Audio & subtitles language pickers offer the Jellyfin server's own
+//! it: since #41 the language pickers on Audio & subtitle languages offer the Jellyfin server's own
 //! `/Localization/Cultures`, keyed by three-letter code (`jf/preferences.rs`).
 //!
 //! Data source: Plex Web 4.160.0, main bundle module 12060 (native display names).

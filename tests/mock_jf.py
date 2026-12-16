@@ -62,7 +62,7 @@ CONTENTS = {
 
 
 # The user's configuration: GET /Users/Me serves it and POST /Users/Configuration replaces it
-# whole, as the real server does (Settings > Audio & subtitles, jf/preferences.rs).
+# whole, as the real server does (Settings > Audio & subtitle languages, jf/preferences.rs).
 CONFIG = {
     "AudioLanguagePreference": "eng",
     "PlayDefaultAudioTrack": True,

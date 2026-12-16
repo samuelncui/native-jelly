@@ -80,7 +80,7 @@ Text that comes from a server or a user is marked with the `server_*` builders s
 never mark the app's own fallback strings. See `ui/CLAUDE.md`, "Localization and shared reading
 layout", for what to do when a string does not fit.
 
-A page on a `ui::form::FormTable` (the Settings root, Playback / Audio & Subtitles, Language, the Legal index, Privacy & data and the item / account / more / track menus, the source list, the Alternate-sources panel and the Library menu)
+A page on a `ui::form::FormTable` (the Settings root, Playback / Audio & subtitle languages, Language, the Legal index, Privacy & data and the item / account / more / track menus, the source list, the Alternate-sources panel and the Library menu)
 focuses by IDENTITY: the element the engine holds, the `Fx::Remember` seat and the page's canon are
 the row's `RowKey`, never its table index, so reordering the form moves no focus key. Such a page
 answers `FocusMoved` with `family::form_focus` and draws through `TableScreen::keyed`; no screen keeps a parallel rows/actions vector beside its `TableView` any more (the Alternate-sources panel keys its rows by position, which is a dynamic list's documented key). A menu outside the Settings family has no `Dest` (an

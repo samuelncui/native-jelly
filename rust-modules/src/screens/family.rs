@@ -86,7 +86,7 @@ pub(crate) enum SettingsPage {
     Preview(u8),
     /// The FIRST-RUN consent question: one stage per page, the second pushed over the first.
     ConsentStage(u8),
-    /// One playback / account preference's choice list, pushed from Playback or Audio & Subtitles.
+    /// One playback / account preference's choice list, pushed from Playback or Audio & subtitle languages.
     Picker(PickerKind),
     /// What BACK does at a root (`screens::root_back`).
     RootBack,
