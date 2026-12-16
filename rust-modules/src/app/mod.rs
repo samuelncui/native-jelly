@@ -442,6 +442,8 @@ fn pre_boot_diagnostics() -> crate::telemetry::native::Guard {
     // every document that tells a human to read the first line to learn which install wrote a log
     // means the `install:` one.
     log(&nj_base::paths::app_dir_line());
+    // A process the in-place restart started says so third, after the two lines above.
+    nj_platform::tv::home::note_resumed();
     // Before the crash backend is armed, identify the firmware it would need to report. Sentry's
     // scope is snapshotted into the crash event file during `telemetry::boot`; probing afterwards
     // leaves only `Linux 4.4.84`, which does not distinguish webOS releases at all. This reads one
@@ -588,7 +590,6 @@ fn enter_application(pms_host: *const c_char, pms_port: c_int) -> Result<App,c_i
 /// teardown has released the player, GL, SDL and the telemetry backend: the process image is
 /// replaced in place, and only a failed replacement reaches the exit.
 pub(crate) fn run_application(pms_host: *const c_char, pms_port: c_int) -> ! {
-    nj_platform::tv::home::note_resumed();
     let app = match enter_application(pms_host,pms_port) {
         Ok(app) => app,
         Err(code) => nj_base::process::exit_now(code),

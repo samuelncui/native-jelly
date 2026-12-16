@@ -245,6 +245,18 @@ mod seam_order_tests {
             .find("nj_base::paths::app_dir_line()")
             .expect("appdir line");
         assert!(install < app_dir);
+        // A restarted process logs `restart: resumed` third, never ahead of the `install:` line
+        // a triage reader takes as the first.
+        let resumed = pre_boot.find("note_resumed()").expect("the restart's resumed line");
+        assert!(app_dir < resumed);
+        let run = source
+            .split_once("fn run_application")
+            .expect("run_application")
+            .1
+            .split_once("\n}")
+            .expect("end of run_application")
+            .0;
+        assert!(!run.contains("note_resumed"), "the resumed line belongs to the preamble");
         let body = source
             .split_once("fn enter_application")
             .expect("enter_application")
