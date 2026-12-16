@@ -549,7 +549,7 @@ pub(crate) fn meta_runs(roles: &str, born: &str, died: &str, birthplace: &str) -
 /// in words, underneath.
 ///
 /// The counts are the RESPONSE totals (`Person::total`), not the drawn tile counts — the shelves cap
-/// at a `CardRow`'s spring count, and "24" on a person with 60 films would be the cap posing as a
+/// at the per-shelf cap, and "24" on a person with 60 films would be the cap posing as a
 /// fact about the library.
 pub(crate) fn library_line(films: usize, shows: usize) -> Option<String> {
     match (films, shows) {

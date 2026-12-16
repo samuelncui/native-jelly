@@ -79,13 +79,9 @@ use crate::catalog_fetch::{parse_item, PmsMovie};
 use std::panic::catch_unwind;
 use std::sync::Arc;
 
-/// Per-shelf item cap. A `CardRow` owns exactly `ui::card_row::MAX_ROW_ITEMS` focus-scale
-/// springs and `scale(i)` clamps past the end, so an item beyond the cap would draw with the last
-/// cell's pop and — worse — never pop at all when focused (`update`'s loop can't reach its index).
-/// It is also the perf ceiling the A53 budget wants: a shelf is a horizontal strip, not a grid.
-/// The data layer cannot name the UI library's constant, so this is [`crate::catalog_fetch::MAX_SHELF_ITEMS`],
-/// the data layer's own spelling of the same number; `screens::home`'s
-/// `the_data_shelf_cap_is_the_card_rows_capacity` pins the two equal.
+/// Per-shelf item cap: the data layer's [`crate::catalog_fetch::MAX_SHELF_ITEMS`], the same cap
+/// Home's shelves carry. A shelf is a horizontal strip, not a grid; a `CardRow` itself animates a
+/// row of any length.
 const SHELF_MAX: usize = crate::catalog_fetch::MAX_SHELF_ITEMS;
 
 /// How many departments the roles line names before it stops. Plex prints every one; on a couch
@@ -2364,11 +2360,10 @@ mod tests {
         );
     }
 
-    /// Neither shelf may exceed a `CardRow`'s spring count: past it `scale(i)` clamps to the last
-    /// cell, so an over-cap tile would wear its neighbour's pop and never animate its own.
+    /// Neither shelf may exceed the per-shelf cap (`SHELF_MAX`, the data layer's `MAX_SHELF_ITEMS`).
     /// Unknown types (season/episode/clip) are dropped rather than filed under a wrong label.
     #[test]
-    fn shelves_are_capped_at_the_card_rows_spring_count_and_drop_unknown_types() {
+    fn shelves_are_capped_at_the_shelf_cap_and_drop_unknown_types() {
         let mut mc = MediaContainer::default();
         for i in 0..(SHELF_MAX + 5) {
             mc.metadata.push(row("movie", &i.to_string(), "m"));
@@ -2591,7 +2586,7 @@ mod tests {
         assert_eq!(
             m[0].items.len(),
             SHELF_MAX,
-            "the row still caps at the spring count"
+            "the row still caps at the shelf cap"
         );
         assert!(
             m[0].items.iter().any(|x| x.sid == S1),

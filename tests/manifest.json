@@ -233,7 +233,7 @@
       "run_secs": 20,
       "warmup_s": 6,
       "item": "collection_member_movie",
-      "comment": "Detail page of a movie that belongs to a collection with at least two members, so /related carries a collection.related hub and the page draws the collection shelf under its linked heading above Related. detailsec=3 walks focus from the hero to that shelf (hero, extras, cast, collection: the item needs extras and cast too), which scrolls the page and lifts the heading label with the shelf's focus. On the simulator, mock_pms movie 1041 (a member of collection 50001) has that shape. MEASURED on the dev set 2026-09-28 (main c468aaf8, panel off): loop/s robust_min 60-61, median 61; fps robust_max 1, median 0 once the page settles.",
+      "comment": "Detail page of a movie that belongs to a collection with at least two members, so /related carries a collection.related hub and the page draws the collection shelf under its linked heading above Related. detailsec=3 walks focus from the hero to that shelf (hero, cast, the shelf's heading, the shelf: the item needs cast and NO extras, which would add a stop before the heading), which scrolls the page and lifts the heading label with the shelf's focus. On the simulator, mock_pms movie 1041 (a member of collection 50001) has that shape. MEASURED on the dev set 2026-09-28 (main c468aaf8, panel off): loop/s robust_min 60-61, median 61; fps robust_max 1, median 0 once the page settles.",
       "triggers": {
         "nativejelly-detail": "$rk",
         "nativejelly-detailsec": 3
@@ -335,6 +335,68 @@
       "comment": "search-type's inverse, and the pair only means something together: the same screen with the oscillator taken away must STOP presenting. A settled result set — query landed, shelves built, posters in — is a still screen, so ui::idle's present gate has to take it to the keepalive. loop_floor still grades loop=, which counts LOOP iterations and not swaps, so a wedged loop cannot pass by presenting nothing. This is the only guard on the over-reporting direction, and over-reporting gives back the whole ~38-points-of-a-core saving while every floor in the suite still passes.",
       "_fps_ceiling_note": "5, not home-idle's 3, because a search result set lands ASYNCHRONOUSLY across up to five shelves and — with a second source installed — one fan-out per server, so late poster arrivals waking the gate are likelier here than on a Home grid that has settled once. Graded on the 2nd-highest sample, so one such wake is tolerated and a sustained repaint is not. warmup_s is 8 for the same reason home-idle's is: the screen keeps presenting until the last poster has landed and its reveal spring has settled, and here that is behind a query round trip as well. MEASURED 2026-08-14: robust_max 1 fps (median 1, n=14) against the ceiling of 5 — the gate takes a settled result set to the keepalive with four shelves of posters and two sources landing asynchronously, which is the case the 5 was widened for.",
       "_query_note": "The same literal search-type uses, and the same caveat: change it if your library matches nothing for it. This scene degrades more gently than its twin — with no results the screen shows the 'No results' statement, which settles too, so the ceiling still means something. It just stops proving the thing worth proving, which is that ARRIVING artwork does not leave the screen repainting forever."
+    },
+    {
+      "name": "playlists-scroll",
+      "tier": "ui",
+      "route": "playlists",
+      "loop_floor": 50,
+      "run_secs": 18,
+      "warmup_s": 6,
+      "triggers": {
+        "nativejelly-playlists": true,
+        "nativejelly-keyosc": "down"
+      },
+      "comment": "The Playlists tab's grid of the current server's playlists, swept down and up by `keyosc=down` (one row every 350 ms, forward for 3 s from the first row, then back), so the frames sampled are the grid scrolling under a moving focus: the grid scrolls one row pitch per row of focus. A leg is eight or nine presses, so every press moves only when the server holds at least ten rows of six, i.e. at least 60 playlists. With fewer the leg reaches the last row early and its remaining presses are no-ops, so the fps median reads the idle seconds between legs rather than the scroll: on the television with 12 playlists (two rows) it read 12-14/s on both the parent and this change, peaking at 32-43/s once per leg. Added with the Playlists grid's stable element keys.",
+      "fps_floor": 20,
+      "_fps_floor_note": "PROVISIONAL until measured on the television against a server with at least 60 playlists: home-grid's floor: its oscillator has the same 350 ms cadence over Home's taller grid of shelves, and its median read 30-36/s in the same session. A frozen animator reads the 0.5/s keepalive. The 12-14/s of the two-row run is not evidence about this floor, since that run measured idle seconds. Fill rate stays on `loop_floor`."
+    },
+    {
+      "name": "playlists-idle",
+      "tier": "ui",
+      "route": "playlists",
+      "loop_floor": 30,
+      "fps_ceiling": 3,
+      "run_secs": 22,
+      "warmup_s": 8,
+      "triggers": {
+        "nativejelly-playlists": true
+      },
+      "comment": "playlists-scroll's inverse: the same grid with the oscillator taken away must STOP presenting once its posters have landed (ui::idle's 2 s keepalive is 0.5/s; 3 leaves room for a late poster). `loop_floor` keeps the loop itself alive. MEASURED on the dev set 2026-12-17 (Jellyfin, 12 playlists, panel off): loop/s robust_min 61, median 62; fps robust_max 1 on this change and on its parent."
+    },
+    {
+      "name": "detail-cast-scroll",
+      "tier": "ui",
+      "route": "detail",
+      "loop_floor": 50,
+      "run_secs": 20,
+      "warmup_s": 6,
+      "item": "movie_cast_over_24",
+      "triggers": {
+        "nativejelly-detail": "$rk",
+        "nativejelly-detailsec": 1,
+        "nativejelly-detailcol": 20,
+        "nativejelly-keyosc": "right"
+      },
+      "comment": "Detail page of a movie whose Cast & Crew row holds at least 30 people, so the walk crosses the 24th cell, the last a card row used to animate with a spring of its own. detailsec=1 seats focus on the cast row, a movie's first section below the hero (Cast & Crew comes before Extras, so the item may have extras or none); detailcol=20 then steps it to the 21st card. keyosc=right starts once that walk is done and walks right for 3 s (eight or nine cells) and back, one cell every 350 ms, so cells on both sides of the 24th are sampled with their focus pop crossfading. `movie_cast_over_24` is resolved through manifest.local.json like every other `item`; an installation that maps none SKIPS the scene.",
+      "fps_floor": 20,
+      "_fps_floor_note": "MEASURED on the dev set 2026-12-17 (Jellyfin, panel off): this change loop/s robust_min 60, median 61; fps median 60, min 60 (12 samples). Its parent, with the same dev triggers, read fps median 48-51, min 4, in bursts: past the 24th card the parent set each pop down in one frame. The floor stays at 20: a frozen animator reads the 0.5/s keepalive, and both builds clear it with room. detail-cast-idle tells whether the steady 60 is the pops animating through each 350 ms step or a page that never settles."
+    },
+    {
+      "name": "detail-cast-idle",
+      "tier": "ui",
+      "route": "detail",
+      "loop_floor": 30,
+      "fps_ceiling": 3,
+      "run_secs": 22,
+      "warmup_s": 8,
+      "item": "movie_cast_over_24",
+      "triggers": {
+        "nativejelly-detail": "$rk",
+        "nativejelly-detailsec": 1,
+        "nativejelly-detailcol": 25
+      },
+      "comment": "detail-cast-scroll's inverse: the same page with focus seated on the 26th cast card, inside the stretch detail-cast-scroll walks and past the 24th, and no oscillator. Once the seat's scroll and pop and the poster landings are done the page must STOP presenting (ui::idle's 2 s keepalive is 0.5/s; 3 leaves room for a late poster, as in home-idle and detail-collection-shelf). It tells the two readings of detail-cast-scroll's steady 60/s apart: a card row animating through every 350 ms step passes here, while a page that never settles (a pop that never comes to rest past the 24th card) fails. `loop_floor` keeps the loop itself alive."
     },
     {
       "name": "home-library-nav",

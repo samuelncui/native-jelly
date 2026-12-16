@@ -438,12 +438,8 @@ const SETTLE_US_TARGET: u32 = (SETTLE_S * 1_000_000.0) as u32;
 /// merged cap exactly, and a search that needs the 13th hit needs a better query instead.
 const LIMIT: i64 = 12;
 
-/// Per-shelf item cap, for the same reason `person.rs` carries one: a `CardRow` owns exactly
-/// `ui::card_row::MAX_ROW_ITEMS` focus-scale springs and `scale(i)` clamps past the end,
-/// so an item beyond the cap would draw with the last cell's pop and never pop at all when focused.
-/// The data layer cannot name the UI library's constant, so this is [`crate::catalog_fetch::MAX_SHELF_ITEMS`],
-/// the data layer's own spelling of the same number (`screens::home`'s
-/// `the_data_shelf_cap_is_the_card_rows_capacity` pins the two equal).
+/// Per-shelf item cap: the data layer's [`crate::catalog_fetch::MAX_SHELF_ITEMS`], as `person.rs`
+/// and Home's shelves carry. A `CardRow` itself animates a row of any length.
 const SHELF_MAX: usize = crate::catalog_fetch::MAX_SHELF_ITEMS;
 
 /// Fetch-slot ceiling — the registry's own `MAX_SERVERS`, named rather than copied, so raising the

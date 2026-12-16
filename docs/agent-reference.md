@@ -1939,6 +1939,15 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   oscillator does NOT reach the screen on its own: pair it with `nativejelly-search`, and with a query
   the library actually matches, or `fps:search-type` has no shelves to sweep. Design, and the
   on-screen-keyboard research behind the field (four traps, two dead ends): **`docs/search.md`**.
+  `/tmp/nativejelly-playlists` (boot to the Playlists tab, browsing the current server's lists) and
+  `/tmp/nativejelly-keyosc=<down|right>` (press the axis's forward key every 350 ms for 3 s, then its
+  backward key, perpetually, on whatever screen holds focus — `searchosc`'s cadence for screens with no
+  oscillator of their own): `fps:playlists-scroll` pairs the two (`down`), `fps:playlists-idle` takes
+  the oscillator away, and `fps:detail-cast-scroll` walks a cast row of at least 30 people
+  (`right`, after `nativejelly-detailsec=1` and `nativejelly-detailcol=20` seat it; the oscillator
+  waits for that walk and always starts with the forward leg); `fps:detail-cast-idle` seats a card
+  past the 24th (`detailcol=25`) with no oscillator and must settle. `fps:playlists-scroll` needs at
+  least 60 playlists, ten rows, so that every press of a leg moves the grid.
   Plus
   `/tmp/nativejelly-navosc[=<ratingKey>]` (bounce the ROUTE every 1400 ms through the real press path —
   the only scenes that change route, and so the only ones that sample the whole-screen page

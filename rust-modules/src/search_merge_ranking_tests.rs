@@ -421,11 +421,10 @@ fn the_merge_round_robins_every_answered_source_and_skips_the_rest() {
     );
 }
 
-/// Neither a source's own list nor the merged shelf may exceed a `CardRow`'s spring count: past
-/// it `scale(i)` clamps to the last cell, so an over-cap tile would wear its neighbour's pop and
-/// never animate its own.
+/// Neither a source's own list nor the merged shelf may exceed the per-shelf cap, the data layer's
+/// `MAX_SHELF_ITEMS` (a `CardRow` itself animates a row of any length).
 #[test]
-fn a_merged_shelf_is_capped_at_the_card_rows_spring_count() {
+fn a_merged_shelf_is_capped_at_the_shelf_cap() {
     let many = |p: &str| {
         (0..SHELF_MAX)
             .map(|i| media(&format!("{p}{i}")))
