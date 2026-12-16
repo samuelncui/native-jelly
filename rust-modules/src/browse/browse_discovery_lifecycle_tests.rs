@@ -469,9 +469,9 @@ fn directory_landings_for_the_current_lifecycle_commit_both_menus() {
     let (_cleanup, mut browse, _, client) = registered_directory_source();
     queue_directories_from(&mut browse, client, client.token_gen());
     let state = browse.state.states().first().unwrap();
-    assert_eq!(state.genres[0].id, "stale");
+    assert_eq!(state.dims[FilterDim::Genre].values[0].id, "stale");
     assert_eq!(*state.letters, vec![("S".into(), 99)]);
-    assert!(state.genres_done);
+    assert!(state.dims[FilterDim::Genre].done);
     assert!(state.letters_done);
 }
 #[test]
@@ -552,7 +552,7 @@ fn reset_clears_the_single_flight_flags_with_the_mailboxes() {
     let _g = nj_base::testlock::serial();
     let mut browse = TestBrowse::default();
     browse.adapter.fetching.store(true, Ordering::SeqCst);
-    browse.adapter.genre_fetching.store(true, Ordering::SeqCst);
+    browse.adapter.values_fetching[FilterDim::Genre].store(true, Ordering::SeqCst);
     browse.adapter.letters_fetching.store(true, Ordering::SeqCst);
     *browse.adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
@@ -563,7 +563,7 @@ fn reset_clears_the_single_flight_flags_with_the_mailboxes() {
         "page fetch stayed latched — Library wedges"
     );
     assert!(
-        !browse.adapter.genre_fetching.load(Ordering::SeqCst),
+        !browse.adapter.values_fetching[FilterDim::Genre].load(Ordering::SeqCst),
         "genre fetch stayed latched"
     );
     assert!(

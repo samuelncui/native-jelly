@@ -485,7 +485,7 @@ pub(crate) enum LibraryReq {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LibraryMenuKind { Sort, Filter, Genre, Sources, Type }
+pub(crate) enum LibraryMenuKind { Sort, Filter, Genre, Sources, Type, Tag }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LibraryMenuArg {
@@ -502,6 +502,7 @@ impl nj_machine::machine::LogicalState for LibraryMenuArg {
             .u64(self.target.section as u64).u32(match self.kind {
                 LibraryMenuKind::Sort => 0, LibraryMenuKind::Filter => 1,
                 LibraryMenuKind::Genre => 2, LibraryMenuKind::Sources => 3, LibraryMenuKind::Type => 4,
+                LibraryMenuKind::Tag => 5,
             });
         for value in self.anchor { c.u32(value); }
     }
@@ -2357,7 +2358,9 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // place of one spring per cell for 24 cells and one shared by the rest; the Playlists grid records
 // its cells' keys (the interned item ids) and where each was last seen.
 // Previous pin: 0x971a096bb91234c8 (the Favourites tab alone; 0x2bbb54d62d3acb77 the card rows alone).
-const SCREEN_SHAPES_PIN: u64 = 0x5440383a735a23e0;
+// The Library's pending grid action can be a tag choice.
+// Previous pin: 0x5440383a735a23e0 (0x1432c7491fd250c2 the tag choice alone).
+const SCREEN_SHAPES_PIN: u64 = 0x88dc14bf3f77da2f;
 
 #[cfg(test)]
 mod arg_tests {
