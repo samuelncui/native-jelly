@@ -57,12 +57,7 @@ pub(crate) fn two_runs(span: f32, gap: f32, pair: Pair) -> (f32, f32) {
 /// half its real width and pass a slot the television overflows.
 #[cfg(test)]
 pub(crate) fn estimated_width(s: &str, size: i32, latin_em: f32) -> f32 {
-    fn wide(c: char) -> bool {
-        matches!(c as u32,
-            0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFF)
-    }
-    s.chars().map(|c| if wide(c) { 1.0 } else { latin_em }).sum::<f32>() * size as f32
+    s.chars().map(|c| if super::text_view::is_wide(c) { 1.0 } else { latin_em }).sum::<f32>() * size as f32
 }
 
 #[cfg(test)]

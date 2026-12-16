@@ -324,9 +324,9 @@ still webOS's. Three things are left:
 
    - `devcaps` reads webOS's own table, `/etc/umediaserver/device_codec_capability_config.json`.
      The parsed model stays and the reader moves.
-   - The libraries the app loads at run time are the television's: `libcurl` (`net`, `curlio`) and
-     `libEGLfk` (`egl`). The bundled FFmpeg in `ff` is loaded by absolute path and is not one of
-     them.
+   - The libraries the app loads at run time are the television's: `libcurl` (`net`, `curlio`),
+     `libEGLfk` (`egl`) and `libicui18n` (`i18n::collate`, by versioned SONAME). The bundled FFmpeg
+     in `ff` is loaded by absolute path and is not one of them.
    - `plex::identity`'s platform constant and client headers.
    - The Magic Remote's key codes and pointer in `app::{input, boot, events}`.
    - `paths`'s fallback install prefix.

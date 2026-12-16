@@ -173,7 +173,7 @@ mod tests {
                 assert!(length <= LIMIT, "{tag} {what}: {length} characters, over {LIMIT}: {text}");
                 // A CJK character is two columns wide and the toast may break beside it, so
                 // each one is its own unspaced atom; everything else breaks at spaces.
-                let wide = |c: char| matches!(c as u32, 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFF00..=0xFF60);
+                let wide = crate::ui::text_view::is_wide;
                 let mut atoms: Vec<(usize, bool)> = Vec::new(); // (columns, space before)
                 for word in text.split_whitespace() {
                     let mut spaced = true;
