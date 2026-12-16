@@ -117,6 +117,12 @@ pub(crate) fn on() -> bool {
     super::es_carrier::bypass() || PCM.load(Ordering::Acquire)
 }
 
+/// Has the armed bypass attached to the Load's pipeline ([`tick`])? Until it has, [`push`] answers
+/// BufferFull and no sound reaches the sink.
+pub(crate) fn attached() -> bool {
+    ATTACHED.load(Ordering::Acquire)
+}
+
 /// Every pump frame. `loaded`: the Load has returned (the engine is past `Stage::Loading`).
 pub(crate) fn tick(mt: &MainThread, loaded: bool) {
     if !on() {

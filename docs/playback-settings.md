@@ -72,7 +72,8 @@ registers `aac`, `ac3`, `ac4`, `adpcm`, `amr`, `flac`, `iamf`, `mpegh`, `opus`, 
 decoders and no DTS one, and its pipeline answers a `DTS` Load with `type=18 num=601`; *System*
 and *Core via System* read as unavailable there from the first start. A set whose registry has no
 such family (another sound plugin family, older webOS) keeps the table and the stored refusals,
-as main does. A 601 does not name the audio, so it is stored only on proof
+as main does. A dts_restore_plus trusted by the `dtsrestore` trigger (below) counts as a DTS
+decoder: it decodes through its own switch, which the registry does not list under those names. A 601 does not name the audio, so it is stored only on proof
 (`route::open_recovery`): the server's transcode rescued the play with the video copied and only
 the audio converted, and that Load showed its first picture; two such rescues on one firmware
 build (`LEARNED_REFUSAL_PROOFS`) apply it. A route that lacks one stays listed,

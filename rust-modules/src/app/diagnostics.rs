@@ -777,15 +777,16 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     v.push(
         Field::new(
             nj_platform::i18n::msg::browse_diagnostics_field_feed(),
-            bypass_lane(d, format!(
+            format!(
                 "{} · {}",
                 if d.pushed_any {
-                    fed_rate(d, prev, now)
+                    // The rates end with the audio lane's; the feeder state after them is the video's.
+                    bypass_lane(d, fed_rate(d, prev, now))
                 } else {
                     nj_platform::i18n::msg::browse_diagnostics_nothing_demuxed().to_string()
                 },
                 feed_state_label(d),
-            )),
+            ),
         )
         .fault(!d.pushed_any || (d.fed_v == 0 && d.load_completed) || d.feed_is_fault()),
     );
@@ -1480,7 +1481,7 @@ fn skew_bad(d: &crate::player::Diag) -> bool {
 /// *Output format* and where it goes (`bypass_output`); otherwise what the Load declared to
 /// Starfish.
 fn audio_payload(d: &crate::player::Diag, bypass_output: impl FnOnce() -> String) -> String {
-    if d.audio_bypass {
+    if d.audio_bypass && d.bypass_attached {
         bypass_output()
     } else if d.load_a == 0 {
         nj_platform::i18n::msg::browse_diagnostics_no_audio_payload().to_string()
@@ -1499,15 +1500,15 @@ fn bypass_output() -> String {
     }
 }
 
-/// No audio is going anywhere: a picture plays, the Load declares no audio, and the sound does not
-/// go through the audio bypass either.
+/// No audio is going anywhere: a picture plays, the Load declares no audio, and no attached audio
+/// bypass sends it either (an armed bypass that never attached sends nothing).
 fn no_audio_sent(d: &crate::player::Diag) -> bool {
-    d.load_a == 0 && d.load_v != 0 && !d.audio_bypass
+    d.load_a == 0 && d.load_v != 0 && !(d.audio_bypass && d.bypass_attached)
 }
 
-/// A row whose audio side is the audio lane (A/V sync, Queues, Feed): under the audio bypass that
-/// lane is handed to the app's own GStreamer pipeline rather than fed to Starfish, and the row says
-/// so.
+/// A value whose last part is the audio lane's (A/V sync, the Queues row, Feed's rates): under the
+/// audio bypass that lane is handed to the app's own GStreamer pipeline rather than fed to Starfish,
+/// and the value says so right after it.
 fn bypass_lane(d: &crate::player::Diag, value: String) -> String {
     if d.audio_bypass { format!("{value} · GStreamer") } else { value }
 }
@@ -2323,6 +2324,7 @@ mod tests {
         for audio_bypass in [false, true] {
         let d = crate::player::Diag {
             audio_bypass,
+            bypass_attached: audio_bypass,
             vp_mode: crate::player::VP_EXPORTED,
             abr_mode: crate::player::ABR_MODE_HLS,
             video_w: 3_840,
@@ -2606,38 +2608,46 @@ mod tests {
         }
     }
 
-    /// Under the audio bypass the Load declares no audio by design: the Audio row says what the app
-    /// sends instead of a red "no audio", and the rows whose audio side is the audio lane say it
-    /// goes to the app's GStreamer pipeline. Without the bypass, a Load with no audio is the fault.
+    /// Under the audio bypass the Load declares no audio by design: once the bypass has attached,
+    /// the Audio row says what the app sends instead of a red "no audio", and the audio-lane parts
+    /// of A/V sync, Queues and Feed say the lane goes to the app's GStreamer pipeline. An armed
+    /// bypass that never attached sends nothing, and reads as the fault it is, as does a Load with
+    /// no audio and no bypass.
     #[test]
     fn the_audio_bypass_is_not_read_as_missing_audio() {
         let ps = crate::route::PlaybackSession::IDLE;
-        let diag = |audio_bypass: bool, load_a: u8| crate::player::Diag {
-            load_v: 1, load_a, audio_bypass, fed_v_pts: 1_000_000_000, fed_a_pts: 900_000_000, ..Default::default()
+        let diag = |audio_bypass: bool, bypass_attached: bool, load_a: u8| crate::player::Diag {
+            load_v: 1, load_a, audio_bypass, bypass_attached, pushed_any: true, fed_v: 48, fed_a: 62,
+            fed_v_pts: 1_000_000_000, fed_a_pts: 900_000_000, ..Default::default()
         };
-        let (base, bypass) = (diag(false, 0), diag(true, 0));
-        let tone = |d: &crate::player::Diag, key: &str| rows(&ps, d, (0, 0, 0), 1_000).into_iter()
+        let (base, armed, bypass) = (diag(false, false, 0), diag(true, false, 0), diag(true, true, 0));
+        let row = |d: &crate::player::Diag, key: &str| rows(&ps, d, (0, 0, 500), 1_000).into_iter()
             .find(|f| f.key == key).map(|f| (f.tone, f.val.unwrap_or_default())).unwrap();
         let audio = nj_platform::i18n::msg::browse_diagnostics_field_audio();
-        assert_eq!(tone(&base, audio).0, crate::ui::widgets::Tone::Fault, "a Load with no audio and no bypass");
-        let (t, val) = tone(&bypass, audio);
-        assert_ne!(t, crate::ui::widgets::Tone::Fault, "the bypass sends the sound: not a fault");
-        assert!(!val.contains(nj_platform::i18n::msg::browse_diagnostics_no_audio_payload()), "{val}");
+        let none = nj_platform::i18n::msg::browse_diagnostics_no_audio_payload();
+        assert_eq!(row(&base, audio).0, crate::ui::widgets::Tone::Fault, "a Load with no audio and no bypass");
+        let (t, val) = row(&armed, audio);
+        assert_eq!(t, crate::ui::widgets::Tone::Fault, "armed but never attached: nothing reaches the sink");
+        assert!(val.contains(none), "{val}");
+        let (t, val) = row(&bypass, audio);
+        assert_ne!(t, crate::ui::widgets::Tone::Fault, "the attached bypass sends the sound: not a fault");
+        assert!(!val.contains(none), "{val}");
         assert_eq!(audio_payload(&bypass, || "DTS · 6 ch · 48 kHz · GStreamer".into()), "DTS · 6 ch · 48 kHz · GStreamer",
             "what the Info card reads");
-        assert_eq!(audio_payload(&diag(false, 4), || unreachable!()), "DTS");
-        for key in [nj_platform::i18n::msg::browse_diagnostics_field_av_sync(), nj_platform::i18n::msg::browse_diagnostics_field_queues(),
-                    nj_platform::i18n::msg::browse_diagnostics_field_feed()] {
-            assert!(tone(&bypass, key).1.ends_with(" · GStreamer"), "{key} names where the audio lane goes");
-            assert!(!tone(&base, key).1.contains("GStreamer"), "{key} without the bypass");
+        assert_eq!(audio_payload(&diag(false, false, 4), || unreachable!()), "DTS");
+        for key in [nj_platform::i18n::msg::browse_diagnostics_field_av_sync(), nj_platform::i18n::msg::browse_diagnostics_field_queues()] {
+            assert!(row(&bypass, key).1.ends_with(" · GStreamer"), "{key}: right after its audio part, which is last");
+            assert!(!row(&base, key).1.contains("GStreamer"), "{key} without the bypass");
         }
+        let feed = row(&bypass, nj_platform::i18n::msg::browse_diagnostics_field_feed()).1;
+        assert!(feed.contains("/s · GStreamer · "), "Feed: after the audio rate, before the video feeder's state: {feed}");
     }
 
     /// The widest Audio row the bypass writes fits one line in every shipped language.
     #[test]
     fn the_bypass_audio_row_fits_one_line_in_every_language() {
         let _serial = nj_base::testlock::serial();
-        let d = crate::player::Diag { audio_bypass: true, ..Default::default() };
+        let d = crate::player::Diag { audio_bypass: true, bypass_attached: true, ..Default::default() };
         for language in nj_platform::i18n::SHIPPED {
             let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
             let out = format!("{} · GStreamer", crate::appkit::track_menu::audio_format_label("Dolby TrueHD Atmos", 8, 192_000));
