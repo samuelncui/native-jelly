@@ -1795,7 +1795,8 @@ class PipelineTier(unittest.TestCase):
             payload = files[0][1]
             self.assertNotIn("'", payload, f"{c['name']}: would break the single-quoted printf")
             spec = json.loads(payload)
-            self.assertEqual(spec["url"], f"http://192.0.2.10:8020/{c['fixture']}")
+            live = "__live/" if c.get("live") else ""
+            self.assertEqual(spec["url"], f"http://192.0.2.10:8020/{live}{c['fixture']}")
             for k, v in c.get("declare", {}).items():
                 self.assertEqual(spec[k], v)
 
@@ -6305,6 +6306,63 @@ class HlsAudioLadders(unittest.TestCase):
         ok, why = run.a_format_reload([ac3, reload], "AC3 PLUS")
         self.assertFalse(ok, why)
         self.assertIn("no `load:` line after", why)
+
+    def test_the_opened_streams_audio_is_graded_in_order(self):
+        aac = "stream facts: v=h264 1280x720 fps=24.000 dv=- a=aac 2ch 48000Hz 192kbps atmos=0 dts_hd=0"
+        ac3 = aac.replace("a=aac", "a=ac3")
+        ok, why = run.a_stream_facts_audio([aac, "route: stream format changed; reloading at 21s", ac3],
+                                           ["aac", "ac3"])
+        self.assertTrue(ok, why)
+        ok, why = run.a_stream_facts_audio([aac, ac3, ac3], ["aac", "ac3"])
+        self.assertFalse(ok, why)
+        ok, why = run.a_stream_facts_audio([aac], ["aac", "ac3"])
+        self.assertFalse(ok, why)
+
+    def test_a_live_channel_runs_on_the_clock_and_a_reopen_joins_near_its_edge(self):
+        """`/__live/` serves a file the way Jellyfin serves a live channel: chunked with no length,
+        Range ignored, at the file's own pace, and every request joins behind the live edge."""
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "chan.ts")
+            with open(path, "wb") as f:
+                f.write(bytes(range(188)) * 2000)   # 376000 bytes
+            notes = []
+            srv = serve_fixtures.FixtureServer(root, 0, sink=notes.append, bind="127.0.0.1")
+            # 4 s of "media" without an ffprobe: 94000 bytes a second.
+            srv.live_durations[os.path.realpath(path)] = 4.0
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                host, port = srv.server_address
+
+                def open_channel():
+                    conn = http.client.HTTPConnection(host, port, timeout=10)
+                    conn.request("GET", "/__live/chan.ts", headers={"Range": "bytes=1000-"})
+                    return conn.getresponse()
+
+                first = open_channel()
+                self.assertEqual(first.status, 200, "Range is ignored on a live channel")
+                self.assertIsNone(first.getheader("Content-Length"))
+                self.assertEqual(first.getheader("Transfer-Encoding"), "chunked")
+                started = time.monotonic()
+                head = first.read(188)
+                self.assertEqual(head, bytes(range(188)), "the first request joins at the start")
+                first.read(94000 - 188)
+                self.assertGreater(time.monotonic() - started, 0.7, "delivered at the clip's pace")
+                time.sleep(1.0)
+                second = open_channel()
+                second.read(188)
+                joined = [n for n in notes if "joined at byte" in n]
+                self.assertEqual(len(joined), 2, joined)
+                byte = int(joined[1].split("joined at byte ")[1].split()[0])
+                self.assertEqual(byte % 188, 0, "a reopen joins on a packet boundary")
+                self.assertGreater(byte, 94000, f"a reopen joins near the live edge: {joined[1]}")
+                srv.reset_live()
+                third = open_channel()
+                third.read(188)
+                byte = int([n for n in notes if "joined at byte" in n][2].split("joined at byte ")[1].split()[0])
+                self.assertEqual(byte, 0, "after reset_live the channel starts again")
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
     def test_a_ladder_master_names_its_rungs_codec_family(self):
         with tempfile.TemporaryDirectory() as root:
