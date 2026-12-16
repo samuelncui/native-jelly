@@ -42,6 +42,14 @@ pub(crate) const SHAPE: &str = "PreferencesV3{kind:u8,selection:u32,busy:bool,st
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind { Playback, AudioSubtitles, AdvancedAudio }
 impl PickerKind {
+    /// The field's row in its list: its picker's title, but shorter for eARC multichannel rates,
+    /// whose row needs the room for its read-out.
+    fn row_title(self) -> &'static str {
+        match self {
+            Self::EarcRates => nj_platform::i18n::msg::settings_playback_earc_rates_short(),
+            _ => self.title(),
+        }
+    }
     fn title(self) -> &'static str { match self {
         Self::Quality => nj_platform::i18n::msg::settings_playback_quality(), Self::DirectPlay => nj_platform::i18n::msg::settings_playback_direct_play(),
         Self::SubtitleSize => nj_platform::i18n::msg::settings_playback_subtitle_size(), Self::SubtitlePosition => nj_platform::i18n::msg::settings_playback_subtitle_position(),
@@ -753,7 +761,7 @@ fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::SubtitleMode => subtitle_mode_readout(prefs.map_or(SubtitleMode::Default, |p| p.subtitle_mode)).into(),
         PickerKind::SubtitleSize => subtitle_size_label(crate::route::subtitle_size()).into(),
         PickerKind::SubtitlePosition => subtitle_position_label(crate::route::subtitle_position()).into(),
-        PickerKind::EarcRates => rates_label(&crate::route::earc_rates()),
+        PickerKind::EarcRates => crate::appkit::track_menu::earc_rates_readout(&crate::route::earc_rates()),
         PickerKind::HbrSupport => if hbr_installed {
             nj_platform::i18n::msg::settings_playback_hbr_support_installed().into()
         } else {
@@ -807,7 +815,7 @@ fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage>
     let mut section = FormSection::new("");
     for &field in fields_of(inputs) {
         let value = field_readout(field, inputs.quality, inputs.direct_play, inputs.prefs, inputs.hbr_installed);
-        let mut row = Row::new(field.title()).value(&value).chevron(true).dim(inputs.busy);
+        let mut row = Row::new(field.row_title()).value(&value).chevron(true).dim(inputs.busy);
         // A language's name is the server's text, not the app's.
         if matches!(resolve_value(field, inputs.quality, inputs.direct_play, inputs.prefs), Value::Language(code) if !code.is_empty()) {
             row = row.server_value();

@@ -21,7 +21,11 @@
   },
   "settings.playback.earc_rates": {
     "value": "eARC multichannel rates",
-    "description": "Settings → Audio output row title: the sample rates audio with more than two channels is sent at over eARC (a multi-select)."
+    "description": "Settings → Audio output: title of the picker page for the sample rates audio with more than two channels is sent at over eARC (a multi-select)."
+  },
+  "settings.playback.earc_rates.short": {
+    "value": "eARC rates",
+    "description": "Settings → Audio output row title for the eARC multichannel rates picker: the short form, beside the row's read-out of the ticked rates."
   },
   "settings.playback.earc_rates.none": {
     "value": "None",
@@ -29,9 +33,17 @@
   },
   "settings.playback.earc_rates.khz": {
     "value": "{rates} kHz",
-    "description": "A sample rate or a list of them, in kilohertz: an eARC multichannel rates option (\"44.1 kHz\") and the row read-out (\"48, 96, 192 kHz\").",
+    "description": "A sample rate or a list of them, in kilohertz: an eARC multichannel rates option (\"44.1 kHz\") and the row read-out for up to three ticked rates (\"48, 96, 192 kHz\").",
     "args": {
       "rates": "str"
+    }
+  },
+  "settings.playback.earc_rates.span": {
+    "value": "{span} kHz ({count})",
+    "description": "eARC multichannel rates row read-out for four or more ticked rates: the lowest to the highest in kilohertz, then how many are ticked (\"32–192 kHz (7)\").",
+    "args": {
+      "span": "str",
+      "count": "i64"
     }
   },
   "settings.playback.hbr_support": {

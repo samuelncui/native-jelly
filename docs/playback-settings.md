@@ -138,8 +138,9 @@ none for PCM, takes stereo at 32, 44.1 and 48 kHz. A set whose sound output cann
 registration, or `getSoundOutput` refused) answers every later request at once as unknown, and so
 does the host simulator.
 
-**eARC multichannel rates** (a multi-select of 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz: OK ticks
-or unticks a rate and stays, Back saves) says which rates audio with more than two channels goes
+**eARC multichannel rates** (the row reads *eARC rates*; a multi-select of 32, 44.1, 48, 88.2, 96,
+176.4 and 192 kHz: OK ticks or unticks a rate and stays, Back saves; the row lists up to three
+ticked rates and more as the lowest to the highest with how many, "32–192 kHz (7)") says which rates audio with more than two channels goes
 over eARC at. An LG G6 with an S80TR plays multichannel PCM at 32 kHz and the 44.1 kHz family silent
 over eARC while 48, 96 and 192 kHz play (likely the 8-channel entries of its eARC PLL table), hence
 the default; a set without that fault can tick every rate. Stereo, plain ARC, WOW Orchestra, the
