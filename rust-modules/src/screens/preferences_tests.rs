@@ -282,3 +282,18 @@ fn the_key_hints_are_their_own_line() {
     assert!(option_panel(PickerKind::AudioDts, "System", &Value::AudioRoute(nj_platform::devcaps::AudioRow::Dts,
         nj_platform::devcaps::AudioRoute::DecodeOnTv)).keys.is_empty());
 }
+
+/// The GStreamer bitstream option on the TrueHD, DTS and DTS-HD rows tells the user to set the
+/// TV's Digital Sound Output to Pass Through, after what the route needs; PCM via GStreamer, which
+/// the TV may mix, does not.
+#[test]
+fn the_gstreamer_bitstream_option_names_the_tvs_digital_sound_output() {
+    use nj_platform::devcaps::{AudioRoute, AudioRow};
+    use nj_platform::i18n::msg;
+    for (field, row) in [(PickerKind::AudioTruehd, AudioRow::Truehd), (PickerKind::AudioDts, AudioRow::Dts), (PickerKind::AudioDtshd, AudioRow::Dtshd)] {
+        let panel = option_panel(field, "GStreamer", &Value::AudioRoute(row, AudioRoute::GstPassthrough));
+        assert_eq!(panel.body, format!("{} {}", msg::settings_audio_panel_gstreamer(), msg::settings_audio_panel_passthrough()), "{field:?}");
+        let pcm = option_panel(field, "PCM via GStreamer", &Value::AudioRoute(row, AudioRoute::GstLpcm));
+        assert!(!pcm.body.contains(msg::settings_audio_panel_passthrough()), "{field:?}");
+    }
+}

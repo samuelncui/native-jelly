@@ -659,6 +659,13 @@ fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::rou
         _ => &[],
     };
     let (body, group): (String, Option<(String, Vec<(bool, String)>)>) = match value {
+        // The bitstream through GStreamer reaches the receiver only while the TV does not mix it,
+        // which its Digital Sound Output decides: the setting the user must make comes after
+        // what the route needs (design 4.4, rule 3: the description holds the prerequisites).
+        Value::AudioRoute(_, AudioRoute::GstPassthrough) => (
+            format!("{} {}", route_panel_text(AudioRoute::GstPassthrough), msg::settings_audio_panel_passthrough()),
+            conditions_of(AudioRoute::GstPassthrough),
+        ),
         Value::AudioRoute(_, route) => (route_panel_text(*route).into(), conditions_of(*route)),
         Value::DolbyNote => (msg::settings_audio_panel_system_dolby().into(), None),
         Value::Eac3Rate(nj_platform::devcaps::Eac3Rate::High) => (msg::settings_audio_eac3_panel_high().into(), None),
