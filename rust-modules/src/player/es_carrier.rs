@@ -145,6 +145,8 @@ fn lease_node_matches() -> std::io::Result<()> {
 /// if the lease cannot be taken, stays on the 192 kHz stereo carrier. Returns whether HBR is on.
 pub(crate) fn set_on(on: bool) -> bool {
     use std::io::Write as _;
+    #[cfg(test)]
+    nj_base::testlock::assert_held("the ES carrier (es_carrier::set_on)");
     clear();
     for c in [&SWAPPED, &MISSED, &OTHER, &CORE_ONLY, &DROPPED, &RETRIED] {
         LAST_FAILED.store(false, Ordering::Relaxed);
@@ -572,11 +574,11 @@ mod tests {
         }
     }
 
-    /// The carrier is process-global state (one LG ES renderer per process); tests that touch it
-    /// take this lock so cargo's parallel runner cannot interleave them.
-    static GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    fn globals() -> std::sync::MutexGuard<'static, ()> {
-        GLOBALS.lock().unwrap_or_else(|e| e.into_inner())
+    /// The carrier is process-global state (one LG ES renderer per process), which playback in
+    /// other modules' tests also arms and tears down ([`super::set_on`]); tests that touch it take
+    /// the crate's one test lock so cargo's parallel runner cannot interleave them.
+    fn globals() -> nj_base::testlock::Serial {
+        nj_base::testlock::serial()
     }
 
     #[test]
