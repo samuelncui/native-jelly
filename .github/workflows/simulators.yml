@@ -52,7 +52,7 @@ jobs:
     # The replay gate runs here: it needs no macOS, and macOS runners are scarce (a macOS job can
     # wait, or be cancelled, for want of a runner). The host FFmpeg and ASS tests run in both jobs,
     # each over its own platform's staged libraries.
-    name: Linux simulator build, launch + replay
+    name: Linux simulator build + launch
     runs-on: ubuntu-latest
     # Longer than the replay driver's own bound (6 replays x 300 s = 30 min) plus the build, so a
     # run where every replay hangs still ends with the driver's report and its evidence uploaded, as
