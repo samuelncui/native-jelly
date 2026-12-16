@@ -45,6 +45,10 @@ pub struct Port {
     /// Run a shell command as root through Homebrew Channel (rooted TVs only) and answer its
     /// output, or why it could not run. Blocking, up to a minute: call it from a worker thread.
     pub root_exec: fn(&str) -> Result<String, String>,
+    /// Replace this process with a fresh start of the same program, keeping its pid. Returns only
+    /// when that failed, with the reason. Called once, after the ordinary shutdown
+    /// (`home::restart_if_requested`).
+    pub exec_self: fn() -> String,
     /// The Starfish-shaped verb sink (see `sink::VideoSink`); the OS-neutral sink is step L15b.
     /// Read only by [`sink::installed`], the one way out of `tv` for it.
     pub sink: &'static dyn sink::VideoSink,
@@ -81,6 +85,7 @@ static ABSENT: Port = Port {
     refresh_volume: nothing,
     refresh_sound_output: nothing,
     root_exec: |_| Err("no television".into()),
+    exec_self: || "no port installed".into(),
     sink: &sink::NoSink,
 };
 

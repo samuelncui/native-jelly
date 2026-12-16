@@ -16,14 +16,20 @@ use std::os::raw::c_int;
 /// open C output stream (`fflush(NULL)`). The event log is appended unbuffered per line, so it
 /// needs nothing; persistent stores and the telemetry flush must have run before this is called.
 pub fn exit_now(code: c_int) -> ! {
+    flush_outputs();
+    // SAFETY: `_exit` is async-signal-safe and touches no Rust or C++ state, so no destructor or
+    // `atexit` handler runs under a live worker.
+    unsafe { libc::_exit(code) }
+}
+
+/// Flush what `exit` would have: Rust's stdout and stderr, then every open C output stream. Also
+/// the step before the in-place restart's `execve`, which discards unflushed buffers the same way.
+pub fn flush_outputs() {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    // SAFETY: `fflush(NULL)` flushes every open C output stream and takes no pointer of ours;
-    // `_exit` is async-signal-safe and touches no Rust or C++ state, so no destructor or `atexit`
-    // handler runs under a live worker.
+    // SAFETY: `fflush(NULL)` flushes every open C output stream and takes no pointer of ours.
     unsafe {
         libc::fflush(std::ptr::null_mut());
-        libc::_exit(code)
     }
 }

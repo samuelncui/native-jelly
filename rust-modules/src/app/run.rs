@@ -137,7 +137,11 @@ pub(crate) unsafe fn run(app: &mut App) {
         nj_platform::tv::window::pump_bus();
         nj_platform::tv::home::poll();
         if nj_platform::tv::home::take_exit() {
-            log("root press: terminating, as Settings asks");
+            log(if nj_platform::tv::home::restart_requested() {
+                "restart: terminating to start again"
+            } else {
+                "root press: terminating, as Settings asks"
+            });
             app.running = false;
         }
         // The one toast key mode owes the viewer (`net::keypin`'s facts), on every route.
