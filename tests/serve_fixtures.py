@@ -412,9 +412,10 @@ class FixtureServer(socketserver.ThreadingTCPServer):
         super().__init__((bind, port), FixtureHandler)
 
     def init_abr_state(self):
-        """Every piece of state the `/__abr/` ladder reads, in one place: `__init__` and the
-        harness's hand-built servers (`FixtureServer.__new__` in tests/test_harness.py) both call
-        this, so a server that serves the ladder cannot lack a field the ladder code touches."""
+        """Every piece of state the `/__abr/` ladder reads, in one place: `__init__` and any
+        harness test that hand-builds a server (`FixtureServer.__new__` in tests/test_harness.py)
+        to serve the ladder call this, so such a server cannot lack a field the ladder code
+        touches. A hand-built server that only exercises one helper may set just what it reads."""
         # Per-case PMS response mapping. The request path remains the actuator the app sent;
         # each fresh master gets a generation whose media/segments remain pinned to the rendition
         # that master declared. This is what lets an old underfilled session keep playing while a
