@@ -1631,7 +1631,7 @@ pub(super) fn audio_direct_plays(mode: DirectPlayMode, codec: &str, channels: i6
 }
 
 /// [`audio_direct_plays`] over an explicit capability snapshot. Auto and Forced both go through
-/// `devcaps`' canonicaliser (the catalog's `dca` is the table's `dts`), so they cannot drift apart.
+/// `devcaps`' canonicaliser, so they cannot drift apart.
 pub(super) fn audio_direct_plays_with(
     caps: &nj_platform::devcaps::Caps, mode: DirectPlayMode, codec: &str, channels: i64,
 ) -> bool {

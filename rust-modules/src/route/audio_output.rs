@@ -349,7 +349,7 @@ mod tests {
     fn each_row_finds_its_track() {
         assert_eq!(audio_row("truehd", true, false), Some(AudioRow::Truehd));
         assert_eq!(audio_row("dts", false, false), Some(AudioRow::Dts));
-        assert_eq!(audio_row("dca", false, true), Some(AudioRow::Dtshd));
+        assert_eq!(audio_row("dts", false, true), Some(AudioRow::Dtshd));
         for pcm in ["pcm_s24le", "flac", "alac"] {
             assert_eq!(audio_row(pcm, true, false), Some(AudioRow::Lpcm), "{pcm}");
         }

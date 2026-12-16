@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn an_unknown_width_and_dts_spelling_are_carried_as_stated() {
-        let step = OpenRecovery::default().on_failure(&failed(NAMED, Some(FedAudio::new("dca", 0))));
+        let step = OpenRecovery::default().on_failure(&failed(NAMED, Some(FedAudio::new("dts", 0))));
         assert_eq!(step.record, Some(Record::Named(FedAudio { codec: "dts".into(), channels: 0 })));
         assert_eq!(FedAudio::new("opus", -1).channels, 0);
     }

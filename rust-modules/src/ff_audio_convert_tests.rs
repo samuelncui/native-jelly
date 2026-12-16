@@ -169,7 +169,7 @@ fn only_the_converted_formats_are_converted() {
     for codec in ["truehd", "TrueHD", "flac", "pcm_bluray", "vorbis"] {
         assert!(wants_conversion(codec, &ConvertPlan::default()), "{codec}");
     }
-    for codec in ["ac3", "eac3", "aac", "dts", "dca", "opus", ""] {
+    for codec in ["ac3", "eac3", "aac", "dts", "opus", ""] {
         assert!(!wants_conversion(codec, &ConvertPlan::default()), "{codec}");
     }
     // A DTS row's PCM and encoder routes decode DTS in the app.

@@ -52,7 +52,7 @@ fn the_files_default_track_wins_without_a_language_preference() {
 /// French default for an English track either.
 #[test]
 fn a_conversion_without_a_preference_keeps_the_files_default_language() {
-    let tracks = [trk(1, "ac3", "fre", true), trk(2, "dca", "eng", false)];
+    let tracks = [trk(1, "ac3", "fre", true), trk(2, "dts", "eng", false)];
     let dp = pick_dp_audio(&tracks, "ac3").map(|(_, _, id)| id).unwrap_or(0);
     assert_eq!(dp, 1, "direct play takes the French default");
     assert_eq!(encode_audio_id(dp, 0, &tracks, AudioLangPrefs::default()), 1,
@@ -107,7 +107,7 @@ fn the_language_preference_matches_every_spelling() {
 /// conversion path, which converts anyway, carries the preferred track itself.
 #[test]
 fn an_undecodable_preferred_track_is_carried_only_by_a_conversion() {
-    let tracks = [trk(1, "ac3", "eng", true), trk(2, "dca", "hun", false)];
+    let tracks = [trk(1, "ac3", "eng", true), trk(2, "dts", "hun", false)];
     let (_, _, dp) = pick_dp_audio_pref(&tracks, "ac3", lang("hun")).unwrap();
     assert_eq!(dp, 1, "direct play keeps the decodable default");
     assert_eq!(encode_audio_id(dp, 0, &tracks, lang("hun")), 2, "a conversion carries the Hungarian DTS");
@@ -282,26 +282,26 @@ fn known_audio_channels_cannot_fall_back_to_an_unknown_codec_default() {
     assert_eq!(pick_dp_audio_eligible(&[track], "aac", AudioLangPrefs::default(), |c, n| caps.audio_supports(c, n)), Some((0, "aac".into(), 1)));
 }
 
-/// The catalog spells DTS `dca` (`jf::convert::codec`) and the device table `dts`: both modes
-/// read the track through one canonicaliser, so a set with a DTS row direct-plays it and a set
-/// without one (the C1 of issue #24) converts it, in Auto and in Force Direct Play alike.
+/// The catalog and the device table both say `dts`: both modes read the track through one
+/// canonicaliser, so a set with a DTS row direct-plays it and a set without one (the C1 of
+/// issue #24) converts it, in Auto and in Force Direct Play alike.
 #[test]
-fn a_dca_track_follows_the_dts_row_in_both_modes() {
+fn a_dts_track_follows_the_dts_row_in_both_modes() {
     let mut with_row = nj_platform::devcaps::Caps::assumed();
     with_row.audio = "aac,ac3,eac3,dts".into();
     with_row.audio_channels.insert("dts".into(), 6);
     let without = nj_platform::devcaps::Caps::assumed();
     for mode in [DirectPlayMode::Auto, DirectPlayMode::Forced] {
-        assert!(audio_direct_plays_with(&with_row, mode, "dca", 6), "{mode:?}");
-        assert!(!audio_direct_plays_with(&without, mode, "dca", 6), "{mode:?}");
+        assert!(audio_direct_plays_with(&with_row, mode, "dts", 6), "{mode:?}");
+        assert!(!audio_direct_plays_with(&without, mode, "dts", 6), "{mode:?}");
     }
     // A DTS-HD MA 7.1 track is fed as its 5.1 core, which a 5.1 DTS decoder takes in both modes;
     // a stereo DTS decoder still sends it to the server in Auto.
-    assert!(audio_direct_plays_with(&with_row, DirectPlayMode::Auto, "dca", 8), "Auto: the core fits");
-    assert!(audio_direct_plays_with(&with_row, DirectPlayMode::Forced, "dca", 8), "Forced");
+    assert!(audio_direct_plays_with(&with_row, DirectPlayMode::Auto, "dts", 8), "Auto: the core fits");
+    assert!(audio_direct_plays_with(&with_row, DirectPlayMode::Forced, "dts", 8), "Forced");
     let mut stereo_row = with_row.clone();
     stereo_row.audio_channels.insert("dts".into(), 2);
-    assert!(!audio_direct_plays_with(&stereo_row, DirectPlayMode::Auto, "dca", 8), "Auto keeps the ceiling");
+    assert!(!audio_direct_plays_with(&stereo_row, DirectPlayMode::Auto, "dts", 8), "Auto keeps the ceiling");
 }
 
 #[test]

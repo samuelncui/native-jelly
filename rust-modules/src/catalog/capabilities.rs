@@ -149,11 +149,11 @@ impl<'a> Capabilities<'a> {
         rows
     }
 
-    /// Audio codecs the pipeline feeds AND this television decodes, in Jellyfin's spelling.
+    /// Audio codecs the pipeline feeds AND this television decodes, in Jellyfin's spelling (the table's).
     /// Then the formats the app converts to AC-3 itself (`devcaps::CONVERTED_AUDIO_CODECS`), when
     /// this attempt's converter is usable.
     pub(crate) fn audio_codecs(&self) -> Vec<&'a str> {
-        let mut codecs: Vec<&'a str> = self.device.audio.split(',').filter(|c| !c.is_empty()).map(jf_codec).collect();
+        let mut codecs: Vec<&'a str> = self.device.audio.split(',').filter(|c| !c.is_empty()).collect();
         codecs.extend(self.converted_audio_codecs());
         codecs
     }
@@ -176,7 +176,7 @@ impl<'a> Capabilities<'a> {
     /// takes the Load and never starts.
     pub(crate) fn pipeline_audio_codecs(&self) -> Vec<&'static str> {
         let mut codecs: Vec<&'static str> =
-            devcaps::DP_AUDIO_CODECS.split(',').filter(|c| self.device.forced_feeds_audio(c)).map(jf_codec).collect();
+            devcaps::DP_AUDIO_CODECS.split(',').filter(|c| self.device.forced_feeds_audio(c)).collect();
         codecs.extend(self.converted_audio_codecs());
         codecs
     }
@@ -196,7 +196,7 @@ impl<'a> Capabilities<'a> {
             }
         }
         let mut limits: Vec<(&'a str, u32)> = limits.into_iter()
-            .map(|(c, ch)| (jf_codec(c), devcaps::source_channel_ceiling(c, ch))).collect();
+            .map(|(c, ch)| (c, devcaps::source_channel_ceiling(c, ch))).collect();
         limits.extend(self.converted_channel_limits());
         limits
     }
@@ -206,7 +206,7 @@ impl<'a> Capabilities<'a> {
     pub(crate) fn forced_audio_channel_limits(&self) -> impl Iterator<Item = (&str, u32)> {
         self.device.native_audio_limits.iter()
             .filter(|(codec, max)| **max > 0 && self.device.forced_feeds_audio(codec) && !self.device.converts_audio(codec))
-            .map(|(codec, max)| (jf_codec(codec), devcaps::source_channel_ceiling(codec, *max)))
+            .map(|(codec, max)| (codec.as_str(), devcaps::source_channel_ceiling(codec, *max)))
             .chain(self.converted_channel_limits())
     }
 
@@ -406,11 +406,6 @@ impl<'a> Capabilities<'a> {
             if devcaps::measured() { "measured" } else { "assumed" },
         )
     }
-}
-
-/// Jellyfin's spelling of one of the pipeline's codec ids.
-fn jf_codec(c: &str) -> &str {
-    if c == "dca" { "dts" } else { c }
 }
 
 /// Whether the renderer draws an embedded subtitle of this codec.
