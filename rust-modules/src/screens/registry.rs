@@ -484,7 +484,7 @@ pub(crate) enum LibraryReq {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LibraryMenuKind { Sort, Filter, Genre, Sources, Type }
+pub(crate) enum LibraryMenuKind { Sort, Filter, Genre, Sources, Type, Tag }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LibraryMenuArg {
@@ -501,6 +501,7 @@ impl nj_machine::machine::LogicalState for LibraryMenuArg {
             .u64(self.target.section as u64).u32(match self.kind {
                 LibraryMenuKind::Sort => 0, LibraryMenuKind::Filter => 1,
                 LibraryMenuKind::Genre => 2, LibraryMenuKind::Sources => 3, LibraryMenuKind::Type => 4,
+                LibraryMenuKind::Tag => 5,
             });
         for value in self.anchor { c.u32(value); }
     }
@@ -2467,6 +2468,8 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // The Favourites tab: `screens::favourites::SHAPE` joins the inventory and `AppArg` gains
 // `Favourites`.
 // Previous pin: 0x36ae7fbdafba5dfd.
+// The Library's pending grid action can be a tag choice.
+// Previous pin: 0x971a096bb91234c8.
 const SCREEN_SHAPES_PIN: u64 = 0x971a096bb91234c8;
 
 #[cfg(test)]

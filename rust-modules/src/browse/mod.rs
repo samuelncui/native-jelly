@@ -14,8 +14,8 @@
 //! on the main thread by [`pump`] once a frame while the Library screen is up.
 //!
 //! The sort/filter MENUS are server-driven: the first page of a section is requested with
-//! `includeMeta=1` and the response's `Meta.Type[]` supplies the Sort entries; the genre
-//! value list is fetched lazily (`kick_genres`) when the filter menu first opens. Nothing
+//! `includeMeta=1` and the response's `Meta.Type[]` supplies the Sort entries; each value
+//! filter's list (genres, tags) is fetched lazily (`kick_values`) when its submenu opens. Nothing
 //! menu-shaped is hardcoded, with one measured exception: PMS 1.43.4 never advertises a
 //! play-count sort in `Meta.Type[].Sort` on any section type, yet it DOES honour
 //! `sort=viewCount:desc`/`:asc` on movie and show sections (an unrecognised key 500s the whole
@@ -390,10 +390,10 @@ impl LibraryType {
         }
     }
 
-    /// Do the Unwatched and Genre filters apply? A collection has no watch state of its own and
-    /// no genre, so both are hidden — and not sent — while collections are listed. The section's
-    /// Unwatched switch is kept for when its own type is listed again (a genre never survives a
-    /// type change: it names one type's menu).
+    /// Do the Unwatched and value filters (genre, tag) apply? A collection has no watch state of
+    /// its own and no genre or tag, so all are hidden — and not sent — while collections are
+    /// listed. The section's Unwatched switch is kept for when its own type is listed again (a
+    /// genre or tag never survives a type change: it names one type's menu).
     pub(crate) fn filters(self) -> bool {
         self != Self::Collections
     }
@@ -434,11 +434,80 @@ impl SortEntry {
     }
 }
 
-/// One genre value (tag id + display title), from the section's `/genre` value list.
-#[derive(Clone)]
-pub(crate) struct GenreEntry {
+/// A server-listed value filter on the grid. Each dimension is single choice; chosen values of
+/// different dimensions intersect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FilterDim {
+    Genre,
+    Tag,
+}
+
+impl FilterDim {
+    pub(crate) const ALL: [FilterDim; 2] = [FilterDim::Genre, FilterDim::Tag];
+
+    /// The value-list directory and the listing filter term (`section_directory`,
+    /// `with_listing_filters`).
+    pub(crate) fn term(self) -> &'static str {
+        match self {
+            Self::Genre => "genre",
+            Self::Tag => "tag",
+        }
+    }
+
+    /// A stable code for canonical encodings and menu stamps.
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Genre => 0,
+            Self::Tag => 1,
+        }
+    }
+
+    /// Can this value be sent back as a filter? Jellyfin splits `Tags=` on `|`, so a tag
+    /// containing one would filter by its pieces instead; such a tag is not offered.
+    fn accepts(self, entry: &FilterEntry) -> bool {
+        !entry.id.is_empty() && !entry.title.is_empty()
+            && (self != Self::Tag || !entry.id.contains('|'))
+    }
+}
+
+/// One value per [`FilterDim`], indexed by the dimension.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub(crate) struct Dims<T>([T; 2]);
+
+impl<T> std::ops::Index<FilterDim> for Dims<T> {
+    type Output = T;
+    fn index(&self, dim: FilterDim) -> &T {
+        &self.0[dim.code() as usize]
+    }
+}
+
+impl<T> std::ops::IndexMut<FilterDim> for Dims<T> {
+    fn index_mut(&mut self, dim: FilterDim) -> &mut T {
+        &mut self.0[dim.code() as usize]
+    }
+}
+
+/// One filter value (the id the listing filters by + display title), from the section's value
+/// list for its dimension. A genre's id is its interned item id; a tag's id is its name.
+#[derive(Clone, Debug)]
+pub(crate) struct FilterEntry {
     pub(crate) id: String,
     pub(crate) title: String,
+}
+
+/// A genre value, by the name the genre tests know it.
+#[cfg(test)]
+pub(crate) type GenreEntry = FilterEntry;
+
+/// One dimension's query and menu state within a section.
+#[derive(Clone, Default)]
+struct DimState {
+    /// the value the listing is filtered by
+    chosen: Option<Arc<FilterEntry>>,
+    /// the menu's values (kept across re-queries)
+    values: Arc<Vec<FilterEntry>>,
+    /// a value-list fetch LANDED (even empty) — `kick_values` won't re-spawn
+    done: bool,
 }
 
 /// What the last page fetch for a section produced — Loading / Ready / **Failed**, per SECTION
@@ -505,11 +574,10 @@ struct SecState {
     sort_idx: usize,
     sort_desc: bool,
     unwatched: bool,
-    genre: Option<Arc<GenreEntry>>,
+    /// the value filters: each dimension's choice, menu values and fetch state
+    dims: Dims<DimState>,
     // menus (kept across re-queries)
     sorts: Arc<Vec<SortEntry>>,
-    genres: Arc<Vec<GenreEntry>>,
-    genres_done: bool, // a genre fetch LANDED (even empty) — kick_genres won't re-spawn
     /// per-letter (label, count) in titleSort order, from `/firstCharacter` — the letter rail.
     /// The counts are the offsets a letter jumps to, so they mean something only for the listing
     /// they counted ([`letters_for`](Self::letters_for)); otherwise the rail is not offered.
@@ -536,7 +604,7 @@ struct SecState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct LettersKey {
     unwatched: bool,
-    genre: Option<String>,
+    chosen: Dims<Option<String>>,
 }
 
 /// A section's items, CHUNKED BY PAGE (restructure phase 4, the O(result) rule of spec §5.2 —
@@ -656,10 +724,8 @@ impl Default for SecState {
             sort_idx: 0,
             sort_desc: false,
             unwatched: false,
-            genre: None,
+            dims: Dims::default(),
             sorts: Arc::default(),
-            genres: Arc::default(),
-            genres_done: false,
             letters: Arc::default(),
             letters_done: false,
             letters_for: LettersKey::default(),
@@ -690,12 +756,27 @@ impl SecState {
         if !self.library_type.filters() {
             return LettersKey::default();
         }
-        LettersKey { unwatched: self.unwatched, genre: self.genre.as_ref().map(|g| g.id.clone()) }
+        let mut chosen = Dims::default();
+        for dim in FilterDim::ALL {
+            chosen[dim] = self.dims[dim].chosen.as_ref().map(|entry| entry.id.clone());
+        }
+        LettersKey { unwatched: self.unwatched, chosen }
     }
 
     /// The letters, only while they describe the listing on screen.
     fn live_letters(&self) -> Arc<Vec<(String, i64)>> {
         if self.letters_for == self.letters_key() { self.letters.clone() } else { Arc::default() }
+    }
+
+    /// A value list landed for `dim`: the menu keeps the first answer and only the values the
+    /// listing can filter by.
+    fn land_values(&mut self, dim: FilterDim, mut list: Vec<FilterEntry>) {
+        let values = &mut self.dims[dim];
+        values.done = true;
+        if values.values.is_empty() {
+            list.retain(|entry| dim.accepts(entry));
+            values.values = Arc::new(list);
+        }
     }
 
     fn query_filters(&self, section_kind: SecKind) -> Vec<(String, String)> {
@@ -713,8 +794,10 @@ impl SecState {
             };
             filters.push((key.into(), "1".into()));
         }
-        if let Some(genre) = &self.genre {
-            filters.push(("genre".into(), genre.id.clone()));
+        for dim in FilterDim::ALL {
+            if let Some(entry) = &self.dims[dim].chosen {
+                filters.push((dim.term().into(), entry.id.clone()));
+            }
         }
         filters
     }
@@ -771,11 +854,12 @@ impl PinWrite {
 /// can only land in the store that admitted the job even when another Bridge is alive.
 pub(crate) struct BrowseAdapter {
     fetching: AtomicBool,
-    genre_fetching: AtomicBool,
+    /// per filter dimension: its value-list fetch is out / has landed
+    values_fetching: Dims<AtomicBool>,
     letters_fetching: AtomicBool,
     src_fetching: AtomicBool,
     page_result: Mutex<Option<PageResult>>,
-    genre_result: Mutex<Option<DirectoryResult<GenreEntry>>>,
+    values_result: Dims<Mutex<Option<DirectoryResult<FilterEntry>>>>,
     letter_result: Mutex<Option<DirectoryResult<(String, i64)>>>,
     src_result: Mutex<Option<(u32, usize, SrcLanding)>>,
     hubs: section_hubs::HubAdapter,
@@ -790,11 +874,11 @@ impl Default for BrowseAdapter {
     fn default() -> Self {
         Self {
             fetching: AtomicBool::new(false),
-            genre_fetching: AtomicBool::new(false),
+            values_fetching: Dims::default(),
             letters_fetching: AtomicBool::new(false),
             src_fetching: AtomicBool::new(false),
             page_result: Mutex::new(None),
-            genre_result: Mutex::new(None),
+            values_result: Dims::default(),
             letter_result: Mutex::new(None),
             src_result: Mutex::new(None),
             hubs: Default::default(),
@@ -805,11 +889,14 @@ impl Default for BrowseAdapter {
 impl BrowseAdapter {
     fn clear(&self) {
         *self.page_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.genre_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        for dim in FilterDim::ALL {
+            *self.values_result[dim].lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.values_fetching[dim].store(false, Ordering::SeqCst);
+        }
         *self.letter_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.src_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.hubs.result.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        for flag in [&self.fetching, &self.genre_fetching, &self.letters_fetching,
+        for flag in [&self.fetching, &self.letters_fetching,
             &self.src_fetching, &self.hubs.fetching] {
             flag.store(false, Ordering::SeqCst);
         }
@@ -893,7 +980,9 @@ impl BrowseState {
         if self.discovery_needs_pump(adapter)
             || self.retry_cd > 0
             || adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
-            || adapter.genre_result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            || FilterDim::ALL.iter().any(|&dim| {
+                adapter.values_result[dim].lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            })
             || adapter.letter_result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
             || adapter.hubs.result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
             || self.states.iter().any(|state| state.hubs.needs_tick()) {
@@ -1036,11 +1125,6 @@ impl BrowseState {
             .map(|state| state.sorts.as_slice())
             .unwrap_or(&[])
     }
-    fn genres(&self) -> &[GenreEntry] {
-        self.cur_state()
-            .map(|state| state.genres.as_slice())
-            .unwrap_or(&[])
-    }
     fn set_sort(&mut self, index: usize) {
         let current = self.cur();
         let Some(state) = self.states.get_mut(current) else {
@@ -1095,43 +1179,30 @@ impl BrowseState {
         state.sorts = Arc::default();
         state.sort_idx = 0;
         state.sort_desc = false;
-        state.genre = None;
-        state.genres = Arc::default();
-        state.genres_done = false;
+        state.dims = Dims::default();
         state.letters = Arc::default();
         state.letters_done = false;
         self.requery();
         true
     }
-    fn set_genre(&mut self, index: Option<usize>) {
+    /// Filter the listing by one of `dim`'s menu values (`None`: that dimension's "All").
+    /// A value outside the menu, or any value while a non-primary type is listed, is refused.
+    fn set_pick_by_id(&mut self, dim: FilterDim, id: Option<&str>) -> bool {
         let current = self.cur();
         let Some(state) = self.states.get_mut(current) else {
-            return;
+            return id.is_none();
         };
-        state.genre = index
-            .and_then(|i| state.genres.get(i).cloned())
-            .map(Arc::new);
-        self.requery();
-    }
-    fn set_genre_by_id(&mut self, id: Option<&str>) -> bool {
-        if id.is_some() && self.cur_state().is_some_and(|state| {
-            state.library_type != LibraryType::Primary
-        }) {
-            return false;
-        }
-        match id {
-            None => {
-                self.set_genre(None);
-                true
-            }
-            Some(id) => match self.genres().iter().position(|genre| genre.id == id) {
-                Some(index) => {
-                    self.set_genre(Some(index));
-                    true
-                }
-                None => false,
+        let chosen = match id {
+            None => None,
+            Some(_) if state.library_type != LibraryType::Primary => return false,
+            Some(id) => match state.dims[dim].values.iter().find(|entry| entry.id == id) {
+                Some(entry) => Some(Arc::new(entry.clone())),
+                None => return false,
             },
-        }
+        };
+        state.dims[dim].chosen = chosen;
+        self.requery();
+        true
     }
     fn set_watched_local(&mut self, sid: ServerId, rk: &str, on: bool) -> bool {
         let mut hit = false;
@@ -1289,12 +1360,13 @@ impl BrowseState {
         nj_machine::idle::invalidate();
         true
     }
+    #[allow(clippy::too_many_arguments)]
     fn kick_directory<T: Send + 'static>(
         &self,
         adapter: &Arc<BrowseAdapter>,
         done: bool,
-        flag: fn(&BrowseAdapter) -> &AtomicBool,
-        mail: fn(&BrowseAdapter) -> &Mutex<Option<DirectoryResult<T>>>,
+        flag: impl Fn(&BrowseAdapter) -> &AtomicBool,
+        mail: impl Fn(&BrowseAdapter) -> &Mutex<Option<DirectoryResult<T>>> + Send + 'static,
         dir: &'static str,
         project: fn(&crate::catalog::LibrarySection) -> Option<T>,
         filtered: bool,
@@ -1348,17 +1420,16 @@ impl BrowseState {
             flag(&adapter).store(false, Ordering::SeqCst);
         }
     }
-    fn kick_genres(&self, adapter: &Arc<BrowseAdapter>) {
+    fn kick_values(&self, adapter: &Arc<BrowseAdapter>, dim: FilterDim) {
         let done = self
             .cur_state()
-            .map(|state| state.genres_done)
+            .map(|state| state.dims[dim].done)
             .unwrap_or(true);
-        self.kick_directory(adapter, done, |a| &a.genre_fetching, |a| &a.genre_result, "genre", |directory| {
-            (!directory.key.is_empty() && !directory.title.is_empty()).then(|| GenreEntry {
+        self.kick_directory(adapter, done, |a| &a.values_fetching[dim], move |a| &a.values_result[dim],
+            dim.term(), |directory| Some(FilterEntry {
                 id: directory.key.clone(),
                 title: directory.title.clone(),
-            })
-        }, false);
+            }), false);
     }
     fn kick_letters(&self, adapter: &Arc<BrowseAdapter>) {
         // Counts landed for other filters are not done: the listing on screen still has none.
@@ -1422,7 +1493,8 @@ impl BrowseState {
                         landed
                     }
                     Some(QueryEdit::Unwatched(on)) => self.set_unwatched(on),
-                    Some(QueryEdit::Genre(id)) => self.set_genre_by_id(id.as_deref()),
+                    Some(QueryEdit::Genre(id)) => self.set_pick_by_id(FilterDim::Genre, id.as_deref()),
+                    Some(QueryEdit::Tag(id)) => self.set_pick_by_id(FilterDim::Tag, id.as_deref()),
                     Some(QueryEdit::LibraryType(library_type)) => self.set_library_type(library_type),
                     None => true,
                 }
@@ -1438,7 +1510,7 @@ impl BrowseState {
                 match work {
                     LibraryWork::Want { lo, hi } => self.want(lo, hi),
                     LibraryWork::Letters => self.kick_letters(adapter),
-                    LibraryWork::Genres => self.kick_genres(adapter),
+                    LibraryWork::Values(dim) => self.kick_values(adapter, dim),
                     LibraryWork::Retry => self.retry_cur_source(),
                     LibraryWork::Commit { .. }
                     | LibraryWork::Hubs { .. }
@@ -2390,14 +2462,13 @@ impl BrowseState {
         self.maybe_discover_owned(adapter, &mut execute_discovery);
         changed |= self.hubs_land(adapter, gate);
         changed |= self.hubs_tick_all(adapter);
-        changed |= self.land_directory_owned_with_gate(
-            gate,
-            &adapter.genre_fetching, &adapter.genre_result, |state, list, _| {
-            state.genres_done = true;
-            if state.genres.is_empty() {
-                state.genres = Arc::new(list);
-            }
-        });
+        for dim in FilterDim::ALL {
+            changed |= self.land_directory_owned_with_gate(
+                gate,
+                &adapter.values_fetching[dim], &adapter.values_result[dim], |state, list, _| {
+                state.land_values(dim, list);
+            });
+        }
         changed |= self.land_directory_owned_with_gate(
             gate,
             &adapter.letters_fetching, &adapter.letter_result, |state, list, asked| {
@@ -3442,8 +3513,8 @@ pub(crate) fn seed_query_choices_for_owner_test(
     let current = state.cur();
     if let Some(section) = state.state_mut(current) {
         section.sorts = Arc::new(sorts);
-        section.genres = Arc::new(genres);
-        section.genres_done = true;
+        section.dims[FilterDim::Genre].values = Arc::new(genres);
+        section.dims[FilterDim::Genre].done = true;
     }
 }
 
@@ -3473,8 +3544,8 @@ pub(crate) fn queue_genre_for_owner_test(
     prepare_page_for_owner_test(state, client.id());
     let sec = state.cur();
     state.state_mut(sec).unwrap().total = 0;
-    adapter.genre_fetching.store(true, Ordering::SeqCst);
-    *adapter.genre_result.lock().unwrap_or_else(|e| e.into_inner()) =
+    adapter.values_fetching[FilterDim::Genre].store(true, Ordering::SeqCst);
+    *adapter.values_result[FilterDim::Genre].lock().unwrap_or_else(|e| e.into_inner()) =
         Some(DirectoryResult {
             epoch: state.table_epoch(), sec, client, token_gen: client.token_gen(),
             library_type: state.states[sec].library_type,

@@ -739,6 +739,7 @@ impl LibraryScreen {
             GridAction::Sort { key, desc } => crate::stores::browse::QueryEdit::Sort { key, desc },
             GridAction::Unwatched { desired } => crate::stores::browse::QueryEdit::Unwatched(desired),
             GridAction::Genre { id } => crate::stores::browse::QueryEdit::Genre(id),
+            GridAction::Tag { id } => crate::stores::browse::QueryEdit::Tag(id),
             GridAction::LibraryType(kind) => crate::stores::browse::QueryEdit::LibraryType(kind),
         }));
         if let Some(target) = selected {
@@ -879,6 +880,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     QueryEdit::Sort { key, desc } => GridAction::Sort { key: key.clone(), desc: *desc },
                     QueryEdit::Unwatched(desired) => GridAction::Unwatched { desired: *desired },
                     QueryEdit::Genre(id) => GridAction::Genre { id: id.clone() },
+                    QueryEdit::Tag(id) => GridAction::Tag { id: id.clone() },
                     QueryEdit::LibraryType(kind) => GridAction::LibraryType(*kind),
                 };
                 if matches!(&action, GridAction::Unwatched { desired } if *desired == H::listing(cx).unwatched())

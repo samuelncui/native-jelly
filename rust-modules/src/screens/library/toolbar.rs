@@ -69,20 +69,16 @@ impl LibraryScreen {
             };
             (nj_platform::i18n::msg::browse_library_sort_c(), sort.map_or(nj_platform::i18n::msg::browse_library_title(), |sort| sort.title.as_str()).to_owned())
         } else {
-            let genre = match queued {
-                Some(GridAction::Genre { id }) => id.as_ref().and_then(|id| listing.genres().iter().find(|genre| &genre.id == id)),
-                _ => listing.genre(),
-            }.map(|genre| genre.title.as_str());
+            // Each value filter reads as queued, else as applied.
+            let [genre, tag] = crate::browse::FilterDim::ALL.map(|dim| match queued.and_then(GridAction::pick) {
+                Some((queued, id)) if queued == dim => id.and_then(|id| listing.values(dim).iter().find(|entry| entry.id == id)),
+                _ => listing.chosen(dim),
+            }.map(|entry| entry.title.as_str()));
             let unwatched = match queued {
                 Some(GridAction::Unwatched { desired }) => *desired,
                 _ => listing.unwatched(),
             };
-            (nj_platform::i18n::msg::browse_library_filter_c(), match (genre, unwatched) {
-                (None, false) => nj_platform::i18n::msg::browse_library_all().into(),
-                (None, true) => nj_platform::i18n::msg::browse_library_unwatched().into(),
-                (Some(genre), false) => genre.into(),
-                (Some(genre), true) => nj_platform::i18n::msg::browse_library_genre_unwatched(genre),
-            })
+            (nj_platform::i18n::msg::browse_library_filter_c(), filter_value(genre, tag, unwatched))
         };
         Chip { name, value: CString::new(format!(" · {value}")).unwrap_or_default(), note: None }
     }
@@ -95,5 +91,36 @@ impl LibraryScreen {
             At::SpringTarget => (&self.target_layout, self.scroll_target),
         };
         Rect::new(x, layout.toolbar_y(scroll), self.toolbar_chip(elem, cx).width(cx.measure), layout::CHIP_H)
+    }
+}
+
+/// The Filter pill's value: the applied genre, tag and Unwatched, in that order, or "All".
+fn filter_value(genre: Option<&str>, tag: Option<&str>, unwatched: bool) -> String {
+    let values = match (genre, tag) {
+        (Some(genre), Some(tag)) => Some(nj_platform::i18n::msg::browse_library_genre_tag(genre, tag)),
+        (value, None) | (None, value) => value.map(str::to_owned),
+    };
+    match (values, unwatched) {
+        (None, false) => nj_platform::i18n::msg::browse_library_all().into(),
+        (None, true) => nj_platform::i18n::msg::browse_library_unwatched().into(),
+        (Some(values), false) => values,
+        (Some(values), true) => nj_platform::i18n::msg::browse_library_genre_unwatched(&values),
+    }
+}
+
+#[cfg(test)]
+mod filter_value_tests {
+    use super::filter_value;
+
+    #[test]
+    fn the_filter_pill_reads_genre_then_tag_then_unwatched() {
+        assert_eq!(filter_value(None, None, false), "All");
+        assert_eq!(filter_value(None, None, true), "Unwatched");
+        assert_eq!(filter_value(Some("Drama"), None, false), "Drama");
+        assert_eq!(filter_value(Some("Drama"), None, true), "Drama · Unwatched");
+        assert_eq!(filter_value(None, Some("4K"), false), "4K");
+        assert_eq!(filter_value(None, Some("4K"), true), "4K · Unwatched");
+        assert_eq!(filter_value(Some("Drama"), Some("4K"), false), "Drama · 4K");
+        assert_eq!(filter_value(Some("Drama"), Some("4K"), true), "Drama · 4K · Unwatched");
     }
 }

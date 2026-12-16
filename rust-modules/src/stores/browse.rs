@@ -14,8 +14,10 @@ use super::StoreId;
 
 #[allow(unused_imports)] // Shared owner vocabulary; some members are feature/test specific.
 pub(crate) use crate::browse::{
-    Cursor, CursorAt, GenreEntry, LibraryType, SecFetch, SecKind, SortEntry, SourceState, SrcGroup, SrcRow,
+    Cursor, CursorAt, FilterDim, FilterEntry, LibraryType, SecFetch, SecKind, SortEntry, SourceState, SrcGroup, SrcRow,
 };
+#[cfg(test)]
+pub(crate) use crate::browse::GenreEntry;
 #[allow(unused_imports)] // Shared owner vocabulary; some members are feature/test specific.
 pub(crate) use crate::browse::section_hubs::{HubsId, HubsSnapshot, HubsView, Publication};
 #[allow(unused_imports)] // Shared owner vocabulary; some members are feature/test specific.
@@ -131,7 +133,7 @@ impl BrowseStore {
             work: LibraryWork::SaveCursor { .. } | LibraryWork::Hubs { .. }, ..
         });
         let quiet = matches!(&cmd, BrowseCmd::Addressed {
-            work: LibraryWork::Want { .. } | LibraryWork::Letters | LibraryWork::Genres, ..
+            work: LibraryWork::Want { .. } | LibraryWork::Letters | LibraryWork::Values(_), ..
         });
         let roster_changed = if matches!(&cmd, BrowseCmd::RecheckShares) {
             self.sync_roster()
@@ -424,7 +426,18 @@ pub(crate) enum QueryEdit {
     Sort { key: String, desc: bool },
     Unwatched(bool),
     Genre(Option<String>),
+    Tag(Option<String>),
     LibraryType(LibraryType),
+}
+
+impl QueryEdit {
+    /// Choose `id` (`None`: "All") in a value filter.
+    pub(crate) fn pick(dim: FilterDim, id: Option<String>) -> Self {
+        match dim {
+            FilterDim::Genre => Self::Genre(id),
+            FilterDim::Tag => Self::Tag(id),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -444,7 +457,8 @@ pub(crate) enum LibraryWork {
         hi: usize,
     },
     Letters,
-    Genres,
+    /// fetch a value filter's menu values, once per section and type
+    Values(FilterDim),
     Hubs {
         may_publish: bool,
     },

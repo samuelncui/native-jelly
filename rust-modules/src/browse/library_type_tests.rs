@@ -172,8 +172,8 @@ mod tests {
             key: "addedAt".into(), title: "Date Added".into(), default_desc: true,
         }]);
         current.sort_desc = true;
-        current.genre = Some(Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() }));
-        current.genres_done = true;
+        current.dims[FilterDim::Genre].chosen = Some(Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() }));
+        current.dims[FilterDim::Genre].done = true;
         current.letters = Arc::new(vec![("A".into(), 1), ("B".into(), 1)]);
         current.letters_done = true;
         current.cursor = Some(Arc::new(Cursor { at: CursorAt::SlotIndex(0), scroll: 12.0 }));
@@ -195,8 +195,8 @@ mod tests {
         assert!(listing.view().letters().is_empty());
         assert!(listing.view().cursor().is_none());
         assert!(listing.view().unwatched());
-        assert!(!state.states[1].genres_done && !state.states[1].letters_done);
-        assert!(!state.set_genre_by_id(Some("7")));
+        assert!(!state.states[1].dims[FilterDim::Genre].done && !state.states[1].letters_done);
+        assert!(!state.set_pick_by_id(FilterDim::Genre, Some("7")));
         assert_eq!(state.states[1].query_filters(SecKind::Show),
             vec![("type".into(), "4".into()), ("unwatched".into(), "1".into())]);
 
@@ -243,7 +243,7 @@ mod tests {
         assert!(!state.set_library_type(LibraryType::Seasons), "a movie library has no seasons");
         assert_eq!(state.query_gen(), gen);
         state.set_unwatched(true);
-        state.states[0].genre = Some(Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() }));
+        state.states[0].dims[FilterDim::Genre].chosen = Some(Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() }));
         assert!(state.set_library_type(LibraryType::Collections));
         assert_ne!(state.query_gen(), gen);
         assert_eq!(state.states[0].query_filters(SecKind::Movie), vec![("type".into(), "18".into())]);
@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(listing.view().library_type(), LibraryType::Collections);
         assert!(!listing.view().unwatched() && listing.view().genre().is_none(),
             "neither filter reads as applied to a collections listing");
-        assert!(!state.set_genre_by_id(Some("7")), "genres are the primary listing's");
+        assert!(!state.set_pick_by_id(FilterDim::Genre, Some("7")), "genres are the primary listing's");
 
         assert!(state.set_library_type(LibraryType::Primary));
         assert_eq!(state.states[0].query_filters(SecKind::Movie),
@@ -367,5 +367,47 @@ mod tests {
             assert_eq!(SecKind::ALL[kind.index()], kind);
         }
         assert_eq!(TAB_KINDS, SecKind::ALL, "every type can have a pill");
+    }
+
+    /// **A tag filters like a genre, beside it.** The menu keeps only tags the listing can send
+    /// (Jellyfin splits `Tags=` on `|`), a chosen tag goes out by name with the genre id and into
+    /// the letter counts' key, "All Tags" clears it alone, and a type change drops it.
+    #[test]
+    fn a_tag_filter_intersects_with_the_genre_and_never_survives_a_type_change() {
+        let _guard = nj_base::testlock::serial();
+        let mut state = BrowseState::default();
+        seed_two_source_table_for_owner_test(&mut state);
+        state.set_cur(0);
+        let entry = |id: &str| FilterEntry { id: id.into(), title: id.into() };
+        state.states[0].land_values(FilterDim::Tag, vec![entry("4K"), entry("a|b"), entry("Marvel")]);
+        state.states[0].land_values(FilterDim::Genre, vec![FilterEntry { id: "7".into(), title: "Drama".into() }]);
+        let tags: Vec<_> = state.listing_snapshot().view().values(FilterDim::Tag).iter().map(|t| t.id.clone()).collect();
+        assert_eq!(tags, ["4K", "Marvel"], "a tag with a `|` cannot be sent, so it is not offered");
+        assert!(state.states[0].dims[FilterDim::Tag].done);
+
+        assert!(!state.set_pick_by_id(FilterDim::Tag, Some("a|b")));
+        assert!(state.set_pick_by_id(FilterDim::Genre, Some("7")));
+        let gen = state.query_gen();
+        assert!(state.set_pick_by_id(FilterDim::Tag, Some("4K")));
+        assert_ne!(state.query_gen(), gen, "choosing a tag requeries");
+        assert_eq!(state.states[0].query_filters(SecKind::Movie),
+            vec![("genre".into(), "7".into()), ("tag".into(), "4K".into())]);
+        let key = state.states[0].letters_key();
+        assert_eq!((key.chosen[FilterDim::Genre].as_deref(), key.chosen[FilterDim::Tag].as_deref()), (Some("7"), Some("4K")));
+        let listing = state.listing_snapshot();
+        assert_eq!(listing.view().chosen(FilterDim::Tag).unwrap().title, "4K");
+        assert_eq!(listing.view().genre().unwrap().title, "Drama");
+
+        assert!(state.set_pick_by_id(FilterDim::Tag, None));
+        assert_eq!(state.states[0].query_filters(SecKind::Movie), vec![("genre".into(), "7".into())],
+            "All Tags clears the tag and keeps the genre");
+
+        assert!(state.set_pick_by_id(FilterDim::Tag, Some("Marvel")));
+        assert!(state.set_library_type(LibraryType::Collections));
+        assert_eq!(state.states[0].query_filters(SecKind::Movie), vec![("type".into(), "18".into())]);
+        let listing = state.listing_snapshot();
+        assert!(listing.view().chosen(FilterDim::Tag).is_none() && listing.view().values(FilterDim::Tag).is_empty());
+        assert!(!state.states[0].dims[FilterDim::Tag].done, "the next type fetches its own tags");
+        assert!(!state.set_pick_by_id(FilterDim::Tag, Some("Marvel")), "tags are the primary listing's");
     }
 }

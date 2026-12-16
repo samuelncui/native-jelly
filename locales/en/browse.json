@@ -247,6 +247,10 @@
     "value": "Genre",
     "description": "browse library genre"
   },
+  "browse.library.tag": {
+    "value": "Tag",
+    "description": "browse library tag"
+  },
   "browse.library.all": {
     "value": "All",
     "description": "browse library all"
@@ -254,6 +258,10 @@
   "browse.library.all_genres": {
     "value": "All Genres",
     "description": "browse library all_genres"
+  },
+  "browse.library.all_tags": {
+    "value": "All Tags",
+    "description": "browse library all_tags"
   },
   "browse.library.libraries": {
     "value": "Libraries",
@@ -530,6 +538,14 @@
       "genre": "str"
     },
     "description": "browse library genre_unwatched"
+  },
+  "browse.library.genre_tag": {
+    "value": "{genre} · {tag}",
+    "args": {
+      "genre": "str",
+      "tag": "str"
+    },
+    "description": "browse library genre_tag"
   },
   "browse.library.unreachable": {
     "value": "Can’t reach {name}",
