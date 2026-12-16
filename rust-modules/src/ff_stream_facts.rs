@@ -67,8 +67,19 @@ pub(super) unsafe fn stream_facts(
 /// every frame's header states its own. Other parsers (AC-3, E-AC-3) write theirs into the codec
 /// parameters with every packet (`libavformat/demux.c:1511-1513`).
 unsafe fn layout(acp: *const AVCodecParameters, format: Option<&devcaps::AudioFormat>, frame: Option<&[u8]>) -> (i64, i64) {
-    let adts = if format.is_some_and(|f| f.adts) { frame.and_then(adts_layout) } else { None };
-    adts.unwrap_or((i64::from((*acp).ch_layout.nb_channels.max(0)), i64::from((*acp).sample_rate.max(0))))
+    let params = (i64::from((*acp).ch_layout.nb_channels.max(0)), i64::from((*acp).sample_rate.max(0)));
+    let adts = format.is_some_and(|f| f.adts);
+    frame.and_then(|f| frame_layout(adts, f, params)).unwrap_or(params)
+}
+
+/// The layout one frame of a track states, given the track's codec parameters' `params`: an ADTS
+/// header's where the track is ADTS-framed (`adts`), else `params`.
+fn frame_layout(adts: bool, frame: &[u8], params: (i64, i64)) -> Option<(i64, i64)> {
+    if adts {
+        Some(adts_layout(frame).unwrap_or(params))
+    } else {
+        Some(params)
+    }
 }
 
 /// [`layout`] of one packet of track `acp`, for the read loop's per-packet check
@@ -336,6 +347,20 @@ mod tests {
         assert_eq!(super::adts_layout(&[0u8; 7]), None, "no ADTS sync word");
         let pce = [0xff, 0xf1, 0x4c, 0x00, 0x00, 0x1f, 0xfc];
         assert_eq!(super::adts_layout(&pce), None, "configuration 0 defers to a PCE");
+    }
+
+    /// **A packet without an ADTS header has no layout.** After TS packet loss FFmpeg's AAC parser
+    /// can emit a leading fragment (`aac_ac3_parser.c:49-85`); the codec parameters of an MPEG-TS
+    /// AAC track hold none or a stale layout, so reading them would show a format change that is
+    /// not one.
+    #[test]
+    fn a_packet_without_an_adts_header_has_no_layout() {
+        let stereo = [0xff, 0xf1, 0x4c, 0x80, 0x00, 0x1f, 0xfc];
+        assert_eq!(super::frame_layout(true, &stereo, (0, 0)), Some((2, 48_000)));
+        let fragment = [0x21, 0x10, 0x05, 0x00, 0xa5, 0x1b, 0x00, 0x00];
+        assert_eq!(super::frame_layout(true, &fragment, (0, 0)), None);
+        assert_eq!(super::frame_layout(true, &fragment, (2, 44_100)), None, "stale parameters are no layout either");
+        assert_eq!(super::frame_layout(false, &fragment, (6, 48_000)), Some((6, 48_000)), "other formats state theirs in the parameters");
     }
 
     #[test]
