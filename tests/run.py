@@ -1066,7 +1066,8 @@ def triggers_for_case(case, url_base=None):
         # numbers), and apply_triggers still shell-quotes the complete value rather than making
         # that incidental property the remote command's security boundary.
         spec = dict(case.get("declare", {}))
-        spec["url"] = f"{url_base}/{case['fixture']}"
+        # A `live` case plays its fixture as a live channel (`serve_fixtures.py`'s `/__live/`).
+        spec["url"] = f"{url_base}/{'__live/' if case.get('live') else ''}{case['fixture']}"
         files = [("nativejelly-playurl", json.dumps(spec, separators=(",", ":")))]
         files.append(("nativejelly-stats", None))
         auto = case.get("auto_network")
@@ -1734,6 +1735,13 @@ def a_format_reload(lines, want_audio):
     declared = load.group(2)
     return (declared == want_audio), (f"reloaded declaring a={declared!r} (want {want_audio!r}) "
                                       f":: {hit.strip()} / {load.string.strip()}")
+
+
+def a_stream_facts_audio(lines, want):
+    """The audio of every stream the demuxer opened, in order (`stream facts: … a=<codec>`): a live
+    channel whose audio switches format is opened once per format, each declared from what it was."""
+    got = [m.group(2) for ln in lines for m in [RE_STREAM_FACTS.search(ln)] if m]
+    return got == list(want), f"opened audio {got}, want {list(want)}"
 
 
 def a_family_hold(lines, kbps, segments):
@@ -5056,6 +5064,8 @@ def evaluate_pipeline(case, lines, srv_delta, gst_lines=None):
         results.append(("load_count", *a_load_count(lines, exp["load_count_exact"])))
     if "format_reload_audio" in exp:
         results.append(("format_reload", *a_format_reload(lines, exp["format_reload_audio"])))
+    if "stream_facts_audio" in exp:
+        results.append(("stream_facts", *a_stream_facts_audio(lines, exp["stream_facts_audio"])))
     if "family_hold_kbps" in exp:
         results.append(("family_hold", *a_family_hold(
             lines, exp["family_hold_kbps"], case.get("_abr_segments", {}))))
@@ -5171,6 +5181,8 @@ def run_pipeline_case(case, cfg, srv, url_base, verbose):
     # The fixture generation rides in the child playlist URI so the old live session and the
     # candidate refresh remain distinct even though both paths say /__abr/22000.
     srv.set_abr_response_profile(case.get("abr_response_profile"))
+    # A `live` case's channel starts with its first request, not with an earlier case's.
+    srv.reset_live()
     files = triggers_for_case(case, url_base=url_base)
     apply_triggers(tv, files)
     print("    triggers: " + ", ".join(n + ("=" + c if c is not None else "") for n, c in files))

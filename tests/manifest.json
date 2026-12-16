@@ -4239,6 +4239,118 @@
         "server_range_opens_min": 1
       },
       "_wire_note": "MEASURED 2026-08-22 on the dev TV: a play-only case on this same clip is 1 open / 0 ranged, and this case is 4 / 3. So the ranged floor is a real assertion and not something container probing satisfies for free — which was the worry, since Matroska cues live at the end of the file. It corroborates `seek_inplace` rather than replacing it: an autoseek past EOF (the bug this case caught) still produced ranged opens while the in-place path never ran."
+    },
+    {
+      "name": "pipe_live_audio_new_pid",
+      "fixture": "pipe_live_aac_ac3_newpid.ts",
+      "title": "live channel: AAC -> AC3 on a new PID — the AAC plays out, then one fresh Load declares AC3",
+      "covers": [
+        "live-ts",
+        "stream-format-change",
+        "new-pid"
+      ],
+      "live": true,
+      "declare": {
+        "vcodec": "h264",
+        "acodec": "aac",
+        "fps": 24.0
+      },
+      "run_secs": 50,
+      "operations": [
+        {
+          "op": "play"
+        }
+      ],
+      "expect": {
+        "codec": "h264",
+        "load_video": "H264",
+        "load_audio": "AAC",
+        "format_reload_audio": "AC3",
+        "stream_facts_audio": [
+          "aac",
+          "ac3"
+        ],
+        "load_count_exact": 2,
+        "min_pos_climb_s": 15,
+        "require_video_bound": true,
+        "no_playing_error": true,
+        "server_opens_exact": 2
+      },
+      "_live_note": "`live` serves the fixture as a live channel (`serve_fixtures.py` `/__live/`): chunked, at the clip's own pace, every request joining 20000 bytes behind the live edge. The audio switches at 15 s of 45. The demuxer stops at the first packet of the new format and the lanes end, so the AAC already queued plays out; after the pipeline's end of stream the app reloads once (`route: stream format changed; reloading at`) and the reopen, near the live edge and so inside the AC-3 segment, is declared AC3: two `stream facts:` lines (aac, then ac3), two Loads, two opens of the channel."
+    },
+    {
+      "name": "pipe_live_audio_same_pid",
+      "fixture": "pipe_live_aac_ac3_samepid.ts",
+      "title": "live channel: AAC -> AC3 on the same PID — the AAC plays out, then one fresh Load declares AC3",
+      "covers": [
+        "live-ts",
+        "stream-format-change",
+        "same-pid"
+      ],
+      "live": true,
+      "declare": {
+        "vcodec": "h264",
+        "acodec": "aac",
+        "fps": 24.0
+      },
+      "run_secs": 50,
+      "operations": [
+        {
+          "op": "play"
+        }
+      ],
+      "expect": {
+        "codec": "h264",
+        "load_video": "H264",
+        "load_audio": "AAC",
+        "format_reload_audio": "AC3",
+        "stream_facts_audio": [
+          "aac",
+          "ac3"
+        ],
+        "load_count_exact": 2,
+        "min_pos_climb_s": 15,
+        "require_video_bound": true,
+        "no_playing_error": true,
+        "server_opens_exact": 2
+      }
+    },
+    {
+      "name": "pipe_live_audio_reverse",
+      "fixture": "pipe_live_ac3_aac_samepid.ts",
+      "title": "live channel: AC3 -> AAC on the same PID — the AC3 plays out, then one fresh Load declares AAC",
+      "covers": [
+        "live-ts",
+        "stream-format-change",
+        "same-pid"
+      ],
+      "live": true,
+      "declare": {
+        "vcodec": "h264",
+        "acodec": "ac3",
+        "fps": 24.0
+      },
+      "run_secs": 50,
+      "operations": [
+        {
+          "op": "play"
+        }
+      ],
+      "expect": {
+        "codec": "h264",
+        "load_video": "H264",
+        "load_audio": "AC3",
+        "format_reload_audio": "AAC",
+        "stream_facts_audio": [
+          "ac3",
+          "aac"
+        ],
+        "load_count_exact": 2,
+        "min_pos_climb_s": 15,
+        "require_video_bound": true,
+        "no_playing_error": true,
+        "server_opens_exact": 2
+      }
     }
   ],
   "library_gaps": {

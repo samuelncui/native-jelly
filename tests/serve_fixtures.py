@@ -33,6 +33,13 @@ THE SPEC — what the app actually requires of a server (all read out of the cod
   7. `HEAD` is answered because it is free and makes the server debuggable by hand; the app never
      sends one.
 
+`/__live/<file>` serves a file as a LIVE channel, the way Jellyfin serves
+`/LiveTv/LiveStreamFiles/<id>/stream.ts`: `200`, chunked, no `Content-Length`, `Range` ignored, at
+the file's own pace (its size over its duration). The channel starts at its first request and runs
+on the wall clock; every request joins it 20000 bytes behind the live edge, as Jellyfin does
+(`TunerHosts/LiveStream.cs:99-114`), so a reopen lands near the edge, not at the start. The body ends
+with the file. `reset_live()` starts every channel afresh (one per case).
+
 Run it directly to serve a directory, or import `serve()` from the harness — `tests/run.py` starts
 one per pipeline-tier run and stops it in teardown.
 
@@ -50,6 +57,7 @@ import os
 import re
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -59,6 +67,9 @@ from http.server import BaseHTTPRequestHandler
 # is what a browser sends when someone points one at this server to check a fixture by hand, and
 # answering it wrongly there would look like a server bug while debugging a real one.
 RE_RANGE = re.compile(r"^bytes=(\d+)-(\d*)$")
+# A live channel (`/__live/<file>`, the module doc): how far behind the live edge a request joins.
+LIVE_PREFIX = "/__live/"
+LIVE_BACKLOG_BYTES = 20000
 # Every rung `abr::LADDER` can propose, so a controller that skips intermediate encoders cannot
 # land on a 404 and have it graded as a rejected candidate.
 #
@@ -199,6 +210,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
         `..` out of the string — the filter form is the one that keeps being wrong.
         """
         target = self.path.split("?", 1)[0].split("#", 1)[0]
+        if target.startswith(LIVE_PREFIX):
+            target = target[len(LIVE_PREFIX) - 1:]
         seg = RE_ABR_SEGMENT.match(target)
         rel = self._abr_segment_file(seg) if seg else target.lstrip("/")
         if rel is None:
@@ -336,6 +349,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
         path = self._resolve()
         if path is None:
             return self._fail(404, "Not Found")
+        if self.path.startswith(LIVE_PREFIX):
+            return self._serve_live(path, body)
         size = os.path.getsize(path)
         start, end = 0, size - 1
         partial = False
@@ -387,6 +402,53 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.server.note(f"client closed mid-body ({os.path.basename(path)} @{start})")
 
 
+    def _serve_live(self, path, body):
+        """One request to a live channel (the module doc): chunked from 20000 bytes behind the live
+        edge, each byte released when the channel's clock reaches it, until the file ends."""
+        try:
+            duration = self.server.live_duration(path)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            return self._fail(500, f"cannot read the duration of {os.path.basename(path)}: {e}")
+        size = os.path.getsize(path)
+        rate = size / duration
+        started = self.server.live_start(path)
+
+        def edge():
+            return min(size, int((time.monotonic() - started) * rate))
+
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp2t")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        if not body:
+            return
+        self.server.count(False)
+        pos = max(0, edge() - LIVE_BACKLOG_BYTES)
+        pos -= pos % 188  # an MPEG-TS packet boundary
+        self.server.note(f"live {os.path.basename(path)}: joined at byte {pos} of {size} "
+                         f"({pos / rate:.1f}s of {duration:.1f}s)")
+        try:
+            with open(path, "rb") as f:
+                f.seek(pos)
+                while pos < size:
+                    ready = edge() - pos
+                    if ready <= 0:
+                        time.sleep(0.02)
+                        continue
+                    chunk = f.read(min(ready, 64 * 1024))
+                    if not chunk:
+                        break
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    self.wfile.flush()
+                    pos += len(chunk)
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            self.server.note(f"client closed the live channel ({os.path.basename(path)} @{pos})")
+
+
 class FixtureServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     # Keep-alive handlers sit in readline() until the TV RSTs. Do not wait them out on shutdown.
@@ -409,6 +471,9 @@ class FixtureServer(socketserver.ThreadingTCPServer):
         self.init_abr_state()
         # The instant the shared link next falls idle. See `write_body`.
         self.link_free_at = None
+        # Live channels (`/__live/`): when each started, and each file's duration.
+        self.live_started = {}
+        self.live_durations = {}
         super().__init__((bind, port), FixtureHandler)
 
     def init_abr_state(self):
@@ -426,6 +491,31 @@ class FixtureServer(socketserver.ThreadingTCPServer):
         # Segment requests per requested rung (`count_abr_segment`).
         self.abr_segments = {}
         self._abr_parts = {}
+
+    def reset_live(self):
+        """Every live channel starts again at its next request."""
+        with self.lock:
+            self.live_started = {}
+
+    def live_start(self, path):
+        """The instant the live channel of `path` started: its first request since `reset_live`."""
+        with self.lock:
+            return self.live_started.setdefault(path, time.monotonic())
+
+    def live_duration(self, path):
+        """The file's duration in seconds (ffprobe), which paces its live channel."""
+        with self.lock:
+            cached = self.live_durations.get(path)
+        if cached is None:
+            out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                  "-of", "csv=p=0", path],
+                                 capture_output=True, text=True, timeout=30, check=True).stdout
+            cached = float(out.strip().splitlines()[0])
+            if cached <= 0:
+                raise ValueError(f"duration {cached}")
+            with self.lock:
+                self.live_durations[path] = cached
+        return cached
 
     def abr_parts(self, base):
         """The ordered clip list for one rung: `[base, base_01, base_02, ...]`, cached.
