@@ -4443,9 +4443,7 @@ class AbrResponseProfile(unittest.TestCase):
     def _server(self):
         srv = serve_fixtures.FixtureServer.__new__(serve_fixtures.FixtureServer)
         srv.lock = threading.Lock()
-        srv.abr_response_profile = {}
-        srv.abr_response_counts = {}
-        srv.abr_response_generations = {}
+        srv.init_abr_state()
         return srv
 
     def test_fresh_sessions_walk_the_declared_responses_then_hold_the_last(self):

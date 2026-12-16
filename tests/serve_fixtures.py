@@ -406,6 +406,15 @@ class FixtureServer(socketserver.ThreadingTCPServer):
         # The REQUEST-indexed schedule, and the count it is indexed by. See `set_segment_profile`.
         self.segment_profile = []
         self.n_segments = 0
+        self.init_abr_state()
+        # The instant the shared link next falls idle. See `write_body`.
+        self.link_free_at = None
+        super().__init__((bind, port), FixtureHandler)
+
+    def init_abr_state(self):
+        """Every piece of state the `/__abr/` ladder reads, in one place: `__init__` and the
+        harness's hand-built servers (`FixtureServer.__new__` in tests/test_harness.py) both call
+        this, so a server that serves the ladder cannot lack a field the ladder code touches."""
         # Per-case PMS response mapping. The request path remains the actuator the app sent;
         # each fresh master gets a generation whose media/segments remain pinned to the rendition
         # that master declared. This is what lets an old underfilled session keep playing while a
@@ -415,10 +424,7 @@ class FixtureServer(socketserver.ThreadingTCPServer):
         self.abr_response_generations = {}
         # Segment requests per requested rung (`count_abr_segment`).
         self.abr_segments = {}
-        # The instant the shared link next falls idle. See `write_body`.
-        self.link_free_at = None
         self._abr_parts = {}
-        super().__init__((bind, port), FixtureHandler)
 
     def abr_parts(self, base):
         """The ordered clip list for one rung: `[base, base_01, base_02, ...]`, cached.
