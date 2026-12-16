@@ -695,7 +695,7 @@ fn native_audio_stall_fired(ps: &crate::route::PlaybackSession, eng: &mut Engine
     };
     let (qa, qv) = (queue(&eng.aq_audio), queue(&eng.aq_video));
     let fed = crate::route::fed_audio(ps);
-    let channels = fed.as_ref().filter(|audio| audio.codec == "opus").map_or(0, |audio| audio.channels);
+    let channels = fed.as_ref().filter(|audio| nj_platform::devcaps::audio_kind(&audio.codec) == nj_platform::devcaps::AudioKind::Opus).map_or(0, |audio| audio.channels);
     let (fed_video, fed_audio) = super::engine::fed_totals();
     let probe = Probe {
         now,

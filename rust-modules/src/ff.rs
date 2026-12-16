@@ -813,7 +813,7 @@ pub(crate) fn opus_head(channels: i64) -> Option<Vec<u8>> {
 /// gain and layout must agree with the Load; input sample rate is informational.
 fn opus_stream_matches_load(codec: &str, channels: i32, header: &[u8], declared: i64) -> bool {
     let Some(expected) = opus_head(declared) else { return false; };
-    codec == "opus" && i64::from(channels) == declared
+    nj_platform::devcaps::audio_kind(codec) == nj_platform::devcaps::AudioKind::Opus && i64::from(channels) == declared
         && header.len() >= expected.len()
         && header[..12] == expected[..12]
         && header[16..expected.len()] == expected[16..]

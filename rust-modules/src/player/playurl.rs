@@ -160,7 +160,7 @@ impl PlayUrl {
     /// Permission belongs to this exact fixture declaration, never a subsequent
     /// library route or another track width that happens to share the boot.
     pub(super) fn permits_wide_opus(&self, url: &str, channels: i64) -> bool {
-        self.allow_wide_opus && self.acodec.eq_ignore_ascii_case("opus")
+        self.allow_wide_opus && nj_platform::devcaps::audio_kind(&self.acodec) == nj_platform::devcaps::AudioKind::Opus
             && self.url == url && self.achannels == channels
     }
 }
@@ -177,7 +177,7 @@ fn parse_playurl(s: &str) -> Result<PlayUrl, String> {
     if p.url.is_empty() {
         return Err("no `url`".to_string());
     }
-    if p.acodec.eq_ignore_ascii_case("opus")
+    if nj_platform::devcaps::audio_kind(&p.acodec) == nj_platform::devcaps::AudioKind::Opus
         && !(matches!(p.achannels, 1 | 2) || (p.allow_wide_opus && (3..=8).contains(&p.achannels))) {
         return Err("Opus needs explicit mono/stereo `achannels`".into());
     }

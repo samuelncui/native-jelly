@@ -2591,6 +2591,45 @@ pub(crate) fn every_failure_row() -> Vec<(FailureKind, FailureContext, Vec<Failu
 mod tests {
     use super::*;
 
+    /// The Info card's name for every codec in every spelling it accepts, with and without the
+    /// track's Atmos and DTS-HD facts. Written before the names moved into the audio format table
+    /// (`devcaps::AUDIO_FORMATS`), and unchanged by the move.
+    #[test]
+    fn the_info_card_names_every_codec_in_every_spelling() {
+        for (codec, atmos, dts_hd, name) in [
+            ("truehd", false, false, "Dolby TrueHD"), ("truehd", true, false, "Dolby TrueHD Atmos"),
+            ("TrueHD", true, true, "Dolby TrueHD Atmos"), ("truehd", false, true, "Dolby TrueHD"),
+            ("eac3", false, false, "E-AC-3"), ("eac3", true, false, "E-AC-3 Atmos"), ("EAC3", true, false, "E-AC-3 Atmos"),
+            ("ec-3", false, false, "E-AC-3"), ("ec-3", true, false, "E-AC-3 Atmos"),
+            ("ac3", false, false, "AC-3"), ("ac3", true, false, "AC-3"), ("AC3", false, true, "AC-3"),
+            ("dts", false, false, "DTS"), ("dts", false, true, "DTS-HD"), ("dts", true, true, "DTS-HD"),
+            ("dts", true, false, "DTS"), ("DTS", false, true, "DTS-HD"),
+            ("dca", false, false, "DTS"), ("dca", false, true, "DTS-HD"), ("DCA", false, true, "DTS-HD"),
+            ("alac", false, false, "ALAC"), ("ALAC", false, false, "ALAC"),
+            ("pcm_s16le", false, false, "PCM"), ("PCM_S24LE", false, false, "PCM"), ("pcm_s32le", false, false, "PCM"),
+            ("pcm_s16be", false, false, "PCM"), ("pcm_s24be", false, false, "PCM"), ("pcm_bluray", false, false, "PCM"),
+            ("pcm_dvd", false, false, "PCM"), ("pcm_u8", false, false, "PCM"), ("pcm_f32le", true, true, "PCM"),
+            ("flac", false, false, "FLAC"), ("flac", true, true, "FLAC"),
+            ("aac", false, false, "AAC"), ("aac", true, true, "AAC"),
+            ("opus", false, false, "Opus"), ("OPUS", false, false, "Opus"),
+            ("mp3", false, false, "MP3"), ("vorbis", false, false, "VORBIS"), ("mlp", false, false, "MLP"),
+            ("", false, false, ""),
+        ] {
+            assert_eq!(audio_codec_name(codec, atmos, dts_hd), name, "{codec:?} atmos={atmos} dts_hd={dts_hd}");
+        }
+    }
+
+    /// The read-out's word for each Load audio code, and for none.
+    #[test]
+    fn the_read_out_names_every_load_audio_code() {
+        for (code, name) in [
+            (1, "AC3"), (2, "AC3 PLUS"), (3, "AAC"), (4, "DTS"), (5, "PCM"), (6, "OPUS"),
+            (0, "NONE (needAudio:false)"), (7, "NONE (needAudio:false)"), (255, "NONE (needAudio:false)"),
+        ] {
+            assert_eq!(Diag { load_a: code, ..Default::default() }.load_a_str(), name, "code {code}");
+        }
+    }
+
     // The jail/rtkmem refusal (no Engine ever built, `state()` deriving `Error`, and the
     // refusal retiring on route exit) is exercised by
     // `native_failure_regressions::jail_refusal_enters_error_without_engine_and_retires_on_exit`

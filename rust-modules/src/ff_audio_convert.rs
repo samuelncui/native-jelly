@@ -61,7 +61,7 @@ pub(crate) static PCM_CHANNELS: std::sync::atomic::AtomicU32 = std::sync::atomic
 /// carries up to 24 bits.
 pub(crate) fn tv_pcm_bits(codec: &str) -> u32 {
     let codec = codec.to_ascii_lowercase();
-    if !codec.starts_with("pcm") || codec.contains("s24") || codec.contains("u24") {
+    if !nj_platform::devcaps::is_raw_pcm(&codec) || codec.contains("s24") || codec.contains("u24") {
         24
     } else if codec.contains("s32") || codec.contains("u32") || codec.contains("f32") || codec.contains("f64") || codec.contains("s64") {
         32

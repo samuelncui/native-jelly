@@ -1472,7 +1472,7 @@ fn encoder_start_secs(env: &ResolveEnv) -> i64 {
 /// pipeline as the AC-3 the television converts it to, so its line must not claim a declaration
 /// the Load payload never makes.
 fn atmos_plan_line(codec: &str) -> String {
-    if codec == "eac3" {
+    if nj_platform::devcaps::audio_kind(codec) == nj_platform::devcaps::AudioKind::Eac3 {
         "audio: dolby atmos — declaring contents.immersive=ATMOS".to_owned()
     } else {
         format!("audio: dolby atmos in {codec} — not declared (only E-AC-3 carries immersive)")

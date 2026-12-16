@@ -185,6 +185,9 @@ mod tests {
         assert_eq!(demuxer_for(&p("AC3 PLUS")), Some("eac3"));
         assert_eq!(demuxer_for(&p("AAC")), Some("aac"));
         assert_eq!(demuxer_for(&p("DTS")), Some("dts"));
+        for unplayable in ["OPUS", "PCM", "TRUEHD", ""] {
+            assert_eq!(demuxer_for(&p(unplayable)), None, "{unplayable:?} has no raw demuxer");
+        }
         assert_eq!(demuxer_for(r#"{"codec":{"video":"H264"}}"#), None, "a video-only Load plays nothing");
     }
 }

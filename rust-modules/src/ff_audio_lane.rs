@@ -62,7 +62,7 @@ impl AudioLane {
     /// is a refusal whose flags and log line are already published; the caller closes the input.
     pub(super) unsafe fn open(acp: Option<*mut AVCodecParameters>, route: &AudioRoute) -> Result<AudioLane, ()> {
         let AudioRoute { acodec, achannels, dts_iec_rate, audio_to_server, convert } = *route;
-        if nj_platform::devcaps::audio_codec_id(&acodec) == "opus" {
+        if nj_platform::devcaps::audio_kind(&acodec) == nj_platform::devcaps::AudioKind::Opus {
             let valid = if let Some(cp) = acp {
                 let name = std::ffi::CStr::from_ptr(avcodec_get_name((*cp).codec_id)).to_string_lossy();
                 let header = if !(*cp).extradata.is_null() && (19..=4096).contains(&(*cp).extradata_size) {

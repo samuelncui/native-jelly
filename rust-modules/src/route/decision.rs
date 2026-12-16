@@ -4707,7 +4707,7 @@ pub(crate) fn stream_arate(ps: &PlaybackSession) -> i64 {
 /// actual container before feed. It never changes shipping route capabilities.
 pub(crate) fn set_synthetic_audio_channels(ps: &mut PlaybackSession, channels: i64, rate: i64, profile: &str, allow_wide: bool) -> bool {
     ps.cur_audio = None;
-    if nj_platform::devcaps::audio_codec_id(&ps.stream_acodec) != "opus" {
+    if nj_platform::devcaps::audio_kind(&ps.stream_acodec) != nj_platform::devcaps::AudioKind::Opus {
         // A fixture that states its track's width, rate or profile carries them, as a server's
         // track does (the server's own probe of the same file): the routes read them, and the
         // profile says DTS-HD through the same `Stream::is_dts_hd` a server's track goes through.
@@ -4847,7 +4847,7 @@ pub(crate) fn stream_immersive(ps: &PlaybackSession) -> bool {
     let s = &*ps;
     // This pipeline's Atmos path is E-AC3 JOC.  AAC/AC3 are ordinary output even if a stale
     // source flag exists, so neither diagnostics nor Load may repeat that source-only claim.
-    s.stream_acodec.eq_ignore_ascii_case("eac3") && s.stream_immersive
+    nj_platform::devcaps::audio_kind(&s.stream_acodec) == nj_platform::devcaps::AudioKind::Eac3 && s.stream_immersive
 }
 /// Does the audio track being fed carry Dolby Atmos, whatever its codec? The track's own fact
 /// (its profile, [`crate::metadata::Stream::has_atmos`]), for the audio bypass, which reports a
