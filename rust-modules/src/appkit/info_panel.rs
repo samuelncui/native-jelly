@@ -752,11 +752,7 @@ fn button_rect(i: usize, measure: &dyn nj_machine::machine::Measure) -> Rect {
 /// A premium audio format worth badging on the meta line, named by the ONE codec map
 /// ([`metadata::friendly_codec`]); everyday codecs (AAC/MP3/…) get no badge.
 fn audio_badge(codec: &str) -> Option<String> {
-    matches!(
-        nj_platform::devcaps::audio_codec_id(codec).as_ref(),
-        "truehd" | "eac3" | "ac3" | "dts"
-    )
-    .then(|| metadata::friendly_codec(codec))
+    nj_platform::devcaps::is_premium_audio(codec).then(|| metadata::friendly_codec(codec))
 }
 
 /// the shared outlined chip in this panel's colours (TEXT_HEADING border/label over the card)

@@ -268,17 +268,10 @@ pub(crate) fn resume_ns(resume_ms: i64, dur_ms: i64) -> i64 {
 /// menu's section accessory and the Info card's track line both read it, so the same track
 /// can't be named two ways).
 pub(crate) fn friendly_codec(codec: &str) -> String {
-    match nj_platform::devcaps::audio_codec_id(codec).as_ref() {
-        "truehd" => "Dolby TrueHD".to_string(),
-        "eac3" => "Dolby Digital Plus".to_string(),
-        "ac3" => "Dolby Digital".to_string(),
-        "dts" => "DTS".to_string(),
-        "aac" => "AAC".to_string(),
-        "flac" => "FLAC".to_string(),
-        "opus" => "Opus".to_string(),
-        "mp3" => "MP3".to_string(),
-        other if other.is_empty() => String::new(),
-        other => other.to_uppercase(),
+    let id = nj_platform::devcaps::audio_codec_id(codec);
+    match nj_platform::devcaps::track_menu_name(&id) {
+        Some(name) => name.to_string(),
+        None => id.to_uppercase(),
     }
 }
 

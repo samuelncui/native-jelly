@@ -359,17 +359,9 @@ pub(crate) struct AudioFormat {
 /// A codec as the Info card's audio lines name it, in the words Settings uses: "AC-3",
 /// "E-AC-3", "Dolby TrueHD Atmos", "DTS-HD", "PCM". `atmos` and `dts_hd` are the track's own.
 pub(crate) fn audio_codec_name(codec: &str, atmos: bool, dts_hd: bool) -> String {
-    let id = nj_platform::devcaps::audio_codec_id(codec);
-    let name = match id.as_ref() {
-        "ac3" => "AC-3".to_owned(),
-        "eac3" => "E-AC-3".to_owned(),
-        "truehd" => "Dolby TrueHD".to_owned(),
-        "dts" if dts_hd => "DTS-HD".to_owned(),
-        "alac" => "ALAC".to_owned(),
-        pcm if pcm.starts_with("pcm") => "PCM".to_owned(),
-        _ => crate::metadata::friendly_codec(codec),
-    };
-    if atmos && matches!(id.as_ref(), "truehd" | "eac3") { format!("{name} Atmos") } else { name }
+    use nj_platform::devcaps::{audio_format_named, info_card_name};
+    let name = info_card_name(codec, dts_hd).map_or_else(|| crate::metadata::friendly_codec(codec), str::to_owned);
+    if atmos && audio_format_named(codec, dts_hd).is_some_and(|f| f.atmos.is_some()) { format!("{name} Atmos") } else { name }
 }
 
 static AUDIO_FORMAT: std::sync::Mutex<Option<AudioFormat>> = std::sync::Mutex::new(None);
