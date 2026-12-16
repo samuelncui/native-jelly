@@ -3575,7 +3575,7 @@
         "load_count_exact": 1,
         "family_hold_kbps": 6000
       },
-      "_ladder_note": "The server encodes a low rung's audio to AC-3 and copies a high rung's E-AC-3. The ladder `ac3_eac3` serves AC-3 up to rung 2000 and E-AC-3 above it, and its masters name the family in CODECS. The pin proposes 6000 (E-AC-3) from the bootstrap rung (720, AC-3); a pin is no emergency, so the candidate is discarded at its master (`abr: Up candidate 6000kbps declares h264+eac3, the playback h264+ac3; no emergency`), no segment of rung 6000 is requested, and the playback stays on its one AC-3 Load. Once the rung's family is learnt the pin stays put rather than proposing it again."
+      "_ladder_note": "The server encodes a low rung's audio to AC-3 and copies a high rung's E-AC-3. The ladder `ac3_eac3` serves AC-3 up to rung 2000 and E-AC-3 above it, and its masters name the family in CODECS. The pin proposes 6000 (E-AC-3) from the bootstrap rung (720, AC-3); a pin is no emergency, so the candidate is discarded at its master (`abr: Up candidate 6000kbps declares avc1.640028,ec-3, the playback h264+ac3; no emergency`), no segment of rung 6000 is requested, and the playback stays on its one AC-3 Load. Once the rung's family is learnt the pin stays put rather than proposing it again."
     },
     {
       "name": "pipe_hls_family_emergency_cross",
@@ -3627,7 +3627,8 @@
         "require_video_bound": true,
         "no_playing_error": true,
         "format_reload_audio": "AC3",
-        "load_count_exact": 2
+        "load_count_exact": 2,
+        "abr_shape": {"settle_max_kbps": 2000}
       },
       "_ladder_note": "Starts on rung 6000 of the `ac3_eac3` ladder (E-AC-3; every rung above 2000 is). The link then collapses to 500 kbit/s, below every E-AC-3 rung, so the reserve runs out: only an emergency (a fetch abandoned at the reserve boundary, or the terminal floor) may cross families, and it lands on the AC-3 floor (rung 320, `pipe_abr_ac3_240p`), reloading once (`hls: stream format changed; reloading at`, then `load: … a=\"AC3\"`). After the link recovers, the AC-3 rungs (720, 2000) may be committed without a reload, while every E-AC-3 rung is discarded at its master: exactly two Loads, the first AC3 PLUS."
     },

@@ -6317,7 +6317,7 @@ class HlsAudioLadders(unittest.TestCase):
                 srv.server_close()
 
     def test_family_hold_is_graded_on_the_master_and_the_server_log(self):
-        hold = ("abr: Up candidate 6000kbps declares h264+eac3, the playback h264+ac3; no emergency, "
+        hold = ("abr: Up candidate 6000kbps declares avc1.640028,ec-3, the playback h264+ac3; no emergency, "
                 "staying on current rung")
         ok, why = run.a_family_hold(["load: …", hold], 6000, {"720": 12})
         self.assertTrue(ok, why)
