@@ -145,7 +145,7 @@ impl LiveRun {
             ..Default::default()
         });
         let thread = std::thread::spawn(move || {
-            demux(origin, "/LiveTv/LiveStreamFiles/0123/stream.ts".into(), "aac".into(), 0, None, None, vp, ap, hp)
+            demux(origin, "/LiveTv/LiveStreamFiles/0123/stream.ts".into(), "aac".into(), 0, None, None, None, vp, ap, hp)
         });
         LiveRun { video, audio, hs, thread: Some(thread) }
     }

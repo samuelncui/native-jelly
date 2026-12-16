@@ -1468,11 +1468,12 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
                                     &action,
                                     crate::route::RouteApplyResult::Cancelled,
                                 );
-                                super::log("hls: discarded stream-format reload whose ticket changed before claim");
+                                super::log("route: discarded stream-format reload whose ticket changed before claim");
                                 return;
                             }
-                            // The worker stopped feeding at a segment the Load does not describe; a
-                            // fresh Load is declared from the stream the reload opens.
+                            // The worker stopped feeding at a segment (HLS) or a packet (progressive)
+                            // the Load does not describe; a fresh Load is declared from the stream
+                            // the reload opens.
                             if crate::route::reload_for_stream_format(ps, secs).is_some() {
                                 crate::route::finish_route_action(
                                     ps,
@@ -1480,7 +1481,7 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
                                     crate::route::RouteApplyResult::Prepared,
                                 );
                                 crate::route::commit_user_seek();
-                                super::log(&format!("hls: stream format changed; reloading at {secs}s"));
+                                super::log(&format!("route: stream format changed; reloading at {secs}s"));
                                 settle_reload(
                                     super::engine::reload_transcode(ps, pa, position_ns),
                                     "stream-format reload",
@@ -1492,7 +1493,7 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
                                 &action,
                                 crate::route::RouteApplyResult::Rejected,
                             );
-                            super::log("hls: the stream-format reload could not rebuild the route");
+                            super::log("route: the stream-format reload could not rebuild the route");
                             SHARED.demux_io_failed.store(true, Relaxed);
                         }
                     }
@@ -2029,7 +2030,10 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
     if eng.eos_pushed && !SHARED.ended.load(Relaxed) {
         let dur = SHARED.duration_ns.load(Relaxed);
         let pos = SHARED.playpos_ns.load(Relaxed);
-        if stream_ended(pos, dur, SHARED.pipeline_eos.load(Relaxed)) {
+        // A progressive stream that stopped at audio the Load does not describe ends its lanes so
+        // the pipeline plays the loaded format out; that end of stream is followed by a fresh Load
+        // (`ff::progressive_format_change_exit`), not by the end of the programme.
+        if stream_ended(pos, dur, SHARED.pipeline_eos.load(Relaxed)) && !SHARED.format_reload_pending.load(Relaxed) {
             SHARED.ended.store(true, Relaxed);
             super::log(&format!(
                 "EOS reached: playpos={}s/{}s → ended",

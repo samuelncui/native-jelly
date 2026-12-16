@@ -6293,7 +6293,7 @@ class HlsAudioLadders(unittest.TestCase):
     def test_the_format_reload_is_graded_on_the_load_after_it(self):
         ac3 = 'load: v=H264 a="AC3" fps=24.000 dv=present:0 P0/0 el:0 atmos:0 max=1920x1080@24'
         eac3 = ac3.replace('a="AC3"', 'a="AC3 PLUS"')
-        reload = "hls: stream format changed; reloading at 14s"
+        reload = "route: stream format changed; reloading at 14s"
         ok, why = run.a_format_reload([ac3, "abr: committed Up to 6000kbps", reload, eac3], "AC3 PLUS")
         self.assertTrue(ok, why)
         ok, why = run.a_format_reload([ac3, reload, ac3], "AC3 PLUS")
@@ -6333,7 +6333,7 @@ class HlsAudioLadders(unittest.TestCase):
         ok, why = run.a_family_hold(["load: …"], 6000, {})
         self.assertFalse(ok, why)
         self.assertIn("did not decide it", why)
-        ok, why = run.a_family_hold([hold, "hls: stream format changed; reloading at 14s"], 6000, {})
+        ok, why = run.a_family_hold([hold, "route: stream format changed; reloading at 14s"], 6000, {})
         self.assertFalse(ok, why)
         self.assertIn("reloaded", why)
         ok, why = run.a_family_hold([hold], 6000, {"6000": 1})

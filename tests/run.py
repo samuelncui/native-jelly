@@ -1719,13 +1719,14 @@ def a_stream_path(lines, fixture, hls_entry=False):
 
 
 def a_format_reload(lines, want_audio):
-    """An HLS rung whose stream is not the loaded one (the server encodes AC-3 on one rung and
-    copies E-AC-3 on the next) is never fed under the old Load: the worker asks for a fresh one and
-    the main thread reloads at the playhead (`AutomaticRouteIntent::StreamFormatChanged`). Graded
-    on that reload's own line and on the Load after it declaring `want_audio`."""
-    hit = find(lines, "hls: stream format changed; reloading at")
+    """A stream that stops being the loaded one is never fed under the old Load: an HLS rung whose
+    audio the server encodes where the previous one was copied, or a live channel whose audio
+    switches format mid-stream. The worker asks for a fresh Load and the main thread reloads
+    (`AutomaticRouteIntent::StreamFormatChanged`). Graded on that reload's own line and on the
+    Load after it declaring `want_audio`."""
+    hit = find(lines, "route: stream format changed; reloading at")
     if hit is None:
-        return False, "no `hls: stream format changed; reloading at` line — no format reload ran"
+        return False, "no `route: stream format changed; reloading at` line — no format reload ran"
     after = lines[lines.index(hit) + 1:]
     load = next((m for ln in after for m in [RE_LOAD.search(ln)] if m), None)
     if load is None:
@@ -1745,7 +1746,7 @@ def a_family_hold(lines, kbps, segments):
         return False, f"no `candidate {kbps}kbps declares …` line — the master did not decide it"
     if "no emergency" not in hit:
         return False, f"the candidate was not discarded :: {hit.strip()}"
-    reload = find(lines, "hls: stream format changed")
+    reload = find(lines, "stream format changed")
     if reload is not None:
         return False, f"the playback reloaded :: {reload.strip()}"
     fed = segments.get(str(kbps), 0)

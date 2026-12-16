@@ -579,6 +579,14 @@ pub(crate) struct Shared {
     // The synchronized route controller owns whether a reload is pending; keeping a second atomic
     // mailbox here used to let reset_session erase the request halfway through that reload.
     pub desired_audio_idx: AtomicI32,
+    /// The language a picked audio track (`desired_audio_idx` >= 0) is carried by once the stream
+    /// it named has gone: a live channel whose audio moved to a new PID, or changed format and was
+    /// reopened, numbers its streams afresh, so the ordinal no longer names the pick. Written by
+    /// the demux thread when it moves the pick off its stream (`Some("")` for a track with no
+    /// language, which carries as the default track), cleared with every new pick and every new
+    /// item (`player::set_audio_track` and its siblings); read by the next open, which selects by
+    /// it and else takes the default track. Like `desired_audio_idx`, it persists across reloads.
+    pub audio_pick_lang: Mutex<Option<String>>,
     // the derived UI state (a `PlaybackState`), published by the pump once a frame and read by
     // the HUD. Written only on the main thread; atomic because it is read from the draw path.
     pub pb_state: AtomicU8,
@@ -748,6 +756,11 @@ pub(crate) struct Shared {
     /// past its last video frame stopped its clock at 5894 s of 5897 s, refused the audio after
     /// the EOS, and sat on the last frame for good. Cleared with the session and by a seek.
     pub pipeline_eos: AtomicBool,
+    /// The progressive demuxer stopped at audio the Load does not describe and ended its lanes so
+    /// the pipeline plays out the loaded format (`ff::progressive_format_change_exit`): the end of
+    /// stream that follows is that play-out, not the end of the programme, so the pump does not
+    /// mark the stream `ended`. Cleared with the session.
+    pub format_reload_pending: AtomicBool,
 
     // close-to-interrupt handle: raw ptr to the Engine-owned HttpStream box, so
     // the pump/teardown can close(fd) to unblock a blocked recv. The box outlives
@@ -977,6 +990,7 @@ impl Shared {
             seeking: AtomicBool::new(false),
             seek_display_ns: AtomicI64::new(-1),
             desired_audio_idx: AtomicI32::new(-1),
+            audio_pick_lang: Mutex::new(None),
             pb_state: AtomicU8::new(PlaybackState::Idle as u8),
             demux_failed: AtomicBool::new(false),
             load_handoff: super::load_facts::LoadHandoff::new(),
@@ -1018,6 +1032,7 @@ impl Shared {
             hls_candidate_generation: AtomicU64::new(0),
             ended: AtomicBool::new(false),
             pipeline_eos: AtomicBool::new(false),
+            format_reload_pending: AtomicBool::new(false),
             hs_ptr: AtomicPtr::new(std::ptr::null_mut()),
         }
     }
@@ -1722,6 +1737,7 @@ impl Shared {
         self.reset_hls_clock();
         self.ended.store(false, Ordering::Relaxed);
         self.pipeline_eos.store(false, Ordering::Relaxed);
+        self.format_reload_pending.store(false, Ordering::Relaxed);
         self.hs_ptr.store(std::ptr::null_mut(), Ordering::Release);
     }
 
