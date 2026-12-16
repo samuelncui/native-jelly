@@ -64,7 +64,7 @@ pub struct Link {
 }
 
 impl Link {
-    /// The rate bits the receiver declares for `format` (a name the set uses, see [`sad_names`])
+    /// The rate bits the receiver declares for `format` (a name the set uses: `DD`, `DD+`, `DTS`, `DTSHD_MA`, `MAT2PCM`, `PCM`, ...)
     /// with at least `channels` channels: the union over its entries. 0 when it declares none.
     pub fn rates(&self, format: &str, channels: u32) -> u8 {
         self.sads.iter().filter(|s| s.format == format && u32::from(s.channels) >= channels).fold(0, |bits, s| bits | s.rates)
@@ -79,21 +79,6 @@ impl Link {
     pub fn declares(&self, names: &[&str], channels: u32, rate: u32) -> bool {
         let Some(bit) = SAD_RATES.iter().position(|r| *r == rate) else { return false };
         names.iter().any(|n| self.rates(n, channels) & (1 << bit) != 0)
-    }
-}
-
-/// The set's descriptor names for a stream codec (the one place that maps them); a codec with no
-/// entry here counts as one the receiver does not take.
-pub fn sad_names(codec: &str) -> &'static [&'static str] {
-    match codec {
-        "truehd" => &["MAT2PCM", "TrueHD"],
-        "dtshd_ma" => &["DTSHD_MA"],
-        "dtsx" => &["DTSX_P1"],
-        "dts" => &["DTS"],
-        "eac3" => &["DD+"],
-        "ac3" => &["DD"],
-        "pcm" => &["PCM"],
-        _ => &[],
     }
 }
 

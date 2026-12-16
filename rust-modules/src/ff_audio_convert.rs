@@ -1,6 +1,6 @@
 //! Audio the television cannot decode — TrueHD, FLAC, ALAC, Vorbis, LPCM — decoded here with the
 //! bundled libavcodec and re-encoded to AC-3, which every webOS decoder plays. A track in one of
-//! those formats (`devcaps::CONVERTED_AUDIO_CODECS`) then direct-plays: the server sends the file's
+//! those formats (`devcaps::converted_audio_codecs`) then direct-plays: the server sends the file's
 //! own bytes and converts nothing. The idea is SchulzCode/WebOS-Jellyfin-Native's (0BSD).
 //!
 //! **Output.** Mono, stereo or 5.1 AC-3 at the source's own rate when AC-3 takes it (48, 44.1 and
@@ -607,7 +607,7 @@ pub(super) fn wants_conversion(declared: &str, plan: &ConvertPlan) -> bool {
         return true;
     }
     let id = nj_platform::devcaps::audio_codec_id(declared);
-    nj_platform::devcaps::CONVERTED_AUDIO_CODECS.split(',').any(|c| c == id)
+    nj_platform::devcaps::is_converted_audio(&id)
 }
 
 #[inline]

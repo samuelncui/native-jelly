@@ -446,7 +446,7 @@ fn parse_passthrough(value: &str) -> Vec<(crate::catalog::session::AudioRow, cra
     use crate::catalog::session::{AudioRoute as R, AudioRow as W};
     value.split(',').filter_map(|pair| {
         let (row, route) = pair.trim().split_once('=')?;
-        let row = match row.trim() { "truehd" => W::Truehd, "dts" => W::Dts, "dtshd" => W::Dtshd, "lpcm" => W::Lpcm, _ => return None };
+        let row = W::ALL.into_iter().find(|&w| crate::catalog::session::row_name(w) == row.trim())?;
         serde_json::from_value::<R>(serde_json::Value::String(route.trim().to_owned())).ok().map(|route| (row, route))
     }).collect()
 }

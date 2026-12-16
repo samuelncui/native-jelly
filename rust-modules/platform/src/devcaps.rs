@@ -48,27 +48,6 @@ pub mod volume;
 pub mod sound_output;
 pub mod readiness;
 
-/// The AUDIO codec set the buffer-feed PIPELINE decodes. This is the software half of a
-/// two-sided test — what our demuxer/payload path can feed, before asking whether this
-/// particular SoC can decode it. The live set is [`Caps::audio`] (this list ∩ the device's own
-/// codec table), and the ONE-definition rule lives with it: the Normal routing uses
-/// `plex::is_dp_audio_track` for membership and channel bounds, shared with the device profile.
-/// Forced mode instead uses the implemented software feed formats and its separate profile,
-/// without conservative device bounds.
-///
-/// Defined here, not in `plex`, because this module is the one that intersects it with the
-/// device's own table and `plex` sits above the platform layer; `plex` re-exports it
-/// (`plex::DP_AUDIO_CODECS`) for the profile string and route's plan.
-pub const DP_AUDIO_CODECS: &str = "aac,ac3,eac3,dts";
-
-/// The AUDIO codecs the app decodes itself and feeds the pipeline as AC-3 (`ff_audio_convert.rs`):
-/// lossless and raw formats no webOS decoder takes. A track in one of these direct-plays instead
-/// of making the server convert its audio, when the bundled converter loaded
-/// ([`Caps::audio_converter`]) and the set decodes AC-3. Names are FFmpeg's, which Jellyfin's
-/// `MediaStream.Codec` repeats. Opus is not here: it has its own staged native feed.
-pub const CONVERTED_AUDIO_CODECS: &str =
-    "truehd,mlp,flac,alac,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_bluray,pcm_dvd";
-
 /// The widest source the converter takes: 7.1, folded into AC-3's 5.1.
 pub const CONVERTED_AUDIO_MAX_CHANNELS: u32 = 8;
 
@@ -245,7 +224,7 @@ pub struct AudioFormat {
     /// that holds an opened stream's `AVCodecParameters::profile` ([`audio_format_by_id`]).
     pub profile_ids: &'static [i32],
     pub row: Option<AudioRow>,
-    /// Decoded by the app's converter ([`CONVERTED_AUDIO_CODECS`]) rather than taken as it is.
+    /// Decoded by the app's converter ([`converted_audio_codecs`]) rather than taken as it is.
     pub converted: bool,
     /// Its place at the head of a conversion's audio list (`Capabilities::conversion_audio_codecs`),
     /// preferred first. A format with `None` is on that list only if it is DTS, TrueHD or FLAC,
@@ -297,6 +276,30 @@ pub struct AudioFormat {
     /// A premium format, worth a badge on the Info card's meta line ([`is_premium_audio`]),
     /// named there as the track menu names it.
     pub badge: bool,
+    /// The pipeline takes the format's codecs as they are ([`dp_audio_codecs`]): what the demuxer
+    /// feeds it and the Load declares ([`Self::load`]). Opus is fed apart, on its own staged path.
+    pub direct_play: bool,
+    /// Every webOS set decodes the format ([`baseline_audio_codecs`]): the codecs a table read that
+    /// names none of them is taken to say nothing about, and a refusal of one is no audio evidence.
+    pub baseline: bool,
+    /// The decoders whose GStreamer rank says whether the set decodes the format
+    /// ([`apply_audio_restrictions_with`]); `None` for one the ranks do not speak for.
+    pub decoders: Option<Decoders>,
+    /// The sample rates (Hz) the format goes out at as it is, where the pipeline takes only these
+    /// ([`audio_rates`]); empty where any rate does.
+    pub rates: &'static [u32],
+}
+
+/// The GStreamer decoders of one [`AudioFormat`], by element name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decoders {
+    /// The hardware ones: the LG `*_audiodec` of webOS 4-6 and the OpenMAX `omx*dec` of webOS 11.
+    pub hardware: &'static [&'static str],
+    /// The software ones.
+    pub software: &'static [&'static str],
+    /// Every webOS set decodes the format in hardware, so a set is read as refusing it only when a
+    /// hardware decoder is named and ranked off (and no software one ranked on).
+    pub hardware_family: bool,
 }
 
 impl AudioFormat {
@@ -318,6 +321,10 @@ impl AudioFormat {
         track_menu: None,
         info_card: None,
         badge: false,
+        direct_play: false,
+        baseline: false,
+        decoders: None,
+        rates: &[],
     };
 }
 
@@ -342,6 +349,9 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         transcode_rank: Some(2),
         adts: true,
         load: Some(("AAC", 3)),
+        direct_play: true,
+        baseline: true,
+        decoders: Some(Decoders { hardware: &["aac_audiodec", "omxaacdec"], software: &["avdec_aac", "faad"], hardware_family: true }),
         // AAC-LC, HE-AAC and HE-AAC v2, the object types an HLS master names AAC by.
         rfc6381: &[("mp4a.40.2", "aac"), ("mp4a.40.5", "aac"), ("mp4a.40.29", "aac")],
         ..AudioFormat::BASE
@@ -355,6 +365,11 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         track_menu: Some("Dolby Digital"),
         info_card: Some("AC-3"),
         badge: true,
+        direct_play: true,
+        baseline: true,
+        decoders: Some(Decoders { hardware: &["ac3_audiodec", "omxac3dec"], software: &["avdec_ac3"], hardware_family: true }),
+        // The rates the AC-3 encoder takes.
+        rates: &[32_000, 44_100, 48_000],
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -369,6 +384,9 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         track_menu: Some("Dolby Digital Plus"),
         info_card: Some("E-AC-3"),
         badge: true,
+        direct_play: true,
+        baseline: true,
+        decoders: Some(Decoders { hardware: &["ac3_audiodec", "omxac3dec"], software: &["avdec_eac3"], hardware_family: true }),
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -378,6 +396,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         kind: AudioKind::Opus,
         load: Some(("OPUS", 6)),
         track_menu: Some("Opus"),
+        decoders: Some(Decoders { hardware: &["opus_audiodec"], software: &["opusdec", "avdec_opus"], hardware_family: false }),
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -391,6 +410,12 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         load: Some(("DTS", 4)),
         track_menu: Some("DTS"),
         badge: true,
+        direct_play: true,
+        // `avdec_dca` is libav's DTS decoder, FFmpeg's `dca`.
+        decoders: Some(Decoders { hardware: &["dts_audiodec", "omxdtsdec"], software: &["avdec_dca"], hardware_family: false }),
+        // The rates a DTS core goes out at over the Passthrough route: the IEC 61937 bursts ride
+        // LG's stereo PCM input at the core's own rate, and libpf declares only these of them.
+        rates: &[32_000, 44_100, 48_000],
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -405,6 +430,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         track_menu: Some("DTS"),
         info_card: Some("DTS-HD"),
         badge: true,
+        direct_play: true,
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -435,7 +461,13 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         rfc6381: &[("alac", "alac")],
         ..AudioFormat::BASE
     },
-    AudioFormat { name: "Vorbis", codecs: &["vorbis"], converted: true, ..AudioFormat::BASE },
+    AudioFormat {
+        name: "Vorbis",
+        codecs: &["vorbis"],
+        converted: true,
+        decoders: Some(Decoders { hardware: &["vorbis_audiodec"], software: &["vorbisdec", "ivorbisdec"], hardware_family: false }),
+        ..AudioFormat::BASE
+    },
     AudioFormat {
         name: "PCM",
         codecs: &["pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_bluray", "pcm_dvd"],
@@ -464,6 +496,72 @@ pub fn is_raw_pcm(codec: &str) -> bool {
 /// [`AudioKind::Other`] for a codec the app does not take.
 pub fn audio_kind(codec: &str) -> AudioKind {
     audio_format(codec, "").map_or(AudioKind::Other, |f| f.kind)
+}
+
+/// The distinct codecs of the formats `keep` selects, in the table's order.
+fn codecs_of(keep: impl Fn(&AudioFormat) -> bool) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for &codec in AUDIO_FORMATS.iter().filter(|f| keep(f)).flat_map(|f| f.codecs) {
+        if !out.contains(&codec) {
+            out.push(codec);
+        }
+    }
+    out
+}
+
+/// The AUDIO codecs the buffer-feed PIPELINE takes as they are: the software half of a two-sided
+/// test, what our demuxer and payload path can feed before asking whether this SoC can decode it.
+/// The live set is [`Caps::audio`] (this list ∩ the device's own codec table), and the
+/// ONE-definition rule lives with it: the Normal routing uses `catalog::is_dp_audio_track` for
+/// membership and channel bounds, shared with the device profile. Forced mode instead uses the
+/// implemented software feed formats and its separate profile, without conservative device
+/// bounds. In the table's order, which is the profile string's.
+pub fn dp_audio_codecs() -> Vec<&'static str> {
+    codecs_of(|f| f.direct_play)
+}
+
+/// Does the pipeline take a track of the canonical codec `id` as it is ([`dp_audio_codecs`])?
+pub fn is_dp_audio(id: &str) -> bool {
+    AUDIO_FORMATS.iter().any(|f| f.direct_play && f.codecs.contains(&id))
+}
+
+/// The AUDIO codecs the app decodes itself and feeds the pipeline as AC-3 (`ff_audio_convert.rs`):
+/// lossless and raw formats no webOS decoder takes. A track in one of these direct-plays instead
+/// of making the server convert its audio, when the bundled converter loaded
+/// ([`Caps::audio_converter`]) and the set decodes AC-3. Names are FFmpeg's, which Jellyfin's
+/// `MediaStream.Codec` repeats. Opus is not here: it has its own staged native feed.
+pub fn converted_audio_codecs() -> Vec<&'static str> {
+    codecs_of(|f| f.converted)
+}
+
+/// Does the app's converter take a track of the canonical codec `id` ([`converted_audio_codecs`])?
+pub fn is_converted_audio(id: &str) -> bool {
+    AUDIO_FORMATS.iter().any(|f| f.converted && f.codecs.contains(&id))
+}
+
+/// The AUDIO codecs every webOS set decodes ([`AudioFormat::baseline`]): what [`Caps::assumed`]
+/// claims, and the ones a refusal tells nothing about.
+pub fn baseline_audio_codecs() -> Vec<&'static str> {
+    codecs_of(|f| f.baseline)
+}
+
+/// Does every webOS set decode the canonical codec `id` ([`baseline_audio_codecs`])?
+pub fn is_baseline_audio(id: &str) -> bool {
+    AUDIO_FORMATS.iter().any(|f| f.baseline && f.codecs.contains(&id))
+}
+
+/// The rates (Hz) a `codec` track (any spelling) goes out at as it is ([`AudioFormat::rates`]);
+/// empty where any rate does.
+pub fn audio_rates(codec: &str) -> &'static [u32] {
+    audio_format(codec, "").map_or(&[], |f| f.rates)
+}
+
+/// Does a track's profile text (Jellyfin's `Profile`, `"Dolby Digital Plus + Dolby Atmos"`) say
+/// Dolby Atmos? A substring test rather than an equality: the field is a human-readable
+/// composition and the codec half of it varies. Which formats can carry Atmos at all is
+/// [`AudioFormat::atmos`].
+pub fn profile_names_atmos(profile: &str) -> bool {
+    profile.to_ascii_lowercase().contains("atmos")
 }
 
 /// The name the track menu and the track lists give a `codec` (any spelling) track: its format's
@@ -892,8 +990,8 @@ pub struct Caps {
     /// The AV1 row's (max width, max height, ceil max frame rate), MIN-merged across duplicate
     /// rows; 0 = not stated. Read only when `av1`.
     pub av1_row: (u32, u32, u32),
-    /// The direct-playable AUDIO subset: [`DP_AUDIO_CODECS`] (what the pipeline decodes)
-    /// intersected with the table's audio rows, in `DP_AUDIO_CODECS`'s own URL form/order.
+    /// The direct-playable AUDIO subset: [`dp_audio_codecs`] (what the pipeline decodes)
+    /// intersected with the table's audio rows, in `dp_audio_codecs`'s own URL form/order.
     /// Normal routing reads this and the channel ceilings through `plex::is_dp_audio_track`,
     /// as does its PMS profile. Forced mode starts from the pipeline's feed set with no channel
     /// ceiling and admits DTS only with a DTS row in `audio_channels` (`Caps::forced_feeds_audio`).
@@ -906,7 +1004,7 @@ pub struct Caps {
     pub opus_max_channels: u32,
     /// Hard exclusions from firmware evidence; apply to Forced mode as well.
     pub native_audio_limits: std::collections::BTreeMap<String, u32>,
-    /// The bundled converter can turn [`CONVERTED_AUDIO_CODECS`] into AC-3 on this run
+    /// The bundled converter can turn [`converted_audio_codecs`] into AC-3 on this run
     /// ([`set_audio_converter`]). False in `assumed()` and in the table read; [`effective_caps`]
     /// sets it for a play attempt.
     pub audio_converter: bool,
@@ -944,7 +1042,7 @@ impl Caps {
             vp9_bit_depth: 8,
             av1: false,
             av1_row: (0, 0, 0),
-            audio: "aac,ac3,eac3".to_string(),
+            audio: baseline_audio_codecs().join(","),
             audio_channels: Default::default(),
             opus_max_channels: 0,
             native_audio_limits: Default::default(),
@@ -967,7 +1065,7 @@ impl Caps {
         let id = audio_codec_id(codec);
         self.audio_converter
             && self.audio_has("ac3")
-            && CONVERTED_AUDIO_CODECS.split(',').any(|c| c == id)
+            && is_converted_audio(&id)
             && self.native_audio_limits.get(id.as_ref()) != Some(&0)
     }
 
@@ -996,7 +1094,7 @@ impl Caps {
         }
     }
 
-    /// Force Direct Play's audio gate: the pipeline's feed formats ([`DP_AUDIO_CODECS`]), with
+    /// Force Direct Play's audio gate: the pipeline's feed formats ([`dp_audio_codecs`]), with
     /// no channel ceiling. DTS additionally needs the evidence Auto asks for
     /// ([`Caps::forced_admits_dts`]). The planner and the forced profile both read this.
     pub fn forced_feeds_audio(&self, codec: &str) -> bool {
@@ -1010,7 +1108,7 @@ impl Caps {
         if id == "dts" {
             return self.forced_admits_dts();
         }
-        DP_AUDIO_CODECS.split(',').any(|c| c == id)
+        is_dp_audio(&id)
     }
 
     /// Hard channel exclusions are never bypassed by Force. A constrained
@@ -1250,8 +1348,8 @@ fn parse(s: &str) -> Option<Caps> {
         // whole rather than publish half a table's numbers as the device's.
         return None;
     }
-    // DP_AUDIO_CODECS ∩ the table, keeping DP_AUDIO_CODECS's order so the profile string stays
-    // stable across firmwares that merely reorder their rows.
+    // The pipeline's codecs ∩ the table, keeping [`dp_audio_codecs`]'s order so the profile string
+    // stays stable across firmwares that merely reorder their rows.
     let mut audio_channels = std::collections::BTreeMap::new();
     for row in &t.audio_codecs {
         if row.channels > 0 {
@@ -1261,8 +1359,8 @@ fn parse(s: &str) -> Option<Caps> {
         }
     }
     let table_audio: Vec<String> = t.audio_codecs.iter().map(|r| canon(&r.name)).collect();
-    let audio: Vec<&str> = DP_AUDIO_CODECS
-        .split(',')
+    let audio: Vec<&str> = dp_audio_codecs()
+        .into_iter()
         .filter(|c| table_audio.iter().any(|t| t == c))
         .filter(|c| *c != "dts" || audio_channels.contains_key("dts"))
         .collect();
@@ -1349,19 +1447,14 @@ pub fn apply_audio_restrictions_with(caps: &mut Caps, codename: &str, conf: &str
     }
     let ranks = parse_gst_ranks(conf);
     let restored_dts = trust_dts_restore && dts_restore_active(conf);
-    // Per codec: its HARDWARE decoders (the LG `*_audiodec` of webOS 4-6, the OpenMAX `omx*dec` of
-    // webOS 11), its SOFTWARE ones, and whether every webOS set decodes it in hardware.
-    for (codec, hardware, software, hardware_family) in [
-        ("aac", &["aac_audiodec", "omxaacdec"][..], &["avdec_aac", "faad"][..], true),
-        ("ac3", &["ac3_audiodec", "omxac3dec"][..], &["avdec_ac3"][..], true),
-        ("eac3", &["ac3_audiodec", "omxac3dec"][..], &["avdec_eac3"][..], true),
-        ("dts", &["dts_audiodec", "omxdtsdec"][..], &["avdec_dca"][..], false),
-        ("opus", &["opus_audiodec"][..], &["opusdec", "avdec_opus"][..], false),
-        ("vorbis", &["vorbis_audiodec"][..], &["vorbisdec", "ivorbisdec"][..], false),
-    ] {
+    // Per format with ranked decoders: its HARDWARE ones, its SOFTWARE ones, and whether every
+    // webOS set decodes it in hardware.
+    for format in AUDIO_FORMATS.iter().filter(|f| f.decoders.is_some()) {
+        let Some(Decoders { hardware, software, hardware_family }) = format.decoders else { continue };
+        let codec = format.codecs[0];
         // #50: when dts_restore_plus supplies the DTS decoder and the dev trigger trusts it, do not
         // withdraw DTS on the LG ranks alone.
-        if codec == "dts" && restored_dts {
+        if format.kind == AudioKind::Dts && restored_dts {
             continue;
         }
         let ranked = |names: &[&str]| names.iter().filter_map(|e| ranks.get(*e).copied()).collect::<Vec<i64>>();
@@ -1825,13 +1918,73 @@ mod tests {
         }
     }
 
-    /// The converted formats are exactly the converter's codecs, every row has a format, and each
-    /// of FFmpeg's DTS profile names belongs to one of the two DTS formats.
+    /// The lists the table derives are the literals they replaced: the pipeline's codecs, the
+    /// converter's (in the order the device profile writes them), and the ones every set decodes.
+    #[test]
+    fn the_derived_codec_lists_are_the_old_literals() {
+        assert_eq!(dp_audio_codecs().join(","), "aac,ac3,eac3,dts");
+        assert_eq!(
+            converted_audio_codecs().join(","),
+            "truehd,mlp,flac,alac,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_bluray,pcm_dvd"
+        );
+        assert_eq!(baseline_audio_codecs().join(","), "aac,ac3,eac3");
+        assert_eq!(Caps::assumed().audio, "aac,ac3,eac3");
+        for id in ["aac", "ac3", "eac3", "dts"] {
+            assert!(is_dp_audio(id), "{id}");
+        }
+        for id in ["opus", "truehd", "flac", "dca", "DTS", ""] {
+            assert!(!is_dp_audio(id), "{id:?}: membership takes the canonical id");
+        }
+        for id in ["truehd", "mlp", "flac", "alac", "vorbis", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_bluray", "pcm_dvd"] {
+            assert!(is_converted_audio(id), "{id}");
+        }
+        for id in ["aac", "ac3", "eac3", "dts", "opus", "pcm_u8", "mp3", ""] {
+            assert!(!is_converted_audio(id), "{id:?}");
+        }
+        for id in ["aac", "ac3", "eac3"] {
+            assert!(is_baseline_audio(id), "{id}");
+        }
+        for id in ["dts", "opus", "truehd", "flac", "vorbis", "mp3", ""] {
+            assert!(!is_baseline_audio(id), "{id:?}");
+        }
+    }
+
+    /// The rates the AC-3 encoder takes and a DTS core goes out at, from the table; none for a format
+    /// any rate fits. Profile text says Atmos in any case, and only there.
+    #[test]
+    fn rates_and_atmos_text_come_from_the_table() {
+        assert_eq!(audio_rates("ac3"), [32_000, 44_100, 48_000]);
+        assert_eq!(audio_rates("dts"), [32_000, 44_100, 48_000]);
+        assert_eq!(audio_rates("dca"), [32_000, 44_100, 48_000]);
+        for codec in ["eac3", "aac", "truehd", "mp3", ""] {
+            assert!(audio_rates(codec).is_empty(), "{codec:?}");
+        }
+        for profile in ["Dolby Digital Plus + Dolby Atmos", "dolby truehd + dolby atmos", "ATMOS", "Atmos"] {
+            assert!(profile_names_atmos(profile), "{profile:?}");
+        }
+        for profile in ["", "DTS-HD MA", "LC", "Dolby Digital Plus"] {
+            assert!(!profile_names_atmos(profile), "{profile:?}");
+        }
+    }
+
+    /// Every format with ranked decoders, as the restrictions read them (the codecs and ranks that
+    /// withdraw one are pinned by the `apply_audio_restrictions` tests).
+    #[test]
+    fn the_decoder_ranks_name_the_codecs_they_always_did() {
+        let named: Vec<(&str, bool)> = AUDIO_FORMATS
+            .iter()
+            .filter_map(|f| Some((f.codecs[0], f.decoders?.hardware_family)))
+            .collect();
+        assert_eq!(
+            named,
+            [("aac", true), ("ac3", true), ("eac3", true), ("opus", false), ("dts", false), ("vorbis", false)]
+        );
+    }
+
+    /// Every row has a format, and each of FFmpeg's DTS profile names belongs to one of the two DTS
+    /// formats.
     #[test]
     fn the_format_table_matches_the_converter_and_the_rows() {
-        let converted: std::collections::BTreeSet<&str> =
-            AUDIO_FORMATS.iter().filter(|f| f.converted).flat_map(|f| f.codecs.iter().copied()).collect();
-        assert_eq!(converted, CONVERTED_AUDIO_CODECS.split(',').collect());
         for row in AudioRow::ALL {
             assert!(AUDIO_FORMATS.iter().any(|f| f.row == Some(row)), "{row:?}");
         }
@@ -2230,7 +2383,7 @@ mod tests {
         let frac = parse(r#"{"videoCodecs":[{"name":"H.264","maxWidth":1920,"maxHeight":1088,"maxFrameRate":59.94}]}"#).unwrap();
         assert_eq!(frac.h264_row, (1920, 1088, 60));
         // FLAC/MPEG are in the table but not in the pipeline's decode set; the subset keeps
-        // DP_AUDIO_CODECS's own order, not the table's.
+        // `dp_audio_codecs`'s own order, not the table's.
         assert_eq!(c.audio, "aac,ac3,eac3,dts");
     }
 

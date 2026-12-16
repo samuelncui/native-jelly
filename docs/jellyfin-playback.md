@@ -94,7 +94,7 @@ Built by `device_profile(&Capabilities, &ProfileAsk)`:
 
 * `DirectPlayProfiles`: containers `mkv,mp4,m4v,mov`; video = pipeline codecs the SoC decodes
   (`h264`, `hevc` where measured); audio = pipeline codecs the device table lists (`aac`, `ac3`,
-  `eac3`, `dts` where present), then `devcaps::CONVERTED_AUDIO_CODECS` (TrueHD, FLAC, PCM and the
+  `eac3`, `dts` where present), then `devcaps::converted_audio_codecs` (TrueHD, FLAC, PCM and the
   rest, converted to AC-3 on the television by `ff_audio_convert.rs`) when this attempt's converter
   loaded, each bounded at 8 channels by a CodecProfile, in both the Auto and the Forced ask. Of
   these, the `TranscodingProfiles` list TrueHD and FLAC, so a conversion may copy such a track and

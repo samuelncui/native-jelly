@@ -150,7 +150,7 @@ impl<'a> Capabilities<'a> {
     }
 
     /// Audio codecs the pipeline feeds AND this television decodes, in Jellyfin's spelling (the table's).
-    /// Then the formats the app converts to AC-3 itself (`devcaps::CONVERTED_AUDIO_CODECS`), when
+    /// Then the formats the app converts to AC-3 itself (`devcaps::converted_audio_codecs`), when
     /// this attempt's converter is usable.
     pub(crate) fn audio_codecs(&self) -> Vec<&'a str> {
         let mut codecs: Vec<&'a str> = self.device.audio.split(',').filter(|c| !c.is_empty()).collect();
@@ -160,7 +160,7 @@ impl<'a> Capabilities<'a> {
 
     /// The source formats this attempt converts to AC-3 on the television.
     fn converted_audio_codecs(&self) -> Vec<&'static str> {
-        devcaps::CONVERTED_AUDIO_CODECS.split(',').filter(|c| self.device.converts_audio(c)).collect()
+        devcaps::converted_audio_codecs().into_iter().filter(|c| self.device.converts_audio(c)).collect()
     }
 
     /// The converter's width bound per converted codec, under any narrower refusal.
@@ -176,7 +176,7 @@ impl<'a> Capabilities<'a> {
     /// takes the Load and never starts.
     pub(crate) fn pipeline_audio_codecs(&self) -> Vec<&'static str> {
         let mut codecs: Vec<&'static str> =
-            devcaps::DP_AUDIO_CODECS.split(',').filter(|c| self.device.forced_feeds_audio(c)).collect();
+            devcaps::dp_audio_codecs().into_iter().filter(|c| self.device.forced_feeds_audio(c)).collect();
         codecs.extend(self.converted_audio_codecs());
         codecs
     }
