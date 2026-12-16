@@ -227,7 +227,7 @@ Sign-in asks for the Jellyfin server address on the television, then a password 
 
 The package contains four FFmpeg shared libraries — `libavformat-plx.so.63`, `libavcodec-plx.so.63`, `libavutil-plx.so.61`, and `libswresample-plx.so.7` — built from **FFmpeg 9.0**, unmodified, and licensed **LGPL-2.1-or-later**.
 
-They contain demuxers, parsers, bitstream filters, subtitle decoders, the lossless and raw audio decoders and the DTS decoder, with AC-3 and E-AC-3 encoders: the audio routes in Settings → Advanced audio decode TrueHD, DTS, FLAC or PCM on the television and send PCM or re-encode it (libswresample resamples where an output needs another rate), and everything else is decoded by its own hardware.
+They contain demuxers, parsers, bitstream filters, subtitle decoders, the lossless and raw audio decoders and the DTS decoder, with AC-3 and E-AC-3 encoders: the audio routes in Settings → Audio output decode TrueHD, DTS, FLAC or PCM on the television and send PCM or re-encode it (libswresample resamples where an output needs another rate), and everything else is decoded by its own hardware.
 
 The complete corresponding source accompanies every release, as LGPL-2.1 §6 requires and not as a courtesy: `ffmpeg-9.0.tar.xz` is the pristine upstream tarball with no patches applied, and `build-ffmpeg.sh` is the complete configure invocation that produced the libraries.
 
