@@ -196,7 +196,7 @@ pub(super) fn load_in_flight_for_test() -> bool {
 /// **Test-only: force the host clock sink on.** The override reaches tests through a hook here
 /// rather than by widening the visibility of [`FORCE_ENABLED`].
 #[cfg(test)]
-pub(super) fn force_clocksink_for_test(on: bool) {
+pub(crate) fn force_clocksink_for_test(on: bool) {
     FORCE_ENABLED.store(on, Relaxed);
 }
 /// Forget the seek probes (#568) and optionally force LG's `Seek` answer (`Some(0)` = refuse).
@@ -416,7 +416,7 @@ pub(super) fn delay_unload_for_test(ms: u64) {
 /// A fresh host test process without paying for a process per case. Production has deliberately no
 /// equivalent: once a real object is quarantined, clearing this latch would reintroduce reuse.
 #[cfg(test)]
-pub(super) fn reset_native_lifecycle_for_test() {
+pub(crate) fn reset_native_lifecycle_for_test() {
     // First, while the globals below still name the session the stale worker belongs to.
     drain_unload_workers_for_test();
     #[cfg(test)]
