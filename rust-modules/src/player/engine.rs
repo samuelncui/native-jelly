@@ -1136,7 +1136,7 @@ fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str
         p = p.replace(r#""needAudio":true"#, r#""needAudio":false"#);
     }
     let p = with_dolby_hdr_info(&p, video, crate::route::stream_dv_presentation(ps));
-    let iec_rate = nj_platform::devcaps::system_dts_rate(iec_track_rate(ps));
+    let iec_rate = crate::route::audio_output::system_dts_rate(iec_track_rate(ps));
     with_iec_pcm_info(&with_immersive(&p, audio, crate::route::stream_immersive(ps)), audio, iec_rate)
 }
 
@@ -1158,7 +1158,7 @@ fn iec_track_rate(ps: &crate::route::PlaybackSession) -> u32 {
 /// What PCM's channels and rate are fitted to for this start ([`route_pick`]): where the set sends
 /// its sound and the receiver's link, both read afresh now (one round: the link is published just
 /// before the output `fresh_since` waits for), the ticked eARC rates and the track.
-fn output_facts(channels: i64, rate: i64) -> nj_platform::devcaps::OutputFacts {
+fn output_facts(channels: i64, rate: i64) -> crate::route::audio_output::OutputFacts {
     use nj_platform::devcaps::sound_output;
     output_facts_read(channels, rate, || {
         let asked = sound_output::seq();
@@ -1172,8 +1172,8 @@ fn output_facts(channels: i64, rate: i64) -> nj_platform::devcaps::OutputFacts {
 /// and the eARC rates apply), so every start waits for a fresh one: one bus round trip, usually tens
 /// of milliseconds. An output that does not answer in time is unknown.
 fn output_facts_read(channels: i64, rate: i64, read: impl FnOnce() -> nj_platform::devcaps::sound_output::SoundOutput)
-    -> nj_platform::devcaps::OutputFacts {
-    nj_platform::devcaps::OutputFacts {
+    -> crate::route::audio_output::OutputFacts {
+    crate::route::audio_output::OutputFacts {
         output: read(),
         link: nj_platform::devcaps::sound_output::link(),
         channels: u32::try_from(channels).unwrap_or(0),
@@ -1185,13 +1185,14 @@ fn output_facts_read(channels: i64, rate: i64, read: impl FnOnce() -> nj_platfor
 /// The route `row`'s track takes this start, with the channels and rate it goes out at. PCM (to
 /// GStreamer or to the TV's decoder) is fitted to the output read now; a GStreamer PCM the output
 /// gives no fit goes as it is, padded to 2, 6 or 8 channels. Every other route sends the track's.
-fn route_pick(chosen: nj_platform::devcaps::AudioRoute, channels: i64, rate: i64) -> nj_platform::devcaps::Pick {
-    use nj_platform::devcaps::{AudioRoute, Pick};
+fn route_pick(chosen: nj_platform::devcaps::AudioRoute, channels: i64, rate: i64) -> crate::route::audio_output::Pick {
+    use crate::route::audio_output::Pick;
+    use nj_platform::devcaps::AudioRoute;
     let track = Pick { route: chosen, channels: u32::try_from(channels).unwrap_or(0), rate: u32::try_from(rate).unwrap_or(0) };
     match chosen {
-        AudioRoute::TvPcm => nj_platform::devcaps::tv_pcm(&output_facts(channels, rate)),
-        AudioRoute::GstLpcm => nj_platform::devcaps::gst_lpcm(&output_facts(channels, rate)).unwrap_or(Pick {
-            channels: nj_platform::devcaps::pcm_channels(track.channels).unwrap_or(track.channels),
+        AudioRoute::TvPcm => crate::route::audio_output::tv_pcm(&output_facts(channels, rate)),
+        AudioRoute::GstLpcm => crate::route::audio_output::gst_lpcm(&output_facts(channels, rate)).unwrap_or(Pick {
+            channels: crate::route::audio_output::pcm_channels(track.channels).unwrap_or(track.channels),
             ..track
         }),
         _ => track,
@@ -1218,7 +1219,7 @@ fn receiver_ready(what: &str) -> bool {
 }
 
 /// The `PCM` declaration DTS passthrough uses: LG's 2-channel S16 input, the IEC 61937 carrier of a
-/// DTS core, at the core's own `rate` in Hz (`devcaps::system_dts_rate`: 32, 44.1 or 48 kHz; a
+/// DTS core, at the core's own `rate` in Hz (`route::audio_output::system_dts_rate`: 32, 44.1 or 48 kHz; a
 /// burst paced at another rate than its core's is no DTS to a receiver). Declared as `DTS`, the C1
 /// (webOS 6) refuses the Load with `601 Resource Allocation Error`. `sampleRate` is in kilohertz,
 /// the unit libpf matches it in (`44.1`, a number). Spliced at the `provider` anchor like
@@ -1844,7 +1845,7 @@ fn start_bufferfeed_inner(
             // The rate and channels PCM via GStreamer, or PCM via System, goes out with, which the
             // converter resamples and downmixes to.
             let pcm_out = pick.filter(|_| pcm_bypass || tv_pcm).map(|p| if tv_pcm {
-                nj_platform::devcaps::Pick { rate: if p.rate == 0 { 48_000 } else { p.rate }, channels: if p.channels == 0 { 2 } else { p.channels }, ..p }
+                crate::route::audio_output::Pick { rate: if p.rate == 0 { 48_000 } else { p.rate }, channels: if p.channels == 0 { 2 } else { p.channels }, ..p }
             } else { p });
             crate::ff::audio_convert::PCM_TARGET_RATE.store(pcm_out.map_or(0, |p| p.rate), Ordering::Release);
             crate::ff::audio_convert::PCM_TARGET_CHANNELS.store(pcm_out.map_or(0, |p| p.channels), Ordering::Release);
@@ -1881,7 +1882,7 @@ fn start_bufferfeed_inner(
             dts_iec_rate = match (dts_iec, dts_bypass) {
                 (false, _) => 0,
                 (true, true) => 48_000,
-                (true, false) => nj_platform::devcaps::system_dts_rate(iec_track_rate(ps)),
+                (true, false) => crate::route::audio_output::system_dts_rate(iec_track_rate(ps)),
             };
             let carrier = dts_iec && dts_lxa && crate::player::es_carrier::available();
             // liblxa + HBR Plugin sends the whole DTS-HD frame on the 8-channel carrier; liblxa (and
