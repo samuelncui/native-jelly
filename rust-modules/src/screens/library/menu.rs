@@ -60,14 +60,14 @@ fn choice(section: MenuSection, identity: String, action: Action, row: Row) -> M
 /// Give every focusable row the key its identity owns in `identities` (an identity keeps its key
 /// for the menu's life, so focus follows a row across a reorder), interning new ones.
 fn number(form: MenuForm, identities: &mut Vec<String>) -> MenuForm {
+    // one lookup per row, not one scan of the registry per row: a tag list is thousands long
+    let mut slots: std::collections::HashMap<String, u32> =
+        identities.iter().enumerate().map(|(i, id)| (id.clone(), i as u32)).collect();
     form.map(|b| {
-        let key = match identities.iter().position(|old| old == &b.id) {
-            Some(i) => i as u32,
-            None => {
-                identities.push(b.id.clone());
-                (identities.len() - 1) as u32
-            }
-        };
+        let key = *slots.entry(b.id.clone()).or_insert_with(|| {
+            identities.push(b.id.clone());
+            (identities.len() - 1) as u32
+        });
         Some(Binding { key: RowKey(key), ..b })
     })
 }
@@ -703,25 +703,25 @@ impl<H: LibraryLike> Screen<H> for LibraryMenu {
             crate::ui::widgets::panel_ground(p, frame, PANEL_RADIUS, field);
             self.form.table.draw(p, frame, measure);
         });
-        for index in 0..self.form.table.n_rows() as usize {
-            let Some(key) = self.form.key_at(index) else { continue };
-            if let Some(placed) = <Self as Focusable<H>>::place(self, &key.0, f.cx, At::Drawn) {
-                f.stop(
-                    p,
-                    Stop {
-                        key: FocusKey {
-                            entry: self.entry,
-                            elem: key.0,
-                        },
-                        rect: placed.rect,
-                        rest_rect: placed.rest_rect,
-                        clip: placed.clip,
-                        hover: Hover::Focus,
-                        activate: Activate::Immediate,
-                    },
-                );
-            }
+        if !f.records_stops() {
+            return;
         }
+        // the rows on screen, at the rect `place` answers for each (`row_frame` in `frame`)
+        let entry = self.entry;
+        self.form.table.visible_row_frames(frame, |index, rect| {
+            let Some(key) = self.form.key_at(index) else { return };
+            f.stop(
+                p,
+                Stop {
+                    key: FocusKey { entry, elem: key.0 },
+                    rect,
+                    rest_rect: rect,
+                    clip: frame,
+                    hover: Hover::Focus,
+                    activate: Activate::Immediate,
+                },
+            );
+        });
     }
     fn render(&self) -> RenderStrategy {
         RenderStrategy::Page

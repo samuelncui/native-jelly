@@ -211,7 +211,7 @@ pub(crate) fn popover_seat<S: PopoverPanel, E: IndexElem>(s: &S, entry: EntryId)
     FocusKey { entry, elem: E::of_index(key.map_or(0, |k| k.0)) }
 }
 
-/// Register every selectable row's stop (a hover parks, a click activates) and the title band's
+/// Register every selectable on-screen row's stop (a hover parks, a click activates) and the title band's
 /// pointer-only stop (no hover focus, never in the D-pad column; a click pops). Only the ACTIVE
 /// page registers, where it is drawn this frame: the slide's x offset and the animated card as the
 /// clip; the pointer is held while either moves.
@@ -228,24 +228,25 @@ pub(crate) fn popover_register_stops<S: PopoverPanel, H: Host>(
     let clip = s.shown_rect(f.measure);
     let moved = |rect: Rect| Rect::new(rect.x + dx, rect.y, rect.w, rect.h);
     let form = s.form();
-    for i in 0..form.table.n_rows() {
-        let Some(key) = form.key_at(i as usize) else {
-            continue;
-        };
-        if let Some(row) = form.table.row_frame(r, i) {
-            f.stop(
-                p,
-                Stop {
-                    key: FocusKey { entry, elem: H::Elem::of_index(key.0) },
-                    rect: moved(row),
-                    rest_rect: row,
-                    clip,
-                    hover: Hover::Focus,
-                    activate: Activate::Direct,
-                },
-            );
-        }
+    if !f.records_stops() {
+        return;
     }
+    form.table.visible_row_frames(r, |i, row| {
+        let Some(key) = form.key_at(i) else {
+            return;
+        };
+        f.stop(
+            p,
+            Stop {
+                key: FocusKey { entry, elem: H::Elem::of_index(key.0) },
+                rect: moved(row),
+                rest_rect: row,
+                clip,
+                hover: Hover::Focus,
+                activate: Activate::Direct,
+            },
+        );
+    });
     if let Some(band) = form.table.title_rect(r) {
         f.stop(
             p,

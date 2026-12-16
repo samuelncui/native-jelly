@@ -779,10 +779,11 @@ impl FilmographyScreen {
                 },
             );
         }
-        for i in 0..self.rows().len() {
-            let Some(rect) = self.table.row_rect(frame, i as i32) else {
-                continue;
-            };
+        let rows = self.rows().len();
+        self.table.visible_row_frames(frame, |i, rect| {
+            if i >= rows {
+                return;
+            }
             f.stop(
                 p,
                 Stop {
@@ -794,7 +795,7 @@ impl FilmographyScreen {
                     activate: Activate::Press,
                 },
             );
-        }
+        });
     }
 }
 

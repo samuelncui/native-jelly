@@ -241,28 +241,24 @@ where
         let p = f.painter;
         self.frame = rect;
         self.paint(p, f.measure);
-        // every selectable row is a stop (rule 11: hover parks, a click activates)
-        for i in 0..self.table.n_rows() {
-            if self.table.next_selectable(i, 0) != Some(i) {
-                continue;
-            }
-            if let Some(r) = self.table.row_frame(rect, i) {
-                f.stop(
-                    p,
-                    Stop {
-                        key: FocusKey {
-                            entry: self.entry,
-                            elem: self.to_key(H::Elem::of_index(i as u32)),
-                        },
-                        rect: r,
-                        rest_rect: r,
-                        clip: rect,
-                        hover: Hover::Focus,
-                        activate: Activate::Direct,
-                    },
-                );
-            }
+        // every selectable row on screen is a stop (rule 11: hover parks, a click activates)
+        if !f.records_stops() {
+            return;
         }
+        let entry = self.entry;
+        self.table.visible_row_frames(rect, |i, r| {
+            f.stop(
+                p,
+                Stop {
+                    key: FocusKey { entry, elem: self.to_key(H::Elem::of_index(i as u32)) },
+                    rect: r,
+                    rest_rect: r,
+                    clip: rect,
+                    hover: Hover::Focus,
+                    activate: Activate::Direct,
+                },
+            );
+        });
     }
 }
 
@@ -873,6 +869,106 @@ mod tests {
         let from = Focusable::<H>::place(&plain, &2, &cx, At::Drawn).unwrap();
         assert_eq!(Focusable::<H>::seat(&keyed, G, from, &cx).elem, 20, "nearest the row it left from");
         assert_eq!(Focusable::<H>::seat(&plain, G, from, &cx).elem, 2, "the plain table still speaks indices");
+    }
+
+    /// **Focus walks past the viewport edge of a long keyed table.** Only the rows on screen
+    /// register stops, so this pins that focus never needed them: DOWN from the last visible row
+    /// moves to the next RowKey through `neighbour`, `place` answers that row off screen, and the
+    /// scroll follows until it rests on screen — one row per press, five rows per frame (a held
+    /// key's accelerated repeat), and back UP to the top. Keys run opposite to the row order, so
+    /// an index and a key cannot be confused.
+    #[test]
+    fn focus_walks_past_the_viewport_edge_of_a_long_keyed_table() {
+        use crate::ui::form::{Form, FormId, FormSection, FormTable, RowKind};
+        #[derive(Clone, PartialEq)]
+        struct Id(u32);
+        impl FormId for Id {
+            fn key(&self) -> RowKey {
+                RowKey(self.0)
+            }
+        }
+        const ROWS: u32 = 10_000;
+        let _serial = nj_base::testlock::serial();
+        let key_of = |i: u32| ROWS - 1 - i + 50;
+        let mut form = FormTable::<Id, (), ()>::new(ROWS + 100);
+        let mut sec = FormSection::new("Values");
+        for i in 0..ROWS {
+            sec = sec.item(Id(key_of(i)), RowKind::Button, (), Row::new(format!("value {i:05}")));
+        }
+        form.set(Form::new().section(sec), None);
+        let (m, v) = (FixtureMeasure, FixtureView::default());
+        let cx = cx(&m, &v);
+        let frame = RouteLayout::screen().sectioned_table();
+        type H = FixtureHost;
+        type T = FormTable<Id, (), ()>;
+        let fk = |elem: u32| FocusKey { entry: E, elem };
+        fn part(form: &T, frame: Rect) -> TablePart<'_> {
+            TablePart { table: &form.table, frame, group: G, entry: E, uncommitted: false, has_band: false, keys: Some(form) }
+        }
+        // one press: the engine asks `neighbour`, and the owner moves the table to the key it got
+        let press = |form: &mut T, at: u32, dir: Dir| -> u32 {
+            let Step::Move(to) = Focusable::<H>::neighbour(&part(form, frame), fk(at), dir, &cx) else {
+                panic!("a press from key {at} hit an edge");
+            };
+            form.table.sel = form.index_of_key(RowKey(to.elem)).expect("a key the form holds") as i32;
+            to.elem
+        };
+        let on_screen = |form: &T, key: u32| {
+            let r = Focusable::<H>::place(&part(form, frame), &key, &cx, At::Drawn).expect("placed").rect;
+            r.y >= frame.y && r.y + r.h <= frame.y + frame.h
+        };
+        let stopped = |form: &T, key: u32| {
+            let i = form.index_of_key(RowKey(key)).unwrap();
+            let mut found = false;
+            form.table.visible_row_frames(frame, |j, _| found |= j == i);
+            found
+        };
+        let settle = |form: &mut T| {
+            for _ in 0..240 {
+                form.table.update(1.0 / 60.0, frame.h);
+            }
+        };
+        let visible = (frame.h / crate::ui::table::ROW_H).floor() as u32;
+
+        // one row per press, settling between presses, well past the first screenful
+        let mut at = key_of(0);
+        let mut crossed = false;
+        for i in 1..=visible * 3 {
+            at = press(&mut form, at, Dir::Down);
+            assert_eq!(at, key_of(i), "press {i} lands on the next row's key");
+            settle(&mut form);
+            assert!(on_screen(&form, at), "after press {i} the scroll brought row {i} on screen");
+            assert!(stopped(&form, at), "row {i} on screen has its pointer stop");
+        }
+        // five rows in one frame, one frame per step, with no time to settle in between: presses
+        // land on rows below the viewport, which have no stop yet
+        let mut i = visible * 3;
+        for _ in 0..40 {
+            for _ in 0..5 {
+                at = press(&mut form, at, Dir::Down);
+                i += 1;
+            }
+            crossed |= !stopped(&form, at) && !on_screen(&form, at);
+            form.table.update(1.0 / 60.0, frame.h);
+        }
+        assert!(crossed, "some press landed on a row outside the viewport, with no stop: the walk crossed the edge");
+        assert_eq!(at, key_of(i), "two hundred rows down, on the right key");
+        settle(&mut form);
+        assert!(on_screen(&form, at), "a five-row stride ends with its row on screen");
+        assert!(stopped(&form, at));
+        // and back to the top the same way
+        while i > 0 {
+            for _ in 0..5.min(i) {
+                at = press(&mut form, at, Dir::Up);
+                i -= 1;
+            }
+            form.table.update(1.0 / 60.0, frame.h);
+        }
+        assert_eq!(at, key_of(0));
+        assert!(matches!(Focusable::<H>::neighbour(&part(&form, frame), fk(at), Dir::Up, &cx), Step::Edge), "the top is an edge");
+        settle(&mut form);
+        assert!(on_screen(&form, at));
+        assert!(form.table.scroll_pos().abs() < 0.5, "the list is back at its top (the scroll spring rests within half a pixel of 0)");
     }
 
     /// Spec §10: the table screen's focus protocol AS DATA — one Column group, Seat::Remembered,

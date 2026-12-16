@@ -413,24 +413,27 @@ impl<H: AppLike<Memory = PageMemory> + crate::screens::registry::MetadataLike> S
             self.form.table.draw(p, r, measure);
         });
         let hit_p = f.painter.alpha(appear);
-        for index in 0..self.form.table.n_rows() as usize {
-            let Some(elem) = self.form.key_at(index).map(|k| k.0) else {
-                continue;
-            };
-            if let Some(placed) = <Self as Focusable<H>>::place(self, &elem, f.cx, At::Drawn) {
-                f.stop(
-                    hit_p,
-                    Stop {
-                        key: FocusKey { entry: self.entry, elem },
-                        rect: placed.rect,
-                        rest_rect: placed.rest_rect,
-                        clip: placed.clip,
-                        hover: Hover::Focus,
-                        activate: Activate::Immediate,
-                    },
-                );
-            }
+        if !f.records_stops() {
+            return;
         }
+        // the rows on screen, at the rect `place` answers for each (`row_frame` in `frame`)
+        let entry = self.entry;
+        self.form.table.visible_row_frames(r, |index, rect| {
+            let Some(elem) = self.form.key_at(index).map(|k| k.0) else {
+                return;
+            };
+            f.stop(
+                hit_p,
+                Stop {
+                    key: FocusKey { entry, elem },
+                    rect,
+                    rest_rect: rect,
+                    clip: r,
+                    hover: Hover::Focus,
+                    activate: Activate::Immediate,
+                },
+            );
+        });
     }
     fn render(&self) -> RenderStrategy {
         RenderStrategy::Page
