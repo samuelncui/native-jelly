@@ -1575,15 +1575,7 @@ impl Diag {
     }
     /// …and the audio codec. `needAudio:false` is its own answer, not an absence.
     pub fn load_a_str(&self) -> &'static str {
-        match self.load_a {
-            1 => "AC3",
-            2 => "AC3 PLUS",
-            3 => "AAC",
-            4 => "DTS",
-            5 => "PCM",
-            6 => "OPUS",
-            _ => "NONE (needAudio:false)",
-        }
+        nj_platform::devcaps::load_name_for_code(self.load_a).unwrap_or("NONE (needAudio:false)")
     }
     /// Why the VIDEO feeder is where it is. The video lane specifically: the picture is what a
     /// user complains about, and a two-lane string overflows the value column.

@@ -192,7 +192,7 @@ pub(crate) fn audio_plan(input: &AudioPlanInput<'_>) -> AudioPlan {
     let dts = matches!(input.row, Some(AudioRow::Dts | AudioRow::Dtshd));
     let dts_decode = dts && matches!(route, Some(GstLpcm | TvPcm | ConvertEac3 | ConvertAc3));
     let (declared, converted, diagnostic) =
-        if dts_decode { ("AC3", true, 1) } else { (input.declared, input.converted, input.diagnostic) };
+        if dts_decode { (nj_platform::devcaps::LOAD_AC3.0, true, nj_platform::devcaps::LOAD_AC3.1) } else { (input.declared, input.converted, input.diagnostic) };
     // Every decoded route takes any track the converter decodes (TrueHD, DTS, PCM, FLAC, ALAC).
     let decoded = is_pcm || is_truehd || dts_decode;
     let pcm_bypass = decoded && is(GstLpcm);

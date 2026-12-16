@@ -50,13 +50,9 @@ fn lead_ns() -> i64 {
 fn demuxer_for(payload: &str) -> Option<&'static str> {
     let at = payload.find("\"audio\":\"")? + "\"audio\":\"".len();
     let name = &payload[at..at + payload[at..].find('"')?];
-    match name {
-        "AC3" => Some("ac3"),
-        "AC3 PLUS" => Some("eac3"),
-        "AAC" => Some("aac"),
-        "DTS" => Some("dts"),
-        _ => None,
-    }
+    // Opus has no raw demuxer here; PCM is no source format.
+    let format = nj_platform::devcaps::load_format(name)?;
+    (format.kind != nj_platform::devcaps::AudioKind::Opus).then_some(format.codecs[0])
 }
 
 struct Session {
