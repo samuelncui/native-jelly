@@ -615,6 +615,39 @@ fn a_transcode_seek_swaps_to_a_fresh_physical_session_and_retires_the_old_one() 
     install_active_encoder("");
 }
 
+/// **A stream-format reload on a real server renegotiates inside its own claim.** The pump claims
+/// `StreamFormatChanged` (phase `Applying`) before it asks for the reload, so the reload must not
+/// meet the seek's "a claim is in flight" refusal.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_claimed_stream_format_reload_renegotiates_on_a_real_server() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    assert!(nj_net::net::global_init() && crate::curlio::available());
+    let lb = JfLoopback::start(jf_hls_info(), user_config(None, true, None, "Default"));
+    restore_quality(Quality::Auto);
+    install_jf_hls(&mut ps, &lb, "playback-format", "playback-format-abr-old");
+    assert_eq!(
+        publish_automatic_route_intent(AutomaticRouteIntent::StreamFormatChanged {
+            ticket: worker_ticket(),
+            position_ns: 300_000_000_000,
+        }),
+        AutomaticIntentResult::Accepted,
+    );
+    let action = claim_route_action().expect("the worker's format change is claimed");
+    assert!(claim_in_flight());
+
+    let new_url = reload_for_stream_format(&mut ps, 300).expect("the claimed reload renegotiates");
+    assert_ne!(transcode_session(&ps), "playback-format-abr-old");
+    assert_eq!(url(&ps), new_url);
+    finish_route_action(&mut ps, &action, RouteApplyResult::Prepared);
+
+    lb.finish();
+    restore_quality(Quality::Original);
+    reset_session(&mut ps);
+    install_active_encoder("");
+}
+
 /// A negotiation that fails (an `ErrorCode`, or a body that is not a PlaybackInfo answer) is
 /// preparation, not publication: none of the requested route reaches the session.
 #[test]
