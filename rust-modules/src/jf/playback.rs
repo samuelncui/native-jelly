@@ -382,7 +382,7 @@ pub(crate) fn device_profile(caps: &crate::catalog::capabilities::Capabilities, 
     // and the ask re-encodes anyway: the VP9/AV1 copy lanes have no place there.
     let hls_target_video =
         target_codecs.iter().copied().filter(|c| !matches!(*c, "vp9" | "av1")).collect::<Vec<_>>().join(",");
-    let target_audio = caps.transcode_audio_codecs();
+    let target_audio = caps.conversion_audio_codecs();
     let (mut w, mut h) = caps.max_resolution();
     let device_bps = caps.max_bitrate_bps().unwrap_or(UNBOUNDED_BPS);
     // Both rates, not just the streaming one. `MaxStreamingBitrate` bounds a re-encode;
@@ -1543,7 +1543,7 @@ mod tests {
     }
 
     /// With the converter loaded, the lossless formats direct-play (the TV converts them to AC-3)
-    /// up to 7.1, in both asks, and are never a conversion TARGET.
+    /// up to 7.1, in both asks, and a conversion may send them too.
     #[test]
     fn converted_audio_is_offered_for_direct_play_with_its_width_bound() {
         let mut device = device();
@@ -1558,8 +1558,10 @@ mod tests {
             assert!(p["CodecProfiles"].as_array().unwrap().iter().any(|row| row["Codec"] == "truehd"
                 && row["Conditions"][0]["Property"] == "AudioChannels"
                 && row["Conditions"][0]["Value"] == "8"), "forced={forced}");
+            // What this television plays, converted formats included, is what a conversion may send
+            // (`Capabilities::conversion_audio_codecs`); Strict Original asks for no conversion.
             for target in p["TranscodingProfiles"].as_array().unwrap() {
-                assert!(!target["AudioCodec"].as_str().unwrap().contains("truehd"));
+                assert!(target["AudioCodec"].as_str().unwrap().split(',').any(|c| c == "truehd"), "forced={forced}");
             }
         }
         let off = profile(&ProfileAsk { direct: true, forced: false, ceiling: None, burn: false, hls: None, embed_bitmap: true, live: false });
@@ -1585,8 +1587,8 @@ mod tests {
         assert_eq!(dp["AudioCodec"], "aac,ac3,eac3,dts");
         assert_eq!(p["TranscodingProfiles"][0]["Container"], "mkv");
         assert_eq!(p["TranscodingProfiles"][0]["VideoCodec"], "h264,hevc");
-        assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "ac3,eac3,aac",
-            "AC-3 first, the codec the server encodes; E-AC-3 copied, never DTS: a DTS-HD MA track is not copied back");
+        assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "eac3,ac3,aac,dts",
+            "everything the panel plays, E-AC-3, AC-3 and AAC first (`conversion_audio_codecs`)");
         let video = &p["CodecProfiles"][0]["Conditions"];
         assert_eq!(video[0]["Value"], "3840");
         assert_eq!(video[1]["Value"], "2176");
@@ -1798,7 +1800,7 @@ mod tests {
         assert_eq!(t["MinSegments"], 1);
         assert_eq!(t["Context"], "Streaming");
         assert_eq!(t["VideoCodec"], "h264,hevc");
-        assert_eq!(t["AudioCodec"], "ac3,eac3,aac");
+        assert_eq!(t["AudioCodec"], "eac3,ac3,aac,dts", "the progressive profile's list");
     }
 
     #[test]
