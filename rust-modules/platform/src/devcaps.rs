@@ -206,7 +206,7 @@ impl Profiles {
 
 /// One audio format as playback and the server tell it apart: its codecs, which of their tracks
 /// (by profile), the Settings → Audio output row that decides how it goes out, whether the app's
-/// converter decodes it, and its place among the server's transcode targets. This table is the one
+/// converter decodes it, and its place in a conversion's audio list. This table is the one
 /// place these codec facts live; a fact gets its column when its readers move here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioFormat {
@@ -218,7 +218,10 @@ pub struct AudioFormat {
     pub row: Option<AudioRow>,
     /// Decoded by the app's converter ([`CONVERTED_AUDIO_CODECS`]) rather than taken as it is.
     pub converted: bool,
-    /// Its place in the server's transcode targets, preferred first; `None` for no target.
+    /// Its place at the head of a conversion's audio list (`Capabilities::conversion_audio_codecs`),
+    /// preferred first; `None` follows in the capability table's order. E-AC-3 leads: the client
+    /// no longer predicts the arriving codec from the list's head (`lane_codec` is gone), it reads
+    /// it from the stream.
     pub transcode_rank: Option<u8>,
 }
 
@@ -236,8 +239,8 @@ impl AudioFormat {
 /// to the converter, so each is declared whenever this TV or the app takes it.
 pub const AUDIO_FORMATS: [AudioFormat; 10] = [
     AudioFormat { name: "AAC", codecs: &["aac"], transcode_rank: Some(2), ..AudioFormat::BASE },
-    AudioFormat { name: "AC-3", codecs: &["ac3"], transcode_rank: Some(0), ..AudioFormat::BASE },
-    AudioFormat { name: "E-AC-3", codecs: &["eac3"], transcode_rank: Some(1), ..AudioFormat::BASE },
+    AudioFormat { name: "AC-3", codecs: &["ac3"], transcode_rank: Some(1), ..AudioFormat::BASE },
+    AudioFormat { name: "E-AC-3", codecs: &["eac3"], transcode_rank: Some(0), ..AudioFormat::BASE },
     AudioFormat { name: "Opus", codecs: &["opus"], ..AudioFormat::BASE },
     AudioFormat { name: "DTS", codecs: &["dts"], profiles: Profiles::Except(&DTS_HD_PROFILES), row: Some(AudioRow::Dts), ..AudioFormat::BASE },
     AudioFormat { name: "DTS-HD", codecs: &["dts"], profiles: Profiles::Only(&DTS_HD_PROFILES), row: Some(AudioRow::Dtshd), ..AudioFormat::BASE },
@@ -273,6 +276,12 @@ pub fn audio_format_named(codec: &str, named: bool) -> Option<&'static AudioForm
                 Profiles::Except(_) => !named,
             }
     })
+}
+
+/// The best [`AudioFormat::transcode_rank`] among a `codec`'s formats (any spelling).
+pub fn transcode_rank(codec: &str) -> Option<u8> {
+    let id = audio_codec_id(codec);
+    AUDIO_FORMATS.iter().filter(|f| f.codecs.contains(&id.as_ref())).filter_map(|f| f.transcode_rank).min()
 }
 
 /// Is a track whose profile is `profile` one of the DTS-HD row's ([`DTS_HD_PROFILES`])?

@@ -250,20 +250,18 @@ impl<'a> Capabilities<'a> {
         codecs
     }
 
-    /// Audio codecs a re-encode may target, preferred first. The server encodes the first one it
-    /// can (AC-3 5.1, measured) and copies a track already in one of them, so an E-AC-3 bitstream
-    /// is copied when the video is re-encoded rather than re-encoded to AC-3 (a transcode's Load
-    /// does not declare Atmos). Never DTS: with `dts` here the server copied a DTS-HD MA track
-    /// back as it was rather than converting it. AC-3 stays first while the progressive lane reads
-    /// the arriving codec off the head of this list (`jf::playback::lane_codec`); the HLS work
-    /// that reads it from the stream instead puts E-AC-3 first.
-    pub(crate) fn transcode_audio_codecs(&self) -> Vec<&'static str> {
-        let mut targets: Vec<(u8, &'static str)> = nj_platform::devcaps::AUDIO_FORMATS.iter()
-            .filter_map(|f| Some((f.transcode_rank?, f.codecs[0])))
-            .filter(|(_, c)| self.device.audio_has(c))
-            .collect();
-        targets.sort_unstable();
-        targets.into_iter().map(|(_, c)| c).collect()
+    /// The audio a conversion may send, for both `TranscodingProfiles` (progressive and HLS): every
+    /// codec this television plays under the current settings — [`Self::audio_codecs`], whose
+    /// attempt caps already leave out what Settings → Audio output sends to the server — in the
+    /// format table's `transcode_rank` (E-AC-3, AC-3, AAC), the rest in the capability table's
+    /// order. The DeviceProfile states what the client can play; what the server then copies or
+    /// encodes is its own choice, and the Load is declared from the stream that arrives
+    /// (`player::load_facts`).
+    pub(crate) fn conversion_audio_codecs(&self) -> Vec<&'a str> {
+        let mut codecs = self.audio_codecs();
+        // Stable: a codec with no rank keeps its place in the capability table's order.
+        codecs.sort_by_key(|c| devcaps::transcode_rank(c).map_or((1, 0), |rank| (0, rank)));
+        codecs
     }
 
     /// Each audio codec declared in part (`devcaps::Caps::partly_declared_audio`), with the profiles

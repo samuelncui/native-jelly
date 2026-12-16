@@ -10,7 +10,7 @@
 //!
 //! Checked over every combination of the table-gated capabilities, at a size that clears every bound.
 use super::*;
-use crate::player::engine::{load_video_refused, LoadVideo};
+use crate::player::engine::{load_audio_codec, load_video_refused, LoadVideo};
 
 const CODECS: [&str; 4] = ["h264", "hevc", "vp9", "av1"];
 
@@ -65,4 +65,60 @@ fn forced_mode_feeds_exactly_what_the_load_does_not_refuse() {
             }
         }
     }
+}
+
+/// **One capability source for what a conversion may send** (`Capabilities::conversion_audio_codecs`):
+/// the progressive and the HLS `TranscodingProfiles` name the same list, which is exactly the set of
+/// codecs this television plays under the attempt's caps (`audio_codecs`), E-AC-3, AC-3 and AAC
+/// first in that order; every codec listed has a Load declaration; and a row Settings → Audio output
+/// sends to the server (#86) takes its codec off the list.
+#[test]
+fn both_conversion_profiles_list_what_the_tv_plays_eac3_ac3_aac_first() {
+    use nj_platform::devcaps::{AudioRoute, AudioRow, Caps};
+    let table = |audio: &str, converter: bool| Caps { audio: audio.into(), audio_converter: converter, ..Caps::assumed() };
+    let to_server = |rows: &[AudioRow]| {
+        let mut routes = AudioRow::ALL.map(AudioRow::default_route);
+        for row in rows {
+            routes[row.index()] = AudioRoute::ServerTranscode;
+        }
+        routes
+    };
+    let ask = |hls| crate::jf::playback::ProfileAsk {
+        direct: true, forced: false, ceiling: None, burn: false, hls, embed_bitmap: true, live: false,
+    };
+    let sets = [
+        ("assumed", Caps::assumed()),
+        ("aac only", table("aac", false)),
+        ("ac3 before aac in the table", table("ac3,aac", false)),
+        ("dts", table("aac,ac3,eac3,dts", false)),
+        ("converter", table("aac,ac3,eac3", true)),
+        ("converter, TrueHD to the server", table("aac,ac3,eac3", true).without_server_formats(&to_server(&[AudioRow::Truehd]))),
+        ("dts to the server", table("aac,ac3,eac3,dts", false).without_server_formats(&to_server(&[AudioRow::Dts, AudioRow::Dtshd]))),
+    ];
+    let mut lists = std::collections::HashMap::new();
+    for (name, c) in &sets {
+        let caps = crate::catalog::capabilities::Capabilities::of(c, nj_platform::devcaps::dv::DvCapability::Unknown);
+        let audio = |hls| crate::jf::playback::device_profile(&caps, &ask(hls))["TranscodingProfiles"][0]["AudioCodec"]
+            .as_str().expect("an AudioCodec list").to_owned();
+        let progressive = audio(None);
+        assert_eq!(audio(Some(2)), progressive, "{name}: the HLS and progressive lists differ");
+        let listed: Vec<&str> = progressive.split(',').collect();
+        let mut sorted = listed.clone();
+        sorted.sort_unstable();
+        let mut playable = caps.audio_codecs();
+        sorted.dedup();
+        assert_eq!(sorted.len(), listed.len(), "{name}: {listed:?} names a codec twice");
+        playable.sort_unstable();
+        assert_eq!(sorted, playable, "{name}: the list is not what the television plays");
+        let lead: Vec<&str> = ["eac3", "ac3", "aac"].into_iter().filter(|c| listed.contains(c)).collect();
+        assert_eq!(&listed[..lead.len()], lead.as_slice(), "{name}: E-AC-3, AC-3 and AAC lead");
+        for codec in &listed {
+            assert!(load_audio_codec(codec, c).is_some(), "{name}: {codec} is listed and has no Load declaration");
+        }
+        lists.insert(*name, listed.iter().map(|c| c.to_string()).collect::<Vec<_>>());
+    }
+    assert!(lists["converter"].iter().any(|c| c == "truehd"), "the converter takes TrueHD: {:?}", lists["converter"]);
+    assert!(!lists["converter, TrueHD to the server"].iter().any(|c| c == "truehd"));
+    assert!(lists["dts"].iter().any(|c| c == "dts"));
+    assert!(!lists["dts to the server"].iter().any(|c| c == "dts"));
 }
