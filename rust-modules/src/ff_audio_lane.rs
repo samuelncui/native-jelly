@@ -144,9 +144,10 @@ impl AudioLane {
         // by [`AdtsClock`] where the PES did not stamp them.
         let ts_adts_audio = aac_adts.is_none()
             && acp.is_some_and(|acp| (*acp).codec_id == AV_CODEC_ID_AAC);
-        let dts_audio = acp.is_some_and(|acp| std::ffi::CStr::from_ptr(avcodec_get_name(
-            (*acp).codec_id
-        )).to_bytes() == b"dts");
+        let dts_audio = acp.is_some_and(|acp| {
+            let name = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_string_lossy();
+            nj_platform::devcaps::audio_kind(&name) == nj_platform::devcaps::AudioKind::Dts
+        });
         // `dts_iec_rate` is the carrier rate the Load declared, 0 for no bursts.
         let dts_iec = dts_audio && dts_iec_rate != 0;
         // The audio queue copies each burst before the next packet reuses this buffer.

@@ -6,17 +6,19 @@
 # per-codec special case that the table's next column should own, and the compiler cannot see it.
 #
 # What fails, outside rust-modules/platform/src/devcaps.rs and outside test code:
-#   == "<codec>"   != "<codec>"          a comparison against a codec name
+#   == "<codec>"   != "<codec>"   == b"<codec>"   eq_ignore_ascii_case("<codec>")
+#                                        a comparison against a codec name
 #   "<codec>" =>   "<codec>" |           a match arm (or matches! alternative) on one
 #   starts_with("pcm   contains("dts   contains("atmos        a substring test for a codec family
-#   == "DTS"  == "PCM"  == "AC3 PLUS"  == "AC3"  == "AAC"  == "OPUS"     (and !=) the Load names
+#   == "DTS"  == "PCM"  == "AC3 PLUS"  == "AC3"  == "AAC"  == "OPUS"     the Load names, compared
+#                                        the same ways or matched as an arm
 # <codec> is one of: aac ac3 eac3 ec-3 dts dca truehd mlp opus flac alac vorbis mp3 pcm_*.
 # Log lines, error text and comments that merely mention a codec do not match: only a comparison
 # or an arm does.
 #
 # Test code is skipped: `*_tests.rs`, `*_test_support.rs`, `tests.rs`, anything under a `tests/`
-# directory, and a file's code from its `#[cfg(test)] mod` onward (a `#[cfg(test)]` on a single item
-# does not end the file: production code follows it).
+# directory, and a file's code from its inline `#[cfg(test)] mod name {` onward (a `#[cfg(test)]` on a
+# single item, `mod name;` included, does not end the file: production code follows it).
 #
 # One allowlist, `ci/allow/codecs.txt` (`# count: N`, audited by tests/test_harness.py):
 # `path<TAB>reason`, matched by path alone. It holds only what is a wire spelling rather than a
@@ -44,10 +46,10 @@ done
 
 C='aac|ac3|eac3|ec-3|dts|dca|truehd|mlp|opus|flac|alac|vorbis|mp3|pcm_[a-z0-9_]*'
 L='DTS|PCM|AC3 PLUS|AC3|AAC|OPUS'
-RE="(==|!=)[[:space:]]*\"($C)\"|\"($C)\"[[:space:]]*(=>|\\|)|starts_with\\(\"pcm|contains\\(\"dts|contains\\(\"atmos|(==|!=)[[:space:]]*\"($L)\""
+RE="((==|!=)[[:space:]]*b?|eq_ignore_ascii_case\\()\"($C|$L)\"|\"($C|$L)\"[[:space:]]*(=>|\\|)|starts_with\\(\"pcm|contains\\(\"dts|contains\\(\"atmos"
 
 # The line a file's test module starts at, or one past its end: the first `#[cfg(test)]` (with any
-# further attributes) that is followed by a `mod` item.
+# further attributes) that is followed by an inline `mod name {` item.
 test_start() {
   awk '{ l[NR] = $0 }
        END {
@@ -55,7 +57,7 @@ test_start() {
          for (i = 1; i <= NR; i++) if (l[i] ~ /^[ \t]*#\[cfg\(test\)\][ \t]*$/) {
            j = i + 1
            while (j <= NR && l[j] ~ /^[ \t]*#\[/) j++
-           if (l[j] ~ /^[ \t]*(pub(\([a-z]+\))? )?mod /) { s = i; break }
+           if (l[j] ~ /^[ \t]*(pub(\([a-z]+\))? )?mod [A-Za-z0-9_]+[ \t]*\{/) { s = i; break }
          }
          print s
        }' "$1"

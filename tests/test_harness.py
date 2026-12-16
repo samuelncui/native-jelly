@@ -5914,6 +5914,9 @@ impl PersonOwnerGateFixture {
             'fn f(a: &str) -> bool { a == "DTS" }',
             'fn f(a: &str) -> bool { a == "OPUS" }',
             'fn f(c: &str) -> bool { c == "pcm_s24le" }',
+            'fn f(c: &[u8]) -> bool { c == b"dts" }',
+            'fn f(c: &str) -> bool { c.eq_ignore_ascii_case("eac3") }',
+            'fn f(a: &str) -> u8 { match a { "AC3" => 1, _ => 0 } }',
         ):
             r = self._check_codecs_on({"src/a.rs": line + "\n"})
             self.assertNotEqual(r.returncode, 0, line + r.stdout)
@@ -5929,6 +5932,9 @@ impl PersonOwnerGateFixture {
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         # a `#[cfg(test)]` on one item does not end the file
         r = self._check_codecs_on({"src/d.rs": '#[cfg(test)]\nfn single_item() {}\nfn f(c: &str) -> bool { c == "flac" }\n'})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        # nor does a `#[cfg(test)]` on an out-of-line `mod name;`
+        r = self._check_codecs_on({"src/e.rs": '#[cfg(test)]\nmod e_tests;\nfn f(c: &str) -> bool { c == "flac" }\n'})
         self.assertNotEqual(r.returncode, 0, r.stdout)
 
     def test_every_allowlist_declares_its_own_count(self):
