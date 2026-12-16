@@ -62,7 +62,7 @@ pub(crate) mod scenarios;
 // `test` as well as the feature: `any_trigger_present` is the only caller and it is cfg'd out of a
 // release build, but the test below asserts this list's contents and runs with default features.
 #[cfg(any(feature = "devtriggers", test))]
-const DIAG: [&str; 41] = [
+const DIAG: [&str; 42] = [
     "nativejelly-diag.log",
     "nativejelly-events.log",
     "nativejelly-stderr.log",
@@ -159,6 +159,9 @@ const DIAG: [&str; 41] = [
     // Send VP9's sourceInfo envelope as the pipeline made it, without the container-derived HDR10
     // declaration (`player::vp9_hdr`): the A/B for whether the television switches to HDR.
     "nativejelly-novp9hdr",
+    // The in-place restart (`scenarios::restart_watch`): written while the app runs and removed
+    // when seen, and a restarted boot must come up on the screen an ordinary launch would.
+    "nativejelly-restart",
 ];
 
 /// **Turn on the TELEVISION'S OWN GStreamer logging** — `/tmp/nativejelly-gstlog`.

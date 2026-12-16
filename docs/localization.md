@@ -82,9 +82,18 @@ scripts requiring shaping or bidirectional layout need renderer work before bein
 ## Runtime behavior
 
 Settings → Language defaults to the television's UI language. Explicit English, Spanish,
-Belarusian and Russian choices apply the next time the app starts. The running UI and Plex request language
-remain unchanged until then; playback is not interrupted. The contribution action displays this
-guide's URL and QR code for opening on another device.
+Belarusian and Russian choices apply the next time the app starts,
+or at once through the restart prompt. The UI language stays fixed for the life of a process: the
+running UI and Plex request language remain unchanged until the next start, and playback is not
+interrupted. Once a choice that differs from the running language preference is saved (System
+and an explicit English differ even when both show English), the page asks
+*Restart to change the language?*; *Later* keeps it for the next start, and *Restart now* ends
+the app cleanly and replaces the process with a fresh start of the same program (`execve` of
+its own image, same pid, so the TV's application manager still sees one running app;
+`platform/src/webos/restart.rs`). Settings cannot be opened during playback, so the prompt
+never interrupts one. The macOS simulator has no `/proc`, so it cannot restart in place:
+*Restart now* exits there. The contribution action displays this guide's URL and QR code for opening
+on another device.
 
 At boot, the native Settings Service supplies `localeInfo.locales.UI`, `locales.FMT` and `clock`.
 UI resolution is saved override, TV UI language, process locale, then English. Unsupported UI

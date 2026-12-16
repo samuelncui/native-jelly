@@ -518,6 +518,11 @@ unsafe fn run_and_shutdown(mut app: App) -> c_int {
             // the telemetry guard is the one thing left whose `Drop` a clean exit runs, so it is
             // dropped here (no firmware involved).
             drop(app.telemetry_guard.take());
+            // Not restarted: the new image would boot while that worker's firmware call was cut
+            // off mid-way. Ending the process is the conservative answer; the viewer relaunches.
+            if nj_platform::tv::home::restart_requested() {
+                log("restart: skipped, a worker is still inside firmware; exiting instead");
+            }
             nj_base::process::exit_now(code)
         }
     }
@@ -578,12 +583,18 @@ fn enter_application(pms_host: *const c_char, pms_port: c_int) -> Result<App,c_i
 /// It never returns: every exit ends in [`nj_base::process::exit_now`], so the process never
 /// reaches libc `exit` and OpenSSL's atexit cleanup cannot run under a live curl worker. The `App`
 /// is dropped with its GL context still current, before context/window teardown.
+///
+/// A requested restart (`tv::home::request_restart`) happens at the very end, after the clean
+/// teardown has released the player, GL, SDL and the telemetry backend: the process image is
+/// replaced in place, and only a failed replacement reaches the exit.
 pub(crate) fn run_application(pms_host: *const c_char, pms_port: c_int) -> ! {
+    nj_platform::tv::home::note_resumed();
     let app = match enter_application(pms_host,pms_port) {
         Ok(app) => app,
         Err(code) => nj_base::process::exit_now(code),
     };
     let code = unsafe { run_and_shutdown(app) };
+    nj_platform::tv::home::restart_if_requested();
     nj_base::process::exit_now(code)
 }
 

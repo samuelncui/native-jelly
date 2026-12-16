@@ -1007,6 +1007,18 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
 - **SAM keeps stale "running" state after a hard kill**, so a launch is a silent no-op relaunch
   unless you close-first — `make run`/`kill` do the `closeByAppId` first (and `luna-send -i` must
   stay subscribed for the launch to take).
+- **The app restarts itself in place, never through SAM** (Settings → Language's *Restart now*,
+  `tv::home::request_restart`; dev trigger `/tmp/nativejelly-restart`, which the app must be able
+  to remove: `/tmp` is sticky and the app runs as its own uid, so write it as that uid, or write and
+  `chown` it elsewhere and `mv` it into place; a root-owned trigger is logged `restart-watch IGNORED`,
+  the watcher stops for that run, and the file must be removed and the app relaunched). The loop ends, the
+  ordinary teardown runs, and `app::run_application` then calls `restart_if_requested`, which
+  `execve`s `/proc/self/exe` with the original argv and environment from `/proc/self/{cmdline,environ}`
+  plus `NJ_RESTARTED=<pid>`, after marking every fd above 2 close-on-exec and clearing the signal
+  mask (`platform/src/webos/restart.rs`). Same pid, so SAM's state is untouched; the log reads
+  `restart: exec … pid=N`, then (in the new image, which truncates the event log)
+  `restart: resumed pid=N (was N)`. A failed `execve` logs and exits normally; a teardown that
+  leaves a worker in firmware exits instead of restarting.
 - **App-switch lifecycle (was a black-screen bug), handled in `app/run.rs` (the `0x103`–`0x106` arms of the frame loop):** the TV sends SDL app
   events — `0x103`/`0x104` (will/did enter **background**) and `0x105`/`0x106` (will/did enter
   **foreground**). On background during playback the loop **suspends the buffer-feed** (preserving the
