@@ -224,6 +224,55 @@ pub(crate) struct CodecFamily {
     pub(crate) audio: String,
 }
 
+/// The codec family each rung's response was seen to carry, by ladder index; `None` until one was.
+pub(crate) type RungFamilies = [Option<CodecFamily>; LADDER.len()];
+
+impl CodecFamily {
+    /// **The family a variant's `CODECS` names**, as hls.js reads a level's `codecSet` from the
+    /// manifest: one video and at most one audio entry, each mapped to the FFmpeg name the demuxer
+    /// reports. `None` — judge from the demuxed segment instead — without `CODECS` (RFC 8216 makes
+    /// it a SHOULD), with an entry this does not know, or with two of a kind.
+    ///
+    /// The one place this mapping lives; it moves into the format table of `nj_platform::devcaps`
+    /// (handoff/format-table.md) when that table lands.
+    pub(crate) fn from_codecs(codecs: &[String]) -> Option<CodecFamily> {
+        let mut family = CodecFamily::default();
+        for codec in codecs {
+            let (video, name) = rfc6381_codec(codec)?;
+            let slot = if video { &mut family.video } else { &mut family.audio };
+            if !slot.is_empty() {
+                return None;
+            }
+            *slot = name.to_owned();
+        }
+        (!family.video.is_empty()).then_some(family)
+    }
+}
+
+/// One RFC 6381 codec string as (is video, the FFmpeg codec name), or `None` for one not mapped.
+fn rfc6381_codec(codec: &str) -> Option<(bool, &'static str)> {
+    let (entry, rest) = codec.split_once('.').unwrap_or((codec, ""));
+    Some(match entry {
+        "avc1" | "avc3" => (true, "h264"),
+        "hvc1" | "hev1" => (true, "hevc"),
+        "av01" => (true, "av1"),
+        "vp09" => (true, "vp9"),
+        "mp4a" => match rest {
+            "40.34" | "6B" | "6b" => (false, "mp3"),
+            _ if rest.strip_prefix("40.").is_some_and(|object| !object.is_empty() && object.bytes().all(|b| b.is_ascii_digit())) => (false, "aac"),
+            _ => return None,
+        },
+        "ac-3" => (false, "ac3"),
+        "ec-3" => (false, "eac3"),
+        "dtsc" | "dtsh" | "dtsl" | "dtse" => (false, "dts"),
+        "Opus" | "opus" => (false, "opus"),
+        "fLaC" => (false, "flac"),
+        "alac" => (false, "alac"),
+        "mlpa" => (false, "truehd"),
+        _ => return None,
+    })
+}
+
 impl std::fmt::Display for CodecFamily {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}+{}", self.video, if self.audio.is_empty() { "-" } else { &self.audio })
@@ -433,10 +482,11 @@ pub(crate) struct Controller {
     visible_switches: u32,
     last_switch_ms: Option<u64>,
     /// **The codec family each rung's response was seen to carry**, learnt from the candidates
-    /// ([`Self::admit_family`]); `None` until one was. Adaptation stays in the playing rung's family
+    /// ([`Self::admit_family`]: their master's `CODECS`, else their first segment) or carried in
+    /// with the route ([`Self::with_families`]); `None` until one was. Adaptation stays in the playing rung's family
     /// ([`Self::in_family`]); only an emergency downshift leaves it, and the family it lands in is
     /// the playing one from then on, so the playback does not return on its own.
-    families: [Option<CodecFamily>; LADDER.len()],
+    families: RungFamilies,
     /// The pending proposal is an emergency downshift: the reserve can no longer carry the current
     /// rung — a fetch abandoned at the reserve boundary, or a completed bag the reserve cannot
     /// replay (`ReservePolicy::TerminalFloor`). The one transaction that may cross codec families.
@@ -1584,8 +1634,31 @@ impl Controller {
         true
     }
 
+    /// Seed the families learnt before this controller: the route carries them across seeks and
+    /// reloads (`route::HlsAbrControl::initial_families`), so a fresh worker does not learn them
+    /// again by discarding a candidate per other-family rung.
+    pub(crate) fn with_families(mut self, families: RungFamilies) -> Self {
+        self.families = families;
+        self
+    }
+
+    /// The codec families learnt so far, for the route to carry.
+    pub(crate) fn families(&self) -> &RungFamilies {
+        &self.families
+    }
+
+    /// **The candidate judged at its master, before any segment is requested** (hls.js reads a
+    /// level's codecs from the manifest). `None` when the master names no family — no `CODECS`, or
+    /// one [`CodecFamily::from_codecs`] does not map — and the first segment's demuxed facts decide
+    /// instead; otherwise [`Self::admit_family`]'s answer for the family `CODECS` names.
+    pub(crate) fn admit_master(&mut self, proposal: Proposal, playing: CodecFamily, codecs: &[String]) -> Option<bool> {
+        let candidate = CodecFamily::from_codecs(codecs)?;
+        Some(self.admit_family(proposal, playing, candidate))
+    }
+
     /// **Codec family first (hls.js).** Learn the codec families of the response playing and of
-    /// the candidate's first segment, and answer whether the candidate may be committed: it stays in
+    /// the candidate — named by its master's `CODECS` ([`CodecFamily::from_codecs`]) before any
+    /// segment is requested, else demuxed from its first segment — and answer whether the candidate may be committed: it stays in
     /// the playing family, or it is an emergency downshift. hls.js likewise adapts only within the
     /// playing `codecSet` and falls to `minAutoLevel`, whatever its codec, only when no level of the
     /// family fits or a fragment is abandoned. A crossing commits as usual and the playback reloads
