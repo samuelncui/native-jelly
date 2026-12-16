@@ -998,6 +998,22 @@
     "value": "Saving language…",
     "description": "Settings, consent or sign-in UI: settings.language.saving"
   },
+  "settings.language.restart_question": {
+    "value": "Restart to change the language?",
+    "description": "Title of the alert offered after a different app language was saved."
+  },
+  "settings.language.restart_body": {
+    "value": "The new language applies when Native Jelly restarts.",
+    "description": "Body of that alert: the language changes only when the app starts again."
+  },
+  "settings.language.restart_now": {
+    "value": "Restart now",
+    "description": "Button on that alert: restart the app now so the new language applies."
+  },
+  "settings.language.restart_later": {
+    "value": "Later",
+    "description": "Button on that alert: keep the current language until the next start."
+  },
   "settings.audio.error_retry": {
     "value": "{reason} Select Retry.",
     "description": "Settings, consent or sign-in UI: settings.audio.error_retry",

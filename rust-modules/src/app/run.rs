@@ -1999,6 +1999,10 @@ fn loop_requests(app: &mut App) {
                     app.boot_initial = None;
                 }
             }
+            crate::screens::registry::LoopReq::Restart => {
+                log("restart: requested from Settings > Language");
+                nj_platform::tv::home::request_restart();
+            }
             crate::screens::registry::LoopReq::LocalDataErased => {
                 finish_local_erasure(&app.bridge, &mut app.pages);
             }

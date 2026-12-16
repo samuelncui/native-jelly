@@ -48,10 +48,10 @@ fn language_selection_waits_for_durable_receipt_and_keeps_running_locale() {
     assert!(page.state.busy);
     assert_eq!(page.state.selected, Preference::System, "queue admission is not durable success");
     assert_ne!(page.state.hash(), before, "pending saves belong to replay state");
-    assert!(!page.poll_save(), "waiting never blocks the frame thread");
+    assert!(!poll(&mut page).0, "waiting never blocks the frame thread");
     assert!(activate(&mut page, lang(Preference::Es)).is_empty(), "repeated saves are suppressed until the receipt");
     reply.send(true).unwrap();
-    assert!(page.poll_save());
+    assert!(poll(&mut page).0);
     assert_eq!(page.state.selected, Preference::Be);
     assert!(!page.state.busy && !page.state.failed);
     assert_eq!(nj_platform::i18n::current().language().tag(), running);
@@ -67,7 +67,7 @@ fn choosing_system_default_saves_the_preference_instead_of_resolved_language() {
     assert_eq!(requested, Preference::System);
     assert_eq!(page.state.selected, Preference::Be);
     reply.send(true).unwrap();
-    assert!(page.poll_save());
+    assert!(poll(&mut page).0);
     assert_eq!(page.state.selected, Preference::System);
 }
 
@@ -110,14 +110,14 @@ fn failed_or_disconnected_language_save_keeps_confirmed_selection_and_can_retry(
         let (_, reply) = save_request(activate(&mut page, lang(Preference::Es)));
         if !disconnected { reply.send(false).unwrap(); }
         drop(reply);
-        assert!(page.poll_save());
+        assert!(poll(&mut page).0);
         assert_eq!(page.state.selected, Preference::En);
         assert!(page.state.failed && !page.state.busy);
         let (preference, reply) = save_request(activate(&mut page, lang(Preference::Es)));
         assert_eq!(preference, Preference::Es);
         assert!(page.state.busy && !page.state.failed);
         reply.send(true).unwrap();
-        assert!(page.poll_save());
+        assert!(poll(&mut page).0);
         assert_eq!(page.state.selected, Preference::Es);
     }
 }
@@ -160,4 +160,95 @@ fn signed_out_settings_reaches_language_and_back_restores_it_after_contribution(
         Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
             focus: FocusTarget::Elem(key),
         }))) if key == contribution)), "Back restores the contribution row, not the initial language seat");
+}
+
+fn poll(page: &mut LanguagePage) -> (bool, Vec<Stamped<InnerHost>>) {
+    let mut out = Vec::new();
+    let mut present = Present::new();
+    let mut fx = Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present);
+    let landed = page.poll_save(&mut fx);
+    (landed, out)
+}
+
+fn press(page: &mut LanguagePage, ev: ScreenEvent<InnerHost>, elem: u32) -> Vec<Stamped<InnerHost>> {
+    let mut out = Vec::new();
+    let mut present = Present::new();
+    let mut fx = Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present);
+    page.step(&ev, &cx(Some(FocusKey { entry: EntryId(0), elem })), &mut fx);
+    out
+}
+
+fn restart_requested(effects: &[Stamped<InnerHost>]) -> bool {
+    effects.iter().any(|e| matches!(e.fx, Fx::App(AppFx::Loop(super::super::registry::LoopReq::Restart))))
+}
+
+/// A language that differs from the running one and from `but`.
+fn another_language(but: Preference) -> Preference {
+    let running = nj_platform::i18n::current().preference();
+    [Preference::Be, Preference::Es, Preference::Ru].into_iter().find(|p| *p != running && *p != but).unwrap()
+}
+
+/// A page whose saved pick (a language other than the running one) has just landed.
+fn page_with_restart_offer() -> (LanguagePage, Vec<Stamped<InnerHost>>) {
+    let mut page = LanguagePage::new(EntryId(0));
+    let target = another_language(page.state.selected);
+    let (_, reply) = save_request(activate(&mut page, lang(target)));
+    assert!(!page.alert.is_open(), "queue admission is not a saved language");
+    reply.send(true).unwrap();
+    let (landed, effects) = poll(&mut page);
+    assert!(landed);
+    (page, effects)
+}
+
+#[test]
+fn a_saved_language_change_offers_to_restart() {
+    let _guard = nj_base::testlock::serial();
+    let _saved = SavedLanguage::new(nj_platform::i18n::current().preference());
+    let (page, effects) = page_with_restart_offer();
+    assert!(page.alert.is_open(), "the receipt of a different language asks about restarting");
+    assert!(page.state.restart_offered);
+    assert!(effects.iter().any(|e| matches!(e.fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(
+        Enter::Fresh { focus: FocusTarget::ContainerGroup(g) }))) if g == ALERT_GROUP)), "focus moves to the alert");
+    assert!(!restart_requested(&effects), "the offer itself restarts nothing");
+}
+
+#[test]
+fn saving_the_running_language_or_failing_offers_nothing() {
+    let _guard = nj_base::testlock::serial();
+    let running = nj_platform::i18n::current().preference();
+    let _saved = SavedLanguage::new(another_language(running));
+    let mut page = LanguagePage::new(EntryId(0));
+    let (_, reply) = save_request(activate(&mut page, lang(running)));
+    reply.send(true).unwrap();
+    let (landed, effects) = poll(&mut page);
+    assert!(landed && !page.alert.is_open() && effects.is_empty(), "back to the running language: nothing to restart for");
+    let (_, reply) = save_request(activate(&mut page, lang(another_language(running))));
+    reply.send(false).unwrap();
+    let (landed, _) = poll(&mut page);
+    assert!(landed && page.state.failed && !page.alert.is_open(), "an unsaved pick offers no restart");
+}
+
+#[test]
+fn restart_now_requests_a_restart() {
+    let _guard = nj_base::testlock::serial();
+    let _saved = SavedLanguage::new(nj_platform::i18n::current().preference());
+    let (mut page, _) = page_with_restart_offer();
+    let effects = press(&mut page, ScreenEvent::PressCommit(nj_machine::machine::PressId(1)), super::super::registry::ALERT + 1);
+    assert!(restart_requested(&effects));
+    assert!(!page.alert.is_open() && !page.state.restart_offered);
+}
+
+#[test]
+fn later_or_back_dismisses_without_restarting() {
+    let _guard = nj_base::testlock::serial();
+    let _saved = SavedLanguage::new(nj_platform::i18n::current().preference());
+    for ev in [ScreenEvent::PressCommit(nj_machine::machine::PressId(1)), back_key()] {
+        let (mut page, _) = page_with_restart_offer();
+        let effects = press(&mut page, ev, super::super::registry::ALERT);
+        assert!(!restart_requested(&effects));
+        assert!(!page.alert.is_open() && !page.state.restart_offered);
+        assert!(page.pending(), "the change still applies at the next start");
+        assert!(effects.iter().any(|e| matches!(e.fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(
+            Enter::Fresh { focus: FocusTarget::Elem(_) }))))), "focus returns to the list");
+    }
 }
