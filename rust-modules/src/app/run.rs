@@ -2057,9 +2057,6 @@ fn loop_requests(app: &mut App) {
             // `(Frozen, Cached)` and never returns the page to `HostRender::Live` — the snapshot
             // survives the handover, which is what
             // `account_to_settings_never_unfreezes_the_host` pins.
-            crate::screens::registry::LoopReq::AccountPlaylists => {
-                super::bridge::nav_tab(&mut app.pages, &mut app.bridge, crate::screens::registry::HomeTab::Playlists, None, None);
-            }
             crate::screens::registry::LoopReq::AccountSettings => {
                 super::bridge::open_settings(&mut app.pages);
             }
