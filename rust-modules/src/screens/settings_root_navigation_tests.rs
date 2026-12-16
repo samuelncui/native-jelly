@@ -805,7 +805,7 @@ fn back_from_each_root_door_reseats_focus_on_the_same_root_id() {
 }
 
 /// A rebuild keeps focus on the row by identity; a row that disappears (sign-out drops Favorite
-/// libraries, Audio & subtitles and the switches) lands on its NEXT surviving neighbour in the
+/// libraries, Audio & subtitle languages and the switches) lands on its NEXT surviving neighbour in the
 /// old order, and the page's own state follows.
 #[test]
 fn a_rebuild_keeps_the_row_by_id_and_a_vanished_row_falls_to_its_neighbour() {

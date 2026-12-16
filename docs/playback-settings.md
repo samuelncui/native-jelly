@@ -1,6 +1,6 @@
 # Playback settings
 
-Settings has **Video & playback** and **Audio & subtitles** pages. Quality and Direct Play
+Settings has **Video & playback** and **Audio & subtitle languages** pages. Quality and Direct Play
 are saved on this television; language preferences are saved to the signed-in Jellyfin user on
 the server and are shared with that user's other Jellyfin clients.
 
@@ -110,7 +110,7 @@ LG soundbar on eARC.
 
 ## Jellyfin user preferences
 
-**Audio & subtitles** edits the four playback fields of the signed-in user's Jellyfin
+**Audio & subtitle languages** edits the four playback fields of the signed-in user's Jellyfin
 `UserConfiguration` (`jf/preferences.rs`, issue #41):
 
 | Row | Field | Options |
