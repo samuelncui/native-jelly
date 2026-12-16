@@ -225,7 +225,7 @@ fn names_collate_in_the_ui_language() {
         sorted(Preference::En, &["Episode 10", "Zeta", "episode 2", "Épée", "apple"]),
         ["apple", "Épée", "episode 2", "Episode 10", "Zeta"]
     );
-    // Every shipped language, and the pseudo-locale, has a collator (none falls over at boot).
+    // Every shipped language has a collator (none falls over at boot).
     for preference in SHIPPED {
         let cx = LocaleContext::resolve(preference, None, None, None, None);
         assert_eq!(cx.collate("Episode 2", "episode 10"), Ordering::Less, "{preference:?}");
