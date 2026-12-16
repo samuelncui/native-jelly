@@ -6311,12 +6311,29 @@ class HlsAudioLadders(unittest.TestCase):
         aac = "stream facts: v=h264 1280x720 fps=24.000 dv=- a=aac 2ch 48000Hz 192kbps atmos=0 dts_hd=0"
         ac3 = aac.replace("a=aac", "a=ac3")
         ok, why = run.a_stream_facts_audio([aac, "route: stream format changed; reloading at 21s", ac3],
-                                           ["aac", "ac3"])
+                                           ["aac 2ch", "ac3 2ch"])
         self.assertTrue(ok, why)
-        ok, why = run.a_stream_facts_audio([aac, ac3, ac3], ["aac", "ac3"])
+        ok, why = run.a_stream_facts_audio([aac, ac3, ac3], ["aac 2ch", "ac3 2ch"])
         self.assertFalse(ok, why)
-        ok, why = run.a_stream_facts_audio([aac], ["aac", "ac3"])
+        ok, why = run.a_stream_facts_audio([aac], ["aac 2ch", "ac3 2ch"])
         self.assertFalse(ok, why)
+        surround = aac.replace("a=aac 2ch", "a=aac 6ch")
+        ok, why = run.a_stream_facts_audio([aac, surround], ["aac 2ch", "aac 6ch"])
+        self.assertTrue(ok, why)
+        ok, why = run.a_stream_facts_audio([aac, aac], ["aac 2ch", "aac 6ch"])
+        self.assertFalse(ok, why)
+
+    def test_a_format_reload_after_a_play_out_needs_the_pipelines_end_of_stream_first(self):
+        eos = "smp: the pipeline reached end-of-stream"
+        reload = "route: stream format changed; reloading at 21s"
+        ok, why = run.a_reload_after_eos(["load: …", eos, reload, "load: …"])
+        self.assertTrue(ok, why)
+        ok, why = run.a_reload_after_eos(["load: …", reload, eos])
+        self.assertFalse(ok, why)
+        self.assertIn("without the pipeline's end of stream", why)
+        ok, why = run.a_reload_after_eos(["load: …", eos])
+        self.assertFalse(ok, why)
+        self.assertIn("no format reload ran", why)
 
     def test_a_live_channel_runs_on_the_clock_and_a_reopen_joins_near_its_edge(self):
         """`/__live/` serves a file the way Jellyfin serves a live channel: chunked with no length,

@@ -247,16 +247,21 @@ something.
   (`AutomaticRouteIntent::StreamFormatChanged`, a visible switch). A progressive stream holds its
   audio to the same identity: a live MPEG-TS channel can switch AAC and AC-3 at an ad break, on a
   new PID (the programme moves to a new `AVStream`) or on the same PID (its `codecpar` changes in
-  place), and FFmpeg signals neither, so `ff::demux` checks each packet (`format_change_suspected`:
-  the selected stream's codec, or the programme having dropped it while another of its audio
-  streams delivers) and re-reads the facts with the open's `stream_facts`; `!=` decides. A new PID
+  place), or keep the codec and change the layout (AAC 2.0 to 5.1, which only the ADTS headers
+  say), and FFmpeg signals none of it, so `ff::demux` checks each packet (`format_change_suspected`:
+  the selected stream's codec, channel count and sample rate, read by the open's rule; or the
+  programme having dropped it while another of its audio streams delivers) and re-reads the facts
+  with the open's `stream_facts`; `!=` decides. A new PID
   in the same format is fed on; another format is not fed at all: the read loop stops there, the
   lanes end so the pipeline plays the loaded format out (as Media3, Kodi and VLC drain before a new
   format), `Shared::format_reload_pending` keeps that end of stream from ending the programme, and
   once `Shared::pipeline_eos` arrives the worker publishes `StreamFormatChanged` with its own
-  ticket (`ff::progressive_format_change_exit`). `route::reload_for_stream_format` re-requests a
-  conversion and reopens a direct stream at its URL, where a live channel answers at its live edge,
-  so the play-out and reload time is skipped at the head of the new format. An audio pick
+  ticket (`ff::progressive_format_change_exit`), which follows a seek or an in-place contract change
+  and, if the worker was replaced, lets the stream end. `route::reload_for_stream_format` reopens a
+  direct stream at its URL (dropping the old audio codec, which would steer the reopen's track),
+  where a live channel answers at its live edge, so the play-out and reload time is skipped at the
+  head of the new format. A live channel the SERVER CONVERTS reloads through `claimed_transcode_seek`
+  at the playhead; whether Jellyfin honours that position on a live stream is unverified. An audio pick
   (`desired_audio_idx`) whose stream has gone is carried by its language
   (`Shared::audio_pick_lang`), else the default track. ABR adapts within the playing
   codec family (video + audio codec, hls.js's `codecSet`; `abr::CodecFamily`): a rung candidate in

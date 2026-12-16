@@ -1737,11 +1737,28 @@ def a_format_reload(lines, want_audio):
                                       f":: {hit.strip()} / {load.string.strip()}")
 
 
+# The audio a `stream facts:` line states, as `<codec> <channels>ch`.
+RE_STREAM_FACTS_AUDIO = re.compile(r"stream facts: .* a=(\S+) (\d+)ch ")
+
+
 def a_stream_facts_audio(lines, want):
-    """The audio of every stream the demuxer opened, in order (`stream facts: … a=<codec>`): a live
+    """The audio of every stream the demuxer opened, in order, as `<codec> <channels>ch`: a live
     channel whose audio switches format is opened once per format, each declared from what it was."""
-    got = [m.group(2) for ln in lines for m in [RE_STREAM_FACTS.search(ln)] if m]
+    got = [f"{m.group(1)} {m.group(2)}ch" for ln in lines for m in [RE_STREAM_FACTS_AUDIO.search(ln)] if m]
     return got == list(want), f"opened audio {got}, want {list(want)}"
+
+
+def a_reload_after_eos(lines):
+    """A progressive stream that stopped at audio the Load does not describe plays the loaded format
+    out first: the pipeline's end of stream (`type=28`, logged `smp: the pipeline reached
+    end-of-stream`) comes before the stream-format reload, never after it or not at all."""
+    reload = next((i for i, ln in enumerate(lines) if "route: stream format changed; reloading at" in ln), None)
+    if reload is None:
+        return False, "no `route: stream format changed; reloading at` line — no format reload ran"
+    eos = next((i for i, ln in enumerate(lines[:reload]) if "smp: the pipeline reached end-of-stream" in ln), None)
+    if eos is None:
+        return False, f"the reload came without the pipeline's end of stream before it :: {lines[reload].strip()}"
+    return True, f"played out, then reloaded :: {lines[eos].strip()} / {lines[reload].strip()}"
 
 
 def a_family_hold(lines, kbps, segments):
@@ -5066,6 +5083,8 @@ def evaluate_pipeline(case, lines, srv_delta, gst_lines=None):
         results.append(("format_reload", *a_format_reload(lines, exp["format_reload_audio"])))
     if "stream_facts_audio" in exp:
         results.append(("stream_facts", *a_stream_facts_audio(lines, exp["stream_facts_audio"])))
+    if exp.get("reload_after_eos"):
+        results.append(("reload_after_eos", *a_reload_after_eos(lines)))
     if "family_hold_kbps" in exp:
         results.append(("family_hold", *a_family_hold(
             lines, exp["family_hold_kbps"], case.get("_abr_segments", {}))))
