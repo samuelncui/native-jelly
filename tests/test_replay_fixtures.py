@@ -34,6 +34,35 @@ class ReplayGateTests(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaises(ValueError):
                     replay.verdict(bad, 0, (7, 5))
 
+    def test_every_platform_denies_networking_or_refuses_to_run(self):
+        sim = ['sim', '127.0.0.1', '9']
+        mac = replay.offline(sim, 'darwin', False, False, False, 1000, 1000)
+        self.assertEqual(mac[0], '/usr/bin/sandbox-exec')
+        self.assertIn('(deny network-outbound)', mac[2])
+        self.assertEqual(mac[-3:], sim)
+        self.assertEqual(replay.offline(sim, 'linux', True, False, False, 1000, 1000), sim,
+                         'already without a network (a --network none container): as it is')
+        self.assertEqual(replay.offline(sim, 'linux', False, True, True, 1000, 1000),
+                         ['unshare', '--user', '--map-current-user', '--net', '--'] + sim,
+                         'unprivileged first, even where sudo would work')
+        root = replay.offline(sim, 'linux', False, False, True, 1001, 118)
+        self.assertEqual(root[:6], ['sudo', '-n', '--preserve-env', 'unshare', '--net', '--'])
+        self.assertEqual(root[6:11], ['setpriv', '--reuid=1001', '--regid=118', '--init-groups', '--'],
+                         'back to the caller before the simulator starts')
+        self.assertEqual(root[-3:], sim)
+        with self.assertRaises(ValueError) as refused:
+            replay.offline(sim, 'linux', False, False, False, 1000, 1000)
+        self.assertIn('--network none', str(refused.exception), 'the refusal says how to fix it')
+
+    def test_only_a_process_routed_to_loopback_alone_counts_as_offline(self):
+        header = 'Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n'
+        lo6 = ('00000000000000000000000000000001 80 00000000000000000000000000000000 00 '
+               '00000000000000000000000000000000 00000000 00000002 00000000 80200001       lo\n')
+        self.assertTrue(replay.routes_only_loopback(header, lo6), 'a --network none container')
+        self.assertFalse(replay.routes_only_loopback(
+            header + 'eth0\t00000000\t0100A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n', lo6))
+        self.assertFalse(replay.routes_only_loopback(header, lo6 + lo6.replace(' lo', ' eth0')))
+
     def test_fixture_discovery_never_silently_skips_a_missing_manifest_or_segment(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -9,7 +9,7 @@ on:
       - 'Makefile'
       - 'rust-modules/**'
       # Nested guides such as rust-modules/src/player/CLAUDE.md read by no gate in this workflow;
-      # a docs-only edit there should not cost a ~20 min macOS+Linux simulator build.
+      # a docs-only edit there should not cost a ~20 min Linux+macOS simulator build.
       - '!rust-modules/**/*.md'
       - 'src/svg.c'
       - 'src/ass.c'
@@ -24,6 +24,7 @@ on:
       - 'LICENSE'
       - 'ci/build-ffmpeg.sh'
       - 'ci/stage-host-ffmpeg.sh'
+      - 'ci/stage-host-ffmpeg-linux.sh'
       - 'ci/build-libass.sh'
       - 'ci/build-libass.py'
       - 'ci/libass-dependencies.json'
@@ -48,11 +49,13 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux simulator build + launch
+    # The replay gate and the host FFmpeg/ASS tests run here, on Linux: they need no macOS, and a
+    # macOS runner queue is what left a broken replay on main unseen for days.
+    name: Linux simulator build, replay + launch
     runs-on: ubuntu-latest
-    # Measured max 32.5 min over the last 40 successful runs, 29 of it one apt stall this change
-    # bounds (typical 4.2); the limit is the apt bound plus the typical build with margin (unset = 360).
-    timeout-minutes: 30
+    # The apt bound (15) plus the build, the replay gate and the two host-library suites with margin
+    # (unset = 360); measured in this change's pull request.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install SDL/OpenGL and virtual display
@@ -62,8 +65,16 @@ jobs:
         timeout-minutes: 15
         uses: ./.github/actions/apt-install
         with:
-          packages: libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth gdb cmake pkg-config
+          # `ffmpeg`: the FFmpeg-backed tests write their fixtures with the command line tool, and
+          # under CI a missing one fails them rather than skipping.
+          packages: libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth gdb cmake pkg-config ffmpeg
           recommends: "true"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            vendor/ffmpeg-prefix-host
+            vendor/ffmpeg-build-host
+          key: host-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-ffmpeg.sh') }}
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           workspaces: rust-modules -> target-sim-ci
@@ -81,6 +92,39 @@ jobs:
           xvfb-run -a -s '-screen 0 1920x1080x24' cargo test \
             --manifest-path rust-modules/Cargo.toml --target-dir rust-modules/target-sim-ci \
             -p nj_gfx --lib --features hostsim,devtriggers warm_tex_gl_tests -- --ignored
+      - name: Replay all committed product recordings
+        # The release build this job just made, under a virtual display; the driver denies
+        # networking (a network namespace of its own, `tests/replay_fixtures.py`) as sandbox-exec
+        # does on macOS.
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          xvfb-run -a -s '-screen 0 1920x1080x24' python3 tests/replay_fixtures.py \
+            --sim "$GITHUB_WORKSPACE/rust-modules/target-sim-ci/release/nativejelly-sim" \
+            --output "$RUNNER_TEMP/nativejelly-replay"
+      - name: Preserve replay evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: simulator-replay-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/nativejelly-replay/**/nativejelly-events.log
+            ${{ runner.temp }}/nativejelly-replay/**/sim.out
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Install nightly Rust
+        # `make check-ffmpeg` and `make check-ass` run the host suite's library-backed tests on the
+        # toolchain `make check` uses; the simulator above builds on the runner's default one.
+        # `rust-src` is not optional: rust-modules/.cargo/config.toml sets `[unstable] build-std`
+        # for every nightly cargo run, host tests included — the same component ci.yml's host
+        # checks install.
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Tests against the bundled FFmpeg
+        # The one place the host FFmpeg (built above, same component list as the shipped one) is
+        # available to the test suite — `make check` has none, so these are #[ignore]d there.
+        run: make check-ffmpeg
+      - name: Tests against the bundled ASS renderer
+        run: make check-ass
       - name: Route core dumps to the runner's temp directory
         # The runner's default core_pattern pipes to apport, which discards a crash in a binary
         # that no package owns. A launch that dies on a signal must leave a core that
@@ -119,6 +163,8 @@ jobs:
           retention-days: 7
 
   macos:
+    # Builds the macOS simulator and launches it; the replay gate and the host-library suites run
+    # in the Linux job.
     name: macOS simulator build + launch
     runs-on: macos-latest
     # Measured max 22.6 min over the last 40 successful runs; limit ~2x, rounded up to 5 (unset = 360).
@@ -142,33 +188,6 @@ jobs:
           key: simulator-macos
       - name: Build native macOS simulator
         run: make sim-macos SIM_TDIR=rust-modules/target-sim-ci
-      - name: Replay all committed product recordings
-        run: |
-          python3 tests/replay_fixtures.py \
-            --sim "$GITHUB_WORKSPACE/rust-modules/target-sim-ci/debug/nativejelly-sim" \
-            --output "$RUNNER_TEMP/nativejelly-replay"
-      - name: Preserve replay evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: simulator-replay-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/nativejelly-replay/**/nativejelly-events.log
-            ${{ runner.temp }}/nativejelly-replay/**/sim.out
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Install nightly Rust
-        # `make check-ffmpeg` runs the host suite's FFmpeg-backed tests on the toolchain `make
-        # check` uses; the simulator above builds on the runner's default one. `rust-src` is not
-        # optional: rust-modules/.cargo/config.toml sets `[unstable] build-std` for every nightly
-        # cargo run, host tests included — the same component ci.yml's host checks install.
-        run: rustup toolchain install nightly --profile minimal --component rust-src
-      - name: Tests against the bundled FFmpeg
-        # The one place the host FFmpeg (built above, same component list as the shipped one) is
-        # available to the test suite — `make check` has none, so these are #[ignore]d there.
-        run: make check-ffmpeg
-      - name: Tests against the bundled ASS renderer
-        run: make check-ass
       - name: Launch and capture 1080p frame
         run: |
           python3 tools/sim-smoke.py \
