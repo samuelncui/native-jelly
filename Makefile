@@ -2048,9 +2048,10 @@ sim-macos: $(FFMPEG_HOST_STAGED) $(LIBASS_HOST_STAGED) pkg/.ffabi-host-ok
 	  cargo build --manifest-path rust-modules/Cargo.toml --target-dir $(SIM_TDIR)$(if $(LAB),-lab,) --features hostsim$(if $(LAB), --features lab-diagnostics,) --bin nativejelly-sim
 
 # Full product replay is a renderer-backed host gate. Keep the fast unit suite usable without
-# a window system; Simulator CI runs this same driver against the simulator it just built, on
-# Linux (the release build, under a virtual display: `xvfb-run make check-replay`). On a Mac it
-# replays the macOS debug build, under sandbox-exec's deny-network profile (`tests/replay_fixtures.py`).
+# a window system. Simulator CI's Linux job builds the simulator (`make sim-linux`) and runs this
+# same driver on that release build under a virtual display. This target replays the Linux release
+# build on Linux, and the macOS debug build on a Mac, under sandbox-exec's deny-network profile
+# (`tests/replay_fixtures.py`).
 .PHONY: check-replay
 ifeq ($(shell uname -s),Darwin)
 check-replay: sim-macos

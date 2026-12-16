@@ -49,13 +49,15 @@ concurrency:
 
 jobs:
   linux:
-    # The replay gate and the host FFmpeg/ASS tests run here, on Linux: they need no macOS, and a
-    # macOS runner queue is what left a broken replay on main unseen for days.
-    name: Linux simulator build, replay + launch
+    # The replay gate runs here: it needs no macOS, and macOS runners are scarce (a macOS job can
+    # wait, or be cancelled, for want of a runner). The host FFmpeg and ASS tests run in both jobs,
+    # each over its own platform's staged libraries.
+    name: Linux simulator build, launch + replay
     runs-on: ubuntu-latest
-    # Measured max 32.5 min over the last 40 successful runs, 29 of it one apt stall this change
-    # bounds (typical 4.2); the limit is the apt bound plus the typical build with margin (unset = 360).
-    timeout-minutes: 30
+    # Longer than the replay driver's own bound (6 replays x 300 s = 30 min) plus the build, so a
+    # run where every replay hangs still ends with the driver's report and its evidence uploaded, as
+    # the macOS job's 50 did (unset = 360).
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install SDL/OpenGL and virtual display
@@ -69,12 +71,6 @@ jobs:
           # under CI a missing one fails them rather than skipping.
           packages: libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth gdb cmake pkg-config ffmpeg
           recommends: "true"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            vendor/ffmpeg-prefix-host
-            vendor/ffmpeg-build-host
-          key: host-ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-ffmpeg.sh') }}
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           workspaces: rust-modules -> target-sim-ci
@@ -84,6 +80,31 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
         run: make sim-linux SIM_TDIR=rust-modules/target-sim-ci
+      - name: Route core dumps to the runner's temp directory
+        # The runner's default core_pattern pipes to apport, which discards a crash in a binary
+        # that no package owns. A launch that dies on a signal must leave a core that
+        # `tools/sim-smoke.py --core-dir` can print every thread's stack from.
+        run: |
+          mkdir -p "$RUNNER_TEMP/cores"
+          sudo sysctl -w kernel.core_pattern="$RUNNER_TEMP/cores/core.%e.%p"
+      - name: Launch and capture 1080p frame
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          xvfb-run -a -s '-screen 0 1920x1080x24' python3 tools/sim-smoke.py \
+            --binary "$GITHUB_WORKSPACE/rust-modules/target-sim-ci/release/nativejelly-sim" \
+            --runtime "$RUNNER_TEMP/nativejelly-sim-runtime" \
+            --assets "$GITHUB_WORKSPACE/pkg" \
+            --output "$RUNNER_TEMP/nativejelly-linux.png" \
+            --core-dir "$RUNNER_TEMP/cores"
+      - name: Preserve Linux capture
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: simulator-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/nativejelly-linux.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Offscreen texture warm-up regression
         env:
           CARGO_INCREMENTAL: "0"
@@ -125,31 +146,6 @@ jobs:
         run: make check-ffmpeg
       - name: Tests against the bundled ASS renderer
         run: make check-ass
-      - name: Route core dumps to the runner's temp directory
-        # The runner's default core_pattern pipes to apport, which discards a crash in a binary
-        # that no package owns. A launch that dies on a signal must leave a core that
-        # `tools/sim-smoke.py --core-dir` can print every thread's stack from.
-        run: |
-          mkdir -p "$RUNNER_TEMP/cores"
-          sudo sysctl -w kernel.core_pattern="$RUNNER_TEMP/cores/core.%e.%p"
-      - name: Launch and capture 1080p frame
-        env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: |
-          xvfb-run -a -s '-screen 0 1920x1080x24' python3 tools/sim-smoke.py \
-            --binary "$GITHUB_WORKSPACE/rust-modules/target-sim-ci/release/nativejelly-sim" \
-            --runtime "$RUNNER_TEMP/nativejelly-sim-runtime" \
-            --assets "$GITHUB_WORKSPACE/pkg" \
-            --output "$RUNNER_TEMP/nativejelly-linux.png" \
-            --core-dir "$RUNNER_TEMP/cores"
-      - name: Preserve Linux capture
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: simulator-linux-${{ github.sha }}
-          path: ${{ runner.temp }}/nativejelly-linux.png
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Preserve Linux event log and core on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -163,8 +159,8 @@ jobs:
           retention-days: 7
 
   macos:
-    # Builds the macOS simulator and launches it; the replay gate and the host-library suites run
-    # in the Linux job.
+    # Builds the macOS simulator, runs the host FFmpeg and ASS tests over the macOS staging, and
+    # launches it; the replay gate runs in the Linux job.
     name: macOS simulator build + launch
     runs-on: macos-latest
     # Measured max 22.6 min over the last 40 successful runs; limit ~2x, rounded up to 5 (unset = 360).
@@ -188,6 +184,18 @@ jobs:
           key: simulator-macos
       - name: Build native macOS simulator
         run: make sim-macos SIM_TDIR=rust-modules/target-sim-ci
+      - name: Install nightly Rust
+        # `make check-ffmpeg` runs the host suite's FFmpeg-backed tests on the toolchain `make
+        # check` uses; the simulator above builds on the runner's default one. `rust-src` is not
+        # optional: rust-modules/.cargo/config.toml sets `[unstable] build-std` for every nightly
+        # cargo run, host tests included — the same component ci.yml's host checks install.
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - name: Tests against the bundled FFmpeg
+        # The one place the host FFmpeg (built above, same component list as the shipped one) is
+        # available to the test suite — `make check` has none, so these are #[ignore]d there.
+        run: make check-ffmpeg
+      - name: Tests against the bundled ASS renderer
+        run: make check-ass
       - name: Launch and capture 1080p frame
         run: |
           python3 tools/sim-smoke.py \
