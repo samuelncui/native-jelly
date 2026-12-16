@@ -1138,8 +1138,20 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
         return;
     }
     super::bypass::tick(mt, eng.stage != Stage::Loading);
-    // wait for the media-thread ctor
-    if unsafe { super::sink().ready(mt) } == 0 {
+    if eng.load_pending {
+        // Phase one of a streamed start (`player::load_facts`): no Load yet, so nothing native to
+        // wait for. The Load is issued on the frame the demux thread's facts arrive; a demuxer that
+        // failed first, or a stream phase two refused, falls through to the open-failure arms
+        // below, which need no native object.
+        if !SHARED.demux_failed.load(Acquire) {
+            if let Some(facts) = SHARED.load_handoff.take_facts() {
+                super::engine::issue_stream_load(ps, eng, mt, facts);
+            }
+            set_state(PlaybackState::Connecting);
+            return;
+        }
+    } else if unsafe { super::sink().ready(mt) } == 0 {
+        // wait for the media-thread ctor
         // Same `!eng.preview_abandon` reasoning as the loadCompleted arms below: an abandoned
         // trailer-preview Load must not drive the D.1.4 deferral logging/budget clock just
         // because this earlier ctor-wait poll happens to run first.

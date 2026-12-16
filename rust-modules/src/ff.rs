@@ -112,6 +112,14 @@ const OFF_STREAM_TIME_BASE: usize = 32;
 const OFF_STREAM_METADATA: usize = 72;
 #[cfg(target_pointer_width = "64")]
 const OFF_STREAM_METADATA: usize = 80;
+/// `AVStream.avg_frame_rate` — the video frame rate the Load declares (`player::load_facts`): the
+/// container's own (Matroska's `DefaultDuration`, MP4's sample table) or what
+/// `avformat_find_stream_info` measured. `codecpar.framerate` is no substitute: without a decoder it
+/// is set only from an SPS that carries VUI timing.
+#[cfg(target_pointer_width = "32")]
+const OFF_STREAM_AVG_FRAME_RATE: usize = 76;
+#[cfg(target_pointer_width = "64")]
+const OFF_STREAM_AVG_FRAME_RATE: usize = 88;
 /// `AVFormatContext.duration`, in AV_TIME_BASE units. By offset — see the struct's closing note.
 #[cfg(target_pointer_width = "32")]
 const OFF_FMT_DURATION: usize = 64;
@@ -629,6 +637,10 @@ unsafe fn stream_codecpar(s: *mut AVStream) -> *mut AVCodecParameters {
 #[inline]
 unsafe fn stream_time_base(s: *mut AVStream) -> AVRational {
     *((s as *const u8).add(OFF_STREAM_TIME_BASE) as *const AVRational)
+}
+#[inline]
+unsafe fn stream_avg_frame_rate(s: *mut AVStream) -> AVRational {
+    *((s as *const u8).add(OFF_STREAM_AVG_FRAME_RATE) as *const AVRational)
 }
 
 /// PURE: read an [`AVDOVIDecoderConfigurationRecord`] out of the raw side-data bytes.
@@ -2080,6 +2092,8 @@ pub(crate) mod audio_convert;
 mod audio_lane;
 #[path = "ff_video_lane.rs"]
 mod video_lane;
+#[path = "ff_stream_facts.rs"]
+mod stream_facts;
 use acquisition::{AcquisitionRuntime, Phase, SegmentAcquisition};
 
 /// A rollback-reserve deadline is monotone in one direction: a floor downshift that reaches an
@@ -3444,19 +3458,6 @@ impl VideoFraming {
             AV_CODEC_ID_AV1 => Some(Self::Av1),
             AV_CODEC_ID_VP9 => Some(Self::Vp9),
             _ => None,
-        }
-    }
-
-    /// The Load declaration this framing belongs with. The Load is sent before the demuxer opens the
-    /// file, so a disagreement can only abort and say so afterwards; that still beats the black
-    /// screen it would otherwise be.
-    pub(crate) fn load_video(self) -> crate::player::engine::LoadVideo {
-        use crate::player::engine::LoadVideo;
-        match self {
-            Self::AnnexB { hevc: false } => LoadVideo::H264,
-            Self::AnnexB { hevc: true } => LoadVideo::H265,
-            Self::Av1 => LoadVideo::Av1,
-            Self::Vp9 => LoadVideo::Vp9,
         }
     }
 }
@@ -5639,6 +5640,9 @@ unsafe fn hls_demux_segment(
         first_ms,
         transfer.total_us / 1_000,
     ));
+    // The Load waits for the facts of the stream it is declared from (`player::load_facts`); the
+    // first segment's are this start's, and later ones are not published.
+    SHARED.load_handoff.publish(stream_facts::stream_facts(vst, (ai >= 0).then(|| *streams.add(ai as usize)), None));
     if let Some(cs) = input.state.src.take_curl() {
         net.curl = Some(cs);
     }
@@ -9293,25 +9297,26 @@ mod pre_audio_headroom_tests {
 /// (`net/origin.rs`). `hs` is still passed on both paths — it is the Engine's, and it stays
 /// unused (fd = -1, published as `SHARED.hs_ptr`) when the origin turns out to be https.
 ///
-/// `audio_to_server`: Settings → Audio output sends this playback's audio track to the server
-/// (`AudioRoute::ServerTranscode`), so the demuxer refuses it before any audio is fed, through the
-/// door a track the converter cannot open uses, and the open recovery asks the server to convert
-/// it. `convert`: what the converter does for this playback.
+/// **The Load waits for this thread** (`player::load_facts`): once the container is open and its
+/// tracks are selected, the stream's facts go to `SHARED.load_handoff` and the lanes are opened
+/// with the main thread's answer ([`crate::player::load_facts::LaneDecision`]) — the audio the Load
+/// declared, Settings → Audio output's route for it (a track sent to the server is refused before
+/// any audio is fed, through the door a track the converter cannot open uses, so the open recovery
+/// asks the server to convert it), and what the converter does. Segmented HLS publishes the facts
+/// of its first segment and needs no answer.
+///
+/// `audio_hint`: the codec of the track the route carries, which picks the audio track to feed
+/// when no track was chosen by ordinal; empty for none known.
 pub(crate) fn demux(
     origin: crate::catalog::Origin,
     path: String,
-    acodec: String,
-    achannels: i64,
-    dts_iec_rate: u32,
-    expected_p7: bool,
+    audio_hint: String,
     runtime_ns: i64,
     abr: Option<(crate::route::HlsAbrControl, crate::route::WorkerTicket)>,
     auto_original: Option<crate::route::AutoOriginalWatch>,
     aq: SendPtr<AuQueue>,
     aqa: SendPtr<AuQueue>,
     hs: SendPtr<HttpStream>,
-    audio_to_server: bool,
-    convert: audio_convert::ConvertPlan,
 ) {
     PUSHED_ANY.store(false, Ordering::Relaxed);
     // Refuse rather than read a struct whose shape we do not know (see `boot`). EOF must still be
@@ -9336,7 +9341,7 @@ pub(crate) fn demux(
     {
         crate::player::log("hls: segmented demux start");
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            hls_demux(&origin, &path, &acodec, abr, aq_p, aqa_p, hs_p)
+            hls_demux(&origin, &path, &audio_hint, abr, aq_p, aqa_p, hs_p)
         }));
         match outcome {
             Ok(Ok(())) | Ok(Err(HlsExit::Aborted)) => {}
@@ -9627,9 +9632,9 @@ pub(crate) fn demux(
                         )
                     })
                 } else {
-                    // default: feed the track matching the Load payload's codec (Media[0].audioCodec),
-                    // NOT av_find_best_stream — a codec mismatch stalls the audio ES and wedges video.
-                    audio_stream_matching(fmt, &acodec).unwrap_or_else(|| {
+                    // default: the track the route carries (Media[0].audioCodec), NOT
+                    // av_find_best_stream, which may pick another of the file's tracks.
+                    audio_stream_matching(fmt, &audio_hint).unwrap_or_else(|| {
                         av_find_best_stream(
                             fmt,
                             AVMEDIA_TYPE_AUDIO,
@@ -9658,12 +9663,6 @@ pub(crate) fn demux(
                 }
                 let streams = (*fmt).streams;
                 let selected_audio = (ai >= 0).then(|| stream_codecpar(*streams.add(ai as usize)));
-                let route = audio_lane::AudioRoute { acodec: &acodec, achannels, dts_iec_rate, audio_to_server, convert: &convert };
-                let Ok(mut audio) = audio_lane::AudioLane::open(selected_audio, &route) else {
-                    avformat_close_input(&mut fmt);
-                    free_avio(avio);
-                    break;
-                };
                 let vst = *streams.add(vi as usize);
                 let vcp = stream_codecpar(vst);
                 let container_us = fmt_duration(fmt);
@@ -9688,6 +9687,38 @@ pub(crate) fn demux(
                 // (subtitle decoders, ASS sources): the exit then has the same shape as the "no video
                 // stream" one above, with nothing to release but the input and its AVIO.
                 let Some(framing) = video_lane::VideoLane::check(vcp, &cname) else {
+                    avformat_close_input(&mut fmt);
+                    free_avio(avio);
+                    break;
+                };
+                // The Load is declared from what was opened, so the main thread waits for these
+                // facts before it issues it (`player::load_facts`). An E-AC-3 track's Atmos is in
+                // its frames only: read up to its first one; the read loop takes those packets
+                // first.
+                let mut ahead = std::collections::VecDeque::new();
+                let ast = (ai >= 0).then(|| *streams.add(ai as usize));
+                let eac3 = selected_audio.is_some_and(|acp| {
+                    std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_bytes() == b"eac3"
+                });
+                let first_audio = if eac3 { stream_facts::read_ahead_to_audio(fmt, ai, &mut ahead) } else { None };
+                let facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref());
+                crate::player::log(&facts.log_line());
+                let Some(decision) = SHARED.load_handoff.exchange(facts) else {
+                    crate::player::log("ff: the Load was not issued for this stream; ending the demux");
+                    stream_facts::drop_read_ahead(&mut ahead);
+                    avformat_close_input(&mut fmt);
+                    free_avio(avio);
+                    break;
+                };
+                let route = audio_lane::AudioRoute {
+                    acodec: &decision.acodec,
+                    achannels: decision.achannels,
+                    dts_iec_rate: decision.dts_iec_rate,
+                    audio_to_server: decision.audio_to_server,
+                    convert: &decision.convert,
+                };
+                let Ok(mut audio) = audio_lane::AudioLane::open(selected_audio, &route) else {
+                    stream_facts::drop_read_ahead(&mut ahead);
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
@@ -9779,15 +9810,17 @@ pub(crate) fn demux(
                     ));
                 }
 
-                let Some(mut video) = video_lane::VideoLane::open(framing, vcp, expected_p7) else {
+                let Some(mut video) = video_lane::VideoLane::open(framing, vcp, decision.expected_p7) else {
+                    stream_facts::drop_read_ahead(&mut ahead);
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
                 };
 
-                let pkt = av_packet_alloc();
+                let mut pkt = av_packet_alloc();
                 if pkt.is_null() {
                     crate::player::log("ff: packet_alloc failed");
+                    stream_facts::drop_read_ahead(&mut ahead);
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
@@ -9856,8 +9889,19 @@ pub(crate) fn demux(
                         headroom.restart(aq_p);
                         SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
                         audio.reset();
+                        // Packets read ahead of the Load belong to the position left behind.
+                        stream_facts::drop_read_ahead(&mut ahead);
                     }
-                    let r = av_read_frame(fmt, pkt);
+                    // A packet read ahead of the Load is taken as it was read: it becomes the
+                    // loop's packet, and the one it replaces is freed.
+                    let r = match ahead.pop_front() {
+                        Some(read) => {
+                            av_packet_free(&mut pkt);
+                            pkt = read;
+                            0
+                        }
+                        None => av_read_frame(fmt, pkt),
+                    };
                     if frame_read_failed(&mut state, r) {
                         // Genuine end of stream, teardown, or an unrecovered I/O error published by
                         // `frame_read_failed`. NOT an app seek — that is serviced at the top of this
@@ -10194,8 +10238,8 @@ pub(crate) fn demux(
                         avcodec_free_context(dec); // frees + nulls; reopened fresh on the next outer pass
                     }
                 }
-                let mut pkt_m = pkt;
-                av_packet_free(&mut pkt_m);
+                av_packet_free(&mut pkt);
+                stream_facts::drop_read_ahead(&mut ahead);
                 avformat_close_input(&mut fmt);
                 free_avio(avio);
                 let _ = &state; // keep the AvioState alive until after free_avio

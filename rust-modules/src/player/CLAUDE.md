@@ -228,11 +228,22 @@ something.
   executable exports `gst_pipeline_new` (to find the Load's pipeline) and `module_appsrc_push_event`
   for it. The route, the registration with the audio service and its limits:
   `docs/playback-settings.md`.
-- **The Load payload's codecs must come from the `/decision` OUTPUT, not the source file.** A
-  transcode changes the codec/rate; building the Starfish Load config from the *source* metadata gives
-  the decoder the wrong description → **silent audio / glitches**. Read the output codecs from the
-  transcode decision. For ADTS/HE-AAC, use the **CORE** sample rate from the AudioSpecificConfig (SBR
-  doubles it). See `[[audio-payload-codecs]]`.
+- **The Load payload is declared from the stream the demuxer opened** (`player::load_facts`), for
+  direct play, conversions and HLS alike — never from the source file's metadata and never from what
+  the route predicts the server will send (the server copies or encodes as it decides; E-AC-3 is
+  copied off a list that does not even name it when the rung's bitrate allows). A streamed start is
+  in two phases: `start_bufferfeed` spawns the demux thread, which opens the container (HLS: demuxes
+  its first segment), publishes `StreamFacts` to `SHARED.load_handoff` and waits; the pump, while the
+  Engine has no Load (`Engine::load_pending`), takes them, `route::adopt_stream_facts` writes
+  them into the stream fields, `engine::issue_stream_load` builds the payload, spawns the media
+  thread and answers the demux thread with the `LaneDecision` its `AudioLane`/`VideoLane` open with.
+  Teardown closes the hand-off, which wakes a waiting demuxer. The Load's 20 s budget starts at
+  issue (`Shared::note_native_load_issued`); the open phase keeps its own bounds (transport idle
+  timeouts, `UNSIZED_PROBE`, the HLS deadlines, teardown). A demuxer that fails before its facts
+  ends through the ordinary open-failure arms, with no native object constructed. A wrong
+  declaration is **silent audio / glitches** (and a stalled video sink through audioSync). For
+  ADTS/HE-AAC, use the **CORE** sample rate from the AudioSpecificConfig (SBR doubles it). See
+  `[[audio-payload-codecs]]`.
 - **Subtitles are client-rendered here — the TV's HW subtitle engine is URI-mode only** and
   unreachable in buffer-feed. Every text track uses the pinned libass worker: authored ASS/SSA
   retains headers, events and fonts; SRT/WebVTT and other plain-text codecs use `text_ass` and

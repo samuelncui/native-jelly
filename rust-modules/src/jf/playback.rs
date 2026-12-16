@@ -119,13 +119,14 @@ pub struct Ask<'a> {
     pub caps: &'a nj_platform::devcaps::Caps,
 }
 
-/// One elementary stream of a negotiated playback, in the app's codec spelling.
+/// One elementary stream of a negotiated playback, in the app's codec spelling. What the server
+/// sends is not part of it: the Load is declared from the opened stream (`player::load_facts`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lane {
     /// The file's own codec.
     pub source: String,
-    /// What the server will send: the source codec when copied, else the encode target.
-    pub output: String,
+    /// The server's own statement (its `TranscodeReasons`) that it copies the lane: for the
+    /// reported PlayMethod, the open recovery's lane classes and the remux route family.
     pub copied: bool,
 }
 
@@ -618,36 +619,6 @@ fn source_codec(s: Option<&MediaStream>) -> String {
     s.and_then(|s| s.codec.as_deref()).map(convert::codec).unwrap_or_default()
 }
 
-/// Output codec of one lane, in the app's spelling: the source's own when the lane is copied, else
-/// the codec the server encodes to from the target list the URL names.
-fn lane_codec(url: &str, list_key: &str, src: Option<&MediaStream>, copied: bool) -> String {
-    let source = src.and_then(|s| s.codec.clone()).unwrap_or_default().to_ascii_lowercase();
-    let list = query_param(url, list_key).unwrap_or("").replace("%2C", ",");
-    let in_list = list.split(',').any(|c| c.eq_ignore_ascii_case(&source));
-    let codec = if copied && (in_list || list.is_empty() || list.eq_ignore_ascii_case("copy")) && !source.is_empty() {
-        source
-    } else {
-        let targets: Vec<&str> = list.split(',').filter(|c| !c.is_empty()).collect();
-        encoded_head(&targets, list_key, src).unwrap_or(&source).to_ascii_lowercase()
-    };
-    convert::codec(&codec)
-}
-
-/// The target the server encodes to. Before taking the head it moves to the end the audio codecs
-/// it avoids for the source (`EncodingHelper.ShiftAudioCodecsIfNeeded`): DTS and TrueHD for six
-/// channels or more (an unknown count is taken as six), AC-3 and E-AC-3 below that — unless every
-/// listed codec is one of them. The video list leads with H.264, which it never moves.
-fn encoded_head<'a>(targets: &[&'a str], list_key: &str, src: Option<&MediaStream>) -> Option<&'a str> {
-    if list_key == "AudioCodec" {
-        let avoided: &[&str] = if src.and_then(|s| s.channels).unwrap_or(6) >= 6 { &["dts", "truehd"] } else { &["ac3", "eac3"] };
-        let moved = |c: &&str| avoided.iter().any(|a| a.eq_ignore_ascii_case(c));
-        if let Some(head) = targets.iter().find(|c| !moved(c)) {
-            return Some(head);
-        }
-    }
-    targets.first().copied()
-}
-
 /// The static-stream path of `src`: its own bytes, no conversion.
 /// Always the server's stream, never the source's own `Path`: a remote source's
 /// `RequiredHttpHeaders` are the server's to send, and the transports here put no headers of their
@@ -994,7 +965,7 @@ impl Jf<'_> {
         let mut reasons = Vec::new();
         let (method, path, video, audio) = if direct {
             let path = with_play_session(&direct_path(&guid, src), &play_session_id);
-            let lane = |s| Lane { source: source_codec(s), output: source_codec(s), copied: true };
+            let lane = |s| Lane { source: source_codec(s), copied: true };
             (PlayMethod::DirectPlay, path, lane(v), lane(a))
         } else if let Some(mut url) = src.transcoding_url.clone().filter(|u| !u.is_empty()) {
             reasons = transcode_reasons(&url);
@@ -1007,8 +978,8 @@ impl Jf<'_> {
             if ask.start_ticks > 0 && !hls && query_param(&url, "StartTimeTicks").is_none() {
                 url.push_str(&format!("&StartTimeTicks={}", ask.start_ticks));
             }
-            let video = Lane { source: source_codec(v), output: lane_codec(&url, "VideoCodec", v, video_copy), copied: video_copy };
-            let audio = Lane { source: source_codec(a), output: lane_codec(&url, "AudioCodec", a, audio_copy), copied: audio_copy };
+            let video = Lane { source: source_codec(v), copied: video_copy };
+            let audio = Lane { source: source_codec(a), copied: audio_copy };
             (PlayMethod::Transcode, url, video, audio)
         } else {
             return refuse(Refusal::NoDeliveryMethod);
@@ -1034,7 +1005,7 @@ impl Jf<'_> {
         // Ids, codecs and the server's reasons only: never the URL, which carries the token.
         nj_base::eventlog::log(&format!(
             "jf: playback item={guid} source={} of {} container={} protocol={} headers={} method={} delivery={} \
-             video={}->{} audio=#{}:{}->{} subtitle={} start={}s reasons={} play_session={}",
+             video={} audio=#{}:{} subtitle={} start={}s reasons={} play_session={}",
             ids::normalize(&src.id),
             r.media_sources.len(),
             src.container.as_deref().unwrap_or("?"),
@@ -1046,10 +1017,8 @@ impl Jf<'_> {
             method.as_str(),
             delivery_label(method, &video, &audio),
             video.source,
-            video.output,
             audio_index.map_or_else(|| "?".to_string(), |i| i.to_string()),
             audio.source,
-            audio.output,
             subtitle_label(ask.subtitle_index, subtitle.as_ref()),
             ask.start_ticks / 10_000_000,
             if reasons.is_empty() { "-".to_string() } else { reasons.join(",") },
@@ -1916,18 +1885,6 @@ mod tests {
         assert!(video_reason("VideoCodecNotSupported") && video_reason("RefFramesNotSupported"));
     }
 
-    #[test]
-    fn a_copied_lane_reports_the_source_codec_and_an_encoded_one_the_target() {
-        let url = "/videos/x/stream.mkv?VideoCodec=hevc,h264&AudioCodec=ac3,eac3";
-        let v = MediaStream { kind: "Video".into(), codec: Some("h264".into()), ..Default::default() };
-        let a = MediaStream { kind: "Audio".into(), codec: Some("truehd".into()), ..Default::default() };
-        assert_eq!(lane_codec(url, "VideoCodec", Some(&v), true), "h264");
-        assert_eq!(lane_codec(url, "VideoCodec", Some(&v), false), "hevc");
-        assert_eq!(lane_codec(url, "AudioCodec", Some(&a), true), "ac3", "a codec off the list cannot be copied");
-        let dts = MediaStream { kind: "Audio".into(), codec: Some("dts".into()), ..Default::default() };
-        assert_eq!(lane_codec("/x?AudioCodec=dts", "AudioCodec", Some(&dts), true), "dca", "the app's spelling");
-    }
-
     /// The bitrate rule of `CanStreamCopyVideo`: the URL's `VideoBitrate` bounds the copy, an
     /// unknown stream bitrate fails it, and no `VideoBitrate` leaves the copy to the reasons.
     #[test]
@@ -1940,32 +1897,16 @@ mod tests {
         assert!(!video_bitrate_admits_copy(url, Some(&hevc(None))), "unknown is refused");
         assert!(video_bitrate_admits_copy("/videos/x/stream.mkv?VideoCodec=hevc", Some(&hevc(None))));
         assert!(!transcode_reasons(url).iter().any(|r| video_reason(r)), "no reason names the video");
-        let copied = video_bitrate_admits_copy(url, Some(&hevc(Some(84_130_112))));
-        assert_eq!(lane_codec(url, "VideoCodec", Some(&hevc(Some(84_130_112))), copied), "h264");
     }
 
-    /// The server moves codecs it will not pick to the end of the list before taking the head
-    /// (`EncodingHelper.ShiftVideoCodecsIfNeeded`/`ShiftAudioCodecsIfNeeded`). HEVC moves unless
-    /// the administrator allowed HEVC encoding, which a client cannot read, so H.264 leads the target
-    /// list as in the web client; AC-3 and E-AC-3 move for a source under six channels, DTS and
-    /// TrueHD otherwise. The lane names the codec that arrives: a server without HEVC encoding sent
-    /// H.264 to a pipeline loaded for HEVC (live 12.0, 2026-10-08).
+    /// H.264 leads the video target list, as in the web client: the server moves HEVC to the end
+    /// unless the administrator allowed HEVC encoding, which a client cannot read
+    /// (`EncodingHelper.ShiftVideoCodecsIfNeeded`). What it then sends is read from the opened
+    /// stream (`player::load_facts`).
     #[test]
-    fn an_encoded_lane_is_the_codec_the_server_encodes() {
+    fn the_video_target_list_leads_with_h264() {
         let p = profile(&ProfileAsk { direct: false, forced: false, ceiling: None, burn: false, hls: None, embed_bitmap: true, live: false });
         assert_eq!(p["TranscodingProfiles"][0]["VideoCodec"], "h264,hevc");
-        let url = "/videos/x/stream.mkv?VideoCodec=h264,hevc&AudioCodec=ac3,eac3,aac";
-        let hevc = MediaStream { kind: "Video".into(), codec: Some("hevc".into()), ..Default::default() };
-        assert_eq!(lane_codec(url, "VideoCodec", Some(&hevc), false), "h264");
-        assert_eq!(lane_codec(url, "VideoCodec", Some(&hevc), true), "hevc", "an HEVC source stays copyable");
-        let audio = |codec: &str, channels: Option<i64>| MediaStream {
-            kind: "Audio".into(), codec: Some(codec.into()), channels, ..Default::default()
-        };
-        assert_eq!(lane_codec(url, "AudioCodec", Some(&audio("opus", Some(2))), false), "aac");
-        assert_eq!(lane_codec(url, "AudioCodec", Some(&audio("truehd", Some(8))), false), "ac3");
-        assert_eq!(lane_codec(url, "AudioCodec", Some(&audio("flac", None)), false), "ac3", "unknown counts as six");
-        assert_eq!(lane_codec("/x?AudioCodec=dts,ac3", "AudioCodec", Some(&audio("truehd", Some(6))), false), "ac3");
-        assert_eq!(lane_codec("/x?AudioCodec=ac3,eac3", "AudioCodec", Some(&audio("opus", Some(2))), false), "ac3", "nothing to move to");
     }
 
     /// Each `DeliveryMethod` the server can answer, the cases the route tests do not reach, and a
