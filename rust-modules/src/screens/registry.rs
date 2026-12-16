@@ -156,7 +156,7 @@ pub(crate) enum PreferenceCmd {
     DirectPlay { mode: crate::catalog::session::DirectPlayMode, reply: std::sync::mpsc::Sender<bool> },
     NextEpisode { mode: crate::catalog::session::NextEpisodeMode, reply: std::sync::mpsc::Sender<bool> },
     InstantDpadSeeking { value: crate::catalog::session::InstantDpadSeeking, reply: std::sync::mpsc::Sender<bool> },
-    /// One Settings → Advanced audio row's route.
+    /// One Settings → Audio output row's route.
     AudioRoute { row: crate::catalog::session::AudioRow, route: crate::catalog::session::AudioRoute, reply: std::sync::mpsc::Sender<bool> },
     /// Settings → eARC multichannel sample rates, in Hz.
     EarcRates { rates: Vec<u32>, reply: std::sync::mpsc::Sender<bool> },

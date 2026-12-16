@@ -217,7 +217,7 @@ fn every_field_reports_the_page_whose_list_shows_it() {
     assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack]);
 }
 
-/// The HBR Plugin row is offered only where LG's liblxa is (`hbr_row`), last on Advanced audio;
+/// The HBR Plugin row is offered only where LG's liblxa is (`hbr_row`), last on Audio output;
 /// without it the list is exactly what it was.
 #[test]
 fn the_hbr_row_shows_only_when_offered() {

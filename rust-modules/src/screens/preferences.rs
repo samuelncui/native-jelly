@@ -69,7 +69,7 @@ impl PickerKind {
         Self::SubtitlePosition => nj_platform::i18n::msg::settings_playback_subtitle_position_copy(),
         Self::NextEpisode => nj_platform::i18n::msg::settings_playback_next_episode_copy(),
         Self::InstantDpadSeeking => nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_copy(),
-        // Advanced audio: what the title does not say, under it (its cursor panel says the rest).
+        // Audio output: what the title does not say, under it (its cursor panel says the rest).
         Self::AudioDolby | Self::AudioTruehd => nj_platform::i18n::msg::settings_audio_includes_atmos(),
         Self::AudioDtshd => nj_platform::i18n::msg::settings_audio_includes_dtshd(),
         Self::AudioDts | Self::AudioLpcm => "",
@@ -361,7 +361,7 @@ impl LogicalState for State {
     }
 }
 
-/// The sound output reading an Advanced audio page's panel was built from (`sound_output::seq`;
+/// The sound output reading an Audio output page's panel was built from (`sound_output::seq`;
 /// its round's link came with it). Opening such a page asks for a fresh reading.
 struct Heard(u64);
 impl Heard {
@@ -395,14 +395,14 @@ pub(crate) struct PreferencesPage {
     skip_interval: SkipInterval,
     episode_navigation: EpisodeNavigation,
     instant_dpad_seeking: InstantDpadSeeking,
-    /// Settings → Advanced audio's routes the rows were last built from, by `AudioRow::index`.
+    /// Settings → Audio output's routes the rows were last built from, by `AudioRow::index`.
     audio_routes: [AudioRoute; 4],
     /// The eARC multichannel rates and E-AC-3 bitrate the rows were last built from.
     earc_rates: Vec<u32>,
     eac3_rate: nj_platform::devcaps::Eac3Rate,
     /// Whether HBR support was present when the rows were last built (`es_carrier::hbr_available`).
     hbr: bool,
-    /// Advanced audio: what the focused row is, beside the list (`field_panel`).
+    /// Audio output: what the focused row is, beside the list (`field_panel`).
     panel: Option<crate::ui::route_screen::CursorPanel>,
     heard: Heard,
 }
@@ -428,7 +428,7 @@ impl PreferencesPage {
             self.refresh_panel();
         }
     }
-    /// Advanced audio follows the cursor: the focused row's panel, while no status takes the copy.
+    /// Audio output follows the cursor: the focused row's panel, while no status takes the copy.
     fn refresh_panel(&mut self) {
         self.panel = match (self.state.kind, self.form.selected_id()) {
             (Kind::AdvancedAudio, Some(RowId::Field(field))) if self.state.io.status.is_empty() => Some(field_panel(*field)),
@@ -639,7 +639,7 @@ fn earc_rate_note(rate: u32, ticked: u8) -> String {
     }
 }
 
-/// Advanced audio's panel for an option of a picker: its name, what it needs or does, and the TV
+/// Audio output's panel for an option of a picker: its name, what it needs or does, and the TV
 /// abilities it needs met or not. `ticked` is eARC multichannel sample rates' working set.
 fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::route_screen::CursorPanel {
     use nj_platform::i18n::msg;
@@ -667,7 +667,7 @@ fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::rou
     crate::ui::route_screen::CursorPanel { lead: field.copy().into(), heading: label.into(), body, group, keys: keys.iter().map(|k| (*k).to_owned()).collect() }
 }
 
-/// Advanced audio's panel for a row of its list: the row's title, what it also covers or is used
+/// Audio output's panel for a row of its list: the row's title, what it also covers or is used
 /// by, and for a route row the conditions of the route it is set to.
 fn field_panel(field: PickerKind) -> crate::ui::route_screen::CursorPanel {
     let body = match field {
@@ -844,7 +844,7 @@ fn next_episode_label(mode: NextEpisodeMode) -> &'static str {
     }
 }
 
-/// The Settings → Advanced audio row a field sets.
+/// The Settings → Audio output row a field sets.
 fn audio_row(field: PickerKind) -> AudioRow {
     match field {
         PickerKind::AudioTruehd => AudioRow::Truehd,

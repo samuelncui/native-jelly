@@ -330,7 +330,7 @@ pub(crate) fn set_native_seek_refused(refused: bool) {
     NATIVE_SEEK_REFUSED.store(refused, Relaxed);
 }
 
-/// The audio route this playback took (`None` for a track no Advanced audio row covers, and
+/// The audio route this playback took (`None` for a track no Audio output row covers, and
 /// between playbacks): the Info card's *Audio output*.
 static AUDIO_OUTPUT: std::sync::Mutex<Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>> = std::sync::Mutex::new(None);
 

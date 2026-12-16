@@ -9289,7 +9289,7 @@ mod pre_audio_headroom_tests {
 /// (`net/origin.rs`). `hs` is still passed on both paths — it is the Engine's, and it stays
 /// unused (fd = -1, published as `SHARED.hs_ptr`) when the origin turns out to be https.
 ///
-/// `audio_to_server`: Settings → Advanced audio sends this playback's audio track to the server
+/// `audio_to_server`: Settings → Audio output sends this playback's audio track to the server
 /// (`AudioRoute::ServerTranscode`), so the demuxer refuses it before any audio is fed, through the
 /// door a track the converter cannot open uses, and the open recovery asks the server to convert
 /// it. `convert`: what the converter does for this playback.
@@ -9689,7 +9689,7 @@ pub(crate) fn demux(
                     crate::player::log("ff: TrueHD as MAT bursts on the HBR carrier");
                 }
                 if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && audio_to_server {
-                    crate::player::log("ff: audio track to the server (Settings → Advanced audio); refusing audio feed");
+                    crate::player::log("ff: audio track to the server (Settings → Audio output); refusing audio feed");
                     SHARED.native_audio_header_refused.store(true, Ordering::Release);
                     SHARED.demux_failed.store(true, Ordering::Release);
                     avformat_close_input(&mut fmt);

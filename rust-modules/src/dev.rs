@@ -399,7 +399,7 @@ pub(crate) fn playback_quality_override() -> Option<crate::catalog::session::Pla
     parse_playback_quality(&value)
 }
 
-/// A test-only override of Settings → Advanced audio from `nativejelly-passthrough`, comma-separated:
+/// A test-only override of Settings → Audio output from `nativejelly-passthrough`, comma-separated:
 /// `row=route` with a row of `truehd`, `dts`, `dtshd`, `lpcm` and a route as stored
 /// (`gst_passthrough`, `liblxa_hbr`, `liblxa`, `decode_on_tv`, `passthrough`, `gst_lpcm`, `tv_pcm`,
 /// `convert_eac3`, `convert_ac3`, `server_transcode`). Those rows take that route for this boot, so

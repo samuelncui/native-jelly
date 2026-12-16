@@ -32,7 +32,7 @@ possible and never turn lossless audio lossy where it can be avoided; as few bra
 one clear, uniform logic rather than a case per situation; and it has to hold on many different TV
 models, not only the one it was measured on.
 
-**Playback → Advanced audio** has a row per format, each with its own route, then the
+**Playback → Audio output** has a row per format, each with its own route, then the
 E-AC-3 bitrate, the eARC multichannel rates and, where liblxa is, the HBR Plugin. Saved on this
 television as `audio_output`: `truehd`, `dts`, `dtshd`, `lpcm`, each one of `gst_passthrough`,
 `liblxa_hbr`, `liblxa`, `decode_on_tv`, `passthrough`, `gst_lpcm`, `tv_pcm`, `convert_eac3`,
@@ -316,7 +316,7 @@ install the module; it only uses a lease node something else has put in its sand
 app opt-in, so that something is still the same installer
 (`companion/hbr/nativejelly-hbr.sh`), run as root through Homebrew Channel's `exec` either by the
 companion app in `companion/hbr/` (Native Jelly HBR) or, on explicit request, by Native Jelly itself:
-where liblxa is, the Advanced audio page shows the *HBR Plugin* row, and *Install* (greyed out
+where liblxa is, the Audio output page shows the *HBR Plugin* row, and *Install* (greyed out
 until Homebrew Channel's `getConfiguration` reports the TV as rooted; it asks for a confirmation) downloads the module and loader from this repository
 at a pinned commit, refuses them unless their SHA-256 values match the ones compiled in, and runs
 the installer, which checks its root-owned copies against the same values before loading anything

@@ -54,7 +54,7 @@
   "settings.audio.eac3_rate.copy": "Для «Преобразовать в E-AC-3» у TrueHD, DTS, DTS-HD и PCM.",
   "settings.audio.eac3_rate_high": "2 Мбит/с",
   "settings.audio.eac3_rate_standard": "1 Мбит/с",
-  "settings.audio.advanced": "Расширенные настройки звука",
+  "settings.audio.advanced": "Аудиовыход",
   "settings.audio.conditions": "Условия",
   "settings.audio.need_root": "ТВ с root",
   "settings.audio.includes_atmos": "Включая Atmos",

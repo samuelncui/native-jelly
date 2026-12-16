@@ -63,7 +63,7 @@ pub(crate) struct PickerPage {
     awaiting: Option<Value>,
     /// The multi-select's ticks (`devcaps::rate_bits`), saved on BACK; the stored set until then.
     ticked: u8,
-    /// Advanced audio: what the focused option is, beside the list (`option_panel`).
+    /// Audio output: what the focused option is, beside the list (`option_panel`).
     panel: Option<crate::ui::route_screen::CursorPanel>,
     /// The sound output reading the panel was built from (`sound_output::seq`; its round's link came
     /// with it): a newer one rebuilds it, so the receiver line follows the set's answers.
@@ -136,7 +136,7 @@ impl PickerPage {
             self.refresh_panel();
         }
     }
-    /// Advanced audio follows the cursor: the focused option's panel, while no status takes the copy.
+    /// Audio output follows the cursor: the focused option's panel, while no status takes the copy.
     fn refresh_panel(&mut self) {
         self.panel = None;
         if self.state.field.kind() != Kind::AdvancedAudio || !self.state.io.status.is_empty() {

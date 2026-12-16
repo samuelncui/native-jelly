@@ -643,7 +643,7 @@ pub struct Session {
     /// install that turned it on keeps TrueHD on too.
     #[serde(default, deserialize_with = "de_soft_truehd_passthrough", skip_serializing_if = "Option::is_none")]
     pub(crate) truehd_passthrough: Option<DtsPassthrough>,
-    /// **Settings → Advanced audio**, one route per format ([`AudioOutputs`]). Supersedes
+    /// **Settings → Audio output**, one route per format ([`AudioOutputs`]). Supersedes
     /// `dts_passthrough` / `truehd_passthrough`, which are only read to migrate a row the owner has
     /// not set since.
     #[serde(default, deserialize_with = "de_soft_audio_output", skip_serializing_if = "AudioOutputs::is_unset")]
@@ -1490,7 +1490,7 @@ fn de_soft_instant_dpad_seeking<'de, D: Deserializer<'de>>(d: D) -> Result<Insta
 }
 fn is_default_instant_dpad_seeking(value: &InstantDpadSeeking) -> bool { *value == InstantDpadSeeking::default() }
 
-/// The receiver settings before Settings → Advanced audio (`dts_passthrough`, `truehd_passthrough`),
+/// The receiver settings before Settings → Audio output (`dts_passthrough`, `truehd_passthrough`),
 /// read only to migrate a row the owner has not set since ([`Session::audio_route`]): how DTS (or
 /// Dolby TrueHD) reached a receiver. Off by default: the bursts are noise to anything but a
 /// decoder for them, and only the owner knows one is attached. `On` is the receiver routes
@@ -1521,7 +1521,7 @@ fn de_soft_truehd_passthrough<'de, D: Deserializer<'de>>(d: D) -> Result<Option<
 
 pub(crate) use nj_platform::devcaps::{AudioRoute, AudioRow, Eac3Rate};
 
-/// Settings → Advanced audio: each format's route, `None` for a row the owner has not set (it reads
+/// Settings → Audio output: each format's route, `None` for a row the owner has not set (it reads
 /// as its migrated legacy setting, else the row's default). An unreadable row is an unset one.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AudioOutputs {
