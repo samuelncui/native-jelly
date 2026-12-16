@@ -7,7 +7,7 @@
 #
 # What fails, outside rust-modules/platform/src/devcaps.rs and outside test code:
 #   == "<codec>"   != "<codec>"   == b"<codec>"   eq_ignore_ascii_case("<codec>")
-#                                        a comparison against a codec name
+#                                        a comparison against a codec name, either side
 #   "<codec>" =>   "<codec>" |           a match arm (or matches! alternative) on one
 #   starts_with("pcm   contains("dts   contains("atmos        a substring test for a codec family
 #   == "DTS"  == "PCM"  == "AC3 PLUS"  == "AC3"  == "AAC"  == "OPUS"     the Load names, compared
@@ -17,8 +17,8 @@
 # or an arm does.
 #
 # Test code is skipped: `*_tests.rs`, `*_test_support.rs`, `tests.rs`, anything under a `tests/`
-# directory, and a file's code from its inline `#[cfg(test)] mod name {` onward (a `#[cfg(test)]` on a
-# single item, `mod name;` included, does not end the file: production code follows it).
+# directory, and each inline `#[cfg(test)] mod name { ... }` block (a `#[cfg(test)]` on a single item,
+# `mod name;` included, skips nothing; production code after a test module is scanned).
 #
 # One allowlist, `ci/allow/codecs.txt` (`# count: N`, audited by tests/test_harness.py):
 # `path<TAB>reason`, matched by path alone. It holds only what is a wire spelling rather than a
@@ -46,20 +46,30 @@ done
 
 C='aac|ac3|eac3|ec-3|dts|dca|truehd|mlp|opus|flac|alac|vorbis|mp3|pcm_[a-z0-9_]*'
 L='DTS|PCM|AC3 PLUS|AC3|AAC|OPUS'
-RE="((==|!=)[[:space:]]*b?|eq_ignore_ascii_case\\()\"($C|$L)\"|\"($C|$L)\"[[:space:]]*(=>|\\|)|starts_with\\(\"pcm|contains\\(\"dts|contains\\(\"atmos"
+RE="((==|!=)[[:space:]]*b?|eq_ignore_ascii_case\\(b?)\"($C|$L)\"|\"($C|$L)\"([[:space:]]*(=>|\\||==|!=)|\\.eq_ignore_ascii_case)|starts_with\\(\"pcm|contains\\(\"dts|contains\\(\"atmos"
 
-# The line a file's test module starts at, or one past its end: the first `#[cfg(test)]` (with any
-# further attributes) that is followed by an inline `mod name {` item.
-test_start() {
-  awk '{ l[NR] = $0 }
+# A file's production code with its test modules blanked (line numbers kept): from a `#[cfg(test)]`
+# (with any further attributes) followed by an inline `mod name` item, through the `}` that closes
+# it at the `mod` line's own indentation. Production code after a test module is still scanned.
+production() {
+  awk 'function blank() { print "" }
+       { l[NR] = $0 }
        END {
-         s = NR + 1
-         for (i = 1; i <= NR; i++) if (l[i] ~ /^[ \t]*#\[cfg\(test\)\][ \t]*$/) {
-           j = i + 1
-           while (j <= NR && l[j] ~ /^[ \t]*#\[/) j++
-           if (l[j] ~ /^[ \t]*(pub(\([a-z]+\))? )?mod [A-Za-z0-9_]+[ \t]*\{/) { s = i; break }
+         i = 1
+         while (i <= NR) {
+           if (l[i] ~ /^[ \t]*#\[cfg\(test\)\][ \t]*$/) {
+             j = i + 1
+             while (j <= NR && l[j] ~ /^[ \t]*#\[/) j++
+             if (j <= NR && l[j] ~ /^[ \t]*(pub(\([a-z]+\))? )?mod [A-Za-z0-9_]+[ \t]*(\{.*)?$/ && l[j] !~ /\}[ \t]*$/) {
+               match(l[j], /^[ \t]*/); indent = substr(l[j], 1, RLENGTH)
+               k = j + 1
+               while (k <= NR && l[k] != indent "}") k++
+               for (; i <= k && i <= NR; i++) blank()
+               continue
+             }
+           }
+           print l[i]; i++
          }
-         print s
        }' "$1"
 }
 
@@ -68,8 +78,7 @@ hits() {
   find "${roots[@]}" -name '*.rs' -not -path '*/tests/*' -not -name '*_tests.rs' -not -name '*_test_support.rs' \
       -not -name 'tests.rs' | sort | while read -r f; do
     [ "$f" = "$TABLE" ] && continue
-    stop=$(test_start "$f")
-    head -n $((stop-1)) "$f" | sed -E 's|//.*$||' | grep -nE "$RE" | sed "s|^|$f:|"
+    production "$f" | sed -E 's|//.*$||' | grep -nE "$RE" | sed "s|^|$f:|"
   done
 }
 
