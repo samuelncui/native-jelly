@@ -347,9 +347,9 @@
         "nativejelly-playlists": true,
         "nativejelly-keyosc": "down"
       },
-      "comment": "The Playlists tab's grid of the current server's playlists, swept down and up by `keyosc=down` (one row every 350 ms, reversing every 3 s), so the frames sampled are the grid scrolling under a moving focus. The installation's server must hold enough playlists to fill more than one row (six columns); with fewer the sweep reaches the edge at once and the scene grades a nearly still grid. Added with the Playlists grid's stable element keys.",
+      "comment": "The Playlists tab's grid of the current server's playlists, swept down and up by `keyosc=down` (one row every 350 ms, forward for 3 s from the first row, then back), so the frames sampled are the grid scrolling under a moving focus: the grid scrolls one row pitch per row of focus. A leg is eight or nine presses, so every press moves only when the server holds at least ten rows of six, i.e. at least 60 playlists. With fewer the leg reaches the last row early and its remaining presses are no-ops, so the fps median reads the idle seconds between legs rather than the scroll: on the television with 12 playlists (two rows) it read 12-14/s on both the parent and this change, peaking at 32-43/s once per leg. Added with the Playlists grid's stable element keys.",
       "fps_floor": 20,
-      "_fps_floor_note": "PROVISIONAL until measured on the television: home-grid's floor, for the same reason — the oscillator steps every 350 ms and the scroll spring settles inside that, so a healthy run presents well under 60 while a frozen animator reads the 0.5/s keepalive. Fill rate stays on `loop_floor`."
+      "_fps_floor_note": "PROVISIONAL until measured on the television against a server with at least 60 playlists: home-grid's floor: its oscillator has the same 350 ms cadence over Home's taller grid of shelves, and its median read 30-36/s in the same session. A frozen animator reads the 0.5/s keepalive. The 12-14/s of the two-row run is not evidence about this floor, since that run measured idle seconds. Fill rate stays on `loop_floor`."
     },
     {
       "name": "playlists-idle",
@@ -362,7 +362,7 @@
       "triggers": {
         "nativejelly-playlists": true
       },
-      "comment": "playlists-scroll's inverse: the same grid with the oscillator taken away must STOP presenting once its posters have landed (ui::idle's 2 s keepalive is 0.5/s; 3 leaves room for a late poster). `loop_floor` keeps the loop itself alive."
+      "comment": "playlists-scroll's inverse: the same grid with the oscillator taken away must STOP presenting once its posters have landed (ui::idle's 2 s keepalive is 0.5/s; 3 leaves room for a late poster). `loop_floor` keeps the loop itself alive. MEASURED on the dev set 2026-12-17 (Jellyfin, 12 playlists, panel off): loop/s robust_min 61, median 62; fps robust_max 1 on this change and on its parent."
     },
     {
       "name": "detail-cast-scroll",
@@ -380,7 +380,23 @@
       },
       "comment": "Detail page of a movie whose Cast & Crew row holds at least 30 people, so the walk crosses the 24th cell, the last a card row used to animate with a spring of its own. detailsec=1 seats focus on the cast row, a movie's first section below the hero (Cast & Crew comes before Extras, so the item may have extras or none); detailcol=20 then steps it to the 21st card. keyosc=right starts once that walk is done and walks right for 3 s (eight or nine cells) and back, one cell every 350 ms, so cells on both sides of the 24th are sampled with their focus pop crossfading. `movie_cast_over_24` is resolved through manifest.local.json like every other `item`; an installation that maps none SKIPS the scene.",
       "fps_floor": 20,
-      "_fps_floor_note": "PROVISIONAL until measured on the television: the walk keeps a pop and the row's scroll moving on every step, so a frozen animator reads the 0.5/s keepalive and a healthy one well above 20."
+      "_fps_floor_note": "MEASURED on the dev set 2026-12-17 (Jellyfin, panel off): this change loop/s robust_min 60, median 61; fps median 60, min 60 (12 samples). Its parent, with the same dev triggers, read fps median 48-51, min 4, in bursts: past the 24th card the parent set each pop down in one frame. The floor stays at 20: a frozen animator reads the 0.5/s keepalive, and both builds clear it with room. detail-cast-idle tells whether the steady 60 is the pops animating through each 350 ms step or a page that never settles."
+    },
+    {
+      "name": "detail-cast-idle",
+      "tier": "ui",
+      "route": "detail",
+      "loop_floor": 30,
+      "fps_ceiling": 3,
+      "run_secs": 22,
+      "warmup_s": 8,
+      "item": "movie_cast_over_24",
+      "triggers": {
+        "nativejelly-detail": "$rk",
+        "nativejelly-detailsec": 1,
+        "nativejelly-detailcol": 25
+      },
+      "comment": "detail-cast-scroll's inverse: the same page with focus seated on the 26th cast card, inside the stretch detail-cast-scroll walks and past the 24th, and no oscillator. Once the seat's scroll and pop and the poster landings are done the page must STOP presenting (ui::idle's 2 s keepalive is 0.5/s; 3 leaves room for a late poster, as in home-idle and detail-collection-shelf). It tells the two readings of detail-cast-scroll's steady 60/s apart: a card row animating through every 350 ms step passes here, while a page that never settles (a pop that never comes to rest past the 24th card) fails. `loop_floor` keeps the loop itself alive."
     },
     {
       "name": "home-library-nav",
