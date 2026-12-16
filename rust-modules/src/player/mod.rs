@@ -1736,14 +1736,20 @@ pub(crate) fn request_audio_track(ps: &mut crate::route::PlaybackSession, audio_
 /// the reload itself, so no second intent is queued mid-claim.
 pub(crate) fn stage_native_audio(ps: &mut crate::route::PlaybackSession, audio_idx: i32, codec: &str) {
     crate::route::set_stream_acodec(ps, codec); // until the reload's stream says (`route::adopt_stream_facts`)
-    SHARED.desired_audio_idx.store(audio_idx, Relaxed);
+    store_audio_pick(audio_idx);
     #[cfg(test)]
     SHARED.sub_cues.lock().unwrap().clear();
 }
 /// reset to the default (best) audio stream — called on a new item so a prior track choice
 /// does not leak across items (desired_audio_idx persists across seeks, not across items).
 pub(crate) fn reset_audio_track() {
-    SHARED.desired_audio_idx.store(-1, Relaxed);
+    store_audio_pick(-1);
+}
+/// A new audio pick by ordinal, which replaces any language an earlier pick was carried by
+/// (`Shared::audio_pick_lang`).
+fn store_audio_pick(idx: i32) {
+    SHARED.desired_audio_idx.store(idx, Relaxed);
+    *SHARED.audio_pick_lang.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 /// reset the subtitle selection to Off — called on a NEW item. Like desired_audio_idx, the
 /// subtitle selection PERSISTS across seeks/reloads (it is no longer cleared in reset_session),
@@ -1758,7 +1764,7 @@ pub(crate) fn reset_subtitle() {
 /// used by the decision to direct-play a non-default direct-playable track (e.g. an AC3 track on
 /// a TrueHD-default item). -1 = default/best.
 pub(crate) fn set_audio_track(idx: i32) {
-    SHARED.desired_audio_idx.store(idx, Relaxed);
+    store_audio_pick(idx);
 }
 /// request a re-transcode at the current position with the CURRENT audio + subtitle —
 /// used when a subtitle is (de)selected while already transcoding, so the server delivers the

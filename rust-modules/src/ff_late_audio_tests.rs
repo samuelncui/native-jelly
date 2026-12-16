@@ -314,7 +314,7 @@ impl DemuxRun {
         });
         let thread = std::thread::spawn(move || {
             // `codec` also picks the track to feed: the demuxer feeds the track that matches.
-            demux(origin, "/library/parts/1/file.mkv".into(), codec, 0, None, None, vp, ap, hp)
+            demux(origin, "/library/parts/1/file.mkv".into(), codec, 0, None, None, None, vp, ap, hp)
         });
         DemuxRun { video, audio, thread: Some(thread), hs }
     }

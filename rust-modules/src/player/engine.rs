@@ -1785,11 +1785,14 @@ fn start_bufferfeed_inner(
             let runtime_ns = crate::route::runtime_ns(ps);
             let abr = crate::route::hls_abr_control(ps);
             let auto_original = crate::route::auto_original_watch(ps);
+            // The ticket a progressive demuxer asks for a fresh Load with when the stream's audio
+            // stops being what the Load declared (`ff::progressive_format_change_exit`).
+            let format_ticket = crate::route::worker_ticket();
             // This start's facts and answer (`player::load_facts`): nothing from the last one.
             SHARED.load_handoff.reset();
             crate::route::forget_stream_audio(ps);
             stream_th = nj_base::task::spawn("demux", move || {
-                crate::ff::demux(origin, path, audio_hint, runtime_ns, abr, auto_original, aqp, aqap, hsp)
+                crate::ff::demux(origin, path, audio_hint, runtime_ns, abr, auto_original, Some(format_ticket), aqp, aqap, hsp)
             });
             if stream_th.is_none() {
                 // Nothing will ever fill the AU queues, so there is no session to start. `hs` is
@@ -2394,7 +2397,7 @@ pub(crate) fn reload_at(ps: &mut crate::route::PlaybackSession, pa: &mut super::
 /// decoder). desired_audio_idx persists across the reload, so the demuxer keeps feeding the
 /// chosen stream and the choice survives later seeks.
 pub(crate) fn switch_audio_native(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter, audio_idx: i32, pos_ns: i64) -> ReloadOutcome {
-    SHARED.desired_audio_idx.store(audio_idx, Ordering::Relaxed);
+    super::set_audio_track(audio_idx);
     log(&format!(
         "switch_audio_native: audio_idx={audio_idx} at {}s",
         pos_ns / 1_000_000_000

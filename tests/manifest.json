@@ -3630,7 +3630,7 @@
         "load_count_exact": 2,
         "abr_shape": {"settle_max_kbps": 2000}
       },
-      "_ladder_note": "Starts on rung 6000 of the `ac3_eac3` ladder (E-AC-3; every rung above 2000 is). The link then collapses to 500 kbit/s, below every E-AC-3 rung, so the reserve runs out: only an emergency (a fetch abandoned at the reserve boundary, or the terminal floor) may cross families, and it lands on the AC-3 floor (rung 320, `pipe_abr_ac3_240p`), reloading once (`hls: stream format changed; reloading at`, then `load: … a=\"AC3\"`). After the link recovers, the AC-3 rungs (720, 2000) may be committed without a reload, while every E-AC-3 rung is discarded at its master: exactly two Loads, the first AC3 PLUS."
+      "_ladder_note": "Starts on rung 6000 of the `ac3_eac3` ladder (E-AC-3; every rung above 2000 is). The link then collapses to 500 kbit/s, below every E-AC-3 rung, so the reserve runs out: only an emergency (a fetch abandoned at the reserve boundary, or the terminal floor) may cross families, and it lands on the AC-3 floor (rung 320, `pipe_abr_ac3_240p`), reloading once (`route: stream format changed; reloading at`, then `load: … a=\"AC3\"`). After the link recovers, the AC-3 rungs (720, 2000) may be committed without a reload, while every E-AC-3 rung is discarded at its master: exactly two Loads, the first AC3 PLUS."
     },
     {
       "name": "pipe_abr_band_4000",

@@ -1,6 +1,6 @@
 //! A LIVE channel whose audio changes format mid-stream, demuxed through the real `ff::demux`:
 //! an ad break muxed with AC-3 into an AAC channel, or the reverse. Broadcasters do it two ways,
-//! and FFmpeg 9.0.2 answers them differently (measured, `handoff/live-ts-industry.md` §0-§1):
+//! and FFmpeg 9.0.2 answers them differently (measured on n9.0.2):
 //!
 //! - **a new PID** in an updated PMT: a new `AVStream` appears with its codec already set, the
 //!   programme's stream list moves to it, and the old stream simply stops delivering;
@@ -236,8 +236,10 @@ impl Run {
             ..Default::default()
         });
         let hint = loaded.to_owned();
+        // The ticket `engine::start_bufferfeed` hands a progressive demuxer.
+        let ticket = crate::route::worker_ticket();
         let thread = std::thread::spawn(move || {
-            demux(origin, "/LiveTv/LiveStreamFiles/0123/stream.ts".into(), hint, 0, None, None, vp, ap, hp)
+            demux(origin, "/LiveTv/LiveStreamFiles/0123/stream.ts".into(), hint, 0, None, None, Some(ticket), vp, ap, hp)
         });
         Run { video, audio, hs, thread: Some(thread) }
     }
@@ -328,6 +330,8 @@ fn switch_case(tag: &str, first: &str, second: &str, second_pid: u32) {
     SHARED.demux_failed.store(false, Ordering::Relaxed);
     SHARED.demux_io_failed.store(false, Ordering::Relaxed);
     FEED_AUDIO.store(true, Ordering::Relaxed);
+    // A picture is on the panel, so the old format has something to play out.
+    SHARED.seen_frame.store(true, Ordering::Relaxed);
     let ps = crate::route::PlaybackSession::IDLE;
     crate::route::reset_player_control_for_test(&ps);
 
@@ -337,6 +341,9 @@ fn switch_case(tag: &str, first: &str, second: &str, second_pid: u32) {
     let mut run = Run::start(server.port, first);
     let mut seen = Seen::default();
     run.consume(Duration::from_secs(20), sync_for(first), channel.switch_ns, &mut seen);
+    // Nothing is asked for while the pipeline still plays the old format out.
+    std::thread::sleep(Duration::from_millis(300));
+    let early = crate::route::claim_route_action();
     if seen.lanes_ended {
         // The pipeline has played out what it was fed.
         SHARED.pipeline_eos.store(true, Ordering::Release);
@@ -351,17 +358,19 @@ fn switch_case(tag: &str, first: &str, second: &str, second_pid: u32) {
         _ => (seen.ac3, seen.adts),
     };
     eprintln!(
-        "live-format {tag}: {first}->{second} {seen:?} first_frames={} switch_ns={} finished={} requests={} intent={:?}",
+        "live-format {tag}: {first}->{second} {seen:?} first_frames={} switch_ns={} finished={} requests={} early={:?} intent={:?}",
         channel.first_frames,
         channel.switch_ns,
         run.finished(),
         server.requests.load(Ordering::Acquire),
+        early.as_ref().map(|a| &a.intent),
         action.as_ref().map(|a| &a.intent),
     );
     drop(run);
     crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
     SHARED.reset_session();
 
+    assert!(early.is_none(), "{tag}: a reload was asked for before the pipeline played the old format out");
     assert!(
         matches!(
             action.as_ref().map(|a| &a.intent),

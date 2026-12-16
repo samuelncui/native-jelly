@@ -156,6 +156,26 @@ fn a_stream_format_reload_reopens_the_committed_rung_as_a_visible_switch() {
     reset_session(&mut ps);
 }
 
+/// **A direct stream whose format changed is reopened at its own URL**: a live channel answers a
+/// new request near its live edge, and there is no server conversion to ask for. A session with
+/// no stream has nothing to reopen.
+#[test]
+fn a_stream_format_reload_reopens_a_direct_stream_at_its_url() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let live = "http://192.0.2.10:8096/LiveTv/LiveStreamFiles/0123/stream.ts";
+    ps.url = live.into();
+    let switches = ps.auto_switches;
+
+    assert_eq!(reload_for_stream_format(&mut ps, 0).as_deref(), Some(live));
+    assert_eq!(url(&ps), live, "the same stream is reopened");
+    assert_eq!(ps.auto_switches, switches + 1, "charged as a visible switch");
+    reset_session(&mut ps);
+    assert_eq!(reload_for_stream_format(&mut ps, 0), None);
+
+    reset_session(&mut ps);
+}
+
 /// A source request that returns an HTTP error before its first body byte did not measure a
 /// slow link.  Falling back as though it measured 0 kbps throws away the exact evidence which
 /// admitted Original and opens at the emergency floor; on the incident server that left Auto
