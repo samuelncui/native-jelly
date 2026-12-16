@@ -34,8 +34,8 @@ The defaults are what Native Jelly always did: TrueHD and PCM convert to AC-3, D
 to the TV's decoder (on a TV without one, to the server). A TV that had *DTS to receiver* or
 *Dolby TrueHD to receiver* on keeps that behaviour, written once into the rows.
 
-**E-AC-3 bitrate** sets Convert to E-AC-3's bitrate. **eARC multichannel rates** sets the sample
-rates at which PCM with more than two channels goes over eARC; some TVs and receivers play other
+**E-AC-3 bitrate** sets Convert to E-AC-3's bitrate. **eARC rates** (its page is *eARC
+multichannel rates*) sets the sample rates at which PCM with more than two channels goes over eARC; some TVs and receivers play other
 rates silent (an LG G6 with an S80TR plays only 48, 96 and 192 kHz, the default).
 
 During playback the Info card shows the soundtrack, the choice it took and the format the app

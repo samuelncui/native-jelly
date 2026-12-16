@@ -1904,6 +1904,18 @@ pub(crate) fn khz_label(rates: &[u32]) -> String {
     nj_platform::i18n::msg::settings_playback_earc_rates_khz(&khz.join(", "))
 }
 
+/// Settings → Audio output's eARC rates row read-out: up to three rates listed ([`khz_label`]),
+/// more as the lowest to the highest with how many ("32–192 kHz (7)"), which the row has room for
+/// beside its title in every shipped language.
+pub(crate) fn earc_rates_readout(rates: &[u32]) -> String {
+    match (rates.len(), rates.first(), rates.last()) {
+        (0..=3, _, _) => khz_label(rates),
+        (count, Some(lo), Some(hi)) => nj_platform::i18n::msg::settings_playback_earc_rates_span(
+            count as i64, &format!("{}\u{2013}{}", khz_number(*lo), khz_number(*hi))),
+        _ => khz_label(rates),
+    }
+}
+
 /// The localized name of a caption size rung — the one place both the player's Style pages and
 /// Settings' Playback read it.
 pub(crate) fn subtitle_size_label(size: SubtitleSize) -> &'static str {
@@ -2155,6 +2167,10 @@ mod tests {
         assert_ne!(audio_route_label(AudioRow::Dts, AudioRoute::Liblxa), audio_route_label(AudioRow::Dtshd, AudioRoute::Liblxa));
         assert_eq!(khz_label(&[48_000, 96_000, 192_000]), "48, 96, 192 kHz");
         assert_eq!(khz_label(&[44_100]), "44.1 kHz");
+        assert_eq!(earc_rates_readout(&[44_100, 88_200, 176_400]), "44.1, 88.2, 176.4 kHz", "three are listed");
+        assert_eq!(earc_rates_readout(&[32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000]), "32\u{2013}192 kHz (7)");
+        assert_eq!(earc_rates_readout(&[44_100, 48_000, 96_000, 176_400]), "44.1\u{2013}176.4 kHz (4)");
+        assert_eq!(earc_rates_readout(&[]), nj_platform::i18n::msg::settings_playback_earc_rates_none());
     }
 
     /// The focus element of the `i`-th Audio row — a test names a row by its identity, never by
