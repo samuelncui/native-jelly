@@ -91,6 +91,9 @@ impl ChromeSnapshot {
             if playlists {
                 self.labels.push(nj_platform::i18n::msg::jellyfin_playlist_title().into());
                 self.keys.push(HomeTab::Playlists.strip_elem());
+                // Favourites is the same signed-in server's; with none, the page says so itself.
+                self.labels.push(nj_platform::i18n::msg::jellyfin_favourites_title().into());
+                self.keys.push(HomeTab::Favourites.strip_elem());
             }
             self.labels.push(String::new());
             self.keys.push(HomeTab::Search.strip_elem());
@@ -234,20 +237,23 @@ mod tests {
     }
 
     #[test]
-    fn jellyfin_playlists_has_a_stable_focus_key_between_the_sections_and_search() {
+    fn jellyfin_playlists_and_favourites_have_stable_focus_keys_between_the_sections_and_search() {
         let directory = directory(&[SecKind::Show]);
         let mut snapshot = ChromeSnapshot::default();
         let measure = crate::ui::fixture::FixtureMeasure;
         snapshot.refresh_tabs(&measure, directory.view(), true);
-        let order = [HomeTab::Home, HomeTab::Shows, HomeTab::Playlists, HomeTab::Search];
+        let order = [HomeTab::Home, HomeTab::Shows, HomeTab::Playlists, HomeTab::Favourites, HomeTab::Search];
         assert_eq!(snapshot.keys, order.map(HomeTab::strip_elem));
         assert_eq!(snapshot.labels[2], nj_platform::i18n::msg::jellyfin_playlist_title());
+        assert_eq!(snapshot.labels[3], nj_platform::i18n::msg::jellyfin_favourites_title());
         for (i, tab) in order.into_iter().enumerate() {
             assert_eq!(snapshot.position(tab), Some(i));
             assert_eq!(HomeTab::from_strip_elem(tab.strip_elem()), Some(tab));
         }
+        // Both are the signed-in Jellyfin server's: without one, neither pill is offered.
         snapshot.refresh_tabs(&measure, directory.view(), false);
         assert_eq!(snapshot.position(HomeTab::Playlists), None);
+        assert_eq!(snapshot.position(HomeTab::Favourites), None);
         assert_eq!(snapshot.position(HomeTab::Search), Some(2));
     }
 
@@ -258,7 +264,8 @@ mod tests {
         let measure = crate::ui::fixture::FixtureMeasure;
         snapshot.note_live_tv(true);
         snapshot.refresh_tabs(&measure, directory.view(), true);
-        let order = [HomeTab::Home, HomeTab::Movies, HomeTab::LiveTv, HomeTab::Playlists, HomeTab::Search];
+        let order = [HomeTab::Home, HomeTab::Movies, HomeTab::LiveTv, HomeTab::Playlists, HomeTab::Favourites,
+            HomeTab::Search];
         assert_eq!(snapshot.keys, order.map(HomeTab::strip_elem));
         assert_eq!(snapshot.labels[2], nj_platform::i18n::msg::widgets_player_live_tv());
         assert_eq!(HomeTab::from_strip_elem(HomeTab::LiveTv.strip_elem()), Some(HomeTab::LiveTv));
@@ -276,7 +283,8 @@ mod tests {
         let mut snapshot = ChromeSnapshot::default();
         let measure = crate::ui::fixture::FixtureMeasure;
         snapshot.refresh_tabs(&measure, directory.view(), true);
-        let order = [HomeTab::Home, HomeTab::Movies, HomeTab::Shows, HomeTab::Others, HomeTab::Playlists, HomeTab::Search];
+        let order = [HomeTab::Home, HomeTab::Movies, HomeTab::Shows, HomeTab::Others, HomeTab::Playlists,
+            HomeTab::Favourites, HomeTab::Search];
         assert_eq!(snapshot.keys, order.map(HomeTab::strip_elem));
         assert_eq!(snapshot.labels[3], nj_platform::i18n::msg::browse_kind_others());
         assert_eq!(snapshot.library_selection(SecKind::Other), 3);

@@ -38,6 +38,7 @@ use crate::ui::screen::{
 use crate::ui::screen::Enter;
 use crate::ui::text_view::TextView;
 use crate::ui::theme;
+use crate::ui::icons::Icon;
 use crate::ui::widgets::{Art, PageGround, StatusKind, StatusOverlay};
 use crate::ui::{Column, Env, Painter, Rect, ScrollColumn, View};
 
@@ -52,6 +53,8 @@ use super::registry::{
 
 const HEADER_ELEM: u32 = 0;
 const ENTRY_ELEM: u32 = 1;
+/// The Favourite action beside Filmography, on a Jellyfin person.
+const FAV_ELEM: u32 = 2;
 const FIRST_CARD_ELEM: u32 = 0x1000;
 
 const HEADER_GROUP: GroupId = GroupId(1);
@@ -62,6 +65,7 @@ const HEADER_GROUP: GroupId = GroupId(1);
 /// its own single control for the same reason.
 const ENTRY_GROUP: GroupId = GroupId(0);
 const SHELF_GROUP: [GroupId; NSHELF] = [GroupId(2), GroupId(3)];
+const FAV_GROUP: GroupId = GroupId(4);
 
 /// Where an element key falls in this screen's own row model — the one place the `u32` namespace
 /// is decoded, so `on_header`/`focus_pos`'s legacy jobs (deriving "which row" from a struct field)
@@ -70,6 +74,7 @@ const SHELF_GROUP: [GroupId; NSHELF] = [GroupId(2), GroupId(3)];
 enum Located {
     Header,
     Entry,
+    Favourite,
     Shelf(usize, usize),
 }
 
@@ -119,6 +124,8 @@ const BOTTOM_PAD: f32 = crate::ui::consts::MARGIN_Y;
 // The owner's reference mock, 2026-09-19: the bio-to-pill gap drops two rungs from `LG` to `SM` —
 // the pill reads as the header block's own closing line, not a new section starting under it.
 const ENTRY_GAP: f32 = theme::space::SM;
+/// The air between the Filmography entry and the Favourite action on the same line.
+const FAV_GAP: f32 = theme::space::MD;
 
 
 // -------------------------------------------------------------------------------------------
@@ -204,6 +211,7 @@ fn header_flow(
     has_roles: bool,
     has_life: bool,
     has_entry: bool,
+    has_favourite: bool,
     measure: &dyn Measure,
 ) -> HeaderFlow {
     let mut f = HeaderFlow::default();
@@ -236,7 +244,8 @@ fn header_flow(
             view.measure_h(BIO_W)
         };
     }
-    if has_entry {
+    // One action line: Filmography, then Favourite beside it; either alone takes the line too.
+    if has_entry || has_favourite {
         y += ENTRY_GAP;
         f.entry_y = Some(y);
         y += LinkedHeading::HEIGHT;
@@ -564,6 +573,9 @@ pub(crate) struct PersonScreen {
     covered_ready_c: bool,
     /// The biography's focus lift ([`Self::bio_marked`]). Presentation, not logical state.
     bio_lift: crate::ui::text_lift::TextLift,
+    /// The person's Jellyfin favourite mark, behind the Favourite action. Read when the page comes
+    /// into view; not logical state (see [`FavouriteMark`](super::registry::FavouriteMark)).
+    favourite: super::registry::FavouriteMark,
 }
 
 impl LogicalState for PersonScreen {
@@ -637,6 +649,7 @@ impl PersonScreen {
             links_c: Vec::new(),
             covered_ready_c: false,
             bio_lift: crate::ui::text_lift::TextLift::new(),
+            favourite: Default::default(),
         }
     }
 
@@ -677,16 +690,27 @@ impl PersonScreen {
         let Some(person) = self.person(cx) else { return };
         self.covered_ready_c = person.credited && !H::person(cx).loading();
         let (kinds, n) = present(person);
-        if entry_reachable(person) {
-            self.links_c.push(Link { from: HEADER_GROUP, dir: Dir::Down, to: ENTRY_GROUP });
-            self.links_c.push(Link { from: ENTRY_GROUP, dir: Dir::Up, to: HEADER_GROUP });
-            if let Some(&first) = kinds[..n].first() {
-                self.links_c.push(Link { from: ENTRY_GROUP, dir: Dir::Down, to: SHELF_GROUP[first] });
-                self.links_c.push(Link { from: SHELF_GROUP[first], dir: Dir::Up, to: ENTRY_GROUP });
+        let first = kinds[..n].first().map(|&kind| SHELF_GROUP[kind]);
+        let favourite = self.favourite_offered();
+        // The action line: Filmography, else Favourite alone, between the header and the shelves.
+        let action = if entry_reachable(person) { Some(ENTRY_GROUP) } else { favourite.then_some(FAV_GROUP) };
+        let mut pair = |a: GroupId, b: GroupId, down: Dir, up: Dir| {
+            self.links_c.push(Link { from: a, dir: down, to: b });
+            self.links_c.push(Link { from: b, dir: up, to: a });
+        };
+        match (action, first) {
+            (Some(action), first) => {
+                pair(HEADER_GROUP, action, Dir::Down, Dir::Up);
+                if let Some(first) = first { pair(action, first, Dir::Down, Dir::Up); }
             }
-        } else if let Some(&first) = kinds[..n].first() {
-            self.links_c.push(Link { from: HEADER_GROUP, dir: Dir::Down, to: SHELF_GROUP[first] });
-            self.links_c.push(Link { from: SHELF_GROUP[first], dir: Dir::Up, to: HEADER_GROUP });
+            (None, Some(first)) => pair(HEADER_GROUP, first, Dir::Down, Dir::Up),
+            (None, None) => {}
+        }
+        // Favourite beside Filmography: Right reaches it, and it leaves the line as the entry does.
+        if favourite && action == Some(ENTRY_GROUP) {
+            pair(ENTRY_GROUP, FAV_GROUP, Dir::Right, Dir::Left);
+            self.links_c.push(Link { from: FAV_GROUP, dir: Dir::Up, to: HEADER_GROUP });
+            if let Some(first) = first { self.links_c.push(Link { from: FAV_GROUP, dir: Dir::Down, to: first }); }
         }
         for pair in kinds[..n].windows(2) {
             self.links_c.push(Link { from: SHELF_GROUP[pair[0]], dir: Dir::Down, to: SHELF_GROUP[pair[1]] });
@@ -744,6 +768,9 @@ impl PersonScreen {
         }
         if elem == ENTRY_ELEM {
             return Some(Located::Entry);
+        }
+        if elem == FAV_ELEM {
+            return Some(Located::Favourite);
         }
         let id = self.cards.get(elem)?;
         for kind in 0..NSHELF {
@@ -811,6 +838,7 @@ impl PersonScreen {
             !p.roles.is_empty(),
             !self.life_parts.is_empty(),
             has_entry(p),
+            self.favourite_offered(),
             measure,
         );
         self.header_dirty = false;
@@ -821,7 +849,7 @@ impl PersonScreen {
     /// struct field.
     fn flow_child(&self, p: &Person, elem: Option<u32>) -> Option<usize> {
         match elem.and_then(|e| self.locate(p, e))? {
-            Located::Header | Located::Entry => Some(0),
+            Located::Header | Located::Entry | Located::Favourite => Some(0),
             Located::Shelf(kind, _) => {
                 let (kinds, n) = present(p);
                 kinds[..n]
@@ -876,9 +904,10 @@ impl PersonScreen {
         LinkedHeading::entry(nj_platform::i18n::msg::browse_person_filmography(), self.entry_count_c.to_str().unwrap_or(""))
     }
 
-    fn entry_rect(&self, _p: &Person, measure: &dyn Measure) -> Rect {
+    fn entry_rect(&self, p: &Person, measure: &dyn Measure) -> Rect {
         let x = col_x(self.header.exp_d);
-        let Some(ey) = self.header.entry_y else {
+        // The action line may hold the Favourite alone: no entry, no face.
+        let Some(ey) = self.header.entry_y.filter(|_| has_entry(p)) else {
             return Rect::new(x, HEADER_TOP, 0.0, 1.0);
         };
         let entry = self.entry_heading();
@@ -889,6 +918,47 @@ impl PersonScreen {
             0.0,
             &measured,
         )
+    }
+
+    /// Whether the Favourite action is offered: the person's mark has been read, which happens
+    /// only on a Jellyfin server.
+    fn favourite_offered(&self) -> bool {
+        self.favourite.known().is_some()
+    }
+
+    fn favourite_label(&self) -> &'static std::ffi::CStr {
+        if self.favourite.known() == Some(true) {
+            nj_platform::i18n::msg::jellyfin_favourites_remove_c()
+        } else {
+            nj_platform::i18n::msg::jellyfin_favourites_add_c()
+        }
+    }
+
+    /// The Favourite action's frame at the action line's top `y`: after the Filmography entry when
+    /// there is one, else where the entry would start. The one expression the draw, the focus and
+    /// the hit stop read.
+    fn favourite_frame(&self, p: &Person, y: f32, measure: &dyn Measure) -> Rect {
+        let mut x = col_x(self.header.exp_d);
+        if has_entry(p) {
+            let entry = self.entry_heading();
+            x += entry.face_rect(0.0, 0.0, 0.0, &entry.measure(measure)).w + FAV_GAP;
+        }
+        let w = crate::ui::widgets::Button::pill_w_measured(self.favourite_label(), theme::size::LABEL, true, false,
+            measure);
+        Rect::new(x, y, w, LinkedHeading::HEIGHT)
+    }
+
+    fn favourite_rect(&self, p: &Person, measure: &dyn Measure) -> Option<Rect> {
+        let ey = self.header.entry_y.filter(|_| self.favourite_offered())?;
+        Some(self.favourite_frame(p, HEADER_TOP + ey - self.scroll.scroll.pos, measure))
+    }
+
+    fn activate_favourite<H: ContentLike + PersonLike>(&mut self, fx: &mut Effects<'_, H>) {
+        if let Some(write) = self.favourite.toggle(self.sid, &self.guid) {
+            fx.push(nj_machine::machine::Fx::App(write));
+            self.header_dirty = true;
+            fx.invalidate(Provenance::Input);
+        }
     }
 
     /// A shelf's absolute SCREEN-space row-y, given its flow position among the present shelves —
@@ -1229,9 +1299,19 @@ impl PersonScreen {
         if let Some(y) = flow.entry_y {
             // Same x the name/roles/life column starts at (`col_x_`, above) — never bare
             // `MARGIN_X`, which is the pre-phase-7 regression `entry_rect`'s doc explains.
-            let entry = self.entry_heading();
-            let measured = entry.measure(measure);
-            entry.draw(p, col_x_, y, f32::from(focus_elem == Some(ENTRY_ELEM)), &measured, measure);
+            if has_entry(person) {
+                let entry = self.entry_heading();
+                let measured = entry.measure(measure);
+                entry.draw(p, col_x_, y, f32::from(focus_elem == Some(ENTRY_ELEM)), &measured, measure);
+            }
+            if self.favourite_offered() {
+                let icon = if self.favourite.known() == Some(true) { Icon::Star } else { Icon::StarOutline };
+                crate::ui::widgets::Button::new(self.favourite_label().as_ptr(), theme::size::LABEL,
+                    self.favourite_frame(person, y, measure))
+                    .icon(icon)
+                    .focused(focus_elem == Some(FAV_ELEM))
+                    .draw(&Env::inert(), p);
+            }
         }
     }
 
@@ -1367,6 +1447,19 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 elem: ElemKind::Bare,
             });
         }
+        if let Some(rect) = self.favourite_rect(p, cx.measure) {
+            let down = if nshelves(p) > 0 { EdgeRule::Geometric } else { EdgeRule::Stop };
+            out.push(GroupSpec {
+                id: FAV_GROUP,
+                kind: GroupKind::Free,
+                seat: Seat::First,
+                reachable: AxisMask::BOTH,
+                edge: [EdgeRule::Geometric, down, EdgeRule::Stop, EdgeRule::Stop],
+                extent: rect,
+                len: 1,
+                elem: ElemKind::Bare,
+            });
+        }
         for kind in 0..NSHELF {
             if let Some(shelf) = self.offset_shelf(p, kind) {
                 Focusable::<H>::groups(&shelf, cx, out);
@@ -1379,6 +1472,7 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
         match self.locate(p, *key)? {
             Located::Header => Some(HEADER_GROUP),
             Located::Entry => entry_reachable(p).then_some(ENTRY_GROUP),
+            Located::Favourite => self.favourite_offered().then_some(FAV_GROUP),
             Located::Shelf(kind, _) => self
                 .offset_shelf(p, kind)
                 .and_then(|s| Focusable::<H>::group_of(&s, key, cx)),
@@ -1427,6 +1521,10 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                     index: Some(0),
                 })
             }
+            Located::Favourite => {
+                let r = self.favourite_rect(p, cx.measure)?;
+                Some(Placed { rect: r, rest_rect: r, clip: Rect::FULL, index: Some(0) })
+            }
             Located::Shelf(kind, _) => self
                 .offset_shelf(p, kind)
                 .and_then(|s| Focusable::<H>::place(&s, key, cx, at)),
@@ -1472,6 +1570,11 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                     self.fallback(p)
                 }
             }
+            Some(Located::Favourite) if self.favourite_offered() => nj_machine::machine::FocusKey {
+                entry: self.entry,
+                elem: FAV_ELEM,
+            },
+            Some(Located::Favourite) => self.fallback(p),
             Some(Located::Shelf(_, _)) => nj_machine::machine::FocusKey {
                 entry: self.entry,
                 elem: want.elem,
@@ -1504,6 +1607,9 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 entry: self.entry,
                 elem: ENTRY_ELEM,
             };
+        }
+        if g == FAV_GROUP {
+            return nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM };
         }
         for kind in 0..NSHELF {
             if SHELF_GROUP[kind] == g {
@@ -1552,6 +1658,10 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                 Handled::Yes
             }
             ScreenEvent::Tick(t) => {
+                if self.favourite.poll() {
+                    self.header_dirty = true;
+                    fx.invalidate(Provenance::Landing(fx.from()));
+                }
                 self.tick(*t, cx, fx);
                 Handled::Yes
             }
@@ -1569,6 +1679,12 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                 // correctly settled on `(self.sid, self.key)`, and issues the real request
                 // whenever it is not.
                 self.request_store(fx);
+                // A Jellyfin person can be a favourite: read the mark the action shows.
+                if !self.guid.is_empty() && crate::catalog::client_for(self.sid).is_some_and(|c| c.jf().is_some()) {
+                    if let Some(read) = self.favourite.read(self.sid, &self.guid) {
+                        fx.push(nj_machine::machine::Fx::App(read));
+                    }
+                }
                 fx.invalidate(Provenance::Nav);
                 self.settle_return_pending(cx);
                 Handled::Yes
@@ -1595,6 +1711,7 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                 match self.person(cx).and_then(|p| self.locate(p, *e)) {
                     Some(Located::Header) => self.activate_header(cx, fx),
                     Some(Located::Entry) => self.activate_entry(cx, fx),
+                    Some(Located::Favourite) => self.activate_favourite(fx),
                     _ => {}
                 }
                 Handled::Yes
@@ -1785,6 +1902,17 @@ impl PersonScreen {
                     nj_machine::machine::FocusKey { entry: self.entry, elem: ENTRY_ELEM },
                 );
             }
+        }
+        if let Some(r) = self.favourite_rect(person, f.measure).filter(|r| crate::ui::on_axis(r.y, r.h, SCR_H, 0.0)) {
+            let hp = f.painter;
+            f.stop(hp, Stop {
+                key: nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM },
+                rect: r,
+                rest_rect: r,
+                clip: Rect::FULL,
+                hover: Hover::Focus,
+                activate: Activate::Direct,
+            });
         }
         let _ = cur;
     }
@@ -2218,7 +2346,7 @@ mod tests {
         let measure = FixtureMeasure;
         let long = "A long biography whose visible lines must all remain above Filmography. ".repeat(60);
         for (pending, bio) in [(false, "Short biography."), (false, long.as_str()), (true, "")] {
-            let flow = header_flow(pending, bio, true, true, true, &measure);
+            let flow = header_flow(pending, bio, true, true, true, false, &measure);
             let entry_y = flow.entry_y.expect("credits offer the entry");
             let biography_top = flow.bio_y.expect("biography or its placeholder is present");
             let biography_h = if pending { BIO_LEAD * BIO_LINES as f32 }
@@ -2228,7 +2356,7 @@ mod tests {
             assert!((entry_y - biography_top - biography_h - ENTRY_GAP).abs() < 0.01);
             assert!(flow.exp_h >= entry_y + LinkedHeading::HEIGHT, "the next shelf clears the action");
         }
-        let bare = header_flow(false, "", false, false, true, &measure);
+        let bare = header_flow(false, "", false, false, true, false, &measure);
         let entry_y = bare.entry_y.unwrap();
         assert!((entry_y - bare.name_y - measure.cap_h(theme::size::DISPLAY) - ENTRY_GAP).abs() < 0.01,
             "without biography the centered identity and action remain one text stack");
@@ -2240,7 +2368,7 @@ mod tests {
     #[test]
     fn person_filmography_entry_keeps_translated_labels_and_focus_inside_the_safe_frame() {
         let measure = FixtureMeasure;
-        let flow = header_flow(false, "A short biography.", true, false, true, &measure);
+        let flow = header_flow(false, "A short biography.", true, false, true, false, &measure);
         let mut labels = Vec::new();
         for preference in [nj_platform::i18n::Preference::En, nj_platform::i18n::Preference::Es, nj_platform::i18n::Preference::Be, nj_platform::i18n::Preference::Ru] {
             let locale = nj_platform::i18n::LocaleContext::resolve(preference, None, None, None, None);
@@ -2256,6 +2384,122 @@ mod tests {
                     "{label:?} at focus {focus} must keep the safe inset");
             }
         }
+    }
+
+    /// A Jellyfin person's Favourite action takes the action line beside Filmography, and the line
+    /// alone when there is no Filmography; it sits at rest and focused inside the safe frame in
+    /// every shipped language, after the longest Filmography entry.
+    #[test]
+    fn the_favourite_action_sits_beside_filmography_inside_the_safe_frame() {
+        let _serial = nj_base::testlock::serial();
+        let m = FixtureMeasure;
+        let alone = header_flow(false, "A short biography.", true, false, false, true, &m);
+        assert!(alone.entry_y.is_some(), "Favourite alone still takes the action line");
+        assert!(alone.exp_h >= alone.entry_y.unwrap() + LinkedHeading::HEIGHT);
+
+        let (mut store, mut s) = seed(1, 0);
+        store.install_credits_for_test(&[("Actor", 3)]);
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
+        let p = store.view().current().unwrap();
+        s.remeasure_header(p, &m);
+        let entry = s.entry_rect(p, &m);
+        let fav = s.favourite_rect(p, &m).expect("offered once the mark is read");
+        assert_eq!(fav.y, entry.y, "one line");
+        assert!((fav.x - (entry.x + entry.w + FAV_GAP)).abs() < 0.01, "after the entry");
+        store.run(PersonCmd::Close);
+
+        // A person with no filmography (or one still loading): Favourite stands alone on the line,
+        // and no Filmography face or stop sits under it.
+        let (store, mut s) = seed(1, 0);
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
+        let p = store.view().current().unwrap();
+        assert!(!has_entry(p));
+        s.remeasure_header(p, &m);
+        let fav = s.favourite_rect(p, &m).expect("offered once the mark is read");
+        assert_eq!(fav.x, col_x(s.header.exp_d), "where the entry would start");
+        let entry = s.entry_rect(p, &m);
+        assert_eq!(entry.w, 0.0, "no entry face beside a lone Favourite: {entry:?}");
+
+        let flow = header_flow(false, "A short biography.", true, false, true, true, &m);
+        let y = HEADER_TOP + flow.entry_y.unwrap();
+        for preference in [nj_platform::i18n::Preference::En, nj_platform::i18n::Preference::Es,
+            nj_platform::i18n::Preference::Be, nj_platform::i18n::Preference::Ru] {
+            let locale = nj_platform::i18n::LocaleContext::resolve(preference, None, None, None, None);
+            let title = nj_platform::i18n::msg::browse_person_filmography_in(&locale).to_owned();
+            let entry = LinkedHeading::entry(&title, "9 999");
+            let x = col_x(flow.exp_d) + entry.face_rect(0.0, 0.0, 0.0, &entry.measure(&m)).w + FAV_GAP;
+            for label in [nj_platform::i18n::msg::jellyfin_favourites_add_in(&locale),
+                nj_platform::i18n::msg::jellyfin_favourites_remove_in(&locale)] {
+                let label = std::ffi::CString::new(label).unwrap();
+                let w = crate::ui::widgets::Button::pill_w_measured(&label, theme::size::LABEL, true, false, &m);
+                let rect = Rect::new(x, y, w, LinkedHeading::HEIGHT);
+                for scale in [1.0, crate::ui::widgets::CTRL_FOCUS_SCALE] {
+                    assert!(inside_safe(rect.scaled(scale)), "{preference:?} {label:?} at {scale}");
+                }
+            }
+        }
+    }
+
+    /// A Jellyfin person has no plex.tv filmography, so the action line is the Favourite alone:
+    /// no Filmography group or stop waits on credits that never come, and Down from the header
+    /// lands on the Favourite.
+    #[test]
+    fn a_jellyfin_person_s_action_line_is_the_favourite_alone() {
+        let _serial = nj_base::testlock::serial();
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+        let sid = crate::catalog::register_for_test("person-page-jf", "127.0.0.1", 1, "jf", "cid");
+        crate::jf::seat::register(crate::catalog::client_for(sid).unwrap().origin());
+        let mut store = crate::stores::person::PersonStore::default();
+        let guid = "0123456789abcdef0123456789abcdef";
+        store.run(PersonCmd::Open { sid, key: "77".into(), guid: guid.into(), name: "Ada".into(), thumb: String::new() });
+        let mut s = PersonScreen::new(EntryId(0), sid, "77".into(), guid.into(), "Ada".into(), String::new());
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
+        let measure = FixtureMeasure;
+        s.refresh_store_cache(&cx(&measure, store.view()));
+        let p = store.view().current().unwrap();
+        s.remeasure_header(p, &measure);
+        assert!(!entry_reachable(p), "nothing to wait on: no Filmography entry, and so no ENTRY stop");
+        let mut groups = Vec::new();
+        Focusable::<PersonHost>::groups(&s, &cx(&measure, store.view()), &mut groups);
+        assert!(groups.iter().all(|g| g.id != ENTRY_GROUP), "no Filmography group");
+        assert!(groups.iter().any(|g| g.id == FAV_GROUP));
+        assert!(s.links_c.iter().any(|l| l.from == HEADER_GROUP && l.dir == Dir::Down && l.to == FAV_GROUP),
+            "Down from the header lands on the Favourite");
+        assert!(s.links_c.iter().all(|l| l.from != FAV_GROUP || l.dir != Dir::Left), "nothing to its left");
+        assert_eq!(s.favourite_rect(p, &measure).unwrap().x, col_x(s.header.exp_d));
+        assert!(!crate::person::facts_pending(p), "the header waits on no profile");
+        store.run(PersonCmd::Close);
+        crate::jf::seat::reset_for_test();
+        crate::catalog::reset_servers_for_test();
+    }
+
+    /// Right from Filmography reaches Favourite; OK flips it at once and sends the write for the
+    /// person's own item.
+    #[test]
+    fn the_favourite_action_is_reached_from_filmography_and_flips_on_ok() {
+        let _serial = nj_base::testlock::serial();
+        let (mut store, mut s) = seed(1, 0);
+        store.install_credits_for_test(&[("Actor", 3)]);
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
+        let measure = FixtureMeasure;
+        s.refresh_store_cache(&cx(&measure, store.view()));
+        assert!(s.links_c.iter().any(|l| l.from == ENTRY_GROUP && l.dir == Dir::Right && l.to == FAV_GROUP));
+        assert!(s.links_c.iter().any(|l| l.from == FAV_GROUP && l.dir == Dir::Left && l.to == ENTRY_GROUP));
+        assert!(s.links_c.iter().any(|l| l.from == FAV_GROUP && l.dir == Dir::Down && l.to == SHELF_GROUP[0]));
+        let mut present = nj_machine::present::Present::new();
+        let mut out = Vec::new();
+        {
+            let context = cx(&measure, store.view());
+            let mut fx = Effects::new(&mut out, nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)),
+                &mut present);
+            assert_eq!(Machine::<PersonHost>::step(&mut s, &ScreenEvent::Activate(FAV_ELEM), &context, &mut fx), Handled::Yes);
+        }
+        assert!(out.iter().any(|st| matches!(&st.fx, nj_machine::machine::Fx::App(AppFx::Favourite { id, on: true, .. })
+            if id == "5d77682aeb5d26001f1de4b0")));
+        assert_eq!(s.favourite.known(), Some(true));
+        assert_eq!(s.favourite_label(), nj_platform::i18n::msg::jellyfin_favourites_remove_c());
+        store.run(PersonCmd::Close);
     }
 
     /// The entry stop is appended after the shelf stops, so a stale unscrolled pill rectangle
@@ -2318,12 +2562,12 @@ mod tests {
     fn header_flow_distinguishes_pending_from_answered_empty_from_answered_full() {
         let m = FixtureMeasure;
         // answered, with nothing: no reserved space for the meta/life/bio lines at all.
-        let flow = header_flow(false, "", false, false, false, &m);
+        let flow = header_flow(false, "", false, false, false, false, &m);
         assert!(flow.meta_y.is_none() && flow.life_y.is_none() && flow.bio_y.is_none());
 
         // pending: not yet asked at all — reserves the full placeholder stack even though every
         // cached run is still empty.
-        let pending_flow = header_flow(true, "", false, false, false, &m);
+        let pending_flow = header_flow(true, "", false, false, false, false, &m);
         assert!(
             pending_flow.meta_y.is_some()
                 && pending_flow.life_y.is_some()
@@ -2335,7 +2579,7 @@ mod tests {
         );
 
         // answered, WITH content: the runs actually drive the reserved space.
-        let full_flow = header_flow(false, "", true, false, false, &m);
+        let full_flow = header_flow(false, "", true, false, false, false, &m);
         assert!(full_flow.meta_y.is_some());
         assert!(full_flow.life_y.is_none(), "no life facts were given");
     }
@@ -2352,14 +2596,14 @@ mod tests {
         let m = FixtureMeasure;
         let long = "A biography far longer than the header's three lines can hold. ".repeat(40);
         for (bio, want) in [(long.as_str(), true), ("One short line.", false)] {
-            let flow = header_flow(false, bio, false, false, false, &m);
+            let flow = header_flow(false, bio, false, false, false, false, &m);
             assert_eq!(flow.bio_truncated, bio_view(bio, 1.0, &m).truncates(BIO_W));
             assert_eq!(flow.bio_truncated, want, "fixture sanity for {:.20}", bio);
             s.header = flow;
             s.header_dirty = false;
             assert_eq!(s.bio_more(), want);
         }
-        s.header = header_flow(false, &long, false, false, false, &m);
+        s.header = header_flow(false, &long, false, false, false, false, &m);
         s.header_dirty = true;
         assert!(!s.bio_more(), "a header awaiting its remeasure offers no panel yet");
         store.run(PersonCmd::Close);

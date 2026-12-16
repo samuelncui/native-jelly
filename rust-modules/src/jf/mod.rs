@@ -23,6 +23,7 @@ pub mod blurhash;
 pub mod convert;
 pub mod ids;
 pub mod images;
+pub(crate) mod favourites;
 pub(crate) mod livetv;
 pub mod models;
 pub(crate) mod playback;

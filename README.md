@@ -35,6 +35,10 @@ interface and architecture are his work; see [credits](docs/credits.md).
 - Create and edit playlists on the TV. Hold OK on a movie or episode and choose **Add to
   playlist**. Inside a playlist, hold OK on a poster to remove that entry. Open **Edit
   playlist** to rename the playlist or reorder its entries.
+- Open **Favourites** in the main navigation for the movies, shows, episodes and people marked
+  as favourites in Jellyfin; select one to open it. Mark or unmark a title with the star after
+  its details page's buttons, and a person with **Add to Favourites** beside Filmography. Live TV
+  channels are marked by holding OK in the channel list.
 - Type, Sort and Filter stay visible as you scroll through a library grid. Click a control
   with the pointer, or press Left from the first column to reach Filter. Down returns to the grid.
 - English, Spanish, Belarusian and Russian

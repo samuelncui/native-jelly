@@ -37,6 +37,90 @@ use crate::ui::screen::{Mounter, ReturnState, Screen};
 /// because a screen may name `registry` but never a sibling screen, and `ui` cannot name the row.
 pub(crate) mod tile_facts;
 
+/// **One item's Jellyfin favourite mark, as a page shows it** — the detail page's hero disc and the
+/// person page's action. The page asks for it once it is in view ([`Self::read`]), a press flips it
+/// at once and sends the write ([`Self::toggle`]), and a write the server refuses puts it back
+/// ([`Self::poll`]), as the Live TV channel list does. Screen-owned and outside every page's logical
+/// state: a recorded session is a Plex one, which never reads it.
+#[derive(Default)]
+pub(crate) struct FavouriteMark {
+    known: Option<bool>,
+    read: Option<std::sync::mpsc::Receiver<Option<bool>>>,
+    writes: Option<(std::sync::mpsc::Sender<(String, bool, bool)>, std::sync::mpsc::Receiver<(String, bool, bool)>)>,
+}
+
+impl FavouriteMark {
+    /// A mark already read as `on`.
+    #[cfg(test)]
+    pub(crate) fn known_for_test(on: bool) -> Self {
+        Self { known: Some(on), ..Default::default() }
+    }
+
+    /// The mark, once read: `None` until then, and after a read that failed.
+    pub(crate) fn known(&self) -> Option<bool> { self.known }
+
+    /// Read item `id`'s mark from `sid`, unless it is known or on its way.
+    pub(crate) fn read(&mut self, sid: crate::catalog::ServerId, id: &str) -> Option<AppFx> {
+        if self.known.is_some() || self.read.is_some() { return None; }
+        let (reply, receipt) = std::sync::mpsc::channel();
+        self.read = Some(receipt);
+        Some(AppFx::FavouriteState { sid, id: id.into(), reply })
+    }
+
+    /// Flip the known mark and write it; nothing while it is not known.
+    pub(crate) fn toggle(&mut self, sid: crate::catalog::ServerId, id: &str) -> Option<AppFx> {
+        let on = !self.known?;
+        self.known = Some(on);
+        let reply = self.writes.get_or_insert_with(std::sync::mpsc::channel).0.clone();
+        Some(AppFx::Favourite { sid, id: id.into(), on, reply })
+    }
+
+    /// Take the answers that arrived: the read's mark, and a refused write's undoing. Whether the
+    /// mark changed.
+    pub(crate) fn poll(&mut self) -> bool {
+        let before = self.known;
+        if let Some(receipt) = &self.read {
+            match receipt.try_recv() {
+                Ok(known) => { self.known = known; self.read = None; }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.read = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((_, answers)) = &self.writes {
+            while let Ok((_, on, taken)) = answers.try_recv() {
+                if !taken && self.known == Some(on) { self.known = Some(!on); }
+            }
+        }
+        self.known != before
+    }
+}
+
+#[cfg(test)]
+mod favourite_mark_tests {
+    use super::*;
+
+    /// Unknown until read, flipped on the press, and put back only when the server refuses.
+    #[test]
+    fn a_mark_flips_at_once_and_a_refused_write_puts_it_back() {
+        let sid = crate::catalog::ServerId::UNSET;
+        let mut mark = FavouriteMark::default();
+        assert!(mark.toggle(sid, "1").is_none(), "nothing to flip before the mark is read");
+        let Some(AppFx::FavouriteState { reply, .. }) = mark.read(sid, "1") else { panic!("a read") };
+        assert!(mark.read(sid, "1").is_none(), "one read at a time");
+        reply.send(Some(false)).unwrap();
+        assert!(mark.poll());
+        assert_eq!(mark.known(), Some(false));
+        let Some(AppFx::Favourite { on: true, reply, .. }) = mark.toggle(sid, "1") else { panic!("a write") };
+        assert_eq!(mark.known(), Some(true), "on show before the server answers");
+        reply.send(("1".into(), true, true)).unwrap();
+        assert!(!mark.poll(), "a write the server took changes nothing");
+        let Some(AppFx::Favourite { on: false, reply, .. }) = mark.toggle(sid, "1") else { panic!("a write") };
+        reply.send(("1".into(), false, false)).unwrap();
+        assert!(mark.poll());
+        assert_eq!(mark.known(), Some(true), "a refused unmark is put back");
+    }
+}
+
 /// The application's effects (spec §3.1). `Store` since phase 4; `Consent` and `Loop` since 5b.
 pub(crate) enum AppFx {
     Session(crate::auth::SessionCmd),
@@ -53,14 +137,27 @@ pub(crate) enum AppFx {
         sid: crate::catalog::ServerId,
         reply: std::sync::mpsc::Sender<Result<crate::jf::livetv::Guide, crate::jf::livetv::Error>>,
     },
-    /// Mark Live TV channel `channel` (its item id) a favourite of `sid`'s user (`on`), or unmark
-    /// it ([`crate::jf::livetv::set_favourite`]) off the loop; the reply echoes both and whether
-    /// the server took it.
-    LiveFavourite {
+    /// Mark item `id` (a row key or an item id) a favourite of `sid`'s user (`on`), or unmark it
+    /// ([`crate::jf::favourites::set`]) off the loop; the reply echoes both and whether the server
+    /// took it. The Live TV channels, the detail page and the person page all mark through it.
+    Favourite {
         sid: crate::catalog::ServerId,
-        channel: String,
+        id: String,
         on: bool,
         reply: std::sync::mpsc::Sender<(String, bool, bool)>,
+    },
+    /// Read whether item `id` is a favourite of `sid`'s user
+    /// ([`crate::jf::favourites::is_favourite`]) off the loop; `None` when it cannot be read.
+    FavouriteState {
+        sid: crate::catalog::ServerId,
+        id: String,
+        reply: std::sync::mpsc::Sender<Option<bool>>,
+    },
+    /// Read the Favourites tab of `sid` ([`crate::jf::favourites::list`]) off the loop; `None`
+    /// when it cannot be read.
+    Favourites {
+        sid: crate::catalog::ServerId,
+        reply: std::sync::mpsc::Sender<Option<crate::jf::favourites::Favourites>>,
     },
     /// A store command, executed as a `Deliver` to the store machine in the same drain.
     Store(StoreId, StoreCmd),
@@ -323,6 +420,8 @@ pub(crate) enum HomeTab {
     Others,
     /// The signed-in Jellyfin server's Live TV channels ([`crate::screens::livetv`]).
     LiveTv,
+    /// The signed-in Jellyfin user's favourites ([`crate::screens::favourites`]).
+    Favourites,
 }
 
 impl HomeTab {
@@ -340,11 +439,13 @@ impl HomeTab {
             // 4 is the account chip's.
             Self::Others => 6,
             Self::LiveTv => 7,
+            Self::Favourites => 8,
         }
     }
 
     pub(crate) fn from_strip_elem(elem: u32) -> Option<Self> {
-        [Self::Home, Self::Movies, Self::Shows, Self::Search, Self::Playlists, Self::Others, Self::LiveTv]
+        [Self::Home, Self::Movies, Self::Shows, Self::Search, Self::Playlists, Self::Others, Self::LiveTv,
+            Self::Favourites]
             .into_iter().find(|tab| tab.strip_elem() == elem)
     }
 }
@@ -1612,6 +1713,8 @@ pub(crate) enum AppArg {
     Playlists { sid: crate::catalog::ServerId, item: Option<String> },
     /// The Live TV tab of a signed-in Jellyfin server (`screens::livetv`).
     LiveTv { sid: crate::catalog::ServerId },
+    /// The Favourites tab of a signed-in Jellyfin server (`screens::favourites`).
+    Favourites { sid: crate::catalog::ServerId },
     /// The item context menu (`screens::item_menu`), presented on the shared `ModalStack` over
     /// whichever card surface the hold happened on. **Everything the popover is about travels on
     /// the argument** — the row, its server, the anchor it hangs beside, and the two bits an
@@ -1685,7 +1788,7 @@ pub(crate) enum AppArg {
 pub(crate) const ARG_SHAPE: &str = "AppArg{Login,Profiles,Onboard,Home,Library,Search,Player,Content:{Detail{sid:u32,rk:str},Person{sid:u32,key:str,guid:str,name:str,thumb:str},Filmography{sid:u32,key:str},Collection{sid:u32,rk:str,sec:i64,tag:i64,name:str}},Settings:SettingsPage{Root,Playback,AudioSubtitles,Favourites,Privacy,Legal,About,Document(u8),Preview(u8),ConsentStage(u8),Language,Contribute},FirstRunConsent(u8),LibraryMenu{host:u32,target:{epoch:u32,sid:u32,section:u64},kind:u32,anchor:[u32;4]},\
      PlayerOverlay{Tracks(tab:i32),Info,Chapters,More(quality:bool)},\
      AltSources{host:u32,sid:u32,rk:str,anchor:[u32;4]},\
-     Playlists{sid:u32,item:Option<str>},LiveTv{sid:u32},TracksPanel{page:i32},AboutPanel,PersonBio,CollectionAbout,AccountMenu,\
+     Playlists{sid:u32,item:Option<str>},LiveTv{sid:u32},Favourites{sid:u32},TracksPanel{page:i32},AboutPanel,PersonBio,CollectionAbout,AccountMenu,\
      ItemMenu{sid:u32,rk:str,kind:{Card{from_deck:bool,type:u32},Episode{mark:u32},Season{mark:u32}},\
      host:u32,focus:Option<{entry:u32,elem:u32}>,anchor:[u32;4],loaded_episode:bool,from_home:bool},\
      Versions{host:u32,sid:u32,rk:str,anchor:[u32;4]},\
@@ -1715,6 +1818,7 @@ impl LogicalState for AppArg {
                 if let Some(rk) = item { c.str(rk); }
             }
             Self::LiveTv { sid } => { c.u32(37).u32(u32::from(sid.raw())); }
+            Self::Favourites { sid } => { c.u32(38).u32(u32::from(sid.raw())); }
             Self::AccountMenu => { c.u32(8); }
             Self::ItemMenu(arg) => { c.u32(9); arg.write(c); }
             // The seven PAGE variants keep the canon bytes `Legacy(Route)` wrote — a `0` tag and
@@ -1745,7 +1849,7 @@ impl crate::ui::screen::ScreenArg for AppArg {
     fn chrome(&self) -> Chrome {
         match self {
             AppArg::Home | AppArg::Library | AppArg::Search | AppArg::Playlists { item: None, .. }
-            | AppArg::LiveTv { .. } => Chrome::TabBar,
+            | AppArg::LiveTv { .. } | AppArg::Favourites { .. } => Chrome::TabBar,
             AppArg::Login
             | AppArg::Profiles
             | AppArg::Onboard
@@ -1789,6 +1893,7 @@ impl crate::ui::screen::ScreenArg for AppArg {
             // that replaced it, and so two lanes' surfaces cannot collide on one.
             AppArg::Playlists { .. } => 36,
             AppArg::LiveTv { .. } => 37,
+            AppArg::Favourites { .. } => 38,
             AppArg::AccountMenu => 19,
             // One id for all three entry points (a card, an episode still, a season tab): they are
             // three row sets of ONE screen, and `same_instance` must never let the container think
@@ -1917,6 +2022,7 @@ where
             AppArg::LibraryMenu(arg) => Box::new(crate::screens::library::menu::LibraryMenu::new(entry, arg.clone())),
             AppArg::Playlists { sid, item } => Box::new(crate::screens::playlists::PlaylistsScreen::new(entry, id, *sid, item.clone())),
             AppArg::LiveTv { sid } => Box::new(crate::screens::livetv::LiveTvScreen::new(entry, *sid)),
+            AppArg::Favourites { sid } => Box::new(crate::screens::favourites::FavouritesScreen::new(entry, *sid)),
             AppArg::AccountMenu => Box::new(crate::screens::account_menu::AccountMenuScreen::new(entry)),
             AppArg::ItemMenu(arg) => Box::new(crate::screens::item_menu::ItemMenuScreen::new(entry, arg.clone())),
             AppArg::PlayerOverlay(arg) => Box::new(
@@ -2145,6 +2251,7 @@ pub(crate) fn every_surface_arg() -> Vec<AppArg> {
             // above is real and a new SURFACE variant cannot land in a catch-all.
             AppArg::Playlists { item: None, .. }
             | AppArg::LiveTv { .. }
+            | AppArg::Favourites { .. }
             | AppArg::Login
             | AppArg::Profiles
             | AppArg::Onboard
@@ -2216,6 +2323,7 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
     crate::screens::jf_users::SHAPE,
     crate::screens::playlists::SHAPE,
     crate::screens::livetv::SHAPE,
+    crate::screens::favourites::SHAPE,
 ];
 
 /// The pin over [`SCREEN_SHAPES`] — bump it in the same edit that adds an entry, and say why.
@@ -2351,7 +2459,10 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0x6c023cc81806fc82.
 // The Live TV tab records each channel's favourite mark and whether it shows only favourites.
 // Previous pin: 0x39e01c6cdad27075.
-const SCREEN_SHAPES_PIN: u64 = 0x36ae7fbdafba5dfd;
+// The Favourites tab: `screens::favourites::SHAPE` joins the inventory and `AppArg` gains
+// `Favourites`.
+// Previous pin: 0x36ae7fbdafba5dfd.
+const SCREEN_SHAPES_PIN: u64 = 0x971a096bb91234c8;
 
 #[cfg(test)]
 mod arg_tests {
@@ -2419,7 +2530,7 @@ mod arg_tests {
     #[test]
     fn the_profile_chip_is_offered_on_exactly_the_bar_wearing_pages() {
         for r in [AppArg::Home, AppArg::Library, AppArg::Search, AppArg::Playlists { sid: crate::catalog::ServerId::UNSET, item: None },
-            AppArg::LiveTv { sid: crate::catalog::ServerId::UNSET }] {
+            AppArg::LiveTv { sid: crate::catalog::ServerId::UNSET }, AppArg::Favourites { sid: crate::catalog::ServerId::UNSET }] {
             assert!((r.chrome() == Chrome::TabBar), "a bar-wearing page carries the chip");
         }
         for r in [
