@@ -3,8 +3,9 @@
 //! **What is real here.** The segments (H.264 or HEVC with AAC, AC-3 or E-AC-3, written by the
 //! `ffmpeg` command line tool's HLS muxer), a loopback HTTP server, the bundled FFmpeg's host
 //! build, `hls_demux_segment` and its lanes, and — for the format change — the whole `hls_demux`
-//! worker under the route's synthetic ABR fixture. No main thread answers the stream's facts: the
-//! answer the engine would give is given in advance (`player::load_facts`).
+//! worker under the route's synthetic ABR fixture (for a candidate, with the `abrpin` dev trigger
+//! choosing the rung). No main thread answers the stream's facts: the answer the engine would give
+//! is given in advance (`player::load_facts`).
 //!
 //! `#[ignore]`d like the other real-FFmpeg tests. Run them with:
 //! `cd rust-modules && NJ_FFMPEG_DIR=<dir holding libav*-plx.*> CARGO_INCREMENTAL=0
@@ -17,11 +18,13 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Command;
 
-/// Serves the files of one directory by the last component of the request path, the query
-/// ignored; anything else is a 404.
+/// Serves the files of one directory, the query ignored: `<dir>/<parent>/<name>` when the request
+/// path's last two components name such a file (one rung of the ABR fixture), else `<dir>/<name>`
+/// by the last component; anything else is a 404. Every request path is logged.
 struct DirServer {
     port: u16,
     stop: std::sync::Arc<AtomicBool>,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl DirServer {
@@ -31,13 +34,16 @@ impl DirServer {
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).expect("set_nonblocking");
         let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let accept_stop = stop.clone();
+        let log = requests.clone();
         std::thread::spawn(move || {
             while !accept_stop.load(Ordering::Acquire) {
                 match nj_base::testnet::accept(&listener) {
                     Ok((mut s, _)) => {
                         let dir = dir.clone();
-                        std::thread::spawn(move || serve_file(&mut s, &dir));
+                        let log = log.clone();
+                        std::thread::spawn(move || serve_file(&mut s, &dir, &log));
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(std::time::Duration::from_millis(1))
@@ -46,7 +52,12 @@ impl DirServer {
                 }
             }
         });
-        DirServer { port, stop }
+        DirServer { port, stop, requests }
+    }
+
+    /// The paths requested so far, query removed, in arrival order.
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
     }
 }
 
@@ -56,7 +67,7 @@ impl Drop for DirServer {
     }
 }
 
-fn serve_file(s: &mut std::net::TcpStream, dir: &Path) {
+fn serve_file(s: &mut std::net::TcpStream, dir: &Path, log: &std::sync::Mutex<Vec<String>>) {
     let _ = s.set_nonblocking(false);
     let mut head = Vec::new();
     let mut tmp = [0u8; 1024];
@@ -67,9 +78,14 @@ fn serve_file(s: &mut std::net::TcpStream, dir: &Path) {
         }
     }
     let text = String::from_utf8_lossy(&head);
-    let path = text.split_whitespace().nth(1).unwrap_or("/");
-    let name = path.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("");
-    let body = std::fs::read(dir.join(name)).ok().filter(|_| !name.is_empty());
+    let path = text.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("");
+    log.lock().unwrap().push(path.to_owned());
+    let mut components = path.rsplit('/');
+    let name = components.next().unwrap_or("");
+    let parent = components.next().unwrap_or("");
+    let nested = dir.join(parent).join(name);
+    let file = if !parent.is_empty() && nested.is_file() { nested } else { dir.join(name) };
+    let body = std::fs::read(file).ok().filter(|_| !name.is_empty());
     let reply = match &body {
         Some(body) => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
         None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
@@ -487,4 +503,123 @@ fn an_aac_to_eac3_switch_publishes_stream_format_changed() {
         }
         other => panic!("expected StreamFormatChanged, got {other:?}"),
     }
+}
+
+/// A one-variant master whose `CODECS` are `codecs`, and a media playlist of `count` 2 s segments
+/// `<prefix>N.ts`, in `dir`.
+#[cfg(feature = "devtriggers")]
+fn rung_playlists(dir: &Path, codecs: &str, prefix: &str, count: usize) {
+    std::fs::write(
+        dir.join("master.m3u8"),
+        format!("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=720000,RESOLUTION=320x240,CODECS=\"{codecs}\"\nmedia.m3u8\n"),
+    )
+    .unwrap();
+    let mut media = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n".to_owned();
+    for n in 0..count {
+        media.push_str(&format!("#EXTINF:2.000000,\n{prefix}{n}.ts\n"));
+    }
+    media.push_str("#EXT-X-ENDLIST\n");
+    std::fs::write(dir.join("media.m3u8"), media).unwrap();
+}
+
+/// Arms the `abrpin` dev trigger for the worker this test builds, and removes it however the
+/// test leaves.
+#[cfg(feature = "devtriggers")]
+struct AbrPin;
+
+#[cfg(feature = "devtriggers")]
+impl AbrPin {
+    fn to(rung: crate::abr::Rung) -> AbrPin {
+        std::fs::write(nj_base::devtrig::path("abrpin"), rung.kbps().to_string()).expect("arm abrpin");
+        AbrPin
+    }
+}
+
+#[cfg(feature = "devtriggers")]
+impl Drop for AbrPin {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(nj_base::devtrig::path("abrpin"));
+    }
+}
+
+/// **A candidate whose master names another codec family requests no segment.** On Jellyfin a
+/// segment request, not the playlists, is what starts the encoder, so a candidate the controller
+/// will discard must be discarded at its master. The playing rung (720) is H.264 + AAC; the
+/// `abrpin` dev trigger makes the worker's controller propose the 320 rung, a downshift that is no
+/// emergency, whose master declares `CODECS="avc1…,ec-3"`. The loopback server's request log shows
+/// the candidate's master requested and nothing else of the candidate: no variant playlist and no
+/// segment. The playing rung is fed to its end.
+#[test]
+#[cfg(feature = "devtriggers")]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_candidate_whose_master_names_another_codec_family_requests_no_segment() {
+    if !tools("hls-master-family") {
+        return;
+    }
+    let _serial = nj_base::testlock::serial();
+    let _cleanup = RouteCleanup;
+    arm_demuxer();
+    let scratch = Scratch::new("hls-master-family");
+    let (playing, candidate) = (crate::abr::Rung::P480, crate::abr::Rung::P240);
+    let playing_dir = scratch.0.join(playing.kbps().to_string());
+    let candidate_dir = scratch.0.join(candidate.kbps().to_string());
+    std::fs::create_dir_all(&playing_dir).unwrap();
+    std::fs::create_dir_all(&candidate_dir).unwrap();
+    rung(&playing_dir, "a", "320x240", 12, H264, &audio_args("aac"));
+    rung(&candidate_dir, "b", "320x240", 12, H264, &audio_args("eac3"));
+    rung_playlists(&playing_dir, "avc1.42c00d,mp4a.40.2", "a", 6);
+    rung_playlists(&candidate_dir, "avc1.42c00d,ec-3", "b", 6);
+    let server = DirServer::start(&scratch.0);
+    let _pin = AbrPin::to(candidate);
+
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    crate::route::reset_player_control_for_test(&ps);
+    SHARED.reset_session();
+    crate::route::restore_quality(crate::route::Quality::Auto);
+    let base = format!("http://127.0.0.1:{}/__abr", server.port);
+    let url = crate::route::arm_auto_fixture(&mut ps, &format!("{base}/clip.mp4"), 900_000, &base, true, (320, 240))
+        .expect("the fixture starts in HLS");
+    assert!(url.contains(&format!("/{}/master.m3u8", playing.kbps())), "the fixture starts at the playing rung: {url}");
+    let (control, ticket) = crate::route::hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
+    let stream = crate::catalog::StreamUrl::parse(&url);
+    decide("aac", 2);
+
+    let (video_cap, audio_cap) = crate::player::engine::aq_caps();
+    let mut video = crate::aq::aq_new(video_cap as c_long);
+    let mut audio = crate::aq::aq_new(audio_cap as c_long);
+    let mut hs = nj_net::stream::http_stream_boxed();
+    let result = hls_demux(
+        &stream.origin,
+        &stream.path,
+        "aac",
+        Some((control, ticket)),
+        &mut *video,
+        &mut *audio,
+        &mut *hs,
+    );
+    nj_net::stream::http_close(&mut *hs);
+    crate::aq::aq_destroy(&mut *video);
+    crate::aq::aq_destroy(&mut *audio);
+
+    let requests = server.requests();
+    let prefix = format!("/__abr/{}/", candidate.kbps());
+    let of_candidate: Vec<&String> = requests.iter().filter(|path| path.starts_with(&prefix)).collect();
+    eprintln!("candidate requests: {of_candidate:?}");
+    assert!(matches!(result, Ok(())), "the worker plays the rung to its end: {result:?}");
+    assert!(
+        requests.iter().any(|path| path == &format!("/__abr/{}/a5.ts", playing.kbps())),
+        "the playing rung was fed to its last segment: {requests:?}",
+    );
+    assert!(
+        of_candidate.iter().any(|path| path.ends_with("/master.m3u8")),
+        "the controller proposed the candidate and its master was read: {requests:?}",
+    );
+    assert!(
+        !of_candidate.iter().any(|path| path.ends_with(".ts")),
+        "no segment of a candidate discarded at its master: {of_candidate:?}",
+    );
+    assert!(
+        !of_candidate.iter().any(|path| path.ends_with("/media.m3u8")),
+        "nor its variant playlist: {of_candidate:?}",
+    );
 }
