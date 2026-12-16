@@ -190,7 +190,8 @@ pub enum Need {
     Liblxa,
     /// The HBR Plugin is installed (`player::es_carrier::hbr_available`).
     HbrPlugin,
-    /// The TV's codec table names DTS ([`Caps::audio`]).
+    /// The TV decodes DTS ([`dts_decoder_from`]: its codec table, the stored refusals, and its
+    /// decoder registry or a trusted dts_restore_plus).
     DtsDecoder,
 }
 
@@ -428,7 +429,8 @@ pub fn tv_abilities(rows: &[Refusal]) -> TvAbilities {
         gstreamer: r.gst_routes(),
         liblxa: LIBLXA.load(std::sync::atomic::Ordering::Relaxed),
         hbr: HBR_PLUGIN.load(std::sync::atomic::Ordering::Relaxed),
-        dts_decoder: dts_decoder_from(caps().audio_has("dts"), refused, r.lg_decoders, r.dts_decoder),
+        dts_decoder: dts_decoder_from(caps().audio_has("dts"), refused, r.lg_decoders, r.dts_decoder,
+            DTS_RESTORE_TRUSTED.load(std::sync::atomic::Ordering::Relaxed)),
     }
 }
 
@@ -440,10 +442,15 @@ pub fn tv_abilities(rows: &[Refusal]) -> TvAbilities {
 /// listing DRA, RA6 and Vorbis) lists `dts`, while its `lgaudiodec` registers aac, ac3, ac4, adpcm,
 /// amr, flac, iamf, mpegh, opus, pcm and vorbis, and its pipeline answers a `DTS` Load with
 /// `type=18 num=601`. A set whose registry has no such family (another sound plugin family, older
-/// webOS) keeps the table and the stored refusals, as before.
-pub fn dts_decoder_from(table: bool, refused: bool, lg_decoders: bool, gst_dts: bool) -> bool {
-    table && !refused && !(lg_decoders && !gst_dts)
+/// webOS) keeps the table and the stored refusals, as before. A trusted dts_restore_plus
+/// (`restored`: the `dtsrestore` trigger, [`apply_audio_restrictions_with`]) is itself a DTS decoder
+/// the registry does not list under these names: it decodes through its own switch (`adecswitch`).
+pub fn dts_decoder_from(table: bool, refused: bool, lg_decoders: bool, gst_dts: bool, restored: bool) -> bool {
+    table && !refused && !(lg_decoders && !gst_dts && !restored)
 }
+
+/// dts_restore_plus is active and trusted for this run (boot's `dtsrestore` decision).
+static DTS_RESTORE_TRUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `route` as playback follows it: the server's transcode in place of a route this TV cannot take
 /// ([`unmet`]), as the app has always done with a format it cannot play.
@@ -1355,6 +1362,7 @@ pub fn probe() {
             if trust_dts_restore { "is trusted for this run" } else { "is not used (unverified for buffer-stream playback)" }
         ));
     }
+    DTS_RESTORE_TRUSTED.store(trust_dts_restore, std::sync::atomic::Ordering::Relaxed);
     apply_audio_restrictions_with(&mut caps, &crate::tv::device::info().codename, &ranks, trust_dts_restore);
     if apply_dv_first_picture(&mut caps, &crate::tv::device::info().codename) {
         nj_base::eventlog::log("devcaps: dv-first-picture=idr (this firmware's Dolby Vision splitter takes only an IDR first)");
@@ -1495,13 +1503,15 @@ mod tests {
     /// whose registry has no such family keeps the table (and the stored refusals).
     #[test]
     fn lgs_decoder_registry_decides_dts_where_its_family_is_registered() {
-        assert!(!dts_decoder_from(true, false, true, false), "an LG G6: the family, no dts_audiodec");
-        assert_eq!(unmet(AudioRoute::DecodeOnTv, &TvAbilities { dts_decoder: dts_decoder_from(true, false, true, false), ..Default::default() }),
+        assert!(!dts_decoder_from(true, false, true, false, false), "an LG G6: the family, no dts_audiodec");
+        assert_eq!(unmet(AudioRoute::DecodeOnTv, &TvAbilities { dts_decoder: dts_decoder_from(true, false, true, false, false), ..Default::default() }),
             Some(Need::DtsDecoder));
-        assert!(dts_decoder_from(true, false, true, true), "the family with a DTS decoder");
-        assert!(dts_decoder_from(true, false, false, false), "no such family: the table, as before");
-        assert!(!dts_decoder_from(false, false, false, true), "a table without DTS");
-        assert!(!dts_decoder_from(true, true, true, true), "a stored refusal still counts");
+        assert!(dts_decoder_from(true, false, true, true, false), "the family with a DTS decoder");
+        assert!(dts_decoder_from(true, false, false, false, false), "no such family: the table, as before");
+        assert!(!dts_decoder_from(false, false, false, true, false), "a table without DTS");
+        assert!(!dts_decoder_from(true, true, true, true, false), "a stored refusal still counts");
+        assert!(dts_decoder_from(true, false, true, false, true),
+            "a trusted dts_restore_plus decodes DTS though the registry lists no DTS decoder by these names");
     }
 
     /// A TV whose table lists DTS but whose pipeline refused a DTS Load on this build has no DTS
