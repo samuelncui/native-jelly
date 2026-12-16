@@ -129,7 +129,7 @@ fn screen_input_codec_retains_full_time_source_edge_and_hit_identity() {
     for source in [Source::Sdl,Source::RemoteFifo,Source::Script,Source::Replay] {
         for edge in [Edge::Down,Edge::Repeat,Edge::Up] {
             let input = InputEvent { at:Tick { ms:u32::MAX-3,dt_us:17 },source,
-                kind:InputKind::Key { key:Key::Left,sym:1073741904,wcode:0,edge,at_edge:false } };
+                kind:InputKind::Key { key:Key::Left,sym:1073741904,wcode:0,edge,at_edge:false, held_ms:0 } };
             let encoded = effects::input(&input).unwrap();
             let decoded = effects::decode_input(&encoded).unwrap();
             assert_eq!(effects::input(&decoded).unwrap(),encoded);
@@ -145,6 +145,46 @@ fn screen_input_codec_retains_full_time_source_edge_and_hit_identity() {
         kind:InputKind::Pointer {x:-0.0,y:1.5,hit} };
     assert_ne!(effects::input(&pointer(Some(1))).unwrap(), effects::input(&pointer(Some(2))).unwrap());
     assert_ne!(effects::input(&pointer(None)).unwrap(),effects::input(&pointer(Some(1))).unwrap());
+}
+
+/// **A repeat's hold time is part of the input; a press and a release carry none.** The hold time
+/// round-trips through the recording codec and changes both the codec body and the canonical
+/// state hash, so a replay paces exactly as its recording did. A press and a release encode
+/// exactly as they did before the field existed — no `held_ms` key in the body and the same
+/// canonical words — so every committed recording stays canonical, and a repeat body without the
+/// field is refused rather than read as a zero hold.
+#[test]
+fn a_repeat_carries_its_hold_time_and_a_press_encodes_as_before() {
+    use nj_machine::machine::Canon;
+    let key = |edge, held_ms| InputEvent { at:Tick { ms:5_000,dt_us:0 },source:Source::Sdl,
+        kind:InputKind::Key { key:Key::Down,sym:1073741905,wcode:0,edge,at_edge:false,held_ms } };
+    let canon = |event: &InputEvent<u32>| {
+        let mut c = Canon::new();
+        event.write_with(&mut c, &|elem, c| { c.u32(*elem); });
+        c.finish()
+    };
+
+    let repeat = key(Edge::Repeat, 1_234);
+    let encoded = effects::input(&repeat).unwrap();
+    assert_eq!(encoded["body"]["held_ms"], 1_234);
+    let decoded = effects::decode_input(&encoded).unwrap();
+    assert!(matches!(decoded.kind, InputKind::Key { held_ms: 1_234, .. }));
+    assert_eq!(effects::input(&decoded).unwrap(), encoded);
+    assert_ne!(effects::input(&key(Edge::Repeat, 1_235)).unwrap(), encoded);
+    assert_ne!(canon(&repeat), canon(&key(Edge::Repeat, 1_235)), "the hold time is canonical state");
+
+    let mut bare = encoded.clone();
+    bare["body"].as_object_mut().unwrap().remove("held_ms");
+    assert!(effects::decode_input(&bare).is_err(), "a repeat without its hold time is refused");
+
+    for (edge, word) in [(Edge::Down, 0), (Edge::Up, 2)] {
+        let event = key(edge, 0);
+        let body = effects::input(&event).unwrap();
+        assert!(body["body"].get("held_ms").is_none(), "{edge:?}: no hold time in the body");
+        let mut before = Canon::new();
+        before.u32(5_000).u32(0).u32(0).u32(0).u32(1).u32(1073741905).u32(0).u32(word).bool(false);
+        assert_eq!(canon(&event), before.finish(), "{edge:?}: the canonical words are unchanged");
+    }
 }
 
 fn activate(bridge: &mut super::super::bridge::Bridge) {

@@ -204,6 +204,7 @@ pub(super) fn back_key() -> ScreenEvent<InnerHost> {
             wcode: 0,
             edge: Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     })
 }

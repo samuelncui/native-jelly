@@ -12,10 +12,8 @@
 //!
 //! The predicates are pure and take `now` rather than calling `SDL_GetTicks`, so the host suite
 //! can grade them: `hud_visibility_tests` moved here under its own name from `app/playback.rs`
-//! (§11's test-module homes). `repeat_gate_tests` came the same way and has since moved ON, to
-//! `screens::registry` beside the `RepeatGate` it grades — the item context menu became a surface
-//! in phase 10 and needs the same cadence, and a screen may not name a sibling family for a shared
-//! word (§2.1).
+//! (§11's test-module homes). `repeat_gate_tests` came the same way and is gone with the gate it
+//! graded: every held key is paced by the loop, by hold time (`ui::hold`).
 
 use std::os::raw::c_int;
 
@@ -45,8 +43,8 @@ pub(crate) fn hud_visible(ps: &crate::route::PlaybackSession, now: u32, until: u
 // CLIENT-SIDE repeat timer was driving, the two instants that timer read, the hardware heartbeat
 // that caught a dropped key-up, and the sym we watched go physically down. Deleted with the timer
 // in restructure phase 10, whose last consumer was the item context menu; every discrete focus
-// list in the app is an owned screen or a surface now and paces its own `Edge::Repeat` through
-// `registry::RepeatGate` at `registry::PANEL_REPEAT_MS`.
+// list in the app is an owned screen or a surface now, and the loop paces the `Edge::Repeat` it
+// hands them by hold time (`app::input::KeyHold`, `ui::hold`).
 //
 // The one field that was never about that timer — `down_sym`, the PHANTOM-repeat discriminator
 // (this television's key driver stamps `state & 0x100` on the first press after a system-keyboard
@@ -65,9 +63,9 @@ pub(crate) struct Scrub {
     pub(crate) t: u32,          // last continuous-advance tick
     pub(crate) dir: i32,        // -1 back / +1 forward / 0 = no scrub in progress
     pub(crate) hold: bool,      // a 0x101 repeat arrived → continuous accelerating scrub engaged
-    pub(crate) hold_since: u32, // when that hold engaged — the acceleration ramp is measured from here
-    pub(crate) alive: u32,      // last held (0x101) event — for the lost-keyup safety commit
-    pub(crate) commit_at: u32,  // tap released → commit at this tick (0 = none; a new press cancels)
+    pub(crate) hold_since: u32, // when the held key went down
+    pub(crate) alive: u32,      // last press or step of the gesture
+    pub(crate) commit_at: u32,  // the target's last change + the settle time → commit then (0 = none)
     /// This gesture began on a HIDDEN HUD, so its press was spent raising the transport
     /// (`ScrubPress::Reveal`) rather than hopping. It is still a fully armed scrub — a user who
     /// keeps holding gets the ordinary continuous rewind, and `hold` engaging clears this — but if
@@ -115,15 +113,18 @@ impl Scrub {
     /// a fresh key press arriving on top of one — and `exit_player` never touches this at all, so
     /// `hold`/`hold_since` can outlive the gesture that set them and even the playback session.
     /// Arming only `dir`/`alive` on top of that leaves the per-frame advance reading a `hold_since`
-    /// from minutes ago: its acceleration ramp is measured from there, so the first frame of a
-    /// brand-new press runs at `SCRUB_MAX` and one tap slews the preview tens of seconds.
+    /// from minutes ago: its speed curve is measured from there, so the first frame of a
+    /// brand-new press runs at the top rate and one tap slews the preview tens of seconds.
     pub(crate) fn begin(&mut self, now: u32, fwd: bool) {
         self.dir = if fwd { 1 } else { -1 };
         self.hold = false;
         self.hold_since = now;
         self.t = now;
         self.alive = now;
-        self.commit_at = 0; // more input → cancel a pending tap commit
+        // Beginning a gesture is a change of target: the settle time runs from here, so a gesture
+        // whose target never moves (a reveal, or a drag started against the end of the film)
+        // still settles, and commits or retires once.
+        self.commit_at = now.wrapping_add(TAP_COMMIT_MS).max(1);
         self.reveal = false;
         self.drag = false; // a key gesture supersedes a pointer one
     }
@@ -306,16 +307,15 @@ impl HudState {
         }
     }
 }
-// scrub tuning: a press jumps scrub_step_ns() (the Skip interval); holding engages a continuous scrub ramping
-// SCRUB_BASE→SCRUB_MAX (playback-seconds per real-second). Defined in `appkit::player_hud` and
+// scrub tuning: a press jumps scrub_step_ns() (the Skip interval); each step of a hold moves one more
+// interval, the steps coming faster the longer the key is held (`ui::hold`). Defined in `appkit::player_hud` and
 // re-exported here — the trailer transport's own hold-to-scrub (`screens::detail::trailer`) wants
 // the identical feel and cannot name this module directly (`ci/check-deps.sh`'s `sibling` gate).
-// Long enough that a rapid tap burst coalesces into ONE seek (`TAP_COMMIT_MS`) — each
-// separate commit is a full reopen+prime on the engine, and back-to-back in-flight seeks are what
-// race the demux (the stale-audio silence incident); short enough that a single tap still feels
-// immediate.
+// A scrub commits once its target has settled (`TAP_COMMIT_MS`), so a rapid tap burst coalesces
+// into ONE seek — each separate commit is a full reopen+prime on the engine, and back-to-back
+// in-flight seeks are what race the demux (the stale-audio silence incident).
 pub(crate) use crate::appkit::player_hud::{
-    scrub_step_ns, SCRUB_ACCEL, SCRUB_BASE, SCRUB_LOST_MS, SCRUB_MAX, TAP_COMMIT_MS,
+    scrub_step_ns, TAP_COMMIT_MS,
 };
 // HUD auto-hide: how long the HUD lingers after the input that raised it.
 pub(crate) const HUD_LINGER_MS: u32 = crate::appkit::player_hud::LINGER_MS; // plain transport/nav input

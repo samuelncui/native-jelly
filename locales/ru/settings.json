@@ -13,6 +13,8 @@
   "settings.auto_sign_in.detail": "Пропускать список профилей при запуске приложения.",
   "settings.trailers.title": "Показывать трейлеры автоматически",
   "settings.trailers.detail": "Трейлер со звуком через некоторое время.",
+  "settings.hold_acceleration.title": "Ускорение при удержании",
+  "settings.hold_acceleration.detail": "Удержание направления ускоряет движение.",
   "settings.about.title": "О Native Jelly",
   "settings.about.section": "О программе",
   "settings.about.detail": "Версия, авторские права и информация о проекте.",

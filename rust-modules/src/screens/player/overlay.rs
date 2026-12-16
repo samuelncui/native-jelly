@@ -29,8 +29,8 @@
 //! `appkit::info_panel::InfoPanelPart`, `appkit::more_menu::MoreMenuPart`) answers the Engine's query
 //! protocol (§7.1) over that panel's real row geometry, and [`PlayerOverlayScreen::step`] no
 //! longer moves focus BY HAND: a direction falls through (`Handled::No`) to the engine's own
-//! `neighbour`/`EdgeRule` unless this panel's own cadence gate is still waiting
-//! ([`PANEL_REPEAT_MS`]) or the engine has just reached this panel's group EDGE and re-delivered
+//! `neighbour`/`EdgeRule` (the loop has already paced a held one by hold time, `ui::hold`)
+//! unless the engine has just reached this panel's group EDGE and re-delivered
 //! the key (`edge_key`, the one place a panel still decides something outside its own scope — a
 //! tab switch, or dropping focus onto the HUD tabs below). OK is answered the same way: the
 //! engine's own `Activate`/press machinery (§7.4) fires `ScreenEvent::Activate`/`PressCommit`,
@@ -61,7 +61,6 @@ use super::HudPolicy;
 use crate::ui::Rect;
 
 use super::input::{HUD_LINGER_MS, HUD_MENU_MS};
-use crate::screens::registry::{RepeatGate, PANEL_REPEAT_MS};
 
 /// The fields [`PlayerOverlayScreen::write`] canonicalises, for the recorder's shape pin (§5.4).
 /// The selected ROW is in it deliberately: these panels' UP/DOWN changes nothing else in the app,
@@ -229,11 +228,6 @@ pub(crate) struct PlayerOverlayScreen {
     entry: EntryId,
     kind: OverlayKind,
     panel: Panel,
-    /// The cadence a HELD direction walks this panel's list at. The loop's own client-side repeat
-    /// timer used to do this at 110 ms for exactly these four panels; the dispatcher delivers the
-    /// hardware's ~50 ms `Edge::Repeat` instead, so the surface applies the cadence itself
-    /// ([`PANEL_REPEAT_MS`]).
-    repeat: RepeatGate,
     /// The playing item's UltraBlur corners, read once at open — what this panel's dim inherits
     /// ([`Scrim::over_video`](crate::ui::screen::Scrim::over_video)): the page under it is the
     /// hardware video plane, which GL cannot sample.
@@ -308,7 +302,6 @@ impl PlayerOverlayScreen {
             entry,
             kind,
             panel,
-            repeat: RepeatGate::IDLE,
             corners: meta.playing().and_then(|p| p.blur),
             suppressed: false,
         }
@@ -624,7 +617,7 @@ impl PlayerOverlayScreen {
 
     /// The one key ladder these panels share, for everything the ENGINE does not already resolve
     /// (§7.3 step 1). Transport keys always fall through here first (module doc) — the only keys
-    /// this ladder still fully owns. A direction is paced by [`PANEL_REPEAT_MS`] and then handed
+    /// this ladder still fully owns. A direction (already paced by the loop) is handed
     /// to the engine's own `neighbour`/`EdgeRule` (`Handled::No`) unless the engine has already
     /// reached this panel's group edge and re-delivered it (`edge_key`, above). OK is likewise
     /// left to the engine's own `Activate`/press machinery (§7.4; see [`Self::activate`]). BACK
@@ -662,17 +655,11 @@ impl PlayerOverlayScreen {
         // The Timing capsule owns every key itself — it has no focus group for the engine to
         // walk, so it never falls through to the directional block below and OK/BACK must not
         // reach `Machine::step`'s `Activate` arm either (the capsule has nothing for that
-        // machinery to activate). The cadence is the SAME `RepeatGate` every other panel here
-        // paces a held direction with — one admission rule, reused rather than a second copy of
-        // it living in `appkit::timing_capsule`.
+        // machinery to activate). A held key's steps arrive already paced by the loop
+        // (`ui::hold`), so each `Repeat` is one step of the capsule.
         if let Panel::Timing(cap) = &mut self.panel {
-            match edge {
-                Edge::Down => self.repeat.rearm(now),
-                Edge::Repeat if !self.repeat.ready_every(now, PANEL_REPEAT_MS) => {
-                    return Handled::Yes
-                }
-                Edge::Up => return Handled::Yes,
-                _ => {}
+            if edge == Edge::Up {
+                return Handled::Yes;
             }
             match cap.key(key, edge, now) {
                 Some(CapsuleOut::Step(v)) => {
@@ -689,16 +676,12 @@ impl PlayerOverlayScreen {
             }
             return Handled::Yes;
         }
-        // A held direction is paced; a FRESH press is never swallowed by the cadence before it.
+        // A held direction arrives already paced: the loop delivers each repeat as many times as
+        // the hold is owed steps (`app::input::KeyHold`, `ui::hold`), so every one is a step.
         let directional = matches!(key, Key::Up | Key::Down | Key::Left { .. } | Key::Right { .. });
         if directional {
-            match edge {
-                Edge::Down => self.repeat.rearm(now),
-                Edge::Repeat if !self.repeat.ready_every(now, PANEL_REPEAT_MS) => {
-                    return Handled::Yes
-                }
-                Edge::Up => return Handled::Yes,
-                _ => {}
+            if edge == Edge::Up {
+                return Handled::Yes;
             }
             if at_edge {
                 return self.edge_key(ps, cx, key, fx);
@@ -752,7 +735,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
                 // transport alphabet this ladder turns on lives in `consts::Key`. Preserve the
                 // canonical navigation key and consult raw fields only for `Other`.
                 if let InputKind::Key {
-                    key, sym, wcode, edge, at_edge,
+                    key, sym, wcode, edge, at_edge, ..
                 } = input.kind
                 {
                     return self.key(ps, cx, consts::classify_input(key, sym, wcode), edge, at_edge, input.at.ms, fx);

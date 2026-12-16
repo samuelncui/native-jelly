@@ -633,6 +633,10 @@ pub struct Session {
     pub(crate) root_back: RootBack,
     #[serde(default, deserialize_with = "de_soft_instant_dpad_seeking", skip_serializing_if = "is_default_instant_dpad_seeking")]
     pub(crate) instant_dpad_seeking: InstantDpadSeeking,
+    /// **Hold acceleration** — see [`HoldAcceleration`]. Install-wide, skipped at the default like
+    /// [`Session::instant_dpad_seeking`].
+    #[serde(default, deserialize_with = "de_soft_hold_acceleration", skip_serializing_if = "is_default_hold_acceleration")]
+    pub(crate) hold_acceleration: HoldAcceleration,
     /// **DTS to a receiver as IEC 61937 bursts** — see [`DtsPassthrough`]. Install-wide, skipped
     /// at the default like [`Session::skip_interval`].
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
@@ -766,6 +770,8 @@ struct CanonicalSessionPreferences {
     root_back: RootBack,
     #[serde(default, deserialize_with = "de_soft_instant_dpad_seeking", skip_serializing_if = "is_default_instant_dpad_seeking")]
     instant_dpad_seeking: InstantDpadSeeking,
+    #[serde(default, deserialize_with = "de_soft_hold_acceleration", skip_serializing_if = "is_default_hold_acceleration")]
+    hold_acceleration: HoldAcceleration,
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
     dts_passthrough: DtsPassthrough,
     #[serde(default, deserialize_with = "de_soft_truehd_passthrough", skip_serializing_if = "Option::is_none")]
@@ -813,6 +819,7 @@ impl Default for CanonicalSessionPreferences {
             skip_interval: SkipInterval::Seconds10,
             root_back: RootBack::PlatformHome,
             instant_dpad_seeking: InstantDpadSeeking::Off,
+            hold_acceleration: HoldAcceleration::On,
             dts_passthrough: DtsPassthrough::Off,
             truehd_passthrough: None,
             episode_navigation: EpisodeNavigation::On,
@@ -880,6 +887,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         skip_interval: session.skip_interval,
         root_back: session.root_back.clone(),
         instant_dpad_seeking: session.instant_dpad_seeking,
+        hold_acceleration: session.hold_acceleration,
         dts_passthrough: session.dts_passthrough,
         truehd_passthrough: session.truehd_passthrough,
         episode_navigation: session.episode_navigation,
@@ -959,6 +967,7 @@ pub(crate) fn join_canonical(
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
+        hold_acceleration: preferences.hold_acceleration,
         dts_passthrough: preferences.dts_passthrough,
         truehd_passthrough: preferences.truehd_passthrough,
         episode_navigation: preferences.episode_navigation,
@@ -997,6 +1006,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
+        hold_acceleration: preferences.hold_acceleration,
         dts_passthrough: preferences.dts_passthrough,
         truehd_passthrough: preferences.truehd_passthrough,
         episode_navigation: preferences.episode_navigation,
@@ -1477,6 +1487,22 @@ fn de_soft_instant_dpad_seeking<'de, D: Deserializer<'de>>(d: D) -> Result<Insta
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
 fn is_default_instant_dpad_seeking(value: &InstantDpadSeeking) -> bool { *value == InstantDpadSeeking::default() }
+
+/// Whether a held direction speeds up the longer it is held (`ui::hold`), everywhere a key can be
+/// held: lists, poster grids, the scrubbers and the subtitle Timing capsule. Off keeps the base
+/// rate. Install-wide; unknown persisted values use the default, On.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum HoldAcceleration {
+    #[default]
+    On,
+    Off,
+}
+fn de_soft_hold_acceleration<'de, D: Deserializer<'de>>(d: D) -> Result<HoldAcceleration, D::Error> {
+    let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(HoldAcceleration::default()); };
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+fn is_default_hold_acceleration(value: &HoldAcceleration) -> bool { *value == HoldAcceleration::default() }
 
 /// Send DTS to a receiver as IEC 61937 bursts (`devcaps::set_dts_passthrough`). Off by default:
 /// the bursts are noise to anything but a DTS decoder, and only the owner knows one is attached.
@@ -2746,6 +2772,13 @@ impl Session {
     }
     pub(crate) fn with_instant_dpad_seeking(&self, value: InstantDpadSeeking) -> Self {
         let mut next = self.clone(); next.instant_dpad_seeking = value; next
+    }
+    /// Whether a held direction accelerates ([`HoldAcceleration`]).
+    pub(crate) fn hold_acceleration(&self) -> bool { self.hold_acceleration == HoldAcceleration::On }
+    pub(crate) fn with_hold_acceleration(&self, on: bool) -> Self {
+        let mut next = self.clone();
+        next.hold_acceleration = if on { HoldAcceleration::On } else { HoldAcceleration::Off };
+        next
     }
 
     pub(crate) fn skip_interval(&self) -> SkipInterval {
@@ -6434,6 +6467,24 @@ mod playback_navigation_preferences_tests {
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap()] {
             assert_eq!(restored.instant_dpad_seeking(), InstantDpadSeeking::On);
             assert_eq!(restored.episode_navigation(), EpisodeNavigation::Off);
+        }
+    }
+
+    /// Hold acceleration is on by default, absent from a default session's file, soft-parsed to
+    /// on, and an explicit off survives the public/protected split and join.
+    #[test]
+    fn hold_acceleration_defaults_on_and_an_explicit_off_survives() {
+        assert!(Session::default().hold_acceleration());
+        assert!(!serde_json::to_string(&Session::default()).unwrap().contains("hold_acceleration"));
+        for raw in ["null", "42", "\"future\""] {
+            let s: Session = serde_json::from_str(&format!("{{\"hold_acceleration\":{raw}}}")).unwrap();
+            assert!(s.hold_acceleration(), "{raw} reads as on");
+        }
+        let s = Session::default().with_hold_acceleration(false);
+        let (public, protected) = split_canonical(&s).unwrap();
+        for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap()] {
+            assert!(!restored.hold_acceleration());
         }
     }
 }

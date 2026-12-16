@@ -141,6 +141,7 @@ fn right_on_automatically_sign_in_does_not_push() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: true,
+            held_ms: 0,
         },
     });
     let _ = step(&mut s, right, Some(row));
@@ -175,6 +176,7 @@ fn back_at_the_surface_s_own_root_is_not_handled() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     });
     let mut out = Vec::new();
@@ -245,6 +247,7 @@ fn a_pop_from_legal_restores_focus_to_the_row_that_opened_it() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     });
     let out = step(&mut s, back, None);
@@ -371,6 +374,7 @@ fn remembered_does_not_grow_across_repeated_visits_to_the_same_page() {
                 wcode: 0,
                 edge: Edge::Down,
                 at_edge: false,
+                held_ms: 0,
             },
         });
         step(&mut s, back, None);
@@ -466,6 +470,7 @@ fn a_settled_pop_leaves_the_surface_at_rest_at_depth_two() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     });
     step(&mut s, back, None);
@@ -704,7 +709,7 @@ fn turning_an_unencrypted_connection_on_asks_the_shared_question_first() {
 
 fn inputs_for(signed_in: bool) -> RootInputs {
     RootInputs {
-        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true,
+        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, hold_acceleration: true,
         language: nj_platform::i18n::Preference::System, plaintext: Vec::new(),
     }
 }

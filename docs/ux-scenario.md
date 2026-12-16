@@ -139,7 +139,19 @@ header band when that person has no biography long enough to expand. Neither is 
 leaves the user stuck, and every other focus stop in the app acts.
 
 **A long press is its own gesture.** Holding OK for ≥500 ms on a card opens that card's context
-menu (§5.6); releasing before then is an ordinary activation. Nothing else in the app uses a hold.
+menu (§5.6); releasing before then is an ordinary activation. Nothing else in the app uses a held OK.
+
+**A held direction speeds up with the time it has been held**, counted from the press. The app
+steps it on its own clock, so the remote's repeat rate does not matter. Every held direction takes
+one step at a time (a row, a poster, a Skip interval on the seek bar, a subtitle-timing
+increment): one at the press, the next 0.4 s later, then 8 steps a second, rising to 2, 4, 6, 8
+and 10 times that at 2, 4, 6, 8 and 10 s. A poster grid keeps at most ten steps waiting for its
+scroll. Settings > Hold acceleration (on by default) turns the speed-up off, leaving 8 steps a
+second. The key counts as released at its key-up; if the television drops the key-up, at the later
+of 0.8 s after the press and 0.4 s after the remote's last repeat. So a key-up dropped before the
+remote's first repeat costs at most four steps, one dropped later costs 0.4 s of steps at the
+hold's rate, and a remote whose first repeat comes after 0.8 s (or that never repeats) walks four
+steps per hold and stops.
 
 **Text entry uses the television's own keyboard**, raised by `SDL_StartTextInput`. The app draws no
 keyboard of its own. This is the system VKB in LG's Wayland driver; it opens and re-opens correctly
@@ -528,7 +540,9 @@ removed.
 
 Two edges are worth knowing: **UP from the control row hides the HUD** — there is nothing above it,
 and dismissing is the useful answer — and **DOWN from the tabs does nothing**, since they are the
-bottom. Leaving the scrubber cancels any seek preview that was in progress rather than committing it.
+bottom. Leaving the scrubber, or hiding the HUD, keeps a seek preview that is in progress: it
+commits once it has sat still for 500 ms, like any other. Pressing Previous, Next, a Skip button or
+*Next Episode* before then replaces it: only that press acts.
 
 Everything in the control row and the tab row is focusable and activates with OK. **The state mark
 is not focusable and is not hit-tested** — it is a read-out, not a control, which is exactly the
@@ -600,21 +614,24 @@ Ordinary D-pad seeking uses a **preview-then-commit** gesture by default.
   a 4.5 s timer over full-screen video, so *"where am I"* and *"take me back ten seconds"* are two
   different intentions the remote cannot distinguish; acting on a band nobody can see is how a
   viewer glancing at the clock loses their place. **A hold is not affected** — holding LEFT raises
-  the HUD and then runs the ordinary continuous scrub as the auto-repeats arrive, by which point the
+  the HUD and then runs the ordinary stepping scrub as the auto-repeats arrive, by which point the
   band being dragged is on screen.
 - **With the HUD up and the scrubber focused, one press moves the preview by the Skip interval — 10 s unless Settings > Playback says otherwise.** The picture does
   not move yet; the scrubber shows the target, and the state mark shows the direction.
-- **Holding engages a continuous scrub that accelerates** — from 10× up to 140× playback speed — and
-  the key release commits it. A lost key-up is caught by a 400 ms watchdog, so a dropped release
-  cannot leave the scrub running.
-- **Quick repeated D-pad preview taps accumulate into one seek.** The commit waits ~450 ms after the last tap, so
-  "back thirty seconds" is three presses at the default 10 s step and a single seek rather than three. That matters beyond
-  feel: back-to-back in-flight seeks are what stress the demux pipeline.
+- **Holding moves the preview one Skip interval per step**, the steps speeding up as for every
+  held direction (§3): 8 a second, up to 80 (at the default 10 s, 80× to 800× playback speed).
+- **A keyboard scrub commits once its target has sat still for 500 ms**, whatever the key is doing:
+  after a tap, a burst of taps, a hold released, or a hold whose key-up the television dropped.
+  So "back thirty seconds" is three presses at the default 10 s step and a single seek rather
+  than three; a released hold also waits the 500 ms. That matters beyond feel: back-to-back
+  in-flight seeks are what stress the demux pipeline.
 - The seek target is clamped to the item, stopping 3 s short of the end.
 
 Dedicated FF/REW taps commit the Skip interval on release and keep the HUD hidden. Holding either
-key uses the same continuous scrub above. Settings > Playback > Instant D-pad seeking (Off by
+key uses the same stepping scrub above, and commits the same way. Settings > Playback > Instant D-pad seeking (Off by
 default) also makes a hidden-HUD arrow press jump immediately; a visible HUD retains its preview.
+Held, that arrow turns into the same stepping scrub from its first step at 0.4 s, its
+speed still counted from the press, and it commits once its target has settled.
 Immediate taps accumulate from the requested target for 1.5 s. While a seek is still landing,
 only the latest additional target is retained and submitted after that seek and its paused-frame
 prime finish. A paused viewer remains paused.

@@ -779,7 +779,7 @@ mod tests {
         ScreenEvent::Input(InputEvent {
             at: Tick::default(),
             source: Source::Script,
-            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge },
+            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge, held_ms: 0 },
         })
     }
 
