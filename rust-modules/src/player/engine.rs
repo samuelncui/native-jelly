@@ -1051,15 +1051,7 @@ fn parse_sinkmax(spec: &str) -> Option<SinkEnvelope> {
 /// getAudioCaps selects audio/x-dts and setAdecSinkInfo_ES configures dts-seamless (issue #221).
 /// Unsupported formats must never be mislabeled as AC3: that can stall the audio master clock.
 fn audio_payload_codec(codec: &str) -> Option<(&'static str, u8)> {
-    // The shared canonicaliser maps every spelling of a codec onto the pipeline's.
-    match nj_platform::devcaps::audio_codec_id(codec).as_ref() {
-        "ac3" => Some(("AC3", 1)),
-        "eac3" => Some(("AC3 PLUS", 2)),
-        "aac" => Some(("AAC", 3)),
-        "dts" => Some(("DTS", 4)),
-        "opus" => Some(("OPUS", 6)),
-        _ => None,
-    }
+    nj_platform::devcaps::audio_load(codec)
 }
 
 /// The Load's audio declaration for a streamed track: the pipeline's own name for audio it decodes
@@ -1068,7 +1060,7 @@ fn audio_payload_codec(codec: &str) -> Option<(&'static str, u8)> {
 pub(crate) fn load_audio_codec(codec: &str, caps: &nj_platform::devcaps::Caps) -> Option<(&'static str, u8, bool)> {
     match audio_payload_codec(codec) {
         Some((name, diagnostic)) => Some((name, diagnostic, false)),
-        None if caps.converts_audio(codec) => Some(("AC3", 1, true)),
+        None if caps.converts_audio(codec) => Some((nj_platform::devcaps::LOAD_AC3.0, nj_platform::devcaps::LOAD_AC3.1, true)),
         None => None,
     }
 }
@@ -1229,7 +1221,7 @@ fn receiver_ready(what: &str) -> bool {
 /// the unit libpf matches it in (`44.1`, a number). Spliced at the `provider` anchor like
 /// [`with_opus_info`]; any other declaration is unchanged.
 fn with_iec_pcm_info(p: &str, audio: &str, rate: u32, convert: &crate::ff::audio_convert::ConvertPlan) -> String {
-    if audio != "PCM" {
+    if audio != nj_platform::devcaps::LOAD_PCM.0 {
         return p.to_string();
     }
     // PCM handed to the TV: what the converter feeds this playback (`convert`).
@@ -1274,7 +1266,7 @@ fn with_immersive(p: &str, audio: &str, atmos: bool) -> String {
     if !atmos {
         return p.to_string();
     }
-    if audio != "AC3 PLUS" {
+    if nj_platform::devcaps::load_kind(audio) != nj_platform::devcaps::AudioKind::Eac3 {
         // Same consistency guard as DolbyHdrInfo's H265 check.  The only Atmos elementary-stream
         // path this player feeds is E-AC3 JOC, named "AC3 PLUS" in LG's Load vocabulary.  AAC is
         // the HLS transcode output and cannot inherit the source track's immersive declaration.
@@ -2056,7 +2048,7 @@ fn stream_load(ps: &crate::route::PlaybackSession, mt: &MainThread) -> Option<(s
             let dts_lxa = plan.dts_lxa;
             // The same judgement the capabilities made (`devcaps::dts_through_tv_output`), on a fresh
             // reading of the output.
-            let dts_iec = ac == "DTS"
+            let dts_iec = nj_platform::devcaps::load_kind(ac) == nj_platform::devcaps::AudioKind::Dts
                 && !thd_bypass
                 && (dts_bypass || (route.is_some_and(nj_platform::devcaps::dts_through_tv_output) && receiver_ready("DTS")));
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
@@ -2088,7 +2080,7 @@ fn stream_load(ps: &crate::route::PlaybackSession, mt: &MainThread) -> Option<(s
             }
             let tv_pcm = converted && tv_pcm;
             let eac3 = converted && eac3;
-            let ac = if bypass { "" } else if carrier || truehd || eac3 { "AC3 PLUS" } else if dts_iec || tv_pcm { "PCM" } else { ac };
+            let ac = if bypass { "" } else if carrier || truehd || eac3 { "AC3 PLUS" } else if dts_iec || tv_pcm { nj_platform::devcaps::LOAD_PCM.0 } else { ac };
             // `needAudio:false` under the bypass (code 0). Once the bypass has attached to the Load's
             // pipeline (`Diag::bypass_attached`) the read-out's Audio row names what it sends; until
             // then it reads, in red, that the Load declares no audio.
@@ -2107,7 +2099,7 @@ fn stream_load(ps: &crate::route::PlaybackSession, mt: &MainThread) -> Option<(s
             // three HEVC cells declared FHD before this read the right flag).
             sink_env = sink_envelope_now(ps, lv);
             let av = build_av_payload(ps, lv.payload_name(), ac, sink_env, &convert);
-            stream_payload = if ac == "OPUS" {
+            stream_payload = if nj_platform::devcaps::load_kind(ac) == nj_platform::devcaps::AudioKind::Opus {
                 let channels = crate::route::stream_achannels(ps);
                 let wide = channels > 2 && crate::player::playurl::playurl()
                     .is_some_and(|fixture| fixture.is_ok_and(|fixture|

@@ -284,6 +284,12 @@ pub struct AudioFormat {
     /// case: [`audio_codec_id`] maps them onto it. Jellyfin and FFmpeg say `dts` and `eac3`; PMS
     /// said `dca`, and the RFC 6381 and Dolby name for E-AC-3 is `ec-3`.
     pub aliases: &'static [&'static str],
+    /// How a Load payload declares the format to the television's pipeline, with the code the
+    /// diagnostics read-out stores for it ([`audio_load`], [`load_format`]); `None` for a format
+    /// the pipeline takes no declaration of. LG's name for E-AC-3 is `AC3 PLUS` (Dolby Digital
+    /// Plus), not `EAC3`: the wrong string leaves the audio ES unconfigured and, with audioSync,
+    /// the video sink slaves to the dead audio clock and stalls.
+    pub load: Option<(&'static str, u8)>,
 }
 
 impl AudioFormat {
@@ -301,8 +307,17 @@ impl AudioFormat {
         rfc6381: &[],
         kind: AudioKind::Other,
         aliases: &[],
+        load: None,
     };
 }
+
+/// The Load declaration of AC-3 (name, read-out code): what the app's converter writes, whatever
+/// the source, as well as the format AC-3 itself is declared as.
+pub const LOAD_AC3: (&str, u8) = ("AC3", 1);
+
+/// The Load declaration of PCM (name, read-out code): what the app sends where it hands the pipeline
+/// PCM (the TV's decoder, a DTS core's IEC 61937 carrier). No source format is declared as it.
+pub const LOAD_PCM: (&str, u8) = ("PCM", 5);
 
 /// Every audio format the app takes, one entry per (codec, profile set). The device profile is
 /// built from it in one pass ([`Caps::partly_declared_audio`], [`Caps::without_server_formats`]):
@@ -316,11 +331,19 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         codecs: &["aac"],
         transcode_rank: Some(2),
         adts: true,
+        load: Some(("AAC", 3)),
         // AAC-LC, HE-AAC and HE-AAC v2, the object types an HLS master names AAC by.
         rfc6381: &[("mp4a.40.2", "aac"), ("mp4a.40.5", "aac"), ("mp4a.40.29", "aac")],
         ..AudioFormat::BASE
     },
-    AudioFormat { name: "AC-3", codecs: &["ac3"], transcode_rank: Some(1), rfc6381: &[("ac-3", "ac3")], ..AudioFormat::BASE },
+    AudioFormat {
+        name: "AC-3",
+        codecs: &["ac3"],
+        transcode_rank: Some(1),
+        rfc6381: &[("ac-3", "ac3")],
+        load: Some(LOAD_AC3),
+        ..AudioFormat::BASE
+    },
     AudioFormat {
         name: "E-AC-3",
         codecs: &["eac3"],
@@ -329,6 +352,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         rfc6381: &[("ec-3", "eac3")],
         kind: AudioKind::Eac3,
         aliases: &["ec-3"],
+        load: Some(("AC3 PLUS", 2)),
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -336,6 +360,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         codecs: &["opus"],
         rfc6381: &[("Opus", "opus"), ("opus", "opus")],
         kind: AudioKind::Opus,
+        load: Some(("OPUS", 6)),
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -346,6 +371,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         rfc6381: &[("dtsc", "dts"), ("dtse", "dts")],
         kind: AudioKind::Dts,
         aliases: &["dca"],
+        load: Some(("DTS", 4)),
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -356,6 +382,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         row: Some(AudioRow::Dtshd),
         rfc6381: &[("dtsh", "dts"), ("dtsl", "dts")],
         kind: AudioKind::Dts,
+        load: Some(("DTS", 4)),
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -397,6 +424,29 @@ pub fn is_raw_pcm(codec: &str) -> bool {
 /// [`AudioKind::Other`] for a codec the app does not take.
 pub fn audio_kind(codec: &str) -> AudioKind {
     audio_format(codec, "").map_or(AudioKind::Other, |f| f.kind)
+}
+
+/// The Load declaration (name, read-out code) of a `codec` track the pipeline takes as it is
+/// (any spelling); `None` for one the Load cannot name.
+pub fn audio_load(codec: &str) -> Option<(&'static str, u8)> {
+    audio_format(codec, "").and_then(|f| f.load)
+}
+
+/// The format a Load declares by `name` ([`AudioFormat::load`]); `None` for a name no format has
+/// (PCM, [`LOAD_PCM`], is no source format).
+pub fn load_format(name: &str) -> Option<&'static AudioFormat> {
+    AUDIO_FORMATS.iter().find(|f| f.load.is_some_and(|(n, _)| n == name))
+}
+
+/// What the bitstream and route code branches on for a Load's audio `name`: [`AudioKind::Other`]
+/// for one no format has.
+pub fn load_kind(name: &str) -> AudioKind {
+    load_format(name).map_or(AudioKind::Other, |f| f.kind)
+}
+
+/// The Load audio name the diagnostics read-out's `code` stands for; `None` for none declared.
+pub fn load_name_for_code(code: u8) -> Option<&'static str> {
+    AUDIO_FORMATS.iter().filter_map(|f| f.load).chain([LOAD_PCM]).find(|(_, c)| *c == code).map(|(name, _)| name)
 }
 
 /// The format of a `codec` track when only whether its profile is in its codec's named set is
@@ -1581,6 +1631,31 @@ pub fn measured() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every Load declaration, by codec in any spelling and by read-out code; the converter's AC-3
+    /// and PCM are the two constants beside the table.
+    #[test]
+    fn load_declarations_come_from_the_table() {
+        for (codec, load) in [
+            ("ac3", Some(("AC3", 1))), ("AC3", Some(("AC3", 1))), ("eac3", Some(("AC3 PLUS", 2))), ("ec-3", Some(("AC3 PLUS", 2))),
+            ("aac", Some(("AAC", 3))), ("dts", Some(("DTS", 4))), ("dca", Some(("DTS", 4))), ("DTS", Some(("DTS", 4))),
+            ("opus", Some(("OPUS", 6))), ("OPUS", Some(("OPUS", 6))),
+            ("truehd", None), ("flac", None), ("pcm_s16le", None), ("mp3", None), ("", None),
+        ] {
+            assert_eq!(audio_load(codec), load, "{codec:?}");
+        }
+        for (code, name) in [(1, Some("AC3")), (2, Some("AC3 PLUS")), (3, Some("AAC")), (4, Some("DTS")), (5, Some("PCM")), (6, Some("OPUS")),
+            (0, None), (7, None), (255, None)] {
+            assert_eq!(load_name_for_code(code), name, "code {code}");
+        }
+        assert_eq!((LOAD_AC3, LOAD_PCM), (("AC3", 1), ("PCM", 5)));
+        for (name, kind) in [("DTS", AudioKind::Dts), ("AC3 PLUS", AudioKind::Eac3), ("OPUS", AudioKind::Opus),
+            ("AC3", AudioKind::Other), ("AAC", AudioKind::Other), ("PCM", AudioKind::Other), ("", AudioKind::Other)] {
+            assert_eq!(load_kind(name), kind, "{name:?}");
+        }
+        assert_eq!(load_format("PCM"), None);
+        assert_eq!(load_format("AC3 PLUS").map(|f| f.codecs[0]), Some("eac3"));
+    }
 
     /// The kinds the bitstream and route code branches on, in every spelling the app is handed; a
     /// codec outside the table is `Other`, and raw PCM is an open family.
