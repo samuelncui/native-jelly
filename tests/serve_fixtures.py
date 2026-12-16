@@ -124,9 +124,19 @@ ABR_RASTER_FALLBACK = "1920x1080"
 # source's E-AC-3 on a high rung and encodes AC-3 on a low one, so a rung switch can change the audio
 # codec, and the Load is declared from the stream the app opens. Each rung of a ladder serves the
 # clip of its raster in the ladder's codec; `ac3_eac3` is AC-3 up to rung 2000 and E-AC-3 above, so
-# a switch across it needs a fresh Load. A raster the ladders do not carry (240p, 4K) is a 404,
-# never the AAC clip, which would decode as a different stream.
-ABR_LADDER_CLIP = {"854x480": "480p", "1280x720": "720p", "1920x1080": "1080p"}
+# a switch across it needs a fresh Load. 240p is AC-3 only (`pipe_abr_ac3_240p`, the floor a server
+# encodes): the `ac3` and `ac3_eac3` ladders' emergency floor. A raster a ladder does not carry
+# (240p on `eac3`, 4K) is a 404, never the AAC clip, which would decode as a different stream.
+ABR_LADDER_CLIP = {"426x240": "240p", "854x480": "480p", "1280x720": "720p", "1920x1080": "1080p"}
+# A ladder's master names its rung's family in CODECS, as Jellyfin's does (RFC 8216 makes CODECS a
+# SHOULD), so a candidate in another family is judged at its master. The video is the clips' own
+# H.264 High@4.0 (`make_fixtures.py`).
+ABR_LADDER_CODECS = {"ac3": "avc1.640028,ac-3", "eac3": "avc1.640028,ec-3"}
+
+
+def abr_ladder_codec(ladder, rung):
+    """The audio codec a ladder's rung carries: `ac3_eac3` is AC-3 up to rung 2000."""
+    return ladder if ladder != "ac3_eac3" else ("ac3" if int(rung) <= 2000 else "eac3")
 
 
 def abr_clip(ladder, rung):
@@ -135,9 +145,9 @@ def abr_clip(ladder, rung):
     if ladder is None:
         return ABR_FIXTURE[rung]
     name = ABR_LADDER_CLIP.get(ABR_RASTER[rung])
-    if name is None:
+    codec = abr_ladder_codec(ladder, rung)
+    if name is None or (name == "240p" and codec != "ac3"):
         return None
-    codec = ladder if ladder != "ac3_eac3" else ("ac3" if int(rung) <= 2000 else "eac3")
     return f"pipe_abr_{codec}_{name}.ts"
 
 
@@ -241,6 +251,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         is one long and the behaviour is exactly what it was.
         """
         requested = seg.group("rung")
+        self.server.count_abr_segment(requested)
         effective = self.server.abr_response_rung(requested, self._abr_generation())
         if effective is None:
             return None
@@ -288,9 +299,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
             child = "media.m3u8"
             if generation is not None:
                 child += f"?fixtureGeneration={generation}"
+            ladder = match.group("ladder")
+            codecs = (f",CODECS=\"{ABR_LADDER_CODECS[abr_ladder_codec(ladder, effective)]}\""
+                      if ladder else "")
             text = ("#EXTM3U\n#EXT-X-VERSION:3\n"
                     f"#EXT-X-STREAM-INF:BANDWIDTH={int(effective) * 1000},"
-                    f"RESOLUTION={ABR_RASTER[effective]}\n"
+                    f"RESOLUTION={ABR_RASTER[effective]}{codecs}\n"
                     f"{child}\n")
         else:
             generation = self._abr_generation()
@@ -399,6 +413,8 @@ class FixtureServer(socketserver.ThreadingTCPServer):
         self.abr_response_profile = {}
         self.abr_response_counts = {}
         self.abr_response_generations = {}
+        # Segment requests per requested rung (`count_abr_segment`).
+        self.abr_segments = {}
         # The instant the shared link next falls idle. See `write_body`.
         self.link_free_at = None
         self._abr_parts = {}
@@ -652,6 +668,16 @@ class FixtureServer(socketserver.ThreadingTCPServer):
         with self.lock:
             self.n_opens += 1
             self.n_ranged += bool(partial)
+
+    def count_abr_segment(self, rung):
+        """One ABR segment request at this requested rung."""
+        with self.lock:
+            self.abr_segments[rung] = self.abr_segments.get(rung, 0) + 1
+
+    def abr_segment_counts(self):
+        """Segment requests per requested rung so far, for a case to grade by difference."""
+        with self.lock:
+            return dict(self.abr_segments)
 
     def count_accept(self):
         with self.lock:

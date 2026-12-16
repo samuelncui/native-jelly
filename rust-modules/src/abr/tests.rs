@@ -7903,3 +7903,27 @@ fn learnt_codec_families_carried_into_a_fresh_controller_keep_other_family_rungs
     assert_ne!(proposal.rung, first.rung, "the carried family keeps the rung out");
     assert!(proposal.rung > seeded.current());
 }
+
+/// **A pin obeys the codec family too.** The dev pin is no emergency, so its candidate in another
+/// family is discarded like any other; once that rung's family is learnt the pin holds the playing
+/// rung instead of re-proposing it every segment.
+#[test]
+fn a_pin_into_a_rung_learnt_in_another_codec_family_is_not_proposed_again() {
+    let mut pinned = controller_at(Rung::P240).pinned_to(Some(Rung::P480));
+    let reserve_ms = 8 * 2_000;
+    let Some(Decision::Prime(up)) =
+        (0..6).map(|_| pinned.observe_next(sample(40_000, 300, reserve_ms))).find(|d| !matches!(d, Decision::Stay))
+    else {
+        panic!("the pin proposes its rung while its family is unknown");
+    };
+    assert_eq!(up.rung, Rung::P480);
+    assert!(!pinned.admit_family(up, family("ac3"), family("eac3")), "a pin is no emergency");
+    assert!(pinned.reject(up, RejectCause::CodecFamily, pinned.clock_ms()));
+    for _ in 0..12 {
+        assert!(
+            matches!(pinned.observe_next(sample(40_000, 300, reserve_ms)), Decision::Stay),
+            "the pinned rung is known to be in another family",
+        );
+    }
+    assert_eq!(pinned.current(), Rung::P240);
+}

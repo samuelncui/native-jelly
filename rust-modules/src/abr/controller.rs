@@ -1092,9 +1092,10 @@ impl Controller {
         // The dev pin (`pinned_to`) short-circuits the decision and NOTHING above it: every
         // estimator has already taken this segment. Reaching the pinned rung goes through the
         // ordinary prime/validate/commit transaction, so a pinned run exercises the real transport
-        // path rather than a shortcut into it.
+        // path rather than a shortcut into it. A pin is no emergency, so it stays in the playing
+        // codec family too: a pinned rung once learnt to be in another family is not proposed again.
         if let Some(pin) = self.pin {
-            if self.current == pin {
+            if self.current == pin || !self.in_family(pin) {
                 return Decision::Stay;
             }
             let direction = if pin.kbps() > self.current.kbps() {

@@ -1651,7 +1651,9 @@ fn start_bufferfeed_inner(
                         &p.url,
                         p.auto_source_kbps,
                         &p.auto_hls_base,
-                        p.auto_start_hls,
+                        p.auto_start_hls.then(|| {
+                            crate::abr::Rung::from_request_kbps(p.auto_start_kbps).unwrap_or(crate::abr::Rung::P480)
+                        }),
                         p.source_raster.map_or((1_920, 1_080), |[w, h]| (w, h)),
                     ) {
                         url = hls;
@@ -4372,6 +4374,7 @@ mod payload_tests {
             auto_source_kbps: 0,
             auto_hls_base: String::new(),
             auto_start_hls: false,
+            auto_start_kbps: 0,
             source_raster: None,
         };
 

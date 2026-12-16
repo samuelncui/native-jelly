@@ -466,7 +466,7 @@ fn an_aac_to_eac3_switch_publishes_stream_format_changed() {
     SHARED.reset_session();
     crate::route::restore_quality(crate::route::Quality::Auto);
     let base = format!("http://127.0.0.1:{}/__abr", server.port);
-    let url = crate::route::arm_auto_fixture(&mut ps, &format!("{base}/clip.mp4"), 900_000, &base, true, (320, 240))
+    let url = crate::route::arm_auto_fixture(&mut ps, &format!("{base}/clip.mp4"), 900_000, &base, Some(crate::abr::Rung::P480), (320, 240))
         .expect("the fixture starts in HLS");
     let (control, ticket) = crate::route::hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
     let stream = crate::catalog::StreamUrl::parse(&url);
@@ -547,8 +547,8 @@ impl Drop for AbrPin {
 /// will discard must be discarded at its master. The playing rung (720) is H.264 + AAC; the
 /// `abrpin` dev trigger makes the worker's controller propose the 320 rung, a downshift that is no
 /// emergency, whose master declares `CODECS="avc1…,ec-3"`. The loopback server's request log shows
-/// the candidate's master requested and nothing else of the candidate: no variant playlist and no
-/// segment. The playing rung is fed to its end.
+/// the candidate's master requested once and nothing else of the candidate: no variant playlist and
+/// no segment. The playing rung is fed to its end.
 #[test]
 #[cfg(feature = "devtriggers")]
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
@@ -577,7 +577,7 @@ fn a_candidate_whose_master_names_another_codec_family_requests_no_segment() {
     SHARED.reset_session();
     crate::route::restore_quality(crate::route::Quality::Auto);
     let base = format!("http://127.0.0.1:{}/__abr", server.port);
-    let url = crate::route::arm_auto_fixture(&mut ps, &format!("{base}/clip.mp4"), 900_000, &base, true, (320, 240))
+    let url = crate::route::arm_auto_fixture(&mut ps, &format!("{base}/clip.mp4"), 900_000, &base, Some(crate::abr::Rung::P480), (320, 240))
         .expect("the fixture starts in HLS");
     assert!(url.contains(&format!("/{}/master.m3u8", playing.kbps())), "the fixture starts at the playing rung: {url}");
     let (control, ticket) = crate::route::hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
@@ -610,9 +610,11 @@ fn a_candidate_whose_master_names_another_codec_family_requests_no_segment() {
         requests.iter().any(|path| path == &format!("/__abr/{}/a5.ts", playing.kbps())),
         "the playing rung was fed to its last segment: {requests:?}",
     );
-    assert!(
-        of_candidate.iter().any(|path| path.ends_with("/master.m3u8")),
-        "the controller proposed the candidate and its master was read: {requests:?}",
+    // Once: the pin obeys the codec family, so the rung learnt at its master is not proposed again.
+    assert_eq!(
+        of_candidate.iter().filter(|path| path.ends_with("/master.m3u8")).count(),
+        1,
+        "the controller proposed the candidate once and its master was read: {requests:?}",
     );
     assert!(
         !of_candidate.iter().any(|path| path.ends_with(".ts")),

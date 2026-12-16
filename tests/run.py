@@ -1083,6 +1083,9 @@ def triggers_for_case(case, url_base=None):
             # firing while the reserve was filling, which stopped being possible on 2026-08-27.
             if auto.get("start_hls"):
                 spec["auto_start_hls"] = True
+            # The rung (request kbps) an HLS start begins at; absent => the 480p bootstrap.
+            if auto.get("start_kbps"):
+                spec["auto_start_kbps"] = int(auto["start_kbps"])
             # **The SOURCE raster, which is what decides whether the 4K actuator is feasible.**
             # `route::arm_auto_fixture` defaults to 1080p, so omitting this leaves every existing
             # case byte-identical; declaring [3840, 2160] is the only way a case can reach the Uhd
@@ -1730,6 +1733,25 @@ def a_format_reload(lines, want_audio):
     declared = load.group(2)
     return (declared == want_audio), (f"reloaded declaring a={declared!r} (want {want_audio!r}) "
                                       f":: {hit.strip()} / {load.string.strip()}")
+
+
+def a_family_hold(lines, kbps, segments):
+    """A candidate in another codec family that is no emergency is discarded at its master, whose
+    CODECS name the family (`abr::CodecFamily::from_codecs`): its `declares` line, no stream-format
+    reload, and no segment of that rung requested (`segments`: the fixture server's per-rung
+    segment requests during the case)."""
+    hit = find(lines, f"candidate {kbps}kbps declares ")
+    if hit is None:
+        return False, f"no `candidate {kbps}kbps declares …` line — the master did not decide it"
+    if "no emergency" not in hit:
+        return False, f"the candidate was not discarded :: {hit.strip()}"
+    reload = find(lines, "hls: stream format changed")
+    if reload is not None:
+        return False, f"the playback reloaded :: {reload.strip()}"
+    fed = segments.get(str(kbps), 0)
+    if fed:
+        return False, f"{fed} segment(s) of rung {kbps} were requested :: {hit.strip()}"
+    return True, f"discarded at its master, no segment requested :: {hit.strip()}"
 
 
 def a_load_decl(lines, exp):
@@ -4977,7 +4999,7 @@ def _resolve_fixtures(cases, root):
                           "pipe_abr_720p.ts", "pipe_abr_1080p.ts"] if not ladder else
                          [f"pipe_abr_{codec}_{name}.ts"
                           for codec in (("ac3", "eac3") if ladder == "ac3_eac3" else (ladder,))
-                          for name in ("480p", "720p", "1080p")])
+                          for name in (("240p",) if codec == "ac3" else ()) + ("480p", "720p", "1080p")])
             missing = [n for n in abr_names if not os.path.isfile(os.path.join(root, n))]
             if missing:
                 c["skip"] = ("Auto network profile is missing segment fixtures "
@@ -5033,6 +5055,9 @@ def evaluate_pipeline(case, lines, srv_delta, gst_lines=None):
         results.append(("load_count", *a_load_count(lines, exp["load_count_exact"])))
     if "format_reload_audio" in exp:
         results.append(("format_reload", *a_format_reload(lines, exp["format_reload_audio"])))
+    if "family_hold_kbps" in exp:
+        results.append(("family_hold", *a_family_hold(
+            lines, exp["family_hold_kbps"], case.get("_abr_segments", {}))))
     if "auto_fallback_max_kbps" in exp:
         results.append(("auto_network", *a_auto_network_recovery(
             lines, exp["auto_fallback_max_kbps"], exp["abr_recovery_min_kbps"])))
@@ -5150,6 +5175,11 @@ def run_pipeline_case(case, cfg, srv, url_base, verbose):
     print("    triggers: " + ", ".join(n + ("=" + c if c is not None else "") for n, c in files))
 
     before = srv.stats()
+    segments_before = srv.abr_segment_counts()
+
+    def abr_segments():
+        now = srv.abr_segment_counts()
+        return {rung: n - segments_before.get(rung, 0) for rung, n in now.items()}
 
     def grade(c, ls):
         """The wire counters are read LIVE, so the early-exit poll grades the same
@@ -5158,6 +5188,7 @@ def run_pipeline_case(case, cfg, srv, url_base, verbose):
         # Re-read every poll, not once: the shaper's phase clock does not start until the first
         # response body, so at the moment this case was set up there were no windows to read.
         c["_dip_windows"] = srv.dip_windows()
+        c["_abr_segments"] = abr_segments()
         now = srv.stats()
         return evaluate_pipeline(c, ls, tuple(n - b for n, b in zip(now, before)))
 
@@ -5179,6 +5210,7 @@ def run_pipeline_case(case, cfg, srv, url_base, verbose):
     # pipe_abr_brief_dropout and pipe_abr_oscillating_link). Captured here so the verdict path and
     # the poll path see the same windows whichever way the case ended.
     case["_dip_windows"] = srv.dip_windows()
+    case["_abr_segments"] = abr_segments()
     passed, results = evaluate_pipeline(case, lines, delta, gst_lines=gst_lines)
     report_and_record(cfg, name, passed, results, lines, elapsed, run_secs, stopped_early,
                       settled, verbose)

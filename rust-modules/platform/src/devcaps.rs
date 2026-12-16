@@ -242,13 +242,28 @@ pub struct AudioFormat {
     /// no longer predicts the arriving codec from the list's head (`lane_codec` is gone), it reads
     /// it from the stream.
     pub transcode_rank: Option<u8>,
-    /// How an opened track signals Atmos; `None` for a format that carries none.
+    /// How an opened track signals Atmos; `None` for a format that carries none. FFmpeg n9.0 has a
+    /// profile id for both (`libavcodec/defs.h:105` `AV_PROFILE_EAC3_DDP_ATMOS 30`, `:107`
+    /// `AV_PROFILE_TRUEHD_ATMOS 30`), but only a decoder sets it: TrueHD's is set by the TrueHD
+    /// decoder during the probe (`libavcodec/mlpdec.c:413`), which the app bundles for its converter;
+    /// E-AC-3's only by the E-AC-3 decoder (`libavcodec/ac3dec.c:1668`, from
+    /// `eac3_extension_type_a`), which the bundled build does not carry, so E-AC-3 Atmos is read from
+    /// the JOC flag in the first frame's `addbsi` instead ([`Atmos::Joc`]).
     pub atmos: Option<Atmos>,
     /// Its MPEG-TS frames carry ADTS headers, which state the channels and rate a probe without
     /// the decoder leaves unknown (AAC: the bundled FFmpeg has no AAC decoder).
     pub adts: bool,
     /// RFC 6381 codec strings (an HLS master's `CODECS`) that name this format, each with the
-    /// FFmpeg name the demuxer reports for it (one of [`Self::codecs`]); [`rfc6381_audio`].
+    /// FFmpeg name the demuxer reports for it (one of [`Self::codecs`]); [`rfc6381_audio`]. An
+    /// `mp4a` string names its MPEG-4 audio object type (ISO/IEC 14496-3): AAC is `.40.2`, `.40.5`,
+    /// `.40.29`; MP3 is `mp4a.40.34`, `mp4a.6B` or `mp4a.69`, which no format here takes, so it is
+    /// matched whole and never as AAC. hls.js reads them the same way (51629f99:
+    /// `src/utils/codecs.ts:166-168` takes `mp4a.40.34` as MP3, `src/controller/stream-controller.ts:596-597`
+    /// `mp4a.40.2` / `.5` as AAC). The server today writes `mp4a.40.5` for HE-AAC and `mp4a.40.2`
+    /// for every other AAC, and `mp4a.40.34` for MP3 (Jellyfin 27d29796,
+    /// `Jellyfin.Api/Helpers/HlsCodecStringHelpers.cs:17` and `:63-77`): recorded as its current
+    /// behaviour, not relied on. A string not in the table names no family, and the first segment's
+    /// demuxed facts decide.
     pub rfc6381: &'static [(&'static str, &'static str)],
 }
 

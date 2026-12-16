@@ -101,6 +101,11 @@ pub(crate) struct PlayUrl {
     /// NOT set it: the transition is what that case grades.
     #[serde(default)]
     pub(crate) auto_start_hls: bool,
+    /// The rung (request kbps, `abr::Rung::from_request_kbps`) an `auto_start_hls` case starts
+    /// at; absent or unknown starts at the 480p bootstrap. A case that grades an emergency
+    /// downshift across codec families starts on a rung of the family it leaves.
+    #[serde(default)]
+    pub(crate) auto_start_kbps: u32,
     /// **The SOURCE raster, which decides whether the 4K actuator is feasible at all.**
     ///
     /// `route::arm_auto_fixture` hardcoded `1920x1080`, and its comment gave the honest reason:

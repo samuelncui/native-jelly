@@ -3339,9 +3339,10 @@ pub(crate) fn auto_original_watch(ps: &PlaybackSession) -> Option<AutoOriginalWa
 /// handoff and Starfish are unchanged, which makes a mid-request bandwidth profile testable on a
 /// TV without a library, account, token, or external server.
 ///
-/// `start_hls` skips the Original phase entirely, removes the synthetic Original candidate and
-/// returns the playlist to open. Use it for every case that grades the HLS CONTROLLER; leave it
-/// off only where the transition itself is what is being graded, and give that case a
+/// `start_hls` (the rung to start at, `P480` unless a case names another) skips the Original
+/// phase entirely, removes the synthetic Original candidate and returns the playlist to open. Use
+/// it for every case that grades the HLS CONTROLLER; leave it `None`
+/// only where the transition itself is what is being graded, and give that case a
 /// `network_profile` that starves for real. Removing the candidate is load-bearing: otherwise a
 /// loopback source probe can escape to Original before a request-indexed HLS cliff occurs.
 /// [`crate::player::playurl::PlayUrl::auto_start_hls`] has the history — the alternative was declaring a
@@ -3352,7 +3353,7 @@ pub(crate) fn arm_auto_fixture(
     original_url: &str,
     source_kbps: u32,
     hls_base: &str,
-    start_hls: bool,
+    start_hls: Option<crate::abr::Rung>,
     source_raster: (u16, u16),
 ) -> Option<String> {
     { let s = &mut *ps; {
@@ -3397,7 +3398,7 @@ pub(crate) fn arm_auto_fixture(
         "auto fixture: Original source={}kbps armed",
         source_kbps
     ));
-    if !start_hls {
+    let Some(rung) = start_hls else {
         // The fixture is a real playback entry point (used by the device harness), not a bag of
         // Session test setters.  Publish the installed Original through the same reducer landing
         // as a resolved Plex item so its worker owns the selected Auto contract.  Without this,
@@ -3405,12 +3406,11 @@ pub(crate) fn arm_auto_fixture(
         // and the progressive watchdog was correctly refused as belonging to another contract.
         settle_plan_start_in_unit_test(ps, prepare_playback_landing(ps, true));
         return None;
-    }
-    // Install exactly the state `fallback_auto_to_hls` leaves behind, at the bootstrap rung, and
+    };
+    // Install exactly the state `fallback_auto_to_hls` leaves behind, at the start rung, and
     // hand the caller the playlist to open. See `player::playurl::PlayUrl::auto_start_hls` for why this exists
     // at all: the alternative was declaring a source rate no link could carry and relying on the
     // starvation horizon to fire on a reserve that was visibly FILLING.
-    let rung = crate::abr::Rung::P480;
     let base = hls_base.trim_end_matches('/');
     let url = format!(
         "{base}/{}/master.m3u8?X-Plex-Token=<plex-token>",
@@ -3422,7 +3422,7 @@ pub(crate) fn arm_auto_fixture(
         // `start_hls` means this is an HLS-only controller fixture, not merely an HLS entry point.
         // A synthetic whole-file request on loopback is not constrained by a later HLS-only
         // segment profile and can therefore pre-empt the very collapse the case was built to
-        // grade. Original recovery has its own end-to-end fixture with `start_hls == false`.
+        // grade. Original recovery has its own end-to-end fixture with `start_hls == None`.
         s.auto_original = None;
         s.cur_contract.remux = false;
         s.cur_contract.delivery = crate::catalog::TranscodeDelivery::FixedHls {
