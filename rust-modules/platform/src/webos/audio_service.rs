@@ -30,6 +30,46 @@ fn parse(reply: &str) -> Result<String, String> {
     Err(value.get("errorText").and_then(serde_json::Value::as_str).unwrap_or(reply).to_string())
 }
 
+#[cfg_attr(any(feature = "hostsim", feature = "test-support"), allow(dead_code))]
+const UMI_MIXER: &str = r#""source":"AMIXER","sourcePort":4,"sink":"MAIN""#;
+#[cfg_attr(any(feature = "hostsim", feature = "test-support"), allow(dead_code))]
+const UMI_ATTRIBUTE: &str =
+    r#""pipelineAttribute":{"sourceType":"MEDIA","sourceAttribute":"MEDIA","playFormatType":"media"}"#;
+
+#[cfg_attr(any(feature = "hostsim", feature = "test-support"), allow(dead_code))]
+fn umi_pipeline(pipeline_id: &str) -> String {
+    format!(r#""pipelineId":"{pipeline_id}","streamType":"umimedia""#)
+}
+
+/// The three calls LG's player makes when its pipeline's sound starts: register the pipeline,
+/// report the input (TrueHD as `truehd`; DTS-HD as `pcm`, which Kodi reports and which the G6
+/// passes as DTS-HD MA and DTS:X; the channels; Atmos), connect mixer port 4 to the main output.
+#[cfg_attr(any(feature = "hostsim", feature = "test-support"), allow(dead_code))]
+fn connect_calls(stream: &crate::tv::AudioStream) -> [(&'static str, String); 3] {
+    let pipeline = umi_pipeline(&stream.pipeline_id);
+    let codec = if stream.truehd { "truehd" } else { "pcm" };
+    let channels = stream.channels;
+    let immersive = if stream.truehd && stream.atmos { "atmos" } else { "none" };
+    [
+        ("UMI/register", format!("{{{pipeline}}}")),
+        (
+            "tv/setQualityAttribute",
+            format!(
+                r#"{{"categoryType":"audioInputInfo","requestType":"setAudioInputInfo","pipelineInfo":{{{pipeline},"resource":"AMIXER4","sourceType":"MEDIA","sourceAttribute":"MEDIA","contentType":"movie","pipelinetype":"audiovideo"}},"categoryInfo":{{"codec":"{codec}","channel":"{channels}","immersive":"{immersive}"}}}}"#
+            ),
+        ),
+        ("UMI/connect", format!(r#"{{{pipeline},{UMI_MIXER},{UMI_ATTRIBUTE},"activate":true}}"#)),
+    ]
+}
+
+/// The two calls that remove the stream `pipeline_id` names: disconnect it from the main output,
+/// then unregister it.
+#[cfg_attr(any(feature = "hostsim", feature = "test-support"), allow(dead_code))]
+fn disconnect_calls(pipeline_id: &str) -> [(&'static str, String); 2] {
+    let pipeline = umi_pipeline(pipeline_id);
+    [("UMI/disconnect", format!("{{{pipeline},{UMI_MIXER}}}")), ("UMI/unregister", format!("{{{pipeline},{UMI_ATTRIBUTE}}}"))]
+}
+
 /// A client of the audio service under its own bus name, held until dropped: the service ties a
 /// registered pipeline to the client that registered it and removes the pipeline when that client
 /// leaves the bus. Registered and dropped around each batch of calls, the stream was connected
@@ -61,27 +101,78 @@ struct Session(super::ls2::Registration);
 unsafe impl Send for Session {}
 
 #[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
-impl crate::tv::AudioSession for Session {
-    fn calls(&self, calls: &[(&str, &str)]) -> Vec<Result<String, String>> {
+impl Session {
+    /// Each `(method, payload)` in order, with its answer.
+    fn run(&self, calls: &[(&'static str, String)]) -> Vec<crate::tv::AudioAnswer> {
         const BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
         calls
             .iter()
             .map(|(method, payload)| {
-                let reply = self.0.call(&format!("{SERVICE}{method}"), payload, BUDGET).map_err(|_| format!("{method}: no answer"))?;
-                parse(&reply)
+                let answer = self.0.call(&format!("{SERVICE}{method}"), payload, BUDGET)
+                    .map_err(|_| format!("{method}: no answer"))
+                    .and_then(|reply| parse(&reply));
+                (*method, answer)
             })
             .collect()
     }
 }
 
+#[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
+impl crate::tv::AudioSession for Session {
+    fn connect(&self, stream: &crate::tv::AudioStream) -> Vec<crate::tv::AudioAnswer> {
+        self.run(&connect_calls(stream))
+    }
+    fn disconnect(&self, pipeline_id: &str) -> Vec<crate::tv::AudioAnswer> {
+        self.run(&disconnect_calls(pipeline_id))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{connect_calls, disconnect_calls, parse};
+    use crate::tv::AudioStream;
 
     #[test]
     fn an_answer_is_its_return_value() {
         assert!(parse(r#"{"returnValue":true}"#).is_ok());
         assert_eq!(parse(r#"{"returnValue":false,"errorText":"Invalid pipelineId"}"#), Err("Invalid pipelineId".into()));
         assert!(parse("not json").is_err());
+    }
+
+    #[test]
+    fn the_connect_calls_carry_the_streams_own_pipeline_id() {
+        let stream = AudioStream { pipeline_id: "_abc".into(), truehd: true, atmos: true, channels: 8 };
+        let calls = connect_calls(&stream);
+        let methods: Vec<&str> = calls.iter().map(|(m, _)| *m).collect();
+        assert_eq!(methods, ["UMI/register", "tv/setQualityAttribute", "UMI/connect"]);
+        for (method, payload) in &calls {
+            let v: serde_json::Value = serde_json::from_str(payload).unwrap_or_else(|e| panic!("{method}: {e}: {payload}"));
+            let id = v.get("pipelineId").or_else(|| v.pointer("/pipelineInfo/pipelineId"));
+            assert_eq!(id.and_then(|v| v.as_str()), Some("_abc"), "{method}");
+        }
+        let quality: serde_json::Value = serde_json::from_str(&calls[1].1).unwrap();
+        assert_eq!(quality["categoryInfo"]["codec"], "truehd");
+        assert_eq!(quality["categoryInfo"]["immersive"], "atmos");
+        assert_eq!(quality["categoryInfo"]["channel"], "8");
+        assert_eq!(quality["pipelineInfo"]["resource"], "AMIXER4");
+        let connect: serde_json::Value = serde_json::from_str(&calls[2].1).unwrap();
+        assert_eq!((connect["sourcePort"].as_i64(), connect["activate"].as_bool()), (Some(4), Some(true)));
+    }
+
+    #[test]
+    fn dts_hd_is_reported_as_kodi_reports_it_and_never_as_atmos() {
+        let stream = AudioStream { pipeline_id: "_x".into(), truehd: false, atmos: true, channels: 8 };
+        let quality: serde_json::Value = serde_json::from_str(&connect_calls(&stream)[1].1).unwrap();
+        assert_eq!((quality["categoryInfo"]["codec"].as_str(), quality["categoryInfo"]["immersive"].as_str()), (Some("pcm"), Some("none")));
+    }
+
+    #[test]
+    fn the_removal_disconnects_then_unregisters_the_same_pipeline() {
+        let calls = disconnect_calls("_abc");
+        assert_eq!(calls.iter().map(|(m, _)| *m).collect::<Vec<_>>(), ["UMI/disconnect", "UMI/unregister"]);
+        for (method, payload) in &calls {
+            let v: serde_json::Value = serde_json::from_str(payload).unwrap_or_else(|e| panic!("{method}: {e}: {payload}"));
+            assert_eq!(v["pipelineId"], "_abc", "{method}");
+        }
     }
 }

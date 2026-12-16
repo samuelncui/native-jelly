@@ -120,10 +120,29 @@ pub fn root_exec(command: &str) -> Result<String, String> { (port().root_exec)(c
 pub fn root_status() -> Option<bool> { (port().root_status)() }
 pub fn audio_session() -> Result<Box<dyn AudioSession>, String> { (port().audio_session)() }
 
+/// One stream the audio bypass registers with the set's audio service.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioStream {
+    /// The bypass's own pipeline id for this playback.
+    pub pipeline_id: String,
+    /// TrueHD (else DTS-HD or multichannel PCM), and whether it carries Atmos.
+    pub truehd: bool,
+    pub atmos: bool,
+    /// The channels the input carries.
+    pub channels: u32,
+}
+
+/// What one step of the audio service said: `Ok` with the reply when it answered
+/// `returnValue: true`, `Err` with its words otherwise.
+pub type AudioAnswer = (&'static str, Result<String, String>);
+
 /// A client of the set's audio service, open until dropped: the service ties what a client
 /// registered to that client, so one session spans a stream from its registration to its removal.
+/// Blocking, one round trip a step: never on the frame thread.
 pub trait AudioSession: Send {
-    /// Each `(method, payload)` in order, one answer each: `Ok` with the reply when the service
-    /// answered `returnValue: true`, `Err` with its words otherwise. Blocking, one round trip each.
-    fn calls(&self, calls: &[(&str, &str)]) -> Vec<Result<String, String>>;
+    /// Register `stream` and connect it to the set's main output, as the set's own player does when
+    /// its sound starts: each step's name and answer, in order.
+    fn connect(&self, stream: &AudioStream) -> Vec<AudioAnswer>;
+    /// Disconnect and remove the stream `pipeline_id` names, the same way.
+    fn disconnect(&self, pipeline_id: &str) -> Vec<AudioAnswer>;
 }

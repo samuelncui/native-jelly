@@ -211,48 +211,16 @@ pub(crate) fn stop(mt: &MainThread) {
     log(&format!("bypass: stopped (the sink took a buffer: {connected})"));
     let bus = BUS.lock().unwrap_or_else(|e| e.into_inner()).take();
     let (Some(stream), Some(bus)) = (stream, bus) else { return };
-    let pipeline = umi_pipeline(&stream.pipeline_id);
-    let disconnect = format!("{{{pipeline},{UMI_MIXER}}}");
-    let unregister = format!("{{{pipeline},{UMI_ATTRIBUTE}}}");
     let spawned = nj_base::task::spawn_small("bypass unregister", move || {
-        let answers = bus.calls(&[("UMI/disconnect", &disconnect), ("UMI/unregister", &unregister)]);
-        log_answers(&["UMI/disconnect", "UMI/unregister"], &answers);
+        log_answers(&bus.disconnect(&stream.pipeline_id));
     });
     if !spawned {
         log("bypass: no worker for UMI/disconnect and UMI/unregister");
     }
 }
 
-const UMI_MIXER: &str = r#""source":"AMIXER","sourcePort":4,"sink":"MAIN""#;
-const UMI_ATTRIBUTE: &str =
-    r#""pipelineAttribute":{"sourceType":"MEDIA","sourceAttribute":"MEDIA","playFormatType":"media"}"#;
-
-fn umi_pipeline(pipeline_id: &str) -> String {
-    format!(r#""pipelineId":"{pipeline_id}","streamType":"umimedia""#)
-}
-
-/// The three calls LG's player makes when its pipeline's sound starts, for [`Stream`]: register the
-/// pipeline, report the input (TrueHD as `truehd`; DTS-HD as `pcm`, which Kodi reports and which the
-/// G6 passes as DTS-HD MA and DTS:X; 8 channels; Atmos), connect mixer port 4 to the main output.
-fn connect_calls(stream: &Stream) -> [(&'static str, String); 3] {
-    let pipeline = umi_pipeline(&stream.pipeline_id);
-    let codec = if stream.truehd { "truehd" } else { "pcm" };
-    let channels = if stream.pcm { crate::ff::audio_convert::PCM_CHANNELS.load(Ordering::Acquire).max(2) } else { super::es_carrier::bypass_format().1 };
-    let immersive = if stream.truehd && stream.atmos { "atmos" } else { "none" };
-    [
-        ("UMI/register", format!("{{{pipeline}}}")),
-        (
-            "tv/setQualityAttribute",
-            format!(
-                r#"{{"categoryType":"audioInputInfo","requestType":"setAudioInputInfo","pipelineInfo":{{{pipeline},"resource":"AMIXER4","sourceType":"MEDIA","sourceAttribute":"MEDIA","contentType":"movie","pipelinetype":"audiovideo"}},"categoryInfo":{{"codec":"{codec}","channel":"{channels}","immersive":"{immersive}"}}}}"#
-            ),
-        ),
-        ("UMI/connect", format!(r#"{{{pipeline},{UMI_MIXER},{UMI_ATTRIBUTE},"activate":true}}"#)),
-    ]
-}
-
-fn log_answers(methods: &[&str], answers: &[Result<String, String>]) {
-    for (method, answer) in methods.iter().zip(answers) {
+fn log_answers(answers: &[nj_platform::tv::AudioAnswer]) {
+    for (method, answer) in answers {
         match answer {
             Ok(reply) => log(&format!("bypass: {method} accepted: {}", reply.chars().take(300).collect::<String>())),
             Err(why) => log(&format!("bypass: {method} refused: {why}")),
@@ -277,49 +245,20 @@ pub extern "C" fn nj_bypass_connect() {
                 return;
             }
         };
-        let calls = connect_calls(&stream);
-        let refs: Vec<(&str, &str)> = calls.iter().map(|(m, p)| (*m, p.as_str())).collect();
-        let answers = bus.calls(&refs);
-        let methods: Vec<&str> = calls.iter().map(|(m, _)| *m).collect();
-        log_answers(&methods, &answers);
+        // TrueHD and DTS-HD on the 8-channel carrier; decoded PCM with the channels the converter opened.
+        let channels = if stream.pcm { crate::ff::audio_convert::PCM_CHANNELS.load(Ordering::Acquire).max(2) } else { super::es_carrier::bypass_format().1 };
+        log_answers(&bus.connect(&nj_platform::tv::AudioStream {
+            pipeline_id: stream.pipeline_id.clone(), truehd: stream.truehd, atmos: stream.atmos, channels }));
         *BUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(bus);
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{connect_calls, Stream};
-
-    #[test]
-    fn the_connect_calls_carry_the_streams_own_pipeline_id() {
-        let stream = Stream { truehd: true, atmos: true, pcm: false, pipeline_id: "_abc".into() };
-        let calls = connect_calls(&stream);
-        let methods: Vec<&str> = calls.iter().map(|(m, _)| *m).collect();
-        assert_eq!(methods, ["UMI/register", "tv/setQualityAttribute", "UMI/connect"]);
-        for (method, payload) in &calls {
-            let v: serde_json::Value = serde_json::from_str(payload).unwrap_or_else(|e| panic!("{method}: {e}: {payload}"));
-            let id = v.get("pipelineId").or_else(|| v.pointer("/pipelineInfo/pipelineId"));
-            assert_eq!(id.and_then(|v| v.as_str()), Some("_abc"), "{method}");
-        }
-        let quality: serde_json::Value = serde_json::from_str(&calls[1].1).unwrap();
-        assert_eq!(quality["categoryInfo"]["codec"], "truehd");
-        assert_eq!(quality["categoryInfo"]["immersive"], "atmos");
-        assert_eq!(quality["pipelineInfo"]["resource"], "AMIXER4");
-        let connect: serde_json::Value = serde_json::from_str(&calls[2].1).unwrap();
-        assert_eq!((connect["sourcePort"].as_i64(), connect["activate"].as_bool()), (Some(4), Some(true)));
-    }
-
     #[test]
     fn each_playback_gets_its_own_pipeline_id() {
         let (a, b) = (super::own_pipeline_id(), super::own_pipeline_id());
         assert_ne!(a, b);
         assert!(a.len() == 31 && a.chars().all(|c| c.is_ascii_hexdigit()), "{a}");
-    }
-
-    #[test]
-    fn dts_hd_is_reported_as_kodi_reports_it_and_never_as_atmos() {
-        let stream = Stream { truehd: false, atmos: true, pcm: false, pipeline_id: "_x".into() };
-        let quality: serde_json::Value = serde_json::from_str(&connect_calls(&stream)[1].1).unwrap();
-        assert_eq!((quality["categoryInfo"]["codec"].as_str(), quality["categoryInfo"]["immersive"].as_str()), (Some("pcm"), Some("none")));
     }
 }
