@@ -1485,6 +1485,7 @@ pub(crate) unsafe fn construct(
             lib_switch_step,
             search_osc_last,
             key_osc_last,
+            key_osc_start: None,
             settings_osc_last,
             settings_osc_down,
             modal_osc_last,
