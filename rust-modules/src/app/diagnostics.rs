@@ -1477,9 +1477,10 @@ fn skew_bad(d: &crate::player::Diag) -> bool {
 }
 
 /// The Audio row's last stage: what the app sends. Under the audio bypass the Load declares no
-/// audio and the sound goes through the app's own GStreamer pipeline, so it reads the Info card's
-/// *Output format* and where it goes (`bypass_output`); otherwise what the Load declared to
-/// Starfish.
+/// audio and the sound goes through the app's own GStreamer pipeline: once the bypass has attached
+/// to the Load's pipeline it reads the Info card's *Output format* and where it goes
+/// (`bypass_output`); otherwise, an armed bypass that has not attached included, what the Load
+/// declared to Starfish.
 fn audio_payload(d: &crate::player::Diag, bypass_output: impl FnOnce() -> String) -> String {
     if d.audio_bypass && d.bypass_attached {
         bypass_output()
@@ -2641,6 +2642,7 @@ mod tests {
         }
         let feed = row(&bypass, nj_platform::i18n::msg::browse_diagnostics_field_feed()).1;
         assert!(feed.contains("/s · GStreamer · "), "Feed: after the audio rate, before the video feeder's state: {feed}");
+        assert!(!row(&base, nj_platform::i18n::msg::browse_diagnostics_field_feed()).1.contains("GStreamer"), "Feed without the bypass");
     }
 
     /// The widest Audio row the bypass writes fits one line in every shipped language.
