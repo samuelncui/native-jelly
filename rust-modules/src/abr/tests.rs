@@ -7684,3 +7684,112 @@ fn a_zero_byte_abandoned_acquisition_still_drives_the_recovery_decision() {
     );
     assert_eq!(controller.window_len(), bag, "acquisition bag untouched");
 }
+
+/// An H.264 response carrying `audio`.
+fn family(audio: &str) -> CodecFamily {
+    CodecFamily { video: "h264".into(), audio: audio.into() }
+}
+
+/// The live 12 Mbit trace of [`a_runway_emergency_floor_is_terminal_before_the_buffer_reaches_zero`]:
+/// a completed bag whose reserve can no longer replay it, so the controller proposes the floor
+/// under `ReservePolicy::TerminalFloor`.
+fn runway_emergency(controller: &mut Controller) -> Proposal {
+    let current = sample_bytes_with_total(2_873_000, 1_819_000, 2_409_000, 2_000, 2_168);
+    let Decision::Prime(proposal) = controller.observe(current, 2_409) else {
+        panic!("B<R_o must issue the minimax recovery response")
+    };
+    assert_eq!(controller.pending_reserve_policy(proposal), Some(ReservePolicy::TerminalFloor));
+    proposal
+}
+
+/// **Codec family first, as hls.js: an upshift stays in the playing family.** The server encodes
+/// one rung's audio and copies another's, so a ladder can change codec between rungs; a candidate
+/// whose response is in another family is discarded (no fresh Load) and that rung is not proposed
+/// again, while a rung of the playing family still is.
+#[test]
+fn an_upshift_into_another_codec_family_is_discarded_and_not_proposed_again() {
+    let mut controller = bootstrap_controller();
+    let first = prime_up(&mut controller);
+    assert!(
+        !controller.admit_family(first, family("ac3"), family("eac3")),
+        "an upshift that changes the codec family is no emergency",
+    );
+    assert!(controller.reject(first, RejectCause::CodecFamily, controller.clock_ms()));
+    let second = prime_up(&mut controller);
+    assert_ne!(second.rung, first.rung, "the rung learnt to be in another family is not proposed again");
+    assert!(second.rung > controller.current());
+    assert!(controller.admit_family(second, family("ac3"), family("ac3")), "the playing family commits");
+    assert!(controller.commit(second, controller.clock_ms()));
+}
+
+/// **A downshift that is no emergency stays in the family too.** The completed bag is losing
+/// (`A > D`) but still survivable, so the controller picks a lower rung its model supports; a
+/// response in another family is discarded, and the next proposal is another rung or none.
+#[test]
+fn a_downshift_that_is_no_emergency_does_not_cross_codec_families() {
+    let mut controller = controller_at(Rung::P1080);
+    let losing = sample(32_000, 1_001, 30_000);
+    let Decision::Prime(down) = controller.observe_next(losing) else {
+        panic!("A>D must move even with a deep starting reserve")
+    };
+    assert_eq!(down.direction, Direction::Down);
+    assert_eq!(controller.last_reason(), Some(DecisionReason::Hls(HlsReason::UnsafeCurrentState)));
+    assert!(
+        !controller.admit_family(down, family("eac3"), family("ac3")),
+        "a survivable bag is no imminent stall",
+    );
+    assert!(controller.reject(down, RejectCause::CodecFamily, controller.clock_ms()));
+    match controller.observe_next(losing) {
+        Decision::Prime(next) => {
+            assert_ne!(next.rung, down.rung, "the rung learnt to be in another family is not proposed again");
+            assert!(next.rung < controller.current());
+        }
+        Decision::Stay => {
+            assert_eq!(controller.last_reason(), Some(DecisionReason::Hls(HlsReason::LadderFloor)))
+        }
+    }
+}
+
+/// **Only an emergency downshift crosses families**: the reserve can no longer replay the playing
+/// rung (`TerminalFloor`), or a fetch was abandoned at the reserve boundary — hls.js's fall to
+/// `minAutoLevel`, whatever its codec.
+#[test]
+fn an_emergency_downshift_crosses_codec_families() {
+    let mut runway = Controller::starting_at(Rung::P1080M12, None, hd_catalog());
+    let floor = runway_emergency(&mut runway);
+    assert!(runway.admit_family(floor, family("eac3"), family("ac3")), "the stall is imminent");
+
+    let mut abandoned = controller_at(Rung::P1080High);
+    observe_without_upshift(&mut abandoned, sample(40_000, 400, 8_000));
+    let Decision::Prime(down) = abandoned.observe_next(sample(12_000, 1_500, 8_000).abandoned()) else {
+        panic!("the abandoned live request must propose a downshift")
+    };
+    assert_eq!(down.direction, Direction::Down);
+    assert!(abandoned.admit_family(down, family("eac3"), family("ac3")), "the reserve already ran out");
+}
+
+/// **After crossing, the new family is the playing one and there is no automatic return.** The
+/// emergency committed the AC-3 floor; the E-AC-3 rung it left is never proposed again, and every
+/// higher rung that answers in E-AC-3 is proposed once, discarded and left: the playback stays at
+/// the AC-3 family's best rung.
+#[test]
+fn after_crossing_codec_families_the_old_family_is_not_proposed_again() {
+    let mut controller = Controller::starting_at(Rung::P1080M12, None, hd_catalog());
+    let floor = runway_emergency(&mut controller);
+    assert!(controller.admit_family(floor, family("eac3"), family("ac3")));
+    assert!(controller.commit(floor, 2_409));
+
+    let mut proposed = Vec::new();
+    for _ in 0..WINDOW_CAPACITY * LADDER.len() {
+        let Decision::Prime(up) = controller.observe_next(sample(20_000, 200, 10_000)) else {
+            continue;
+        };
+        assert_ne!(up.rung, Rung::P1080M12, "the rung of the family the playback left");
+        assert!(!proposed.contains(&up.rung), "{:?} proposed again after its family was learnt", up.rung);
+        proposed.push(up.rung);
+        assert!(!controller.admit_family(up, family("ac3"), family("eac3")), "{:?} returns to E-AC-3", up.rung);
+        assert!(controller.reject(up, RejectCause::CodecFamily, controller.clock_ms()));
+    }
+    assert_eq!(controller.current(), floor.rung);
+    assert_eq!(controller.last_reason(), Some(DecisionReason::Hls(HlsReason::AtBestRung)));
+}

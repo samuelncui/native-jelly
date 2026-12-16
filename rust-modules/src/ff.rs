@@ -5204,6 +5204,9 @@ struct HlsSegmentOutput {
     /// ([`HlsLanes::loaded`]): it carries no access unit, and the playback needs a fresh Load
     /// (`AutomaticRouteIntent::StreamFormatChanged`).
     format_changed: bool,
+    /// The codec family of the segment's stream, which an ABR candidate is admitted by
+    /// (`abr::Controller::admit_family`). Empty for an abandoned fetch, which has no stream.
+    family: crate::abr::CodecFamily,
 }
 
 /// The lanes one HLS playback feeds through: opened at its first segment with the main thread's
@@ -5580,6 +5583,7 @@ unsafe fn hls_demux_segment(
     if format_changed {
         crate::player::log(&format!("hls: format change at segment {}; {}", segment.sequence, facts.log_line()));
     }
+    let family = facts.load.codec_family();
 
     let mut aus = Vec::new();
     let mut video_tail_ns = -1;
@@ -5668,6 +5672,7 @@ unsafe fn hls_demux_segment(
         video_tail_ns,
         audio_tail_ns,
         format_changed,
+        family,
     })
 }
 
@@ -7115,6 +7120,7 @@ fn hls_stall_abort_outcome(
             video_tail_ns: -1,
             audio_tail_ns: None,
             format_changed: false,
+            family: crate::abr::CodecFamily::default(),
         },
         clock,
         true,
@@ -8459,6 +8465,30 @@ fn hls_demux(
             }
         };
         tx.mark_media(&candidate_output, false);
+        // Codec family first, as hls.js: a candidate in another codec family than the playing one
+        // is committed only by an emergency downshift, and the playback then reloads onto it
+        // (`format_changed` below). Any other is discarded with no reload, and the controller,
+        // having learnt the rung's family, does not propose it again.
+        let playing = lanes.as_ref().map(|open| open.loaded.codec_family()).unwrap_or_default();
+        if !controller.admit_family(proposal, playing.clone(), candidate_output.family.clone()) {
+            control.abandon(&primed.encoder_session);
+            reject_hls_abr_after_transaction(
+                controller,
+                proposal,
+                crate::abr::RejectCause::CodecFamily,
+                &mut tx,
+                now_ms(),
+            );
+            tx.finish("codec_family");
+            crate::player::log(&format!(
+                "abr: {:?} candidate {}kbps is {}, the playback {}; no emergency, staying on current rung",
+                proposal.direction,
+                proposal.rung.kbps(),
+                candidate_output.family,
+                playing,
+            ));
+            continue;
+        }
         staged_timeline.commit(candidate_clock);
         let mut candidate_outputs = vec![(
             candidate_output,
@@ -8713,8 +8743,9 @@ fn hls_demux(
                 }
             };
         }
-        // A candidate whose stream is not the loaded one is committed as usual and fed nothing:
-        // the playback reloads onto it below.
+        // A candidate whose stream is not the loaded one (an emergency across codec families, or
+        // another format of the playing family) is committed as usual and fed nothing: the
+        // playback reloads onto it below.
         let format_changed = candidate_outputs.iter().any(|(output, _, _)| output.format_changed);
         let feed_started = std::time::Instant::now();
         for (output, _, _) in candidate_outputs.iter().filter(|_| !format_changed) {

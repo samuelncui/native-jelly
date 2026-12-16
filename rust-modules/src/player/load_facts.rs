@@ -37,6 +37,14 @@ pub(crate) struct LoadFacts {
     pub(crate) rate: i64,
 }
 
+impl LoadFacts {
+    /// The stream's codec family, which ABR adapts within (`abr::CodecFamily`): its video and
+    /// audio codec, without what else the Load declares.
+    pub(crate) fn codec_family(&self) -> crate::abr::CodecFamily {
+        crate::abr::CodecFamily { video: self.vcodec.clone(), audio: self.acodec.clone() }
+    }
+}
+
 /// Everything the demuxer reports about the opened stream: the Load's part and what is no part of
 /// a format (the raster, which a rung may change inside one declaration, and the bitrate).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -197,24 +205,26 @@ mod tests {
 
     /// **`LoadFacts` is the Load's identity.** Every field changed alone makes the stream another
     /// one for the Load (a fresh Load); what is not in it — the raster and the bitrate — does not.
-    /// The destructure is exhaustive on purpose: a field added to `LoadFacts` does not compile here
-    /// until it has its line below.
+    /// Only the codecs change its codec family (`abr::CodecFamily`, hls.js's `codecSet`), which ABR
+    /// does not leave without an emergency. The destructure is exhaustive on purpose: a field added
+    /// to `LoadFacts` does not compile here until it has its line below.
     #[test]
     fn every_load_fact_alone_is_a_new_load_and_the_bitrate_is_not() {
         let loaded = facts();
         let LoadFacts { vcodec, fps, dovi, acodec, atmos, dts_hd, channels, rate } = loaded.clone();
-        let changed: Vec<(&str, LoadFacts)> = vec![
-            ("vcodec", LoadFacts { vcodec: if vcodec == "h264" { "hevc" } else { "h264" }.into(), ..loaded.clone() }),
-            ("fps", LoadFacts { fps: fps * 2.0 + 1.0, ..loaded.clone() }),
-            ("dovi", LoadFacts { dovi: crate::metadata::Dovi { present: !dovi.present, profile: 8, bl_compat: 1, ..dovi }, ..loaded.clone() }),
-            ("acodec", LoadFacts { acodec: if acodec == "ac3" { "eac3" } else { "ac3" }.into(), ..loaded.clone() }),
-            ("atmos", LoadFacts { atmos: !atmos, ..loaded.clone() }),
-            ("dts_hd", LoadFacts { dts_hd: !dts_hd, ..loaded.clone() }),
-            ("channels", LoadFacts { channels: channels + 2, ..loaded.clone() }),
-            ("rate", LoadFacts { rate: rate / 2, ..loaded.clone() }),
+        let changed: Vec<(&str, LoadFacts, bool)> = vec![
+            ("vcodec", LoadFacts { vcodec: if vcodec == "h264" { "hevc" } else { "h264" }.into(), ..loaded.clone() }, true),
+            ("fps", LoadFacts { fps: fps * 2.0 + 1.0, ..loaded.clone() }, false),
+            ("dovi", LoadFacts { dovi: crate::metadata::Dovi { present: !dovi.present, profile: 8, bl_compat: 1, ..dovi }, ..loaded.clone() }, false),
+            ("acodec", LoadFacts { acodec: if acodec == "ac3" { "eac3" } else { "ac3" }.into(), ..loaded.clone() }, true),
+            ("atmos", LoadFacts { atmos: !atmos, ..loaded.clone() }, false),
+            ("dts_hd", LoadFacts { dts_hd: !dts_hd, ..loaded.clone() }, false),
+            ("channels", LoadFacts { channels: channels + 2, ..loaded.clone() }, false),
+            ("rate", LoadFacts { rate: rate / 2, ..loaded.clone() }, false),
         ];
-        for (field, next) in changed {
+        for (field, next, new_family) in changed {
             assert_ne!(next, loaded, "{field} alone must make a fresh Load");
+            assert_eq!(next.codec_family() != loaded.codec_family(), new_family, "{field}: codec family");
         }
         let stream = StreamFacts { load: loaded.clone(), width: 1920, height: 1080, audio_bit_rate: 640_000 };
         let rung = StreamFacts { width: 1280, height: 720, audio_bit_rate: 384_000, ..stream.clone() };
