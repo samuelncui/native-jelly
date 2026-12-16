@@ -90,6 +90,7 @@ const PLAYABLE_FIELDS: &str =
     "PrimaryImageAspectRatio,Overview,Genres,DateCreated,ChildCount,RecursiveItemCount,ProviderIds,Taglines,MediaSources,Chapters";
 
 /// Percent-encoded query assembly — the JF twin of `plex::QueryBuilder`, over the same encoder.
+#[derive(Clone)]
 pub(crate) struct Q {
     path: String,
     parts: Vec<String>,
@@ -457,7 +458,22 @@ impl<'a> Jf<'a> {
             b = b.s("ParentId", &section_guid);
         }
         let b = with_listing_filters(b, q.filters);
+        // Dev builds log a listing's first page and what it answered, so a device test can replay
+        // the very request (`userId` is added by `items`) and compare. Ids only: the tag's name is
+        // logged as its digest, and the request with its `Tags=` term left out.
+        #[cfg(feature = "devtriggers")]
+        let asked = (q.start == 0).then(|| b.clone().build());
         let r = self.items(b)?;
+        #[cfg(feature = "devtriggers")]
+        if let Some(asked) = asked {
+            let tag = q.filters.iter().find(|(term, _)| term == "tag")
+                .map_or_else(|| "-".to_string(), |(_, name)| nj_base::devtrig::digest(name));
+            let (path, query) = asked.split_once('?').unwrap_or((asked.as_str(), ""));
+            let query: Vec<&str> = query.split('&').filter(|part| !part.starts_with("Tags=")).collect();
+            let first: Vec<&str> = r.items.iter().take(3).map(|item| item.id.as_str()).collect();
+            nj_base::eventlog::log(&format!("libquery: {path}?{} tag={tag} total={} first={}",
+                query.join("&"), r.total_record_count, first.join(",")));
+        }
         Some(JfPage {
             items: r.items,
             total: r.total_record_count,
@@ -516,6 +532,10 @@ impl<'a> Jf<'a> {
             }
             _ => Vec::new(),
         };
+        #[cfg(feature = "devtriggers")]
+        if matches!(directory, "genre" | "tag") {
+            nj_base::eventlog::log(&format!("libvalues: {directory} n={}", rows.len()));
+        }
         Some(MediaContainer { size: rows.len() as i64, directory: rows, ..Default::default() })
     }
 

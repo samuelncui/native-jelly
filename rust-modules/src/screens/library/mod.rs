@@ -201,6 +201,9 @@ pub(crate) struct LibraryScreen {
     /// page's own earlier seat in the same section.
     placed: Vec<(GroupId, u32)>,
     sweep_down: bool,
+    /// The Filter pill's value last logged (`libpill:`), for the device tests; dev builds only.
+    #[cfg(feature = "devtriggers")]
+    dev_pill: Option<std::ffi::CString>,
     // Paint-only state: neither capsule travel nor ambient colours choose focus or activation.
     library_capsules: crate::ui::widgets::TabStrip,
     library_pop: crate::ui::widgets::CtlPop<1>,
@@ -234,6 +237,8 @@ impl LibraryScreen {
             viewports: Vec::new(),
             pending: PendingTransactions::default(), page_fade: Xfade::new(), grid_fade: Xfade::new(),
             readout: Readout::Loading, live: true, initial: true, provisional: None, placed: Vec::new(), sweep_down: true,
+            #[cfg(feature = "devtriggers")]
+            dev_pill: None,
             library_capsules: crate::ui::widgets::TabStrip::new(),
             library_pop: crate::ui::widgets::CtlPop::new(),
             ground: crate::ui::widgets::PageGround::new(), ground_seeded: false,
@@ -598,6 +603,21 @@ impl LibraryScreen {
         self.pair.detail.index_of(key.elem).map(|index| (index / self.layout.cols(), index % self.layout.cols()))
     }
 
+    /// Log the Filter pill's value when it changes, as its digest (`libpill: <digest>`): the device
+    /// tests compute the pill they expect and compare. Dev builds only; a shipping build neither
+    /// reads nor keeps it.
+    #[cfg(feature = "devtriggers")]
+    fn log_pill<H: LibraryLike>(&mut self, cx: &Cx<'_, H>) {
+        let value = self.toolbar_chip(FILTER, cx).value;
+        if self.dev_pill.as_ref() != Some(&value) {
+            // the chip's value carries its " · " joint to the chip's name
+            let shown = value.to_string_lossy();
+            nj_base::eventlog::log(&format!("libpill: {}",
+                nj_base::devtrig::digest(shown.trim_start_matches(" · "))));
+            self.dev_pill = Some(value);
+        }
+    }
+
     /// The grid's shape as the scenes that drive it see it: `(rows, rows_per_screen)`, once the
     /// listing has answered with at least one row.
     #[cfg(feature = "devtriggers")]
@@ -946,6 +966,8 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
             }
             ScreenEvent::Tick(tick) => {
                 self.sync(cx);
+                #[cfg(feature = "devtriggers")]
+                self.log_pill(cx);
                 if self.watch_readout(cx) {
                     fx.invalidate(Provenance::Landing(fx.from()));
                 }
