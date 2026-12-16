@@ -52,20 +52,30 @@ pub(super) unsafe fn stream_facts(
             None => false,
         };
         facts.load.dts_hd = format.is_some_and(|f| f.row == Some(devcaps::AudioRow::Dtshd));
-        facts.load.channels = i64::from((*acp).ch_layout.nb_channels.max(0));
-        facts.load.rate = i64::from((*acp).sample_rate.max(0));
-        // The bundled FFmpeg has no AAC decoder, so an MPEG-TS AAC track's probe cannot learn its
-        // layout; its ADTS header states both.
-        if format.is_some_and(|f| f.adts) && (facts.load.channels == 0 || facts.load.rate == 0) {
-            if let Some((channels, rate)) = first_audio.and_then(adts_layout) {
-                facts.load.channels = channels;
-                facts.load.rate = rate;
-            }
-        }
+        (facts.load.channels, facts.load.rate) = layout(acp, format, first_audio);
         facts.load.acodec = acodec;
         facts.audio_bit_rate = (*acp).bit_rate.max(0);
     }
     facts
+}
+
+/// The audio layout `(channels, sample rate)` the Load declares for track `acp` in `format`, given
+/// one of its frames: an ADTS header's where the format is ADTS-framed AAC (MPEG-TS), else the
+/// codec parameters'. FFmpeg's AAC parser never reports a layout (n9.0.2
+/// `libavcodec/aac_ac3_parser.c:93-98`) and the bundled FFmpeg has no AAC decoder, so an MPEG-TS AAC
+/// track's codec parameters hold none — or a stale one, after its PID changed codec in place — and
+/// every frame's header states its own. Other parsers (AC-3, E-AC-3) write theirs into the codec
+/// parameters with every packet (`libavformat/demux.c:1511-1513`).
+unsafe fn layout(acp: *const AVCodecParameters, format: Option<&devcaps::AudioFormat>, frame: Option<&[u8]>) -> (i64, i64) {
+    let adts = if format.is_some_and(|f| f.adts) { frame.and_then(adts_layout) } else { None };
+    adts.unwrap_or((i64::from((*acp).ch_layout.nb_channels.max(0)), i64::from((*acp).sample_rate.max(0))))
+}
+
+/// [`layout`] of one packet of track `acp`, for the read loop's per-packet check
+/// (`ff::format_change_suspected`).
+pub(super) unsafe fn packet_layout(acp: *const AVCodecParameters, frame: &[u8]) -> (i64, i64) {
+    let name = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_string_lossy();
+    layout(acp, devcaps::audio_format_by_id(&name, (*acp).profile), Some(frame))
 }
 
 /// Whether the selected audio track's facts need its first frame ([`devcaps::AudioFormat`]): an

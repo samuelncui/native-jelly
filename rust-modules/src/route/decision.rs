@@ -841,8 +841,9 @@ pub(crate) enum AutomaticRouteIntent {
         evidence_kbps: u32,
         position_ns: i64,
     },
-    /// The HLS stream stopped being the one the Load was declared from (a rung whose audio the
-    /// server encodes where the previous one was copied): reload the route at `position_ns`.
+    /// The stream stopped being the one the Load was declared from (an HLS rung whose audio the
+    /// server encodes where the previous one was copied, or a progressive stream whose audio format
+    /// changed mid-stream): reload the route at `position_ns`.
     StreamFormatChanged {
         ticket: WorkerTicket,
         position_ns: i64,
@@ -3510,7 +3511,13 @@ pub(crate) fn reload_for_stream_format(ps: &mut PlaybackSession, offset_secs: i6
     let url = match fixture_hls {
         Some((_, hls)) => hls.url,
         None if is_transcoding(ps) => claimed_transcode_seek(ps, offset_secs)?,
-        None => Some(ps.url.clone()).filter(|url| !url.is_empty())?,
+        None => {
+            // The reopen's audio is chosen afresh (`ff::demux`): the old codec would steer it to a
+            // track still in that codec. Known again from the reopen's facts.
+            let url = Some(ps.url.clone()).filter(|url| !url.is_empty())?;
+            ps.stream_acodec.clear();
+            url
+        }
     };
     note_visible_switch(ps, ps.now_ms);
     Some(url)

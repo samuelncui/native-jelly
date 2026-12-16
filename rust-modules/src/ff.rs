@@ -964,11 +964,38 @@ fn preferred_audio(candidates: &[AudioCandidate], pick: AudioPick) -> Option<c_i
     found.map(|c| c.index)
 }
 
+/// The selected audio as one packet shows it: its codec and its layout
+/// (`stream_facts::packet_layout`, the rule the open's facts use).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AudioShape {
+    codec: c_int,
+    channels: i64,
+    rate: i64,
+}
+
+impl AudioShape {
+    /// The shape of `pkt`, a packet of stream `st`.
+    unsafe fn of(st: *mut AVStream, pkt: *const AVPacket) -> AudioShape {
+        let acp = stream_codecpar(st);
+        let (channels, rate) = stream_facts::packet_layout(acp, packet_bytes(pkt));
+        AudioShape { codec: (*acp).codec_id, channels, rate }
+    }
+}
+
+/// The bytes of `pkt`.
+unsafe fn packet_bytes<'a>(pkt: *const AVPacket) -> &'a [u8] {
+    if (*pkt).data.is_null() {
+        &[]
+    } else {
+        std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize)
+    }
+}
+
 /// What one packet says about the selected audio stream ([`format_change_suspected`]).
 #[derive(Clone, Copy, Debug)]
 enum AudioPacket {
-    /// A packet of the selected stream, whose codec is now `codec`.
-    Selected { codec: c_int },
+    /// A packet of the selected stream, in this shape.
+    Selected(AudioShape),
     /// A packet of another audio stream: whether it is in the video's programme, and whether the
     /// selected stream still is.
     Other { in_programme: bool, selected_in_programme: bool },
@@ -979,16 +1006,20 @@ enum AudioPacket {
 /// signals neither (no event flag, no `NEW_EXTRADATA`, and the PMT version need not move; measured
 /// on n9.0.2): the same PID with another `stream_type`, whose `codecpar` changes in place
 /// (`mpegts.c:2918`), or a new PID the programme moves to, whose packets arrive on a new stream
-/// (`mpegts.c:2879-2893`). So the selected stream's codec is compared with the one the Load's facts
-/// were read from (`loaded_codec`), and a packet of another audio stream in the programme counts
+/// (`mpegts.c:2879-2893`). A third keeps codec and PID and changes the layout — AAC 2.0 in the
+/// programme, 5.1 in the ads — which only the frames' headers say (`stream_facts::packet_layout`).
+/// So each packet of the selected stream is compared with the shape the Load's facts were read from
+/// (`loaded`: codec, channels, sample rate; never the bitrate), and a packet of another audio
+/// stream in the programme counts
 /// once the programme has dropped the selected stream — a stream that has delivered nothing cannot
 /// count, and a second track beside the selected one never does. Kodi checks the same per packet
-/// (`IsProgramChange`, xbmc e617db9c `DVDDemuxFFmpeg.cpp:2548-2600`). `programmed`: the selected
+/// (`IsProgramChange`, xbmc e617db9c `DVDDemuxFFmpeg.cpp:2548-2600`: codec, channel count and
+/// extradata size of each stream, and the programme's streams). `programmed`: the selected
 /// stream was in a programme at the open; a container without programmes (Matroska, MP4) never
 /// moves. This only asks for the facts to be read again: `LoadFacts` `!=` decides, as for HLS.
-fn format_change_suspected(loaded_codec: c_int, programmed: bool, packet: AudioPacket) -> bool {
+fn format_change_suspected(loaded: AudioShape, programmed: bool, packet: AudioPacket) -> bool {
     match packet {
-        AudioPacket::Selected { codec } => codec != loaded_codec,
+        AudioPacket::Selected(shape) => shape != loaded,
         AudioPacket::Other { in_programme, selected_in_programme } => {
             programmed && in_programme && !selected_in_programme
         }
@@ -1004,12 +1035,7 @@ unsafe fn changed_facts(
     pkt: *const AVPacket,
     loaded: &crate::player::load_facts::LoadFacts,
 ) -> Option<crate::player::load_facts::StreamFacts> {
-    let frame: &[u8] = if (*pkt).data.is_null() {
-        &[]
-    } else {
-        std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize)
-    };
-    let facts = stream_facts::stream_facts(vst, Some(ast), Some(frame), 0.0);
+    let facts = stream_facts::stream_facts(vst, Some(ast), Some(packet_bytes(pkt)), 0.0);
     (facts.load != *loaded).then_some(facts)
 }
 
@@ -1027,15 +1053,16 @@ unsafe fn pick_language(fmt: *mut AVFormatContext, ai: c_int, want_aidx: i32) ->
 mod audio_switch_rule_tests {
     use super::*;
 
-    const AAC: c_int = AV_CODEC_ID_AAC;
-    /// Any other codec id.
-    const AC3: c_int = AV_CODEC_ID_AAC + 1;
+    /// AAC 2.0 at 48 kHz.
+    const AAC: AudioShape = AudioShape { codec: AV_CODEC_ID_AAC, channels: 2, rate: 48_000 };
+    /// Any other codec.
+    const AC3: AudioShape = AudioShape { codec: AV_CODEC_ID_AAC + 1, ..AAC };
 
-    /// **A bitrate change is no format change.** The selected stream keeps its codec, so nothing is
+    /// **A bitrate change is no format change.** The selected stream keeps its shape, so nothing is
     /// even suspected; and facts that differ only in bitrate are the same Load.
     #[test]
     fn a_bitrate_change_is_no_format_change() {
-        assert!(!format_change_suspected(AAC, true, AudioPacket::Selected { codec: AAC }));
+        assert!(!format_change_suspected(AAC, true, AudioPacket::Selected(AAC)));
         let loaded = crate::player::load_facts::StreamFacts {
             load: crate::player::load_facts::LoadFacts { acodec: "aac".into(), channels: 2, rate: 48_000, ..Default::default() },
             audio_bit_rate: 128_000,
@@ -1049,7 +1076,7 @@ mod audio_switch_rule_tests {
     /// the programme's new PID is silent, only the selected stream's own packets and video are read.
     #[test]
     fn a_new_stream_without_a_packet_cannot_count() {
-        assert!(!format_change_suspected(AAC, true, AudioPacket::Selected { codec: AAC }));
+        assert!(!format_change_suspected(AAC, true, AudioPacket::Selected(AAC)));
     }
 
     /// **A second track beside the selected one never counts**: a multi-language channel, or a new
@@ -1064,9 +1091,20 @@ mod audio_switch_rule_tests {
     /// programme drops the selected stream and another of its audio streams delivers a packet.
     #[test]
     fn a_codec_changed_in_place_or_a_programme_that_moved_counts() {
-        assert!(format_change_suspected(AAC, true, AudioPacket::Selected { codec: AC3 }));
+        assert!(format_change_suspected(AAC, true, AudioPacket::Selected(AC3)));
         let moved = AudioPacket::Other { in_programme: true, selected_in_programme: false };
         assert!(format_change_suspected(AAC, true, moved));
+    }
+
+    /// **The same codec in another layout counts**: AAC 2.0 in the programme and 5.1 in the ads, or
+    /// another sample rate. It counts in any container: only the facts decide whether it reloads.
+    #[test]
+    fn a_channel_count_or_sample_rate_change_counts() {
+        let surround = AudioShape { channels: 6, ..AAC };
+        assert!(format_change_suspected(AAC, true, AudioPacket::Selected(surround)));
+        assert!(format_change_suspected(AAC, false, AudioPacket::Selected(surround)));
+        let resampled = AudioShape { rate: 44_100, ..AAC };
+        assert!(format_change_suspected(AAC, true, AudioPacket::Selected(resampled)));
     }
 
     /// A container without programmes (Matroska, MP4) never moves, and an audio stream of another
@@ -10248,7 +10286,11 @@ pub(crate) fn demux(
                 crate::player::log(&facts.log_line());
                 // What the Load is declared from, which the read loop holds the stream to.
                 let loaded = facts.load.clone();
-                let mut loaded_codec = selected_audio.map_or(0, |acp| (*acp).codec_id);
+                let mut loaded_shape = AudioShape {
+                    codec: selected_audio.map_or(0, |acp| (*acp).codec_id),
+                    channels: loaded.channels,
+                    rate: loaded.rate,
+                };
                 let programmed = ai >= 0 && !av_find_program_from_stream(fmt, std::ptr::null_mut(), ai).is_null();
                 let Some(decision) = SHARED.load_handoff.exchange(facts) else {
                     crate::player::log("ff: the Load was not issued for this stream; ending the demux");
@@ -10467,7 +10509,7 @@ pub(crate) fn demux(
                     // programme's (else its first; `av_find_best_stream` skips a stream whose layout
                     // no probe has read, which a new AAC PID's is) is fed on if its format is the
                     // loaded one, and ends this stream if not. The selected stream's own packet may
-                    // show its codec changed in place. Nothing of another format is fed.
+                    // show its codec or layout changed in place. Nothing of another format is fed.
                     let mut changed = None;
                     if ai >= 0 && si != vi && si != ai && FEED_AUDIO.load(Ordering::Relaxed) && programmed {
                         let st = stream_at(fmt, si);
@@ -10477,7 +10519,7 @@ pub(crate) fn demux(
                                 in_programme: in_programme(fmt, programme, si),
                                 selected_in_programme: in_programme(fmt, programme, ai),
                             };
-                            if format_change_suspected(loaded_codec, programmed, packet) {
+                            if format_change_suspected(loaded_shape, programmed, packet) {
                                 let lang = pick_language(fmt, ai, want_aidx);
                                 let pick = lang.as_deref().map_or(AudioPick::Codec(&audio_hint), AudioPick::Language);
                                 let candidates = audio_candidates(fmt, Some(programme));
@@ -10493,7 +10535,7 @@ pub(crate) fn demux(
                                             "ff: audio moved from stream #{ai} to #{si} in the same format; fed on"
                                         ));
                                         ai = si;
-                                        loaded_codec = (*stream_codecpar(st)).codec_id;
+                                        loaded_shape = AudioShape::of(st, pkt);
                                     }
                                 }
                             }
@@ -10501,11 +10543,11 @@ pub(crate) fn demux(
                     }
                     if changed.is_none() && si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = stream_at(fmt, ai);
-                        let codec = (*stream_codecpar(ast)).codec_id;
-                        if format_change_suspected(loaded_codec, programmed, AudioPacket::Selected { codec }) {
+                        let shape = AudioShape::of(ast, pkt);
+                        if format_change_suspected(loaded_shape, programmed, AudioPacket::Selected(shape)) {
                             changed = changed_facts(vst, ast, pkt, &loaded);
                             if changed.is_none() {
-                                loaded_codec = codec;
+                                loaded_shape = shape;
                             } else if let Some(lang) = pick_language(fmt, ai, want_aidx) {
                                 *SHARED.audio_pick_lang.lock().unwrap_or_else(|e| e.into_inner()) = Some(lang);
                             }
@@ -10917,7 +10959,8 @@ pub(crate) fn demux(
 /// (`Shared::pipeline_eos`) — or at once when nothing has been presented, which leaves nothing to
 /// play out and no end of stream to come — this worker asks for a fresh Load at the playhead with its own ticket
 /// (`AutomaticRouteIntent::StreamFormatChanged`); the reopen reads the new stream's facts and
-/// declares them. Busy is asked again, as HLS does; a teardown ends the wait. A live channel's
+/// declares them. Busy is asked again, as HLS does; stale (the worker was replaced) lets the stream
+/// end; a teardown ends the wait. A live channel's
 /// reopen lands at its live edge (Jellyfin 27d29796 `TunerHosts/LiveStream.cs:99-114`), so what the play-out and the
 /// reload take is skipped at the start of the new format rather than cut from the end of the old.
 fn progressive_format_change_exit(aq: *mut AuQueue, ticket: Option<&crate::route::WorkerTicket>) {
@@ -10926,9 +10969,13 @@ fn progressive_format_change_exit(aq: *mut AuQueue, ticket: Option<&crate::route
         SHARED.format_reload_pending.store(false, Ordering::Release);
         return;
     };
+    let mut ticket = ticket.clone();
     let mut retained = false;
     loop {
         if SHARED.pipeline_eos.load(Ordering::Acquire) || !SHARED.seen_frame.load(Ordering::Acquire) {
+            // The ticket was taken at the spawn; a seek or a contract committed in place since has
+            // moved the route's revisions but kept this engine and route, so it follows them.
+            crate::route::refresh_worker_ticket_after_seek(&mut ticket);
             let position_ns = SHARED.playpos_ns.load(Ordering::Relaxed).max(0);
             let intent = crate::route::AutomaticRouteIntent::StreamFormatChanged { ticket: ticket.clone(), position_ns };
             let Some(result) = crate::aq::aq_if_not_aborted(aq, || crate::route::publish_automatic_route_intent(intent))
@@ -10940,6 +10987,11 @@ fn progressive_format_change_exit(aq: *mut AuQueue, ticket: Option<&crate::route
                     "ff: the loaded format has played out; fresh Load at {}s requested ({result:?})",
                     position_ns / 1_000_000_000
                 ));
+                if matches!(result, crate::route::AutomaticIntentResult::Stale) {
+                    // Another engine or route replaced this worker, so nothing will reload it: its
+                    // end of stream is the stream's end, not a frame held forever.
+                    SHARED.format_reload_pending.store(false, Ordering::Release);
+                }
                 return;
             }
             if !std::mem::replace(&mut retained, true) {

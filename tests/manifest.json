@@ -4267,9 +4267,10 @@
         "load_audio": "AAC",
         "format_reload_audio": "AC3",
         "stream_facts_audio": [
-          "aac",
-          "ac3"
+          "aac 2ch",
+          "ac3 2ch"
         ],
+        "reload_after_eos": true,
         "load_count_exact": 2,
         "min_pos_climb_s": 15,
         "require_video_bound": true,
@@ -4305,9 +4306,10 @@
         "load_audio": "AAC",
         "format_reload_audio": "AC3",
         "stream_facts_audio": [
-          "aac",
-          "ac3"
+          "aac 2ch",
+          "ac3 2ch"
         ],
+        "reload_after_eos": true,
         "load_count_exact": 2,
         "min_pos_climb_s": 15,
         "require_video_bound": true,
@@ -4342,15 +4344,56 @@
         "load_audio": "AC3",
         "format_reload_audio": "AAC",
         "stream_facts_audio": [
-          "ac3",
-          "aac"
+          "ac3 2ch",
+          "aac 2ch"
         ],
+        "reload_after_eos": true,
         "load_count_exact": 2,
         "min_pos_climb_s": 15,
         "require_video_bound": true,
         "no_playing_error": true,
         "server_opens_exact": 2
       }
+    },
+    {
+      "name": "pipe_live_audio_aac_channels",
+      "fixture": "pipe_live_aac_aac51_samepid.ts",
+      "title": "live channel: AAC 2.0 -> AAC 5.1 on the same PID — the stereo plays out, then one fresh Load declares 5.1",
+      "covers": [
+        "live-ts",
+        "stream-format-change",
+        "same-pid",
+        "channel-count"
+      ],
+      "live": true,
+      "declare": {
+        "vcodec": "h264",
+        "acodec": "aac",
+        "fps": 24.0
+      },
+      "run_secs": 50,
+      "operations": [
+        {
+          "op": "play"
+        }
+      ],
+      "expect": {
+        "codec": "h264",
+        "load_video": "H264",
+        "load_audio": "AAC",
+        "format_reload_audio": "AAC",
+        "stream_facts_audio": [
+          "aac 2ch",
+          "aac 6ch"
+        ],
+        "reload_after_eos": true,
+        "load_count_exact": 2,
+        "min_pos_climb_s": 15,
+        "require_video_bound": true,
+        "no_playing_error": true,
+        "server_opens_exact": 2
+      },
+      "_live_note": "Same PID, same codec: only the ADTS headers' channel configuration changes (2.0 to 5.1), which FFmpeg's codec parameters do not report without an AAC decoder. The demuxer reads the layout per packet the way the open does, plays the stereo out and reloads once; the reopen declares AAC 6ch."
     }
   ],
   "library_gaps": {

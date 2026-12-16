@@ -1493,19 +1493,21 @@ PIPE_SHAPES = {
     # or the same PID with another stream_type; the PMT version moves either way. The app plays the
     # first format out, then reloads once and declares the second (`ff::demux`'s format check). The
     # long second segment leaves room for the play-out and the reload before the clip ends.
+    # `pipe_live_aac_aac51_samepid` keeps the codec and PID and changes only the layout, 2.0 to 5.1:
+    # what its ADTS headers say is the whole change.
     **{
-        f"pipe_live_{first}_{then}_{pid}": {
+        f"pipe_live_{first}_{then}{'' if ch == 2 else '51'}_{pid}": {
             "kind": "clip", "ext": "ts", "builder": "audio_switch",
             "duration": 45, "rate": 0.03,
             "declare": {"vcodec": "h264", "acodec": first, "fps": float(FPS), "atmos": False},
             "video": {"codec": "h264", "size": "1280x720", "crf": 23},
             "audio": [{"codec": first, "ch": 2, "lang": "eng", "br": "192k", "pitch": 220,
                        "default": True, "title": f"{first.upper()} 2.0 English"}],
-            "audio_switch": {"at_s": 15, "then": then, "new_pid": pid == "newpid"},
+            "audio_switch": {"at_s": 15, "then": then, "then_ch": ch, "new_pid": pid == "newpid"},
             "subs": [],
         }
-        for first, then, pid in (("aac", "ac3", "newpid"), ("aac", "ac3", "samepid"),
-                                 ("ac3", "aac", "samepid"))
+        for first, then, ch, pid in (("aac", "ac3", 2, "newpid"), ("aac", "ac3", 2, "samepid"),
+                                     ("ac3", "aac", 2, "samepid"), ("aac", "aac", 6, "samepid"))
     },
 }
 
@@ -1640,7 +1642,8 @@ PIPE_MBIT = {
     "pipe_abr_ac3_240p": 0.32,          # 128 kbps video + 192 kbps of 5.1 AC-3
     "pipe_h264_ac3_short": 1.71,        # = pipe_h264_ac3_480p, of which it is a 20 s copy
     # 720p crf 23 testsrc2 plus 192 kbps of stereo; an estimate, not measured.
-    **{f"pipe_live_{name}": 2.0 for name in ("aac_ac3_newpid", "aac_ac3_samepid", "ac3_aac_samepid")},
+    **{f"pipe_live_{name}": 2.0
+       for name in ("aac_ac3_newpid", "aac_ac3_samepid", "ac3_aac_samepid", "aac_aac51_samepid")},
 }
 
 # The two tiers as data: which table, which wire-rate estimate, and which subdirectory of
@@ -2046,7 +2049,8 @@ def build_audio_switch(ctx, key, spec, dur, ep, dest, work):
         raise Fail("audio_switch builds H.264 with one audio track in MPEG-TS")
     sw = spec["audio_switch"]
     first = spec["audio"][0]
-    second = dict(first, codec=sw["then"], title="%s 2.0 English" % sw["then"].upper())
+    second = dict(first, codec=sw["then"], ch=sw["then_ch"],
+                  title="%s %s English" % (sw["then"].upper(), CH_LAYOUT[sw["then_ch"]].upper()))
     at = audio_switch_at(spec, dur)
     vpid, apid, newpid = SWITCH_PIDS
     lines = layout_lines(key, spec, dur, ep)
@@ -2055,7 +2059,8 @@ def build_audio_switch(ctx, key, spec, dur, ep, dest, work):
     parts = []
     for i, (a, secs, pid, offset) in enumerate(((first, at, apid, 0.0),
                                                (second, dur - at, newpid if sw["new_pid"] else apid, at))):
-        seg_lines = lines + ["SEGMENT %d AUDIO %s PID 0x%X" % (i + 1, a["codec"].upper(), pid)]
+        seg_lines = lines + ["SEGMENT %d AUDIO %s %s PID 0x%X"
+                             % (i + 1, a["codec"].upper(), CH_LAYOUT[a["ch"]].upper(), pid)]
         banner = banner_png(work / ("banner_%s_seg%d.png" % (key, i)), seg_lines,
                             fit_scale(seg_lines, vw, vh))
         part = work / ("%s_seg%d.ts" % (key, i))
