@@ -3073,25 +3073,48 @@ unsafe fn controlled_key_input(app: &mut App, event: nj_machine::machine::InputE
     app.inputs.push(event);
 }
 
+/// The on-screen state of a held grid's focused card last logged (`hold: grid shown=`); 2 = none
+/// yet for this hold.
+#[cfg(feature = "devtriggers")]
+static GRID_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
 /// **The held key's steps for this frame** (`KeyHold`, `ui::hold`): what the hold has earned by
 /// `now` and not yet taken, delivered as that many `Edge::Repeat` events of `Source::Hold`, before
 /// the dispatcher runs the frame. Runs identically while recording and while replaying, on the
 /// frame's own clock, which is why a replay regenerates these steps rather than reading them.
 fn hold_tick(app: &mut App, now: u32) {
     if !app.hold.holding() {
+        // A new hold logs where its focused card starts (`hold: grid shown=`).
+        #[cfg(feature = "devtriggers")]
+        GRID_SHOWN.store(2, std::sync::atomic::Ordering::Relaxed);
         return;
     }
     // On a poster grid, a step waits until the grid can take it (`ui::focus::grid_step_ready`).
+    let screen = crate::ui::Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
     let grid = match app.hold.dir() {
-        Some(dir) if hold_on_grid(app) => {
-            let screen = crate::ui::Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
-            Some(app.pages.held_grid_step_ready(&mut app.bridge, dir, screen))
-        }
+        Some(dir) if hold_on_grid(app) => Some(app.pages.held_grid_step_ready(&mut app.bridge, dir, screen)),
         _ => None,
     };
+    // A dev build armed for focus logging (`nativejelly-focus`) logs whether a held grid's focused
+    // card is on screen, when that changes.
+    #[cfg(feature = "devtriggers")]
+    if grid.is_some() && crate::focusprobe::armed() {
+        if let Some(shown) = app.pages.focus_shown(&mut app.bridge, screen) {
+            if GRID_SHOWN.swap(u8::from(shown), std::sync::atomic::Ordering::Relaxed) != u8::from(shown) {
+                nj_base::eventlog::log(&format!("hold: grid shown={}", u8::from(shown)));
+            }
+        }
+    }
     let accelerate = crate::catalog::session::peek().hold_acceleration();
     if let Some((event, steps)) = app.hold.tick(now, accelerate, grid) {
         if super::bridge::owns_input(&app.pages) {
+            #[cfg(feature = "devtriggers")]
+            if crate::focusprobe::armed() {
+                if let nj_machine::machine::InputKind::Key { held_ms, .. } = &event.kind {
+                    nj_base::eventlog::log(&format!("hold: step n={steps} held={held_ms} accel={} grid={}",
+                        u8::from(accelerate), if grid.is_some() { "1" } else { "-" }));
+                }
+            }
             for _ in 0..steps {
                 app.inputs.push(event.clone());
             }

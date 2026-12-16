@@ -1933,7 +1933,12 @@ pub(crate) fn set_subtitle_tone(tone: crate::catalog::session::SubtitleTone) {
 /// effect on the next drawn frame, with nothing to reload. Never persisted — see
 /// [`SUBTITLE_OFFSET_MS`].
 pub(crate) fn set_subtitle_offset(offset_ms: i64) {
-    SUBTITLE_OFFSET_MS.store(clamp_subtitle_offset_ms(offset_ms), Relaxed);
+    let offset = clamp_subtitle_offset_ms(offset_ms);
+    let _was = SUBTITLE_OFFSET_MS.swap(offset, Relaxed);
+    #[cfg(feature = "devtriggers")]
+    if _was != offset {
+        nj_base::eventlog::log(&format!("subtiming: offset={offset}"));
+    }
     nj_machine::idle::invalidate();
 }
 
