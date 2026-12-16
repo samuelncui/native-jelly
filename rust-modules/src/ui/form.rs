@@ -34,6 +34,10 @@
 
 use crate::ui::table::{Row, Section, TableView};
 
+/// The largest form whose ids [`FormTable`]'s debug check compares pairwise.
+#[cfg(debug_assertions)]
+const ID_CHECK_MAX: usize = 1024;
+
 /// A row's stable focus key. Hand-assigned per page, never derived from layout — see the module doc.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RowKey(pub u32);
@@ -439,16 +443,23 @@ impl<Id: PartialEq + Clone, A: Clone, Dest: Clone> FormTable<Id, A, Dest> {
         #[cfg(debug_assertions)]
         {
             let items: Vec<&Binding<Id, A, Dest>> = bindings.iter().flatten().collect();
-            for (i, a) in items.iter().enumerate() {
+            let mut keys = std::collections::HashSet::with_capacity(items.len());
+            for a in &items {
                 assert!(
                     a.key.0 < self.key_ceiling,
                     "form: RowKey({}) is not below the key ceiling {}",
                     a.key.0,
                     self.key_ceiling
                 );
-                for b in &items[i + 1..] {
-                    assert!(a.id != b.id, "form: duplicate row Id in one set()");
-                    assert!(a.key != b.key, "form: duplicate RowKey({}) in one set()", a.key.0);
+                assert!(keys.insert(a.key), "form: duplicate RowKey({}) in one set()", a.key.0);
+            }
+            // Ids are only `PartialEq` (a picker's id is a JSON value), so they are compared pairwise,
+            // which a list of thousands (a server's tag list) cannot afford on every install. Such a
+            // list's ids are interned to its keys (`screens::library::menu::number`), so the key
+            // check above already covers it.
+            if items.len() <= ID_CHECK_MAX {
+                for (i, a) in items.iter().enumerate() {
+                    assert!(items[i + 1..].iter().all(|b| a.id != b.id), "form: duplicate row Id in one set()");
                 }
             }
         }
