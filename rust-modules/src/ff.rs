@@ -1619,17 +1619,16 @@ fn ver(v: c_uint) -> String {
     format!("{}.{}.{}", v >> 16, (v >> 8) & 0xff, v & 0xff)
 }
 
-/// Resolve the bundled FFmpeg libraries by SONAME candidate list. `false` means this device has no
-/// FFmpeg we can use, and NOTHING in this module may be called — not even `avformat_version`.
+/// Resolve the bundled FFmpeg libraries by SONAME candidate list in `dir`. `false` means this
+/// device has no FFmpeg we can use, and NOTHING in this module may be called — not even
+/// `avformat_version`. The one loader: [`boot`] passes the app directory, and the host-FFmpeg tests
+/// (`image_subtitle_tests::bind_host_ffmpeg`) the staged build's, so they bind exactly what the app
+/// binds, libswresample included.
 ///
 /// Kept separate from the version check that follows it because the two failures are different
 /// facts about the television and deserve different log lines: "there is no libavformat here at
 /// all" versus "there is one and it is the wrong major".
-fn load_libraries() -> bool {
-    // The bundled FFmpeg lives beside the binary, which is on no library search path — so it is
-    // opened by ABSOLUTE PATH. That is not a convenience: webOS 11.2.0 ships FFmpeg 6 itself, and
-    // a bare SONAME there could open the television's copy instead of ours.
-    let dir = Some(nj_base::paths::app_dir());
+fn load_libraries(dir: Option<&std::path::Path>) -> bool {
 
     // DEPENDENCY ORDER, and it is load-bearing. libavformat NEEDs libavcodec NEEDs libavutil by
     // SONAME, and these libraries carry no rpath (FFmpeg's configure evals its flags, so
@@ -1738,7 +1737,10 @@ pub(crate) fn boot() {
     // requires. Independent of FFmpeg: a set with no libcurl multi still demuxes local samples,
     // and a set with no FFmpeg still signs in.
     crate::curlio::boot();
-    if !load_libraries() {
+    // The bundled FFmpeg lives beside the binary, which is on no library search path — so it is
+    // opened by ABSOLUTE PATH. That is not a convenience: webOS 11.2.0 ships FFmpeg 6 itself, and
+    // a bare SONAME there could open the television's copy instead of ours.
+    if !load_libraries(Some(nj_base::paths::app_dir())) {
         ABI_OK.store(false, std::sync::atomic::Ordering::Relaxed);
         nj_base::eventlog::log("ff: FFmpeg unavailable — the app runs, playback will refuse");
         return;
