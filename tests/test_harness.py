@@ -6242,7 +6242,7 @@ class HlsAudioLadders(unittest.TestCase):
     """The per-codec HLS ladders and the stream-format reload they exist to provoke."""
 
     def test_a_ladder_names_its_codec_in_the_hls_base(self):
-        case = next(c for c in _manifest()["pipeline_cases"] if c["name"] == "pipe_hls_format_switch")
+        case = next(c for c in _manifest()["pipeline_cases"] if c["name"] == "pipe_hls_family_hold")
         spec = json.loads(dict(run.triggers_for_case(case, url_base="http://192.0.2.10:8020"))["nativejelly-playurl"])
         self.assertEqual(spec["auto_hls_base"], "http://192.0.2.10:8020/__abr/ac3_eac3")
         plain = next(c for c in _manifest()["pipeline_cases"] if c["name"] == "pipe_abr_pin_2000")
@@ -6256,7 +6256,9 @@ class HlsAudioLadders(unittest.TestCase):
         self.assertEqual(clip("eac3", "4000"), "pipe_abr_eac3_720p.ts")
         self.assertEqual(clip("ac3_eac3", "2000"), "pipe_abr_ac3_720p.ts", "AC-3 up to rung 2000")
         self.assertEqual(clip("ac3_eac3", "6000"), "pipe_abr_eac3_1080p.ts", "E-AC-3 above it")
-        self.assertIsNone(clip("ac3", "320"), "no 240p clip: a 404, never the AAC one")
+        self.assertEqual(clip("ac3", "320"), "pipe_abr_ac3_240p.ts", "the AC-3 floor")
+        self.assertEqual(clip("ac3_eac3", "320"), "pipe_abr_ac3_240p.ts")
+        self.assertIsNone(clip("eac3", "320"), "no E-AC-3 240p clip: a 404, never the AAC one")
         self.assertIsNone(clip("eac3", "22000"))
         match = serve_fixtures.RE_ABR_SEGMENT.match("/__abr/ac3_eac3/6000/segment.ts")
         self.assertEqual((match.group("ladder"), match.group("rung")), ("ac3_eac3", "6000"))
@@ -6294,6 +6296,47 @@ class HlsAudioLadders(unittest.TestCase):
         ok, why = run.a_format_reload([ac3, reload], "AC3 PLUS")
         self.assertFalse(ok, why)
         self.assertIn("no `load:` line after", why)
+
+    def test_a_ladder_master_names_its_rungs_codec_family(self):
+        with tempfile.TemporaryDirectory() as root:
+            srv = serve_fixtures.FixtureServer(root, 0, bind="127.0.0.1")
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                host, port = srv.server_address
+
+                def master(path):
+                    conn = http.client.HTTPConnection(host, port, timeout=5)
+                    conn.request("GET", path, headers={"Connection": "close"})
+                    return conn.getresponse().read().decode()
+
+                self.assertIn('CODECS="avc1.640028,ac-3"', master("/__abr/ac3_eac3/2000/master.m3u8"))
+                self.assertIn('CODECS="avc1.640028,ec-3"', master("/__abr/ac3_eac3/6000/master.m3u8"))
+                self.assertNotIn("CODECS", master("/__abr/2000/master.m3u8"), "the AAC ladder is unchanged")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_family_hold_is_graded_on_the_master_and_the_server_log(self):
+        hold = ("abr: Up candidate 6000kbps declares h264+eac3, the playback h264+ac3; no emergency, "
+                "staying on current rung")
+        ok, why = run.a_family_hold(["load: …", hold], 6000, {"720": 12})
+        self.assertTrue(ok, why)
+        ok, why = run.a_family_hold(["load: …"], 6000, {})
+        self.assertFalse(ok, why)
+        self.assertIn("did not decide it", why)
+        ok, why = run.a_family_hold([hold, "hls: stream format changed; reloading at 14s"], 6000, {})
+        self.assertFalse(ok, why)
+        self.assertIn("reloaded", why)
+        ok, why = run.a_family_hold([hold], 6000, {"6000": 1})
+        self.assertFalse(ok, why)
+        self.assertIn("were requested", why)
+
+    def test_an_hls_start_rung_reaches_the_playurl(self):
+        case = next(c for c in _manifest()["pipeline_cases"] if c["name"] == "pipe_hls_family_emergency_cross")
+        spec = json.loads(dict(run.triggers_for_case(case, url_base="http://192.0.2.10:8020"))["nativejelly-playurl"])
+        self.assertEqual(spec["auto_start_kbps"], 6000)
+        self.assertEqual(case["expect"]["load_audio"], "AC3 PLUS")
+        self.assertEqual(case["expect"]["format_reload_audio"], "AC3")
 
 
 def load_tests(loader, tests, pattern):

@@ -55,7 +55,7 @@ fn a_declared_4k_source_makes_the_uhd_actuator_feasible() {
             "http://host/clip.mp4",
             900_000,
             "http://host/__abr",
-            true,
+            Some(crate::abr::Rung::P480),
             raster,
         );
         auto_catalog(&ps)
@@ -81,7 +81,7 @@ fn the_fixture_can_start_in_hls_instead_of_provoking_a_starvation() {
             "http://host/clip.mp4",
             900_000,
             "http://host/__abr",
-            false,
+            None,
             HD
         ),
         None,
@@ -100,7 +100,7 @@ fn the_fixture_can_start_in_hls_instead_of_provoking_a_starvation() {
         "http://host/clip.mp4",
         900_000,
         "http://host/__abr/",
-        true,
+        Some(crate::abr::Rung::P480),
         HD,
     )
     .expect("a fixture that starts in HLS hands back the playlist to open");
@@ -139,7 +139,7 @@ fn a_stream_format_reload_reopens_the_committed_rung_as_a_visible_switch() {
     let mut ps = crate::route::PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
     restore_quality(Quality::Auto);
-    arm_auto_fixture(&mut ps, "http://host/clip.mp4", 900_000, "http://host/__abr/ac3_eac3", true, HD)
+    arm_auto_fixture(&mut ps, "http://host/clip.mp4", 900_000, "http://host/__abr/ac3_eac3", Some(crate::abr::Rung::P480), HD)
         .expect("the fixture starts in HLS");
     let (_, ticket) = hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
     let committed = "http://host/__abr/ac3_eac3/6000/master.m3u8?X-Plex-Token=fixture-only";
@@ -175,7 +175,7 @@ fn an_unopened_auto_original_reuses_admission_evidence_instead_of_inventing_zero
         "http://host/clip.mp4",
         10_000,
         "http://host/__abr",
-        false,
+        None,
         HD,
     );
     { let s = &mut ps; s.auto_bootstrap_rung = Some(crate::abr::Rung::P1080M12) };
@@ -192,7 +192,7 @@ fn an_unopened_auto_original_reuses_admission_evidence_instead_of_inventing_zero
         "http://host/clip.mp4",
         28_000,
         "http://host/__abr",
-        false,
+        None,
         HD,
     );
     let local =
@@ -222,7 +222,7 @@ fn dv_decision_survives_reload_recovery_and_rollback() {
         "http://host/dovi-atmos.mkv",
         28_000,
         "http://host/__abr",
-        false,
+        None,
         (3_840, 2_160),
     );
     assert!(set_stream_declaration_for_test(

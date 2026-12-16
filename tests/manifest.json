@@ -3502,7 +3502,7 @@
         "require_video_bound": true,
         "no_playing_error": true
       },
-      "_ladder_note": "The Load is declared from the HLS stream the app opens (`player::load_facts`), so this case's `declare` (the AAC source's) does not decide it: the ladder's first segment does. Pinned to rung 2000 so every rung the controller visits is one the ladder carries (it has no 240p or 4K clip)."
+      "_ladder_note": "The Load is declared from the HLS stream the app opens (`player::load_facts`), so this case's `declare` (the AAC source's) does not decide it: the ladder's first segment does. Pinned to rung 2000 so every rung the controller visits is one the ladder carries (it has no 4K clip)."
     },
     {
       "name": "pipe_hls_eac3_ladder",
@@ -3540,12 +3540,13 @@
       "_ladder_note": "The Load is declared from the HLS stream the app opens (`player::load_facts`), so this case's `declare` (the AAC source's) does not decide it: the ladder's first segment does. Pinned to rung 2000 so every rung the controller visits is one the ladder carries (it has no 240p or 4K clip)."
     },
     {
-      "name": "pipe_hls_format_switch",
+      "name": "pipe_hls_family_hold",
       "fixture": "pipe_h264_aac_mp4.mp4",
-      "title": "no-Plex Auto: a rung switch from AC-3 to E-AC-3 reloads with a fresh Load",
+      "title": "no-Plex Auto: a pinned upshift into another codec family is discarded at its master",
       "covers": [
         "hls-audio-lanes",
-        "per-codec-ladder"
+        "per-codec-ladder",
+        "codec-family"
       ],
       "declare": {
         "vcodec": "h264",
@@ -3571,9 +3572,64 @@
         "min_pos_climb_s": 30,
         "require_video_bound": true,
         "no_playing_error": true,
-        "format_reload_audio": "AC3 PLUS"
+        "load_count_exact": 1,
+        "family_hold_kbps": 6000
       },
-      "_ladder_note": "The server encodes a low rung's audio to AC-3 and copies a high rung's E-AC-3. The ladder `ac3_eac3` serves AC-3 up to rung 2000 and E-AC-3 above it; the pin moves the bootstrap rung (720, AC-3) to 6000 (E-AC-3). The candidate's first segment does not match the Load, so it is committed and fed nothing, the worker publishes StreamFormatChanged and the main thread reloads at the playhead (`hls: stream format changed; reloading at`). The first Load declares AC3, the one after the reload AC3 PLUS."
+      "_ladder_note": "The server encodes a low rung's audio to AC-3 and copies a high rung's E-AC-3. The ladder `ac3_eac3` serves AC-3 up to rung 2000 and E-AC-3 above it, and its masters name the family in CODECS. The pin proposes 6000 (E-AC-3) from the bootstrap rung (720, AC-3); a pin is no emergency, so the candidate is discarded at its master (`abr: Up candidate 6000kbps declares h264+eac3, the playback h264+ac3; no emergency`), no segment of rung 6000 is requested, and the playback stays on its one AC-3 Load. Once the rung's family is learnt the pin stays put rather than proposing it again."
+    },
+    {
+      "name": "pipe_hls_family_emergency_cross",
+      "fixture": "pipe_h264_aac_mp4.mp4",
+      "title": "no-Plex Auto: an emergency downshift crosses from E-AC-3 to AC-3 once and does not return",
+      "covers": [
+        "hls-audio-lanes",
+        "per-codec-ladder",
+        "codec-family",
+        "abr-downshift",
+        "collapse"
+      ],
+      "declare": {
+        "vcodec": "h264",
+        "acodec": "aac",
+        "fps": 24.0
+      },
+      "auto_network": {
+        "source_kbps": 900000,
+        "start_hls": true,
+        "audio_ladder": "ac3_eac3",
+        "start_kbps": 6000
+      },
+      "network_profile": [
+        {
+          "until_s": 20.0,
+          "kbps": 40000
+        },
+        {
+          "until_s": 40.0,
+          "kbps": 500
+        },
+        {
+          "until_s": 300.0,
+          "kbps": 40000
+        }
+      ],
+      "run_secs": 120,
+      "operations": [
+        {
+          "op": "play"
+        }
+      ],
+      "expect": {
+        "codec": "h264",
+        "load_video": "H264",
+        "load_audio": "AC3 PLUS",
+        "min_pos_climb_s": 30,
+        "require_video_bound": true,
+        "no_playing_error": true,
+        "format_reload_audio": "AC3",
+        "load_count_exact": 2
+      },
+      "_ladder_note": "Starts on rung 6000 of the `ac3_eac3` ladder (E-AC-3; every rung above 2000 is). The link then collapses to 500 kbit/s, below every E-AC-3 rung, so the reserve runs out: only an emergency (a fetch abandoned at the reserve boundary, or the terminal floor) may cross families, and it lands on the AC-3 floor (rung 320, `pipe_abr_ac3_240p`), reloading once (`hls: stream format changed; reloading at`, then `load: … a=\"AC3\"`). After the link recovers, the AC-3 rungs (720, 2000) may be committed without a reload, while every E-AC-3 rung is discarded at its master: exactly two Loads, the first AC3 PLUS."
     },
     {
       "name": "pipe_abr_band_4000",

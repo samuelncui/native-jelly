@@ -8561,7 +8561,11 @@ fn hls_demux(
         // Publishing the setup object first and later rejecting the candidate mixed two encoder
         // owners on one decoder timeline, forced cursor-by-count repair, and produced the observed
         // raster/A-V excursion. A candidate now has exactly two outcomes: commit then feed every
-        // staged object, or discard all of them while the old cursor remains untouched.
+        // staged object, or discard all of them: no candidate AU reaches the queues and the old
+        // cursor and timeline do not advance. The discarded segments were still demuxed through the
+        // playback's one `HlsLanes`, so its lanes have seen them; the TS audio HLS carries (AAC,
+        // AC-3, E-AC-3, MP3) keeps no state across packets there, and the video lane refreshes its
+        // parameter sets from each segment.
         let first_raster_ready = hls_raster_within(
             candidate_outputs[0].0.video_width,
             candidate_outputs[0].0.video_height,
@@ -8994,7 +8998,7 @@ mod format_change_exit_tests {
         crate::route::reset_player_control_for_test(&ps);
         SHARED.reset_session();
         crate::route::restore_quality(crate::route::Quality::Auto);
-        crate::route::arm_auto_fixture(&mut ps, "http://127.0.0.1:9/__abr/clip.mp4", 900_000, "http://127.0.0.1:9/__abr", true, (320, 240))
+        crate::route::arm_auto_fixture(&mut ps, "http://127.0.0.1:9/__abr/clip.mp4", 900_000, "http://127.0.0.1:9/__abr", Some(crate::abr::Rung::P480), (320, 240))
             .expect("the fixture starts in HLS");
         let (control, ticket) = crate::route::hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
         crate::player::request_adaptive_reload(&ps);
@@ -9527,9 +9531,11 @@ pub(crate) fn demux(
     PUSHED_ANY.store(false, Ordering::Relaxed);
     // Refuse rather than read a struct whose shape we do not know (see `boot`). EOF must still be
     // set on both lanes or `pump` waits forever on a queue nothing will ever fill — the same
-    // contract the panic barrier below exists to keep.
+    // contract the panic barrier below exists to keep. And it is a failure before the stream's
+    // facts: the Load waits for those, so the pump's `load_pending` arm reads only `demux_failed`.
     if !ABI_OK.load(Ordering::Relaxed) {
         crate::player::log("demux: refusing — FFmpeg ABI on this device is not the one built for");
+        SHARED.demux_failed.store(true, Ordering::Release);
         crate::aq::aq_set_eof(aq.0);
         crate::aq::aq_set_eof(aqa.0);
         return;

@@ -121,3 +121,42 @@ fn a_conversion_declares_the_audio_its_stream_carries_not_the_url_prediction() {
     );
     assert_eq!(code, 2, "dg_load_a must read E-AC-3 (2)");
 }
+
+/// **A demuxer that refuses before its facts fails the start.** FFmpeg missing from the app
+/// directory, or not the ABI this build reads (`ABI_OK` false), makes `ff::demux` refuse at once.
+/// The Load waits for the facts that refusal never publishes, so the pump's `load_pending` arm
+/// must see the failure (`demux_failed`) or the player stays in Connecting with no error. Needs
+/// no FFmpeg: the refusal happens before any is called.
+#[test]
+fn a_demuxer_refused_by_the_ffmpeg_abi_check_fails_the_start() {
+    let _serial = nj_base::testlock::serial();
+    let abi = super::ABI_OK.swap(false, Ordering::Relaxed);
+    let _cleanup = Cleanup;
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    crate::route::reset_player_control_for_test(&ps);
+    SHARED.reset_session();
+    SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+    crate::route::install_transcode_for_test(&mut ps, false, false);
+    crate::route::set_stream_codecs(&mut ps, "h264", "ac3");
+    // Never dialled: the refusal comes first.
+    crate::route::set_url(&mut ps, "http://127.0.0.1:9/Videos/1/stream.mkv");
+    crate::player::ffi_host::force_clocksink_for_test(true);
+    let mut pa = crate::player::adapter::PlayerAdapter::new(unsafe { nj_base::task::MainThread::assume() });
+    let outcome = crate::player::start_bufferfeed_tracked(&mut ps, &mut pa);
+    assert!(
+        matches!(outcome, crate::player::BufferfeedStartOutcome::Launched(_)),
+        "the start did not launch: {outcome:?}"
+    );
+    let started = Instant::now();
+    let mut state = crate::player::state(&ps);
+    while started.elapsed() < LOAD_DEADLINE && state != crate::player::PlaybackState::Error {
+        crate::player::pump(&mut ps, &mut pa, started.elapsed().as_millis() as u32);
+        state = crate::player::state(&ps);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let issued = pa.engine().is_some_and(|e| !e.payload.is_empty());
+    crate::player::stop_bufferfeed(&mut ps, &mut pa);
+    super::ABI_OK.store(abi, Ordering::Relaxed);
+    assert!(!issued, "no Load is issued without the stream's facts");
+    assert_eq!(state, crate::player::PlaybackState::Error, "the refused demuxer must fail the start, not leave it Connecting");
+}

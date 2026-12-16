@@ -1411,6 +1411,18 @@ PIPE_SHAPES = {
         for name, size, rung in (("480p", "854x480", 720), ("720p", "1280x720", 2000),
                                  ("1080p", "1920x1080", 6000))
     },
+    # The AC-3 floor (rung 320) the `ac3` and `ac3_eac3` ladders fall to on an emergency downshift:
+    # E-AC-3 is never the floor's codec (no E-AC-3 ladder serves 240p), as a server encodes the
+    # lowest rung's audio.
+    "pipe_abr_ac3_240p": {
+        "kind": "clip", "ext": "ts", "duration": 12, "rate": 0.02, "hls_segment": True,
+        "hls_segments": 6,
+        "declare": {"vcodec": "h264", "acodec": "ac3", "fps": float(FPS), "atmos": False},
+        "video": {"codec": "h264", "size": "426x240", "vbr": 320 - 192},
+        "audio": [{"codec": "ac3", "ch": 6, "lang": "eng", "br": "192k", "pitch": 220,
+                   "default": True, "title": "AC3 5.1 English"}],
+        "subs": [],
+    },
     # **The 4K rung, and the only ABR clip in either pack above 1080p.** The ladder's Uhd point is
     # feasible only for a UHD source, so until this existed no `auto_network` case could reach it
     # — which is what kept the plan's I9 blocked, since `Uhd = 2100` and the 1080p anchor are the
@@ -1604,6 +1616,7 @@ PIPE_MBIT = {
     # The per-codec ladders, rate-targeted to their rung (video `vbr` plus 384 kbps of 5.1).
     **{f"pipe_abr_{codec}_{name}": rung / 1000
        for codec in ("ac3", "eac3") for name, rung in (("480p", 720), ("720p", 2000), ("1080p", 6000))},
+    "pipe_abr_ac3_240p": 0.32,          # 128 kbps video + 192 kbps of 5.1 AC-3
     "pipe_h264_ac3_short": 1.71,        # = pipe_h264_ac3_480p, of which it is a 20 s copy
 }
 
