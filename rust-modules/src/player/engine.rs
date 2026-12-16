@@ -1786,10 +1786,10 @@ fn start_bufferfeed_inner(
             // Settings → Audio output: the route of this track's row (TrueHD, DTS, DTS-HD by the
             // track's profile, PCM / FLAC / ALAC), followed as chosen. One this TV cannot take came
             // through `devcaps::effective_caps` as the server's transcode.
-            use nj_platform::devcaps::AudioRoute;
+            use nj_platform::devcaps::{AudioRoute, AudioRow};
             let caps = crate::route::attempt_caps(ps);
             let id = nj_platform::devcaps::audio_codec_id(&codec);
-            let row = crate::route::audio_output::audio_row(&id, ac, converted, crate::route::stream_track_dts_hd(ps));
+            let row = crate::route::audio_output::audio_row(&id, converted, crate::route::stream_track_dts_hd(ps));
             // A stored route this TV cannot take (`devcaps::unmet`) sends the track to the server, as
             // the app has always done with a format it cannot play.
             let tv = crate::catalog::capabilities::tv_abilities();
@@ -1810,7 +1810,7 @@ fn start_bufferfeed_inner(
             // What the route makes of the track (`route::audio_output::audio_plan`); what only the set
             // can say (the carrier, the HBR lease, a receiver on the output) is asked below.
             let plan = crate::route::audio_output::audio_plan(&crate::route::audio_output::AudioPlanInput {
-                codec_id: &id, codec: &codec, declared: ac, diagnostic, converted, row, pick, core_rate: iec_track_rate(ps),
+                codec: &codec, declared: ac, diagnostic, converted, row, pick, core_rate: iec_track_rate(ps),
             });
             audio_to_server = plan.to_server;
             convert = plan.convert;
@@ -1819,7 +1819,7 @@ fn start_bufferfeed_inner(
             }
             let (ac, converted, diagnostic) = (plan.declared, plan.converted, plan.diagnostic);
             let (thd_bypass, thd_source, pcm_bypass) = (plan.thd_bypass, plan.thd_source, plan.pcm_bypass);
-            let thd_decoded = pcm_bypass && id.as_ref() == "truehd";
+            let thd_decoded = pcm_bypass && row == Some(AudioRow::Truehd);
             let (tv_pcm, eac3) = (convert.tv_pcm, convert.eac3);
             let truehd = thd_source
                 && !pcm_bypass

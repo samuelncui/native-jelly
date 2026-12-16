@@ -218,7 +218,7 @@ fn a_fixture_that_states_its_profile_puts_dts_on_the_dts_hd_row() {
     ps.stream_acodec = "dts".into();
     assert!(set_synthetic_audio_channels(&mut ps, 8, 48_000, "DTS-HD MA", false));
     assert!(stream_track_dts_hd(&ps));
-    assert!(set_synthetic_audio_channels(&mut ps, 0, 0, "DTS:X", false));
+    assert!(set_synthetic_audio_channels(&mut ps, 0, 0, "DTS-HD MA + DTS:X", false));
     assert!(stream_track_dts_hd(&ps), "the profile alone is enough");
     assert!(set_synthetic_audio_channels(&mut ps, 6, 48_000, "", false));
     assert!(!stream_track_dts_hd(&ps), "no profile: the core");

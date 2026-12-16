@@ -60,10 +60,6 @@ pub(crate) const BITMAP_SUBTITLES: [&str; 3] = ["pgssub", "dvdsub", "dvbsub"];
 /// `vtt`, which `ff.rs` draws as plain text.
 pub const RENDERED_SUBTITLES: &str = "srt,subrip,ass,ssa,mov_text,movtext,webvtt,vtt,text,pgs,hdmv_pgs_subtitle,vobsub,dvd,dvd_subtitle,dvdsub,dvb_subtitle,dvbsub";
 
-/// The profiles Jellyfin names a DTS track with an HD extension by (FFmpeg's profile names): the
-/// tracks `metadata::Stream::is_dts_hd` puts on Settings → Audio output's DTS-HD row.
-pub(crate) const DTS_HD_PROFILES: [&str; 4] = ["DTS-HD MA", "DTS-HD HRA", "DTS-HD MA + DTS:X", "DTS-HD MA + DTS:X IMAX"];
-
 /// The client's capabilities: one device measurement read through the pipeline's limits.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Capabilities<'a> {
@@ -258,28 +254,22 @@ impl<'a> Capabilities<'a> {
     /// can (AC-3 5.1, measured) and copies a track already in one of them, so an E-AC-3 bitstream
     /// is copied when the video is re-encoded rather than re-encoded to AC-3 (a transcode's Load
     /// does not declare Atmos). Never DTS: with `dts` here the server copied a DTS-HD MA track
-    /// back as it was rather than converting it.
+    /// back as it was rather than converting it. AC-3 stays first while the progressive lane reads
+    /// the arriving codec off the head of this list (`jf::playback::lane_codec`); the HLS work
+    /// that reads it from the stream instead puts E-AC-3 first.
     pub(crate) fn transcode_audio_codecs(&self) -> Vec<&'static str> {
-        ["ac3", "eac3", "aac"].into_iter().filter(|c| self.device.audio_has(c)).collect()
+        let mut targets: Vec<(u8, &'static str)> = nj_platform::devcaps::AUDIO_FORMATS.iter()
+            .filter_map(|f| Some((f.transcode_rank?, f.codecs[0])))
+            .filter(|(_, c)| self.device.audio_has(c))
+            .collect();
+        targets.sort_unstable();
+        targets.into_iter().map(|(_, c)| c).collect()
     }
 
-    /// Settings → Audio output sends the DTS-HD row to the server while `dts` stays declared for
-    /// the DTS row (`devcaps::Caps::without_server_rows` drops it only when both rows go there).
-    /// The saved route, not the one this TV ends up taking: a DTS-HD row saved to a route the TV
-    /// lacks (greyed out) also plays through the server, but there the start is refused once and
-    /// `audio_plan`'s server route converts it, as before.
-    pub(crate) fn dts_hd_to_server(&self) -> bool {
-        self.dts_row_on_server(nj_platform::devcaps::AudioRow::Dtshd)
-    }
-
-    /// The same for the DTS row: it goes to the server while the DTS-HD row keeps `dts` declared.
-    /// Like [`Self::dts_hd_to_server`], it reads the saved route.
-    pub(crate) fn dts_core_to_server(&self) -> bool {
-        self.dts_row_on_server(nj_platform::devcaps::AudioRow::Dts)
-    }
-
-    fn dts_row_on_server(&self, row: nj_platform::devcaps::AudioRow) -> bool {
-        self.device.audio_routes[row.index()] == nj_platform::devcaps::AudioRoute::ServerTranscode && self.device.audio_has("dts")
+    /// Each audio codec declared in part (`devcaps::Caps::partly_declared_audio`), with the profiles
+    /// of its declared format: the device profile names those tracks by `AudioProfile`.
+    pub(crate) fn partly_declared_audio(&self) -> Vec<(&'static str, nj_platform::devcaps::Profiles)> {
+        self.device.partly_declared_audio()
     }
 
     /// Whether the panel takes Dolby Vision, as the webOS port probed it.

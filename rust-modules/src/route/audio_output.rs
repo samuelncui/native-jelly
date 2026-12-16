@@ -123,26 +123,20 @@ pub(crate) fn fit(value: u32, set: &[u32]) -> Option<u32> {
     set.iter().copied().filter(|v| *v > value).min().or_else(|| set.iter().copied().max())
 }
 
-/// Settings → Audio output's row for a track: TrueHD and PCM (with FLAC and ALAC) where the
-/// converter takes the codec (`converted`), DTS by the Load's `declared` codec, DTS-HD by the
-/// track's profile (`dts_hd`). `None` for a format no row covers (Dolby, AAC, Opus).
-pub(crate) fn audio_row(codec_id: &str, declared: &str, converted: bool, dts_hd: bool) -> Option<AudioRow> {
-    if converted && codec_id == "truehd" {
-        Some(AudioRow::Truehd)
-    } else if declared == "DTS" {
-        Some(if dts_hd { AudioRow::Dtshd } else { AudioRow::Dts })
-    } else if converted && (codec_id.starts_with("pcm") || matches!(codec_id, "flac" | "alac")) {
-        Some(AudioRow::Lpcm)
-    } else {
-        None
-    }
+/// Settings → Audio output's row for a track, from its format (`devcaps::AUDIO_FORMATS`; `dts_hd`:
+/// its profile is a DTS-HD one): a format the converter decodes has its row only where the
+/// converter takes this track (`converted`), one the pipeline takes as it is only where it is not
+/// converted. `None` for a format with no row (Dolby, AAC, Opus, MLP, Vorbis) or audio the app
+/// does not take.
+pub(crate) fn audio_row(codec: &str, converted: bool, dts_hd: bool) -> Option<AudioRow> {
+    let format = nj_platform::devcaps::audio_format_named(codec, dts_hd)?;
+    if format.converted == converted { format.row } else { None }
 }
 
 /// What [`audio_plan`] decides from: the track and the route it plays by on this TV.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AudioPlanInput<'a> {
-    /// The track's codec id (`devcaps::audio_codec_id`) and its server name (for the PCM width).
-    pub(crate) codec_id: &'a str,
+    /// The track's codec as the server names it (for the PCM width).
     pub(crate) codec: &'a str,
     /// The Load's codec for the track (`engine::load_audio_codec`), the read-out's code for it, and
     /// whether the converter takes it.
@@ -193,9 +187,9 @@ pub(crate) fn audio_plan(input: &AudioPlanInput<'_>) -> AudioPlan {
     use AudioRoute::*;
     let route = input.pick.map(|p| p.route);
     let is = |r: AudioRoute| route == Some(r);
-    let is_truehd = input.converted && input.codec_id == "truehd";
-    let is_pcm = input.converted && (input.codec_id.starts_with("pcm") || matches!(input.codec_id, "flac" | "alac"));
-    let dts = input.declared == "DTS";
+    let is_truehd = input.row == Some(AudioRow::Truehd);
+    let is_pcm = input.row == Some(AudioRow::Lpcm);
+    let dts = matches!(input.row, Some(AudioRow::Dts | AudioRow::Dtshd));
     let dts_decode = dts && matches!(route, Some(GstLpcm | TvPcm | ConvertEac3 | ConvertAc3));
     let (declared, converted, diagnostic) =
         if dts_decode { ("AC3", true, 1) } else { (input.declared, input.converted, input.diagnostic) };
@@ -347,21 +341,23 @@ mod tests {
             "ac3" => ("AC3", 1, false),
             _ => ("AC3", 1, true),
         };
-        audio_plan(&AudioPlanInput { codec_id: &codec_id, codec, declared, diagnostic, converted, row,
+        audio_plan(&AudioPlanInput { codec, declared, diagnostic, converted, row,
             pick: Some(Pick { route, channels, rate }), core_rate: rate })
     }
 
     #[test]
     fn each_row_finds_its_track() {
-        assert_eq!(audio_row("truehd", "AC3", true, false), Some(AudioRow::Truehd));
-        assert_eq!(audio_row("dts", "DTS", false, false), Some(AudioRow::Dts));
-        assert_eq!(audio_row("dts", "DTS", false, true), Some(AudioRow::Dtshd));
+        assert_eq!(audio_row("truehd", true, false), Some(AudioRow::Truehd));
+        assert_eq!(audio_row("dts", false, false), Some(AudioRow::Dts));
+        assert_eq!(audio_row("dca", false, true), Some(AudioRow::Dtshd));
         for pcm in ["pcm_s24le", "flac", "alac"] {
-            assert_eq!(audio_row(pcm, "AC3", true, false), Some(AudioRow::Lpcm), "{pcm}");
+            assert_eq!(audio_row(pcm, true, false), Some(AudioRow::Lpcm), "{pcm}");
         }
-        assert_eq!(audio_row("truehd", "AC3", false, false), None, "no converter: no TrueHD row");
-        assert_eq!(audio_row("eac3", "AC3 PLUS", false, false), None);
-        assert_eq!(audio_row("aac", "AAC", false, false), None);
+        assert_eq!(audio_row("truehd", false, false), None, "no converter: no TrueHD row");
+        assert_eq!(audio_row("mlp", true, false), None, "MLP has no row: no route sends it on as it is");
+        assert_eq!(audio_row("vorbis", true, false), None);
+        assert_eq!(audio_row("eac3", false, false), None);
+        assert_eq!(audio_row("aac", false, false), None);
     }
 
     /// Every route of every row, as the converter, the bypass, the carrier and the Load see it.

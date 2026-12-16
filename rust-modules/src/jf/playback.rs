@@ -502,26 +502,23 @@ pub(crate) fn device_profile(caps: &crate::catalog::capabilities::Capabilities, 
             }));
         }
     }
-    // One DTS row alone on the server: `dts` stays declared for the other row, so the profiles the
-    // server must convert are named, for direct play and transcode alike, and it converts such a
-    // track from the start instead of after the first Load is refused (`audio_plan`'s `to_server`,
-    // which stays as the fallback). The form is jellyfin-web's for HE-AAC: a `VideoAudio` profile
-    // on `AudioProfile`. The DTS-HD row there: every condition must hold, so none of the HD
-    // profiles. The DTS row there: only the HD profiles, required, so a track with no profile counts
-    // as the core. With both rows there `dts` is not declared at all and neither applies.
-    let dts_hd = crate::catalog::capabilities::DTS_HD_PROFILES;
-    if caps.dts_hd_to_server() {
-        codec.push(json!({
-            "Type": "VideoAudio",
-            "Codec": "dts",
-            "Conditions": dts_hd.iter().map(|p| cond("NotEquals", "AudioProfile", p)).collect::<Vec<_>>(),
-        }));
-    } else if caps.dts_core_to_server() {
-        codec.push(json!({
-            "Type": "VideoAudio",
-            "Codec": "dts",
-            "Conditions": [{ "Condition": "EqualsAny", "Property": "AudioProfile", "Value": dts_hd.join("|"), "IsRequired": true }],
-        }));
+    // A codec declared in part (one DTS row on the server, the other kept: they share `dts`) stays
+    // listed, and its declared format's profiles are named, for direct play and transcode alike,
+    // so the server converts the other format's tracks from the start instead of after the first
+    // Load is refused (`audio_plan`'s `to_server`, which stays as the fallback). The form is
+    // jellyfin-web's for HE-AAC: a `VideoAudio` profile on `AudioProfile`. A format that takes only
+    // some profiles accepts those, required, so a track with no profile is not one of them; one
+    // that takes all but some refuses each of those.
+    for (name, profiles) in caps.partly_declared_audio() {
+        use nj_platform::devcaps::Profiles;
+        let conditions = match profiles {
+            Profiles::Only(names) => vec![json!({
+                "Condition": "EqualsAny", "Property": "AudioProfile", "Value": names.join("|"), "IsRequired": true,
+            })],
+            Profiles::Except(names) => names.iter().map(|p| cond("NotEquals", "AudioProfile", p)).collect(),
+            Profiles::Any => continue,
+        };
+        codec.push(json!({ "Type": "VideoAudio", "Codec": name, "Conditions": conditions }));
     }
     // `SubtitleProfiles` is how the server is told which deliveries are available, and it picks
     // `Encode` (a burn, re-encoding video nobody asked to re-encode) only when nothing else fits.
@@ -1600,7 +1597,7 @@ mod tests {
             let mut routes = AudioRow::ALL.map(AudioRow::default_route);
             routes[AudioRow::Dts.index()] = dts;
             routes[AudioRow::Dtshd.index()] = dtshd;
-            let mut d = device().without_server_rows(&routes);
+            let mut d = device().without_server_formats(&routes);
             d.audio_routes = routes;
             d
         };
@@ -1614,7 +1611,7 @@ mod tests {
                 .map(|c| (c["Condition"].as_str().unwrap().into(), c["Value"].as_str().unwrap().into(), c["IsRequired"].as_bool().unwrap()))
                 .collect()
         };
-        let hd = crate::catalog::capabilities::DTS_HD_PROFILES;
+        let hd = nj_platform::devcaps::DTS_HD_PROFILES;
         let refuse_hd: Vec<(String, String, bool)> = hd.iter().map(|p| ("NotEquals".into(), p.to_string(), false)).collect();
         let only_hd = vec![("EqualsAny".to_string(), hd.join("|"), true)];
         let hd_only = with(AudioRoute::DecodeOnTv, AudioRoute::ServerTranscode);
