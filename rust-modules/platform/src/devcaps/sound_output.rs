@@ -97,28 +97,6 @@ pub fn sad_names(codec: &str) -> &'static [&'static str] {
     }
 }
 
-/// `soundOutputDigital` out of a `getSystemSettings` reply: `Some(true)` for Pass Through.
-pub fn parse_digital_output(reply: &str) -> Option<bool> {
-    let value: serde_json::Value = serde_json::from_str(reply).ok()?;
-    let setting = value.pointer("/settings/soundOutputDigital")?.as_str()?;
-    Some(setting.eq_ignore_ascii_case("passThrough"))
-}
-
-/// The eARC state out of a `getARCState` reply: whether the link runs as eARC, and every
-/// descriptor (`hexSAD`, three bytes: channels minus one in bits 16-18, the rate bits in 8-14).
-pub fn parse_arc_state(reply: &str) -> (Option<bool>, Vec<Sad>) {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(reply) else { return (None, Vec::new()) };
-    let earc = value.get("arcActivation").and_then(serde_json::Value::as_str).map(|a| a == "eARC");
-    let mut sads = Vec::new();
-    for sad in value.get("advancedEarcCapability").and_then(serde_json::Value::as_array).into_iter().flatten() {
-        let Some(format) = sad.get("audioCodingType").and_then(serde_json::Value::as_str) else { continue };
-        let hex = sad.get("hexSAD").and_then(serde_json::Value::as_str).unwrap_or("");
-        let Ok(word) = u32::from_str_radix(hex.trim_start_matches("0x"), 16) else { continue };
-        sads.push(Sad { format: format.to_owned(), channels: ((word >> 16) & 7) as u8 + 1, rates: ((word >> 8) & 0x7f) as u8 });
-    }
-    (earc, sads)
-}
-
 static LINK: Mutex<Link> = Mutex::new(Link { digital_passthrough: None, earc: None, sads: Vec::new() });
 
 /// The link as last read, beside [`latest`]. Performs no bus call.
@@ -200,46 +178,6 @@ mod tests {
         for speakers in ["tv_speaker_optical_arc", "tv_speakerbar", "builtin_soundbar", "wisa_speaker", "lineout"] {
             assert!(!SoundOutput::named(speakers).is_receiver(), "{speakers}");
         }
-    }
-
-    #[test]
-    fn the_digital_output_and_the_earc_state_read_as_kodi_reads_them() {
-        assert_eq!(super::parse_digital_output(r#"{"returnValue":true,"settings":{"soundOutputDigital":"passThrough"}}"#), Some(true));
-        assert_eq!(super::parse_digital_output(r#"{"returnValue":true,"settings":{"soundOutputDigital":"auto"}}"#), Some(false));
-        assert_eq!(super::parse_digital_output(r#"{"returnValue":false}"#), None);
-        // The S80TR on plain ARC, as logged.
-        let arc = r#"{"lgHarmonyDevice":true,"arcActivation":"ARC","advancedEarcCapability":[
-            {"audioCodingType":"DD+","maxChannelNumber":8,"hexSAD":"570603"},{"audioCodingType":"DD","maxChannelNumber":6,"hexSAD":"150750"},
-            {"audioCodingType":"PCM","maxChannelNumber":2,"hexSAD":"097f07"}]}"#;
-        let (earc, sads) = super::parse_arc_state(arc);
-        assert_eq!(earc, Some(false));
-        let link = super::Link { sads, ..Default::default() };
-        assert_eq!((link.channels("PCM"), link.rates("PCM", 2), link.rates("PCM", 6)), (2, 0x7f, 0));
-        assert_eq!((link.channels("DD+"), link.rates("DD+", 6)), (8, 0x06));
-        assert!(link.declares(&["DD"], 6, 32_000) && !link.declares(&["MAT2PCM", "TrueHD"], 2, 48_000));
-        // The S80TR on eARC: the logged entries (the log cuts the reply), and the rest rebuilt
-        // from the rates and channels decoded from the full reply.
-        let earc_reply = r#"{"arcActivation":"eARC","advancedEarcCapability":[
-            {"audioCodingType":"AAC","hexSAD":"350750"},{"audioCodingType":"DTSHD_MA","hexSAD":"5f7e01"},
-            {"audioCodingType":"DTSX_P1","hexSAD":"5f7e03"},{"audioCodingType":"DTS","hexSAD":"3d1e00"},
-            {"audioCodingType":"PCM","hexSAD":"0x0f7f07"},{"audioCodingType":"DD","hexSAD":"150750"},
-            {"audioCodingType":"DD+","hexSAD":"570403"},{"audioCodingType":"MAT2PCM","hexSAD":"7f7e01"},
-            {"audioCodingType":"Bad","hexSAD":"zz"}]}"#;
-        let (earc, sads) = super::parse_arc_state(earc_reply);
-        assert_eq!((earc, sads.len()), (Some(true), 8));
-        let link = super::Link { sads, ..Default::default() };
-        let truehd = super::sad_names("truehd");
-        assert!(link.declares(truehd, 8, 48_000) && link.declares(truehd, 8, 192_000) && !link.declares(truehd, 8, 32_000));
-        assert!(link.declares(super::sad_names("dts"), 6, 48_000) && !link.declares(super::sad_names("dts"), 6, 32_000));
-        assert!(link.declares(&["PCM"], 8, 96_000) && !link.declares(&["PCM"], 8, 50_000));
-        assert!(super::sad_names("flac").is_empty());
-        // A receiver with two PCM entries: stereo up to 192 kHz, eight channels up to 96 kHz.
-        let two = r#"{"arcActivation":"eARC","advancedEarcCapability":[
-            {"audioCodingType":"PCM","hexSAD":"097f07"},{"audioCodingType":"PCM","hexSAD":"0f1f07"}]}"#;
-        let link = super::Link { sads: super::parse_arc_state(two).1, ..Default::default() };
-        assert_eq!((link.channels("PCM"), link.rates("PCM", 2), link.rates("PCM", 6)), (8, 0x7f, 0x1f));
-        assert_eq!(super::parse_arc_state(r#"{"arcActivation":"ARC"}"#).0, Some(false));
-        assert_eq!(super::parse_arc_state("not json"), (None, Vec::new()));
     }
 
     #[test]
