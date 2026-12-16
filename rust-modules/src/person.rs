@@ -2054,6 +2054,13 @@ mod tests {
         fn pump(&mut self) -> bool { self.state.pump(&self.adapter) }
         fn sync_roster(&mut self) -> bool { sync_roster(&mut self.state, &self.adapter) }
         fn loading(&self) -> bool { self.state.view().loading() }
+        /// Park EVERY fetch, so a take's RELEASE of a single-flight flag is observable rather than
+        /// immediately masked by the next fetch claiming it — and, more importantly, so the host
+        /// suite spawns NO worker: one would reach for a PMS client that isn't installed and for a
+        /// plex.tv these tests must never touch, and a stray background thread also perturbs the
+        /// process-wide fd count `stream.rs`'s tests assert on. Call it before every
+        /// `owner.pump()`. A session change supersedes the page and clears this backoff, so a test
+        /// that changes the session leaves nothing unanswered before it pumps.
         fn hold_off(&mut self) { self.state.retry_cd = [RETRY_FRAMES; NFETCH]; }
         fn supersede(&mut self) { self.state.supersede(&self.adapter); }
     }
@@ -2108,7 +2115,6 @@ mod tests {
         owner.reset();
         let jf = crate::catalog::register_for_test("person-jf", "127.0.0.1", 1, "jf", "cid");
         crate::jf::seat::register(crate::catalog::client_for(jf).unwrap().origin());
-        let plex = crate::catalog::register_for_test("person-plex", "127.0.0.1", 2, "plex", "cid");
         let settled = |p: &Person| {
             assert_eq!(address(F_PROFILE, p), None, "no Discover profile request");
             assert_eq!(address(F_CREDITS, p), None, "no Discover credits request");
@@ -2117,10 +2123,20 @@ mod tests {
         };
         owner.open(jf, "77", "0123456789abcdef0123456789abcdef", "Ada", "");
         settled(owner.current().unwrap());
+        // The page's only source answers before the session changes, so the pump after it has
+        // nothing to fetch: a session change clears the backoff `hold_off` sets, and a pump with
+        // anything left to ask would start a real worker that outlives this test.
+        owner.land(at(jf, K_MEDIA), owner.gen(), media(Vec::new(), Vec::new()));
+        owner.hold_off();
+        owner.pump();
+        let p = owner.current().unwrap();
+        assert!((0..NFETCH).all(|i| address(i, p).is_none()), "nothing left for a pump to fetch");
         crate::catalog::session::save(&saved);
         assert!(owner.pump(), "the session change reaches the open person");
         settled(owner.current().unwrap());
         owner.close();
+        // Registered only now, so it was never a source of the Jellyfin page above.
+        let plex = crate::catalog::register_for_test("person-plex", "127.0.0.1", 2, "plex", "cid");
         owner.open(plex, "161", "5d77682aeb5d26001f1de4b0", "Plex person", "");
         let p = owner.current().unwrap();
         let guid = Some(vec!["5d77682aeb5d26001f1de4b0".to_string()]);
@@ -2590,11 +2606,6 @@ mod tests {
 
     // ---- the fetch machine -------------------------------------------------------------------
 
-    /// Park EVERY fetch, so a take's RELEASE of a single-flight flag is observable rather than
-    /// immediately masked by the next fetch claiming it — and, more importantly, so the host suite
-    /// spawns NO worker: one would reach for a PMS client that isn't installed and for a plex.tv
-    /// these tests must never touch, and a stray background thread also perturbs the process-wide
-    /// fd count `stream.rs`'s tests assert on. Call it before every `owner.pump()`.
     fn profile(bio: &str, born: &str, died: &str) -> crate::catalog::discover::PersonProfile {
         crate::catalog::discover::PersonProfile {
             summary: bio.to_string(),
