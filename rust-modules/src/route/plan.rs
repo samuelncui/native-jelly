@@ -1662,9 +1662,9 @@ pub(super) fn audio_allows_direct_play(
 }
 
 /// [`audio_direct_plays`] over an explicit capability snapshot. Auto and Forced both go through
-/// `devcaps`' canonicaliser (the catalog's `dca` is the table's `dts`), so they cannot drift apart. A track
-/// whose row goes to the server (`Caps::track_on_server`; `dts_hd`: its profile is a DTS-HD one) does
-/// not play here in either mode: the device profile leaves it out, so the server would convert it.
+/// `devcaps`' canonicaliser, so they cannot drift apart. A track whose row goes to the server
+/// (`Caps::track_on_server`; `dts_hd`: its profile is a DTS-HD one) does not play here in either
+/// mode: the device profile leaves it out, so the server would convert it.
 pub(super) fn audio_direct_plays_with(
     caps: &nj_platform::devcaps::Caps, mode: DirectPlayMode, codec: &str, dts_hd: bool, channels: i64,
 ) -> bool {

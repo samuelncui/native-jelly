@@ -753,8 +753,8 @@ fn button_rect(i: usize, measure: &dyn nj_machine::machine::Measure) -> Rect {
 /// ([`metadata::friendly_codec`]); everyday codecs (AAC/MP3/…) get no badge.
 fn audio_badge(codec: &str) -> Option<String> {
     matches!(
-        codec.to_ascii_lowercase().as_str(),
-        "truehd" | "eac3" | "ec-3" | "ac3" | "dts" | "dca"
+        nj_platform::devcaps::audio_codec_id(codec).as_ref(),
+        "truehd" | "eac3" | "ac3" | "dts"
     )
     .then(|| metadata::friendly_codec(codec))
 }

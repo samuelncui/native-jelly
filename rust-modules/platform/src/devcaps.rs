@@ -278,6 +278,10 @@ pub struct AudioFormat {
     pub rfc6381: &'static [(&'static str, &'static str)],
     /// What the bitstream and route code branches on ([`audio_kind`]).
     pub kind: AudioKind,
+    /// Other spellings of the format's one codec ([`Self::codecs`]`[0]`) that data arrives in, lower
+    /// case: [`audio_codec_id`] maps them onto it. Jellyfin and FFmpeg say `dts` and `eac3`; PMS
+    /// said `dca`, and the RFC 6381 and Dolby name for E-AC-3 is `ec-3`.
+    pub aliases: &'static [&'static str],
 }
 
 impl AudioFormat {
@@ -294,6 +298,7 @@ impl AudioFormat {
         adts: false,
         rfc6381: &[],
         kind: AudioKind::Other,
+        aliases: &[],
     };
 }
 
@@ -321,6 +326,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         atmos: Some(Atmos::Joc),
         rfc6381: &[("ec-3", "eac3")],
         kind: AudioKind::Eac3,
+        aliases: &["ec-3"],
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -337,6 +343,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         row: Some(AudioRow::Dts),
         rfc6381: &[("dtsc", "dts"), ("dtse", "dts")],
         kind: AudioKind::Dts,
+        aliases: &["dca"],
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -837,7 +844,7 @@ impl Caps {
     }
 
     /// Membership test on [`Caps::audio`]. `codec` is any spelling of the name
-    /// ([`audio_codec_id`]): PMS says `dca` where the table and the pipeline say `dts`.
+    /// ([`audio_codec_id`]).
     pub fn audio_has(&self, codec: &str) -> bool {
         let id = audio_codec_id(codec);
         self.audio.split(',').any(|c| c == id)
@@ -1000,17 +1007,16 @@ impl Drop for CapsGuard {
 }
 
 /// The one canonical spelling of an AUDIO codec name, for every comparison between vocabularies:
-/// lowercase, PMS's `dca` is the pipeline's `dts`, and `ec-3` is `eac3`. Applied at membership
-/// ([`Caps::audio_has`]) and at the Load payload; inbound data stays raw (track memory compares
-/// the raw string).
+/// lowercase, with a format's [`AudioFormat::aliases`] (`dca` is `dts`, `ec-3` is `eac3`) mapped
+/// onto its codec. Applied at membership ([`Caps::audio_has`]) and at the Load payload; inbound
+/// data stays raw (track memory compares the raw string).
 pub fn audio_codec_id(codec: &str) -> Cow<'_, str> {
     if codec.bytes().any(|b| b.is_ascii_uppercase()) {
         return Cow::Owned(audio_codec_id(&codec.to_ascii_lowercase()).into_owned());
     }
-    match codec {
-        "dca" => Cow::Borrowed("dts"),
-        "ec-3" => Cow::Borrowed("eac3"),
-        _ => Cow::Borrowed(codec),
+    match AUDIO_FORMATS.iter().find(|f| f.aliases.contains(&codec)) {
+        Some(format) => Cow::Borrowed(format.codecs[0]),
+        None => Cow::Borrowed(codec),
     }
 }
 
@@ -1664,7 +1670,7 @@ mod tests {
             assert!(AUDIO_FORMATS.iter().any(|f| f.row == Some(row)), "{row:?}");
         }
         for profile in ["DTS", "DTS-ES", "DTS 96/24", "DTS Express", ""] {
-            assert_eq!(audio_format("dca", profile).map(|f| f.row), Some(Some(AudioRow::Dts)), "{profile:?}");
+            assert_eq!(audio_format("dts", profile).map(|f| f.row), Some(Some(AudioRow::Dts)), "{profile:?}");
             assert!(!is_dts_hd_profile(profile), "{profile:?}");
         }
         for profile in DTS_HD_PROFILES {
@@ -2062,19 +2068,29 @@ mod tests {
         assert_eq!(c.audio, "aac,ac3,eac3,dts");
     }
 
-    /// PMS names DTS `dca` (every DTS entry in the profiles shipped with PMS spells it so); the
-    /// pipeline and the device table say `dts`. Both spellings must reach the same answer.
+    /// The table's other spellings reach their codec, in any case: PMS's `dca` is `dts` and `ec-3`
+    /// is `eac3`. The one test that spells a codec by an alias; the rest say `dts`.
     #[test]
-    fn pms_spelling_dca_is_dts_for_membership_and_channel_bounds() {
-        let caps = parse(REAL).unwrap();
-        assert!(caps.audio_supports("dca", 6));
-        assert!(caps.audio_supports("dca", 8), "a DTS-HD 7.1 source is fed as its 5.1 core");
-        assert!(!caps.audio_supports("dca", 0));
-        assert!(caps.audio_supports("DCA", 6), "case folds too");
-        assert!(caps.audio_supports("ec-3", 8), "ec-3 is eac3");
-        assert!(!Caps::assumed().audio_has("dca"));
+    fn aliases_reach_their_codec() {
+        assert_eq!(audio_codec_id("dca"), "dts");
         assert_eq!(audio_codec_id("DCA"), "dts");
+        assert_eq!(audio_codec_id("ec-3"), "eac3");
+        assert_eq!(audio_codec_id("EC-3"), "eac3");
         assert_eq!(audio_codec_id("AC3"), "ac3");
+        assert_eq!(audio_codec_id("mp3"), "mp3");
+        assert!(parse(REAL).unwrap().audio_supports("dca", 6));
+    }
+
+    /// The device table's DTS row bounds DTS in any case, and a 7.1 source is judged by its core.
+    #[test]
+    fn dts_membership_and_channel_bounds_follow_the_table() {
+        let caps = parse(REAL).unwrap();
+        assert!(caps.audio_supports("dts", 6));
+        assert!(caps.audio_supports("dts", 8), "a DTS-HD 7.1 source is fed as its 5.1 core");
+        assert!(!caps.audio_supports("dts", 0));
+        assert!(caps.audio_supports("DTS", 6), "case folds too");
+        assert!(caps.audio_supports("ec-3", 8), "ec-3 is eac3");
+        assert!(!Caps::assumed().audio_has("dts"));
     }
 
     /// Forced mode admits DTS only on table evidence (a DTS row with channels), but skips the
@@ -2082,13 +2098,13 @@ mod tests {
     #[test]
     fn forced_dts_needs_a_table_row_but_no_channel_ceiling() {
         let caps = parse(REAL).unwrap();
-        assert!(caps.forced_feeds_audio("dca"));
         assert!(caps.forced_feeds_audio("dts"));
-        assert!(caps.forced_supports_audio("dca", 8));
-        assert!(!Caps::assumed().forced_feeds_audio("dca"));
+        assert!(caps.forced_feeds_audio("dts"));
+        assert!(caps.forced_supports_audio("dts", 8));
+        assert!(!Caps::assumed().forced_feeds_audio("dts"));
         assert!(!Caps::assumed().forced_feeds_audio("dts"));
         let no_row = parse(&REAL.replace("DTS", "WMA")).unwrap();
-        assert!(!no_row.forced_feeds_audio("dca"));
+        assert!(!no_row.forced_feeds_audio("dts"));
         for c in ["aac", "ac3", "eac3", "EAC3"] {
             assert!(Caps::assumed().forced_feeds_audio(c), "{c}");
         }
@@ -2099,7 +2115,7 @@ mod tests {
     /// DTS source, and is advertised so; a narrower decoder or a learned refusal still bounds it.
     #[test]
     fn dts_is_judged_by_its_core_width() {
-        assert_eq!(fed_audio_channels("dca", 8), 6);
+        assert_eq!(fed_audio_channels("dts", 8), 6);
         assert_eq!(fed_audio_channels("dts", 2), 2);
         assert_eq!(fed_audio_channels("dts", 0), 0);
         assert_eq!(fed_audio_channels("eac3", 8), 8);
@@ -2405,7 +2421,7 @@ mod tests {
         }
         let mut caps = table.clone();
         apply_audio_restrictions(&mut caps, "unmeasured", "[rank]\navdec_dca=0\nopusdec=0\n[sw_decoder]\navdec_opus=-1");
-        assert!(!caps.audio_has("dts") && !caps.forced_feeds_audio("dca"));
+        assert!(!caps.audio_has("dts") && !caps.forced_feeds_audio("dts"));
         assert!(!caps.native_opus_supports(1));
         let mut on = table.clone();
         apply_audio_restrictions(&mut on, "unmeasured", "[rank]\nopusdec=0\n[sw_decoder]\navdec_opus=256");
@@ -2487,9 +2503,9 @@ mod tests {
         let mut caps = parse(REAL).unwrap();
         apply_audio_restrictions(&mut caps, "unmeasured", "[rank]\navdec_dca=0");
         caps.native_audio_limits.insert("dts".into(), 0);
-        assert!(!caps.audio_supports("dts", 6) && !caps.forced_feeds_audio("dca"));
+        assert!(!caps.audio_supports("dts", 6) && !caps.forced_feeds_audio("dts"));
         let on = caps.clone().with_dts_passthrough();
-        assert!(on.audio_has("dca"));
+        assert!(on.audio_has("dts"));
         for channels in [2, 6, 8] {
             assert!(on.audio_supports("dts", channels), "{channels}");
             assert!(on.forced_supports_audio("dts", channels), "{channels}");

@@ -2230,7 +2230,7 @@ mod tests {
             format!("PCM \u{b7} {} \u{b7} 44.1 kHz", ch(6)));
         assert_eq!(crate::player::audio_codec_name("ac3", false, false), "AC-3");
         assert_eq!(crate::player::audio_codec_name("eac3", false, false), "E-AC-3");
-        assert_eq!(crate::player::audio_codec_name("dca", false, false), "DTS");
+        assert_eq!(crate::player::audio_codec_name("dts", false, false), "DTS");
         assert_eq!(crate::player::audio_codec_name("dts", false, true), "DTS-HD");
         assert_eq!(crate::player::audio_codec_name("flac", false, false), "FLAC");
         assert_eq!(audio_format_label("AC-3", 0, 0), "AC-3", "nothing unknown is shown");

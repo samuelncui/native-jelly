@@ -779,8 +779,8 @@ unsafe fn stream_index(s: *mut AVStream) -> c_int {
     *((s as *const u8).add(OFF_STREAM_INDEX) as *const c_int)
 }
 
-/// FFmpeg's codec name against the payload codec, through the shared canonicaliser: FFmpeg says
-/// `dts` where the catalog (and so the payload codec) says `dca`.
+/// FFmpeg's codec name against the payload codec, through the shared canonicaliser, so every
+/// spelling of one codec (case, `ec-3`) agrees.
 fn audio_name_matches(ffmpeg_name: &str, want: &str) -> bool {
     nj_platform::devcaps::audio_codec_id(ffmpeg_name) == nj_platform::devcaps::audio_codec_id(want)
 }
@@ -10644,14 +10644,13 @@ mod audio_codec_name_tests {
         assert!(opus_stream_matches_load("opus", 2, &header, 2));
     }
 
-    /// FFmpeg names DTS `dts`; the catalog (and so the payload codec reaching the matcher) says `dca`.
+    /// FFmpeg's names and the payload codec's spellings agree, whatever the case.
     #[test]
     fn the_payload_codec_matches_ffmpegs_name_across_spellings() {
-        assert!(audio_name_matches("dts", "dca"));
         assert!(audio_name_matches("dts", "DTS"));
         assert!(audio_name_matches("eac3", "ec-3"));
         assert!(audio_name_matches("ac3", "ac3"));
-        assert!(!audio_name_matches("truehd", "dca"));
+        assert!(!audio_name_matches("truehd", "dts"));
         assert!(!audio_name_matches("ac3", "eac3"));
     }
 

@@ -723,7 +723,7 @@ fn resolve_dv(answer: &str) -> Plan {
     let (plan, _) = resolve_jf(
         playback_info(false, "mkv", streams, Some(&url)),
         default_user(),
-        vec![jf_track(1, "dca", 6, "eng", true)],
+        vec![jf_track(1, "dts", 6, "eng", true)],
         Vec::new(),
         |env| {
             env.dv_capability = Some(nj_platform::devcaps::dv::DvCapability::Supported);
