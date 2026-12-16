@@ -107,11 +107,11 @@
   "jellyfin.livetv.favourites": "收藏",
   "jellyfin.livetv.hold_to_add": "长按 OK 添加到收藏",
   "jellyfin.livetv.hold_to_remove": "长按 OK 从收藏中移除",
-  "jellyfin.favourites.title": "Favourites",
-  "jellyfin.favourites.loading": "Loading favourites…",
-  "jellyfin.favourites.failed": "Jellyfin could not load your favourites.",
-  "jellyfin.favourites.empty": "No favourites yet",
-  "jellyfin.favourites.empty_detail": "Movies, shows, episodes and people you add to Favourites appear here.",
-  "jellyfin.favourites.add": "Add to Favourites",
-  "jellyfin.favourites.remove": "Remove from Favourites"
+  "jellyfin.favourites.title": "收藏",
+  "jellyfin.favourites.loading": "正在加载收藏…",
+  "jellyfin.favourites.failed": "Jellyfin 无法加载你的收藏。",
+  "jellyfin.favourites.empty": "还没有收藏",
+  "jellyfin.favourites.empty_detail": "你收藏的电影、剧集、单集和人物会显示在这里。",
+  "jellyfin.favourites.add": "收藏",
+  "jellyfin.favourites.remove": "取消收藏"
 }
