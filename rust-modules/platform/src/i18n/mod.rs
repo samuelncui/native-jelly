@@ -112,7 +112,7 @@ impl Language {
         }
     }
     /// The ICU locale ID whose default collation orders this language's names; ICU's own CLDR
-    /// data decides the order. The pseudo-locale takes the root collation.
+    /// data decides the order.
     fn icu_collation_locale(self) -> &'static str {
         match self {
             Self::ZhHans => "zh_Hans",
