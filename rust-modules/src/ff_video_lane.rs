@@ -5,7 +5,9 @@
 //! prepended at each keyframe (a Dolby Vision Profile 7 converted to 8.1 on the way), an AV1
 //! Section-5 temporal unit, or a VP9 frame as it is.
 //!
-//! The progressive demuxer (`ff::demux`) is the one caller; it owns the queue and the headroom.
+//! The progressive demuxer (`ff::demux`) and the segmented HLS demuxer (`ff::hls_demux_segment`,
+//! which refreshes the parameter sets per segment with [`VideoLane::refresh_params`]) call it; they
+//! own the queues and the headroom.
 
 use super::*;
 
@@ -114,6 +116,19 @@ impl VideoLane {
         ));
         let aubuf: Vec<u8> = Vec::with_capacity(4 * 1024 * 1024);
         Some(VideoLane { is_hevc, is_av1, is_vp9, dv_conversion, param_blob, nal_framing, av1_cfg, av1_framing, aubuf })
+    }
+
+    /// Take the parameter sets `vcp` (the same codec, from another opened context) carries in its
+    /// extradata, when it carries any: each HLS segment opens its own context, whose probe reads
+    /// the sets in band, and a rung switch changes them. An empty extradata keeps the current ones.
+    pub(super) unsafe fn refresh_params(&mut self, vcp: *mut AVCodecParameters) {
+        if self.is_av1 || self.is_vp9 {
+            return;
+        }
+        let (blob, _) = parse_extradata((*vcp).extradata, (*vcp).extradata_size.max(0) as usize, self.is_hevc);
+        if !blob.is_empty() {
+            self.param_blob = blob;
+        }
     }
 
     /// Frame one video packet: what kind of keyframe it is, and the access unit to feed.

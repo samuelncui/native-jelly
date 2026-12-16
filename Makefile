@@ -2017,8 +2017,9 @@ $(FFMPEG_HOST_STAGED): pkg/%.dylib: $(FFMPEG_HOST_INC)/libavformat/avformat.h ci
 # `#[ignore]`d in the plain suite; the first is the zlib-compressed PGS track that no configure
 # flag change may silently drop again (`ff_image_subtitle_tests.rs`); another converts real TrueHD,
 # FLAC and LPCM to AC-3 (`ff_audio_convert_tests.rs`); the last starts the engine over the host sink
-# and checks the Load is declared from the opened stream (`ff_load_facts_tests.rs`, `hostsim`).
-# macOS only, like the staging.
+# and checks the Load is declared from the opened stream (`ff_load_facts_tests.rs`, `hostsim`); and
+# segmented HLS runs AAC, AC-3 and E-AC-3 segments through the lanes and asks for a fresh Load when
+# a segment's format changes (`ff_hls_lanes_tests.rs`). macOS only, like the staging.
 check-ffmpeg: $(FFMPEG_HOST_STAGED)
 	cd rust-modules && CARGO_INCREMENTAL=0 NJ_FFMPEG_DIR=$(CURDIR)/pkg PATH="$$HOME/.cargo/bin:$$PATH" \
 	  cargo +$(RUST_NIGHTLY) test --lib ff::image_subtitle_tests -- --ignored
@@ -2028,6 +2029,8 @@ check-ffmpeg: $(FFMPEG_HOST_STAGED)
 	  cargo +$(RUST_NIGHTLY) test --lib ff::audio_convert::tests -- --ignored
 	cd rust-modules && CARGO_INCREMENTAL=0 NJ_FFMPEG_DIR=$(CURDIR)/pkg PATH="$$HOME/.cargo/bin:$$PATH" \
 	  cargo +$(RUST_NIGHTLY) test --lib ff::live_tests -- --ignored
+	cd rust-modules && CARGO_INCREMENTAL=0 NJ_FFMPEG_DIR=$(CURDIR)/pkg PATH="$$HOME/.cargo/bin:$$PATH" \
+	  cargo +$(RUST_NIGHTLY) test --lib ff::hls_lanes_tests -- --ignored
 	cd rust-modules && CARGO_INCREMENTAL=0 NJ_FFMPEG_DIR=$(CURDIR)/pkg PATH="$$HOME/.cargo/bin:$$PATH" \
 	  cargo +$(RUST_NIGHTLY) test --lib --features hostsim ff::load_facts_tests -- --ignored
 

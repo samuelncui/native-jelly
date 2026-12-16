@@ -240,7 +240,11 @@ something.
   Teardown closes the hand-off, which wakes a waiting demuxer. The Load's 20 s budget starts at
   issue (`Shared::note_native_load_issued`); the open phase keeps its own bounds (transport idle
   timeouts, `UNSIZED_PROBE`, the HLS deadlines, teardown). A demuxer that fails before its facts
-  ends through the ordinary open-failure arms, with no native object constructed. A wrong
+  ends through the ordinary open-failure arms, with no native object constructed. HLS keeps one
+  pair of lanes across segments and compares each segment's `LoadFacts` with the loaded ones: a
+  segment whose format differs (the server copies E-AC-3 on one rung and encodes AC-3 on another)
+  is fed nothing, and the worker asks for a fresh Load at the playhead
+  (`AutomaticRouteIntent::StreamFormatChanged`, a visible switch). A wrong
   declaration is **silent audio / glitches** (and a stalled video sink through audioSync). For
   ADTS/HE-AAC, use the **CORE** sample rate from the AudioSpecificConfig (SBR doubles it). See
   `[[audio-payload-codecs]]`.

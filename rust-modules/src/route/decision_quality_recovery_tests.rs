@@ -130,6 +130,32 @@ fn the_fixture_can_start_in_hls_instead_of_provoking_a_starvation() {
     reset_session(&mut ps);
 }
 
+/// **A stream-format reload reopens the committed rung and is a switch the viewer saw.** The
+/// worker committed a rung whose audio the server sends in another codec
+/// (`AutomaticRouteIntent::StreamFormatChanged`); the fixture has no server, so the committed rung's
+/// URL is reopened as it is, and the anti-flap history counts the reload.
+#[test]
+fn a_stream_format_reload_reopens_the_committed_rung_as_a_visible_switch() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    restore_quality(Quality::Auto);
+    arm_auto_fixture(&mut ps, "http://host/clip.mp4", 900_000, "http://host/__abr/ac3_eac3", true, HD)
+        .expect("the fixture starts in HLS");
+    let (_, ticket) = hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
+    let committed = "http://host/__abr/ac3_eac3/6000/master.m3u8?X-Plex-Token=fixture-only";
+    replace_active_hls_for(&ticket, "auto-fixture-6000", committed, crate::abr::Rung::from_request_kbps(6000).expect("a rung"), None)
+        .expect("the worker's commit");
+    let switches = ps.auto_switches;
+
+    assert_eq!(reload_for_stream_format(&mut ps, 12).as_deref(), Some(committed));
+    assert_eq!(url(&ps), committed, "the reload opens the committed rung");
+    assert_eq!(ps.auto_switches, switches + 1, "charged as a visible switch");
+
+    restore_quality(Quality::Original);
+    install_active_encoder("");
+    reset_session(&mut ps);
+}
+
 /// A source request that returns an HTTP error before its first body byte did not measure a
 /// slow link.  Falling back as though it measured 0 kbps throws away the exact evidence which
 /// admitted Original and opens at the emergency floor; on the incident server that left Auto
