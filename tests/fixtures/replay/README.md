@@ -338,3 +338,21 @@ The subtitle picker now records its language navigation, active media source and
 progress. Its capture fingerprint is `8056876293957506481`. All three anchors were re-recorded
 against the seed-1 mock server in the Linux simulator. The Home, Settings and Filmography
 flows contain 40, 83 and 183 frames respectively.
+
+**Live TV and the audio routes (16 December 2026):** the committed anchors had stopped loading on
+main. The Live TV commits after them changed the product shape without re-recording: `f6cbfff2`
+moved `state_fp` from `8056876293957506481` (`0x6fcfc64d5c9a55b1`), and `aef06d68`, `6154591a`,
+`75136b68` and `66955942` moved it again, to `5200941760072369630` (`0x482d74f99a9bc5de`) on
+`ffe15d5`. The audio-routes change (Settings → Advanced audio) leaves that value as it is. All
+three were observed being refused (`replay: REFUSED — invalid or incompatible recording`, all
+three, both modes, the same as the macOS Simulator CI job), then recorded afresh on the audio-routes
+code against the seed-1 mock server in the Linux simulator (`make sim-linux`, Xvfb, software GL,
+outbound network denied; Settings and Flow 12 with `WSL_DISTRO_NAME=synthetic-recording`
+`SDL_VIDEODRIVER=x11`), each passing `tools/nativejelly-rec check`, and replaced with
+`tools/nativejelly-rec rerecord` (anchor preserved). The Home, Settings and Filmography flows contain
+312, 1158 and 893 frames. That is more than before only because this renderer drew more frames in
+the same flows: the earlier Home anchor also carried Home's hubs and discovery work on almost every
+frame (37 of 40), and the same flow recorded at `29ad0cf6`, `ffe15d5` and this change on this host
+gave 406, 714 and 312 frames. Replay on the Linux simulator, outbound network denied, three
+consecutive runs: SAME in Targets and Resolve for all three, every difference counter zero, frames
+and grades equal to the recorded ledger.
