@@ -143,7 +143,7 @@ fn a_stream_format_reload_reopens_the_committed_rung_as_a_visible_switch() {
         .expect("the fixture starts in HLS");
     let (_, ticket) = hls_abr_control(&ps).expect("the HLS fixture has adaptive control");
     let committed = "http://host/__abr/ac3_eac3/6000/master.m3u8?X-Plex-Token=fixture-only";
-    replace_active_hls_for(&ticket, "auto-fixture-6000", committed, crate::abr::Rung::from_request_kbps(6000).expect("a rung"), None)
+    replace_active_hls_for(&ticket, "auto-fixture-6000", committed, crate::abr::Rung::from_request_kbps(6000).expect("a rung"), None, Default::default())
         .expect("the worker's commit");
     let switches = ps.auto_switches;
 
@@ -447,6 +447,9 @@ fn a_candidate_is_never_named_after_the_encoder_it_would_replace() {
         rung: crate::abr::Rung::P1080M6,
         direction: crate::abr::Direction::Down,
     };
+    // What the worker learnt about the rungs before it committed.
+    let families = learnt_families();
+    control.learn_active_families(&first_encoder, &families);
 
     let primed = control
         .prime(&first_encoder, proposal, 0, None)
@@ -518,6 +521,10 @@ fn a_candidate_is_never_named_after_the_encoder_it_would_replace() {
         Some((observed, 20_000)),
         "seek/reload must carry the delivered response separately from its request rung",
     );
+    assert_eq!(
+        control.initial_families, families,
+        "the codec families the worker learnt ride the route through its commit to the next worker",
+    );
 
     let after_seek = control
         .prime(&live, proposal, 890_000_000, None)
@@ -532,6 +539,15 @@ fn a_candidate_is_never_named_after_the_encoder_it_would_replace() {
     restore_quality(Quality::Original);
     reset_session(&mut ps);
     install_active_encoder("");
+}
+
+/// The codec families a worker learnt: the top rung copies E-AC-3, a lower one encodes AC-3.
+fn learnt_families() -> crate::abr::RungFamilies {
+    let family = |audio: &str| crate::abr::CodecFamily { video: "h264".into(), audio: audio.into() };
+    let mut families = crate::abr::RungFamilies::default();
+    families[crate::abr::Rung::P1080M12.index()] = Some(family("eac3"));
+    families[crate::abr::Rung::P720.index()] = Some(family("ac3"));
+    families
 }
 
 /// The canned conversion answer the seek and rebuild tests negotiate against.
@@ -627,6 +643,8 @@ fn a_claimed_stream_format_reload_renegotiates_on_a_real_server() {
     let lb = JfLoopback::start(jf_hls_info(), user_config(None, true, None, "Default"));
     restore_quality(Quality::Auto);
     install_jf_hls(&mut ps, &lb, "playback-format", "playback-format-abr-old");
+    let (control, ticket) = hls_abr_control(&ps).expect("the conversion has adaptive control");
+    control.learn_active_families(&ticket, &learnt_families());
     assert_eq!(
         publish_automatic_route_intent(AutomaticRouteIntent::StreamFormatChanged {
             ticket: worker_ticket(),
@@ -641,6 +659,12 @@ fn a_claimed_stream_format_reload_renegotiates_on_a_real_server() {
     assert_ne!(transcode_session(&ps), "playback-format-abr-old");
     assert_eq!(url(&ps), new_url);
     finish_route_action(&mut ps, &action, RouteApplyResult::Prepared);
+    let (control, _) = hls_abr_control(&ps).expect("the reloaded conversion has adaptive control");
+    assert_eq!(
+        control.initial_families,
+        learnt_families(),
+        "the reload's fresh worker starts with the families already learnt",
+    );
 
     lb.finish();
     restore_quality(Quality::Original);

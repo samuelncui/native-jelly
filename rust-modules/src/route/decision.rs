@@ -731,6 +731,10 @@ struct ActiveHlsRoute {
     rung: crate::abr::Rung,
     /// Actual master declaration + decoded raster, never inferred from `rung`.
     observed: Option<(crate::abr::ObservedHlsVariant, u32)>,
+    /// The codec family each rung's response was learnt to carry (`abr::Controller::families`).
+    /// Carried across ABR commits, seeks and stream-format reloads of the same item and tracks, so
+    /// a fresh worker does not learn them again; a track or quality change starts without.
+    families: crate::abr::RungFamilies,
 }
 
 pub(super) struct ActiveEncoderState {
@@ -2444,6 +2448,7 @@ fn install_active_hls(value: &str, url: &str, rung: crate::abr::Rung) {
         url: url.to_owned(),
         rung,
         observed: None,
+        families: Default::default(),
     });
 }
 
@@ -2493,6 +2498,7 @@ fn replace_active_hls_for(
     url: &str,
     rung: crate::abr::Rung,
     observed: Option<(crate::abr::ObservedHlsVariant, u32)>,
+    families: crate::abr::RungFamilies,
 ) -> Option<WorkerTicket> {
     let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
     if !ticket_is_current(&control, expected) {
@@ -2506,6 +2512,7 @@ fn replace_active_hls_for(
             url: url.to_owned(),
             rung,
             observed,
+            families,
         });
     }
     Some(worker_ticket_of(&control))
@@ -2569,10 +2576,13 @@ fn replace_active_hls_with<T>(
         let active = &mut control.active;
         advance_route(active);
         active.id = replacement.to_owned();
+        // An ABR commit moves within one playback: what was learnt about the rungs still holds.
+        let families = active.hls.as_ref().map(|hls| hls.families.clone()).unwrap_or_default();
         active.hls = Some(ActiveHlsRoute {
             url: url.to_owned(),
             rung,
             observed,
+            families,
         });
     }
     let ticket = worker_ticket_of(&control);
@@ -2593,6 +2603,17 @@ fn observe_active_hls(
             if hls.observed.map(|(observed, _)| observed) != Some(variant) {
                 hls.observed = Some((variant, evidence_kbps));
             }
+        }
+    }
+}
+
+/// Publish the codec families the demux worker has learnt, for the route to carry to the next
+/// worker. A concurrent replacement wins, as for [`observe_active_hls`].
+fn learn_active_hls_families(expected: &WorkerTicket, families: &crate::abr::RungFamilies) {
+    let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    if ticket_is_current(&control, expected) {
+        if let Some(hls) = control.active.hls.as_mut() {
+            hls.families.clone_from(families);
         }
     }
 }
@@ -2685,6 +2706,9 @@ pub(crate) struct HlsAbrControl {
     /// Response facts carried with the active physical route across seek/reload. They seed the
     /// worker's response state but never alter the request actuator above.
     pub(crate) initial_observed: Option<(crate::abr::ObservedHlsVariant, u32)>,
+    /// The rungs' codec families learnt by earlier workers of this route, carried like
+    /// `initial_observed` (`abr::Controller::with_families`).
+    pub(crate) initial_families: crate::abr::RungFamilies,
     fixture_base: String,
     /// Raw Part key in production; a complete URL only for the no-PMS fixture.  Runtime source
     /// measurements bind this Part to the exact active HLS resource instead of minting an AdHoc
@@ -2784,6 +2808,11 @@ impl HlsAbrControl {
         evidence_kbps: u32,
     ) {
         observe_active_hls(expected, variant, evidence_kbps);
+    }
+
+    /// Hand the worker's learnt codec families to the route ([`learn_active_hls_families`]).
+    pub(crate) fn learn_active_families(&self, expected: &WorkerTicket, families: &crate::abr::RungFamilies) {
+        learn_active_hls_families(expected, families);
     }
 
     /// Whether every superseded/rejected physical encoder on this PMS has crossed the server's
@@ -3211,6 +3240,7 @@ pub(crate) fn hls_abr_control(ps: &PlaybackSession) -> Option<(HlsAbrControl, Wo
                 .or_else(|| cur_ceiling(ps).and_then(crate::abr::Rung::from_ceiling))
                 .unwrap_or(crate::abr::Rung::P480),
             initial_observed: live.as_ref().and_then(|(_, hls)| hls.observed),
+            initial_families: live.as_ref().map(|(_, hls)| hls.families.clone()).unwrap_or_default(),
             fixture_base: ps.auto_fixture_base.clone(),
             original_probe_part: original.map(|c| c.probe_part.clone()).unwrap_or_default(),
             // **Whole-file rate if PMS gave one, else the video rate — but NEVER zero while a
@@ -3603,7 +3633,7 @@ fn install_auto_hls(
             fixture_base.trim_end_matches('/'),
             rung.kbps(),
         );
-        if replace_active_hls_for(expected, &encoder, &url, rung, None).is_none() {
+        if replace_active_hls_for(expected, &encoder, &url, rung, None, Default::default()).is_none() {
             restore(ps);
             return None;
         }
@@ -5536,7 +5566,8 @@ pub(crate) fn claimed_transcode_seek(ps: &mut PlaybackSession, offset_secs: i64)
         // This is a NEW PMS response. Carrying the old decoded raster would turn the previous
         // session's observation into a claim about bytes nobody has opened yet; the new demux
         // publishes its own master declaration and decoded raster after the reload.
-        replace_active_hls_for(&expected, &replacement, &url, hls.rung, None).is_some()
+        // The rungs' codec families are the same item's and tracks', so they are carried.
+        replace_active_hls_for(&expected, &replacement, &url, hls.rung, None, hls.families.clone()).is_some()
     } else {
         replace_active_encoder_for(&expected, &replacement).is_some()
     };
@@ -7765,7 +7796,7 @@ fn try_retranscode(
     let url = negotiated.url;
     let replacement_ticket = match (delivery, ceiling.and_then(crate::abr::Rung::from_ceiling)) {
         (crate::catalog::TranscodeDelivery::FixedHls { .. }, Some(rung)) => {
-            replace_active_hls_for(&inputs.expected, &qsess, &url, rung, None)
+            replace_active_hls_for(&inputs.expected, &qsess, &url, rung, None, Default::default())
         }
         _ => replace_active_encoder_for(&inputs.expected, &qsess),
     };

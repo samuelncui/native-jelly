@@ -5792,6 +5792,9 @@ struct HlsCursor {
     start_hint_ns: i64,
     /// This variant's frame rate.
     fps: VariantFps,
+    /// The master's `CODECS` for this variant (RFC 6381), empty without one: a candidate's codec
+    /// family is judged from it before its first segment (`abr::Controller::admit_master`).
+    codecs: Vec<String>,
 }
 
 fn hls_cursor_open(
@@ -5830,6 +5833,7 @@ fn hls_cursor_open(
         start_applied: false,
         start_hint_ns,
         fps: VariantFps { playlist: master.variant.frame_rate, taken: None },
+        codecs: master.variant.codecs,
     })
 }
 
@@ -7353,7 +7357,9 @@ fn hls_demux(
         // matching slow/fast/unc/n. Nothing is repaired here; that is increment I8.
         let pin = crate::abr::abr_pin();
         let mut controller =
-            crate::abr::Controller::starting_at(initial, prior, catalog).pinned_to(pin);
+            crate::abr::Controller::starting_at(initial, prior, catalog)
+                .pinned_to(pin)
+                .with_families(control.initial_families.clone());
         if let Some((variant, evidence_kbps)) = control.initial_observed {
             controller.observe_active_variant(variant, evidence_kbps);
         }
@@ -8229,6 +8235,34 @@ fn hls_demux(
             tx.finish("aborted");
             return Err(HlsExit::Aborted);
         }
+        // Codec family first, at the master when its CODECS name the family (hls.js reads a
+        // level's codecs from the manifest): a candidate of another family that is no emergency
+        // is discarded before its first segment is requested, which is what starts the server's
+        // encode. Without CODECS (a SHOULD in RFC 8216) the first segment's facts decide below.
+        if let Some(open) = lanes.as_ref() {
+            let playing = open.loaded.codec_family();
+            let admitted = controller.admit_master(proposal, playing.clone(), &candidate.codecs);
+            control.learn_active_families(active_encoder, controller.families());
+            if admitted == Some(false) {
+                control.abandon(&primed.encoder_session);
+                reject_hls_abr_after_transaction(
+                    controller,
+                    proposal,
+                    crate::abr::RejectCause::CodecFamily,
+                    &mut tx,
+                    now_ms(),
+                );
+                tx.finish("codec_family");
+                crate::player::log(&format!(
+                    "abr: {:?} candidate {}kbps declares {}, the playback {}; no emergency, staying on current rung",
+                    proposal.direction,
+                    proposal.rung.kbps(),
+                    candidate.codecs.join(","),
+                    playing,
+                ));
+                continue;
+            }
+        }
         if exploration_expired(&mut exploration_reserve) {
             control.abandon(&primed.encoder_session);
             reject_hls_abr_after_transaction(
@@ -8468,9 +8502,12 @@ fn hls_demux(
         // Codec family first, as hls.js: a candidate in another codec family than the playing one
         // is committed only by an emergency downshift, and the playback then reloads onto it
         // (`format_changed` below). Any other is discarded with no reload, and the controller,
-        // having learnt the rung's family, does not propose it again.
+        // having learnt the rung's family, does not propose it again. The demuxed facts decide
+        // where the master named no family, and stand over what its CODECS said.
         let playing = lanes.as_ref().map(|open| open.loaded.codec_family()).unwrap_or_default();
-        if !controller.admit_family(proposal, playing.clone(), candidate_output.family.clone()) {
+        let admitted = controller.admit_family(proposal, playing.clone(), candidate_output.family.clone());
+        control.learn_active_families(active_encoder, controller.families());
+        if !admitted {
             control.abandon(&primed.encoder_session);
             reject_hls_abr_after_transaction(
                 controller,

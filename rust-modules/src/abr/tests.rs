@@ -7793,3 +7793,110 @@ fn after_crossing_codec_families_the_old_family_is_not_proposed_again() {
     assert_eq!(controller.current(), floor.rung);
     assert_eq!(controller.last_reason(), Some(DecisionReason::Hls(HlsReason::AtBestRung)));
 }
+
+fn codecs(list: &[&str]) -> Vec<String> {
+    list.iter().map(|codec| (*codec).to_owned()).collect()
+}
+
+/// **A master's CODECS names a family only when every entry is known.** RFC 6381 strings map to
+/// the FFmpeg names the demuxer reports (`LoadFacts`), so a family read from the manifest and one
+/// demuxed from a segment compare equal; without CODECS (a SHOULD in RFC 8216), with an entry not
+/// mapped or with two of a kind there is no family and the first segment decides.
+#[test]
+fn a_masters_codecs_name_a_family_only_when_every_entry_is_known() {
+    let named = |list: &[&str]| CodecFamily::from_codecs(&codecs(list));
+    let pair = |video: &str, audio: &str| Some(CodecFamily { video: video.into(), audio: audio.into() });
+    for (list, expected) in [
+        (&["avc1.640028", "mp4a.40.2"][..], pair("h264", "aac")),
+        (&["avc3.64001f", "mp4a.40.5"], pair("h264", "aac")),
+        (&["avc1.640028", "mp4a.40.34"], pair("h264", "mp3")),
+        (&["avc1.640028", "mp4a.6B"], pair("h264", "mp3")),
+        (&["hvc1.2.4.L153.B0", "ac-3"], pair("hevc", "ac3")),
+        (&["hev1.1.6.L120.90", "ec-3"], pair("hevc", "eac3")),
+        (&["av01.0.08M.10", "Opus"], pair("av1", "opus")),
+        (&["vp09.00.40.08", "opus"], pair("vp9", "opus")),
+        (&["avc1.640028", "dtsc"], pair("h264", "dts")),
+        (&["avc1.640028", "dtsh"], pair("h264", "dts")),
+        (&["avc1.640028", "dtsl"], pair("h264", "dts")),
+        (&["avc1.640028", "dtse"], pair("h264", "dts")),
+        (&["avc1.640028", "fLaC"], pair("h264", "flac")),
+        (&["avc1.640028", "alac"], pair("h264", "alac")),
+        (&["avc1.640028", "mlpa"], pair("h264", "truehd")),
+        (&["avc1.640028"], pair("h264", "")),
+        // Absent: judged from the demuxed segment.
+        (&[], None),
+        // Not mapped: Dolby Vision's sample entries, MPEG-2 audio, a bare `mp4a.40`, junk.
+        (&["dvh1.08.06", "ec-3"], None),
+        (&["avc1.640028", "mp4a.69"], None),
+        (&["avc1.640028", "mp4a.40"], None),
+        (&["avc1.640028", "xyz1"], None),
+        // Two of a kind: which track the demuxer selects is not known.
+        (&["avc1.640028", "ac-3", "ec-3"], None),
+        (&["avc1.640028", "hvc1.1.6.L93.B0", "ac-3"], None),
+        // No video: no family of a playback here.
+        (&["ec-3"], None),
+    ] {
+        assert_eq!(named(list), expected, "{list:?}");
+    }
+    assert_eq!(named(&["avc1.640028", "mp4a.40.2"]), Some(family("aac")), "the demuxer's names");
+}
+
+/// **A master whose CODECS name another family discards the candidate before its first segment.**
+/// The judgement is the controller's at the master stage (`ff::hls_demux` asks it before the
+/// candidate's first segment is requested, which is what starts the server's encode): an upshift
+/// whose master declares E-AC-3 under an AC-3 playback is refused, the rung is learnt and not
+/// proposed again; a master declaring the playing family goes on to its segment.
+#[test]
+fn a_master_naming_another_codec_family_discards_the_candidate_before_its_segment() {
+    let mut controller = bootstrap_controller();
+    let first = prime_up(&mut controller);
+    assert_eq!(
+        controller.admit_master(first, family("ac3"), &codecs(&["avc1.640028", "ec-3"])),
+        Some(false),
+        "an upshift whose master declares another family is no emergency",
+    );
+    assert!(controller.reject(first, RejectCause::CodecFamily, controller.clock_ms()));
+    let second = prime_up(&mut controller);
+    assert_ne!(second.rung, first.rung, "the rung its master named another family is not proposed again");
+    assert_eq!(
+        controller.admit_master(second, family("ac3"), &codecs(&["avc1.64001f", "ac-3"])),
+        Some(true),
+        "a master declaring the playing family goes on to its first segment",
+    );
+}
+
+/// **Without CODECS the demuxed first segment decides**, as before: the master stage gives no
+/// answer and learns nothing, and the segment's facts then discard the other family.
+#[test]
+fn a_master_without_codecs_leaves_the_family_to_the_demuxed_segment() {
+    let mut controller = bootstrap_controller();
+    let first = prime_up(&mut controller);
+    assert_eq!(controller.admit_master(first, family("ac3"), &[]), None, "no CODECS: no judgement");
+    assert_eq!(
+        controller.admit_master(first, family("ac3"), &codecs(&["dvh1.08.06", "ec-3"])),
+        None,
+        "CODECS not mapped: no judgement",
+    );
+    assert_eq!(controller.families()[first.rung.index()], None, "nothing learnt from the master");
+    assert!(!controller.admit_family(first, family("ac3"), family("eac3")), "the segment's facts decide");
+    assert_eq!(controller.families()[first.rung.index()], Some(family("eac3")));
+}
+
+/// **Learnt families survive into a fresh controller.** A seek or reload builds a new controller
+/// (`ff::hls_demux`); seeded with the families the route carried
+/// (`route::HlsAbrControl::initial_families`), it does not propose a rung already known to be in
+/// another family, where an unseeded one would learn it again by discarding a candidate.
+#[test]
+fn learnt_codec_families_carried_into_a_fresh_controller_keep_other_family_rungs_out() {
+    let mut learnt = bootstrap_controller();
+    let first = prime_up(&mut learnt);
+    assert_eq!(learnt.admit_master(first, family("ac3"), &codecs(&["avc1.640028", "ec-3"])), Some(false));
+    assert!(learnt.reject(first, RejectCause::CodecFamily, learnt.clock_ms()));
+
+    let mut unseeded = bootstrap_controller();
+    assert_eq!(prime_up(&mut unseeded).rung, first.rung, "a fresh controller knows nothing");
+    let mut seeded = bootstrap_controller().with_families(learnt.families().clone());
+    let proposal = prime_up(&mut seeded);
+    assert_ne!(proposal.rung, first.rung, "the carried family keeps the rung out");
+    assert!(proposal.rung > seeded.current());
+}

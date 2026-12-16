@@ -249,9 +249,14 @@ something.
   another family is discarded with no reload (`RejectCause::CodecFamily`) and the controller does
   not propose that rung again; only an emergency downshift (a fetch abandoned at the reserve
   boundary, or `ReservePolicy::TerminalFloor`) crosses, reloads, and the new family is the playing
-  one from then on — no automatic return. The families are learnt per worker: after a seek or
-  that reload a fresh controller learns them again, one discarded candidate per other-family rung
-  it proposes. The frame rate is the
+  one from then on — no automatic return. A candidate is judged at its master when the variant's
+  `CODECS` name the family (`CodecFamily::from_codecs`, the one RFC 6381 mapping, bound for the
+  `devcaps` format table), before its first segment is requested — on Jellyfin that request, not
+  the playlists, starts the encode; without `CODECS` (a SHOULD in RFC 8216) its first segment's
+  demuxed facts decide. The learnt families ride the route (`ActiveHlsRoute.families`) through ABR
+  commits, seeks and stream-format reloads into the next worker (`HlsAbrControl::initial_families`);
+  a track or quality change starts without them. The families never come from the PlaybackInfo
+  URL's codec parameters. The frame rate is the
   bitstream's VUI timing (`codecpar.framerate`), else the variant's `FRAME-RATE` (optional and a
   maximum in RFC 8216, so only a gap filler), else the average; HLS takes it once per variant, at
   its first segment, because a probe over a one-frame tail segment measures twice the rate. A wrong
