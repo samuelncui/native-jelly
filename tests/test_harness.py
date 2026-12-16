@@ -5884,6 +5884,53 @@ impl PersonOwnerGateFixture {
         r = subprocess.run([os.path.join(self.ROOT, "ci", "check-statics.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_check_codecs_is_green(self):
+        """`ci/check-codecs.sh` — no non-test code outside `devcaps.rs` branches on a codec name, and
+        the allowlist (ci/allow/codecs.txt) holds no stale entry."""
+        r = subprocess.run([os.path.join(self.ROOT, "ci", "check-codecs.sh")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def _check_codecs_on(self, files):
+        """Run the codec gate over a temporary source tree holding `files` (name -> text)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in files.items():
+                path = os.path.join(tmp, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            return subprocess.run([os.path.join(self.ROOT, "ci", "check-codecs.sh"), tmp], capture_output=True, text=True)
+
+    def test_check_codecs_catches_each_branch_on_a_codec_name(self):
+        for line in (
+            'fn f(c: &str) -> bool { c == "opus" }',
+            'fn f(c: &str) -> bool { c != "eac3" }',
+            'fn f(c: &str) -> u8 { match c { "dts" => 1, _ => 0 } }',
+            'fn f(c: &str) -> bool { matches!(c, "aac" | "ac3") }',
+            'fn f(c: &str) -> bool { c.starts_with("pcm") }',
+            'fn f(c: &str) -> bool { c.contains("dts") }',
+            'fn f(p: &str) -> bool { p.contains("atmos") }',
+            'fn f(a: &str) -> bool { a == "PCM" }',
+            'fn f(a: &str) -> bool { a != "AC3 PLUS" }',
+            'fn f(a: &str) -> bool { a == "DTS" }',
+            'fn f(a: &str) -> bool { a == "OPUS" }',
+            'fn f(c: &str) -> bool { c == "pcm_s24le" }',
+        ):
+            r = self._check_codecs_on({"src/a.rs": line + "\n"})
+            self.assertNotEqual(r.returncode, 0, line + r.stdout)
+            self.assertIn("a.rs:1", r.stdout, line)
+
+    def test_check_codecs_skips_test_code_and_prose(self):
+        r = self._check_codecs_on({
+            "src/a_tests.rs": 'fn t(c: &str) -> bool { c == "opus" }\n',
+            "src/tests/b.rs": 'fn t(c: &str) -> bool { c == "opus" }\n',
+            "src/c.rs": 'fn log() { println!("ff: dts packet == opus"); } // c == "opus"\n'
+                        '#[cfg(test)]\nfn single_item() {}\n#[cfg(test)]\nmod tests {\n    fn t(c: &str) -> bool { c == "opus" }\n}\n',
+        })
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # a `#[cfg(test)]` on one item does not end the file
+        r = self._check_codecs_on({"src/d.rs": '#[cfg(test)]\nfn single_item() {}\nfn f(c: &str) -> bool { c == "flac" }\n'})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+
     def test_every_allowlist_declares_its_own_count(self):
         allow = os.path.join(self.ROOT, "ci", "allow")
         seen = 0
@@ -5939,6 +5986,8 @@ impl PersonOwnerGateFixture {
         # widgets.rs's existing test helper moved to widgets_test_support.rs (6); then
         # jf/blurhash.rs's BlurHash DCT decode, real float maths for the ambient colours (7).
         "libm.txt": 7,
+        # The codec gate (ci/check-codecs.sh): the telemetry codec class's wire spelling.
+        "codecs.txt": 1,
         "mutators.txt": 0,
         "nav.txt": 0,
         "sibling-migration.txt": 0,

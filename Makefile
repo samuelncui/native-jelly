@@ -1573,6 +1573,10 @@ check-python: check-localization
 	@# the named render caches in ci/allow/statics.txt and the legacy modules still awaiting their
 	@# phase in ci/allow/statics-migration.txt — a counted list that only shrinks.
 	ci/check-statics.sh
+	@# The codec gate: audio codecs are described by the one format table (devcaps::AUDIO_FORMATS),
+	@# so non-test code outside devcaps.rs never branches on a codec name. One counted allowlist,
+	@# ci/allow/codecs.txt (a wire spelling, not a playback decision); no migration list.
+	ci/check-codecs.sh
 	@# The module-cycle ratchet: the top-level module cycle may shrink, never grow. The checker runs on the
 	@# real tree against ci/module-cycle-baseline.json (~1.5 s); its self-test uses a synthetic crate.
 	python3 ci/test_module_cycle.py
