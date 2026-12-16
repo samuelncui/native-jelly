@@ -227,7 +227,11 @@ impl Txn {
             Value::SubtitleFont(font) => PreferenceCmd::SubtitleFont { font, reply },
             Value::PlayerTitle(logo) => PreferenceCmd::PlayerTitle { logo, reply },
             Value::NextEpisode(mode) => PreferenceCmd::NextEpisode { mode, reply },
-            Value::InstantDpadSeeking(value) => PreferenceCmd::InstantDpadSeeking { value, reply },
+            Value::InstantDpadSeeking(value) => {
+                #[cfg(feature = "devtriggers")]
+                nj_base::eventlog::log(if value == InstantDpadSeeking::On { "settings: instant dpad seeking on" } else { "settings: instant dpad seeking off" });
+                PreferenceCmd::InstantDpadSeeking { value, reply }
+            }
             Value::BackHidesControls(value) => PreferenceCmd::BackHidesControls { value, reply },
             Value::DtsPassthrough(value) => PreferenceCmd::DtsPassthrough { value, reply },
             Value::TruehdPassthrough(value) => PreferenceCmd::TruehdPassthrough { value, reply },

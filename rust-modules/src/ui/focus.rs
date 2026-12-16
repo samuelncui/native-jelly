@@ -804,6 +804,13 @@ pub(crate) mod tree {
     }
 }
 
+/// Is a placed element at least partly on screen: inside `view` and inside its own clip?
+pub fn shown(p: &Placed, view: Rect) -> bool {
+    let r = p.rect;
+    let within = |o: &Rect| r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h;
+    within(&view) && within(&p.clip)
+}
+
 /// **May a held direction take its next step on a grid now?** AndroidX Leanback's rule
 /// (`GridLayoutManager`'s pending moves): focus moves only onto a cell already laid out, and the
 /// moves waiting for the scroll to catch up are held back. Here: the step goes when the cell it
@@ -818,11 +825,7 @@ pub(crate) mod tree {
 /// answers it as usual.
 pub fn grid_step_ready(drawn: Option<Placed>, target: Option<Placed>, to: Option<Option<Placed>>, view: Rect) -> bool {
     let Some(to) = to else { return true };
-    let shows = |p: &Placed| {
-        let r = p.rect;
-        let within = |o: &Rect| r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h;
-        within(&view) && within(&p.clip)
-    };
+    let shows = |p: &Placed| shown(p, view);
     let settled = match (drawn, target) {
         (Some(d), Some(t)) => (d.rect.x - t.rect.x).abs() <= 1.0 && (d.rect.y - t.rect.y).abs() <= 1.0,
         _ => false,

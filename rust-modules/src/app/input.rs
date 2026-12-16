@@ -853,6 +853,9 @@ struct Held {
     at: u32,
     /// The last repeat the remote sent for it, once it has sent one.
     beat: Option<u32>,
+    /// The steps handed out so far, for the dev build's hold log.
+    #[cfg(feature = "devtriggers")]
+    taken: u32,
 }
 
 impl KeyHold {
@@ -863,7 +866,9 @@ impl KeyHold {
     pub(crate) fn press(&mut self, sym: u32, wcode: u32, now: u32) {
         let holdable = matches!(crate::ui::consts::classify(sym, wcode),
             Key::Up | Key::Down | Key::Left { .. } | Key::Right { .. });
-        self.held = holdable.then_some(Held { sym, wcode, held_ms: 0, at: now, beat: None });
+        self.end("press");
+        self.held = holdable.then_some(Held { sym, wcode, held_ms: 0, at: now, beat: None,
+            #[cfg(feature = "devtriggers")] taken: 0 });
         self.pacer.press();
         self.grid = crate::ui::hold::GridPending::IDLE;
     }
@@ -883,7 +888,7 @@ impl KeyHold {
     /// `sym` came up.
     pub(crate) fn release(&mut self, sym: u32) {
         if self.held.is_some_and(|h| h.sym == sym) {
-            self.clear();
+            self.end("up");
         }
     }
 
@@ -906,6 +911,17 @@ impl KeyHold {
 
     /// The app left the foreground (or the key came up): no step is owed any more.
     pub(crate) fn clear(&mut self) {
+        self.end("clear");
+    }
+
+    /// End the hold. A dev build armed for focus logging (`nativejelly-focus`) logs how it ended,
+    /// once per hold.
+    fn end(&mut self, _reason: &str) {
+        #[cfg(feature = "devtriggers")]
+        if let Some(held) = self.held.filter(|_| crate::focusprobe::armed()) {
+            nj_base::eventlog::log(&format!("hold: end held={} taken={} reason={_reason}",
+                held.held_ms, held.taken));
+        }
         self.held = None;
         self.grid = crate::ui::hold::GridPending::IDLE;
     }
@@ -924,7 +940,7 @@ impl KeyHold {
         let past_first = held.held_ms > FIRST_REPEAT_MS + MAX_REPEAT_GAP_MS;
         let past_beat = held.beat.is_none_or(|beat| now.wrapping_sub(beat) > MAX_REPEAT_GAP_MS);
         if past_first && past_beat {
-            self.clear();
+            self.end("deadline");
             return None;
         }
         let (sym, wcode, held_ms) = (held.sym, held.wcode, held.held_ms);
@@ -936,6 +952,10 @@ impl KeyHold {
                 u32::from(self.grid.take(ready))
             }
         };
+        #[cfg(feature = "devtriggers")]
+        if let Some(held) = self.held.as_mut() {
+            held.taken += steps;
+        }
         (steps > 0).then(|| (super::bridge::key_input(sym, wcode, 0x101, held_ms,
             nj_machine::machine::Tick { ms: now, dt_us: 0 }, nj_machine::machine::Source::Hold), steps))
     }

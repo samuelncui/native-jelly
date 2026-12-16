@@ -512,6 +512,25 @@ where
         super::focus::grid_step_ready(drawn, target, to, view)
     }
 
+    /// Is the owner's focused element drawn on screen? For the dev build's hold log only
+    /// (`app::run::hold_tick`); `None` with no focused element.
+    #[cfg(feature = "devtriggers")]
+    pub fn focus_shown(&self, rig: &mut dyn Rig<H>, view: Rect) -> Option<bool> {
+        let entry = self.owner_entry()?;
+        let page = Self::owner_view(&self.nav, entry)?;
+        let owner = InputOwner::Entry(entry);
+        let parts = CxParts {
+            tick: Tick::default(),
+            press: PressRead::default(),
+            focus: self.input.engine.read(owner),
+            owner,
+        };
+        let Split { views, measure, .. } = rig.split();
+        let cx = parts.cx::<H>(views, measure);
+        let cur = self.input.engine.current(owner)?;
+        page.place(&cur.elem, &cx, At::Drawn).map(|p| super::focus::shown(&p, view))
+    }
+
     /// Does the owner's page resolve through the engine and the map (§7.6 `FocusSource`)?
     fn engine_page(&self) -> bool {
         if self.focus_override == Some(FocusSource::Legacy) {

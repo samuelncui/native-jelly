@@ -1452,6 +1452,8 @@ impl RootPage {
                 if let Ok(ticket) = crate::catalog::session::queue_update_ticket(move |current|
                     (current.hold_acceleration() != on).then(|| current.with_hold_acceleration(on))) {
                     self.pending_hold = Some((on, ticket));
+                    #[cfg(feature = "devtriggers")]
+                    nj_base::eventlog::log(if on { "settings: hold acceleration on" } else { "settings: hold acceleration off" });
                 }
                 self.rebuild(directory);
             }
