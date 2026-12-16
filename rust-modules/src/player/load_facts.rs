@@ -19,7 +19,9 @@ use std::sync::{Condvar, Mutex};
 pub(crate) struct LoadFacts {
     /// The video codec as FFmpeg names it (`h264`, `hevc`, `av1`, `vp9`).
     pub(crate) vcodec: String,
-    /// The video stream's average frame rate, 0 when the container does not say.
+    /// The video frame rate: the bitstream's VUI timing, else an HLS variant's `FRAME-RATE`, else
+    /// the container's or the probe's average (`ff::stream_facts`); 0 when none says. HLS takes it
+    /// once per variant, at its first segment.
     pub(crate) fps: f64,
     /// The container's Dolby Vision configuration record, `Dovi::NONE` without one.
     pub(crate) dovi: crate::metadata::Dovi,

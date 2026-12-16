@@ -113,6 +113,8 @@ fn rung(dir: &Path, prefix: &str, size: &str, seconds: u32, video: &[&str], audi
 
 const H264: &[&str] = &["-c:v", "libx264", "-preset", "ultrafast"];
 const HEVC: &[&str] = &["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "keyint=25:min-keyint=25:no-open-gop=1:scenecut=0:repeat-headers=1:log-level=error"];
+/// HEVC whose VPS and SPS carry no timing information, so the bitstream states no frame rate.
+const HEVC_NO_TIMING: &[&str] = &["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "keyint=25:min-keyint=25:no-open-gop=1:scenecut=0:repeat-headers=1:log-level=error:vui-timing-info=0"];
 
 fn audio_args(codec: &str) -> Vec<&str> {
     match codec {
@@ -164,6 +166,8 @@ struct Segments {
     aq: Box<AuQueue>,
     hs: Box<HttpStream>,
     sequence: u64,
+    /// The variant's frame rate; the tests set its playlist `FRAME-RATE`.
+    fps: VariantFps,
 }
 
 impl Segments {
@@ -182,6 +186,7 @@ impl Segments {
             aq: crate::aq::aq_new(1 << 20),
             hs: nj_net::stream::http_stream_boxed(),
             sequence: 0,
+            fps: VariantFps::default(),
         }
     }
 
@@ -206,6 +211,7 @@ impl Segments {
                 &mut net,
                 audio_hint,
                 &mut self.lanes,
+                &mut self.fps,
                 SegmentAcquisition::for_cursor(None),
             )
         };
@@ -320,6 +326,83 @@ fn an_hevc_rung_switch_carries_the_new_parameter_sets() {
         b_sps.last().expect("B's in-band SPS").to_vec(),
         "the parameter sets prepended to B's first keyframe are B's own"
     );
+}
+
+/// Demuxes `count` segments `<prefix>N.ts` of `dir` as one variant whose master playlist declares
+/// `playlist_fps` (0: no FRAME-RATE), asserts that none of them changes the Load's format, and
+/// returns the frame rate the Load was declared with.
+fn variant_fps(dir: &Path, prefix: &str, count: usize, playlist_fps: f64) -> f64 {
+    arm_demuxer();
+    decide("aac", 2);
+    let mut segments = Segments::over(dir);
+    segments.fps.playlist = playlist_fps;
+    for n in 0..count {
+        let output = segments.demux(&format!("{prefix}{n}.ts"), "aac");
+        assert!(!output.format_changed, "{prefix}{n}.ts: one variant keeps its frame rate");
+    }
+    segments.lanes.as_ref().expect("the lanes").loaded.fps
+}
+
+/// 101 frames at 25 fps: two 2 s segments and a tail segment holding frame 100 alone — the shape
+/// of a film's last segment, from which the probe measures a rate that is not the stream's.
+const TAIL: &[&str] = &["-t", "4.04"];
+
+/// **With FRAME-RATE: the playlist fills in only where the bitstream states no rate.** RFC 8216
+/// makes FRAME-RATE optional and a maximum, so it is the gap filler after the SPS's VUI timing
+/// (`codecpar.framerate`) and before a probe's measurement. The HEVC rung carries no VUI timing and
+/// its playlist declares 30.000 — set apart from the measured 25 so the source is visible — and the
+/// Load declares 30 on every segment, the one-frame tail included. The H.264 rung's SPS says 25, and
+/// a playlist declaring 50.000 does not override it.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn the_playlists_frame_rate_fills_in_where_the_bitstream_states_none() {
+    if !tools("hls-fps-playlist") {
+        return;
+    }
+    let _serial = nj_base::testlock::serial();
+    let scratch = Scratch::new("hls-fps-playlist");
+    rung(&scratch.0, "hevc", "320x240", 5, &[HEVC_NO_TIMING, TAIL].concat(), &audio_args("aac"));
+    rung(&scratch.0, "avc", "320x240", 6, H264, &audio_args("aac"));
+    assert_eq!(packets(&scratch.0.join("hevc2.ts"), "v"), 1, "the tail segment holds one frame");
+    assert_eq!(variant_fps(&scratch.0, "hevc", 3, 30.0), 30.0, "no VUI timing: the playlist's rate");
+    assert_eq!(variant_fps(&scratch.0, "avc", 3, 50.0), 25.0, "the SPS's rate comes first");
+}
+
+/// **Without FRAME-RATE: the bitstream's rate, else the first segment's measurement.** The H.264
+/// rung's SPS carries VUI timing (25); the HEVC rung's carries none, so its first segment's probe
+/// measures 25.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn without_a_playlist_frame_rate_the_bitstream_or_the_first_segment_says() {
+    if !tools("hls-fps-none") {
+        return;
+    }
+    let _serial = nj_base::testlock::serial();
+    let scratch = Scratch::new("hls-fps-none");
+    rung(&scratch.0, "avc", "320x240", 6, H264, &audio_args("aac"));
+    rung(&scratch.0, "hevc", "320x240", 6, HEVC_NO_TIMING, &audio_args("aac"));
+    assert_eq!(variant_fps(&scratch.0, "avc", 3, 0.0), 25.0, "the SPS's rate");
+    assert_eq!(variant_fps(&scratch.0, "hevc", 3, 0.0), 25.0, "the first segment's measurement");
+}
+
+/// **Without FRAME-RATE, a one-frame tail segment is no format change.** The probe measures twice
+/// the rate from a single frame (with no `r_frame_rate`). The frame rate belongs to the variant,
+/// taken at its first segment, so the tail keeps the rate the Load declared — whether that came
+/// from the SPS (H.264) or from the first segment's measurement (HEVC without VUI timing).
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_one_frame_tail_segment_keeps_the_variants_frame_rate() {
+    if !tools("hls-fps-tail") {
+        return;
+    }
+    let _serial = nj_base::testlock::serial();
+    let scratch = Scratch::new("hls-fps-tail");
+    rung(&scratch.0, "avc", "320x240", 5, &[H264, TAIL].concat(), &audio_args("aac"));
+    rung(&scratch.0, "hevc", "320x240", 5, &[HEVC_NO_TIMING, TAIL].concat(), &audio_args("aac"));
+    for prefix in ["avc", "hevc"] {
+        assert_eq!(packets(&scratch.0.join(format!("{prefix}2.ts")), "v"), 1, "{prefix}: the tail holds one frame");
+        assert_eq!(variant_fps(&scratch.0, prefix, 3, 0.0), 25.0, "{prefix}: the variant's rate");
+    }
 }
 
 /// Puts the route and player state back however the test leaves.

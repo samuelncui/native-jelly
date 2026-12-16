@@ -112,10 +112,11 @@ const OFF_STREAM_TIME_BASE: usize = 32;
 const OFF_STREAM_METADATA: usize = 72;
 #[cfg(target_pointer_width = "64")]
 const OFF_STREAM_METADATA: usize = 80;
-/// `AVStream.avg_frame_rate` — the video frame rate the Load declares (`player::load_facts`): the
-/// container's own (Matroska's `DefaultDuration`, MP4's sample table) or what
-/// `avformat_find_stream_info` measured. `codecpar.framerate` is no substitute: without a decoder it
-/// is set only from an SPS that carries VUI timing.
+/// `AVStream.avg_frame_rate` — the video frame rate the Load declares (`player::load_facts`) when
+/// the bitstream states none: the container's own (Matroska's `DefaultDuration`, MP4's sample
+/// table) or what `avformat_find_stream_info` measured. `codecpar.framerate` comes first, but
+/// without a decoder it is set only from an SPS/VPS that carries VUI timing
+/// (`stream_facts::load_fps`).
 #[cfg(target_pointer_width = "32")]
 const OFF_STREAM_AVG_FRAME_RATE: usize = 76;
 #[cfg(target_pointer_width = "64")]
@@ -5270,6 +5271,18 @@ impl HlsLanes {
     }
 }
 
+/// The frame rate of one HLS variant (`player::load_facts`), taken once, at its first segment
+/// (`stream_facts::load_fps`): every segment opens its own context, and a probe over a one- or
+/// two-frame tail measures a rate that is not the stream's, so a later segment reuses it. A
+/// variant switch is a new cursor with its own.
+#[derive(Clone, Copy, Debug, Default)]
+struct VariantFps {
+    /// The master playlist's `FRAME-RATE` for the variant, 0 without one.
+    playlist: f64,
+    /// The rate the variant's first segment gave, `None` before it.
+    taken: Option<f64>,
+}
+
 /// One segment's packets in read order, freed with it.
 struct SegmentPackets(Vec<*mut AVPacket>);
 
@@ -5291,8 +5304,8 @@ fn hls_body_complete(declared_size: i64, delivered: i64) -> bool {
 
 /// Fetch and demux one segment into the access units it feeds, through `lanes` (opened here at the
 /// first segment, which waits for the Load — [`HlsLanes::open`]). `audio_hint` picks the audio
-/// track when the segment has several. A segment whose stream differs from the loaded one comes
-/// back `format_changed`, with no access unit.
+/// track when the segment has several; `fps` is the segment's variant's frame rate. A segment whose
+/// stream differs from the loaded one comes back `format_changed`, with no access unit.
 unsafe fn hls_demux_segment(
     segment: &crate::hls::Segment,
     auth: &crate::hls::InheritedAuth,
@@ -5301,6 +5314,7 @@ unsafe fn hls_demux_segment(
     net: &mut HlsNet,
     audio_hint: &str,
     lanes: &mut Option<HlsLanes>,
+    fps: &mut VariantFps,
     acquisition: SegmentAcquisition,
 ) -> Result<HlsSegmentOutput, HlsExit> {
     // The ONE runtime for this fetch: the open and the `NotReady` wait below consult it as their
@@ -5574,7 +5588,8 @@ unsafe fn hls_demux_segment(
         let pkt = packets.0[stamp.au];
         std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize).to_vec()
     });
-    let facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref());
+    let mut facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref(), fps.playlist);
+    facts.load.fps = *fps.taken.get_or_insert(facts.load.fps);
     let format_changed = match lanes.as_ref() {
         Some(open) => facts.load != open.loaded,
         None => {
@@ -5790,6 +5805,8 @@ struct HlsCursor {
     /// (Jellyfin lists the whole film from zero): the display base for the first cursor, the
     /// handoff boundary for a candidate.
     start_hint_ns: i64,
+    /// This variant's frame rate.
+    fps: VariantFps,
 }
 
 fn hls_cursor_open(
@@ -5827,6 +5844,7 @@ fn hls_cursor_open(
         target_duration_secs: 1,
         start_applied: false,
         start_hint_ns,
+        fps: VariantFps { playlist: master.variant.frame_rate, taken: None },
     })
 }
 
@@ -7228,12 +7246,15 @@ unsafe fn hls_prefetch_same_encoder(
         Err(_) => return Ok(None),
     };
     let auth = cursor.auth.clone();
-    hls_prefetch_same_encoder_with(cursor, n1, timeline, n_clock, controller, |segment, clock, acquisition| {
+    let mut fps = cursor.fps;
+    let prefetched = hls_prefetch_same_encoder_with(cursor, n1, timeline, n_clock, controller, |segment, clock, acquisition| {
         // SAFETY: this closure is only ever invoked (synchronously, within this call) by
         // `hls_prefetch_same_encoder_with` above, under the same `unsafe` obligations the caller
         // of this whole function already carries (a live `aq`/`net` for the duration of the call).
-        unsafe { hls_demux_segment(segment, &auth, clock, aq, net, audio_hint, lanes, acquisition) }
-    })
+        unsafe { hls_demux_segment(segment, &auth, clock, aq, net, audio_hint, lanes, &mut fps, acquisition) }
+    });
+    cursor.fps = fps;
+    prefetched
 }
 
 fn hls_demux(
@@ -7441,6 +7462,7 @@ fn hls_demux(
                     &mut net,
                     audio_hint,
                     &mut lanes,
+                    &mut cursor.fps,
                     acquisition,
                 )
             } {
@@ -8408,6 +8430,7 @@ fn hls_demux(
                 &mut net,
                 audio_hint,
                 &mut lanes,
+                &mut candidate.fps,
                 // `SegmentAcquisition::Candidate` never carries a prefix `StallGuard`. PMS may
                 // pause a sized response while its JIT encoder catches up, so a prefix-rate
                 // extrapolation is not proof that the unseen remainder will miss
@@ -8584,6 +8607,7 @@ fn hls_demux(
                     &mut net,
                     audio_hint,
                     &mut lanes,
+                    &mut candidate.fps,
                     SegmentAcquisition::candidate(repeatable_deadline),
                 )
             } {
@@ -9816,7 +9840,7 @@ pub(crate) fn demux(
                 } else {
                     None
                 };
-                let facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref());
+                let facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref(), 0.0);
                 crate::player::log(&facts.log_line());
                 let Some(decision) = SHARED.load_handoff.exchange(facts) else {
                     crate::player::log("ff: the Load was not issued for this stream; ending the demux");

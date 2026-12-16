@@ -176,6 +176,10 @@ SAME32(offsetof(AVCodecParameters, color_trc), 92, "AVCodecParameters.color_trc 
 SAME64(offsetof(AVCodecParameters, color_trc), 108, "AVCodecParameters.color_trc moved [host]");
 SAME32(offsetof(AVCodecParameters, color_space), 96, "AVCodecParameters.color_space moved");
 SAME64(offsetof(AVCodecParameters, color_space), 112, "AVCodecParameters.color_space moved [host]");
+/* The frame rate the bitstream's VUI timing states, which the Load declares first
+   (ff_stream_facts.rs's load_fps). */
+SAME32(offsetof(AVCodecParameters, framerate), 72, "AVCodecParameters.framerate moved");
+SAME64(offsetof(AVCodecParameters, framerate), 88, "AVCodecParameters.framerate moved [host]");
 SAME32(offsetof(AVCodecParameters, sample_rate), 136, "AVCodecParameters.sample_rate moved");
 SAME64(offsetof(AVCodecParameters, sample_rate), 152, "AVCodecParameters.sample_rate moved [host]");
 /* FFmpeg 7 deleted the deprecated `channels` int; nb_channels inside ch_layout replaced it, and

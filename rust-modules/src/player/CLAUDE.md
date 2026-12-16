@@ -254,7 +254,10 @@ something.
   pair of lanes across segments and compares each segment's `LoadFacts` with the loaded ones: a
   segment whose format differs (the server copies E-AC-3 on one rung and encodes AC-3 on another)
   is fed nothing, and the worker asks for a fresh Load at the playhead
-  (`AutomaticRouteIntent::StreamFormatChanged`, a visible switch). A wrong
+  (`AutomaticRouteIntent::StreamFormatChanged`, a visible switch). The frame rate is the
+  bitstream's VUI timing (`codecpar.framerate`), else the variant's `FRAME-RATE` (optional and a
+  maximum in RFC 8216, so only a gap filler), else the average; HLS takes it once per variant, at
+  its first segment, because a probe over a one-frame tail segment measures twice the rate. A wrong
   declaration is **silent audio / glitches** (and a stalled video sink through audioSync). For
   ADTS/HE-AAC, use the **CORE** sample rate from the AudioSpecificConfig (SBR doubles it). See
   `[[audio-payload-codecs]]`.
