@@ -1979,6 +1979,10 @@ FFMPEG_HOST_PREFIX = vendor/ffmpeg-prefix-host
 FFMPEG_HOST_INC    = $(FFMPEG_HOST_PREFIX)/include
 FFMPEG_HOST_NAMES  = libavutil-plx.61 libavcodec-plx.63 libavformat-plx.63 libswscale-plx.10
 FFMPEG_HOST_STAGED = $(addprefix pkg/,$(addsuffix .dylib,$(FFMPEG_HOST_NAMES)))
+FFMPEG_LINUX_HOST_STAGED = pkg/linux-host/libavutil-plx.so.61 pkg/linux-host/libavcodec-plx.so.63 \
+                           pkg/linux-host/libavformat-plx.so.63 pkg/linux-host/libswscale-plx.so.10
+# The host FFmpeg the FFmpeg-backed tests load, on the host they run on (`check-ffmpeg`).
+FFMPEG_CHECK_STAGED = $(if $(filter Darwin,$(shell uname -s)),$(FFMPEG_HOST_STAGED),$(FFMPEG_LINUX_HOST_STAGED))
 LIBASS_HOST_NAME = $(if $(filter Darwin,$(shell uname -s)),libass-plx.0.dylib,libass-plx-host.so.0)
 LIBASS_HOST_STAGED = pkg/$(LIBASS_HOST_NAME)
 
@@ -2006,8 +2010,10 @@ $(FFMPEG_HOST_STAGED): pkg/%.dylib: $(FFMPEG_HOST_INC)/libavformat/avformat.h ci
 # which decoders) is invisible to it. These tests load the host build of that same list and are
 # `#[ignore]`d in the plain suite; the first is the zlib-compressed PGS track that no configure
 # flag change may silently drop again (`ff_image_subtitle_tests.rs`); the last converts real TrueHD,
-# FLAC and LPCM to AC-3 (`ff_audio_convert_tests.rs`). macOS only, like the staging.
-check-ffmpeg: $(FFMPEG_HOST_STAGED)
+# FLAC and LPCM to AC-3 (`ff_audio_convert_tests.rs`). macOS loads the .dylib staging, Linux the
+# `pkg/linux-host/` one (`NJ_FFMPEG_DIR` names `pkg`; the loader's candidates include both). Under
+# `CI` the tests need the `ffmpeg` command line tool to write their fixtures.
+check-ffmpeg: $(FFMPEG_CHECK_STAGED)
 	cd rust-modules && CARGO_INCREMENTAL=0 NJ_FFMPEG_DIR=$(CURDIR)/pkg PATH="$$HOME/.cargo/bin:$$PATH" \
 	  cargo +$(RUST_NIGHTLY) test --lib ff::image_subtitle_tests -- --ignored
 	cd rust-modules && CARGO_INCREMENTAL=0 NJ_FFMPEG_DIR=$(CURDIR)/pkg PATH="$$HOME/.cargo/bin:$$PATH" \
@@ -2043,10 +2049,14 @@ sim-macos: $(FFMPEG_HOST_STAGED) $(LIBASS_HOST_STAGED) pkg/.ffabi-host-ok
 	  cargo build --manifest-path rust-modules/Cargo.toml --target-dir $(SIM_TDIR)$(if $(LAB),-lab,) --features hostsim$(if $(LAB), --features lab-diagnostics,) --bin nativejelly-sim
 
 # Full product replay is a renderer-backed host gate. Keep the fast unit suite usable without
-# a window system; Simulator CI runs this same driver against the simulator it just built.
+# a window system. Simulator CI's Linux job builds the simulator (`make sim-linux`) and runs this
+# same driver on that release build under a virtual display. This target replays the Linux release
+# build on Linux, and the macOS debug build on a Mac, under sandbox-exec's deny-network profile
+# (`tests/replay_fixtures.py`).
 .PHONY: check-replay
-check-replay: sim-macos
-	python3 tests/replay_fixtures.py --sim "$$SIM_MACOS_BIN_ENV"
+REPLAY_SIM_BIN = $(if $(filter Darwin,$(shell uname -s)),$$SIM_MACOS_BIN_ENV,$$SIM_LINUX_TDIR_ENV/release/nativejelly-sim)
+check-replay: $(if $(filter Darwin,$(shell uname -s)),sim-macos,sim-linux)
+	python3 tests/replay_fixtures.py --sim "$(REPLAY_SIM_BIN)"
 
 # **`make screenshots` — the documentation screenshots, regenerated.** Boots the simulator once per
 # scene in `tests/screenshots/scenes.json` against the mock server's DEMO LIBRARY (openly licensed
@@ -2088,9 +2098,6 @@ screenshots: screenshots-sim demo-library
 # Optimized Linux UI simulator. It runs natively on Linux; Windows/WSLg uses the same binary
 # through `tools/sim.ps1`. The host FFmpeg (demux only, the television's component list) is staged
 # into pkg/linux-host/ — its own directory, because the ARM libraries in pkg/ carry the same names.
-FFMPEG_LINUX_HOST_STAGED = pkg/linux-host/libavutil-plx.so.61 pkg/linux-host/libavcodec-plx.so.63 \
-                           pkg/linux-host/libavformat-plx.so.63 pkg/linux-host/libswscale-plx.so.10
-
 $(FFMPEG_LINUX_HOST_STAGED) &: $(FFMPEG_HOST_INC)/libavformat/avformat.h ci/stage-host-ffmpeg-linux.sh
 	./ci/stage-host-ffmpeg-linux.sh
 

@@ -5,9 +5,13 @@ A directory here is one RECORDING (restructure spec §5.3): `manifest.json` (the
 `nativejelly-rec`. They are regression assertions pinned to the build lineage that recorded them
 (§5.5): `tools/nativejelly-rec diff` compares two, `tools/nativejelly-rec check` verifies one against
 `ALPHABET.json`, and `tests/test_harness.py` checks their schema and closed vocabulary on every
-`make check`. **`make check-replay` builds the macOS simulator and executes every committed
-recording in both Targets and Resolve modes.** The same driver (`tests/replay_fixtures.py`) gates
-the macOS Simulator CI job, with outbound networking denied, and retains each run's logs.
+`make check`. **`make check-replay` builds the simulator for the host (the macOS debug build on a
+Mac, the Linux release build elsewhere) and executes every committed recording in both Targets and
+Resolve modes.** The same driver (`tests/replay_fixtures.py`) gates the Linux job of Simulator CI,
+under Xvfb, and retains each run's logs. On macOS it also denies outbound networking with
+sandbox-exec; on Linux it does not, and relies on controlled replay refusing IO itself (below: the
+recorded Client bound, resource execution and data transport denied, every unlisted domain failing
+before IO; the server address is `127.0.0.1:9`).
 It requires a successful process exit, exactly one clean summary, every difference counter zero,
 and frame/grade counts matching the complete committed ledger. Missing manifests or segments,
 refused fixtures, timeouts, and incomplete replay all fail; no fixture is quarantined or skipped.
@@ -338,3 +342,22 @@ The subtitle picker now records its language navigation, active media source and
 progress. Its capture fingerprint is `8056876293957506481`. All three anchors were re-recorded
 against the seed-1 mock server in the Linux simulator. The Home, Settings and Filmography
 flows contain 40, 83 and 183 frames respectively.
+
+**Live TV, and the replay gate moves to Linux (16 December 2026):** the committed anchors had
+stopped loading on main. The Live TV commits after them changed the product shape without
+re-recording: `f6cbfff2` moved `state_fp` from `8056876293957506481` (`0x6fcfc64d5c9a55b1`), and
+`aef06d68`, `6154591a`, `75136b68` and `66955942` moved it again, to `5200941760072369630`
+(`0x482d74f99a9bc5de`). All three were observed being refused (`replay: REFUSED — invalid or
+incompatible recording`, all three, both modes, as in the macOS Simulator CI job), then recorded
+afresh on `ffe15d5` against the seed-1 mock server in the Linux simulator (`make sim-linux`, Xvfb,
+software GL, outbound network denied; Settings and Flow 12 with `WSL_DISTRO_NAME=synthetic-recording`
+`SDL_VIDEODRIVER=x11`), each passing `tools/nativejelly-rec check`, and replaced with
+`tools/nativejelly-rec rerecord` (anchor preserved). The Home, Settings and Filmography flows contain
+904, 1347 and 908 frames: more than before only because this renderer drew more frames in the same
+flows (the earlier Home anchor also carried Home's hubs and discovery work on 37 of its 40 frames).
+Replay on the Linux simulator, three consecutive runs in a container with outbound network denied
+(`--network none`): SAME in Targets and Resolve for all three,
+every difference counter zero, frames and grades equal to the recorded ledger. From this change the
+replay gate runs in the Linux job of Simulator CI. The audio-routes pull request (#86) re-recorded
+these anchors on its own code; whichever of the two merges second re-records them on the merged
+code.
