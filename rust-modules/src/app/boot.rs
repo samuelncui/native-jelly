@@ -1329,12 +1329,11 @@ pub(crate) unsafe fn construct(
 
     // All that is left of `HeldKey` on the loop's side (phase 10) — see `App::down_sym`.
     let down_sym = 0u32;
-    // Item 13: rate-limits a hardware auto-repeat forwarded into the Settings family, which is
-    // owned by the dispatcher since phase 5b — so the gate is applied at the loop's hand-over,
-    // to the DIRECTIONS only. See `run`'s auto-repeat arm for why the OK edges go through
-    // ungated, and `on_auto_repeat`'s doc for the one thing left on the legacy side (the
-    // deferred press's liveness beat, and nothing else since phase 12).
-    let modal_repeat = RepeatGate::IDLE;
+    // Item 13: paces a hardware auto-repeat forwarded to the dispatcher by hold time
+    // (`KeyHold`, `ui::hold`), at the loop's hand-over. See `run`'s auto-repeat arm for why the
+    // OK edges go through unpaced, and `on_auto_repeat`'s doc for the one thing left on the
+    // legacy side (the deferred press's liveness beat, and nothing else since phase 12).
+    let hold = KeyHold::IDLE;
     let marker_tried = false; // dev: the /tmp/nativejelly-marker jump has been resolved
     let player = crate::player::machine::Player::new();
     // The token stops being an argument here and becomes a field. `PlayerAdapter::new` CONSUMES
@@ -1503,7 +1502,7 @@ pub(crate) unsafe fn construct(
         #[cfg(feature = "devtools")]
         buffer_flip_count,
         down_sym,
-        modal_repeat,
+        hold,
         diagnostics: crate::app::diagnostics::Diagnostics::default(),
         player,
         adapters,

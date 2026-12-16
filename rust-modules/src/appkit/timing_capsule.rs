@@ -4,12 +4,11 @@
 //! mock is `/tmp/dsplayer/player.ref.html`'s capsule variant (`grep capsule/shake/capsuleText`).
 //!
 //! This module is pure over plain values — no `PlaybackSession`, no player statics — so every rule
-//! below is host-tested without a fixture: the step size, the fast step after a held run, the zero
-//! detent, the limit shake and the read-out text. [`screens::player::overlay`]'s `PlayerOverlayScreen`
-//! is the only caller: it owns the key's cadence gate (its existing `RepeatGate` at
-//! `PANEL_REPEAT_MS`, the same one every other panel here paces a held direction with) and asks
-//! [`TimingCapsule::key`] only for an ADMITTED press — a `Down` or an already-gated `Repeat`, never
-//! a raw hardware repeat this module would have to re-gate itself.
+//! below is host-tested without a fixture: the step size, the zero detent, the limit shake and the
+//! read-out text. [`screens::player::overlay`]'s `PlayerOverlayScreen` is the only caller. A held
+//! key's pace is not this module's: every `Repeat` it receives is one step the loop's hold pacing
+//! has already earned (`ui::hold`, the same acceleration every held direction in the app takes),
+//! so one repeat is one [`STEP_MS`] increment.
 use crate::ui::consts::Key;
 use crate::ui::icons::{self, Icon};
 use crate::ui::label::{HAlign, Label};
@@ -17,15 +16,9 @@ use nj_machine::machine::Edge;
 use crate::ui::{theme, Painter, Rect, Spring};
 use std::ffi::CString;
 
-/// The capsule's step for an ordinary tap or the first few repeats of a held press
+/// The capsule's one step, for a tap and for each step of a hold
 /// ([`crate::player::SUBTITLE_OFFSET_STEP_MS`]).
 const STEP_MS: i64 = crate::player::SUBTITLE_OFFSET_STEP_MS;
-/// The faster step a held press earns after [`FAST_AFTER_REPEATS`] admitted repeats
-/// ([`crate::player::SUBTITLE_OFFSET_FAST_STEP_MS`]).
-const FAST_STEP_MS: i64 = crate::player::SUBTITLE_OFFSET_FAST_STEP_MS;
-/// How many ADMITTED repeats (not raw hardware ticks — the overlay's own `RepeatGate` already
-/// thinned those) a held press takes before [`FAST_STEP_MS`] replaces [`STEP_MS`].
-const FAST_AFTER_REPEATS: u32 = 8;
 /// How long a value that lands on (or is swept across) zero rests there before a further HELD step
 /// is allowed to move it again — "the file's own timing is findable blind" (mock's `stepTiming`).
 /// A fresh, non-repeat press always passes regardless.
@@ -107,8 +100,6 @@ pub(crate) struct TimingCapsule {
     offset_ms: i64,
     lo: i64,
     hi: i64,
-    /// Admitted repeats since the last fresh `Down` — [`FAST_AFTER_REPEATS`]'s counter.
-    repeats: u32,
     /// Set when a held step has just landed the value on zero; cleared once `now` passes it or a
     /// fresh `Down` arrives. `None` means no detent is active.
     detent_until: Option<u32>,
@@ -125,7 +116,6 @@ impl TimingCapsule {
             offset_ms: 0,
             lo,
             hi,
-            repeats: 0,
             detent_until: None,
             shake: Spring::at(0.0),
             caption: CString::default(),
@@ -146,18 +136,16 @@ impl TimingCapsule {
         self.offset_ms
     }
 
-    /// One admitted key. `edge` is `Down` for a fresh press or an already-gated `Repeat` — the
-    /// caller's own `RepeatGate` has already thinned the hardware's raw repeats to
-    /// `PANEL_REPEAT_MS`, so every `Repeat` this sees counts toward [`FAST_AFTER_REPEATS`].
+    /// One key. `edge` is `Down` for a fresh press or `Repeat` for one step of a hold, already
+    /// paced by the loop.
     pub(crate) fn key(&mut self, k: Key, edge: Edge, now: u32) -> Option<CapsuleOut> {
         match k {
             Key::Left { .. } | Key::Right { .. } if edge != Edge::Up => {
                 let dir: i64 = if matches!(k, Key::Left { .. }) { -1 } else { 1 };
                 let repeat = edge == Edge::Repeat;
                 if !repeat {
-                    // a fresh press starts a new gesture: no fast-step count, and no detent
-                    // carried over from the last hold to swallow this one's repeats
-                    self.repeats = 0;
+                    // a fresh press starts a new gesture: no detent carried over from the last
+                    // hold to swallow this one's repeats
                     self.detent_until = None;
                 }
                 self.step(dir, repeat, now)
@@ -165,7 +153,6 @@ impl TimingCapsule {
             // The vertical DOWN key resets to 0 outright — no hint, no detent, no shake; it always
             // passes even inside a running detent, the same as a fresh horizontal `Down` does.
             Key::Down if edge == Edge::Down => {
-                self.repeats = 0;
                 self.detent_until = None;
                 self.set_offset(0);
                 Some(CapsuleOut::Step(0))
@@ -176,8 +163,8 @@ impl TimingCapsule {
     }
 
     /// The shared step math for LEFT/RIGHT — the mock's `stepTiming`, ported. `repeat` distinguishes
-    /// a fresh tap (always passes, ignores any running detent) from an admitted hold (counts toward
-    /// the fast step, and is the only kind the zero detent swallows).
+    /// a fresh tap (always passes, ignores any running detent) from a step of a hold (the only
+    /// kind the zero detent swallows).
     fn step(&mut self, dir: i64, repeat: bool, now: u32) -> Option<CapsuleOut> {
         if repeat {
             if let Some(until) = self.detent_until {
@@ -186,10 +173,8 @@ impl TimingCapsule {
                 }
                 self.detent_until = None;
             }
-            self.repeats += 1;
         }
-        let step_ms = if self.repeats >= FAST_AFTER_REPEATS { FAST_STEP_MS } else { STEP_MS };
-        let mut next = self.offset_ms + dir * step_ms;
+        let mut next = self.offset_ms + dir * STEP_MS;
         // A HELD sweep that reaches or crosses zero stops on it: the file's own timing is
         // findable blind.
         if repeat && self.offset_ms != 0 && (next == 0 || next.signum() != self.offset_ms.signum()) {
@@ -287,19 +272,16 @@ mod tests {
         assert_eq!(c.offset_ms(), 100);
     }
 
+    /// Every step of a hold is one increment, however long the hold: the acceleration is in how
+    /// often the loop delivers a step (`ui::hold`), never in the step's size.
     #[test]
-    fn after_8_repeats_the_step_is_500() {
+    fn every_step_of_a_hold_is_one_increment() {
         let mut c = sidecar_cap();
         c.key(Key::Right { alt: false }, Edge::Down, 0);
-        let mut now = 0u32;
-        for _ in 0..7 {
-            now += 110;
-            c.key(Key::Right { alt: false }, Edge::Repeat, now);
+        for i in 1..=20u32 {
+            assert_eq!(c.key(Key::Right { alt: false }, Edge::Repeat, i * 20),
+                Some(CapsuleOut::Step(100 + i64::from(i) * 100)), "step {i}");
         }
-        assert_eq!(c.offset_ms(), 100 + 7 * 100); // still the slow step through repeat #7
-        now += 110;
-        let out = c.key(Key::Right { alt: false }, Edge::Repeat, now);
-        assert_eq!(out, Some(CapsuleOut::Step(100 + 7 * 100 + 500))); // repeat #8: fast step
     }
 
     #[test]

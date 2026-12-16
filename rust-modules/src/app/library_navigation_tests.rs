@@ -140,6 +140,7 @@ fn library_strip_profile_navigation_and_armed_pill_use_the_actual_engine_identit
                 wcode: 0,
                 edge,
                 at_edge: false,
+                held_ms: 0,
             },
         }]
     };

@@ -1839,12 +1839,10 @@ pub(crate) const SUBTITLE_OFFSET_LATEST_MS: i64 = 60_000;
 /// as servable as a delay.
 pub(crate) const SUBTITLE_OFFSET_EARLIEST_SIDECAR_MS: i64 = -60_000;
 /// The Timing capsule's step (plan `subtitle-menu-capsule` §4), read by `appkit::timing_capsule` on
-/// every LEFT/RIGHT `Down`; the Subtitles menu's own Timing row no longer steps anything itself,
+/// every LEFT/RIGHT press and every step of a hold (a held key walks faster by stepping more often,
+/// `ui::hold`, never by a bigger step); the Subtitles menu's own Timing row no longer steps anything itself,
 /// it only opens the capsule (`appkit::track_menu::TrackOk::OpenTiming`).
 pub(crate) const SUBTITLE_OFFSET_STEP_MS: i64 = 100;
-/// The capsule's step once a held direction has admitted 8 repeats (`appkit::timing_capsule::key`) —
-/// a faster walk across the wide sidecar range without losing the 100 ms precision near 0.
-pub(crate) const SUBTITLE_OFFSET_FAST_STEP_MS: i64 = 500;
 
 /// **The offset range for the selected subtitle, in milliseconds (`(earliest, latest)`)** — the
 /// ONE rule the Timing rows (their clamp and their limit dimming, `appkit::track_menu`) and the

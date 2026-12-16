@@ -3265,8 +3265,9 @@ pub(crate) fn every_surface_word() -> Vec<&'static str> {
 }
 
 /// A key for the dispatcher: the raw SDL fields classified once (`ui::consts::classify`), the
-/// fork's packed state read as an edge.
-pub(crate) fn key_input(sym: u32, wcode: u32, state: u32, now: Tick, source: Source) -> InputEvent<u32> {
+/// fork's packed state read as an edge. `held_ms` is the hold time a repeat carries (the loop's
+/// `KeyHold`); a press or a release carries none, whatever the caller passes.
+pub(crate) fn key_input(sym: u32, wcode: u32, state: u32, held_ms: u32, now: Tick, source: Source) -> InputEvent<u32> {
     use crate::ui::consts::{classify, Key as K};
     let key = match classify(sym, wcode) {
         K::Up => Key::Up,
@@ -3293,6 +3294,7 @@ pub(crate) fn key_input(sym: u32, wcode: u32, state: u32, now: Tick, source: Sou
             wcode,
             edge,
             at_edge: false,
+            held_ms: if edge == Edge::Repeat { held_ms } else { 0 },
         },
     }
 }
@@ -3335,12 +3337,12 @@ pub(crate) fn wheel_input(dy: i32, now: Tick) -> Vec<InputEvent<u32>> {
         InputEvent {
             at: now,
             source: Source::Sdl,
-            kind: InputKind::Key { key, sym, wcode, edge: Edge::Down, at_edge: false },
+            kind: InputKind::Key { key, sym, wcode, edge: Edge::Down, at_edge: false, held_ms: 0 },
         },
         InputEvent {
             at: now,
             source: Source::Sdl,
-            kind: InputKind::Key { key, sym, wcode, edge: Edge::Up, at_edge: false },
+            kind: InputKind::Key { key, sym, wcode, edge: Edge::Up, at_edge: false, held_ms: 0 },
         },
     ]
 }
@@ -3362,6 +3364,7 @@ pub(crate) fn release_input(now: Tick) -> InputEvent<u32> {
             wcode: 0,
             edge: Edge::Up,
             at_edge: false,
+            held_ms: 0,
         },
     }
 }
@@ -3373,7 +3376,7 @@ pub(crate) fn script_key(key: Key, now: Tick) -> Vec<InputEvent<u32>> {
         .map(|edge| InputEvent {
             at: now,
             source: Source::Script,
-            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false },
+            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false, held_ms: 0 },
         })
         .collect()
 }
@@ -3571,7 +3574,7 @@ mod transport_key_identity_tests {
             (0, consts::WCODE_REWIND, K::Left { alt: true }),
             (consts::SDLK_RIGHT, 0, K::Right { alt: false }),
         ] {
-            let event = key_input(sym, wcode, 1, Tick::default(), Source::Sdl);
+            let event = key_input(sym, wcode, 1, 0, Tick::default(), Source::Sdl);
             let InputKind::Key { key, sym, wcode, .. } = event.kind else { panic!("key event") };
             assert_eq!(consts::classify_input(key, sym, wcode), expected);
         }

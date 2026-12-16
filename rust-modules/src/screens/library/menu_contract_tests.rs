@@ -202,6 +202,7 @@ fn sources_menu_left_is_an_engine_edge_not_an_editor_transition() {
                         wcode: 0,
                         edge: Edge::Down,
                         at_edge: false,
+                        held_ms: 0,
                     },
                 }),
                 cx,

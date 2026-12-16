@@ -253,8 +253,8 @@ pub(crate) struct App {
     ///
     /// **It is all that is left of `App::held_key`** (phase 10). The other five fields of `HeldKey`
     /// were the CLIENT-SIDE hold-to-move timer for every discrete focus list; the last list it
-    /// still drove was the item context menu, and that is a `ModalStack` surface now which paces
-    /// its own `Edge::Repeat` (`screens::registry::PANEL_REPEAT_MS`). This one is a fact about
+    /// still drove was the item context menu, and that is a `ModalStack` surface now whose
+    /// `Edge::Repeat` the loop paces by hold time ([`KeyHold`]). This one is a fact about
     /// the physical key rather than about that timer, so it outlives it — as a bare `u32`, since a
     /// struct with one field is a name for a name. (`HeldKey` itself is gone with the timer:
     /// `PlayerScreen::held` had had no producer since phase 9 and wrote two constant zeros into
@@ -264,7 +264,8 @@ pub(crate) struct App {
     /// `PlayerScreen`'s own fields now (§9), so the loop borrows them out of the mounted instance
     /// and there is no second copy to keep in step.
     down_sym: u32,
-    modal_repeat: RepeatGate,
+    /// When `down_sym` went down, and how many list steps its hold has taken ([`KeyHold`]).
+    hold: KeyHold,
     /// **The diagnostics read-out's own state** (phase 10, spec §0 done-criterion 1): what was
     /// nine `static mut`s in `ui/stats.rs`. Not a `ModalStack` surface, and `diagnostics.rs`'s
     /// `Diagnostics` doc says why — the panel takes no keys and draws at two different z-positions.

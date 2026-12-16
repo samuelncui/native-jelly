@@ -50,7 +50,7 @@ fn input(page: &mut RootBackPage, kind: InputKind<u32>) -> (Handled, Vec<Stamped
 }
 
 fn press(page: &mut RootBackPage, key: Key) -> (Handled, Vec<Stamped<InnerHost>>) {
-    input(page, InputKind::Key { key, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false })
+    input(page, InputKind::Key { key, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 })
 }
 
 fn typed(page: &mut RootBackPage, text: &str) {

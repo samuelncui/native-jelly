@@ -148,8 +148,8 @@ fn opening_settings_never_writes_the_session_file() {
 /// trademarks and contact." — the Legal notices row's detail, which is already on screen today
 /// and known to fit. It is a DIRECTIONAL check, not a simulation of the table's own arithmetic:
 /// the Legal notices row is a `.chevron` row, so its budget is the more GENEROUS of the two kinds
-/// this table draws, and a `.toggle` row (Automatically Sign In, Play trailers automatically)
-/// passing this bound is evidence its line got shorter, not proof it clears the tighter toggle
+/// this table draws, and a `.toggle` row (Automatically Sign In, Play trailers automatically,
+/// Hold acceleration) passing this bound is evidence its line got shorter, not proof it clears the tighter toggle
 /// budget specifically. The device capture is still what finally settles a real elide.
 #[test]
 fn every_root_detail_line_fits_a_known_good_width() {
@@ -178,10 +178,11 @@ fn every_root_detail_line_fits_a_known_good_width() {
         }
     }
     assert_eq!(
-        checked, 11,
-        "expected a detail line on exactly Back on Home, Favorite libraries, Video & playback, Audio & \
-         subtitles, Language, Automatically Sign In, Play trailers automatically, Cinema Mode, Privacy & \
-         data, Legal notices, and About Native Jelly — got {checked}; \
+        checked, 12,
+        "expected a detail line on exactly Back on Home, Hold acceleration, Favorite libraries, \
+         Video & playback, Audio & subtitles, Language, Automatically Sign In, Play trailers \
+         automatically, Cinema Mode, Privacy & data, Legal notices, and About Native Jelly — got \
+         {checked}; \
          did the signed-in multi-user fixture stop building one of these rows?"
     );
 }

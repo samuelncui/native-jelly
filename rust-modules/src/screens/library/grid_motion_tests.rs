@@ -195,3 +195,56 @@ fn a_section_switch_restores_its_bookmark_against_the_settled_document() {
         assert!(page.layout.max_scroll() >= saved, "the fixture's settled document can hold the bookmark");
     }
 }
+
+/// **A held direction down the All grid never runs ahead of its scroll.** The real Library layout
+/// and scroll spring, a 120-title grid held DOWN at 80 steps a second, the steps taken the way the
+/// loop takes them (`ui::hold::GridPending`, one only when `ui::focus::grid_step_ready` allows it,
+/// judged from the engine's own probe of the move). A single press already moves focus onto a row
+/// below the screen and lets the scroll glide it up, so the hold is held to the same bound: every
+/// frame, the focused tile or the tile one row above it is on screen. Written before the fix and
+/// observed failing: the at-rest test compared two placements of the live scroll, so the hold ran
+/// row after row below the screen.
+#[test]
+fn a_held_grid_never_runs_ahead_of_its_scroll() {
+    use crate::ui::hold::{GridPending, Pacer};
+    let _guard = nj_base::testlock::serial();
+    let fixture = Fixture::new();
+    let mut page = fixture.screen();
+    page.initial = false;
+    let mut engine = FocusEngine::new();
+    let start = page.key(page.pair.detail.elem_at(0).unwrap());
+    engine.set(OWNER, start, Some(page.pair.groups_config().detail), By::Restore);
+    deliver(&mut page, &mut engine, &fixture, ScreenEvent::FocusMoved { from: None, to: start, by: By::Restore });
+    settle(&mut page, &mut engine, &fixture, 0);
+    let screen_rect = crate::ui::Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
+    let on_screen = |r: crate::ui::Rect| r.y < screen_rect.h && r.y + r.h > 0.0;
+    let (mut pacer, mut grid) = (Pacer::IDLE, GridPending::IDLE);
+    pacer.press();
+    let mut links = Vec::new();
+    <LibraryScreen as Screen<HostFixture>>::links(&page, &mut links);
+    let mut reached = 0;
+    for f in 0..300u32 {
+        let now = 4_000 + 16 * f;
+        let focus = engine.current(OWNER);
+        let cx = fixture.cx(focus);
+        let drawn = focus.and_then(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::Drawn));
+        let target = focus.and_then(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::SpringTarget));
+        let to = engine.probe_dir(OWNER, &page, &links, Dir::Down, &cx)
+            .map(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::Drawn));
+        let ready = crate::ui::focus::grid_step_ready(drawn, target, to, screen_rect);
+        grid.add(pacer.due(true, 10_000 + 16 * f));
+        if grid.take(ready) {
+            direction(&mut page, &mut engine, &fixture, Dir::Down);
+        }
+        frame(&mut page, &mut engine, &fixture, now);
+        let focus = engine.current(OWNER).expect("focus stays in the grid");
+        let cx = fixture.cx(Some(focus));
+        let tile = Focusable::<HostFixture>::place(&page, &focus.elem, &cx, At::Drawn).expect("the focused tile is drawn");
+        let above = engine.probe_dir(OWNER, &page, &links, Dir::Up, &cx)
+            .and_then(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::Drawn));
+        assert!(on_screen(tile.rect) || above.is_some_and(|p| on_screen(p.rect)),
+            "frame {f}: the focused tile {:?} and the row above it are both off screen", tile.rect);
+        reached = page.pair.detail.index_of(focus.elem).unwrap_or(reached);
+    }
+    assert!(reached >= 12, "the hold walked down the grid: tile {reached}");
+}

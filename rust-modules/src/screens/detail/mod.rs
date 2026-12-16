@@ -1884,9 +1884,9 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 // must not toggle the pause a second time, and a held direction must not arm a
                 // press.
                 if self.full_trailer() {
-                    if let InputKind::Key { key, sym, wcode, edge, .. } = input.kind {
+                    if let InputKind::Key { key, sym, wcode, edge, held_ms, .. } = input.kind {
                         if let Some(act) = trailer::trailer_key(key, sym, wcode) {
-                            self.trailer_act(act, edge, input.at.ms, fx);
+                            self.trailer_act(act, edge, held_ms, input.at.ms, fx);
                             return Handled::Yes;
                         }
                     }
@@ -3586,16 +3586,13 @@ impl DetailScreen {
         // The bottom base scrim goes with it, for the same reason
         // (`docs/trailer-ux-plan.md` §8.3).
         let base_scrim_target = if full_trailer { 0.0 } else { 1.0 };
-        // The scrub gesture's own per-frame stepping: the accelerating hold-ramp advance plus its
-        // lost-keyup safety net (`step_scrub_hold`), and the tap-commit debounce
-        // (`step_tap_commit`) that lets a rapid burst of taps coalesce into one seek. Either can
-        // hand back a commit target on any given tick, which reaches `player::preview::seek`
+        // The scrub gesture's own per-frame stepping: the transport kept up while a hold is engaged
+        // (`step_scrub_hold`), and the one commit rule (`step_settle_commit`): once the target has
+        // sat still for the settle time it is committed, which reaches `player::preview::seek`
         // through `ContentReq::PreviewSeek` — never `route::request_seek`'s user-intent
         // bookkeeping, per the watch-state promise `player/preview.rs`'s module doc restates.
-        if let Some(target_ns) = self.trailer_ctl.step_scrub_hold(now, crate::player::duration_ns()) {
-            self.content(fx, ContentReq::PreviewSeek(target_ns));
-        }
-        if let Some(target_ns) = self.trailer_ctl.step_tap_commit(now) {
+        self.trailer_ctl.step_scrub_hold(now);
+        if let Some(target_ns) = self.trailer_ctl.step_settle_commit(now) {
             self.content(fx, ContentReq::PreviewSeek(target_ns));
         }
         // The transport's own timers and fades, and the UP hint's. `update` reports its motion the
@@ -3732,6 +3729,7 @@ impl DetailScreen {
         &mut self,
         act: trailer::TrailerKey,
         edge: Edge,
+        held_ms: u32,
         now: u32,
         fx: &mut Effects<'_, H>,
     ) {
@@ -3748,10 +3746,10 @@ impl DetailScreen {
                     None
                 }
                 Edge::Repeat => {
-                    self.trailer_ctl.scrub_repeat(now);
+                    self.trailer_ctl.scrub_repeat(now, held_ms, crate::player::duration_ns());
                     None
                 }
-                Edge::Up => self.trailer_ctl.scrub_release(now),
+                Edge::Up => None, // the settle time commits (`step_settle_commit`)
             };
             if let Some(target_ns) = commit {
                 self.content(fx, ContentReq::PreviewSeek(target_ns));

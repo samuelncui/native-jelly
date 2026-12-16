@@ -934,7 +934,7 @@ mod tests {
         ScreenEvent::Input(InputEvent {
             at: nj_machine::machine::Tick::default(),
             source: Source::Script,
-            kind: InputKind::Key { key: Key::Ok, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+            kind: InputKind::Key { key: Key::Ok, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
         })
     }
 
@@ -942,7 +942,7 @@ mod tests {
         ScreenEvent::Input(InputEvent {
             at: nj_machine::machine::Tick::default(),
             source: Source::Script,
-            kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+            kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
         })
     }
 

@@ -1960,7 +1960,7 @@ mod library_publication_tests {
         let at = nj_machine::machine::Tick { ms: *frame_no * 16, dt_us: 16_000 };
         let (_, report) = bridge::frame(pages, rig, at, vec![nj_machine::machine::InputEvent {
             at, source: nj_machine::machine::Source::Script,
-            kind: nj_machine::machine::InputKind::Key { key, edge, sym: 0, wcode: 0, at_edge: false },
+            kind: nj_machine::machine::InputKind::Key { key, edge, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
         }]);
         *frame_no += 1;
         pages.prune(&report.unmounted);

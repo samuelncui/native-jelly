@@ -1272,7 +1272,7 @@ pub(crate) fn enc_token(tok: &str) -> Value {
 
 pub(crate) fn enc_text(text: &str, panel: bool, at: nj_machine::machine::Tick, source: nj_machine::machine::Source) -> Value {
     use nj_machine::machine::Source;
-    let source = match source { Source::Sdl => 0, Source::RemoteFifo => 1, Source::Script => 2, Source::Replay => 3 };
+    let source = match source { Source::Sdl => 0, Source::RemoteFifo => 1, Source::Script => 2, Source::Replay => 3, Source::Hold => 4 };
     json!({"kind":"text", "text":text, "panel":panel, "ms":at.ms, "dt_us":at.dt_us, "source":source})
 }
 
@@ -1280,7 +1280,7 @@ pub(crate) fn dec_text(v: &Value) -> Option<Vec<nj_machine::machine::InputEvent<
     use nj_machine::machine::{Source, Tick};
     if v["kind"].as_str()? != "text" { return None; }
     let source = match v["source"].as_u64()? { 0 => Source::Sdl, 1 => Source::RemoteFifo,
-        2 => Source::Script, 3 => Source::Replay, _ => return None };
+        2 => Source::Script, 3 => Source::Replay, 4 => Source::Hold, _ => return None };
     let at = Tick { ms: v["ms"].as_u64()?.try_into().ok()?, dt_us: v["dt_us"].as_u64()?.try_into().ok()? };
     Some(super::events::text_inputs(v["text"].as_str()?, v["panel"].as_bool()?, at, source))
 }
@@ -1959,7 +1959,7 @@ mod tests {
             c.finish()
         };
         let text = "synthetic whole commit длиннее тридцати двух байтов 🙂 ";
-        for source in [Source::Sdl, Source::RemoteFifo, Source::Script, Source::Replay] {
+        for source in [Source::Sdl, Source::RemoteFifo, Source::Script, Source::Replay, Source::Hold] {
             for panel in [false, true] {
                 let at = Tick { ms: u32::MAX - 10, dt_us: 16_667 };
                 let expected = super::super::events::text_inputs(text, panel, at, source);
@@ -2033,7 +2033,7 @@ mod tests {
         use crate::ui::dispatch::Tap;
         use nj_machine::machine::{Edge, InputEvent, InputKind, Key, Source};
         let event = |key, ms| InputEvent { at:Tick { ms, dt_us:0 }, source:Source::Script,
-            kind:InputKind::Key { key, sym:0, wcode:0, edge:Edge::Down, at_edge:false } };
+            kind:InputKind::Key { key, sym:0, wcode:0, edge:Edge::Down, at_edge:false, held_ms:0 } };
         let expected_events = vec![event(Key::Down, 10), event(Key::Ok, 20)];
         let expected: Vec<_> = expected_events.iter().map(|event| {
             let mut value = super::super::bootstrap::effects::input(event).unwrap();
@@ -2365,10 +2365,17 @@ mod tests {
         // moving main's census (0x4687_2768_0762_9a4d, above; 0x3b46_89f3_2380_2be7 before the
         // collections member count) to 0xa1e4_897f_3373_3a4e.
         //
-        // **A collection shelf's total moves it to this value.** A Home shelf and a hub row carry
-        // the hub's `totalSize` (the linked heading's "· N"), in both the hubs record and the
-        // hubs initial state.
-        assert_eq!(crate::ui::rec::state_fp(APP_SHAPES), 0x30c2_e571_b86e_d7b6);
+        // **A collection shelf's total moved it to 0x30c2_e571_b86e_d7b6.** A Home shelf and a hub
+        // row carry the hub's `totalSize` (the linked heading's "· N"), in both the hubs record
+        // and the hubs initial state.
+        //
+        // **A held key's steps move it to this value.** `InputKind::Key` gained `held_ms`, written
+        // into the canonical queued input after the edge of a REPEAT only, and `Source` gained
+        // `Hold`, the loop's own steps of a held key (`ui::hold`), so `ui::input::STATE_SHAPE`
+        // spells the edge `Repeat{held_ms:u32}` and the source alphabet ends in `Hold`. A press and
+        // a release encode as before, but the shape is the schema, and a recording graded under the
+        // old one is refused and rerecorded. The predecessor 0x30c2_e571_b86e_d7b6 is kept above.
+        assert_eq!(crate::ui::rec::state_fp(APP_SHAPES), 0x3402_b316_6e52_8a39);
     }
 
     /// The gate at the REAL hubs landing site, through the recording the driver loads: a result
@@ -2588,6 +2595,10 @@ mod tests {
         let initial = pre_settings.iter().position(|shape| *shape == crate::catalog_fetch::initial::SHAPE).unwrap();
         pre_settings[initial] = PRE_TOTAL_INITIAL_SHAPE;
         pre_settings[APP_SHAPES.len() - 2] = super::super::bootstrap::PRE_SETTINGS_SHAPE;
+        // ...and under the input shape before a repeat carried its hold time.
+        const PRE_HOLD_INPUT_SHAPE: &str = "InputMachine{press:Press,engine:FocusEngine{scopes:[(InputOwner{Entry(u32),System},FocusKey{entry:u32,elem:ElemIndex},Option<GroupId>)],remembered:[(EntryId,GroupId,ElemIndex)]},keyboard:bool,keyboard_owner:Option<InstanceId(u32)>,next_press:u32,arm:Option<Arm{id:u32,key:{entry:u32,elem:ElemIndex},from:PressFrom{Key,Pointer},holdable:bool,owner:MachineId{Session,Consent,Input,Present,Nav,Player,Store(u32),Instance(u32),Cache},held_delivered:bool}>};DispatcherQueue:[{press:Option<{from:MachineId,to:MachineId,id:u32,key:{entry:u32,elem:ElemIndex},held:bool}>,input:Option<{from:MachineId,to:MachineId,event:{tick:{ms:u32,dt_us:u32},source:{Sdl,RemoteFifo,Script,Replay},kind:{Key{key:{Up,Down,Left,Right,Ok,Back,Other},sym:u32,wcode:u32,edge:{Down,Repeat,Up},at_edge:bool},Pointer{x:f32,y:f32,hit:Option<ElemIndex>},Click{x:f32,y:f32,hit:Option<ElemIndex>},Drag{x:f32,y:f32,hit:Option<ElemIndex>},Wheel{dy:f32},Text{Commit(str),Backspace,Clear,Left,Right},PointerHidden,SystemKeyboard(bool)}}}>,keyboard_request:Option<{from:MachineId,to:MachineId,up:bool}>}]";
+        let input = pre_settings.iter().position(|shape| *shape == crate::ui::input::STATE_SHAPE).unwrap();
+        pre_settings[input] = PRE_HOLD_INPUT_SHAPE;
         assert_eq!(crate::ui::rec::state_fp(&pre_settings), 0x9f03_9e4f_2ff6_4d19,
             "retain the pre-typed-Settings census");
         let mut pre_consent = pre_settings;
