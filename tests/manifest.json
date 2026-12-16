@@ -337,6 +337,51 @@
       "_query_note": "The same literal search-type uses, and the same caveat: change it if your library matches nothing for it. This scene degrades more gently than its twin — with no results the screen shows the 'No results' statement, which settles too, so the ceiling still means something. It just stops proving the thing worth proving, which is that ARRIVING artwork does not leave the screen repainting forever."
     },
     {
+      "name": "playlists-scroll",
+      "tier": "ui",
+      "route": "playlists",
+      "loop_floor": 50,
+      "run_secs": 18,
+      "warmup_s": 6,
+      "triggers": {
+        "nativejelly-playlists": true,
+        "nativejelly-keyosc": "down"
+      },
+      "comment": "The Playlists tab's grid of the current server's playlists, swept down and up by `keyosc=down` (one row every 350 ms, reversing every 3 s), so the frames sampled are the grid scrolling under a moving focus. The installation's server must hold enough playlists to fill more than one row (six columns); with fewer the sweep reaches the edge at once and the scene grades a nearly still grid. Added with the Playlists grid's stable element keys.",
+      "fps_floor": 20,
+      "_fps_floor_note": "PROVISIONAL until measured on the television: home-grid's floor, for the same reason — the oscillator steps every 350 ms and the scroll spring settles inside that, so a healthy run presents well under 60 while a frozen animator reads the 0.5/s keepalive. Fill rate stays on `loop_floor`."
+    },
+    {
+      "name": "playlists-idle",
+      "tier": "ui",
+      "route": "playlists",
+      "loop_floor": 30,
+      "fps_ceiling": 3,
+      "run_secs": 22,
+      "warmup_s": 8,
+      "triggers": {
+        "nativejelly-playlists": true
+      },
+      "comment": "playlists-scroll's inverse: the same grid with the oscillator taken away must STOP presenting once its posters have landed (ui::idle's 2 s keepalive is 0.5/s; 3 leaves room for a late poster). `loop_floor` keeps the loop itself alive."
+    },
+    {
+      "name": "detail-cast-scroll",
+      "tier": "ui",
+      "route": "detail",
+      "loop_floor": 50,
+      "run_secs": 20,
+      "warmup_s": 6,
+      "item": "movie_cast_over_24",
+      "triggers": {
+        "nativejelly-detail": "$rk",
+        "nativejelly-detailsec": 2,
+        "nativejelly-keyosc": "right"
+      },
+      "comment": "Detail page of a movie whose Cast & Crew row holds MORE than 24 people, so the walk reaches the cells a card row used to animate with one shared spring. detailsec=2 seats focus on the cast row (hero, extras, cast: the item needs extras); keyosc=right walks it right for 3 s and back, one cell every 350 ms, so every cell's focus pop is sampled crossfading. `movie_cast_over_24` is resolved through manifest.local.json like every other `item`; an installation that maps none SKIPS the scene.",
+      "fps_floor": 20,
+      "_fps_floor_note": "PROVISIONAL until measured on the television: the walk keeps a pop and the row's scroll moving on every step, so a frozen animator reads the 0.5/s keepalive and a healthy one well above 20."
+    },
+    {
       "name": "home-library-nav",
       "tier": "ui",
       "route": "home",

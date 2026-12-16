@@ -2467,7 +2467,11 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // The Favourites tab: `screens::favourites::SHAPE` joins the inventory and `AppArg` gains
 // `Favourites`.
 // Previous pin: 0x36ae7fbdafba5dfd.
-const SCREEN_SHAPES_PIN: u64 = 0x971a096bb91234c8;
+// Home's card rows keep a fixed pool of 16 focus-pop springs for the cells that are moving, in
+// place of one spring per cell for 24 cells and one shared by the rest; the Playlists grid records
+// its cells' keys (the interned item ids) and where each was last seen.
+// Previous pin: 0x971a096bb91234c8 (the Favourites tab alone; 0x2bbb54d62d3acb77 the card rows alone).
+const SCREEN_SHAPES_PIN: u64 = 0x5440383a735a23e0;
 
 #[cfg(test)]
 mod arg_tests {

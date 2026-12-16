@@ -971,6 +971,49 @@ mod tests {
         assert!(form.table.scroll_pos().abs() < 0.5, "the list is back at its top (the scroll spring rests within half a pixel of 0)");
     }
 
+    /// **What a held key's readiness check asks of a long keyed table, it answers on or off screen.**
+    /// The check runs the page's `neighbour`, `place` and `seat` every frame, for the focus and the
+    /// step it probes, which may be off screen: the focus, both steps and the first and last rows
+    /// place, a settled row's drawn placement is its spring-target placement, and seating from a
+    /// step's own rect lands on that step.
+    #[test]
+    fn a_long_keyed_table_places_any_row_for_a_readiness_probe() {
+        use crate::ui::form::{Form, FormId, FormSection, FormTable, RowKind};
+        #[derive(Clone, PartialEq)]
+        struct Id(u32);
+        impl FormId for Id {
+            fn key(&self) -> RowKey {
+                RowKey(self.0)
+            }
+        }
+        let _serial = nj_base::testlock::serial();
+        let mut form = FormTable::<Id, (), ()>::new(20_000);
+        let mut sec = FormSection::new("Values");
+        for i in 0..10_000u32 {
+            sec = sec.item(Id(i + 100), RowKind::Button, (), Row::new(format!("value {i:05}")));
+        }
+        form.set(Form::new().section(sec), Some(&Id(5100)));
+        let (m, v) = (FixtureMeasure, FixtureView::default());
+        let cx = cx(&m, &v);
+        let frame = RouteLayout::screen().sectioned_table();
+        for _ in 0..240 {
+            form.table.update(1.0 / 60.0, frame.h);
+        }
+        let part = TablePart { table: &form.table, frame, group: G, entry: E, uncommitted: false, has_band: false, keys: Some(&form) };
+        type H = FixtureHost;
+        let here = FocusKey { entry: E, elem: 5100 };
+        for dir in [Dir::Up, Dir::Down] {
+            let Step::Move(to) = Focusable::<H>::neighbour(&part, here, dir, &cx) else { panic!("a step from mid-list") };
+            for key in [here.elem, to.elem, 100, 10_099] {
+                let drawn = Focusable::<H>::place(&part, &key, &cx, At::Drawn).expect("any row places");
+                let target = Focusable::<H>::place(&part, &key, &cx, At::SpringTarget).expect("any row places");
+                assert!(same(drawn.rect, target.rect), "row {key}: drawn and spring-target placement agree");
+            }
+            let from = Focusable::<H>::place(&part, &to.elem, &cx, At::Drawn).unwrap();
+            assert_eq!(Focusable::<H>::seat(&part, G, from, &cx).elem, to.elem, "seating from a row's rect lands on that row");
+        }
+    }
+
     /// Spec §10: the table screen's focus protocol AS DATA — one Column group, Seat::Remembered,
     /// LEFT = BACK (rule 9) and RIGHT = the screen's (rule 8); with an uncommitted edit LEFT is a
     /// wall; the header contributes no group.

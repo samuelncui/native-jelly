@@ -19,7 +19,84 @@ use crate::ui::widgets::{card, Art};
 use crate::ui::{Painter, Rect, Spring};
 use std::os::raw::c_char;
 
-pub(crate) const MAX_ROW_ITEMS: usize = 24; // == home MAX_ITEMS
+/// How many cells of one row can be animating their focus pop at once: every cell a row can show
+/// (the cast row, the narrowest pitch, shows at most 10; `max_visible_cells` bounds it at 11) plus a
+/// few landing off screen.
+/// A held key walks a row at up to 80 cells a second, which leaves many cells landing at once; a
+/// full pool first lets go of a cell that has scrolled off screen, so a visible cell is never set
+/// down. Sized by `a_held_key_walk_sets_no_visible_cell_down` against a spring per cell.
+pub(crate) const POP_CELLS: usize = 16;
+
+/// Can cell `i` show on screen at this scroll, popped and glowing? Generous on purpose: a cell this
+/// says is off screen is one whose pop may be set down unseen.
+fn cell_on_screen(i: usize, scroll: f32, sty: &RowStyle) -> bool {
+    let grow = sty.w * (sty.focus_scale - 1.0).max(0.0) * 0.5 + GLOW_PAD;
+    let x = sty.margin_x + i as f32 * (sty.w + sty.gap) - scroll;
+    crate::ui::on_axis(x - grow, sty.w + 2.0 * grow, SCR_W, 0.0)
+}
+
+/// The most cells of a row in `sty` that [`cell_on_screen`] can count at once, at any scroll.
+fn max_visible_cells(sty: &RowStyle) -> usize {
+    let grow = sty.w * (sty.focus_scale - 1.0).max(0.0) * 0.5 + GLOW_PAD;
+    ((SCR_W + sty.w + 2.0 * grow) / (sty.w + sty.gap)).ceil() as usize + 1
+}
+
+/// The focus pops of a row's cells, kept only for the cells that are moving: a cell not held here
+/// is at rest at scale 1. A row of any length animates every cell it focuses; the pool, not the
+/// row, is bounded.
+#[derive(Clone, Copy)]
+struct Pops<const N: usize> {
+    /// `(cell, spring)`; a free slot is cell `-1` at rest.
+    cells: [(i32, Spring); N],
+}
+type CellSprings = Pops<POP_CELLS>;
+impl<const N: usize> Pops<N> {
+    const fn new() -> Self {
+        Self { cells: [(-1, Spring::at(1.0)); N] }
+    }
+    fn scale(&self, i: usize) -> f32 {
+        self.cells.iter().find(|(c, _)| *c == i as i32).map_or(1.0, |(_, sp)| sp.pos)
+    }
+    fn at_rest(&self) -> bool {
+        self.cells.iter().all(|(c, _)| *c < 0)
+    }
+    /// Step the focused cell toward `focus_scale` and every other held cell toward 1, freeing a
+    /// cell's slot the frame it lands. A newly focused cell takes a free slot; in a full pool it takes
+    /// the slot of a cell `visible` says is off screen (the one nearest rest), whose pop then rests at
+    /// 1 where nobody sees it — as an item that leaves a lazy list's composition comes back at rest.
+    /// Only if every held cell is visible, which the pool is sized never to allow, is the visible cell
+    /// nearest rest set down.
+    /// Answers whether it had to set a visible cell down (never, for a pool sized as `POP_CELLS`).
+    fn step(&mut self, focused: Option<usize>, visible: impl Fn(usize) -> bool, focus_scale: f32, k: f32, dt: f32) -> bool {
+        let mut set_down_visible = false;
+        if let Some(f) = focused.map(|f| f as i32) {
+            if !self.cells.iter().any(|(c, _)| *c == f) {
+                let slot = self.cells.iter().position(|(c, _)| *c < 0).unwrap_or_else(|| {
+                    let off_rest = |sp: &Spring| (sp.pos - 1.0).abs() + (sp.vel * dt).abs();
+                    let nearest_rest = |slots: &mut dyn Iterator<Item = usize>| {
+                        slots.min_by(|&a, &b| off_rest(&self.cells[a].1).total_cmp(&off_rest(&self.cells[b].1)))
+                    };
+                    nearest_rest(&mut (0..N).filter(|&a| !visible(self.cells[a].0 as usize))).unwrap_or_else(|| {
+                        set_down_visible = true;
+                        nearest_rest(&mut (0..N)).expect("the pool has slots")
+                    })
+                });
+                self.cells[slot] = (f, Spring::at(1.0));
+            }
+        }
+        for (cell, sp) in &mut self.cells {
+            if *cell < 0 {
+                continue;
+            }
+            let is_focused = focused == Some(*cell as usize);
+            sp.step(if is_focused { focus_scale } else { 1.0 }, k, dt);
+            if !is_focused && sp.land(1.0, dt) {
+                *cell = -1;
+            }
+        }
+        set_down_visible
+    }
+}
 
 /// A card row's motion + geometry. [`RowStyle::HOME`] is the single value both the home grid and the
 /// detail Related row pass, so the two rows are indistinguishable in look and animation.
@@ -160,17 +237,15 @@ impl RowStyle {
     }
 }
 
-/// Per-row animation state: a focus-scale spring per cell + the horizontal scroll spring. `Copy` so
-/// a grid can build `vec![CardRow::new(); n]` and carry a surviving row over by value.
+/// Per-row animation state: the moving cells' focus pops ([`CellSprings`]) + the horizontal
+/// scroll spring. `Copy` so a grid can build `vec![CardRow::new(); n]` and carry a surviving row
+/// over by value.
 #[derive(Clone, Copy)]
 pub(crate) struct CardRow {
-    scale: [Spring; MAX_ROW_ITEMS],
-    /// The ONE spring every cell PAST the array shares — see [`CardRow::scale`]. A cast row is
-    /// routinely 60 names long, so "the tiles past the 24th simply don't animate" is not a corner
-    /// case; it is most of the Cast & Crew shelf, and the crew now lives at its far end.
-    overflow: Spring,
-    /// Which cell holds focus (`-1` none), so an overflow cell can claim `overflow` while its
-    /// neighbours — which read the same spring — stay at rest.
+    /// The focus pop of every cell that is moving; any row length (a cast row is routinely 60
+    /// names long, the crew at its far end).
+    pops: CellSprings,
+    /// Which cell holds focus (`-1` none).
     focus: i32,
     scroll_x: Spring,
     lift: Spring,
@@ -187,17 +262,16 @@ impl CardRow {
     /// Motion read by placement/reveal is behavioral state for an owned, replayable screen.
     /// Destructure exhaustively so adding a field requires revisiting the census.
     pub(crate) fn write_motion(&self, c: &mut nj_machine::machine::Canon) {
-        let Self { scale, overflow, focus, scroll_x, lift, band, base_y, free: _ } = self;
-        c.seq(scale.len());
-        for spring in scale { c.f32(spring.pos).f32(spring.vel); }
-        for spring in [overflow, scroll_x, lift, band] { c.f32(spring.pos).f32(spring.vel); }
+        let Self { pops, focus, scroll_x, lift, band, base_y, free: _ } = self;
+        c.seq(pops.cells.len());
+        for (cell, spring) in &pops.cells { c.u32(*cell as u32).f32(spring.pos).f32(spring.vel); }
+        for spring in [scroll_x, lift, band] { c.f32(spring.pos).f32(spring.vel); }
         c.u32(*focus as u32).f32(*base_y);
     }
 
     pub(crate) const fn new() -> Self {
         CardRow {
-            scale: [Spring::at(1.0); MAX_ROW_ITEMS],
-            overflow: Spring::at(1.0),
+            pops: CellSprings::new(),
             focus: -1,
             scroll_x: Spring::at(0.0),
             lift: Spring::at(0.0),
@@ -212,14 +286,13 @@ impl CardRow {
     pub(crate) fn at_exact_rest(&self) -> bool {
         let at = |sp: &Spring, rest: f32| sp.pos == rest && sp.vel == 0.0;
         self.focus == -1
-            && self.scale.iter().all(|sp| at(sp, 1.0))
-            && at(&self.overflow, 1.0)
+            && self.pops.at_rest()
             && at(&self.lift, 0.0)
             && at(&self.band, 0.0)
     }
-    /// Step every cell's scale spring (all `MAX_ROW_ITEMS` every call — invariant #10; Home skips the
-    /// call for a row at [`at_exact_rest`](Self::at_exact_rest), a fixed point of this method) toward
-    /// `focus_scale` for the focused cell else 1.0; then, ONLY when this row is focused, glide the
+    /// Step the moving cells' pops ([`CellSprings`]: the focused cell toward `focus_scale`, the
+    /// others back to 1.0; Home skips the call for a row at [`at_exact_rest`](Self::at_exact_rest), a
+    /// fixed point of this method); then, ONLY when this row is focused, glide the
     /// scroll spring *minimally*: scroll just far enough that the focused cell (plus one gap of
     /// breathing room) sits fully inside the viewport, and not at all when it already does — no
     /// slot pinning, so entering a row never shuffles tiles that were already visible.
@@ -227,23 +300,9 @@ impl CardRow {
     /// home shelf's behavior).
     pub(crate) fn update(&mut self, n: usize, focused: Option<usize>, sty: &RowStyle, dt: f32) {
         self.focus = focused.map(|f| f as i32).unwrap_or(-1);
-        for (i, sp) in self.scale.iter_mut().enumerate() {
-            let target = if focused == Some(i) {
-                sty.focus_scale
-            } else {
-                1.0
-            };
-            sp.step(target, sty.k_scale, dt);
-            if focused != Some(i) { sp.land(1.0, dt); }
-        }
-        // the shared overflow spring pops only while focus is actually out past the array
-        let ot = if focused.is_some_and(|f| f >= MAX_ROW_ITEMS) {
-            sty.focus_scale
-        } else {
-            1.0
-        };
-        self.overflow.step(ot, sty.k_scale, dt);
-        if !focused.is_some_and(|f| f >= MAX_ROW_ITEMS) { self.overflow.land(1.0, dt); }
+        let scroll = self.scroll_x.pos;
+        let set_down = self.pops.step(focused, |i| cell_on_screen(i, scroll, sty), sty.focus_scale, sty.k_scale, dt);
+        debug_assert!(!set_down, "every held pop is on screen: POP_CELLS is too small for this row style");
         if let Some(fc) = focused {
             if n > 0 && !self.free {
                 self.scroll_x
@@ -279,21 +338,12 @@ impl CardRow {
         let vw = SCR_W - 2.0 * sty.margin_x;
         scroll_into_view(self.scroll_x.pos, focused, n, sty.w, sty.gap, vw)
     }
-    /// Cell `i`'s live focus-pop scale. Cells inside the spring array own a spring each; every cell
-    /// PAST it shares `overflow`, and only the focused one reads it — otherwise the whole tail of a
-    /// long row would pop together. The cost of sharing is that stepping between two overflow cells
-    /// swaps the pop instantly instead of crossfading; the alternative (this used to clamp the index,
-    /// so an overflow cell read cell 23's spring) was a focused tile with NO pop, NO lifted shadow
-    /// and NO ring — the entire focus treatment is derived from this number.
+    /// Cell `i`'s live focus-pop scale: its spring while it is moving, 1 at rest. Every cell of a
+    /// row of any length crossfades its pop as focus steps past it — the entire focus treatment
+    /// (pop, lifted shadow, ring) is derived from this number.
     #[inline]
     pub(crate) fn scale(&self, i: usize) -> f32 {
-        if i < MAX_ROW_ITEMS {
-            self.scale[i].pos
-        } else if self.focus == i as i32 {
-            self.overflow.pos
-        } else {
-            1.0
-        }
+        self.pops.scale(i)
     }
     #[inline]
     pub(crate) fn scroll_x(&self) -> f32 {
@@ -1870,48 +1920,150 @@ mod tests {
         assert_eq!(heading_clearance(None, &sty, 0.0), 0.0);
     }
 
-    /// A row LONGER than the spring array. Every focus treatment a tile gets — the pop, the lifted
-    /// shadow, the ring — is derived from `scale(i)`, and the index used to be clamped into the
-    /// array, so focusing tile 30 of a 60-name cast row popped nothing at all (it read cell 23's
-    /// resting spring). The shared overflow spring must pop for the focused tile, and for it alone:
-    /// its neighbours read the same spring.
+    /// **A row of any length crossfades every pop.** Each focus treatment (the pop, the lifted
+    /// shadow, the ring) is derived from `scale(i)`; a long cast row used to share one spring past
+    /// its 24th cell, so stepping from the 26th to the 27th swapped the pop in one frame. Now the
+    /// cell left lands over several frames while the new one grows, as cells at the front always did.
     #[test]
-    fn a_focused_tile_past_the_spring_array_still_pops_and_its_neighbours_do_not() {
+    fn a_step_past_the_24th_tile_crossfades_its_pop() {
         let sty = RowStyle::CAST;
         let mut row = CardRow::new();
-        let far = MAX_ROW_ITEMS + 6; // a crew credit at the end of a long cast list
         for _ in 0..180 {
-            row.update(far + 2, Some(far), &sty, DT);
+            row.update(60, Some(25), &sty, DT);
         }
-        assert!(
-            (row.scale(far) - sty.focus_scale).abs() < 0.01,
-            "the focused overflow tile must reach the focus scale (got {})",
-            row.scale(far)
-        );
-        assert_eq!(
-            row.scale(far + 1),
-            1.0,
-            "the tile after it shares the spring, not the focus"
-        );
-        assert_eq!(row.scale(far - 1), 1.0, "nor the one before it");
-        assert!(
-            (row.scale(MAX_ROW_ITEMS - 1) - 1.0).abs() < 0.01,
-            "and the last in-array cell rests"
-        );
+        assert!((row.scale(25) - sty.focus_scale).abs() < 0.01, "tile 26 popped (got {})", row.scale(25));
+        row.update(60, Some(26), &sty, DT);
+        assert!(row.scale(25) > 1.0 + 0.5 * (sty.focus_scale - 1.0), "tile 26 lands over frames, not in one (got {})", row.scale(25));
+        assert!(row.scale(26) < 1.0 + 0.5 * (sty.focus_scale - 1.0), "tile 27 grows over frames (got {})", row.scale(26));
+        for _ in 0..180 {
+            row.update(60, Some(26), &sty, DT);
+        }
+        assert!((row.scale(26) - sty.focus_scale).abs() < 0.01);
+        assert_eq!(row.scale(25), 1.0, "tile 26 came to rest");
+        assert_eq!(row.scale(27), 1.0, "and a neighbour never moved");
+        for _ in 0..180 {
+            row.update(60, None, &sty, DT);
+        }
+        assert!(row.pops.at_rest(), "an unfocused row's pops return to rest and leave the pool empty");
+    }
 
-        // focus coming back inside the array releases the overflow pop
-        for _ in 0..180 {
-            row.update(far + 2, Some(0), &sty, DT);
+    /// The pop every cell had when the row held a spring per cell, stepped the same way: the
+    /// reference the pool is held to.
+    fn per_cell(springs: &mut [Spring], focused: Option<usize>, sty: &RowStyle) {
+        for (i, sp) in springs.iter_mut().enumerate() {
+            sp.step(if focused == Some(i) { sty.focus_scale } else { 1.0 }, sty.k_scale, DT);
+            if focused != Some(i) {
+                sp.land(1.0, DT);
+            }
         }
-        assert_eq!(
-            row.scale(far),
-            1.0,
-            "focus left the tail, so no overflow tile reads the spring"
-        );
-        assert!(
-            (row.scale(0) - sty.focus_scale).abs() < 0.01,
-            "and the in-array cell pops as ever"
-        );
+    }
+
+    /// **At ordinary pace the pool is the spring-per-cell row, bit for bit**: a walk across a row
+    /// that never has more cells landing than the pool holds draws exactly what it drew before.
+    #[test]
+    fn at_ordinary_pace_the_pops_are_the_per_cell_springs_bit_for_bit() {
+        let sty = RowStyle::HOME;
+        let mut row = CardRow::new();
+        let mut reference = [Spring::at(1.0); 24];
+        let mut focus = 0usize;
+        for frame in 0..1200 {
+            // a press every 15 frames (4 a second), back and forth across the row
+            if frame % 15 == 0 {
+                focus = if (frame / 15) % 40 < 20 { (focus + 1).min(23) } else { focus.saturating_sub(1) };
+            }
+            row.update(24, Some(focus), &sty, DT);
+            per_cell(&mut reference, Some(focus), &sty);
+            for (i, sp) in reference.iter().enumerate() {
+                assert_eq!(row.scale(i).to_bits(), sp.pos.to_bits(), "frame {frame}: cell {i}");
+            }
+        }
+    }
+
+    /// A held-key walk across `cells` cells at `steps_per_s`, a pool of `N` against a spring per
+    /// cell: the largest difference on any cell while it is on screen, and how often the pool had to
+    /// set a visible cell down.
+    fn held_walk<const N: usize>(steps_per_s: f32, cells: usize, sty: &RowStyle) -> (f32, usize) {
+        let mut row = CardRow::new(); // drives the scroll the pool reads its visibility from
+        let mut pool = Pops::<N>::new();
+        let mut reference = vec![Spring::at(1.0); cells + 1];
+        let (mut focus, mut owed, mut worst, mut set_down) = (0usize, 0.0f32, 0.0f32, 0usize);
+        for _ in 0..(cells as f32 / steps_per_s / DT) as usize + 120 {
+            owed += steps_per_s * DT;
+            while owed >= 1.0 && focus < cells {
+                focus += 1;
+                owed -= 1.0;
+            }
+            let scroll = row.scroll_x();
+            set_down += usize::from(pool.step(Some(focus), |i| cell_on_screen(i, scroll, sty), sty.focus_scale, sty.k_scale, DT));
+            per_cell(&mut reference, Some(focus), sty);
+            for (i, sp) in reference.iter().enumerate().filter(|(i, _)| cell_on_screen(*i, scroll, sty)) {
+                worst = worst.max((pool.scale(i) - sp.pos).abs());
+            }
+            row.update(cells + 1, Some(focus), sty, DT);
+        }
+        (worst, set_down)
+    }
+
+    /// **A held key's fastest walk sets no visible cell down.** At 80 cells a second across 30
+    /// cells many cells are landing at once. Held against a spring per cell (Leanback's per-view
+    /// focus animator, tv-material's per-item `animateFloatAsState`), the pool must match on every
+    /// cell while it is on screen to a quarter of a pixel on the widest card (`VISIBLE`), and never
+    /// set a visible cell down: a full pool lets go of an off-screen cell first. That is the bound
+    /// the pool size is chosen by.
+    #[test]
+    fn a_held_key_walk_sets_no_visible_cell_down() {
+        const VISIBLE: f32 = 0.25 / 420.0;
+        for (name, sty) in [("home", RowStyle::HOME), ("cast", RowStyle::CAST), ("episode", RowStyle::EPISODE), ("profiles", RowStyle::PROFILES)] {
+            let sizes = [
+                (8, held_walk::<8>(80.0, 30, &sty)),
+                (12, held_walk::<12>(80.0, 30, &sty)),
+                (16, held_walk::<16>(80.0, 30, &sty)),
+                (24, held_walk::<24>(80.0, 30, &sty)),
+            ];
+            eprintln!("{name}: pool size -> (worst on-screen error, visible set-downs) at 80 cells/s over 30: {sizes:?}; bound {VISIBLE}");
+            let (error, set_down) = sizes.iter().find(|(n, _)| *n == POP_CELLS).expect("POP_CELLS is a measured size").1;
+            assert_eq!(set_down, 0, "{name}: a pool of {POP_CELLS} set a visible cell down");
+            assert!(error <= VISIBLE, "{name}: a pool of {POP_CELLS} differs by {error} on screen (bound {VISIBLE})");
+            // at the base repeat rate (8 a second) it is exact everywhere
+            assert_eq!(held_walk::<POP_CELLS>(8.0, 30, &sty), (0.0, 0), "{name}");
+        }
+    }
+
+    /// **Every row style leaves the pool room for every cell it can show**, plus four landing off
+    /// screen — so a visible cell always has a slot, at any scroll. `max_visible_cells` is checked
+    /// against the cells actually counted on screen over a sweep of scrolls.
+    #[test]
+    fn the_pool_holds_every_cell_a_row_can_show() {
+        for (name, sty) in [("home", RowStyle::HOME), ("cast", RowStyle::CAST), ("episode", RowStyle::EPISODE),
+            ("profiles", RowStyle::PROFILES), ("poster grid", crate::ui::poster_grid::STYLE)] {
+            let most = max_visible_cells(&sty);
+            for k in 0..400 {
+                let scroll = k as f32 * 7.3;
+                let shown = (0..200).filter(|&i| cell_on_screen(i, scroll, &sty)).count();
+                assert!(shown <= most, "{name}: {shown} cells on screen at scroll {scroll}, bound {most}");
+            }
+            assert!(most + 4 <= POP_CELLS, "{name}: {most} visible cells leave the pool of {POP_CELLS} under four spare slots");
+        }
+    }
+
+    /// **What a held key's readiness check reads is pure arithmetic on the index.** The check
+    /// (hold-acceleration's `grid_step_ready`) places the focused cell drawn and at its spring
+    /// target, and a cell one step ahead that may not be drawn yet. A cell's scale depends on nothing
+    /// but the pool, so a cell far off screen answers its rest scale, and a settled focused cell is
+    /// within a pixel of the focus scale its spring target is placed at — past the 24th cell too.
+    #[test]
+    fn a_settled_pop_is_within_a_pixel_of_its_spring_target_at_any_index() {
+        for (sty, n) in [(RowStyle::HOME, 24usize), (RowStyle::CAST, 60)] {
+            for focus in [0, 3, n - 1] {
+                let mut row = CardRow::new();
+                for _ in 0..240 {
+                    row.update(n, Some(focus), &sty, DT);
+                }
+                let off = (row.scale(focus) - sty.focus_scale).abs() * sty.w.max(sty.h);
+                assert!(off < 1.0, "cell {focus} rests {off}px from its spring target");
+                assert_eq!(row.scale(focus + 1000), 1.0, "a cell far off screen answers its rest scale");
+            }
+        }
     }
 
     // ---- item 10: the focused title marquee -------------------------------------------------

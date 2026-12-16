@@ -21,6 +21,7 @@ use nj_machine::present::PresentEvent;
 const TOOLS: GroupId = GroupId(1);
 pub(super) const GRID: GroupId = GroupId(2);
 pub(super) const EDIT: u32 = 13;
+/// The first grid element key; the toolbar's controls sit below it.
 const FIRST: u32 = 32;
 const CREATE: u32 = 1;
 const RETRY: u32 = 12;
@@ -30,6 +31,71 @@ const META: f32 = TITLE + 80.0;
 const SUMMARY: f32 = META + space::LG;
 const GRID_TOP: f32 = SUMMARY + 131.0;
 const GRID_CLIP: Rect = Rect::new(0.0, GRID_TOP - space::MD, SCR_W, SCR_H - GRID_TOP + space::MD);
+
+/// **The grid's stable element keys.** A playlist (on the Lists page) or an entry (on a playlist's
+/// page) keeps one key for the screen's life, interned from its id the first time it appears, so the
+/// engine's focus and remembered seat follow the item when the list around it changes. A key whose
+/// item left falls back to whatever now sits at the position it was last seen at (`fallback`), as
+/// the Library grid does.
+#[derive(Default)]
+pub(super) struct GridKeys {
+    ids: Vec<(Page, String)>,
+    /// id → key, one map per grid page (Lists, Entries), so a lookup by `&str` allocates nothing.
+    elems: [HashMap<String, u32>; 2],
+    /// Each key's position at the last sync it was present at.
+    known: HashMap<u32, usize>,
+}
+impl GridKeys {
+    fn slot(page: Page) -> usize {
+        usize::from(page != Page::Lists)
+    }
+    /// Intern every id of both lists (a new one gets the next key; only that allocates) and record
+    /// their positions. Runs after every event, so a settled page pays one lookup per item.
+    pub(super) fn sync(&mut self, lists: &[Playlist], entries: &[Entry]) {
+        for (index, p) in lists.iter().enumerate() {
+            self.place(Page::Lists, &p.id, index);
+        }
+        for (index, e) in entries.iter().enumerate() {
+            self.place(Page::Entries, &e.id, index);
+        }
+    }
+    fn place(&mut self, page: Page, id: &str, index: usize) {
+        let elem = match self.elems[Self::slot(page)].get(id) {
+            Some(&elem) => elem,
+            None => {
+                let elem = FIRST + self.ids.len() as u32;
+                self.ids.push((page, id.to_string()));
+                self.elems[Self::slot(page)].insert(id.to_string(), elem);
+                elem
+            }
+        };
+        if self.known.get(&elem) != Some(&index) {
+            self.known.insert(elem, index);
+        }
+    }
+    pub(super) fn elem(&self, page: Page, id: &str) -> Option<u32> {
+        self.elems[Self::slot(page)].get(id).copied()
+    }
+    fn id(&self, elem: u32) -> Option<&(Page, String)> {
+        self.ids.get(elem.checked_sub(FIRST)? as usize)
+    }
+    /// Where a key's item was last seen.
+    fn last_index(&self, elem: u32) -> Option<usize> {
+        self.known.get(&elem).copied()
+    }
+    pub(super) fn write(&self, c: &mut Canon) {
+        c.seq(self.ids.len());
+        for (page, id) in &self.ids {
+            c.u8(*page as u8).str(id);
+        }
+        let mut known: Vec<_> = self.known.iter().collect();
+        known.sort();
+        c.seq(known.len());
+        for (elem, index) in known {
+            c.u32(*elem).u32(*index as u32);
+        }
+    }
+}
 
 enum Card<'a> { List(&'a Playlist, &'a str), Video(&'a Entry) }
 
@@ -78,6 +144,11 @@ impl PlaylistsScreen {
         self.item.is_none() && matches!(self.page, Page::Lists | Page::Entries)
     }
 
+    #[cfg(test)]
+    pub(super) fn len_for_test(&self) -> usize {
+        self.len()
+    }
+
     fn len(&self) -> usize {
         if self.page == Page::Lists { self.lists.len() } else { self.entries.len() }
     }
@@ -89,9 +160,35 @@ impl PlaylistsScreen {
         else { self.entries.get(index).map(Card::Video) }
     }
 
-    fn index(&self, elem: u32) -> Option<usize> {
-        let i = elem.checked_sub(FIRST)? as usize;
-        (i < self.len()).then_some(i)
+    /// The page whose items the grid shows: the Lists page, or a playlist's entries.
+    fn grid_page(&self) -> Page {
+        if self.page == Page::Lists { Page::Lists } else { Page::Entries }
+    }
+
+    /// The grid position of element `elem`'s item on this page, `None` when it is not here.
+    pub(super) fn index(&self, elem: u32) -> Option<usize> {
+        let (page, id) = self.keys.id(elem)?;
+        if *page != self.grid_page() {
+            return None;
+        }
+        if self.page == Page::Lists { self.lists.iter().position(|p| &p.id == id) }
+        else { self.entries.iter().position(|e| &e.id == id) }
+    }
+
+    /// The element key of the item at grid position `index`.
+    pub(super) fn elem(&self, index: usize) -> Option<u32> {
+        let id = if self.page == Page::Lists { &self.lists.get(index)?.id } else { &self.entries.get(index)?.id };
+        self.keys.elem(self.grid_page(), id)
+    }
+
+    /// A key whose item left this page: the item now at the position it was last seen at (the
+    /// last item when the list got shorter), as the Library grid recovers.
+    pub(super) fn fallback(&self, elem: u32) -> Option<u32> {
+        let (page, _) = self.keys.id(elem)?;
+        if *page != self.grid_page() || self.len() == 0 {
+            return None;
+        }
+        self.elem(self.keys.last_index(elem)?.min(self.len() - 1))
     }
 
     fn key(&self, elem: u32) -> FocusKey<u32> { FocusKey { entry: self.entry, elem } }
@@ -139,7 +236,7 @@ impl PlaylistsScreen {
 
     pub(super) fn grid_neighbour(&self, elem: u32, dir: Dir) -> Step<u32> {
         let next = if let Some(i) = self.index(elem) {
-            poster_grid::neighbour(i, self.len(), COLS, dir).map(|n| FIRST + n as u32)
+            poster_grid::neighbour(i, self.len(), COLS, dir).and_then(|n| self.elem(n))
         } else if self.notice != Notice::None && elem == self.primary() && dir == Dir::Left { Some(RETRY) }
         else if elem == RETRY && dir == Dir::Right { Some(self.primary()) }
         else { None };
@@ -148,7 +245,8 @@ impl PlaylistsScreen {
 
     pub(super) fn grid_seat<H: AppLike>(&self, group: GroupId, cx: &Cx<'_, H>) -> FocusKey<u32> {
         if group == GRID && self.len() > 0 {
-            self.key(cx.focus.remembered(GRID).filter(|e| self.index(*e).is_some()).unwrap_or(FIRST))
+            let remembered = cx.focus.remembered(GRID).and_then(|e| if self.index(e).is_some() { Some(e) } else { self.fallback(e) });
+            self.key(remembered.or_else(|| self.elem(0)).unwrap_or(self.primary()))
         } else { self.key(self.primary()) }
     }
 
@@ -160,12 +258,12 @@ impl PlaylistsScreen {
     pub(super) fn wheel_destination(&self, elem: Option<u32>, delta: f32) -> Option<FocusKey<u32>> {
         if self.len() == 0 || !delta.is_finite() || delta.abs() < 0.5 { return None; }
         let Some(i) = elem.and_then(|e| self.index(e)) else {
-            return (delta < 0.0).then(|| self.key(FIRST));
+            return (delta < 0.0).then(|| self.elem(0).map(|e| self.key(e))).flatten();
         };
         let row = (i / COLS) as f32 - delta.round();
         let target = if row < 0.0 { self.primary() } else {
             let row = row.min(((self.len() - 1) / COLS) as f32) as usize;
-            FIRST + (row * COLS + i % COLS).min(self.len() - 1) as u32
+            self.elem((row * COLS + i % COLS).min(self.len() - 1))?
         };
         (Some(target) != elem).then(|| self.key(target))
     }
@@ -206,8 +304,10 @@ impl PlaylistsScreen {
             widgets::poster_label(p, rect, STYLE.tile_radius(rect, scale), facts.title, f.measure);
         }
         if f.records_stops() {
-            f.stop(p, Stop { key: self.key(FIRST + index as u32), rect, rest_rect: cell, clip: GRID_CLIP,
-                hover: Hover::Focus, activate: Activate::Press });
+            if let Some(elem) = self.elem(index) {
+                f.stop(p, Stop { key: self.key(elem), rect, rest_rect: cell, clip: GRID_CLIP,
+                    hover: Hover::Focus, activate: Activate::Press });
+            }
         }
     }
 
@@ -313,7 +413,8 @@ mod tests {
     #[test]
     fn a_partial_last_row_is_reachable_and_scrolls_below_the_header() {
         let mut s = PlaylistsScreen::new(EntryId(3), InstanceId(4), ServerId::UNSET, None);
-        s.lists.resize(COLS + 1, Playlist::default());
+        s.lists = (0..=COLS).map(|i| Playlist { id: format!("p{i}"), ..Playlist::default() }).collect();
+        s.keys.sync(&s.lists, &s.entries);
         let last = FIRST + COLS as u32;
         assert!(matches!(s.grid_neighbour(last - 1, Dir::Down), Step::Move(k) if k == s.key(last)));
         assert!(matches!(s.grid_neighbour(last, Dir::Right), Step::Edge));

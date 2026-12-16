@@ -35,6 +35,7 @@
     "show_detail": "<ratingKey: a SHOW, not an episode — ideally one season with many episodes>",
     "movie_cast0_in_both_libraries": "<ratingKey>",
     "collection": "<ratingKey: a movie COLLECTION, not a movie>",
-    "collection_member_movie": "<ratingKey>"
+    "collection_member_movie": "<ratingKey>",
+    "movie_cast_over_24": "<ratingKey: a movie whose Cast & Crew row holds more than 24 people, with extras>"
   }
 }

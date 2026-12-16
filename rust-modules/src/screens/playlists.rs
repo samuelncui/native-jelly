@@ -25,9 +25,9 @@ use nj_platform::i18n::msg;
 
 pub(crate) const NAME: &str = "playlists";
 pub(crate) const ADD_NAME: &str = "playlist_add";
-pub(crate) const SHAPE: &str = "Playlists{sid:u32,item:str,page:u8,list:str,entry:str,editing:bool,draft:str,caret:u32,notice:u8,busy:u8,lists:[{id:str,name:str,thumb:str,member_thumb:?str,overview:str,count:?u32}],entries:[{id:str,name:str,rk:str,thumb:str,overview:str,year:?u32,runtime:?u64,rating:?u64,certificate:str,genres:[str]}],sel:u32,scroll:f32,velocity:f32}";
+pub(crate) const SHAPE: &str = "Playlists{sid:u32,item:str,page:u8,list:str,entry:str,editing:bool,draft:str,caret:u32,notice:u8,busy:u8,lists:[{id:str,name:str,thumb:str,member_thumb:?str,overview:str,count:?u32}],entries:[{id:str,name:str,rk:str,thumb:str,overview:str,year:?u32,runtime:?u64,rating:?u64,certificate:str,genres:[str]}],sel:u32,scroll:f32,velocity:f32,keys:[(page:u8,id:str)],known:[(elem:u32,index:u32)]}";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Page { Lists, Entries, Actions, ConfirmRemove, Create, Rename, Added, Edit, QuickRemove }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,8 +39,9 @@ enum Action {
 type PlaylistForm = Form<Action, (), Infallible>;
 type Rows = FormSection<Action, (), Infallible>;
 
-/// Dynamic rows use a position as the focus key and the server's ID as the binding identity.
-/// Reordering therefore re-seats the engine on the same occurrence, including duplicate videos.
+/// A playlist's or an entry's row takes the grid's interned key for that item ([`browse::GridKeys`])
+/// as its focus key, and the server's id as the binding identity, so a press or a hold from the grid
+/// and from the list name one item, including a duplicate video's own occurrence.
 fn button(rows: Rows, action: Action, key: u32, row: Row) -> Rows {
     rows.item_keyed(action, RowKey(key), RowKind::Button, (), row)
 }
@@ -78,6 +79,9 @@ pub(crate) struct PlaylistsScreen {
     ground_ready: bool,
     scroll: crate::ui::Spring,
     preview: Option<browse::Preview>,
+    /// The grid's stable element keys: each playlist's and entry's id, interned in the order it
+    /// first appeared, so focus follows the item rather than its position.
+    keys: browse::GridKeys,
 }
 
 /// The user's playlists in the UI language's name order: a whole list shown by name, whose
@@ -93,12 +97,25 @@ impl PlaylistsScreen {
             entries: Vec::new(), selected: None, draft: TextBuffer::new(String::new(), 0),
             editing: false, notice: Notice::None, pending: None,
             form: FormTable::new(BAND), ground: RouteGround::new(), ground_ready: false,
-            scroll: crate::ui::Spring::at(0.0), preview: None }
+            scroll: crate::ui::Spring::at(0.0), preview: None, keys: browse::GridKeys::default() }
+    }
+
+    /// An item's element key; [`Self::form_rows`] interned every item before building the rows.
+    fn item_key(&self, page: Page, id: &str) -> u32 {
+        self.keys.elem(page, id).expect("form_rows syncs the keys before it builds the rows")
     }
 
     fn member(&self) -> Option<(usize, &Entry)> {
         let id = self.selected.as_ref()?;
         self.entries.iter().enumerate().find(|(_, e)| &e.id == id)
+    }
+
+    /// The page's rows, keyed so a playlist's or an entry's row carries the same element key its
+    /// grid cell does ([`browse::GridKeys`]): the engine's focus, a press and a hold name one item
+    /// whether they came from the grid or the list.
+    fn form_rows(&mut self) -> PlaylistForm {
+        self.keys.sync(&self.lists, &self.entries);
+        self.rows()
     }
 
     fn rows(&self) -> PlaylistForm {
@@ -107,8 +124,8 @@ impl PlaylistsScreen {
         match self.page {
             Page::Lists => {
                 rows = command(rows, Action::Create, 1, msg::jellyfin_playlist_new());
-                for (i, p) in self.lists.iter().enumerate() {
-                    rows = button(rows, Action::List(p.id.clone()), 32 + i as u32,
+                for p in &self.lists {
+                    rows = button(rows, Action::List(p.id.clone()), self.item_key(Page::Lists, &p.id),
                         Row::new(&p.name).server_label().chevron(self.item.is_none()));
                 }
             }
@@ -117,8 +134,8 @@ impl PlaylistsScreen {
                 rows = if self.page == Page::Edit {
                     command(rows, Action::Rename, 2, msg::jellyfin_playlist_rename())
                 } else { command(rows, Action::Edit, browse::EDIT, msg::jellyfin_playlist_edit()) };
-                for (i, e) in self.entries.iter().enumerate() {
-                    rows = button(rows, Action::Entry(e.id.clone()), 32 + i as u32,
+                for e in &self.entries {
+                    rows = button(rows, Action::Entry(e.id.clone()), self.item_key(Page::Entries, &e.id),
                         Row::new(&e.name).server_label().chevron(true));
                 }
             }
@@ -204,7 +221,7 @@ impl PlaylistsScreen {
     }
 
     fn rebuild<H: AppLike>(&mut self, prefer: Option<Action>, fx: &mut Effects<'_, H>) {
-        let rows = self.rows();
+        let rows = self.form_rows();
         self.form.set_or_open(rows, prefer.as_ref());
         self.form.table.list_focused = true;
         if let Some(key) = self.form.selected_key() {
@@ -227,7 +244,13 @@ impl PlaylistsScreen {
         if let Some(p) = &self.list { self.request(Request::Entries { playlist: p.id.clone() }, fx); }
     }
 
+    /// Land a reply if one arrived; the grid's keys follow whatever it changed.
     fn poll<H: AppLike>(&mut self, strip_focused: bool, fx: &mut Effects<'_, H>) {
+        self.poll_reply(strip_focused, fx);
+        self.keys.sync(&self.lists, &self.entries);
+    }
+
+    fn poll_reply<H: AppLike>(&mut self, strip_focused: bool, fx: &mut Effects<'_, H>) {
         let Some(pending) = &self.pending else { return };
         let result = match pending.receipt.try_recv() {
             Ok(result) => result,
@@ -316,7 +339,7 @@ impl PlaylistsScreen {
             _ => self.notice = Notice::Failed,
         }
         if strip_focused && self.browsing() {
-            let rows = self.rows();
+            let rows = self.form_rows();
             self.form.set_or_open(rows, seat.as_ref());
             fx.invalidate(Provenance::Input);
         } else { self.rebuild(seat, fx); }
@@ -482,7 +505,7 @@ impl PlaylistsScreen {
     fn edit<H: AppLike>(&mut self, edit: &TextEdit, fx: &mut Effects<'_, H>) {
         self.draft.edit(edit);
         // Repaint the caret, but leave focus owned by the keyboard until it closes.
-        let rows = self.rows();
+        let rows = self.form_rows();
         self.form.set_or_open(rows, Some(&Action::Field));
         fx.invalidate(Provenance::Input);
     }
@@ -490,7 +513,17 @@ impl PlaylistsScreen {
 
 impl<H: AppLike> Machine<H> for PlaylistsScreen {
     type Ev = ScreenEvent<H>;
+    /// Every event can land a list; the grid's keys are brought up to date after each, before the
+    /// engine reconciles its focus against them.
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
+        let handled = self.step_event(ev, cx, fx);
+        self.keys.sync(&self.lists, &self.entries);
+        handled
+    }
+}
+
+impl PlaylistsScreen {
+    fn step_event<H: AppLike>(&mut self, ev: &ScreenEvent<H>, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
         match ev {
             ScreenEvent::Mount => {
                 self.request(Request::List, fx);
@@ -580,7 +613,12 @@ impl<H: AppLike> Focusable<H> for PlaylistsScreen {
     }
     fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, H>) -> FocusKey<u32> {
         if !self.browsing() { return self.view().reconcile(want, cx); }
-        if self.grid_group(want.elem).is_some() { want } else { self.grid_seat(browse::GRID, cx) }
+        if self.grid_group(want.elem).is_some() { return want; }
+        // a focused item that left the page: the item now at its last position
+        match self.fallback(want.elem) {
+            Some(elem) => FocusKey { entry: want.entry, elem },
+            None => self.grid_seat(browse::GRID, cx),
+        }
     }
     fn seat(&self, group: GroupId, from: Placed, cx: &Cx<'_, H>) -> FocusKey<u32> {
         if self.browsing() { self.grid_seat(group, cx) } else { self.view().seat(group, from, cx) }
@@ -629,6 +667,7 @@ impl LogicalState for PlaylistsScreen {
             for genre in &e.genres { c.str(genre); }
         }
         c.u32(self.form.selected_key().map_or(0, |k| k.0)).f32(self.scroll.pos).f32(self.scroll.vel);
+        self.keys.write(c);
     }
     fn probe(&self, out: &mut String) { out.push_str(&format!("playlists {:?} entries={}", self.page, self.entries.len())); }
 }
@@ -705,7 +744,7 @@ mod tests {
 
     fn install(s: &mut PlaylistsScreen, page: Page) {
         s.page = page;
-        let form = s.rows();
+        let form = s.form_rows();
         s.form.open(form, None);
     }
 
@@ -784,6 +823,77 @@ mod tests {
         effects(&mut s, |s, fx| s.poll(false, fx));
         assert_eq!(s.page, Page::Entries);
         assert_eq!(s.form.selected_id(), Some(&Action::Entry("c".into())));
+    }
+
+    /// **Grid focus follows the item, not its position.** With focus on the fifth entry, a reload
+    /// that drops the second keeps focus on the same entry (now fourth). When the focused entry
+    /// itself leaves, focus falls to the entry now at the position it was last seen at, as the
+    /// Library grid recovers. The Lists page keys its playlists the same way.
+    #[test]
+    fn grid_focus_follows_the_entry_when_the_list_around_it_changes() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        let entries = |ids: &[&str]| -> Vec<Entry> {
+            ids.iter().map(|id| Entry { id: (*id).into(), name: format!("Film {id}"), ..Default::default() }).collect()
+        };
+        s.page = Page::Entries;
+        s.entries = entries(&["a", "b", "c", "d", "e", "f"]);
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        let at = |s: &PlaylistsScreen, elem: u32| s.index(elem).map(|i| s.entries[i].id.clone());
+        let focused = s.grid_neighbour(s.elem(3).unwrap(), Dir::Right);
+        let Step::Move(focused) = focused else { panic!("right from the fourth entry") };
+        assert_eq!(at(&s, focused.elem).as_deref(), Some("e"), "focus is on the fifth entry");
+
+        // a reload without "b": the same key still names "e"
+        let (reply, receipt) = std::sync::mpsc::channel();
+        s.pending = Some(Pending { request: Request::Entries { playlist: "p".into() }, receipt, moved: None });
+        reply.send(Ok(Reply::Entries(entries(&["a", "c", "d", "e", "f"])))).unwrap();
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        assert_eq!(at(&s, focused.elem).as_deref(), Some("e"), "focus stays on the entry, now fourth");
+        assert_eq!(s.index(focused.elem), Some(3));
+
+        // "e" itself leaves: its key names nothing, and the fallback is what now sits at index 3
+        let (reply, receipt) = std::sync::mpsc::channel();
+        s.pending = Some(Pending { request: Request::Entries { playlist: "p".into() }, receipt, moved: None });
+        reply.send(Ok(Reply::Entries(entries(&["a", "c", "d", "f"])))).unwrap();
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        assert_eq!(s.index(focused.elem), None, "the removed entry's key names nothing here");
+        let fallback = s.fallback(focused.elem).expect("a fallback");
+        assert_eq!(at(&s, fallback).as_deref(), Some("f"), "the entry now at its last position");
+
+        // the Lists page: a playlist keeps its key across a reorder
+        s.page = Page::Lists;
+        s.lists = ["x", "y", "z"].iter().map(|id| Playlist { id: (*id).into(), ..Default::default() }).collect();
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        let z = s.elem(2).unwrap();
+        s.lists.reverse();
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        assert_eq!(s.index(z), Some(0), "playlist z moved to the front and kept its key");
+    }
+
+    /// **A grid cell and its list row carry one key**: the key the engine focuses through the grid
+    /// is the key a press, a hold and `FocusMoved` look up in the form, on both pages, whatever order
+    /// the items were first seen in (the playlists before the entries here, so an entry's key is not
+    /// its position plus 32). A hold on the grid's third cell offers to remove that entry.
+    #[test]
+    fn a_grid_key_names_the_same_item_in_the_list() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        s.lists = ["x", "y", "p"].iter().map(|id| Playlist { id: (*id).into(), name: format!("List {id}"), ..Default::default() }).collect();
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        for page in [Page::Lists, Page::Entries] {
+            install(&mut s, page);
+            for i in 0..s.len_for_test() {
+                let elem = s.elem(i).expect("every cell has a key");
+                let row = s.form.index_of_key(RowKey(elem)).map(|r| s.form.id_at(r).cloned());
+                let want = if page == Page::Lists { Action::List(s.lists[i].id.clone()) } else { Action::Entry(s.entries[i].id.clone()) };
+                assert_eq!(row, Some(Some(want)), "{page:?}: cell {i}'s key names the same item in the list");
+            }
+        }
+        let third = s.elem(2).unwrap();
+        effects(&mut s, |s, fx| s.hold_entry(third, fx));
+        assert_eq!(s.page, Page::QuickRemove);
+        assert_eq!(s.selected.as_deref(), Some(s.entries[2].id.as_str()), "the hold offers the cell the grid focused");
     }
 
     #[test]

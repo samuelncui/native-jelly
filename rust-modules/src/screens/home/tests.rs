@@ -425,7 +425,7 @@ fn a_retained_shelf_offset_makes_the_late_dive_read_as_fast() {
         let mut s = screen(snapshot.view());
         s.snap.jump(0.9);
         s.snap_target = 1.0;
-        s.grid.shelves[0].restore_scroll(offset, card_row::MAX_ROW_ITEMS, &RowStyle::HOME);
+        s.grid.shelves[0].restore_scroll(offset, crate::catalog_fetch::MAX_SHELF_ITEMS, &RowStyle::HOME);
         s.layout_grid();
         let mut h = History::default();
         assert_eq!(observe_card(&mut h, &s, 0), Verdict::Unknown);
@@ -1536,16 +1536,7 @@ fn the_home_census_covers_input_motion_and_current_projection() {
     }
     // These extents are part of SHAPE, not merely runtime sequence lengths.
     assert_eq!(HERO_NBTN, 2);
-    assert_eq!(crate::ui::card_row::MAX_ROW_ITEMS, 24);
-}
-
-/// `person` and `search` cap their shelves at the data layer's `pms::MAX_SHELF_ITEMS`; the card row
-/// that draws them owns `ui::card_row::MAX_ROW_ITEMS` springs. The data layer cannot name `ui` and
-/// `ui` cannot name the data layer, so there are two constants for one number and this is the only
-/// place that sees both.
-#[test]
-fn the_data_shelf_cap_is_the_card_rows_capacity() {
-    assert_eq!(crate::catalog_fetch::MAX_SHELF_ITEMS, crate::ui::card_row::MAX_ROW_ITEMS);
+    assert_eq!(crate::ui::card_row::POP_CELLS, 16);
 }
 
 #[test]

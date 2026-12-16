@@ -63,6 +63,8 @@ pub(crate) struct DevFlags {
     pub(crate) lib_osc: bool,
     pub(crate) lib_switch: bool,
     pub(crate) search_osc: bool,
+    /// `nativejelly-keyosc=<down|right>`: [`key_osc_tick`]'s axis.
+    pub(crate) key_osc: Option<Key>,
     pub(crate) settings_boot: Option<String>,
     pub(crate) settings_osc: bool,
     pub(crate) modal_osc: bool,
@@ -94,6 +96,7 @@ pub(crate) struct Scenarios {
     pub(crate) lib_switch_last: u32,
     pub(crate) lib_switch_step: u32,
     pub(crate) search_osc_last: u32,
+    pub(crate) key_osc_last: u32,
     pub(crate) settings_osc_last: u32,
     pub(crate) settings_osc_down: bool,
     pub(crate) modal_osc_last: u32,
@@ -433,6 +436,14 @@ pub(crate) fn libswitch_armed() -> bool {
 /// `/tmp/nativejelly-searchosc`.
 pub(crate) fn searchosc_armed() -> bool {
     nj_base::devtrig::flag("searchosc")
+}
+/// `/tmp/nativejelly-keyosc=<down|right>`.
+pub(crate) fn keyosc_axis() -> Option<Key> {
+    match nj_base::devtrig::read("keyosc")?.trim() {
+        "down" => Some(Key::Down),
+        "right" => Some(Key::Right),
+        _ => None,
+    }
 }
 /// `/tmp/nativejelly-settings=<root|home|privacy|legal|playback|picker-quality|…>`.
 pub(crate) fn settings_boot_value() -> Option<String> {
@@ -964,6 +975,12 @@ fn grid_library_search_heroidx_arm(app: &mut App, _fr: &mut Frame) {
         }
         if let Some(q) = nj_base::devtrig::read("search") {
             apply_search_boot_trigger(&q, &mut app.pages, &mut app.bridge);
+        }
+        // `/tmp/nativejelly-playlists` — the Playlists tab, browsing the current server's lists;
+        // the same `SelectTab` the pill makes.
+        if nj_base::devtrig::flag("playlists") {
+            let sid = crate::catalog::current_server();
+            crate::app::bridge::nav_select_tab(&mut app.pages, AppArg::Playlists { sid, item: None });
         }
         if let Some(s) = nj_base::devtrig::read("heroidx") {
             if let Ok(n) = s.parse::<c_int>() {
@@ -2087,6 +2104,20 @@ pub(crate) fn search_osc_tick(app: &mut App, now: u32) {
         app.inputs.extend(crate::app::bridge::script_key(
             if sym == crate::ui::consts::SDLK_DOWN { Key::Down } else { Key::Up },
             Tick { ms: now, dt_us: 0 }));
+    }
+}
+
+/// `/tmp/nativejelly-keyosc=<down|right>` — press the axis's forward key every 350 ms for 3 s,
+/// then its backward key for 3 s, perpetually, on whatever screen holds focus: `searchosc`'s shape
+/// for screens with no oscillator of their own. `fps:playlists-scroll` sweeps the Playlists grid
+/// (`down`); `fps:detail-cast-scroll` walks a long cast row (`right`, after `detailsec` seats it).
+pub(crate) fn key_osc_tick(app: &mut App, now: u32) {
+    let Some(forward) = app.scenarios.dev.key_osc else { return };
+    if now.wrapping_sub(app.scenarios.key_osc_last) > 350 {
+        app.scenarios.key_osc_last = now;
+        let back = if forward == Key::Down { Key::Up } else { Key::Left };
+        let key = if (now / 3000) % 2 == 0 { forward } else { back };
+        app.inputs.extend(crate::app::bridge::script_key(key, Tick { ms: now, dt_us: 0 }));
     }
 }
 
