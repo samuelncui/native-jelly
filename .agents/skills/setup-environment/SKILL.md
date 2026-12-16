@@ -92,8 +92,12 @@ doesn't Just Work.
 ## What `make setup-env` does (and how to do it by hand)
 
 The `setup-env` target downloads the webosbrew **native-toolchain** buildroot SDK
-for your Mac's arch (`darwin-arm64` on Apple Silicon, `darwin-x86_64` on Intel),
-extracts it to `$(WEBOS_SDK)`, and runs its `relocate-sdk.sh`. The relocate step
+for your host (`darwin-arm64` on Apple Silicon, `darwin-x86_64` on Intel Macs,
+`linux-aarch64` on arm64 Linux), extracts it to `$(WEBOS_SDK)`, and runs its
+`relocate-sdk.sh`. On x86_64 Linux, for which webosbrew publishes no SDK, it builds
+the same release from source instead (`ci/build-webos-ndk.sh`, ~35 min once; host
+packages and what it verifies are listed in `docs/building.md` and at the top of
+the script). The relocate step
 is **required**: the SDK bakes absolute paths at build time, and `relocate-sdk.sh`
 rewrites them to wherever you extracted it. If you ever move the SDK directory,
 re-run `relocate-sdk.sh` or nothing will compile.

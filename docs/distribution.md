@@ -1208,11 +1208,13 @@ Homebrew manifest, the LGPL source asset, caches, the firmware-database gate) ap
 caller, `canary.yml`, existed the same way before nightly replaced it; its public prereleases
 remain on GitHub as history.)
 
-**The runner is forced.** `webosbrew/native-toolchain` publishes exactly three host builds for
+**CI runs on arm64.** `webosbrew/native-toolchain` publishes exactly three host builds for
 `webos-d7ed7ee.6` — `darwin-arm64`, `darwin-x86_64`, `linux-aarch64` — and **no linux-x86_64**.
-So the cross-build runs on **`ubuntu-24.04-arm`**. The old hardcoded `darwin-$(uname -m)` URL
-*resolved* on ubuntu-latest and quietly delivered a Mach-O toolchain that passed `test -x` and died
-much later with `Exec format error`; `make setup-env` now refuses that host by name. CI pins the
+So the cross-build runs on **`ubuntu-24.04-arm`** and downloads the published asset. On x86_64
+Linux `make setup-env` builds the same release from source instead (`ci/build-webos-ndk.sh`,
+~35 min), which is fine once on a workstation and too slow for every CI cache miss. (The old
+hardcoded `darwin-$(uname -m)` URL once *resolved* on ubuntu-latest and quietly delivered a Mach-O
+toolchain that passed `test -x` and died much later with `Exec format error`.) CI pins the
 **same NDK release the dev Mac uses** (sha256 `45a2d12f…`, verified 2026-08-01), and its sysroot was
 confirmed to carry all nine `LIBS_REAL` including `libAcbAPI`/`libplayerAPIs`/`libpf-1.0`.
 

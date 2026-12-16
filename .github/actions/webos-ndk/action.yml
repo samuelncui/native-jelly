@@ -3,11 +3,13 @@ description: >
   Cache, download, checksum, extract and relocate the webosbrew buildroot SDK pinned by the
   Makefile's NDK_REL, then prove its sysroot can satisfy LIBS_REAL before any build runs.
 
-# WHY runs-on MUST be an arm64 Linux runner (ubuntu-24.04-arm):
+# WHY runs-on is an arm64 Linux runner (ubuntu-24.04-arm):
 # webosbrew/native-toolchain publishes exactly three host builds for webos-d7ed7ee.6 —
 # darwin-arm64, darwin-x86_64 and linux-aarch64. There is NO linux-x86_64 asset in this release
-# or the one before it. On ubuntu-latest (x86_64) the old hardcoded `darwin-$(uname -m)` URL
-# resolved and quietly delivered a Mach-O toolchain; the Makefile now refuses that host outright.
+# or the one before it. On linux-x86_64 `make setup-env` builds the toolchain from source instead
+# (ci/build-webos-ndk.sh, ~35 min) — fine once on a workstation, not on every cache miss here, so
+# this action stays on the arm64 runner and the published asset. (On ubuntu-latest the old
+# hardcoded `darwin-$(uname -m)` URL once resolved and quietly delivered a Mach-O toolchain.)
 
 inputs:
   install-root:

@@ -10,11 +10,19 @@ subsystem has a guide of its own next to the code.
 
 ## Requirements
 
-The ARM/webOS product build requires macOS (x86_64 or arm64) or **arm64** Linux because the webOS
-NDK has no x86_64 Linux build. The UI-only simulator also builds on x86_64 Ubuntu through WSLg on
-Windows and needs no webOS NDK; run `tools/sim.ps1 setup` there.
+The ARM/webOS product build runs on macOS (x86_64 or arm64) and on Linux (arm64 or x86_64). The
+UI-only simulator also builds on x86_64 Ubuntu through WSLg on Windows and needs no webOS NDK; run
+`tools/sim.ps1 setup` there.
 
-- The **webOS NDK**, fetched by `make setup-env` (a few hundred MB, once).
+- The **webOS NDK**, installed by `make setup-env` (a few hundred MB, once). On macOS and arm64
+  Linux it downloads webosbrew's published SDK. webosbrew publishes none for x86_64 Linux, so there
+  `make setup-env` builds the same release from source with `ci/build-webos-ndk.sh`: about 35 minutes
+  with 4 jobs, ~9 GB of scratch space next to the SDK (removed afterwards), and these host packages
+  (Debian/Ubuntu names): `gcc g++ make cmake git patch bzip2 xz-utils gettext file pkg-config
+  libexpat1-dev libxml2-dev python3 curl locales`, with the `en_US.UTF-8` locale generated. Every
+  source download is checked against a pinned sha256, and the finished SDK's sysroot, headers and
+  GCC's C runtime against a pinned digest (the same as the downloaded linux-aarch64 SDK's); the
+  script explains what it pins and why.
 - A **Rust nightly** toolchain with `rust-src` (for `-Z build-std`) and `clippy` (the lint gate).
 - **CMake** — the normal build cross-compiles Sentry Native, and `ci/build-sentry-native.sh` stops
   with an explicit error without it.
