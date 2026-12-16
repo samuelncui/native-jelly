@@ -3504,7 +3504,7 @@ mod enhancement_menu_tests {
     /// never heard the word "remux" and should not need to.
     #[test]
     fn enh_notes_and_reasons_never_use_jargon() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
+        use nj_platform::i18n::language_on_this_thread_for_test;
         const BANNED: &[&str] = &[
             "remux",
             "transcode",
@@ -3516,7 +3516,7 @@ mod enhancement_menu_tests {
             "base layer",
             "hdr10",
         ];
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru, Preference::ZhHans, Preference::ZhHant] {
+        for language in nj_platform::i18n::SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
             for (name, value) in [
                 ("enh_note_sidecar", nj_platform::i18n::msg::widgets_tracks_enh_note_sidecar()),
@@ -3744,9 +3744,9 @@ mod enhancement_menu_tests {
     /// `enh_rows_fit_menu_cap_es_be` over the Audio panel.
     #[test]
     fn subtitles_locked_note_fits_menu_cap_es_be() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
+        use nj_platform::i18n::language_on_this_thread_for_test;
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru, Preference::ZhHans, Preference::ZhHant] {
+        for language in nj_platform::i18n::SHIPPED {
             let _g = nj_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
             let (menu, ps) = subtitles_tab(EnhTestFixture {
@@ -4478,9 +4478,9 @@ mod style_page_tests {
     /// notes), and each picker page, judged by the same gates as the rest of the menu.
     #[test]
     fn every_style_page_fits_the_panel_in_every_language() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
+        use nj_platform::i18n::language_on_this_thread_for_test;
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru, Preference::ZhHans, Preference::ZhHant] {
+        for language in nj_platform::i18n::SHIPPED {
             let _g = nj_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
             for codec in ["srt", "pgs", "ass"] {
@@ -4511,7 +4511,7 @@ mod style_page_tests {
     fn the_style_note_fits_two_lines_at_the_player_menu_floor() {
         use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
         let measure = nj_base::fontcov::advances::ShippedMeasure;
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru, Preference::ZhHans, Preference::ZhHant] {
+        for language in nj_platform::i18n::SHIPPED {
             let _g = nj_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
             for codec in ["pgs", "ass"] {
@@ -5055,9 +5055,9 @@ mod language_page_tests {
     /// judged by the same gates as the rest of the menu.
     #[test]
     fn the_language_pages_fit_the_panel_in_every_language() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
+        use nj_platform::i18n::language_on_this_thread_for_test;
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru, Preference::ZhHans, Preference::ZhHant] {
+        for language in nj_platform::i18n::SHIPPED {
             let _g = nj_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
             let (mut menu, ps, store) = open(subs_with_vobsub());
