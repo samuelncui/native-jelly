@@ -83,6 +83,7 @@ fn keyboard_rail_ok_down_up_returns_without_arming_or_requesting_a_card() {
                     wcode: 0,
                     edge,
                     at_edge: false,
+                    held_ms: 0,
                 },
             }],
             &mut tap,

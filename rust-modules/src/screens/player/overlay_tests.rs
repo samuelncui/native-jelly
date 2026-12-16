@@ -113,6 +113,7 @@ fn press(page: &mut PlayerOverlayScreen, sym: u32, wcode: u32, edge: Edge) -> (H
                 wcode,
                 edge,
                 at_edge: false,
+                held_ms: 0,
             },
             at: Tick { ms: 1_000, dt_us: 0 },
             source: Source::Sdl,
@@ -134,6 +135,7 @@ fn press_at_edge(page: &mut PlayerOverlayScreen, sym: u32) -> (Handled, Vec<Play
                 wcode: 0,
                 edge: Edge::Down,
                 at_edge: true,
+                held_ms: 0,
             },
             at: Tick { ms: 1_000, dt_us: 0 },
             source: Source::Sdl,
@@ -382,30 +384,20 @@ fn the_more_title_band_is_a_pointer_only_stop_and_slides_with_its_page() {
     assert_eq!(title.rect, title.rest_rect, "at rest the stop IS its layout");
 }
 
-/// **The held-direction cadence, which moved WITH the input** (unchanged mechanism, graded at the
-/// `Handled` level now that a fresh direction no longer moves a cursor `step` itself owns). The
-/// loop paced these four lists at 110 ms from its own `HeldKey` timer; the hardware streams
-/// `Edge::Repeat` at ~50 ms, so without a gate of its own the surface would ask the engine to walk
-/// a menu twice as fast as every other list in the app. A FRESH press is never swallowed by the
-/// press before it, which is what `rearm` is for.
+/// **A held direction is the loop's to pace, not the panel's.** The loop delivers each repeat as
+/// many times as the hold is owed steps (`app::input::KeyHold`, `ui::hold`); a time-based gate
+/// here as well would swallow the extra steps a slowly repeating remote is owed. So a fresh press
+/// and every repeat after it fall through to the engine, even two at the same instant.
 #[test]
-fn a_held_direction_is_paced_and_a_fresh_press_is_never_swallowed() {
+fn a_held_direction_falls_through_to_the_engine_every_time() {
     let ps = crate::route::PlaybackSession::IDLE;
     let mut page = PlayerOverlayScreen::new(&ps, crate::stores::metadata::MetadataStore::default().view(), ENTRY, OverlayKind::More { quality: false });
-    // A fresh press rearms the cadence and is handed to the engine.
     let (handled, ..) = press(&mut page, SDLK_DOWN, 0, Edge::Down);
     assert_eq!(handled, Handled::No, "the fresh press falls through to the engine");
-    // Two hardware repeats inside one 110 ms window: the second (here, the very next repeat at
-    // the same synthetic instant) is admitted by nothing and stays the panel's own.
-    let (handled, ..) = press(&mut page, SDLK_DOWN, 0, Edge::Repeat);
-    assert_eq!(
-        handled,
-        Handled::Yes,
-        "a repeat inside the window is swallowed by the panel, not handed to the engine",
-    );
-    // …and a NEW press at the same instant is not the held key's beat — it always rearms.
-    let (handled, ..) = press(&mut page, SDLK_DOWN, 0, Edge::Down);
-    assert_eq!(handled, Handled::No, "a fresh press always falls through");
+    for _ in 0..3 {
+        let (handled, ..) = press(&mut page, SDLK_DOWN, 0, Edge::Repeat);
+        assert_eq!(handled, Handled::No, "every delivered repeat is a step the loop already paced");
+    }
 }
 
 /// **(D2 repro)** A click no longer scans pixels — or dismisses — inside `step`. The dispatcher's

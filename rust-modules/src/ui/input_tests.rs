@@ -185,6 +185,7 @@ fn key_up(k: Key, at: Tick) -> InputEvent<u32> {
             wcode: 0,
             edge: Edge::Up,
             at_edge: false,
+            held_ms: 0,
         },
         at,
     )
@@ -238,6 +239,7 @@ fn a_card_held_with_repeat_beats_still_delivers_one_hold_and_no_tap() {
     for ms in (32..=640).step_by(16) {
         let inputs = if ms % 64 == 0 { vec![ev(InputKind::Key {
             key: Key::Ok, sym: 0, wcode: 0, edge: Edge::Repeat, at_edge: false,
+            held_ms: 0,
         }, tick(ms))] } else { vec![] };
         d.frame(&mut rig, tick(ms), inputs, vec![], &mut NoTap);
     }

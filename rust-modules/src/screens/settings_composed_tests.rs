@@ -474,15 +474,15 @@ fn a_real_push_seats_the_new_page_fresh_and_a_pop_restores_the_row_that_opened_i
         path(&d, id)
     );
 
-    // Mounting the surface already seats row 0 (its own `Enter::Fresh`); four real DOWNs
-    // move focus — and the engine's remembered cursor for `(id, GroupId(0))` — to row 4.
-    for i in 1..=4u32 {
+    // Mounting the surface already seats row 0 (its own `Enter::Fresh`); five real DOWNs
+    // move focus — and the engine's remembered cursor for `(id, GroupId(0))` — to row 5.
+    for i in 1..=5u32 {
         frame(&mut d, &mut rig, 16 * i, vec![key(Key::Down, tick(16 * i))]);
     }
     let legal_row = d.focus().expect("a row is focused after a real DOWN");
-    assert_eq!(legal_row.elem, root_key(RootId::Legal), "the fourth DOWN is Legal notices in the signed-out fixture");
+    assert_eq!(legal_row.elem, root_key(RootId::Legal), "the fifth DOWN is Legal notices in the signed-out fixture");
 
-    frame(&mut d, &mut rig, 72, vec![key(Key::Ok, tick(72))]);
+    frame(&mut d, &mut rig, 96, vec![key(Key::Ok, tick(96))]);
     assert!(
         path(&d, id).contains("/legal:"),
         "OK on Legal notices pushed the index: {}",
@@ -496,14 +496,14 @@ fn a_real_push_seats_the_new_page_fresh_and_a_pop_restores_the_row_that_opened_i
     );
 
     // The leak, when present, survives an idle frame too — the seat is not a one-frame fluke.
-    frame(&mut d, &mut rig, 80, vec![]);
+    frame(&mut d, &mut rig, 112, vec![]);
     assert_eq!(
         d.focus().map(|k| k.elem),
         Some(0),
         "…and the fresh seat holds after an idle frame"
     );
 
-    frame(&mut d, &mut rig, 96, vec![key(Key::Back, tick(96))]);
+    frame(&mut d, &mut rig, 128, vec![key(Key::Back, tick(128))]);
     let p = path(&d, id);
     assert!(!p.contains("/legal:"), "BACK popped the index off the surface's stack: {p}");
     assert!(

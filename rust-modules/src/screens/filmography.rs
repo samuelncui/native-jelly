@@ -1597,6 +1597,7 @@ mod tests {
                 wcode: 0,
                 edge: Edge::Down,
                 at_edge: false,
+                held_ms: 0,
             },
         });
         let entry = focus(&s, Located::Tab(0));

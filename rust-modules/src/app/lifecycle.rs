@@ -229,6 +229,7 @@ mod root_back_tests {
             kind: nj_machine::machine::InputKind::Key {
                 key: nj_machine::machine::Key::Back, sym: 0, wcode: 0,
                 edge: nj_machine::machine::Edge::Down, at_edge: false,
+                held_ms: 0,
             },
         }
     }

@@ -962,6 +962,7 @@ enum RootId {
     AutoSignIn,
     TrailerAutoplay,
     RootBack,
+    HoldAcceleration,
     /// One server's switch. Its key is [`PLAINTEXT_KEY_BASE`] plus its position in the section
     /// ([`root_form`] assigns it); its identity is the machine, so a rebuild keeps the row.
     Plaintext(ServerMachineId),
@@ -986,6 +987,7 @@ impl FormId for RootId {
             RootId::Legal => 8,
             RootId::About => 9,
             RootId::RootBack => 10,
+            RootId::HoldAcceleration => 11,
             // the base; `root_form` adds the position (`item_keyed`)
             RootId::Plaintext(_) => PLAINTEXT_KEY_BASE,
         })
@@ -1000,6 +1002,7 @@ enum Action {
     Door,
     AutoSignIn,
     TrailerAutoplay,
+    HoldAcceleration,
     /// A server's "connect without encryption" switch.
     Plaintext(ServerMachineId),
 }
@@ -1013,6 +1016,7 @@ pub(crate) struct RootPage {
     session_snapshot: std::sync::Arc<crate::catalog::session::Session>,
     pending_auto: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
     pending_trailer: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
+    pending_hold: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
     /// The servers the signed-in account answered nj_platform::i18n::msg::settings_plaintext_question() for, then the
     /// ones discovery offers it for and nobody has answered, by row — the `(machine_id, allowed)`
     /// each switch shows.
@@ -1031,6 +1035,7 @@ struct RootState {
     sel: RowKey,
     auto_sign_in: bool,
     trailer_autoplay: bool,
+    hold_acceleration: bool,
     language: nj_platform::i18n::Preference,
     /// Each unencrypted-connection switch, in row order. Written to the canon only when there is
     /// one, so every other root's digest is unchanged.
@@ -1039,7 +1044,7 @@ struct RootState {
 
 impl LogicalState for RootState {
     fn write(&self, w: &mut Canon) {
-        w.u32(self.sel.0).bool(self.auto_sign_in).bool(self.trailer_autoplay).str(self.language.tag());
+        w.u32(self.sel.0).bool(self.auto_sign_in).bool(self.trailer_autoplay).bool(self.hold_acceleration).str(self.language.tag());
         if !self.plaintext.is_empty() {
             w.u32(self.plaintext.len() as u32);
             for &on in &self.plaintext {
@@ -1049,8 +1054,8 @@ impl LogicalState for RootState {
     }
     fn probe(&self, out: &mut String) {
         out.push_str(&format!(
-            "root sel={} auto_sign_in={} trailer_autoplay={} language={}",
-            self.sel.0, self.auto_sign_in, self.trailer_autoplay, self.language.tag()
+            "root sel={} auto_sign_in={} trailer_autoplay={} hold_acceleration={} language={}",
+            self.sel.0, self.auto_sign_in, self.trailer_autoplay, self.hold_acceleration, self.language.tag()
         ));
         if !self.plaintext.is_empty() {
             out.push_str(&format!(" plaintext={:?}", self.plaintext));
@@ -1095,6 +1100,7 @@ struct RootInputs {
     library_count: i64,
     auto_sign_in: bool,
     trailer_autoplay: bool,
+    hold_acceleration: bool,
     language: nj_platform::i18n::Preference,
     /// Unencrypted-connection switches, in row order — empty when signed out or when nobody has
     /// an answered/offered plaintext question.
@@ -1176,6 +1182,14 @@ fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
             Row::new(nj_platform::i18n::msg::settings_root_back_title())
                 .detail(nj_platform::i18n::msg::settings_root_back_detail())
                 .chevron(true),
+        )
+        .item(
+            RootId::HoldAcceleration,
+            RowKind::Toggle,
+            Action::HoldAcceleration,
+            Row::new(nj_platform::i18n::msg::settings_hold_acceleration_title())
+                .detail(nj_platform::i18n::msg::settings_hold_acceleration_detail())
+                .toggle(inputs.hold_acceleration),
         );
     let has_plaintext = signed_in && !inputs.plaintext.is_empty();
     let mut plaintext = FormSection::new(nj_platform::i18n::msg::settings_plaintext_section()).visible(has_plaintext);
@@ -1235,7 +1249,7 @@ impl RootPage {
             form: FormTable::new(super::registry::BAND),
             session_watch: Default::default(),
             session_snapshot: Default::default(),
-            pending_auto: None, pending_trailer: None,
+            pending_auto: None, pending_trailer: None, pending_hold: None,
             plaintext_rows: Vec::new(),
             pending_plaintext: None,
             alert: PlaintextAlert::new(ALERT_GROUP, super::registry::ALERT, super::registry::ALERT + 1),
@@ -1244,6 +1258,7 @@ impl RootPage {
                 sel: RowKey(0),
                 auto_sign_in: false,
                 trailer_autoplay: true,
+                hold_acceleration: true,
                 language: nj_platform::i18n::Preference::System,
                 plaintext: Vec::new(),
             },
@@ -1262,16 +1277,18 @@ impl RootPage {
         let signed_in = sess.account(crate::catalog::session::current().as_ref()).signed_in;
         let auto_sign_in = self.pending_auto.as_ref().map_or_else(|| sess.auto_sign_in(), |(value, _)| *value);
         let trailer_autoplay = self.pending_trailer.as_ref().map_or_else(|| sess.trailer_autoplay(), |(value, _)| *value);
+        let hold_acceleration = self.pending_hold.as_ref().map_or_else(|| sess.hold_acceleration(), |(value, _)| *value);
         // Several Plex Home profiles, or several Jellyfin users kept on this television: either
         // way there is a who's-watching screen for Automatically Sign In to skip.
         let multi_user = sess.home_users.len() > 1 || crate::jf::store::roster().users.len() > 1;
         self.state.auto_sign_in = auto_sign_in;
         self.state.trailer_autoplay = trailer_autoplay;
+        self.state.hold_acceleration = hold_acceleration;
         self.state.language = nj_platform::i18n::saved_preference();
         let plaintext = if signed_in { self.plaintext_inputs() } else { Vec::new() };
         let form = root_form(&RootInputs {
             signed_in, multi_user, library_count: directory.pinned_count() as i64,
-            auto_sign_in, trailer_autoplay, language: self.state.language, plaintext,
+            auto_sign_in, trailer_autoplay, hold_acceleration, language: self.state.language, plaintext,
         });
         let keep = self.form.selected_id().cloned();
         self.form.table.compact = false;
@@ -1402,6 +1419,14 @@ impl RootPage {
                 }
                 self.rebuild(directory);
             }
+            Action::HoldAcceleration => {
+                let on = !self.state.hold_acceleration;
+                if let Ok(ticket) = crate::catalog::session::queue_update_ticket(move |current|
+                    (current.hold_acceleration() != on).then(|| current.with_hold_acceleration(on))) {
+                    self.pending_hold = Some((on, ticket));
+                }
+                self.rebuild(directory);
+            }
             Action::Plaintext(ServerMachineId(machine)) => {
                 use crate::catalog::session::PlaintextChoice;
                 let Some(on) = self.plaintext_rows.iter().find(|(m, _)| *m == machine).map(|(_, on)| *on) else {
@@ -1489,7 +1514,7 @@ impl Machine<InnerHost> for RootPage {
             }
             ScreenEvent::Tick(t) => {
                 let mut landed = self.session_watch.changed();
-                for pending in [&mut self.pending_auto, &mut self.pending_trailer] {
+                for pending in [&mut self.pending_auto, &mut self.pending_trailer, &mut self.pending_hold] {
                     if pending.as_ref().is_some_and(|(_, ticket)| !matches!(ticket.try_recv(),
                         Err(std::sync::mpsc::TryRecvError::Empty))) {
                         // Read AFTER the receipt: the worker may have installed Locked/Blocked

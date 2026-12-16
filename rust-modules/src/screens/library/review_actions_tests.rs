@@ -493,6 +493,7 @@ fn rail_keyboard_ok_and_back_return_the_exact_engine_remembered_item() {
                 wcode: 0,
                 edge: Edge::Down,
                 at_edge: false,
+                held_ms: 0,
             },
         });
         assert_eq!(

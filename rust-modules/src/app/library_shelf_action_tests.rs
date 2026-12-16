@@ -98,6 +98,7 @@ fn shelf_physical_hold_captures_engine_item_deck_flag_and_bridge_rest_opener() {
                     wcode: 0,
                     edge,
                     at_edge: false,
+                    held_ms: 0,
                 },
             }]
         };
