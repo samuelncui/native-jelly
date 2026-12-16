@@ -3453,13 +3453,14 @@ pub(crate) fn arm_auto_fixture(
 }
 
 /// Main-thread half of [`AutomaticRouteIntent::StreamFormatChanged`]: the HLS route the worker
-/// committed is re-requested at `offset_secs` ([`transcode_seek`]) for a fresh Load, which is
-/// declared from the new stream. The viewer sees the reload, so it is charged to the anti-flap
-/// history like any other mode switch. The synthetic ABR fixture has no server to ask: its rungs
-/// list the whole clip, so the committed rung's URL is reopened as it is.
+/// committed is re-requested at `offset_secs` ([`claimed_transcode_seek`]: the pump has claimed
+/// the action) for a fresh Load, which is declared from the new stream. The viewer sees the
+/// reload, so it is charged to the anti-flap history like any other mode switch. The synthetic
+/// ABR fixture has no server to ask: its rungs list the whole clip, so the committed rung's URL is
+/// reopened as it is.
 pub(crate) fn reload_for_stream_format(ps: &mut PlaybackSession, offset_secs: i64) -> Option<String> {
     let url = if ps.auto_fixture_base.is_empty() {
-        transcode_seek(ps, offset_secs)?
+        claimed_transcode_seek(ps, offset_secs)?
     } else {
         sync_active_hls_to_session(ps)?.1.url
     };
@@ -5509,19 +5510,25 @@ pub(crate) fn drain_scrobble() {
 /// is not a transcode or PMS refuses the replacement. The old stream stays live until the new
 /// decision has succeeded and the route publication wins, so a failed seek cannot cut playback.
 pub(crate) fn transcode_seek(ps: &mut PlaybackSession, offset_secs: i64) -> Option<String> {
+    // A claim's worker owns `Applying` and has no vocabulary for a seek rebuilding the encoder out
+    // from under it (see `claim_in_flight`'s doc, and the pump's own gate on its seek branches).
+    // The claim's own reloads call [`claimed_transcode_seek`] instead.
+    if claim_in_flight() {
+        return None;
+    }
+    claimed_transcode_seek(ps, offset_secs)
+}
+
+/// [`transcode_seek`] for the main thread's half of a claimed action (phase `Applying`): the
+/// action itself replaces the encoder, and its later `finish_route_action(Prepared)` and reload
+/// start the transaction.
+pub(crate) fn claimed_transcode_seek(ps: &mut PlaybackSession, offset_secs: i64) -> Option<String> {
     // Frame-thread PMS I/O, out of scope for this change (see `execute_retranscode_claim`'s doc):
     // a seek during transcode rebuilds the physical encoder synchronously, same as the automatic
     // ABR watchdog's own call into `retranscode_as`.
     let _block = pending_split_block();
     if forced_direct_play(ps) { return None; }
     if transcode_session(ps).is_empty() {
-        return None;
-    }
-    // A claim's worker owns `Applying` and has no vocabulary for a seek rebuilding the encoder out
-    // from under it (see `claim_in_flight`'s doc, and the pump's own gate on its seek branches).
-    // Every caller of `transcode_seek` reaches it directly from a pump seek branch, never from
-    // inside a claim's own settle path, so this holds unconditionally today.
-    if claim_in_flight() {
         return None;
     }
     let rk = cur_rk(ps);
