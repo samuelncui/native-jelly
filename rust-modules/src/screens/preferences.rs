@@ -361,6 +361,24 @@ impl LogicalState for State {
     }
 }
 
+/// The sound output reading an Advanced audio page's panel was built from (`sound_output::seq`;
+/// its round's link came with it). Opening such a page asks for a fresh reading.
+struct Heard(u64);
+impl Heard {
+    fn open(kind: Kind) -> Self {
+        if kind == Kind::AdvancedAudio {
+            // The panel reads the sound output: ask for a fresh reading as the page opens.
+            nj_platform::devcaps::sound_output::refresh();
+        }
+        Self(nj_platform::devcaps::sound_output::seq())
+    }
+    /// Whether a newer reading has come since the last call; the caller rebuilds its panel.
+    fn newer(&mut self) -> bool {
+        let now = nj_platform::devcaps::sound_output::seq();
+        std::mem::replace(&mut self.0, now) != now
+    }
+}
+
 pub(crate) struct PreferencesPage {
     entry: EntryId,
     form: FormTable<RowId, Action, SettingsPage>,
@@ -386,9 +404,7 @@ pub(crate) struct PreferencesPage {
     hbr: bool,
     /// Advanced audio: what the focused row is, beside the list (`field_panel`).
     panel: Option<crate::ui::route_screen::CursorPanel>,
-    /// The sound output reading the panel was built from (`sound_output::seq`; its round's link
-    /// came with it), as on the picker.
-    heard: u64,
+    heard: Heard,
 }
 impl PreferencesPage {
     pub(crate) fn new(entry: EntryId, kind: Kind) -> Self {
@@ -398,11 +414,7 @@ impl PreferencesPage {
             copy: String::new(), txn: Txn::new(false),
             look: (crate::route::subtitle_size(), crate::route::subtitle_position()),
             next_episode: crate::route::next_episode_mode(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), earc_rates: crate::route::earc_rates(), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation(), panel: None,
-            heard: nj_platform::devcaps::sound_output::seq() };
-        if kind == Kind::AdvancedAudio {
-            // The eARC rates row reads the sound output: ask for a fresh reading as the page opens.
-            nj_platform::devcaps::sound_output::refresh();
-        }
+            heard: Heard::open(kind) };
         s.rebuild(None);
         s
     }
@@ -412,9 +424,7 @@ impl PreferencesPage {
     }
     /// A newer sound output reading (and the link of its round) rebuilds the panel.
     fn follow_readings(&mut self) {
-        let now = nj_platform::devcaps::sound_output::seq();
-        if now != self.heard {
-            self.heard = now;
+        if self.heard.newer() {
             self.refresh_panel();
         }
     }
@@ -454,10 +464,10 @@ impl PreferencesPage {
         let inputs = FieldListInputs {
             kind: self.state.kind, quality: self.state.quality, direct_play: self.state.direct_play,
             prefs: self.txn.prefs(), busy: self.state.io.busy, show_retry: !self.state.io.status.is_empty(),
-            hbr_row: crate::player::hbr_support::offered(),
+            hbr_row: crate::player::hbr_support::offered(), hbr_installed: self.hbr,
         };
         self.state.values = fields_of(&inputs).iter()
-            .map(|&f| field_readout(f, inputs.quality, inputs.direct_play, inputs.prefs)).collect();
+            .map(|&f| field_readout(f, inputs.quality, inputs.direct_play, inputs.prefs, inputs.hbr_installed)).collect();
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
         self.form.set(field_form(&inputs), keep.as_ref());
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
@@ -736,7 +746,7 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
 /// track and three of the Subtitles modes show a short form of the picker's label
 /// ([`direct_play_readout`], [`default_track_readout`], [`subtitle_mode_readout`]); every other
 /// field shows the picker's own label.
-fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>) -> String {
+fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>, hbr_installed: bool) -> String {
     match field {
         PickerKind::DirectPlay => direct_play_readout(direct_play).into(),
         PickerKind::DefaultAudioTrack => default_track_readout(prefs.is_none_or(|p| p.play_default_audio_track)).into(),
@@ -744,7 +754,7 @@ fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::SubtitleSize => subtitle_size_label(crate::route::subtitle_size()).into(),
         PickerKind::SubtitlePosition => subtitle_position_label(crate::route::subtitle_position()).into(),
         PickerKind::EarcRates => rates_label(&crate::route::earc_rates()),
-        PickerKind::HbrSupport => if crate::player::es_carrier::hbr_available() {
+        PickerKind::HbrSupport => if hbr_installed {
             nj_platform::i18n::msg::settings_playback_hbr_support_installed().into()
         } else {
             nj_platform::i18n::msg::settings_playback_hbr_support_not_installed().into()
@@ -788,13 +798,15 @@ struct FieldListInputs<'a> {
     show_retry: bool,
     /// Show the HBR row: DTS or TrueHD to a receiver is on, on the firmware the module is built for.
     hbr_row: bool,
+    /// The HBR row reads *Installed* (`es_carrier::hbr_available`).
+    hbr_installed: bool,
 }
 /// The page's field list as a [`Form`]: each field a `Nav` item onto its picker page, plus the
 /// Audio & Subtitles Retry button, built from [`FieldListInputs`] alone.
 fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage> {
     let mut section = FormSection::new("");
     for &field in fields_of(inputs) {
-        let value = field_readout(field, inputs.quality, inputs.direct_play, inputs.prefs);
+        let value = field_readout(field, inputs.quality, inputs.direct_play, inputs.prefs, inputs.hbr_installed);
         let mut row = Row::new(field.title()).value(&value).chevron(true).dim(inputs.busy);
         // A language's name is the server's text, not the app's.
         if matches!(resolve_value(field, inputs.quality, inputs.direct_play, inputs.prefs), Value::Language(code) if !code.is_empty()) {
@@ -972,7 +984,7 @@ impl Screen<InnerHost> for PreferencesPage {
 pub(super) fn nav_items_for_test(kind: Kind, prefs: Option<&AudioPreferences>) -> Vec<(u32, SettingsPage)> {
     let mut form: FormTable<RowId, Action, SettingsPage> = FormTable::new(BAND);
     form.set(field_form(&FieldListInputs { kind, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
-        prefs, busy: false, show_retry: false, hbr_row: false }), None);
+        prefs, busy: false, show_retry: false, hbr_row: false, hbr_installed: false }), None);
     (0..form.table.n_rows() as usize).filter_map(|i| match form.binding_at(i)?.kind.clone() {
         RowKind::Nav(dest) => Some((form.key_at(i)?.0, dest)),
         _ => None,

@@ -67,7 +67,7 @@ pub(crate) struct PickerPage {
     panel: Option<crate::ui::route_screen::CursorPanel>,
     /// The sound output reading the panel was built from (`sound_output::seq`; its round's link came
     /// with it): a newer one rebuilds it, so the receiver line follows the set's answers.
-    heard: u64,
+    heard: Heard,
 }
 
 /// The picker's rows as a [`Form`], from plain inputs: one `Choice` per option (checked when
@@ -101,11 +101,7 @@ impl PickerPage {
             copy: String::new(), txn: Txn::new(true),
             alert: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, nj_platform::i18n::msg::settings_cancel_c(), nj_platform::i18n::msg::settings_playback_enable_force_c()), awaiting: None,
             ticked: nj_platform::devcaps::rate_bits(&crate::route::earc_rates()), panel: None,
-            heard: nj_platform::devcaps::sound_output::seq() };
-        if field.kind() == Kind::AdvancedAudio {
-            // The receiver line reads the sound output: ask for a fresh reading as the page opens.
-            nj_platform::devcaps::sound_output::refresh();
-        }
+            heard: Heard::open(field.kind()) };
         s.rebuild(true);
         s
     }
@@ -136,9 +132,7 @@ impl PickerPage {
     }
     /// A newer sound output reading (and the link of its round) rebuilds the panel.
     fn follow_readings(&mut self) {
-        let now = nj_platform::devcaps::sound_output::seq();
-        if now != self.heard {
-            self.heard = now;
+        if self.heard.newer() {
             self.refresh_panel();
         }
     }

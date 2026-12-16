@@ -1900,10 +1900,7 @@ pub(crate) fn khz_label(rates: &[u32]) -> String {
     if rates.is_empty() {
         return nj_platform::i18n::msg::settings_playback_earc_rates_none().into();
     }
-    let khz: Vec<String> = rates.iter().map(|r| {
-        let k = f64::from(*r) / 1000.0;
-        if k.fract() == 0.0 { format!("{}", k as u32) } else { format!("{k:.1}") }
-    }).collect();
+    let khz: Vec<String> = rates.iter().map(|r| khz_number(*r)).collect();
     nj_platform::i18n::msg::settings_playback_earc_rates_khz(&khz.join(", "))
 }
 
