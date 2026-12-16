@@ -32,6 +32,7 @@
 //! Rendering is byte-identical to a hand-built `Vec<Section>`: [`Form`] produces exactly that list
 //! and hands it to the existing [`TableView`] path. Design record: `docs/settings-form.md`.
 
+use crate::ui::lazy::RowSource;
 use crate::ui::table::{Row, Section, TableView};
 
 /// The largest form whose ids [`FormTable`]'s debug check compares pairwise.
@@ -88,6 +89,15 @@ pub struct Binding<Id, A, Dest> {
     pub disabled: bool,
 }
 
+/// A section's on-demand rows: the source the table builds them from, and each row's binding,
+/// held here because selection, activation and focus keys read every row's identity (cheap
+/// values: an id, a key, an action), not its presentation. A binding [`Form::map`] demotes is
+/// `None`: the row is still drawn, never focusable.
+struct Tail<Id, A, Dest> {
+    rows: std::rc::Rc<dyn RowSource>,
+    bindings: Vec<Option<Binding<Id, A, Dest>>>,
+}
+
 enum Slot<Id, A, Dest> {
     Item(Binding<Id, A, Dest>, Row),
     /// A separator or note: takes a layout index, has no id/key/action, never focusable.
@@ -99,6 +109,8 @@ pub struct FormSection<Id, A, Dest> {
     head: Section,
     visible: bool,
     slots: Vec<Slot<Id, A, Dest>>,
+    /// Rows after the slots, built on demand ([`Self::rows`]), with their bindings.
+    tail: Option<Tail<Id, A, Dest>>,
     /// The last declaration was an `_if` that held nothing back: a trailing [`Self::disabled`]
     /// then refers to an item that does not exist and must not fall onto the one before it.
     skipped: bool,
@@ -110,10 +122,12 @@ impl<Id, A, Dest> FormSection<Id, A, Dest> {
     /// A section whose header, accessory and dim are configured on `head` (its rows are ignored).
     pub fn from_head(mut head: Section) -> Self {
         head.rows.clear();
+        head.tail = None;
         Self {
             head,
             visible: true,
             slots: Vec::new(),
+            tail: None,
             skipped: false,
         }
     }
@@ -193,6 +207,25 @@ impl<Id, A, Dest> FormSection<Id, A, Dest> {
         self.push(Slot::Inert(Row::note(text)));
         self
     }
+    /// **Rows built on demand**, after every row declared so far: the table lays them out from
+    /// their count (each is a plain row) and builds only those drawn ([`crate::ui::lazy`]);
+    /// `bindings` gives each row's binding, one per row, in order. The section's last declaration:
+    /// a section has at most one such run, at its end.
+    pub fn rows(mut self, rows: impl RowSource + 'static, bindings: Vec<Binding<Id, A, Dest>>) -> Self {
+        assert_eq!(rows.len(), bindings.len(), "form: one binding per on-demand row");
+        assert!(self.tail.is_none(), "form: a section has one run of on-demand rows");
+        self.skipped = false;
+        self.tail = Some(Tail { rows: std::rc::Rc::new(rows), bindings: bindings.into_iter().map(Some).collect() });
+        self
+    }
+    /// Every binding in layout order: the slots', then the tail's.
+    fn bindings(&self) -> impl Iterator<Item = Option<&Binding<Id, A, Dest>>> {
+        let slots = self.slots.iter().map(|slot| match slot {
+            Slot::Item(b, _) => Some(b),
+            Slot::Inert(_) => None,
+        });
+        slots.chain(self.tail.iter().flat_map(|t| t.bindings.iter().map(Option::as_ref)))
+    }
 }
 impl<Id: FormId, A, Dest> FormSection<Id, A, Dest> {
     /// A focusable row; its key comes from [`FormId::key`].
@@ -246,22 +279,14 @@ impl<Id, A, Dest> Form<Id, A, Dest> {
         self.sections
             .iter()
             .filter(|s| s.visible)
-            .flat_map(|s| &s.slots)
-            .any(|slot| matches!(slot, Slot::Item(b, _) if &b.id == id))
+            .flat_map(|s| s.bindings())
+            .any(|b| b.is_some_and(|b| &b.id == id))
     }
     /// The form's slots in layout order (visible sections only): `Some(binding)` for a focusable
     /// row, `None` for a separator or note. A READ of what was declared — for a caller that must
     /// stamp the layout (a change-detection key) without keeping a second list of it.
     pub fn slots(&self) -> Vec<Option<&Binding<Id, A, Dest>>> {
-        self.sections
-            .iter()
-            .filter(|s| s.visible)
-            .flat_map(|s| &s.slots)
-            .map(|slot| match slot {
-                Slot::Item(b, _) => Some(b),
-                Slot::Inert(_) => None,
-            })
-            .collect()
+        self.sections.iter().filter(|s| s.visible).flat_map(|s| s.bindings()).collect()
     }
     /// Re-type every focusable row: `f` gets each binding and answers its replacement, or `None` to
     /// demote the row to an inert slot — still DRAWN exactly as declared, but never focusable.
@@ -287,6 +312,11 @@ impl<Id, A, Dest> Form<Id, A, Dest> {
                             Slot::Inert(row) => Slot::Inert(row),
                         })
                         .collect(),
+                    // a binding mapped to None leaves its row drawn but never focusable, as a slot's
+                    tail: fs.tail.map(|t| Tail {
+                        rows: t.rows,
+                        bindings: t.bindings.into_iter().map(|b| b.and_then(&mut f)).collect(),
+                    }),
                 })
                 .collect(),
         }
@@ -310,6 +340,10 @@ impl<Id, A, Dest> Form<Id, A, Dest> {
                     }
                 }
             }
+            if let Some(tail) = fs.tail {
+                sec.tail = Some(tail.rows);
+                bindings.extend(tail.bindings);
+            }
             sections.push(sec);
         }
         (sections, bindings)
@@ -328,6 +362,11 @@ pub struct FormTable<Id, A, Dest> {
     /// Set by [`Self::set`] when the landed row is not the engine's row; cleared by
     /// [`Self::note_engine_key`].
     reseat: Option<RowKey>,
+    /// What the rows were last built from ([`Self::sync`]); a version type of the page's choosing.
+    version: Option<Box<dyn std::any::Any>>,
+    /// How many times [`Self::sync`] built.
+    #[cfg(test)]
+    builds: usize,
 }
 impl<Id: PartialEq + Clone, A: Clone, Dest: Clone> FormTable<Id, A, Dest> {
     /// `key_ceiling`: every [`RowKey`] must be below it (the page's key band; debug-asserted).
@@ -338,7 +377,40 @@ impl<Id: PartialEq + Clone, A: Clone, Dest: Clone> FormTable<Id, A, Dest> {
             key_ceiling,
             engine_key: None,
             reseat: None,
+            version: None,
+            #[cfg(test)]
+            builds: 0,
         }
+    }
+
+    /// **Re-read the page only when what its rows are built from changed.** `version` names that
+    /// (scalars, store generations, a listing id, and shared lists by [`crate::ui::lazy::Identity`]
+    /// — never the rows themselves, which a frame would then copy and compare whole). When it equals
+    /// the version of the last `sync`, nothing is built and `None` comes back; otherwise `build` runs
+    /// and its result comes back for the page to install with whichever operation fits ([`Self::set`],
+    /// [`Self::set_or_open`], [`Self::refresh`], …), so identity landing and the destructive-row rule
+    /// stay the page's. A page whose rows also change on an event it handles calls [`Self::forget`].
+    pub fn sync<V: PartialEq + 'static, F>(&mut self, version: V, build: impl FnOnce() -> F) -> Option<F> {
+        if self.version.as_ref().and_then(|v| v.downcast_ref::<V>()) == Some(&version) {
+            return None;
+        }
+        self.version = Some(Box::new(version));
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+        Some(build())
+    }
+
+    /// How many times [`Self::sync`] built (tests pin that an unchanged version builds nothing).
+    #[cfg(test)]
+    pub(crate) fn builds(&self) -> usize {
+        self.builds
+    }
+
+    /// Forget the version of the last [`Self::sync`], so the next one builds.
+    pub fn forget(&mut self) {
+        self.version = None;
     }
 
     /// Replace the table's sections AND the bindings in one step.

@@ -87,6 +87,15 @@ answers `FocusMoved` with `family::form_focus` and draws through `TableScreen::k
 uninhabited `Infallible`) and activates with `FormTable::activate`; it rebuilds with `set_or_open`, so a
 vanished focused row reopens on the safe opening row instead of sliding onto a destructive neighbour.
 
+A page that re-derives its rows on a Tick names what they are derived from as a version and lets
+`FormTable::sync` decide whether to build: scalars, store generations, a listing id, and a shared
+list by `ui::lazy::Identity` (its `Arc`), never the rows themselves. A list that can run to
+hundreds of rows (a server's genres or languages) takes them from a `ui::lazy::RowSource` through
+`FormSection::rows`: each is a plain row of one known height, so the table lays them out from
+their count and builds only the rows it draws, while their bindings (ids, keys, actions) are given
+whole. Its `fit_report` test still reads
+every row, because the report builds them all through the same source.
+
 Every Settings drill-down is a family-stack push through `family::form_activate` (a `Nav` row emits
 `NavOp::Push`); a page never owns a private submenu or a `RoutePush` (grep-gated in
 `settings_nav_structure_tests.rs`). A picker is its own page, `SettingsPage::Picker(PickerKind)`.

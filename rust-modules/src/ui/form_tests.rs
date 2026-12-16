@@ -535,3 +535,90 @@ fn map_retypes_bindings_demotes_declined_rows_and_slots_read_the_layout() {
     assert_eq!(t.table.sections[0].rows[1].label, "Beta", "drawn exactly as declared");
     assert_eq!(t.index_of_key(RowKey(11)), Some(0), "the key the closure answered is the key bound");
 }
+
+/// Rows `0..n` of a numbered list, built on demand, counting how many it built.
+struct Numbered {
+    n: usize,
+    built: std::rc::Rc<Cell<usize>>,
+}
+impl crate::ui::lazy::RowSource for Numbered {
+    fn len(&self) -> usize {
+        self.n
+    }
+    fn row(&self, i: usize) -> Row {
+        self.built.set(self.built.get() + 1);
+        Row::new(format!("value {i}")).server_label()
+    }
+}
+type NT = FormTable<u32, u32, ()>;
+fn numbered(n: usize, built: &std::rc::Rc<Cell<usize>>) -> Form<u32, u32, ()> {
+    let bindings = (0..n as u32)
+        .map(|i| Binding { id: 100 + i, key: RowKey(100 + i), kind: RowKind::Choice, action: i, disabled: false })
+        .collect();
+    Form::new().section(
+        FormSection::new("Values")
+            .item_keyed(0, RowKey(1), RowKind::Choice, u32::MAX, Row::new("All"))
+            .rows(Numbered { n, built: built.clone() }, bindings),
+    )
+}
+
+/// **On-demand rows are first-class rows of the form**: they take global indices after the
+/// declared ones, their bindings resolve ids, keys and actions, `contains` and `map` see them, and
+/// installing the form builds none of their presentation.
+#[test]
+fn on_demand_rows_bind_like_declared_rows_and_build_nothing_on_install() {
+    let built = std::rc::Rc::new(Cell::new(0));
+    let form = numbered(1000, &built);
+    assert!(form.contains(&600));
+    let mut t = NT::new(10_000);
+    t.set(form, Some(&600));
+    assert_eq!(built.get(), 0, "installing builds no on-demand row");
+    assert_eq!(t.table.n_rows(), 1001);
+    assert_eq!(t.table.sel, 501, "keep lands on the on-demand row by id");
+    assert_eq!(t.key_at(501), Some(RowKey(600)));
+    assert_eq!(t.index_of_key(RowKey(999)), Some(900));
+    assert_eq!(t.activate(1000), Some(Activation::Action(999)));
+    assert_eq!(t.step_key(RowKey(1), 1), Some(RowKey(100)), "DOWN from the declared row enters the on-demand rows");
+    // map re-types the on-demand bindings too; a None leaves the row drawn but not focusable
+    let mapped = numbered(10, &built).map(|b| (b.id % 2 == 0).then_some(Binding { id: b.id * 10, ..b }));
+    let mut t2 = NT::new(10_000);
+    t2.set(mapped, None);
+    assert_eq!(t2.id_at(1), Some(&1000));
+    assert_eq!(t2.id_at(2), None, "an odd id mapped to None is inert");
+    assert_eq!(built.get(), 0);
+}
+
+/// `sync` builds only when the version changes, and again after `forget`.
+#[test]
+fn sync_builds_only_when_the_version_changes() {
+    let mut t = NT::new(10);
+    assert_eq!(t.sync((1, false), || 7), Some(7), "the first sync builds");
+    for _ in 0..100 {
+        assert_eq!(t.sync((1, false), || unreachable!("an unchanged version builds nothing")), None::<u32>);
+    }
+    assert_eq!(t.builds(), 1);
+    assert!(t.sync((1, true), || ()).is_some(), "a changed version builds");
+    assert!(t.sync("another version type", || ()).is_some(), "a version of another type is a change");
+    t.forget();
+    assert!(t.sync("another version type", || ()).is_some(), "forget makes the next sync build");
+    assert_eq!(t.builds(), 4);
+}
+
+/// **`Identity` compares the `Arc`, not the contents**: the same `Arc` is the same rows, and a new
+/// `Arc` with EQUAL contents builds once. That second half is intended — a landing replaces the
+/// `Arc`, and one rebuild of an unchanged list is cheap — not a missed optimisation to "fix" by
+/// comparing contents, which would cost every frame what the version exists to save.
+#[test]
+fn an_identity_version_rebuilds_once_for_a_new_arc_with_the_same_contents() {
+    use crate::ui::lazy::Identity;
+    use std::sync::Arc;
+    let list = Arc::new(vec!["Action".to_string(), "Drama".to_string()]);
+    let mut t = NT::new(10);
+    assert!(t.sync(Identity(Some(list.clone())), || ()).is_some());
+    assert!(t.sync(Identity(Some(list.clone())), || ()).is_none(), "the same Arc: nothing to build");
+    let same_contents = Arc::new((*list).clone());
+    assert!(t.sync(Identity(Some(same_contents.clone())), || ()).is_some(), "a new Arc builds once");
+    assert!(t.sync(Identity(Some(same_contents)), || ()).is_none());
+    assert!(t.sync(Identity::<Vec<String>>(None), || ()).is_some(), "no list is a change");
+    assert_eq!(t.builds(), 3);
+}

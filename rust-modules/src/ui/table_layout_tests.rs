@@ -89,7 +89,7 @@ fn ref_row_frame(t: &TableView, frame: Rect, i: i32) -> Option<Rect> {
     let mut out = None;
     t.walk_uncached(|cy, gi, _| {
         if gi == i && gi >= 0 && !rows[gi as usize].sep {
-            out = Some(t.row_band(frame, cy, rows[gi as usize]));
+            out = Some(t.row_band(frame, cy, rows[gi as usize].height_in(t.tall_row_h())));
         }
     });
     out
@@ -119,7 +119,7 @@ fn ref_visible_row_frames(t: &TableView, frame: Rect) -> Vec<(usize, Rect)> {
         if gi < 0 || rows[gi as usize].sep {
             return;
         }
-        let rect = t.row_band(frame, cy, rows[gi as usize]);
+        let rect = t.row_band(frame, cy, rows[gi as usize].height_in(t.tall_row_h()));
         if rect.y + rect.h > frame.y && rect.y < frame.y + frame.h {
             out.push((gi as usize, rect));
         }
@@ -167,7 +167,7 @@ fn the_cached_layout_answers_what_the_walk_answered() {
             assert_eq!(t.section_of_row(i), ref_section_of_row(&t, i), "seed {seed}: section_of_row({i})");
             assert_eq!(bits(t.row_frame(frame, i)), bits(ref_row_frame(&t, frame, i)), "seed {seed}: row_frame({i})");
             if (0..n).contains(&i) {
-                assert!(std::ptr::eq(t.rows_at(i), ref_rows(&t)[i as usize]), "seed {seed}: rows_at({i})");
+                assert!(std::ptr::eq(&*t.rows_at(i), ref_rows(&t)[i as usize]), "seed {seed}: rows_at({i})");
             }
         }
         let mut got = Vec::new();
@@ -353,4 +353,138 @@ fn the_cached_width_is_the_measured_width() {
         t.set_sections(vec![Section::new("").row(Row::new("short"))], 0, false);
         same(&t, "new sections");
     }
+}
+
+/// Plain rows, served on demand, counting what it builds.
+struct Served {
+    labels: Vec<String>,
+    built: std::rc::Rc<std::cell::Cell<usize>>,
+}
+impl RowSource for Served {
+    fn len(&self) -> usize {
+        self.labels.len()
+    }
+    fn row(&self, i: usize) -> Row {
+        self.built.set(self.built.get() + 1);
+        Row::new(self.labels[i].clone()).server_label()
+    }
+}
+
+/// The same plain rows, built, and served on demand after `head` built rows, in one section,
+/// after a section of built rows of every shape (a two-line row, a separator, a note).
+fn built_and_served(n: usize, head: usize, seed: u64) -> (TableView, TableView, std::rc::Rc<std::cell::Cell<usize>>) {
+    let mut g = Lcg(seed);
+    let labels: Vec<String> = (0..n)
+        .map(|i| if g.below(3) == 0 { format!("row {i}") } else { format!("row {i:05} of a server list") })
+        .collect();
+    let lead = || {
+        let note = Row::note("a note");
+        note.note_lines.set(2);
+        Section::new("Lead").row(Row::new("first")).row(Row::new("two").detail("lines")).row(Row::separator()).row(note)
+    };
+    let make = |label: &String| Row::new(label.clone()).server_label();
+    let mut built = TableView::new();
+    let mut sec = Section::new("Values");
+    for label in &labels {
+        sec = sec.row(make(label));
+    }
+    built.set_sections(vec![lead(), sec], 0, false);
+    let counter = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut served = TableView::new();
+    let mut sec = Section::new("Values");
+    for label in &labels[..head] {
+        sec = sec.row(make(label));
+    }
+    let sec = sec.tail(Served { labels: labels[head..].to_vec(), built: counter.clone() });
+    served.set_sections(vec![lead(), sec], 0, false);
+    (built, served, counter)
+}
+/// **Rows served on demand lay out, scroll, hit-test and draw exactly like the same rows built**,
+/// bit for bit, wherever the list is scrolled — and the queries focus and the pointer use build
+/// none of them.
+#[test]
+fn served_rows_answer_what_built_rows_answer() {
+    let _serial = nj_base::testlock::serial();
+    let frame = Rect::new(200.0, 160.0, 600.0, 740.0);
+    let measure = crate::ui::fixture::FixtureMeasure;
+    for seed in 0..20u64 {
+        let (mut built, mut served, counter) = built_and_served(300, (seed % 4) as usize, seed);
+        for sel in [0, 7, 150, 290] {
+            for t in [&mut built, &mut served] {
+                // the draw re-wraps the lead section's note; re-wrap both before comparing
+                t.fit_notes(frame.w, &measure);
+                t.sel = t.settle(sel);
+                settle(t, frame);
+            }
+            let before = counter.get();
+            let n = built.n_rows();
+            assert_eq!(served.n_rows(), n);
+            assert_eq!(served.content_h().to_bits(), built.content_h().to_bits(), "seed {seed}");
+            assert_eq!(served.scroll_pos().to_bits(), built.scroll_pos().to_bits(), "seed {seed}: the scroll follows the same rows");
+            for i in -1..n + 1 {
+                assert_eq!(bits(served.row_frame(frame, i)), bits(built.row_frame(frame, i)), "seed {seed}: row_frame({i})");
+                assert_eq!(served.next_selectable(i, 1), built.next_selectable(i, 1));
+            }
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            served.visible_row_frames(frame, |i, r| a.push((i, bits(Some(r)))));
+            built.visible_row_frames(frame, |i, r| b.push((i, bits(Some(r)))));
+            assert_eq!(a, b, "seed {seed}: visible rows");
+            for k in 0..40 {
+                let y = frame.y + frame.h * k as f32 / 40.0;
+                assert_eq!(served.hit_row(frame, frame.x + 20.0, y), built.hit_row(frame, frame.x + 20.0, y));
+            }
+            assert_eq!(counter.get(), before, "seed {seed}: placing, stepping and hit-testing build no row");
+            // the rows the draw's window reaches: those on screen, separators included, and the
+            // edge rows the window keeps for a divider's half gap
+            let reached = served.layout().events[served.window(frame)].iter().filter(|e| e.gi >= 0).count();
+            assert!(reached <= a.len() + 8, "seed {seed}: the window reaches {reached} rows for {} on screen", a.len());
+            served.draw(Painter::root(), frame, &measure);
+            assert!(counter.get() - before <= reached, "seed {seed}: the draw built {} rows, its window reaches {reached}", counter.get() - before);
+        }
+        assert_eq!(served.measured_width(&measure).to_bits(), built.measured_width(&measure).to_bits(), "seed {seed}: width");
+    }
+}
+
+/// **A 10 000-row source builds the rows a frame draws, once**: settled frames build nothing more,
+/// a scroll builds the new window, and the rows kept stay bounded by the window, not the list.
+#[test]
+fn a_long_source_builds_only_the_rows_drawn_and_keeps_only_the_window() {
+    let _serial = nj_base::testlock::serial();
+    let frame = Rect::new(200.0, 160.0, 600.0, 740.0);
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let counter = std::rc::Rc::new(std::cell::Cell::new(0));
+    let labels = (0..10_000).map(|i| format!("value {i:05}")).collect();
+    let mut t = TableView::new();
+    t.set_sections(vec![Section::new("Values").tail(Served { labels, built: counter.clone() })], 5000, false);
+    settle(&mut t, frame);
+    assert_eq!(counter.get(), 0, "laying out and scrolling to row 5000 builds nothing");
+    t.draw(Painter::root(), frame, &measure);
+    let first = counter.get();
+    assert!((10..=20).contains(&first), "the first frame builds the window: {first}");
+    for _ in 0..100 {
+        t.draw(Painter::root(), frame, &measure);
+    }
+    assert_eq!(counter.get(), first, "settled frames build nothing more");
+    for step in 0..60 {
+        t.move_sel(5);
+        t.update(1.0 / 60.0, frame.h);
+        t.draw(Painter::root(), frame, &measure);
+        assert!(t.built.borrow().len() <= 3 * 16, "step {step}: {} rows kept", t.built.borrow().len());
+    }
+    assert!(counter.get() < 1000, "300 rows walked built {} rows, not the list", counter.get());
+}
+
+/// A source that builds a row of another shape than the plain row the layout assumes is caught by
+/// the fit report every table's fit test runs (and by a debug assertion when the draw builds it).
+#[test]
+#[should_panic(expected = "must be a plain row")]
+fn a_source_that_builds_a_two_line_row_fails_the_fit_report() {
+    struct Lying;
+    impl RowSource for Lying {
+        fn len(&self) -> usize { 3 }
+        fn row(&self, _: usize) -> Row { Row::new("label").detail("a sub-line makes it two lines") }
+    }
+    let mut t = TableView::new();
+    t.set_sections(vec![Section::new("").tail(Lying)], 0, false);
+    let _ = t.fit_report(600.0, &crate::ui::fixture::FixtureMeasure, crate::ui::fit::HEADROOM);
 }

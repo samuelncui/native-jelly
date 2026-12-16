@@ -13,6 +13,7 @@ use crate::ui::screen::{
     Hover, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step, Stop,
 };
 use crate::ui::form::{Binding, Form, FormSection, FormTable, RowKey, RowKind};
+use crate::ui::lazy::{Identity, RowSource};
 use crate::appkit::source_list::{self, Level, SrcTarget, Tail};
 use crate::ui::table::{Row, TableView};
 use std::convert::Infallible;
@@ -50,6 +51,28 @@ struct MenuDraft {
     stamp: Vec<u8>,
     form: MenuForm,
     selected: Option<String>,
+}
+
+/// What a menu's rows are drafted from, the version [`FormTable::sync`] compares: scalars, the
+/// listing's id (its query generation moves with every sort and filter change) and the server's
+/// lists by identity — never the lists themselves, which a Tick would then copy and compare whole.
+#[derive(PartialEq)]
+enum MenuInputs {
+    Listing {
+        kind: LibraryMenuKind,
+        desired_unwatched: Option<bool>,
+        listing: Option<crate::browse::view::ListingId>,
+        library_type: LibraryType,
+        unwatched: bool,
+        genre: Option<String>,
+        sort: (usize, bool),
+        sorts: Identity<Vec<SortEntry>>,
+        genres: Identity<Vec<GenreEntry>>,
+        /// The directory's sections, which name the listed library's kind (the Type menu).
+        sections: u32,
+    },
+    /// The source list's own content stamp (see [`LibraryMenu::redraft`]).
+    Sources(Vec<u8>),
 }
 
 /// A selectable row. The key is a placeholder until [`number`] gives it the identity's slot.
@@ -332,8 +355,24 @@ fn filter_draft(unwatched: bool, genre: Option<&GenreEntry>, genres_supported: b
     }
 }
 
-fn genre_draft(genres: &[GenreEntry], current: Option<&GenreEntry>) -> MenuDraft {
-    let mut section = choice(
+/// The genre rows, built on demand: a server can list hundreds of genres (and thousands of tags),
+/// and only the rows on screen are built ([`crate::ui::lazy`]).
+struct GenreRows {
+    genres: std::sync::Arc<Vec<GenreEntry>>,
+    current: Option<String>,
+}
+impl RowSource for GenreRows {
+    fn len(&self) -> usize {
+        self.genres.len()
+    }
+    fn row(&self, i: usize) -> Row {
+        let genre = &self.genres[i];
+        Row::new(&genre.title).checked(self.current.as_deref() == Some(genre.id.as_str())).server_label()
+    }
+}
+
+fn genre_draft(genres: std::sync::Arc<Vec<GenreEntry>>, current: Option<&GenreEntry>) -> MenuDraft {
+    let section = choice(
         MenuSection::new(nj_platform::i18n::msg::browse_library_genre()),
         "genre:all".into(),
         Action::Edit(QueryEdit::Genre(None)),
@@ -346,7 +385,8 @@ fn genre_draft(genres: &[GenreEntry], current: Option<&GenreEntry>) -> MenuDraft
         stamp.str(&current.id);
     }
     let mut selected = current.is_none().then(|| "genre:all".to_string());
-    for genre in genres {
+    let mut bindings = Vec::with_capacity(genres.len());
+    for genre in genres.iter() {
         let active = current.is_some_and(|selected| selected.id == genre.id);
         if active {
             selected = Some(format!("genre:{}", genre.id));
@@ -355,16 +395,18 @@ fn genre_draft(genres: &[GenreEntry], current: Option<&GenreEntry>) -> MenuDraft
         stamp.str(&genre.id);
         stamp.str(&genre.title);
         stamp.bool(active);
-        section = choice(
-            section,
-            format!("genre:{}", genre.id),
-            Action::Edit(QueryEdit::Genre(Some(genre.id.clone()))),
-            Row::new(&genre.title).checked(active).server_label(),
-        );
+        bindings.push(Binding {
+            id: format!("genre:{}", genre.id),
+            key: RowKey(0),
+            kind: RowKind::Choice,
+            action: Action::Edit(QueryEdit::Genre(Some(genre.id.clone()))),
+            disabled: false,
+        });
     }
+    let rows = GenreRows { genres, current: current.map(|genre| genre.id.clone()) };
     MenuDraft {
         stamp: stamp.finish(),
-        form: MenuForm::new().section(section),
+        form: MenuForm::new().section(section.rows(rows, bindings)),
         selected,
     }
 }
@@ -408,13 +450,40 @@ impl LibraryMenu {
             height,
         )
     }
-    fn refresh<H: LibraryLike>(&mut self, cx: &Cx<'_, H>) {
+    /// Re-draft the rows if what they are drafted from changed ([`FormTable::sync`] against
+    /// [`MenuInputs`]); `true` when they were. Called on every Tick, so the comparison is all a
+    /// settled menu pays.
+    fn redraft<H: LibraryLike>(&mut self, cx: &Cx<'_, H>) -> bool {
         let listing = H::listing(cx);
+        let directory = H::directory(cx);
         if self.desired_unwatched == Some(listing.unwatched()) {
             self.desired_unwatched = None;
         }
-        let draft = self.draft(listing, H::directory(cx));
+        let (kind, desired) = (self.kind, self.desired_unwatched);
+        let draft = if kind == LibraryMenuKind::Sources {
+            // The source list is short and is drafted from facts that carry no generation
+            // (reachability, location tier), so it is drafted every time and its content stamp is
+            // the version.
+            let draft = Self::draft(kind, desired, listing, directory);
+            self.form.sync(MenuInputs::Sources(draft.stamp.clone()), || draft)
+        } else {
+            let inputs = MenuInputs::Listing {
+                kind,
+                desired_unwatched: desired,
+                listing: listing.id(),
+                library_type: listing.library_type(),
+                unwatched: listing.unwatched(),
+                genre: listing.genre().map(|genre| genre.id.clone()),
+                sort: (listing.sort_index(), listing.sort_desc()),
+                sorts: Identity(listing.sorts_shared()),
+                genres: Identity(listing.genres_shared()),
+                sections: directory.sections_gen(),
+            };
+            self.form.sync(inputs, || Self::draft(kind, desired, listing, directory))
+        };
+        let Some(draft) = draft else { return false };
         self.apply_draft(draft);
+        true
     }
 
     fn apply_draft(&mut self, draft: MenuDraft) {
@@ -440,11 +509,12 @@ impl LibraryMenu {
     }
 
     fn draft(
-        &self,
+        kind: LibraryMenuKind,
+        desired_unwatched: Option<bool>,
         listing: crate::stores::browse::ListingView<'_>,
         directory: crate::stores::browse::DirectoryView<'_>,
     ) -> MenuDraft {
-        let title = match self.kind {
+        let title = match kind {
             LibraryMenuKind::Type => nj_platform::i18n::msg::browse_library_filter_by(),
             LibraryMenuKind::Sort => nj_platform::i18n::msg::browse_library_sort_by(),
             LibraryMenuKind::Filter => nj_platform::i18n::msg::browse_library_filter(),
@@ -452,16 +522,16 @@ impl LibraryMenu {
             LibraryMenuKind::Sources => nj_platform::i18n::msg::browse_library_libraries(),
         };
         let mut section = MenuSection::new(title);
-        match self.kind {
+        match kind {
             LibraryMenuKind::Type => return type_draft(listing_kind(listing, directory), listing.library_type()),
             LibraryMenuKind::Sort => {
                 return sort_draft(listing.sorts(), listing.sort_index(), listing.sort_desc());
             }
             LibraryMenuKind::Filter => {
-                return filter_draft(self.desired_unwatched.unwrap_or(listing.unwatched()), listing.genre(), listing.library_type() == LibraryType::Primary);
+                return filter_draft(desired_unwatched.unwrap_or(listing.unwatched()), listing.genre(), listing.library_type() == LibraryType::Primary);
             }
             LibraryMenuKind::Genre => {
-                return genre_draft(listing.genres(), listing.genre());
+                return genre_draft(listing.genres_shared().unwrap_or_default(), listing.genre());
             }
             LibraryMenuKind::Sources => {
                 if let Some(current) = directory.current() {
@@ -487,7 +557,7 @@ impl LibraryMenu {
         }
         let mut stamp = Stamp::default();
         stamp.tag(12);
-        stamp.u32(self.kind as u32);
+        stamp.u32(kind as u32);
         stamp.u32(listing.sort_index() as u32);
         stamp.bool(listing.unwatched());
         MenuDraft {
@@ -509,12 +579,12 @@ impl LibraryMenu {
             Action::Genre => {
                 self.kind = LibraryMenuKind::Genre;
                 self.stamp.clear();
-                self.refresh(cx);
+                self.redraft(cx);
             }
             Action::Edit(edit) => {
                 if let QueryEdit::Unwatched(desired) = &edit {
                     self.desired_unwatched = Some(*desired);
-                    self.refresh(cx);
+                    self.redraft(cx);
                 }
                 let close = !matches!(edit, QueryEdit::Unwatched(_));
                 fx.push(Fx::Deliver(
@@ -562,10 +632,14 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                 return Handled::Yes;
             }
             ScreenEvent::Mount | ScreenEvent::StoreChanged(..) | ScreenEvent::Enter(_) => {
-                self.refresh(cx)
+                self.redraft(cx);
             }
             ScreenEvent::Tick(tick) => {
-                self.refresh(cx);
+                self.redraft(cx);
+                // Asked on every Tick while the Genre page is open, not only when it re-drafts: the
+                // store answers a fetch already done or in flight for nothing, and a fetch it could
+                // not start (its worker refused) must be asked again — the list it would have
+                // landed is what the page's version waits on.
                 if self.kind == LibraryMenuKind::Genre {
                     fx.push(Fx::App(AppFx::Store(
                         StoreId::Browse,
@@ -604,7 +678,7 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                     if self.kind == LibraryMenuKind::Genre {
                         self.kind = LibraryMenuKind::Filter;
                         self.stamp.clear();
-                        self.refresh(cx);
+                        self.redraft(cx);
                     } else {
                         fx.push(Fx::Nav(NavOp::Dismiss(self.entry)));
                     }
@@ -788,7 +862,15 @@ mod tests {
             })
             .collect();
         let selected = draft.selected.and_then(|id| laid.index_of(&id)).map_or(0, |i| i as i32);
-        Laid { stamp: draft.stamp, sections: std::mem::take(&mut laid.table.sections), rows, selected }
+        let mut sections = std::mem::take(&mut laid.table.sections);
+        // the rows built on demand, built here through the same source the table draws them
+        // from, so a test reads (and fits) every row
+        for sec in &mut sections {
+            if let Some(tail) = sec.tail.take() {
+                sec.rows.extend((0..tail.len()).map(|i| tail.row(i)));
+            }
+        }
+        Laid { stamp: draft.stamp, sections, rows, selected }
     }
 
     #[derive(Clone)]
@@ -935,14 +1017,14 @@ mod tests {
                 title: "Comedy".into(),
             },
         ];
-        let draft = lay(genre_draft(&genres, Some(&genres[1])));
+        let draft = lay(genre_draft(genres.clone().into(), Some(&genres[1])));
         assert_eq!(draft.sections[0].rows[0].label, "All Genres");
         assert!(!draft.sections[0].rows[0].checked);
         assert_eq!(draft.sections[0].rows[2].label, "Comedy");
         assert!(draft.sections[0].rows[2].checked);
         assert_eq!(draft.selected, 2);
 
-        let changed = lay(genre_draft(&genres, Some(&genres[0])));
+        let changed = lay(genre_draft(genres.clone().into(), Some(&genres[0])));
         assert_ne!(draft.stamp, changed.stamp);
         assert!(changed.sections[0].rows[1].checked);
         assert!(!changed.sections[0].rows[2].checked);
@@ -1264,8 +1346,8 @@ mod tests {
                 ("filter all", lay(filter_draft(false, None, true))),
                 ("filter genre", lay(filter_draft(true, Some(&genres[0]), true))),
                 ("filter no genres", lay(filter_draft(false, None, false))),
-                ("genre all", lay(genre_draft(&genres, None))),
-                ("genre one", lay(genre_draft(&genres, Some(&genres[0])))),
+                ("genre all", lay(genre_draft(genres.clone().into(), None))),
+                ("genre one", lay(genre_draft(genres.clone().into(), Some(&genres[0])))),
             ];
             for (name, draft) in drafts {
                 let mut table = TableView::new();
