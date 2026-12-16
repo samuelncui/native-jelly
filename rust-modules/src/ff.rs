@@ -10602,3 +10602,6 @@ mod load_facts_tests;
 #[cfg(test)]
 #[path = "ff_live_tests.rs"]
 mod live_tests;
+#[cfg(test)]
+#[path = "ff_live_format_tests.rs"]
+mod live_format_tests;

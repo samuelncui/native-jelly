@@ -1,0 +1,408 @@
+//! A LIVE channel whose audio changes format mid-stream, demuxed through the real `ff::demux`:
+//! an ad break muxed with AC-3 into an AAC channel, or the reverse. Broadcasters do it two ways,
+//! and FFmpeg 9.0.2 answers them differently (measured, `handoff/live-ts-industry.md` §0-§1):
+//!
+//! - **a new PID** in an updated PMT: a new `AVStream` appears with its codec already set, the
+//!   programme's stream list moves to it, and the old stream simply stops delivering;
+//! - **the same PID** with another `stream_type`: the selected stream's `codecpar` changes in place.
+//!
+//! Neither is signalled (no event flag, no `NEW_EXTRADATA`), so the demuxer must notice the change
+//! itself. What the Load declared must never be fed anything else: the old format is played out
+//! (every access unit before the switch is fed, then the lanes end as at a true end of stream),
+//! and once the pipeline has played it out the demuxer asks for a fresh Load
+//! (`AutomaticRouteIntent::StreamFormatChanged`), which is declared from the reopened stream.
+//!
+//! **Real here:** the fixtures (two segments the `ffmpeg` CLI encodes, concatenated byte for byte
+//! as a broadcaster splices them, with `-tables_version` moving the PMT version), the unsized
+//! chunked HTTP delivery of a live channel (the body is never finished: the server holds the
+//! connection open after the last byte, as a tuner does), the bundled FFmpeg, `ff::demux`, the
+//! production `AuQueue` caps and the route's intent queue. **Not real:** the consumer, which pops
+//! both lanes as fast as they fill and stands in for the pipeline's end of stream
+//! (`Shared::pipeline_eos`) once both lanes have ended.
+//!
+//! Like `ff_live_tests`, it needs the host FFmpeg libraries and the `ffmpeg` / `ffprobe` CLIs, so
+//! it is `#[ignore]`d in the plain suite (`make check-ffmpeg` runs it; `NJ_FFMPEG_DIR` names the
+//! libraries).
+
+use super::*;
+use super::image_subtitle_tests::bind_host_ffmpeg;
+use super::late_audio_tests::{tool_present, Scratch};
+use std::io::{Read, Write};
+use std::os::raw::c_long;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Seconds of the first format, then of the second. The first is longer than the open's probe
+/// ([`UNSIZED_PROBE`]: 3 s of stream time), so the Load is declared from the first format alone.
+const FIRST_SECS: u32 = 6;
+const SECOND_SECS: u32 = 4;
+/// The video PID both segments share, and the first segment's audio PID.
+const VIDEO_PID: u32 = 0x100;
+const AUDIO_PID: u32 = 0x101;
+/// The audio PID of a segment that moves to a new one.
+const NEW_AUDIO_PID: u32 = 0x102;
+
+/// One MPEG-TS segment: H.264 and one stereo audio track in `acodec` on `audio_pid`, its PMT at
+/// `tables_version`, its timestamps starting `offset` seconds after the first segment's.
+fn segment(dir: &Path, name: &str, acodec: &str, audio_pid: u32, tables_version: u32, offset: u32, secs: u32) -> PathBuf {
+    let out = dir.join(name);
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(["-f", "lavfi", "-t", &secs.to_string(), "-i", "testsrc2=size=320x240:rate=25"])
+        .args(["-f", "lavfi", "-t", &secs.to_string(), "-i", "sine=frequency=440:sample_rate=48000"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-pix_fmt", "yuv420p"])
+        .args(["-c:a", acodec, "-b:a", "128k", "-ac", "2"])
+        .args(["-streamid", &format!("0:{VIDEO_PID}"), "-streamid", &format!("1:{audio_pid}")])
+        .args(["-mpegts_service_id", "1", "-tables_version", &tables_version.to_string()])
+        .args(["-output_ts_offset", &offset.to_string(), "-f", "mpegts"])
+        .arg(&out)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg could not write {name}");
+    out
+}
+
+/// `ffprobe`'s one-value answer for the first audio stream of `path` (an MPEG-TS answer repeats
+/// under its programme and may carry a trailing separator).
+fn probe_audio(path: &Path, args: &[&str]) -> String {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a:0"])
+        .args(args)
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .expect("run ffprobe");
+    assert!(out.status.success(), "ffprobe could not read {}", path.display());
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    first.split(',').next().unwrap_or_default().to_owned()
+}
+
+/// A channel that switches audio from `first` to `second` after [`FIRST_SECS`], the second
+/// segment's audio on `second_pid`, its PMT version moved: the bytes, how many audio frames the
+/// first segment carries, and the second segment's first audio timestamp in ns.
+struct Switch {
+    body: Vec<u8>,
+    first_frames: usize,
+    switch_ns: i64,
+}
+
+fn switching_channel(dir: &Path, first: &str, second: &str, second_pid: u32) -> Switch {
+    let a = segment(dir, "a.ts", first, AUDIO_PID, 0, 0, FIRST_SECS);
+    let b = segment(dir, "b.ts", second, second_pid, 1, FIRST_SECS, SECOND_SECS);
+    let first_frames = probe_audio(&a, &["-count_packets", "-show_entries", "stream=nb_read_packets"])
+        .parse::<usize>()
+        .expect("the first segment's audio frame count");
+    let switch_s = probe_audio(&b, &["-read_intervals", "%+#1", "-show_entries", "packet=pts_time"])
+        .parse::<f64>()
+        .expect("the second segment's first audio timestamp");
+    let mut body = std::fs::read(&a).expect("read a.ts");
+    body.extend(std::fs::read(&b).expect("read b.ts"));
+    Switch { body, first_frames, switch_ns: (switch_s * 1e9) as i64 }
+}
+
+/// One live channel: the body, chunked, as fast as the client reads it, and then nothing more —
+/// the connection stays open, as a tuner's does, until the test ends. Counts requests.
+struct LiveServer {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    requests: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl LiveServer {
+    fn start(body: Vec<u8>) -> LiveServer {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).expect("set_nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let body = Arc::new(body);
+        let (accept_stop, count) = (stop.clone(), requests.clone());
+        std::thread::spawn(move || {
+            while !accept_stop.load(Ordering::Acquire) {
+                match nj_base::testnet::accept(&listener) {
+                    Ok((mut s, _)) => {
+                        let (stop, count, body) = (accept_stop.clone(), count.clone(), body.clone());
+                        std::thread::spawn(move || serve(&mut s, &body, &stop, &count));
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(1)),
+                    Err(_) => break,
+                }
+            }
+        });
+        LiveServer { port, stop, requests }
+    }
+}
+
+impl Drop for LiveServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+fn serve(s: &mut std::net::TcpStream, body: &[u8], stop: &AtomicBool, count: &std::sync::atomic::AtomicUsize) {
+    let _ = s.set_nonblocking(false);
+    let mut head = Vec::new();
+    let mut tmp = [0u8; 1024];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut tmp) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => head.extend_from_slice(&tmp[..n]),
+        }
+    }
+    count.fetch_add(1, Ordering::AcqRel);
+    let header = "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nTransfer-Encoding: chunked\r\n\r\n";
+    if s.write_all(header.as_bytes()).is_err() {
+        return;
+    }
+    for part in body.chunks(64 * 1024) {
+        let mut chunk = format!("{:x}\r\n", part.len()).into_bytes();
+        chunk.extend_from_slice(part);
+        chunk.extend_from_slice(b"\r\n");
+        if s.write_all(&chunk).is_err() {
+            return;
+        }
+    }
+    while !stop.load(Ordering::Acquire) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The format of one audio access unit, by its sync word.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sync {
+    Adts,
+    Ac3,
+    Other,
+}
+
+fn sync_of(au: &[u8]) -> Sync {
+    match au {
+        [0xFF, b, ..] if b & 0xF0 == 0xF0 => Sync::Adts,
+        [0x0B, 0x77, ..] => Sync::Ac3,
+        _ => Sync::Other,
+    }
+}
+
+fn sync_for(codec: &str) -> Sync {
+    match codec {
+        "aac" => Sync::Adts,
+        "ac3" => Sync::Ac3,
+        _ => Sync::Other,
+    }
+}
+
+#[derive(Debug, Default)]
+struct Seen {
+    video_aus: usize,
+    video_after_switch: usize,
+    audio_after_switch: usize,
+    /// Audio access units by format: (ADTS, AC-3, other).
+    adts: usize,
+    ac3: usize,
+    other: usize,
+    /// The first audio AU that is not in the loaded format: its pts and first bytes.
+    first_foreign: Option<(i64, String)>,
+    lanes_ended: bool,
+}
+
+/// `ff::demux` over two lanes, popped by a stand-in consumer; torn down like `engine::teardown`.
+struct Run {
+    video: Box<AuQueue>,
+    audio: Box<AuQueue>,
+    hs: Box<HttpStream>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Run {
+    fn start(port: u16, loaded: &str) -> Run {
+        let (video_cap, audio_cap) = crate::player::engine::aq_caps();
+        let mut video = crate::aq::aq_new(video_cap as c_long);
+        let mut audio = crate::aq::aq_new(audio_cap as c_long);
+        let mut hs = nj_net::stream::http_stream_boxed();
+        let (vp, ap, hp) = (
+            SendPtr(&mut *video as *mut AuQueue),
+            SendPtr(&mut *audio as *mut AuQueue),
+            SendPtr(&mut *hs as *mut HttpStream),
+        );
+        let origin = crate::catalog::Origin::http("127.0.0.1", port as i32);
+        // No main thread answers the stream's facts here (`player::load_facts`): the Load declares
+        // the first segment's audio.
+        SHARED.load_handoff.decide_in_advance(crate::player::load_facts::LaneDecision {
+            acodec: loaded.into(),
+            achannels: 2,
+            ..Default::default()
+        });
+        let hint = loaded.to_owned();
+        let thread = std::thread::spawn(move || {
+            demux(origin, "/LiveTv/LiveStreamFiles/0123/stream.ts".into(), hint, 0, None, None, vp, ap, hp)
+        });
+        Run { video, audio, hs, thread: Some(thread) }
+    }
+
+    fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    /// Pop both lanes until both have ended or `wall` has passed.
+    fn consume(&mut self, wall: Duration, loaded: Sync, switch_ns: i64, seen: &mut Seen) {
+        let until = Instant::now() + wall;
+        let mut ended = [false, false];
+        while Instant::now() < until && !(ended[0] && ended[1]) {
+            let mut any = false;
+            for (i, video) in [true, false].into_iter().enumerate() {
+                let lane: &mut AuQueue = if video { &mut self.video } else { &mut self.audio };
+                let mut eof: c_int = 0;
+                let node = crate::aq::aq_pop(lane, &mut eof);
+                if node.is_null() {
+                    ended[i] |= eof != 0;
+                    continue;
+                }
+                any = true;
+                let (_es, _key, pts, len, data) = unsafe { crate::aq::au_fields(node) };
+                let au = unsafe { std::slice::from_raw_parts(data, len.max(0) as usize) };
+                if video {
+                    seen.video_aus += 1;
+                    seen.video_after_switch += usize::from(pts >= switch_ns);
+                } else {
+                    seen.audio_after_switch += usize::from(pts >= switch_ns);
+                    let sync = sync_of(au);
+                    match sync {
+                        Sync::Adts => seen.adts += 1,
+                        Sync::Ac3 => seen.ac3 += 1,
+                        Sync::Other => seen.other += 1,
+                    }
+                    if sync != loaded && seen.first_foreign.is_none() {
+                        let head: Vec<String> = au.iter().take(8).map(|b| format!("{b:02x}")).collect();
+                        seen.first_foreign = Some((pts, head.join(" ")));
+                    }
+                }
+                unsafe { libc::free(node as *mut c_void) };
+            }
+            if !any {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        seen.lanes_ended = ended[0] && ended[1];
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        crate::aq::aq_abort(&mut *self.video);
+        crate::aq::aq_abort(&mut *self.audio);
+        nj_net::stream::http_shutdown(&mut *self.hs);
+        if let Some(t) = self.thread.take() {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !t.is_finished() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            } else if !std::thread::panicking() {
+                panic!("the demuxer did not stop within 10 s of its lanes being aborted");
+            }
+        }
+    }
+}
+
+/// Play a channel that switches from `first` to `second` (on `second_pid`) and grade it: the
+/// demuxer feeds every access unit of the first format and none of the second, ends both lanes,
+/// and — once the pipeline has played them out — asks for a fresh Load.
+fn switch_case(tag: &str, first: &str, second: &str, second_pid: u32) {
+    // Process-wide state other real-demux and route tests drive: the Load hand-off, the route's
+    // intent queue and the session flags.
+    let _serial = nj_base::testlock::serial();
+    if !tool_present("ffmpeg") || !tool_present("ffprobe") {
+        assert!(std::env::var_os("CI").is_none(), "{tag}: ffmpeg/ffprobe missing under CI");
+        eprintln!("SKIP {tag}: the ffmpeg / ffprobe command line tools are not installed");
+        return;
+    }
+    bind_host_ffmpeg();
+    super::ABI_OK.store(true, Ordering::Relaxed);
+    SHARED.reset_session();
+    SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+    SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
+    SHARED.demux_failed.store(false, Ordering::Relaxed);
+    SHARED.demux_io_failed.store(false, Ordering::Relaxed);
+    FEED_AUDIO.store(true, Ordering::Relaxed);
+    let ps = crate::route::PlaybackSession::IDLE;
+    crate::route::reset_player_control_for_test(&ps);
+
+    let scratch = Scratch::new(&format!("live-format-{tag}"));
+    let channel = switching_channel(&scratch.0, first, second, second_pid);
+    let server = LiveServer::start(channel.body);
+    let mut run = Run::start(server.port, first);
+    let mut seen = Seen::default();
+    run.consume(Duration::from_secs(20), sync_for(first), channel.switch_ns, &mut seen);
+    if seen.lanes_ended {
+        // The pipeline has played out what it was fed.
+        SHARED.pipeline_eos.store(true, Ordering::Release);
+    }
+    let until = Instant::now() + Duration::from_secs(5);
+    while !run.finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let action = crate::route::claim_route_action();
+    let (old, new) = match sync_for(first) {
+        Sync::Adts => (seen.adts, seen.ac3),
+        _ => (seen.ac3, seen.adts),
+    };
+    eprintln!(
+        "live-format {tag}: {first}->{second} {seen:?} first_frames={} switch_ns={} finished={} requests={} intent={:?}",
+        channel.first_frames,
+        channel.switch_ns,
+        run.finished(),
+        server.requests.load(Ordering::Acquire),
+        action.as_ref().map(|a| &a.intent),
+    );
+    drop(run);
+    crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+    SHARED.reset_session();
+
+    assert!(
+        matches!(
+            action.as_ref().map(|a| &a.intent),
+            Some(crate::route::RouteIntent::Automatic(crate::route::AutomaticRouteIntent::StreamFormatChanged { .. }))
+        ),
+        "{tag}: no fresh Load was asked for after the audio became {second}: {seen:?}"
+    );
+    assert!(seen.lanes_ended, "{tag}: the lanes did not end at the switch, so the old format was never played out");
+    assert_eq!(new, 0, "{tag}: {new} {second} access unit(s) fed under the {first} Load: {seen:?}");
+    assert_eq!(seen.other, 0, "{tag}: audio access units in neither format: {seen:?}");
+    // Every frame of the first format the demuxer delivers is fed. On the same PID FFmpeg closes
+    // the old codec's parser without flushing it when the codec changes in place (`demux.c:1435-1439`
+    // in 9.0.2), so the one frame an AC-3 parser still holds is lost before it reaches us.
+    let lost_in_ffmpeg = usize::from(second_pid == AUDIO_PID);
+    assert!(
+        old <= channel.first_frames && old + lost_in_ffmpeg >= channel.first_frames,
+        "{tag}: {old} of the {} {first} frames before the switch were fed: {seen:?}",
+        channel.first_frames
+    );
+    assert_eq!(server.requests.load(Ordering::Acquire), 1, "{tag}: a live channel is opened once");
+}
+
+/// **(a) A new PID.** The ad's AC-3 arrives on PID 0x102 in an updated PMT; PID 0x101's AAC stops.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn aac_to_ac3_on_a_new_pid_is_played_out_then_reloaded() {
+    switch_case("new-pid", "aac", "ac3", NEW_AUDIO_PID);
+}
+
+/// **(b) The same PID, another `stream_type`.** FFmpeg 9.0.2 changes the stream's codec in place
+/// (`mpegts.c:2918`).
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn aac_to_ac3_on_the_same_pid_is_played_out_then_reloaded() {
+    switch_case("same-pid", "aac", "ac3", AUDIO_PID);
+}
+
+/// **(c) The reverse, AC-3 to AAC, on the same PID.** An AAC stream type makes FFmpeg probe the
+/// stream again before it releases its packets (`mpegts.c:972-973`).
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn ac3_to_aac_on_the_same_pid_is_played_out_then_reloaded() {
+    switch_case("reverse", "ac3", "aac", AUDIO_PID);
+}
