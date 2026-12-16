@@ -5324,3 +5324,19 @@ mod beside_tests {
         assert!(super::fetch_full(server.sid, &crate::jf::ids::rating_key(EP)).is_none());
     }
 }
+
+#[cfg(test)]
+mod dts_hd_profile_tests {
+    /// The profiles the device profile refuses for the DTS-HD row (`DTS_HD_PROFILES`) are exactly
+    /// the DTS profiles this row takes; the core's names stay on the DTS row.
+    #[test]
+    fn the_dts_hd_profiles_are_the_tracks_on_the_dts_hd_row() {
+        let stream = |profile: &str| super::Stream { codec: "dts".into(), profile: profile.into(), ..Default::default() };
+        for profile in crate::catalog::capabilities::DTS_HD_PROFILES {
+            assert!(stream(profile).is_dts_hd(), "{profile}");
+        }
+        for core in ["DTS", "DTS-ES", "DTS 96/24", "DTS Express", ""] {
+            assert!(!stream(core).is_dts_hd(), "{core}");
+        }
+    }
+}
