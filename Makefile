@@ -19,7 +19,8 @@
 # result against 14 real firmware inventories without leaving the desk.
 #
 # make          — build pkg/nativejelly
-# make setup-env— download+extract+relocate the NDK into $(WEBOS_SDK)
+# make setup-env— download+extract+relocate the NDK into $(WEBOS_SDK) (built from source
+#                 on linux-x86_64, ~35 min once; see the NDK bootstrap block)
 # make deploy   — scp binary + appinfo to the TV (rooted, root@TV)
 # make run      — launch on TV, keep alive $(RUN_SECS)s, fetch event log
 # make test     — build + deploy + run
@@ -924,19 +925,24 @@ pkg/nativejelly: $(OBJS) $(RUST_LIB) $(FFMPEG_STAGED) $(LIBASS_STAGED) $(SENTRY_
 	  $(SENTRY_UNWIND_LIB) $(LIBS_REAL) -ldl -lrt -lpthread -lm -o $@
 
 # --- NDK bootstrap -----------------------------------------------------------
-# Download + extract + relocate the webosbrew native-toolchain into $(WEBOS_SDK).
+# Download + extract + relocate the webosbrew native-toolchain into $(WEBOS_SDK), or on
+# linux-x86_64 build the same release from source.
 NDK_REL ?= webos-d7ed7ee.6
 # Host-aware asset selection. webosbrew/native-toolchain publishes exactly THREE host builds for
-# this release — darwin-arm64, darwin-x86_64, linux-aarch64 — and NO linux-x86_64. That is why CI
-# runs on `ubuntu-24.04-arm`: an x86_64 Linux runner cannot obtain this toolchain at all, and the
-# old hardcoded `darwin-$(uname -m)` name RESOLVED there (downloading a Mach-O toolchain that
-# passed the `test -x` guard below and died later with "Exec format error").
+# this release — darwin-arm64, darwin-x86_64, linux-aarch64 — and NO linux-x86_64. CI therefore
+# runs on `ubuntu-24.04-arm` and downloads the linux-aarch64 asset. On linux-x86_64 `setup-env`
+# runs ci/build-webos-ndk.sh instead: webosbrew's own CMake flow at the commit NDK_REL names, from
+# sha256-pinned sources (~35 min once, ~9 GB scratch). The old hardcoded `darwin-$(uname -m)` name
+# once RESOLVED on x86_64 Linux (downloading a Mach-O toolchain that passed the `test -x` guard
+# below and died later with "Exec format error"); every other host is refused outright.
 NDK_OS   := $(shell uname -s | tr A-Z a-z)
 NDK_HOST := $(shell uname -m)
 ifeq ($(NDK_OS),darwin)
   NDK_PLAT = darwin-$(if $(filter arm64,$(NDK_HOST)),arm64,x86_64)
 else ifeq ($(NDK_HOST),aarch64)
   NDK_PLAT = linux-aarch64
+else ifeq ($(NDK_HOST),x86_64)
+  NDK_PLAT = linux-x86_64
 else
   NDK_PLAT = UNSUPPORTED
 endif
@@ -947,6 +953,14 @@ NDK_URL = https://github.com/webosbrew/native-toolchain/releases/download/$(NDK_
 # where an unverified 156 MB download actually matters.
 NDK_SHA256_linux-aarch64 = 45a2d12ff557457d92cde4fddaa77a6f1090fca03adc43bb74397e5e0c379501
 NDK_SHA256 = $(NDK_SHA256_$(NDK_PLAT))
+# linux-x86_64 source build. The two commits are what the tags NDK_REL (webosbrew) and
+# webos-d7ed7ee (openlgtv/buildroot-nc4, which webosbrew's CMake fetches by tag) pointed at on
+# 2026-12-16; tags can move, commits cannot. NDK_TARGET_DIGEST is ci/ndk-target-manifest.py over
+# the finished SDK's sysroot, headers and GCC's C target runtime; the linux-aarch64
+# asset above has the same digest.
+NDK_SRC_COMMIT_linux-x86_64 = a2787d6c9607f70a5946454fcd06d99909a7a604
+NDK_BR_COMMIT_linux-x86_64  = 79af0e655b4ae9252a93ec55a2cd786b335c4a6c
+NDK_TARGET_DIGEST_linux-x86_64 = 452b4063972962e0094f49dbb41b2315bb4e35e03e5a6d10f842f6771a91e93d
 # Fetch this checkout's DEV telemetry credentials from GitHub into the gitignored local file.
 #
 # **GitHub is the single source of truth for every credential**, including the dev ones; the working
@@ -979,8 +993,14 @@ telemetry-local:
 
 setup-env:
 	@test "$(NDK_PLAT)" != UNSUPPORTED || { \
-	  echo "no webOS NDK published for $(NDK_OS)-$(NDK_HOST) at $(NDK_REL)."; \
-	  echo "Available: darwin-arm64, darwin-x86_64, linux-aarch64."; exit 1; }
+	  echo "no webOS NDK for $(NDK_OS)-$(NDK_HOST) at $(NDK_REL)."; \
+	  echo "Supported: darwin-arm64, darwin-x86_64, linux-aarch64 (download); linux-x86_64 (source build)."; exit 1; }
+ifeq ($(NDK_PLAT),linux-x86_64)
+	@# env -u: make exports its cross CC/AR/CFLAGS whenever the caller's shell already had them, and
+	@# the toolchain build needs the host compiler.
+	env -u CC -u AR -u CFLAGS NDK_SRC_COMMIT=$(NDK_SRC_COMMIT_linux-x86_64) NDK_BR_COMMIT=$(NDK_BR_COMMIT_linux-x86_64) \
+	  NDK_TARGET_DIGEST=$(NDK_TARGET_DIGEST_linux-x86_64) ci/build-webos-ndk.sh $(WEBOS_SDK)
+else
 	@test -x $(CC) && { echo "NDK already present at $(WEBOS_SDK)"; exit 0; } || true
 	mkdir -p $(dir $(WEBOS_SDK))
 	curl -fL --retry 3 --retry-all-errors -o $(dir $(WEBOS_SDK))/ndk.tar.bz2 "$(NDK_URL)"
@@ -989,6 +1009,7 @@ setup-env:
 	tar xjf $(dir $(WEBOS_SDK))/ndk.tar.bz2 -C $(dir $(WEBOS_SDK))
 	cd $(WEBOS_SDK) && ./relocate-sdk.sh
 	rm -f $(dir $(WEBOS_SDK))/ndk.tar.bz2
+endif
 	@echo "NDK ready: $$($(CC) --version | head -1)"
 
 # tmp+mv so deploy works while the old binary is still executing (ETXTBSY)
@@ -1513,6 +1534,9 @@ check-python: check-localization
 	@# "neither shipped configuration", which is a SKIP, so three gates printed nothing and nobody
 	@# saw it. Free, and the one place the make-side and python-side spellings of the stamp meet.
 	python3 ci/check-package.py --selftest
+	@# The digest ci/build-webos-ndk.sh grades a source-built x86_64 NDK with must ignore ar dates and
+	@# the install path and still see content; a synthetic SDK, no NDK needed.
+	python3 ci/ndk-target-manifest.py --selftest
 	@# The restructure's structure gates (spec §15.2): greps with counted allowlists under
 	@# ci/allow/. tests/test_harness.py runs the same script; this line is the one a reader sees.
 	ci/check-deps.sh

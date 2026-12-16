@@ -40,7 +40,8 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
 **`setup-environment` skill** (`.agents/skills/`) for the full one-time setup + troubleshooting.
 
 - `make setup-env` — download + extract + `relocate-sdk.sh` the webOS NDK into `$(WEBOS_SDK)`
-  (default `~/webos-ndk/…`). One-time; re-run `relocate-sdk.sh` if you move the SDK.
+  (default `~/webos-ndk/…`); on x86_64 Linux it builds the same release from source
+  (`ci/build-webos-ndk.sh`, ~35 min). One-time; re-run `relocate-sdk.sh` if you move the SDK.
 - `tools/sim.ps1 setup|build|run|shot|send` — Windows 11 UI/Plex simulator through the existing
   Ubuntu 22.04 WSLg runtime. It uses GPU-accelerated desktop OpenGL, keeps build/runtime state on
   WSL's Linux filesystem, and stages fonts, their notice and the bundled ASS renderer into an isolated app directory. Its `make sim-wsl`
