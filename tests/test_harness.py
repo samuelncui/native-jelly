@@ -5917,6 +5917,8 @@ impl PersonOwnerGateFixture {
             'fn f(c: &[u8]) -> bool { c == b"dts" }',
             'fn f(c: &str) -> bool { c.eq_ignore_ascii_case("eac3") }',
             'fn f(a: &str) -> u8 { match a { "AC3" => 1, _ => 0 } }',
+            'fn f(c: &str) -> bool { "dts" == c }',
+            'fn f(c: &str) -> bool { "DTS".eq_ignore_ascii_case(c) }',
         ):
             r = self._check_codecs_on({"src/a.rs": line + "\n"})
             self.assertNotEqual(r.returncode, 0, line + r.stdout)
@@ -5936,6 +5938,11 @@ impl PersonOwnerGateFixture {
         # nor does a `#[cfg(test)]` on an out-of-line `mod name;`
         r = self._check_codecs_on({"src/e.rs": '#[cfg(test)]\nmod e_tests;\nfn f(c: &str) -> bool { c == "flac" }\n'})
         self.assertNotEqual(r.returncode, 0, r.stdout)
+        # production code after an inline test module is scanned, the module itself is not
+        r = self._check_codecs_on({"src/g.rs": '#[cfg(test)]\npub(crate) mod tests {\n    fn t(c: &str) -> bool { c == "opus" }\n}\nfn f(c: &str) -> bool { c == "flac" }\n'})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("g.rs:5", r.stdout)
+        self.assertNotIn("g.rs:3", r.stdout)
 
     def test_every_allowlist_declares_its_own_count(self):
         allow = os.path.join(self.ROOT, "ci", "allow")
