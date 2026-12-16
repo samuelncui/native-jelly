@@ -2050,7 +2050,7 @@ sim-macos: $(FFMPEG_HOST_STAGED) $(LIBASS_HOST_STAGED) pkg/.ffabi-host-ok
 # Full product replay is a renderer-backed host gate. Keep the fast unit suite usable without
 # a window system; Simulator CI runs this same driver against the simulator it just built, on
 # Linux (the release build, under a virtual display: `xvfb-run make check-replay`). On a Mac it
-# replays the macOS debug build. Either way the driver denies networking (`tests/replay_fixtures.py`).
+# replays the macOS debug build, under sandbox-exec's deny-network profile (`tests/replay_fixtures.py`).
 .PHONY: check-replay
 ifeq ($(shell uname -s),Darwin)
 check-replay: sim-macos

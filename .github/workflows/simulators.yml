@@ -93,9 +93,9 @@ jobs:
             --manifest-path rust-modules/Cargo.toml --target-dir rust-modules/target-sim-ci \
             -p nj_gfx --lib --features hostsim,devtriggers warm_tex_gl_tests -- --ignored
       - name: Replay all committed product recordings
-        # The release build this job just made, under a virtual display; the driver denies
-        # networking (a network namespace of its own, `tests/replay_fixtures.py`) as sandbox-exec
-        # does on macOS.
+        # The release build this job just made, under a virtual display. Unlike macOS (sandbox-exec)
+        # nothing here denies networking: controlled replay refuses IO itself, and its server is
+        # 127.0.0.1:9 (tests/fixtures/replay/README.md).
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |

@@ -8,10 +8,10 @@ A directory here is one RECORDING (restructure spec §5.3): `manifest.json` (the
 `make check`. **`make check-replay` builds the simulator for the host (the macOS debug build on a
 Mac, the Linux release build elsewhere) and executes every committed recording in both Targets and
 Resolve modes.** The same driver (`tests/replay_fixtures.py`) gates the Linux job of Simulator CI,
-under Xvfb, and retains each run's logs. It always denies outbound networking: sandbox-exec on
-macOS; on Linux, nothing more when the process has no route but loopback (a container started with
-`--network none`), else a network namespace of its own, unprivileged or made with sudo and dropped
-back to the caller; it refuses to run when none of these is available.
+under Xvfb, and retains each run's logs. On macOS it also denies outbound networking with
+sandbox-exec; on Linux it does not, and relies on controlled replay refusing IO itself (below: the
+recorded Client bound, resource execution and data transport denied, every unlisted domain failing
+before IO; the server address is `127.0.0.1:9`).
 It requires a successful process exit, exactly one clean summary, every difference counter zero,
 and frame/grade counts matching the complete committed ledger. Missing manifests or segments,
 refused fixtures, timeouts, and incomplete replay all fail; no fixture is quarantined or skipped.
@@ -355,8 +355,8 @@ software GL, outbound network denied; Settings and Flow 12 with `WSL_DISTRO_NAME
 `tools/nativejelly-rec rerecord` (anchor preserved). The Home, Settings and Filmography flows contain
 904, 1347 and 908 frames: more than before only because this renderer drew more frames in the same
 flows (the earlier Home anchor also carried Home's hubs and discovery work on 37 of its 40 frames).
-Replay on the Linux simulator, three consecutive runs with outbound network denied, and once more
-through the sudo-made namespace as an unprivileged user: SAME in Targets and Resolve for all three,
+Replay on the Linux simulator, three consecutive runs in a container with outbound network denied
+(`--network none`): SAME in Targets and Resolve for all three,
 every difference counter zero, frames and grades equal to the recorded ledger. From this change the
 replay gate runs in the Linux job of Simulator CI. The audio-routes pull request (#86) re-recorded
 these anchors on its own code; whichever of the two merges second re-records them on the merged
