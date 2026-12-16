@@ -2447,10 +2447,14 @@ mod tests {
     #[test]
     fn a_jellyfin_person_s_action_line_is_the_favourite_alone() {
         let _serial = nj_base::testlock::serial();
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+        let sid = crate::catalog::register_for_test("person-page-jf", "127.0.0.1", 1, "jf", "cid");
+        crate::jf::seat::register(crate::catalog::client_for(sid).unwrap().origin());
         let mut store = crate::stores::person::PersonStore::default();
         let guid = "0123456789abcdef0123456789abcdef";
-        store.open_jellyfin_for_test(ServerId::UNSET, "77", guid, "Ada");
-        let mut s = PersonScreen::new(EntryId(0), ServerId::UNSET, "77".into(), guid.into(), "Ada".into(), String::new());
+        store.run(PersonCmd::Open { sid, key: "77".into(), guid: guid.into(), name: "Ada".into(), thumb: String::new() });
+        let mut s = PersonScreen::new(EntryId(0), sid, "77".into(), guid.into(), "Ada".into(), String::new());
         s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
         let measure = FixtureMeasure;
         s.refresh_store_cache(&cx(&measure, store.view()));
@@ -2465,7 +2469,10 @@ mod tests {
             "Down from the header lands on the Favourite");
         assert!(s.links_c.iter().all(|l| l.from != FAV_GROUP || l.dir != Dir::Left), "nothing to its left");
         assert_eq!(s.favourite_rect(p, &measure).unwrap().x, col_x(s.header.exp_d));
+        assert!(!crate::person::facts_pending(p), "the header waits on no profile");
         store.run(PersonCmd::Close);
+        crate::jf::seat::reset_for_test();
+        crate::catalog::reset_servers_for_test();
     }
 
     /// Right from Filmography reaches Favourite; OK flips it at once and sends the write for the

@@ -85,12 +85,6 @@ impl PersonStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn open_jellyfin_for_test(&mut self, sid: ServerId, key: &str, guid: &str, name: &str) {
-        self.state.open_jellyfin_for_test(&self.adapter, sid, key, guid, name);
-        self.bump();
-    }
-
-    #[cfg(test)]
     pub(crate) fn install_for_test(
         &mut self,
         movies: Vec<crate::catalog_fetch::PmsMovie>,
