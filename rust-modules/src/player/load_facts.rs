@@ -140,15 +140,6 @@ impl LoadHandoff {
         }
     }
 
-    /// Demux thread, for a stream whose lanes need no answer (segmented HLS): publish the facts the
-    /// Load waits for and carry on. Only the first stream of a start is published.
-    pub(crate) fn publish(&self, facts: StreamFacts) {
-        let mut slot = self.lock();
-        if matches!(*slot, Slot::Idle) {
-            *slot = Slot::Facts(facts);
-        }
-    }
-
     /// Main thread: the facts, once, when the demux thread has published them.
     pub(crate) fn take_facts(&self) -> Option<StreamFacts> {
         let mut slot = self.lock();

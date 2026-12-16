@@ -122,7 +122,8 @@ pub(super) fn ticket_is_current(control: &PlayerControl, ticket: &WorkerTicket) 
 pub(super) fn automatic_ticket(intent: &AutomaticRouteIntent) -> &WorkerTicket {
     match intent {
         AutomaticRouteIntent::OriginalToHls { ticket, .. }
-        | AutomaticRouteIntent::HlsToOriginal { ticket, .. } => ticket,
+        | AutomaticRouteIntent::HlsToOriginal { ticket, .. }
+        | AutomaticRouteIntent::StreamFormatChanged { ticket, .. } => ticket,
     }
 }
 

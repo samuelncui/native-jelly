@@ -395,6 +395,7 @@ fn the_lookahead_wiring_aborts_through_the_shared_reducer_when_the_guard_is_arme
                     video_height: 1_080,
                     video_tail_ns: 6_000_000_000,
                     audio_tail_ns: None,
+                    format_changed: false,
                 })
             }
         },
@@ -789,6 +790,7 @@ fn demux_against_when(
             &mut *aq,
             &mut net,
             "aac",
+            &mut None,
             acquisition,
         )
     };

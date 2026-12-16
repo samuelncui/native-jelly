@@ -837,6 +837,12 @@ pub(crate) enum AutomaticRouteIntent {
         evidence_kbps: u32,
         position_ns: i64,
     },
+    /// The HLS stream stopped being the one the Load was declared from (a rung whose audio the
+    /// server encodes where the previous one was copied): reload the route at `position_ns`.
+    StreamFormatChanged {
+        ticket: WorkerTicket,
+        position_ns: i64,
+    },
 }
 
 /// Result of handing an automatic decision to the main-thread route owner. `Busy` means the same
@@ -1256,6 +1262,10 @@ fn retarget_automatic_intent(
             ticket: current,
             position_ns: position,
             ..
+        }
+        | AutomaticRouteIntent::StreamFormatChanged {
+            ticket: current,
+            position_ns: position,
         } => {
             *current = ticket;
             if let Some(position_ns) = position_ns {
@@ -2782,6 +2792,14 @@ impl HlsAbrControl {
         self.trace_generation
     }
 
+    /// The worker's stream changed format under the Load (`AutomaticRouteIntent::StreamFormatChanged`).
+    pub(crate) fn request_format_reload(&self, ticket: &WorkerTicket, position_ns: i64) -> AutomaticIntentResult {
+        publish_automatic_route_intent(AutomaticRouteIntent::StreamFormatChanged {
+            ticket: ticket.clone(),
+            position_ns,
+        })
+    }
+
     pub(crate) fn request_original_recovery(
         &self,
         ticket: &WorkerTicket,
@@ -3431,6 +3449,21 @@ pub(crate) fn arm_auto_fixture(
         rung.raster().1,
     ));
     settle_plan_start_in_unit_test(ps, prepare_playback_landing(ps, true));
+    Some(url)
+}
+
+/// Main-thread half of [`AutomaticRouteIntent::StreamFormatChanged`]: the HLS route the worker
+/// committed is re-requested at `offset_secs` ([`transcode_seek`]) for a fresh Load, which is
+/// declared from the new stream. The viewer sees the reload, so it is charged to the anti-flap
+/// history like any other mode switch. The synthetic ABR fixture has no server to ask: its rungs
+/// list the whole clip, so the committed rung's URL is reopened as it is.
+pub(crate) fn reload_for_stream_format(ps: &mut PlaybackSession, offset_secs: i64) -> Option<String> {
+    let url = if ps.auto_fixture_base.is_empty() {
+        transcode_seek(ps, offset_secs)?
+    } else {
+        sync_active_hls_to_session(ps)?.1.url
+    };
+    note_visible_switch(ps, ps.now_ms);
     Some(url)
 }
 
