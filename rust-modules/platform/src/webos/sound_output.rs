@@ -36,6 +36,17 @@ fn parse_digital_output(reply: &str) -> Option<bool> {
     Some(setting.eq_ignore_ascii_case("passThrough"))
 }
 
+/// The dimension a `getSystemSettings` reply says it read, as `audioInput=hdmi2` (each key and
+/// value, sorted, comma-separated); empty when the reply names none.
+#[cfg_attr(any(feature = "hostsim", feature = "test-support"), allow(dead_code))]
+fn reply_dimension(reply: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(reply) else { return String::new() };
+    let Some(dimension) = value.get("dimension").and_then(serde_json::Value::as_object) else { return String::new() };
+    let mut parts: Vec<String> = dimension.iter().map(|(k, v)| format!("{k}={}", v.as_str().map_or_else(|| v.to_string(), str::to_owned))).collect();
+    parts.sort();
+    parts.join(",")
+}
+
 /// The eARC state out of a `getARCState` reply: whether the link runs as eARC, and every
 /// descriptor (`hexSAD`, three bytes: channels minus one in bits 16-18, the rate bits in 8-14).
 #[cfg_attr(any(feature = "hostsim", feature = "test-support"), allow(dead_code))]
@@ -109,10 +120,11 @@ fn serve(requests: std::sync::mpsc::Receiver<()>) {
         // the two link calls, tens of milliseconds as a rule, up to twice `LINK_BUDGET` at worst;
         // with `getSoundOutput`'s own `BUDGET` on top that can pass a play start's 1.2 s wait, and
         // that start then takes the output as unknown.
-        let digital = bus
-            .call(GET_SETTINGS, r#"{"category":"sound","keys":["soundOutputDigital"]}"#, LINK_BUDGET)
-            .ok()
-            .and_then(|reply| parse_digital_output(&reply));
+        // The setting is stored per audio input (its dimension `audioInput`): the reply names the
+        // one this read used, which goes into the log line beside the value.
+        let settings = bus.call(GET_SETTINGS, r#"{"category":"sound","keys":["soundOutputDigital"]}"#, LINK_BUDGET).ok();
+        let digital = settings.as_deref().and_then(parse_digital_output);
+        let dimension = settings.as_deref().map(reply_dimension).unwrap_or_default();
         let arc = bus.call(GET_ARC_STATE, "{}", LINK_BUDGET);
         let (earc, sads) = match &arc {
             Ok(reply) => parse_arc_state(reply),
@@ -121,7 +133,7 @@ fn serve(requests: std::sync::mpsc::Receiver<()>) {
         let link = Link { digital_passthrough: digital, earc, sads };
         let receiver: Vec<String> = link.sads.iter().map(|s| format!("{} {}ch {:#04x}", s.format, s.channels, s.rates)).collect();
         let link_line = format!(
-            "digital output pass-through {:?}, eARC {:?}, receiver [{}]{}",
+            "digital output pass-through {:?} ({dimension}), eARC {:?}, receiver [{}]{}",
             link.digital_passthrough, link.earc, receiver.join(", "),
             if arc.is_err() { " (getARCState did not answer)" } else { "" }
         );
@@ -155,7 +167,7 @@ fn serve(requests: std::sync::mpsc::Receiver<()>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, parse_arc_state, parse_digital_output, SoundOutput};
+    use super::{parse, parse_arc_state, parse_digital_output, reply_dimension, SoundOutput};
 
     #[test]
     fn the_reply_seen_on_the_set_reads_as_its_output() {
@@ -218,5 +230,18 @@ mod tests {
         assert_eq!((link.channels("PCM"), link.rates("PCM", 2), link.rates("PCM", 6)), (8, 0x7f, 0x1f));
         assert_eq!(parse_arc_state(r#"{"arcActivation":"ARC"}"#).0, Some(false));
         assert_eq!(parse_arc_state("not json"), (None, Vec::new()));
+    }
+
+    /// The reply names the audio input the read used (the key is stored per input); a reply
+    /// without one, or not JSON, gives nothing.
+    #[test]
+    fn the_reply_names_the_audio_input_it_read() {
+        // As the G6 answered with no app in front (2026-12-16).
+        let reply = r#"{"subscribed":false,"category":"sound","method":"getSystemSettings","dimension":{"audioInput":"hdmi2"},"settings":{"soundOutputDigital":"auto"},"returnValue":true}"#;
+        assert_eq!((parse_digital_output(reply), reply_dimension(reply).as_str()), (Some(false), "audioInput=hdmi2"));
+        let both = r#"{"dimension":{"soundOutput":"external_arc","audioInput":"media"}}"#;
+        assert_eq!(reply_dimension(both), "audioInput=media,soundOutput=external_arc");
+        assert_eq!(reply_dimension(r#"{"settings":{}}"#), "");
+        assert_eq!(reply_dimension("not json"), "");
     }
 }
