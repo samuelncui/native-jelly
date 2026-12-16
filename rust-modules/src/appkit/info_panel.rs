@@ -941,6 +941,25 @@ fn chips_that_fit(items: impl Iterator<Item = (f32, f32)>, avail_w: f32) -> usiz
 
 #[cfg(test)]
 mod tests {
+    /// The premium-format badge on the meta line: the formats worth one, named as the track menu
+    /// names them, in every spelling the codec arrives in; everyday codecs get none. Written before
+    /// the badge moved into the audio format table (`devcaps::AUDIO_FORMATS`), and unchanged by it.
+    #[test]
+    fn the_badge_is_for_the_premium_formats_in_every_spelling() {
+        use super::audio_badge;
+        for (codec, name) in [
+            ("truehd", "Dolby TrueHD"), ("TrueHD", "Dolby TrueHD"), ("TRUEHD", "Dolby TrueHD"),
+            ("eac3", "Dolby Digital Plus"), ("EAC3", "Dolby Digital Plus"), ("ec-3", "Dolby Digital Plus"), ("EC-3", "Dolby Digital Plus"),
+            ("ac3", "Dolby Digital"), ("AC3", "Dolby Digital"),
+            ("dts", "DTS"), ("DTS", "DTS"), ("dca", "DTS"), ("DCA", "DTS"),
+        ] {
+            assert_eq!(audio_badge(codec).as_deref(), Some(name), "{codec:?}");
+        }
+        for codec in ["aac", "AAC", "flac", "opus", "mp3", "alac", "vorbis", "mlp", "pcm_s16le", "srt", "h264", ""] {
+            assert_eq!(audio_badge(codec), None, "{codec:?}");
+        }
+    }
+
     /// The audio lines fit the text column beside their label column in every shipped language,
     /// with the longest values the card shows.
     #[test]

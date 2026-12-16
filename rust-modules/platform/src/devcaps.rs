@@ -84,13 +84,13 @@ pub const DTS_SOURCE_MAX_CHANNELS: u32 = 8;
 /// The width the decoder is fed for a `codec` stream declaring `channels`: DTS as its core
 /// ([`DTS_CORE_MAX_CHANNELS`]), everything else as declared. An unknown width (0) stays unknown.
 pub fn fed_audio_channels(codec: &str, channels: i64) -> i64 {
-    if audio_codec_id(codec) == "dts" { channels.min(i64::from(DTS_CORE_MAX_CHANNELS)) } else { channels }
+    if audio_kind(codec) == AudioKind::Dts { channels.min(i64::from(DTS_CORE_MAX_CHANNELS)) } else { channels }
 }
 
 /// The channel ceiling to advertise to a server for `codec`, given the decoder's own ceiling
 /// `max`: a DTS decoder that takes a full core takes any DTS source, since only its core is fed.
 pub fn source_channel_ceiling(codec: &str, max: u32) -> u32 {
-    if audio_codec_id(codec) == "dts" && max >= DTS_CORE_MAX_CHANNELS { DTS_SOURCE_MAX_CHANNELS } else { max }
+    if audio_kind(codec) == AudioKind::Dts && max >= DTS_CORE_MAX_CHANNELS { DTS_SOURCE_MAX_CHANNELS } else { max }
 }
 
 /// Whether the bundled converter is usable on this run: set once by `ff::boot` after the FFmpeg
@@ -195,6 +195,19 @@ pub enum Atmos {
     Profile(i32),
 }
 
+/// What the app's bitstream and route code branches on for an [`AudioFormat`] (the Opus head and
+/// feed, the DTS core, the E-AC-3 Atmos declaration): matched on this rather than on a codec name,
+/// so the compiler sees the branch and the format table stays the one place that spells names.
+/// A format no such code treats apart is [`AudioKind::Other`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioKind {
+    Other,
+    Opus,
+    Eac3,
+    /// DTS and DTS-HD: the demuxer feeds both as the DTS core.
+    Dts,
+}
+
 /// Which tracks of its codecs an [`AudioFormat`] covers, by Jellyfin's `AudioProfile`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profiles {
@@ -263,6 +276,8 @@ pub struct AudioFormat {
     /// behaviour, not relied on. A string not in the table names no family, and the first segment's
     /// demuxed facts decide.
     pub rfc6381: &'static [(&'static str, &'static str)],
+    /// What the bitstream and route code branches on ([`audio_kind`]).
+    pub kind: AudioKind,
 }
 
 impl AudioFormat {
@@ -278,6 +293,7 @@ impl AudioFormat {
         atmos: None,
         adts: false,
         rfc6381: &[],
+        kind: AudioKind::Other,
     };
 }
 
@@ -304,15 +320,23 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         transcode_rank: Some(0),
         atmos: Some(Atmos::Joc),
         rfc6381: &[("ec-3", "eac3")],
+        kind: AudioKind::Eac3,
         ..AudioFormat::BASE
     },
-    AudioFormat { name: "Opus", codecs: &["opus"], rfc6381: &[("Opus", "opus"), ("opus", "opus")], ..AudioFormat::BASE },
+    AudioFormat {
+        name: "Opus",
+        codecs: &["opus"],
+        rfc6381: &[("Opus", "opus"), ("opus", "opus")],
+        kind: AudioKind::Opus,
+        ..AudioFormat::BASE
+    },
     AudioFormat {
         name: "DTS",
         codecs: &["dts"],
         profiles: Profiles::Except(&DTS_HD_PROFILES),
         row: Some(AudioRow::Dts),
         rfc6381: &[("dtsc", "dts"), ("dtse", "dts")],
+        kind: AudioKind::Dts,
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -322,6 +346,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
         profile_ids: &DTS_HD_PROFILE_IDS,
         row: Some(AudioRow::Dtshd),
         rfc6381: &[("dtsh", "dts"), ("dtsl", "dts")],
+        kind: AudioKind::Dts,
         ..AudioFormat::BASE
     },
     AudioFormat {
@@ -350,6 +375,19 @@ pub const AUDIO_FORMATS: [AudioFormat; 10] = [
 pub fn audio_format(codec: &str, profile: &str) -> Option<&'static AudioFormat> {
     let id = audio_codec_id(codec);
     AUDIO_FORMATS.iter().find(|f| f.codecs.contains(&id.as_ref()) && f.profiles.covers(profile))
+}
+
+/// Is `codec` one of FFmpeg's raw PCM codecs (`pcm_s16le`, `pcm_f32le`, ...)? The family is open: a
+/// name the table does not list (`pcm_u8`) is raw PCM too, which a lookup in [`AUDIO_FORMATS`]
+/// would not say.
+pub fn is_raw_pcm(codec: &str) -> bool {
+    audio_codec_id(codec).starts_with("pcm")
+}
+
+/// What the bitstream and route code branches on for a `codec` track (any spelling):
+/// [`AudioKind::Other`] for a codec the app does not take.
+pub fn audio_kind(codec: &str) -> AudioKind {
+    audio_format(codec, "").map_or(AudioKind::Other, |f| f.kind)
 }
 
 /// The format of a `codec` track when only whether its profile is in its codec's named set is
@@ -1593,6 +1631,27 @@ pub fn measured() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kinds the bitstream and route code branches on, in every spelling the app is handed; a
+    /// codec outside the table is `Other`, and raw PCM is an open family.
+    #[test]
+    fn audio_kinds_cover_every_spelling() {
+        for (codec, kind) in [
+            ("opus", AudioKind::Opus), ("OPUS", AudioKind::Opus), ("Opus", AudioKind::Opus),
+            ("eac3", AudioKind::Eac3), ("EAC3", AudioKind::Eac3), ("ec-3", AudioKind::Eac3),
+            ("dts", AudioKind::Dts), ("DTS", AudioKind::Dts), ("dca", AudioKind::Dts),
+            ("ac3", AudioKind::Other), ("aac", AudioKind::Other), ("truehd", AudioKind::Other),
+            ("flac", AudioKind::Other), ("mp3", AudioKind::Other), ("", AudioKind::Other),
+        ] {
+            assert_eq!(audio_kind(codec), kind, "{codec}");
+        }
+        for codec in ["pcm_s16le", "PCM_S24BE", "pcm_u8", "pcm_f32le"] {
+            assert!(is_raw_pcm(codec), "{codec}");
+        }
+        for codec in ["flac", "alac", "truehd", ""] {
+            assert!(!is_raw_pcm(codec), "{codec}");
+        }
+    }
 
     /// The converted formats are exactly the converter's codecs, every row has a format, and each
     /// of FFmpeg's DTS profile names belongs to one of the two DTS formats.

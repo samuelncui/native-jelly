@@ -5312,6 +5312,10 @@ mod watch_state_tests;
 mod credits_tests;
 
 #[cfg(test)]
+#[path = "metadata_codec_names_tests.rs"]
+mod codec_names_tests;
+
+#[cfg(test)]
 #[cfg(feature = "devtriggers")]
 mod beside_tests {
     use crate::catalog::rendezvous_test_support::Rendezvous;
