@@ -389,3 +389,17 @@ passed `tools/nativejelly-rec check`, was imported with `tools/nativejelly-rec i
 `anchor: true` again by hand; the closed alphabet trades the old sub-line for the new one. The flow
 now holds 959 frames. Replay on the Linux simulator, three consecutive runs: SAME in Targets and
 Resolve for all three anchors, every difference counter zero.
+
+**The open changes merged together (17 December 2026):** on a local integration branch that merges
+upstream main with the open pull requests (among them #86, #87 and the hold acceleration change,
+each of which moves what a recording must match), `state_fp` moved from `5200941760072369630`, so
+the committed anchors could no longer be loaded (`rerecord` verifies this itself). All three were
+recorded afresh against the seed-1 mock server in the Linux simulator (`make sim-linux`, Xvfb,
+software GL, outbound network denied; Settings and Flow 12 with the Settings pacing above). Flow 6
+takes a fourth DOWN to reach Privacy past the Hold acceleration switch, and the closed alphabet
+gains that switch's title and detail line (`settings.hold_acceleration.*`). Each recording passed
+`tools/nativejelly-rec check` and replaced its anchor with `tools/nativejelly-rec rerecord` (anchor
+preserved). New `state_fp`: `11925134467131152387` (`0xa57e969da41e9803`). The Home, Settings and
+Filmography flows contain 696, 1328 and 900 frames. Replay on the Linux simulator, outbound network
+denied: SAME in Targets and Resolve for all three, every difference counter zero, frames and grades
+equal to the recorded ledger.
