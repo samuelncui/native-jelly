@@ -105,7 +105,7 @@ pub fn set_audio_converter(available: bool) {
 
 /// How one audio format leaves the app, as the owner set it in Settings → Advanced audio, one per
 /// [`AudioRow`]: followed as chosen. Stored by these names; what a route is CALLED depends on its
-/// row (`AudioRow::label` in the settings screen): GStreamer, liblxa, System, Passthrough on the
+/// row (`track_menu::audio_route_label`): GStreamer, liblxa, System, Passthrough on the
 /// rows that send the track as it is, "PCM via …"/"Core via …" where the app changes it first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -316,13 +316,17 @@ pub fn tv_pcm(f: &OutputFacts) -> Pick {
     let channels = if output.starts_with("tv_speaker") {
         pcm_channels(f.channels).unwrap_or(2)
     } else if output.starts_with("external_arc") {
-        let most = match f.link.channels("PCM") { 0 => BASIC_PCM.0, most => most };
-        let tiers: Vec<u32> = [2, 6, 8].into_iter().filter(|c| *c <= u32::from(most)).collect();
-        fit(f.channels.max(1), &tiers).unwrap_or(2)
+        fit(f.channels.max(1), &receiver_pcm_tiers(&f.link)).unwrap_or(2)
     } else {
         2
     };
     Pick { route: AudioRoute::TvPcm, channels, rate: ac3_rate(f.rate) }
+}
+
+/// Which of 2, 6 and 8 channels a receiver's PCM descriptors take (stereo for one with none).
+fn receiver_pcm_tiers(link: &sound_output::Link) -> Vec<u32> {
+    let most = match link.channels("PCM") { 0 => BASIC_PCM.0, most => most };
+    [2, 6, 8].into_iter().filter(|c| *c <= u32::from(most)).collect()
 }
 
 /// The channels PCM goes out with: the track's when 2, 6 or 8, else the next of those up (the
@@ -349,11 +353,7 @@ pub fn gst_lpcm(f: &OutputFacts) -> Option<Pick> {
     if !output.starts_with("external_arc") || f.rate == 0 {
         return None;
     }
-    let most = match f.link.channels("PCM") {
-        0 => BASIC_PCM.0,
-        most => most,
-    };
-    let tiers: Vec<u32> = [2, 6, 8].into_iter().filter(|c| *c <= u32::from(most)).collect();
+    let tiers = receiver_pcm_tiers(&f.link);
     let rates = |channels: u32| rates_of(if f.link.channels("PCM") == 0 { BASIC_PCM.1 } else { f.link.rates("PCM", channels) });
     let mut channels = fit(f.channels, &tiers)?;
     let mut set = rates(channels);
@@ -611,8 +611,8 @@ pub struct Caps {
     /// `dvfirstpicture` dev trigger asks. Carried by the attempt's caps; it never reaches the
     /// server profile.
     pub dv_first_picture: DvFirstPicture,
-    /// Each [`AudioRow`]'s route as the owner set it, by [`AudioRow::index`]. All `Auto` in
-    /// `assumed()` and in the table read; set by [`effective_caps`].
+    /// Each [`AudioRow`]'s route as the owner set it, by [`AudioRow::index`]. [`AudioRow::default_route`]
+    /// in `assumed()` and in the table read; set by [`effective_caps`].
     pub audio_routes: [AudioRoute; 4],
 }
 

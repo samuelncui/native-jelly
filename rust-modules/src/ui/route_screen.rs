@@ -1032,6 +1032,15 @@ pub(crate) struct CursorPanel {
     pub keys: Vec<String>,
 }
 
+/// One text block of a laid-out [`CursorPanel`]: where it goes, an icon before it for a group item,
+/// and the room it was given against the height it needs (`cut` when the room is shorter).
+pub(crate) struct PanelPiece<'a> {
+    pub view: TextView<'a>,
+    pub frame: Rect,
+    pub icon: Option<(Icon, [f32; 4])>,
+    pub cut: bool,
+}
+
 impl RouteLayout {
     /// [`Self::draw_narrative`] with the [`CursorPanel`] in place of the copy, flowing after the
     /// title's measured height and stopping before the shared action slot like the copy does.
@@ -1044,59 +1053,92 @@ impl RouteLayout {
         measure: &dyn Measure,
     ) {
         self.draw_narrative(p, back_to, title, "", theme::size::LABEL, measure);
-        let top = self.narrative_top(back_to.is_some());
-        let title_h = Self::narrative_title(title).measure_h(self.narrative.w);
+        for piece in self.panel_pieces(back_to.is_some(), title, panel, measure).0 {
+            if let Some((glyph, tint)) = piece.icon {
+                let icon = theme::size::LABEL as f32;
+                icons::draw(p, glyph, Rect::new(piece.frame.x - icon - theme::space::SM, piece.frame.y, icon, icon), tint);
+            }
+            piece.view.draw(p, piece.frame);
+        }
+    }
+
+    /// The panel's layout, shared by the draw and its fit test: each block's view and frame, and
+    /// how many group items had no room left (the draw stops at the first of them).
+    pub(crate) fn panel_pieces<'a>(
+        self,
+        has_crumb: bool,
+        title: &str,
+        panel: &'a CursorPanel,
+        measure: &'a dyn Measure,
+    ) -> (Vec<PanelPiece<'a>>, usize) {
+        let mut pieces = Vec::new();
+        let top = self.narrative_top(has_crumb);
+        let title_h = Self::narrative_title(title).with_measure(measure).measure_h(self.narrative.w);
         let mut bottom = self.action.y - theme::space::XL;
         let (x, w) = (self.narrative.x, self.narrative.w);
+        /// Give `view` its height at `frame_w` (at least `min_h`), up to `room`; returns the height given.
+        #[allow(clippy::too_many_arguments)]
+        fn place<'a>(pieces: &mut Vec<PanelPiece<'a>>, view: TextView<'a>, frame_x: f32, y: f32, frame_w: f32,
+            min_h: f32, room: f32, icon: Option<(Icon, [f32; 4])>) -> f32 {
+            let need = view.measure_h(frame_w).max(min_h);
+            let h = need.min(room.max(0.0));
+            pieces.push(PanelPiece { view, frame: Rect::new(frame_x, y, frame_w, h), icon, cut: h + 0.5 < need });
+            h
+        }
         if !panel.keys.is_empty() {
             // The last hint at the foot, each one above the next.
             for hint in panel.keys.iter().rev() {
-                let line = TextView::new(hint, theme::size::CAPTION, theme::TEXT_TERTIARY).max_lines(1);
+                let line = TextView::new(hint, theme::size::CAPTION, theme::TEXT_TERTIARY).max_lines(1).with_measure(measure);
                 let h = line.measure_h(w);
-                line.draw(p, Rect::new(x, bottom - h, w, h));
+                place(&mut pieces, line, x, bottom - h, w, 0.0, h, None);
                 bottom -= h;
             }
             bottom -= theme::space::MD;
         }
         let mut y = top + title_h + theme::space::MD;
-        let room = |y: f32| (bottom - y).max(0.0);
         if !panel.lead.is_empty() {
-            let lead = TextView::new(&panel.lead, theme::size::LABEL, theme::TEXT_READING).max_lines(2);
-            let h = lead.measure_h(w).min(room(y));
-            lead.draw(p, Rect::new(x, y, w, h));
-            y += h + theme::space::MD;
+            let lead = TextView::new(&panel.lead, theme::size::LABEL, theme::TEXT_READING).max_lines(2).with_measure(measure);
+            y += place(&mut pieces, lead, x, y, w, 0.0, bottom - y, None) + theme::space::MD;
         }
-        let heading = TextView::new(&panel.heading, theme::size::LABEL, theme::TEXT_HEADING).bold().max_lines(2);
-        let h = heading.measure_h(w).min(room(y));
-        heading.draw(p, Rect::new(x, y, w, h));
-        y += h + theme::space::XS;
+        let heading = TextView::new(&panel.heading, theme::size::LABEL, theme::TEXT_HEADING).bold().max_lines(2).with_measure(measure);
+        y += place(&mut pieces, heading, x, y, w, 0.0, bottom - y, None) + theme::space::XS;
         if !panel.body.is_empty() {
             let body = TextView::new(&panel.body, theme::size::LABEL, theme::TEXT_READING)
                 .leading(theme::size::LABEL as f32 + theme::space::XS)
-                .max_lines(6);
-            let h = body.measure_h(w).min(room(y));
-            body.draw(p, Rect::new(x, y, w, h));
-            y += h;
+                .max_lines(6)
+                .with_measure(measure);
+            y += place(&mut pieces, body, x, y, w, 0.0, bottom - y, None);
         }
-        let Some((group, items)) = &panel.group else { return };
+        let Some((group, items)) = &panel.group else { return (pieces, 0) };
         y += theme::space::MD;
-        let title = TextView::new(group, theme::size::CAPTION, theme::TEXT_TERTIARY).max_lines(1);
-        let h = title.measure_h(w).min(room(y));
-        title.draw(p, Rect::new(x, y, w, h));
-        y += h + theme::space::XS;
+        let title = TextView::new(group, theme::size::CAPTION, theme::TEXT_TERTIARY).max_lines(1).with_measure(measure);
+        y += place(&mut pieces, title, x, y, w, 0.0, bottom - y, None) + theme::space::XS;
         let icon = theme::size::LABEL as f32;
-        for (met, item) in items {
-            if room(y) < icon {
-                break;
+        let (tx, tw) = (x + icon + theme::space::SM, w - icon - theme::space::SM);
+        for (i, (met, item)) in items.iter().enumerate() {
+            if bottom - y < icon {
+                return (pieces, items.len() - i);
             }
             let (glyph, tint) = if *met { (Icon::Check, theme::TEXT_READING) } else { (Icon::Close, theme::TEXT_TERTIARY) };
-            icons::draw(p, glyph, Rect::new(x, y, icon, icon), tint);
-            let line = TextView::new(item, theme::size::LABEL, tint).max_lines(2);
-            let tx = x + icon + theme::space::SM;
-            let h = line.measure_h(w - icon - theme::space::SM).max(icon).min(room(y));
-            line.draw(p, Rect::new(tx, y, w - icon - theme::space::SM, h));
-            y += h + theme::space::XS;
+            let line = TextView::new(item, theme::size::LABEL, tint).max_lines(2).with_measure(measure);
+            y += place(&mut pieces, line, tx, y, tw, icon, bottom - y, Some((glyph, tint))) + theme::space::XS;
         }
+        (pieces, 0)
+    }
+
+    /// Every way `panel`'s text would not be read whole under `title`: a block cut at its line cap
+    /// or by the room left, or group items with no room at all. Empty when it all fits.
+    #[cfg(test)]
+    pub(crate) fn panel_fit_failures(self, has_crumb: bool, title: &str, panel: &CursorPanel, measure: &dyn Measure) -> Vec<String> {
+        let (pieces, dropped) = self.panel_pieces(has_crumb, title, panel, measure);
+        let mut out: Vec<String> = pieces.iter().filter_map(|piece| {
+            let text = piece.view.text();
+            if piece.view.truncates(piece.frame.w) { Some(format!("{text:?} is cut at its line cap")) }
+            else if piece.cut { Some(format!("{text:?} has {}px of room", piece.frame.h)) }
+            else { None }
+        }).collect();
+        if dropped > 0 { out.push(format!("{dropped} group item(s) have no room")); }
+        out
     }
 }
 
