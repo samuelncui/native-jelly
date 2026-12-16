@@ -1810,7 +1810,7 @@ fn tone_label(tone: SubtitleTone) -> &'static str {
     }
 }
 
-/// The name of an audio route on its row — the one place Settings → Advanced audio and the
+/// The name of an audio route on its row — the one place Settings → Audio output and the
 /// player's Info card read it. Sent as it is, a route is named by its path (GStreamer, liblxa,
 /// System, Passthrough); changed first, by what the track becomes ("PCM via …", "Core via …",
 /// "Convert to …").
@@ -1864,7 +1864,7 @@ pub(crate) fn audio_route_note(row: nj_platform::devcaps::AudioRow, route: nj_pl
 }
 
 /// The Info card's *Audio output*: the route this playback took, by its row's name, or "System"
-/// for a track no Advanced audio row covers (the TV decodes it, as Dolby Digital's only choice).
+/// for a track no Audio output row covers (the TV decodes it, as Dolby Digital's only choice).
 pub(crate) fn audio_output_label(out: Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>) -> &'static str {
     match out {
         Some((row, route)) => audio_route_label(row, route),

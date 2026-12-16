@@ -1,6 +1,6 @@
 //! Where the television sends its sound, as last read by the port's sound-output reader.
 //!
-//! The DTS Passthrough route (Settings → Advanced audio, `devcaps::AudioRoute`) feeds a DTS core as IEC 61937 bursts in stereo
+//! The DTS Passthrough route (Settings → Audio output, `devcaps::AudioRoute`) feeds a DTS core as IEC 61937 bursts in stereo
 //! PCM. A receiver's DTS decoder plays those; the set's own speakers, headphones or a Bluetooth
 //! sink would play them as full-scale noise. Nothing counts as a receiver until the set has said so.
 
@@ -125,7 +125,7 @@ pub fn latest() -> SoundOutput {
 }
 
 /// The reader's latest answer; an unknown output withdraws a value that can no longer be vouched for.
-/// A page that shows it (Settings → Advanced audio) is drawn again: an answer usually lands after
+/// A page that shows it (Settings → Audio output) is drawn again: an answer usually lands after
 /// the page has opened, and a settled page draws only when asked (`nj_machine::idle`). The round's
 /// link is already in ([`publish_link`]), so this one ask covers both.
 pub fn publish(output: SoundOutput) {

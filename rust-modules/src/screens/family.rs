@@ -70,7 +70,7 @@ pub(crate) enum SettingsPage {
     Contribute,
     /// Install-wide playback defaults.
     Playback,
-    /// Settings → Video & playback → Advanced audio: the audio route rows and their settings.
+    /// Settings → Video & playback → Audio output: the audio route rows and their settings.
     AdvancedAudio,
     /// Plex account audio and subtitle preferences.
     AudioSubtitles,
@@ -112,7 +112,7 @@ pub(crate) enum PickerKind {
     DefaultAudioTrack,
     InstantDpadSeeking,
     EpisodeNavigation,
-    /// Settings → Advanced audio: Dolby Digital / Digital Plus (a note, the TV handles them), then a
+    /// Settings → Audio output: Dolby Digital / Digital Plus (a note, the TV handles them), then a
     /// route per format.
     AudioDolby,
     AudioTruehd,

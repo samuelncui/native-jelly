@@ -1,27 +1,27 @@
 {
   "settings.playback.audio_dolby": {
     "value": "Dolby Digital / Digital Plus",
-    "description": "Settings → Advanced audio row title: Dolby Digital / Digital Plus."
+    "description": "Settings → Audio output row title: Dolby Digital / Digital Plus."
   },
   "settings.playback.audio_truehd": {
     "value": "Dolby TrueHD",
-    "description": "Settings → Advanced audio row title: Dolby TrueHD."
+    "description": "Settings → Audio output row title: Dolby TrueHD."
   },
   "settings.playback.audio_dts": {
     "value": "DTS",
-    "description": "Settings → Advanced audio row title: DTS."
+    "description": "Settings → Audio output row title: DTS."
   },
   "settings.playback.audio_dtshd": {
     "value": "DTS-HD",
-    "description": "Settings → Advanced audio row title: DTS-HD."
+    "description": "Settings → Audio output row title: DTS-HD."
   },
   "settings.playback.audio_lpcm": {
     "value": "PCM / FLAC / ALAC",
-    "description": "Settings → Advanced audio row title: PCM, FLAC and ALAC tracks."
+    "description": "Settings → Audio output row title: PCM, FLAC and ALAC tracks."
   },
   "settings.playback.earc_rates": {
     "value": "eARC multichannel rates",
-    "description": "Settings → Advanced audio row title: the sample rates audio with more than two channels is sent at over eARC (a multi-select)."
+    "description": "Settings → Audio output row title: the sample rates audio with more than two channels is sent at over eARC (a multi-select)."
   },
   "settings.playback.earc_rates.none": {
     "value": "None",
@@ -211,7 +211,7 @@
   },
   "settings.audio.eac3_rate": {
     "value": "E-AC-3 bitrate",
-    "description": "Settings → Advanced audio row title: the bitrate Convert to E-AC-3 encodes 5.1 at."
+    "description": "Settings → Audio output row title: the bitrate Convert to E-AC-3 encodes 5.1 at."
   },
   "settings.audio.eac3_rate.copy": {
     "value": "Used by \"Convert to E-AC-3\" for TrueHD, DTS, DTS-HD and PCM.",
@@ -226,7 +226,7 @@
     "description": "E-AC-3 bitrate option."
   },
   "settings.audio.advanced": {
-    "value": "Advanced audio settings",
+    "value": "Audio output",
     "description": "Video & playback row and page title: the audio route rows and their settings."
   },
   "settings.audio.conditions": {
@@ -386,7 +386,7 @@
   },
   "widgets.info.audio_output": {
     "value": "Audio output",
-    "description": "Info card, during playback: label of the line that names the route the track takes (the same names as Settings → Advanced audio)."
+    "description": "Info card, during playback: label of the line that names the route the track takes (the same names as Settings → Audio output)."
   },
   "widgets.info.output_format": {
     "value": "Output format",

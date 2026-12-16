@@ -1732,7 +1732,7 @@ fn start_bufferfeed_inner(
     let mut audio_declared: &str = "-";
     // The rate the DTS core's bursts are built for and their PCM carrier declared at, 0 for none.
     let mut dts_iec_rate = 0u32;
-    // Handed to the demux thread with the track: Settings → Advanced audio sends it to the server, and
+    // Handed to the demux thread with the track: Settings → Audio output sends it to the server, and
     // what the converter does (`ff::demux`).
     let mut audio_to_server = false;
     let mut convert = crate::ff::audio_convert::ConvertPlan::default();
@@ -1783,7 +1783,7 @@ fn start_bufferfeed_inner(
                 SHARED.demux_failed.store(true, Ordering::Release);
                 return Err(crate::route::RouteStartResult::StartFailed);
             };
-            // Settings → Advanced audio: the route of this track's row (TrueHD, DTS, DTS-HD by the
+            // Settings → Audio output: the route of this track's row (TrueHD, DTS, DTS-HD by the
             // track's profile, PCM / FLAC / ALAC), followed as chosen. One this TV cannot take came
             // through `devcaps::effective_caps` as the server's transcode.
             use nj_platform::devcaps::AudioRoute;

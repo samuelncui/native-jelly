@@ -1,5 +1,5 @@
-//! **Every Playback / Audio & Subtitles / Advanced audio field row, every picker level it opens
-//! onto, and every Advanced audio cursor panel, fits its column in every shipped language.** Lives beside the page (not in `settings_text_fit_tests.rs`)
+//! **Every Playback / Audio & Subtitles / Audio output field row, every picker level it opens
+//! onto, and every Audio output cursor panel, fits its column in every shipped language.** Lives beside the page (not in `settings_text_fit_tests.rs`)
 //! because `ci/check-deps.sh` forbids a screen from naming a sibling screen.
 //!
 //! The sweeps are a SUM over each field's own readouts and details, never a product of fields:
@@ -117,7 +117,7 @@ fn every_field_readout_and_detail_fits_its_column_in_every_language() {
             check_field_section(&format!("{tag} default_track={on}"), &audio(Some(&prefs)), &mut out);
         }
 
-        // Advanced audio: every route of every row, every set of eARC rates, both E-AC-3
+        // Audio output: every route of every row, every set of eARC rates, both E-AC-3
         // bitrates, the HBR row both ways.
         for row in AudioRow::ALL {
             let saved = crate::route::audio_route(row);
@@ -294,7 +294,7 @@ fn copy_view<'a>(copy: &'a str) -> crate::ui::text_view::TextView<'a> {
 /// between the title and the action band, and short enough to read as a note (at most
 /// [`MAX_COPY_LINES`] lines). A picker's own explanation, the Force note that replaces it while
 /// Force Direct Play is on, and a status line with the Force note appended are all covered, the
-/// Advanced audio pickers included: the DTS help was once cut mid-sentence on an LG G6.
+/// Audio output pickers included: the DTS help was once cut mid-sentence on an LG G6.
 #[test]
 fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     const MAX_COPY_LINES: usize = 5;
@@ -376,7 +376,7 @@ fn each_local_picker_has_its_own_explanation_in_every_language() {
     }
 }
 
-/// Every Advanced audio cursor panel (`field_panel` for a row, `option_panel` for an option) reads
+/// Every Audio output cursor panel (`field_panel` for a row, `option_panel` for an option) reads
 /// whole beside the list in every shipped language: no block cut at its line cap or by the room
 /// above the action band, no condition dropped. The receiver line's three readings and the HBR
 /// row's installed state, which a host test cannot reach through the sound output or the plugin,

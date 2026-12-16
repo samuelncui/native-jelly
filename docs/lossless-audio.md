@@ -8,7 +8,7 @@ or soundbar, Native Jelly can send these soundtracks to it unchanged, and the re
 1. Connect the receiver by HDMI eARC/ARC or optical, and make it the TV's sound output
    (*Settings → Sound → Sound Out*).
 2. Set *Settings → Sound → Advanced Settings → Digital Sound Output* to **Pass Through**.
-3. In Native Jelly, open *Settings → Video & playback → Advanced audio*. Each format has a row
+3. In Native Jelly, open *Settings → Video & playback → Audio output*. Each format has a row
    (Dolby TrueHD, DTS, DTS-HD, PCM / FLAC / ALAC); choose how it leaves the app. Dolby Digital and
    Dolby Digital Plus are always played by the TV, and its Digital Sound Output decides whether
    the receiver gets them unchanged.
@@ -60,7 +60,7 @@ can. Native Jelly uses it whenever a package on the TV provides the module's `/d
 lease node in Native Jelly's sandbox. On a TV with liblxa there are two ways to install it, both
 opt-in:
 
-- **From Native Jelly.** *Advanced audio → HBR Plugin → Install* (greyed out until Homebrew Channel
+- **From Native Jelly.** *Audio output → HBR Plugin → Install* (greyed out until Homebrew Channel
   reports the TV as rooted). Native Jelly downloads the module from this repository at a pinned
   commit, refuses it unless its SHA-256 matches the one built into the app, and installs it as root
   through the Homebrew Channel, loaded now and at every start of the TV. The module is built for

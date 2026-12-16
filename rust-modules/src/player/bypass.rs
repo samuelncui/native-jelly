@@ -19,7 +19,7 @@
 //! audio service from GStreamer's streaming thread right before its first buffer reaches the sink
 //! ([`nj_bypass_connect`], as LG's own player does it) and unregistered after [`stop`].
 //!
-//! **Chosen, it is followed as chosen.** A row of Settings → Advanced audio set to *GStreamer* or
+//! **Chosen, it is followed as chosen.** A row of Settings → Audio output set to *GStreamer* or
 //! *PCM via GStreamer* arms the bypass for that format on a set that passes the start-up check
 //! (`devcaps::readiness`; elsewhere the route is greyed out): no sound-output check and no
 //! fallback. A receiver that cannot take it plays silence, the event log says where it stopped

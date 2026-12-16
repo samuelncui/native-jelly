@@ -2,7 +2,7 @@
 //! for it.
 //!
 //! Native Jelly ships no kernel module. When the owner explicitly chooses *Install* on the HBR Plugin
-//! row of Settings → Advanced audio (shown where liblxa is found; greyed out until Homebrew Channel
+//! row of Settings → Audio output (shown where liblxa is found; greyed out until Homebrew Channel
 //! reports the TV as rooted) and confirms the question that says what it installs and that it runs
 //! in the TV's kernel, this:
 //!

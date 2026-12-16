@@ -103,7 +103,7 @@ pub fn set_audio_converter(available: bool) {
     AUDIO_CONVERTER.store(available, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// How one audio format leaves the app, as the owner set it in Settings → Advanced audio, one per
+/// How one audio format leaves the app, as the owner set it in Settings → Audio output, one per
 /// [`AudioRow`]: followed as chosen. Stored by these names; what a route is CALLED depends on its
 /// row (`track_menu::audio_route_label`): GStreamer, liblxa, System, Passthrough on the
 /// rows that send the track as it is, "PCM via …"/"Core via …" where the app changes it first.
@@ -140,7 +140,7 @@ pub enum AudioRoute {
     ServerTranscode,
 }
 
-/// The formats Settings → Advanced audio has a route row for, in its order.
+/// The formats Settings → Audio output has a route row for, in its order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioRow {
     Truehd,

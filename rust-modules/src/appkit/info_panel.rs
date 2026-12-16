@@ -266,7 +266,7 @@ impl InfoPanelState {
             crate::route::is_remux(ps),
             &crate::route::stream_vcodec(ps),
         );
-        // The playing track's sound: the track, the route Settings → Advanced audio took for it,
+        // The playing track's sound: the track, the route Settings → Audio output took for it,
         // and what the pipeline actually sends (`audio_lines`).
         let audio_rows = if now_fact.is_some() {
             audio_lines(

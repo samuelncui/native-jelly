@@ -1,5 +1,5 @@
 //! The PCM and encoder rates and channels a route's audio goes out with, fitted to where the set
-//! sends its sound and to the receiver's descriptors: what Settings → Advanced audio's routes
+//! sends its sound and to the receiver's descriptors: what Settings → Audio output's routes
 //! deliver on this output. `devcaps` says what the TV can do ([`nj_platform::devcaps::unmet`]);
 //! this module chooses what a route sends there.
 
@@ -123,7 +123,7 @@ pub(crate) fn fit(value: u32, set: &[u32]) -> Option<u32> {
     set.iter().copied().filter(|v| *v > value).min().or_else(|| set.iter().copied().max())
 }
 
-/// Settings → Advanced audio's row for a track: TrueHD and PCM (with FLAC and ALAC) where the
+/// Settings → Audio output's row for a track: TrueHD and PCM (with FLAC and ALAC) where the
 /// converter takes the codec (`converted`), DTS by the Load's `declared` codec, DTS-HD by the
 /// track's profile (`dts_hd`). `None` for a format no row covers (Dolby, AAC, Opus).
 pub(crate) fn audio_row(codec_id: &str, declared: &str, converted: bool, dts_hd: bool) -> Option<AudioRow> {
