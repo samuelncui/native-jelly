@@ -50,6 +50,9 @@ pub struct Port {
     /// Open a client of the set's audio service (`com.webos.service.audio`) that lives until it
     /// is dropped, or why none could be opened. Blocking: never on the frame thread.
     pub audio_session: fn() -> Result<Box<dyn AudioSession>, String>,
+    /// What the set's audio libraries and converter device offer the GStreamer audio routes,
+    /// looked at without loading or opening them (`devcaps::readiness`).
+    pub audio_libraries: fn() -> AudioLibraries,
     /// The Starfish-shaped verb sink (see `sink::VideoSink`); the OS-neutral sink is step L15b.
     /// Read only by [`sink::installed`], the one way out of `tv` for it.
     pub sink: &'static dyn sink::VideoSink,
@@ -88,6 +91,7 @@ static ABSENT: Port = Port {
     root_exec: |_| Err("no television".into()),
     root_status: || None,
     audio_session: || Err("no television".into()),
+    audio_libraries: AudioLibraries::default,
     sink: &sink::NoSink,
 };
 
@@ -119,6 +123,18 @@ pub fn refresh_sound_output() { (port().refresh_sound_output)() }
 pub fn root_exec(command: &str) -> Result<String, String> { (port().root_exec)(command) }
 pub fn root_status() -> Option<bool> { (port().root_status)() }
 pub fn audio_session() -> Result<Box<dyn AudioSession>, String> { (port().audio_session)() }
+pub fn audio_libraries() -> AudioLibraries { (port().audio_libraries)() }
+
+/// What the set's audio libraries and converter device offer the GStreamer audio routes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AudioLibraries {
+    /// The functions the format event goes through are defined.
+    pub lg_events: bool,
+    /// The set's player makes its pipeline through a call the app's export can see.
+    pub libpf_hook: bool,
+    /// The sample-rate converter's control is writable.
+    pub converter: bool,
+}
 
 /// One stream the audio bypass registers with the set's audio service.
 #[derive(Clone, Debug, PartialEq, Eq)]
