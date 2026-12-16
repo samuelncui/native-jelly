@@ -42,7 +42,7 @@ pub(super) fn key_down(key: Key) -> ScreenEvent<InnerHost> {
     ScreenEvent::Input(InputEvent {
         at: Tick::default(),
         source: Source::Script,
-        kind: InputKind::Key { key, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+        kind: InputKind::Key { key, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
     })
 }
 
@@ -57,7 +57,7 @@ pub(super) fn synthetic_left_edge_back() -> ScreenEvent<InnerHost> {
     ScreenEvent::Input(InputEvent {
         at: Tick::default(),
         source: Source::Script,
-        kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true },
+        kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true, held_ms: 0 },
     })
 }
 

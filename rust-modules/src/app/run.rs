@@ -207,6 +207,7 @@ pub(crate) unsafe fn run(app: &mut App) {
         crate::player::engine::poll_release_frame(&mut app.player.session, &mut app.adapters.player);
         app.player.session.repair_status = app.player.repair.state();
         app.bridge.publish_playback(&app.player.session, was_player);
+        hold_tick(app, fr.now);
         // The container runs its frame: the pending navigation's commit (at `PageDip`'s floor),
         // then the owned screens' inputs, ticks, timers and effects. `app/bridge.rs` is the seam.
         let supplied = match app.rec.replay_results(|id| app.bridge.recorded_client(id)) {
@@ -704,6 +705,8 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
     restore_window: impl FnOnce(*mut c_void)) {
     let et = rd_u32(&app.ev, 0);
     app.window_activity.event(et);
+    // Leaving the foreground: no key-up will come for a key held across it.
+    if matches!(et, 0x103 | 0x104) { app.hold.clear(); }
     crate::telemetry::window::lifecycle(et, matches!(app.route(), AppArg::Player));
     if controlled_replay(app) {
         // The tape owns logical ingress; real SDL startup notifications must not be
@@ -915,8 +918,10 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         // panels and the CH▲/CH▼ pager, which still spell their own key tests.
         let key = classify(sym, wcode);
         if app.boot_initial.is_some() {
-            let event = super::bridge::key_input(sym, wcode, state,
-                nj_machine::machine::Tick { ms: clock::now(), dt_us: 0 }, nj_machine::machine::Source::Sdl);
+            let now = clock::now();
+            let held = app.hold.held_ms(sym);
+            let event = super::bridge::key_input(sym, wcode, state, held,
+                nj_machine::machine::Tick { ms: now, dt_us: 0 }, nj_machine::machine::Source::Sdl);
             controlled_key_input(app, event);
             return;
         }
@@ -944,7 +949,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         };
         if (state & 0xff) != 1 {
             if tree_owns_key {
-                app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, nj_machine::machine::Source::Sdl));
+                app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
             }
             // …and the loop's own key-up bookkeeping runs either way: it retires the sym
             // from the physically-down slot and releases a deferred press, both of which are
@@ -954,10 +959,10 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             //
             // **It no longer touches the scrub** (restructure phase 12, PX-PLAYER). It used to
             // commit, cancel or debounce `PlayerScreen::scrub` from here — a field the page
-            // itself has owned since it began answering `HitSource::Engine`, and which arms its
-            // own `TAP_COMMIT_MS` debounce on the very same `Edge::Up` — so one tap of RIGHT
-            // issued two seeks. The publish that followed went with it: nothing here moves a
+            // itself has owned since it began answering `HitSource::Engine`, and which commits it
+            // itself — so one tap of RIGHT issued two seeks. The publish that followed went with it: nothing here moves a
             // published field any more.
+            app.hold.release(sym);
             on_key_up(sym, app.ok_armed, &mut app.down_sym, &mut app.input.press);
             return;
         }
@@ -966,16 +971,16 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         // the FIRST of their own gesture, and dropping those loses one press in two.
         if state & 0x100 != 0 && sym == app.down_sym {
             if tree_owns_key {
-                // **Item 13 survives the migration, and only the DIRECTIONS are gated.**
-                // A held key repeats every ~50 ms; a settings row or a line of reading
-                // text per beat is a blur nobody can track, and the focus engine has no
-                // cadence of its own — so `RepeatGate` still throttles the moves. The OK
-                // edges go through UNGATED, deliberately: `dispatch`'s ingest reads an OK
-                // `Edge::Repeat` as `press.note_alive`, so a swallowed beat is a hold that
-                // looks like a lost key-up and springs back without activating.
-                let ok = is_ok(sym);
-                if ok || app.modal_repeat.ready(tree_tick.ms) {
-                    app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, nj_machine::machine::Source::Sdl));
+                // **Item 13 survives the migration: a held key moves on the loop's clock,
+                // never on the remote's repeats** (`KeyHold`, `ui::hold`). The steps of a held
+                // direction are generated each frame (`hold_tick`); the remote's repeat only
+                // says the key is still down. OK's repeat goes through as it always has:
+                // `dispatch`'s ingest reads an OK `Edge::Repeat` as `press.note_alive`, so a
+                // swallowed beat is a hold that looks like a lost key-up and springs back
+                // without activating. Any other key's repeat has no reader.
+                app.hold.beat(sym, tree_tick.ms);
+                if is_ok(sym) {
+                    app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
                 }
                 return;
             }
@@ -998,6 +1003,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             &mut app.ok_armed,
             &mut app.input.press,
         );
+        app.hold.press(sym, wcode, app.last_input);
         // `note_fresh_press` may have extended the auto-hide deadline; publish it once, here.
         if let Some(player) = super::bridge::player_mut(&mut app.pages) {
             player.publish();
@@ -1047,7 +1053,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         // it. Nothing is stranded by going to the television's Home — the question is
         // neither answered nor dismissed, and selecting the tile again comes back to it.
         if tree_owns_key {
-            app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, nj_machine::machine::Source::Sdl));
+            app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
             return;
         }
         // `Route::Login | Route::Profiles` is deliberately absent here (phase 6, mirroring
@@ -1405,10 +1411,9 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             } else if super::bridge::owns_input(&app.pages) {
                 // A tick becomes the DIRECTION KEY it stands for (`bridge::wheel_input`),
                 // rather than a `Wheel` the family's tables would each have to interpret:
-                // one tick is one row, which is what `on_updown(±1)` meant. `RepeatGate`
-                // is deliberately NOT applied — a wheel gesture's ticks are the user's own
-                // cadence and the gate is armed against the remote's 50 ms hardware
-                // repeat, so sharing it would let a held key mute a scroll and vice versa.
+                // one tick is one row, which is what `on_updown(±1)` meant. The hold pacing
+                // (`KeyHold`) is deliberately NOT applied — a wheel gesture's ticks are the
+                // user's own cadence, and a tick is a press, not a repeat.
                 app.inputs.extend(super::bridge::wheel_input(
                     dy,
                     nj_machine::machine::Tick { ms: app.last_input, dt_us: 0 },
@@ -1591,9 +1596,8 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         //
         // Every list it ever served is an owned screen or a surface on the dispatcher now. The
         // Settings family left in 5b, Home and the Library in 8, Search in 7, the player's four
-        // panels in 9 — each applying the SAME 110 ms cadence to the hardware's ~50 ms
-        // `Edge::Repeat` itself (`screens::registry::PANEL_REPEAT_MS` / `RepeatGate`) — and
-        // the item context menu, the last consumer, in 10. With no arm left to fire, `HeldKey::arm`
+        // panels in 9 — the loop paces the `Edge::Repeat` it hands them by hold time
+        // (`KeyHold`, `ui::hold`) — and the item context menu, the last consumer, in 10. With no arm left to fire, `HeldKey::arm`
         // had no caller and `App::held_key`'s `sym`/`since`/`last_rep`/`alive` had no producer;
         // `down_sym`, which is a fact about the PHYSICAL key rather than about this timer, survives
         // as `App::down_sym`.)
@@ -1601,10 +1605,10 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // says so itself now, from its own `Tick` — `PlayerOverlayScreen::step` pushes
         // `PlayerReq::ExtendHud`.)
         // (The scrub gesture's per-frame block stood here: the continuous accelerating advance,
-        // the `SCRUB_LOST_MS` lost-keyup safety commit and the tap-release debounce, all three run
-        // against the mounted `PlayerScreen`'s own `scrub` from the loop. They are that screen's
-        // `Tick` now — `step_scrub_hold` and `step_tap_commit`, formula for formula — which is
-        // what makes the field have one owner. Phase 12, PX-PLAYER.)
+        // a lost-keyup safety commit and the tap-release debounce, all three run against the
+        // mounted `PlayerScreen`'s own `scrub` from the loop. That screen's `Tick` owns the
+        // gesture now (`step_scrub_hold`, `step_settle_commit`), which is what makes the field
+        // have one owner. Phase 12, PX-PLAYER.)
         // Focus follows the control row's OCCUPANT, on both edges. Driven by slot identity
         // rather than a "was something shown" bool, because the two edges have different jobs
         // and the previous bool implemented neither of the ones its comment promised.
@@ -2977,7 +2981,7 @@ unsafe fn replay_inject(app: &mut App, fr: &mut Frame, v: &serde_json::Value) {
             Ok(None) => {}
         }
         match super::recorder::decode_input(v) {
-            Ok(input) if input.source == nj_machine::machine::Source::Script => {
+            Ok(input) if matches!(input.source, nj_machine::machine::Source::Script | nj_machine::machine::Source::Hold) => {
                 // The typed initial scenario regenerates this internal step at its recorded
                 // clock. Dispatch still observes and grades it once; it is not external ingress.
             }
@@ -3035,7 +3039,7 @@ unsafe fn controlled_key_input(app: &mut App, event: nj_machine::machine::InputE
         app.inputs.push(event);
         return;
     }
-    if matches!(event.kind,InputKind::Key { key:Key::Ok,sym:0,wcode:0,edge:Edge::Up,at_edge:false })
+    if matches!(event.kind,InputKind::Key { key:Key::Ok,sym:0,wcode:0,edge:Edge::Up,at_edge:false, .. })
         && event.source==nj_machine::machine::Source::Sdl {
         app.last_input=event.at.ms;
         app.input.press.release(event.at.ms);
@@ -3043,7 +3047,7 @@ unsafe fn controlled_key_input(app: &mut App, event: nj_machine::machine::InputE
         app.inputs.push(event);
         return;
     }
-    let InputKind::Key { key, sym, wcode, edge, at_edge: false } = event.kind else {
+    let InputKind::Key { key, sym, wcode, edge, at_edge: false, .. } = event.kind else {
         app.rec.refuse("unsupported controlled Home input"); return;
     };
     if !matches!(key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Ok | Key::Back)
@@ -3051,17 +3055,84 @@ unsafe fn controlled_key_input(app: &mut App, event: nj_machine::machine::InputE
         app.rec.refuse("unsupported controlled key destination"); return;
     }
     match edge {
-        Edge::Up => on_key_up(sym, app.ok_armed, &mut app.down_sym, &mut app.input.press),
+        Edge::Up => {
+            app.hold.release(sym);
+            on_key_up(sym, app.ok_armed, &mut app.down_sym, &mut app.input.press);
+        }
         Edge::Repeat if sym == app.down_sym => {
-            if !app.modal_repeat.ready(event.at.ms) { return; }
+            app.hold.beat(sym, event.at.ms);
+            if key != Key::Ok {
+                // The held key's steps are generated each frame (`hold_tick`) and replay by being
+                // regenerated; this repeat is only the evidence that the key is still down, and it
+                // is recorded as such so a replay ends a hold where the recording did.
+                if let Ok(encoded) = super::bootstrap::effects::input(&event) { app.rec.input(encoded); }
+                return;
+            }
         }
         _ => {
             app.last_input = event.at.ms;
             begin_fresh_press(&mut app.player.session, classify(sym, wcode), sym, wcode,
                 event.at.ms, &mut app.down_sym, None, &mut app.ptr, &mut app.ok_armed, &mut app.input.press);
+            app.hold.press(sym, wcode, event.at.ms);
         }
     }
     app.inputs.push(event);
+}
+
+/// The on-screen state of a held grid's focused card last logged (`hold: grid shown=`); 2 = none
+/// yet for this hold.
+#[cfg(feature = "devtriggers")]
+static GRID_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// **The held key's steps for this frame** (`KeyHold`, `ui::hold`): what the hold has earned by
+/// `now` and not yet taken, delivered as that many `Edge::Repeat` events of `Source::Hold`, before
+/// the dispatcher runs the frame. Runs identically while recording and while replaying, on the
+/// frame's own clock, which is why a replay regenerates these steps rather than reading them.
+fn hold_tick(app: &mut App, now: u32) {
+    if !app.hold.holding() {
+        // A new hold logs where its focused card starts (`hold: grid shown=`).
+        #[cfg(feature = "devtriggers")]
+        GRID_SHOWN.store(2, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
+    // On a poster grid, a step waits until the grid can take it (`ui::focus::grid_step_ready`).
+    let screen = crate::ui::Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
+    let grid = match app.hold.dir() {
+        Some(dir) if hold_on_grid(app) => Some(app.pages.held_grid_step_ready(&mut app.bridge, dir, screen)),
+        _ => None,
+    };
+    // A dev build armed for focus logging (`nativejelly-focus`) logs whether a held grid's focused
+    // card is on screen, when that changes.
+    #[cfg(feature = "devtriggers")]
+    if grid.is_some() && crate::focusprobe::armed() {
+        if let Some(shown) = app.pages.focus_shown(&mut app.bridge, screen) {
+            if GRID_SHOWN.swap(u8::from(shown), std::sync::atomic::Ordering::Relaxed) != u8::from(shown) {
+                nj_base::eventlog::log(&format!("hold: grid shown={}", u8::from(shown)));
+            }
+        }
+    }
+    let accelerate = crate::catalog::session::peek().hold_acceleration();
+    if let Some((event, steps)) = app.hold.tick(now, accelerate, grid) {
+        if super::bridge::owns_input(&app.pages) {
+            #[cfg(feature = "devtriggers")]
+            if crate::focusprobe::armed() {
+                if let nj_machine::machine::InputKind::Key { held_ms, .. } = &event.kind {
+                    nj_base::eventlog::log(&format!("hold: step n={steps} held={held_ms} accel={} grid={}",
+                        u8::from(accelerate), if grid.is_some() { "1" } else { "-" }));
+                }
+            }
+            for _ in 0..steps {
+                app.inputs.push(event.clone());
+            }
+        }
+    }
+}
+
+/// Focus is on a poster grid (Home's or the Library's) with nothing over it: a hold there keeps at
+/// most `ui::hold::GRID_MAX_PENDING` steps waiting for the grid's scroll.
+fn hold_on_grid(app: &App) -> bool {
+    !app.pages.surface_up()
+        && (app.bridge.home_grid_focused(&app.pages) || super::bridge::Bridge::library_card_focused(&app.pages))
 }
 
 #[cfg(all(test, feature = "hostsim"))]
@@ -3285,7 +3356,7 @@ mod lifecycle_regression_tests {
             #[cfg(feature = "devtools")]
             buffer_flip_count: Default::default(),
             down_sym: Default::default(),
-            modal_repeat: RepeatGate::IDLE,
+            hold: KeyHold::IDLE,
             diagnostics: Default::default(),
             player: crate::player::machine::Player::new(),
             adapters: Adapters {

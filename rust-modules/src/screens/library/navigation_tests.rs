@@ -613,7 +613,7 @@ fn a_shelf_landing_never_moves_a_seat_the_user_began_to_press() {
     let press = |key, edge| ScreenEvent::Input(nj_machine::machine::InputEvent {
         at: Tick::default(),
         source: nj_machine::machine::Source::Sdl,
-        kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false },
+        kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false, held_ms: 0 },
     });
     let (mut fixture, mut page, mut engine) = opened_before_its_shelves(SecKind::Movie, Opened::Keyboard);
     assert_eq!(engine.current(OWNER), Some(page.key(TYPE)));

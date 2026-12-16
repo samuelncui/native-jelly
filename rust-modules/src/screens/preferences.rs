@@ -219,7 +219,11 @@ impl Txn {
             Value::SubtitleSize(size) => PreferenceCmd::SubtitleSize { size, reply },
             Value::SubtitlePosition(position) => PreferenceCmd::SubtitlePosition { position, reply },
             Value::NextEpisode(mode) => PreferenceCmd::NextEpisode { mode, reply },
-            Value::InstantDpadSeeking(value) => PreferenceCmd::InstantDpadSeeking { value, reply },
+            Value::InstantDpadSeeking(value) => {
+                #[cfg(feature = "devtriggers")]
+                nj_base::eventlog::log(if value == InstantDpadSeeking::On { "settings: instant dpad seeking on" } else { "settings: instant dpad seeking off" });
+                PreferenceCmd::InstantDpadSeeking { value, reply }
+            }
             Value::DtsPassthrough(value) => PreferenceCmd::DtsPassthrough { value, reply },
             Value::TruehdPassthrough(value) => PreferenceCmd::TruehdPassthrough { value, reply },
             Value::EpisodeNavigation(value) => PreferenceCmd::EpisodeNavigation { value, reply },

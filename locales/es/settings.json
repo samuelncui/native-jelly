@@ -13,6 +13,8 @@
   "settings.auto_sign_in.detail": "Omite la lista de perfiles al iniciar la app.",
   "settings.trailers.title": "Tráileres automáticos",
   "settings.trailers.detail": "Reproduce el tráiler con sonido tras un momento.",
+  "settings.hold_acceleration.title": "Aceleración al mantener",
+  "settings.hold_acceleration.detail": "Al mantener una dirección, acelera cada vez más.",
   "settings.about.title": "Acerca de Native Jelly",
   "settings.about.section": "Acerca de",
   "settings.about.detail": "Versión, derechos de autor e información del proyecto.",

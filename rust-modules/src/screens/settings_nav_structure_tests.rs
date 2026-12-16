@@ -167,7 +167,7 @@ fn every_language_nav_item_pushes_exactly_its_dest() {
             let ev = match method {
                 Method::Ok => ScreenEvent::Activate(elem),
                 _ => ScreenEvent::Input(InputEvent { at: Tick::default(), source: Source::Sdl,
-                    kind: InputKind::Key { key: Key::Right, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true } }),
+                    kind: InputKind::Key { key: Key::Right, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true, held_ms: 0 } }),
             };
             assert_eq!(surface.inner.top().unwrap().arg, SettingsPage::Language);
             step(&mut surface, ev, Some(focus));

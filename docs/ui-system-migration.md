@@ -625,7 +625,7 @@ enum, and every attempt to place them while it existed was going to fail the sam
 | `root_back_tests` | `app/mod.rs` | `app/lifecycle.rs` | **done** (P7-G) |
 | `delete_local_data_tests` | `app/mod.rs` | `app/playback.rs` | **done** (P7-G) |
 | `player_return_tests` | `app/mod.rs` | `app/playback.rs` | **done** (PX-D1), and NOT at the `screens/player/input.rs` this table proposed twice: what it grades is the player's RETURN, which is `enter_player`/`exit_player`'s origin — a container operation the loop performs, so it belongs beside them and the `layer` gate is not in the way |
-| `repeat_gate_tests` | (phase 10, already at) `screens/registry.rs` | stays — beside the `RepeatGate` it grades | **done**, and predates this phase (moved on from `app/playback.rs` in phase 10 when the item context-menu surface needed the same cadence) |
+| `repeat_gate_tests` | (phase 10, already at) `screens/registry.rs` | deleted with the `RepeatGate` it graded: held keys are stepped by the loop by hold time (`ui::hold`, whose tests replace it) | **done**, and predates this phase (moved on from `app/playback.rs` in phase 10 when the item context-menu surface needed the same cadence) |
 | `hud_visibility_tests` | `app/playback.rs` | `screens/player/input.rs` | **done**, phase 9 — not one of D8's six named modules, listed here because it is the model the six are meant to follow |
 
 `ci/check-deps.sh`'s `testmod` gate counts `#[cfg(test)] mod` blocks in `app/mod.rs` and requires 0.

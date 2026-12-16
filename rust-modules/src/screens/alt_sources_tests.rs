@@ -866,7 +866,7 @@ mod focus_and_hit {
         ScreenEvent::Input(InputEvent {
             at: Tick::default(),
             source: Source::Script,
-            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false },
+            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false, held_ms: 0 },
         })
     }
 

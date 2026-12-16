@@ -105,10 +105,16 @@ fn page_memory(memory: &crate::screens::registry::PageMemory) -> Result<Value, &
 pub(crate) fn input(event: &nj_machine::machine::InputEvent<u32>) -> Result<Value, &'static str> {
     use nj_machine::machine::{InputKind,Key,Edge,Source};
     let body = match &event.kind {
-        InputKind::Key { key, sym, wcode, edge, at_edge } => json!({"key":match key {
-            Key::Up => "Up", Key::Down => "Down", Key::Left => "Left", Key::Right => "Right",
-            Key::Ok => "Ok", Key::Back => "Back", Key::Other => "Other" },
-            "sym":sym,"wcode":wcode,"edge":match edge { Edge::Down => "Down", Edge::Repeat => "Repeat", Edge::Up => "Up" },"at_edge":at_edge}),
+        InputKind::Key { key, sym, wcode, edge, at_edge, held_ms } => {
+            let mut body = json!({"key":match key {
+                Key::Up => "Up", Key::Down => "Down", Key::Left => "Left", Key::Right => "Right",
+                Key::Ok => "Ok", Key::Back => "Back", Key::Other => "Other" },
+                "sym":sym,"wcode":wcode,"edge":match edge { Edge::Down => "Down", Edge::Repeat => "Repeat", Edge::Up => "Up" },"at_edge":at_edge});
+            // A repeat's hold time is part of it; a press or a release has none, and so keeps the
+            // body every committed recording already holds.
+            if *edge == Edge::Repeat { body["held_ms"] = json!(held_ms); }
+            body
+        }
         InputKind::Pointer { x,y,hit } | InputKind::Click { x,y,hit } | InputKind::Drag { x,y,hit } =>
             json!({"kind":match event.kind { InputKind::Pointer {..} => "pointer", InputKind::Click {..} => "click", _ => "drag" },
                 "x_bits":x.to_bits(),"y_bits":y.to_bits(),"hit":hit}),
@@ -119,7 +125,7 @@ pub(crate) fn input(event: &nj_machine::machine::InputEvent<u32>) -> Result<Valu
         InputKind::Text(_) => return Err("unsupported Home text input"),
     };
     Ok(json!({"kind":"owned", "ms":event.at.ms,"dt_us":event.at.dt_us,
-        "source":match event.source { Source::Sdl => "Sdl", Source::RemoteFifo => "RemoteFifo", Source::Script => "Script", Source::Replay => "Replay" },"body":body}))
+        "source":match event.source { Source::Sdl => "Sdl", Source::RemoteFifo => "RemoteFifo", Source::Script => "Script", Source::Replay => "Replay", Source::Hold => "Hold" },"body":body}))
 }
 
 pub(crate) fn decode_input(value: &Value) -> Result<nj_machine::machine::InputEvent<u32>, &'static str> {
@@ -138,15 +144,17 @@ pub(crate) fn decode_input(value: &Value) -> Result<nj_machine::machine::InputEv
     };
     let source = match value["source"].as_str() {
         Some("Sdl") => Source::Sdl, Some("RemoteFifo") => Source::RemoteFifo,
-        Some("Script") => Source::Script, Some("Replay") => Source::Replay,
+        Some("Script") => Source::Script, Some("Replay") => Source::Replay, Some("Hold") => Source::Hold,
         _ => return Err("invalid input source"),
     };
     let event = InputEvent { at: Tick { ms:number(&value["ms"])?, dt_us:number(&value["dt_us"])? }, source,
         kind: InputKind::Key { key, sym:number(&body["sym"])?, wcode:number(&body["wcode"])?, edge,
-            at_edge:body["at_edge"].as_bool().ok_or("invalid input edge state")? } };
+            at_edge:body["at_edge"].as_bool().ok_or("invalid input edge state")?,
+            held_ms: if edge == Edge::Repeat { number(&body["held_ms"])? } else { 0 } } };
     let state = match edge { Edge::Up => 0, Edge::Down => 1, Edge::Repeat => 0x101 };
+    let held_ms = match event.kind { InputKind::Key { held_ms, .. } => held_ms, _ => 0 };
     let physical = super::super::bridge::key_input(number(&body["sym"])?, number(&body["wcode"])?,
-        state, event.at, source);
+        state, held_ms, event.at, source);
     if source == Source::Script && number(&body["sym"])? == 0 {
         let scripted = super::super::bridge::script_key(key, event.at);
         if !scripted.iter().any(|candidate| input(candidate).ok() == input(&event).ok()) {

@@ -136,7 +136,7 @@ fn contribution_is_focusable_and_right_opens_the_guide() {
     let mut present = Present::new();
     let mut fx = Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present);
     page.step(&ScreenEvent::Input(InputEvent { at: Tick::default(), source: Source::Sdl,
-        kind: InputKind::Key { key: Key::Right, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true } }), &cx, &mut fx);
+        kind: InputKind::Key { key: Key::Right, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true, held_ms: 0 } }), &cx, &mut fx);
     assert!(out.iter().any(|effect| matches!(effect.fx, Fx::Nav(NavOp::Push(SettingsPage::Contribute)))));
     assert!(crate::ui::qr::QrCode::new(nj_platform::i18n::CONTRIBUTE_URL).is_ok());
 }

@@ -27,10 +27,6 @@ use super::*;
 pub(crate) use crate::screens::player::input::{
     HudNav, HudState, Scrub, HUD_HEADLESS_MS, HUD_LINGER_MS,
 };
-// The modal repeat cadence is `screens::registry`'s (phase 10 merge): the item context menu is a
-// surface of its own family and needs the same gate, so it is shared vocabulary rather than the
-// player's. `App::modal_repeat` still reaches it through this re-export.
-pub(crate) use crate::screens::registry::RepeatGate;
 
 
 #[inline]
@@ -1117,7 +1113,7 @@ pub(crate) unsafe fn activate_player_row(
         // A stand-in owns row 1 — activate it. Same value the draw used. (Its `true` answer used
         // to clear the loop's client-side hold-repeat sym as well, so an async route flip could
         // not repeat a held key into the next screen. That timer is gone with phase 10 — see
-        // `App::down_sym` — and the discrete lists it drove pace their own `Edge::Repeat`, which
+        // `App::down_sym` — and the discrete lists it drove take a paced `Edge::Repeat`, which
         // a route change ends by retiring the surface that was receiving them.)
         activate_ctrl_row(
             ps,

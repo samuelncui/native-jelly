@@ -44,7 +44,7 @@ use std::convert::Infallible;
 use std::os::raw::c_int;
 
 use crate::catalog_fetch::PmsMovie;
-use crate::screens::registry::{tile_facts, RepeatGate, PANEL_REPEAT_MS};
+use crate::screens::registry::tile_facts;
 use crate::screens::registry::{AppFx, AppLike, ItemMenuArg, ItemMenuKind, ItemMenuReq};
 use crate::ui::consts::*;
 use crate::ui::form::{Activation, Form, FormId, FormSection, FormTable, RowKey, RowKind};
@@ -458,12 +458,6 @@ pub(crate) struct ItemMenuScreen {
     /// The rows and the action each one commits, declared together ([`ItemForm`]) — the row SET
     /// varies by item kind, so a row is found by its identity ([`ItemRow`]), never by a position.
     form: FormTable<ItemRow, Action, Infallible>,
-    /// The cadence a HELD direction walks this panel's list at. `app/run.rs`'s client-side repeat
-    /// timer (`App::held_key`) did this at 110 ms for exactly this menu and, before phase 9, for
-    /// the player's four panels; the dispatcher delivers the hardware's ~50 ms `Edge::Repeat`
-    /// instead, so the surface applies the cadence itself — the same [`PANEL_REPEAT_MS`] those
-    /// four take, reused rather than copied.
-    repeat: RepeatGate,
     built: bool,
 }
 
@@ -490,7 +484,6 @@ impl ItemMenuScreen {
             entry,
             arg,
             form: FormTable::new(crate::screens::registry::BAND),
-            repeat: RepeatGate::IDLE,
             built: false,
         }
     }
@@ -624,22 +617,9 @@ impl<H: AppLike + crate::screens::registry::MetadataLike> Machine<H> for ItemMen
                     fx.push(Fx::Nav(NavOp::Dismiss(self.entry)));
                     return Handled::Yes;
                 }
-                // **The hold-to-move cadence, applied HERE and nowhere else.** It was
-                // `app/run.rs`'s per-frame `App::held_key` timer, whose LAST consumer this menu
-                // was; the dispatcher hands the surface the hardware's own `Edge::Repeat` at
-                // ~50 ms, which walks a five-row list faster than anybody can read it. A FRESH
-                // press is never swallowed by the cadence of the press before it — it is acted on
-                // unconditionally by falling through to `Handled::No`, and `rearm` records it as
-                // the step it is.
-                if matches!(key, Key::Up | Key::Down) {
-                    match edge {
-                        Edge::Down => self.repeat.rearm(input.at.ms),
-                        Edge::Repeat if !self.repeat.ready_every(input.at.ms, PANEL_REPEAT_MS) => {
-                            return Handled::Yes
-                        }
-                        _ => {}
-                    }
-                }
+                // A held direction is paced before it gets here: the loop delivers each repeat
+                // as many times as the hold is owed steps (`app::input::KeyHold`, `ui::hold`),
+                // so every direction this menu sees falls through to the focus engine.
             }
             _ => {}
         }
@@ -1499,38 +1479,18 @@ mod tests {
         }
     }
 
-    /// **A held direction walks the list at the panel's own cadence, not the hardware's.**
-    ///
-    /// `app/run.rs` did this from a per-frame `App::held_key` timer at 110 ms, and this menu was
-    /// its LAST consumer — the block, the field and `HeldKey::arm` all go with it. The dispatcher
-    /// hands the surface `Edge::Repeat` at the remote's own ~50 ms, so the cadence has to be
-    /// applied by the surface that receives it: the same `RepeatGate` / [`PANEL_REPEAT_MS`] the
-    /// player's four panels take, reused rather than copied.
-    ///
-    /// A swallowed repeat is `Handled::Yes` (the engine never sees it); an admitted one is
-    /// `Handled::No`, which is what hands the direction to the focus engine. Red first, observed:
-    /// with the `RepeatGate` arm deleted from `step`, every repeat falls through and the engine
-    /// walks the list at the hardware rate — 12 admitted steps in the window below against 4.
+    /// **A held direction is the loop's to pace, not this menu's.** The loop delivers each repeat
+    /// as many times as the hold is owed steps (`app::input::KeyHold`, `ui::hold`); a second,
+    /// time-based gate here would swallow the extra steps a slowly repeating remote is owed. So
+    /// every repeat the menu sees falls through (`Handled::No`) to the focus engine, and so does
+    /// a fresh press.
     #[test]
-    fn the_item_menu_hold_repeats_through_the_surface_not_the_loop() {
+    fn the_item_menu_hands_every_held_step_to_the_engine() {
         let mut screen = screen_with(super::build(&item(3, PosterMark::None), false));
-        // the fresh press: acted on unconditionally, and it re-arms the cadence from itself
         assert_eq!(feed(&mut screen, Key::Down, Edge::Down, 1000), Handled::No);
-        // the hardware's own repeats, 50 ms apart
-        let mut admitted = 0;
         for i in 1..=12u32 {
-            if feed(&mut screen, Key::Down, Edge::Repeat, 1000 + i * 50) == Handled::No {
-                admitted += 1;
-            }
+            assert_eq!(feed(&mut screen, Key::Down, Edge::Repeat, 1000 + i * 50), Handled::No, "repeat {i}");
         }
-        // Four, not the 5.5 the ratio suggests: the gate admits a step at the first repeat AT OR
-        // PAST the cadence, and the hardware's 50 ms lattice means that is every third one — the
-        // same rounding the loop's own 110 ms timer had against a 16 ms frame.
-        assert_eq!(
-            admitted, 4,
-            "600 ms of hardware repeat is 4 steps at {PANEL_REPEAT_MS} ms, not 12 at the remote's 50"
-        );
-        // …and a FRESH press is never swallowed by the cadence of the press before it
         assert_eq!(feed(&mut screen, Key::Up, Edge::Down, 1620), Handled::No);
     }
 
@@ -1681,6 +1641,7 @@ mod tests {
                 wcode: 0,
                 edge,
                 at_edge: false,
+                held_ms: 0,
             },
         });
         with_cx(|cx| <ItemMenuScreen as Machine<HostFixture>>::step(s, &ev, cx, &mut fx))

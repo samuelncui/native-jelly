@@ -486,6 +486,51 @@ where
         }
     }
 
+    /// **May a held direction take its next step on the owner's grid now?**
+    /// ([`super::focus::grid_step_ready`], Leanback's pending-move rule.) The move is resolved on a
+    /// scratch engine ([`super::focus::FocusEngine::probe_dir`]), so nothing is committed; the
+    /// destination and the current focus are placed as drawn. `view` is the visible frame.
+    pub fn held_grid_step_ready(&self, rig: &mut dyn Rig<H>, dir: Dir, view: Rect) -> bool {
+        let Some(entry) = self.owner_entry() else { return true };
+        let Some(page) = Self::owner_view(&self.nav, entry) else { return true };
+        let owner = InputOwner::Entry(entry);
+        let parts = CxParts {
+            tick: Tick::default(),
+            press: PressRead::default(),
+            focus: self.input.engine.read(owner),
+            owner,
+        };
+        let Split { views, measure, .. } = rig.split();
+        let cx = parts.cx::<H>(views, measure);
+        let mut links = Vec::new();
+        page.page.links(&mut links);
+        let cur = self.input.engine.current(owner);
+        let drawn = cur.and_then(|k| page.place(&k.elem, &cx, At::Drawn));
+        let target = cur.and_then(|k| page.place(&k.elem, &cx, At::SpringTarget));
+        let to = self.input.engine.probe_dir(owner, &page, &links, dir, &cx)
+            .map(|k| page.place(&k.elem, &cx, At::Drawn));
+        super::focus::grid_step_ready(drawn, target, to, view)
+    }
+
+    /// Is the owner's focused element drawn on screen? For the dev build's hold log only
+    /// (`app::run::hold_tick`); `None` with no focused element.
+    #[cfg(feature = "devtriggers")]
+    pub fn focus_shown(&self, rig: &mut dyn Rig<H>, view: Rect) -> Option<bool> {
+        let entry = self.owner_entry()?;
+        let page = Self::owner_view(&self.nav, entry)?;
+        let owner = InputOwner::Entry(entry);
+        let parts = CxParts {
+            tick: Tick::default(),
+            press: PressRead::default(),
+            focus: self.input.engine.read(owner),
+            owner,
+        };
+        let Split { views, measure, .. } = rig.split();
+        let cx = parts.cx::<H>(views, measure);
+        let cur = self.input.engine.current(owner)?;
+        page.place(&cur.elem, &cx, At::Drawn).map(|p| super::focus::shown(&p, view))
+    }
+
     /// Does the owner's page resolve through the engine and the map (§7.6 `FocusSource`)?
     fn engine_page(&self) -> bool {
         if self.focus_override == Some(FocusSource::Legacy) {
@@ -2048,6 +2093,7 @@ where
                                                 wcode: 0,
                                                 edge: Edge::Down,
                                                 at_edge: true,
+                                                held_ms: 0,
                                             },
                                         })),
                                     ),

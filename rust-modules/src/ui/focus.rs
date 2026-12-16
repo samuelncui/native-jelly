@@ -379,6 +379,29 @@ impl<K: Copy + Eq + Hash> FocusEngine<K> {
         }
     }
 
+    /// **Where [`Self::move_dir`] WOULD land, without moving.** The same resolution on a scratch
+    /// copy of this owner's focus and remembered cursors; nothing here changes. `None` when the
+    /// move would not land on an element (an edge rule, nothing focused).
+    pub fn probe_dir<H: Host<Elem = K>>(
+        &self,
+        owner: InputOwner,
+        f: &dyn Focusable<H>,
+        links: &[Link],
+        dir: Dir,
+        cx: &Cx<'_, H>,
+    ) -> Option<FocusKey<K>> {
+        let cur = self.current(owner)?;
+        let mut scratch = Self::new();
+        scratch.set(owner, cur, self.current_group(owner), By::Restore);
+        if let InputOwner::Entry(entry) = owner {
+            scratch.restore_remembered(entry, &self.remembered_for(entry));
+        }
+        match scratch.move_dir(owner, f, links, dir, cx) {
+            Outcome::Moved { to, .. } => Some(to),
+            _ => None,
+        }
+    }
+
     /// After a landing and before draw (§7.3 step 6): the owner's pure `reconcile` on the
     /// current key; a different answer is a `Reconcile` move.
     pub fn reconcile<H: Host<Elem = K>>(&mut self, owner: InputOwner, f: &dyn Focusable<H>, cx: &Cx<'_, H>) -> Outcome<K> {
@@ -779,6 +802,35 @@ pub(crate) mod tree {
             key(self.entry, gid.0, best.map_or(0, |b| b.1))
         }
     }
+}
+
+/// Is a placed element at least partly on screen: inside `view` and inside its own clip?
+pub fn shown(p: &Placed, view: Rect) -> bool {
+    let r = p.rect;
+    let within = |o: &Rect| r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h;
+    within(&view) && within(&p.clip)
+}
+
+/// **May a held direction take its next step on a grid now?** AndroidX Leanback's rule
+/// (`GridLayoutManager`'s pending moves): focus moves only onto a cell already laid out, and the
+/// moves waiting for the scroll to catch up are held back. Here: the step goes when the cell it
+/// lands on (`to`, placed as drawn) shows inside `view`, or when the scroll has caught up with the
+/// current focus — its drawn place (`drawn`) is within a pixel of where the scroll is taking it
+/// (`target`, placed at the spring target). The second is what lets a hold step onto a cell that
+/// lies wholly off screen, as a single press does, without running ahead of the scroll: where a
+/// page's spring target names where its scroll is going (the Library's grid and shelves, Home's
+/// rows top to bottom) the focus is at most one step past the visible cells. Home's shelf places
+/// its spring target at the live sideways scroll, so along a shelf the first test carries it: the
+/// next card is already partly on screen. No destination (an edge) always goes; the move itself
+/// answers it as usual.
+pub fn grid_step_ready(drawn: Option<Placed>, target: Option<Placed>, to: Option<Option<Placed>>, view: Rect) -> bool {
+    let Some(to) = to else { return true };
+    let shows = |p: &Placed| shown(p, view);
+    let settled = match (drawn, target) {
+        (Some(d), Some(t)) => (d.rect.x - t.rect.x).abs() <= 1.0 && (d.rect.y - t.rect.y).abs() <= 1.0,
+        _ => false,
+    };
+    to.as_ref().is_some_and(shows) || settled
 }
 
 #[cfg(test)]

@@ -361,9 +361,11 @@ pub(crate) fn remote_synth_key_edge(sym: c_uint, wcode: c_uint, down: bool) {
     unsafe { SDL_PushEvent(ev.as_ptr() as *const c_void) };
 }
 
-/// ONE hardware auto-repeat edge — item 13's `holdrep:<name>` FIFO token, which lets a script
-/// exercise a held key's `Edge::Repeat` (the Settings family's paced focus walk, the player
-/// scrubber's continuous scrub) without a real remote's own repeat cadence. Only recognised as a
+/// ONE hardware auto-repeat edge — item 13's `holdrep:<name>` FIFO token. For a held direction it
+/// is only the evidence that the key is still down (`app::input::KeyHold::beat`): the steps of a
+/// hold come from the loop's own clock, so N tokens do not mean N steps, and stopping them for
+/// longer than `ui::hold::MAX_REPEAT_GAP_MS` ends the hold as a lost key-up. For OK it is the press
+/// machine's liveness beat, as before. Only recognised as a
 /// repeat by the loop's key arm when `App::down_sym` already equals `sym` — i.e. after a
 /// `holddown:<name>` and before its matching `holdup:<name>`, the same split `okdown`/`okup`
 /// already uses for a press-and-hold.

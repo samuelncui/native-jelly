@@ -90,6 +90,7 @@ fn a_detail_panel_parks_across_a_push_and_returns_with_the_same_instance() {
                 wcode: 0,
                 edge: Edge::Down,
                 at_edge: false,
+                held_ms: 0,
             },
         }],
     );

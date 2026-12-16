@@ -125,7 +125,7 @@ fn frame(screen: &mut SearchScreen, fixture: &Fixture, engine: &FocusEngine<u32>
 /// A key the way the dispatcher hands one to the owning page.
 fn key_event(key: Key, sym: u32) -> ScreenEvent<HostFixture> {
     ScreenEvent::Input(InputEvent { at: tick(0), source: Source::Script,
-        kind: InputKind::Key { key, sym, wcode: 0, edge: Edge::Down, at_edge: false } })
+        kind: InputKind::Key { key, sym, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 } })
 }
 
 fn text_event(edit: TextEdit) -> ScreenEvent<HostFixture> {

@@ -691,6 +691,16 @@ impl ControlSlot {
             ControlSlot::Skip(_) => 1,
         }
     }
+    /// Does pressing `btn` move playback — a new position or a new item? Previous, Next, a Skip
+    /// button and Up Next's *Next Episode* do (`app::playback::activate_player_row`); the panel
+    /// discs and *Watch Credits* do not.
+    pub(crate) fn moves_playback(self, btn: c_int) -> bool {
+        match self {
+            ControlSlot::Discs(_) => btn == BTN_PREVIOUS || btn == BTN_NEXT,
+            ControlSlot::Skip(_) => true,
+            ControlSlot::UpNext(_) => btn == crate::appkit::up_next::BTN_NEXT,
+        }
+    }
     /// Where the focus ring parks when this row APPEARS. Episode discs prefer Next, then Previous;
     /// other disc rows start at 0. Up Next's primary is on the RIGHT: the countdown's
     /// cancel rule is a steady state (`up_next::countdown_may_run`), so parking on item 0 there
@@ -1459,7 +1469,7 @@ pub(crate) const LINGER_MS: u32 = 4500;
 // ---- scrub tuning, shared by the player HUD's scrubber and the trailer transport's own --------
 //
 // Both hold-to-scrub gestures want the same feel — a press jumps `scrub_step_ns()`; holding engages
-// a continuous scrub ramping `SCRUB_BASE`→`SCRUB_MAX` (playback-seconds per real-second) — but the
+// a scrub that moves one Skip interval per step of the hold (`ui::hold`) — but the
 // STATE (`screens::player::input::Scrub`, and `screens::detail::trailer::Transport`'s own fields)
 // cannot live in one shared type: `ci/check-deps.sh`'s `sibling` gate forbids a file under
 // `screens/detail/` from naming `crate::screens::player` at all, the same rule that keeps
@@ -1471,13 +1481,17 @@ pub(crate) const LINGER_MS: u32 = 4500;
 pub(crate) fn scrub_step_ns() -> i64 {
     crate::route::skip_interval().ns()
 }
-pub(crate) const SCRUB_BASE: f32 = 10.0;
-pub(crate) const SCRUB_ACCEL: f32 = 45.0; // added per second of hold
-pub(crate) const SCRUB_MAX: f32 = 140.0;
-// tap released → commit after this (further taps accumulate); see `screens::player::input`'s own
-// doc for why this debounce exists (coalescing a rapid tap burst into one Load/reload).
-pub(crate) const TAP_COMMIT_MS: u32 = 450;
-pub(crate) const SCRUB_LOST_MS: u32 = 400; // holding but no repeat this long → lost keyup → commit
+/// **A keyboard scrub commits once its target has sat still this long**, whatever the key is doing
+/// (a tap, a burst of taps, a hold released or a key-up the television dropped); a rapid tap burst
+/// coalesces into one Load/reload. 500 ms is longer than both the pause between steps of a hold
+/// (1000 / `ui::hold::BASE_STEPS_PER_S` = 125 ms) and the wait before stepping starts
+/// (`ui::hold::FIRST_REPEAT_MS`, 400 ms), so neither commits a hold early;
+/// `tests::the_settle_time_outlasts_a_step_and_the_first_repeat_wait` pins both. One frame adds at
+/// most `ui::hold::MAX_TICK_MS` (200 ms) to a hold while this runs on the wall clock, so a single
+/// frame longer than 300 ms before the first step lets it run out early. After the first step a
+/// long frame always earns the next one: a base-rate step needs only 125 ms of hold. A remote whose first native repeat comes after 0.8 s walks the four steps its
+/// deadline allows (`app::input::KeyHold`), then commits here as usual.
+pub(crate) const TAP_COMMIT_MS: u32 = 500;
 
 /// Sets the Skip interval for one test and puts the prior value back on drop. The caller holds
 /// `testlock::serial()`: the live value is a process global, like every preference.
@@ -2047,6 +2061,14 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
 
 #[cfg(test)]
 mod tests {
+    /// The settle time is longer than a held step's pause and than the wait before steps start,
+    /// so neither commits a hold early (`TAP_COMMIT_MS`).
+    #[test]
+    fn the_settle_time_outlasts_a_step_and_the_first_repeat_wait() {
+        assert!(super::TAP_COMMIT_MS > crate::ui::hold::FIRST_REPEAT_MS);
+        assert!(super::TAP_COMMIT_MS > 1000 / crate::ui::hold::BASE_STEPS_PER_S);
+    }
+
     #[test]
     fn chapter_panel_retains_selection_without_borrowing_hud_focus() {
         assert_eq!(super::hud_tab_state(false, 2, 1, 1), (false, true));
