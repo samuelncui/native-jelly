@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 const FACT_GST: u32 = 1;
 const FACT_SINK: u32 = 2;
 const FACT_DTS_DECODER: u32 = 4;
+const FACT_LG_DECODERS: u32 = 8;
 
 /// What the start-up check found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +25,9 @@ pub struct Readiness {
     pub sink: bool,
     /// A DTS decoder is registered with a rank above zero.
     pub dts_decoder: bool,
+    /// LG's decoder plugin (`lgaudiodec`) is registered: one `<codec>_audiodec` per codec the set
+    /// decodes, its `aac_audiodec` always among them.
+    pub lg_decoders: bool,
     /// libaabase defines `module_appsrc_push_event` and libaudcommon the `aud_event_value_*`
     /// functions the format event goes through.
     pub lg_events: bool,
@@ -69,6 +73,7 @@ fn check() -> Readiness {
         gst: facts & FACT_GST != 0,
         sink: facts & FACT_SINK != 0,
         dts_decoder: facts & FACT_DTS_DECODER != 0,
+        lg_decoders: facts & FACT_LG_DECODERS != 0,
         lg_events: defines("libaabase.so.1", &["module_appsrc_push_event"])
             && defines(
                 "libaudcommon.so.1",
@@ -80,13 +85,14 @@ fn check() -> Readiness {
             .unwrap_or(false),
     };
     nj_base::eventlog::log(&format!(
-        "audio: start-up check: GStreamer {}, audiosink {}, LG event functions {}, libpf hook {}, converter {}, DTS decoder {} -> GStreamer routes {}",
+        "audio: start-up check: GStreamer {}, audiosink {}, LG event functions {}, libpf hook {}, converter {}, DTS decoder {}, LG decoders {} -> GStreamer routes {}",
         yes(r.gst),
         yes(r.sink),
         yes(r.lg_events),
         yes(r.libpf_hook),
         yes(r.converter),
         yes(r.dts_decoder),
+        yes(r.lg_decoders),
         if r.gst_routes() { "available" } else { "unavailable" },
     ));
     r
@@ -210,7 +216,7 @@ mod tests {
 
     #[test]
     fn the_gstreamer_routes_need_every_check() {
-        let all = Readiness { gst: true, sink: true, dts_decoder: false, lg_events: true, libpf_hook: true, converter: true };
+        let all = Readiness { gst: true, sink: true, dts_decoder: false, lg_decoders: true, lg_events: true, libpf_hook: true, converter: true };
         assert!(all.gst_routes(), "the DTS decoder is not one of them");
         for off in [
             Readiness { gst: false, ..all },

@@ -683,16 +683,9 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     }
     v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_video(), video));
 
-    let mut audio = chain(
-        crate::route::source_acodec(ps),
-        crate::route::stream_acodec(ps),
-        if d.load_a == 0 {
-            nj_platform::i18n::msg::browse_diagnostics_no_audio_payload()
-        } else {
-            d.load_a_str()
-        },
-    );
-    if crate::route::stream_immersive(ps) {
+    let mut audio = chain(crate::route::source_acodec(ps), crate::route::stream_acodec(ps), &audio_payload(d, bypass_output));
+    // Under the bypass the output format names Atmos itself.
+    if crate::route::stream_immersive(ps) && !d.audio_bypass {
         audio.push_str(" · Dolby Atmos");
     }
     // Issue #266: only when the server DEMONSTRABLY applied the DSP — `Unverified`/`Refused`/`Off`
@@ -704,7 +697,7 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     if applied.normalize_loudness {
         audio.push_str(" · loudness");
     }
-    v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_audio(), audio).fault(d.load_a == 0 && d.load_v != 0));
+    v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_audio(), audio).fault(no_audio_sent(d)));
 
     // **The frame rate here is a CLAIM, and the row says whose.** `video_fps_milli` is what LG's
     // pipeline announced in its own `sourceInfo` callback, and on this set that is not a
@@ -747,7 +740,7 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
             },
         ),
     ));
-    v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_av_sync(), skew(d)).fault(skew_bad(d)));
+    v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_av_sync(), bypass_lane(d, skew(d))).fault(skew_bad(d)));
 
     let (plane, plane_bad) = plane_line(d);
     v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_video_plane(), plane).fault(plane_bad));
@@ -784,7 +777,7 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     v.push(
         Field::new(
             nj_platform::i18n::msg::browse_diagnostics_field_feed(),
-            format!(
+            bypass_lane(d, format!(
                 "{} · {}",
                 if d.pushed_any {
                     fed_rate(d, prev, now)
@@ -792,14 +785,14 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
                     nj_platform::i18n::msg::browse_diagnostics_nothing_demuxed().to_string()
                 },
                 feed_state_label(d),
-            ),
+            )),
         )
         .fault(!d.pushed_any || (d.fed_v == 0 && d.load_completed) || d.feed_is_fault()),
     );
     let (cv, ca) = crate::player::aq_caps();
     v.push(Field::new(
         nj_platform::i18n::msg::browse_diagnostics_field_queues(),
-        nj_platform::i18n::msg::browse_diagnostics_queues(&decimal(mb_f(d.aq_audio), 2), &decimal(mb_f(ca), 1), &decimal(mb_f(d.aq_video), 1), &decimal(mb_f(cv), 1)),
+        bypass_lane(d, nj_platform::i18n::msg::browse_diagnostics_queues(&decimal(mb_f(d.aq_audio), 2), &decimal(mb_f(ca), 1), &decimal(mb_f(d.aq_video), 1), &decimal(mb_f(cv), 1))),
     ));
     v.push(
         Field::new(nj_platform::i18n::msg::browse_diagnostics_field_frames(), frames_str(d, now))
@@ -1480,6 +1473,43 @@ const SKEW_FAULT_MS: i64 = 3_000;
 fn skew_bad(d: &crate::player::Diag) -> bool {
     (d.fed_v_pts != 0 || d.fed_a_pts != 0)
         && ((d.fed_v_pts - d.fed_a_pts) / 1_000_000).abs() > SKEW_FAULT_MS
+}
+
+/// The Audio row's last stage: what the app sends. Under the audio bypass the Load declares no
+/// audio and the sound goes through the app's own GStreamer pipeline, so it reads the Info card's
+/// *Output format* and where it goes (`bypass_output`); otherwise what the Load declared to
+/// Starfish.
+fn audio_payload(d: &crate::player::Diag, bypass_output: impl FnOnce() -> String) -> String {
+    if d.audio_bypass {
+        bypass_output()
+    } else if d.load_a == 0 {
+        nj_platform::i18n::msg::browse_diagnostics_no_audio_payload().to_string()
+    } else {
+        d.load_a_str().to_string()
+    }
+}
+
+/// What the audio bypass sends: the Info card's *Output format* (`player::audio_format`, the same
+/// label), through GStreamer; GStreamer alone before the format is known. Every bypass route is a
+/// GStreamer one, and the format already says whether it is PCM or the bitstream.
+fn bypass_output() -> String {
+    match crate::player::audio_format().filter(|f| f.channels > 0 || f.rate > 0) {
+        Some(f) => format!("{} · GStreamer", crate::appkit::track_menu::audio_format_label(&f.codec, f.channels, f.rate)),
+        None => "GStreamer".to_owned(),
+    }
+}
+
+/// No audio is going anywhere: a picture plays, the Load declares no audio, and the sound does not
+/// go through the audio bypass either.
+fn no_audio_sent(d: &crate::player::Diag) -> bool {
+    d.load_a == 0 && d.load_v != 0 && !d.audio_bypass
+}
+
+/// A row whose audio side is the audio lane (A/V sync, Queues, Feed): under the audio bypass that
+/// lane is handed to the app's own GStreamer pipeline rather than fed to Starfish, and the row says
+/// so.
+fn bypass_lane(d: &crate::player::Diag, value: String) -> String {
+    if d.audio_bypass { format!("{value} · GStreamer") } else { value }
 }
 
 /// The codec's whole journey on one line: **what the file is → what the server sends → what we
@@ -2288,8 +2318,11 @@ mod tests {
     fn every_composed_row_fits_one_line() {
         let ps = crate::route::PlaybackSession::IDLE;
         // The widest realistic values: a three-stage codec chain, a 4K raster with a position and
-        // a skew, and the full model line with every optional part present.
+        // a skew, and the full model line with every optional part present; with and without the
+        // audio bypass, which names GStreamer on the audio-lane rows.
+        for audio_bypass in [false, true] {
         let d = crate::player::Diag {
+            audio_bypass,
             vp_mode: crate::player::VP_EXPORTED,
             abr_mode: crate::player::ABR_MODE_HLS,
             video_w: 3_840,
@@ -2338,6 +2371,7 @@ mod tests {
                 f.key,
                 lines.len()
             );
+        }
         }
     }
 
@@ -2569,6 +2603,47 @@ mod tests {
                 faults.contains(&expect),
                 "{expect} should read as a fault; got {faults:?}"
             );
+        }
+    }
+
+    /// Under the audio bypass the Load declares no audio by design: the Audio row says what the app
+    /// sends instead of a red "no audio", and the rows whose audio side is the audio lane say it
+    /// goes to the app's GStreamer pipeline. Without the bypass, a Load with no audio is the fault.
+    #[test]
+    fn the_audio_bypass_is_not_read_as_missing_audio() {
+        let ps = crate::route::PlaybackSession::IDLE;
+        let diag = |audio_bypass: bool, load_a: u8| crate::player::Diag {
+            load_v: 1, load_a, audio_bypass, fed_v_pts: 1_000_000_000, fed_a_pts: 900_000_000, ..Default::default()
+        };
+        let (base, bypass) = (diag(false, 0), diag(true, 0));
+        let tone = |d: &crate::player::Diag, key: &str| rows(&ps, d, (0, 0, 0), 1_000).into_iter()
+            .find(|f| f.key == key).map(|f| (f.tone, f.val.unwrap_or_default())).unwrap();
+        let audio = nj_platform::i18n::msg::browse_diagnostics_field_audio();
+        assert_eq!(tone(&base, audio).0, crate::ui::widgets::Tone::Fault, "a Load with no audio and no bypass");
+        let (t, val) = tone(&bypass, audio);
+        assert_ne!(t, crate::ui::widgets::Tone::Fault, "the bypass sends the sound: not a fault");
+        assert!(!val.contains(nj_platform::i18n::msg::browse_diagnostics_no_audio_payload()), "{val}");
+        assert_eq!(audio_payload(&bypass, || "DTS · 6 ch · 48 kHz · GStreamer".into()), "DTS · 6 ch · 48 kHz · GStreamer",
+            "what the Info card reads");
+        assert_eq!(audio_payload(&diag(false, 4), || unreachable!()), "DTS");
+        for key in [nj_platform::i18n::msg::browse_diagnostics_field_av_sync(), nj_platform::i18n::msg::browse_diagnostics_field_queues(),
+                    nj_platform::i18n::msg::browse_diagnostics_field_feed()] {
+            assert!(tone(&bypass, key).1.ends_with(" · GStreamer"), "{key} names where the audio lane goes");
+            assert!(!tone(&base, key).1.contains("GStreamer"), "{key} without the bypass");
+        }
+    }
+
+    /// The widest Audio row the bypass writes fits one line in every shipped language.
+    #[test]
+    fn the_bypass_audio_row_fits_one_line_in_every_language() {
+        let _serial = nj_base::testlock::serial();
+        let d = crate::player::Diag { audio_bypass: true, ..Default::default() };
+        for language in nj_platform::i18n::SHIPPED {
+            let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
+            let out = format!("{} · GStreamer", crate::appkit::track_menu::audio_format_label("Dolby TrueHD Atmos", 8, 192_000));
+            let val = chain("truehd".into(), "truehd".into(), &audio_payload(&d, || out.clone()));
+            let lines = crate::ui::widgets::value_lines(&val, FIELD_COL_W);
+            assert_eq!(lines.len(), 1, "{}: {val} wraps", language.tag());
         }
     }
 

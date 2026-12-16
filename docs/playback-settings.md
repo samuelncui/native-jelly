@@ -60,14 +60,22 @@ finds GStreamer, the `audiosink` class's `pcm-bypass` and `pcm-multi-ch` propert
 functions in libaabase and libaudcommon, libpf's import of `gst_pipeline_new` and a writable
 `/dev/lg/audio_uimc`), *liblxa* (LG's liblxa sound stack, told by its GStreamer sink plugin, see
 the DD+ carrier, and no fallback this app run), *HBR Plugin* (the `earc_route` lease node in the
-sandbox) and *DTS decoder* (`DTS` in the TV's codec table, with no refusal of a DTS Load stored for
-this firmware build; any such refusal, of any width, counts as the TV not decoding DTS). An LG G6
-lists `dts` and answers a `DTS` Load with `type=18 num=601`. That number does not name the audio,
-so it is stored only on proof (`route::open_recovery`): the server's transcode rescued the play
-with the video copied and only the audio converted, and that Load showed its first picture. After
-two such rescues on one firmware build (`LEARNED_REFUSAL_PROOFS`), *System* and *Core via System*
-read as unavailable there. Until then each DTS play on them is refused once and converted by the
-server, as on main; a play the server cannot rescue that way teaches nothing. A route that lacks one stays listed,
+sandbox) and *DTS decoder* (`devcaps::dts_decoder_from`: `DTS` in the TV's codec table, no
+refusal of a DTS Load stored for this firmware build, of any width, and the TV's decoder registry
+not saying otherwise). The table alone is not trusted where LG's decoder family is registered:
+there a set with no DTS decoder among the registered ones (`dts_audiodec`, `omxdtsdec`,
+`avdec_dca`) has none. The start-up check reads both: the family by its `aac_audiodec`, which it
+always registers. An LG G6 is the case: its table
+(`/etc/umediaserver/device_codec_capability_config.json`, dated 2018-03-09, still listing DRA,
+RA6 and Vorbis) lists `dts`, while its `lgaudiodec` (`/usr/lib/gstreamer-1.0/libgstlgaudiodec.so`)
+registers `aac`, `ac3`, `ac4`, `adpcm`, `amr`, `flac`, `iamf`, `mpegh`, `opus`, `pcm` and `vorbis`
+decoders and no DTS one, and its pipeline answers a `DTS` Load with `type=18 num=601`; *System*
+and *Core via System* read as unavailable there from the first start. A set whose registry has no
+such family (another sound plugin family, older webOS) keeps the table and the stored refusals,
+as main does. A 601 does not name the audio, so it is stored only on proof
+(`route::open_recovery`): the server's transcode rescued the play with the video copied and only
+the audio converted, and that Load showed its first picture; two such rescues on one firmware
+build (`LEARNED_REFUSAL_PROOFS`) apply it. A route that lacks one stays listed,
 greyed out, and OK does nothing on it; the panel beside the list says what the focused route does
 and lists its conditions, each ticked or crossed. A row already set to a greyed-out route keeps
 it, its value greyed, and plays that format through the server's transcode
