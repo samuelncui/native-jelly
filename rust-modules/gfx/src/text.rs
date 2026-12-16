@@ -75,6 +75,7 @@ use std::hash::{Hash, Hasher};
 use std::os::raw::{c_char, c_int, c_long, c_uint, c_void};
 use std::ptr::{addr_of, addr_of_mut};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use nj_base::surface::{LOGICAL_H as SCR_H, LOGICAL_W as SCR_W};
 use crate::overdraw::{gate, Class};
