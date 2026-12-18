@@ -79,15 +79,13 @@ pub(crate) fn list(sid: ServerId) -> Option<Favourites> {
     })
 }
 
-/// The favourite people, in case-insensitive name order once the whole list arrived; a page cut
+/// The favourite people, in the UI language's collation once the whole list arrived; a page cut
 /// at [`LIMIT`] keeps the server's order, since sorting it would not show the first of them.
-/// Lowercased code points are what UI-language collation falls back to without the system ICU;
-/// once that collation is on main this becomes `i18n::sort_by_name`.
 fn people(page: QueryResult<BaseItemDto>) -> Vec<Person> {
     let whole = page.items.len() as i64 >= page.total_record_count;
     let mut out: Vec<Person> = page.items.iter().map(person).collect();
     if whole {
-        out.sort_by_cached_key(|p| p.name.to_lowercase());
+        nj_platform::i18n::sort_by_name(&mut out, |p| &p.name);
     }
     out
 }

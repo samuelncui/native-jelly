@@ -4,5 +4,7 @@
   "settings.playback.instant_dpad_seeking.off": "關",
   "settings.playback.instant_dpad_seeking.on": "開",
   "settings.playback.episode_navigation": "上一集/下一集按鈕",
-  "settings.playback.episode_navigation.copy": "在字幕和音訊旁顯示切換集數的按鈕。此設定與自動播放下一集互不影響。"
+  "settings.playback.episode_navigation.copy": "在字幕和音訊旁顯示切換集數的按鈕。此設定與自動播放下一集互不影響。",
+  "settings.playback.back_hides_controls": "返回鍵隱藏控制列",
+  "settings.playback.back_hides_controls.copy": "控制列顯示時，按返回鍵先隱藏控制列，再按一次退出播放。關閉後按一次即退出播放。"
 }
