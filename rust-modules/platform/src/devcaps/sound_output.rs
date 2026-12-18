@@ -98,6 +98,7 @@ pub fn sad_names(codec: &str) -> &'static [&'static str] {
 }
 
 static LINK: Mutex<Link> = Mutex::new(Link { digital_passthrough: None, earc: None, sads: Vec::new() });
+static LINK_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The link as last read, beside [`latest`]. Performs no bus call.
 pub fn link() -> Link {
@@ -108,7 +109,11 @@ pub fn link() -> Link {
 /// so the output's answer stands for the pair: a [`fresh_since`] caller and a page redrawn on it
 /// see a link read in that round.
 pub fn publish_link(link: Link) {
-    *LINK.lock().unwrap_or_else(|e| e.into_inner()) = link;
+    let mut guard = LINK.lock().unwrap_or_else(|e| e.into_inner());
+    if *guard != link {
+        *guard = link;
+        LINK_CHANGED.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 static LATEST: Mutex<SoundOutput> = Mutex::new(SoundOutput(None));
@@ -125,13 +130,23 @@ pub fn latest() -> SoundOutput {
 }
 
 /// The reader's latest answer; an unknown output withdraws a value that can no longer be vouched for.
-/// A page that shows it (Settings → Audio output) is drawn again: an answer usually lands after
-/// the page has opened, and a settled page draws only when asked (`nj_machine::idle`). The round's
-/// link is already in ([`publish_link`]), so this one ask covers both.
+/// A page that shows it is redrawn only when the output or link reading actually changes, so a page
+/// that triggers a refresh on draw does not redraw in a loop once readings settle; `seq` still
+/// advances on every answer so [`fresh_since`] always sees the round complete.
 pub fn publish(output: SoundOutput) {
-    *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = output;
+    let output_changed = {
+        let mut guard = LATEST.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = *guard != output;
+        if changed {
+            *guard = output;
+        }
+        changed
+    };
+    let link_changed = LINK_CHANGED.swap(false, std::sync::atomic::Ordering::AcqRel);
     SEQ.fetch_add(1, std::sync::atomic::Ordering::Release);
-    nj_machine::idle::invalidate();
+    if output_changed || link_changed {
+        nj_machine::idle::invalidate();
+    }
 }
 
 /// The count of answers so far; pass it to [`fresh_since`] after asking with [`refresh`].
@@ -206,5 +221,36 @@ mod tests {
         }
         assert!(!SoundOutput::default().is_receiver());
         assert_eq!(SoundOutput::default().label(), "unknown");
+    }
+
+    #[test]
+    fn publish_invalidates_only_when_output_or_link_changes() {
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        super::publish_link(super::Link::default());
+        super::publish(SoundOutput::named("external_arc"));
+        let _ = nj_machine::idle::take_local_damage();
+
+        let seq0 = super::seq();
+        super::publish_link(super::Link::default());
+        super::publish(SoundOutput::named("external_arc"));
+        assert_eq!(super::seq(), seq0 + 1, "seq advances even when readings are unchanged");
+        assert_eq!(nj_machine::idle::take_local_damage(), 0, "unchanged output and link do not invalidate");
+
+        super::publish(SoundOutput::named("tv_speaker"));
+        assert_eq!(nj_machine::idle::take_local_damage(), 1, "output change invalidates once");
+
+        super::publish(SoundOutput::named("tv_speaker"));
+        assert_eq!(nj_machine::idle::take_local_damage(), 0);
+
+        super::publish_link(super::Link { earc: Some(true), ..super::Link::default() });
+        super::publish(SoundOutput::named("tv_speaker"));
+        assert_eq!(nj_machine::idle::take_local_damage(), 1, "link change invalidates even when output matches");
+
+        super::publish_link(super::Link { earc: Some(true), ..super::Link::default() });
+        super::publish(SoundOutput::named("tv_speaker"));
+        assert_eq!(nj_machine::idle::take_local_damage(), 0);
+
+        super::publish_link(super::Link::default());
+        super::publish(SoundOutput::default());
     }
 }
