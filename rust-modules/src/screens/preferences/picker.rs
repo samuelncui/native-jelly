@@ -100,7 +100,9 @@ impl RowSource for CultureRows {
 /// on demand, and the checked option's position.
 fn language_form(prefs: Option<&AudioPreferences>, current: &Value, busy: bool, retry: bool) -> (Form<OptionId, PickAction, SettingsPage>, u32) {
     let none = Value::Language(String::new());
-    let cultures = prefs.map(|p| p.cultures.clone()).unwrap_or_default();
+    let mut sorted = prefs.map(|p| (*p.cultures).clone()).unwrap_or_default();
+    nj_platform::i18n::sort_by_name(&mut sorted, |c| &c.name);
+    let cultures = std::sync::Arc::new(sorted);
     let listed = |code: &str| code.is_empty() || cultures.iter().any(|c| c.code == code);
     let extra = match current {
         Value::Language(code) if !listed(code) => Some(code.clone()),

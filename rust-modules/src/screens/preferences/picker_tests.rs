@@ -297,11 +297,11 @@ fn the_local_subtitle_pickers_never_touch_the_jellyfin_preferences() {
 fn the_language_rows_built_on_demand_are_the_declared_rows() {
     let _serial = nj_base::testlock::serial();
     let cultures = std::sync::Arc::new(vec![
+        crate::jf::preferences::Culture { code: "zul".into(), name: "Zulu".into() },
+        crate::jf::preferences::Culture { code: "ewe".into(), name: "Éwé".into() },
         crate::jf::preferences::Culture { code: "eng".into(), name: "English".into() },
-        crate::jf::preferences::Culture { code: "fre".into(), name: "French".into() },
-        crate::jf::preferences::Culture { code: "rus".into(), name: "Russian".into() },
     ]);
-    for (stored, busy) in [(Some("fre"), false), (Some("xyz"), true), (None, false)] {
+    for (stored, busy) in [(Some("ewe"), false), (Some("xyz"), true), (None, false)] {
         let prefs = AudioPreferences { audio_language: stored.map(String::from), cultures: cultures.clone(), ..Default::default() };
         let current = resolve_value(PickerKind::AudioLanguage, Quality::P480, DirectPlayMode::Auto, Some(&prefs));
         let options = field_options(PickerKind::AudioLanguage, Quality::P480, DirectPlayMode::Auto, Some(&prefs));
@@ -313,6 +313,7 @@ fn the_language_rows_built_on_demand_are_the_declared_rows() {
         lazy.set(form, None);
         assert_eq!(lazy_checked, checked, "{stored:?}: the checked position");
         assert_eq!(lazy.table.n_rows(), eager.table.n_rows(), "{stored:?}");
+        assert_eq!(lazy.table.rows_at(1).label, "English", "{stored:?}: sorted first");
         for i in 0..eager.table.n_rows() {
             let (a, b) = (lazy.table.rows_at(i), eager.table.rows_at(i));
             assert_eq!((&a.label, a.label_origin, a.checked, a.dim, &a.detail), (&b.label, b.label_origin, b.checked, b.dim, &b.detail), "{stored:?}: row {i}");
