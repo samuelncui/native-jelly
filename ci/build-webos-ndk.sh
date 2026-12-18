@@ -95,7 +95,13 @@ M=$WORK/mirror
 echo "$SOURCES" | while read -r rel sum url; do
   [ -n "$rel" ] || continue
   mkdir -p "$M/$(dirname "$rel")"
-  curl -fL --retry 3 --retry-all-errors -sS -o "$M/$rel" "$url"
+  if ! curl -fL --retry 3 --retry-all-errors -sS -o "$M/$rel" "$url"; then
+    case "$rel" in
+      gnu/*) die "download failed: $url (try setting GNU_MIRROR to another mirror, e.g. https://ftpmirror.gnu.org)" ;;
+      gcc/*) die "download failed: $url (try setting GCC_MIRROR to another mirror)" ;;
+      *) die "download failed: $url" ;;
+    esac
+  fi
   echo "$sum  $M/$rel" | sha256sum -c --quiet - || die "sha256 mismatch: $url"
 done
 
