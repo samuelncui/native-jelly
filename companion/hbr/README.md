@@ -7,7 +7,7 @@ LG runs an app's audio pass-through as a stereo 192 kHz link. These formats need
 8-channel high-bitrate (HBR) mode, which LG never opens to apps. This app installs the `earc_route`
 kernel module, which can. While Native Jelly plays a lossless track it holds the module's lease
 (`/dev/earc_route`) and the module makes LG set up the HBR link; at every other moment the TV's
-sound works exactly as before. Without this app, Native Jelly still sends DTS and most DTS-HD MA, and
+sound works exactly as before. Without this app, Native Jelly still sends DTS and the DTS core of DTS-HD MA, and
 plays TrueHD as Dolby Digital.
 
 Native Jelly can also do this itself, on request: on a TV where it finds LG's liblxa, choose
