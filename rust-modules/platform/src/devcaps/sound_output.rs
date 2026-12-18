@@ -1,6 +1,6 @@
 //! Where the television sends its sound, as last read by the port's sound-output reader.
 //!
-//! DTS passthrough (`devcaps::set_dts_passthrough`) feeds a DTS core as IEC 61937 bursts in stereo
+//! The DTS Passthrough route (Settings → Audio output, `devcaps::AudioRoute`) feeds a DTS core as IEC 61937 bursts in stereo
 //! PCM. A receiver's DTS decoder plays those; the set's own speakers, headphones or a Bluetooth
 //! sink would play them as full-scale noise. Nothing counts as a receiver until the set has said so.
 
@@ -24,10 +24,91 @@ impl SoundOutput {
         self.0.as_deref().is_some_and(|s| s.starts_with("external_arc") || s.starts_with("external_optical"))
     }
 
+    /// Has the set answered at all? Before it has, the output is unknown, not "no receiver".
+    pub fn is_known(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// For the log: the set's own word, or `unknown` before it has answered.
     pub fn label(&self) -> &str {
         self.0.as_deref().unwrap_or("unknown")
     }
+}
+
+/// One short audio descriptor of the receiver, as `getARCState` lists it (`advancedEarcCapability`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sad {
+    /// The set's name for the format (`PCM`, `MAT2PCM`, `DTSHD_MA`, `DTS`, `DD+`, `DD`, ...).
+    pub format: String,
+    /// The most channels the entry takes.
+    pub channels: u8,
+    /// The rate bits of the descriptor's second byte: bit 0 is 32 kHz up to bit 6 for 192 kHz ([`SAD_RATES`]).
+    pub rates: u8,
+}
+
+/// The sample rates of a descriptor's rate bits, bit 0 first.
+pub const SAD_RATES: [u32; 7] = [32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+
+/// What the set says about its link to a receiver, read beside the output: the TV's own digital
+/// sound output setting (`getSystemSettings`, `soundOutputDigital`) and the eARC state with the
+/// receiver's descriptors (`getARCState`: `arcActivation`, `advancedEarcCapability`, as Kodi's
+/// xbmc/xbmc#30556 reads them). Read, never probed; `None` / empty is unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Link {
+    /// The TV's digital sound output is Pass Through.
+    pub digital_passthrough: Option<bool>,
+    /// The link runs as eARC (not plain ARC).
+    pub earc: Option<bool>,
+    /// The receiver's descriptors, every entry as listed.
+    pub sads: Vec<Sad>,
+}
+
+impl Link {
+    /// The rate bits the receiver declares for `format` (a name the set uses, see [`sad_names`])
+    /// with at least `channels` channels: the union over its entries. 0 when it declares none.
+    pub fn rates(&self, format: &str, channels: u32) -> u8 {
+        self.sads.iter().filter(|s| s.format == format && u32::from(s.channels) >= channels).fold(0, |bits, s| bits | s.rates)
+    }
+
+    /// The most channels the receiver declares for `format`, 0 when it lists no such entry.
+    pub fn channels(&self, format: &str) -> u8 {
+        self.sads.iter().filter(|s| s.format == format).map(|s| s.channels).max().unwrap_or(0)
+    }
+
+    /// The receiver declares `format` (any of its names) with `channels` at `rate`.
+    pub fn declares(&self, names: &[&str], channels: u32, rate: u32) -> bool {
+        let Some(bit) = SAD_RATES.iter().position(|r| *r == rate) else { return false };
+        names.iter().any(|n| self.rates(n, channels) & (1 << bit) != 0)
+    }
+}
+
+/// The set's descriptor names for a stream codec (the one place that maps them); a codec with no
+/// entry here counts as one the receiver does not take.
+pub fn sad_names(codec: &str) -> &'static [&'static str] {
+    match codec {
+        "truehd" => &["MAT2PCM", "TrueHD"],
+        "dtshd_ma" => &["DTSHD_MA"],
+        "dtsx" => &["DTSX_P1"],
+        "dts" => &["DTS"],
+        "eac3" => &["DD+"],
+        "ac3" => &["DD"],
+        "pcm" => &["PCM"],
+        _ => &[],
+    }
+}
+
+static LINK: Mutex<Link> = Mutex::new(Link { digital_passthrough: None, earc: None, sads: Vec::new() });
+
+/// The link as last read, beside [`latest`]. Performs no bus call.
+pub fn link() -> Link {
+    LINK.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The reader's latest link reading, published before the output of the same round ([`publish`]),
+/// so the output's answer stands for the pair: a [`fresh_since`] caller and a page redrawn on it
+/// see a link read in that round.
+pub fn publish_link(link: Link) {
+    *LINK.lock().unwrap_or_else(|e| e.into_inner()) = link;
 }
 
 static LATEST: Mutex<SoundOutput> = Mutex::new(SoundOutput(None));
@@ -44,9 +125,13 @@ pub fn latest() -> SoundOutput {
 }
 
 /// The reader's latest answer; an unknown output withdraws a value that can no longer be vouched for.
+/// A page that shows it (Settings → Audio output) is drawn again: an answer usually lands after
+/// the page has opened, and a settled page draws only when asked (`nj_machine::idle`). The round's
+/// link is already in ([`publish_link`]), so this one ask covers both.
 pub fn publish(output: SoundOutput) {
     *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = output;
     SEQ.fetch_add(1, std::sync::atomic::Ordering::Release);
+    nj_machine::idle::invalidate();
 }
 
 /// The count of answers so far; pass it to [`fresh_since`] after asking with [`refresh`].
