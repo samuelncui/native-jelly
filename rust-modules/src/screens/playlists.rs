@@ -239,10 +239,10 @@ impl PlaylistsScreen {
         let mut seat = self.form.selected_id().cloned();
         match (pending.request, result) {
             (Request::List, Ok(Reply::Lists(lists))) => {
-                if self.browsing() { seat = lists.first().map(|p| Action::List(p.id.clone())); }
                 self.member_covers.clear();
                 self.lists = lists;
                 sort_playlists(&mut self.lists);
+                if self.browsing() { seat = self.lists.first().map(|p| Action::List(p.id.clone())); }
             }
             (Request::Entries { .. }, Ok(Reply::Entries(entries))) => {
                 if let Some((index, rating_key)) = pending.moved {
@@ -681,6 +681,18 @@ mod tests {
         effects(&mut s, |s, fx| s.poll(false, fx));
         assert_eq!(s.page, Page::Added);
         assert_eq!(s.status(), msg::jellyfin_playlist_already_present());
+    }
+
+    #[test]
+    fn browsing_playlists_seats_on_the_first_sorted_item() {
+        let _ru = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::Ru);
+        let mut s = PlaylistsScreen::new(EntryId(3), InstanceId(4), ServerId::UNSET, None);
+        let (reply, receipt) = mpsc::channel();
+        s.pending = Some(Pending { request: Request::List, receipt, moved: None });
+        let list = |id: &str, name: &str| Playlist { id: id.into(), name: name.into(), ..Default::default() };
+        reply.send(Ok(Reply::Lists(vec![list("2", "Фантастика"), list("1", "Комедии")]))).unwrap();
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        assert_eq!(s.form.selected_id(), Some(&Action::List("1".into())));
     }
 
     fn effects(s: &mut PlaylistsScreen, step: impl FnOnce(&mut PlaylistsScreen, &mut Effects<'_, InnerHost>))
