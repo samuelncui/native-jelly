@@ -974,11 +974,12 @@ struct AudioShape {
 }
 
 impl AudioShape {
-    /// The shape of `pkt`, a packet of stream `st`.
-    unsafe fn of(st: *mut AVStream, pkt: *const AVPacket) -> AudioShape {
+    /// The shape of `pkt`, a packet of stream `st`, or `None` when an ADTS-framed packet carries
+    /// no readable header (a leading fragment after TS packet loss).
+    unsafe fn of(st: *mut AVStream, pkt: *const AVPacket) -> Option<AudioShape> {
         let acp = stream_codecpar(st);
-        let (channels, rate) = stream_facts::packet_layout(acp, packet_bytes(pkt));
-        AudioShape { codec: (*acp).codec_id, channels, rate }
+        let (channels, rate) = stream_facts::packet_layout(acp, packet_bytes(pkt))?;
+        Some(AudioShape { codec: (*acp).codec_id, channels, rate })
     }
 }
 
@@ -10282,6 +10283,13 @@ pub(crate) fn demux(
                 } else {
                     None
                 };
+                // A PMT that adds a PID during read-ahead reallocates `(*fmt).streams`: re-read
+                // every stream pointer derived from it so nothing below touches the freed array.
+                let streams = (*fmt).streams;
+                let vst = stream_at(fmt, vi);
+                let vcp = stream_codecpar(vst);
+                let ast = (ai >= 0).then(|| stream_at(fmt, ai));
+                let selected_audio = ast.map(|s| stream_codecpar(s));
                 let facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref(), 0.0);
                 crate::player::log(&facts.log_line());
                 // What the Load is declared from, which the read loop holds the stream to.
@@ -10525,17 +10533,21 @@ pub(crate) fn demux(
                                 let candidates = audio_candidates(fmt, Some(programme));
                                 let choice = preferred_audio(&candidates, pick).or(candidates.first().map(|c| c.index));
                                 if choice == Some(si) {
-                                    // The pick leaves its stream either way.
-                                    if let Some(lang) = lang {
-                                        *SHARED.audio_pick_lang.lock().unwrap_or_else(|e| e.into_inner()) = Some(lang);
-                                    }
-                                    changed = changed_facts(vst, st, pkt, &loaded);
-                                    if changed.is_none() {
-                                        crate::player::log(&format!(
-                                            "ff: audio moved from stream #{ai} to #{si} in the same format; fed on"
-                                        ));
-                                        ai = si;
-                                        loaded_shape = AudioShape::of(st, pkt);
+                                    // A fragment without an ADTS header carries no shape: skip
+                                    // judging it rather than reloading on stale parameters.
+                                    if let Some(shape) = AudioShape::of(st, pkt) {
+                                        // The pick leaves its stream either way.
+                                        if let Some(lang) = lang {
+                                            *SHARED.audio_pick_lang.lock().unwrap_or_else(|e| e.into_inner()) = Some(lang);
+                                        }
+                                        changed = changed_facts(vst, st, pkt, &loaded);
+                                        if changed.is_none() {
+                                            crate::player::log(&format!(
+                                                "ff: audio moved from stream #{ai} to #{si} in the same format; fed on"
+                                            ));
+                                            ai = si;
+                                            loaded_shape = shape;
+                                        }
                                     }
                                 }
                             }
@@ -10543,13 +10555,14 @@ pub(crate) fn demux(
                     }
                     if changed.is_none() && si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = stream_at(fmt, ai);
-                        let shape = AudioShape::of(ast, pkt);
-                        if format_change_suspected(loaded_shape, programmed, AudioPacket::Selected(shape)) {
-                            changed = changed_facts(vst, ast, pkt, &loaded);
-                            if changed.is_none() {
-                                loaded_shape = shape;
-                            } else if let Some(lang) = pick_language(fmt, ai, want_aidx) {
-                                *SHARED.audio_pick_lang.lock().unwrap_or_else(|e| e.into_inner()) = Some(lang);
+                        if let Some(shape) = AudioShape::of(ast, pkt) {
+                            if format_change_suspected(loaded_shape, programmed, AudioPacket::Selected(shape)) {
+                                changed = changed_facts(vst, ast, pkt, &loaded);
+                                if changed.is_none() {
+                                    loaded_shape = shape;
+                                } else if let Some(lang) = pick_language(fmt, ai, want_aidx) {
+                                    *SHARED.audio_pick_lang.lock().unwrap_or_else(|e| e.into_inner()) = Some(lang);
+                                }
                             }
                         }
                     }

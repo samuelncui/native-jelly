@@ -73,20 +73,23 @@ unsafe fn layout(acp: *const AVCodecParameters, format: Option<&devcaps::AudioFo
 }
 
 /// The layout one frame of a track states, given the track's codec parameters' `params`: an ADTS
-/// header's where the track is ADTS-framed (`adts`), else `params`.
+/// header's where the track is ADTS-framed (`adts`), `None` when such a packet carries no readable
+/// header (a leading fragment after TS packet loss), else `params`.
 fn frame_layout(adts: bool, frame: &[u8], params: (i64, i64)) -> Option<(i64, i64)> {
     if adts {
-        Some(adts_layout(frame).unwrap_or(params))
+        adts_layout(frame)
     } else {
         Some(params)
     }
 }
 
-/// [`layout`] of one packet of track `acp`, for the read loop's per-packet check
-/// (`ff::format_change_suspected`).
-pub(super) unsafe fn packet_layout(acp: *const AVCodecParameters, frame: &[u8]) -> (i64, i64) {
+/// [`frame_layout`] of one packet of track `acp`, for the read loop's per-packet check
+/// (`ff::format_change_suspected`). `None` when an ADTS-framed packet lacks a readable header.
+pub(super) unsafe fn packet_layout(acp: *const AVCodecParameters, frame: &[u8]) -> Option<(i64, i64)> {
     let name = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_string_lossy();
-    layout(acp, devcaps::audio_format_by_id(&name, (*acp).profile), Some(frame))
+    let params = (i64::from((*acp).ch_layout.nb_channels.max(0)), i64::from((*acp).sample_rate.max(0)));
+    let adts = devcaps::audio_format_by_id(&name, (*acp).profile).is_some_and(|f| f.adts);
+    frame_layout(adts, frame, params)
 }
 
 /// Whether the selected audio track's facts need its first frame ([`devcaps::AudioFormat`]): an
