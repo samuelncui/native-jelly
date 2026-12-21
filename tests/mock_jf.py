@@ -201,8 +201,8 @@ class Handler(BaseHTTPRequestHandler):
             if types:
                 rows = [r for r in rows if r["Type"] in types.split(",")]
             return self._send(200, json_bytes({"Items": rows, "TotalRecordCount": len(rows)}))
-        if path.startswith("/Items/") and path.endswith("/SpecialFeatures"):
-            return self._send(200, json_bytes([]))
+        if path in ("/UserItems/Resume", "/Shows/NextUp"):
+            return self._send(200, json_bytes({"Items": [CATALOG[1]], "TotalRecordCount": 1}))
         if path == "/Items/Latest":
             return self._send(200, json_bytes([CATALOG[1]]))
         if path == "/Items/Filters2":
@@ -211,12 +211,15 @@ class Handler(BaseHTTPRequestHandler):
             iid = path.split("/")[2]
             rows = [c for c in COLLECTIONS if any(m["Id"] == iid for m in CONTENTS[c["Id"]])]
             return self._send(200, json_bytes({"Items": rows, "TotalRecordCount": len(rows)}))
-        if path.startswith("/Items/") and "/Images/" not in path:
-            iid = path.split("/")[2]
+        if path.startswith("/Items/") and (path.endswith("/SpecialFeatures") or path.endswith("/LocalTrailers")):
+            return self._send(200, json_bytes([]))
+        if path.startswith("/Items/") and path.endswith("/Similar"):
+            return self._send(200, json_bytes({"Items": [], "TotalRecordCount": 0}))
+        parts = path.strip("/").split("/")
+        if len(parts) == 2 and parts[0] == "Items":
+            iid = parts[1]
             found = PEOPLE.get(iid) or next((x for x in CATALOG + COLLECTIONS if x["Id"] == iid), CATALOG[1])
             return self._send(200, json_bytes(found))
-        if path in ("/UserItems/Resume", "/Shows/NextUp"):
-            return self._send(200, json_bytes({"Items": [CATALOG[1]], "TotalRecordCount": 1}))
         if path == "/QuickConnect/Enabled":
             return self._send(200, b"true")
         if path == "/QuickConnect/Connect":
