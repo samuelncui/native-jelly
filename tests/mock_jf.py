@@ -89,7 +89,18 @@ CATALOG = [
     item(MOVIE_ID, "Movie", "s3fa90c12", ProductionYear=2011, PremiereDate="2011-03-14", People=CAST),
     item(SHOW_ID, "Series", "s8bb12c00", ChildCount=1),
     item(VIDEO_ID, "Video", "s5d0e7a21"),
-    item(CONVERT_ID, "Movie", "s6c1b2a30", ProductionYear=2012, PremiereDate="2012-05-02"),
+    item(CONVERT_ID, "Movie", "s6c1b2a30", ProductionYear=2012, PremiereDate="2012-05-02",
+         MediaSources=[{
+             "Id": CONVERT_ID,
+             "Path": "convert.mkv",
+             "Container": "mkv",
+             "MediaStreams": [
+                 {"Index": 0, "Type": "Video", "Codec": "h264", "Width": 1280, "Height": 720,
+                  "AverageFrameRate": 24.0, "IsDefault": True},
+                 {"Index": 1, "Type": "Audio", "Codec": "eac3", "Channels": 6,
+                  "SampleRate": 48000, "Language": "eng", "IsDefault": True},
+             ],
+         }]),
 ]
 
 # The libraries /UserViews lists, and what each holds. A "Mixed Movies and Shows" library is a
