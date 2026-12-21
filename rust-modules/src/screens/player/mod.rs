@@ -1036,11 +1036,11 @@ impl PlayerScreen {
             && !input::hud_visible(ps, now, 0, false, true)
     }
 
-    /// BACK's hide: a released tap still inside its debounce is a seek the viewer already chose,
-    /// so it lands now rather than leaving with the transport; then the transport goes down. A
-    /// preview whose key is still held was never chosen and is abandoned with it.
+    /// BACK's hide: a pending seek that is not a reveal and not still held lands now rather than
+    /// leaving with the transport; then the transport goes down. A reveal (at the current position)
+    /// or a preview whose key is still held is abandoned with it.
     fn hide_on_back<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
-        if self.scrub.commit_at != 0 && self.scrub.ns >= 0 {
+        if self.scrub.commit_at != 0 && self.scrub.ns >= 0 && !self.scrub.reveal && !self.scrub.hold {
             nj_base::eventlog::log(&format!("scrub: tap commit on hide {}s", self.scrub.ns / 1_000_000_000));
             self.commit_scrub(fx);
         }
@@ -1049,9 +1049,13 @@ impl PlayerScreen {
 
     /// **The one spelling of "take the transport down and drop the gesture"** — BACK (with the
     /// option On; `hide_on_back` commits a pending tap first) and an immediate jump (`commit_jump`)
-    /// end here. (`key_updown` hides the HUD while leaving a pending scrub to settle.)
+    /// end here. Leaves `queued_jump` alone (`commit_jump` calls `supersede_scrub` first to drop
+    /// it). (`key_updown` hides the HUD while leaving a pending scrub to settle.)
     pub(super) fn dismiss_transport(&mut self) {
-        self.supersede_scrub();
+        self.scrub.ns = -1;
+        self.scrub.disengage();
+        self.scrub.commit_at = 0;
+        self.transport_tap = false;
         self.hud.nav.focus = 0;
         self.hud.until = 0;
         self.hud.dismissed = true;

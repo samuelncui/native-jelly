@@ -58,6 +58,7 @@ impl PlayerScreen {
         let step = input::scrub_step_ns() * if forward { 1 } else { -1 };
         let position = self.jump_position(ps);
         let target = self.seek_burst.jump(now, position, step, duration);
+        self.supersede_scrub();
         self.dismiss_transport();
         // A second av_seek while the first keyframe is still queued can anchor stale packets.
         // Keep only the latest destination until both the seek and paused-frame prime finish.

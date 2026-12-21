@@ -990,7 +990,7 @@ impl FormId for RootId {
             RootId::Legal => 8,
             RootId::About => 9,
             RootId::RootBack => 10,
-            RootId::HoldAcceleration => 11,
+            RootId::HoldAcceleration => 12,
             // the base; `root_form` adds the position (`item_keyed`)
             RootId::Plaintext(_) => PLAINTEXT_KEY_BASE,
         })
