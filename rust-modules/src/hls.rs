@@ -344,6 +344,9 @@ pub(crate) struct Segment {
     pub(crate) sequence: u64,
     pub(crate) duration: Duration,
     pub(crate) resource: Resource,
+    /// RFC 8216 §4.3.2.5 initialization map (`#EXT-X-MAP`), sticky across subsequent segments.
+    /// `None` for MPEG-TS segments without a map; always `Some` for `.mp4`/`.m4s` segments.
+    pub(crate) map: Option<Resource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,6 +590,7 @@ pub(crate) fn parse_media(source: &Resource, text: &str) -> Result<MediaPlaylist
     let mut independent_segments = false;
     let mut pending_duration = None;
     let mut pending_program_time = false;
+    let mut current_map: Option<Resource> = None;
     let mut segments = Vec::new();
     let mut end_list = false;
 
@@ -680,6 +684,8 @@ pub(crate) fn parse_media(source: &Resource, text: &str) -> Result<MediaPlaylist
                 if !matches!(value, "YES" | "NO") {
                     return malformed(line_no, "invalid allow-cache value");
                 }
+            } else if let Some(value) = line.strip_prefix("#EXT-X-MAP:") {
+                current_map = Some(parse_ext_x_map(source, value, line_no)?);
             } else if line == "#EXT-X-ENDLIST" {
                 if pending_program_time {
                     return malformed(line_no, "program date-time has no segment");
@@ -704,16 +710,19 @@ pub(crate) fn parse_media(source: &Resource, text: &str) -> Result<MediaPlaylist
             .checked_add(segments.len() as u64)
             .ok_or(Error::SequenceOverflow)?;
         let resource = source.resolve(line)?;
-        if !path_without_query(&resource.path)
-            .to_ascii_lowercase()
-            .ends_with(".ts")
-        {
+        let lower_path = path_without_query(&resource.path).to_ascii_lowercase();
+        let is_fmp4 = lower_path.ends_with(".mp4") || lower_path.ends_with(".m4s");
+        if !lower_path.ends_with(".ts") && !is_fmp4 {
+            return Err(Error::SegmentIsNotMpegTs);
+        }
+        if is_fmp4 && current_map.is_none() {
             return Err(Error::SegmentIsNotMpegTs);
         }
         segments.push(Segment {
             sequence,
             duration,
             resource,
+            map: current_map.clone(),
         });
         pending_program_time = false;
     }
@@ -980,10 +989,63 @@ fn forbidden_feature(line: &str) -> Option<&'static str> {
     match tag_name(line) {
         "#EXT-X-KEY" | "#EXT-X-SESSION-KEY" => Some("encrypted segments"),
         "#EXT-X-BYTERANGE" => Some("byte-range segments"),
-        "#EXT-X-MAP" => Some("fMP4 initialization map"),
         "#EXT-X-DISCONTINUITY" | "#EXT-X-DISCONTINUITY-SEQUENCE" => Some("discontinuities"),
         _ => None,
     }
+}
+
+/// Parse `#EXT-X-MAP:<attrs>` (RFC 8216 §4.3.2.5). Only `URI="..."` is supported; `BYTERANGE`
+/// and unknown/duplicate attributes fail closed.
+fn parse_ext_x_map(source: &Resource, attrs: &str, line: usize) -> Result<Resource, Error> {
+    if attrs.is_empty() {
+        return malformed(line, "empty map attribute list");
+    }
+    let mut start = 0;
+    let mut quoted = false;
+    let mut items = Vec::new();
+    for (index, byte) in attrs.bytes().enumerate() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                items.push(&attrs[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if quoted {
+        return malformed(line, "unterminated quoted map attribute");
+    }
+    items.push(&attrs[start..]);
+
+    let mut uri = None;
+    for item in items {
+        let (key, raw_value) = item.split_once('=').ok_or(Error::Malformed {
+            line,
+            reason: "map attribute has no value",
+        })?;
+        match key {
+            "URI" => {
+                if raw_value.len() < 2
+                    || !raw_value.starts_with('"')
+                    || !raw_value.ends_with('"')
+                    || raw_value[1..raw_value.len() - 1].contains('"')
+                {
+                    return malformed(line, "malformed map URI");
+                }
+                set_once(
+                    &mut uri,
+                    raw_value[1..raw_value.len() - 1].to_owned(),
+                    line,
+                    "duplicate map URI",
+                )?;
+            }
+            "BYTERANGE" => return Err(Error::UnsupportedFeature("byte-range initialization map")),
+            _ => return malformed(line, "unsupported map attribute"),
+        }
+    }
+    let raw = uri.ok_or(Error::Malformed { line, reason: "map missing URI" })?;
+    source.resolve(&raw)
 }
 
 fn tag_name(line: &str) -> &str {
@@ -1386,7 +1448,7 @@ mod tests {
                 "encrypted segments",
             ),
             ("#EXT-X-BYTERANGE:1000@0", "byte-range segments"),
-            ("#EXT-X-MAP:URI=\"init.mp4\"", "fMP4 initialization map"),
+            ("#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"720@0\"", "byte-range initialization map"),
             ("#EXT-X-DISCONTINUITY", "discontinuities"),
             ("#EXT-X-DISCONTINUITY-SEQUENCE:4", "discontinuities"),
         ];
@@ -1400,6 +1462,21 @@ mod tests {
                 "{tag}"
             );
         }
+    }
+
+    #[test]
+    fn fmp4_map_is_sticky_and_unmapped_fmp4_is_rejected() {
+        let text = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:0\n\
+            #EXT-X-MAP:URI=\"init0.mp4\"\n#EXTINF:2.0,\n00000.mp4\n#EXTINF:2.0,\n00001.m4s\n\
+            #EXT-X-MAP:URI=\"init1.mp4\"\n#EXTINF:2.0,\n00002.m4s\n";
+        let pl = parse_media(&source("/session/index.m3u8"), text).expect("fMP4 playlist");
+        assert_eq!(pl.segments.len(), 3);
+        assert_eq!(pl.segments[0].map.as_ref().unwrap().path, "/session/init0.mp4");
+        assert_eq!(pl.segments[1].map.as_ref().unwrap().path, "/session/init0.mp4");
+        assert_eq!(pl.segments[2].map.as_ref().unwrap().path, "/session/init1.mp4");
+        let cross = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:3\n#EXT-X-MEDIA-SEQUENCE:0\n\
+            #EXT-X-MAP:URI=\"https://other.invalid/init.mp4\"\n#EXTINF:2.0,\n00000.m4s\n";
+        assert!(parse_media(&source("/session/index.m3u8"), cross).is_err());
     }
 
     #[test]

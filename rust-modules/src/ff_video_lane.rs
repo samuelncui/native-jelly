@@ -125,9 +125,10 @@ impl VideoLane {
         if self.is_av1 || self.is_vp9 {
             return;
         }
-        let (blob, _) = parse_extradata((*vcp).extradata, (*vcp).extradata_size.max(0) as usize, self.is_hevc);
+        let (blob, framing) = parse_extradata((*vcp).extradata, (*vcp).extradata_size.max(0) as usize, self.is_hevc);
         if !blob.is_empty() {
             self.param_blob = blob;
+            self.nal_framing = framing;
         }
     }
 

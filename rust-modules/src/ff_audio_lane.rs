@@ -373,11 +373,13 @@ impl AudioLane {
         AudioStep::Fed
     }
 
-    /// A seek: drop every frame in flight, so nothing from before it is fed after it.
+    /// A seek or lane reset: drop every frame in flight, so nothing from before it is fed after.
     pub(super) unsafe fn reset(&mut self) {
         if let Some(conv) = self.converter.as_mut() {
             conv.reset();
         }
+        self.core_noted = false;
+        self.dts_burst_buf.clear();
         self.carrier.reset();
         self.mat.reset();
         self.adts_clock.reset();

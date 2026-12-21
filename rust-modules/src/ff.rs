@@ -2585,6 +2585,11 @@ struct AvioState {
     /// a segment body is already complete before feed.
     bounce: Vec<u8>,
     bounce_pos: usize,
+    /// fMP4 `#EXT-X-MAP` initialization segment bytes fed before the segment body. Drained
+    /// ahead of `bounce`/`src` without counting against `off` or `body_bytes`, so
+    /// `hls_body_complete` and ABR transfer metrics measure only the media segment body.
+    init_prefix: Vec<u8>,
+    init_prefix_pos: usize,
     /// Reopens spent at one offset, shared across libavformat's read retries.
     heal: HealBudget,
 }
@@ -2923,6 +2928,19 @@ extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                 s.latch_abort();
                 s.clear_bounce();
                 return AVERROR_EOF;
+            }
+            if s.init_prefix_pos < s.init_prefix.len() {
+                let avail = s.init_prefix.len() - s.init_prefix_pos;
+                let take = avail.min(n.max(0) as usize);
+                if take > 0 {
+                    std::ptr::copy_nonoverlapping(
+                        s.init_prefix.as_ptr().add(s.init_prefix_pos),
+                        dst,
+                        take,
+                    );
+                    s.init_prefix_pos += take;
+                    return take as c_int;
+                }
             }
             let bounced = s.take_bounce(std::slice::from_raw_parts_mut(dst, n.max(0) as usize));
             if bounced > 0 {
@@ -4880,14 +4898,15 @@ fn hls_source_read(
     }
 }
 
-fn hls_fetch_text(
+fn hls_fetch_bytes(
     resource: &crate::hls::Resource,
     auth: &crate::hls::InheritedAuth,
     aq: *mut AuQueue,
     net: &mut HlsNet,
     mut reserve: Option<&mut ReserveDeadlineState>,
-) -> Result<(String, u128, crate::hls::Resource), HlsExit> {
-    const MAX_PLAYLIST_BYTES: usize = 1024 * 1024;
+    max_bytes: usize,
+    label: &'static str,
+) -> Result<(Vec<u8>, u128, crate::hls::Resource), HlsExit> {
     let request_path = auth
         .request_path(resource)
         .map_err(|_| HlsExit::Failed("playlist credential rejected"))?;
@@ -4907,9 +4926,6 @@ fn hls_fetch_text(
             .as_deref_mut()
             .and_then(|reserve| reserve.active(false));
         let effective = watchdog.effective(reserve_snapshot);
-        // A playlist is not a segment acquisition: it has no reserve-funded guard to consult, and
-        // its own reserve deadline and watchdog already bound every wait. `NoCheckpoint` keeps it
-        // exactly as it was.
         match hls_open_source(
             resource,
             &request_path,
@@ -4919,8 +4935,6 @@ fn hls_fetch_text(
             &mut nj_base::checkpoint::NoCheckpoint,
         ) {
             Ok(opened) => {
-                // A complete response head is transport progress and begins a fresh inactivity
-                // epoch for the body. Neither a stale reserve wake nor a reconnect attempt does.
                 watchdog.reset();
                 break opened;
             }
@@ -4930,14 +4944,12 @@ fn hls_fetch_text(
                 if let Some(error) = classify_hls_deadline(wake) {
                     return Err(error);
                 }
-                // The wall projection fired while its playhead clock remained unspent. GET is
-                // idempotent, so retry it with the same liveness epoch and a fresh projection.
             }
             Err(error) => return Err(error),
         }
     };
-    if size > MAX_PLAYLIST_BYTES as i64 {
-        return Err(HlsExit::Failed("playlist exceeds size cap"));
+    if size > max_bytes as i64 {
+        return Err(HlsExit::Failed(label));
     }
     let mut body = Vec::with_capacity(if size > 0 { size as usize } else { 4096 });
     let mut chunk = [0u8; 16 * 1024];
@@ -4963,8 +4975,6 @@ fn hls_fetch_text(
                 if let Some(error) = classify_hls_deadline(wake) {
                     return Err(error);
                 }
-                // The source stays open across a body wake. Retrying here avoids both a new GET
-                // and a renewed liveness lease.
                 continue;
             }
             Err(error) => return Err(error),
@@ -4973,8 +4983,8 @@ fn hls_fetch_text(
             break;
         }
         watchdog.reset();
-        if body.len().saturating_add(n) > MAX_PLAYLIST_BYTES {
-            return Err(HlsExit::Failed("playlist exceeds size cap"));
+        if body.len().saturating_add(n) > max_bytes {
+            return Err(HlsExit::Failed(label));
         }
         body.extend_from_slice(&chunk[..n]);
     }
@@ -4982,10 +4992,59 @@ fn hls_fetch_text(
         return Err(HlsExit::Failed("playlist body ended before Content-Length"));
     }
     hls_recycle_src(src, net);
-    let elapsed = started.elapsed().as_millis();
+    Ok((body, started.elapsed().as_millis(), landed))
+}
+
+fn hls_fetch_text(
+    resource: &crate::hls::Resource,
+    auth: &crate::hls::InheritedAuth,
+    aq: *mut AuQueue,
+    net: &mut HlsNet,
+    reserve: Option<&mut ReserveDeadlineState>,
+) -> Result<(String, u128, crate::hls::Resource), HlsExit> {
+    const MAX_PLAYLIST_BYTES: usize = 1024 * 1024;
+    let (body, elapsed, landed) = hls_fetch_bytes(
+        resource,
+        auth,
+        aq,
+        net,
+        reserve,
+        MAX_PLAYLIST_BYTES,
+        "playlist exceeds size cap",
+    )?;
     String::from_utf8(body)
         .map(|text| (text, elapsed, landed))
         .map_err(|_| HlsExit::Failed("playlist is not UTF-8"))
+}
+
+/// Fetch and cache a segment's `#EXT-X-MAP` initialization segment on `cursor` when present.
+fn hls_cursor_init(
+    cursor: &mut HlsCursor,
+    segment: &crate::hls::Segment,
+    aq: *mut AuQueue,
+    net: &mut HlsNet,
+    reserve: Option<&mut ReserveDeadlineState>,
+) -> Result<Option<Vec<u8>>, HlsExit> {
+    const MAX_INIT_MAP_BYTES: usize = 4 * 1024 * 1024;
+    let Some(map) = segment.map.as_ref() else {
+        return Ok(None);
+    };
+    if let Some((cached, bytes)) = cursor.init_cache.as_ref() {
+        if cached == map {
+            return Ok(Some(bytes.clone()));
+        }
+    }
+    let (bytes, _, _) = hls_fetch_bytes(
+        map,
+        &cursor.auth,
+        aq,
+        net,
+        reserve,
+        MAX_INIT_MAP_BYTES,
+        "init map exceeds size cap",
+    )?;
+    cursor.init_cache = Some((map.clone(), bytes.clone()));
+    Ok(Some(bytes))
 }
 
 /// Sleep `duration` (never past `absolute_deadline`) in 50 ms slices, consulting `checkpoint` as
@@ -5104,6 +5163,7 @@ unsafe fn hls_input(
     reserve_deadline: ReserveDeadlineState,
     transport_watchdog: TransportWatchdog,
     mut acquisition: AcquisitionRuntime,
+    init_prefix: Vec<u8>,
 ) -> Result<HlsInput, HlsExit> {
     let request_started = acquisition.request_started();
     acquisition.enter(Phase::Body);
@@ -5122,6 +5182,8 @@ unsafe fn hls_input(
             acquisition: Some(acquisition),
             bounce: Vec::new(),
             bounce_pos: 0,
+            init_prefix,
+            init_prefix_pos: 0,
             heal: HealBudget::default(),
         }),
         avio: std::ptr::null_mut(),
@@ -5297,6 +5359,9 @@ struct HlsLanes {
     /// What the Load was declared from. A segment whose facts differ is a stream the Load does not
     /// describe ([`HlsSegmentOutput::format_changed`]).
     loaded: crate::player::load_facts::LoadFacts,
+    /// The lane decision from the Load hand-off, kept so an ABR candidate can open isolated lanes
+    /// without mutating the active playback's converter, MAT or carrier state.
+    decision: crate::player::load_facts::LaneDecision,
     audio: audio_lane::AudioLane,
     video: video_lane::VideoLane,
     /// An audio access unit has been emitted (`AudioLane::push`'s `nothing_fed` is its negation).
@@ -5304,6 +5369,31 @@ struct HlsLanes {
 }
 
 impl HlsLanes {
+    /// Open fresh lanes for an already-issued Load decision (used for the first segment and for
+    /// isolated ABR candidate demuxes).
+    unsafe fn open_with_decision(
+        loaded: crate::player::load_facts::LoadFacts,
+        decision: crate::player::load_facts::LaneDecision,
+        framing: VideoFraming,
+        vcp: *mut AVCodecParameters,
+        acp: Option<*mut AVCodecParameters>,
+    ) -> Result<HlsLanes, HlsExit> {
+        let route = audio_lane::AudioRoute {
+            acodec: &decision.acodec,
+            achannels: decision.achannels,
+            dts_iec_rate: decision.dts_iec_rate,
+            audio_to_server: decision.audio_to_server,
+            convert: &decision.convert,
+        };
+        let Ok(audio) = audio_lane::AudioLane::open(acp, &route) else {
+            return Err(HlsExit::Failed("HLS audio track refused"));
+        };
+        let Some(video) = video_lane::VideoLane::open(framing, vcp, decision.expected_p7) else {
+            return Err(HlsExit::Failed("HLS video stream refused"));
+        };
+        Ok(HlsLanes { loaded, decision, audio, video, audio_fed: false })
+    }
+
     /// Publish the first segment's facts, wait for the Load the main thread declares from them,
     /// and open the lanes with its answer.
     unsafe fn open(
@@ -5318,20 +5408,7 @@ impl HlsLanes {
             crate::player::log("hls: the Load was not issued for this stream; ending the demux");
             return Err(HlsExit::Aborted);
         };
-        let route = audio_lane::AudioRoute {
-            acodec: &decision.acodec,
-            achannels: decision.achannels,
-            dts_iec_rate: decision.dts_iec_rate,
-            audio_to_server: decision.audio_to_server,
-            convert: &decision.convert,
-        };
-        let Ok(audio) = audio_lane::AudioLane::open(acp, &route) else {
-            return Err(HlsExit::Failed("HLS audio track refused"));
-        };
-        let Some(video) = video_lane::VideoLane::open(framing, vcp, decision.expected_p7) else {
-            return Err(HlsExit::Failed("HLS video stream refused"));
-        };
-        Ok(HlsLanes { loaded, audio, video, audio_fed: false })
+        Self::open_with_decision(loaded, decision, framing, vcp, acp)
     }
 }
 
@@ -5380,6 +5457,8 @@ unsafe fn hls_demux_segment(
     lanes: &mut Option<HlsLanes>,
     fps: &mut VariantFps,
     acquisition: SegmentAcquisition,
+    init_prefix: Vec<u8>,
+    candidate_seed: Option<(&crate::player::load_facts::LoadFacts, &crate::player::load_facts::LaneDecision)>,
 ) -> Result<HlsSegmentOutput, HlsExit> {
     // The ONE runtime for this fetch: the open and the `NotReady` wait below consult it as their
     // checkpoint, then it moves into the AVIO for the probe and body reads — never re-armed.
@@ -5507,7 +5586,7 @@ unsafe fn hls_demux_segment(
         }
     };
     let body_started = std::time::Instant::now();
-    let mut input = hls_input(src, size, aq, reserve_deadline, transport_watchdog, runtime)?;
+    let mut input = hls_input(src, size, aq, reserve_deadline, transport_watchdog, runtime, init_prefix)?;
     let probe_done = std::time::Instant::now();
     let streams = (*input.fmt).streams;
     let vi = av_find_best_stream(
@@ -5647,20 +5726,40 @@ unsafe fn hls_demux_segment(
     });
     let mut facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref(), fps.playlist);
     facts.load.fps = *fps.taken.get_or_insert(facts.load.fps);
-    let format_changed = match lanes.as_ref() {
-        Some(open) => {
-            // With no audio packet (a film's audio may end before its video), what only the
-            // track's packets or frames state is not known: the loaded track's stands. A first
-            // segment without audio has nothing to take it from and declares what it can read.
-            if first_audio.is_none() && facts.load.acodec == open.loaded.acodec {
-                facts.load.atmos = open.loaded.atmos;
-                facts.load.dts_hd = open.loaded.dts_hd;
-                facts.load.channels = open.loaded.channels;
-                facts.load.rate = open.loaded.rate;
-            }
+    // With no audio packet (a film's audio may end before its video), what only the track's packets
+    // or frames state is not known: the loaded track's stands, for the playing lanes and for a
+    // candidate's seed alike. A first segment without audio has nothing to take it from and declares
+    // what it can read.
+    let keep_loaded_frame_facts = |load: &mut crate::player::load_facts::LoadFacts,
+                                   loaded: &crate::player::load_facts::LoadFacts| {
+        if first_audio.is_none() && load.acodec == loaded.acodec {
+            load.atmos = loaded.atmos;
+            load.dts_hd = loaded.dts_hd;
+            load.channels = loaded.channels;
+            load.rate = loaded.rate;
+        }
+    };
+    let format_changed = match (lanes.as_ref(), candidate_seed) {
+        (Some(open), _) => {
+            keep_loaded_frame_facts(&mut facts.load, &open.loaded);
             facts.load != open.loaded
         }
-        None => {
+        (None, Some((loaded, decision))) => {
+            keep_loaded_frame_facts(&mut facts.load, loaded);
+            if facts.load != *loaded {
+                true
+            } else {
+                *lanes = Some(HlsLanes::open_with_decision(
+                    loaded.clone(),
+                    decision.clone(),
+                    framing,
+                    vcp,
+                    ast.map(|ast| stream_codecpar(ast)),
+                )?);
+                false
+            }
+        }
+        (None, None) => {
             *lanes = Some(HlsLanes::open(facts.clone(), framing, vcp, ast.map(|ast| stream_codecpar(ast)))?);
             false
         }
@@ -5880,6 +5979,8 @@ struct HlsCursor {
     /// The master's `CODECS` for this variant (RFC 6381), empty without one: a candidate's codec
     /// family is judged from it before its first segment (`abr::Controller::admit_master`).
     codecs: Vec<String>,
+    /// Cached `#EXT-X-MAP` initialization segment bytes for this variant.
+    init_cache: Option<(crate::hls::Resource, Vec<u8>)>,
 }
 
 fn hls_cursor_open(
@@ -5919,6 +6020,7 @@ fn hls_cursor_open(
         start_hint_ns,
         fps: VariantFps { playlist: master.variant.frame_rate, taken: None },
         codecs: master.variant.codecs,
+        init_cache: None,
     })
 }
 
@@ -7320,13 +7422,14 @@ unsafe fn hls_prefetch_same_encoder(
         Err(error) if hls_prefetch_is_fatal(&error) => return Err(error),
         Err(_) => return Ok(None),
     };
+    let init_prefix = hls_cursor_init(cursor, &n1, aq, net, None)?.unwrap_or_default();
     let auth = cursor.auth.clone();
     let mut fps = cursor.fps;
     let prefetched = hls_prefetch_same_encoder_with(cursor, n1, timeline, n_clock, controller, |segment, clock, acquisition| {
         // SAFETY: this closure is only ever invoked (synchronously, within this call) by
         // `hls_prefetch_same_encoder_with` above, under the same `unsafe` obligations the caller
         // of this whole function already carries (a live `aq`/`net` for the duration of the call).
-        unsafe { hls_demux_segment(segment, &auth, clock, aq, net, audio_hint, lanes, &mut fps, acquisition) }
+        unsafe { hls_demux_segment(segment, &auth, clock, aq, net, audio_hint, lanes, &mut fps, acquisition, init_prefix.clone(), None) }
     });
     cursor.fps = fps;
     prefetched
@@ -7530,6 +7633,7 @@ fn hls_demux(
             // `bytes=1448 ... at 42277kbps` while the shaper held the link at 500 kbps. Entered as
             // complete it kept `conservative_kbps` near 16 Mbit/s, so every correct downshift picked a
             // target 30x too dear. See `SegmentSample::abandoned`.
+            let init_prefix = hls_cursor_init(&mut cursor, &segment, aq, &mut net, None)?.unwrap_or_default();
             match unsafe {
                 hls_demux_segment(
                     &segment,
@@ -7541,6 +7645,8 @@ fn hls_demux(
                     &mut lanes,
                     &mut cursor.fps,
                     acquisition,
+                    init_prefix,
+                    None,
                 )
             } {
                 Ok(output) => (segment, output, clock, false),
@@ -8526,6 +8632,29 @@ fn hls_demux(
                 return Err(HlsExit::Failed("HLS candidate timeline overflow"));
             }
         };
+        let candidate_init = match hls_cursor_init(&mut candidate, &candidate_segment, aq, &mut net, exploration_reserve.as_mut()) {
+            Ok(bytes) => bytes.unwrap_or_default(),
+            Err(HlsExit::Aborted) => {
+                control.abandon(&primed.encoder_session);
+                tx.finish("aborted");
+                return Err(HlsExit::Aborted);
+            }
+            Err(error) => {
+                control.abandon(&primed.encoder_session);
+                reject_hls_abr_after_transaction(
+                    controller,
+                    proposal,
+                    abr_reject_for_hls_exit(error),
+                    &mut tx,
+                    now_ms(),
+                );
+                tx.finish("init_map_failed");
+                crate::player::log("abr: candidate init map failed; staying on current rung");
+                continue;
+            }
+        };
+        let mut candidate_lanes: Option<HlsLanes> = None;
+        let candidate_seed = lanes.as_ref().map(|open| (open.loaded.clone(), open.decision.clone()));
         let candidate_output = match unsafe {
             hls_demux_segment(
                 &candidate_segment,
@@ -8534,7 +8663,7 @@ fn hls_demux(
                 aq,
                 &mut net,
                 audio_hint,
-                &mut lanes,
+                &mut candidate_lanes,
                 &mut candidate.fps,
                 // `SegmentAcquisition::Candidate` never carries a prefix `StallGuard`. PMS may
                 // pause a sized response while its JIT encoder catches up, so a prefix-rate
@@ -8545,6 +8674,8 @@ fn hls_demux(
                 // because the robust rollback guarantee is already absent (even if a positive
                 // remnant remains) and no cheaper response exists.
                 SegmentAcquisition::candidate(candidate_deadline),
+                candidate_init,
+                candidate_seed.as_ref().map(|(l, d)| (l, d)),
             )
         } {
             Ok(output) => output,
@@ -8734,6 +8865,27 @@ fn hls_demux(
             };
             let repeatable_deadline = exploration_reserve
                 .expect("an upward setup-bearing observation owns its original reserve clock");
+            let repeatable_init = match hls_cursor_init(&mut candidate, &repeatable_segment, aq, &mut net, exploration_reserve.as_mut()) {
+                Ok(bytes) => bytes.unwrap_or_default(),
+                Err(HlsExit::Aborted) => {
+                    control.abandon(&primed.encoder_session);
+                    tx.finish("aborted");
+                    return Err(HlsExit::Aborted);
+                }
+                Err(error) => {
+                    control.abandon(&primed.encoder_session);
+                    reject_hls_abr_after_transaction(
+                        controller,
+                        proposal,
+                        abr_reject_for_hls_exit(error),
+                        &mut tx,
+                        now_ms(),
+                    );
+                    tx.finish("repeatable_init_map_failed");
+                    crate::player::log("abr: candidate init map failed; staying current");
+                    continue;
+                }
+            };
             let repeatable_output = match unsafe {
                 hls_demux_segment(
                     &repeatable_segment,
@@ -8742,9 +8894,11 @@ fn hls_demux(
                     aq,
                     &mut net,
                     audio_hint,
-                    &mut lanes,
+                    &mut candidate_lanes,
                     &mut candidate.fps,
                     SegmentAcquisition::candidate(repeatable_deadline),
+                    repeatable_init,
+                    candidate_seed.as_ref().map(|(l, d)| (l, d)),
                 )
             } {
                 Ok(output) => output,
@@ -8965,6 +9119,9 @@ fn hls_demux(
         candidate.publishes_duration = true;
         prefetched = None;
         cursor = candidate;
+        if candidate_lanes.is_some() {
+            lanes = candidate_lanes;
+        }
         // Any terminal source-mode verdict was computed against the previous HLS operating point.
         // Invalidate it explicitly: an Up keeps the completed source evidence for re-scoring on the
         // next ordinary segment, while a safety Down retires evidence from the failed service
@@ -9820,6 +9977,8 @@ pub(crate) fn demux(
                     acquisition: None,
                     bounce: Vec::new(),
                     bounce_pos: 0,
+                    init_prefix: Vec::new(),
+                    init_prefix_pos: 0,
                     heal: HealBudget::default(),
                 });
                 let buf = av_malloc(65536) as *mut u8;

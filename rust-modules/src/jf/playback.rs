@@ -415,9 +415,9 @@ pub(crate) fn device_profile(caps: &crate::catalog::capabilities::Capabilities, 
     let target_audio = if target_audio.is_empty() { "aac".to_string() } else { target_audio.join(",") };
     let transcoding = match (ask.forced, ask.hls) {
         (true, _) => Vec::new(),
-        // MPEG-TS segments: the player's HLS cursor demuxes nothing else.
+        // fMP4 segments (HLS PR-3): the player parses `#EXT-X-MAP` init maps and feeds fMP4/TS.
         (false, Some(secs)) => vec![json!({
-            "Container": "ts",
+            "Container": "mp4",
             "Type": "Video",
             "VideoCodec": hls_target_video,
             "AudioCodec": target_audio,
@@ -1783,7 +1783,8 @@ mod tests {
             &caps,
             &ProfileAsk { direct: false, forced: false, ceiling: None, burn: false, hls: Some(2), embed_bitmap: true, live: false },
         );
-        assert_eq!(hls["TranscodingProfiles"][0]["VideoCodec"], "h264,hevc", "TS segments carry no VP9/AV1 lane");
+        assert_eq!(hls["TranscodingProfiles"][0]["Container"], "mp4", "HLS requests fMP4 segments");
+        assert_eq!(hls["TranscodingProfiles"][0]["VideoCodec"], "h264,hevc", "HLS carries no VP9/AV1 lane yet");
 
         let plain = profile(&ask);
         assert!(plain["CodecProfiles"].as_array().unwrap().iter().all(|c| c["Codec"] != "vp9" && c["Codec"] != "av1"));

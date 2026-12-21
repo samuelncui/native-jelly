@@ -218,6 +218,7 @@ impl Segments {
                 origin: crate::catalog::Origin::http("127.0.0.1", i32::from(self.server.port)),
                 path: format!("/hls/{name}"),
             },
+            map: None,
         };
         self.sequence += 1;
         let mut clock = self.timeline.begin(segment.duration).expect("timeline");
@@ -233,6 +234,8 @@ impl Segments {
                 &mut self.lanes,
                 &mut self.fps,
                 SegmentAcquisition::for_cursor(None),
+                Vec::new(),
+                None,
             )
         };
         let output = match output {
