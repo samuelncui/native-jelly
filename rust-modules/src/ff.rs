@@ -10263,7 +10263,6 @@ pub(crate) fn demux(
                 // frames only (`stream_facts::needs_first_frame`): read up to its first one; the
                 // read loop takes those packets first.
                 let mut ahead = std::collections::VecDeque::new();
-                let ast = (ai >= 0).then(|| *streams.add(ai as usize));
                 let first_audio = if selected_audio.is_some_and(|acp| stream_facts::needs_first_frame(acp)) {
                     stream_facts::read_ahead_to_audio(fmt, ai, &mut ahead)
                 } else {

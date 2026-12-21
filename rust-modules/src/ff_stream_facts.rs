@@ -85,10 +85,13 @@ fn frame_layout(adts: bool, frame: &[u8], params: (i64, i64)) -> Option<(i64, i6
 
 /// [`frame_layout`] of one packet of track `acp`, for the read loop's per-packet check
 /// (`ff::format_change_suspected`). `None` when an ADTS-framed packet lacks a readable header.
+/// Tracks carrying an AudioSpecificConfig (`extradata`, >= 2 bytes) hold raw AAC frames (MP4/MKV)
+/// rather than ADTS headers, so their layout comes from `params`.
 pub(super) unsafe fn packet_layout(acp: *const AVCodecParameters, frame: &[u8]) -> Option<(i64, i64)> {
     let name = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_string_lossy();
     let params = (i64::from((*acp).ch_layout.nb_channels.max(0)), i64::from((*acp).sample_rate.max(0)));
-    let adts = devcaps::audio_format_by_id(&name, (*acp).profile).is_some_and(|f| f.adts);
+    let has_asc = !(*acp).extradata.is_null() && (*acp).extradata_size >= 2;
+    let adts = devcaps::audio_format_by_id(&name, (*acp).profile).is_some_and(|f| f.adts) && !has_asc;
     frame_layout(adts, frame, params)
 }
 
