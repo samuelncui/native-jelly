@@ -1796,7 +1796,7 @@ mod tests {
         let t = &p["TranscodingProfiles"][0];
         assert_eq!(p["TranscodingProfiles"].as_array().unwrap().len(), 1);
         assert_eq!(t["Protocol"], "hls");
-        assert_eq!(t["Container"], "ts");
+        assert_eq!(t["Container"], "mp4");
         assert_eq!(t["SegmentLength"], 2);
         assert_eq!(t["MinSegments"], 1);
         assert_eq!(t["Context"], "Streaming");

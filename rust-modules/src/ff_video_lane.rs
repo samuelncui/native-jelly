@@ -21,18 +21,29 @@ pub(super) struct VideoLane {
     av1_cfg: Vec<u8>,
     av1_framing: Av1Framing,
     aubuf: Vec<u8>,
+    publish: bool,
 }
 
 impl VideoLane {
     /// The framing of the video stream `vcp` (named `cname`), or `None` — already logged — for a
     /// stream the pipeline cannot be fed.
     pub(super) unsafe fn check(vcp: *mut AVCodecParameters, cname: &str) -> Option<VideoFraming> {
+        Self::check_with_publish(vcp, cname, true)
+    }
+
+    pub(super) unsafe fn check_candidate(vcp: *mut AVCodecParameters, cname: &str) -> Option<VideoFraming> {
+        Self::check_with_publish(vcp, cname, false)
+    }
+
+    unsafe fn check_with_publish(vcp: *mut AVCodecParameters, cname: &str, publish: bool) -> Option<VideoFraming> {
         let Some(framing) = VideoFraming::of_codec_id((*vcp).codec_id) else {
             crate::player::log(&format!(
                 "ff: no framing for video codec {cname} (codec_id={}); refusing the stream",
                 (*vcp).codec_id
             ));
-            SHARED.demux_failed.store(true, Ordering::Release);
+            if publish {
+                SHARED.demux_failed.store(true, Ordering::Release);
+            }
             return None;
         };
         Some(framing)
@@ -41,6 +52,14 @@ impl VideoLane {
     /// Prepare the framing of `vcp`. `None` — already logged — when the route expects a Dolby
     /// Vision Profile 7 conversion (`expected_p7`) the container's configuration does not allow.
     pub(super) unsafe fn open(framing: VideoFraming, vcp: *mut AVCodecParameters, expected_p7: bool) -> Option<VideoLane> {
+        Self::open_with_publish(framing, vcp, expected_p7, true)
+    }
+
+    pub(super) unsafe fn open_candidate(framing: VideoFraming, vcp: *mut AVCodecParameters, expected_p7: bool) -> Option<VideoLane> {
+        Self::open_with_publish(framing, vcp, expected_p7, false)
+    }
+
+    unsafe fn open_with_publish(framing: VideoFraming, vcp: *mut AVCodecParameters, expected_p7: bool, publish: bool) -> Option<VideoLane> {
         // Hand-roll length-prefix -> Annex-B + prepend VPS/SPS/PPS at every keyframe (the
         // format Starfish decodes). FFmpeg's hevc_mp4toannexb does NOT reliably prepend the
         // parameter sets on this 3.3 build (it leaves the keyframe starting with SEI), so we
@@ -104,7 +123,9 @@ impl VideoLane {
         // A VP9 stream's PQ is in the container only; hand it to the pump, which writes it into
         // the sourceInfo envelope ACB is sent. Always replaced, so a previous stream's colour
         // cannot outlive it.
-        *SHARED.container_hdr.lock().unwrap() = if is_vp9 { Some(container_hdr(vcp)) } else { None };
+        if publish {
+            *SHARED.container_hdr.lock().unwrap() = if is_vp9 { Some(container_hdr(vcp)) } else { None };
+        }
         crate::player::log(&format!(
             "ff: param_sets={} bytes nal_framing={:?} is_hevc={} is_av1={} is_vp9={} av1_cfg={}B",
             param_blob.len(),
@@ -115,20 +136,25 @@ impl VideoLane {
             av1_cfg.len()
         ));
         let aubuf: Vec<u8> = Vec::with_capacity(4 * 1024 * 1024);
-        Some(VideoLane { is_hevc, is_av1, is_vp9, dv_conversion, param_blob, nal_framing, av1_cfg, av1_framing, aubuf })
+        Some(VideoLane { is_hevc, is_av1, is_vp9, dv_conversion, param_blob, nal_framing, av1_cfg, av1_framing, aubuf, publish })
+    }
+
+    pub(super) fn promote_active(&mut self) {
+        self.publish = true;
     }
 
     /// Take the parameter sets `vcp` (the same codec, from another opened context) carries in its
     /// extradata, when it carries any: each HLS segment opens its own context, whose probe reads
-    /// the sets in band, and a rung switch changes them. An empty extradata keeps the current ones.
+    /// the sets in band, and a rung switch changes them. An empty extradata keeps the current
+    /// parameter sets while still updating `nal_framing` (switching fMP4 length-prefix to TS Annex-B).
     pub(super) unsafe fn refresh_params(&mut self, vcp: *mut AVCodecParameters) {
         if self.is_av1 || self.is_vp9 {
             return;
         }
         let (blob, framing) = parse_extradata((*vcp).extradata, (*vcp).extradata_size.max(0) as usize, self.is_hevc);
+        self.nal_framing = framing;
         if !blob.is_empty() {
             self.param_blob = blob;
-            self.nal_framing = framing;
         }
     }
 

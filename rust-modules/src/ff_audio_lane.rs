@@ -55,12 +55,23 @@ pub(super) struct AudioLane {
     carrier: crate::player::es_carrier::Packer,
     carrier_bypass: bool,
     adts_clock: AdtsClock,
+    /// False for isolated ABR candidate lanes: never mutate process-global `SHARED` flags or
+    /// published Info-card formats until promoted on commit.
+    publish: bool,
 }
 
 impl AudioLane {
     /// Decide how the selected audio track (`acp`, `None` when the stream has none) is fed. `Err`
-    /// is a refusal whose flags and log line are already published; the caller closes the input.
+    /// is a refusal; when `publish` is true, its flags and log line are already published.
     pub(super) unsafe fn open(acp: Option<*mut AVCodecParameters>, route: &AudioRoute) -> Result<AudioLane, ()> {
+        Self::open_with_publish(acp, route, true)
+    }
+
+    pub(super) unsafe fn open_candidate(acp: Option<*mut AVCodecParameters>, route: &AudioRoute) -> Result<AudioLane, ()> {
+        Self::open_with_publish(acp, route, false)
+    }
+
+    unsafe fn open_with_publish(acp: Option<*mut AVCodecParameters>, route: &AudioRoute, publish: bool) -> Result<AudioLane, ()> {
         let AudioRoute { acodec, achannels, dts_iec_rate, audio_to_server, convert } = *route;
         if nj_platform::devcaps::audio_codec_id(&acodec) == "opus" {
             let valid = if let Some(cp) = acp {
@@ -78,8 +89,10 @@ impl AudioLane {
                 crate::player::log("ff: Opus stream disagrees with the Load layout; refusing audio feed");
                 // Before `demux_failed`: the pump reads the pair, and an unsupported source
                 // header must never be read as the decoder's refusal.
-                SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                SHARED.demux_failed.store(true, Ordering::Release);
+                if publish {
+                    SHARED.native_audio_header_refused.store(true, Ordering::Release);
+                    SHARED.demux_failed.store(true, Ordering::Release);
+                }
                 return Err(());
             }
         }
@@ -96,8 +109,10 @@ impl AudioLane {
         }
         if acp.is_some() && FEED_AUDIO.load(Ordering::Relaxed) && audio_to_server {
             crate::player::log("ff: audio track to the server (Settings → Audio output); refusing audio feed");
-            SHARED.native_audio_header_refused.store(true, Ordering::Release);
-            SHARED.demux_failed.store(true, Ordering::Release);
+            if publish {
+                SHARED.native_audio_header_refused.store(true, Ordering::Release);
+                SHARED.demux_failed.store(true, Ordering::Release);
+            }
             return Err(());
         }
         let wants_conversion = |_: &_| {
@@ -111,19 +126,23 @@ impl AudioLane {
                 }
                 Err(why) => {
                     crate::player::log(&format!("ff: audio convert refused: {why}"));
-                    SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                    SHARED.demux_failed.store(true, Ordering::Release);
+                    if publish {
+                        SHARED.native_audio_header_refused.store(true, Ordering::Release);
+                        SHARED.demux_failed.store(true, Ordering::Release);
+                    }
                     return Err(());
                 }
             }
         }
         // What goes out (the Info card's *Output format*): the converter's output, or the
         // stream as it is. A DTS core sent alone replaces it at its first frame.
-        if let Some(acp) = acp {
-            match &converter {
-                Some(c) => crate::player::set_audio_format(Some(c.output())),
-                None => {
-                    crate::player::fill_audio_format((*acp).ch_layout.nb_channels.max(0) as u32, (*acp).sample_rate.max(0) as u32);
+        if publish {
+            if let Some(acp) = acp {
+                match &converter {
+                    Some(c) => crate::player::set_audio_format(Some(c.output())),
+                    None => {
+                        crate::player::fill_audio_format((*acp).ch_layout.nb_channels.max(0) as u32, (*acp).sample_rate.max(0) as u32);
+                    }
                 }
             }
         }
@@ -190,6 +209,7 @@ impl AudioLane {
             carrier,
             carrier_bypass,
             adts_clock: AdtsClock::default(),
+            publish,
         })
     }
 
@@ -227,13 +247,15 @@ impl AudioLane {
         let framed: Option<Vec<u8>> = if let Some(conv) = self.converter.as_mut() {
             if let Err(why) = conv.push(pkt, pts_ns_opt(pkt, ast), &mut converted) {
                 crate::player::log(&format!("ff: audio convert: {why}; refusing audio feed"));
-                if nothing_fed {
-                    // Nothing fed yet: the open recovery's to convert on the server.
-                    SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                } else {
-                    SHARED.demux_io_failed.store(true, Ordering::Release);
+                if self.publish {
+                    if nothing_fed {
+                        // Nothing fed yet: the open recovery's to convert on the server.
+                        SHARED.native_audio_header_refused.store(true, Ordering::Release);
+                    } else {
+                        SHARED.demux_io_failed.store(true, Ordering::Release);
+                    }
+                    SHARED.demux_failed.store(true, Ordering::Release);
                 }
-                SHARED.demux_failed.store(true, Ordering::Release);
                 return AudioStep::Refused;
             }
             None
@@ -261,8 +283,10 @@ impl AudioLane {
                 Ok(ts) => mat_aus = ts.into_iter().map(|t| (t, crate::player::es_carrier::SILENT_EAC3)).collect(),
                 Err(()) => {
                     crate::player::log("ff: TrueHD unit not packable as MAT; refusing audio feed");
-                    SHARED.demux_failed.store(true, Ordering::Release);
-                    SHARED.demux_io_failed.store(true, Ordering::Release);
+                    if self.publish {
+                        SHARED.demux_failed.store(true, Ordering::Release);
+                        SHARED.demux_io_failed.store(true, Ordering::Release);
+                    }
                     return AudioStep::Refused;
                 }
             }
@@ -270,8 +294,10 @@ impl AudioLane {
         if self.es_carrier {
             if !self.core_noted && crate::player::es_carrier::core_only() {
                 self.core_noted = true;
-                if let Some(f) = dts_core_packet(raw).as_deref().and_then(dts_core_format) {
-                    crate::player::set_audio_format(Some(f));
+                if self.publish {
+                    if let Some(f) = dts_core_packet(raw).as_deref().and_then(dts_core_format) {
+                        crate::player::set_audio_format(Some(f));
+                    }
                 }
             }
             let core_len = dts_core_packet(raw).map_or(0, |c| c.len());
@@ -279,8 +305,10 @@ impl AudioLane {
                 Ok(first) => carrier_au = first.map(|t| (t, crate::player::es_carrier::SILENT_EAC3)),
                 Err(()) => {
                     crate::player::log("ff: DTS-HD frame fits no type IV burst; refusing audio feed");
-                    SHARED.demux_failed.store(true, Ordering::Release);
-                    SHARED.demux_io_failed.store(true, Ordering::Release);
+                    if self.publish {
+                        SHARED.demux_failed.store(true, Ordering::Release);
+                        SHARED.demux_io_failed.store(true, Ordering::Release);
+                    }
                     return AudioStep::Refused;
                 }
             }
@@ -289,8 +317,10 @@ impl AudioLane {
             if self.converter.is_none() && framed.is_none() && self.dts_audio && !self.es_carrier {
                 let Some(core) = dts_core_packet(raw) else {
                     crate::player::log("ff: DTS packet has no complete supported core; refusing audio feed");
-                    SHARED.demux_failed.store(true, Ordering::Release);
-                    SHARED.demux_io_failed.store(true, Ordering::Release);
+                    if self.publish {
+                        SHARED.demux_failed.store(true, Ordering::Release);
+                        SHARED.demux_io_failed.store(true, Ordering::Release);
+                    }
                     return AudioStep::Refused;
                 };
                 // The planner admitted this track by its CORE's width
@@ -301,19 +331,23 @@ impl AudioLane {
                     crate::player::log(&format!(
                         "ff: DTS core declares {:?} channels, wider than the decoder's 5.1; refusing audio feed",
                         dts_core_channels(&core)));
-                    if nothing_fed {
-                        // Nothing fed yet: the open recovery's to convert on the server.
-                        SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                    } else {
-                        SHARED.demux_io_failed.store(true, Ordering::Release);
+                    if self.publish {
+                        if nothing_fed {
+                            // Nothing fed yet: the open recovery's to convert on the server.
+                            SHARED.native_audio_header_refused.store(true, Ordering::Release);
+                        } else {
+                            SHARED.demux_io_failed.store(true, Ordering::Release);
+                        }
+                        SHARED.demux_failed.store(true, Ordering::Release);
                     }
-                    SHARED.demux_failed.store(true, Ordering::Release);
                     return AudioStep::Refused;
                 }
                 if !self.core_noted {
                     self.core_noted = true;
-                    if let Some(f) = dts_core_format(&core) {
-                        crate::player::set_audio_format(Some(f));
+                    if self.publish {
+                        if let Some(f) = dts_core_format(&core) {
+                            crate::player::set_audio_format(Some(f));
+                        }
                     }
                 }
                 Some(core)
@@ -324,14 +358,16 @@ impl AudioLane {
             Some(core) if self.dts_iec => {
                 let Some(burst) = dts_iec61937(core, self.dts_iec_rate, &mut self.dts_burst_buf) else {
                     crate::player::log("ff: DTS core does not fit an IEC 61937 burst; refusing audio feed");
-                    if nothing_fed {
-                        // An unsupported source, not decoder evidence: the open
-                        // recovery converts on the server, as for the converter.
-                        SHARED.native_audio_header_refused.store(true, Ordering::Release);
-                    } else {
-                        SHARED.demux_io_failed.store(true, Ordering::Release);
+                    if self.publish {
+                        if nothing_fed {
+                            // An unsupported source, not decoder evidence: the open
+                            // recovery converts on the server, as for the converter.
+                            SHARED.native_audio_header_refused.store(true, Ordering::Release);
+                        } else {
+                            SHARED.demux_io_failed.store(true, Ordering::Release);
+                        }
+                        SHARED.demux_failed.store(true, Ordering::Release);
                     }
-                    SHARED.demux_failed.store(true, Ordering::Release);
                     return AudioStep::Refused;
                 };
                 Some(burst)
@@ -371,6 +407,10 @@ impl AudioLane {
             }
         }
         AudioStep::Fed
+    }
+
+    pub(super) fn promote_active(&mut self) {
+        self.publish = true;
     }
 
     /// A seek or lane reset: drop every frame in flight, so nothing from before it is fed after.

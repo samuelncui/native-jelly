@@ -4905,11 +4905,13 @@ fn hls_fetch_bytes(
     net: &mut HlsNet,
     mut reserve: Option<&mut ReserveDeadlineState>,
     max_bytes: usize,
-    label: &'static str,
+    cred_err: &'static str,
+    size_err: &'static str,
+    trunc_err: &'static str,
 ) -> Result<(Vec<u8>, u128, crate::hls::Resource), HlsExit> {
     let request_path = auth
         .request_path(resource)
-        .map_err(|_| HlsExit::Failed("playlist credential rejected"))?;
+        .map_err(|_| HlsExit::Failed(cred_err))?;
     let started = std::time::Instant::now();
     let mut watchdog = TransportWatchdog::for_origin(&resource.origin);
     let (mut src, size, landed) = loop {
@@ -4949,7 +4951,7 @@ fn hls_fetch_bytes(
         }
     };
     if size > max_bytes as i64 {
-        return Err(HlsExit::Failed(label));
+        return Err(HlsExit::Failed(size_err));
     }
     let mut body = Vec::with_capacity(if size > 0 { size as usize } else { 4096 });
     let mut chunk = [0u8; 16 * 1024];
@@ -4984,12 +4986,12 @@ fn hls_fetch_bytes(
         }
         watchdog.reset();
         if body.len().saturating_add(n) > max_bytes {
-            return Err(HlsExit::Failed(label));
+            return Err(HlsExit::Failed(size_err));
         }
         body.extend_from_slice(&chunk[..n]);
     }
     if !hls_body_complete(size, body.len() as i64) {
-        return Err(HlsExit::Failed("playlist body ended before Content-Length"));
+        return Err(HlsExit::Failed(trunc_err));
     }
     hls_recycle_src(src, net);
     Ok((body, started.elapsed().as_millis(), landed))
@@ -5010,7 +5012,9 @@ fn hls_fetch_text(
         net,
         reserve,
         MAX_PLAYLIST_BYTES,
+        "playlist credential rejected",
         "playlist exceeds size cap",
+        "playlist body ended before Content-Length",
     )?;
     String::from_utf8(body)
         .map(|text| (text, elapsed, landed))
@@ -5041,7 +5045,9 @@ fn hls_cursor_init(
         net,
         reserve,
         MAX_INIT_MAP_BYTES,
+        "init map credential rejected",
         "init map exceeds size cap",
+        "init map body ended before Content-Length",
     )?;
     cursor.init_cache = Some((map.clone(), bytes.clone()));
     Ok(Some(bytes))
@@ -5369,14 +5375,15 @@ struct HlsLanes {
 }
 
 impl HlsLanes {
-    /// Open fresh lanes for an already-issued Load decision (used for the first segment and for
-    /// isolated ABR candidate demuxes).
+    /// Open fresh lanes for an already-issued Load decision (`publish = false` for isolated ABR
+    /// candidates so refusals and format updates never touch `SHARED`).
     unsafe fn open_with_decision(
         loaded: crate::player::load_facts::LoadFacts,
         decision: crate::player::load_facts::LaneDecision,
         framing: VideoFraming,
         vcp: *mut AVCodecParameters,
         acp: Option<*mut AVCodecParameters>,
+        publish: bool,
     ) -> Result<HlsLanes, HlsExit> {
         let route = audio_lane::AudioRoute {
             acodec: &decision.acodec,
@@ -5385,13 +5392,31 @@ impl HlsLanes {
             audio_to_server: decision.audio_to_server,
             convert: &decision.convert,
         };
-        let Ok(audio) = audio_lane::AudioLane::open(acp, &route) else {
+        let audio_res = if publish {
+            audio_lane::AudioLane::open(acp, &route)
+        } else {
+            audio_lane::AudioLane::open_candidate(acp, &route)
+        };
+        let Ok(audio) = audio_res else {
             return Err(HlsExit::Failed("HLS audio track refused"));
         };
-        let Some(video) = video_lane::VideoLane::open(framing, vcp, decision.expected_p7) else {
+        let video_opt = if publish {
+            video_lane::VideoLane::open(framing, vcp, decision.expected_p7)
+        } else {
+            video_lane::VideoLane::open_candidate(framing, vcp, decision.expected_p7)
+        };
+        let Some(video) = video_opt else {
             return Err(HlsExit::Failed("HLS video stream refused"));
         };
         Ok(HlsLanes { loaded, decision, audio, video, audio_fed: false })
+    }
+
+    /// Promote a committed candidate lane to active playback, preserving whether audio was
+    /// already fed so a later mid-stream refusal is never misclassified as an open refusal.
+    fn promote_active(&mut self, prev_audio_fed: bool) {
+        self.audio.promote_active();
+        self.video.promote_active();
+        self.audio_fed |= prev_audio_fed;
     }
 
     /// Publish the first segment's facts, wait for the Load the main thread declares from them,
@@ -5408,7 +5433,7 @@ impl HlsLanes {
             crate::player::log("hls: the Load was not issued for this stream; ending the demux");
             return Err(HlsExit::Aborted);
         };
-        Self::open_with_decision(loaded, decision, framing, vcp, acp)
+        Self::open_with_decision(loaded, decision, framing, vcp, acp, true)
     }
 }
 
@@ -5606,7 +5631,12 @@ unsafe fn hls_demux_segment(
     let vst = *streams.add(vi as usize);
     let vcp = stream_codecpar(vst);
     let vname = std::ffi::CStr::from_ptr(avcodec_get_name((*vcp).codec_id)).to_string_lossy().into_owned();
-    let Some(framing) = video_lane::VideoLane::check(vcp, &vname) else {
+    let framing_opt = if candidate_seed.is_some() {
+        video_lane::VideoLane::check_candidate(vcp, &vname)
+    } else {
+        video_lane::VideoLane::check(vcp, &vname)
+    };
+    let Some(framing) = framing_opt else {
         return Err(HlsExit::Failed("HLS segment video has no framing"));
     };
     let ast = (ai >= 0).then(|| *streams.add(ai as usize));
@@ -5755,6 +5785,7 @@ unsafe fn hls_demux_segment(
                     framing,
                     vcp,
                     ast.map(|ast| stream_codecpar(ast)),
+                    false,
                 )?);
                 false
             }
@@ -7422,7 +7453,14 @@ unsafe fn hls_prefetch_same_encoder(
         Err(error) if hls_prefetch_is_fatal(&error) => return Err(error),
         Err(_) => return Ok(None),
     };
-    let init_prefix = hls_cursor_init(cursor, &n1, aq, net, None)?.unwrap_or_default();
+    let init_prefix = match hls_cursor_init(cursor, &n1, aq, net, None) {
+        Ok(bytes) => bytes.unwrap_or_default(),
+        Err(error) if hls_prefetch_is_fatal(&error) => return Err(error),
+        Err(_) => {
+            cursor.pending.push_front(n1);
+            return Ok(None);
+        }
+    };
     let auth = cursor.auth.clone();
     let mut fps = cursor.fps;
     let prefetched = hls_prefetch_same_encoder_with(cursor, n1, timeline, n_clock, controller, |segment, clock, acquisition| {
@@ -8758,10 +8796,9 @@ fn hls_demux(
         // owners on one decoder timeline, forced cursor-by-count repair, and produced the observed
         // raster/A-V excursion. A candidate now has exactly two outcomes: commit then feed every
         // staged object, or discard all of them: no candidate AU reaches the queues and the old
-        // cursor and timeline do not advance. The discarded segments were still demuxed through the
-        // playback's one `HlsLanes`, so its lanes have seen them; the TS audio HLS carries (AAC,
-        // AC-3, E-AC-3, MP3) keeps no state across packets there, and the video lane refreshes its
-        // parameter sets from each segment.
+        // cursor and timeline do not advance. Candidates demux through isolated lanes that never
+        // mutate the active playback's converter, MAT, carrier or `SHARED` flags, and are swapped
+        // in only on commit.
         let first_raster_ready = hls_raster_within(
             candidate_outputs[0].0.video_width,
             candidate_outputs[0].0.video_height,
@@ -9119,8 +9156,9 @@ fn hls_demux(
         candidate.publishes_duration = true;
         prefetched = None;
         cursor = candidate;
-        if candidate_lanes.is_some() {
-            lanes = candidate_lanes;
+        if let Some(mut promoted) = candidate_lanes {
+            promoted.promote_active(lanes.as_ref().is_some_and(|open| open.audio_fed));
+            lanes = Some(promoted);
         }
         // Any terminal source-mode verdict was computed against the previous HLS operating point.
         // Invalidate it explicitly: an Up keeps the completed source evidence for re-scoring on the
