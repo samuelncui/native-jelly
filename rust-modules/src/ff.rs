@@ -8797,8 +8797,8 @@ fn hls_demux(
         // raster/A-V excursion. A candidate now has exactly two outcomes: commit then feed every
         // staged object, or discard all of them: no candidate AU reaches the queues and the old
         // cursor and timeline do not advance. Candidates demux through isolated lanes that never
-        // mutate the active playback's converter, MAT, carrier or `SHARED` flags, and are swapped
-        // in only on commit.
+        // mutate the active playback's converter or `SHARED` flags, and are swapped in only on
+        // commit. (The process-global `es_carrier` queue is not used by HLS codecs today.)
         let first_raster_ready = hls_raster_within(
             candidate_outputs[0].0.video_width,
             candidate_outputs[0].0.video_height,

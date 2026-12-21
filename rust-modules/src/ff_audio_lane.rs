@@ -36,7 +36,8 @@ pub(super) enum AudioStep {
     Skipped,
     /// The caller's hand-off asked to stop.
     Stopped,
-    /// The track cannot be fed past this packet; the flags and the log line are already published.
+    /// The track cannot be fed past this packet; when `publish` is true, the flags and the log
+    /// line are already published.
     Refused,
 }
 
@@ -292,12 +293,10 @@ impl AudioLane {
             }
         }
         if self.es_carrier {
-            if !self.core_noted && crate::player::es_carrier::core_only() {
+            if !self.core_noted && self.publish && crate::player::es_carrier::core_only() {
                 self.core_noted = true;
-                if self.publish {
-                    if let Some(f) = dts_core_packet(raw).as_deref().and_then(dts_core_format) {
-                        crate::player::set_audio_format(Some(f));
-                    }
+                if let Some(f) = dts_core_packet(raw).as_deref().and_then(dts_core_format) {
+                    crate::player::set_audio_format(Some(f));
                 }
             }
             let core_len = dts_core_packet(raw).map_or(0, |c| c.len());
@@ -342,12 +341,10 @@ impl AudioLane {
                     }
                     return AudioStep::Refused;
                 }
-                if !self.core_noted {
+                if !self.core_noted && self.publish {
                     self.core_noted = true;
-                    if self.publish {
-                        if let Some(f) = dts_core_format(&core) {
-                            crate::player::set_audio_format(Some(f));
-                        }
+                    if let Some(f) = dts_core_format(&core) {
+                        crate::player::set_audio_format(Some(f));
                     }
                 }
                 Some(core)

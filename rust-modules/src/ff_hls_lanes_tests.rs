@@ -708,6 +708,7 @@ fn fmp4_segments_with_init_map_feed_through_lanes() {
         assert!(status.success(), "ffmpeg fmp4 {codec} failed");
 
         let init_bytes = std::fs::read(scratch.0.join(init_name)).expect("init.mp4");
+        assert!(!init_bytes.is_empty(), "{codec}: init.mp4 must be non-empty");
         let text = std::fs::read_to_string(&playlist).expect("media.m3u8");
         let base = crate::hls::Resource {
             origin: crate::catalog::Origin::http("127.0.0.1", 80),
