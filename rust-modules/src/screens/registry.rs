@@ -2470,7 +2470,7 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0x36ae7fbdafba5dfd.
 // The Library's pending grid action can be a tag choice.
 // Previous pin: 0x971a096bb91234c8.
-const SCREEN_SHAPES_PIN: u64 = 0x971a096bb91234c8;
+const SCREEN_SHAPES_PIN: u64 = 0xc8408b6375e15585;
 
 #[cfg(test)]
 mod arg_tests {
