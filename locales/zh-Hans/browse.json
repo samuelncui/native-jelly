@@ -451,5 +451,8 @@
   "browse.clock.notice_year": "电视时钟似乎有误（{year}年）。已通过记住的密钥连接。",
   "browse.clock.notice": "电视时钟似乎有误。已通过记住的密钥连接。",
   "browse.clock.no_key": "这台电视的时钟似乎有误。请将电视连接一次互联网，然后重试。",
-  "browse.clock.key_changed": "你的服务器密钥已更改。请将电视连接一次互联网，以便应用重新验证。"
+  "browse.clock.key_changed": "你的服务器密钥已更改。请将电视连接一次互联网，以便应用重新验证。",
+  "browse.library.all_tags": "全部标签",
+  "browse.library.genre_tag": "{genre} · {tag}",
+  "browse.library.tag": "标签"
 }
