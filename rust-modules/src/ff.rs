@@ -9018,10 +9018,12 @@ fn hls_format_change_exit(
     let Some((control, ticket)) = abr else {
         return Err(HlsExit::Failed("HLS stream format changed on a route without adaptive control"));
     };
+    let mut ticket = ticket.clone();
     let mut retained = false;
     loop {
+        crate::route::refresh_worker_ticket_after_seek(&mut ticket);
         let position_ns = SHARED.playpos_ns.load(Ordering::Relaxed).max(0);
-        let result = crate::aq::aq_if_not_aborted(aq, || control.request_format_reload(ticket, position_ns))
+        let result = crate::aq::aq_if_not_aborted(aq, || control.request_format_reload(&ticket, position_ns))
             .ok_or(HlsExit::Aborted)?;
         if !matches!(result, crate::route::AutomaticIntentResult::Busy) {
             crate::player::log(&format!(

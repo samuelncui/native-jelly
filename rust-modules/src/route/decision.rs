@@ -3336,13 +3336,20 @@ impl AutoOriginalWatch {
     /// pre-seek measurement. Return a fresh ticket only for that exact case; an engine/route move
     /// belongs to another worker and may not be adopted.
     pub(crate) fn refresh_ticket_after_seek(&mut self) -> bool {
-        let current = worker_ticket();
-        if current.engine_epoch != self.ticket.engine_epoch || current.route != self.ticket.route {
-            return false;
-        }
-        self.ticket = current;
-        true
+        refresh_worker_ticket_after_seek(&mut self.ticket)
     }
+}
+
+/// An in-place seek or contract commit moves the media epoch of the worker that serviced it, not
+/// its engine or route: `ticket` follows it, and `false` (leaving the ticket unchanged) when the
+/// engine or route has moved to another worker.
+pub(crate) fn refresh_worker_ticket_after_seek(ticket: &mut WorkerTicket) -> bool {
+    let current = worker_ticket();
+    if current.engine_epoch != ticket.engine_epoch || current.route != ticket.route {
+        return false;
+    }
+    *ticket = current;
+    true
 }
 
 pub(crate) fn auto_original_watch(ps: &PlaybackSession) -> Option<AutoOriginalWatch> {
