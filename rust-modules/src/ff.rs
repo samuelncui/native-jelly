@@ -822,20 +822,6 @@ fn opus_stream_matches_load(codec: &str, channels: i32, header: &[u8], declared:
         && header[16..expected.len()] == expected[16..]
 }
 
-/// Whether `s` belongs to `programme`.
-unsafe fn in_programme(fmt: *mut AVFormatContext, programme: *mut c_void, s: c_int) -> bool {
-    let mut p = std::ptr::null_mut();
-    loop {
-        p = av_find_program_from_stream(fmt, p, s);
-        if p.is_null() {
-            return false;
-        }
-        if p == programme {
-            return true;
-        }
-    }
-}
-
 /// First audio stream with a known codec, preferring one in the video's programme. Used when
 /// `av_find_best_stream` skips every audio stream because the bundled FFmpeg has no decoder to
 /// populate channel layout and sample rate (MPEG-TS AAC, FFmpeg `avformat.c:528`).
