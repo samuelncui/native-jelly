@@ -378,8 +378,7 @@ pub(crate) fn device_profile(caps: &crate::catalog::capabilities::Capabilities, 
     let dp_audio = if ask.forced { caps.pipeline_audio_codecs() } else { caps.audio_codecs() };
     let target_codecs = caps.transcode_video_codecs();
     let target_video = target_codecs.join(",");
-    // HLS segments are MPEG-TS, which the player demuxes only as H.264 (`ff::hls_demux_segment`)
-    // and the ask re-encodes anyway: the VP9/AV1 copy lanes have no place there.
+    // HLS segments carry H.264/HEVC only (no VP9/AV1 lane yet).
     let hls_target_video =
         target_codecs.iter().copied().filter(|c| !matches!(*c, "vp9" | "av1")).collect::<Vec<_>>().join(",");
     let target_audio = caps.conversion_audio_codecs();

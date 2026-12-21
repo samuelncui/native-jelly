@@ -1,9 +1,9 @@
 //! Strict parser and refresh state for the fixed PMS and Jellyfin HLS shapes.
 //!
 //! This deliberately is not a general HLS implementation. It plays a master's first variant (the
-//! rendition the request named) from growing MPEG-TS media playlists, and rejects every feature
-//! that would change how bytes must be assembled before they reach the demuxer (encryption, byte
-//! ranges, fMP4 maps and discontinuities). URI resolution is also part of the parser: every child
+//! rendition the request named) from growing MPEG-TS or fMP4 (`#EXT-X-MAP`) media playlists, and
+//! rejects every other feature that would change how bytes must be assembled before they reach the
+//! demuxer (encryption, byte ranges and discontinuities). URI resolution is also part of the parser: every child
 //! stays on the source server's origin, so a playlist cannot turn the media worker into an
 //! arbitrary URL fetcher.
 use crate::abr::MediaTimeMs;

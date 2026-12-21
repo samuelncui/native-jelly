@@ -667,3 +667,93 @@ fn a_segment_without_audio_packets_keeps_the_loads_audio_facts() {
         assert!(tail.aus.iter().any(|au| au.es == 1), "{codec}: its video is fed");
     }
 }
+
+/// **fMP4 HLS segments (`#EXT-X-MAP`) demux cleanly with their init map fed as a prefix** and
+/// transfer metrics count only the media segment body (not the cached init bytes).
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn fmp4_segments_with_init_map_feed_through_lanes() {
+    if !tools("hls-fmp4") {
+        return;
+    }
+    let _serial = nj_base::testlock::serial();
+    for (codec, channels) in [("aac", 2), ("ac3", 6), ("eac3", 6)] {
+        arm_demuxer();
+        let scratch = Scratch::new(&format!("hls-fmp4-{codec}"));
+        let playlist = scratch.0.join("media.m3u8");
+        let init_name = "init.mp4";
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24:duration=4",
+            "-f", "lavfi", "-i",
+        ]);
+        cmd.arg(if channels == 6 {
+            "sine=frequency=440:sample_rate=48000:duration=4,pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0"
+        } else {
+            "sine=frequency=440:sample_rate=48000:duration=4,pan=stereo|c0=c0|c1=c0"
+        });
+        cmd.args(["-c:v", "libx264", "-g", "48", "-keyint_min", "48", "-sc_threshold", "0", "-pix_fmt", "yuv420p"]);
+        cmd.args(audio_args(codec));
+        cmd.args([
+            "-hls_time", "2",
+            "-hls_playlist_type", "vod",
+            "-hls_segment_type", "fmp4",
+            "-hls_fmp4_init_filename", init_name,
+            "-hls_segment_filename",
+        ]);
+        cmd.arg(scratch.0.join("seg%d.m4s"));
+        cmd.arg(&playlist);
+        let status = cmd.status().expect("ffmpeg fmp4");
+        assert!(status.success(), "ffmpeg fmp4 {codec} failed");
+
+        let init_bytes = std::fs::read(scratch.0.join(init_name)).expect("init.mp4");
+        let text = std::fs::read_to_string(&playlist).expect("media.m3u8");
+        let base = crate::hls::Resource {
+            origin: crate::catalog::Origin::http("127.0.0.1", 80),
+            path: "/hls/media.m3u8".into(),
+        };
+        let parsed = crate::hls::parse_media(&base, &text).expect("parse fMP4 media playlist");
+        assert!(parsed.segments.len() >= 2, "{codec}: expected >=2 fMP4 segments");
+        assert!(parsed.segments.iter().all(|s| s.map.is_some()), "{codec}: every segment carries init map");
+
+        decide(codec, channels);
+        let mut segments = Segments::over(&scratch.0);
+        for (i, seg) in parsed.segments.iter().take(2).enumerate() {
+            let name = seg.resource.path.rsplit('/').next().unwrap();
+            let seg_len = std::fs::metadata(scratch.0.join(name)).expect("seg meta").len();
+            let segment = crate::hls::Segment {
+                sequence: i as u64,
+                duration: seg.duration,
+                resource: crate::hls::Resource {
+                    origin: crate::catalog::Origin::http("127.0.0.1", i32::from(segments.server.port)),
+                    path: format!("/hls/{name}"),
+                },
+                map: seg.map.clone(),
+            };
+            let mut clock = segments.timeline.begin(segment.duration).expect("timeline");
+            let mut net = HlsNet { hs: &mut *segments.hs, curl: None };
+            let output = unsafe {
+                hls_demux_segment(
+                    &segment,
+                    &segments.auth,
+                    &mut clock,
+                    &mut *segments.aq,
+                    &mut net,
+                    codec,
+                    &mut segments.lanes,
+                    &mut segments.fps,
+                    SegmentAcquisition::for_cursor(None),
+                    init_bytes.clone(),
+                    None,
+                )
+            }
+            .unwrap_or_else(|e| panic!("{codec} {name} failed: {e:?}"));
+            segments.timeline.commit(clock);
+            assert!(!output.format_changed, "{codec} {name}");
+            assert_eq!(output.transfer.bytes, seg_len, "{codec} {name}: transfer.bytes counts body only, not init map");
+            assert!(output.aus.iter().any(|au| au.es == 1), "{codec} {name}: video AUs");
+            assert!(output.aus.iter().any(|au| au.es == 2), "{codec} {name}: audio AUs");
+        }
+    }
+}
