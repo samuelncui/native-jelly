@@ -135,17 +135,26 @@ mod tests {
     impl Rig {
         /// A playing stream at the claim offset on the host sink.
         fn playing() -> Rig {
+            Self::playing_timed().0
+        }
+        /// Like [`Self::playing`], also returning the instant immediately before the sink clock
+        /// began ticking (after `testlock::serial()` and resets).
+        fn playing_timed() -> (Rig, std::time::Instant) {
             let serial = nj_base::testlock::serial();
             crate::player::ffi_host::force_clocksink_for_test(true);
             TX.reset();
             SHARED.reset_hls_clock_for_test();
             SHARED.seeking.store(false, std::sync::atomic::Ordering::Relaxed);
             clear();
+            let started = std::time::Instant::now();
             crate::player::ffi_host::clock_run_for_test(CLAIM_OFFSET_NS);
-            Rig {
-                _serial: serial,
-                pa: super::super::adapter::PlayerAdapter::new(unsafe { nj_base::task::MainThread::assume() }),
-            }
+            (
+                Rig {
+                    _serial: serial,
+                    pa: super::super::adapter::PlayerAdapter::new(unsafe { nj_base::task::MainThread::assume() }),
+                },
+                started,
+            )
         }
         fn paused() -> Rig {
             let mut rig = Rig::playing();
@@ -172,14 +181,22 @@ mod tests {
 
     #[test]
     fn presentation_holds_at_the_claim_offset_for_the_whole_flight() {
-        let mut rig = Rig::playing();
+        let (mut rig, started) = Rig::playing_timed();
         engage(&mut rig.pa, 7);
+        let setup_ms = started.elapsed().as_millis() as i64;
         let (held_at, running) = rig.position();
         rig.wait();
         let (later, still_running) = rig.position();
         assert!(!running && !still_running, "the sink clock must be stopped during the flight");
         assert_eq!(held_at, later, "the position advanced during the flight");
-        assert_eq!(held_at, CLAIM_OFFSET_NS, "and it stopped AT the claim offset");
+        // The host clock advances once `clock_run_for_test` returns, so a slow scheduler between
+        // setup and `engage` can advance `held_at` by a millisecond or more before `Clock::hold`.
+        // Adding 1 ms covers millisecond floor rounding between `started` and `now_ms()`.
+        let max_at_engage = CLAIM_OFFSET_NS + (setup_ms + 1) * 1_000_000;
+        assert!(
+            held_at >= CLAIM_OFFSET_NS && held_at <= max_at_engage,
+            "stopped at {held_at} ns, outside the engage window [{CLAIM_OFFSET_NS}, {max_at_engage}]"
+        );
         assert!(TX.paused.load(Acquire), "the feed gate is the viewer's Pause gate");
     }
 
