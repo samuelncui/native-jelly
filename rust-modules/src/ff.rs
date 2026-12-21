@@ -421,6 +421,9 @@ nj_base::dynlib! {
         decoder_ret: *mut *mut AVCodec,
         flags: c_int,
     ) -> c_int;
+    // The `AVProgram` (opaque here) holding stream `s` after `last`, or null: which streams an
+    // MPEG-TS programme owns.
+    fn av_find_program_from_stream(ic: *mut AVFormatContext, last: *mut c_void, s: c_int) -> *mut c_void;
     fn av_read_frame(s: *mut AVFormatContext, pkt: *mut AVPacket) -> c_int;
     fn av_seek_frame(s: *mut AVFormatContext, stream_index: c_int, ts: i64, flags: c_int) -> c_int;
     fn avformat_close_input(s: *mut *mut AVFormatContext);
@@ -817,6 +820,64 @@ fn opus_stream_matches_load(codec: &str, channels: i32, header: &[u8], declared:
         && header.len() >= expected.len()
         && header[..12] == expected[..12]
         && header[16..expected.len()] == expected[16..]
+}
+
+/// Whether `s` belongs to `programme`.
+unsafe fn in_programme(fmt: *mut AVFormatContext, programme: *mut c_void, s: c_int) -> bool {
+    let mut p = std::ptr::null_mut();
+    loop {
+        p = av_find_program_from_stream(fmt, p, s);
+        if p.is_null() {
+            return false;
+        }
+        if p == programme {
+            return true;
+        }
+    }
+}
+
+/// First audio stream with a known codec, preferring one in the video's programme. Used when
+/// `av_find_best_stream` skips every audio stream because the bundled FFmpeg has no decoder to
+/// populate channel layout and sample rate (MPEG-TS AAC, FFmpeg `avformat.c:528`).
+fn fallback_audio_index(candidates: &[(c_int, &str, bool)]) -> Option<c_int> {
+    candidates
+        .iter()
+        .find(|(_, codec, in_prog)| *in_prog && !codec.is_empty() && *codec != "none")
+        .or_else(|| candidates.iter().find(|(_, codec, _)| !codec.is_empty() && *codec != "none"))
+        .map(|(index, _, _)| *index)
+}
+
+/// Pick the best audio stream for playback: `av_find_best_stream` first, else the first audio
+/// stream with a known codec (preferring the video's programme).
+unsafe fn best_audio_stream(fmt: *mut AVFormatContext, related_video: c_int) -> c_int {
+    let best = av_find_best_stream(
+        fmt,
+        AVMEDIA_TYPE_AUDIO,
+        -1,
+        related_video,
+        std::ptr::null_mut(),
+        0,
+    );
+    if best >= 0 {
+        return best;
+    }
+    let prog = (related_video >= 0)
+        .then(|| av_find_program_from_stream(fmt, std::ptr::null_mut(), related_video))
+        .filter(|p| !p.is_null());
+    let streams = (*fmt).streams;
+    let mut candidates = Vec::new();
+    for i in 0..(*fmt).nb_streams as c_int {
+        let cp = stream_codecpar(*streams.add(i as usize));
+        if (*cp).codec_type != AVMEDIA_TYPE_AUDIO {
+            continue;
+        }
+        let codec = std::ffi::CStr::from_ptr(avcodec_get_name((*cp).codec_id)).to_string_lossy();
+        let in_prog = prog.is_some_and(|p| in_programme(fmt, p, i));
+        candidates.push((i, codec.into_owned(), in_prog));
+    }
+    let borrowed: Vec<(c_int, &str, bool)> =
+        candidates.iter().map(|(i, c, p)| (*i, c.as_str(), *p)).collect();
+    fallback_audio_index(&borrowed).unwrap_or(-1)
 }
 
 /// The ffmpeg stream index of the first audio stream whose codec matches `want` (the Load
@@ -5458,14 +5519,7 @@ unsafe fn hls_demux_segment(
         0,
     );
     let ai = audio_stream_matching(input.fmt, audio_hint).unwrap_or_else(|| {
-        av_find_best_stream(
-            input.fmt,
-            AVMEDIA_TYPE_AUDIO,
-            -1,
-            -1,
-            std::ptr::null_mut(),
-            0,
-        )
+        best_audio_stream(input.fmt, vi)
     });
     if vi < 0 {
         return Err(HlsExit::Failed("HLS segment has no video stream"));
@@ -9833,29 +9887,12 @@ pub(crate) fn demux(
                 // audio_idx, set by the track menu), else the pipeline's best/default audio.
                 let want_aidx = SHARED.desired_audio_idx.load(Ordering::Relaxed);
                 let ai = if want_aidx >= 0 {
-                    nth_audio_stream(fmt, want_aidx).unwrap_or_else(|| {
-                        av_find_best_stream(
-                            fmt,
-                            AVMEDIA_TYPE_AUDIO,
-                            -1,
-                            -1,
-                            std::ptr::null_mut(),
-                            0,
-                        )
-                    })
+                    nth_audio_stream(fmt, want_aidx).unwrap_or_else(|| best_audio_stream(fmt, vi))
                 } else {
                     // default: the track the route carries (Media[0].audioCodec), NOT
                     // av_find_best_stream, which may pick another of the file's tracks.
-                    audio_stream_matching(fmt, &audio_hint).unwrap_or_else(|| {
-                        av_find_best_stream(
-                            fmt,
-                            AVMEDIA_TYPE_AUDIO,
-                            -1,
-                            -1,
-                            std::ptr::null_mut(),
-                            0,
-                        )
-                    })
+                    audio_stream_matching(fmt, &audio_hint)
+                        .unwrap_or_else(|| best_audio_stream(fmt, vi))
                 };
                 if vi < 0 {
                     // "No video stream" alone reads as a demuxer fault. When audio IS present the
@@ -10603,6 +10640,18 @@ mod audio_codec_name_tests {
         assert!(audio_name_matches("ac3", "ac3"));
         assert!(!audio_name_matches("truehd", "dca"));
         assert!(!audio_name_matches("ac3", "eac3"));
+    }
+
+    /// When `av_find_best_stream` skips every audio stream (MPEG-TS AAC without a decoder leaves
+    /// channel layout and sample rate unset), fallback takes the first audio stream with a known
+    /// codec, preferring the video's programme over an earlier stream from another programme.
+    #[test]
+    fn fallback_audio_prefers_video_programme_and_skips_unknown_codecs() {
+        assert_eq!(fallback_audio_index(&[]), None);
+        assert_eq!(fallback_audio_index(&[(1, "", true), (2, "none", false)]), None);
+        assert_eq!(fallback_audio_index(&[(1, "ac3", false), (2, "aac", true)]), Some(2));
+        assert_eq!(fallback_audio_index(&[(1, "none", true), (2, "aac", false)]), Some(2));
+        assert_eq!(fallback_audio_index(&[(1, "aac", false), (2, "ac3", false)]), Some(1));
     }
 }
 #[cfg(test)]
