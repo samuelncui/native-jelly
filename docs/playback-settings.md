@@ -118,8 +118,10 @@ its table (`/etc/umediaserver/device_codec_capability_config.json`, dated 2018-0
 DRA, RA6 and Vorbis) lists `dts`, while its `lgaudiodec` registers no DTS decoder and its pipeline
 answers a `DTS` Load with `type=18 num=601`; *System* and *Core via System* read as unavailable there
 from the first start. A TV without that plugin keeps the table and the stored refusals, as before the
-rows existed. A dts_restore_plus trusted by the `dtsrestore` trigger (below) counts as a DTS decoder:
-it decodes through its own switch. A 601 does not name the audio, so it is stored only on proof
+rows existed; on some such TVs the table is wrong, and the owner's guide tells their owners to set
+the DTS and DTS-HD rows to *Server transcode* ([lg-audio-stacks.md](lg-audio-stacks.md#dts-decoders)).
+A dts_restore_plus trusted by the `dtsrestore` trigger (below) counts as a DTS decoder: it decodes
+through its own switch. A 601 does not name the audio, so it is stored only on proof
 (`route::open_recovery`): the server's transcode rescued the play with the video copied and only the
 audio converted, and that Load showed its first picture; two such rescues on one firmware build
 (`LEARNED_REFUSAL_PROOFS`) apply it.

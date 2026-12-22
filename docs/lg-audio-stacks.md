@@ -106,21 +106,44 @@ stored refusals alone. What the answer decides is in
 [playback-settings.md](playback-settings.md#audio-routes), *Greyed out*.
 
 The rule rests on a static reading of [LG's firmware images](#lgs-firmware-images) on 2026-12-22
-(nothing from an image was run):
+(nothing from an image was run). On all 18 images whose files were all read, the codec table
+(`/etc/umediaserver/device_codec_capability_config.json`) lists DTS, those without a decoder
+included.
+
+TVs with LG's decoder plugin, where the app reads the plugin:
 
 | webOS release | Images read | DTS decoder |
 |---|---|---|
-| 8.3.0, 9.2.2, 9.2.4 | C2 13.30.85, C3 23.25.55, G4 23.23.30: all plugins and their configuration | `dts_audiodec` in `libgstlgaudiodec.so`, the only one registered |
+| 8.3.0, 8.3.1, 9.2.2, 9.2.4 | C2 13.30.85 and 23.25.55, C3 03.31.82 and 23.25.55, G4 23.23.30: all plugins and their configuration | `dts_audiodec` in `libgstlgaudiodec.so` (rank 128, 290 after `gstcool.conf`), the only one registered |
 | 8.4.0, 9.1.0, 9.2.2 | C3 13.40.76, C4 03.11.20, QNED756RA 23.25.55: the decoder plugin only | `dts_audiodec` |
-| 10.3.1, 11.2.0 | G5 33.31.68, C6/G6 43.22.38: all plugins and their configuration | none |
-| 7.6.0 (no LG audio module) | QNED816QA 04.60.92: all plugins and their configuration | none; no decoder plugin file, so the codec table decides |
+| 10.3.1, 11.2.0 | G5 33.31.68, C5 33.31.68, C6/G6 43.22.38: all plugins and their configuration | none |
+
+TVs without LG's decoder plugin, where the app goes by the codec table and so takes DTS as decoded.
+All plugins and their configuration were read on each:
+
+| Images | DTS decoder | The app's answer |
+|---|---|---|
+| B2 13.30.85 (8.3.0), B3 23.25.55 (9.2.2), QNED86T6 23.23.30 (9.2.4, the B4's platform), QNED80T6 43.22.13 (11.2.0) | `omxdtsdec`, a bin Realtek's `libgstrtkcodec` builds around the OpenMAX DTS decoder, rank 257 | right |
+| B5 33.31.75 (10.3.2), NANO80A6 33.31.80 (10.3.2), NU850B6 43.22.26 (11.2.0), B6 43.22.31 (11.2.0) | none: the same library skips the bin where the platform's project year, a constant in `libkadaptor`, is above 24 (25 or 26 here) | wrong |
+| UR78 23.25.60 (9.2.2) | none: its OpenMAX configuration has no DTS section | wrong |
+| QNED816QA 04.60.92 (7.6.0) | none: only `omxautoaudiodec` takes DTS, at rank 0 | wrong |
+
+That the Realtek bin decodes DTS is inferred from its registration and pad templates; it was not
+seen on a TV. On the TVs where the app's answer is wrong, the default *System* (DTS) and *Core via
+System* (DTS-HD) routes send DTS to a TV that cannot decode it, which is likely to play it without
+sound (inferred from the firmware, not tested on these TVs). The owner's guide tells such an
+owner to choose *Server transcode* ([lossless-audio.md](lossless-audio.md)). No file the app can
+read without loading GStreamer tells these TVs apart: the GStreamer registry would, as a factory
+`omxdtsdec` with a rank above 0 exists on exactly the four TVs in the first row.
 
 - LG's libav plugin registers audio decoders from a fixed list that has no `dca`, on every image
   whose plugins were all read, although their `libavcodec` contains the DCA decoder.
 - `/etc/gst/gstcool.conf` ranks `dts_audiodec=290` on 10.3.1 and 11.2.0 too, where no such element
   exists: the rank file is not evidence of a decoder.
-- The codec table (`/etc/umediaserver/device_codec_capability_config.json`) lists DTS on all of
-  these, those without a decoder included.
+- C2 23.25.55 (platform `o22`, 9.2.2, zip SHA-256
+  `9a732d00cc3d0ef0021f7f11b703ecb7acc6ec7e7b6f4b9bafca20e783a158ef`) was unpacked for this reading
+  only, and the C5 from the later zip named under
+  [The BSP partition at run time](#the-bsp-partition-at-run-time).
 
 ## Evidence
 
@@ -177,13 +200,14 @@ could not be unpacked: epk2extract has no AES key for that platform.
 
 The executable exports `gst_pipeline_new` and `module_appsrc_push_event`
 ([audio-bypass.md](audio-bypass.md#the-exported-hooks)), so they are in every build, whatever the
-TV. Every ELF file in the twenty-eight later images (and all unpacked images for `gst_pipeline_new`) was scanned for a definition or an import of either:
+TV. Every ELF file in the twenty-eight later images (and in all unpacked images for
+`gst_pipeline_new`) was scanned for a definition or an import of either:
 - **`gst_pipeline_new`**: libpf imports it, with `gst_pipeline_use_clock` and
-  `gst_element_set_base_time`, in all 33 unpacked images, and only libgstreamer defines it. The export forwards
-  to the next definition (`RTLD_NEXT`), which is libgstreamer's.
-- **`module_appsrc_push_event`**: no ELF defines or imports it on the C8 and B8 (4.4.3), the C9 and SM8500
-  (4.10.2), the CX and BX (5.6.2), the B1 (6.5.3, 6.6.0), or any platform without LG's audio module, so nothing calls the export
-  there. On the C1 (6.5.3) libaabase defines it but nothing imports it. Where LG's audio module is,
+  `gst_element_set_base_time`, in all 33 unpacked images, and only libgstreamer defines it. The
+  export forwards to the next definition (`RTLD_NEXT`), which is libgstreamer's.
+- **`module_appsrc_push_event`**: no ELF defines or imports it on the C8 and B8 (4.4.3), the C9 and
+  SM8500 (4.10.2), the CX and BX (5.6.2), the B1 (6.5.3, 6.6.0), or any platform without LG's audio
+  module, so nothing calls the export there. On the C1 (6.5.3) libaabase defines it but nothing imports it. Where LG's audio module is,
   libaabase defines it and only `libgstlgaudiosink.so` and `libgstlgaudiodec.so` import it, and the
   export forwards their calls unchanged unless a bypass the owner chose is attached.
 
@@ -199,7 +223,8 @@ Part of LG's audio libraries, libaudcommon among them, is in the BSP partition, 
 file system) runs `/usr/sbin/mount-bsp`, whose strings include
 `mount -t overlay overlay -olowerdir=/overlay/bsppart/bsp/%s:/%s /%s`; the BSP partition's top
 level holds `etc`, `lib`, `usr` and `var`. The same overlay string is in `mount-bsp` in each of the
-twenty-eight later images from the CX and BX (5.6.2) on, and not in the C8, B8, C9 and SM8500 images. So
+twenty-eight later images from the CX and BX (5.6.2) on, and not in the C8, B8, C9 and SM8500
+images. So
 `bsp/usr/lib/libaudcommon.so.1` (a relative link to `libaudcommon.so.1.0.0`) is
 `/usr/lib/libaudcommon.so.1` on a running TV, where the audio check reads it, and a BSP
 `liblxa.so.2` is `/usr/lib/liblxa.so.2`. `/etc/ld.so.conf` and the systemd default
@@ -282,7 +307,10 @@ From a firmware image, without running anything from it:
      `gst_pipeline_use_clock` and `gst_element_set_base_time` as `UND`;
    - the sink plugins in `usr/lib/gstreamer-1.0/`: which `*audiosink*` plugin is there, and whether
      `strings -a` on it finds `pcm-bypass` and `pcm-multi-ch`;
-   - `libgstlgaudiodec.so` in the same directory: whether `strings -a` finds `audio/x-dts`;
+   - `libgstlgaudiodec.so` in the same directory: whether `strings -a` finds `audio/x-dts`; without
+     that plugin, `etc/xdg/gstomx.conf`'s `[omxdtsdec1]` section and, in Realtek's
+     `libgstrtkcodec`, the project-year check that skips the DTS bin (see
+     [DTS decoders](#dts-decoders));
    - `libaabase.so.1.0.0` defining `module_appsrc_push_event`;
    - `libaudcommon.so.1.0.0` defining the four `aud_event_value_*` accessors;
    - every `liblxa.so*`, and in which partition it is;
