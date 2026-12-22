@@ -850,7 +850,7 @@ fn connection_line(ps: &crate::route::PlaybackSession) -> String {
         None => nj_platform::i18n::msg::browse_diagnostics_unknown_link(),
     };
     format!(
-        "{tier} · PMS {}",
+        "{tier} · Jellyfin {}",
         server_line(
             &crate::catalog::serverinfo::version_of(sid),
             crate::catalog::serverinfo::subscription_of(sid),
@@ -1288,7 +1288,7 @@ fn abr_quality(d: &crate::player::Diag, selected: crate::route::Quality) -> Stri
         crate::player::ABR_MODE_HLS => {
             let mut now = nj_platform::i18n::msg::browse_diagnostics_quality_request(abr_raster(d.abr_kbps), &abr_rate(d.abr_kbps));
             if d.abr_declared_kbps > 0 {
-                now.push_str(&format!(" · PMS {}", abr_rate(d.abr_declared_kbps)));
+                now.push_str(&format!(" · Jellyfin {}", abr_rate(d.abr_declared_kbps)));
             }
             now.push_str(&nj_platform::i18n::msg::browse_diagnostics_decoded(&decoded_raster(d)));
             now
@@ -2735,7 +2735,7 @@ mod tests {
         let v = build(&hls);
         assert_eq!(
             val(&v, "Quality"),
-            "request ≤4.0 Mbps / ≤720p · PMS 3.5 Mbps · decoded 1280×720",
+            "request ≤4.0 Mbps / ≤720p · Jellyfin 3.5 Mbps · decoded 1280×720",
         );
         assert_eq!(val(&v, "Sample"), "12.4 Mbps · stream-limited · ±20% · n=7");
         assert_eq!(
@@ -2763,7 +2763,7 @@ mod tests {
         });
         assert_eq!(
             val(&mismatched, "Quality"),
-            "request ≤22.0 Mbps / ≤4K · PMS 896 kbps · decoded 720×404",
+            "request ≤22.0 Mbps / ≤4K · Jellyfin 896 kbps · decoded 720×404",
         );
 
         // Every actuator on the ladder names its raster, including the ones added after this panel
@@ -2812,7 +2812,7 @@ mod tests {
         );
         assert_eq!(
             val(&build(&unavailable), "Reason"),
-            "PMS refused Original source · HTTP 503",
+            "Jellyfin refused Original source · HTTP 503",
         );
 
         let refreshing = crate::player::Diag {
@@ -2828,7 +2828,7 @@ mod tests {
         );
         assert_eq!(
             val(&build(&refreshing), "Reason"),
-            "PMS output below request"
+            "Jellyfin output below request"
         );
 
         // A fixed rung keeps the schema. Model-only rows state that they are inactive, while the
@@ -2874,7 +2874,7 @@ mod tests {
         );
         assert_eq!(
             val(&idle_after_original_failure, "Reason"),
-            "PMS failed Original source · HTTP 500",
+            "Jellyfin failed Original source · HTTP 500",
             "a controller restart must not hide the typed source failure behind a generic idle state",
         );
 

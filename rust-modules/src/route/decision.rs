@@ -2344,16 +2344,16 @@ fn finish_encoder_cleanup_check(
         .finish(check, present, stop_accepted, resource_reconciled);
     match (physical_absent, resource_reconciled, present, stop_accepted) {
         (true, Some(true), _, _) => crate::player::log(
-            "abr: PMS encoder cleanup reconciled; Streaming Resource is released",
+            "abr: server encoder cleanup reconciled; Streaming Resource is released",
         ),
         (true, None, _, _) => crate::player::log(
-            "abr: PMS physical encoder is gone but resource close was inconclusive; retaining cleanup ownership",
+            "abr: server physical encoder is gone but resource close was inconclusive; retaining cleanup ownership",
         ),
         (_, _, _, Some(false)) => crate::player::log(
-            "abr: PMS encoder stop was not accepted; retaining cleanup ownership",
+            "abr: server encoder stop was not accepted; retaining cleanup ownership",
         ),
         (_, _, None, _) => crate::player::log(
-            "abr: PMS encoder cleanup ping was inconclusive; retaining cleanup ownership",
+            "abr: server encoder cleanup ping was inconclusive; retaining cleanup ownership",
         ),
         _ => {}
     }
@@ -2408,7 +2408,7 @@ fn request_encoder_cleanup(sid: ServerId, session: &str) {
         .unwrap_or_else(|e| e.into_inner())
         .remember(sid, session);
     if inserted {
-        crate::player::log("abr: queued exact PMS encoder cleanup");
+        crate::player::log("abr: queued exact server encoder cleanup");
     }
     let _ = drive_encoder_cleanup(sid);
 }
@@ -5453,7 +5453,7 @@ pub(crate) fn transcode_seek(ps: &mut PlaybackSession, offset_secs: i64) -> Opti
     publish_applied_route_projection(ps);
     if let Some(ticket) = route_start {
         if !prepare_route_start(ticket) {
-            crate::player::log("seek: prepared PMS route lost its start transaction");
+            crate::player::log("seek: prepared server route lost its start transaction");
             return None;
         }
     }
@@ -6922,7 +6922,7 @@ pub(crate) fn retry_current_play(
     direct_play: Option<DirectPlayMode>,
 ) -> bool {
     let Some(request) = ps.request.clone() else {
-        crate::player::log("playback retry: no Plex request descriptor");
+        crate::player::log("playback retry: no playback request descriptor");
         return false;
     };
     crate::player::log(&format!(

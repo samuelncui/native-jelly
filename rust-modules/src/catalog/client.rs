@@ -53,9 +53,9 @@ pub(super) enum JsonStatusOutcome {
     Transport,
 }
 
-/// The headers shared by EVERY PMS operation, over either transport. `X-Plex-Language` belongs
-/// here rather than in [`Client::playback_identity`]: it selects server-returned metadata for
-/// browse/search reads too, not only playback protocol calls. Owned strings keep the optional
+/// The headers shared by every PMS metadata operation, over either transport; artwork requests
+/// send none. `X-Plex-Language` belongs here rather than in [`Client::playback_identity`]: it
+/// selects server-returned metadata for browse/search reads too, not only playback protocol calls. Owned strings keep the optional
 /// locale value alive while `crate::http` borrows the slice.
 fn pms_headers(headers: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = headers.iter().map(|h| (*h).to_string()).collect();
@@ -338,7 +338,7 @@ impl Client {
     ///   universal.
     ///
     /// `X-Plex-Language` is broader than this PLAYBACK-only query identity: [`pms_headers`]
-    /// adds the resolved UI language to every PMS operation.
+    /// adds the resolved UI language to every PMS metadata operation.
     pub(super) fn playback_identity(&self, q: QueryBuilder) -> QueryBuilder {
         q.str("X-Plex-Client-Identifier", &self.client_id)
             .str("X-Plex-Product", &self.product)
@@ -712,14 +712,12 @@ impl Client {
         // token, and this path already ends in one. `request_image`, not `request_bulk`: a server
         // may answer artwork with a redirect to its public source (AIOStreams does by default),
         // which this fetch follows — the token stays in this path's query on the first hop, and
-        // these headers carry no credential (`pms_headers` adds `X-Plex-Language` alone).
-        let owned = pms_headers(&[]);
-        let headers: Vec<&str> = owned.iter().map(String::as_str).collect();
+        // no header is sent for that source to receive.
         match http::request_image(
             &self.origin,
             &self.origin.api(path_with_token),
             Method::Get,
-            &headers,
+            &[],
             self.resolve_pin.as_ref(),
         ) {
             Some(r) if r.ok() => ArtFetch::Bytes(r.body),
@@ -1177,8 +1175,8 @@ mod tests {
     }
 
     /// **Issue #12 (Belarusian Home mixed-localization report): the client sends the LITERAL
-    /// selected UI language on every PMS operation, whatever it is** — this is the half of the
-    /// question this repo can answer without a live server. Hub `title` strings arrive already
+    /// selected UI language on every PMS metadata operation, whatever it is** — this is the half of
+    /// the question this repo can answer without a live server. Hub `title` strings arrive already
     /// localized IN the `/hubs`/`/hubs/promoted` response body (`docs/pms-api.md` §"Verified hub
     /// list", `plex::hubs`, `Hub::title` in `models.rs`); the app has no hub-title catalog and
     /// performs no client-side translation or substitution on it (`screens/home/mod.rs`'s
@@ -1351,6 +1349,33 @@ mod tests {
         let origin = Origin::parse_server(url).expect("a server url");
         crate::jf::seat::register_with(&origin, Default::default());
         Client::new(ServerId::from_raw(5), "", origin, "tok", "cid-42")
+    }
+
+    /// Artwork requests reach Jellyfin through this one call, and Jellyfin reads no `X-Plex-*`.
+    #[test]
+    fn an_artwork_request_carries_no_plex_header() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept the artwork request");
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut chunk).expect("read the artwork request");
+                assert!(n > 0, "the request ended before its headers did");
+                request.extend_from_slice(&chunk[..n]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nart")
+                .expect("answer the artwork request");
+            String::from_utf8(request).expect("ascii request")
+        });
+        let c = a_jf_client(&format!("http://127.0.0.1:{port}"));
+        assert_eq!(c.fetch_built(JF_POSTER), Some(b"art".to_vec()));
+        let request = server.join().expect("the server thread");
+        assert!(request.starts_with(&format!("GET {JF_POSTER} ")), "{request}");
+        assert!(!request.to_ascii_lowercase().contains("x-plex"), "{request}");
     }
 
     const JF_ITEM: &str = "/Items/a11101000002b443b0ffffffff000000/Images/Primary";

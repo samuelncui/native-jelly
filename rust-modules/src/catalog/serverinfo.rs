@@ -188,7 +188,7 @@ fn fetch_once(id: ServerId, c: &Client) {
     let Some(i) = slot(id) else { return };
     let Some(mc) = c.server_root() else {
         nj_base::eventlog::log(&format!(
-            "pms: server {i} info unavailable (GET / failed) — subscription stays unknown"
+            "catalog: server {i} version unavailable (the request failed)"
         ));
         return;
     };
@@ -201,26 +201,21 @@ fn fetch_once(id: ServerId, c: &Client) {
     // accessor is on per-frame paths and `devtrig::flag` is a filesystem stat.
     if nj_base::devtrig::flag("nopass") {
         #[cfg(feature = "devtriggers")]
-        nj_base::eventlog::log("pms: /tmp/nativejelly-nopass — reporting subscription as No");
+        nj_base::eventlog::log("catalog: /tmp/nativejelly-nopass — reporting subscription as No");
         sub = Subscription::No;
     }
     store(id, sub, &mc.version);
-    // The version + subscription bit identify a RELEASE, not a household — safe to log, and safe
+    // The version identifies a RELEASE, not a household — safe to log, and safe
     // for the stats panel to photograph. The SLOT number names which server said it, because the
     // `machineIdentifier` that really identifies one is a permanent household fingerprint
     // (`servers::register` keeps it out of the log for the same reason), and the address is the
     // owner's. The token never appears: the URL is built and consumed inside `get_json`.
     nj_base::eventlog::log(&format!(
-        "pms: server {i} version={} plexPass={}",
+        "catalog: server {i} version={}",
         if mc.version.is_empty() {
             "unknown"
         } else {
             &mc.version
-        },
-        match sub {
-            Subscription::Yes => "true",
-            Subscription::No => "false",
-            Subscription::Unknown => "unknown",
         }
     ));
 }

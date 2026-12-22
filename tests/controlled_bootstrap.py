@@ -231,7 +231,7 @@ def main():
                    and row['payload']['delivery'].get('event') == 'input' for row in rows) == 10
         record_lines = (record / 'nativejelly-events.log').read_text(errors='replace').splitlines()
         capture = next(i for i, line in enumerate(record_lines) if line == 'bootstrap: captured pre-effect initial state')
-        assert all(i > capture for i, line in enumerate(record_lines) if line.startswith(('hubs: source', 'browse: roster', 'plex: server slot')))
+        assert all(i > capture for i, line in enumerate(record_lines) if line.startswith(('hubs: source', 'browse: roster', 'catalog: server slot')))
         assert recording.stat().st_mode & 0o777 == 0o700
         assert all(path.stat().st_mode & 0o777 == 0o600 for path in recording.iterdir() if path.is_file())
         subprocess.run(['python3', '-B', str(REPO / 'tools/nativejelly-rec'), 'check', str(recording)], cwd=REPO, check=True)

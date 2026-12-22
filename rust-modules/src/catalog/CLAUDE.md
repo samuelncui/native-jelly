@@ -183,7 +183,7 @@ offline-picker-sim-*-2026-09-06.log`, and `tests/run.py`'s `offline_pick_cached`
 **A candidate only becomes the LIVE origin if this build can put a token on it.** The probe race
 used to activate "the first usable answer immediately", and on a LAN the plaintext twin answers
 before the TLS handshake completes — so a store build re-pointed its live server to an origin it
-then refused (`security: refused plaintext PMS credentials`) for the ~100 ms until the https winner
+then refused (`security: refused plaintext server credentials`) for the ~100 ms until the https winner
 landed, and whatever was in flight (a hub fetch, the picker's first avatar) failed for good. Issue
 #95's fix is that eligibility is decided once, at synthesis, not asked again at activation:
 `probe::candidates` stamps each `Candidate::credential_eligible` from the `CredentialPolicy` the
@@ -323,11 +323,11 @@ a dead source is **absent** from Home and states itself in its own library secti
     (§3a). A per-section deck (`*.inprogress.<id>`) and every id this catalog has not specifically
     enumerated keep PMS's title verbatim at this scope too.
 
-  `client.rs::headers`/`pms_headers` still send the literal selected UI tag
-  (`identity::language()`) as `X-Plex-Language` on every PMS operation, hubs included, which the
-  `pms_headers_carry_the_literal_selected_ui_language_be_included` test pins for `en`/`es`/`be` —
-  that header behavior is unchanged, only what each screen does with the *response* changed. A
-  Home screen with SOME hub titles translated into the selected language and others not (issue
+  `client.rs::pms_headers` sends the literal selected UI tag (`identity::language()`) as
+  `X-Plex-Language` on every PMS metadata operation, hubs included (artwork requests send no
+  header), which the `pms_headers_carry_the_literal_selected_ui_language_be_included` test pins for
+  `en`/`es`/`be` — what changed is what each screen does with the *response*.
+  A Home screen with SOME hub titles translated into the selected language and others not (issue
   #12, a Belarusian UI mixing `be` and ru/en titles) was PMS's own per-string translation coverage
   for that tag answering back on every shelf; it now answers back only on a hubIdentifier this
   catalog has never enumerated — a custom collection shelf (`custom.collection.*`), a rotating

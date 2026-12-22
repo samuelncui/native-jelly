@@ -1500,7 +1500,7 @@ def a_no_error(lines):
 
 def a_resolve_pin(lines, want="any"):
     """The registry dialled the primary's `plex.direct` name at the address plex.tv advertised
-    beside it, with no resolver: `plex: server slot N registered at … (pinned: v4 name resolved
+    beside it, with no resolver: `catalog: server slot N registered at … (pinned: v4 name resolved
     locally)`. The line is written once per pin, when it is NEW, so it is the boot's own statement
     that offline mode had something to stand on. Its absence means the stored session's address
     does not match its name (or the file predates the field) — DNS as before, which is exactly

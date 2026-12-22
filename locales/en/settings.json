@@ -117,13 +117,6 @@
     "value": "Who's watching?",
     "description": "Settings, account, onboarding or privacy UI: settings.profiles.title"
   },
-  "settings.profiles.pin": {
-    "value": "Enter {name}'s PIN",
-    "description": "Settings, account, onboarding or privacy UI: settings.profiles.pin",
-    "args": {
-      "name": "str"
-    }
-  },
   "settings.onboard.title": {
     "value": "Which libraries do you want?",
     "description": "Settings, account, onboarding or privacy UI: settings.onboard.title"
@@ -640,10 +633,6 @@
     "value": "Back",
     "description": "Settings, consent or sign-in UI: settings.back"
   },
-  "settings.profiles.failed": {
-    "value": "Can’t change profile",
-    "description": "Settings, consent or sign-in UI: settings.profiles.failed"
-  },
   "settings.playback.section": {
     "value": "Playback",
     "description": "Settings, consent or sign-in UI: settings.playback.section"
@@ -974,14 +963,6 @@
     "value": "Allowed on this network when a secure connection fails.",
     "description": "Sub-line under a server's unencrypted-connection switch when it is on but no plaintext connection is in use. One line, no wrap (about 685px at most): keep it short."
   },
-  "settings.login.continue_unsaved": {
-    "value": "Continue",
-    "description": "Settings, consent or sign-in UI: settings.login.continue_unsaved"
-  },
-  "settings.login.details": {
-    "value": "Details",
-    "description": "Settings, consent or sign-in UI: settings.login.details"
-  },
   "settings.login.send_report": {
     "value": "Send report",
     "description": "Settings, consent or sign-in UI: settings.login.send_report"
@@ -990,49 +971,9 @@
     "value": "Close",
     "description": "Settings, consent or sign-in UI: settings.login.close"
   },
-  "settings.login.report_question": {
-    "value": "Send a report about this sign-in problem?",
-    "description": "Settings, consent or sign-in UI: settings.login.report_question"
-  },
-  "settings.login.report_body": {
-    "value": "The report says which sign-in step failed and how the connection answered, storage failure stages and error numbers, plus the app version. It never includes your account name, tokens, PIN, sign-in code or network addresses.",
-    "description": "Settings, consent or sign-in UI: settings.login.report_body"
-  },
-  "settings.login.unreachable": {
-    "value": "Can’t reach Jellyfin. Check your TV’s internet connection.",
-    "description": "Settings, consent or sign-in UI: settings.login.unreachable"
-  },
-  "settings.login.report_sending": {
-    "value": "Sending report…",
-    "description": "Settings, consent or sign-in UI: settings.login.report_sending"
-  },
-  "settings.login.report_sent": {
-    "value": "Report sent. Thank you.",
-    "description": "Settings, consent or sign-in UI: settings.login.report_sent"
-  },
-  "settings.login.report_saved": {
-    "value": "Report saved. It will be sent later.",
-    "description": "Settings, consent or sign-in UI: settings.login.report_saved"
-  },
-  "settings.login.report_failed": {
-    "value": "Report couldn’t be sent.",
-    "description": "Settings, consent or sign-in UI: settings.login.report_failed"
-  },
-  "settings.login.save_failed_title": {
-    "value": "Couldn’t save your sign-in",
-    "description": "Settings, consent or sign-in UI: settings.login.save_failed_title"
-  },
-  "settings.login.save_failed_body": {
-    "value": "Your sign-in couldn’t be saved on this TV. You can continue, but you’ll be asked to sign in again next time.",
-    "description": "Settings, consent or sign-in UI: settings.login.save_failed_body"
-  },
   "settings.login.unknown_device": {
     "value": "unknown set",
     "description": "Settings, consent or sign-in UI: settings.login.unknown_device"
-  },
-  "settings.login.your_servers": {
-    "value": "your servers",
-    "description": "Settings, consent or sign-in UI: settings.login.your_servers"
   },
   "settings.language.saving": {
     "value": "Saving language…",
@@ -1059,13 +1000,6 @@
     "description": "Settings, consent or sign-in UI: settings.audio.error_retry",
     "args": {
       "reason": "str"
-    }
-  },
-  "settings.login.report_id": {
-    "value": "Report ID: {id}",
-    "description": "Settings, consent or sign-in UI: settings.login.report_id",
-    "args": {
-      "id": "str"
     }
   },
   "settings.legal.privacy.plaintext_body": {

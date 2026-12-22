@@ -102,7 +102,7 @@ sign-in against this mock (it authorizes the code by itself, on the 2nd poll):
          - *Connect* opens "Connect without encryption?" seated on *Not now*; its *Connect* logs
            `plaintext: user allowed an unencrypted connection on this network` and retries
          - the retry mints the grant (`security: consented plaintext credentials for one server at …`),
-           then `security: plaintext PMS credentials sent under a consented grant` — the token
+           then `security: plaintext server credentials sent under a consented grant` — the token
            rides http://<HOST-LAN-IP>:32499 under it — Home loads from this mock
          - Settings → Unencrypted connections shows the server ON; turning it off logs
            `settings: unencrypted connections turned off for one server` and withdraws the grant

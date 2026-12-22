@@ -117,7 +117,7 @@ pub fn scrub_with(line: &str, ids: &[String]) -> Scrubbed {
 /// the probe diagnostics.
 ///
 /// [`scrub_authority`] only sees an address that follows `://`, and the device test found the gap
-/// immediately: `plex: server slot 0 re-pointed to 203.0.113.7:32400` is not a URL, and it puts a
+/// immediately: `catalog: server slot 0 re-pointed to 203.0.113.7:32400` is not a URL, and it puts a
 /// household's LAN topology in an upload that crosses the public internet. The port goes with the
 /// address, because a port is only diagnostic in company with the address it is on.
 ///
@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn version_like_numbers_are_not_addresses() {
         for line in [
-            "pms: server 0 version=1.41.0.8992",
+            "catalog: server 0 version=1.41.0.8992",
             "load: v=H265 fps=23.976",
             "surface: window=1920x1080 scale=0.500",
             "feed v#12 reply=Ok",

@@ -61,7 +61,7 @@
 //! carry a token. Only two fetches may follow one — at most five hops, HTTP(S) only, and never
 //! from HTTPS down to HTTP: the public, headerless QR-image fetch, and a server's artwork fetch
 //! ([`request_image`]). The artwork fetch carries its credential in the FIRST hop's query alone
-//! and sends no credential header (the art path's headers are `X-Plex-Language` only); libcurl
+//! and sends no header of its own; libcurl
 //! follows by requesting the `Location` it was handed, so the token reaches only the origin we
 //! selected, and a redirect target — a Jellyfin server sending artwork on to its public source,
 //! which AIOStreams does by default — receives none. Its plaintext arm still never follows.
@@ -436,11 +436,11 @@ fn plaintext_credential_report(
     allowed: bool,
 ) -> Option<&'static str> {
     let (bit, line) = if policy == CredentialPolicy::AllowPlaintext {
-        (1, "security: developer build allows plaintext PMS credentials")
+        (1, "security: developer build allows plaintext server credentials")
     } else if allowed {
-        (2, "security: plaintext PMS credentials sent under a consented grant")
+        (2, "security: plaintext server credentials sent under a consented grant")
     } else {
-        (4, "security: refused plaintext PMS credentials; HTTPS required")
+        (4, "security: refused plaintext server credentials; HTTPS required")
     };
     (seen.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0).then_some(line)
 }
@@ -1088,12 +1088,12 @@ mod tests {
         let store = CredentialPolicy::HttpsOnly;
         assert_eq!(
             plaintext_credential_report(&seen, store, false),
-            Some("security: refused plaintext PMS credentials; HTTPS required")
+            Some("security: refused plaintext server credentials; HTTPS required")
         );
         assert_eq!(plaintext_credential_report(&seen, store, false), None, "once per outcome");
         assert_eq!(
             plaintext_credential_report(&seen, store, true),
-            Some("security: plaintext PMS credentials sent under a consented grant"),
+            Some("security: plaintext server credentials sent under a consented grant"),
             "a consented send after a refusal is a different outcome"
         );
         assert_eq!(plaintext_credential_report(&seen, store, true), None);

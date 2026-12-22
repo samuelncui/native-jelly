@@ -464,13 +464,13 @@ pub fn global_init() -> bool {
         nj_base::dynlib::Loaded::NoLibrary => {
             nj_base::eventlog::log(
                 "net: no libcurl on this device (tried .so.4, .so.5 and .4.dylib) — \
-                 account calls and HTTPS PMS control unavailable",
+                 HTTPS requests unavailable",
             );
             false
         }
         nj_base::dynlib::Loaded::Incomplete(soname, n) => {
             nj_base::eventlog::log(&format!(
-                "net: {soname} is missing {n} symbol(s) — account calls and HTTPS PMS control unavailable"
+                "net: {soname} is missing {n} symbol(s) — HTTPS requests unavailable"
             ));
             false
         }

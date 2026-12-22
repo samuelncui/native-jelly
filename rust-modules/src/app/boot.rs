@@ -538,7 +538,7 @@ pub(super) fn activate_server_owned(
     bridge.metadata_run(crate::stores::metadata::MetadataCmd::Reset);
     let mut endpoints = bridge.hubs_run(crate::stores::hubs::HubsCmd::RefetchHubs).endpoints;
     endpoints.merge(bridge.browse_discover_pump().endpoints);
-    log("pms: catalog activation queued");
+    log("catalog: activation queued");
     endpoints
 }
 

@@ -3,14 +3,6 @@
     "value": "Try again",
     "description": "browse action retry"
   },
-  "browse.action.retry_home": {
-    "value": "Try Again",
-    "description": "browse action retry_home"
-  },
-  "browse.action.sign_in": {
-    "value": "Sign in",
-    "description": "browse action sign_in"
-  },
   "browse.action.more": {
     "value": "MORE",
     "description": "browse action more"
@@ -275,10 +267,6 @@
     "value": "Check for new shares",
     "description": "browse library check_shares"
   },
-  "browse.library.name": {
-    "value": "Library",
-    "description": "browse library name"
-  },
   "browse.library.sort": {
     "value": "Sort",
     "description": "browse library sort"
@@ -322,46 +310,6 @@
   "browse.menu.remove_deck": {
     "value": "Remove from Deck",
     "description": "browse menu remove_deck"
-  },
-  "browse.login.deleted": {
-    "value": "Local data deleted",
-    "description": "browse login deleted"
-  },
-  "browse.login.deleted_detail": {
-    "value": "Credentials, preferences, telemetry and local diagnostics have been removed.",
-    "description": "browse login deleted_detail"
-  },
-  "browse.login.partial": {
-    "value": "Signed out, and most local data deleted",
-    "description": "browse login partial"
-  },
-  "browse.login.partial_detail": {
-    "value": "Some files could not be removed and may still be on this television.",
-    "description": "browse login partial_detail"
-  },
-  "browse.login.stalled": {
-    "value": "Still waiting — press OK for a new code",
-    "description": "browse login stalled"
-  },
-  "browse.login.expired": {
-    "value": "That code expired — scan this one",
-    "description": "browse login expired"
-  },
-  "browse.login.waiting": {
-    "value": "Waiting for you to sign in…",
-    "description": "browse login waiting"
-  },
-  "browse.login.slow": {
-    "value": "This is taking longer than usual.",
-    "description": "browse login slow"
-  },
-  "browse.login.title": {
-    "value": "Sign in to Jellyfin",
-    "description": "browse login title"
-  },
-  "browse.login.instructions": {
-    "value": "Use your phone camera to scan the code, or link this television manually with the address and code shown here.",
-    "description": "browse login instructions"
   },
   "browse.search.placeholder": {
     "value": "Search your library",
@@ -411,14 +359,6 @@
     "value": "Couldn’t sign in",
     "description": "browse login failed"
   },
-  "browse.login.finding": {
-    "value": "Finding your server…",
-    "description": "browse login finding"
-  },
-  "browse.login.connecting": {
-    "value": "Connecting to Jellyfin…",
-    "description": "browse login connecting"
-  },
   "browse.person.eyebrow": {
     "value": "PERSON",
     "description": "browse person eyebrow"
@@ -429,14 +369,6 @@
       "date": "str"
     },
     "description": "browse person born"
-  },
-  "browse.person.born_place": {
-    "value": "Born {date}, {place}",
-    "args": {
-      "date": "str",
-      "place": "str"
-    },
-    "description": "browse person born_place"
   },
   "browse.person.died": {
     "value": "Died {date}",
@@ -724,20 +656,9 @@
     "value": "This Jellyfin account has no server yet.",
     "description": "browse auth no_servers"
   },
-  "browse.auth.no_servers_signed_in_as": {
-    "value": "Signed in as {account}.\nThis Jellyfin account has no server yet.",
-    "args": {
-      "account": "str"
-    },
-    "description": "Sign-in read-out reason when the account has no server: two sentences on two lines (the line break is deliberate and the read-out honours it); {account} is the signed-in account's name, shortened to fit the first line. Without a name the plain no_servers reason is used."
-  },
   "browse.auth.refused": {
     "value": "Your Jellyfin server refused the connection — check its network access settings.",
     "description": "browse auth refused"
-  },
-  "browse.auth.unreachable": {
-    "value": "Couldn't reach any Jellyfin server — check the connection.",
-    "description": "browse auth unreachable"
   },
   "browse.auth.plex_unreachable": {
     "value": "Couldn’t reach Jellyfin. Check your internet connection. An internet connection is needed to sign in.",
@@ -862,7 +783,7 @@
     "description": "Diagnostics panel: unknown os"
   },
   "browse.diagnostics.standalone": {
-    "value": "standalone · no PMS",
+    "value": "standalone · no server",
     "description": "Diagnostics panel: standalone"
   },
   "browse.diagnostics.remote": {
@@ -1066,7 +987,7 @@
     "description": "Diagnostics panel: decision pending"
   },
   "browse.diagnostics.original_rejected": {
-    "value": "PMS rejected Original source",
+    "value": "Jellyfin rejected Original source",
     "description": "Diagnostics panel: original rejected"
   },
   "browse.diagnostics.original_timeout": {
@@ -1134,7 +1055,7 @@
     "description": "Diagnostics panel: deadline rollback"
   },
   "browse.diagnostics.response_limited": {
-    "value": "PMS output below request",
+    "value": "Jellyfin output below request",
     "description": "Diagnostics panel: response limited"
   },
   "browse.diagnostics.switch_hold": {
@@ -1445,21 +1366,21 @@
     "description": "Diagnostics panel: original check failed"
   },
   "browse.diagnostics.http_refused": {
-    "value": "PMS refused Original source · HTTP {status}",
+    "value": "Jellyfin refused Original source · HTTP {status}",
     "args": {
       "status": "str"
     },
     "description": "Diagnostics panel: http refused"
   },
   "browse.diagnostics.http_failed": {
-    "value": "PMS failed Original source · HTTP {status}",
+    "value": "Jellyfin failed Original source · HTTP {status}",
     "args": {
       "status": "str"
     },
     "description": "Diagnostics panel: http failed"
   },
   "browse.diagnostics.http_rejected": {
-    "value": "PMS rejected Original source · HTTP {status}",
+    "value": "Jellyfin rejected Original source · HTTP {status}",
     "args": {
       "status": "str"
     },
@@ -1471,13 +1392,6 @@
       "status": "str"
     },
     "description": "Diagnostics panel: open http failed"
-  },
-  "browse.diagnostics.no_plex_pass": {
-    "value": "{version}",
-    "args": {
-      "version": "str"
-    },
-    "description": "Diagnostics panel: no plex pass"
   },
   "browse.crew.director": {
     "value": "Director",
@@ -1983,13 +1897,6 @@
       "percent": "str"
     },
     "description": "Diagnostics suffix: the measurement's uncertainty as a percentage. es and be put a no-break space before the percent sign."
-  },
-  "browse.diagnostics.plex_pass": {
-    "value": "{version}",
-    "args": {
-      "version": "str"
-    },
-    "description": "Diagnostics: the server version, and the Jellyfin server version."
   },
   "browse.library.no_collections": {
     "value": "No collections in {library}",

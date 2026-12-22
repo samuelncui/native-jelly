@@ -495,7 +495,7 @@ pub fn set_current(id: ServerId) -> bool {
     // `CURRENT` is a crate global; a test that flips it outside `nj_base::testlock::serial()` lands
     // in the middle of some other module's test — see `lib.rs::testlock`.
     #[cfg(test)]
-    nj_base::testlock::assert_held("the plex server registry (set_current)");
+    nj_base::testlock::assert_held("the server registry (set_current)");
     let ok = id.index().is_some_and(|i| {
         client_for(id).is_some() && CREDENTIAL_ELIGIBLE.load(Ordering::Acquire) & (1u32 << i) != 0
     });
@@ -511,7 +511,7 @@ pub fn set_current(id: ServerId) -> bool {
 /// installed and selected; recovery-only origins deliberately do not satisfy that precondition.
 /// The panic message is retained for compatibility with the singleton this replaced.
 pub fn client() -> &'static Client {
-    client_opt().expect("plex::install not called")
+    client_opt().expect("catalog::install not called")
 }
 
 /// Non-panicking accessor for paths that can legitimately run before login (playback teardown,
@@ -994,7 +994,7 @@ pub(crate) fn register_with_client_id(
     // `register_pinned_with_client_id`) — named directly here too, since this is the entry point
     // D5 names and `register_lazy`'s own assertion is one call away rather than at this frame.
     #[cfg(test)]
-    nj_base::testlock::assert_held("the plex server registry (register_with_client_id)");
+    nj_base::testlock::assert_held("the server registry (register_with_client_id)");
     register_pinned_with_client_id(machine_id, &Origin::http(host, port), token, None, client_id,
         ConnectionFacts::default())
 }
@@ -1051,7 +1051,7 @@ fn register_lazy(
     // `nj_base::testlock::serial()` writes them outside the lock, exactly what `lib.rs::testlock`
     // exists to catch.
     #[cfg(test)]
-    nj_base::testlock::assert_held("the plex server registry (register)");
+    nj_base::testlock::assert_held("the server registry (register)");
     let client_id = client_id();
     // A transient/revoked session has no install identity. Never publish a malformed client.
     if client_id.is_empty() { return ServerId::UNSET; }
@@ -1123,7 +1123,7 @@ fn register_lazy(
             // worth saying, which is the only way a headless run armed with `{"scheme":"https"}`
             // can be told from an http one at all. See `Origin::log_form`.
             nj_base::eventlog::log(&format!(
-                "plex: server slot {} re-pointed to {}{pin_note}",
+                "catalog: server slot {} re-pointed to {}{pin_note}",
                 id.0,
                 origin.log_form()
             ));
@@ -1170,7 +1170,7 @@ fn register_lazy(
     if n >= MAX_SERVERS {
         // The sentinel, not `current()` — see this function's doc for what the old answer did to
         // the caller's `describe_server` one line later.
-        nj_base::eventlog::log("plex: server registry full — this server was NOT registered");
+        nj_base::eventlog::log("catalog: server registry full — this server was NOT registered");
         return ServerId::UNSET;
     }
     let id = ServerId(n as u16);
@@ -1193,7 +1193,7 @@ fn register_lazy(
     // and the event log is what users send us. `log_form` rather than `base`, for the reason the
     // re-point line above gives.
     nj_base::eventlog::log(&format!(
-        "plex: server slot {} registered at {}{pin_note}",
+        "catalog: server slot {} registered at {}{pin_note}",
         id.0,
         origin.log_form()
     ));
@@ -1252,7 +1252,7 @@ pub(crate) fn revoke_for_profile_switch() {
     }
     if !live.is_empty() {
         nj_base::eventlog::log(&format!(
-            "plex: {} server(s) revoked — profile changed",
+            "catalog: {} server(s) revoked — profile changed",
             live.len()
         ));
     }
@@ -1296,7 +1296,7 @@ pub(crate) fn finish_roster_refresh(installed: &[ServerId]) {
     commit_installed_roster(installed);
     if !dropped.is_empty() {
         nj_base::eventlog::log(&format!(
-            "plex: {} server(s) retired — no longer granted",
+            "catalog: {} server(s) retired — no longer granted",
             dropped.len()
         ));
     }
@@ -1372,7 +1372,7 @@ fn commit_installed_roster(installed: &[ServerId]) {
 pub(crate) fn revoke_all() {
     // Same crate-global registry `register_lazy`/`set_current` guard — see `lib.rs::testlock`.
     #[cfg(test)]
-    nj_base::testlock::assert_held("the plex server registry (revoke_all)");
+    nj_base::testlock::assert_held("the server registry (revoke_all)");
     // Every plaintext grant dies with the identity that consented. First, and outside WRITE: its
     // re-grade takes the same lock.
     super::grant::identity_changed();
@@ -1397,7 +1397,7 @@ pub(crate) fn revoke_all() {
     ROSTER_GEN.fetch_add(1, Ordering::AcqRel);
     if n > floor {
         nj_base::eventlog::log(&format!(
-            "plex: {} server(s) revoked — signed out",
+            "catalog: {} server(s) revoked — signed out",
             n - floor
         ));
     }
@@ -1437,7 +1437,7 @@ pub(crate) fn regrade_credentials() {
     }
     if regraded > 0 {
         nj_base::eventlog::log(&format!(
-            "plex: {regraded} server(s) lost their plaintext credential — the grant ended"
+            "catalog: {regraded} server(s) lost their plaintext credential — the grant ended"
         ));
         nj_machine::idle::invalidate();
     }
@@ -1452,7 +1452,7 @@ pub(crate) fn regrade_credentials() {
 /// to ask `client_opt()` gets `Some(a client whose port closed when that test returned)`.
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
-    nj_base::testlock::assert_held("the plex server registry (reset)");
+    nj_base::testlock::assert_held("the server registry (reset)");
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     for s in SLOTS.iter() {
         s.store(std::ptr::null_mut(), Ordering::Release);

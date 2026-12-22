@@ -128,8 +128,8 @@ firmware), with numbers compared by value and case and accents ignored. Where no
 compare case-insensitively by code point. Paged lists (library grids, the alphabet rail), ranked
 lists (search), arranged lists (playlist entries, cast, tracks) keep their own order.
 
-Plex requests carry the resolved UI language in `X-Plex-Language`. Servers may still return their
-own stored language. This preference does not change media audio/subtitle selection or library
+Requests to the Jellyfin server do not carry the UI language: the server returns its metadata in the
+language it stored it in. This preference does not change media audio/subtitle selection or library
 sorting. Launcher metadata follows webOS's system language independently of the app override. Its
 Chinese descriptions live in `pkg/resources/zh/Hans/CN/`, `zh/Hant/TW/` and `zh/Hant/HK/`
 (`docs/distribution.md` §12.2).

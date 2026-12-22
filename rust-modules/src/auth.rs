@@ -846,7 +846,7 @@ pub(crate) enum LoginProgress {
     /// ([`PlaintextVerdict::offers`]) — screen-only; the incident carries closed codes alone.
     ///
     /// `account` is the name plex.tv gave the account that signed in and found no server, for the
-    /// read-out to say who signed in (`browse.auth.no_servers_signed_in_as`). Personal data:
+    /// read-out to say who signed in. Personal data:
     /// screen-only like `plaintext`, `#[serde(skip)]` so no serialized copy carries it, left out of
     /// the observation digest, and never part of `incident` or a log line. `message` is then
     /// `browse.auth.no_servers`, the caption a screen shows when it has no name to say.

@@ -748,7 +748,7 @@ pub(crate) struct SessionInit {
     #[serde(default)]
     pub plaintext: Option<super::PlaintextVerdict>,
     /// **The name plex.tv gave the account that just signed in to find no server** — for the one
-    /// read-out that says who signed in (`browse.auth.no_servers_signed_in_as`), composed and
+    /// read-out that says who signed in, composed and
     /// measured by the screen. Personal data, so UI state ONLY: never serialized (a recording's
     /// initial state must not carry it), never hashed into [`Canon`] (it would reach a replay
     /// digest), never logged, never part of an incident. Set by a failed sign-in that carries one,
