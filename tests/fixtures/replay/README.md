@@ -421,6 +421,14 @@ behaviour since the 16 December recording, shifting the anchor hash to `(3, 1732
 on the Linux simulator returned `3 fixtures, 6 replays, 0 failures`, `verdict=SAME` in both
 `Targets` and `Resolve` modes for all three anchors with every difference counter zero.
 
+**Rebase onto `main` (`c8ddd5c0`, 22 December 2026):** `1-boot-home-chip-grid` (895 frames) and
+`12-filmography-detail-return` (904 frames) remained `verdict=SAME` unchanged on the shared shape
+`(3, 7893151725731026146)`. `6-settings-family` was refused (`replay measurement table miss`) due to
+the renamed *Video & playback* sub-line, so it was re-recorded at 60 Hz (`WSL_DISTRO_NAME=1`
+`SDL_VIDEODRIVER=x11`), verified `synthetic`, imported with `anchor: true` (1285 frames). Two
+consecutive runs of `tests/replay_fixtures.py` on the Linux simulator returned
+`3 fixtures, 6 replays, 0 failures`, `verdict=SAME` in both modes with every difference counter zero.
+
 **The page read-out on a title (24 December 2026):** the flow opens a title that Home does not hold. Until its
 item is there the page is the shared loading read-out, which asks for its line heights, and no longer the title
 "Loading…" over the controls. `12-person-detail-return` was refused for that (`replay measurement table miss`,
