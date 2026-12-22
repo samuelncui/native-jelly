@@ -8,6 +8,7 @@ did not load, `boot` may only set the three HBR parameters and `remove` must put
 """
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -73,6 +74,33 @@ class Installer(unittest.TestCase):
 
     def tearDown(self):
         self._d.cleanup()
+
+    def test_a_write_that_fails_is_refused_with_its_reason(self):
+        tv = self.tv
+        fake = tv.bin / 'id'  # `install` asks `id -u`
+        fake.write_text('#!/bin/sh\necho 0\n')
+        fake.chmod(0o755)
+        app = Path(self._d.name) / 'app'
+        (app / 'hbr').mkdir(parents=True)
+        (app / 'hbr/earc_route-4.4.ko').write_text('module')
+
+        # The loader is missing from the download: `cp` fails.
+        self.assertIn('hbr: REFUSED: could not copy the module', tv.run('install', str(app)))
+
+        (app / 'hbr/earc-route-load.sh').write_text((tv.state / 'earc-route-load.sh').read_text())
+        (app / 'hbr/nativejelly-hbr.sh').write_text(SCRIPT.read_text())
+        # A file where the state directory goes fails every write under it, for root too.
+        shutil.rmtree(tv.state)
+        tv.state.write_text('')
+        self.assertIn('hbr: REFUSED: could not create', tv.run('install', str(app)))
+        tv.load_dts_enabler_module()
+        self.assertIn('hbr: REFUSED: could not save the previous HBR settings', tv.run('boot'))
+        self.assertEqual(tv.param('es_out'), '0', 'nothing is changed without the saved values')
+
+        tv.state.unlink()
+        hook = tv.root / 'var/lib/webosbrew/init.d/nativejelly-hbr'
+        hook.mkdir(parents=True)  # a directory where the hook goes: it cannot be written
+        self.assertEqual(tv.run('install', str(app)), 'hbr: REFUSED: the boot hook could not be written')
 
     def test_a_module_this_script_loads_is_switched_on_and_off_by_it(self):
         tv = self.tv
