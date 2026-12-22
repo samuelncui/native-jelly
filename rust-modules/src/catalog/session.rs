@@ -413,7 +413,7 @@ impl std::fmt::Debug for OpaqueExtensions {
 
 
 /// Whether library data is asked for compressed while nobody has used the switch.
-pub(crate) const COMPRESS_LIBRARY_DATA_DEFAULT: bool = false;
+pub(crate) const COMPRESS_LIBRARY_DATA_DEFAULT: bool = true;
 
 /// The full persisted session. Empty fields mean "not logged in yet" for that stage.
 #[derive(Serialize, Deserialize, Default, Clone)]

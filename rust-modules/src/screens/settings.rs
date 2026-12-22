@@ -1063,8 +1063,9 @@ impl LogicalState for RootState {
         w.u32(self.sel.0).bool(self.auto_sign_in).bool(self.trailer_autoplay).bool(self.hold_acceleration).str(self.language.tag());
         if self.cinema_mode { w.bool(true); }
         if self.show_clock { w.str("clock"); }
-        // Named, so it cannot hash like the unnamed switch above.
-        if self.compress_library { w.str("compress_library_data"); }
+        // Written only when off, its non-default, and named so it cannot hash like the unnamed
+        // switch above.
+        if !self.compress_library { w.str("compress_library_data=off"); }
         if !self.plaintext.is_empty() {
             w.u32(self.plaintext.len() as u32);
             for &on in &self.plaintext {
@@ -1077,8 +1078,8 @@ impl LogicalState for RootState {
             "root sel={} auto_sign_in={} trailer_autoplay={} hold_acceleration={} language={}",
             self.sel.0, self.auto_sign_in, self.trailer_autoplay, self.hold_acceleration, self.language.tag()
         ));
-        if self.compress_library {
-            out.push_str(" compress_library_data=true");
+        if !self.compress_library {
+            out.push_str(" compress_library_data=false");
         }
         if !self.plaintext.is_empty() {
             out.push_str(&format!(" plaintext={:?}", self.plaintext));
