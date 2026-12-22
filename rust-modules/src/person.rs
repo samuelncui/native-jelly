@@ -24,7 +24,7 @@
 //!
 //! ## The fetches, and their index space
 //!
-//! Three requests **per source**, plus TWO that are not per-source at all:
+//! Three requests **per source**, plus ONE that is not per-source at all:
 //!
 //! * **[`K_RESOLVE`]** — `GET /hubs/search?query=<name>` on that server, joined on the `tagKey` to
 //!   its own local `personId`. Skipped entirely for the ORIGIN server, which handed us that id in
@@ -48,12 +48,6 @@
 //!   `plex/discover.rs` for the wire facts). **Deliberately still single.** It is already GLOBAL —
 //!   plex.tv answers about the person, not about anybody's library — so fanning it out would be the
 //!   same request N times for one answer.
-//! * **[`F_CREDITS`]** — the filmography, from the same host: `GET
-//!   …/library/people/{tagKey}/credits` → `CreditGroup[]`. Global for exactly [`F_PROFILE`]'s
-//!   reason and then some, since a person's CAREER is not a fact any server has an opinion about.
-//!   What the servers contribute to it is the availability JOIN, and that rides on the [`K_MEDIA`]
-//!   answers this page already makes — so it adds one request per person, not one per source. The
-//!   screen is [`crate::ui::filmography`]; the display model it draws is [`filmography`].
 //!
 //! Every fetch's plumbing is indexed by ONE flat key ([`fx`]/[`un_fx`]): its mailbox and its
 //! single-flight claim as one [`Fetch`] ([`FETCH`]), its retry countdown beside them ([`RETRY_CD`],
@@ -139,9 +133,6 @@ struct Src {
     resolved: bool,
     /// this source's own contribution, before the merge
     shelves: [Shelf; NSHELF],
-    /// **The availability index** — `(guid, ratingKey)` for every row this source's `/media` answer
-    /// carried, uncapped. See [`MediaLanding::matches`]; read only by [`filmography`].
-    matches: Vec<(String, String)>,
     /// its `/media` fetch has landed successfully at least once
     landed: bool,
     /// its batched character-name read has ANSWERED for ITS CURRENT shelves. Cleared by every media
@@ -252,16 +243,8 @@ pub(crate) struct Person {
     /// [`facts_pending`]'s wait. Distinct from `profiled`, which says the answer had content:
     /// "still waiting" and "asked, and got nothing" look identical to a placeholder and must not.
     pub(crate) profile_tried: bool,
-    /// The filmography as plex.tv sent it — every department, in the provider's own order, with
-    /// nothing folded, sorted or joined. The DISPLAY model is [`filmography`], derived on demand,
-    /// because its availability column is a function of the sources and changes under it.
-    credits: Vec<crate::catalog::discover::CreditGroup>,
-    /// the credits fetch has ANSWERED at least once — including the answer "no credits", which is
-    /// an empty vector. [`Person::profiled`]'s twin, and the gate the Filmography entry row is
-    /// drawn on: an entry naming no count is an entry that cannot promise a list.
-    pub(crate) credited: bool,
     /// Whether plex.tv knows this person's id at all ([`asks_discover`]): false for a Jellyfin
-    /// server's person, whose profile and credits are settled as none when it opens.
+    /// server's person, whose profile is settled as none when it opens.
     asks_discover: bool,
     /// Exact registry identity this source vector was built from. Background roster refresh can
     /// add/remove/re-point while a page remains open, without going through `install_pms::reset`.
@@ -309,13 +292,12 @@ impl<'a> PersonView<'a> {
     }
 }
 
-/// Main-thread logical state for one Person owner. Generation, retry ladders and the dev-seed
-/// latch move with the model instead of selecting process state.
+/// Main-thread logical state for one Person owner. Generation and retry ladders move with the
+/// model instead of selecting process state.
 pub(crate) struct PersonState {
     current: Option<Person>,
     generation: u32,
     retry_cd: [u32; NFETCH],
-    dev_held: usize,
     session_watch: crate::catalog::session::VisibleSessionWatch,
     session_identity: (String, String),
 }
@@ -326,7 +308,6 @@ impl Default for PersonState {
             current: None,
             generation: 0,
             retry_cd: [0; NFETCH],
-            dev_held: usize::MAX,
             session_watch: Default::default(),
             session_identity: Default::default(),
         }
@@ -384,18 +365,11 @@ const K_MEDIA: usize = 1;
 const K_ROLES: usize = 2;
 const NKIND: usize = 3;
 
-/// The two fetches that are not per-server: plex.tv's biography and plex.tv's filmography, both of
-/// which are already global (module doc). They sit past every per-source mailbox, which is what
-/// keeps [`un_fx`] total.
+/// The one fetch that is not per-server: plex.tv's biography, which is already global (module
+/// doc). It sits past every per-source mailbox, which is what keeps [`un_fx`] total.
 const F_PROFILE: usize = crate::catalog::MAX_SERVERS * NKIND;
-/// The FILMOGRAPHY — `{DISCOVER}/library/people/{tagKey}/credits`. Global for [`F_PROFILE`]'s
-/// reason and then some: it is a fact about the person's CAREER, which no server has an opinion
-/// about at all. What the servers contribute is the AVAILABILITY join, and that rides on the
-/// `/media` answers ([`K_MEDIA`]) the page already makes — so this adds one request per person, not
-/// one per source.
-const F_CREDITS: usize = F_PROFILE + 1;
 /// Mailboxes, single-flight claims and retry countdowns, all over this one index space.
-const NFETCH: usize = F_CREDITS + 1;
+const NFETCH: usize = F_PROFILE + 1;
 
 /// Mailbox index of source `sid`'s fetch of kind `k`, `None` for a `ServerId` that names no slot.
 ///
@@ -451,28 +425,13 @@ enum Landing {
     Resolve(Option<String>),
     Media(Option<MediaLanding>),
     Profile(Option<crate::catalog::discover::PersonProfile>),
-    /// The whole filmography, ungrouped and unsorted — the display model is derived on the main
-    /// thread by [`filmography`], because the AVAILABILITY half of it changes every time a source
-    /// lands and cannot be baked into a worker's answer.
-    Credits(Option<Vec<crate::catalog::discover::CreditGroup>>),
     Roles(Option<RolesLanding>),
 }
 
-/// One source's finished `/media` read: the two shelves it drew, and the **uncapped** guid index
-/// the Filmography route joins against.
-///
-/// The two travel together for [`RolesLanding`]'s reason — they describe the same response, and a
-/// landing that installed one without the other would leave the route claiming a server holds
-/// items it has since replaced. The index is separate from the shelves rather than derived from
-/// them because [`SHELF_MAX`] caps what a `CardRow` can spring: a prolific actor's 60 movies draw
-/// as 24 tiles, and joining a filmography against the 24 would silently un-own 36 films the user
-/// really has.
+/// One source's finished `/media` read: the two shelves it drew.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct MediaLanding {
     shelves: [Shelf; NSHELF],
-    /// `(guid, ratingKey)` for EVERY `movie`/`show` row the response carried. Short strings, a few
-    /// hundred at the very worst.
-    matches: Vec<(String, String)>,
 }
 
 /// A finished character-name batch. `keys` is the shelf-key list it was ADDRESSED to, which rides
@@ -498,7 +457,6 @@ pub(crate) fn validate_record(slot: u32, value: &serde_json::Value) -> Result<()
     }
     let legal = match slot as usize {
         F_PROFILE => matches!(mail.what, Landing::Profile(_)),
-        F_CREDITS => matches!(mail.what, Landing::Credits(_)),
         i => match un_fx(i).map(|(_, kind)| kind) {
             Some(K_RESOLVE) => matches!(mail.what, Landing::Resolve(_)),
             Some(K_MEDIA) => matches!(mail.what, Landing::Media(_)),
@@ -586,7 +544,6 @@ fn sources(origin: ServerId, key: &str, name: &str) -> Vec<Src> {
             // machine; contributing nothing is an answer, not a fetch to retry forever.
             resolved: is_origin || name.is_empty(),
             shelves: Default::default(),
-            matches: Vec::new(),
             landed: false,
             roled: false,
         });
@@ -710,7 +667,7 @@ fn resettle(p: &mut Person) {
 
 /// Flip `(sid, rk)`'s watched state on this person's shelves — the optimistic half of a view-state
 /// write. `pms::edit_item`'s twin, for `browse::set_watched_local`'s reason: that one reaches the
-/// HOME hubs alone, so a film marked watched from a filmography tile's context menu kept its old
+/// HOME hubs alone, so a film marked watched from a person-page tile's context menu kept its old
 /// mark until a refetch.
 ///
 /// **Through the SOURCES, then [`resettle`]** — the module's own rule that a source owns its rows
@@ -800,11 +757,9 @@ fn open(
         shelves: Default::default(),
         srcs,
         landed: false,
-        // Nothing to ask is an answer: no profile and no filmography, settled now.
+        // Nothing to ask is an answer: no profile, settled now.
         profiled: !asks_discover,
         profile_tried: !asks_discover,
-        credits: Vec::new(),
-        credited: !asks_discover,
         asks_discover,
         roster_gen: crate::catalog::server_roster_gen(),
     });
@@ -818,10 +773,9 @@ fn open(
     }
 }
 
-/// Whether a person opened from `sid` has a plex.tv profile and filmography to ask for
-/// ([`F_PROFILE`], [`F_CREDITS`]). A Jellyfin server's person is a Jellyfin item, whose id
-/// `discover.provider.plex.tv` does not know: asking would fail and be retried for as long as the
-/// page is open, and the page would hold its Filmography entry open waiting for the answer.
+/// Whether a person opened from `sid` has a plex.tv profile to ask for ([`F_PROFILE`]). A
+/// Jellyfin server's person is a Jellyfin item, whose id `discover.provider.plex.tv` does not
+/// know: asking would fail and be retried for as long as the page is open.
 fn asks_discover(sid: ServerId) -> bool {
     !crate::catalog::client_for(sid).is_some_and(|c| c.jf().is_some())
 }
@@ -921,7 +875,6 @@ fn close(state: &mut PersonState, adapter: &PersonAdapter) {
 /// call this.
 fn reset(state: &mut PersonState, adapter: &PersonAdapter) {
     close(state, adapter);
-    state.dev_held = usize::MAX;
 }
 
 /// `stores::person`'s one door onto every [`PersonCmd`](crate::stores::person::PersonCmd) (D3):
@@ -990,7 +943,6 @@ impl PersonState {
                     self.supersede(adapter);
                     if let Some(person) = &mut self.current {
                         person.profiled = !person.asks_discover;
-                        person.credited = !person.asks_discover;
                         session_changed = true;
                     }
                 }
@@ -1019,12 +971,6 @@ impl PersonState {
             }
             maybe_spawn(self, adapter, i);
         }
-        // The credits seed runs HERE rather than at `open`, unlike the biography's, and the difference
-        // is what it needs: it joins itself against the shelves so the availability column and the
-        // trailing chevron are actually visible, and the shelves do not exist until a landing.
-        if self.current.is_some() {
-            changed |= seed_dev_credits(self);
-        }
         changed
     }
 
@@ -1032,124 +978,6 @@ impl PersonState {
     pub(crate) fn pump(&mut self, adapter: &Arc<PersonAdapter>) -> bool {
         self.pump_with_gate(adapter, nj_machine::landgate::fixture_gate())
     }
-}
-
-/// `/tmp/nativejelly-personcredits[=<rows>]` — **stand in for the plex.tv FILMOGRAPHY record**, so
-/// [`crate::ui::filmography`] can be reached headlessly.
-///
-/// It exists for exactly [`seed_dev_profile`]'s reason and the argument is not repeated here: the
-/// credits come from `discover.provider.plex.tv`, an automated boot signs in with a *server* token,
-/// and the provider answers that `401`. So no harness and no `make sim-shot` can reach this screen
-/// with a single row on it.
-///
-/// **It seeds the JOIN as well as the rows**, which the biography's twin has no equivalent of and
-/// which is the whole reason this runs from [`PersonState::pump`] instead of from [`open`]: every row the page's
-/// own shelves can cover gets that item's `(guid, ratingKey)` written into the origin source's
-/// index, so those rows draw the source annotation and the chevron and their OK really opens a
-/// detail page. The rest are the majority the screen exists to show — a career you do not hold.
-///
-/// The value is a row count per department (default 9); the departments themselves are fixed, and
-/// deliberately include one under the [`FOLD`] so the folding into `Other` is visible in a capture —
-/// and enough ABOVE it that the department strip overflows its column, which is the only way a
-/// headless capture reaches the strip's scroll and the left edge fade over its cut.
-#[allow(unused_variables)]
-fn seed_dev_credits(state: &mut PersonState) -> bool {
-    let arg = if crate::stores::tape::active() {
-        crate::stores::tape::credits().map(|v| v.to_string())
-    } else { nj_base::devtrig::read("personcredits") };
-    let Some(arg) = arg else {
-        return false;
-    };
-    let Some(p) = state.current.as_mut() else { return false };
-    // **The rows the page really holds, as `(title, guid)`** — taken from the source's OWN index
-    // (`Src::matches`, filled by a real `/media` landing) joined back to the shelf item by
-    // ratingKey. Nothing here fabricates a match: a seeded row that names one of these carries that
-    // server's real guid, so the availability column and the chevron come out of the same
-    // `match_local` a live filmography would go through.
-    let held: Vec<(String, String, String)> = (0..NSHELF)
-        .flat_map(|k| p.shelf(k).iter())
-        .filter_map(|m| {
-            let guid = p
-                .srcs
-                .iter()
-                .flat_map(|s| s.matches.iter())
-                .find(|(_, rk)| *rk == m.rk)?;
-            // the shelf item's OWN art path travels with it, so a seeded run exercises the real
-            // `/photo/:/transcode` fetch rather than only the empty plate — the half of the poster
-            // path that shipped broken and that a placeholder cannot tell you is fixed
-            Some((m.title.clone(), guid.0.clone(), m.thumb.clone()))
-        })
-        .collect();
-    // Seeded once, and re-seeded when the page's holdings change — the join is the second half and
-    // it has nothing to work with until a source lands. A COUNT rather than a "have I seeded" flag,
-    // because the real `/media` landing fills `Src::matches` itself and a flag keyed on that cannot
-    // tell the source's own index apart from a seeded one.
-    if p.credited && state.dev_held == held.len() {
-        return false;
-    }
-    state.dev_held = held.len();
-    let n: usize = arg.trim().parse().unwrap_or(9);
-    let row = |i: usize, dept: &str| {
-        let (title, id, thumb) = match held.get(i) {
-            Some((t, g, th)) => (t.clone(), guid_tail(g).to_string(), th.clone()),
-            // …and everything past them is the majority this screen exists to show: a career you
-            // do not hold. The ID is deliberately one no server can answer for.
-            None => (
-                format!("{dept} credit {i}"),
-                format!("dev-{dept}-{i}"),
-                String::new(),
-            ),
-        };
-        crate::catalog::discover::Credit {
-            order: i as i64,
-            role: format!("Character {i}"),
-            item: Some(crate::catalog::discover::CreditItem {
-                kind: "movie".into(),
-                title,
-                // one row per department is deliberately UNDATED, which is the sort's own edge
-                year: if i == 2 { 0 } else { 2024 - i as i64 },
-                rating_key: id,
-                thumb,
-                ..Default::default()
-            }),
-        }
-    };
-    // **Seven groups, not three, and the extra four are all ABOVE the [`FOLD`]** — so the strip
-    // really overflows the content column and its horizontal scroll, its reveal rule and the left
-    // EDGE FADE `filmography::draw` lays over the cut are all reachable from a boot. Three pills fit
-    // in 1064px with room to spare, which meant the one state a capture could never show was the
-    // one an owner reports: a capsule sliced mid-glyph at the column edge. `Writer` stays under the
-    // fold, because the OTHER thing only a seed can show is the folding itself.
-    p.credits = [
-        ("Actor", n),
-        ("Appeared", n / 2 + 1),
-        ("Director", FOLD + 2),
-        ("Producer", FOLD + 1),
-        ("Composer", FOLD + 3),
-        ("Cinematographer", FOLD + 1),
-        ("Writer", 2),
-    ]
-        .iter()
-        .map(|(title, rows)| crate::catalog::discover::CreditGroup {
-            kind: title.to_lowercase(),
-            title: title.to_string(),
-            size: *rows as i64,
-            credits: (0..*rows).map(|i| row(i, title)).collect(),
-        })
-        .collect();
-    p.credited = true;
-    // Gated: `personcredits` is a `devtrig::CONTROLLED` name (a controlled/recorded boot may carry
-    // it), and `ci/check-package.py`'s dev-trigger-catalog check greps a release binary for that
-    // exact vocabulary. This function is already unreachable without `devtriggers` (`arg` above
-    // is always `None`), but the log line's literal `/tmp/nativejelly-personcredits` would still
-    // have shipped in the bytes regardless of whether the branch ever ran.
-    #[cfg(feature = "devtriggers")]
-    nj_base::eventlog::log(&format!(
-        "person: DEV credits seeded ({} groups, {} held) — /tmp/nativejelly-personcredits",
-        p.credits.len(),
-        held.len()
-    ));
-    true
 }
 
 /// Rebuild an open page's per-source projection at an exact registry identity boundary. Header
@@ -1198,7 +1026,6 @@ fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
         Landing::Resolve(None)
         | Landing::Media(None)
         | Landing::Profile(None)
-        | Landing::Credits(None)
         | Landing::Roles(None) => {
             state.retry_cd[i] = RETRY_FRAMES;
             // The retry still stands; what ends here is the PLACEHOLDER's licence to keep sweeping.
@@ -1254,43 +1081,28 @@ fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
             resettle(p);
             true
         }
-        Landing::Media(Some(MediaLanding { shelves, matches })) => {
+        Landing::Media(Some(MediaLanding { shelves })) => {
             let Some((sid, si)) = src_of(p, i) else {
                 return false;
             };
             {
                 let s = &mut p.srcs[si];
                 nj_base::eventlog::log(&format!(
-                    "person: source {} movies={}/{} shows={}/{} joinable={}",
+                    "person: source {} movies={}/{} shows={}/{}",
                     sid.raw(),
                     shelves[0].items.len(),
                     shelves[0].total,
                     shelves[1].items.len(),
-                    shelves[1].total,
-                    matches.len()
+                    shelves[1].total
                 ));
                 // Assigning the whole array is what carries the invariant: the captions described
                 // the OLD items, so they go WITH them (a `Shelf` lands with `roles` empty) and
-                // `roled` re-asks. As three loose fields this was three things to remember. The
-                // guid index is the same rule one field further: it describes THESE rows, so a
-                // response that replaces them replaces it.
+                // `roled` re-asks. As three loose fields this was three things to remember.
                 s.shelves = shelves;
-                s.matches = matches;
                 s.landed = true;
                 s.roled = false;
             }
             resettle(p);
-            true
-        }
-        Landing::Credits(Some(groups)) => {
-            nj_base::eventlog::log(&format!(
-                "person: credits guid={} groups={} rows={}",
-                p.guid,
-                groups.len(),
-                groups.iter().map(|g| g.credits.len()).sum::<usize>()
-            ));
-            p.credits = groups;
-            p.credited = true;
             true
         }
         Landing::Roles(Some(RolesLanding { keys, pairs })) => {
@@ -1357,12 +1169,7 @@ pub(crate) fn roles_line(prof: &crate::catalog::discover::PersonProfile) -> Vec<
 }
 
 /// A department name as the provider hands it over → the display form.
-///
-/// Extracted from [`roles_line`] because the FILMOGRAPHY's tabs have the identical problem on the
-/// identical data: `CreditGroup::title` repeats the raw `type` slug (`"costume-makeup"`) wherever
-/// the provider has no display name, exactly as `CreditType::title` does. Two screens un-slugging
-/// the same wire field two ways is how "Costume Makeup" and "costume-makeup" end up on one page.
-pub(crate) fn pretty_department(raw: &str) -> String {
+fn pretty_department(raw: &str) -> String {
     raw.split(['-', '_', ' '])
         .filter(|w| !w.is_empty())
         .map(|w| {
@@ -1382,7 +1189,7 @@ pub(crate) fn pretty_department(raw: &str) -> String {
 ///
 /// `None` covers both "already answered" and **"not actionable"**, and the second is now the common
 /// case rather than the exception: a person with no `tagKey` never asks plex.tv anything, a source
-/// whose resolve came back empty never asks for a filmography, and neither is a failure or may spin
+/// whose resolve came back empty never asks for its media, and neither is a failure or may spin
 /// a worker every frame. The two per-source dependencies are expressed as keys rather than as
 /// ordering machinery — `K_MEDIA` keys on the source's resolved id, `K_ROLES` on its shelf list,
 /// and both are absent until the fetch before them has landed.
@@ -1392,9 +1199,6 @@ pub(crate) fn pretty_department(raw: &str) -> String {
 fn address(i: usize, p: &Person) -> Option<Vec<String>> {
     if i == F_PROFILE {
         return (!p.profiled && !p.guid.is_empty()).then(|| vec![p.guid.clone()]);
-    }
-    if i == F_CREDITS {
-        return (!p.credited && !p.guid.is_empty()).then(|| vec![p.guid.clone()]);
     }
     let (sid, kind) = un_fx(i)?;
     let s = p.srcs.iter().find(|s| s.sid == sid)?;
@@ -1424,23 +1228,18 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
     // the person's global id rides along: the resolve joins its search answer on it, and the roles
     // worker matches a credit row by either id space
     let guid = p.guid.clone();
-    if i == F_PROFILE || i == F_CREDITS {
+    if i == F_PROFILE {
         let controlled = crate::stores::tape::active();
         let session = if controlled { None } else { crate::catalog::session::peek_settled() };
         if !controlled && session.as_ref().is_none_or(|s| s.client_id.is_empty()) { return; }
-        let profile = i == F_PROFILE;
         adapter.fetch[i].claim();
         let worker_adapter = Arc::clone(adapter);
         let spawned = crate::stores::tape::admit(serde_json::json!({
             "store":"person","slot":i,"gen":generation,"arg":arg,"guid":guid}), ||
             nj_base::task::spawn_small("person", move || {
             // filled OUTSIDE the guard so a panicking fetch still lands — as a FAILURE (None), not
-            // as an empty biography / an empty filmography
-            let what = if profile {
-                Landing::Profile(if controlled { None } else { catch_unwind(|| fetch_profile(&arg[0], session.as_deref().expect("settled spawn identity"))).unwrap_or(None) })
-            } else {
-                Landing::Credits(if controlled { None } else { catch_unwind(|| fetch_credits(&arg[0], session.as_deref().expect("settled spawn identity"))).unwrap_or(None) })
-            };
+            // as an empty biography
+            let what = Landing::Profile(if controlled { None } else { catch_unwind(|| fetch_profile(&arg[0], session.as_deref().expect("settled spawn identity"))).unwrap_or(None) });
             worker_adapter.land(i, generation, what);
         }));
         if !spawned {
@@ -1492,16 +1291,10 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
                 catch_unwind(|| {
                     if let Some(j) = c.jf() {
                         let items = j.person_items(&arg[0])?;
-                        return Some(MediaLanding {
-                            shelves: split_jf_by_type(&items, sid),
-                            matches: jf_guid_index(&items),
-                        });
+                        return Some(MediaLanding { shelves: split_jf_by_type(&items, sid) });
                     }
                     let mc = c.person_media(&arg[0])?;
-                    Some(MediaLanding {
-                        shelves: split_by_type(&mc, sid),
-                        matches: guid_index(&mc),
-                    })
+                    Some(MediaLanding { shelves: split_by_type(&mc, sid) })
                 })
                 .unwrap_or(None),
             ),
@@ -1535,20 +1328,6 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
 fn fetch_profile(guid: &str, s: &crate::catalog::session::Session) -> Option<crate::catalog::discover::PersonProfile> {
     let tok = (!s.account_token.is_empty()).then_some(s.account_token.as_str());
     crate::catalog::account::AccountClient::new(&s.client_id, tok).person_profile(guid)
-}
-
-/// WORKER THREAD: the blocking plex.tv filmography request. [`fetch_profile`]'s twin in every
-/// respect — same identity, same session read, same host — so the two share a spawn arm.
-#[cfg(not(test))]
-fn fetch_credits(guid: &str, s: &crate::catalog::session::Session) -> Option<Vec<crate::catalog::discover::CreditGroup>> {
-    let tok = (!s.account_token.is_empty()).then_some(s.account_token.as_str());
-    crate::catalog::account::AccountClient::new(&s.client_id, tok).person_credits(guid)
-}
-
-/// HOST SUITE: [`fetch_profile`]'s cut, for its reason — this reaches libcurl.
-#[cfg(test)]
-fn fetch_credits(_guid: &str, _session: &crate::catalog::session::Session) -> Option<Vec<crate::catalog::discover::CreditGroup>> {
-    None
 }
 
 /// HOST SUITE: this is the crate's TLS seam, and the dev Mac has no libcurl to satisfy it — a test
@@ -1617,27 +1396,6 @@ pub(crate) fn split_by_type(mc: &crate::catalog::MediaContainer, sid: ServerId) 
     out
 }
 
-/// **The availability index of one `/media` response** — `(guid, ratingKey)` for every `movie` /
-/// `show` row it carried, UNCAPPED.
-///
-/// Separate from [`split_by_type`] and not derived from its output, which is the whole point: that
-/// function caps at [`SHELF_MAX`] because a `CardRow` owns a fixed number of springs, and the
-/// Filmography route's question — "does anybody hold this credit" — has nothing to do with how many
-/// posters fit on a strip. Rows the shelves dropped are exactly the ones a prolific actor's list is
-/// made of.
-///
-/// A row with no `guid` contributes nothing: the join key is the metadata provider's global id, and
-/// a server old enough to send none simply cannot be joined. That is an ABSENCE of evidence — the
-/// route draws such a credit at full strength with no annotation — never a claim that nobody has it.
-pub(crate) fn guid_index(mc: &crate::catalog::MediaContainer) -> Vec<(String, String)> {
-    mc.metadata
-        .iter()
-        .filter(|it| matches!(it.kind.as_str(), "movie" | "show"))
-        .filter(|it| !it.guid.is_empty() && !it.rating_key.is_empty())
-        .map(|it| (it.guid.clone(), it.rating_key.clone()))
-        .collect()
-}
-
 /// [`split_by_type`] for a Jellyfin filmography: `Movie` rows to the Movies shelf, `Series` to
 /// Shows, rows built straight from the `BaseItemDto`s.
 pub(crate) fn split_jf_by_type(items: &[crate::jf::models::BaseItemDto], sid: ServerId) -> [Shelf; NSHELF] {
@@ -1656,259 +1414,23 @@ pub(crate) fn split_jf_by_type(items: &[crate::jf::models::BaseItemDto], sid: Se
     out
 }
 
-/// [`guid_index`] for a Jellyfin filmography: each movie and series by its provider id
-/// (`imdb://…`, else `tmdb://…`, `tvdb://…`, else its own `jellyfin://` id).
-pub(crate) fn jf_guid_index(items: &[crate::jf::models::BaseItemDto]) -> Vec<(String, String)> {
-    items
-        .iter()
-        .filter(|it| matches!(it.kind.as_str(), "Movie" | "Series"))
-        .filter_map(|it| {
-            let rk = crate::jf::ids::rating_key(&it.id);
-            (!rk.is_empty()).then(|| (crate::jf::convert::portable_guid(it), rk))
-        })
-        .collect()
-}
-
-// ---- the filmography, as the route draws it ----------------------------------------------------
-
-/// **A department with fewer credits than this does not earn a tab.** `other` is already one of the
-/// provider's own groups, so a thin department JOINS it rather than getting a pill nobody can read
-/// a total off — and the fold is by COUNT, so the strip's length does not track a person's
-/// obscurity. Peter Sallis's `actor`(222) / `appeared`(21) / `other`(3) folds to two tabs plus
-/// Other; a jobbing character actor with six one-credit departments folds to one tab plus Other,
-/// rather than to a strip of eight pills each promising a single row.
-const FOLD: usize = 5;
-
-/// One row of the Filmography route: a credit, and whether anybody you can reach holds it.
-pub(crate) struct Credit {
-    /// Discover's stable catalog identity, retained through the availability projection.
-    pub(crate) catalog_id: String,
-    pub(crate) title: String,
-    /// **The poster, as an ABSOLUTE URL on somebody else's host** — see
-    /// [`crate::catalog::discover::CreditItem::thumb`]. Carried through to the row rather than dropped
-    /// because `posters` proxies exactly this through the current server's photo transcoder; the
-    /// first version of the screen threw it away on an unverified claim that it could not.
-    pub(crate) thumb: String,
-    /// the character or job, `""` where the provider named none
-    pub(crate) role: String,
-    /// `0` = the wire carried no year. See [`crate::catalog::discover::CreditItem::year`] for why that
-    /// is not "upcoming".
-    pub(crate) year: i32,
-    /// **The library match**: which server holds this credit and under which `ratingKey`, or `None`
-    /// for a credit nothing in the registry answered for. `None` is UNKNOWN rather than ABSENT — a
-    /// source may still be fetching, and one that sent no guids cannot be joined at all — which is
-    /// why the route annotates a match and does nothing whatever to a row without one.
-    pub(crate) local: Option<(ServerId, String)>,
-}
-
-/// One TAB of the Filmography route.
-pub(crate) struct Department {
-    /// the display name, un-slugged by [`pretty_department`]
-    pub(crate) title: String,
-    /// the department's OWN count — what the pill states. Not `rows.len()` where the provider gave
-    /// a size and sent fewer rows, and never [`crate::catalog::discover::CreditType`]'s number.
-    pub(crate) total: usize,
-    pub(crate) rows: Vec<Credit>,
-}
-
-/// **The filmography as the route draws it** — folded into tabs, sorted newest-first, and joined
-/// against every source's library.
-///
-/// Pure over the open person, and derived on demand rather than stored, because two of its three
-/// steps depend on data that keeps moving: the availability join is a function of the sources, and
-/// a share that lands five seconds in must turn "no server behind this" into "Dad's Plex" without
-/// anybody remembering to invalidate a cache. The screen rebuilds it on the frames
-/// [`PersonState::pump`] reports a change, which is the same discipline the Person screen's header flow uses.
-///
-/// **Newest first, and an undated credit goes to the BOTTOM with no year.** The alternative —
-/// reading year 0 as "upcoming" and pinning it to the top — makes a title whose metadata is merely
-/// missing claim to be unreleased, and the wire cannot tell the two apart until the model carries a
-/// release DATE beside the year.
-pub(crate) fn filmography(p: &Person) -> Vec<Department> {
-    let dept = |g: &crate::catalog::discover::CreditGroup| {
-        let raw = if g.title.is_empty() {
-            &g.kind
-        } else {
-            &g.title
-        };
-        let rows: Vec<Credit> = g
-            .credits
-            .iter()
-            .filter_map(|c| {
-                let it = c.item.as_ref()?;
-                (!it.title.is_empty()).then(|| Credit {
-                    catalog_id: it.rating_key.clone(),
-                    title: it.title.clone(),
-                    role: c.role.clone(),
-                    year: it.year.clamp(0, i32::MAX as i64) as i32,
-                    thumb: it.thumb.clone(),
-                    local: match_local(p, &it.rating_key),
-                })
-            })
-            .collect();
-        Department {
-            title: pretty_department(raw),
-            total: (g.size.max(0) as usize).max(rows.len()),
-            rows,
-        }
-    };
-    // "Other" is the provider's own group name, so a group already called that folds with the thin
-    // ones rather than sitting beside a second Other.
-    let is_thin = |g: &crate::catalog::discover::CreditGroup, d: &Department| {
-        d.total < FOLD || g.kind.eq_ignore_ascii_case("other")
-    };
-    let mut kept: Vec<Department> = Vec::new();
-    let mut other = Department {
-        title: nj_platform::i18n::msg::browse_person_other().to_string(),
-        total: 0,
-        rows: Vec::new(),
-    };
-    for g in &p.credits {
-        let d = dept(g);
-        if d.rows.is_empty() && d.total == 0 {
-            continue;
-        }
-        if is_thin(g, &d) {
-            other.total += d.total;
-            other.rows.extend(d.rows);
-        } else {
-            kept.push(d);
-        }
-    }
-    if other.total > 0 || !other.rows.is_empty() {
-        kept.push(other);
-    }
-    for d in kept.iter_mut() {
-        // A STABLE sort, so two credits from the same year keep the provider's own billing order
-        // rather than an arbitrary one — and `0` sorts last by construction rather than by a second
-        // pass, since it is the only value below every real year.
-        d.rows.sort_by_key(|r| match r.year {
-            0 => i32::MAX,
-            y => -y,
-        });
-    }
-    kept
-}
-
-/// **How many credits the filmography holds, without building it.**
-///
-/// The sum of the department counts — what the Filmography entry row states and what gates the row
-/// existing at all. Separate from [`filmography`] because the entry row is drawn every frame and
-/// that function folds, sorts and joins a few hundred rows; this walks a handful of group headers.
-///
-/// It is the credits response's OWN count, never [`crate::catalog::discover::CreditType`]'s — see that
-/// type's doc for the two numbers and why spending the wrong one is a promise the list breaks.
-pub(crate) fn filmography_total(p: &Person) -> usize {
-    p.credits
-        .iter()
-        .map(|g| (g.size.max(0) as usize).max(g.credits.len()))
-        .sum()
-}
-
-/// Which registered server holds `guid`, and under which key — the availability join, over every
-/// source's [`Src::matches`] index in registry order.
-///
-/// The FIRST match wins, and registry order is what makes that deterministic: with a film on two
-/// servers the route names the one nearer the front of the roster, which is the same machine every
-/// other surface in the app would open it on. An empty guid never matches (see [`guid_index`]).
-/// **The last path segment of a Plex guid — the catalog ID, which is the ONLY form both sides of
-/// the join agree on.** PMS states an item's identity as `plex://movie/5d7768295af944001f1f7477`;
-/// the Discover credits endpoint states the SAME identity as a bare `ratingKey` of
-/// `5d7768295af944001f1f7477`, and carries no `guid` field at all (measured 2026-09-06 against a
-/// real response — `docs/pms-api.md`). Comparing the two whole strings therefore never matches,
-/// which is exactly the bug this exists to end: the page reported `joinable=5`, drew 544 credit
-/// rows, and marked none of them.
-///
-/// Taking the TAIL rather than stripping a `plex://<type>/` prefix is deliberate — the type
-/// segment differs between the two sides for the same title (a show credit is `plex://show/…`
-/// while the local row may be the movie), and an ID is the same ID whichever side named it.
-fn guid_tail(s: &str) -> &str {
-    match s.rfind('/') {
-        Some(i) => &s[i + 1..],
-        None => s,
-    }
-}
-
-/// Where a credit is held locally, or `None` for the majority of a career that is not.
-///
-/// Takes the Discover `ratingKey` (a bare catalog ID) and matches it against the tail of each
-/// source's own guid index — see [`guid_tail`] for why neither side's string is compared whole.
-/// First match wins in registry order, which is the same "yours before a friend's" precedence
-/// `screens::alt_sources` states explicitly.
-fn match_local(p: &Person, id: &str) -> Option<(ServerId, String)> {
-    let id = guid_tail(id);
-    if id.is_empty() {
-        return None;
-    }
-    p.srcs.iter().find_map(|s| {
-        s.matches
-            .iter()
-            .find(|(g, _)| guid_tail(g) == id)
-            .map(|(_, rk)| (s.sid, rk.clone()))
-    })
-}
-
-/// TEST ONLY: publish a credits answer onto the open person exactly as a successful landing would.
-///
-/// `(title, count)` per department, with that many rows apiece — the shape the folding, the sort
-/// and the entry row's count all read. The rows carry no guid, so nothing joins: the availability
-/// column is the one thing this helper cannot stand in for, and a test that wants it seeds
-/// `Src::matches` instead.
 #[cfg(test)]
 impl PersonState {
-pub(crate) fn install_credits_for_test(&mut self, groups: &[(&str, usize)]) {
-    use crate::catalog::discover::{Credit, CreditGroup, CreditItem};
-    let Some(p) = self.current.as_mut() else {
-        return;
-    };
-    p.credits = groups
-        .iter()
-        .enumerate()
-        .map(|(department, (title, n))| CreditGroup {
-            kind: title.to_lowercase(),
-            title: title.to_string(),
-            size: *n as i64,
-            credits: (0..*n)
-                .map(|i| Credit {
-                    order: i as i64,
-                    role: format!("Part {i}"),
-                    item: Some(CreditItem {
-                        rating_key: format!("s{:08x}", ((department as u32) << 16) | i as u32),
-                        kind: "movie".into(),
-                        title: format!("{title} {i}"),
-                        year: 2000 + i as i64,
-                        ..Default::default()
-                    }),
-                })
-                .collect(),
-        })
-        .collect();
-    p.credited = true;
-}
-
 /// TEST ONLY: publish shelves onto the open person exactly as a successful landing would, so the
 /// screen's focus/flow tests need neither a server nor the mailbox. Lands them on the FIRST source
 /// (minting one for the open person's own server when the registry is empty, which is the state
 /// `ui::person`'s tests open in) and then re-derives the merge, so what the screen reads came
 /// through the same projection a real landing does.
-///
-/// **Also settles `credited`**, for the same reason: a real landing that populates the shelves
-/// answers the filmography question in the same event, and `ui::person::clamp_focus` holds the
-/// page's default focus on the entry row exactly until `credited` says so — a caller that wants a
-/// PENDING person (focus still parked, nothing walkable yet) should not call this at all rather
-/// than call it and expect `credited` to stay false.
 pub(crate) fn install_for_test(&mut self, movies: Vec<PmsMovie>, shows: Vec<PmsMovie>) {
     let Some(p) = self.current.as_mut() else {
         return;
     };
-    p.credited = true;
     if p.srcs.is_empty() {
         p.srcs.push(Src {
             sid: p.sid,
             local: None,
             resolved: true,
             shelves: Default::default(),
-            matches: Vec::new(),
             landed: false,
             roled: false,
         });
@@ -1924,8 +1446,8 @@ pub(crate) fn install_for_test(&mut self, movies: Vec<PmsMovie>, shows: Vec<PmsM
 }
 
 /// TEST ONLY: land one named source's shelves through the same per-source ownership and merge
-/// projection as [`apply_landing`]'s successful media arm. Unlike [`PersonState::install_for_test`], this does not
-/// settle unrelated credits state and therefore supports multi-source pending-return tests.
+/// projection as [`apply_landing`]'s successful media arm. It touches no other source and therefore
+/// supports multi-source pending-return tests.
 pub(crate) fn install_source_for_test(&mut self, sid: ServerId, movies: Vec<PmsMovie>, shows: Vec<PmsMovie>) {
     let Some(p) = self.current.as_mut() else {
         return;
@@ -2071,12 +1593,11 @@ mod tests {
             crate::catalog::reset_servers_for_test();
             let saved = crate::catalog::session::peek();
             crate::catalog::session::install_transient_for_test(true);
-            crate::stores::tape::init(None, replay);
+            crate::stores::tape::init(replay);
             let _tape = ResetTape;
             let mut owner = Owner::default();
             owner.open(S0, "1001", "", "Synthetic person", "");
             owner.state.current.as_mut().unwrap().profiled = true;
-            owner.state.current.as_mut().unwrap().credited = true;
             let generation = owner.gen();
             // Minimized from ARM: the ambient cache recovered at frame 26 while
             // recording, but frame 20 on replay, retiring/reissuing Person work.
@@ -2086,17 +1607,15 @@ mod tests {
                 "controlled Person must not retire recorded work on an ambient storage completion");
             assert!(!changed);
             assert!(owner.current().unwrap().profiled);
-            assert!(owner.current().unwrap().credited);
             let (requests, failure) = crate::stores::tape::finish();
             assert!(requests.is_empty());
             assert_eq!(failure, None);
         }
     }
 
-    /// A person opened from a Jellyfin server asks plex.tv Discover for nothing: neither its
-    /// profile nor its filmography is addressed, both are settled as none so the header waits on
-    /// no profile and the page on no credits, and a session change re-arms neither. A person
-    /// opened from a Plex server asks for both, as before.
+    /// A person opened from a Jellyfin server asks plex.tv Discover for nothing: no profile is
+    /// addressed, it is settled as none so the header waits on no profile, and a session change
+    /// does not re-arm it. A person opened from a Plex server asks for it, as before.
     #[test]
     fn a_jellyfin_person_never_asks_plex_tv_discover() {
         let _g = nj_base::testlock::serial();
@@ -2111,9 +1630,7 @@ mod tests {
         crate::jf::seat::register(crate::catalog::client_for(jf).unwrap().origin());
         let settled = |p: &Person| {
             assert_eq!(address(F_PROFILE, p), None, "no Discover profile request");
-            assert_eq!(address(F_CREDITS, p), None, "no Discover credits request");
-            assert!(p.credited && !facts_pending(p), "nothing to wait on");
-            assert_eq!(filmography_total(p), 0);
+            assert!(!facts_pending(p), "nothing to wait on");
         };
         owner.open(jf, "77", "0123456789abcdef0123456789abcdef", "Ada", "");
         settled(owner.current().unwrap());
@@ -2135,8 +1652,7 @@ mod tests {
         let p = owner.current().unwrap();
         let guid = Some(vec!["5d77682aeb5d26001f1de4b0".to_string()]);
         assert_eq!(address(F_PROFILE, p), guid, "Plex as before");
-        assert_eq!(address(F_CREDITS, p), guid, "Plex as before");
-        assert!(!p.credited && facts_pending(p));
+        assert!(facts_pending(p));
         owner.close();
         crate::jf::seat::reset_for_test();
         crate::catalog::reset_servers_for_test();
@@ -2152,31 +1668,11 @@ mod tests {
         let mut owner = Owner::default();
         owner.open(S0, "1001", "", "Synthetic person", "");
         owner.state.current.as_mut().unwrap().profiled = true;
-        owner.state.current.as_mut().unwrap().credited = true;
         let old_generation = owner.gen();
         crate::catalog::session::save(&saved);
         assert!(owner.pump());
         assert!(owner.gen() > old_generation, "old credential-bound replies must be retired");
         assert!(!owner.current().unwrap().profiled);
-        assert!(!owner.current().unwrap().credited);
-    }
-
-    #[test]
-    fn filmography_preserves_provider_identity_without_a_local_library_copy() {
-        let mut owner = Owner::default();
-        let _g = nj_base::testlock::serial();
-        crate::catalog::reset_servers_for_test();
-        owner.reset();
-        owner.open(S0, "1001", "", "s00000001", "");
-        owner.state.install_credits_for_test(&[("Actor", 4)]);
-        let departments = filmography(owner.current().unwrap());
-        let rows: Vec<_> = departments.iter().flat_map(|d| &d.rows).collect();
-        assert_eq!(rows.iter().map(|r| r.catalog_id.as_str()).collect::<Vec<_>>(),
-            ["s00000003", "s00000002", "s00000001", "s00000000"]);
-        assert!(rows.iter().all(|r| r.local.is_none()),
-            "provider identity survives even when no PMS can supply a local ratingKey");
-        owner.reset();
-        crate::catalog::reset_servers_for_test();
     }
 
     #[test]
@@ -2230,8 +1726,7 @@ mod tests {
     }
 
     /// A [`Landing::Media`] payload the way a worker builds one — totals = lens, i.e. an uncapped
-    /// response, and no guid index (these rows are minted, not parsed, so they carry no guids to
-    /// join on).
+    /// response.
     fn media(movies: Vec<PmsMovie>, shows: Vec<PmsMovie>) -> Landing {
         Landing::Media(Some(MediaLanding {
             shelves: [movies, shows].map(|items| Shelf {
@@ -2239,7 +1734,6 @@ mod tests {
                 items,
                 roles: Vec::new(),
             }),
-            matches: Vec::new(),
         }))
     }
 
@@ -2268,7 +1762,6 @@ mod tests {
             local: Some("1".into()),
             resolved: true,
             shelves: Default::default(),
-            matches: Vec::new(),
             landed: true,
             roled: false,
         };

@@ -373,7 +373,7 @@ mod tests {
         super::super::clear(test_state(), test_adapter());
         test_adapter().detail_gen.store(0, std::sync::atomic::Ordering::SeqCst);
         test_adapter().detail_done.store(0, std::sync::atomic::Ordering::SeqCst);
-        crate::stores::tape::init(None, replay);
+        crate::stores::tape::init(replay);
         reset(true);
     }
 
@@ -397,7 +397,7 @@ mod tests {
     /// host-side reproduction of the replay gate's `REFUSED — noncanonical detail replies`.
     #[test]
     fn committed_fixture_detail_replies_stay_canonical() {
-        let rows = include_str!("../../../tests/fixtures/replay/12-filmography-detail-return/rec-0000.jsonl");
+        let rows = include_str!("../../../tests/fixtures/replay/12-person-detail-return/rec-0000.jsonl");
         let mut checked = 0;
         for line in rows.lines() {
             let row: serde_json::Value = serde_json::from_str(line).expect("fixture row is JSON");

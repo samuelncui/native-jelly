@@ -221,7 +221,7 @@ fn addressed_person_store_command_changes_and_notifies_only_its_bridge() {
     assert!(first.person_view().current().unwrap().shelf(0)[0].watched,
         "the addressed Person reader sees the optimistic edit immediately");
     assert!(!second.person_view().current().unwrap().shelf(0)[0].watched,
-        "an unaddressed Person/Filmography reader keeps its own publication");
+        "an unaddressed Person reader keeps its own publication");
     assert_eq!(first.stores.take_notices().iter().filter(|(id, _)| *id == StoreId::Person).count(), 1);
     assert_eq!(second.stores.take_notices().iter().filter(|(id, _)| *id == StoreId::Person).count(), 0);
 }

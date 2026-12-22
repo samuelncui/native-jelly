@@ -1,11 +1,11 @@
 //! Controlled, pre-effect boot inputs. Resource handles never enter this private wire format.
-//! Home, Settings and the typed filmography-detail-return scenario have controlled inputs.
+//! Home, Settings and the typed person-detail-return scenario have controlled inputs.
 //! Other initial domains fail closed at preflight.
 
 use nj_machine::machine::{Canon, LogicalState};
 use crate::ui::rec::Recording;
 use serde::{Deserialize, Serialize};
-pub(crate) const CONTENT_SHAPE: &str = "ContentInitialV1{detail:str,detailsec:u32,detailok:bool,filmography:bool,personcredits:u32,nowan:bool};ContentResourcesV2{admission:Metadata(sid,rk,gen,client)|MetadataCancel(boundary,retired:DetailBatch)|Person(slot,gen,arg,guid,local?,client?,sid?),admitted:bool;result:DetailBatch(seq,req,terminal,Data(key,Option<Detail>)|Dropped(req)|Refused(req))|Person(slot,Mail(gen,Resolve|Media|Profile|Credits|Roles));PersonTerminal:slot+gen+kind-bound;DetailFloats:bits;ContentEffectsV1:complete_nav_store_request_return_memory}";
+pub(crate) const CONTENT_SHAPE: &str = "ContentInitialV1{detail:str,detailsec:u32,detailok:bool,nowan:bool};ContentResourcesV2{admission:Metadata(sid,rk,gen,client)|MetadataCancel(boundary,retired:DetailBatch)|Person(slot,gen,arg,guid,local?,client?,sid?),admitted:bool;result:DetailBatch(seq,req,terminal,Data(key,Option<Detail>)|Dropped(req)|Refused(req))|Person(slot,Mail(gen,Resolve|Media|Profile|Roles));PersonTerminal:slot+gen+kind-bound;DetailFloats:bits;ContentEffectsV1:complete_nav_store_request_return_memory}";
 pub(crate) mod effects;
 #[cfg(test)]
 mod tests;
@@ -173,17 +173,10 @@ pub(crate) struct ContentInitial {
     pub detail: String,
     pub detailsec: u32,
     pub detailok: bool,
-    pub filmography: bool,
-    pub personcredits: u32,
     pub nowan: bool,
 }
 
 impl Initial {
-    /// The Filmography credit count the controlled content domain was booted with: what
-    /// `crate::stores::tape::init` is armed with (`None` outside the controlled content domain).
-    pub(crate) fn person_credits(&self) -> Option<u32> {
-        self.content.as_ref().map(|v| v.personcredits)
-    }
     #[cfg(any(test, feature = "hostsim"))]
     pub(crate) fn synthetic_home(seed: u32, port: u16, settings: Option<String>)
         -> Result<Self, &'static str> {
@@ -262,10 +255,10 @@ impl Initial {
             != nj_base::devtrig::listed(&self.triggers, "settings") {
             return Err("incoherent initial Settings input");
         }
-        let content_triggers = ["detail", "detailsec", "detailok", "filmography", "personcredits", "nowan"];
+        let content_triggers = ["detail", "detailsec", "detailok", "nowan"];
         if let Some(content) = &self.content {
             if content.detail != "1001" || content.detailsec != 1 || !content.detailok
-                || !content.filmography || content.personcredits != 9 || !content.nowan
+                || !content.nowan
                 || self.settings.is_some() {
                 return Err("unsupported initial content input");
             }
@@ -322,8 +315,7 @@ impl LogicalState for Initial {
         c.u32(self.primary_client).bool(self.automated);
         c.option(self.settings.as_ref(), |c, value| { c.str(value); });
         if let Some(v) = &self.content {
-            c.str("ContentInitialV1").str(&v.detail).u32(v.detailsec).bool(v.detailok)
-                .bool(v.filmography).u32(v.personcredits).bool(v.nowan);
+            c.str("ContentInitialV1").str(&v.detail).u32(v.detailsec).bool(v.detailok).bool(v.nowan);
         }
         c.seq(self.triggers.len());
         for trigger in &self.triggers { c.str(trigger); }

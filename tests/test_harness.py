@@ -275,21 +275,10 @@ class ContentFocusFlows(unittest.TestCase):
                "focus route=detail sid=0 rk=1001",
                "focus route=person card=1 sid=0 rk=1001 group=2 elem=4096",
                "focus route=detail sid=0 rk=1001"]
-        self.assertIsNone(focusfp_check.check(5, log))
-        self.assertIsNotNone(focusfp_check.check(5, [*log[:2], log[2].replace("rk=1001", "rk=1002"), log[3]]))
-        self.assertIsNotNone(focusfp_check.check(5, [*log[:2], log[2].replace("elem=4096", "elem=4097"), log[3]]))
-
-    def test_filmography_is_restored_before_back_dismisses_it(self):
-        log = ["focus route=person filmography=1 group=0 elem=0",
-               "focus route=person filmography=1 group=1 elem=42",
-               "focus route=detail",
-               "focus route=person filmography=1 group=1 elem=42",
-               "focus route=person filmography=0 group=2 elem=1"]
-        self.assertIsNone(focusfp_check.check(12, log))
-        self.assertIsNotNone(focusfp_check.check(12, [*log[:3], log[-1]]))
-        self.assertIsNotNone(focusfp_check.check(12, [*log[:3], log[3].replace("elem=42", "elem=0"), log[-1]]))
-        self.assertIsNotNone(focusfp_check.check(12, log[:-1]))
-
+        for flow in (5, 12):
+            self.assertIsNone(focusfp_check.check(flow, log))
+            self.assertIsNotNone(focusfp_check.check(flow, [*log[:2], log[2].replace("rk=1001", "rk=1002"), log[3]]))
+            self.assertIsNotNone(focusfp_check.check(flow, [*log[:2], log[2].replace("elem=4096", "elem=4097"), log[3]]))
 
 class FocusFpAccounting(unittest.TestCase):
     def test_product_modes_are_explicit_exclusive_and_grade_all_counters(self):
@@ -322,7 +311,7 @@ class FocusFpAccounting(unittest.TestCase):
         fixture_names = (
             "1-boot-home-chip-grid",
             "6-settings-family",
-            "12-filmography-detail-return",
+            "12-person-detail-return",
         )
         with tempfile.TemporaryDirectory() as tmp:
             repo = os.path.join(tmp, "repo")
@@ -357,7 +346,7 @@ class FocusFpAccounting(unittest.TestCase):
 root="$NJ_RUNTIME_DIR"
 if [ -e "$root/nativejelly-settings" ]; then
     marker='overlay=settings'
-elif [ -e "$root/nativejelly-filmography" ]; then
+elif [ -e "$root/nativejelly-detailok" ]; then
     marker='route=person'
 else
     marker='hubs: landed'

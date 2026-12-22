@@ -11,7 +11,6 @@ fn content(arg: &crate::screens::registry::ContentArg) -> Value {
     match arg {
         ContentArg::Detail { sid, rk } => json!({"detail":[sid.raw(),rk]}),
         ContentArg::Person { sid, key, guid, name, thumb } => json!({"person":[sid.raw(),key,guid,name,thumb]}),
-        ContentArg::Filmography { sid, key } => json!({"filmography":[sid.raw(),key]}),
         ContentArg::Collection(id) => json!({"collection":[id.sid.raw(),id.rk,id.sec,id.tag,id.name]}),
     }
 }
@@ -81,9 +80,6 @@ fn page_memory(memory: &crate::screens::registry::PageMemory) -> Result<Value, &
             "header_marked":m.header_marked,"card_keys":card_keys(&m.cards)}}),
         PageMemory::Collection(m) => json!({"collection":{"next_elem":m.cards.next,
             "header_marked":m.header_marked,"card_keys":card_keys(&m.cards)}}),
-        PageMemory::Filmography(m) => json!({"filmography":{"next_elem":m.next_elem,
-            "department":m.department,"preview":m.preview,"keys":m.keys.iter()
-                .map(|k| json!([k.department,k.catalog_id,k.elem])).collect::<Vec<_>>()}}),
         PageMemory::Home(memory) => json!({"home":{
             "groups":memory.groups.iter().map(|key|
                 json!([home_hub(&key.identity),key.group])).collect::<Vec<_>>(),

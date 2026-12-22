@@ -106,12 +106,6 @@ impl PersonStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn install_credits_for_test(&mut self, groups: &[(&str, usize)]) {
-        self.state.install_credits_for_test(groups);
-        self.bump();
-    }
-
-    #[cfg(test)]
     pub(crate) fn seed_ownership_fixture_for_test(&mut self) {
         self.state.seed_ownership_fixture_for_test(&self.adapter);
         self.bump();

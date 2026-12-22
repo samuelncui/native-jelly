@@ -22,7 +22,7 @@ impl Lcg {
 }
 
 /// A random table: sections with and without headers (some empty), plain, two-line, separator and
-/// note rows (with assorted wrapped line counts), with or without a title band and tall rows.
+/// note rows (with assorted wrapped line counts), with or without a title band.
 fn random_table(seed: u64) -> TableView {
     let mut g = Lcg(seed);
     let mut sections = Vec::new();
@@ -45,7 +45,6 @@ fn random_table(seed: u64) -> TableView {
         sections.push(sec);
     }
     let mut t = TableView::new();
-    t.tall_rows(g.below(2) == 0);
     t.set_sections(sections, 0, false);
     if g.below(3) == 0 {
         t.set_title(Some("Title".into()));
@@ -66,7 +65,7 @@ fn ref_row_top(t: &TableView, target: i32) -> f32 {
 fn ref_row_height(t: &TableView, target: i32) -> f32 {
     usize::try_from(target)
         .ok()
-        .and_then(|i| ref_rows(t).get(i).map(|r| r.height_in(t.tall_row_h())))
+        .and_then(|i| ref_rows(t).get(i).map(|r| r.height()))
         .unwrap_or(ROW_H)
 }
 fn ref_content_h(t: &TableView) -> f32 {
@@ -89,7 +88,7 @@ fn ref_row_frame(t: &TableView, frame: Rect, i: i32) -> Option<Rect> {
     let mut out = None;
     t.walk_uncached(|cy, gi, _| {
         if gi == i && gi >= 0 && !rows[gi as usize].sep {
-            out = Some(t.row_band(frame, cy, rows[gi as usize].height_in(t.tall_row_h())));
+            out = Some(t.row_band(frame, cy, rows[gi as usize].height()));
         }
     });
     out
@@ -106,7 +105,7 @@ fn ref_hit_row(t: &TableView, frame: Rect, mx: f32, my: f32) -> Option<i32> {
             return;
         }
         let sy = top0 + cy - t.scroll.pos;
-        if my >= sy && my <= sy + rows[gi as usize].height_in(t.tall_row_h()) {
+        if my >= sy && my <= sy + rows[gi as usize].height() {
             hit = Some(gi);
         }
     });
@@ -119,7 +118,7 @@ fn ref_visible_row_frames(t: &TableView, frame: Rect) -> Vec<(usize, Rect)> {
         if gi < 0 || rows[gi as usize].sep {
             return;
         }
-        let rect = t.row_band(frame, cy, rows[gi as usize].height_in(t.tall_row_h()));
+        let rect = t.row_band(frame, cy, rows[gi as usize].height());
         if rect.y + rect.h > frame.y && rect.y < frame.y + frame.h {
             out.push((gi as usize, rect));
         }
@@ -137,7 +136,7 @@ fn draw_reaches(t: &TableView, frame: Rect, cy: f32, gi: i32) -> bool {
         }
         WALK_TITLE | -1 => sy + HDR_H > vis_top && sy < vis_bot,
         _ => {
-            let h = ref_rows(t)[gi as usize].height_in(t.tall_row_h());
+            let h = ref_rows(t)[gi as usize].height();
             !(sy + h < vis_top || sy > vis_bot)
         }
     }

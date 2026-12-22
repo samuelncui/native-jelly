@@ -10,7 +10,6 @@
   "browse.kind.movie": "Фільм",
   "browse.kind.show": "Серыял",
   "browse.kind.tv_show": "Серыял",
-  "browse.person.filmography": "Фільмаграфія",
   "browse.person.empty": "У вашых бібліятэках няма прац гэтай асобы",
   "browse.detail.about": "Звесткі",
   "browse.detail.about_heading": "ЗВЕСТКІ",
@@ -110,12 +109,6 @@
   },
   "browse.person.library_one": "{titles} у гэтай бібліятэцы",
   "browse.person.library_both": "{films} і {shows} у гэтай бібліятэцы",
-  "browse.person.credits": {
-    "one": "{count} праца · Спачатку новыя.",
-    "few": "{count} працы · Спачатку новыя.",
-    "many": "{count} прац · Спачатку новыя.",
-    "other": "{count} працы · Спачатку новыя."
-  },
   "browse.detail.seasons": {
     "one": "{count} сезон",
     "few": "{count} сезоны",
@@ -404,7 +397,6 @@
   "browse.extra.deleted_scene": "Выдаленая сцэна",
   "browse.extra.interview": "Інтэрв’ю",
   "browse.extra.extra": "Дадатак",
-  "browse.person.other": "Іншае",
   "browse.diagnostics.field.set": "Тэлевізар",
   "browse.diagnostics.field.firmware": "Сістэма",
   "browse.diagnostics.field.decoder": "Дэкодар",

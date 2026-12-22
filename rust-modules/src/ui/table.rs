@@ -219,9 +219,7 @@ impl Row {
         self.destructive = v;
         self
     }
-    /// `tall` is the TABLE's two-line measure — see [`TableView::tall_rows`]. A row cannot answer
-    /// this alone: 92 and 98 are both correct, and which one applies is a property of the LIST.
-    fn height_in(&self, tall: f32) -> f32 {
+    fn height(&self) -> f32 {
         if self.sep && self.label.is_empty() {
             SEP_H // the hairline
         } else if self.is_note() {
@@ -230,7 +228,7 @@ impl Row {
         } else if self.detail.is_empty() {
             ROW_H // a plain row with no detail line
         } else {
-            tall
+            ROW_H_TALL
         }
     }
 }
@@ -368,17 +366,6 @@ pub const PAD_V: f32 = TOP_PAD + BOT_PAD;
 /// modules' own tests stayed green.
 pub const ROW_H: f32 = 60.0;
 const ROW_H_TALL: f32 = 92.0; // a row that carries a detail sub-line (title HEADLINE + detail CAPTION)
-/// **A CATALOG list's two-line row: 98, against a settings table's 92** — see
-/// [`TableView::tall_rows`].
-///
-/// It arrived as the height of a row carrying a leading 54x81 POSTER, a slot this widget briefly
-/// grew for `ui::filmography` and no longer has: the canvas retired the chip the next day ("a
-/// poster at that size is a grey rectangle 222 times over") in favour of one large preview beside
-/// the list. The chip went with it rather than being kept as a variant nobody draws — it is not an
-/// answer waiting for its next caller, it is one that was measured and rejected. The taller ROW
-/// survives it, because that was never about the poster: it is what a `BODY` title over a
-/// `CAPTION` sub-line wants when the list IS the screen.
-pub const ROW_H_ART: f32 = 98.0;
 const ROW_SUB_GAP: f32 = 15.0; // title baseline → detail cap-top, in a two-line row
 /// Panel header ("AUDIO"/"SUBTITLES", a server over its libraries). 40px in BOTH size classes and
 /// whatever the header's own size — the band is fixed so a size change cannot reflow a panel.
@@ -566,8 +553,6 @@ pub struct TableView {
     /// It no longer affects HEADERS: those are CAPS at CAPTION in both classes, because the caps
     /// are what make a header a label and a size that varied could tie with its own rows.
     pub compact: bool,
-    /// see [`TableView::tall_rows`]
-    tall: bool,
     /// Semantic ink for section labels. Ambient routes can raise this role for contrast without
     /// replacing the shared table header renderer or changing row/detail hierarchy.
     pub header_ink: [f32; 4],
@@ -625,7 +610,6 @@ struct WalkEvent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct LayoutKey {
     rev: u32,
-    tall: bool,
     titled: bool,
     sections: usize,
     rows: usize,
@@ -636,7 +620,7 @@ struct LayoutKey {
 /// the pointer stops, the scroll target — and each used to walk every row (`rows_at` walked again
 /// inside the walk, so the draw was quadratic). The events are in walk order, so `y` and `end`
 /// are both non-decreasing and a window into them is two binary searches. Every height is the
-/// one [`Row::height_in`] gives, so a query reads exactly what the walk would have computed.
+/// one [`Row::height`] gives, so a query reads exactly what the walk would have computed.
 struct Layout {
     key: LayoutKey,
     events: Vec<WalkEvent>,
@@ -693,40 +677,23 @@ fn visit(n: usize) {
 #[inline(always)]
 fn visit(_: usize) {}
 impl TableView {
-    pub(crate) const MOTION_SHAPE: &'static str = "TableViewMotion{sel:i32,list_focused:bool,compact:bool,tall:bool,header_ink:[f32;4],hl_top:Spring{pos:f32,vel:f32},hl_bot:Spring{pos:f32,vel:f32},scroll:Spring{pos:f32,vel:f32}}";
+    pub(crate) const MOTION_SHAPE: &'static str = "TableViewMotion{sel:i32,list_focused:bool,compact:bool,header_ink:[f32;4],hl_top:Spring{pos:f32,vel:f32},hl_bot:Spring{pos:f32,vel:f32},scroll:Spring{pos:f32,vel:f32}}";
 
     /// The owner records its row data separately. These fields determine layout, the selected
     /// face and subsequent motion; no text/texture cache or renderer pointer is traversed.
     pub(crate) fn write_motion(&self, c: &mut nj_machine::machine::Canon) {
-        let Self { sections: _, sel, list_focused, compact, tall, header_ink, hl_top, hl_bot, scroll, title: _, min_panel_w: _, rev: _, layout: _, built: _, width: _ } = self;
-        c.u32(*sel as u32).bool(*list_focused).bool(*compact).bool(*tall);
+        let Self { sections: _, sel, list_focused, compact, header_ink, hl_top, hl_bot, scroll, title: _, min_panel_w: _, rev: _, layout: _, built: _, width: _ } = self;
+        c.u32(*sel as u32).bool(*list_focused).bool(*compact);
         for component in header_ink { c.f32(*component); }
         for spring in [hl_top, hl_bot, scroll] { c.f32(spring.pos).f32(spring.vel); }
     }
 
-    /// **Two-line rows at the CATALOG measure (98) rather than the settings one (92).**
-    ///
-    /// Opt-in per table, because both are right: a settings row is a line of chrome in a panel, and
-    /// a row in a list that IS the screen — `ui::filmography`'s credits — carries a `BODY` title
-    /// over a `CAPTION` sub-line and wants the air. The canvas states 98 for that list and 92 is
-    /// what every other table here has always drawn.
-    pub fn tall_rows(&mut self, v: bool) {
-        self.tall = v;
-    }
-    fn tall_row_h(&self) -> f32 {
-        if self.tall {
-            ROW_H_ART
-        } else {
-            ROW_H_TALL
-        }
-    }
     pub const fn new() -> Self {
         Self {
             sections: Vec::new(),
             sel: 0,
             list_focused: true,
             compact: false,
-            tall: false,
             header_ink: theme::TEXT_TERTIARY,
             min_panel_w: MENU_MIN_W,
             hl_top: Spring::at(0.0),
@@ -756,7 +723,6 @@ impl TableView {
         let mut t = Self::new();
         t.list_focused = self.list_focused;
         t.compact = self.compact;
-        t.tall = self.tall;
         t.header_ink = self.header_ink;
         t.min_panel_w = self.min_panel_w;
         t
@@ -1223,7 +1189,7 @@ impl TableView {
     }
 
     /// **Measure every [`Row::note`] against a `frame_w`-wide table**, storing the wrapped line
-    /// count [`Row::height_in`] reads back. `Row::height_in` has no measure, so this is the one
+    /// count [`Row::height`] reads back. `Row::height` has no measure, so this is the one
     /// place a note's height is decided; [`Self::draw`] runs it before it walks, and an owner that
     /// sizes its panel from [`Self::measured_height`] (the track menu) runs it first. Idempotent.
     pub(crate) fn fit_notes(&self, frame_w: f32, measure: &dyn nj_machine::machine::Measure) {
@@ -1422,7 +1388,6 @@ impl TableView {
     fn layout(&self) -> std::cell::Ref<'_, Layout> {
         let key = LayoutKey {
             rev: self.rev,
-            tall: self.tall,
             titled: self.title.is_some(),
             sections: self.sections.len(),
             rows: self.n_rows() as usize,
@@ -1436,7 +1401,6 @@ impl TableView {
     }
 
     fn walk_layout(&self, key: LayoutKey) -> Layout {
-        let tall = self.tall_row_h();
         let mut events = Vec::new();
         let mut rows = Vec::with_capacity(key.rows);
         let mut notes = Vec::new();
@@ -1454,7 +1418,7 @@ impl TableView {
                         first = (si, gi);
                     }
                     let ri = (gi - first.1) as usize;
-                    let (h, sep, note) = self.shape(si, ri, tall);
+                    let (h, sep, note) = self.shape(si, ri);
                     rows.push(RowAt { si: si as u32, ri: ri as u32, ev: events.len() as u32, h, sep });
                     if note {
                         notes.push(gi as u32);
@@ -1491,10 +1455,10 @@ impl TableView {
 
     /// Row `ri` of section `si`: its height, whether it is a separator, whether it is a note — from
     /// the built row, or, for a tail row, without building it (a tail row is a plain row).
-    fn shape(&self, si: usize, ri: usize, tall: f32) -> (f32, bool, bool) {
+    fn shape(&self, si: usize, ri: usize) -> (f32, bool, bool) {
         let sec = &self.sections[si];
         if let Some(row) = sec.rows.get(ri) {
-            return (row.height_in(tall), row.sep, row.is_note());
+            return (row.height(), row.sep, row.is_note());
         }
         debug_assert!(sec.tail.is_some(), "a row past the built rows is a tail row");
         // a tail row is a plain row
@@ -1542,7 +1506,7 @@ impl TableView {
             }
             for ri in 0..sec.len() {
                 f(y, gi, si);
-                y += self.shape(si, ri, self.tall_row_h()).0;
+                y += self.shape(si, ri).0;
                 gi += 1;
             }
         }
@@ -1628,13 +1592,9 @@ impl TableView {
 
     /// The scroll spring's live position, in content coordinates.
     ///
-    /// It was `#[cfg(test)]` — the tests are still its main reader, for the reason below — until a
-    /// caller needed to draw a SCROLL RAIL beside the list (`ui::filmography`). A rail is the one
-    /// thing outside this widget that has to know where the scroll actually is; everything else it
-    /// exposes is about rows.
-    ///
-    /// For tests: this is what a regression on the `update(dt, frame_h)` contract shows up as
-    /// first — the pill motion test cannot see it, since a 2-row list never scrolls.
+    /// A paged menu saves it, to return to where a page was left. In tests it is what a regression
+    /// on the `update(dt, frame_h)` contract shows up as first — the pill motion test cannot see it,
+    /// since a 2-row list never scrolls.
     pub(crate) fn scroll_pos(&self) -> f32 {
         self.scroll.pos
     }
@@ -1783,7 +1743,7 @@ impl TableView {
             }
             let row_ref = self.rows_at(gi);
             let row: &Row = &row_ref;
-            let h = row.height_in(self.tall_row_h());
+            let h = row.height();
             if sy + h < vis_top || sy > vis_bot {
                 return; // fully scrolled out; a partial edge row is drawn and scissor-clipped to `frame`
             }
@@ -1813,7 +1773,7 @@ impl TableView {
             if row.sep {
                 // a `note` row: quiet CAPTION text WRAPPED in the row-label column, never a mark or
                 // a pill — it cannot be focused (skipped by every `sep` check above), so it never
-                // draws over the sliding highlight either. Its height is `Row::height_in`'s.
+                // draws over the sliding highlight either. Its height is `Row::height`'s.
                 let nsz = theme::size::CAPTION;
                 let x = content_x + CHECK_W + GAP;
                 let view = crate::ui::text_view::TextView::new(&row.label, nsz, dimc)
@@ -2129,7 +2089,7 @@ mod tests {
             c.finish()
         }
         let baseline = hash(&super::TableView::new());
-        for field in 0..7 {
+        for field in 0..6 {
             let mut table = super::TableView::new();
             match field {
                 0 => table.hl_top.vel = 1.0,
@@ -2138,7 +2098,6 @@ mod tests {
                 3 => table.sel = 7,
                 4 => table.list_focused = !table.list_focused,
                 5 => table.compact = !table.compact,
-                6 => table.tall = !table.tall,
                 _ => unreachable!(),
             }
             assert_ne!(hash(&table), baseline, "field {field}");
@@ -2511,12 +2470,12 @@ mod tests {
         t.fit_notes(620.0, &M);
         let note = &t.sections[0].rows[1];
         assert!(note.note_lines.get() >= 2, "the premise: it does not fit one line of the column");
-        let h = note.height_in(t.tall_row_h());
+        let h = note.height();
         assert!(h > ROW_H, "note height {h} must grow past ROW_H");
         assert!((t.measured_height() - before - (h - ROW_H)).abs() < 0.01, "layout routes through the same height");
         let short = note_table("Nope.");
         short.fit_notes(620.0, &M);
-        assert_eq!(short.sections[0].rows[1].height_in(short.tall_row_h()), ROW_H, "one line keeps the ROW_H measure");
+        assert_eq!(short.sections[0].rows[1].height(), ROW_H, "one line keeps the ROW_H measure");
     }
 
     /// **`fit_report` judges notes**: a wrapped note fits, one unbreakable word wider than the

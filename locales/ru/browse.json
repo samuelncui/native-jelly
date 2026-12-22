@@ -10,7 +10,6 @@
   "browse.kind.movie": "Фильм",
   "browse.kind.show": "Сериал",
   "browse.kind.tv_show": "Сериал",
-  "browse.person.filmography": "Фильмография",
   "browse.person.empty": "В ваших библиотеках нет ничего от этого человека",
   "browse.detail.about": "Описание",
   "browse.detail.about_heading": "ОПИСАНИЕ",
@@ -110,12 +109,6 @@
   },
   "browse.person.library_one": "{titles} в этой библиотеке",
   "browse.person.library_both": "{films} и {shows} в этой библиотеке",
-  "browse.person.credits": {
-    "one": "{count} работа · Сначала новые.",
-    "few": "{count} работы · Сначала новые.",
-    "many": "{count} работ · Сначала новые.",
-    "other": "{count} работы · Сначала новые."
-  },
   "browse.detail.seasons": {
     "one": "{count} сезон",
     "few": "{count} сезона",
@@ -404,7 +397,6 @@
   "browse.extra.deleted_scene": "Удалённая сцена",
   "browse.extra.interview": "Интервью",
   "browse.extra.extra": "Дополнительно",
-  "browse.person.other": "Прочее",
   "browse.diagnostics.field.set": "ТВ",
   "browse.diagnostics.field.firmware": "Прошивка",
   "browse.diagnostics.field.decoder": "Декодер",

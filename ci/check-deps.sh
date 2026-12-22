@@ -457,7 +457,7 @@ fi
 # claims/mailboxes live in the rotated Arc<PersonAdapter>, and both belong to one PersonStore per
 # Bridge. Zero tolerance, no allowlist: any free state facade or storage selector reconnects those
 # owners and lets an unaddressed reset, pump or optimistic edit cross the Bridge boundary.
-person_facades='current|loading|run|pump|apply|install_for_test|install_source_for_test|install_credits_for_test'
+person_facades='current|loading|run|pump|apply|install_for_test|install_source_for_test'
 person_selectors='ACTIVE|OWNER|CURRENT|GEN|RETRY_CD|FETCH|MAIL|PERSON|PERSON_STATE|LEGACY_ADAPTER|HELD'
 person_owner_matches=$({
   owner_declarations "$person_facades" "$person_selectors" \

@@ -60,7 +60,7 @@ pub(crate) mod input; // RESTRUCTURE (spec §2.2): the Input machine — owner o
 #[cfg(feature = "threadcheck")]
 pub(crate) mod runtime_warning;
 pub mod label;
-pub(crate) mod linked_heading; // linked shelf-entry control: shared entry/heading geometry, focus and hits
+pub(crate) mod linked_heading; // linked shelf heading: shared geometry, focus and hits
 pub(crate) mod master_detail; // RESTRUCTURE (spec §10): reusable two-region focus/return/follow policy
 // Library is owned by screens::library; its legacy state/focus model is retired.
 // `login` retired (phase 6): the QR sign-in is `screens::login::LoginScreen` now, an owned

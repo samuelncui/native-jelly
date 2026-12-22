@@ -4,7 +4,7 @@
 //! **The Detail store's read/write contract, frozen for restructure phase 7** (spec §13: "7a read/
 //! write split of `DetailView`" — this module IS that split; the split is a DOCUMENTED BOUNDARY
 //! over `crate::metadata`'s existing functions, not a rewrite of them). This is the barrier: every
-//! other phase-7 package (the Detail/Person/Filmography screens, their reconcile ladders) builds
+//! other phase-7 package (the Detail/Person screens, their reconcile ladders) builds
 //! against what is written here rather than re-deciding it, exactly as `docs/stores-as-machines.md`
 //! is the contract every other store's migration already builds against.
 //!
@@ -135,8 +135,8 @@
 //! screens share (one `NavStack<H, T>` holds every `Entry<H>`, so it cannot carry a different
 //! concrete memory type per screen). `Screen<H>::memory_at(focus)` receives the engine's current
 //! focus at request-time capture. `AppHost::Memory` is `screens::registry::PageMemory`; Detail
-//! contributes `DetailMemory`, containing its `Spot` and stable item-key registry. Person and
-//! Filmography contribute their own identity/return payloads. The container hashes these even
+//! contributes `DetailMemory`, containing its `Spot` and stable item-key registry. Person
+//! contributes its own identity/return payload. The container hashes these even
 //! after eviction, and delivers `RestoreMemory` before `Enter(Restored)` for both live and
 //! remounted bodies. Hosts without screen-specific state still use `()`.
 //! `a_detail_return_names_the_item_that_was_mounted` is unaffected by any of this — it graded

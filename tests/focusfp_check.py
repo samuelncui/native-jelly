@@ -96,7 +96,7 @@ def check(flow, lines):
         # explained by the flow and must not be hidden by an earlier valid Library restoration.
         if any(route != "library" for route, _ in segments[start + 3:]):
             return "the flow left Library after BACK"
-    elif flow == 5:
+    elif flow in (5, 12):
         routes = []
         visits = []
         for r in records:
@@ -151,26 +151,6 @@ def check(flow, lines):
             return "the Detail fingerprints omit the item identity or position"
         if any(before[-1].get(k) != after[-1].get(k) for k in ("sid", "rk", "sec", "col")):
             return "dismissing the item menu lost the Related card's position"
-    elif flow == 12:
-        film = lambda r: r.get("route") == "person" and r.get("filmography") == "1"
-        first = next((i for i, r in enumerate(records) if film(r)), None)
-        if first is None:
-            return "Filmography never owned input"
-        detail = next((i for i in range(first + 1, len(records))
-                       if records[i].get("route") == "detail"), None)
-        if detail is None:
-            return "the library-matched Filmography credit never opened Detail"
-        before = [r for r in records[first:detail] if film(r)]
-        after = [r for r in records[detail + 1:] if film(r)]
-        if not after:
-            return "BACK discarded Filmography instead of restoring it"
-        for key in ("group", "elem"):
-            if before[-1].get(key) in (None, "-") or after[-1].get(key) != before[-1][key]:
-                return "BACK lost the Filmography credit's focus"
-        restored = max(i for i, r in enumerate(records) if film(r))
-        if not any(r.get("route") == "person" and r.get("filmography") == "0"
-                   for r in records[restored + 1:]):
-            return "the second BACK never dismissed Filmography to Person"
     return None
 
 

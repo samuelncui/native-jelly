@@ -43,10 +43,6 @@
     "value": "TV Show",
     "description": "browse kind tv_show"
   },
-  "browse.person.filmography": {
-    "value": "Filmography",
-    "description": "browse person filmography"
-  },
   "browse.person.empty": {
     "value": "Nothing from this person is in your libraries",
     "description": "browse person empty"
@@ -427,16 +423,6 @@
       "shows": "str"
     },
     "description": "browse person library_both"
-  },
-  "browse.person.credits": {
-    "value": {
-      "one": "{count} credit · Newest first.",
-      "other": "{count} credits · Newest first."
-    },
-    "args": {
-      "count": "i64"
-    },
-    "description": "browse person credits"
   },
   "browse.detail.seasons": {
     "value": {
@@ -1680,10 +1666,6 @@
   "browse.extra.extra": {
     "value": "Extra",
     "description": "Generic kind of a bonus video, shown on the Extras shelf and above its title while it plays."
-  },
-  "browse.person.other": {
-    "value": "Other",
-    "description": "Filmography tab on a person page that gathers the departments with only a few credits."
   },
   "browse.diagnostics.field.set": {
     "value": "Set",

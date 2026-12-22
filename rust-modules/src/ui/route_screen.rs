@@ -153,7 +153,7 @@ pub(crate) struct RouteGround {
 /// and wrong for one 72px line of display type, where 1.32 puts 95px of box under a 52px cap. On a
 /// one-line title every pixel of that surplus becomes air between the title and the copy, because
 /// [`RouteLayout::draw_narrative`] stacks the copy at `title_h + space::MD`: the family's stated
-/// 24px gap was arriving as ~43 (owner report on the Filmography route, 2026-09-06, which is simply
+/// 24px gap was arriving as ~43 (owner report on the former Filmography route, 2026-09-06, which is simply
 /// where it was noticed — every route in this family drew it). On a WRAPPED title it is also the
 /// pitch between the two lines, and the same argument applies there: display type sets tight.
 const TITLE_LEADING: f32 = theme::size::HERO as f32 * 1.05;
@@ -748,9 +748,7 @@ impl RouteLayout {
     ///
     /// The default is the Home hero's editorial measure (660), which is right for a screen whose
     /// COPY is the screen: Settings' narrative column carries the sentence that explains the list
-    /// beside it. A route whose LIST is the screen can prefer a narrower measure: Filmography
-    /// starts at 480, then `screen_for_title` accommodates its translated title, reclaiming space (`Person Screen.dc.html`, 2026-09-06:
-    /// "titles were truncating while half the frame held a static heading").
+    /// beside it.
     ///
     /// **The REGION GAP does not move with it.** `COLUMN_GAP` is what makes the two columns read as
     /// related rather than as two screens side by side, and it is the one number here that belongs
@@ -785,26 +783,6 @@ impl RouteLayout {
             content,
             action,
         }
-    }
-
-    /// Allocate enough narrative width for an unbreakable title word at HERO size, while
-    /// preserving the caller's minimum content width. Short titles keep the preferred measure.
-    /// This is shared layout: tabs, rows, focus and paint must all consume the returned columns.
-    pub(crate) fn screen_for_title(
-        preferred_copy_w: f32,
-        min_content_w: f32,
-        title: &str,
-        measure: &dyn Measure,
-    ) -> Self {
-        let longest_word = title
-            .split(|c: char| c.is_whitespace() && c != '\u{a0}')
-            .map(|word| measure.width_str(word, theme::size::HERO, true))
-            .fold(0.0f32, f32::max);
-        let max_copy_w = (SAFE.w - COLUMN_GAP - min_content_w).max(0.0);
-        // Keep a short feature name on one line when possible, including expansion markers.
-        // Longer multiword titles use the bounded column and the shared title's wrapping policy.
-        let title_width = measure.width_str(title, theme::size::HERO, true);
-        Self::screen_with_copy_w(preferred_copy_w.max(longest_word).max(title_width).ceil().min(max_copy_w))
     }
 
     /// Keep a complete disclosure above its peer actions, reclaiming unused narrative width
@@ -1088,42 +1066,8 @@ mod tests {
     /// leading is given, which is a pitch for PROSE. The difference is 19.4px, and on a one-line
     /// title all of it lands between the title and the copy — `draw_narrative` stacks the copy at
     /// `title_h + space::MD`, so the family's stated 24px gap was drawing as ~43. This is the whole
-    /// of that correction as arithmetic, and it is here rather than in `filmography.rs` because the
-    /// route that noticed it is not the only one that drew it.
-    #[test]
-    fn translated_route_titles_grow_without_taking_the_content_minimum() {
-        struct TitleMeasure;
-        impl Measure for TitleMeasure {
-            fn width(&self, text: &std::ffi::CStr, size: i32, _bold: bool) -> f32 {
-                crate::ui::fit::estimated_width(&text.to_string_lossy(), size, 0.6)
-            }
-            fn cap_h(&self, size: i32) -> f32 { size as f32 * 0.7 }
-            fn line_h(&self, size: i32) -> f32 { size as f32 * 1.2 }
-        }
-        let measure = TitleMeasure;
-        let min_content = RouteLayout::screen().content.w;
-        for preference in nj_platform::i18n::SHIPPED {
-            let locale = nj_platform::i18n::LocaleContext::resolve(preference, None, None, None, None);
-            let title = nj_platform::i18n::msg::browse_person_filmography_in(&locale);
-            let layout = RouteLayout::screen_for_title(480.0, min_content, title, &measure);
-            let full_width = measure.width_str(title, theme::size::HERO, true);
-            assert!(layout.narrative.w >= full_width, "route label must fit in full: {title}");
-            assert!(layout.content.w >= min_content);
-            assert!(inside_safe(layout.content));
-            assert!(inside_safe(layout.narrative));
-            if preference == nj_platform::i18n::Preference::Be {
-                assert!(layout.narrative.w > 480.0, "exercise the clipped screenshot's narrow column");
-            }
-        }
-        // Expansion beyond available width must wrap, never steal the content column.
-        let title = "ФільмаграфіяФільмаграфія";
-        let layout = RouteLayout::screen_for_title(480.0, min_content, title, &measure);
-        assert_eq!(layout.content.w, min_content);
-        let view = RouteLayout::narrative_title(title).with_measure(&measure);
-        assert!(view.measure_h(layout.narrative.w) > TITLE_LEADING);
-        assert!(!view.truncates(layout.narrative.w));
-    }
-
+    /// of that correction as arithmetic, and it is here rather than in one
+    /// route's file because the route that noticed it is not the only one that drew it.
     #[test]
     fn the_narrative_title_sets_at_the_design_systems_own_line_height() {
         assert!(
@@ -1134,7 +1078,7 @@ mod tests {
         // Asserting the constant alone is a tautology — deleting `.leading(TITLE_LEADING)` from the
         // builder reverts the entire correction and leaves that assertion green.
         assert!(
-            (RouteLayout::narrative_title("Filmography").line_h() - TITLE_LEADING).abs() < 0.01,
+            (RouteLayout::narrative_title("Language").line_h() - TITLE_LEADING).abs() < 0.01,
             "the drawn title must set at TITLE_LEADING, not at TextView's derived reading pitch"
         );
         // …and the default it replaces, named so the size of the bug stays legible.

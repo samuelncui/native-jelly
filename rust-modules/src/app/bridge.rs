@@ -161,7 +161,7 @@ impl Host for AppHost {
     type Views<'a> = AppViews<'a>;
     type Init = BridgeInit;
     // Entry-owned content memory preserves Detail's Spot and the stable element registries
-    // of Detail, Person and Filmography across eviction. The opaque payload belongs to the
+    // of Detail and Person across eviction. The opaque payload belongs to the
     // screen bundle; current focus and group cursors remain the input engine's state.
     type Memory = PageMemory;
 
@@ -2188,9 +2188,7 @@ fn page_probe(d: &Dispatcher<AppHost>, rig: &Bridge) -> String {
             } else { out.push_str("- epwatched=-"); }
         }
         AppArg::Content(ContentArg::Person { .. }) => {
-            let filmography = d.nav.is_surface(owner)
-                && d.nav.entry(owner).is_some_and(|e| matches!(e.arg, AppArg::Content(ContentArg::Filmography { .. })));
-            let _ = write!(out, " card={} filmography={}", card as u8, filmography as u8);
+            let _ = write!(out, " card={}", card as u8);
             let item = instance.screen.as_any()
                 .and_then(|s| s.downcast_ref::<crate::screens::person::PersonScreen>())
                 .and_then(|s| s.focused_item(focus, &cx));

@@ -1,11 +1,9 @@
-//! The owned person page for restructure phase 7. Its measured header keeps the Filmography
-//! action below the biography in the text column. Shelves, biography panel and animation share
-//! the UI system, while navigation and focus are explicit contracts:
-//! the engine is the only cursor, card keys preserve item identity across store reshapes, and page
-//! changes leave through `ContentReq` effects. Filmography is a separate modal `Screen`; this page
-//! presents it and never imports or stores a sibling screen. The Person owner observes the
-//! visible session generation and retires credential-bound metadata on identity changes; its
-//! normal store landing rebuilds this page and the filmography without reopening either.
+//! The owned person page for restructure phase 7. Its measured header keeps the Favourite action
+//! below the biography in the text column. Shelves, biography panel and animation share the UI
+//! system, while navigation and focus are explicit contracts: the engine is the only cursor, card
+//! keys preserve item identity across store reshapes, and page changes leave through `ContentReq`
+//! effects. The Person owner observes the visible session generation and retires credential-bound
+//! metadata on identity changes; its normal store landing rebuilds this page without reopening it.
 //!
 //! **The biography sheet left in phase 10** (`screens::person_bio`, `ContentPanel::Bio`): it is a
 //! `Style::Alert` surface on the container tree, so its input, its phase and its teardown are the
@@ -52,18 +50,11 @@ use super::registry::{
 // -------------------------------------------------------------------------------------------
 
 const HEADER_ELEM: u32 = 0;
-const ENTRY_ELEM: u32 = 1;
-/// The Favourite action beside Filmography, on a Jellyfin person.
+/// The Favourite action, on a Jellyfin person.
 const FAV_ELEM: u32 = 2;
 const FIRST_CARD_ELEM: u32 = 0x1000;
 
 const HEADER_GROUP: GroupId = GroupId(1);
-/// `GroupId(0)` — matches the container's own fresh-mount default target (`stack.rs::fresh`),
-/// which is what lets this screen mount focused on the entry row (module doc, and the legacy
-/// page's own "opens on the Filmography entry, not the header or the first shelf" rule) with no
-/// correction of its own, exactly as `screens::login::LoginScreen` reused the same group id for
-/// its own single control for the same reason.
-const ENTRY_GROUP: GroupId = GroupId(0);
 const SHELF_GROUP: [GroupId; NSHELF] = [GroupId(2), GroupId(3)];
 const FAV_GROUP: GroupId = GroupId(4);
 
@@ -73,13 +64,12 @@ const FAV_GROUP: GroupId = GroupId(4);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Located {
     Header,
-    Entry,
     Favourite,
     Shelf(usize, usize),
 }
 
 // -------------------------------------------------------------------------------------------
-// geometry constants — the shared person header, biography and compact Filmography action
+// geometry constants — the shared person header, biography and compact Favourite action
 // -------------------------------------------------------------------------------------------
 
 const PORTRAIT_EXP: f32 = 320.0;
@@ -111,9 +101,9 @@ const BIO_LEAD: f32 = 40.0;
 const HL_PAD_X: f32 = 26.0;
 const HL_PAD_Y: f32 = 24.0;
 const BIO_MORE_GAP: f32 = theme::space::LG;
-// The owner's reference mock, 2026-09-19: the Filmography pill sits one rung under the shelf
-// heading below it, not the full `XL` region gap the band and its first shelf shipped with — the
-// pill is part of the header's own block, not a separate section.
+// The owner's reference mock, 2026-09-19: the action pill sits one rung under the shelf heading
+// below it, not the full `XL` region gap the band and its first shelf shipped with — the pill is
+// part of the header's own block, not a separate section.
 const BAND_GAP_TO_SHELF: f32 = theme::space::MD;
 const SHELF_GAP: f32 = UNDER_LABEL_AIR;
 const SHELF_LABEL_H: f32 = TITLE_DY + CARD_DY;
@@ -123,9 +113,7 @@ const BOTTOM_PAD: f32 = crate::ui::consts::MARGIN_Y;
 
 // The owner's reference mock, 2026-09-19: the bio-to-pill gap drops two rungs from `LG` to `SM` —
 // the pill reads as the header block's own closing line, not a new section starting under it.
-const ENTRY_GAP: f32 = theme::space::SM;
-/// The air between the Filmography entry and the Favourite action on the same line.
-const FAV_GAP: f32 = theme::space::MD;
+const ACTION_GAP: f32 = theme::space::SM;
 
 
 // -------------------------------------------------------------------------------------------
@@ -149,43 +137,9 @@ fn nshelves(p: &Person) -> usize {
     present(p).1
 }
 
-/// Is there a real, resolved Filmography entry to enter? (`p.credited` gates it — see
-/// [`entry_reachable`] for the PENDING half this alone cannot answer.) Pure over the two facts
-/// that decide it, so [`has_entry_of`] is testable with no `Person` in scope — `Person`'s own
-/// `credits`/`srcs`/`roster_gen` fields are private to `crate::person`, so a host test outside
-/// that module cannot build one by hand; the two existing `#[cfg(test)]` seams it exposes
-/// (`install_for_test`/`install_credits_for_test`) both force `credited = true`, so the PENDING
-/// half of this predicate can only be exercised through its pure form today.
-fn has_entry_of(credited: bool, filmography_total: usize) -> bool {
-    credited && filmography_total > 0
-}
-
-fn has_entry(p: &Person) -> bool {
-    has_entry_of(p.credited, crate::person::filmography_total(p))
-}
-
-/// **Should the entry row be OFFERED at all right now** — present or merely still pending an
-/// answer? This is `groups()`'s own question, not `has_entry`'s: the legacy `Scene::on_entry` HELD
-/// focus on the entry row through the whole credits load (mounting there — module doc — "the one
-/// landing spot data arriving underneath cannot move") and only gave it up once the answer was
-/// genuinely in. Under the engine this is expressed as "does the entry GROUP exist yet", which the
-/// reconcile step (mirroring legacy's `clamp_focus`) evicts focus from the moment this turns false
-/// while `has_entry` is also false.
-///
-/// Mirrors legacy's release condition exactly, inverted: `clamp_focus` released `on_entry` when
-/// `(p.credited || p.guid.is_empty()) && !has_entry(p)`, i.e. it stayed held while
-/// `!(p.credited || p.guid.is_empty()) || has_entry(p)`.
-fn entry_reachable_of(credited: bool, guid_empty: bool, has_entry: bool) -> bool {
-    has_entry || !(credited || guid_empty)
-}
-
-fn entry_reachable(p: &Person) -> bool {
-    entry_reachable_of(p.credited, p.guid.is_empty(), has_entry(p))
-}
-
 // -------------------------------------------------------------------------------------------
 // Header measurement uses explicit meta/life presence flags, so the pure layout remains
-// testable without a PersonScreen or server data. The measured entry frame belongs to this
+// testable without a PersonScreen or server data. The measured action line belongs to this
 // same flow and is reused for painting, focus and hit geometry.
 // -------------------------------------------------------------------------------------------
 
@@ -199,18 +153,15 @@ struct HeaderFlow {
     meta_y: Option<f32>,
     life_y: Option<f32>,
     bio_y: Option<f32>,
-    entry_y: Option<f32>,
+    action_y: Option<f32>,
 }
 
-/// Pure over the facts it needs, so it is testable with no `Person`/`PersonScreen` in scope — see
-/// [`has_entry_of`]'s doc for why that matters here specifically (the PENDING header state, which
-/// this decides the placeholder geometry for, has no live `Person` seam to exercise it through).
+/// Pure over the facts it needs, so it is testable with no `Person`/`PersonScreen` in scope.
 fn header_flow(
     pending: bool,
     bio: &str,
     has_roles: bool,
     has_life: bool,
-    has_entry: bool,
     has_favourite: bool,
     measure: &dyn Measure,
 ) -> HeaderFlow {
@@ -244,10 +195,10 @@ fn header_flow(
             view.measure_h(BIO_W)
         };
     }
-    // One action line: Filmography, then Favourite beside it; either alone takes the line too.
-    if has_entry || has_favourite {
-        y += ENTRY_GAP;
-        f.entry_y = Some(y);
+    // The action line: the Favourite.
+    if has_favourite {
+        y += ACTION_GAP;
+        f.action_y = Some(y);
         y += LinkedHeading::HEIGHT;
     }
     let bare = !pending && f.meta_y.is_none() && f.life_y.is_none() && f.bio_y.is_none();
@@ -257,7 +208,7 @@ fn header_flow(
         f.portrait_y = (f.exp_h - f.exp_d) * 0.5;
         let ty = (f.exp_h - y) * 0.5;
         f.name_y = ty;
-        for v in [&mut f.meta_y, &mut f.life_y, &mut f.bio_y, &mut f.entry_y]
+        for v in [&mut f.meta_y, &mut f.life_y, &mut f.bio_y, &mut f.action_y]
             .into_iter()
             .flatten()
         {
@@ -310,7 +261,7 @@ fn reveal_block(cur: f32, top: f32, h: f32, content: f32) -> f32 {
 // is the engine's rather than a `Scene` field (module doc)
 // -------------------------------------------------------------------------------------------
 
-/// Flow child 0 = the band (header + entry pill); 1.. = the present shelves — mirrors
+/// Flow child 0 = the band (header + action line); 1.. = the present shelves — mirrors
 /// `ui/person.rs`'s `impl Column for Scene`, with the live-vs-destination band split retained as
 /// the `settled` flag (`Settled` there, folded into one type here since the only thing that ever
 /// differed between them was which `under_band` a shelf reports).
@@ -321,7 +272,7 @@ struct Flow<'a> {
     /// once by the caller from `cx.focus.current` — see [`PersonScreen::flow_child`].
     focus_child: Option<usize>,
     /// The engine's current element, kept only in this stack-lived draw view so the band can tell
-    /// its header and entry controls apart without storing a cursor on the screen.
+    /// its header and Favourite controls apart without storing a cursor on the screen.
     focus_elem: Option<u32>,
     /// `true` measures every shelf's band at its DESTINATION (open on the focused shelf, closed on
     /// the rest) rather than wherever its spring has it — what a scroll TARGET must be computed
@@ -566,7 +517,6 @@ pub(crate) struct PersonScreen {
     /// this is never joined into one string the way `name_c`/the shelf-count runs are.
     life_parts: Vec<String>,
     shelf_count_c: [CString; NSHELF],
-    entry_count_c: CString,
     header: HeaderFlow,
     header_dirty: bool,
     links_c: Vec<Link>,
@@ -611,7 +561,7 @@ impl LogicalState for PersonScreen {
 impl PersonScreen {
     pub(crate) const SHAPE: &'static str = "PersonScreen{entry:EntryId,sid:ServerId,key:String,guid:String,name:String,thumb:String,header_marked:bool,return_pending:bool,next_card_elem:u32,card_keys:[{sid:ServerId,rk:String,elem:u32}]}";
 
-    /// Mount a person from the header a cast row (or, later, the Filmography route) handed in —
+    /// Mount a person from the header a cast row handed in —
     /// mirrors `PersonCmd::Open`'s fields exactly. Issues the store command directly; see the
     /// module doc for why an `Enter` (fresh OR restored) does so again rather than assuming the
     /// single-slot store still holds this instance's data.
@@ -643,7 +593,6 @@ impl PersonScreen {
             name_c: CString::default(),
             life_parts: Vec::new(),
             shelf_count_c: [CString::default(), CString::default()],
-            entry_count_c: CString::default(),
             header: HeaderFlow::default(),
             header_dirty: true,
             links_c: Vec::new(),
@@ -688,12 +637,11 @@ impl PersonScreen {
         self.links_c.clear();
         self.covered_ready_c = false;
         let Some(person) = self.person(cx) else { return };
-        self.covered_ready_c = person.credited && !H::person(cx).loading();
+        self.covered_ready_c = !H::person(cx).loading();
         let (kinds, n) = present(person);
         let first = kinds[..n].first().map(|&kind| SHELF_GROUP[kind]);
-        let favourite = self.favourite_offered();
-        // The action line: Filmography, else Favourite alone, between the header and the shelves.
-        let action = if entry_reachable(person) { Some(ENTRY_GROUP) } else { favourite.then_some(FAV_GROUP) };
+        // The action line: the Favourite, between the header and the shelves.
+        let action = self.favourite_offered().then_some(FAV_GROUP);
         let mut pair = |a: GroupId, b: GroupId, down: Dir, up: Dir| {
             self.links_c.push(Link { from: a, dir: down, to: b });
             self.links_c.push(Link { from: b, dir: up, to: a });
@@ -705,12 +653,6 @@ impl PersonScreen {
             }
             (None, Some(first)) => pair(HEADER_GROUP, first, Dir::Down, Dir::Up),
             (None, None) => {}
-        }
-        // Favourite beside Filmography: Right reaches it, and it leaves the line as the entry does.
-        if favourite && action == Some(ENTRY_GROUP) {
-            pair(ENTRY_GROUP, FAV_GROUP, Dir::Right, Dir::Left);
-            self.links_c.push(Link { from: FAV_GROUP, dir: Dir::Up, to: HEADER_GROUP });
-            if let Some(first) = first { self.links_c.push(Link { from: FAV_GROUP, dir: Dir::Down, to: first }); }
         }
         for pair in kinds[..n].windows(2) {
             self.links_c.push(Link { from: SHELF_GROUP[pair[0]], dir: Dir::Down, to: SHELF_GROUP[pair[1]] });
@@ -765,9 +707,6 @@ impl PersonScreen {
     fn locate(&self, p: &Person, elem: u32) -> Option<Located> {
         if elem == HEADER_ELEM {
             return Some(Located::Header);
-        }
-        if elem == ENTRY_ELEM {
-            return Some(Located::Entry);
         }
         if elem == FAV_ELEM {
             return Some(Located::Favourite);
@@ -824,10 +763,6 @@ impl PersonScreen {
                 n => CString::new(nj_platform::i18n::current().number(n as i64)).unwrap_or_default(),
             };
         }
-        self.entry_count_c = match crate::person::filmography_total(p) {
-            0 => CString::default(),
-            n => CString::new(nj_platform::i18n::current().number(n as i64)).unwrap_or_default(),
-        };
     }
 
     fn remeasure_header(&mut self, p: &Person, measure: &dyn Measure) {
@@ -837,7 +772,6 @@ impl PersonScreen {
             &p.bio,
             !p.roles.is_empty(),
             !self.life_parts.is_empty(),
-            has_entry(p),
             self.favourite_offered(),
             measure,
         );
@@ -849,7 +783,7 @@ impl PersonScreen {
     /// struct field.
     fn flow_child(&self, p: &Person, elem: Option<u32>) -> Option<usize> {
         match elem.and_then(|e| self.locate(p, e))? {
-            Located::Header | Located::Entry | Located::Favourite => Some(0),
+            Located::Header | Located::Favourite => Some(0),
             Located::Shelf(kind, _) => {
                 let (kinds, n) = present(p);
                 kinds[..n]
@@ -883,40 +817,13 @@ impl PersonScreen {
     }
 
     /// The actual drawn/clickable header band. `place` and the hit-map stop both return this exact
-    /// rectangle; the Filmography pill overlaps it but is registered later and therefore wins z.
+    /// rectangle; the Favourite pill overlaps it but is registered later and therefore wins z.
     fn header_rect(&self) -> Rect {
         Rect::new(
             MARGIN_X,
             HEADER_TOP,
             SCR_W - 2.0 * MARGIN_X,
             self.header.exp_h.max(1.0),
-        )
-    }
-
-    /// **Regression (phase-7 port): the pill belongs in the TEXT column.** Before the port
-    /// (`894f20f8^:rust-modules/src/ui/person.rs`'s `draw_entry`) it drew at `col_x`, the same x
-    /// the name and roles start at; the port dropped that and both this rect and the draw call
-    /// below fell back to bare `MARGIN_X` — under the circular portrait. `col_x(self.header.
-    /// exp_d)` is the one expression both read, so the drawn pill and its focus/hit rect cannot
-    /// disagree about where it sits.
-    /// The Filmography entry: the shared linked-heading control, titled from the catalog.
-    fn entry_heading(&self) -> LinkedHeading<'_> {
-        LinkedHeading::entry(nj_platform::i18n::msg::browse_person_filmography(), self.entry_count_c.to_str().unwrap_or(""))
-    }
-
-    fn entry_rect(&self, p: &Person, measure: &dyn Measure) -> Rect {
-        let x = col_x(self.header.exp_d);
-        // The action line may hold the Favourite alone: no entry, no face.
-        let Some(ey) = self.header.entry_y.filter(|_| has_entry(p)) else {
-            return Rect::new(x, HEADER_TOP, 0.0, 1.0);
-        };
-        let entry = self.entry_heading();
-        let measured = entry.measure(measure);
-        entry.face_rect(
-            x,
-            HEADER_TOP + ey - self.scroll.scroll.pos,
-            0.0,
-            &measured,
         )
     }
 
@@ -934,23 +841,18 @@ impl PersonScreen {
         }
     }
 
-    /// The Favourite action's frame at the action line's top `y`: after the Filmography entry when
-    /// there is one, else where the entry would start. The one expression the draw, the focus and
-    /// the hit stop read.
-    fn favourite_frame(&self, p: &Person, y: f32, measure: &dyn Measure) -> Rect {
-        let mut x = col_x(self.header.exp_d);
-        if has_entry(p) {
-            let entry = self.entry_heading();
-            x += entry.face_rect(0.0, 0.0, 0.0, &entry.measure(measure)).w + FAV_GAP;
-        }
+    /// The Favourite action's frame at the action line's top `y`, in the TEXT column the name and
+    /// roles start at (`col_x`), never under the portrait. The one expression the draw, the focus
+    /// and the hit stop read.
+    fn favourite_frame(&self, y: f32, measure: &dyn Measure) -> Rect {
         let w = crate::ui::widgets::Button::pill_w_measured(self.favourite_label(), theme::size::LABEL, true, false,
             measure);
-        Rect::new(x, y, w, LinkedHeading::HEIGHT)
+        Rect::new(col_x(self.header.exp_d), y, w, LinkedHeading::HEIGHT)
     }
 
-    fn favourite_rect(&self, p: &Person, measure: &dyn Measure) -> Option<Rect> {
-        let ey = self.header.entry_y.filter(|_| self.favourite_offered())?;
-        Some(self.favourite_frame(p, HEADER_TOP + ey - self.scroll.scroll.pos, measure))
+    fn favourite_rect(&self, measure: &dyn Measure) -> Option<Rect> {
+        let ey = self.header.action_y.filter(|_| self.favourite_offered())?;
+        Some(self.favourite_frame(HEADER_TOP + ey - self.scroll.scroll.pos, measure))
     }
 
     fn activate_favourite<H: ContentLike + PersonLike>(&mut self, fx: &mut Effects<'_, H>) {
@@ -1110,20 +1012,6 @@ impl PersonScreen {
     /// the bio truncates.
     fn bio_marked(&self, focus: Option<u32>) -> bool {
         focus == Some(HEADER_ELEM) && self.header_marked && self.bio_more()
-    }
-
-    fn activate_entry<H: ContentLike + PersonLike>(&mut self, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
-        let Some(p) = self.person(cx) else {
-            return;
-        };
-        if has_entry(p) {
-            fx.push(nj_machine::machine::Fx::App(AppFx::Content(
-                ContentReq::Present(ContentArg::Filmography {
-                    sid: self.sid,
-                    key: self.key.clone(),
-                }),
-            )));
-        }
     }
 
     fn commit_card<H: ContentLike + PersonLike>(&mut self, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
@@ -1296,18 +1184,11 @@ impl PersonScreen {
                 }
             }
         }
-        if let Some(y) = flow.entry_y {
-            // Same x the name/roles/life column starts at (`col_x_`, above) — never bare
-            // `MARGIN_X`, which is the pre-phase-7 regression `entry_rect`'s doc explains.
-            if has_entry(person) {
-                let entry = self.entry_heading();
-                let measured = entry.measure(measure);
-                entry.draw(p, col_x_, y, f32::from(focus_elem == Some(ENTRY_ELEM)), &measured, measure);
-            }
+        if let Some(y) = flow.action_y {
             if self.favourite_offered() {
                 let icon = if self.favourite.known() == Some(true) { Icon::Star } else { Icon::StarOutline };
                 crate::ui::widgets::Button::new(self.favourite_label().as_ptr(), theme::size::LABEL,
-                    self.favourite_frame(person, y, measure))
+                    self.favourite_frame(y, measure))
                     .icon(icon)
                     .focused(focus_elem == Some(FAV_ELEM))
                     .draw(&Env::inert(), p);
@@ -1430,24 +1311,7 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
             len: 1,
             elem: ElemKind::Bare,
         });
-        if entry_reachable(p) {
-            let down = if nshelves(p) > 0 {
-                EdgeRule::Geometric
-            } else {
-                EdgeRule::Stop
-            };
-            out.push(GroupSpec {
-                id: ENTRY_GROUP,
-                kind: GroupKind::Free,
-                seat: Seat::First,
-                reachable: AxisMask::VERTICAL,
-                edge: [EdgeRule::Geometric, down, EdgeRule::Stop, EdgeRule::Stop],
-                extent: self.entry_rect(p, cx.measure),
-                len: 1,
-                elem: ElemKind::Bare,
-            });
-        }
-        if let Some(rect) = self.favourite_rect(p, cx.measure) {
+        if let Some(rect) = self.favourite_rect(cx.measure) {
             let down = if nshelves(p) > 0 { EdgeRule::Geometric } else { EdgeRule::Stop };
             out.push(GroupSpec {
                 id: FAV_GROUP,
@@ -1471,7 +1335,6 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
         let p = self.person(cx)?;
         match self.locate(p, *key)? {
             Located::Header => Some(HEADER_GROUP),
-            Located::Entry => entry_reachable(p).then_some(ENTRY_GROUP),
             Located::Favourite => self.favourite_offered().then_some(FAV_GROUP),
             Located::Shelf(kind, _) => self
                 .offset_shelf(p, kind)
@@ -1509,20 +1372,8 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                     index: Some(0),
                 })
             }
-            Located::Entry => {
-                if !entry_reachable(p) {
-                    return None;
-                }
-                let r = self.entry_rect(p, cx.measure);
-                Some(Placed {
-                    rect: r,
-                    rest_rect: r,
-                    clip: Rect::FULL,
-                    index: Some(0),
-                })
-            }
             Located::Favourite => {
-                let r = self.favourite_rect(p, cx.measure)?;
+                let r = self.favourite_rect(cx.measure)?;
                 Some(Placed { rect: r, rest_rect: r, clip: Rect::FULL, index: Some(0) })
             }
             Located::Shelf(kind, _) => self
@@ -1560,16 +1411,6 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 entry: self.entry,
                 elem: HEADER_ELEM,
             },
-            Some(Located::Entry) => {
-                if entry_reachable(p) {
-                    nj_machine::machine::FocusKey {
-                        entry: self.entry,
-                        elem: ENTRY_ELEM,
-                    }
-                } else {
-                    self.fallback(p)
-                }
-            }
             Some(Located::Favourite) if self.favourite_offered() => nj_machine::machine::FocusKey {
                 entry: self.entry,
                 elem: FAV_ELEM,
@@ -1602,12 +1443,6 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 elem: HEADER_ELEM,
             };
         }
-        if g == ENTRY_GROUP {
-            return nj_machine::machine::FocusKey {
-                entry: self.entry,
-                elem: ENTRY_ELEM,
-            };
-        }
         if g == FAV_GROUP {
             return nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM };
         }
@@ -1630,9 +1465,8 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
 }
 
 impl PersonScreen {
-    /// The entry-row-gone-under-focus fallback: the first PRESENT shelf's own head, else the
-    /// header. Mirrors `clamp_focus`'s observed behaviour exactly (see the module doc's worked
-    /// trace against `a_vanishing_entry_row_hands_its_focus_back`) — legacy's own comment claimed
+    /// The control-gone-under-focus fallback: the first PRESENT shelf's own head, else the
+    /// header. Mirrors `clamp_focus`'s observed behaviour exactly — legacy's own comment claimed
     /// "the last shelf", which the code it sat above never actually did; this states what the code
     /// does, not what the comment said it did.
     fn fallback(&self, p: &Person) -> nj_machine::machine::FocusKey<u32> {
@@ -1710,7 +1544,6 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
             ScreenEvent::Activate(e) => {
                 match self.person(cx).and_then(|p| self.locate(p, *e)) {
                     Some(Located::Header) => self.activate_header(cx, fx),
-                    Some(Located::Entry) => self.activate_entry(cx, fx),
                     Some(Located::Favourite) => self.activate_favourite(fx),
                     _ => {}
                 }
@@ -1790,8 +1623,6 @@ impl<H: ContentLike + PersonLike> Screen<H> for PersonScreen {
         PersonScreen::redraw_focused::<H>(self, f, focus)
     }
     fn name(&self) -> &'static str {
-        // Filmography deliberately returns the same word: the manifest records that opaque modal
-        // as the Person route with a separate `filmography=1` state bit.
         super::registry::word::PERSON
     }
     fn state(&self) -> &dyn LogicalState {
@@ -1843,7 +1674,7 @@ impl<H: ContentLike + PersonLike> Screen<H> for PersonScreen {
 }
 
 impl PersonScreen {
-    /// Register this frame's hit-map stops for the header/entry Bare rows — the shelves' own
+    /// Register this frame's hit-map stops for the header/Favourite Bare rows — the shelves' own
     /// stops are the engine's ordinary `Card` hit-testing over [`OffsetShelf::place`], which needs
     /// no separate registration; only the two Bare rows (no drawn tile the strip already stops)
     /// need one, mirroring `screens::login::LoginScreen::draw_readout`'s single `f.stop(...)`.
@@ -1893,17 +1724,7 @@ impl PersonScreen {
                 );
             }
         }
-        if entry_reachable(person) {
-            let r = self.entry_rect(person, f.measure);
-            if crate::ui::on_axis(r.y, r.h, SCR_H, 0.0) {
-                self.entry_heading().stop(
-                    f,
-                    r,
-                    nj_machine::machine::FocusKey { entry: self.entry, elem: ENTRY_ELEM },
-                );
-            }
-        }
-        if let Some(r) = self.favourite_rect(person, f.measure).filter(|r| crate::ui::on_axis(r.y, r.h, SCR_H, 0.0)) {
+        if let Some(r) = self.favourite_rect(f.measure).filter(|r| crate::ui::on_axis(r.y, r.h, SCR_H, 0.0)) {
             let hp = f.painter;
             f.stop(hp, Stop {
                 key: nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM },
@@ -1973,10 +1794,7 @@ mod tests {
     }
 
     /// Mounts through [`PersonScreen::new`] (which issues the real `PersonCmd::Open`) and then
-    /// seeds the shelves the way a landing does — `install_for_test` ALSO settles `credited =
-    /// true`, which is why every test below that wants a genuinely PENDING entry row reasons about
-    /// [`entry_reachable_of`] directly instead (see that function's own doc for why no test seam
-    /// can force `credited` back to `false` on a live `Person` from outside `crate::person`).
+    /// seeds the shelves the way a landing does.
     fn seed(movies: usize, shows: usize) -> (crate::stores::person::PersonStore, PersonScreen) {
         let mut store = crate::stores::person::PersonStore::default();
         store.run(PersonCmd::Open {
@@ -2014,7 +1832,7 @@ mod tests {
         assert!(!path.exists(), "this test needs an isolated runtime root");
         std::fs::write(&path, "A populated biography whose words must pass through the recorded measurement capability. ".repeat(60)).unwrap();
         let (mut store, mut s) = seed(3, 2);
-        store.install_credits_for_test(&[("Actor", 9)]);
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
         std::fs::remove_file(path).unwrap();
         assert!(!store.view().current().unwrap().bio.is_empty());
         crate::ui::rec::assert_measured_geometry(|measure| {
@@ -2027,7 +1845,7 @@ mod tests {
             for g in groups {
                 bits.extend([g.extent.x, g.extent.y, g.extent.w, g.extent.h].map(f32::to_bits));
             }
-            for key in [HEADER_ELEM, ENTRY_ELEM, focus_of(&s, &store, 0, 0).elem, focus_of(&s, &store, 1, 0).elem] {
+            for key in [HEADER_ELEM, FAV_ELEM, focus_of(&s, &store, 0, 0).elem, focus_of(&s, &store, 1, 0).elem] {
                 for at in [At::Drawn, At::SpringTarget] {
                     let p = Focusable::<PersonHost>::place(&s, &key, &context, at).unwrap();
                     bits.extend([p.rect.x, p.rect.y, p.rect.w, p.rect.h].map(f32::to_bits));
@@ -2187,35 +2005,15 @@ mod tests {
         assert_eq!(closes, 1, "a bare Unmount must close the Person store exactly once");
     }
 
-    /// **The mount-on-entry-pill rule's PENDING half** (module doc, point 2 of `ui/person.rs`'s
-    /// own doc): with no filmography answered yet but a guid to ask plex.tv with,
-    /// `entry_reachable_of` holds the entry group open even though `has_entry_of` is false — which
-    /// is exactly what lets a fresh mount's default `ContainerGroup(GroupId(0))` target
-    /// (`ENTRY_GROUP`) have somewhere to land before credits have answered at all.
+    /// Focus left on a Favourite action that is not offered goes to the first present shelf.
     #[test]
-    fn a_fresh_mount_holds_the_entry_group_pending_credits() {
-        assert!(
-            entry_reachable_of(false, false, false),
-            "no credits answer yet, but a guid to ask plex.tv with — the hold must not release early"
-        );
-    }
-
-    /// Once credits settle with nothing found, the entry group releases and `reconcile` hands
-    /// focus to the first present shelf — `clamp_focus`'s `p.credited || p.guid.is_empty()` gate.
-    #[test]
-    fn the_entry_group_releases_once_credits_settle_with_nothing_found() {
+    fn focus_on_an_unoffered_favourite_action_falls_to_the_first_shelf() {
         let _serial = nj_base::testlock::serial();
-        let (mut store, mut s) = seed(1, 0);
-        let p = store.view().current().unwrap();
-        assert!(!has_entry(p), "no credits were installed");
-        assert!(
-            !entry_reachable(p),
-            "credited=true (install_for_test) with zero total: settled and empty"
-        );
+        let (mut store, s) = seed(1, 0);
         let m = FixtureMeasure;
         let want = nj_machine::machine::FocusKey {
             entry: EntryId(0),
-            elem: ENTRY_ELEM,
+            elem: FAV_ELEM,
         };
         let got = Focusable::<PersonHost>::reconcile(&s, want, &cx(&m, store.view()));
         assert_eq!(
@@ -2223,12 +2021,11 @@ mod tests {
             focus_of(&s, &store, 0, 0),
             "falls to the first present shelf's own head"
         );
-        let _ = &mut s;
         store.run(PersonCmd::Close);
     }
 
     /// **`focused_item`/`focused_target` split** — mining `ui/person.rs`'s own regression: the
-    /// header/entry rows hold no card at all, so a shelf tile's identity is the only thing OK
+    /// header/Favourite rows hold no card at all, so a shelf tile's identity is the only thing OK
     /// should ever navigate to.
     #[test]
     fn focused_movie_answers_only_for_a_shelf_row() {
@@ -2243,7 +2040,7 @@ mod tests {
         assert!(s
             .focused_item(Some(nj_machine::machine::FocusKey {
                 entry: s.entry,
-                elem: ENTRY_ELEM
+                elem: FAV_ELEM
             }), &cx(&FixtureMeasure, store.view()))
             .is_none());
         assert_eq!(
@@ -2312,122 +2109,40 @@ mod tests {
         store.run(PersonCmd::Close);
     }
 
-    /// **Regression: the Filmography entry pill must draw in the TEXT column, not under the
-    /// portrait.** Before phase-7 (`894f20f8^:rust-modules/src/ui/person.rs`) `draw_entry` was
-    /// called at `col_x`, the same x the name/roles start at; the phase-7 port dropped that and
-    /// drew — and hit-tested — the pill at bare `MARGIN_X` instead, under the circular portrait.
-    /// `entry_rect` is the one seam both the draw call and the focus/hit rect read, so fixing it
-    /// here fixes both at once.
+    /// The action line follows the biography's text column, and in the compact header with no
+    /// biography it stays in the centred identity stack.
     #[test]
-    fn the_entry_pill_sits_in_the_text_column_not_under_the_portrait() {
-        let _serial = nj_base::testlock::serial();
-        let (mut store, mut s) = seed(1, 0);
-        store.install_credits_for_test(&[("Actor", 3)]);
-        let m = FixtureMeasure;
-        let p = store.view().current().unwrap();
-        s.remeasure_header(p, &m);
-        assert_eq!(
-            s.header.exp_d, PORTRAIT_EXP,
-            "the header must be in its expanded band for this assertion to mean anything"
-        );
-        let rect = s.entry_rect(p, &m);
-        assert_eq!(
-            rect.x,
-            col_x(PORTRAIT_EXP),
-            "the pill must sit in the text column, exactly where the name/roles start"
-        );
-        store.run(PersonCmd::Close);
-    }
-
-    /// The Filmography entry follows the biography's text column, and in the compact header with
-    /// no biography it stays in the centred identity stack.
-    #[test]
-    fn person_filmography_entry_follows_the_biography_text_column() {
+    fn the_action_line_follows_the_biography_text_column() {
         let measure = FixtureMeasure;
-        let long = "A long biography whose visible lines must all remain above Filmography. ".repeat(60);
+        let long = "A long biography whose visible lines must all remain above the action. ".repeat(60);
         for (pending, bio) in [(false, "Short biography."), (false, long.as_str()), (true, "")] {
-            let flow = header_flow(pending, bio, true, true, true, false, &measure);
-            let entry_y = flow.entry_y.expect("credits offer the entry");
+            let flow = header_flow(pending, bio, true, true, true, &measure);
+            let action_y = flow.action_y.expect("the Favourite offers the action line");
             let biography_top = flow.bio_y.expect("biography or its placeholder is present");
             let biography_h = if pending { BIO_LEAD * BIO_LINES as f32 }
                 else { bio_view(bio, 1.0, &measure).measure_h(BIO_W) };
             assert!(col_x(flow.exp_d) >= MARGIN_X + flow.exp_d + BAND_GAP,
                 "the action must sit under the text, not the portrait");
-            assert!((entry_y - biography_top - biography_h - ENTRY_GAP).abs() < 0.01);
-            assert!(flow.exp_h >= entry_y + LinkedHeading::HEIGHT, "the next shelf clears the action");
+            assert!((action_y - biography_top - biography_h - ACTION_GAP).abs() < 0.01);
+            assert!(flow.exp_h >= action_y + LinkedHeading::HEIGHT, "the next shelf clears the action");
         }
-        let bare = header_flow(false, "", false, false, true, false, &measure);
-        let entry_y = bare.entry_y.unwrap();
-        assert!((entry_y - bare.name_y - measure.cap_h(theme::size::DISPLAY) - ENTRY_GAP).abs() < 0.01,
+        let bare = header_flow(false, "", false, false, true, &measure);
+        let action_y = bare.action_y.unwrap();
+        assert!((action_y - bare.name_y - measure.cap_h(theme::size::DISPLAY) - ACTION_GAP).abs() < 0.01,
             "without biography the centered identity and action remain one text stack");
-        assert!(bare.exp_h >= entry_y + LinkedHeading::HEIGHT);
+        assert!(bare.exp_h >= action_y + LinkedHeading::HEIGHT);
     }
 
-    /// Every shipped translation of the entry, and the expanded pseudo-locale, fits at rest and
-    /// focused inside the safe frame at its existing size.
+    /// The Favourite action sits in the text column, at rest and focused inside the safe frame in
+    /// every shipped language.
     #[test]
-    fn person_filmography_entry_keeps_translated_labels_and_focus_inside_the_safe_frame() {
-        let measure = FixtureMeasure;
-        let flow = header_flow(false, "A short biography.", true, false, true, false, &measure);
-        let mut labels = Vec::new();
+    fn the_favourite_action_stays_inside_the_safe_frame() {
+        let m = FixtureMeasure;
+        let flow = header_flow(false, "A short biography.", true, false, true, &m);
+        let x = col_x(flow.exp_d);
+        let y = HEADER_TOP + flow.action_y.unwrap();
         for preference in nj_platform::i18n::SHIPPED {
             let locale = nj_platform::i18n::LocaleContext::resolve(preference, None, None, None, None);
-            labels.push(nj_platform::i18n::msg::browse_person_filmography_in(&locale).to_owned());
-        }
-        labels.push("[!! Fïlmöögrááphy !!]".to_owned());
-        for label in &labels {
-            let entry = LinkedHeading::entry(label, "9 223 372 036 854 775 807");
-            let measured = entry.measure(&measure);
-            let y = HEADER_TOP + flow.entry_y.unwrap();
-            for focus in [0.0, 1.0] {
-                assert!(inside_safe(entry.face_rect(col_x(flow.exp_d), y, focus, &measured)),
-                    "{label:?} at focus {focus} must keep the safe inset");
-            }
-        }
-    }
-
-    /// A Jellyfin person's Favourite action takes the action line beside Filmography, and the line
-    /// alone when there is no Filmography; it sits at rest and focused inside the safe frame in
-    /// every shipped language, after the longest Filmography entry.
-    #[test]
-    fn the_favourite_action_sits_beside_filmography_inside_the_safe_frame() {
-        let _serial = nj_base::testlock::serial();
-        let m = FixtureMeasure;
-        let alone = header_flow(false, "A short biography.", true, false, false, true, &m);
-        assert!(alone.entry_y.is_some(), "Favourite alone still takes the action line");
-        assert!(alone.exp_h >= alone.entry_y.unwrap() + LinkedHeading::HEIGHT);
-
-        let (mut store, mut s) = seed(1, 0);
-        store.install_credits_for_test(&[("Actor", 3)]);
-        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
-        let p = store.view().current().unwrap();
-        s.remeasure_header(p, &m);
-        let entry = s.entry_rect(p, &m);
-        let fav = s.favourite_rect(p, &m).expect("offered once the mark is read");
-        assert_eq!(fav.y, entry.y, "one line");
-        assert!((fav.x - (entry.x + entry.w + FAV_GAP)).abs() < 0.01, "after the entry");
-        store.run(PersonCmd::Close);
-
-        // A person with no filmography (or one still loading): Favourite stands alone on the line,
-        // and no Filmography face or stop sits under it.
-        let (store, mut s) = seed(1, 0);
-        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
-        let p = store.view().current().unwrap();
-        assert!(!has_entry(p));
-        s.remeasure_header(p, &m);
-        let fav = s.favourite_rect(p, &m).expect("offered once the mark is read");
-        assert_eq!(fav.x, col_x(s.header.exp_d), "where the entry would start");
-        let entry = s.entry_rect(p, &m);
-        assert_eq!(entry.w, 0.0, "no entry face beside a lone Favourite: {entry:?}");
-
-        let flow = header_flow(false, "A short biography.", true, false, true, true, &m);
-        let y = HEADER_TOP + flow.entry_y.unwrap();
-        for preference in [nj_platform::i18n::Preference::En, nj_platform::i18n::Preference::Es,
-            nj_platform::i18n::Preference::Be, nj_platform::i18n::Preference::Ru] {
-            let locale = nj_platform::i18n::LocaleContext::resolve(preference, None, None, None, None);
-            let title = nj_platform::i18n::msg::browse_person_filmography_in(&locale).to_owned();
-            let entry = LinkedHeading::entry(&title, "9 999");
-            let x = col_x(flow.exp_d) + entry.face_rect(0.0, 0.0, 0.0, &entry.measure(&m)).w + FAV_GAP;
             for label in [nj_platform::i18n::msg::jellyfin_favourites_add_in(&locale),
                 nj_platform::i18n::msg::jellyfin_favourites_remove_in(&locale)] {
                 let label = std::ffi::CString::new(label).unwrap();
@@ -2440,9 +2155,7 @@ mod tests {
         }
     }
 
-    /// A Jellyfin person has no plex.tv filmography, so the action line is the Favourite alone:
-    /// no Filmography group or stop waits on credits that never come, and Down from the header
-    /// lands on the Favourite.
+    /// A Jellyfin person's action line is the Favourite, and Down from the header lands on it.
     #[test]
     fn a_jellyfin_person_s_action_line_is_the_favourite_alone() {
         let _serial = nj_base::testlock::serial();
@@ -2459,33 +2172,30 @@ mod tests {
         s.refresh_store_cache(&cx(&measure, store.view()));
         let p = store.view().current().unwrap();
         s.remeasure_header(p, &measure);
-        assert!(!entry_reachable(p), "nothing to wait on: no Filmography entry, and so no ENTRY stop");
         let mut groups = Vec::new();
         Focusable::<PersonHost>::groups(&s, &cx(&measure, store.view()), &mut groups);
-        assert!(groups.iter().all(|g| g.id != ENTRY_GROUP), "no Filmography group");
         assert!(groups.iter().any(|g| g.id == FAV_GROUP));
         assert!(s.links_c.iter().any(|l| l.from == HEADER_GROUP && l.dir == Dir::Down && l.to == FAV_GROUP),
             "Down from the header lands on the Favourite");
         assert!(s.links_c.iter().all(|l| l.from != FAV_GROUP || l.dir != Dir::Left), "nothing to its left");
-        assert_eq!(s.favourite_rect(p, &measure).unwrap().x, col_x(s.header.exp_d));
+        assert_eq!(s.favourite_rect(&measure).unwrap().x, col_x(s.header.exp_d));
         assert!(!crate::person::facts_pending(p), "the header waits on no profile");
         store.run(PersonCmd::Close);
         crate::jf::seat::reset_for_test();
         crate::catalog::reset_servers_for_test();
     }
 
-    /// Right from Filmography reaches Favourite; OK flips it at once and sends the write for the
-    /// person's own item.
+    /// The Favourite action sits between the header and the first shelf; OK flips it at once and
+    /// sends the write for the person's own item.
     #[test]
-    fn the_favourite_action_is_reached_from_filmography_and_flips_on_ok() {
+    fn the_favourite_action_flips_on_ok() {
         let _serial = nj_base::testlock::serial();
         let (mut store, mut s) = seed(1, 0);
-        store.install_credits_for_test(&[("Actor", 3)]);
         s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
         let measure = FixtureMeasure;
         s.refresh_store_cache(&cx(&measure, store.view()));
-        assert!(s.links_c.iter().any(|l| l.from == ENTRY_GROUP && l.dir == Dir::Right && l.to == FAV_GROUP));
-        assert!(s.links_c.iter().any(|l| l.from == FAV_GROUP && l.dir == Dir::Left && l.to == ENTRY_GROUP));
+        assert!(s.links_c.iter().any(|l| l.from == HEADER_GROUP && l.dir == Dir::Down && l.to == FAV_GROUP));
+        assert!(s.links_c.iter().any(|l| l.from == FAV_GROUP && l.dir == Dir::Up && l.to == HEADER_GROUP));
         assert!(s.links_c.iter().any(|l| l.from == FAV_GROUP && l.dir == Dir::Down && l.to == SHELF_GROUP[0]));
         let mut present = nj_machine::present::Present::new();
         let mut out = Vec::new();
@@ -2502,17 +2212,17 @@ mod tests {
         store.run(PersonCmd::Close);
     }
 
-    /// The entry stop is appended after the shelf stops, so a stale unscrolled pill rectangle
+    /// The Favourite stop is appended after the shelf stops, so a stale unscrolled pill rectangle
     /// wins their overlap in `HitMap`'s last-stop z-order. Put a first-shelf tile exactly under
-    /// that stale rectangle: the live, scrolled entry geometry must leave the click with the tile.
+    /// that stale rectangle: the live, scrolled geometry must leave the click with the tile.
     #[test]
-    fn a_scrolled_filmography_stop_does_not_steal_the_first_shelf_tile() {
+    fn a_scrolled_favourite_stop_does_not_steal_the_first_shelf_tile() {
         use crate::ui::hit::{HitMap, PointerKind};
         use crate::ui::screen::DrawFrame;
 
         let _serial = nj_base::testlock::serial();
         let (mut store, mut s) = seed(2, 0);
-        store.install_credits_for_test(&[("Actor", 3)]);
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
         let measure = FixtureMeasure;
         s.refresh_store_cache(&cx(&measure, store.view()));
         s.remeasure_header(store.view().current().unwrap(), &measure);
@@ -2522,18 +2232,18 @@ mod tests {
         }
 
         let key = focus_of(&s, &store, 0, 1);
-        let stale_entry = s.entry_rect(store.view().current().unwrap(), &measure);
+        let stale_action = s.favourite_rect(&measure).expect("offered");
         let initial_tile = Focusable::<PersonHost>::place(
             &s, &key.elem, &cx(&measure, store.view()), At::Drawn)
             .expect("the seeded first-shelf tile is drawn");
-        let scroll = initial_tile.rect.cy() - stale_entry.cy();
-        assert!(scroll > 0.0, "the shelf starts below Filmography");
+        let scroll = initial_tile.rect.cy() - stale_action.cy();
+        assert!(scroll > 0.0, "the shelf starts below the action line");
         s.scroll.scroll.jump(scroll);
 
         let context = cx(&measure, store.view());
         let tile = Focusable::<PersonHost>::place(&s, &key.elem, &context, At::Drawn)
             .expect("the scrolled first-shelf tile remains drawn");
-        let stale_overlap = stale_entry.intersect(tile.rect);
+        let stale_overlap = stale_action.intersect(tile.rect);
         assert!(stale_overlap.w > 0.0 && stale_overlap.h > 0.0,
             "the fixture must reproduce the stale pill/tile overlap");
         let (x, y) = (stale_overlap.cx(), stale_overlap.cy());
@@ -2545,13 +2255,13 @@ mod tests {
         let resolved = hit.resolve(Some(s.entry), PointerKind::Click, x, y, None);
         assert_eq!(resolved.hit, Some(key), "the tile must remain above no stale pill stop");
 
-        let entry = s.entry_rect(store.view().current().unwrap(), &measure);
-        s.scroll.scroll.jump(s.scroll.scroll.pos + entry.y + entry.h + 1.0);
+        let action = s.favourite_rect(&measure).unwrap();
+        s.scroll.scroll.jump(s.scroll.scroll.pos + action.y + action.h + 1.0);
         let context = cx(&measure, store.view());
         let mut frame = DrawFrame::new(&context, crate::ui::Painter::root());
         s.record_stops(&mut frame, store.view().current().unwrap(), None);
-        assert!(frame.stops().iter().all(|stop| stop.key.elem != ENTRY_ELEM),
-            "an entry wholly above the viewport registers no pointer stop");
+        assert!(frame.stops().iter().all(|stop| stop.key.elem != FAV_ELEM),
+            "an action wholly above the viewport registers no pointer stop");
         store.run(PersonCmd::Close);
     }
 
@@ -2562,12 +2272,12 @@ mod tests {
     fn header_flow_distinguishes_pending_from_answered_empty_from_answered_full() {
         let m = FixtureMeasure;
         // answered, with nothing: no reserved space for the meta/life/bio lines at all.
-        let flow = header_flow(false, "", false, false, false, false, &m);
+        let flow = header_flow(false, "", false, false, false, &m);
         assert!(flow.meta_y.is_none() && flow.life_y.is_none() && flow.bio_y.is_none());
 
         // pending: not yet asked at all — reserves the full placeholder stack even though every
         // cached run is still empty.
-        let pending_flow = header_flow(true, "", false, false, false, false, &m);
+        let pending_flow = header_flow(true, "", false, false, false, &m);
         assert!(
             pending_flow.meta_y.is_some()
                 && pending_flow.life_y.is_some()
@@ -2579,7 +2289,7 @@ mod tests {
         );
 
         // answered, WITH content: the runs actually drive the reserved space.
-        let full_flow = header_flow(false, "", true, false, false, false, &m);
+        let full_flow = header_flow(false, "", true, false, false, &m);
         assert!(full_flow.meta_y.is_some());
         assert!(full_flow.life_y.is_none(), "no life facts were given");
     }
@@ -2596,39 +2306,20 @@ mod tests {
         let m = FixtureMeasure;
         let long = "A biography far longer than the header's three lines can hold. ".repeat(40);
         for (bio, want) in [(long.as_str(), true), ("One short line.", false)] {
-            let flow = header_flow(false, bio, false, false, false, false, &m);
+            let flow = header_flow(false, bio, false, false, false, &m);
             assert_eq!(flow.bio_truncated, bio_view(bio, 1.0, &m).truncates(BIO_W));
             assert_eq!(flow.bio_truncated, want, "fixture sanity for {:.20}", bio);
             s.header = flow;
             s.header_dirty = false;
             assert_eq!(s.bio_more(), want);
         }
-        s.header = header_flow(false, &long, false, false, false, false, &m);
+        s.header = header_flow(false, &long, false, false, false, &m);
         s.header_dirty = true;
         assert!(!s.bio_more(), "a header awaiting its remeasure offers no panel yet");
         store.run(PersonCmd::Close);
     }
 
-    /// The Filmography entry pill's group vanishes the instant the header releases it — the two
-    /// must never both answer "present" (which would let focus land on nothing drawn) nor both
-    /// answer "absent" while data is still pending (which would strand a fresh mount nowhere).
-    #[test]
-    fn entry_reachable_matches_has_entry_once_credits_settle() {
-        assert!(
-            entry_reachable_of(false, false, false),
-            "pending: held open"
-        );
-        assert!(
-            !entry_reachable_of(true, false, false),
-            "settled with nothing: released"
-        );
-        assert!(
-            entry_reachable_of(true, false, true),
-            "settled WITH something: reachable via has_entry"
-        );
-    }
-
-    /// A page with NO shelves at all still walks header ↔ entry, and OK on either does nothing to
+    /// A page with NO shelves at all still walks header ↔ Favourite, and OK on either does nothing to
     /// the (nonexistent) catalog focus — `focused_movie` must answer `None` throughout.
     #[test]
     fn a_page_with_no_shelves_answers_no_focused_movie_anywhere() {
@@ -2643,7 +2334,7 @@ mod tests {
         assert!(s
             .focused_item(Some(nj_machine::machine::FocusKey {
                 entry: s.entry,
-                elem: ENTRY_ELEM
+                elem: FAV_ELEM
             }), &cx(&FixtureMeasure, store.view()))
             .is_none());
         assert!(s
@@ -3367,10 +3058,9 @@ mod tests {
     }
 
     #[test]
-    fn entry_back_and_hold_emit_their_content_effects_without_latches() {
+    fn back_and_hold_emit_their_content_effects_without_latches() {
         let _serial = nj_base::testlock::serial();
         let (mut store, mut s) = seed(1, 0);
-        store.install_credits_for_test(&[("Actor", 7)]);
         let measure = FixtureMeasure;
         let mut present = nj_machine::present::Present::new();
         let mut out = Vec::new();
@@ -3394,10 +3084,6 @@ mod tests {
             Machine::<PersonHost>::step(screen, &event, &context, &mut fx)
         };
 
-        assert_eq!(
-            run(&mut s, ScreenEvent::Activate(ENTRY_ELEM), None),
-            Handled::Yes
-        );
         let card = focus_of(&s, &store, 0, 0);
         assert_eq!(
             run(
@@ -3422,12 +3108,6 @@ mod tests {
         assert_eq!(run(&mut s, back, Some(card)), Handled::Yes);
         drop(run);
 
-        assert!(out.iter().any(|st| matches!(
-            &st.fx,
-            nj_machine::machine::Fx::App(AppFx::Content(ContentReq::Present(
-                ContentArg::Filmography { sid, key }
-            ))) if *sid == ServerId::UNSET && key == "161"
-        )));
         assert!(out.iter().any(|st| matches!(
             &st.fx,
             nj_machine::machine::Fx::App(AppFx::Content(ContentReq::ItemMenu))
@@ -3467,7 +3147,7 @@ mod tests {
     #[test]
     fn focus_walks_only_the_shelves_that_exist() {
         let _serial = nj_base::testlock::serial();
-        let (mut store, mut s) = seed(3, 0);
+        let (mut store, s) = seed(3, 0);
         let measure = FixtureMeasure;
         let context = cx(&measure, store.view());
         let mut groups = Vec::new();
@@ -3479,14 +3159,6 @@ mod tests {
             Focusable::<PersonHost>::neighbour(&s, last, Dir::Right, &context),
             Step::Edge
         ));
-        drop(context);
-        store.install_credits_for_test(&[("Actor", 3)]);
-        s.refresh_store_cache(&cx(&measure, store.view()));
-        let mut links = Vec::new();
-        Screen::<PersonHost>::links(&s, &mut links);
-        assert!(links.iter().any(|link| {
-            link.from == ENTRY_GROUP && link.dir == Dir::Down && link.to == SHELF_GROUP[0]
-        }));
         store.run(PersonCmd::Close);
     }
 
