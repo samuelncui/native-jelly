@@ -1022,7 +1022,7 @@ fn provider_key(scheme: &str) -> &'static str {
 }
 
 pub(super) fn parse<T: DeserializeOwned>(path: &str, body: &[u8]) -> Option<T> {
-    match serde_json::from_slice::<T>(body) {
+    match crate::http::compression::parse::<T>(body) {
         Ok(v) => Some(v),
         Err(e) => {
             nj_base::eventlog::log(&format!(

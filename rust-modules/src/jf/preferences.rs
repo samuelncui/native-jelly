@@ -242,7 +242,7 @@ impl PreferenceRequest {
         -> Result<serde_json::Map<String, Value>, PreferenceError>
     {
         let body = accepted(send(Method::Get, "/Users/Me", None))?;
-        let me: Value = serde_json::from_slice(&body).map_err(|_| PreferenceError::InvalidResponse)?;
+        let me: Value = crate::http::compression::parse(&body).map_err(|_| PreferenceError::InvalidResponse)?;
         let id = me.get("Id").and_then(Value::as_str).map(super::ids::normalize);
         if id.as_deref() != Some(self.user_id.as_str()) { return Err(PreferenceError::Stale); }
         match me.get("Configuration") {
@@ -273,7 +273,7 @@ pub(super) fn parse_cultures(body: &[u8]) -> Result<Vec<Culture>, PreferenceErro
         #[serde(default, rename = "ThreeLetterISOLanguageName")]
         three_letter: Option<String>,
     }
-    let list: Vec<CultureDto> = serde_json::from_slice(body).map_err(|_| PreferenceError::InvalidResponse)?;
+    let list: Vec<CultureDto> = crate::http::compression::parse(body).map_err(|_| PreferenceError::InvalidResponse)?;
     let mut out: Vec<Culture> = Vec::with_capacity(list.len());
     for c in list {
         let Some(code) = c.three_letter.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else { continue };

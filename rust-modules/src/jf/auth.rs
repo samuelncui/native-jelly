@@ -73,7 +73,7 @@ pub fn probe(origin: &Origin, client_id: &str) -> Result<PublicSystemInfo, AuthE
     if !r.ok() {
         return Err(AuthError::NotJellyfin);
     }
-    let info: PublicSystemInfo = serde_json::from_slice(&r.body).map_err(|_| AuthError::NotJellyfin)?;
+    let info: PublicSystemInfo = crate::http::compression::parse(&r.body).map_err(|_| AuthError::NotJellyfin)?;
     if info.id.is_empty() || !info.product_name.to_ascii_lowercase().contains("jellyfin") {
         return Err(AuthError::NotJellyfin);
     }
@@ -122,7 +122,7 @@ pub fn sign_in_with_password(origin: &Origin, client_id: &str, username: &str, p
     if !r.ok() {
         return Err(status_error(r.status));
     }
-    let a: AuthenticationResult = serde_json::from_slice(&r.body).map_err(|_| AuthError::Malformed)?;
+    let a: AuthenticationResult = crate::http::compression::parse(&r.body).map_err(|_| AuthError::Malformed)?;
     finish(&info, a, &device_user)
 }
 
@@ -150,7 +150,7 @@ pub fn quick_connect_start(origin: &Origin, client_id: &str) -> Result<QuickConn
     if !r.ok() {
         return Err(if r.status == 401 { AuthError::QuickConnectDisabled } else { AuthError::Refused(r.status) });
     }
-    let q: QuickConnectResult = serde_json::from_slice(&r.body).map_err(|_| AuthError::Malformed)?;
+    let q: QuickConnectResult = crate::http::compression::parse(&r.body).map_err(|_| AuthError::Malformed)?;
     if q.secret.is_empty() || q.code.is_empty() {
         return Err(AuthError::Malformed);
     }
@@ -168,7 +168,7 @@ pub fn quick_connect_poll(origin: &Origin, client_id: &str, qc: &QuickConnect) -
     if !r.ok() {
         return Err(status_error(r.status));
     }
-    let state: QuickConnectResult = serde_json::from_slice(&r.body).map_err(|_| AuthError::Malformed)?;
+    let state: QuickConnectResult = crate::http::compression::parse(&r.body).map_err(|_| AuthError::Malformed)?;
     if !state.authenticated {
         return Ok(None);
     }
@@ -180,7 +180,7 @@ pub fn quick_connect_poll(origin: &Origin, client_id: &str, qc: &QuickConnect) -
     if !r.ok() {
         return Err(status_error(r.status));
     }
-    let a: AuthenticationResult = serde_json::from_slice(&r.body).map_err(|_| AuthError::Malformed)?;
+    let a: AuthenticationResult = crate::http::compression::parse(&r.body).map_err(|_| AuthError::Malformed)?;
     finish(&qc.info, a, "").map(Some)
 }
 
@@ -213,7 +213,7 @@ pub fn public_users(origin: &Origin, client_id: &str) -> Result<Vec<PublicUser>,
 }
 
 fn parse_public_users(body: &[u8]) -> Result<Vec<PublicUser>, AuthError> {
-    let users: Vec<UserDto> = serde_json::from_slice(body).map_err(|_| AuthError::Malformed)?;
+    let users: Vec<UserDto> = crate::http::compression::parse(body).map_err(|_| AuthError::Malformed)?;
     Ok(users
         .into_iter()
         .filter(|u| !u.id.is_empty() && !u.name.trim().is_empty())
@@ -265,7 +265,7 @@ pub fn check_token(origin: &Origin, client_id: &str, token: &str, device_user: &
 
 /// The picture tag a `GET /Users/Me` answer carries; `None` when the answer is not a user.
 fn image_tag_of_me(body: &[u8]) -> Option<String> {
-    let me: UserDto = serde_json::from_slice(body).ok()?;
+    let me: UserDto = crate::http::compression::parse(body).ok()?;
     (!me.id.is_empty()).then(|| me.primary_image_tag.unwrap_or_default())
 }
 

@@ -2120,6 +2120,30 @@ mod keymode_tests;
 
 #[cfg(test)]
 mod tests {
+    /// The media source reads by byte ranges, so it never asks for a compressed body — the
+    /// "Compress library data" setting is for the API alone.
+    #[test]
+    fn the_media_source_never_asks_for_gzip() {
+        use crate::catalog::session::{self, Session};
+        let _serial = nj_base::testlock::serial();
+        if !nj_net::net::curl_ready() {
+            return;
+        }
+        let _session = session::TempSession::new("gzip-media");
+        session::save(&Session { client_id: "c".into(), compress_library_data: Some(true), ..Default::default() });
+        let cert = std::sync::Arc::new(nj_net::net::mint_cert(&["127.0.0.1"]));
+        let _ca = nj_net::net::TestCaGuard::install(&cert.pem, "gzip-media");
+        let server = nj_net::net::spawn_observed(cert, vec![7; 4096]);
+        let url = format!("https://127.0.0.1:{}/Videos/a/stream.mkv", server.port);
+        assert!(super::CurlSource::open(&url, 0).is_ok());
+        let requests = server.requests.lock().unwrap();
+        assert!(!requests.is_empty());
+        for request in requests.iter() {
+            let request = String::from_utf8_lossy(request).to_ascii_lowercase();
+            assert!(!request.contains("accept-encoding"), "{request}");
+        }
+    }
+
     use super::*;
     use std::io::Write;
     use std::sync::atomic::AtomicUsize;

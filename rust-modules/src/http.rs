@@ -66,6 +66,11 @@
 //! selected, and a redirect target — a Jellyfin server sending artwork on to its public source,
 //! which AIOStreams does by default — receives none. Its plaintext arm still never follows.
 //!
+//! **Compressed answers.** A request that carries [`nj_net::coding::ACCEPT_GZIP`] has its answer
+//! decompressed here, one decoder for both transports ([`compression`]): neither of them decodes,
+//! so their framing and libcurl's own limits count the bytes as sent. Only the Jellyfin API asks,
+//! through `Client::jf_send`.
+//!
 //! **A short body is reported on one arm only.** `stream.rs` logs a line when a response ends
 //! before its `Content-Length` (`note_short_body` — the difference between "the JSON would not
 //! parse" and "the server never answered"), and the plaintext arm below calls it; the TLS arm
@@ -73,6 +78,9 @@
 //! narrower than it looks: `plex::client::get_json` logs the status, the byte count and serde's own
 //! error whenever a 2xx will not parse, over either transport.
 use crate::catalog::{CredentialPolicy, Origin, Scheme, ResolvePin};
+
+#[path = "http/compression.rs"]
+pub(crate) mod compression;
 
 /// The verb. Three, because three is what the Plex control plane uses: reads, the body-less
 /// `PUT /library/parts/{id}` that selects a track server-side, and the POSTs whose params ride the
@@ -244,7 +252,10 @@ pub(crate) fn request_with_body(
     body: &[u8],
     pin: Option<&ResolvePin>,
 ) -> Option<Reply> {
-    request_with(origin, path, method, headers, BodyPolicy::Bulk, pin, body).response()
+    let (outcome, cost) = exchange(origin, path, method, headers, BodyPolicy::Bulk, pin, body);
+    let reply = outcome.response()?;
+    compression::log_answer(method.as_str(), origin.relative(path), &reply, &cost);
+    Some(reply)
 }
 
 /// A small control-plane request inside an already-running transaction reserve. Plaintext composes
@@ -358,6 +369,20 @@ fn request_with(
     pin: Option<&ResolvePin>,
     body: &[u8],
 ) -> RequestOutcome {
+    exchange(origin, path, method, headers, body_policy, pin, body).0
+}
+
+/// [`request_with`] that also says what the exchange cost.
+fn exchange(
+    origin: &Origin,
+    path: &str,
+    method: Method,
+    headers: &[&str],
+    body_policy: BodyPolicy,
+    pin: Option<&ResolvePin>,
+    body: &[u8],
+) -> (RequestOutcome, compression::Cost) {
+    let mut cost = compression::Cost::default();
     // This is the single dispatch chokepoint for every PMS/plex.tv REST call, plaintext or TLS.
     // A frame-thread caller landing here blocks on SO_RCVTIMEO (up to 15s) with the HUD frozen; the
     // dev threadcheck watchdog SIGABRTs after 2s instead. `assert_may_block` panics (host tests) or
@@ -369,12 +394,36 @@ fn request_with(
     let _guard =
         nj_base::task::assert_may_block(const { &nj_base::task::BlockingLabel::new("PMS HTTP") });
     if !credential_transport_allowed(origin, path, headers) {
-        return RequestOutcome::Transport(None);
+        return (RequestOutcome::Transport(None), cost);
     }
-    match origin.scheme() {
+    let started = std::time::Instant::now();
+    let outcome = match origin.scheme() {
         // The plaintext arm dials the literal it is given; a pin belongs to a TLS NAME only.
-        Scheme::Http => plaintext(origin, path, method, headers, body_policy, body),
-        Scheme::Https => tls(origin, path, method, headers, body_policy, pin, body),
+        Scheme::Http => plaintext(origin, path, method, headers, body_policy, body, &mut cost.coding),
+        Scheme::Https => tls(origin, path, method, headers, body_policy, pin, body, &mut cost.coding),
+    };
+    cost.transfer = started.elapsed();
+    let RequestOutcome::Response(reply) = outcome else {
+        return (outcome, cost);
+    };
+    cost.wire = reply.body.len();
+    // Only an answer that was asked for in gzip is looked at: any other request gets the bytes
+    // as they were sent.
+    if !headers.contains(&nj_net::coding::ACCEPT_GZIP) {
+        return (RequestOutcome::Response(reply), cost);
+    }
+    let max = match body_policy {
+        BodyPolicy::Probe { max, .. } => max,
+        BodyPolicy::Api | BodyPolicy::Bulk | BodyPolicy::Image | BodyPolicy::Deadline { .. } => {
+            compression::MAX_API_BYTES
+        }
+    };
+    let inflating = std::time::Instant::now();
+    let decoded = compression::decoded(reply, cost.coding, max);
+    cost.inflate = inflating.elapsed();
+    match decoded {
+        Some(reply) => (RequestOutcome::Response(reply), cost),
+        None => (RequestOutcome::Transport(None), cost),
     }
 }
 
@@ -463,6 +512,7 @@ fn plaintext(
     headers: &[&str],
     body_policy: BodyPolicy,
     request_body: &[u8],
+    coding: &mut nj_net::coding::ContentCoding,
 ) -> RequestOutcome {
     // The raw socket takes ONE `extra` blob, CRLF-terminated per line and CRLF-terminated at the
     // end — it is spliced straight into the request head. Control-plane is one-shot: send
@@ -669,6 +719,7 @@ fn plaintext(
         }
     }
     let content_length = nj_net::stream::hs_content_length(&*hs);
+    *coding = nj_net::stream::hs_content_coding(&*hs);
     nj_net::stream::http_close(&mut *hs);
     if let Some(failure) = deadline_failure {
         return failure;
@@ -719,6 +770,7 @@ fn tls(
     body_policy: BodyPolicy,
     pin: Option<&ResolvePin>,
     request_body: &[u8],
+    coding: &mut nj_net::coding::ContentCoding,
 ) -> RequestOutcome {
     let url = format!("{}{}", origin.base(), path);
     let resolve = pin
@@ -798,17 +850,24 @@ fn tls(
         resolve.as_deref(),
         learn_pin,
     ) {
-        Ok(r) => RequestOutcome::Response(Reply {
-            status: r.status as i32,
-            body: r.body,
-            peer_pin: r.peer_pin,
-        }),
+        Ok(r) => {
+            *coding = r.coding;
+            RequestOutcome::Response(Reply {
+                status: r.status as i32,
+                body: r.body,
+                peer_pin: r.peer_pin,
+            })
+        }
         Err(failure) if failure.cause == nj_net::net::RequestError::TimedOut && caller_owns_timeout => {
             RequestOutcome::Deadline
         }
         Err(failure) => RequestOutcome::Transport(Some(failure)),
     }
 }
+
+#[cfg(test)]
+#[path = "http/compression_tests.rs"]
+mod compression_tests;
 
 #[cfg(test)]
 mod tests {

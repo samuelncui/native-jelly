@@ -282,6 +282,8 @@
   "settings.cinema.detail": "播放电影前播放服务器片头和预告片。",
   "settings.clock.title": "显示时钟",
   "settings.clock.detail": "在屏幕右上角显示时间。",
+  "settings.compression.title": "压缩资料库数据",
+  "settings.compression.detail": "服务器返回的列表和详情更小。视频和图片不受影响。",
   "settings.playback.player_title": "播放时标题",
   "settings.playback.player_title.copy": "在左上角显示影片或剧集的徽标代替文字标题。没有徽标时仍显示文字。",
   "settings.playback.player_title.text": "文字",

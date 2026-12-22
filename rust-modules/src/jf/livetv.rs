@@ -88,7 +88,7 @@ pub(crate) fn guide(sid: ServerId) -> Result<Guide, Error> {
     let session = SignedIn::capture(sid)?;
     let read = |path: String| -> Result<Vec<BaseItemDto>, Error> {
         let body = session.send(Method::Get, &path, None)?;
-        Ok(serde_json::from_slice::<Page>(&body).map_err(|_| Error::Failed)?.items)
+        Ok(crate::http::compression::parse::<Page>(&body).map_err(|_| Error::Failed)?.items)
     };
     let channels = read(Q::new("/LiveTv/Channels").s("userId", &session.user).b("AddCurrentProgram", true)
         .s("Fields", "Overview").b("EnableUserData", true).i("ImageTypeLimit", 1)

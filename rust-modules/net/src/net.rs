@@ -37,6 +37,8 @@ use std::sync::{Mutex, OnceLock};
 /// Plex layer re-exports (`plex::origin`). They live here so this layer names nothing above it.
 pub mod origin;
 
+use crate::coding::ContentCoding;
+
 type CURL = c_void;
 pub type curl_slist = c_void;
 
@@ -103,6 +105,8 @@ const CURLOPT_URL: c_int = 10002;
 const CURLOPT_WRITEFUNCTION: c_int = 20011;
 const CURLOPT_WRITEDATA: c_int = 10001;
 const CURLOPT_HTTPHEADER: c_int = 10023;
+const CURLOPT_HEADERDATA: c_int = 10029;
+const CURLOPT_HEADERFUNCTION: c_int = 20079;
 const CURLOPT_POSTFIELDS: c_int = 10015;
 const CURLOPT_POSTFIELDSIZE: c_int = 60;
 const CURLOPT_POST: c_int = 47;
@@ -481,6 +485,8 @@ struct BodySink {
     body: Vec<u8>,
     max: Option<usize>,
     overflowed: bool,
+    /// Filled by [`header_cb`], which only a request for gzip installs.
+    coding: ContentCoding,
 }
 
 impl BodySink {
@@ -489,6 +495,7 @@ impl BodySink {
             body: Vec::new(),
             max,
             overflowed: false,
+            coding: ContentCoding::Identity,
         }
     }
 
@@ -533,6 +540,23 @@ extern "C" fn write_cb(
     }
 }
 
+/// libcurl `CURLOPT_HEADERFUNCTION`: one response head line per call. A status line starts a new
+/// response (after a `100 Continue` or a followed redirect), so only the last one's coding stays.
+extern "C" fn header_cb(ptr: *mut c_char, size: usize, nmemb: usize, userdata: *mut c_void) -> usize {
+    let n = size.saturating_mul(nmemb);
+    if userdata.is_null() || ptr.is_null() {
+        return 0;
+    }
+    let sink = unsafe { &mut *(userdata as *mut BodySink) };
+    let line = unsafe { std::slice::from_raw_parts(ptr as *const u8, n) };
+    sink.coding = if line.starts_with(b"HTTP/") {
+        ContentCoding::Identity
+    } else {
+        sink.coding.with_header_line(line)
+    };
+    n
+}
+
 struct Easy(*mut CURL);
 
 impl Drop for Easy {
@@ -564,6 +588,9 @@ pub struct Resp {
     /// URL, strict verification, no redirects. A transfer that failed has no `Resp`, so this is
     /// never a pin from a connection that did not complete.
     pub peer_pin: Option<String>,
+    /// The answer's `Content-Encoding`, read only for a request that sent [`crate::coding::ACCEPT_GZIP`]
+    /// (libcurl is never asked to decode, so `body` is the bytes as sent).
+    pub coding: ContentCoding,
 }
 impl Resp {
     pub fn ok(&self) -> bool {
@@ -632,7 +659,7 @@ fn finish_response(
             curl_rc: (rc != 0).then_some(rc as i32),
         });
     }
-    Ok(Resp { status: status.unwrap(), body: sink.body, peer_pin: None })
+    Ok(Resp { status: status.unwrap(), body: sink.body, peer_pin: None, coding: sink.coding })
 }
 
 /// **How long one call may take.** The values are a PER-CALL argument rather than constants
@@ -1176,6 +1203,38 @@ mod loopback_pms {
         Observed { port, accepted, requests }
     }
 
+    /// A TLS-only loopback double that answers every connection with `reply` verbatim, status line,
+    /// framing and all, then closes: for the response shapes [`spawn_observed`] does not write
+    /// (content codings, chunked bodies, error statuses, cut bodies). Records each request.
+    pub fn spawn_replying(cert: Arc<TestCert>, reply: Vec<u8>) -> Observed {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind replying listener");
+        let port = listener.local_addr().unwrap().port();
+        let tls_cfg = tls_config(&cert);
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (count, log) = (Arc::clone(&accepted), Arc::clone(&requests));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut sock) = stream else { continue };
+                count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                let (tls_cfg, reply, log) = (Arc::clone(&tls_cfg), reply.clone(), Arc::clone(&log));
+                std::thread::spawn(move || {
+                    let Ok(mut conn) = rustls::ServerConnection::new(tls_cfg) else { return };
+                    let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+                    let request = read_whole_request(&mut tls);
+                    if request.is_empty() {
+                        return;
+                    }
+                    log.lock().unwrap_or_else(|e| e.into_inner()).push(request);
+                    let _ = tls.write_all(&reply);
+                    conn.send_close_notify();
+                    let _ = conn.complete_io(&mut sock);
+                });
+            }
+        });
+        Observed { port, accepted, requests }
+    }
+
     /// A loopback double that only ever speaks plaintext HTTP — for the "HTTPS fails" E2E
     /// scenario, where a TLS ClientHello against this listener must fail the handshake (there is
     /// no `rustls::ServerConnection` here to answer it) while a plain request still succeeds.
@@ -1262,7 +1321,7 @@ mod loopback_pms {
     }
 }
 #[cfg(any(test, feature = "test-support"))]
-pub use loopback_pms::{dead_port, mint_ca_issued_cert, mint_cert, spawn_dual_protocol, spawn_observed, spawn_observed_keepalive, spawn_plain_only, ymd_from_now, TestCaGuard, TestCert};
+pub use loopback_pms::{dead_port, mint_ca_issued_cert, mint_cert, spawn_dual_protocol, spawn_observed, spawn_observed_keepalive, spawn_plain_only, spawn_replying, ymd_from_now, TestCaGuard, TestCert};
 #[cfg(any(test, feature = "test-support"))]
 pub use loopback_pms::{curl_ready, expired_leaf, identity_request, key_of_port, leaf_pin, remember};
 
@@ -1449,6 +1508,11 @@ fn request_tls_evidence(
                 CURLOPT_WRITEDATA,
                 (&mut sink as *mut BodySink) as *mut c_void,
             );
+            if headers.iter().any(|h| h == crate::coding::ACCEPT_GZIP) {
+                let sink = (&mut sink as *mut BodySink) as *mut c_void;
+                curl_easy_setopt_ptr(easy.0, CURLOPT_HEADERDATA, sink);
+                curl_easy_setopt_ptr(easy.0, CURLOPT_HEADERFUNCTION, header_cb as *const c_void);
+            }
             // No curl call in this module may escape HTTP(S). The public QR fetch is the only one that
             // follows redirects; it is capped, and an HTTPS start may never downgrade to plaintext.
             require_setopt!(

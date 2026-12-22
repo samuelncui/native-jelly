@@ -48,7 +48,7 @@ pub(crate) fn list(sid: ServerId) -> Option<Favourites> {
     let session = SignedIn::capture(sid).ok()?;
     let read = |path: String| -> Option<QueryResult<BaseItemDto>> {
         let body = session.send(Method::Get, &path, None).ok()?;
-        serde_json::from_slice(&body).ok()
+        crate::http::compression::parse(&body).ok()
     };
     let items = |kind: &str, sort: &str, order: &str| {
         Q::new("/Items").s("userId", &session.user).b("Recursive", true).s("Filters", "IsFavorite")
@@ -117,7 +117,7 @@ pub(crate) fn is_favourite(sid: ServerId, id: &str) -> Option<bool> {
     let session = SignedIn::capture(sid).ok()?;
     let path = Q::new(format!("/Items/{guid}")).s("userId", &session.user).build();
     let body = session.send(Method::Get, &path, None).ok()?;
-    let item: BaseItemDto = serde_json::from_slice(&body).ok()?;
+    let item: BaseItemDto = crate::http::compression::parse(&body).ok()?;
     Some(item.user_data.is_some_and(|data| data.is_favorite))
 }
 

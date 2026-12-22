@@ -303,6 +303,8 @@
   "settings.account.sign_out_of": "Odhlásit uživatele {name}",
   "settings.clock.title": "Zobrazit hodiny",
   "settings.clock.detail": "Čas v pravém horním rohu obrazovky.",
+  "settings.compression.title": "Komprimovat data knihovny",
+  "settings.compression.detail": "Menší seznamy a podrobnosti. Video a obrázky beze změny.",
   "settings.hold_acceleration.title": "Zrychlení při podržení",
   "settings.hold_acceleration.detail": "Podržený směr postupně zrychluje."
 }

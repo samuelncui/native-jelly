@@ -412,6 +412,9 @@ impl std::fmt::Debug for OpaqueExtensions {
 }
 
 
+/// Whether library data is asked for compressed while nobody has used the switch.
+pub(crate) const COMPRESS_LIBRARY_DATA_DEFAULT: bool = false;
+
 /// The full persisted session. Empty fields mean "not logged in yet" for that stage.
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Session {
@@ -601,6 +604,10 @@ pub struct Session {
     /// **The clock at the top right** (`appkit::wall_clock`). Install-wide, off unless asked for.
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     pub(crate) show_clock: bool,
+    /// Ask the server for gzip on the Jellyfin API. `None` until the switch is used, so
+    /// [`COMPRESS_LIBRARY_DATA_DEFAULT`] decides ([`Session::compress_library_data`]).
+    #[serde(default, deserialize_with = "de_soft_opt_bool", skip_serializing_if = "Option::is_none")]
+    pub(crate) compress_library_data: Option<bool>,
     /// **How bright the client-rendered subtitles are drawn** — white, or a rung of the grey
     /// ladder under it. Install-wide like [`Session::playback_quality`], because it answers a fact
     /// about the PANEL (an HDR picture maps graphics white to a searing level) rather than about
@@ -775,6 +782,8 @@ struct CanonicalSessionPreferences {
     cinema_mode: bool,
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     show_clock: bool,
+    #[serde(default, deserialize_with = "de_soft_opt_bool", skip_serializing_if = "Option::is_none")]
+    compress_library_data: Option<bool>,
     #[serde(default, deserialize_with = "de_soft_subtitle_tone")]
     subtitle_tone: SubtitleTone,
     #[serde(default, deserialize_with = "de_soft_subtitle_size", skip_serializing_if = "is_default_subtitle_size")]
@@ -839,6 +848,7 @@ impl Default for CanonicalSessionPreferences {
             trailer_autoplay: true,
             cinema_mode: false,
             show_clock: false,
+            compress_library_data: None,
             subtitle_tone: SubtitleTone::White,
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
@@ -912,6 +922,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         trailer_autoplay: session.trailer_autoplay,
         cinema_mode: session.cinema_mode,
         show_clock: session.show_clock,
+        compress_library_data: session.compress_library_data,
         subtitle_tone: session.subtitle_tone,
         subtitle_size: session.subtitle_size,
         subtitle_position: session.subtitle_position,
@@ -997,6 +1008,7 @@ pub(crate) fn join_canonical(
         trailer_autoplay: preferences.trailer_autoplay,
         cinema_mode: preferences.cinema_mode,
         show_clock: preferences.show_clock,
+        compress_library_data: preferences.compress_library_data,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -1041,6 +1053,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         trailer_autoplay: preferences.trailer_autoplay,
         cinema_mode: preferences.cinema_mode,
         show_clock: preferences.show_clock,
+        compress_library_data: preferences.compress_library_data,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -2618,6 +2631,14 @@ where
     Ok(serde_json::from_value::<crate::catalog::AudioEnhancements>(v).unwrap_or(crate::catalog::AudioEnhancements::NONE))
 }
 
+/// An opt-in-or-out switch: garbage degrades to unset, so the default decides.
+fn de_soft_opt_bool<'de, D>(d: D) -> Result<Option<bool>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(d).ok().and_then(|v| v.as_bool()))
+}
+
 /// A preference switch: garbage degrades to off rather than failing the enclosing [`Session`].
 fn de_soft_bool<'de, D>(d: D) -> Result<bool, D::Error>
 where
@@ -2893,6 +2914,9 @@ impl Session {
 
     pub(crate) fn instant_dpad_seeking(&self) -> InstantDpadSeeking { self.instant_dpad_seeking }
     pub(crate) fn back_hides_controls(&self) -> BackHidesControls { self.back_hides_controls }
+    pub(crate) fn compress_library_data(&self) -> bool {
+        self.compress_library_data.unwrap_or(COMPRESS_LIBRARY_DATA_DEFAULT)
+    }
     pub(crate) fn with_back_hides_controls(&self, value: BackHidesControls) -> Self {
         let mut next = self.clone(); next.back_hides_controls = value; next
     }
@@ -6570,6 +6594,24 @@ mod playback_navigation_preferences_tests {
         let session = Session { cinema_mode: true, ..Default::default() };
         let saved = serde_json::to_string(&session).unwrap();
         assert!(serde_json::from_str::<Session>(&saved).unwrap().cinema_mode);
+    }
+
+    #[test]
+    fn library_compression_follows_the_default_until_the_switch_is_used() {
+        for json in ["{}", r#"{"compress_library_data":"yes"}"#, r#"{"compress_library_data":null}"#] {
+            let session: Session = serde_json::from_str(json).unwrap();
+            assert_eq!(session.compress_library_data, None);
+            assert_eq!(session.compress_library_data(), COMPRESS_LIBRARY_DATA_DEFAULT);
+            assert!(!serde_json::to_string(&session).unwrap().contains("compress_library_data"));
+        }
+        // Both choices are written, so a later change of the default does not override either.
+        for on in [true, false] {
+            let session = Session { compress_library_data: Some(on), ..Default::default() };
+            let restored: Session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+            assert_eq!(restored.compress_library_data(), on);
+            let (public, _) = split_canonical(&session).unwrap();
+            assert_eq!(public_session(&public).compress_library_data, Some(on));
+        }
     }
 
     #[test]

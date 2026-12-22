@@ -21,6 +21,8 @@ interface and architecture are his work; see [credits](docs/credits.md).
 - Turn on **Settings → Cinema Mode** to play intros and trailers supplied by your Jellyfin
   server when starting a movie from its details page. Use Next to skip a clip or Back to leave
   playback. Resuming a movie skips the intros. Cinema Mode is off by default.
+- Turn on **Settings → Compress library data** to receive smaller lists and details from your
+  server. Video, images and subtitles are not affected. It is off by default.
 - Audio the TV cannot decode (TrueHD, FLAC, LPCM) converted to Dolby Digital on the TV
 - DTS and Dolby TrueHD sent unchanged to an AV receiver or soundbar —
   [lossless audio](docs/lossless-audio.md)

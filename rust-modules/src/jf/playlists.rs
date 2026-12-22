@@ -131,7 +131,7 @@ fn read_pages<T>(
             .i("Limit", 100)
             .build();
         let body = send(Method::Get, &query, None)?;
-        let page: Page<BaseItemDto> = serde_json::from_slice(&body).map_err(|_| Error::Failed)?;
+        let page: Page<BaseItemDto> = crate::http::compression::parse(&body).map_err(|_| Error::Failed)?;
         if page.items.iter().any(|item| item.id.is_empty()) {
             return Err(Error::Failed);
         }
@@ -227,7 +227,7 @@ fn membership(path: &str, send: &mut SendRequest<'_>) -> Result<Vec<String>, Err
         item_ids: Vec<String>,
     }
     let bytes = send(Method::Get, path, None)?;
-    let membership: Membership = serde_json::from_slice(&bytes).map_err(|_| Error::Failed)?;
+    let membership: Membership = crate::http::compression::parse(&bytes).map_err(|_| Error::Failed)?;
     Ok(membership.item_ids)
 }
 
@@ -326,7 +326,7 @@ impl Request {
                     .collect();
                 let data = json!({"Name": name, "Ids": ids, "MediaType": "Video", "UserId": user, "IsPublic": false});
                 let bytes = send(Method::Post, "/Playlists", Some(data))?;
-                let created: Created = serde_json::from_slice(&bytes).map_err(|_| Error::Failed)?;
+                let created: Created = crate::http::compression::parse(&bytes).map_err(|_| Error::Failed)?;
                 if created.id.is_empty() {
                     return Err(Error::Failed);
                 }

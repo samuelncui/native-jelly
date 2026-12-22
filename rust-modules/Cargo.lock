@@ -621,6 +621,7 @@ dependencies = [
  "chardetng",
  "dolby_vision",
  "encoding_rs",
+ "flate2",
  "image",
  "libc",
  "nj_base",

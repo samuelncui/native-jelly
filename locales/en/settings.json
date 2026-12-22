@@ -63,6 +63,14 @@
     "value": "The time at the top right of the screen.",
     "description": "Settings root, System section: the line under the Show clock switch. While a film plays the clock is only on screen with the playback controls."
   },
+  "settings.compression.title": {
+    "value": "Compress library data",
+    "description": "Library compression switch in Settings: title"
+  },
+  "settings.compression.detail": {
+    "value": "Smaller lists and details. Video and images unchanged.",
+    "description": "Library compression switch in Settings: detail"
+  },
   "settings.trailers.title": {
     "value": "Play trailers automatically",
     "description": "Settings, account, onboarding or privacy UI: settings.trailers.title"

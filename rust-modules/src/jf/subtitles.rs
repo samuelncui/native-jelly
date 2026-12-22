@@ -131,7 +131,7 @@ impl Session {
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
-        serde_json::from_slice(&self.0.send(Method::Get, path, None)?)
+        crate::http::compression::parse(&self.0.send(Method::Get, path, None)?)
             .map_err(|_| Error::Unavailable)
     }
 

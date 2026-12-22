@@ -24,6 +24,8 @@ use std::time::Instant;
 
 use nj_base::checkpoint::{Checkpoint, NoCheckpoint, Pacer};
 
+use crate::coding::ContentCoding;
+
 static FD_GATE: Mutex<()> = Mutex::new(());
 
 // repr(C) for a stable layout: the player boxes it + hands raw ptrs across threads.
@@ -81,6 +83,9 @@ pub struct HttpStream {
     /// after the open reports the status; the socket itself is already closed by then.
     location_len: c_int,
     location: [u8; LOCATION_CAP],
+    /// The last response head's `Content-Encoding` ([`hs_content_coding`]). The body this module
+    /// hands out is always the bytes as sent.
+    coding: ContentCoding,
 }
 
 /// Longest `Location` kept. Presigned CDN URLs run to a couple of KiB; one that does not fit is
@@ -163,6 +168,7 @@ impl HttpStream {
         self.body_done = 0;
         self.trailer_line_has_content = 0;
         self.location_len = 0;
+        self.coding = ContentCoding::Identity;
     }
 }
 
@@ -264,6 +270,11 @@ pub fn hs_content_length(hs: *const HttpStream) -> i64 {
 #[inline]
 pub fn hs_status(hs: *const HttpStream) -> c_int {
     unsafe { (*hs).status }
+}
+/// What the response's `Content-Encoding` named.
+#[inline]
+pub fn hs_content_coding(hs: *const HttpStream) -> ContentCoding {
+    unsafe { (*hs).coding }
 }
 /// First byte of the response's `Content-Range`, or -1 when it carried none (or an unparsable one,
 /// or `bytes */N`).
@@ -1756,6 +1767,9 @@ unsafe fn perform_http_request(
     if header_is_chunked(hdr) {
         hs.chunked = 1;
     }
+    hs.coding = hdr
+        .split(|&b| b == b'\n')
+        .fold(ContentCoding::Identity, ContentCoding::with_header_line);
     // HTTP/1.0 `Connection: keep-alive` is unused. PMS is 1.1; offering 1.0 reuse would add a
     // handshake only if we ever saw that framing, which we have not.
     hs.keep_alive = i32::from(hdr.starts_with(b"HTTP/1.1") && !header_has_connection_close(hdr));
@@ -2413,9 +2427,10 @@ pub fn http_shutdown(hs: *mut HttpStream) {
 /// 64 KiB temporary on debug-build worker stacks before moving it into the box.
 pub fn http_stream_boxed() -> Box<HttpStream> {
     let mut slot = Box::<HttpStream>::new_uninit();
-    // SAFETY: every HttpStream field has an all-zero valid representation (integers, bytes and
-    // AtomicI32), and the allocation is exclusively owned and still MaybeUninit here. Writing the
-    // bytes through its heap pointer avoids constructing the large value on this worker's stack.
+    // SAFETY: every HttpStream field has an all-zero valid representation (integers, bytes,
+    // AtomicI32 and ContentCoding, whose zero is Identity), and the allocation is exclusively
+    // owned and still MaybeUninit here. Writing the bytes through its heap pointer avoids
+    // constructing the large value on this worker's stack.
     unsafe { std::ptr::write_bytes(slot.as_mut_ptr(), 0, 1) };
     // SAFETY: the preceding write initialized every byte of the allocation.
     let hs = unsafe { slot.assume_init() };
