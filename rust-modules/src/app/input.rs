@@ -847,6 +847,8 @@ pub(crate) struct KeyHold {
 struct Held {
     sym: u32,
     wcode: u32,
+    /// Wall-clock time of the press, for the uncapped release deadline.
+    pressed_at: u32,
     /// The hold's length so far, counted from the press a frame at a time.
     held_ms: u32,
     /// The last time the hold was lengthened (the press, then each frame).
@@ -867,7 +869,7 @@ impl KeyHold {
         let holdable = matches!(crate::ui::consts::classify(sym, wcode),
             Key::Up | Key::Down | Key::Left { .. } | Key::Right { .. });
         self.end("press");
-        self.held = holdable.then_some(Held { sym, wcode, held_ms: 0, at: now, beat: None,
+        self.held = holdable.then_some(Held { sym, wcode, pressed_at: now, held_ms: 0, at: now, beat: None,
             #[cfg(feature = "devtriggers")] taken: 0 });
         self.pacer.press();
         self.grid = crate::ui::hold::GridPending::IDLE;
@@ -936,8 +938,9 @@ impl KeyHold {
         held.held_ms += now.wrapping_sub(held.at).min(MAX_TICK_MS);
         held.at = now;
         // Past the deadline the key is taken as released: the later of the first repeat's due
-        // time plus a gap, and the last native repeat plus a gap.
-        let past_first = held.held_ms > FIRST_REPEAT_MS + MAX_REPEAT_GAP_MS;
+        // time plus a gap (measured on the wall clock, not the capped pacing clock), and the last
+        // native repeat plus a gap.
+        let past_first = now.wrapping_sub(held.pressed_at) > FIRST_REPEAT_MS + MAX_REPEAT_GAP_MS;
         let past_beat = held.beat.is_none_or(|beat| now.wrapping_sub(beat) > MAX_REPEAT_GAP_MS);
         if past_first && past_beat {
             self.end("deadline");
@@ -959,6 +962,13 @@ impl KeyHold {
         (steps > 0).then(|| (super::bridge::key_input(sym, wcode, 0x101, held_ms,
             nj_machine::machine::Tick { ms: now, dt_us: 0 }, nj_machine::machine::Source::Hold), steps))
     }
+}
+
+/// Keys whose native auto-repeats still pass through to the screen tree: OK keeps the deferred
+/// card press alive (`press.note_alive`), and Backspace lets text fields delete continuously while
+/// held (directions are paced by `KeyHold` instead).
+pub(crate) fn forwards_native_repeat(sym: c_uint) -> bool {
+    is_ok(sym) || sym == crate::ui::consts::SDLK_BACKSPACE
 }
 
 pub(crate) fn on_key_up(
@@ -2034,5 +2044,25 @@ mod key_hold_tests {
             assert!(focus >= top && focus < top + shown, "frame {now}: focus {focus} outside rows {top}..{}", top + shown);
         }
         assert!(focus > 40, "the hold still walked: {focus}");
+    }
+
+    #[test]
+    fn forwards_native_repeat_keeps_ok_and_backspace_only() {
+        use super::forwards_native_repeat;
+        use crate::ui::consts::{SDLK_BACKSPACE, SDLK_LEFT, SDLK_RETURN, SDLK_RIGHT, SDLK_UP};
+        assert!(forwards_native_repeat(SDLK_RETURN));
+        assert!(forwards_native_repeat(SDLK_BACKSPACE));
+        for sym in [SDLK_UP, SDLK_DOWN, SDLK_LEFT, SDLK_RIGHT] {
+            assert!(!forwards_native_repeat(sym), "directional repeat {sym} must stay suppressed");
+        }
+    }
+
+    #[test]
+    fn a_lost_key_up_past_a_stalled_frame_ends_at_the_wall_clock_deadline() {
+        let mut hold = KeyHold::IDLE;
+        hold.press(SDLK_DOWN, 0, 0);
+        assert!(hold.tick(2_000, true, None).is_none());
+        assert!(!hold.holding(), "past the 800 ms wall-clock deadline the key counts as released");
+        assert!(hold.tick(2_200, true, None).is_none());
     }
 }

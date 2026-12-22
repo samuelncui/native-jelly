@@ -46,6 +46,7 @@ impl PlayerScreen {
     /// pipeline: the jump is what the viewer asked for last, so neither may land after it.
     pub(super) fn supersede_scrub(&mut self) {
         self.queued_jump = None;
+        self.instant_press_armed = false;
         self.scrub.ns = -1;
         self.scrub.disengage();
         self.scrub.commit_at = 0;
@@ -59,6 +60,7 @@ impl PlayerScreen {
         let position = self.jump_position(ps);
         let target = self.seek_burst.jump(now, position, step, duration);
         self.supersede_scrub();
+        self.instant_press_armed = true;
         self.dismiss_transport();
         // A second av_seek while the first keyframe is still queued can anchor stale packets.
         // Keep only the latest destination until both the seek and paused-frame prime finish.
@@ -82,13 +84,14 @@ impl PlayerScreen {
         match edge {
             Edge::Down => self.commit_jump(ps, forward, now, fx),
             Edge::Repeat if held_ms >= crate::ui::hold::DRAG_AFTER_MS => {
-                // Only the hold's first step starts the drag. A drag that has already settled and
-                // committed while the key is still down (at the end of the film) must not start
-                // again from where playback has moved on, or every settle time would seek again.
-                if self.scrub.dir == 0 && self.scrub.hold_since == now.wrapping_sub(held_ms) {
-                    return;
-                }
+                // Only a fresh press on this screen arms one drag. A drag that has already settled
+                // and committed while the key is still down (at the end of the film), or a held
+                // key carried across playback replacement, must not start a drag again.
                 if self.scrub.dir == 0 {
+                    if !self.instant_press_armed {
+                        return;
+                    }
+                    self.instant_press_armed = false;
                     // Start the drag where the jump left the viewer: the queued target if the
                     // pipeline has not taken it yet, the playback position otherwise.
                     // A jump the pipeline already took is where playback is: a drag that settles

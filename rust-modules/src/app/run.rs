@@ -977,9 +977,11 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
                 // says the key is still down. OK's repeat goes through as it always has:
                 // `dispatch`'s ingest reads an OK `Edge::Repeat` as `press.note_alive`, so a
                 // swallowed beat is a hold that looks like a lost key-up and springs back
-                // without activating. Any other key's repeat has no reader.
+                // without activating. Backspace repeats go through so text fields (Search,
+                // Jellyfin login, playlists, RootBack) keep deleting while held. Any other key's
+                // repeat has no reader.
                 app.hold.beat(sym, tree_tick.ms);
-                if is_ok(sym) {
+                if super::input::forwards_native_repeat(sym) {
                     app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
                 }
                 return;

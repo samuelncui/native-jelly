@@ -592,6 +592,9 @@ pub(crate) fn player_requests(
                 }
             }
             PlayerReq::SeekTo(ns) => {
+                if let Some(player) = super::bridge::player_mut(pages) {
+                    player.retire_scrub();
+                }
                 request_seek(ns);
                 resume_if_paused(pa);
             }

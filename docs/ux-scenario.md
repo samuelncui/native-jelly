@@ -150,8 +150,7 @@ scroll. Settings > Hold acceleration (on by default) turns the speed-up off, lea
 second. The key counts as released at its key-up; if the television drops the key-up, at the later
 of 0.8 s after the press and 0.4 s after the remote's last repeat. So a key-up dropped before the
 remote's first repeat costs at most four steps, one dropped later costs 0.4 s of steps at the
-hold's rate, and a remote whose first repeat comes after 0.8 s (or that never repeats) walks four
-steps per hold and stops.
+hold's rate, and a remote whose first repeat comes after 0.8 s (or that never repeats) walks four repeat steps per hold (five including the initial press) and stops.
 
 **Text entry uses the television's own keyboard**, raised by `SDL_StartTextInput`. The app draws no
 keyboard of its own. This is the system VKB in LG's Wayland driver; it opens and re-opens correctly
@@ -643,7 +642,7 @@ Immediate taps accumulate from the requested target for 1.5 s. While a seek is s
 only the latest additional target is retained and submitted after that seek and its paused-frame
 prime finish. A paused viewer remains paused.
 
-The pointer can drag the scrubber directly, under the same commit rule.
+The pointer can drag the scrubber directly and commits immediately when the button is released.
 
 When Jellyfin has generated trickplay images for the played version, a still follows the preview
 position above the title/control row. The card stays within the playbar's safe margins. It appears

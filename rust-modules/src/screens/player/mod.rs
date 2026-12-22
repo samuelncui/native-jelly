@@ -182,6 +182,10 @@ pub(crate) struct PlayerScreen {
     /// An OK or BACK press closed the number badge: its release is the badge's too, and must not
     /// reach the transport.
     entry_held: bool,
+    /// Armed by an Instant D-pad `Edge::Down` on this screen and cleared once its hold starts a
+    /// drag or is superseded, keeping hold identity independent of the capped acceleration clock
+    /// and preventing a held key carried across playback replacement from dragging the new item.
+    instant_press_armed: bool,
 }
 
 impl PlayerScreen {
@@ -214,7 +218,14 @@ impl PlayerScreen {
             on_channel: None,
             previous_channel: None,
             entry_held: false,
+            instant_press_armed: false,
         }
+    }
+
+    /// Retire any pending keyboard scrub when a later explicit seek (e.g. a chapter pick) lands.
+    pub(crate) fn retire_scrub(&mut self) {
+        self.supersede_scrub();
+        self.publish();
     }
 
     /// **Mirror the two published fields into `player::TX`** (§2.3).
@@ -1116,6 +1127,7 @@ impl PlayerScreen {
         }
         // Moving the focus off the scrubber, or hiding the HUD, leaves a pending scrub alone: it
         // commits once its target has sat still (`step_settle_commit`), wherever the focus went.
+        // A chapter seek accepted before the settle deadline retires it (`PlayerReq::SeekTo`).
         if hide {
             self.hud.nav.focus = 0;
             self.hud.until = 0;
@@ -2871,6 +2883,38 @@ mod scrub_ownership_tests {
         }
         assert_eq!(commits, vec![PlayerReq::CommitSeek(90_000_000_000), PlayerReq::CommitSeek(DUR - 3_000_000_000)],
             "the jump, then the drag once, at the cap");
+        // A stalled frame shifting `now - held_ms` must not arm a second drag for the same hold.
+        land(key_held(&mut page, SDLK_RIGHT, 4_000, 5_300).1, &mut commits);
+        land(tick(&mut page, 5_300 + input::TAP_COMMIT_MS).1, &mut commits);
+        assert_eq!(commits.len(), 2, "a shifted now-held_ms must not restart the settled drag");
+    }
+
+    #[test]
+    fn instant_dpad_repeat_without_a_press_on_this_screen_does_not_drag() {
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(true);
+        let _i = player_hud::SkipIntervalGuard::set(crate::catalog::session::SkipInterval::Seconds10);
+        struct Restore(crate::route::InstantDpadSeeking);
+        impl Drop for Restore { fn drop(&mut self) { crate::route::restore_instant_dpad_seeking(self.0); } }
+        let _restore = Restore(crate::route::instant_dpad_seeking());
+        crate::route::restore_instant_dpad_seeking(crate::route::InstantDpadSeeking::On);
+        let mut page = PlayerScreen::new(ENTRY);
+        assert!(seeks(key_held(&mut page, SDLK_RIGHT, crate::ui::hold::DRAG_AFTER_MS, 2_000).1).is_empty());
+        assert_eq!(page.scrub.dir, 0);
+        assert!(seeks(tick(&mut page, 2_000 + input::TAP_COMMIT_MS).1).is_empty());
+    }
+
+    #[test]
+    fn retire_scrub_cancels_a_pending_keyboard_commit() {
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let mut page = page_on_the_bar();
+        key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
+        assert!(page.scrub.commit_at != 0);
+        page.retire_scrub();
+        assert_eq!(page.scrub.commit_at, 0);
+        assert_eq!(page.scrub.ns, -1);
+        assert!(seeks(tick(&mut page, 1_000 + input::TAP_COMMIT_MS).1).is_empty());
     }
 
     /// **Moving the HUD's focus off the scrubber does not discard the pending target**: the commit is
