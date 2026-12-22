@@ -8647,7 +8647,7 @@ fn hls_demux(
         }
         let deadline_yields_to_rebuffer =
             proposal.direction == crate::abr::Direction::Down && proposal.rung.at_floor();
-        let candidate_deadline = candidate_reserve_deadline(
+        let mut candidate_deadline = candidate_reserve_deadline(
             exploration_reserve,
             media_budget,
             deadline_yields_to_rebuffer,
@@ -8670,7 +8670,7 @@ fn hls_demux(
                 return Err(HlsExit::Failed("HLS candidate timeline overflow"));
             }
         };
-        let candidate_init = match hls_cursor_init(&mut candidate, &candidate_segment, aq, &mut net, exploration_reserve.as_mut()) {
+        let candidate_init = match hls_cursor_init(&mut candidate, &candidate_segment, aq, &mut net, Some(&mut candidate_deadline)) {
             Ok(bytes) => bytes.unwrap_or_default(),
             Err(HlsExit::Aborted) => {
                 control.abandon(&primed.encoder_session);
