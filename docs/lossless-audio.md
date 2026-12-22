@@ -35,16 +35,24 @@ The defaults are what Native Jelly always did: TrueHD and PCM convert to AC-3, D
 to the TV's decoder (on a TV without one, to the server). A TV that had *DTS to receiver* or
 *Dolby TrueHD to receiver* on keeps that behaviour, written once into the rows.
 
+**DTS without sound.** Some TVs cannot decode DTS, but Native Jelly cannot tell, because they lack
+LG's decoder plugin and their own list of formats names DTS: by their firmware, the B5, B6,
+NANO80A6, NU850B6, UR78 and a 2022 QNED816 still on webOS 22. With the defaults, DTS there is
+likely to play without sound. On such a TV, set the DTS and DTS-HD rows to **Server transcode**.
+This is read from LG's firmware, not tested on these TVs
+([lg-audio-stacks.md](lg-audio-stacks.md#dts-decoders)).
+
 **Which TVs**
 
-Native Jelly does not go by the model: when it starts, it checks what the TV has, and greys out
-the choices this TV cannot use.
+Native Jelly does not go by the model: it checks what the TV has, and greys out the choices this
+TV cannot use.
 
 - **GStreamer** needs LG's own audio module, which the C, G and M series OLEDs have from 2022 on
   (webOS 23 and later). It is tested on a 2026 G6 on webOS 26, and DTS / DTS-HD / DTS:X on a
   2025 G5 on webOS 25 (TrueHD not yet tested on G5). LG's own firmware for the C2, C3, C4, G4 and
-  C5 has everything it needs, but those TVs have not been tested with Native Jelly yet. The B series OLEDs and the other LCD models checked (QNED, NANO, UT, UA, NU) do not have
-  it, so the choice is greyed out there; one 2023 LCD platform (QNED756RA, UR91) does.
+  C5 has everything it needs, but those TVs have not been tested with Native Jelly yet. The B
+  series OLEDs and the other LCD models checked (QNED, NANO, UT, UA, NU) do not have it, so the
+  choice is greyed out there; one 2023 LCD platform (QNED756RA, UR91) does.
 - **liblxa** is on LG TVs from 2019 to 2021 (webOS 4.5 to 6), such as the CX and C1.
 - For lossless DTS and TrueHD through GStreamer, the receiver must be on eARC and take the format,
   Digital Sound Output must be on **Pass Through**, and WOW Orchestra must be off.
@@ -52,8 +60,9 @@ the choices this TV cannot use.
 The evidence for each TV is in [lg-audio-stacks.md](lg-audio-stacks.md).
 
 **E-AC-3 bitrate** sets Convert to E-AC-3's bitrate. **eARC rates** (its page is *eARC
-multichannel rates*) sets the sample rates at which PCM with more than two channels goes over eARC; some TVs and receivers play other
-rates silent (an LG G6 with an S80TR plays only 48, 96 and 192 kHz, the default).
+multichannel rates*) sets the sample rates at which PCM with more than two channels goes over
+eARC; some TVs and receivers play other rates silent (an LG G6 with an S80TR plays only 48, 96 and
+192 kHz, the default).
 
 During playback the Info card shows the soundtrack, the choice it took and the format the app
 actually sends.
