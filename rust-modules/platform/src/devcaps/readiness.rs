@@ -1,7 +1,8 @@
-//! Whether this television can run the app's own GStreamer audio routes, checked at most once per App run and without side effects: at App start where a saved row's
-//! route needs GStreamer, else when Settings → Audio output first opens. Settings greys out the
-//! GStreamer routes where it fails or has not finished (`devcaps::unmet`), and a stored one sends
-//! its track to the server. Which LG TVs have each part: `docs/lg-audio-stacks.md`.
+//! Whether this television can run the app's own GStreamer audio routes, checked at most once per
+//! App run and without side effects: at App start where a saved row's route needs GStreamer, else
+//! when Settings → Audio output first opens. Settings greys out the GStreamer routes where it
+//! fails or has not finished (`devcaps::unmet`), and a stored one sends its track to the server.
+//! Which LG TVs have each part: `docs/lg-audio-stacks.md`.
 //!
 //! What "without side effects" means here: GStreamer is asked about factories and classes, never
 //! to make an element (`nj_bypass_facts` in `src/audio_bypass.c`); the set's own audio libraries,
