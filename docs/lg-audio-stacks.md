@@ -62,7 +62,7 @@ files (see [What each route needs](#what-each-route-needs)).
 | Platform | Models | Firmware read | *GStreamer* routes |
 |---|---|---|---|
 | `o26`, `W26O` | OLED C6, G6, W6 (2026) | 43.22.38 (11.2.0): LG's audio module | Work on a G6 ([the 2026-12-16 round](measurements/audio-routes-g6-2026-12-16.md)) |
-| `o24n`, `W25O` | OLED G5, M5 (2025) | 33.31.68 (10.3.1): LG's audio module | Available; not tested |
+| `o24n`, `W25O` | OLED G5, M5 (2025) | 33.31.68 (10.3.1): LG's audio module | DTS, DTS-HD and DTS:X work on a G5 on 10.3.1-3006 (TrueHD not tested; TV rooted/dev-mode with `dts_restore_plus` disabled; M5 not tested) |
 | `o22n3`, `W25G` | OLED C5 (2025), QNED9M | 33.31.68 (10.3.1): LG's audio module. Kodi's same route works on a C5 ([xbmc/xbmc#30556](https://github.com/xbmc/xbmc/pull/30556)). | Available; not tested with this app |
 | `o24`, `W24O` | OLED G4, M4 (2024) | 23.23.30 (9.2.4): LG's audio module | Available; not tested |
 | `o22n2`, `W24G` | OLED C4 (2024) | 03.11.20 (9.1.0) and 23.23.30 (9.2.4): LG's audio module | Available; not tested |
