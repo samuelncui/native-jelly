@@ -795,34 +795,38 @@ fn a_sign_out_that_drops_the_focused_row_lands_the_engine_on_the_next_survivor()
 
 #[test]
 fn a_dropped_plaintext_row_never_leaves_the_engine_on_a_neighbour_that_took_its_key() {
-    use crate::catalog::session::PlaintextChoice;
     let _g = nj_base::testlock::serial();
     let _sess = multi_user_session("composed-reseat-plaintext");
     crate::catalog::reset_servers_for_test();
     crate::catalog::grant::reset_for_test();
-    let account = crate::catalog::grant::account_key(&crate::catalog::session::peek().account_token);
-    let mut saved: crate::catalog::session::Session = (*crate::catalog::session::peek()).clone();
-    for m in ["m-a", "m-b", "m-c"] {
-        saved = saved.with_plaintext_choice(&account, m, PlaintextChoice::Allowed);
+    crate::jf::store::forget_everything();
+    for (server, host) in [("m-a", "192.168.0.11"), ("m-b", "192.168.0.12"), ("m-c", "192.168.0.13")] {
+        crate::jf::store::set_plaintext(server, server, &crate::catalog::Origin::http(host, 8096), true);
     }
-    crate::catalog::session::save(&saved);
     let (mut d, mut rig, id) = opened();
     let mut ms = settle_frames(&mut d, &mut rig, 16);
-    let (a, b, c) = (PLAINTEXT_KEY_BASE, PLAINTEXT_KEY_BASE + 1, PLAINTEXT_KEY_BASE + 2);
+    let b = PLAINTEXT_KEY_BASE + 1;
     ms = walk_to(&mut d, &mut rig, ms, b);
     assert_eq!(d.focus().map(|k| k.elem), Some(b), "premise: focus on the second server");
-    let _ = (a, c);
-    // the first server's answer is withdrawn: B is now the FIRST switch, key 1000
-    crate::catalog::session::save(&crate::catalog::session::peek().with_plaintext_choice(&account, "m-a", PlaintextChoice::Undecided));
+    // the first server's answer goes, the other two stay: B is now the FIRST switch, key 1000
+    crate::jf::store::forget_everything();
+    for (server, host) in [("m-b", "192.168.0.12"), ("m-c", "192.168.0.13")] {
+        crate::jf::store::set_plaintext(server, server, &crate::catalog::Origin::http(host, 8096), true);
+    }
+    // a grant moving is what makes the page re-read the answers
+    crate::catalog::grant::mint_jellyfin(crate::catalog::grant::scope(), "other",
+        &crate::catalog::Origin::http("192.168.0.20", 8096)).unwrap();
     ms = settle_frames(&mut d, &mut rig, ms);
     assert_eq!(d.focus().map(|k| k.elem), Some(PLAINTEXT_KEY_BASE),
         "focus stays on m-b, which moved to the first switch; the stale key 1001 now names m-c");
     assert_eq!(sel_of(&d, id), PLAINTEXT_KEY_BASE);
     frame(&mut d, &mut rig, ms + 16, vec![key(Key::Ok, tick(ms + 16))]);
     nj_base::storage_worker::drain_for_test();
-    let after = crate::catalog::session::peek();
-    assert_eq!(after.plaintext_choice(&account, "m-b"), PlaintextChoice::Revoked, "OK toggled the focused server");
-    assert_eq!(after.plaintext_choice(&account, "m-c"), PlaintextChoice::Allowed, "and not the one that took its key");
+    let allowed: Vec<_> = crate::jf::store::plaintext_answers().into_iter()
+        .map(|a| (a.server_id, a.allowed)).collect();
+    assert!(allowed.contains(&("m-b".to_string(), false)), "OK toggled the focused server: {allowed:?}");
+    assert!(allowed.contains(&("m-c".to_string(), true)), "and not the one that took its key: {allowed:?}");
+    crate::jf::store::forget_everything();
     crate::catalog::grant::reset_for_test();
     crate::catalog::reset_servers_for_test();
 }

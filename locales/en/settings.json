@@ -951,10 +951,6 @@
     "value": "Disabled",
     "description": "Settings, consent or sign-in UI: settings.playback.disabled"
   },
-  "settings.plaintext.connect": {
-    "value": "Connect",
-    "description": "Settings, consent or sign-in UI: settings.plaintext.connect"
-  },
   "settings.plaintext.not_now": {
     "value": "Not now",
     "description": "Settings, consent or sign-in UI: settings.plaintext.not_now"
@@ -963,17 +959,9 @@
     "value": "Connect without encryption?",
     "description": "Settings, consent or sign-in UI: settings.plaintext.question"
   },
-  "settings.plaintext.body": {
-    "value": "Your sign-in will travel without encryption over this network, to this server only.",
-    "description": "Settings, consent or sign-in UI: settings.plaintext.body"
-  },
   "settings.plaintext.section": {
     "value": "Unencrypted connections",
     "description": "Settings, consent or sign-in UI: settings.plaintext.section"
-  },
-  "settings.plaintext.server": {
-    "value": "Server",
-    "description": "Settings, consent or sign-in UI: settings.plaintext.server"
   },
   "settings.plaintext.denied": {
     "value": "Not allowed. Only encrypted connections.",

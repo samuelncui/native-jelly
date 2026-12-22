@@ -76,19 +76,16 @@ fn every_settings_row_fits_its_column_in_every_language() {
             overflowing_root(&format!("{tag} language={language_pref:?}"),
                 &RootInputs { language: language_pref, ..base_root_inputs() }, &mut out);
         }
-        // A machine name is server text (exempt); the fallback "Server" and the detail and
-        // toggle word beside either are app text.
-        for named in [true, false] {
-            for on in [true, false] {
-                for connected in [true, false] {
-                    overflowing_root(&format!("{tag} plaintext named={named} on={on} connected={connected}"),
-                        &RootInputs { plaintext: vec![PlaintextRowInput {
-                            machine: ServerMachineId("machine".into()),
-                            name: if named { "some-server-machine-name-that-is-very-long".into() }
-                                  else { nj_platform::i18n::msg::settings_plaintext_server().into() },
-                            named, on, connected,
-                        }], ..base_root_inputs() }, &mut out);
-                }
+        // A machine name is server text (exempt); the detail and toggle word beside it are app
+        // text.
+        for on in [true, false] {
+            for connected in [true, false] {
+                overflowing_root(&format!("{tag} plaintext on={on} connected={connected}"),
+                    &RootInputs { plaintext: vec![PlaintextRowInput {
+                        machine: ServerMachineId("machine".into()),
+                        name: "some-server-machine-name-that-is-very-long".into(),
+                        on, connected,
+                    }], ..base_root_inputs() }, &mut out);
             }
         }
     }

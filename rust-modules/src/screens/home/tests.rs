@@ -285,8 +285,7 @@ fn a_failed_home_stands_on_the_page_readout_lines() {
     assert_eq!((caption.to_str().unwrap(), kind), ("Can\u{2019}t reach your Jellyfin server", StatusKind::Failed));
     assert_eq!(action.unwrap().to_str().unwrap(), "Try again");
     let measure = crate::ui::fixture::FixtureMeasure;
-    let no_offer = OfferWatch::default();
-    let overlay = status_overlay(snapshot.view(), &no_offer, &ClockWatch::default()).unwrap();
+    let overlay = status_overlay(snapshot.view(), &ClockWatch::default()).unwrap();
     let verdict = overlay.verdict_band_measured(&measure);
     assert_eq!(verdict.y, StatusOverlay::FULL_ANCHOR_TOP);
     let drawn = overlay.action_frame_measured(&measure).unwrap();
@@ -297,15 +296,13 @@ fn a_failed_home_stands_on_the_page_readout_lines() {
 
 /// **A failed Home says why a wrong clock is the likely cause** — the clock glyph over the verdict
 /// and a reason line in the reserved slot, only while key mode cannot help (`net::keypin::blocked`).
-/// No fact is byte-for-byte today's read-out; only a Failed read-out takes the reason; an offered
-/// plaintext server's reason outranks it; and the hit rect is the pill the SAME frame draws, the
-/// reason having moved the action row.
+/// No fact is byte-for-byte today's read-out; only a Failed read-out takes the reason; and the hit
+/// rect is the pill the SAME frame draws, the reason having moved the action row.
 #[test]
 fn a_failed_home_names_a_wrong_clock_when_key_mode_cannot_help() {
     use nj_net::net::keypin::{self, Blocked};
     use crate::ui::icons::Icon;
     let _guard = nj_base::testlock::serial();
-    crate::catalog::grant::reset_for_test();
     let key = keypin::key_of("home-clock.invalid", 32400);
     let _scoped = keypin::Scoped::watch_machine("home-clock-machine", &key);
     let _current = current_server_for_test("home-clock-machine");
@@ -318,16 +315,16 @@ fn a_failed_home_names_a_wrong_clock_when_key_mode_cannot_help() {
     let measure = FixtureMeasure;
 
     step(&mut s, view, None, &ScreenEvent::Tick(Tick::default()));
-    let plain = status_overlay(view, &s.plaintext, &s.clock).unwrap();
+    let plain = status_overlay(view, &s.clock).unwrap();
     assert_eq!((plain.reason, plain.glyph, plain.action), (None, Some(Icon::ServerBadgeMinus), Some(c"Try again")));
     let plain_row = plain.action_frame_measured(&measure).unwrap();
     let plain_caption = plain.caption.to_owned();
 
     keypin::strict_failure(&key, 60, Some(10));
-    let before_tick = status_overlay(view, &s.plaintext, &s.clock).unwrap();
+    let before_tick = status_overlay(view, &s.clock).unwrap();
     assert_eq!(before_tick.reason, None, "the held fact does not change between ticks");
     step(&mut s, view, None, &ScreenEvent::Tick(Tick::default()));
-    let overlay = status_overlay(view, &s.plaintext, &s.clock).unwrap();
+    let overlay = status_overlay(view, &s.clock).unwrap();
     assert_eq!(overlay.reason, Some(nj_platform::i18n::msg::browse_clock_no_key_c()));
     assert_eq!((overlay.glyph, overlay.action), (Some(Icon::ClockBadgeAlert), Some(c"Try again")));
     assert_eq!(overlay.caption, plain_caption.as_c_str(), "the verdict is unchanged");
@@ -338,7 +335,7 @@ fn a_failed_home_names_a_wrong_clock_when_key_mode_cannot_help() {
 
     keypin::key_changed(&key);
     step(&mut s, view, None, &ScreenEvent::Tick(Tick::default()));
-    let overlay = status_overlay(view, &s.plaintext, &s.clock).unwrap();
+    let overlay = status_overlay(view, &s.clock).unwrap();
     assert_eq!(s.clock.blocked(), Some(Blocked::KeyChanged));
     assert_eq!(overlay.reason, Some(nj_platform::i18n::msg::browse_clock_key_changed_c()));
 
@@ -346,23 +343,9 @@ fn a_failed_home_names_a_wrong_clock_when_key_mode_cannot_help() {
     for hub_state in [crate::catalog_fetch::HubState::Loading, crate::catalog_fetch::HubState::Ready] {
         crate::catalog_fetch::seed_for_test(&mut state, &adapter, 0, hub_state);
         let snapshot = crate::catalog_fetch::hubs_snapshot(&state);
-        let overlay = status_overlay(snapshot.view(), &s.plaintext, &s.clock).unwrap();
+        let overlay = status_overlay(snapshot.view(), &s.clock).unwrap();
         assert_eq!((overlay.reason, overlay.glyph), (None, None), "{hub_state:?}");
     }
-
-    // The plaintext offer's reason (and its glyph) win: its own cause is the one the person can act on.
-    let verdict = crate::catalog::grant::PlaintextVerdict {
-        machine_id: "lan-machine".into(), name: "Home".into(), shared_by: String::new(),
-        eligibility: crate::catalog::probe::PlaintextEligibility::Eligible,
-        choice: crate::catalog::session::PlaintextChoice::Undecided,
-    };
-    crate::catalog::grant::offered(crate::catalog::grant::scope(), verdict.clone());
-    step(&mut s, view, None, &ScreenEvent::Tick(Tick::default()));
-    let overlay = status_overlay(view, &s.plaintext, &s.clock).unwrap();
-    let offer = crate::auth::plaintext_copy(Some(&verdict), crate::auth::ReadoutSurface::SignedIn);
-    assert_eq!(overlay.reason.and_then(|r| r.to_str().ok()), Some(offer.as_ref()));
-    assert_eq!((overlay.glyph, overlay.action), (Some(Icon::ServerBadgeMinus), Some(plaintext_question::connect())));
-    crate::catalog::grant::reset_for_test();
 }
 
 /// Make `machine` the current server (the one a failed Home speaks about) for a test, and put the
@@ -387,7 +370,6 @@ fn current_server_for_test(machine: &str) -> impl Drop {
 fn a_failed_home_ignores_a_clock_fact_about_another_server() {
     use nj_net::net::keypin;
     let _guard = nj_base::testlock::serial();
-    crate::catalog::grant::reset_for_test();
     let elsewhere = keypin::key_of("home-elsewhere.invalid", 32400);
     let _scoped = keypin::Scoped::watch_machine("home-elsewhere-machine", &elsewhere);
     let _current = current_server_for_test("home-here-machine");
@@ -402,7 +384,7 @@ fn a_failed_home_ignores_a_clock_fact_about_another_server() {
     keypin::key_changed(&elsewhere);
     step(&mut s, view, None, &ScreenEvent::Tick(Tick::default()));
     assert_eq!(s.clock.blocked(), None);
-    let overlay = status_overlay(view, &s.plaintext, &s.clock).unwrap();
+    let overlay = status_overlay(view, &s.clock).unwrap();
     assert_eq!((overlay.reason, overlay.glyph), (None, Some(crate::ui::icons::Icon::ServerBadgeMinus)));
 }
 
@@ -2230,77 +2212,6 @@ fn a_pinned_hero_never_auto_advances() {
         assert!(s.outgoing.is_none(), "the pinned hero began a slide at tick {frame}");
     }
     assert_eq!(s.carousel.as_ref().map(|(_, rk)| rk.as_str()), Some("2"));
-}
-
-/// **A signed-in person has a consent path from Home** (PLX-NATIVE-10, code review 3). A failed
-/// Home while discovery offers "Connect without encryption?" for a server says why in the reason
-/// slot and makes *Connect* the primary; *Connect* asks the SHARED question
-/// (`screens::plaintext_question`) seated on *Not now* instead of retrying, and only its answer
-/// reaches Session. Once answered *Not now*, the primary is *Try again* again and the reason
-/// points at Settings.
-#[test]
-fn a_failed_home_over_an_offered_server_asks_the_shared_question() {
-    use crate::catalog::session::PlaintextChoice;
-    let _guard = nj_base::testlock::serial();
-    crate::catalog::grant::reset_for_test();
-    let mut state = crate::catalog_fetch::PmsState::default();
-    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    crate::catalog_fetch::seed_for_test(&mut state, &adapter, 0, crate::catalog_fetch::HubState::Failed);
-    let snapshot = crate::catalog_fetch::hubs_snapshot(&state);
-    let view = snapshot.view();
-    let mut s = screen(view);
-    let entry = s.entry;
-    let verdict = crate::catalog::grant::PlaintextVerdict {
-        machine_id: "lan-machine".into(), name: "Home".into(), shared_by: String::new(),
-        eligibility: crate::catalog::probe::PlaintextEligibility::Eligible, choice: PlaintextChoice::Undecided,
-    };
-    crate::catalog::grant::offered(crate::catalog::grant::scope(), verdict.clone());
-    step(&mut s, view, None, &ScreenEvent::Tick(Tick::default()));
-    let measure = FixtureMeasure;
-    let overlay = status_overlay(view, &s.plaintext, &s.clock).unwrap();
-    assert_eq!(overlay.action, Some(plaintext_question::connect()));
-    let reason = crate::auth::plaintext_copy(Some(&verdict), crate::auth::ReadoutSurface::SignedIn);
-    assert_eq!(overlay.reason.and_then(|r| r.to_str().ok()), Some(reason.as_ref()));
-    let drawn = overlay.action_frame_measured(&measure).unwrap();
-    let hit = s.hero_button_rect(view, 0, &measure).unwrap();
-    assert_eq!([hit.x, hit.y, hit.w, hit.h], [drawn.x, drawn.y, drawn.w, drawn.h], "the hit rect is the drawn pill");
-
-    let hero = Some(FocusKey { entry, elem: HERO_PLAY_ELEM });
-    let (_, opened, _) = step(&mut s, view, hero, &ScreenEvent::Activate(HERO_PLAY_ELEM));
-    let retries = |out: &[Stamped<TestHost>]| out.iter().any(|st| matches!(&st.fx,
-        Fx::App(AppFx::Store(StoreId::Hubs, StoreCmd::Hubs(HubsCmd::Retry)))));
-    assert!(!retries(&opened), "Connect asks; it does not retry");
-    assert!(s.plaintext_alert.is_open());
-    assert!(opened.iter().any(|st| matches!(&st.fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(
-        Enter::Fresh { focus: FocusTarget::ContainerGroup(g) }))) if *g == PLAINTEXT_GROUP)));
-    let context = cx(view, None);
-    let mut groups = Vec::new();
-    Focusable::<TestHost>::groups(&s, &context, &mut groups);
-    assert_eq!(groups.iter().map(|g| g.id).collect::<Vec<_>>(), [PLAINTEXT_GROUP], "the question traps focus");
-    let from = Placed { rect: Rect::FULL, rest_rect: Rect::FULL, clip: Rect::FULL, index: None };
-    assert_eq!(Focusable::<TestHost>::seat(&s, PLAINTEXT_GROUP, from, &context).elem, PLAINTEXT_CANCEL_ELEM,
-        "seated on Not now");
-
-    let connect = Some(FocusKey { entry, elem: PLAINTEXT_CONNECT_ELEM });
-    let (_, answered, _) = step(&mut s, view, connect, &ScreenEvent::PressCommit(nj_machine::machine::PressId(1)));
-    let answers: Vec<_> = answered.iter().filter_map(|st| match &st.fx {
-        Fx::App(AppFx::Session(crate::auth::SessionCmd::AnswerPlaintext { machine_id, choice, .. }))
-            if machine_id == "lan-machine" => Some(*choice),
-        _ => None,
-    }).collect();
-    assert_eq!(answers, [PlaintextChoice::Allowed]);
-    assert!(!s.plaintext_alert.is_open());
-
-    crate::catalog::grant::answer("account", "lan-machine", PlaintextChoice::Declined);
-    step(&mut s, view, None, &ScreenEvent::Tick(Tick::default()));
-    let overlay = status_overlay(view, &s.plaintext, &s.clock).unwrap();
-    assert_eq!(overlay.action, Some(plaintext_question::try_again()));
-    assert!(overlay.reason.and_then(|r| r.to_str().ok()).is_some_and(|r|
-        r.contains("Settings \u{2192} Unencrypted connections")), "{:?}", overlay.reason);
-    let (_, retried, _) = step(&mut s, view, hero, &ScreenEvent::Activate(HERO_PLAY_ELEM));
-    assert!(retries(&retried), "an answered question is not put again from a failure");
-    assert!(!s.plaintext_alert.is_open());
-    crate::catalog::grant::reset_for_test();
 }
 
 // ---- linked collection shelves (#205) -------------------------------------------------------

@@ -122,8 +122,8 @@ fn unreachable() -> &'static str { nj_platform::i18n::msg::widgets_source_unreac
 /// there, it is the connection to it that has to change (HTTPS), not the server itself.
 ///
 /// Deliberately NOT the consent flow's "without encryption" wording: this row names a state no
-/// question can change (the server was ineligible, or not yet offered); an eligible server is
-/// asked through `screens::plaintext_question`, and a granted one reads as connected.
+/// question can change (the server was ineligible, or not yet offered); a granted one reads as
+/// connected.
 fn insecure_only() -> &'static str { nj_platform::i18n::msg::widgets_source_insecure() }
 
 /// The word a WORKING group's connection tier is said in — `None` when there is nothing worth

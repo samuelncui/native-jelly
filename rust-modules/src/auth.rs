@@ -1787,6 +1787,7 @@ pub(crate) enum ReadoutSurface {
     SignIn,
     /// Home's and a Library source's failure read-out: an answered question is changed in
     /// Settings → Unencrypted connections.
+    #[allow(dead_code)] // no screen shows this wording
     SignedIn,
 }
 

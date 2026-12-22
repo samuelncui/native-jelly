@@ -6,8 +6,8 @@
 //! say why. [`reason_for`] gives that read-out a reason line and the clock glyph, and
 //! [`ClockWatch`] is how a screen holds the fact so a frame's draw and its hit rects see ONE value.
 //!
-//! Not a screen: shared plumbing, named through `super::` like `plaintext_question`, so Home and
-//! the Library share it without reaching each other.
+//! Not a screen: shared plumbing, named through `super::`, so Home and the
+//! Library share it without reaching each other.
 
 use std::ffi::CStr;
 
@@ -25,7 +25,7 @@ pub(crate) fn reason_for(blocked: Option<Blocked>) -> Option<(&'static CStr, Ico
 
 /// What a screen holds of `net::keypin::blocked_for` — the fact about the ONE server its read-out
 /// speaks about — re-read only when `keypin::revision` moved or that server changed
-/// (`OfferWatch`'s shape: the revision is global, the answer is per machine).
+/// (the revision is global, the answer is per machine).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ClockWatch {
     seen: Option<(u64, Option<String>)>,

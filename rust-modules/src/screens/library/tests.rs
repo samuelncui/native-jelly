@@ -452,8 +452,7 @@ fn retry_stop_matches_the_shared_measured_status_action_with_and_without_reason(
 }
 
 /// **A failed source names a wrong clock when key mode cannot help** (`net::keypin::blocked_for`): the
-/// clock reason and glyph take the slot, ahead of the "shared by" line and behind an offered
-/// plaintext server's reason. No fact is byte-for-byte today's read-out, the reason moves the row,
+/// clock reason and glyph take the slot, ahead of the "shared by" line. No fact is byte-for-byte today's read-out, the reason moves the row,
 /// and the *Try again* stop is the pill the same frame draws.
 #[test]
 fn a_failed_source_names_a_wrong_clock_when_key_mode_cannot_help() {
@@ -461,7 +460,6 @@ fn a_failed_source_names_a_wrong_clock_when_key_mode_cannot_help() {
     use crate::ui::icons::Icon;
     use crate::ui::widgets::StatusOverlay;
     let _guard = nj_base::testlock::serial();
-    crate::catalog::grant::reset_for_test();
     let key = keypin::key_of("library-clock.invalid", 32400);
     let _scoped = keypin::Scoped::watch_machine("library-clock-machine", &key);
     crate::catalog::reset_servers_for_test();
@@ -517,25 +515,6 @@ fn a_failed_source_names_a_wrong_clock_when_key_mode_cannot_help() {
             "the fact cleared: the shared-by line is back");
         assert_eq!(glyph, Some(Icon::ServerBadgeMinus));
     }
-
-    // An offered plaintext server's reason outranks the clock's, glyph included.
-    use crate::catalog::session::PlaintextChoice;
-    crate::catalog::reset_servers_for_test();
-    let sid = crate::catalog::register_pinned_with_client_id("lan-machine", &crate::catalog::Origin::http("192.168.1.50", 32400), "", None, "client", Default::default());
-    let fixture = Fixture::failed_source(sid, "friend");
-    let mut page = fixture.screen();
-    let lan_key = keypin::key_of("192.168.1.50", 32400);
-    let _lan = keypin::Scoped::watch_machine("lan-machine", &lan_key);
-    keypin::strict_failure(&lan_key, 60, Some(10));
-    crate::catalog::grant::offered(crate::catalog::grant::scope(),
-        crate::catalog::grant::PlaintextVerdict { machine_id: "lan-machine".into(), name: "nas".into(), shared_by: String::new(),
-            eligibility: crate::catalog::probe::PlaintextEligibility::Eligible, choice: PlaintextChoice::Undecided });
-    tick(&mut page, &fixture);
-    assert!(page.clock.blocked().is_some(), "the clock fact stands");
-    let (shown, glyph, ..) = read(&page, &fixture);
-    assert!(shown.as_ref().and_then(|r| r.to_str().ok()).is_some_and(|r| r.contains("Select Connect")), "{shown:?}");
-    assert_eq!(glyph, Some(Icon::ServerBadgeMinus));
-    crate::catalog::grant::reset_for_test();
 }
 
 /// **A fact about ANOTHER server does not colour this source's read-out** (scenario B): the
@@ -546,7 +525,6 @@ fn a_failed_source_ignores_a_clock_fact_about_another_server() {
     use nj_net::net::keypin;
     use crate::ui::icons::Icon;
     let _guard = nj_base::testlock::serial();
-    crate::catalog::grant::reset_for_test();
     crate::catalog::reset_servers_for_test();
     let here = keypin::key_of("library-here.invalid", 32400);
     let elsewhere = keypin::key_of("library-elsewhere.invalid", 32400);
@@ -837,65 +815,6 @@ fn discovery_failure_retry_targets_the_source_without_a_section() {
     assert!(out.iter().any(|effect| matches!(&effect.fx,
         Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::RetrySource { epoch: 4, sid: target }))) if *target == sid)),
         "Retry must issue work even when discovery never produced a section address");
-}
-
-/// **A failed source whose server discovery offers "Connect without encryption?" for asks it**
-/// (PLX-NATIVE-10, code review 3) — the SAME question Home and the sign-in ask
-/// (`screens::plaintext_question`): the reason says why, *Connect* replaces *Try again* and opens
-/// the question seated on *Not now*, and its *Connect* sends one answer, re-finding this source's
-/// slot. Another server's offer does not change this source's read-out.
-#[test]
-fn a_failed_source_over_an_offered_server_asks_the_shared_question() {
-    use crate::catalog::session::PlaintextChoice;
-    use super::super::plaintext_question::connect;
-    let _guard = nj_base::testlock::serial();
-    crate::catalog::reset_servers_for_test();
-    crate::catalog::grant::reset_for_test();
-    let sid = crate::catalog::register_pinned_with_client_id("lan-machine", &crate::catalog::Origin::http("192.168.1.50", 32400), "", None, "client", Default::default());
-    let mut fixture = Fixture::new();
-    fixture.listing = crate::stores::browse::ListingSnapshot::empty_for_test();
-    fixture.directory = crate::browse::view::DirectorySnapshot::fixture_source(4, sid,
-        crate::browse::SrcGroup { name: "Cinema server".into(), handle: String::new(),
-            state: crate::browse::SourceState::Unreachable, tier: None }, SecFetch::Failed);
-    let mut page = fixture.screen();
-    let offer = |machine: &str| crate::catalog::grant::offered(crate::catalog::grant::scope(),
-        crate::catalog::grant::PlaintextVerdict { machine_id: machine.into(), name: "nas".into(), shared_by: String::new(),
-            eligibility: crate::catalog::probe::PlaintextEligibility::Eligible, choice: PlaintextChoice::Undecided });
-    let tick = |page: &mut LibraryScreen| {
-        let mut out = Vec::new();
-        let mut present = nj_machine::present::Present::new();
-        page.step(&ScreenEvent::Tick(Tick::default()), &fixture.cx(None),
-            &mut Effects::new(&mut out, MachineId::Instance(InstanceId(19)), &mut present));
-    };
-    offer("another-machine");
-    tick(&mut page);
-    let cx = fixture.cx(Some(page.key(RETRY)));
-    let (caption, reason) = page.status_text(&cx);
-    assert_eq!(page.status_overlay(&cx, &caption, reason.as_deref()).action, Some(c"Try again"),
-        "another server's offer is not this source's");
-
-    offer("lan-machine");
-    tick(&mut page);
-    let (caption, reason) = page.status_text(&cx);
-    assert!(reason.as_ref().and_then(|r| r.to_str().ok()).is_some_and(|r| r.contains("Select Connect")), "{reason:?}");
-    assert_eq!(page.status_overlay(&cx, &caption, reason.as_deref()).action, Some(connect()));
-    let mut out = Vec::new();
-    let mut present = nj_machine::present::Present::new();
-    page.activate(RETRY, false, &cx, &mut Effects::new(&mut out, MachineId::Instance(InstanceId(19)), &mut present));
-    assert!(!out.iter().any(|e| matches!(&e.fx, Fx::App(AppFx::Store(..)))), "Connect asks; it does not retry");
-    assert!(page.plaintext_alert.is_open());
-    let mut out = Vec::new();
-    let mut present = nj_machine::present::Present::new();
-    page.step(&ScreenEvent::PressCommit(nj_machine::machine::PressId(1)), &fixture.cx(Some(page.key(PLAINTEXT_CONNECT))),
-        &mut Effects::new(&mut out, MachineId::Instance(InstanceId(19)), &mut present));
-    let answers: Vec<_> = out.iter().filter_map(|e| match &e.fx {
-        Fx::App(AppFx::Session(crate::auth::SessionCmd::AnswerPlaintext { machine_id, choice, sid: target }))
-            if machine_id == "lan-machine" => Some((*choice, *target)),
-        _ => None,
-    }).collect();
-    assert_eq!(answers, [(PlaintextChoice::Allowed, Some(sid))]);
-    crate::catalog::grant::reset_for_test();
-    crate::catalog::reset_servers_for_test();
 }
 
 #[test]

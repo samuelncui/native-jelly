@@ -97,10 +97,8 @@ fn empty_episode_results_keep_type_selector_available() {
 }
 
 #[test]
-fn type_menu_command_preserves_plaintext_alert_control_keys() {
+fn the_type_menu_command_requests_the_type_menu() {
     let _guard = nj_base::testlock::serial();
-    assert_ne!(TYPE, PLAINTEXT_CANCEL);
-    assert_ne!(TYPE, PLAINTEXT_CONNECT);
     let fixture = tv_fixture(LibraryType::Primary, 36);
     let mut page = tv_page(&fixture);
     let mut output = Vec::new();

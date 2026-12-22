@@ -74,54 +74,9 @@ FAILS (a real TCP listener that accepts and immediately closes, i.e. a genuine T
 failure — or, with `--insecure-fail-mode unreachable`, a port nothing listens on at all), and a
 plain `http://<advertise-ip>:<port>` one with `local=true` that is THIS SAME server, answering
 `/identity` tokenless. `--advertise-ip` sets the LAN address the resources row carries (default:
-this host's detected primary LAN IPv4, else `127.0.0.1` with a startup warning — 127.0.0.1 is
-loopback, which the app's own eligibility check classifies as NOT a LAN address, so the consent
-path this mode exists to exercise will never trigger with that fallback; pass a real address).
-Bind with `--host 0.0.0.0` so a device other than this one can actually reach it. Expected app
-behaviour: a "Connect without encryption?" consent offer, never a dead end.
-
-The full reproduction needs a developer build to take the STORE credential policy — every
-`devtriggers` build otherwise lets a token ride plaintext and never needs the consent — and a QR
-sign-in against this mock (it authorizes the code by itself, on the 2nd poll):
-
-    1. python3 tests/mock_pms.py --host 0.0.0.0 --plaintext-only-lan --advertise-ip <HOST-LAN-IP>
-       (the LAN plaintext leg the app connects to directly).
-    2. `plex_tv()` in rust-modules/src/plex/account.rs accepts only a `127.0.0.1`/`localhost`
-       trigger — the trigger carries the account token, and that restriction is deliberate and
-       must stay. So make plex.tv loopback ON THE DEVICE with a reverse tunnel from the host
-       (hold the TV lock first):
-         ssh -N -R 32499:127.0.0.1:32499 root@<TV-HOST>
-    3. in the install's runtime root, arm (empty files unless shown):
-         nativejelly-storepolicy                       store HttpsOnly policy (dev builds only)
-         nativejelly-login                             boot to the QR sign-in
-         nativejelly-plextv = http://127.0.0.1:32499
-    4. launch. The events log shows, in order:
-         - the sign-in read-out "Couldn't sign in" with the reason "Your Plex server is on this
-           network but can't be reached securely. Select Connect to connect without encryption."
-           and the primary *Connect*
-         - *Connect* opens "Connect without encryption?" seated on *Not now*; its *Connect* logs
-           `plaintext: user allowed an unencrypted connection on this network` and retries
-         - the retry mints the grant (`security: consented plaintext credentials for one server at …`),
-           then `security: plaintext server credentials sent under a consented grant` — the token
-           rides http://<HOST-LAN-IP>:32499 under it — Home loads from this mock
-         - Settings → Unencrypted connections shows the server ON; turning it off logs
-           `settings: unencrypted connections turned off for one server` and withdraws the grant
-           at once
-Loopback (the simulator) is never LAN-eligible, so steps 3–4 on the Mac stop at the ineligible
-read-out; the consent flow itself needs the TV and a real LAN address.
-
-    # TV (replace 192.168.0.10 with the host's actual LAN IPv4; never a real private address from
-    # a gitignored file — hold the TV lock for the device commands below):
-    python3 tests/mock_pms.py --host 0.0.0.0 --plaintext-only-lan --advertise-ip 192.168.0.10
-    # `nativejelly-plextv` only ever accepts a loopback address (see step 2 above), so make plex.tv
-    # loopback ON THE DEVICE with a reverse tunnel from the host, then arm the loopback trigger:
-    # ssh -N -R 32499:127.0.0.1:32499 root@<TV-HOST>
-    # nativejelly-plextv=http://127.0.0.1:32499
-
-    # Simulator (loopback is both plex.tv and the LAN address it advertises; still exercises the
-    # HTTPS-fails / plaintext-answers shape, just not the loopback-ineligibility warning):
-    python3 tests/mock_pms.py --plaintext-only-lan --advertise-ip 127.0.0.1
-    # nativejelly-plextv=http://127.0.0.1:32499
+this host's detected primary LAN IPv4, else `127.0.0.1` with a startup warning, loopback being no
+LAN address). Bind with `--host 0.0.0.0` so a device other than this one can actually reach it. The
+Jellyfin app reads no plex.tv roster; `tests/test_mock_pms_library.py` pins this wire shape.
 
 Issue #266 (Boost Dialog / Normalize Loudness) fixtures and flags, every one default-off except
 the loudness attribute itself:
@@ -2418,19 +2373,12 @@ def main():
                     help="PLX-NATIVE-10: /api/v2/resources answers with ONE owned server, no "
                          "relay, whose only HTTPS route (a plex.direct connection) fails before "
                          "the app's own logic runs, and whose plaintext http://<advertise-ip>:"
-                         "<port> connection is this same server, answering /identity tokenless. "
-                         "TV: `python3 tests/mock_pms.py --host 0.0.0.0 --plaintext-only-lan "
-                         "--advertise-ip 192.168.0.10`, then point the device's plex.tv trigger "
-                         "at http://192.168.0.10:<port>. Simulator: `python3 tests/mock_pms.py "
-                         "--plaintext-only-lan --advertise-ip 127.0.0.1`. Expect the app to offer "
-                         "\"Connect without encryption?\", never a dead end. The full reproduction "
-                         "(store policy trigger, QR sign-in, expected log lines) follows below.")
+                         "<port> connection is this same server, answering /identity tokenless.")
     ap.add_argument("--advertise-ip",
                     help="with --plaintext-only-lan: the LAN IPv4 the resources row advertises; "
                          "default: this host's detected primary LAN IPv4, else 127.0.0.1 WITH A "
                          "STARTUP WARNING — 127.0.0.1 is loopback, which the app classifies as "
-                         "NOT LAN-eligible, so the consent path never triggers against that "
-                         "fallback")
+                         "NOT LAN-eligible")
     ap.add_argument("--insecure-fail-mode", choices=("handshake", "unreachable"), default="handshake",
                     help="with --plaintext-only-lan: how the advertised HTTPS route fails — "
                          "'handshake' (default) accepts and immediately closes, a real TLS "
