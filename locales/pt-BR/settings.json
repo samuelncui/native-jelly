@@ -15,6 +15,8 @@
   "settings.cinema.detail": "Vinhetas e trailers do servidor antes do filme.",
   "settings.trailers.title": "Trailers automáticos",
   "settings.trailers.detail": "Reproduz o trailer com som após um instante.",
+  "settings.hold_acceleration.title": "Aceleração ao manter",
+  "settings.hold_acceleration.detail": "Manter uma direção acelera o movimento.",
   "settings.about.title": "Sobre o Native Jelly",
   "settings.about.section": "Sobre",
   "settings.about.detail": "Versão, direitos autorais e informações do projeto.",
