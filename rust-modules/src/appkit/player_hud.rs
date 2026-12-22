@@ -56,6 +56,75 @@ fn display_pos_ns(loading: bool, seekdisp: i64, scrub: i64, livepos: i64) -> i64
     }
 }
 
+/// [`display_pos_ns`] over the player's live values.
+fn live_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
+    display_pos_ns(
+        crate::player::loading(ps),
+        crate::player::seek_display_ns(),
+        crate::player::TX.scrub_ns.load(Relaxed),
+        crate::player::playpos_ns(),
+    )
+}
+
+/// The wall clock an end time counts from. A unit test has none unless it sets one
+/// ([`WallClockGuard`]), so nothing it draws or fingerprints depends on when it runs.
+#[cfg(not(test))]
+fn wall_ms() -> Option<i64> {
+    crate::jf::ticks::now_unix_ms()
+}
+
+#[cfg(test)]
+thread_local!(static TEST_WALL_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) });
+
+#[cfg(test)]
+fn wall_ms() -> Option<i64> {
+    TEST_WALL_MS.get()
+}
+
+/// Sets this thread's wall clock and clears it on drop.
+#[cfg(test)]
+pub(crate) struct WallClockGuard;
+#[cfg(test)]
+impl WallClockGuard {
+    pub(crate) fn set(unix_ms: i64) -> Self {
+        TEST_WALL_MS.set(Some(unix_ms));
+        Self
+    }
+}
+#[cfg(test)]
+impl Drop for WallClockGuard {
+    fn drop(&mut self) {
+        TEST_WALL_MS.set(None);
+    }
+}
+
+/// When playback that stands at `pos_ns` of `dur_ns` now would finish, in Unix seconds: now plus
+/// what is left. `None` with no duration to count down, on a live stream, or with no wall clock.
+///
+/// The playhead is published in steps (about 200 ms apart) while the clock runs on, so an end that
+/// falls within one step of a minute boundary can read either minute from frame to frame.
+fn ends_at_s(pos_ns: i64, dur_ns: i64, live_edge: bool) -> Option<i64> {
+    if live_edge || dur_ns <= 0 {
+        return None;
+    }
+    let left_ms = (dur_ns - pos_ns).clamp(0, dur_ns) / 1_000_000;
+    Some((wall_ms()? + left_ms).div_euclid(1000))
+}
+
+/// The minute the player's end time reads now: what has to change before the transport owes a frame
+/// for it. A paused film's moves with the clock while nothing else on screen does.
+pub(crate) fn ends_at_minute(ps: &crate::route::PlaybackSession) -> Option<i64> {
+    ends_at_s(live_pos_ns(ps), crate::player::duration_ns(), crate::route::is_live(ps))
+        .map(|s| s.div_euclid(60))
+}
+
+/// The end time's line: the television's local time of day at `end_s`. The television's clock is
+/// taken as right; the app has no independent time to check it against.
+fn ends_at_label(end_s: i64) -> String {
+    let time = crate::ui::fmt::time_of_day(end_s, crate::ui::fmt::local_offset_s(end_s));
+    nj_platform::i18n::msg::widgets_player_ends_at(&time)
+}
+
 /// **The transport's two clocks, rasterised AHEAD of the draw's back-buffer wait.**
 ///
 /// The elapsed and remaining clocks are new strings once a second, and the draw met each of them
@@ -84,13 +153,7 @@ pub(crate) struct ClockWarm {
 impl ClockWarm {
     /// Queue the clocks for the playhead the playbar would draw right now.
     pub(crate) fn queue_live(&mut self, ps: &crate::route::PlaybackSession) {
-        let pos = display_pos_ns(
-            crate::player::loading(ps),
-            crate::player::seek_display_ns(),
-            crate::player::TX.scrub_ns.load(Relaxed),
-            crate::player::playpos_ns(),
-        );
-        self.queue(pos, crate::player::duration_ns());
+        self.queue(live_pos_ns(ps), crate::player::duration_ns());
     }
 
     /// Queue the clocks [`draw_playbar`] draws at `pos_ns` of `dur_ns`, and one second on.
@@ -1308,12 +1371,17 @@ pub(crate) fn ctrl_row_hit_rect() -> Rect {
     Rect::new(CTRL_RIGHT - CTRL_ROW_W, CTRL_Y, CTRL_ROW_W, CTRL_H)
 }
 
+/// The bottom tab row's centre line: midway between the scrubber and the bottom of the screen.
+const fn tab_row_cy() -> f32 {
+    (SB_Y + SCR_H) * 0.5
+}
+
 /// One bottom tab's rect, matching the left-to-right layout [`draw_hud`] lays the pills out with.
 pub(crate) fn tab_hit_rect(idx: i32, has_chapters: bool, measure: &dyn nj_machine::machine::Measure) -> Option<Rect> {
     let tabs: &[&str] = if has_chapters { &[nj_platform::i18n::msg::widgets_player_info(), nj_platform::i18n::msg::widgets_player_chapters()] } else { &[nj_platform::i18n::msg::widgets_player_info()] };
     let label = *tabs.get(idx as usize)?;
     let ph = BTN_S;
-    let py = (SB_Y + SCR_H) * 0.5 - ph * 0.5;
+    let py = tab_row_cy() - ph * 0.5;
     let mut px = SB_X;
     for (i, l) in tabs.iter().enumerate() {
         let pw = TabPill::width_measured(l, theme::size::BODY, measure);
@@ -1675,6 +1743,9 @@ pub(crate) struct Playbar {
     /// A Live TV channel ([`crate::route::is_live`]): no duration and nothing to seek, so the bar
     /// stands full at the live edge and the clocks give way to a LIVE label.
     pub(crate) live_edge: bool,
+    /// When playback would finish ([`ends_at_s`]), drawn under the remaining time. `None` draws
+    /// nothing: the trailer transport never says it.
+    pub(crate) ends_at_s: Option<i64>,
 }
 
 impl Playbar {
@@ -1709,13 +1780,16 @@ impl Playbar {
         // Gated on `busy`, not on `loading()`: with `loading()` the transport lit the same spinner
         // the centred read-out was already showing, for the whole of every load AND every seek.
         let paused = crate::player::TX.paused.load(Relaxed);
+        let dur_ns = crate::player::duration_ns();
+        let live_edge = crate::route::is_live(ps);
         Self {
             pos_ns: dispos,
-            dur_ns: crate::player::duration_ns(),
+            dur_ns,
             knob,
             mark: transport_mark(paused, busy, scrub >= 0, dispos, livepos, since_play_ms),
             now,
-            live_edge: crate::route::is_live(ps),
+            live_edge,
+            ends_at_s: ends_at_s(dispos, dur_ns, live_edge),
         }
     }
 }
@@ -1830,6 +1904,14 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
     if rem_shown {
         if let Ok(cs) = CString::new(rem.as_str()) {
             p.text(cs.as_ptr(), sx + sw, ty, theme::size::CAPTION, dim, 2, 0);
+        }
+    }
+    // The end time closes the row below, level with the bottom tabs: beside the remaining time on
+    // the clocks' own row, the moving elapsed clock would run into it long before the end.
+    if let Some(end) = bar.ends_at_s {
+        let y = tab_row_cy() - nj_gfx::text::text_height(theme::size::CAPTION, 0) * 0.5;
+        if let Ok(cs) = CString::new(ends_at_label(end)) {
+            p.text(cs.as_ptr(), sx + sw, y, theme::size::CAPTION, dim, 2, 0);
         }
     }
     // transport state indicator just past the elapsed clock — the four-state READ-OUT resolved by
@@ -2031,7 +2113,7 @@ pub(crate) fn draw_hud(
     // tabs match the transport control buttons' height (BTN_S), centred vertically between the
     // play bar (scrubber, at SB_Y) and the bottom edge of the screen
     let ph = BTN_S; // = 64, same as the Subtitles/Audio buttons
-    let py = (SB_Y + SCR_H) * 0.5 - ph * 0.5;
+    let py = tab_row_cy() - ph * 0.5;
     let mut px = SB_X;
     for (i, label) in tabs.iter().enumerate() {
         let (focused, selected) = hud_tab_state(transport, focus, tab, i as i32);
@@ -2065,7 +2147,7 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
         "player control row",
         Rect::new(CTRL_RIGHT - CTRL_ROW_W, CTRL_Y, CTRL_ROW_W, CTRL_H),
     ));
-    let py = (SB_Y + SCR_H) * 0.5 - BTN_S * 0.5;
+    let py = tab_row_cy() - BTN_S * 0.5;
     out.push(("player bottom tab row", Rect::new(SB_X, py, 0.0, BTN_S)));
     out.push((
         "player title / elapsed clock",
@@ -2129,6 +2211,30 @@ mod tests {
         assert!(nj_gfx::text::prewarm_resident_for_test(b"-0:00", sz, 0));
         assert!(nj_gfx::text::prewarm_resident_for_test(b"2:05", sz, 1));
         nj_gfx::text::reset_prewarm_for_test();
+    }
+
+    #[test]
+    fn the_end_time_is_now_plus_what_is_left_and_unknown_without_a_duration() {
+        const MIN_NS: i64 = 60_000_000_000;
+        const NOW_MS: i64 = 1_800_000_000_000;
+        const NOW_S: i64 = NOW_MS / 1000;
+        assert_eq!(ends_at_s(0, 90 * MIN_NS, false), None, "no wall clock, no end time");
+        let _wall = WallClockGuard::set(NOW_MS);
+        assert_eq!(ends_at_s(30 * MIN_NS, 90 * MIN_NS, false), Some(NOW_S + 60 * 60));
+        // A preview or a seek target moves it with the position.
+        assert_eq!(ends_at_s(80 * MIN_NS, 90 * MIN_NS, false), Some(NOW_S + 10 * 60));
+        // Outside the item: nothing left, or all of it.
+        assert_eq!(ends_at_s(95 * MIN_NS, 90 * MIN_NS, false), Some(NOW_S));
+        assert_eq!(ends_at_s(-MIN_NS, 90 * MIN_NS, false), Some(NOW_S + 90 * 60));
+        assert_eq!(ends_at_s(0, 0, false), None, "unknown duration");
+        assert_eq!(ends_at_s(0, 90 * MIN_NS, true), None, "live");
+    }
+
+    #[test]
+    fn the_end_time_line_is_the_local_time_of_day() {
+        let end = 1_800_000_000;
+        let time = crate::ui::fmt::time_of_day(end, crate::ui::fmt::local_offset_s(end));
+        assert_eq!(ends_at_label(end), format!("Ends at {time}"));
     }
 
     use crate::metadata::{Marker, MarkerKind};

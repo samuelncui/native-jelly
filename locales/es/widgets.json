@@ -251,6 +251,7 @@
   "widgets.region.latin_america": "Latinoamérica",
   "widgets.failure.play_auto": "Cambiar a Automático y reproducir",
   "widgets.failure.change_quality": "Cambiar calidad",
+  "widgets.player.ends_at": "Termina a las {time}",
   "widgets.player.live": "EN DIRECTO",
   "widgets.player.live_tv": "TV en directo"
 }

@@ -51,6 +51,13 @@ pub fn now_utc() -> i64 {
     UNIX_EPOCH_TICKS.saturating_add(i64::try_from(since_epoch).unwrap_or(i64::MAX - UNIX_EPOCH_TICKS))
 }
 
+/// The wall clock as Unix milliseconds, for what a screen says about the time of day. `None` for a
+/// clock set before 1970.
+pub fn now_unix_ms() -> Option<i64> {
+    let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since_epoch.as_millis()).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

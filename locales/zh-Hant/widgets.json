@@ -242,6 +242,7 @@
   "widgets.region.latin_america": "拉丁美洲",
   "widgets.failure.play_auto": "切換為自動並播放",
   "widgets.failure.change_quality": "變更畫質",
+  "widgets.player.ends_at": "預計 {time} 播完",
   "widgets.player.live": "直播",
   "widgets.player.live_tv": "電視直播",
   "widgets.tracks.style_font": "字型"

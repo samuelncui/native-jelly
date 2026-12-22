@@ -1026,6 +1026,13 @@
     "value": "Change quality",
     "description": "Failed-playback button: opens the quality ladder; picking a rung retries at it."
   },
+  "widgets.player.ends_at": {
+    "value": "Ends at {time}",
+    "args": {
+      "time": "str"
+    },
+    "description": "Under the player's remaining time: the time of day, on a 24-hour clock, at which the playing item will finish."
+  },
   "widgets.player.live": {
     "value": "LIVE",
     "description": "Shown in place of the playback clock while a Live TV channel plays: the stream has no duration and is always at its live edge."

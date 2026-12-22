@@ -387,6 +387,7 @@ impl PlayerScreen {
     ///   the playhead knob, both clocks and the accelerating hold-to-scrub ramp: the MEDIA CLOCK
     ///   class. Conditional because none of it is drawn with the HUD hidden, which is ~99% of a
     ///   playback; reporting it there would present every frame for a picture nobody draws.
+    /// * `ends_at_minute`, WHILE THE TRANSPORT IS UP — the end time, which reads the wall clock.
     /// * The native subtitle frame serial and `active_bitmap_key` — text and image subtitles, a whole-screen
     ///   content change with no spring behind it, drawn on every frame of the route.
     /// * `hud_up` — the auto-hide DEADLINE. At `now == until` the entire transport disappears.
@@ -415,6 +416,8 @@ impl PlayerScreen {
             mix(pos as u64);
             mix(crate::player::seek_display_ns() as u64);
             mix(crate::player::TX.scrub_ns.load(Relaxed) as u64);
+            // The end time under the clocks: with the film paused only the wall clock moves it.
+            mix(crate::appkit::player_hud::ends_at_minute(ps).unwrap_or(0) as u64);
         }
         mix(u64::from(crate::player::TX.paused.load(Relaxed)));
         // …subtitles are NOT conditional: they are drawn on every frame of the route, HUD or no
@@ -2296,8 +2299,9 @@ mod scrub_ownership_tests {
     }
 
     /// The playback globals these cases read, restored on the way out. Held together with
-    /// `testlock::serial()` by every caller: `duration_ns`/`playpos_ns`/`paused` are crate-wide.
-    struct Fixture(i64, i64, bool, u8, bool);
+    /// `testlock::serial()` by every caller: `duration_ns`/`playpos_ns`/`paused`/`scrub_ns` are
+    /// crate-wide.
+    struct Fixture(i64, i64, bool, u8, bool, i64);
     impl Fixture {
         fn new(paused: bool) -> Self {
             use std::sync::atomic::Ordering::Relaxed;
@@ -2307,6 +2311,7 @@ mod scrub_ownership_tests {
                 crate::player::TX.paused.load(Relaxed),
                 crate::player::swap_state_for_test(crate::player::PlaybackState::Playing),
                 crate::player::SHARED.seeking.swap(false, Relaxed),
+                crate::player::TX.scrub_ns.swap(-1, Relaxed),
             );
             crate::player::SHARED.duration_ns.store(DUR, Relaxed);
             crate::player::SHARED.playpos_ns.store(0, Relaxed);
@@ -2322,6 +2327,7 @@ mod scrub_ownership_tests {
             crate::player::TX.paused.store(self.2, Relaxed);
             crate::player::restore_state_for_test(self.3);
             crate::player::SHARED.seeking.store(self.4, Relaxed);
+            crate::player::TX.scrub_ns.store(self.5, Relaxed);
         }
     }
 
@@ -2332,6 +2338,27 @@ mod scrub_ownership_tests {
         page.hud.visible_at_press = true;
         page.hud.nav.focus = 0;
         page
+    }
+
+    /// A paused film's picture does not move, but its end time does: the transport owes one frame
+    /// when the minute it shows changes, and none before.
+    #[test]
+    fn a_paused_transport_owes_a_frame_when_its_end_time_reaches_the_next_minute() {
+        use crate::appkit::player_hud::WallClockGuard;
+        let _serial = nj_base::testlock::serial();
+        let _fixture = Fixture::new(true);
+        let cx = cx();
+        let ps = <TestHost as PlayerLike>::session(&cx);
+        let page = page_on_the_bar();
+        // 100 s are left to play, so at 1 000 000 s the end falls 20 s into its minute.
+        let fingerprint_at = |ms: i64| {
+            let _wall = WallClockGuard::set(ms);
+            page.clock_fingerprint(ps, 0)
+        };
+        assert!(page.hud_up(ps, 0), "paused: the transport is on screen");
+        let first = fingerprint_at(1_000_000_000);
+        assert_eq!(fingerprint_at(1_000_039_000), first, "still the same minute");
+        assert_ne!(fingerprint_at(1_000_040_000), first, "the end time reads a minute later");
     }
 
     fn run(page: &mut PlayerScreen, ev: ScreenEvent<TestHost>) -> (Handled, Vec<PlayerReq>) {

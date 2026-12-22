@@ -476,6 +476,7 @@ impl Transport {
                 mark: self.mark(paused, live_ns),
                 now: self.now_ms,
                 live_edge: false,
+                ends_at_s: None,
             },
             measure,
         );

@@ -255,6 +255,7 @@
   "widgets.region.latin_america": "Латинская Америка",
   "widgets.failure.play_auto": "Переключить на «Авто» и играть",
   "widgets.failure.change_quality": "Изменить качество",
+  "widgets.player.ends_at": "Закончится в {time}",
   "widgets.player.live": "ЭФИР",
   "widgets.player.live_tv": "Телевидение"
 }
