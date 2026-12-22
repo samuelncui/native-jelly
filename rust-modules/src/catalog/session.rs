@@ -1782,6 +1782,14 @@ fn de_soft_audio_output<'de, D: Deserializer<'de>>(d: D) -> Result<AudioOutputs,
     let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(AudioOutputs::default()); };
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
+/// The `liblxa` an earlier receiver setting is read by. Its "on" went through LG's liblxa on
+/// webOS 6 only (the DD+ carrier, measured there alone), so only there does it become a liblxa
+/// route; on any other version it keeps the route it played then, whatever liblxa this TV has. The
+/// owner can still choose a liblxa route there.
+pub(crate) fn legacy_liblxa(webos_major: u32, liblxa: bool) -> bool {
+    webos_major == 6 && liblxa
+}
+
 /// The route an earlier receiver setting stands for on this TV: On is liblxa (with the HBR Plugin
 /// where the row offers it) or Passthrough, TrueHD's On liblxa + HBR Plugin or Convert to AC-3; the
 /// no-root pass-through is GStreamer; Off is nothing (the row's default). The PCM row never reads them.
@@ -3121,8 +3129,9 @@ impl Session {
             None => self.legacy_audio_route(row, liblxa, hbr),
         }
     }
-    /// The route the earlier receiver setting of an unset row stands for on this TV: DTS On
-    /// becomes liblxa where liblxa is (liblxa + HBR Plugin and Core via liblxa on DTS-HD), else
+    /// The route the earlier receiver setting of an unset row stands for on this TV (`liblxa` as
+    /// [`legacy_liblxa`] has it): DTS On becomes liblxa where it is (liblxa + HBR Plugin and Core
+    /// via liblxa on DTS-HD), else
     /// Passthrough; TrueHD On liblxa + HBR Plugin, else Convert to AC-3.
     fn legacy_audio_route(&self, row: AudioRow, liblxa: bool, hbr: bool) -> Option<AudioRoute> {
         let value = if row == AudioRow::Truehd { self.truehd_passthrough() } else { self.dts_passthrough };
@@ -6901,6 +6910,25 @@ mod playback_navigation_preferences_tests {
         assert!(!json.contains("still_watching"));
         assert!(!json.contains("episode_navigation"));
     }
+    #[test]
+    fn an_old_on_becomes_a_liblxa_route_only_on_webos_6() {
+        use AudioRoute::*;
+        let old: Session = serde_json::from_str(r#"{"dts_passthrough":"on","truehd_passthrough":"on"}"#).unwrap();
+        let routes = |s: &Session, liblxa| [AudioRow::Truehd, AudioRow::Dts, AudioRow::Dtshd].map(|row| s.audio_route(row, liblxa, true));
+        for (major, has_liblxa, want) in [
+            (4, true, [ConvertAc3, Passthrough, Passthrough]),
+            (5, true, [ConvertAc3, Passthrough, Passthrough]),
+            (6, true, [LiblxaHbr, Liblxa, LiblxaHbr]),
+            (9, false, [ConvertAc3, Passthrough, Passthrough]),
+        ] {
+            let liblxa = legacy_liblxa(major, has_liblxa);
+            assert_eq!(routes(&old, liblxa), want, "webOS {major}, read");
+            let moved = old.with_audio_output_migrated(liblxa, true).unwrap();
+            // Written once: what a later boot reads no longer depends on the set.
+            assert_eq!(routes(&moved, !liblxa), want, "webOS {major}, written");
+        }
+    }
+
     #[test]
     fn truehd_passthrough_follows_dts_until_set_and_then_stands_alone() {
         let old: Session = serde_json::from_str(r#"{"dts_passthrough":"on"}"#).unwrap();
