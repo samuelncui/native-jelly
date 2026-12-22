@@ -56,6 +56,7 @@ pub(super) enum Got {
     Ready(u32, u32, Vec<u8>),
     Final,
     Transient,
+    ServerError,
     Cancelled,
 }
 fn transient(status: i32) -> bool {
@@ -90,6 +91,7 @@ impl Cache {
                 let value = match j.preview_bytes(&path, MANIFEST_BYTES_MAX) {
                     ArtFetch::Bytes(b) => serde_json::from_slice::<serde_json::Value>(&b).ok(),
                     ArtFetch::Status(s) if !transient(s) => None,
+                    ArtFetch::Status(s) if super::is_server_error(s) => return Got::ServerError,
                     _ => return Got::Transient,
                 };
                 if !current() {
@@ -137,6 +139,7 @@ impl Cache {
             let bytes = match j.preview_bytes(&path, SHEET_BYTES_MAX) {
                 ArtFetch::Bytes(b) => b,
                 ArtFetch::Status(s) if !transient(s) => return Err(Got::Final),
+                ArtFetch::Status(s) if super::is_server_error(s) => return Err(Got::ServerError),
                 _ => return Err(Got::Transient),
             };
             if c.token_gen() != id.token || !current() {
