@@ -625,3 +625,38 @@ fn a_candidate_whose_master_names_another_codec_family_requests_no_segment() {
         "nor its variant playlist: {of_candidate:?}",
     );
 }
+
+/// **A segment with no audio packet is no format change.** A film's audio may end before its video,
+/// so the last segment holds video alone: the track is still listed, but what only its frames or
+/// packets state (the MPEG-TS probe's channels and rate, E-AC-3's Atmos) cannot be read. The
+/// bundled FFmpeg cannot write an Atmos track, so the E-AC-3 run plants the Load's `atmos` and
+/// `dts_hd` as an Atmos stream would have left them.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_segment_without_audio_packets_keeps_the_loads_audio_facts() {
+    if !tools("hls-silent-tail") {
+        return;
+    }
+    let _serial = nj_base::testlock::serial();
+    for (codec, channels) in [("aac", 2), ("ac3", 6), ("eac3", 6)] {
+        arm_demuxer();
+        let scratch = Scratch::new(&format!("hls-silent-tail-{codec}"));
+        // 6 s of video, the audio ending inside the second segment.
+        let audio = [audio_args(codec), vec!["-af", "atrim=duration=3.5"]].concat();
+        rung(&scratch.0, "seg", "320x240", 6, H264, &audio);
+        assert_eq!(packets(&scratch.0.join("seg2.ts"), "a"), 0, "{codec}: the last segment holds video alone");
+        decide(codec, channels);
+        let mut segments = Segments::over(&scratch.0);
+        for n in 0..2 {
+            assert!(!segments.demux(&format!("seg{n}.ts"), codec).format_changed, "{codec}: segment {n}");
+        }
+        let lanes = segments.lanes.as_mut().expect("the lanes");
+        if codec == "eac3" {
+            lanes.loaded.atmos = true;
+            lanes.loaded.dts_hd = true;
+        }
+        let tail = segments.demux("seg2.ts", codec);
+        assert!(!tail.format_changed, "{codec}: a segment without audio packets is the loaded stream");
+        assert!(tail.aus.iter().any(|au| au.es == 1), "{codec}: its video is fed");
+    }
+}
