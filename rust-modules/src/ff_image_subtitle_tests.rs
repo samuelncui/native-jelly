@@ -231,3 +231,59 @@ fn legacy_subrip_packets_decode_using_the_container_language() {
         assert_eq!(cues, ["你好，世界！这是中文字幕。", "简体中文测试"]);
     }
 }
+
+/// A refused Dolby Vision P7 conversion leaves `demux` after the image-subtitle decoders are open;
+/// they must be freed on that exit too. `expected_p7` over a file with no Dolby Vision record is
+/// the refusal's "route and container disagree" case. The file is H.264 plus the zlib fixture's
+/// first PGS track, written by the `ffmpeg` command line tool.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg — run by `make check-ffmpeg`"]
+fn a_refused_p7_stream_frees_its_image_subtitle_decoders() {
+    use super::late_audio_tests::{tool_present, FileServer, Scratch};
+    let _g = nj_base::testlock::serial();
+    if !tool_present("ffmpeg") {
+        assert!(std::env::var_os("CI").is_none(), "ffmpeg is missing under CI");
+        eprintln!("SKIP: the ffmpeg command line tool is not installed");
+        return;
+    }
+    bind_host_ffmpeg();
+    super::ABI_OK.store(true, Ordering::Relaxed);
+    SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+    SHARED.dg_load_v.store(0, Ordering::Relaxed);
+
+    let scratch = Scratch::new("p7-subs");
+    let file = scratch.0.join("p7_refused.mkv");
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "color=s=320x240:r=25:d=1", "-i"])
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/mkv_zlib_subs.mkv"))
+        .args(["-map", "0:v", "-map", "1:0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:s", "copy"])
+        .arg(&file)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg could not write the fixture");
+    let server = FileServer::start(&file);
+
+    let (video_cap, audio_cap) = crate::player::engine::aq_caps();
+    let mut video = crate::aq::aq_new(video_cap as _);
+    let mut audio = crate::aq::aq_new(audio_cap as _);
+    let mut hs = nj_net::stream::http_stream_boxed();
+    let opened = SUB_DECODERS_OPENED.load(Ordering::Relaxed);
+    let freed = SUB_DECODERS_FREED.load(Ordering::Relaxed);
+    demux(
+        crate::catalog::Origin::http("127.0.0.1", server.port as i32),
+        "/library/parts/1/file.mkv".into(),
+        "aac".into(),
+        0,
+        false,
+        true, // expected_p7
+        0,
+        None,
+        None,
+        SendPtr(&mut *video),
+        SendPtr(&mut *audio),
+        SendPtr(&mut *hs),
+    );
+    assert_eq!(SUB_DECODERS_OPENED.load(Ordering::Relaxed) - opened, 1, "the PGS track's decoder");
+    assert_eq!(SUB_DECODERS_FREED.load(Ordering::Relaxed) - freed, 1, "freed on the refused exit");
+}
