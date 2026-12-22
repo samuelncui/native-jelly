@@ -83,10 +83,16 @@ pub fn provide(facts: fn() -> u32) {
     let _ = FACTS.set(facts);
 }
 
-/// Run the check on a thread of its own, if it has not been started, so that neither the App's
-/// start nor a page waits for GStreamer to load.
+/// Run the check, if it has not been started: on a thread of its own, so that neither the App's
+/// start nor a page waits for GStreamer to load. Where there is no GStreamer question
+/// ([`provide`] was not called: the simulator, a controlled boot, a host test) it is worked out
+/// here, so that those runs stay deterministic.
 pub fn start() {
-    CHECK.start(check);
+    if FACTS.get().is_some() {
+        CHECK.start(check);
+    } else {
+        CHECK.get(true, check);
+    }
 }
 
 /// The check's result. With `wait` (a saved row's route needs GStreamer), one that is not there yet
@@ -98,11 +104,24 @@ pub fn get(wait: bool) -> Readiness {
 
 /// Whether the check has finished.
 pub fn finished() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if HELD.with(std::cell::Cell::get) {
+        return false;
+    }
     CHECK.result.get().is_some()
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local!(static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Make [`finished`] answer no on this thread, so a test can see a page whose check is running.
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_for_test(held: bool) {
+    HELD.with(|h| h.set(held));
+}
+
 fn check() -> Readiness {
-    // No GStreamer question to ask: a host test, a controlled boot.
+    let started = std::time::Instant::now();
     let libs = crate::tv::audio_libraries();
     let (r, asked) = read(libs, FACTS.get().copied());
     let gst = if asked {
@@ -111,12 +130,13 @@ fn check() -> Readiness {
         "GStreamer not asked".into()
     };
     nj_base::eventlog::log(&format!(
-        "audio: check: LG sink plugin {}, LG event functions {}, libpf hook {}, converter {}, {gst} -> GStreamer routes {}",
+        "audio: check: LG sink plugin {}, LG event functions {}, libpf hook {}, converter {}, {gst} -> GStreamer routes {} ({} ms)",
         yes(libs.sink_plugin),
         yes(r.lg_events),
         yes(r.libpf_hook),
         yes(r.converter),
         if r.gst_routes() { "available" } else { "unavailable" },
+        started.elapsed().as_millis(),
     ));
     r
 }
