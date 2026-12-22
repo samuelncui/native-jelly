@@ -2,6 +2,7 @@
 //! (`tv::audio_libraries`, for `devcaps::readiness`). LG's audio libraries and libpf are read as
 //! files, never `dlopen`ed (that would run their constructors, and `dlsym` would find the app's own
 //! exports of the same names first); the converter device is tested with `access(2)`, never opened.
+//! LG's decoder plugin is read the same way, for whether it takes DTS.
 
 /// What the files say: libaabase defines `module_appsrc_push_event` and libaudcommon the
 /// `aud_event_value_*` functions, libpf calls `gst_pipeline_new` through its PLT,
@@ -22,6 +23,27 @@ pub fn probe() -> crate::tv::AudioLibraries {
             .unwrap_or(false),
         sink_plugin: std::path::Path::new(crate::tv::LGAUDIOSINK_PLUGIN).exists(),
     }
+}
+
+const LG_DECODER_PLUGIN: &str = "/usr/lib/gstreamer-1.0/libgstlgaudiodec.so";
+
+/// Whether LG's decoder plugin is there and names no `audio/x-dts` cap: a set whose firmware
+/// dropped DTS. Read on the first call, then remembered.
+pub fn decoder_plugin_lacks_dts() -> bool {
+    static LACKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LACKS.get_or_init(|| {
+        let lacks = lacks_dts(std::fs::read(LG_DECODER_PLUGIN).ok().as_deref());
+        if lacks {
+            nj_base::eventlog::log("audio: LG's decoder plugin takes no audio/x-dts: this TV has no DTS decoder");
+        }
+        lacks
+    })
+}
+
+/// [`decoder_plugin_lacks_dts`] of the plugin's bytes; `None` (no such file) lacks nothing.
+fn lacks_dts(plugin: Option<&[u8]>) -> bool {
+    const CAPS: &[u8] = b"audio/x-dts";
+    plugin.is_some_and(|bytes| !bytes.windows(CAPS.len()).any(|w| w == CAPS))
 }
 
 fn read_lib(name: &str) -> Option<Vec<u8>> {
@@ -116,6 +138,14 @@ mod tests {
         out[46..48].copy_from_slice(&40u16.to_le_bytes());
         out[48..50].copy_from_slice(&3u16.to_le_bytes());
         out
+    }
+
+    #[test]
+    fn only_a_decoder_plugin_without_the_dts_caps_lacks_dts() {
+        assert!(!lacks_dts(Some(b"\0audio/x-ac3\0audio/x-dts; audio/x-private1-dts;\0")));
+        assert!(lacks_dts(Some(b"\0audio/x-ac3; audio/x-eac3;\0dts_audiodec\0")));
+        assert!(lacks_dts(Some(b"audio/x-dt")), "cut short");
+        assert!(!lacks_dts(None), "no such plugin: the codec table decides, as before");
     }
 
     #[test]
