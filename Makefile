@@ -1001,14 +1001,21 @@ ifeq ($(NDK_PLAT),linux-x86_64)
 	env -u CC -u AR -u CFLAGS NDK_SRC_COMMIT=$(NDK_SRC_COMMIT_linux-x86_64) NDK_BR_COMMIT=$(NDK_BR_COMMIT_linux-x86_64) \
 	  NDK_TARGET_DIGEST=$(NDK_TARGET_DIGEST_linux-x86_64) ci/build-webos-ndk.sh $(WEBOS_SDK)
 else
-	@test -x $(CC) && { echo "NDK already present at $(WEBOS_SDK)"; exit 0; } || true
-	mkdir -p $(dir $(WEBOS_SDK))
-	curl -fL --retry 3 --retry-all-errors -o $(dir $(WEBOS_SDK))/ndk.tar.bz2 "$(NDK_URL)"
-	@test -z "$(NDK_SHA256)" || { \
-	  echo "$(NDK_SHA256)  $(dir $(WEBOS_SDK))/ndk.tar.bz2" | $(SHA256SUM) -c -; }
-	tar xjf $(dir $(WEBOS_SDK))/ndk.tar.bz2 -C $(dir $(WEBOS_SDK))
-	cd $(WEBOS_SDK) && ./relocate-sdk.sh
-	rm -f $(dir $(WEBOS_SDK))/ndk.tar.bz2
+	@# The tarball is removed only after relocation, so one still there means an interrupted install
+	@# (relocate-sdk.sh rewrites sdk-location partway through, which alone does not show it).
+	@# One shell command: `exit` in a recipe line of its own would not skip the lines after it.
+	@if test ! -e $(dir $(WEBOS_SDK))/ndk.tar.bz2 && $(TOOLPREFIX)gcc --version >/dev/null 2>&1 && \
+	    test "$$(cat $(WEBOS_SDK)/share/buildroot/sdk-location 2>/dev/null)" = "$$(cd $(WEBOS_SDK) && pwd -P)"; then \
+	  echo "NDK already present at $(WEBOS_SDK)"; \
+	else set -ex; \
+	  mkdir -p $(dir $(WEBOS_SDK)); \
+	  curl -fL --retry 3 --retry-all-errors -o $(dir $(WEBOS_SDK))/ndk.tar.bz2 "$(NDK_URL)"; \
+	  test -z "$(NDK_SHA256)" || \
+	    echo "$(NDK_SHA256)  $(dir $(WEBOS_SDK))/ndk.tar.bz2" | $(SHA256SUM) -c -; \
+	  tar xjf $(dir $(WEBOS_SDK))/ndk.tar.bz2 -C $(dir $(WEBOS_SDK)); \
+	  (cd $(WEBOS_SDK) && ./relocate-sdk.sh); \
+	  rm -f $(dir $(WEBOS_SDK))/ndk.tar.bz2; \
+	fi
 endif
 	@echo "NDK ready: $$($(CC) --version | head -1)"
 
@@ -1652,6 +1659,7 @@ check-python: check-localization
 	python3 ci/test_source_bundle.py
 	python3 ci/test_restore_runtime.py
 	python3 ci/test_hbr_installer.py
+	python3 ci/test_setup_env.py
 	python3 ci/test_access_interpose.py
 	python3 ci/test-compat.py
 	@# The `check` lock wrapper's own suite: two invocations serialize, a SIGKILLed holder
