@@ -295,16 +295,36 @@ const MIN_IDENTITY: usize = 4;
 ///
 /// Short values are skipped: a two-character profile title would match inside ordinary words and
 /// turn the whole document into `<name>`. That is a real limit and it is the honest trade — the
-/// alternative is a scrubber that destroys the log it is protecting.
+/// alternative is a scrubber that destroys the log it is protecting. A longer value is replaced
+/// only where it stands alone, for the same reason: a user called `play` must not cut
+/// `playback retry` in two.
 fn scrub_identities(s: &str, ids: &[String]) -> String {
     let mut out = s.to_string();
     for id in ids {
         // The length floor lives HERE and not only in `identities`, so it holds for any caller —
         // it is a correctness rule about substring replacement, not a property of one list.
         if id.chars().count() >= MIN_IDENTITY && out.contains(id.as_str()) {
-            out = out.replace(id.as_str(), "<name>");
+            out = replace_whole(&out, id, "<name>");
         }
     }
+    out
+}
+
+/// `s` with every `word` replaced that no ASCII letter, digit or `_` continues on either side.
+fn replace_whole(s: &str, word: &str, with: &str) -> String {
+    let continues = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    let mut out = String::with_capacity(s.len());
+    let mut done = 0;
+    for (at, found) in s.match_indices(word) {
+        let end = at + found.len();
+        if continues(s[..at].chars().next_back()) || continues(s[end..].chars().next()) {
+            continue;
+        }
+        out.push_str(&s[done..at]);
+        out.push_str(with);
+        done = end;
+    }
+    out.push_str(&s[done..]);
     out
 }
 
@@ -409,31 +429,49 @@ fn replace_quoted_value(s: &str, key: &str, close: char, placeholder: &str) -> S
 /// * **Disk I/O per log line.** `peek()` walks up to five candidate paths and `read`s each. The
 ///   log is written a few times a second, so that is a syscall storm for a string rewrite.
 ///
-/// So the list is PUSHED here by the session layer via [`set_identities`] whenever it changes, and
-/// read under a short-lived lock this module owns end to end. Nothing inside that lock logs, so
-/// there is no cycle to re-create.
+/// So the list is PUSHED here by the layers that know the names, via [`set_identities`], whenever
+/// it changes, and read under a short-lived lock this module owns end to end. Nothing inside that
+/// lock logs, so there is no cycle to re-create.
 ///
 /// **Cost of being a snapshot:** lines logged before the first `set_identities` are scrubbed
 /// without household names. That is the correct trade — the names are not KNOWN before the session
 /// loads, so there was nothing to redact — and every other pass (credentials, hosts, addresses,
 /// viewing identity) is independent of this list and runs from the first line.
-static IDENTITIES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+static IDENTITIES: std::sync::RwLock<Published> =
+    std::sync::RwLock::new(Published { by_owner: [Vec::new(), Vec::new()], all: Vec::new() });
+
+struct Published {
+    /// What each [`IdentityOwner`] published last.
+    by_owner: [Vec<String>; 2],
+    /// All of it, in the order the scrubber replaces it.
+    all: Vec<String>,
+}
+
+/// Who published a list. Each owner replaces its own and leaves the other's alone.
+#[derive(Clone, Copy, Debug)]
+pub enum IdentityOwner {
+    /// The session record's own server, users and sources.
+    Session,
+    /// The Jellyfin users and servers kept on this television.
+    Jellyfin,
+}
 
 /// Publish the household names the scrubber should redact. Called by the session layer on load,
-/// save, user switch and sign-out. **Must not log while holding anything** — see [`identities`].
-pub fn set_identities(mut v: Vec<String>) {
-    v.retain(|s| s.chars().count() >= MIN_IDENTITY);
+/// save, user switch and sign-out, and by the Jellyfin roster on every change.
+/// **Must not log while holding anything** — see [`identities`].
+pub fn set_identities(owner: IdentityOwner, v: Vec<String>) {
+    let Ok(mut g) = IDENTITIES.write() else { return };
+    g.by_owner[owner as usize] = v;
+    let mut all: Vec<String> = g.by_owner.iter().flatten().filter(|s| s.chars().count() >= MIN_IDENTITY).cloned().collect();
     // Longest first: "Ada Family Media" must be replaced before a shorter substring of it is, or
     // the tail of the longer name survives as debris.
-    v.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    v.dedup();
-    if let Ok(mut g) = IDENTITIES.write() {
-        *g = v;
-    }
+    all.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    all.dedup();
+    g.all = all;
 }
 
 fn identities() -> Vec<String> {
-    IDENTITIES.read().map(|g| g.clone()).unwrap_or_default()
+    IDENTITIES.read().map(|g| g.all.clone()).unwrap_or_default()
 }
 
 /// The last gate: a line that STILL looks like it carries a credential after all four rewrites is
@@ -825,6 +863,16 @@ mod tests {
         ] {
             assert_eq!(scrub_addresses(line), line, "mangled: {line}");
         }
+    }
+
+    /// A name is replaced where it stands alone and leaves the words that merely contain it.
+    #[test]
+    fn a_name_inside_another_word_is_not_replaced() {
+        let ids = ["play".to_string(), "Attic".to_string()];
+        assert_eq!(
+            scrub_local_with("playback retry: play (Attic) jf-play Attic's display_play", &ids),
+            "playback retry: <name> (<name>) jf-<name> <name>'s display_play"
+        );
     }
 
     /// A short identity is NOT applied — it would match inside ordinary words. Stated as a test

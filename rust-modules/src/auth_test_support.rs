@@ -58,8 +58,7 @@ impl Dialled {
     /// therefore say "the name answers and the address does not" (a reviewer over the internet)
     /// or the reverse (a LAN with no DNS), which is the axis this whole unit turns on.
     ///
-    /// `seen` records `Origin::log_form` — the bare authority for plaintext, the whole URL for
-    /// TLS — so a probe order that reads plausibly cannot hide which transport each step took.
+    /// `seen` records `Origin::log_form`, scheme first, so a probe order that reads plausibly cannot hide which transport each step took.
     pub(super) fn dial(&self, o: &Origin) -> (i32, Vec<u8>) {
         self.seen.borrow_mut().push(o.log_form());
         match self.answers.iter().find(|(h, _, _)| *h == o.host()) {

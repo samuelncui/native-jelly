@@ -302,25 +302,16 @@ impl Origin {
         format!("{}://{}", self.scheme.as_str(), self.authority())
     }
 
-    /// **How an origin is written in the EVENT LOG** — the authority alone for a plaintext origin,
-    /// the whole base URL for anything else.
+    /// **How an origin is written in the EVENT LOG**: the whole URL, scheme first, with the mount.
     ///
-    /// The asymmetry is not cosmetic and it is not indecision. The log has said `host:port` since
-    /// before origins existed, and it is the file users paste into issues and the surface every
-    /// headless lane grades a run by — so a plaintext registration must keep reading exactly as it
-    /// always has, or every archived log becomes incomparable with a current one.
+    /// The scheme is what lets the scrubber see the host. `eventlog::scrub` knows a bare numeric
+    /// address on sight, but a bare NAME looks like any other word: `jelly.example.com:8096` went
+    /// into the log people attach to issues exactly as it was. After `://` it is replaced whole,
+    /// whatever it is.
     ///
-    /// The other half is the `[[silent-instrument-trap]]` this project has already paid for once:
-    /// `dev::DevServer`'s `scheme` field exists *specifically* so a lane with no TLS server of its
-    /// own can put an https origin through the registry, and an instrument that cannot see the one
-    /// thing it was armed to test is worse than no instrument. Printing the authority for both
-    /// would make an https run byte-identical to an http one.
-    ///
-    /// It carries the mount but no request path, no query and no token — the same redaction the
-    /// address-only lines it replaces already observed.
+    /// It carries no request path, no query and no token.
     pub fn log_form(&self) -> String {
-        let at = if self.scheme == Scheme::Http { self.authority() } else { self.base() };
-        format!("{at}{}", self.mount)
+        format!("{}{}", self.base(), self.mount)
     }
 }
 
@@ -796,26 +787,27 @@ mod tests {
         assert_eq!(split("https://[2001:db8::1]:8443/y").1, "/y");
     }
 
-    /// **The event log's spelling**: unchanged for the plaintext origins it has always carried,
-    /// and legible the moment a scheme is worth saying. Both halves matter — see [`Origin::log_form`].
+    /// The event log always names the scheme: it is what the scrubber finds a host name by.
     #[test]
-    fn the_log_form_is_the_bare_authority_for_http_and_the_whole_url_for_anything_else() {
-        assert_eq!(
-            Origin::http("192.0.2.10", 32400).log_form(),
-            "192.0.2.10:32400",
-            "byte-identical to the old line"
-        );
-        assert_eq!(
-            Origin::parse("https://nas.hash.plex.direct:32400")
-                .unwrap()
-                .log_form(),
-            "https://nas.hash.plex.direct:32400"
-        );
-        // a v6 literal is bracketed either way — it is a URL authority, not a resolver node
-        assert_eq!(
-            Origin::http("2001:db8::1", 32400).log_form(),
-            "[2001:db8::1]:32400"
-        );
+    fn the_log_form_is_the_whole_url() {
+        for url in ["http://192.0.2.10:32400", "https://jelly.example.com:8920", "http://[2001:db8::1]:32400"] {
+            assert_eq!(Origin::parse(url).unwrap().log_form(), url);
+        }
+    }
+
+    /// A server reached without encryption by NAME: the one spelling that used to pass through.
+    #[test]
+    fn no_spelling_of_a_server_survives_into_the_event_log() {
+        for (url, logged) in [
+            ("http://jelly.example.com:8096", "jf: signed in at http://<host>"),
+            ("http://jelly:8096/media", "jf: signed in at http://<host>/media"),
+            ("https://jelly.example.com", "jf: signed in at https://<host>"),
+            ("http://192.0.2.1:8096", "jf: signed in at http://<host>"),
+        ] {
+            let origin = Origin::parse_server(url).unwrap();
+            let line = format!("jf: signed in at {}", origin.log_form());
+            assert_eq!(nj_base::eventlog::scrub::scrub_local_with(&line, &[]), logged, "{url}");
+        }
     }
 
     /// [`url_host`] is the borrowed reading `plex::probe`'s ranking uses, and it must give the URL's own
@@ -1002,6 +994,6 @@ mod tests {
     #[test]
     fn the_log_names_the_mount() {
         let o = Origin::parse_server("http://192.0.2.1:8096/jellyfin").unwrap();
-        assert_eq!(o.log_form(), "192.0.2.1:8096/jellyfin");
+        assert_eq!(o.log_form(), "http://192.0.2.1:8096/jellyfin");
     }
 }

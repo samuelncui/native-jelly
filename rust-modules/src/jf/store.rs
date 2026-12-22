@@ -222,6 +222,35 @@ impl Roster {
         }
     }
 
+    /// What identifies the people and servers kept here: names, ids as the server spells them and
+    /// as this app does, and the host name of every server (the scrubber knows a numeric one).
+    /// Not the product's own name, which many servers go by: it points at nobody.
+    fn identities(&self) -> Vec<String> {
+        let ids = |id: &str| [id.to_owned(), super::ids::normalize(id)];
+        let host = |server: &str| {
+            Origin::parse_server(server).map(|o| o.host().to_owned()).filter(|h| h.parse::<std::net::IpAddr>().is_err())
+        };
+        let mut out = Vec::new();
+        for u in &self.users {
+            out.extend([u.user_name.clone(), u.server_name.clone()]);
+            out.extend(ids(&u.user_id));
+            out.extend(ids(&u.server_id));
+            out.extend(host(&u.server));
+        }
+        if let Some(r) = &self.recent {
+            out.push(r.server_name.clone());
+            out.extend(ids(&r.server_id));
+            out.extend(host(&r.server));
+        }
+        for p in &self.plaintext {
+            out.push(p.server_name.clone());
+            out.extend(ids(&p.server_id));
+            out.extend(host(&p.server));
+        }
+        out.retain(|name| !name.eq_ignore_ascii_case("jellyfin"));
+        out
+    }
+
     /// Stop keeping the user `user_id` (on `server`). The active one leaves nobody active.
     pub fn forget(&mut self, server: &str, user_id: &str) -> bool {
         let probe = Stored { server: server.to_owned(), user_id: user_id.to_owned(), ..Stored::default() };
@@ -359,10 +388,21 @@ fn with_roster<T>(f: impl FnOnce(&mut Roster) -> T) -> T {
     out
 }
 
+/// [`with_roster`] for a change to WHO or WHICH SERVER is kept: the event log's scrubber hears of it
+/// too, so no line carries their names, ids or addresses. Told under the roster's lock, so that two
+/// changes at once cannot leave it with the older list.
+fn change_roster<T>(f: impl FnOnce(&mut Roster) -> T) -> T {
+    with_roster(|r| {
+        let out = f(r);
+        nj_base::eventlog::scrub::set_identities(nj_base::eventlog::scrub::IdentityOwner::Jellyfin, r.identities());
+        out
+    })
+}
+
 /// Make `s` the sign-in this process runs on, keeping it in the roster (`None`: nobody is signed
 /// in and no user is kept; the server signed in to last stays, for *Recent*). Memory only.
 pub fn set_live(s: Option<Stored>) {
-    with_roster(|r| match s {
+    change_roster(|r| match s {
         Some(s) => r.remember(s),
         None => r.sign_out_all(),
     });
@@ -371,7 +411,7 @@ pub fn set_live(s: Option<Stored>) {
 /// Forget every user AND the server signed in to last — Delete all local data. Memory only; the
 /// caller removes the stored copies ([`erase`]).
 pub fn forget_everything() {
-    with_roster(|r| *r = Roster::default());
+    change_roster(|r| *r = Roster::default());
 }
 
 /// The server signed in to last, kept through a sign-out for the sign-in screen's *Recent* row.
@@ -388,7 +428,7 @@ pub fn plaintext_choice(server_id: &str, origin: &Origin) -> Option<bool> {
 /// Record the person's answer about `server_id` at `origin`. Memory only; [`persist`] writes it.
 pub fn set_plaintext(server_id: &str, server_name: &str, origin: &Origin, allowed: bool) {
     let base = origin.server_url();
-    with_roster(|r| {
+    change_roster(|r| {
         r.plaintext.retain(|p| !(p.server_id == server_id && p.server == base));
         r.plaintext.push(PlaintextAllow { server_id: server_id.to_owned(), server: base, server_name: server_name.to_owned(), allowed });
     });
@@ -401,7 +441,7 @@ pub fn plaintext_answers() -> Vec<PlaintextAllow> {
 
 /// Keep `s` beside the users already kept and make it the active one. Memory only.
 pub fn remember(s: Stored) {
-    with_roster(|r| r.remember(s));
+    change_roster(|r| r.remember(s));
 }
 
 /// Make the kept user `user_id` on `server` the active one. Memory only.
@@ -432,7 +472,7 @@ pub fn deck_hidden(server: &str, user_id: &str) -> Vec<DeckHide> {
 
 /// Stop keeping the user `user_id` on `server`. Memory only; [`persist`] writes the result.
 pub fn forget_user(server: &str, user_id: &str) -> bool {
-    with_roster(|r| r.forget(server, user_id))
+    change_roster(|r| r.forget(server, user_id))
 }
 
 /// Every user kept, most recently signed in first, and which one is active.
@@ -459,7 +499,7 @@ fn candidates() -> Vec<PathBuf> {
 pub fn load(session: &Session) -> Option<Stored> {
     let roster = from_session(session).or_else(|| load_from(&candidates())).unwrap_or_default();
     let active = roster.current().cloned();
-    with_roster(|r| *r = roster);
+    change_roster(|r| *r = roster);
     active
 }
 
@@ -543,6 +583,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// The event log is what people attach to issues: who is kept here and where their servers are
+    /// must not be readable in it, from the first sign-in to the last user forgotten.
+    #[test]
+    fn the_event_log_names_nobody_who_is_kept() {
+        let _g = nj_base::testlock::serial();
+        let scrubbed = |line: &str| nj_base::eventlog::scrub::scrub_local(line);
+        let origin = Origin::parse_server("http://jelly.example.com:8096").unwrap();
+        let mut person = Stored::new(&origin, &signed_in());
+        person.user_id = "0F1E2D3C-0000-4000-8000-00000000000A".into();
+        person.server_name = "Attic Server".into();
+        set_live(Some(person.clone()));
+        for secret in ["Cursor", "Attic Server", "jelly.example.com", "0F1E2D3C-0000-4000-8000-00000000000A", "0f1e2d3c00004000800000000000000a"] {
+            assert_eq!(scrubbed(&format!("a line with {secret} in it")), "a line with <name> in it");
+        }
+        // The server outlives its last user in *Recent*, and so does its redaction.
+        forget_user(&person.server, &person.user_id);
+        assert_eq!(scrubbed("Attic Server at jelly.example.com"), "<name> at <name>");
+        assert_eq!(scrubbed("Cursor"), "Cursor", "nobody of that name is kept any more");
+        forget_everything();
+        assert_eq!(scrubbed("Attic Server"), "Attic Server");
     }
 
     /// Issue #52: a server mounted under a path is stored with it and comes back with it, and

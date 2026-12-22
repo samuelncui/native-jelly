@@ -1630,7 +1630,7 @@ fn every_advertised_address_is_dialable_and_only_an_impossible_port_is_not() {
         "the guarded TLS URI survives: {seen:?}"
     );
     assert!(
-        !seen.iter().any(|s| s == "10.9.9.7:32400"),
+        !seen.iter().any(|s| s == "http://10.9.9.7:32400"),
         "the plaintext twin is absent: {seen:?}"
     );
 
@@ -1724,7 +1724,7 @@ fn an_undialable_port_costs_that_candidate_and_not_the_server() {
         "the good one still answers"
     );
     assert!(
-        !d.seen().iter().any(|s| s.starts_with("192.0.2.55")),
+        !d.seen().iter().any(|s| s.starts_with("http://192.0.2.55")),
         "the wrapping candidate was never dialled: {:?}",
         d.seen()
     );
@@ -1786,7 +1786,7 @@ fn only_an_address_that_answered_is_ever_chosen_and_stored() {
         vec![
             "https://192-168-0-10.h.plex.direct:32400",
             "https://2001-db8--1.h.plex.direct:32400",
-            "192.168.0.10:32400",
+            "http://192.168.0.10:32400",
         ],
         "TLS is tried first and costs two probes here; the twin is the fallback that answers"
     );
@@ -1887,11 +1887,11 @@ fn a_sign_in_to_a_two_server_account_settles_on_one_address_each_ours_first() {
         vec![
             "https://192-168-0-10.h.plex.direct:32400",
             "https://2001-db8--1.h.plex.direct:32400",
-            "192.168.0.10:32400",
+            "http://192.168.0.10:32400",
             "https://172-20-4-7.h.plex.direct:32400",
             "https://media.example.internal:31234",
             "https://203-0-113-9.h.plex.direct:31234",
-            "203.0.113.9:31234",
+            "http://203.0.113.9:31234",
         ]
     );
     assert!(

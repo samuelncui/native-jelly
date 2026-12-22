@@ -1260,9 +1260,6 @@ fn finish_sign_in(ac: &AccountClient, epoch: u64, server: ServerRef, sources: Ve
     // Discovery already queued its activation observations before this SignedIn observation.
     // Only owner-accepted resource effects install clients; the historical "installed" log
     // label below describes the observed result, not proof of main-thread commit completion.
-    // `log_form`, not `base()`: byte-identical to the `{addr}:{port}` this line always printed
-    // for a plaintext origin (so an archived log stays comparable), and the whole URL as soon as
-    // the scheme is worth saying. See `Origin::log_form`.
     log(&format!(
         "auth: PMS client installed {}",
         server.origin().log_form()
@@ -2910,9 +2907,7 @@ fn resolve_roster_using_admission(
                 // `192-168-0-10.<hash>.plex.direct` uri — so that line alone cannot say which of
                 // the two answered, i.e. whether this run reached the server over TLS at all. That
                 // is the `[[silent-instrument-trap]]` exactly: an instrument that cannot see the
-                // one thing the change was made to do. `log_form` is byte-identical to the old
-                // half for a plaintext origin (the bare authority), so an archived log stays
-                // comparable, and says the whole URL the moment it is anything else.
+                // one thing the change was made to do. `log_form` names the scheme.
                 log(&format!(
                     "auth: reached {} via {}",
                     s.describe(),

@@ -1117,11 +1117,8 @@ fn register_lazy(
             // with it; the fresh one also gets a fresh token generation, so token-baked caches
             // flush without a special case.
             //
-            // `log_form`: the bare authority for a plaintext origin, so this line stays
-            // byte-identical to the `{host}:{port}` it has always been and an archived log is
-            // still comparable with a current one — and the whole URL the moment the scheme is
-            // worth saying, which is the only way a headless run armed with `{"scheme":"https"}`
-            // can be told from an http one at all. See `Origin::log_form`.
+            // `log_form`: the whole URL, so the scrubber can find the host in it, and a run over
+            // https can be told from one over http. See `Origin::log_form`.
             nj_base::eventlog::log(&format!(
                 "catalog: server slot {} re-pointed to {}{pin_note}",
                 id.0,
@@ -1190,8 +1187,7 @@ fn register_lazy(
         PROBES[n].store(probe_code(Outcome::InsecureOnly), Ordering::Release);
     }
     // Address only — the machineIdentifier is a permanent household fingerprint (see `app::diagnostics`)
-    // and the event log is what users send us. `log_form` rather than `base`, for the reason the
-    // re-point line above gives.
+    // and the event log is what users send us.
     nj_base::eventlog::log(&format!(
         "catalog: server slot {} registered at {}{pin_note}",
         id.0,

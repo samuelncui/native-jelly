@@ -655,8 +655,7 @@ impl DevServer {
         }
         // The origin's `log_form`, not `{host}:{port}`: this trigger's whole reason for having a
         // `scheme` field is to put a TLS origin through the registry headlessly, and a description
-        // that cannot say which one it injected is the `[[silent-instrument-trap]]` again. It is
-        // byte-identical for the plaintext servers every overlay writes today.
+        // that cannot say which one it injected is the `[[silent-instrument-trap]]` again.
         let where_ = self
             .origin()
             .map(|o| o.log_form())

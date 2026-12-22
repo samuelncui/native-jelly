@@ -693,7 +693,8 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   the mechanism for viewing content is that call sites do not write it, pinned by a test that greps
   the tree — see `no_log_call_site_interpolates_viewing_content`. Adding a `log(&format!(…))` that
   interpolates an item title, a search query or subtitle text will fail `make check`.
-  Identities come from `plex::session::publish_identities`, PUSHED on load/save; the scrubber must
+  Identities come from `catalog::session::publish_identities`, PUSHED on load/save, and from
+  `jf::store`, PUSHED on every change to the kept Jellyfin users and servers; the scrubber must
   never call `session::peek()` from the log path — it is now cache-served, with a refresh queued to
   `storage_worker` and no direct file I/O, but worker startup holds `storage_worker::SHARED` across
   `task::spawn`, whose refusal logs. A `peek()` that schedules a refresh from that log tries to take

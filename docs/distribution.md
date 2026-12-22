@@ -616,7 +616,7 @@ world-readable `/tmp` on the TV across many runs.
 
   * `crate::log` now applies **`diag::scrub::scrub_local`** to every line before the write —
     credentials, hosts, bare addresses, Plex GUIDs, `q='…'` search queries and the household names
-    the session layer publishes. It **rewrites only and never drops**: a line vanishing from the
+    the session layer and the Jellyfin roster publish. It **rewrites only and never drops**: a line vanishing from the
     primary debugging surface is worse than a leaky one.
   * Anything crossing the network takes `diag::scrub::scrub`, which may refuse a line outright.
 
