@@ -86,6 +86,14 @@ impl ListingSnapshot {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_unwatched(mut self, on: bool) -> Self {
+        if let Some(data) = &mut self.data {
+            data.unwatched = on;
+        }
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_total(mut self, total: usize) -> Self {
         if let Some(data) = &mut self.data {
             data.total = total as i64;

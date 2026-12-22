@@ -1204,6 +1204,28 @@ fn toolbar_rail_entry_uses_engine_grid_memory_and_returns_to_toolbar() {
     assert_eq!(engine.remembered_for(ENTRY).iter().find(|(g, _)| *g == page.pair.groups_config().detail).unwrap().1, exact.elem);
 }
 
+/// While a filter is on, "Clear filters" is the row's last control, so the way to the letters goes
+/// through it: they stay lit under it, RIGHT enters them and LEFT comes back to it.
+#[test]
+fn the_letters_are_reached_through_clear_filters() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.listing = fixture.listing.clone().with_unwatched(true);
+    let mut page = fixture.screen();
+    assert_eq!(page.toolbar_elems(), [TYPE, SORT, FILTER, CLEAR]);
+    let mut engine = FocusEngine::new();
+    engine.set(OWNER, page.key(SORT), Some(page.toolbar_group()), By::Dir);
+    for elem in [FILTER, CLEAR] {
+        direction(&mut page, &mut engine, &fixture, Dir::Right);
+        assert_eq!(engine.current(OWNER), Some(page.key(elem)));
+        assert!(page.pair.master.eligible(&fixture.cx(engine.current(OWNER))), "the letters stay lit");
+    }
+    direction(&mut page, &mut engine, &fixture, Dir::Right);
+    assert_eq!(engine.current_group(OWNER), Some(page.pair.groups_config().master), "RIGHT enters the letters");
+    direction(&mut page, &mut engine, &fixture, Dir::Left);
+    assert_eq!(engine.current(OWNER), Some(page.key(CLEAR)));
+}
+
 #[test]
 fn removed_grid_key_keeps_its_typed_master_detail_reconciliation_path() {
     let _guard = nj_base::testlock::serial();
