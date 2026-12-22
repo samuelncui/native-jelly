@@ -31,7 +31,8 @@ use crate::ui::screen::{DrawFrame, FocusSource, FocusTarget, HitSource, RenderSt
 use crate::ui::table::Row;
 use crate::ui::table_screen::{Header, TableScreen};
 use crate::ui::route_screen::RouteLayout;
-use crate::ui::{theme, Rect};
+use crate::ui::widgets::Spinner;
+use crate::ui::{theme, Env, Rect, View};
 use super::family::{form_activate, form_focus, form_right_target, InnerHost, PickerKind, SettingsPage};
 use super::registry::{word, AccountPreferenceReply, AppFx, PreferenceCmd, BAND};
 
@@ -439,9 +440,11 @@ pub(crate) struct PreferencesPage {
     eac3_rate: nj_platform::devcaps::Eac3Rate,
     /// Whether HBR support was present when the rows were last built (`es_carrier::hbr_available`).
     hbr: bool,
-    /// Whether the audio check had finished then (`devcaps::readiness`): rows built without its
-    /// result grey out what it may yet find.
+    /// Whether the audio check had finished then (`devcaps::readiness`). Until it has, Audio
+    /// output shows a spinner in place of its rows.
     tv_checked: bool,
+    spin: nj_machine::motion::Phase,
+    spin_ms: f32,
     /// Audio output: what the focused row is, beside the list (`field_panel`).
     panel: Option<crate::ui::route_screen::CursorPanel>,
     heard: Heard,
@@ -455,7 +458,7 @@ impl PreferencesPage {
             look: (crate::route::subtitle_size(), crate::route::subtitle_position()),
             font: Default::default(),
             player_title: PlayerTitle::Text,
-            next_episode: crate::route::next_episode_mode(), still_watching: crate::route::still_watching(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), back_hides_controls: crate::route::back_hides_controls(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), earc_rates: crate::route::earc_rates(), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation(), panel: None, tv_checked: false,
+            next_episode: crate::route::next_episode_mode(), still_watching: crate::route::still_watching(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), back_hides_controls: crate::route::back_hides_controls(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), earc_rates: crate::route::earc_rates(), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation(), panel: None, tv_checked: false, spin: Default::default(), spin_ms: 0.0,
             heard: Heard::open(kind) };
         if kind == Kind::Playback { crate::player::sub_font::refresh_list(); }
         s.rebuild(None);
@@ -517,9 +520,14 @@ impl PreferencesPage {
         self.state.values = fields_of(&inputs).iter()
             .map(|&f| field_readout(f, inputs.quality, inputs.direct_play, inputs.prefs, inputs.hbr_installed)).collect();
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
-        self.form.set(field_form(&inputs), keep.as_ref());
+        let form = if self.checking() { Form::new() } else { field_form(&inputs) };
+        self.form.set(form, keep.as_ref());
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
         self.refresh_panel();
+    }
+    /// Audio output's routes rest on what the TV can do: no rows while that is still being looked at.
+    fn checking(&self) -> bool {
+        self.state.kind == Kind::AdvancedAudio && !self.tv_checked
     }
     fn rebuild_keeping(&mut self) {
         let keep = self.form.selected_id().copied();
@@ -1027,6 +1035,7 @@ impl Machine<InnerHost> for PreferencesPage {
                     }
                     fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session));
                 }
+                if self.checking() { self.spin_ms = self.spin.advance(*t, &mut fx.present()); }
                 self.form.table.update(t.dt(), RouteLayout::screen().sectioned_table().h);
                 Handled::Yes
             }
@@ -1063,6 +1072,13 @@ impl Screen<InnerHost> for PreferencesPage {
     }
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, InnerHost>) {
         crate::ui::screen::Part::<InnerHost>::draw(&mut self.view(), f, Rect::FULL);
+        if self.checking() {
+            let list = RouteLayout::screen().sectioned_table();
+            Spinner::new(list.x + list.w * 0.5, list.y + list.h * 0.5, Spinner::R_PAGE)
+                .phase(self.spin_ms as u32)
+                .tint(theme::TEXT_TERTIARY)
+                .draw(&Env::inert(), f.painter);
+        }
     }
     fn render(&self) -> RenderStrategy {
         RenderStrategy::Page

@@ -325,3 +325,22 @@ fn the_gstreamer_bitstream_option_names_the_tvs_digital_sound_output() {
         assert!(!pcm.body.contains(msg::settings_audio_panel_passthrough()), "{field:?}");
     }
 }
+
+/// No spinner and no empty frame where the check is already done; no rows until it is.
+#[test]
+fn audio_output_has_rows_only_once_the_tv_check_has_finished() {
+    use nj_platform::devcaps::readiness;
+    let _serial = nj_base::testlock::serial();
+    let done = PreferencesPage::new(EntryId(0), Kind::AdvancedAudio);
+    assert!(!done.checking() && done.form.table.n_rows() > 0);
+
+    readiness::hold_for_test(true);
+    let mut page = PreferencesPage::new(EntryId(0), Kind::AdvancedAudio);
+    let other = PreferencesPage::new(EntryId(0), Kind::Playback);
+    drive(&mut page, tick(), 0);
+    let pending = (page.checking(), page.form.table.n_rows(), other.checking(), other.form.table.n_rows() > 0);
+    readiness::hold_for_test(false);
+    drive(&mut page, tick(), 0);
+    assert_eq!(pending, (true, 0, false, true));
+    assert!(!page.checking() && page.form.table.n_rows() > 0);
+}

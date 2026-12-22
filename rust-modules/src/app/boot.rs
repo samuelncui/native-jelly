@@ -1096,7 +1096,10 @@ pub(crate) unsafe fn construct(
         crate::ff::boot(); // Live playback resource boot; controlled Home cannot invoke ABI probes.
         // Whether this set can run the GStreamer audio routes: looked at now only where a saved row
         // uses one (on a thread of its own), else when Settings → Audio output first opens.
-        nj_platform::devcaps::readiness::provide(crate::player::bypass::gst_facts);
+        // The simulator has no GStreamer to ask: its check is worked out where it is needed.
+        if !cfg!(feature = "hostsim") {
+            nj_platform::devcaps::readiness::provide(crate::player::bypass::gst_facts);
+        }
         if nj_platform::devcaps::routes_need_gstreamer() {
             nj_platform::devcaps::readiness::start();
         }
