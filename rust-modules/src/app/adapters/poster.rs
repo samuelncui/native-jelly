@@ -450,12 +450,12 @@ fn park_server_error(s: &mut Pslot) {
     }
 }
 
-/// An error of the server's own about this request (a 500 for a picture whose file it cannot read).
-/// It can clear, but usually does not, so it gets [`SERVER_ERROR_ATTEMPTS`]. 502, 503 and 504 are
-/// what a proxy or a starting server answers for every request until it is ready, and are not
-/// counted.
+/// The server's own error about this request: a 500, for instance for a picture whose file it
+/// cannot read. It can clear, but usually does not, so it gets [`SERVER_ERROR_ATTEMPTS`]. The other
+/// 5xx statuses are not counted: a starting server (503) or a proxy whose origin is away (502, 504,
+/// Cloudflare's 52x and 530) answers every request that way until it is back.
 fn is_server_error(status: i32) -> bool {
-    matches!(status, 500..=599) && !matches!(status, 502..=504)
+    status == 500
 }
 
 /// Does a failed fetch's outcome deserve another try? Transport failure and the statuses whose
@@ -1993,7 +1993,6 @@ fn poster_worker() {
                         (w,h)=(dw as c_int,dh as c_int);
                     }
                     trickplay::Got::Transient=>transient=true,
-                    trickplay::Got::ServerError=>server_error=true,
                     trickplay::Got::Final|trickplay::Got::Cancelled=>{}
                 }
             } else if let Some((rk, stamp)) = fan::parse_fan_key(&key_s) {
@@ -3792,6 +3791,15 @@ mod tests {
         assert_eq!(requests, 3, "a completed 500 is tried three times");
         assert_eq!(state, P_FAILED);
         assert_eq!(late_wakes, 0, "a given-up picture must not wake the page");
+    }
+
+    /// A proxy's Cloudflare-style statuses are not the server's word about one picture.
+    #[test]
+    fn only_a_500_counts_against_a_picture() {
+        assert!(is_server_error(500));
+        for s in [502, 503, 504, 521, 523, 530] {
+            assert!(!is_server_error(s), "{s} is answered for every request while a server is away");
+        }
     }
 
     /// The statuses a proxy or a starting server answers with do clear, however long it takes.

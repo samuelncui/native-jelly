@@ -277,9 +277,9 @@ pub(super) enum Got<T> {
     /// this is final for its key: a changed collection has a new stamp and so a new key, and the
     /// consumer draws its neutral tile.
     Final,
-    /// A failure that can change (transport, 502–504): retry under the store's transient backoff.
+    /// A failure that can change (transport, a 5xx other than 500): retry under the store's transient backoff.
     Transient,
-    /// The server's own error for a member poster: retried only so often.
+    /// A 500 for a member poster: retried only so often.
     ServerError,
 }
 
