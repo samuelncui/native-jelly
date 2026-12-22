@@ -396,6 +396,8 @@ struct Heard(u64);
 impl Heard {
     fn open(kind: Kind) -> Self {
         if kind == Kind::AdvancedAudio {
+            // Which GStreamer routes this set can run, unless a saved one had it checked at start.
+            nj_platform::devcaps::readiness::start();
             // The panel reads the sound output: ask for a fresh reading as the page opens.
             nj_platform::devcaps::sound_output::refresh();
         }
@@ -594,8 +596,8 @@ fn player_title_label(title: PlayerTitle) -> String {
 }
 
 /// The TV ability this option lacks, as the condition Settings names (`devcaps::unmet`): the
-/// option is greyed out. `None` for an option this TV can take. Reads the App start-up check
-/// (`devcaps::readiness`), waiting for it if it has not finished.
+/// option is greyed out. `None` for an option this TV can take. A GStreamer route reads as lacking
+/// until the audio check (`devcaps::readiness`) has finished.
 fn option_unavailable(value: &Value) -> Option<&'static str> {
     match value {
         Value::AudioRoute(_, route) => nj_platform::devcaps::unmet(*route, &crate::catalog::capabilities::tv_abilities()).map(need_label),

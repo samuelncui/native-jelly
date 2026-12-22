@@ -44,7 +44,7 @@ pub mod volume;
 pub mod sound_output;
 pub mod restart; // the app's in-place restart: execve of its own image after a clean shutdown
 pub mod hbr; // root commands through Homebrew Channel's exec service, for HBR audio support
-pub mod audio_libraries; // LG's audio libraries and converter device, for the GStreamer routes' start-up check
+pub mod audio_libraries; // LG's audio libraries and converter device, for the GStreamer routes' check
 pub mod audio_service; // the audio service's UMI and quality calls, for the audio bypass
 
 const OS_INFO: &str = "/var/run/nyx/os_info.json";
