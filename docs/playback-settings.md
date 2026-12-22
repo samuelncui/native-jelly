@@ -42,9 +42,9 @@ The owner's guide is [lossless-audio.md](lossless-audio.md).
 E-AC-3 bitrate, the eARC multichannel rates and, where liblxa is, the HBR Plugin. Saved on this
 television as `audio_output`: `truehd`, `dts`, `dtshd`, `lpcm`, each one of `gst_passthrough`,
 `liblxa_hbr`, `liblxa`, `decode_on_tv`, `passthrough`, `gst_lpcm`, `tv_pcm`, `convert_eac3`,
-`convert_ac3`, `server_transcode` (the earlier `stereo_lpcm` reads as `tv_pcm`); `eac3_rate`
-(`high` or `standard`); `earc_rates` (the rates in Hz; unset is 48, 96 and 192 kHz). There is no
-automatic choice: a chosen route is followed as chosen.
+`convert_ac3`, `server_transcode`; `eac3_rate` (`high` or `standard`); `earc_rates` (the rates in
+Hz; unset is 48, 96 and 192 kHz). There is no automatic choice: a chosen route is followed as
+chosen.
 
 | Row | Routes, in order (label on that row) | Default |
 |---|---|---|
@@ -170,10 +170,11 @@ does the host simulator.
 **eARC multichannel rates** (the row reads *eARC rates*; a multi-select of 32, 44.1, 48, 88.2, 96,
 176.4 and 192 kHz: OK ticks or unticks a rate and stays, Back saves; the row lists up to three
 ticked rates and more as the lowest to the highest with how many, "32–192 kHz (7)") says which
-rates audio with more than two channels goes over eARC at. An LG G6 with an S80TR plays multichannel PCM at 32 kHz and the 44.1 kHz family silent
-over eARC while 48, 96 and 192 kHz play (likely the 8-channel entries of its eARC PLL table), hence
-the default; a set without that fault can tick every rate. Stereo, plain ARC, WOW Orchestra, the
-TV's speakers and the encoders are not affected.
+rates audio with more than two channels goes over eARC at. A TV's eARC output can play fewer rates
+than the receiver declares, and nothing on the TV says which: a rate it lacks is silent, while one
+left unticked only costs a resample to the next. Hence the default, the 48 kHz family; an owner whose
+TV plays more can tick them. Stereo, plain ARC, WOW Orchestra, the TV's speakers and the encoders are
+not affected.
 
 **Migration.** The rows replaced *DTS to receiver* and *Dolby TrueHD to receiver*
 (`dts_passthrough`, `truehd_passthrough`). At the first boot each row the owner has not set is
@@ -182,9 +183,8 @@ written once as its earlier setting reads on this TV, so a later plugin or firmw
 liblxa, is DTS On *liblxa* (DTS-HD *liblxa + HBR Plugin* with the plugin, else *Core via liblxa*)
 and TrueHD On *liblxa + HBR Plugin* with the plugin. Otherwise DTS On is *Passthrough* (*Core via
 Passthrough* on DTS-HD) and TrueHD On *Convert to AC-3*, as they played before, and the owner can
-choose a liblxa route by hand. The no-root pass-through is *GStreamer*; Off is the default. The PCM
-row never reads them. An earlier fork build's `system_passthrough` migrates as On on its own row,
-and a stored route the row does not offer as unset.
+choose a liblxa route by hand. Off is the default. The PCM row never reads them. A stored route the
+row does not offer reads as unset.
 
 **What the owner sees and the log.** During playback the Info card shows three lines under its
 tag row: *Audio track* (the source's codec, channels and rate), *Audio output* (the route by its
