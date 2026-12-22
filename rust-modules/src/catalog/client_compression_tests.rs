@@ -95,7 +95,7 @@ fn only_api_requests_ask_for_gzip_and_only_while_the_setting_is_on() {
         ("poster or backdrop", false, Box::new(|| drop(client.fetch_built_outcome("/Items/a/Images/Primary?tag=t")))),
         ("trickplay tile", false, Box::new(|| drop(jf.preview_bytes("/Videos/a/Trickplay/320/0.jpg", 1024)))),
         ("font list and file", false, Box::new(|| drop(jf.fallback_fonts()))),
-        ("sidecar subtitle", false, Box::new(|| drop(client.get_sidecar_bytes("/Videos/a/a/Subtitles/2/0/Stream.ass")))),
+        ("external subtitle", false, Box::new(|| drop(client.sidecar_subtitle("/Videos/a/a/Subtitles/2/0/Stream.ass", "ass")))),
         ("video, plaintext socket", false, Box::new(|| media("/Videos/a/stream.mkv?static=true"))),
         ("HLS playlist and segment", false, Box::new(|| media("/videos/a/hls1/main/0.ts"))),
         ("subtitle stream", false, Box::new(|| media("/Videos/a/a/Subtitles/2/subtitles.m3u8"))),

@@ -754,8 +754,8 @@ impl Client {
     /// the query string, and a write may carry a JSON body.
     ///
     /// This is the Jellyfin API's one door, and so the one place that asks for a compressed
-    /// answer. Media, images, subtitles and downloads go elsewhere and never ask: they are read
-    /// by byte ranges and offsets.
+    /// answer. Media, images and subtitle files never ask: they go elsewhere, an external
+    /// subtitle through [`Self::jf_get_file`].
     pub(crate) fn jf_send(
         &self,
         path: &str,
@@ -770,6 +770,13 @@ impl Client {
             headers.push(nj_net::coding::ACCEPT_GZIP);
         }
         http::request_with_body(&self.origin, &self.origin.api(path), method, &headers, body.unwrap_or(&[]), self.resolve_pin.as_ref())
+    }
+
+    /// [`Self::jf_send`] for a `GET` whose answer is a file rather than the API's JSON: the same
+    /// request and timeouts, never compressed.
+    pub(crate) fn jf_get_file(&self, path: &str, headers: &[&str]) -> Option<http::Reply> {
+        if !self.may_send() { return None; }
+        http::request_bulk(&self.origin, &self.origin.api(path), Method::Get, headers, self.resolve_pin.as_ref())
     }
 }
 

@@ -949,7 +949,7 @@ impl<'a> Jf<'a> {
                 None => key.to_string(),
             }
         };
-        let r = self.send(&path, Method::Get, None)?;
+        let r = self.c.jf_get_file(&path, &[crate::http::ACCEPT_JSON, &self.auth_header()])?;
         (r.ok() && !r.body.is_empty() && r.body.len() <= crate::catalog::SIDECAR_MAX_BYTES).then_some(r.body)
     }
 }
