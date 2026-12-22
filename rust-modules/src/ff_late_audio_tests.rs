@@ -599,9 +599,15 @@ fn an_ordinary_file_never_raises_the_video_lane_cap() {
     let sampler = {
         let (max_cap, stop) = (max_cap.clone(), stop.clone());
         std::thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) {
+            // Sample once more after `stop`: on a loaded runner this thread may first run only
+            // after the demuxer has ended, and nothing drains the lanes here.
+            loop {
+                let done = stop.load(Ordering::Acquire);
                 let cap = i64::from(crate::aq::aq_cap(lane as *mut AuQueue));
                 max_cap.fetch_max(cap, Ordering::AcqRel);
+                if done {
+                    break;
+                }
                 std::thread::yield_now();
             }
         })
@@ -849,11 +855,16 @@ fn an_interleaved_file_never_queues_audio_past_the_soft_cap() {
     let sampler = {
         let (max_cap, max_queued, stop) = (max_cap.clone(), max_queued.clone(), stop.clone());
         std::thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) {
+            // The last sample after `stop`, as in the video test above.
+            loop {
+                let done = stop.load(Ordering::Acquire);
                 let cap = i64::from(crate::aq::aq_cap(lane as *mut AuQueue));
                 max_cap.fetch_max(cap, Ordering::AcqRel);
                 let queued = i64::from(crate::aq::aq_bytes(lane as *mut AuQueue));
                 max_queued.fetch_max(queued, Ordering::AcqRel);
+                if done {
+                    break;
+                }
                 std::thread::yield_now();
             }
         })
