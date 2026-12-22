@@ -111,15 +111,27 @@ always rewritten, because `pcm-multi-ch` sets no wire-order flag, and without th
 receiver is told 48 kHz and plays other rates silent. A bitstream event is rewritten only when it
 carries the flag.
 
-## The start-up check
+## The audio check
 
-The routes are offered only on a TV that passes the start-up check (`devcaps::readiness`, once per
-App start, on a thread of its own). It asks GStreamer about factories and classes without making an
-element (`nj_bypass_facts`), and reads LG's audio libraries and libpf as files without loading them
-(`webos::audio_libraries`). The parts it checks, and which TVs have them, are in
-[lg-audio-stacks.md](lg-audio-stacks.md#what-each-route-needs). The boot log line
-`audio: start-up check: … -> GStreamer routes …` gives each part's result. Elsewhere the routes are
-greyed out, and a row already set to one plays through the server's transcode.
+The routes are offered only on a TV that passes a check of its audio parts (`devcaps::readiness`),
+made at most once per App run, on a thread of its own:
+- at App start, only where a saved row's route needs GStreamer;
+- otherwise when Settings → Audio output first opens, which shows a spinner in place of its rows
+  until the check has finished; BACK leaves meanwhile.
+
+So an owner with no *GStreamer* route who never opens that page loads nothing for it. The check
+reads files first, loading nothing (`webos::audio_libraries`). Only where every one of them passes
+does it ask GStreamer about factories and classes, without making an element (`nj_bypass_facts`);
+that call initialises GStreamer and loads LG's `audiosink` plugin, so a TV that cannot have the
+routes does neither. The parts it checks, and which TVs have them, are in
+[lg-audio-stacks.md](lg-audio-stacks.md#what-each-route-needs). The log line
+`audio: check: … -> GStreamer routes … (… ms)` gives each part's result, or says
+`GStreamer not asked`, and how long the check took. Elsewhere the routes are greyed out, and a row
+already set to one plays through the server's transcode.
+
+Playback waits for the check only where a saved route needs GStreamer; everything else takes a
+finished result or none and never blocks. The simulator, a controlled boot and the host tests work
+the check out inline, with no thread.
 
 ## Pause and seek
 
@@ -143,7 +155,7 @@ playbacks after one played normally.
   `GetGStreamerElements` of webosbrew's webos-userland headers), which depends on how LG lays out
   the object. Native Jelly reads nothing inside libpf's objects: its export of `gst_pipeline_new`
   receives libpf's call. That depends instead on libpf calling the function through the dynamic
-  linker, which the start-up check reads on each TV.
+  linker, which the audio check reads on each TV.
 - **`module_appsrc_push_event` is reached by a branch** that keeps the caller's registers and
   stack, not by a typed call (see [The exported hooks](#the-exported-hooks)).
 - **PCM goes through `pcm-multi-ch`,** not `pcm-bypass` (see [PCM](#pcm)).
@@ -161,7 +173,7 @@ playbacks after one played normally.
   receiver gets silence. The app cannot tell which mode is in effect: the settings service reads
   Auto whatever the mode is. The panel of the *GStreamer* option therefore asks for Pass Through.
 - **A receiver that takes the format.** The route runs whenever the row chooses it and the TV passes
-  the start-up check, with no sound-output check and no fallback. On a receiver that cannot take
+  the audio check, with no sound-output check and no fallback. On a receiver that cannot take
   the format the title plays without sound, the event log's `bypass:` lines say how far it got (the
   sink's pass-through properties, the eARC output type, the converter device and the audio
   service's answers are logged once), and the owner picks another route.

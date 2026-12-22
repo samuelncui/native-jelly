@@ -11,7 +11,8 @@ or soundbar, Native Jelly can send these soundtracks to it unchanged, and the re
 3. In Native Jelly, open *Settings → Video & playback → Audio output*. Each format has a row
    (Dolby TrueHD, DTS, DTS-HD, PCM / FLAC / ALAC); choose how it leaves the app. Dolby Digital and
    Dolby Digital Plus are always played by the TV, and its Digital Sound Output decides whether
-   the receiver gets them unchanged.
+   the receiver gets them unchanged. The first time the page opens it may show a spinner while
+   the app looks at what the TV can do.
 
 A choice is followed as chosen. A choice that needs something this TV does not have is shown
 greyed out; a row already set to one plays that format through the Jellyfin server's transcode.

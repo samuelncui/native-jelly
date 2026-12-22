@@ -36,16 +36,21 @@ plugins (`libgstaudiosink-1.0.so`, `libgstaudiosink_new-1.0.so`) without `pcm-by
 ## What each route needs
 
 - **The *GStreamer* routes** ([audio-bypass.md](audio-bypass.md)) need LG's audio module. The
-  start-up check (`devcaps::readiness`) reads, without loading anything:
-  - GStreamer, with every function the bypass calls;
-  - the `audiosink` class with its `pcm-bypass` and `pcm-multi-ch` properties;
+  audio check (`devcaps::readiness`; [when it runs](audio-bypass.md#the-audio-check)) first reads,
+  without loading anything:
+  - LG's sink plugin, `/usr/lib/gstreamer-1.0/libgstlgaudiosink.so`;
   - `module_appsrc_push_event` defined in libaabase, and the four `aud_event_value_*` accessors
     (`get_bool`, `set_bool`, `get_int`, `set_int`) defined in libaudcommon;
   - libpf importing `gst_pipeline_new`, so the app's export of it sees Starfish's pipeline;
   - a writable `/dev/lg/audio_uimc`.
 
-  A TV that fails any of these has the routes greyed out. GStreamer and the converter device can
-  be checked only on a running TV; the rest can be read from a firmware image.
+  Where all of these pass, it then asks GStreamer for:
+  - every function the bypass calls, and a successful `gst_init`;
+  - the `audiosink` class with its `pcm-bypass` and `pcm-multi-ch` properties.
+
+  A TV that fails a file check or lacks one of these answers has the routes greyed out.
+  The converter device and GStreamer's answers can be checked only on a running TV; the files can
+  be read from a firmware image.
 - **The liblxa routes** ([starfish-audio-routes.md](starfish-audio-routes.md)) need the liblxa
   stack: liblxa's ES-renderer writes are what the DD+ carrier replaces. HBR also needs the
   `earc_route` lease node of the HBR Plugin, which needs root and a kernel the module is built for
@@ -55,8 +60,8 @@ plugins (`libgstaudiosink-1.0.so`, `libgstaudiosink_new-1.0.so`) without `pcm-by
 
 ## Which TVs
 
-The app does not check the model or the webOS version: the start-up check and the liblxa detection
-decide on each TV. *LG's audio module* below means every part the start-up check can read from
+The app does not check the model or the webOS version: the audio check and the liblxa detection
+decide on each TV. *LG's audio module* below means every part the audio check can read from
 files (see [What each route needs](#what-each-route-needs)).
 
 | Platform | Models | Firmware read | *GStreamer* routes |
@@ -80,7 +85,7 @@ files (see [What each route needs](#what-each-route-needs)).
 | `k25lp`, `W25P` | 2025 QNED70–87A6, NANO A6, UA | NANO80A6 33.31.80 (10.3.2): neither stack | Not available: no LG audio module |
 | `k8lpn2`, `W24P` | QNED80T6, NANO81/82T6, UT80/81/91 (2024) | 43.22.13 (11.2.0): neither stack | Not available: no LG audio module |
 | `lm21ann`, `W23A` | UR78, UR80, UR81 (2023) | 23.25.60 (9.2.2): neither stack | Not available: no LG audio module |
-| `k25lpn` | most 2026 QNED70–87B6 | 43.22.24: not unpacked, no decryption key for this platform | Not known; the start-up check decides |
+| `k25lpn` | most 2026 QNED70–87B6 | 43.22.24: not unpacked, no decryption key for this platform | Not known; the audio check decides |
 | `o20n`, `W21O` | OLED C1, G1 (2021) | 03.53.45 (6.5.3): liblxa; `libgstlxaudiosink.so` has `pcm-multi-ch` but not `pcm-bypass` | Not available (liblxa routes) |
 | `o20`, `W20O` | OLED CX, GX (2020) | 04.64.00 (5.6.2): liblxa, neither property | Not available (liblxa routes) |
 | `o18`, `W19O` | OLED C9, E9, W9 (2019) | 05.50.00 (4.10.2): liblxa, neither property | Not available (liblxa routes) |
@@ -91,6 +96,31 @@ files (see [What each route needs](#what-each-route-needs)).
 Not read: the 8K platforms (Z series), the 2019–2021 LCD platforms, and the intermediate versions
 of a platform whose first and last versions were read. The liblxa routes serve the 2019–2021
 platforms: without root they send the DTS core; full TrueHD and DTS-HD MA need the HBR Plugin.
+
+## DTS decoders
+
+Whether a TV decodes DTS is read from LG's decoder plugin,
+`/usr/lib/gstreamer-1.0/libgstlgaudiodec.so`, without GStreamer: a plugin that names no
+`audio/x-dts` cap has no DTS decoder. A TV without that plugin file is judged by its codec table and
+stored refusals alone. What the answer decides is in
+[playback-settings.md](playback-settings.md#audio-routes), *Greyed out*.
+
+The rule rests on a static reading of [LG's firmware images](#lgs-firmware-images) on 2026-12-22
+(nothing from an image was run):
+
+| webOS release | Images read | DTS decoder |
+|---|---|---|
+| 8.3.0, 9.2.2, 9.2.4 | C2 13.30.85, C3 23.25.55, G4 23.23.30: all plugins and their configuration | `dts_audiodec` in `libgstlgaudiodec.so`, the only one registered |
+| 8.4.0, 9.1.0, 9.2.2 | C3 13.40.76, C4 03.11.20, QNED756RA 23.25.55: the decoder plugin only | `dts_audiodec` |
+| 10.3.1, 11.2.0 | G5 33.31.68, C6/G6 43.22.38: all plugins and their configuration | none |
+| 7.6.0 (no LG audio module) | QNED816QA 04.60.92: all plugins and their configuration | none; no decoder plugin file, so the codec table decides |
+
+- LG's libav plugin registers audio decoders from a fixed list that has no `dca`, on every image
+  whose plugins were all read, although their `libavcodec` contains the DCA decoder.
+- `/etc/gst/gstcool.conf` ranks `dts_audiodec=290` on 10.3.1 and 11.2.0 too, where no such element
+  exists: the rank file is not evidence of a decoder.
+- The codec table (`/etc/umediaserver/device_codec_capability_config.json`) lists DTS on all of
+  these, those without a decoder included.
 
 ## Evidence
 
@@ -171,7 +201,7 @@ file system) runs `/usr/sbin/mount-bsp`, whose strings include
 level holds `etc`, `lib`, `usr` and `var`. The same overlay string is in `mount-bsp` in each of the
 twenty-eight later images from the CX and BX (5.6.2) on, and not in the C8, B8, C9 and SM8500 images. So
 `bsp/usr/lib/libaudcommon.so.1` (a relative link to `libaudcommon.so.1.0.0`) is
-`/usr/lib/libaudcommon.so.1` on a running TV, where the start-up check reads it, and a BSP
+`/usr/lib/libaudcommon.so.1` on a running TV, where the audio check reads it, and a BSP
 `liblxa.so.2` is `/usr/lib/liblxa.so.2`. `/etc/ld.so.conf` and the systemd default
 `LD_LIBRARY_PATH` also list `/mnt/bsppart/bsp/lib` and `/mnt/bsppart/bsp/usr/lib`. This was read
 from the images (for the C5, from LG's zip as served later the same day, SHA-256
@@ -220,10 +250,11 @@ Kodi ([xbmc/xbmc#30556, comment](https://github.com/xbmc/xbmc/pull/30556#issueco
 
 - **LG OLED G6, webOS 26 (11.2.0).** `/usr/lib/gstreamer-1.0/` has `libgstlgaudiosink.so` and no
   `libgstlxaudiosink.so`; no `liblxa*` is in `/usr/lib`, `/lib` or `/mnt/bsppart/bsp/usr/lib`;
-  `/usr/lib/libaudcommon.so.1` is there. The start-up check passes and the *GStreamer* routes play
+  `/usr/lib/libaudcommon.so.1` is there. The audio check passes and the *GStreamer* routes play
   ([the 2026-12-16 round](measurements/audio-routes-g6-2026-12-16.md)).
 - **LG OLED C3, webOS 26 (11.2.0)**, from [#50](https://github.com/sostk/native-jelly/issues/50):
-  `libgstlgaudiosink.so`, no liblxa, and LG's own DTS decoder ranked in (`dts_audiodec=290`).
+  `libgstlgaudiosink.so`, no liblxa, and a `dts_audiodec=290` rank line
+  ([DTS decoders](#dts-decoders)).
 - **An LG set on webOS 4.10** answers a stat of `/usr/lib/liblxa.so.2`, which its image keeps in
   the BSP partition, as the overlay above would explain.
 - **LG C1, webOS 6.** The DD+ carrier and HBR were measured on it
@@ -232,9 +263,11 @@ Kodi ([xbmc/xbmc#30556, comment](https://github.com/xbmc/xbmc/pull/30556#issueco
 
 ## Checking a new firmware
 
-On a running TV, the boot log says it:
-- `audio: start-up check: GStreamer …, audiosink …, LG event functions …, libpf hook …, converter …,
-  DTS decoder …, LG decoders … -> GStreamer routes …`;
+On a running TV, the event log says it:
+- `audio: check: LG sink plugin …, LG event functions …, libpf hook …, converter …, GStreamer …,
+  audiosink … -> GStreamer routes … (… ms)`, with `GStreamer not asked` in place of GStreamer's
+  answers when a file check failed (open Settings → Audio output to have it run);
+- `audio: LG's decoder plugin takes no audio/x-dts: this TV has no DTS decoder`, where so;
 - `es_carrier: liblxa found` or `not found`.
 
 From a firmware image, without running anything from it:
@@ -249,6 +282,7 @@ From a firmware image, without running anything from it:
      `gst_pipeline_use_clock` and `gst_element_set_base_time` as `UND`;
    - the sink plugins in `usr/lib/gstreamer-1.0/`: which `*audiosink*` plugin is there, and whether
      `strings -a` on it finds `pcm-bypass` and `pcm-multi-ch`;
+   - `libgstlgaudiodec.so` in the same directory: whether `strings -a` finds `audio/x-dts`;
    - `libaabase.so.1.0.0` defining `module_appsrc_push_event`;
    - `libaudcommon.so.1.0.0` defining the four `aud_event_value_*` accessors;
    - every `liblxa.so*`, and in which partition it is;

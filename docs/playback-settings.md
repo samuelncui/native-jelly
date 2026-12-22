@@ -103,31 +103,26 @@ own audio pipeline; *liblxa*, LG's Dolby Digital Plus pass-through; *System*, th
 
 **Greyed out.** A route needs some of four abilities of the TV (`devcaps::needs`, one judgement
 `devcaps::unmet`):
-- *GStreamer*, for both GStreamer routes: the start-up check `devcaps::readiness` passes
-  ([audio-bypass.md](audio-bypass.md#the-start-up-check)).
+- *GStreamer*, for both GStreamer routes: the audio check `devcaps::readiness` passes
+  ([audio-bypass.md](audio-bypass.md#the-audio-check)).
 - *liblxa*: LG's liblxa sound stack, told by its GStreamer sink plugin
   ([starfish-audio-routes.md](starfish-audio-routes.md#finding-liblxa)), and no fallback this app
   run.
 - *HBR Plugin*: the `earc_route` lease node in the sandbox.
 - *DTS decoder* (`devcaps::dts_decoder_from`): `DTS` in the TV's codec table, no refusal of a DTS
-  Load stored for this firmware build, of any width, and the TV's decoder registry not saying
-  otherwise.
+  Load stored for this firmware build, of any width, and LG's decoder plugin not saying otherwise.
 
-The codec table alone is not trusted where LG's decoder family is registered: there a set with no
-DTS decoder among the registered ones (`dts_audiodec`, `omxdtsdec`, `avdec_dca`) has none. The
-start-up check reads both, the family by its `aac_audiodec`, which it always registers. An LG G6 is
-the case: its table (`/etc/umediaserver/device_codec_capability_config.json`, dated 2018-03-09,
-still listing DRA, RA6 and Vorbis) lists `dts`, while its `lgaudiodec`
-(`/usr/lib/gstreamer-1.0/libgstlgaudiodec.so`) registers `aac`, `ac3`, `ac4`, `adpcm`, `amr`,
-`flac`, `iamf`, `mpegh`, `opus`, `pcm` and `vorbis` decoders and no DTS one, and its pipeline
-answers a `DTS` Load with `type=18 num=601`; *System* and *Core via System* read as unavailable
-there from the first start. A set whose registry has no such family (another sound plugin family,
-older webOS) keeps the table and the stored refusals, as before the rows existed. A
-dts_restore_plus trusted by the `dtsrestore` trigger (below) counts as a DTS decoder: it decodes
-through its own switch, which the registry does not list under those names. A 601 does not name
-the audio, so it is stored only on proof (`route::open_recovery`): the server's transcode rescued
-the play with the video copied and only the audio converted, and that Load showed its first
-picture; two such rescues on one firmware build (`LEARNED_REFUSAL_PROOFS`) apply it.
+The codec table alone is not trusted: where the TV has LG's decoder plugin and it takes no DTS, the
+TV has no DTS decoder ([lg-audio-stacks.md](lg-audio-stacks.md#dts-decoders)). An LG G6 is the case:
+its table (`/etc/umediaserver/device_codec_capability_config.json`, dated 2018-03-09, still listing
+DRA, RA6 and Vorbis) lists `dts`, while its `lgaudiodec` registers no DTS decoder and its pipeline
+answers a `DTS` Load with `type=18 num=601`; *System* and *Core via System* read as unavailable there
+from the first start. A TV without that plugin keeps the table and the stored refusals, as before the
+rows existed. A dts_restore_plus trusted by the `dtsrestore` trigger (below) counts as a DTS decoder:
+it decodes through its own switch. A 601 does not name the audio, so it is stored only on proof
+(`route::open_recovery`): the server's transcode rescued the play with the video copied and only the
+audio converted, and that Load showed its first picture; two such rescues on one firmware build
+(`LEARNED_REFUSAL_PROOFS`) apply it.
 
 A route that lacks an ability stays listed, greyed out, and OK does nothing on it; the panel beside
 the list says what the focused route does and lists its conditions, each ticked or crossed. A row
@@ -143,8 +138,8 @@ GStreamer pipeline and binds its own `/etc/gst/gstcool.conf`, which names its de
 decoders stay ranked 0 there, so without more the app still converts DTS on the server. Whether
 dts_restore_plus's decoder also serves this app's buffer-stream feed (and not only LG's own player)
 has not been seen on a set, so the app keeps DTS for it only under the `dtsrestore` developer trigger
-(`/tmp/nativejelly-dtsrestore`, a debug build). A set whose own DTS decoder LG ranks in, such as the
-C3 on webOS 11.2 (`dts_audiodec=290`), is unaffected.
+(`/tmp/nativejelly-dtsrestore`, a debug build). A TV whose own decoder plugin takes DTS is
+unaffected.
 
 **Fitting** (`route::audio_output::fit`: the value if offered, else the next one up, else the highest; 1, 3, 4,
 5 and 7 channels padded by position to 2, 6 or 8, the missing channels silent, mono on both
@@ -181,11 +176,13 @@ TV's speakers and the encoders are not affected.
 **Migration.** The rows replaced *DTS to receiver* and *Dolby TrueHD to receiver*
 (`dts_passthrough`, `truehd_passthrough`). At the first boot each row the owner has not set is
 written once as its earlier setting reads on this TV, so a later plugin or firmware never moves it
-(`Session::with_audio_output_migrated`): DTS On is *liblxa* where liblxa is (DTS-HD *liblxa + HBR
-Plugin* with the plugin, else *Core via liblxa*), otherwise *Passthrough*; TrueHD On is *liblxa +
-HBR Plugin* with the plugin, otherwise *Convert to AC-3*; the no-root pass-through is *GStreamer*;
-Off is the default. The PCM row never reads them. An earlier fork build's `system_passthrough`
-migrates as On on its own row, and a stored route the row does not offer as unset.
+(`Session::with_audio_output_migrated`). An old On used liblxa on webOS 6 only, so only there, with
+liblxa, is DTS On *liblxa* (DTS-HD *liblxa + HBR Plugin* with the plugin, else *Core via liblxa*)
+and TrueHD On *liblxa + HBR Plugin* with the plugin. Otherwise DTS On is *Passthrough* (*Core via
+Passthrough* on DTS-HD) and TrueHD On *Convert to AC-3*, as they played before, and the owner can
+choose a liblxa route by hand. The no-root pass-through is *GStreamer*; Off is the default. The PCM
+row never reads them. An earlier fork build's `system_passthrough` migrates as On on its own row,
+and a stored route the row does not offer as unset.
 
 **What the owner sees and the log.** During playback the Info card shows three lines under its
 tag row: *Audio track* (the source's codec, channels and rate), *Audio output* (the route by its
