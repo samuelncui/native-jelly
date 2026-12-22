@@ -424,6 +424,8 @@ pub(crate) enum QueryEdit {
     Genre(Option<String>),
     Tag(Option<String>),
     LibraryType(LibraryType),
+    /// Unwatched and every value filter off; the sort order and the listed type stay.
+    ClearFilters,
 }
 
 impl QueryEdit {

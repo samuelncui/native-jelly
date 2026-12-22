@@ -201,8 +201,11 @@ impl LibraryScreen {
         for &elem in self.toolbar_elems() {
             let chip = self.toolbar_chip(elem, f.cx);
             if let Some(placed) = <Self as Focusable<H>>::place(self, &elem, f.cx, At::Drawn) {
-                ValueChip::new(chip.name, &chip.value, chip.note.as_deref(), placed.rect)
-                    .focused(f.focus.current.is_some_and(|key| key.elem == elem)).draw(&env, p);
+                let mut widget = ValueChip::new(chip.name, &chip.value, chip.note.as_deref(), placed.rect)
+                    .focused(f.focus.current.is_some_and(|key| key.elem == elem));
+                // CLEAR opens nothing: it wears a cross where the menus wear their chevron.
+                if elem == CLEAR { widget = widget.icon(crate::ui::icons::Icon::Close); }
+                widget.draw(&env, p);
             }
         }
     }
@@ -226,7 +229,7 @@ impl LibraryScreen {
             }
         }
         if self.layout.grid_head { for &elem in self.toolbar_elems() { self.stop(elem, f); } }
-        if self.readout == Readout::Failed { self.stop(RETRY, f); }
+        if let Some(elem) = self.status_elem() { self.stop(elem, f); }
     }
 
     /// The production stop producers without rasterization, for the no-SDL dispatcher fixture.

@@ -267,6 +267,10 @@
     "value": "All Tags",
     "description": "browse library all_tags"
   },
+  "browse.library.clear_filters": {
+    "value": "Clear filters",
+    "description": "browse library clear_filters"
+  },
   "browse.library.libraries": {
     "value": "Libraries",
     "description": "browse library libraries"

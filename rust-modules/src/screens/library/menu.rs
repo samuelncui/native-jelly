@@ -24,12 +24,24 @@ use std::convert::Infallible;
 use crate::ui::table::MENU_MAX_W;
 use crate::ui::Rect;
 use std::borrow::Cow;
+use std::ffi::CString;
+use crate::ui::{theme, Spring};
 
 // The compact Library menu's existing corner geometry.
 const PANEL_RADIUS: f32 = 20.0;
+/// The panel's tallest; a list longer than this scrolls.
+const PANEL_MAX_H: f32 = 740.0;
+/// Clear of the panel's edge: beside the strip's track, above it and below it.
+const STRIP_INSET: f32 = theme::space::SM;
+/// The room a value list's letter strip takes at the panel's right edge.
+const STRIP_BAND: f32 = super::layout::RAIL_TRACK_W + STRIP_INSET;
+/// Row keys are identity slots; a strip letter's element is this plus the letter.
+const STRIP_KEY: u32 = 0x0100_0000;
+const ROWS_GROUP: GroupId = GroupId(0);
+const STRIP_GROUP: GroupId = GroupId(1);
 
 pub(crate) const SHAPE: [&str; 2] = [
-    "LibraryMenu{arg:LibraryMenuArg,kind:u32,desired_unwatched:Option<bool>,identities:[str],dependencies:[u8],rows:[{key:u32,table_index:i32}],table:TableViewMotion}",
+    "LibraryMenu{arg:LibraryMenuArg,kind:u32,desired_unwatched:Option<bool>,identities:[str],dependencies:[u8],pinned:Option<[str]>,strip:{letters:[(letter:u32,row:u32)],scroll:Spring{pos:f32,vel:f32},target:f32},rows:[{key:u32,table_index:i32}],table:TableViewMotion}",
     TableView::MOTION_SHAPE,
 ];
 
@@ -55,6 +67,42 @@ struct MenuDraft {
     stamp: Vec<u8>,
     form: MenuForm,
     selected: Option<String>,
+    /// A value list's index letters, each with the table row of its first value.
+    strip: Vec<(char, usize)>,
+}
+
+/// The letter strip beside a long value list: its letters, the row each jumps to, and the
+/// column's own scroll. Focus on it is the engine's, like any other row's.
+struct ValueStrip {
+    letters: Vec<(char, usize)>,
+    labels: Vec<CString>,
+    scroll: Spring,
+    target: f32,
+}
+
+impl ValueStrip {
+    fn new() -> Self {
+        Self { letters: Vec::new(), labels: Vec::new(), scroll: Spring::at(0.0), target: 0.0 }
+    }
+    fn set(&mut self, letters: Vec<(char, usize)>) {
+        // one letter is nothing to choose between
+        self.letters = if letters.len() > 1 { letters } else { Vec::new() };
+        self.labels = self.letters.iter()
+            .map(|(letter, _)| CString::new(letter.to_string()).unwrap_or_default()).collect();
+        self.scroll.jump(0.0);
+        self.target = 0.0;
+    }
+    fn elem(&self, index: usize) -> u32 {
+        STRIP_KEY + u32::from(self.letters[index].0)
+    }
+    fn index_of(&self, elem: u32) -> Option<usize> {
+        (0..self.letters.len()).find(|&i| self.elem(i) == elem)
+    }
+    /// The letter whose run holds table row `row`; `None` above the first run.
+    fn letter_of_row(&self, row: i32) -> Option<usize> {
+        let row = usize::try_from(row).ok()?;
+        self.letters.partition_point(|(_, start)| *start <= row).checked_sub(1)
+    }
 }
 
 /// What a menu's rows are drafted from, the version [`FormTable::sync`] compares: scalars, the
@@ -244,6 +292,7 @@ fn source_draft(
         stamp: stamp.finish(),
         form,
         selected,
+        strip: Vec::new(),
     }
 }
 
@@ -293,6 +342,7 @@ fn sort_draft(sorts: &[SortEntry], sort_index: usize, sort_desc: bool) -> MenuDr
         stamp: stamp.finish(),
         form: MenuForm::new().section(section),
         selected,
+        strip: Vec::new(),
     }
 }
 
@@ -326,7 +376,7 @@ fn type_draft((section_kind, assorted): (SecKind, bool), current: LibraryType) -
     stamp.tag(section_kind.index() as u8);
     stamp.tag(u8::from(assorted));
     stamp.u32(current.code());
-    MenuDraft { stamp: stamp.finish(), form: MenuForm::new().section(section), selected }
+    MenuDraft { stamp: stamp.finish(), form: MenuForm::new().section(section), selected, strip: Vec::new() }
 }
 
 /// A value filter's row label and submenu title.
@@ -409,6 +459,7 @@ fn filter_form(unwatched: bool, dims: &[DimRow<'_>]) -> MenuDraft {
         stamp: stamp.finish(),
         form: MenuForm::new().section(section),
         selected: None,
+        strip: Vec::new(),
     }
 }
 
@@ -417,33 +468,65 @@ fn filter_form(unwatched: bool, dims: &[DimRow<'_>]) -> MenuDraft {
 struct ValueRows {
     values: Arc<Vec<FilterEntry>>,
     current: Option<String>,
+    /// The values standing above these rows instead, as ascending indices into `values`.
+    above: Vec<usize>,
+}
+impl ValueRows {
+    /// The value row `i` shows.
+    fn index(&self, mut i: usize) -> usize {
+        for &skip in &self.above {
+            if i >= skip { i += 1; }
+        }
+        i
+    }
 }
 impl RowSource for ValueRows {
     fn len(&self) -> usize {
-        self.values.len()
+        self.values.len() - self.above.len()
     }
     fn row(&self, i: usize) -> Row {
-        let entry = &self.values[i];
+        let entry = &self.values[self.index(i)];
         Row::new(&entry.title).checked(self.current.as_deref() == Some(entry.id.as_str())).server_label()
     }
 }
 
 #[cfg(test)]
 fn genre_draft(genres: Arc<Vec<GenreEntry>>, current: Option<&GenreEntry>) -> MenuDraft {
-    dim_draft(FilterDim::Genre, genres, current)
+    let pinned: Vec<String> = current.iter().map(|entry| entry.id.clone()).collect();
+    dim_draft(FilterDim::Genre, genres, &[], current, &pinned)
 }
 
-/// A value filter's submenu: its "All" row, then one checkable row per server value, in server
-/// order. Single choice: activating a row applies it and closes the menu.
-fn dim_draft(dim: FilterDim, values: Arc<Vec<FilterEntry>>, current: Option<&FilterEntry>) -> MenuDraft {
+/// A value filter's submenu: the values chosen when it opened (`pinned`), then its "All" row, then
+/// the other values in their letter order (`runs`: where each letter starts in `values`). Single
+/// choice: activating a row applies it and closes the menu.
+fn dim_draft(
+    dim: FilterDim,
+    values: Arc<Vec<FilterEntry>>,
+    runs: &[(char, usize)],
+    current: Option<&FilterEntry>,
+    pinned: &[String],
+) -> MenuDraft {
     let term = dim.term();
+    let is_current = |entry: &FilterEntry| current.is_some_and(|current| current.id == entry.id);
+    let identity = |entry: &FilterEntry| format!("{term}:{}", entry.id);
+    let action = |entry: &FilterEntry| Action::Edit(QueryEdit::pick(dim, Some(entry.id.clone())));
+    let mut above: Vec<usize> = pinned.iter()
+        .filter_map(|id| values.iter().position(|entry| &entry.id == id))
+        .collect();
+    let mut section = MenuSection::new(dim_label(dim));
+    for &i in &above {
+        let entry = &values[i];
+        let row = Row::new(&entry.title).checked(is_current(entry)).server_label();
+        section = choice(section, identity(entry), action(entry), row);
+    }
     let all = format!("{term}:all");
-    let section = choice(
-        MenuSection::new(dim_label(dim)),
+    section = choice(
+        section,
         all.clone(),
         Action::Edit(QueryEdit::pick(dim, None)),
         Row::new(dim_label_all(dim)).checked(current.is_none()),
     );
+    above.sort_unstable();
     let mut stamp = Stamp::default();
     stamp.tag(10);
     stamp.tag(dim.code());
@@ -451,31 +534,45 @@ fn dim_draft(dim: FilterDim, values: Arc<Vec<FilterEntry>>, current: Option<&Fil
     if let Some(current) = current {
         stamp.str(&current.id);
     }
-    let mut selected = current.is_none().then_some(all);
+    stamp.u32(above.len() as u32);
+    for &i in &above {
+        stamp.u32(i as u32);
+    }
+    let selected = current.map_or(all, identity);
+    let head = above.len() + 1;
     let mut bindings = Vec::with_capacity(values.len());
-    for entry in values.iter() {
-        let active = current.is_some_and(|selected| selected.id == entry.id);
-        let identity = format!("{term}:{}", entry.id);
-        if active {
-            selected = Some(identity.clone());
-        }
+    for (i, entry) in values.iter().enumerate() {
         stamp.tag(11);
         stamp.str(&entry.id);
         stamp.str(&entry.title);
-        stamp.bool(active);
+        stamp.bool(is_current(entry));
+        if above.binary_search(&i).is_ok() { continue; }
         bindings.push(Binding {
-            id: identity,
+            id: identity(entry),
             key: RowKey(0),
             kind: RowKind::Choice,
-            action: Action::Edit(QueryEdit::pick(dim, Some(entry.id.clone()))),
+            action: action(entry),
             disabled: false,
         });
     }
-    let rows = ValueRows { values, current: current.map(|entry| entry.id.clone()) };
+    // Each letter's first row among the values left below, a letter with none left out.
+    let below = |index: usize| index - above.partition_point(|&skip| skip < index);
+    let mut strip = Vec::with_capacity(runs.len());
+    for (n, &(letter, start)) in runs.iter().enumerate() {
+        let end = runs.get(n + 1).map_or(values.len(), |next| next.1);
+        stamp.tag(14);
+        stamp.u32(u32::from(letter));
+        stamp.u32(start as u32);
+        if below(end) > below(start) {
+            strip.push((letter, head + below(start)));
+        }
+    }
+    let rows = ValueRows { values, current: current.map(|entry| entry.id.clone()), above };
     MenuDraft {
         stamp: stamp.finish(),
         form: MenuForm::new().section(section.rows(rows, bindings)),
-        selected,
+        selected: Some(selected),
+        strip,
     }
 }
 
@@ -489,6 +586,10 @@ pub(crate) struct LibraryMenu {
     identities: Vec<String>,
     stamp: Vec<u8>,
     desired_unwatched: Option<bool>,
+    /// The values chosen when the value list on screen opened, which stand at its top until it
+    /// closes; `None` outside a value list.
+    pinned: Option<Vec<String>>,
+    strip: ValueStrip,
     #[cfg(test)] draft_rebuilds: usize,
 }
 
@@ -502,6 +603,8 @@ impl LibraryMenu {
             identities: Vec::new(),
             stamp: Vec::new(),
             desired_unwatched: None,
+            pinned: None,
+            strip: ValueStrip::new(),
             #[cfg(test)] draft_rebuilds: 0,
         }
     }
@@ -509,14 +612,55 @@ impl LibraryMenu {
     /// anchor's left edge and pulled back so the right edge stays inside the keep-out.
     fn frame(&self, measure: &dyn nj_machine::machine::Measure) -> Rect {
         let [x, y, _, h] = self.arg.anchor.map(f32::from_bits);
-        let height = self.form.table.measured_height().clamp(120.0, 740.0);
-        let width = self.form.table.menu_panel_width(measure);
+        let height = self.form.table.measured_height().clamp(120.0, PANEL_MAX_H);
+        let strip = if self.strip_shown() { STRIP_BAND } else { 0.0 };
+        let width = self.form.table.menu_panel_width(measure) + strip;
         Rect::new(
             x.clamp(96.0, (1920.0 - 96.0 - width).max(96.0)),
             (y + h + 16.0).clamp(96.0, 984.0 - height),
             width,
             height,
         )
+    }
+    /// A list the panel scrolls gets its letters.
+    fn strip_shown(&self) -> bool {
+        !self.strip.letters.is_empty() && self.form.table.measured_height() > PANEL_MAX_H
+    }
+    /// The rows' share of the panel.
+    fn table_frame(&self, measure: &dyn nj_machine::machine::Measure) -> Rect {
+        let mut frame = self.frame(measure);
+        if self.strip_shown() { frame.w -= STRIP_BAND; }
+        frame
+    }
+    /// The letters' band, centred in the panel's height.
+    fn strip_band(&self, measure: &dyn nj_machine::machine::Measure) -> Rect {
+        let frame = self.frame(measure);
+        let pad = STRIP_INSET + super::layout::RAIL_CAP_PAD;
+        let mut band = super::strip::band(
+            frame.x + frame.w - STRIP_INSET - super::layout::RAIL_TRACK_W * 0.5,
+            frame.y + pad, frame.y + frame.h - STRIP_INSET, self.strip.letters.len());
+        band.y = frame.y + (frame.h - band.h) * 0.5;
+        band
+    }
+    fn strip_index(&self, elem: u32) -> Option<usize> {
+        self.strip_shown().then(|| self.strip.index_of(elem)).flatten()
+    }
+    /// Jump the list to letter `index`'s first value, and leave the rows remembering it.
+    fn follow<H: LibraryLike>(&mut self, index: usize, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Option<u32> {
+        let row = self.strip.letters.get(index)?.1;
+        let height = self.frame(cx.measure).h;
+        self.form.table.jump_to_row(row as i32, height);
+        let key = self.form.key_at(row)?.0;
+        fx.remember(ROWS_GROUP, key);
+        fx.invalidate(nj_machine::present::Provenance::Input);
+        Some(key)
+    }
+    /// Move focus back from the strip to the list's row under the highlight.
+    fn leave_strip<H: LibraryLike>(&self, fx: &mut Effects<'_, H>) {
+        let Some(key) = self.form.selected_key() else { return };
+        fx.push(Fx::Deliver(fx.from(), Delivery::Screen(ScreenEvent::Enter(
+            crate::ui::screen::Enter::Fresh { focus: crate::ui::screen::FocusTarget::Elem(
+                FocusKey { entry: self.entry, elem: key.0 }) }))));
     }
     /// Re-draft the rows if what they are drafted from changed ([`FormTable::sync`] against
     /// [`MenuInputs`]); `true` when they were. Called on every Tick, so the comparison is all a
@@ -528,11 +672,19 @@ impl LibraryMenu {
             self.desired_unwatched = None;
         }
         let (kind, desired) = (self.kind, self.desired_unwatched);
+        match kind_dim(kind) {
+            Some(dim) if self.pinned.is_none() => {
+                self.pinned = Some(listing.chosen(dim).map(|entry| entry.id.clone()).into_iter().collect());
+            }
+            Some(_) => {}
+            None => self.pinned = None,
+        }
+        let pinned = self.pinned.clone().unwrap_or_default();
         let draft = if kind == LibraryMenuKind::Sources {
             // The source list is short and is drafted from facts that carry no generation
             // (reachability, location tier), so it is drafted every time and its content stamp is
             // the version.
-            let draft = Self::draft(kind, desired, listing, directory);
+            let draft = Self::draft(kind, desired, &pinned, listing, directory);
             self.form.sync(MenuInputs::Sources(draft.stamp.clone()), || draft)
         } else {
             let inputs = MenuInputs::Listing {
@@ -547,7 +699,7 @@ impl LibraryMenu {
                 values: FilterDim::ALL.map(|dim| Identity(listing.values_shared(dim))),
                 sections: directory.sections_gen(),
             };
-            self.form.sync(inputs, || Self::draft(kind, desired, listing, directory))
+            self.form.sync(inputs, || Self::draft(kind, desired, &pinned, listing, directory))
         };
         let Some(draft) = draft else { return false };
         self.apply_draft(draft);
@@ -574,11 +726,13 @@ impl LibraryMenu {
         self.stamp = draft.stamp;
         self.form.table.compact = true;
         self.form.set(form, keep.as_ref());
+        self.strip.set(draft.strip);
     }
 
     fn draft(
         kind: LibraryMenuKind,
         desired_unwatched: Option<bool>,
+        pinned: &[String],
         listing: crate::stores::browse::ListingView<'_>,
         directory: crate::stores::browse::DirectoryView<'_>,
     ) -> MenuDraft {
@@ -611,7 +765,8 @@ impl LibraryMenu {
             }
             LibraryMenuKind::Genre | LibraryMenuKind::Tag => {
                 let dim = kind_dim(kind).expect("a value-filter menu");
-                return dim_draft(dim, listing.values_shared(dim).unwrap_or_default(), listing.chosen(dim));
+                return dim_draft(dim, listing.values_shared(dim).unwrap_or_default(),
+                    listing.value_runs(dim), listing.chosen(dim), pinned);
             }
             LibraryMenuKind::Sources => {
                 if let Some(current) = directory.current() {
@@ -644,9 +799,14 @@ impl LibraryMenu {
             stamp: stamp.finish(),
             form: MenuForm::new().section(section),
             selected: None,
+            strip: Vec::new(),
         }
     }
     fn activate<H: LibraryLike>(&mut self, elem: u32, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
+        if let Some(index) = self.strip_index(elem) {
+            if self.follow(index, cx, fx).is_some() { self.leave_strip(fx); }
+            return;
+        }
         let Some(action) = self
             .form
             .index_of_key(RowKey(elem))
@@ -735,18 +895,45 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                         }),
                     )));
                 }
-                self.form.table.sel = cx
-                    .focus
-                    .current
-                    .and_then(|focus| self.form.index_of_key(RowKey(focus.elem)))
-                    .map_or(-1, |i| i as i32);
+                // On the strip the highlight's row stays where the letter put it, unmarked.
+                let on_strip = cx.focus.current.and_then(|focus| self.strip_index(focus.elem));
+                self.form.table.list_focused = on_strip.is_none();
+                if on_strip.is_none() {
+                    self.form.table.sel = cx
+                        .focus
+                        .current
+                        .and_then(|focus| self.form.index_of_key(RowKey(focus.elem)))
+                        .map_or(-1, |i| i as i32);
+                }
                 self.form.table.update(tick.dt(), self.frame(cx.measure).h);
+                if self.strip_shown() {
+                    if let Some(drive) = on_strip.or_else(|| self.strip.letter_of_row(self.form.table.sel)) {
+                        let band = self.strip_band(cx.measure);
+                        self.strip.target = crate::screens::library::strip::scroll_target(
+                            band, self.strip.letters.len(), self.strip.scroll.pos, drive);
+                    }
+                    self.strip.scroll.step(self.strip.target, crate::ui::consts::K_SCROLL, tick.dt());
+                }
             }
-            ScreenEvent::FocusMoved { to, .. } => {
-                self.form.table.sel = self
-                    .form
-                    .index_of_key(RowKey(to.elem))
-                    .map_or(-1, |i| i as i32);
+            ScreenEvent::FocusMoved { from, to, by } => {
+                match self.strip_index(to.elem) {
+                    // As on the grid's rail: entering the strip leaves the list where it is; a
+                    // move along it (or the pointer on a letter) jumps.
+                    Some(index) => {
+                        self.form.table.list_focused = false;
+                        if *by == crate::ui::screen::By::Pointer
+                            || from.is_some_and(|key| self.strip_index(key.elem).is_some()) {
+                            self.follow(index, cx, fx);
+                        }
+                    }
+                    None => {
+                        self.form.table.list_focused = true;
+                        self.form.table.sel = self
+                            .form
+                            .index_of_key(RowKey(to.elem))
+                            .map_or(-1, |i| i as i32);
+                    }
+                }
             }
             ScreenEvent::Activate(elem) => self.activate(*elem, cx, fx),
             ScreenEvent::PressCommit(_) => {
@@ -761,7 +948,9 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                     ..
                 } = input.kind
                 {
-                    if kind_dim(self.kind).is_some() {
+                    if cx.focus.current.is_some_and(|key| self.strip_index(key.elem).is_some()) {
+                        self.leave_strip(fx);
+                    } else if kind_dim(self.kind).is_some() {
                         self.kind = LibraryMenuKind::Filter;
                         self.stamp.clear();
                         self.redraft(cx);
@@ -778,19 +967,34 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
 }
 impl<H: LibraryLike> Focusable<H> for LibraryMenu {
     fn groups(&self, cx: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
+        let strip = self.strip_shown();
         out.push(GroupSpec {
-            id: GroupId(0),
+            id: ROWS_GROUP,
             kind: GroupKind::Column,
             seat: Seat::Remembered,
             reachable: AxisMask::BOTH,
-            edge: [EdgeRule::Stop; 4],
-            extent: self.frame(cx.measure),
+            edge: [EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Stop,
+                if strip { EdgeRule::Geometric } else { EdgeRule::Stop }],
+            extent: self.table_frame(cx.measure),
             len: self.form.focusable_len(),
             elem: ElemKind::Bare,
         });
+        if strip {
+            out.push(GroupSpec {
+                id: STRIP_GROUP,
+                kind: GroupKind::Column,
+                seat: Seat::Projected,
+                reachable: AxisMask::HORIZONTAL,
+                edge: [EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Geometric, EdgeRule::Stop],
+                extent: self.strip_band(cx.measure),
+                len: self.strip.letters.len(),
+                elem: ElemKind::Bare,
+            });
+        }
     }
     fn group_of(&self, elem: &u32, _: &Cx<'_, H>) -> Option<GroupId> {
-        self.form.index_of_key(RowKey(*elem)).map(|_| GroupId(0))
+        if self.strip_index(*elem).is_some() { return Some(STRIP_GROUP); }
+        self.form.index_of_key(RowKey(*elem)).map(|_| ROWS_GROUP)
     }
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, _: &Cx<'_, H>) -> Step<u32> {
         let delta = match dir {
@@ -798,22 +1002,31 @@ impl<H: LibraryLike> Focusable<H> for LibraryMenu {
             Dir::Down => 1,
             _ => return Step::Edge,
         };
-        self.form
-            .step_key(RowKey(key.elem), delta)
-            .map_or(Step::Edge, |next| {
-                Step::Move(FocusKey {
-                    entry: self.entry,
-                    elem: next.0,
-                })
-            })
+        let next = match self.strip_index(key.elem) {
+            Some(index) => index.checked_add_signed(delta as isize)
+                .filter(|&i| i < self.strip.letters.len()).map(|i| self.strip.elem(i)),
+            None => self.form.step_key(RowKey(key.elem), delta).map(|next| next.0),
+        };
+        next.map_or(Step::Edge, |elem| Step::Move(FocusKey { entry: self.entry, elem }))
     }
-    fn place(&self, elem: &u32, cx: &Cx<'_, H>, _: At) -> Option<Placed> {
+    fn place(&self, elem: &u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
+        if let Some(index) = self.strip_index(*elem) {
+            let band = self.strip_band(cx.measure);
+            let scroll = match at {
+                At::Drawn => self.strip.scroll.pos,
+                At::SpringTarget => crate::screens::library::strip::scroll_target(
+                    band, self.strip.letters.len(), self.strip.scroll.pos, index),
+            };
+            let rect = crate::screens::library::strip::slot(band, scroll, index);
+            return Some(Placed { rect, rest_rect: rect, clip: band, index: Some(index as u32) });
+        }
         let index = self.form.index_of_key(RowKey(*elem))?;
-        let rect = self.form.table.row_frame(self.frame(cx.measure), index as i32)?;
+        let frame = self.table_frame(cx.measure);
+        let rect = self.form.table.row_frame(frame, index as i32)?;
         Some(Placed {
             rect,
             rest_rect: rect,
-            clip: self.frame(cx.measure),
+            clip: frame,
             index: Some(index as u32),
         })
     }
@@ -827,7 +1040,13 @@ impl<H: LibraryLike> Focusable<H> for LibraryMenu {
             }
         }
     }
-    fn seat(&self, _: GroupId, _: Placed, _: &Cx<'_, H>) -> FocusKey<u32> {
+    fn seat(&self, group: GroupId, from: Placed, _: &Cx<'_, H>) -> FocusKey<u32> {
+        if group == STRIP_GROUP && !self.strip.letters.is_empty() {
+            // the letter of the row the press came from
+            let row = from.index.map_or(self.form.table.sel, |row| row as i32);
+            let index = self.strip.letter_of_row(row).unwrap_or(0);
+            return FocusKey { entry: self.entry, elem: self.strip.elem(index) };
+        }
         FocusKey {
             entry: self.entry,
             elem: self.form.selected_key().map_or(0, |key| key.0),
@@ -858,16 +1077,32 @@ impl<H: LibraryLike> Screen<H> for LibraryMenu {
         // phases: the frosted ground plus its rows, so a slow frame while the Sort/Filter menu is
         // up can be read as the PANEL or as the host under it rather than as one `main.ui` total.
         let field = f.underlay;
-        let frame = self.frame(measure);
+        let panel = self.frame(measure);
+        let frame = self.table_frame(measure);
+        let letters = self.strip_shown().then(|| self.strip_band(measure));
+        let focused = f.focus.current.filter(|key| key.entry == self.entry)
+            .and_then(|key| self.strip_index(key.elem));
         crate::ui::profile::phase("lb.menu", || {
-            crate::ui::widgets::panel_ground(p, frame, PANEL_RADIUS, field);
+            crate::ui::widgets::panel_ground(p, panel, PANEL_RADIUS, field);
             self.form.table.draw(p, frame, measure);
+            if let Some(band) = letters {
+                crate::screens::library::strip::draw(f, p, band, self.strip.scroll.pos, &self.strip.labels,
+                    focused, self.strip.letter_of_row(self.form.table.sel));
+            }
         });
         if !f.records_stops() {
             return;
         }
         // the rows on screen, at the rect `place` answers for each (`row_frame` in `frame`)
         let entry = self.entry;
+        if let Some(band) = letters {
+            for index in 0..self.strip.letters.len() {
+                if crate::screens::library::strip::letter_alpha(band, self.strip.letters.len(), self.strip.scroll.pos, index) <= 0.5 { continue; }
+                let rect = crate::screens::library::strip::slot(band, self.strip.scroll.pos, index);
+                f.stop(p, Stop { key: FocusKey { entry, elem: self.strip.elem(index) }, rect,
+                    rest_rect: rect, clip: band, hover: Hover::Focus, activate: Activate::Immediate });
+            }
+        }
         self.form.table.visible_row_frames(frame, |index, rect| {
             let Some(key) = self.form.key_at(index) else { return };
             f.stop(
@@ -900,6 +1135,13 @@ impl LogicalState for LibraryMenu {
         // The identity registry alone cannot distinguish a reorder or changed action payload.
         c.seq(self.stamp.len());
         for byte in &self.stamp { c.u8(*byte); }
+        c.option(self.pinned.as_ref(), |c, pinned| {
+            c.seq(pinned.len());
+            for id in pinned { c.str(id); }
+        });
+        c.seq(self.strip.letters.len());
+        for &(letter, row) in &self.strip.letters { c.u32(u32::from(letter)).u32(row as u32); }
+        c.f32(self.strip.scroll.pos).f32(self.strip.scroll.vel).f32(self.strip.target);
         // Each focusable row as (key, table index), in layout order.
         c.seq(self.form.focusable_len());
         for index in 0..self.form.table.n_rows() as usize {
@@ -1102,15 +1344,16 @@ mod tests {
             },
         ];
         let draft = lay(genre_draft(genres.clone().into(), Some(&genres[1])));
-        assert_eq!(draft.sections[0].rows[0].label, "All Genres");
-        assert!(!draft.sections[0].rows[0].checked);
-        assert_eq!(draft.sections[0].rows[2].label, "Comedy");
-        assert!(draft.sections[0].rows[2].checked);
-        assert_eq!(draft.selected, 2);
+        assert_eq!(draft.sections[0].rows[0].label, "Comedy");
+        assert!(draft.sections[0].rows[0].checked);
+        assert_eq!(draft.sections[0].rows[1].label, "All Genres");
+        assert!(!draft.sections[0].rows[1].checked);
+        assert_eq!(draft.sections[0].rows[2].label, "Drama");
+        assert_eq!(draft.selected, 0);
 
         let changed = lay(genre_draft(genres.clone().into(), Some(&genres[0])));
         assert_ne!(draft.stamp, changed.stamp);
-        assert!(changed.sections[0].rows[1].checked);
+        assert!(changed.sections[0].rows[0].checked && changed.sections[0].rows[0].label == "Drama");
         assert!(!changed.sections[0].rows[2].checked);
     }
 
@@ -1452,23 +1695,150 @@ mod tests {
             FilterEntry { id: "4K".into(), title: "4K".into() },
             FilterEntry { id: "Marvel".into(), title: "Marvel".into() },
         ];
-        let draft = lay(dim_draft(FilterDim::Tag, tags.clone().into(), Some(&tags[1])));
+        let draft = lay(dim_draft(FilterDim::Tag, tags.clone().into(), &[], Some(&tags[1]), &["Marvel".into()]));
         assert_eq!(draft.sections[0].header, "Tag");
-        assert_eq!(draft.sections[0].rows[0].label, "All Tags");
-        assert!(!draft.sections[0].rows[0].checked);
-        assert!(draft.sections[0].rows[2].checked && draft.sections[0].rows[2].label == "Marvel");
-        assert_eq!(draft.selected, 2);
+        // the chosen tag stands first and is not repeated below
+        assert!(draft.sections[0].rows[0].checked && draft.sections[0].rows[0].label == "Marvel");
+        assert!(!draft.sections[0].rows[1].checked && draft.sections[0].rows[1].label == "All Tags");
+        assert_eq!(draft.sections[0].rows.len(), 3);
+        assert_eq!(draft.selected, 0);
         let ids: Vec<_> = draft.rows.iter().map(|(id, _, _)| id.as_str()).collect();
-        assert_eq!(ids, ["tag:all", "tag:4K", "tag:Marvel"]);
-        assert!(matches!(&draft.rows[0].1, Action::Edit(QueryEdit::Tag(None))));
-        assert!(matches!(&draft.rows[1].1, Action::Edit(QueryEdit::Tag(Some(id))) if id == "4K"));
+        assert_eq!(ids, ["tag:Marvel", "tag:all", "tag:4K"]);
+        assert!(matches!(&draft.rows[1].1, Action::Edit(QueryEdit::Tag(None))));
+        assert!(matches!(&draft.rows[2].1, Action::Edit(QueryEdit::Tag(Some(id))) if id == "4K"));
 
-        let all = lay(dim_draft(FilterDim::Tag, tags.clone().into(), None));
-        assert!(all.sections[0].rows[0].checked);
+        let all = lay(dim_draft(FilterDim::Tag, tags.clone().into(), &[], None, &[]));
+        assert!(all.sections[0].rows[0].checked && all.sections[0].rows[0].label == "All Tags");
         assert_eq!(all.selected, 0);
         assert_ne!(all.stamp, draft.stamp);
-        let genres = lay(dim_draft(FilterDim::Genre, tags.clone().into(), None));
+        let genres = lay(dim_draft(FilterDim::Genre, tags.clone().into(), &[], None, &[]));
         assert_ne!(genres.stamp, all.stamp, "the same values under another dimension are another menu");
+    }
+
+    /// A list of `n` tags, `per` to a letter, already in letter order, as the store publishes it.
+    fn lettered(n: usize, per: usize) -> (Vec<FilterEntry>, Vec<(char, usize)>) {
+        let letter = |i: usize| char::from(b'A' + (i / per).min(25) as u8);
+        let values = (0..n).map(|i| {
+            let title = format!("{}{i:05}", letter(i));
+            FilterEntry { id: title.clone(), title }
+        }).collect();
+        let runs = (0..n.div_ceil(per)).map(|run| (letter(run * per), run * per)).collect();
+        (values, runs)
+    }
+
+    fn tag_menu() -> LibraryMenu {
+        LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Tag, [0; 4]))
+    }
+
+    fn step(menu: &mut LibraryMenu, event: ScreenEvent<HostFixture>, focus: Option<u32>) -> Vec<Fx<HostFixture>> {
+        let mut output = Vec::new();
+        let mut present = nj_machine::present::Present::new();
+        let entry = menu.entry;
+        with_cx(|cx| {
+            let cx = Cx { focus: FocusRead { current: focus.map(|elem| FocusKey { entry, elem }), ..Default::default() }, ..*cx };
+            menu.step(&event, &cx, &mut Effects::new(&mut output,
+                MachineId::Instance(nj_machine::machine::InstanceId(8)), &mut present));
+        });
+        output.into_iter().map(|effect| effect.fx).collect()
+    }
+
+    fn move_to(menu: &mut LibraryMenu, from: u32, to: u32) -> Vec<Fx<HostFixture>> {
+        let entry = menu.entry;
+        step(menu, ScreenEvent::FocusMoved { from: Some(FocusKey { entry, elem: from }),
+            to: FocusKey { entry, elem: to }, by: crate::ui::screen::By::Dir }, Some(from))
+    }
+
+    /// The strip beside a long list: RIGHT enters at the focused row's letter without moving the
+    /// list, a move along it jumps to the letter's first value, and the rows remember that row.
+    #[test]
+    fn a_long_tag_list_has_a_letter_strip_that_jumps_to_each_letter() {
+        let _guard = nj_base::testlock::serial();
+        let (values, runs) = lettered(5500, 250);
+        let mut menu = tag_menu();
+        menu.apply_draft(dim_draft(FilterDim::Tag, values.into(), &runs, None, &[]));
+        assert!(menu.strip_shown());
+        assert_eq!(menu.strip.letters.len(), 22);
+        assert_eq!(menu.strip.letters[0], ('A', 1), "All Tags stands above the first letter");
+        assert_eq!(menu.strip.letters[2], ('C', 501));
+        let row = |menu: &LibraryMenu, i: usize| menu.form.key_at(i).unwrap().0;
+        let from = row(&menu, 600);
+        with_cx(|cx| {
+            let mut groups = Vec::new();
+            <LibraryMenu as Focusable<HostFixture>>::groups(&menu, cx, &mut groups);
+            assert_eq!(groups.len(), 2);
+            let strip = groups[1].extent;
+            let rows = groups[0].extent;
+            assert!(strip.x >= rows.x + rows.w, "the letters stand right of the rows");
+            let placed = <LibraryMenu as Focusable<HostFixture>>::place(&menu, &from, cx, At::Drawn).unwrap();
+            let seated = <LibraryMenu as Focusable<HostFixture>>::seat(&menu, STRIP_GROUP, placed, cx);
+            assert_eq!(seated.elem, menu.strip.elem(2), "enters on the row's own letter");
+        });
+        menu.form.table.sel = 600;
+        let c = menu.strip.elem(2);
+        assert!(move_to(&mut menu, from, c).is_empty(), "entering the strip moves nothing");
+        assert_eq!(menu.form.table.sel, 600);
+        let d = menu.strip.elem(3);
+        let effects = move_to(&mut menu, c, d);
+        assert_eq!(menu.form.table.sel, 751, "D's first value");
+        let first = row(&menu, 751);
+        assert!(effects.iter().any(|fx| matches!(fx, Fx::Remember { group, elem } if *group == ROWS_GROUP && *elem == first)),
+            "LEFT returns to that row");
+        with_cx(|cx| {
+            let frame = menu.table_frame(cx.measure);
+            let placed = <LibraryMenu as Focusable<HostFixture>>::place(&menu, &first, cx, At::Drawn).unwrap();
+            assert!(placed.rect.y >= frame.y && placed.rect.y + placed.rect.h <= frame.y + frame.h, "{placed:?}");
+            assert!(matches!(<LibraryMenu as Focusable<HostFixture>>::neighbour(&menu,
+                FocusKey { entry: menu.entry, elem: d }, Dir::Down, cx), Step::Move(key) if key.elem == menu.strip.elem(4)));
+        });
+        // OK on the letter, and BACK from the strip, put focus on the list again.
+        for event in [ScreenEvent::Activate(d), ScreenEvent::Input(nj_machine::machine::InputEvent {
+            at: Tick::default(), source: nj_machine::machine::Source::Script,
+            kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 } })] {
+            let effects = step(&mut menu, event, Some(d));
+            assert!(effects.iter().any(|fx| matches!(fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(
+                crate::ui::screen::Enter::Fresh { focus: crate::ui::screen::FocusTarget::Elem(key) }))) if key.elem == first)));
+            assert!(!effects.iter().any(|fx| matches!(fx, Fx::Nav(_))), "the menu stays open");
+        }
+    }
+
+    #[test]
+    fn a_short_list_and_a_one_letter_list_have_no_strip() {
+        let _guard = nj_base::testlock::serial();
+        for (n, per) in [(8, 2), (300, 300)] {
+            let (values, runs) = lettered(n, per);
+            let mut menu = tag_menu();
+            menu.apply_draft(dim_draft(FilterDim::Tag, values.into(), &runs, None, &[]));
+            assert!(!menu.strip_shown(), "{n} values, {per} to a letter");
+        }
+    }
+
+    /// The chosen value leads the list and leaves its own letter's run; a letter it emptied goes.
+    #[test]
+    fn the_chosen_value_stands_above_the_letters() {
+        let (values, runs) = lettered(61, 30);
+        for (chosen, expected) in [(0usize, vec![('A', 2), ('B', 31), ('C', 61)]), (60, vec![('A', 2), ('B', 32)])] {
+            let current = values[chosen].clone();
+            let draft = dim_draft(FilterDim::Tag, values.clone().into(), &runs, Some(&current), &[current.id.clone()]);
+            assert_eq!(draft.strip, expected, "chosen {chosen}");
+            let laid = lay(draft);
+            let labels: Vec<_> = laid.sections[0].rows.iter().map(|row| row.label.clone()).collect();
+            assert_eq!(labels[0], current.title);
+            assert_eq!(labels[1], "All Tags");
+            assert_eq!(labels.len(), 62);
+            assert_eq!(labels.iter().filter(|label| **label == current.title).count(), 1);
+            assert_eq!(laid.selected, 0);
+        }
+    }
+
+    /// Nothing moves while the list is open: a different applied value keeps the rows' order.
+    #[test]
+    fn a_change_of_value_while_the_list_is_open_keeps_the_order() {
+        let (values, runs) = lettered(40, 10);
+        let pinned = [values[5].id.clone()];
+        let open = lay(dim_draft(FilterDim::Tag, values.clone().into(), &runs, Some(&values[5]), &pinned));
+        let changed = lay(dim_draft(FilterDim::Tag, values.clone().into(), &runs, Some(&values[9]), &pinned));
+        let ids = |laid: &Laid| laid.rows.iter().map(|row| row.0.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&open), ids(&changed));
     }
 
     /// **The Filter menu offers a Tag row only where tags can apply**, after the Genre row, with
@@ -1520,8 +1890,8 @@ mod tests {
             let drafts = [
                 ("filter tag all", lay(filter(None, None))),
                 ("filter tag one", lay(filter(Some(&drama), Some(&tags[0])))),
-                ("tag all", lay(dim_draft(FilterDim::Tag, tags.clone().into(), None))),
-                ("tag one", lay(dim_draft(FilterDim::Tag, tags.clone().into(), Some(&tags[0])))),
+                ("tag all", lay(dim_draft(FilterDim::Tag, tags.clone().into(), &[], None, &[]))),
+                ("tag one", lay(dim_draft(FilterDim::Tag, tags.clone().into(), &[], Some(&tags[0]), &["4K".into()]))),
             ];
             for (name, draft) in drafts {
                 let mut table = TableView::new();

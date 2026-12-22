@@ -95,10 +95,10 @@ fn owned_library_overscan_probe_covers_every_legacy_edge() {
     let measure = FixtureMeasure;
     let rail = layout::rail_geom(27);
     let rail_rect = Rect::new(
-        rail.1 - RAIL_TRACK_W * 0.5,
-        rail.0 - RAIL_CAP_PAD,
+        rail.x,
+        rail.y - RAIL_CAP_PAD,
         RAIL_TRACK_W,
-        rail.2 + 2.0 * RAIL_CAP_PAD,
+        rail.h + 2.0 * RAIL_CAP_PAD,
     );
     let bare = Layout::new(false, &[], 40, true);
     let head = Layout::new(true, &[crate::ui::consts::ROW_PITCH], 40, true);

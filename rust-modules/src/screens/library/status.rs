@@ -18,7 +18,7 @@ impl LibraryScreen {
         let glyph = self.clock_cause().map_or(crate::ui::icons::Icon::ServerBadgeMinus, |(_, glyph)| glyph);
         let mut overlay = StatusOverlay::new(self.status_frame(), caption, kind)
             .page(glyph).phase(cx.tick.ms)
-            .focused(cx.focus.current == Some(self.key(RETRY)));
+            .focused(self.status_elem().is_some_and(|elem| cx.focus.current == Some(self.key(elem))));
         // The tab strip (`draw_library_controls`) stays live above a failed section's read-out —
         // a section failing is not the app failing — so the glyph is told where that chrome's
         // bottom edge is, and would shrink to clear it if the strip ever reached the natural box
@@ -28,8 +28,10 @@ impl LibraryScreen {
             overlay = overlay.glyph_ceiling(CONTENT_TOP + StatusOverlay::CTRL_H);
         }
         if let Some(reason) = reason { overlay = overlay.reason(reason); }
-        if self.readout == Readout::Failed {
-            overlay = overlay.action(super::super::plaintext_question::primary(self.plaintext.verdict()));
+        match self.status_elem() {
+            Some(RETRY) => overlay = overlay.action(super::super::plaintext_question::primary(self.plaintext.verdict())),
+            Some(_) => overlay = overlay.action(nj_platform::i18n::msg::browse_library_clear_filters_c()),
+            None => {}
         }
         overlay
     }
@@ -65,8 +67,18 @@ impl LibraryScreen {
         offer_moved || clock_moved
     }
 
+    /// The read-out's one control: *Try again* on a failed source, *Clear filters* on a listing the
+    /// filters emptied.
+    pub(super) fn status_elem(&self) -> Option<u32> {
+        match self.readout {
+            Readout::Failed => Some(RETRY),
+            Readout::Empty if self.filtered && self.wanted_kind.is_none() => Some(CLEAR_EMPTY),
+            _ => None,
+        }
+    }
+
     pub(super) fn status_rect<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> Option<Rect> {
-        if self.readout != Readout::Failed { return None; }
+        self.status_elem()?;
         let (caption, reason) = self.status_text(cx);
         self.status_overlay(cx, &caption, reason.as_deref()).action_frame_measured(cx.measure)
     }

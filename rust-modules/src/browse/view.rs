@@ -31,6 +31,8 @@ struct ListingData {
     sorts: Arc<Vec<SortEntry>>,
     /// each value filter's menu values
     values: Dims<Arc<Vec<FilterEntry>>>,
+    /// each value list's [`super::LetterRuns`]
+    runs: Dims<Arc<super::LetterRuns>>,
     jump: Option<(char, usize)>,
     sort_idx: usize,
     sort_desc: bool,
@@ -151,6 +153,7 @@ impl ListingSnapshot {
                     default_desc: false,
                 }]),
                 values: Dims::default(),
+                runs: Dims::default(),
                 jump: None,
                 sort_idx: 0,
                 sort_desc: false,
@@ -223,7 +226,7 @@ impl<'a> ListingView<'a> {
     pub(crate) fn genres(self) -> &'a [GenreEntry] {
         self.values(FilterDim::Genre)
     }
-    /// A value filter's menu values, in server order.
+    /// A value filter's menu values, ordered by index letter.
     pub(crate) fn values(self, dim: FilterDim) -> &'a [FilterEntry] {
         self.0.data.as_ref().map_or(&[], |s| s.values[dim].as_slice())
     }
@@ -235,6 +238,10 @@ impl<'a> ListingView<'a> {
     /// [`Self::values`]' shared list itself; see [`Self::sorts_shared`].
     pub(crate) fn values_shared(self, dim: FilterDim) -> Option<Arc<Vec<FilterEntry>>> {
         self.0.data.as_ref().map(|s| s.values[dim].clone())
+    }
+    /// Where each index letter starts in [`Self::values`].
+    pub(crate) fn value_runs(self, dim: FilterDim) -> &'a [(char, usize)] {
+        self.0.data.as_ref().map_or(&[], |s| s.runs[dim].as_slice())
     }
     /// Where the last pressed letter starts, once the server has said.
     pub(crate) fn jump(self) -> Option<(char, usize)> {
@@ -333,6 +340,7 @@ impl super::BrowseState {
                     items: state.items.clone(),
                     sorts: state.sorts.clone(),
                     values: Dims(FilterDim::ALL.map(|dim| state.dims[dim].values.clone())),
+                    runs: Dims(FilterDim::ALL.map(|dim| state.dims[dim].runs.clone())),
                     jump: self.jump.filter(|jump| jump.gen == self.query_gen())
                         .and_then(|jump| Some((jump.letter, jump.at?))),
                     sort_idx: state.sort_idx,

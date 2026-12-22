@@ -3,6 +3,7 @@
 use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::card_row::RowStyle;
 use crate::ui::theme;
+use crate::ui::Rect;
 
 pub(super) const COLS: usize = 6;
 const EPISODE_COLS: usize = 4;
@@ -268,18 +269,9 @@ impl Layout {
 }
 
 /// The original fixed rail band: it never follows the scrolling first grid row.
-pub(super) fn rail_geom(n: usize) -> (f32, f32, f32, f32) {
+pub(super) fn rail_geom(n: usize) -> Rect {
     const TOP: f32 = 232.0 + 8.0;
-    let visible = ((SCR_H - MARGIN_Y - TOP - RAIL_CAP_PAD) / RAIL_PITCH).floor().max(1.0);
-    let height = visible.min(n as f32) * RAIL_PITCH;
-    (TOP, SCR_W - MARGIN_X - RAIL_TRACK_W * 0.5, height, (n as f32 * RAIL_PITCH - height).max(0.0))
-}
-
-pub(super) fn rail_scroll_target(scroll: f32, drive: usize, n: usize) -> f32 {
-    let (_, _, height, max) = rail_geom(n);
-    let drive = drive.min(n.saturating_sub(1)) as f32;
-    crate::ui::card_row::reveal(scroll, (drive + 2.0) * RAIL_PITCH - height,
-        (drive - 1.0) * RAIL_PITCH, max)
+    super::strip::band(SCR_W - MARGIN_X - RAIL_TRACK_W * 0.5, TOP, SCR_H - MARGIN_Y, n)
 }
 
 /// Preserve the selected favourite while reserving a visible overflow control.

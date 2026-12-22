@@ -287,6 +287,7 @@ pad back to the roster.
 Reached from any library pill in the top strip. A poster grid, four-way navigable, with:
 
 - **Sort** and **Filter** pills above the grid (left), each reading its current choice;
+- a **Clear filters** control beside Filter while a filter is on (genre, tag or Unwatched);
 - an **A–Z rail** (`#`, A–Z) down the right edge while the grid is sorted by title and longer than
   one screen: the grid follows the letter focus rests on, and OK also takes focus into the grid;
 - watched check marks on the cards.
@@ -307,6 +308,16 @@ Sort and Filter open as **popovers over the live grid**, never as full-screen sh
 The options are the ones the **server** reports for that section, not a hardcoded list; the current
 choice carries a check and a direction chevron, and OK on the current choice reverses the direction.
 BACK closes the popover and returns focus to the pill.
+
+**Clear filters** takes every filter off in one press and keeps the sort order and the library type;
+focus moves to the Filter pill. A listing the filters emptied offers the same action under its
+read-out.
+
+The **Genre** and **Tag** lists open with the chosen value at the top, focused, then *All*, then the
+other values ordered by index letter. A list long enough to scroll has the **A–Z strip** at its right
+edge: RIGHT enters it, moving along it jumps the list to that letter's first value, and LEFT, OK or
+BACK returns to the list. Chinese names file under their pinyin initial in every interface language;
+a name no letter fits, and Chinese on a television without ICU's pinyin collation, files under `#`.
 
 ### 5.5 Search
 

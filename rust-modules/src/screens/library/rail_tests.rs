@@ -1,7 +1,18 @@
 //! Original fixed-pitch and reveal assertions, exercised against the production rail geometry.
-use super::layout::{rail_geom, rail_scroll_target, RAIL_PITCH};
+use super::layout::{self, RAIL_PITCH};
+use super::strip;
 use crate::ui::consts::SCR_H;
 const GRID_TOP: f32 = 232.0;
+
+/// The grid rail's band as (top, centre x, height, scrollable remainder).
+fn rail_geom(n: usize) -> (f32, f32, f32, f32) {
+    let band = layout::rail_geom(n);
+    (band.y, band.cx(), band.h, strip::max_scroll(band, n))
+}
+
+fn rail_scroll_target(scroll: f32, drive: usize, n: usize) -> f32 {
+    strip::scroll_target(layout::rail_geom(n), n, scroll, drive)
+}
 
     #[test]
     fn a_long_alphabet_scrolls_rather_than_squeezing_its_letters() {

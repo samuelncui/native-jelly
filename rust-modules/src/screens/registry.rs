@@ -2364,7 +2364,9 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // page records the letter it is waiting for, how long focus has rested on it and whether OK was
 // pressed.
 // Previous pin: 0x88dc14bf3f77da2f.
-const SCREEN_SHAPES_PIN: u64 = 0x9a3d0589e9c0b324;
+// The pending grid action can be "clear filters", and the menu records the values pinned at the top
+// of a value list and the letter strip beside it. Previous pin: 0x9a3d0589e9c0b324.
+const SCREEN_SHAPES_PIN: u64 = 0xea72b91e243b4d45;
 
 #[cfg(test)]
 mod arg_tests {

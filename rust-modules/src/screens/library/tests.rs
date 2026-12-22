@@ -1752,3 +1752,135 @@ fn a_hover_moves_no_grid_and_a_click_brings_it_to_its_card() {
     point(&mut page, &mut engine, row4, By::Dir);
     assert_eq!(page.scroll_target, page.target_layout.row_reveal(4), "a key seats its row at rest");
 }
+
+/// A library page over a store whose listing is sorted by Year, filtered by Unwatched and a genre.
+fn filtered_library() -> (Fixture, crate::stores::Stores, crate::catalog::session::TempSession) {
+    library_filtered_by("Drama")
+}
+
+/// [`filtered_library`] with the genre under the name `genre`.
+fn library_filtered_by(genre: &str) -> (Fixture, crate::stores::Stores, crate::catalog::session::TempSession) {
+    let session = crate::catalog::session::TempSession::new("library-clear-filters");
+    session.watching("u-library-clear-filters");
+    let mut fixture = Fixture::new();
+    let stores = crate::stores::Stores::default();
+    stores.browse.borrow_mut().seed_two_source_table_for_test();
+    stores.capture_browse(&mut fixture.directory);
+    stores.browse_run(BrowseCmd::SetCur(0));
+    {
+        let mut browse = stores.browse.borrow_mut();
+        browse.seed_items_for_test(36);
+        let sort = |key: &str| crate::stores::browse::SortEntry {
+            desc_key: String::new(), key: key.into(), title: key.into(), default_desc: false,
+        };
+        browse.seed_query_choices_for_test(vec![sort("titleSort"), sort("year")],
+            vec![crate::stores::browse::GenreEntry { id: "g1".into(), title: genre.into() }]);
+    }
+    let publication = stores.capture_browse(&mut fixture.directory);
+    let id = publication.listing.view().id().unwrap();
+    let target = SectionAddress { epoch: id.epoch, sid: id.sid, section: id.section };
+    for query in [
+        crate::stores::browse::QueryEdit::Sort { key: "year".into(), desc: true },
+        crate::stores::browse::QueryEdit::Unwatched(true),
+        crate::stores::browse::QueryEdit::Genre(Some("g1".into())),
+    ] {
+        stores.browse_run(BrowseCmd::Addressed { target,
+            work: LibraryWork::Commit { select: false, choice: false, query: Some(query) } });
+    }
+    // The filtered first page has answered.
+    fixture.listing = stores.capture_browse(&mut fixture.directory).listing
+        .with_total(36).with_fetch(SecFetch::Ready, 36);
+    (fixture, stores, session)
+}
+
+/// Activate `elem`, then commit what it queued; answer the element focus was sent to.
+fn clear_through(page: &mut LibraryScreen, fixture: &mut Fixture, stores: &crate::stores::Stores, elem: u32) -> Option<u32> {
+    let mut output = Vec::new();
+    let mut present = nj_machine::present::Present::new();
+    {
+        let mut fx = Effects::new(&mut output, MachineId::Instance(InstanceId(19)), &mut present);
+        page.activate(elem, false, &fixture.cx(Some(page.key(elem))), &mut fx);
+        page.flush(&mut fx);
+    }
+    let mut focus = None;
+    for effect in output {
+        match effect.fx {
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(cmd))) => { stores.browse_run(cmd); }
+            Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(key) }))) =>
+                focus = Some(key.elem),
+            _ => {}
+        }
+    }
+    fixture.listing = stores.capture_browse(&mut fixture.directory).listing;
+    focus
+}
+
+#[test]
+fn clear_filters_stands_beside_filter_keeps_the_sort_and_hands_focus_to_filter() {
+    let _guard = nj_base::testlock::serial();
+    let (mut fixture, stores, _session) = filtered_library();
+    let mut page = fixture.screen();
+    assert_eq!(page.toolbar_elems(), [TYPE, SORT, FILTER, CLEAR]);
+    let cx = fixture.cx(None);
+    let filter = page.place(&FILTER, &cx, At::SpringTarget).unwrap().rect;
+    let clear = page.place(&CLEAR, &cx, At::SpringTarget).unwrap().rect;
+    assert_eq!((clear.x, clear.y), (filter.x + filter.w + 16.0, filter.y));
+    assert!(matches!(<LibraryScreen as Focusable<HostFixture>>::neighbour(&page, page.key(FILTER), Dir::Right, &cx),
+        Step::Move(key) if key.elem == CLEAR));
+
+    let focus = clear_through(&mut page, &mut fixture, &stores, CLEAR);
+    assert_eq!(focus, Some(FILTER), "focus goes to the Filter pill");
+    let listing = fixture.listing.view();
+    assert!(!listing.unwatched());
+    assert!(crate::browse::FilterDim::ALL.iter().all(|&dim| listing.chosen(dim).is_none()));
+    assert_eq!((listing.sorts()[listing.sort_index()].key.as_str(), listing.sort_desc()), ("year", true));
+    assert_eq!(listing.library_type(), crate::browse::LibraryType::Primary);
+    page.sync(&fixture.cx(None));
+    assert_eq!(page.toolbar_elems(), [TYPE, SORT, FILTER], "with no filter there is nothing to clear");
+    let cx = fixture.cx(None);
+    assert!(page.place(&CLEAR, &cx, At::SpringTarget).is_none());
+    assert_eq!(<LibraryScreen as Focusable<HostFixture>>::reconcile(&page, page.key(CLEAR), &cx).elem, FILTER);
+}
+
+#[test]
+fn a_listing_the_filters_emptied_offers_to_clear_them() {
+    let _guard = nj_base::testlock::serial();
+    let (mut fixture, stores, _session) = filtered_library();
+    fixture.listing = fixture.listing.clone().with_total(0).with_fetch(SecFetch::Ready, 0);
+    let mut page = fixture.screen();
+    assert_eq!(page.readout, Readout::Empty);
+    let cx = fixture.cx(None);
+    let button = page.place(&CLEAR_EMPTY, &cx, At::SpringTarget).expect("the read-out has the action").rect;
+    assert!(button.y > page.place(&FILTER, &cx, At::SpringTarget).unwrap().rect.y);
+    let mut engine = FocusEngine::new();
+    engine.enter(OWNER, &page, FocusTarget::ContainerGroup(STATUS_GROUP), None, &cx);
+    assert_eq!(engine.current(OWNER), Some(page.key(CLEAR_EMPTY)));
+
+    assert_eq!(clear_through(&mut page, &mut fixture, &stores, CLEAR_EMPTY), Some(FILTER));
+    assert!(!fixture.listing.view().unwatched());
+    page.sync(&fixture.cx(None));
+    assert!(page.place(&CLEAR_EMPTY, &fixture.cx(None), At::SpringTarget).is_none());
+}
+
+#[test]
+fn an_unfiltered_empty_listing_offers_nothing_to_clear() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.listing = fixture.listing.clone().with_fetch(SecFetch::Ready, 0);
+    let page = fixture.screen();
+    assert_eq!(page.readout, Readout::Empty);
+    let cx = fixture.cx(None);
+    assert!(page.place(&CLEAR_EMPTY, &cx, At::SpringTarget).is_none());
+    assert!(page.place(&CLEAR, &cx, At::SpringTarget).is_none());
+}
+
+#[test]
+fn a_long_filter_value_gives_way_so_the_clear_control_stays_on_the_screen() {
+    let _guard = nj_base::testlock::serial();
+    let (fixture, _stores, _session) = library_filtered_by(&"Documentary ".repeat(30));
+    let page = fixture.screen();
+    let cx = fixture.cx(None);
+    let clear = page.place(&CLEAR, &cx, At::SpringTarget).unwrap().rect;
+    assert!(clear.x + clear.w <= layout::GRID_RIGHT + 0.5, "{clear:?}");
+    assert!(page.toolbar_chip(FILTER, &cx).value.to_str().unwrap().ends_with('\u{2026}'));
+}

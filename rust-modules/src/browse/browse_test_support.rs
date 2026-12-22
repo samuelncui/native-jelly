@@ -236,6 +236,7 @@ pub(super) fn queue_directories_from(
             id: "stale".into(),
             title: "Stale Genre".into(),
         }],
+        runs: Vec::new(),
     });
     browse.adapter.values_fetching[FilterDim::Genre].store(true, Ordering::SeqCst);
     browse.state.land_directory_owned(

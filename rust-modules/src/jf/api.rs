@@ -973,12 +973,7 @@ fn value_row(kind: &str, key: String, title: &str) -> LibrarySection {
 
 /// The genre menu's rows, keyed by each genre's interned item id (`GenreIds=`).
 fn genre_values(f: &QueryFilters) -> Vec<LibrarySection> {
-    let mut genres: Vec<LibrarySection> =
-        f.genres.iter().map(|g| value_row("genre", ids::intern(&g.id).to_string(), &g.name)).collect();
-    // The library's whole genre list, shown by name: in the UI language's order. The
-    // server's is its SortName, a Latin transliteration compared by code point.
-    nj_platform::i18n::sort_by_name(&mut genres, |g| &g.title);
-    genres
+    f.genres.iter().map(|g| value_row("genre", ids::intern(&g.id).to_string(), &g.name)).collect()
 }
 
 /// The tag menu's rows, keyed by name: the listing filters by `Tags=<name>`.

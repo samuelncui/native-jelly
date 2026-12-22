@@ -5,6 +5,7 @@ mod layout;
 mod lookahead;
 mod parts;
 mod rail;
+mod strip;
 #[cfg(test)]
 mod rail_tests;
 mod transactions;
@@ -77,6 +78,9 @@ const PLAINTEXT_GROUP: GroupId = GroupId(0x4c49_4213);
 const PLAINTEXT_CANCEL: u32 = 5;
 const PLAINTEXT_CONNECT: u32 = 6;
 const TYPE: u32 = 7;
+/// "Clear filters" beside the Filter pill, and on the read-out of a listing the filters emptied.
+const CLEAR: u32 = 8;
+const CLEAR_EMPTY: u32 = 9;
 const STRIP: GroupId = crate::ui::containers::tabs::STRIP;
 
 pub(crate) const SHAPE: [&str; 8] = [
@@ -186,6 +190,9 @@ pub(crate) struct LibraryScreen {
     /// `sync` like the layout's episode geometry, so not logical state of its own. The toolbar
     /// reads it: collections take no filters, so FILTER leaves the row while they are listed.
     listed: crate::browse::LibraryType,
+    /// A filter is on, applied or queued ([`Self::queued_filters`]): the clear controls exist. A
+    /// projection of the listing and `pending`, like `listed`.
+    filtered: bool,
     keys: KeyRegistry,
     pair: MasterDetail<RailPart, GridPart, Regions>,
     /// The heading row's group: per section and epoch, registered beside the pair's.
@@ -242,7 +249,7 @@ impl LibraryScreen {
     pub(crate) fn new(entry: EntryId, instance: InstanceId, kind: SecKind) -> Self {
         let layout = Layout::new(false, &[], 0, false);
         Self {
-            entry, instance, kind, wanted_kind: Some(kind), listed: Default::default(), keys: KeyRegistry::default(),
+            entry, instance, kind, wanted_kind: Some(kind), listed: Default::default(), filtered: false, keys: KeyRegistry::default(),
             pair: MasterDetail::new(
                 RailPart::new(entry, RAIL_GROUP), GridPart::new(entry, GRID_GROUP),
                 MasterDetailLayout { master: Rect::FULL, detail: Rect::FULL },
@@ -323,6 +330,7 @@ impl LibraryScreen {
     fn sync<H: LibraryLike>(&mut self, cx: &Cx<'_, H>) {
         let listing = H::listing(cx);
         self.listed = listing.library_type();
+        self.filtered = self.filters_on(cx);
         self.layout = self.layout.with_episodes(self.listed == crate::browse::LibraryType::Episodes);
         let directory = H::directory(cx);
         let identity = listing.id().map(|id| LibrarySectionIdentity { sid: id.sid, key: id.section });
@@ -583,7 +591,7 @@ impl LibraryScreen {
         } else if let Some(index) = self.shelves.iter().position(|row|
             row.elems.contains(&key.elem) || row.heading_elem() == Some(key.elem)) {
             Some(self.target_layout.shelf_reveal(index))
-        } else if matches!(key.elem, TYPE | SORT | FILTER) {
+        } else if matches!(key.elem, TYPE | SORT | FILTER | CLEAR | CLEAR_EMPTY) {
             Some(self.scroll_target.max(self.target_layout.grid_block_top()).clamp(0.0, self.target_layout.max_scroll()))
         } else if self.libraries.iter().any(|(elem, _)| *elem == key.elem) || key.elem == RETRY {
             Some(0.0)
@@ -710,7 +718,7 @@ impl LibraryScreen {
             }
         }
         let region = match elem {
-            Some(TYPE | SORT | FILTER) => "toolbar", Some(RETRY) => "status",
+            Some(TYPE | SORT | FILTER | CLEAR) => "toolbar", Some(RETRY | CLEAR_EMPTY) => "status",
             Some(elem) if region_of_elem(elem) == Some(KeyRegion::Rail) => "rail",
             Some(elem) if elem >= crate::ui::dispatch::STRIP_BASE => "strip",
             Some(_) => "library", None => "none",
@@ -731,6 +739,16 @@ impl LibraryScreen {
         // A singleton never reaches this screen at all any more (`self.libraries` is cleared in
         // `sync`), so `MORE` is the only remaining way into the Sources menu — an ordinary library
         // pill below always requests a section transition, never a menu.
+        if elem == CLEAR || elem == CLEAR_EMPTY {
+            if let Some(target) = self.requested_address(cx) {
+                self.step(&ScreenEvent::App(AppMsg::LibraryEdit {
+                    target, edit: crate::stores::browse::QueryEdit::ClearFilters,
+                }), cx, fx);
+                // The control goes with the filters: focus moves to the pill it stood beside.
+                self.reseat(FocusTarget::Elem(self.key(FILTER)), fx);
+            }
+            return Handled::Yes;
+        }
         if [TYPE, SORT, FILTER, MORE].contains(&elem) {
             if let (Some(target), Some(placed)) = (self.requested_address(cx), <Self as Focusable<H>>::place(self, &elem, cx, At::SpringTarget)) {
                 let r = placed.rest_rect;
@@ -833,6 +851,7 @@ impl LibraryScreen {
             GridAction::Genre { id } => crate::stores::browse::QueryEdit::Genre(id),
             GridAction::Tag { id } => crate::stores::browse::QueryEdit::Tag(id),
             GridAction::LibraryType(kind) => crate::stores::browse::QueryEdit::LibraryType(kind),
+            GridAction::ClearFilters => crate::stores::browse::QueryEdit::ClearFilters,
         }));
         if let Some(target) = selected {
             let query = query.filter(|(address, _)| *address == target).map(|(_, edit)| edit);
@@ -976,15 +995,25 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     QueryEdit::Genre(id) => GridAction::Genre { id: id.clone() },
                     QueryEdit::Tag(id) => GridAction::Tag { id: id.clone() },
                     QueryEdit::LibraryType(kind) => GridAction::LibraryType(*kind),
+                    QueryEdit::ClearFilters => GridAction::ClearFilters,
                 };
-                if matches!(&action, GridAction::Unwatched { desired } if *desired == H::listing(cx).unwatched())
-                    && self.pending.section().is_none() && self.address(cx) == Some(target)
+                // A queued change the applied listing already matches is dropped with its fade.
+                let applied = H::listing(cx);
+                let undone = match &action {
+                    GridAction::Unwatched { desired } => *desired == applied.unwatched(),
+                    GridAction::ClearFilters => !applied.unwatched()
+                        && crate::browse::FilterDim::ALL.iter().all(|&dim| applied.chosen(dim).is_none()),
+                    _ => false,
+                };
+                if undone && self.pending.section().is_none() && self.address(cx) == Some(target)
                     && self.grid_fade.cancel() {
                     self.pending.cancel_grid();
+                    self.filtered = self.filters_on(cx);
                     return Handled::Yes;
                 }
                 self.pending.request_grid(GridTarget { epoch: target.epoch, sid: target.sid, section: target.section, query: self.query.unwrap_or(0) }, action);
                 self.grid_fade.reload();
+                self.filtered = self.filters_on(cx);
             }
             ScreenEvent::App(AppMsg::LibrarySelect(target)) => {
                 let directory = H::directory(cx);
@@ -1268,7 +1297,7 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
             if self.at_grid_left(cx) { toolbar.seat = Seat::Projected; }
             out.push(toolbar);
         }
-        if self.readout == Readout::Failed {
+        if self.status_elem().is_some() {
             if let Some(rect) = self.status_rect(cx) {
                 out.push(GroupSpec { edge: [EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Stop],
                     ..row_group(STATUS_GROUP, 1, rect, ElemKind::Control) });
@@ -1286,7 +1315,7 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
         if let Some(row) = self.shelves.iter().find(|row| row.elems.contains(elem)) { return Some(row.group); }
         if let Some((group, _)) = self.shelves.iter().find_map(|row| row.heading.filter(|(_, e)| e == elem)) { return Some(group); }
         if self.layout.grid_head && self.toolbar_elems().contains(elem) { return Some(self.toolbar); }
-        if self.readout == Readout::Failed && *elem == RETRY { return Some(STATUS_GROUP); }
+        if self.status_elem() == Some(*elem) { return Some(STATUS_GROUP); }
         self.pair.group_of(elem, cx)
     }
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, H>) -> Step<u32> {
@@ -1314,7 +1343,7 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
         } else if let Some(index) = self.shelves.iter().position(|row| row.heading_elem() == Some(*elem)) {
             self.heading_rect(index, cx, at)?
         } else if self.toolbar_elems().contains(elem) && self.layout.grid_head { self.toolbar_chip_rect(*elem, cx, at) }
-        else if *elem == RETRY && self.readout == Readout::Failed { self.status_rect(cx)? }
+        else if self.status_elem() == Some(*elem) { self.status_rect(cx)? }
         else { return None };
         Some(Placed { rect, rest_rect: rest_rect.unwrap_or(rect), clip: Rect::new(0.0, crate::ui::widgets::TOP_BAR_BOTTOM, SCR_W, SCR_H - crate::ui::widgets::TOP_BAR_BOTTOM), index: None })
     }
@@ -1326,6 +1355,10 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
             if self.pair.place(&next.elem, cx, At::SpringTarget).is_some() { return next; }
         }
         if self.place(&want.elem, cx, At::SpringTarget).is_some() { return want; }
+        // A clear control that left with the filters hands its focus to the Filter pill.
+        if matches!(want.elem, CLEAR | CLEAR_EMPTY) && self.place(&FILTER, cx, At::SpringTarget).is_some() {
+            return self.key(FILTER);
+        }
         if let Some((group, index)) = self.keys.last_place(want.elem) {
             let elems = self.row_elems(Some(group));
             if let Some(elem) = elems.get(index.min(elems.len().saturating_sub(1))) { return self.key(*elem); }
@@ -1366,7 +1399,7 @@ impl LibraryScreen {
         match group {
             Some(LIBRARY_GROUP) => self.libraries.iter().map(|(elem, _)| *elem).collect(),
             Some(group) if group == self.toolbar => self.toolbar_elems().to_vec(),
-            Some(STATUS_GROUP) => vec![RETRY],
+            Some(STATUS_GROUP) => self.status_elem().into_iter().collect(),
             Some(group) => self.shelves.iter().find_map(|row| {
                 if row.group == group { return Some(row.elems.clone()); }
                 row.heading.filter(|(heading, _)| *heading == group).map(|(_, elem)| vec![elem])

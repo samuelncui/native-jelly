@@ -100,7 +100,10 @@ mod tests {
         let client = crate::catalog::client_for(server.sid).unwrap();
         let section = crate::jf::ids::intern("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         let genres = client.section_directory(section, "genre", Some(1)).expect("an answer");
-        let names: Vec<&str> = genres.directory.iter().map(|g| g.title.as_str()).collect();
+        let mut list: Vec<FilterEntry> = genres.directory.iter()
+            .map(|g| FilterEntry { id: g.key.clone(), title: g.title.clone() }).collect();
+        order_values(FilterDim::Genre, &mut list);
+        let names: Vec<&str> = list.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(names, ["Боевик", "Драма", "Комедия", "Ужасы", "Фантастика"]);
     }
 
@@ -283,10 +286,11 @@ mod tests {
         let mail = Mutex::new(Some(DirectoryResult {
             epoch: browse.state.table_epoch(), sec: 0, client, token_gen: client.token_gen(),
             library_type: captured_type, list: vec![FilterEntry { id: "7".into(), title: "Drama".into() }],
+            runs: Vec::new(),
         }));
         let fetching = AtomicBool::new(true);
         assert!(!browse.state.land_directory_owned(&fetching, &mail, |state, list| {
-            state.land_values(FilterDim::Genre, list);
+            state.land_values(FilterDim::Genre, list, Vec::new());
         }));
         assert!(!fetching.load(Ordering::SeqCst));
         assert!(browse.state.states[0].dims[FilterDim::Genre].values.is_empty());
@@ -379,6 +383,47 @@ mod tests {
         assert_eq!(TAB_KINDS, SecKind::ALL, "every type can have a pill");
     }
 
+    /// "Clear filters" is one requery with no filter term left: the listed type and the sort are untouched, and with nothing on it asks for nothing.
+    #[test]
+    fn clearing_filters_sends_an_unfiltered_query_and_keeps_the_sort() {
+        let _guard = nj_base::testlock::serial();
+        let mut state = BrowseState::default();
+        seed_two_source_table_for_owner_test(&mut state);
+        state.set_cur(0);
+        let entry = |id: &str| FilterEntry { id: id.into(), title: id.into() };
+        state.states[0].land_values(FilterDim::Tag, vec![entry("4K")], Vec::new());
+        state.states[0].land_values(FilterDim::Genre, vec![entry("7")], Vec::new());
+        state.states[0].sort_idx = 1;
+        state.states[0].sort_desc = true;
+        assert!(state.set_unwatched(true));
+        assert!(state.set_pick_by_id(FilterDim::Genre, Some("7")));
+        assert!(state.set_pick_by_id(FilterDim::Tag, Some("4K")));
+        let kind = state.sections[0].kind;
+        let generation = state.query_gen();
+
+        assert!(state.clear_filters());
+        assert_ne!(state.query_gen(), generation, "one requery");
+        let terms: Vec<String> = state.states[0].query_filters(kind).into_iter().map(|(term, _)| term).collect();
+        assert!(terms.is_empty(), "{terms:?}");
+        assert_eq!((state.states[0].sort_idx, state.states[0].sort_desc), (1, true));
+        assert_eq!(state.states[0].library_type, LibraryType::Primary);
+
+        let generation = state.query_gen();
+        assert!(state.clear_filters());
+        assert_eq!(state.query_gen(), generation, "nothing on, nothing asked");
+    }
+
+    /// A value list is ordered by index letter on the fetch's worker, without the unsendable tags.
+    #[test]
+    fn a_value_list_is_ordered_by_letter_with_each_letters_start() {
+        let entry = |id: &str| FilterEntry { id: id.into(), title: id.into() };
+        let mut list = vec![entry("Marvel"), entry("a|b"), entry("4K"), entry("anime"), entry("Action")];
+        let runs = order_values(FilterDim::Tag, &mut list);
+        let titles: Vec<_> = list.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["4K", "Action", "anime", "Marvel"]);
+        assert_eq!(runs, [('#', 0), ('A', 1), ('M', 3)]);
+    }
+
     /// **A tag filters like a genre, beside it.** The menu keeps only tags the listing can send
     /// (Jellyfin splits `Tags=` on `|`), a chosen tag goes out by name with the genre id, "All Tags" clears it alone, and a type change drops it.
     #[test]
@@ -388,8 +433,8 @@ mod tests {
         seed_two_source_table_for_owner_test(&mut state);
         state.set_cur(0);
         let entry = |id: &str| FilterEntry { id: id.into(), title: id.into() };
-        state.states[0].land_values(FilterDim::Tag, vec![entry("4K"), entry("a|b"), entry("Marvel")]);
-        state.states[0].land_values(FilterDim::Genre, vec![FilterEntry { id: "7".into(), title: "Drama".into() }]);
+        state.states[0].land_values(FilterDim::Tag, vec![entry("4K"), entry("a|b"), entry("Marvel")], Vec::new());
+        state.states[0].land_values(FilterDim::Genre, vec![FilterEntry { id: "7".into(), title: "Drama".into() }], Vec::new());
         let tags: Vec<_> = state.listing_snapshot().view().values(FilterDim::Tag).iter().map(|t| t.id.clone()).collect();
         assert_eq!(tags, ["4K", "Marvel"], "a tag with a `|` cannot be sent, so it is not offered");
         assert!(state.states[0].dims[FilterDim::Tag].done);

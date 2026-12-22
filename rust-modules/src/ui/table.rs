@@ -1575,6 +1575,20 @@ impl TableView {
 
     /// `frame_h` is the SAME rect height passed to [`Self::draw`]/[`Self::hit_row`] — this
     /// function subtracts [`PAD_V`] itself, so a caller must not subtract it a second time.
+    /// Put row `i` under the highlight and show it at once, one row of context above it: what a
+    /// letter strip beside the list does. [`Self::update`] then leaves the scroll where this put it.
+    pub(crate) fn jump_to_row(&mut self, i: i32, frame_h: f32) {
+        if i < 0 || i >= self.n_rows() {
+            return;
+        }
+        self.sel = i;
+        let visible_h = (frame_h - PAD_V).max(0.0);
+        let (top, rh) = (self.row_top(i), self.row_height(i));
+        self.scroll.jump((top - rh).clamp(0.0, (self.content_h() - visible_h).max(0.0)));
+        self.hl_top.jump(top + PILL_INSET);
+        self.hl_bot.jump(top + rh - PILL_INSET);
+    }
+
     pub fn update(&mut self, dt: f32, frame_h: f32) {
         if self.n_rows() == 0 {
             return;
