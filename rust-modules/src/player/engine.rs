@@ -4173,6 +4173,20 @@ mod stream_load_tests {
         assert!(encoded.contains(r#""video":"H265""#), "{encoded}");
     }
 
+    /// A stream without an audio track is declared without audio, with the picture's own envelope,
+    /// frame rate and Dolby Vision node.
+    #[test]
+    fn a_stream_without_audio_is_declared_without_audio() {
+        let _serial = nj_base::testlock::serial();
+        let silent = LoadFacts { fps: 59.94, ..facts("hevc", "", false, p8()) };
+        let p = payload("hevc", "eac3", &silent);
+        assert!(p.contains(r#""needAudio":false"#), "{p}");
+        assert!(!p.contains(r#""audio":"#), "{p}");
+        assert!(p.contains(r#""video":"H265""#), "{p}");
+        assert!(p.contains("DolbyHdrInfo"), "{p}");
+        assert!(p.contains(r#""videoFpsValue":"#), "{p}");
+    }
+
     #[test]
     fn the_negotiation_does_not_change_the_payload() {
         let _serial = nj_base::testlock::serial();

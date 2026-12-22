@@ -45,6 +45,20 @@ fn generate_eac3(dir: &Path) -> PathBuf {
     out
 }
 
+/// Write a 2 s Matroska: 320x240 H.264 and no audio track.
+fn generate_silent(dir: &Path) -> PathBuf {
+    let out = dir.join("silent.mkv");
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=2"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "25"])
+        .arg(&out)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg could not write the fixture");
+    out
+}
+
 /// Puts the process-wide player state back however the test leaves.
 struct Cleanup;
 
@@ -74,6 +88,7 @@ fn declared_load(ps: &mut crate::route::PlaybackSession, url: &str) -> (String, 
         if !payload.is_empty() {
             break payload;
         }
+        assert!(!SHARED.demux_failed.load(Ordering::Relaxed), "the Load was refused");
         assert!(started.elapsed() < LOAD_DEADLINE, "no Load was issued within {LOAD_DEADLINE:?}");
         crate::player::pump(ps, &mut pa, started.elapsed().as_millis() as u32);
         std::thread::sleep(Duration::from_millis(5));
@@ -120,6 +135,38 @@ fn a_conversion_declares_the_audio_its_stream_carries_not_the_url_prediction() {
         "the Load must declare the E-AC-3 the stream carries; it declared: {payload}"
     );
     assert_eq!(code, 2, "dg_load_a must read E-AC-3 (2)");
+}
+
+/// **A file without an audio track starts.** Its Load declares no audio; it is not refused for
+/// naming no codec.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg — run by `make check-ffmpeg`"]
+fn a_file_without_an_audio_track_is_loaded_without_audio() {
+    if !tool_present("ffmpeg") {
+        assert!(std::env::var_os("CI").is_none(), "ffmpeg is missing under CI");
+        eprintln!("SKIP: the ffmpeg command line tool is not installed");
+        return;
+    }
+    let _serial = nj_base::testlock::serial();
+    bind_host_ffmpeg();
+    super::ABI_OK.store(true, Ordering::Relaxed);
+    FEED_AUDIO.store(true, Ordering::Relaxed);
+    let _cleanup = Cleanup;
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    crate::route::reset_player_control_for_test(&ps);
+    SHARED.reset_session();
+    SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+    SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
+
+    let scratch = Scratch::new("load-facts-silent");
+    let server = FileServer::start(&generate_silent(&scratch.0));
+    crate::route::install_transcode_for_test(&mut ps, false, false);
+    crate::route::set_stream_codecs(&mut ps, "h264", "ac3");
+    let url = format!("http://127.0.0.1:{}/Videos/1/stream.mkv", server.port);
+    let (payload, code) = declared_load(&mut ps, &url);
+    assert!(payload.contains(r#""needAudio":false"#), "{payload}");
+    assert!(!payload.contains(r#""audio":"#), "no audio codec is declared: {payload}");
+    assert_eq!(code, 0, "dg_load_a must read no audio (0)");
 }
 
 /// **A demuxer that refuses before its facts fails the start.** FFmpeg missing from the app
