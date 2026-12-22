@@ -26,15 +26,18 @@ impl LibraryScreen {
         }
     }
 
-    /// The chosen genre's and tag's names and the Unwatched switch, each as queued, else as applied.
-    fn queued_filters<'a, H: LibraryLike>(&self, cx: &Cx<'a, H>) -> ([Option<&'a str>; 2], bool) {
+    /// The chosen genres and tags, summed up ([`values_label`]), and the Unwatched switch, each as
+    /// queued, else as applied.
+    fn queued_filters<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> ([Option<String>; 2], bool) {
         let listing = H::listing(cx);
         let queued = self.pending.grid().filter(|(target, _)| target.matches(listing)).map(|(_, action)| action);
-        if matches!(queued, Some(GridAction::ClearFilters)) { return ([None; 2], false); }
+        if matches!(queued, Some(GridAction::ClearFilters)) { return ([None, None], false); }
         let dims = crate::browse::FilterDim::ALL.map(|dim| match queued.and_then(GridAction::pick) {
-            Some((queued, id)) if queued == dim => id.and_then(|id| listing.values(dim).iter().find(|entry| entry.id == id)),
-            _ => listing.chosen(dim),
-        }.map(|entry| entry.title.as_str()));
+            Some((queued, ids)) if queued == dim => ids.first()
+                .and_then(|id| listing.values(dim).iter().find(|entry| &entry.id == id))
+                .map(|first| values_label(&first.title, ids.len())),
+            _ => listing.chosen(dim).map(|first| values_label(&first.title, listing.picks(dim).len())),
+        });
         let unwatched = match queued {
             Some(GridAction::Unwatched { desired }) => *desired,
             _ => listing.unwatched(),
@@ -98,7 +101,7 @@ impl LibraryScreen {
             return Chip { name: nj_platform::i18n::msg::browse_library_clear_filters_c(), value: CString::default(), note: None };
         } else {
             let ([genre, tag], unwatched) = self.queued_filters(cx);
-            let mut value = filter_value(genre, tag, unwatched);
+            let mut value = filter_value(genre.as_deref(), tag.as_deref(), unwatched);
             if self.filtered {
                 // Long server names give way, so the clear control stays on the screen.
                 let others: f32 = [TYPE, SORT, CLEAR].iter()
@@ -125,6 +128,11 @@ impl LibraryScreen {
     }
 }
 
+/// A value filter's choice in one line: the first value, and how many more there are.
+pub(super) fn values_label(first: &str, count: usize) -> String {
+    if count > 1 { format!("{first} +{}", count - 1) } else { first.to_owned() }
+}
+
 /// The Filter pill's value: the applied genre, tag and Unwatched, in that order, or "All".
 fn filter_value(genre: Option<&str>, tag: Option<&str>, unwatched: bool) -> String {
     let values = match (genre, tag) {
@@ -145,6 +153,7 @@ mod filter_value_tests {
 
     #[test]
     fn the_filter_pill_reads_genre_then_tag_then_unwatched() {
+        assert_eq!((super::values_label("Drama", 1), super::values_label("Drama", 3)), ("Drama".into(), "Drama +2".into()));
         assert_eq!(filter_value(None, None, false), "All");
         assert_eq!(filter_value(None, None, true), "Unwatched");
         assert_eq!(filter_value(Some("Drama"), None, false), "Drama");

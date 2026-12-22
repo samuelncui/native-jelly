@@ -7,6 +7,7 @@
 //! the route planner read, through `catalog::Client`'s delegation. Requests go through
 //! `Client::jf_send` — the one [`crate::http`] door, origin, resolve pin and credential gate —
 //! with the `Authorization: MediaBrowser …` header.
+use super::listing::{carries, Keep, KeepField};
 use super::models::*;
 use super::{convert, ids, seat, url};
 use crate::http::Method;
@@ -61,6 +62,9 @@ pub struct JfPage {
     pub items: Vec<BaseItemDto>,
     pub total: i64,
     pub start: i64,
+    /// Where the next read starts on the server, while items dropped here leave the listing's
+    /// length unknown. `None`: `total` is the length.
+    pub next: Option<i64>,
     /// The sort menu, when the query asked for it.
     pub meta: Option<Meta>,
     /// The `IncludeItemTypes` this page named.
@@ -86,10 +90,21 @@ pub const SEARCH_GROUPS: [(&str, &str, &str); 4] = [
 /// `MediaSources` a detail page needs (those make a 50-row page ~40x larger).
 pub(super) const LIST_FIELDS: &str =
     "PrimaryImageAspectRatio,Overview,Genres,DateCreated,ChildCount,RecursiveItemCount,ProviderIds,Taglines";
+/// …for the Library grid, whose tiles show no genre: one item's genres are about 4 KB.
+const GRID_FIELDS: &str =
+    "PrimaryImageAspectRatio,Overview,DateCreated,ChildCount,RecursiveItemCount,ProviderIds,Taglines";
 /// …and for rows that may be PLAYED straight from the list (episodes, Up Next, Continue
 /// Watching): those need their media sources so the route can pick a part without a detail read.
 const PLAYABLE_FIELDS: &str =
     "PrimaryImageAspectRatio,Overview,Genres,DateCreated,ChildCount,RecursiveItemCount,ProviderIds,Taglines,MediaSources,Chapters";
+
+/// Counts asked at once: the server may be a small box, and the app has other requests out.
+const COUNT_REQUESTS: usize = 4;
+/// Batches of one listing read asked at once, after the first. Two are clearly faster than one
+/// after the other; a third gains little.
+const READ_AHEAD: usize = 2;
+/// The largest batch of a listing read.
+const MAX_BATCH: i64 = 960;
 
 /// Percent-encoded query assembly — the JF twin of `plex::QueryBuilder`, over the same encoder.
 #[derive(Clone)]
@@ -436,8 +451,16 @@ impl<'a> Jf<'a> {
         views.items.into_iter().find(|v| ids::normalize(&v.id) == section_guid)
     }
 
-    /// One page of a library grid: `/Items` under the library, typed, sorted, filtered.
-    pub fn section_page(&self, q: &SectionQuery) -> Option<JfPage> {
+    /// One page of a library grid: `/Items` under the library, typed, sorted, filtered, and then
+    /// thinned to the items that carry every value in `keep`.
+    ///
+    /// One loop serves every listing: read a batch, drop what `keep` refuses, and go on only while
+    /// dropped items leave the page short. With an empty `keep` nothing is dropped, so that is one
+    /// request. Otherwise the batches, doubling from `q.size` to [`MAX_BATCH`], carry only what
+    /// `keep` is matched against, and the page's own items are then read in full by id.
+    ///
+    /// `None` when a request fails, or once `alive` says nobody wants the answer any more.
+    pub fn section_page(&self, q: &SectionQuery, keep: &[Keep], alive: &dyn Fn() -> bool) -> Option<JfPage> {
         let section_guid = ids::guid_of(q.section_key)?;
         let jf_type = self.section_type(&section_guid, q.filters);
         let (sort, order) = sort_by(if q.sort.is_empty() {
@@ -445,42 +468,120 @@ impl<'a> Jf<'a> {
         } else {
             q.sort
         });
+        let shown = |q: Q| q
+            // `SortName`: the letter strip lights the focused title's initial.
+            .s("Fields", &format!("{},SortName", if jf_type == "Episode" { PLAYABLE_FIELDS } else { GRID_FIELDS }))
+            .s("ImageTypeLimit", "1")
+            .s("EnableImageTypes", "Primary,Backdrop,Logo,Thumb");
+        let matched: Vec<&str> = [(KeepField::Genre, "Genres"), (KeepField::Tag, "Tags")].into_iter()
+            .filter(|(field, _)| keep.iter().any(|k| k.field == *field)).map(|(_, name)| name).collect();
         let mut b = Q::new("/Items")
             .s("IncludeItemTypes", jf_type)
             .b("Recursive", true)
             .s("SortBy", &sort)
-            .s("SortOrder", order)
-            // `SortName`: the letter strip lights the focused title's initial.
-            .s("Fields", &format!("{},SortName", if jf_type == "Episode" { PLAYABLE_FIELDS } else { LIST_FIELDS }))
-            .s("ImageTypeLimit", "1")
-            .s("EnableImageTypes", "Primary,Backdrop,Logo,Thumb")
-            .b("EnableTotalRecordCount", true)
-            .i("StartIndex", q.start)
-            .i("Limit", q.size);
+            .s("SortOrder", order);
         b = in_listing(b, &section_guid, jf_type, q.filters);
-        // Dev builds log a listing's first page and what it answered, so a device test can replay
-        // the very request (`userId` is added by `items`) and compare. Ids only: the tag's name is
-        // logged as its digest, and the request with its `Tags=` term left out.
+        b = if keep.is_empty() { shown(b) } else {
+            b.s("Fields", &matched.join(",")).b("EnableImages", false).b("EnableUserData", false)
+        };
+        let batch = |start: i64, limit: i64| self.items(b.clone()
+            .b("EnableTotalRecordCount", start == q.start).i("StartIndex", start).i("Limit", limit));
         #[cfg(feature = "devtriggers")]
-        let asked = (q.start == 0).then(|| b.clone().build());
-        let r = self.items(b)?;
-        #[cfg(feature = "devtriggers")]
-        if let Some(asked) = asked {
-            let tag = q.filters.iter().find(|(term, _)| term == "tag")
-                .map_or_else(|| "-".to_string(), |(_, name)| nj_base::devtrig::digest(name));
-            let (path, query) = asked.split_once('?').unwrap_or((asked.as_str(), ""));
-            let query: Vec<&str> = query.split('&').filter(|part| !part.starts_with("Tags=")).collect();
-            let first: Vec<&str> = r.items.iter().take(3).map(|item| item.id.as_str()).collect();
-            nj_base::eventlog::log(&format!("libquery: {path}?{} tag={tag} total={} first={}",
-                query.join("&"), r.total_record_count, first.join(",")));
+        let began = std::time::Instant::now();
+        let first = batch(q.start, q.size)?;
+        let total = first.total_record_count;
+        let (mut at, mut limit) = (q.start + q.size, q.size);
+        let (mut read, mut batches) = (first.items.len(), 1);
+        // The items that match, each with its place in the server's listing.
+        let kept = |start: i64, items: Vec<BaseItemDto>| (start..).zip(items).filter(|(_, it)| carries(it, keep));
+        let mut hits: Vec<(i64, BaseItemDto)> = kept(q.start, first.items).collect();
+        while hits.len() < read && (hits.len() as i64) < q.size && at < total {
+            if !alive() {
+                return None;
+            }
+            let mut asks = Vec::with_capacity(READ_AHEAD);
+            while asks.len() < READ_AHEAD && at < total {
+                limit = (limit * 2).min(MAX_BATCH);
+                asks.push((at, limit));
+                at += limit;
+            }
+            let answers = self.together(&asks, |&(start, limit)| batch(start, limit));
+            for (&(start, _), answer) in asks.iter().zip(answers) {
+                let answer = answer?.items;
+                read += answer.len();
+                batches += 1;
+                hits.extend(kept(start, answer));
+            }
         }
-        Some(JfPage {
-            items: r.items,
-            total: r.total_record_count,
-            start: r.start_index,
-            meta: q.include_meta.then(|| sort_menu(jf_type)),
-            item_types: jf_type,
+        // The next page starts at the first match this one has no room for.
+        let next = match hits.get(q.size as usize) {
+            Some(&(place, _)) => Some(place),
+            None => (!keep.is_empty() && at < total).then_some(at),
+        };
+        let mut items: Vec<BaseItemDto> = hits.into_iter().take(q.size as usize).map(|(_, it)| it).collect();
+        if !keep.is_empty() && !items.is_empty() {
+            let order: Vec<String> = items.into_iter().map(|it| it.id).collect();
+            items = self.items(shown(Q::new("/Items").s("Ids", &order.join(","))))?.items;
+            items.sort_by_key(|it| order.iter().position(|id| *id == it.id));
+        }
+        // Dev builds log a listing's first page and what it answered, so a device test can replay
+        // the very request (`userId` is added by `items`) and compare. Ids only: the tags' names
+        // are logged as digests, and the request without its terms that carry a name. A read that
+        // drops items says how much it took.
+        #[cfg(feature = "devtriggers")]
+        {
+            if q.start == 0 {
+                let tags: Vec<String> = q.filters.iter().filter(|(term, _)| term == "tag")
+                    .map(|(_, name)| nj_base::devtrig::digest(name)).collect();
+                let tag = if tags.is_empty() { "-".to_string() } else { tags.join(",") };
+                let asked = b.clone().i("StartIndex", q.start).i("Limit", q.size).build();
+                let (path, query) = asked.split_once('?').unwrap_or((asked.as_str(), ""));
+                let query: Vec<&str> = query.split('&')
+                    .filter(|part| !part.starts_with("Tags=") && !part.starts_with("Genres=")).collect();
+                let first: Vec<&str> = items.iter().take(3).map(|item| item.id.as_str()).collect();
+                nj_base::eventlog::log(&format!("libquery: {path}?{} tag={tag} total={total} first={}",
+                    query.join("&"), first.join(",")));
+            }
+            if !keep.is_empty() {
+                nj_base::eventlog::log(&format!(
+                    "libread: from={} batches={batches} read={read} kept={} of={total} next={} ms={}",
+                    q.start, items.len(), next.unwrap_or(-1), began.elapsed().as_millis()));
+            }
+        }
+        #[cfg(not(feature = "devtriggers"))]
+        let _ = batches;
+        Some(JfPage { items, total, start: q.start, next, meta: q.include_meta.then(|| sort_menu(jf_type)), item_types: jf_type })
+    }
+
+    /// Ask for every one of `asks` at once and return the answers in their order.
+    fn together<A: Sync, T: Send>(&self, asks: &[A], ask: impl Fn(&A) -> T + Sync) -> Vec<T> {
+        let Some((first, others)) = asks.split_first() else { return Vec::new() };
+        std::thread::scope(|s| {
+            let ask = &ask;
+            let others: Vec<_> = others.iter()
+                .map(|other| nj_base::task::beside(s, "items", move || ask(other))).collect();
+            let first = ask(first);
+            std::iter::once(first).chain(others.into_iter().map(nj_base::task::Beside::finish)).collect()
         })
+    }
+
+    /// How many titles of the library each filter term alone lists, a few requests at a time.
+    /// `None` when one fails, or once `alive` says nobody wants the answer any more.
+    pub fn filter_sizes(&self, section_key: i64, terms: &[(String, String)], alive: &dyn Fn() -> bool) -> Option<Vec<i64>> {
+        let section_guid = ids::guid_of(section_key)?;
+        let jf_type = self.section_type(&section_guid, &[]);
+        let mut sizes = Vec::with_capacity(terms.len());
+        for wave in terms.chunks(COUNT_REQUESTS) {
+            if !alive() {
+                return None;
+            }
+            for answer in self.together(wave, |term| self.items(in_listing(Q::new("/Items")
+                .s("IncludeItemTypes", jf_type).b("Recursive", true).i("Limit", 0),
+                &section_guid, jf_type, std::slice::from_ref(term)))) {
+                sizes.push(answer?.total_record_count);
+            }
+        }
+        Some(sizes)
     }
 
     /// How many titles of a listing sort before `letter`: where the letter starts in title order.
@@ -990,21 +1091,26 @@ fn in_listing(b: Q, section_guid: &str, jf_type: &str, filters: &[(String, Strin
 }
 
 /// A listing's filter terms (`SecState::query_filters`), as Jellyfin says them.
+///
+/// Several values under one term are alternatives; `genre` and `genreName` are two terms, so a title
+/// must match both.
 fn with_listing_filters(mut b: Q, filters: &[(String, String)]) -> Q {
+    let (mut genre_ids, mut genre_names, mut tags) = (Vec::new(), Vec::new(), Vec::new());
     for (k, v) in filters {
-        b = match k.as_str() {
-            "unwatched" | "unwatchedLeaves" if v == "1" => b.s("Filters", "IsUnplayed"),
+        match k.as_str() {
+            "unwatched" | "unwatchedLeaves" if v == "1" => b = b.s("Filters", "IsUnplayed"),
             "genre" => match v.parse::<i64>().ok().and_then(ids::guid_of) {
-                Some(g) => b.s("GenreIds", &g),
-                None => b.s("Genres", v),
+                Some(g) => genre_ids.push(g),
+                None => genre_names.push(v.as_str()),
             },
+            "genreName" => genre_names.push(v),
             // A tag has no id: Jellyfin filters by the name itself.
-            "tag" => b.s("Tags", v),
-            "firstCharacter" => b.s("NameStartsWith", v),
-            _ => b,
-        };
+            "tag" => tags.push(v.as_str()),
+            "firstCharacter" => b = b.s("NameStartsWith", v),
+            _ => {}
+        }
     }
-    b
+    b.s("GenreIds", &genre_ids.join(",")).s("Genres", &genre_names.join("|")).s("Tags", &tags.join("|"))
 }
 
 fn provider_key(scheme: &str) -> &'static str {
@@ -1156,6 +1262,10 @@ mod tests {
         assert!(url.contains("Filters=IsUnplayed"), "{url}");
         assert!(url.contains(&format!("GenreIds={}", ids::guid_of(genre).unwrap())), "{url}");
         assert!(url.contains(&format!("Tags={}", crate::catalog::urlenc_str("Sci Fi & 4K"))), "{url}");
+        let several = [("genre".to_string(), genre.to_string()), ("genreName".to_string(), "Drama".to_string()),
+            ("tag".to_string(), "4K".to_string()), ("tag".to_string(), "HDR".to_string())];
+        let url = with_listing_filters(Q::new("/Items"), &several).build();
+        assert!(url.contains(&format!("GenreIds={}&Genres=Drama&Tags=4K%7CHDR", ids::guid_of(genre).unwrap())), "{url}");
         let only_tag = with_listing_filters(Q::new("/Items"), &[("tag".into(), "4K".into())]).build();
         assert_eq!(only_tag, "/Items?Tags=4K");
     }

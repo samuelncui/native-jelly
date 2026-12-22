@@ -170,8 +170,8 @@ fn library_switch_menu_steps_drive_the_input_owning_menu_and_genre_return() {
     frame(&mut d, &mut rig, AppArg::Library, tick(85), vec![]);
     assert_eq!(
         row_count(&d, &mut rig),
-        2,
-        "Back returns to the two Filter rows"
+        3,
+        "Back returns to the Filter rows: Unwatched, Genre and Match"
     );
     Bridge::library_command(&mut d, LibraryCmd::SwitchStep(11));
     for i in 86..166 {

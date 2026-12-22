@@ -192,7 +192,7 @@ mod tests {
             key: "addedAt".into(), title: "Date Added".into(), default_desc: true,
         }]);
         current.sort_desc = true;
-        current.dims[FilterDim::Genre].chosen = Some(Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() }));
+        current.dims[FilterDim::Genre].chosen = vec![Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() })];
         current.dims[FilterDim::Genre].done = true;
         current.cursor = Some(Arc::new(Cursor { at: CursorAt::SlotIndex(0), scroll: 12.0 }));
         current.unwatched = true;
@@ -260,7 +260,7 @@ mod tests {
         assert!(!state.set_library_type(LibraryType::Seasons), "a movie library has no seasons");
         assert_eq!(state.query_gen(), gen);
         state.set_unwatched(true);
-        state.states[0].dims[FilterDim::Genre].chosen = Some(Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() }));
+        state.states[0].dims[FilterDim::Genre].chosen = vec![Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() })];
         assert!(state.set_library_type(LibraryType::Collections));
         assert_ne!(state.query_gen(), gen);
         assert_eq!(state.states[0].query_filters(SecKind::Movie), vec![("type".into(), "18".into())]);
@@ -327,7 +327,7 @@ mod tests {
         let state = SecState { library_type: LibraryType::Episodes, unwatched: true, ..Default::default() };
         let filters = state.query_filters(SecKind::Show);
         let first = SectionQuery { section_key: 2, sort: "", filters: &filters, start: 0, size: 60, include_meta: true };
-        let ListingPage { items, total, sorts, .. } = fetch_listing_page(client, sid, &first, true, None);
+        let ListingPage { items, total, sorts, .. } = fetch_listing_page(client, sid, &first, true, None, &[], &|| true);
         assert_eq!(total, 121);
         assert_eq!(items[0].rk, "11", "the unsorted discovery page must never be published");
         assert_eq!(items[0].still, "/episode/still");
@@ -336,13 +336,13 @@ mod tests {
         assert_eq!(sorts[0].key, "show.titleSort,episode.index");
         let ascending = sorts[0].query(false);
         let next = SectionQuery { start: 60, sort: &ascending, include_meta: false, ..first };
-        let ListingPage { items, total, .. } = fetch_listing_page(client, sid, &next, true, None);
+        let ListingPage { items, total, .. } = fetch_listing_page(client, sid, &next, true, None, &[], &|| true);
         assert_eq!(items[0].rk, "71");
         assert_eq!(total, 121);
         let descending = sorts[0].query(true);
         assert_eq!(descending, "show.titleSort:desc,episode.index");
         let reversed = SectionQuery { start: 0, sort: &descending, ..next };
-        assert_eq!(fetch_listing_page(client, sid, &reversed, true, None).items[0].rk, "91");
+        assert_eq!(fetch_listing_page(client, sid, &reversed, true, None, &[], &|| true).items[0].rk, "91");
         let requests: Vec<String> = (0..4).map(|_| rx.recv().unwrap()).collect();
         for request in &requests {
             assert!(request.contains("type=4"), "{request}");

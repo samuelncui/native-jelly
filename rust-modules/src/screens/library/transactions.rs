@@ -35,19 +35,20 @@ impl GridTarget {
 pub(super) enum GridAction {
     Sort { key: String, desc: bool },
     Unwatched { desired: bool },
-    Genre { id: Option<String> },
-    Tag { id: Option<String> },
+    Genre { ids: Vec<String> },
+    Tag { ids: Vec<String> },
+    MatchAll { desired: bool },
     LibraryType(crate::browse::LibraryType),
     ClearFilters,
 }
 
 impl GridAction {
-    /// A queued value-filter choice: its dimension and id (`None`: "All").
-    pub(super) fn pick(&self) -> Option<(crate::browse::FilterDim, Option<&str>)> {
+    /// A queued value-filter choice: its dimension and ids (none: "All").
+    pub(super) fn pick(&self) -> Option<(crate::browse::FilterDim, &[String])> {
         match self {
-            Self::Genre { id } => Some((crate::browse::FilterDim::Genre, id.as_deref())),
-            Self::Tag { id } => Some((crate::browse::FilterDim::Tag, id.as_deref())),
-            Self::Sort { .. } | Self::Unwatched { .. } | Self::LibraryType(_) | Self::ClearFilters => None,
+            Self::Genre { ids } => Some((crate::browse::FilterDim::Genre, ids)),
+            Self::Tag { ids } => Some((crate::browse::FilterDim::Tag, ids)),
+            Self::Sort { .. } | Self::Unwatched { .. } | Self::MatchAll { .. } | Self::LibraryType(_) | Self::ClearFilters => None,
         }
     }
 }
@@ -91,7 +92,7 @@ impl PendingTransactions {
     }
 }
 
-pub(super) const SHAPE: &str = "PendingTransactions{section:Option<{epoch:u32,index:u32,identity:{sid:u32,key:u64},kind:u32}>,grid:Option<{target:{epoch:u32,sid:u32,section:u64,query:u32},action:Sort{key:str,desc:bool}|Unwatched{desired:bool}|Genre{id:Option<str>}|Tag{id:Option<str>}|LibraryType{code:u32}|ClearFilters}>}";
+pub(super) const SHAPE: &str = "PendingTransactions{section:Option<{epoch:u32,index:u32,identity:{sid:u32,key:u64},kind:u32}>,grid:Option<{target:{epoch:u32,sid:u32,section:u64,query:u32},action:Sort{key:str,desc:bool}|Unwatched{desired:bool}|Genre{ids:[str]}|Tag{ids:[str]}|LibraryType{code:u32}|ClearFilters|MatchAll{desired:bool}}>}";
 
 impl nj_machine::machine::LogicalState for PendingTransactions {
     fn write(&self, c: &mut nj_machine::machine::Canon) {
@@ -108,10 +109,11 @@ impl nj_machine::machine::LogicalState for PendingTransactions {
             match action {
                 GridAction::Sort { key, desc } => { c.u32(0).str(key).bool(*desc); }
                 GridAction::Unwatched { desired } => { c.u32(1).bool(*desired); }
-                GridAction::Genre { id } => { c.u32(2).option(id.as_deref(), |c, id| { c.str(id); }); }
+                GridAction::Genre { ids } => { c.u32(2).seq(ids.len()); for id in ids { c.str(id); } }
                 GridAction::LibraryType(kind) => { c.u32(3).u32(kind.code()); }
-                GridAction::Tag { id } => { c.u32(4).option(id.as_deref(), |c, id| { c.str(id); }); }
+                GridAction::Tag { ids } => { c.u32(4).seq(ids.len()); for id in ids { c.str(id); } }
                 GridAction::ClearFilters => { c.u32(5); }
+                GridAction::MatchAll { desired } => { c.u32(6).bool(*desired); }
             }
         });
     }
@@ -157,7 +159,7 @@ mod tests {
     fn newest_request_supersedes_only_its_own_half() {
         let mut pending = PendingTransactions::default();
         pending.request_section(section(1));
-        pending.request_grid(grid(9), GridAction::Genre { id: Some("7".into()) });
+        pending.request_grid(grid(9), GridAction::Genre { ids: vec!["7".into()] });
         pending.request_section(section(2));
         pending.request_grid(grid(9), GridAction::Sort { key: "titleSort".into(), desc: true });
         assert_eq!(pending.section(), Some(&section(2)));

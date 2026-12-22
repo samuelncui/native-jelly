@@ -271,6 +271,18 @@
     "value": "Clear filters",
     "description": "browse library clear_filters"
   },
+  "browse.library.match": {
+    "value": "Match",
+    "description": "Filter menu row: must a title match any or all of the chosen genres or tags"
+  },
+  "browse.library.match_any": {
+    "value": "Any",
+    "description": "Value of the Match row: any chosen value"
+  },
+  "browse.library.match_all": {
+    "value": "All",
+    "description": "Value of the Match row: every chosen value"
+  },
   "browse.library.libraries": {
     "value": "Libraries",
     "description": "browse library libraries"

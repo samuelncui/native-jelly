@@ -50,8 +50,9 @@
 //! second call.
 use crate::catalog::{SectionQuery, ServerId};
 use crate::catalog_fetch::{parse_item, PmsMovie};
+use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Page size for section listings. Two grid screens' worth (10 rows × 6) — big enough that a
@@ -432,9 +433,9 @@ impl SortEntry {
     }
 }
 
-/// A server-listed value filter on the grid. Each dimension is single choice; chosen values of
-/// different dimensions intersect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A server-listed value filter on the grid. A dimension can hold several chosen values, matched
+/// any or all of them ([`SecState::match_all`]); different dimensions intersect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum FilterDim {
     Genre,
     Tag,
@@ -503,6 +504,11 @@ fn order_values(dim: FilterDim, list: &mut Vec<FilterEntry>) -> LetterRuns {
     nj_platform::i18n::initials::Initials::new().order(list, |entry| &entry.title)
 }
 
+/// Do `chosen` and `ids` name the same values, in whatever order?
+pub(crate) fn same_values<T, S: AsRef<str>>(chosen: &[T], id: impl Fn(&T) -> &str, ids: &[S]) -> bool {
+    chosen.len() == ids.len() && chosen.iter().all(|entry| ids.iter().any(|other| other.as_ref() == id(entry)))
+}
+
 /// A genre value, by the name the genre tests know it.
 #[cfg(test)]
 pub(crate) type GenreEntry = FilterEntry;
@@ -510,8 +516,8 @@ pub(crate) type GenreEntry = FilterEntry;
 /// One dimension's query and menu state within a section.
 #[derive(Clone, Default)]
 struct DimState {
-    /// the value the listing is filtered by
-    chosen: Option<Arc<FilterEntry>>,
+    /// the values the listing is filtered by, in the order they were chosen
+    chosen: Vec<Arc<FilterEntry>>,
     /// the menu's values (kept across re-queries)
     values: Arc<Vec<FilterEntry>>,
     /// where each index letter starts in `values`
@@ -552,6 +558,7 @@ pub(crate) enum SecFetch {
     Failed,
 }
 
+pub(crate) mod filters;
 pub(crate) mod record;
 pub(crate) mod section_hubs;
 pub(crate) mod view;
@@ -584,8 +591,13 @@ struct SecState {
     sort_idx: usize,
     sort_desc: bool,
     unwatched: bool,
-    /// the value filters: each dimension's choice, menu values and fetch state
+    /// the value filters: each dimension's choices, menu values and fetch state
     dims: Dims<DimState>,
+    /// Must a title carry every chosen value of a dimension, or any one of them?
+    match_all: bool,
+    /// How this query's filters are shared between the server and this client, worked out with its
+    /// first page and kept for the later ones: [`next`](Self::next) counts in the server's listing.
+    plan: Option<Arc<filters::Plan>>,
     // menus (kept across re-queries)
     sorts: Arc<Vec<SortEntry>>,
     /// **The library's OWN shelves** — `Library Recommended`, as its server's owner arranged it.
@@ -595,7 +607,12 @@ struct SecState {
     hubs: section_hubs::SecHubs,
     // data
     fetch: SecFetch, // what the last page fetch for this section did
-    total: i64,      // -1 = unknown (first fetch of this query still out)
+    /// -1 = unknown (first fetch of this query still out). While [`next`](Self::next) is set, the
+    /// titles found so far.
+    total: i64,
+    /// Where the server's listing is read on from, while titles dropped here leave the length
+    /// unknown. All of `0..total` is then loaded, so the next page starts at `total`.
+    next: Option<i64>,
     /// `IncludeItemTypes` as the last page named it (Jellyfin); a letter is counted under it.
     item_types: &'static str,
     items: SecItems,
@@ -723,11 +740,14 @@ impl Default for SecState {
             sort_desc: false,
             unwatched: false,
             dims: Dims::default(),
+            match_all: false,
+            plan: None,
             sorts: Arc::default(),
             hubs: Default::default(),
             fetch: SecFetch::Loading,
             total: -1,
             item_types: "",
+            next: None,
             items: SecItems::default(),
             cursor: None,
             listing_stale: false,
@@ -736,12 +756,46 @@ impl Default for SecState {
 }
 
 impl SecState {
-    /// Back to never having been listed: the next visit fetches afresh. The query stands.
-    fn forget_listing(&mut self) {
+    /// No page of the current query yet.
+    fn restart(&mut self) {
         self.fetch = SecFetch::Loading;
+        self.plan = None;
         self.total = -1;
+        self.next = None;
         self.items.clear();
         self.cursor = None;
+    }
+
+    /// The next page to fetch for the wanted item range, as (first item, where the server's
+    /// listing is read from): the first page with a hole, else the end of a listing still being
+    /// read, once the range reaches it.
+    fn next_fetch(&self, (lo, hi): (usize, usize)) -> Option<(usize, i64)> {
+        /// How far ahead of the grid a listing of unknown length is read on, so that scrolling
+        /// down does not run into its end for now.
+        const AHEAD: usize = PAGE / 2;
+        if self.total < 0 {
+            return Some((0, 0));
+        }
+        let total = self.total as usize;
+        let hole = (lo / PAGE..hi.min(total).div_ceil(PAGE)).find(|&page| self.items.page_missing(page));
+        match (hole, self.next) {
+            (Some(page), _) => Some((page * PAGE, (page * PAGE) as i64)),
+            (None, Some(next)) if hi + AHEAD >= total => Some((total, next)),
+            _ => None,
+        }
+    }
+
+    /// The chosen values, as applied now: a type the filters do not apply to lists unfiltered.
+    fn picks(&self) -> filters::Picks {
+        if !self.library_type.filters() {
+            return Default::default();
+        }
+        Dims(FilterDim::ALL.map(|dim| self.dims[dim].chosen.clone()))
+    }
+
+    /// Back to never having been listed: the next visit fetches afresh. The query stands.
+    fn forget_listing(&mut self) {
+        self.restart();
         self.listing_stale = false;
     }
 
@@ -757,7 +811,15 @@ impl SecState {
         }
     }
 
+    /// Every term of a listing the server filters by itself.
     fn query_filters(&self, section_kind: SecKind) -> Vec<(String, String)> {
+        let mut terms = self.base_filters(section_kind);
+        terms.extend(filters::plan(&self.picks(), self.match_all, |_, _| 0).server);
+        terms
+    }
+
+    /// The listing's terms besides the value filters.
+    fn base_filters(&self, section_kind: SecKind) -> Vec<(String, String)> {
         let mut filters = Vec::new();
         if let Some(kind) = self.library_type.plex_type(section_kind) {
             filters.push(("type".into(), kind.to_string()));
@@ -771,11 +833,6 @@ impl SecState {
                 _ => "unwatched",
             };
             filters.push((key.into(), "1".into()));
-        }
-        for dim in FilterDim::ALL {
-            if let Some(entry) = &self.dims[dim].chosen {
-                filters.push((dim.term().into(), entry.id.clone()));
-            }
         }
         filters
     }
@@ -845,6 +902,12 @@ pub(crate) struct BrowseAdapter {
     /// per filter dimension: its value-list fetch is out / has landed
     values_fetching: Dims<AtomicBool>,
     jump_fetching: AtomicBool,
+    /// The query generation answers are wanted for: a worker still reading pages
+    /// for an older one stops. Every requery moves it, a sort change included.
+    query: AtomicU32,
+    /// How many titles a filter value has, by (server, section, dimension, value id), as counted
+    /// since this store was made. Only a hint to [`filters::plan`], so it is never refreshed.
+    sizes: Mutex<HashMap<(ServerId, i64, FilterDim, String), i64>>,
     src_fetching: AtomicBool,
     page_result: Mutex<Option<PageResult>>,
     values_result: Dims<Mutex<Option<DirectoryResult<FilterEntry>>>>,
@@ -864,6 +927,8 @@ impl Default for BrowseAdapter {
             fetching: AtomicBool::new(false),
             values_fetching: Dims::default(),
             jump_fetching: AtomicBool::new(false),
+            query: AtomicU32::new(0),
+            sizes: Mutex::default(),
             src_fetching: AtomicBool::new(false),
             page_result: Mutex::new(None),
             values_result: Dims::default(),
@@ -875,6 +940,27 @@ impl Default for BrowseAdapter {
 }
 
 impl BrowseAdapter {
+    /// Share the chosen values out, on the page's worker: counting the ones [`filters::plan`] has
+    /// to compare takes requests, unless they were counted before.
+    fn plan(&self, client: &crate::catalog::Client, section: i64, picks: &filters::Picks, all: bool,
+        alive: &dyn Fn() -> bool) -> filters::Plan {
+        let key = |dim, entry: &FilterEntry| (client.id(), section, dim, entry.id.clone());
+        let sizes = || self.sizes.lock().unwrap_or_else(|e| e.into_inner());
+        let unknown: Vec<_> = {
+            let sizes = sizes();
+            filters::wants_sizes(picks, all)
+                .flat_map(|dim| picks[dim].iter().map(move |entry| (dim, entry)))
+                .filter(|(dim, entry)| !sizes.contains_key(&key(*dim, entry))).collect()
+        };
+        if let Some(jf) = client.jf().filter(|_| !unknown.is_empty()) {
+            let terms: Vec<_> = unknown.iter().map(|(dim, entry)| (dim.term().to_string(), entry.id.clone())).collect();
+            if let Some(counts) = jf.filter_sizes(section, &terms, alive) {
+                sizes().extend(unknown.iter().map(|(dim, entry)| key(*dim, entry)).zip(counts));
+            }
+        }
+        let sizes = sizes();
+        filters::plan(picks, all, |dim, entry| sizes.get(&key(dim, entry)).copied().unwrap_or(i64::MAX))
+    }
     fn clear(&self) {
         *self.page_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
         for dim in FilterDim::ALL {
@@ -982,14 +1068,7 @@ impl BrowseState {
             return false;
         }
         let current = self.cur();
-        let Some(state) = self.states.get(current) else { return false };
-        if state.total < 0 {
-            return true;
-        }
-        let (lo, hi) = self.want;
-        let first = lo / PAGE;
-        let last = hi.saturating_sub(1) / PAGE;
-        (first..=last).any(|page| state.items.page_missing(page))
+        self.states.get(current).is_some_and(|state| state.next_fetch(self.want).is_some())
     }
 
     fn sources(&self) -> &[BrowseSource] {
@@ -1071,10 +1150,7 @@ impl BrowseState {
         self.bump_gen();
         let current = self.cur();
         if let Some(state) = self.states.get_mut(current) {
-            state.fetch = SecFetch::Loading;
-            state.total = -1;
-            state.items.clear();
-            state.cursor = None;
+            state.restart();
         }
     }
     fn set_cur(&mut self, i: usize) {
@@ -1160,12 +1236,12 @@ impl BrowseState {
         let Some(state) = self.states.get_mut(current) else {
             return false;
         };
-        if !state.unwatched && FilterDim::ALL.iter().all(|&dim| state.dims[dim].chosen.is_none()) {
+        if !state.unwatched && FilterDim::ALL.iter().all(|&dim| state.dims[dim].chosen.is_empty()) {
             return true;
         }
         state.unwatched = false;
         for dim in FilterDim::ALL {
-            state.dims[dim].chosen = None;
+            state.dims[dim].chosen.clear();
         }
         self.requery();
         true
@@ -1188,23 +1264,51 @@ impl BrowseState {
         self.requery();
         true
     }
-    /// Filter the listing by one of `dim`'s menu values (`None`: that dimension's "All").
-    /// A value outside the menu, or any value while a non-primary type is listed, is refused.
+    /// [`Self::set_picks`] with one value, or none.
+    #[cfg(test)]
     fn set_pick_by_id(&mut self, dim: FilterDim, id: Option<&str>) -> bool {
+        self.set_picks(dim, id.as_slice())
+    }
+    /// Filter the listing by these of `dim`'s menu values, in place of the ones chosen before.
+    /// Refused: a value outside the menu, any value while a non-primary type is listed, and more
+    /// than [`filters::MAX_PICKS`] in the library.
+    fn set_picks<S: AsRef<str>>(&mut self, dim: FilterDim, ids: &[S]) -> bool {
         let current = self.cur();
         let Some(state) = self.states.get_mut(current) else {
-            return id.is_none();
+            return ids.is_empty();
         };
-        let chosen = match id {
-            None => None,
-            Some(_) if state.library_type != LibraryType::Primary => return false,
-            Some(id) => match state.dims[dim].values.iter().find(|entry| entry.id == id) {
-                Some(entry) => Some(Arc::new(entry.clone())),
-                None => return false,
-            },
+        if !ids.is_empty() && state.library_type != LibraryType::Primary {
+            return false;
+        }
+        let others: usize = FilterDim::ALL.iter().filter(|&&other| other != dim)
+            .map(|&other| state.dims[other].chosen.len()).sum();
+        if others + ids.len() > filters::MAX_PICKS {
+            return false;
+        }
+        let find = |id: &S| state.dims[dim].values.iter().find(|entry| entry.id == id.as_ref()).cloned().map(Arc::new);
+        let Some(chosen) = ids.iter().map(find).collect::<Option<Vec<_>>>() else {
+            return false;
         };
+        if same_values(&state.dims[dim].chosen, |entry| &entry.id, ids) {
+            return true;
+        }
         state.dims[dim].chosen = chosen;
         self.requery();
+        true
+    }
+    /// Match every chosen value of a dimension, or any one. Only a dimension with several values
+    /// lists differently for it.
+    fn set_match_all(&mut self, all: bool) -> bool {
+        let current = self.cur();
+        let Some(state) = self.states.get_mut(current) else {
+            return false;
+        };
+        if state.match_all != all {
+            state.match_all = all;
+            if FilterDim::ALL.iter().any(|&dim| state.dims[dim].chosen.len() > 1) {
+                self.requery();
+            }
+        }
         true
     }
     fn set_watched_local(&mut self, sid: ServerId, rk: &str, on: bool) -> bool {
@@ -1493,8 +1597,9 @@ impl BrowseState {
                         landed
                     }
                     Some(QueryEdit::Unwatched(on)) => self.set_unwatched(on),
-                    Some(QueryEdit::Genre(id)) => self.set_pick_by_id(FilterDim::Genre, id.as_deref()),
-                    Some(QueryEdit::Tag(id)) => self.set_pick_by_id(FilterDim::Tag, id.as_deref()),
+                    Some(QueryEdit::Genre(ids)) => self.set_picks(FilterDim::Genre, &ids),
+                    Some(QueryEdit::Tag(ids)) => self.set_picks(FilterDim::Tag, &ids),
+                    Some(QueryEdit::MatchAll(all)) => self.set_match_all(all),
                     Some(QueryEdit::LibraryType(library_type)) => self.set_library_type(library_type),
                     Some(QueryEdit::ClearFilters) => self.clear_filters(),
                     None => true,
@@ -2219,7 +2324,7 @@ impl BrowseState {
         cmd: crate::stores::browse::BrowseCmd,
     ) -> bool {
         use crate::stores::browse::BrowseCmd;
-        match cmd {
+        let answer = match cmd {
             BrowseCmd::Discovery(result) => {
                 record::apply_to(self, adapter, &result, None).changed
             }
@@ -2259,7 +2364,10 @@ impl BrowseState {
                 listing || hubs
             }
             BrowseCmd::LeftTheDeck { sid, rk } => self.hubs_left_the_deck(sid, &rk),
-        }
+        };
+        // A command that changed the query stops the workers still reading for the old one.
+        adapter.query.store(self.query_gen(), Ordering::SeqCst);
+        answer
     }
     fn maybe_discover_owned(
         &mut self,
@@ -2369,28 +2477,13 @@ impl BrowseState {
         let current = self.cur();
         let Some(state) = self.states.get(current) else { return };
         let Some(section) = self.sections.get(current) else { return };
-        let start = if state.total < 0 {
-            0
-        } else {
-            let (lo, hi) = self.want;
-            let hi = hi.min(state.total as usize);
-            let mut page = (lo / PAGE) * PAGE;
-            let mut found = None;
-            while page < hi {
-                if state.items.page_missing(page / PAGE) {
-                    found = Some(page);
-                    break;
-                }
-                page += PAGE;
-            }
-            let Some(found) = found else { return };
-            found
-        };
+        let Some((start, from)) = state.next_fetch(self.want) else { return };
         let include_meta = state.sorts.is_empty();
         let sort = state.sorts.get(state.sort_idx)
             .map(|sort| sort.query(state.sort_desc))
             .unwrap_or_default();
-        let filters = state.query_filters(section.kind);
+        let mut filters = state.base_filters(section.kind);
+        let (plan, picks, match_all) = (state.plan.clone(), state.picks(), state.match_all);
         // Every listing but the section's own default is ordered by the menu it has just
         // discovered — seasons and episodes by Show, collections by the Title they declare.
         let confirm_sort = state.library_type != LibraryType::Primary;
@@ -2401,20 +2494,31 @@ impl BrowseState {
         let Some(client) = crate::catalog::client_for(sid) else { return };
         let token_gen = client.token_gen();
         adapter.fetching.store(true, Ordering::SeqCst);
+        adapter.query.store(gen, Ordering::SeqCst);
         let worker_adapter = Arc::clone(adapter);
         let spawned = nj_base::task::spawn_small("page", move || {
-            let page = catch_unwind(|| {
+            let alive = || worker_adapter.query.load(Ordering::SeqCst) == gen;
+            let (plan, mut page) = catch_unwind(AssertUnwindSafe(|| {
+                let plan = plan.unwrap_or_else(|| Arc::new(worker_adapter.plan(client, key, &picks, match_all, &alive)));
+                filters.extend(plan.server.iter().cloned());
                 let query = SectionQuery {
                     section_key: key, sort: &sort, filters: &filters,
-                    start: start as i64, size: PAGE as i64, include_meta,
+                    start: from, size: PAGE as i64, include_meta,
                 };
-                fetch_listing_page(client, sid, &query, confirm_sort, restore.as_ref())
-            }).unwrap_or_else(|_| ListingPage::failed());
+                let page = fetch_listing_page(client, sid, &query, confirm_sort, restore.as_ref(), &plan.keep, &alive);
+                (Some(plan), page)
+            })).unwrap_or_else(|_| (None, ListingPage::failed()));
+            // What was dropped here is not in the server's total.
+            if page.total >= 0 && plan.as_ref().is_some_and(|plan| !plan.keep.is_empty()) {
+                page.total = (start + page.items.len()) as i64;
+            }
+            let abandoned = page.total < 0 && !alive();
             *worker_adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(PageResult {
                     client, token_gen, gen, sec: current, start, items: page.items,
                     total: page.total, sorts: page.sorts, restored: page.restored,
                     item_types: page.item_types,
+                    reading: Reading { plan, next: page.next, abandoned },
                 });
         });
         if !spawned {
@@ -2473,7 +2577,9 @@ impl BrowseState {
         if let Some(result) = page {
             nj_machine::idle::invalidate();
             adapter.fetching.store(false, Ordering::SeqCst);
-            if let Some(source) = self.sections.get(result.sec).map(|section| section.src) {
+            // An abandoned read says nothing about the server.
+            if let Some(source) = self.sections.get(result.sec).map(|section| section.src)
+                .filter(|_| !result.reading.abandoned) {
                 let client = result.client;
                 let token_gen = result.token_gen;
                 let _ = crate::catalog::commit_reachability_if_current(
@@ -2495,6 +2601,8 @@ impl BrowseState {
                             let kind = self.section_kind(result.sec);
                             if let Some(state) = self.state_mut(result.sec) {
                                 state.fetch = SecFetch::Ready;
+                                state.plan = result.reading.plan;
+                                state.next = result.reading.next;
                                 if let Some(sorts) = result.sorts {
                                     if state.sorts.is_empty() {
                                         let sorts = if state.library_type == LibraryType::Primary {
@@ -2559,6 +2667,8 @@ struct ListingPage {
     items: Vec<PmsMovie>,
     /// `totalSize`; **negative = the fetch failed** (see [`PageResult::total`]).
     total: i64,
+    /// See [`crate::jf::JfPage::next`].
+    next: Option<i64>,
     sorts: Option<Vec<SortEntry>>,
     /// The remembered `(sort key, descending)` this page was fetched in, when a [`Restore`] was
     /// asked for and the menu offered its key — what the landing points the menu at.
@@ -2568,7 +2678,7 @@ struct ListingPage {
 
 impl ListingPage {
     fn failed() -> Self {
-        Self { items: Vec::new(), total: -1, sorts: None, restored: None, item_types: "" }
+        Self { items: Vec::new(), total: -1, next: None, sorts: None, restored: None, item_types: "" }
     }
 }
 
@@ -2589,9 +2699,10 @@ enum Listing {
 }
 
 impl Listing {
-    fn fetch(client: &crate::catalog::Client, query: &SectionQuery<'_>) -> Option<Self> {
+    fn fetch(client: &crate::catalog::Client, query: &SectionQuery<'_>, keep: &[crate::jf::Keep],
+        alive: &dyn Fn() -> bool) -> Option<Self> {
         match client.jf() {
-            Some(j) => j.section_page(query).map(Self::Jf),
+            Some(j) => j.section_page(query, keep, alive).map(Self::Jf),
             None => client.section_items_query(query).map(Self::Plex),
         }
     }
@@ -2624,6 +2735,13 @@ impl Listing {
         }
     }
 
+    fn next(&self) -> Option<i64> {
+        match self {
+            Self::Plex(_) => None,
+            Self::Jf(p) => p.next,
+        }
+    }
+
     fn rows(&self, sid: ServerId, section: i64) -> Vec<PmsMovie> {
         match self {
             Self::Plex(mc) => mc.metadata.iter().map(|item| parse_item(item, sid)).collect(),
@@ -2638,8 +2756,10 @@ fn fetch_listing_page(
     query: &SectionQuery<'_>,
     confirm_sort: bool,
     restore: Option<&Restore>,
+    keep: &[crate::jf::Keep],
+    alive: &dyn Fn() -> bool,
 ) -> ListingPage {
-    let Some(mut container) = Listing::fetch(client, query) else {
+    let Some(mut container) = Listing::fetch(client, query, keep, alive) else {
         return ListingPage::failed();
     };
     let sorts: Option<Vec<SortEntry>> = container.meta().and_then(|meta| {
@@ -2659,7 +2779,7 @@ fn fetch_listing_page(
         if let Some(first) = sorts.as_ref().and_then(|sorts| sorts.first()) {
             let sort = first.query(first.default_desc);
             let sorted = SectionQuery { sort: &sort, include_meta: false, ..*query };
-            let Some(sorted_container) = Listing::fetch(client, &sorted) else {
+            let Some(sorted_container) = Listing::fetch(client, &sorted, keep, alive) else {
                 return ListingPage::failed();
             };
             container = sorted_container;
@@ -2679,7 +2799,7 @@ fn fetch_listing_page(
         if let Some(entry) = sorts.as_deref().and_then(|sorts| restorable(sorts, restore)) {
             let sort = entry.query(restore.desc);
             let sorted = SectionQuery { sort: &sort, include_meta: false, ..*query };
-            if let Some(sorted_container) = Listing::fetch(client, &sorted) {
+            if let Some(sorted_container) = Listing::fetch(client, &sorted, keep, alive) {
                 container = sorted_container;
                 restored = Some((restore.sort.clone(), restore.desc));
             }
@@ -2688,7 +2808,7 @@ fn fetch_listing_page(
     let total = if container.total_size() > 0 { container.total_size() }
         else { query.start + container.len() as i64 };
     let items = container.rows(sid, query.section_key);
-    ListingPage { items, total, sorts, restored, item_types: container.item_types() }
+    ListingPage { items, total, next: container.next(), sorts, restored, item_types: container.item_types() }
 }
 
 /// Bumped whenever the section table's SHAPE changes — a source's sections appended, or the whole
@@ -2723,6 +2843,17 @@ struct PageResult {
     /// Some when the page was fetched in a remembered sort — see [`ListingPage::restored`].
     restored: Option<(String, bool)>,
     item_types: &'static str,
+    reading: Reading,
+}
+
+/// How far a page's read got, for a query whose filters are partly applied here.
+#[derive(Default)]
+struct Reading {
+    plan: Option<Arc<filters::Plan>>,
+    /// See [`SecState::next`].
+    next: Option<i64>,
+    /// The query changed and the read stopped: not a failure.
+    abandoned: bool,
 }
 // menu-data landings carry the table EPOCH so a landing spawned before a [`reset`] (profile
 // switch) can never populate the NEW user's state at the same index
@@ -3212,7 +3343,7 @@ pub(crate) fn execute_discovery(request: DiscoveryRequest) -> bool {
                             size: 0,
                             include_meta: false,
                         };
-                        if let Some(page) = Listing::fetch(client, &q) {
+                        if let Some(page) = Listing::fetch(client, &q, &[], &|| true) {
                             out.push((k, page.total_size()));
                         }
                     }
@@ -3569,7 +3700,7 @@ pub(crate) fn queue_page_failure_for_owner_test(
     adapter.fetching.store(true, Ordering::SeqCst);
     *adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(PageResult {
         client, token_gen: client.token_gen(), gen: state.query_gen(), sec, start: 0,
-        items: Vec::new(), total: -1, sorts: None, restored: None, item_types: "",
+        items: Vec::new(), total: -1, sorts: None, restored: None, item_types: "", reading: Default::default(),
     });
 }
 
@@ -3601,7 +3732,7 @@ pub(crate) fn spawn_owned_page_for_test(
             Some(PageResult {
                 client, token_gen, gen, sec, start: 0,
                 items: vec![PmsMovie { sid, title, ..Default::default() }],
-                total: 1, sorts: None, restored: None, item_types: "",
+                total: 1, sorts: None, restored: None, item_types: "", reading: Default::default(),
             });
         done_tx.send(()).expect("test receives worker completion");
     }));
@@ -3634,6 +3765,9 @@ mod reachability_tests;
 
 #[cfg(test)]
 mod library_type_tests;
+
+#[cfg(test)]
+mod filter_read_tests;
 
 #[cfg(test)]
 #[path = "browse_sort_memory_tests.rs"]

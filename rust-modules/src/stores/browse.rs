@@ -421,19 +421,22 @@ pub(crate) struct SectionAddress {
 pub(crate) enum QueryEdit {
     Sort { key: String, desc: bool },
     Unwatched(bool),
-    Genre(Option<String>),
-    Tag(Option<String>),
+    /// The value filters' whole choice, by id; empty is "All".
+    Genre(Vec<String>),
+    Tag(Vec<String>),
+    /// Match every chosen value of a filter rather than any one.
+    MatchAll(bool),
     LibraryType(LibraryType),
     /// Unwatched and every value filter off; the sort order and the listed type stay.
     ClearFilters,
 }
 
 impl QueryEdit {
-    /// Choose `id` (`None`: "All") in a value filter.
-    pub(crate) fn pick(dim: FilterDim, id: Option<String>) -> Self {
+    /// Choose these values in a value filter.
+    pub(crate) fn pick(dim: FilterDim, ids: Vec<String>) -> Self {
         match dim {
-            FilterDim::Genre => Self::Genre(id),
-            FilterDim::Tag => Self::Tag(id),
+            FilterDim::Genre => Self::Genre(ids),
+            FilterDim::Tag => Self::Tag(ids),
         }
     }
 }

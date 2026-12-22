@@ -289,7 +289,9 @@ Reached from any library pill in the top strip. A poster grid, four-way navigabl
 - **Sort** and **Filter** pills above the grid (left), each reading its current choice;
 - a **Clear filters** control beside Filter while a filter is on (genre, tag or Unwatched);
 - an **A–Z rail** (`#`, A–Z) down the right edge while the grid is sorted by title and longer than
-  one screen: the grid follows the letter focus rests on, and OK also takes focus into the grid;
+  one screen: the grid follows the letter focus rests on, and OK also takes focus into the grid. It is
+  left out while three genres or two tags must all match: the server cannot place a letter in that
+  listing;
 - watched check marks on the cards.
 
 **CH ▲ / CH ▼ page the grid**, which is the fast way through a large library.
@@ -313,8 +315,13 @@ BACK closes the popover and returns focus to the pill.
 focus moves to the Filter pill. A listing the filters emptied offers the same action under its
 read-out.
 
-The **Genre** and **Tag** lists open with the chosen value at the top, focused, then *All*, then the
-other values ordered by index letter. A list long enough to scroll has the **A–Z strip** at its right
+The **Genre** and **Tag** lists take several values: OK checks or unchecks one, the grid behind
+follows, and the list stays open until BACK. The Filter menu's **Match** row says whether a title
+must carry *Any* of a list's values or *All* of them; genre, tag and Unwatched always add up. The pill
+and the menu name the first value and count the rest ("Drama +2").
+
+The lists open with the chosen values at the top, focused, then *All*, then the other values ordered
+by index letter; a value checked later joins the top the next time the list opens. A list long enough to scroll has the **A–Z strip** at its right
 edge: RIGHT enters it, moving along it jumps the list to that letter's first value, and LEFT, OK or
 BACK returns to the list. Chinese names file under their pinyin initial in every interface language;
 a name no letter fits, and Chinese on a television without ICU's pinyin collation, files under `#`.

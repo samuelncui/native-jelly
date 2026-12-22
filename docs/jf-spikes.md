@@ -142,7 +142,13 @@ Skip Credits work unchanged.
   `Random`, `SeriesSortName,ParentIndexNumber,IndexNumber` for episodes). The Plex sort menu is
   synthesized from that set (`jf::api::sort_menu`); every advertised key maps.
 * Genres: `/Items/Filters2?ParentId=&IncludeItemTypes=` → `Genres[{Name, Id}]`; filter with
-  `GenreIds`.
+  `GenreIds`. Tags: `/Items/Filters` → `Tags[]`; filter with `Tags`, by name.
+* Several values of one kind match any of them (`GenreIds=a,b`, `Tags=a|b`), and no parameter asks
+  for all of them. `Genres=<name>&GenreIds=<id>` are two conditions, so two genres can be required
+  at once. For the rest the listing is read under the smallest values and thinned in the app
+  (`Jf::section_page`). It asks only for the matched field, then for the page's items by `Ids`:
+  half the time of reading full rows, and a third of the data. Two batches at once shorten it
+  again. Names compare without case, accents or, on 12.x, punctuation.
 * A–Z: the letter strip is fixed (`#`, A–Z) and asks nothing until focus rests on a letter or OK
   is pressed on it. That sends one `NameLessThan=<lowercase letter>&Limit=0` under the listing's
   own filters, and its `TotalRecordCount` is the grid index of that letter; `#` is index 0. The lit

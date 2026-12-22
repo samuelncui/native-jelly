@@ -13,6 +13,7 @@
 //! * [`images`] — artwork paths and the image request each resolves to.
 //! * [`convert`] — DTO → the full item record the detail page and player read, markers.
 //! * `api` / `playback` — the operations.
+//! * `listing` — the filters a listing applies here because the server cannot.
 //! * [`address`] / [`store`] — what a typed server address can mean, and the kept sign-in.
 #![allow(dead_code)]
 
@@ -25,6 +26,7 @@ mod fonts;
 pub mod ids;
 pub mod images;
 pub(crate) mod favourites;
+mod listing;
 pub(crate) mod livetv;
 pub mod models;
 pub(crate) mod playback;
@@ -40,6 +42,7 @@ pub(crate) mod trickplay;
 pub(crate) mod url;
 
 pub use api::{Jf, JfPage, JfSearch, JfShelf, LIVE_SHELF, SEARCH_GROUPS};
+pub use listing::{Keep, KeepField};
 
 #[cfg(test)]
 pub(crate) mod live_tests;

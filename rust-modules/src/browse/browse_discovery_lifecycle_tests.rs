@@ -287,7 +287,7 @@ fn page_failure_and_recovery_republish_directory_reachability() {
                 }]
             },
             total,
-            sorts: None, restored: None, item_types: "",
+            sorts: None, restored: None, item_types: "", reading: Default::default(),
         });
         browse.adapter.fetching.store(true, Ordering::SeqCst);
         let _outcome = browse.pump();

@@ -34,7 +34,7 @@ fn accepted_queries_reset_engine_grid_memory_but_keep_the_toolbar_during_loading
             desc: false,
         },
         QueryEdit::Unwatched(true),
-        QueryEdit::Genre(Some("g1".into())),
+        QueryEdit::Genre(vec!["g1".into()]),
     ] {
         for evict in [false, true] {
             let mut fixture = Fixture::new();
