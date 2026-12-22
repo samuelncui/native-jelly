@@ -16,7 +16,6 @@ impl WallClockSource {
         if !self.on {
             return None;
         }
-        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
-        i64::try_from(since.as_secs()).ok()
+        Some(crate::jf::ticks::now_unix_ms()?.div_euclid(1000))
     }
 }
