@@ -1017,6 +1017,11 @@ mod tests {
             "the item's own title as an inline capture — log `rk=`/`sid=` instead",
             &[("auth.rs", "tile.title}")],
         ),
+        (
+            "p.name",
+            "whose page was opened — log the source and the shape counts (person.rs)",
+            &[],
+        ),
     ];
 
     /// Every [`BANNED`] hit in one `log(&format!(…))` call, as one formatted offence line per hit
@@ -1090,6 +1095,8 @@ mod tests {
     /// * `.title` / `title}` — `metadata.rs`'s `detail:` line carried the item's own title in
     ///   quotes on every detail open, for as long as that line has existed (found 2026-09-10,
     ///   restructure phase 11). It logs `rk=`/`sid=` and the shape counts now.
+    /// * `p.name` — `person.rs`'s resolve and shelf lines named the person whose page was opened; they
+    ///   log the source, the record id and the shape counts now.
     ///
     /// **The gate reads the whole `log(&format!(…))` CALL, not the one line the call opens on**,
     /// and that widening is what makes the fourth entry possible at all: the `detail:` line spells

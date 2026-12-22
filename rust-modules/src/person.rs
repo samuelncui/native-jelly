@@ -1241,9 +1241,8 @@ fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
             // The SLOT, never the handle or the address: a plex.tv username is the friend's, and
             // the event log is what users send us.
             nj_base::eventlog::log(&format!(
-                "person: source {} resolve '{}' -> {}",
+                "person: source {} resolve -> {}",
                 sid.raw(),
-                p.name,
                 if id.is_empty() {
                     "no record here".to_string()
                 } else {
@@ -1262,9 +1261,8 @@ fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
             {
                 let s = &mut p.srcs[si];
                 nj_base::eventlog::log(&format!(
-                    "person: source {} '{}' movies={}/{} shows={}/{} joinable={}",
+                    "person: source {} movies={}/{} shows={}/{} joinable={}",
                     sid.raw(),
-                    p.name,
                     shelves[0].items.len(),
                     shelves[0].total,
                     shelves[1].items.len(),
