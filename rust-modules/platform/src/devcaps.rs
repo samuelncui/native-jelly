@@ -403,12 +403,12 @@ pub fn noted_liblxa() -> (bool, bool) {
 /// (the ones [`effective_caps`] applies): the start-up check, the player's liblxa and HBR Plugin
 /// findings, and a DTS decoder ([`dts_decoder_from`]).
 ///
-/// Waits for the start-up check ([`readiness::get`]) if it has not finished: right after a cold
-/// boot a caller on the frame thread blocks once until it has.
+/// Only where a saved route needs GStreamer ([`routes_need_gstreamer`]) does this wait for the
+/// check ([`readiness::get`]); everywhere else it takes a finished result or none, and never blocks.
 pub fn tv_abilities(rows: &[Refusal]) -> TvAbilities {
     let refused = learning_firmware()
         .is_some_and(|(_, build)| rows.iter().any(|r| r.watched_on(&build) && audio_codec_id(&r.codec) == "dts"));
-    let r = readiness::get();
+    let r = readiness::get(routes_need_gstreamer());
     TvAbilities {
         gstreamer: r.gst_routes(),
         liblxa: LIBLXA.load(std::sync::atomic::Ordering::Relaxed),
@@ -435,6 +435,15 @@ pub fn dts_decoder_from(table: bool, refused: bool, lg_decoders: bool, gst_dts: 
 
 /// dts_restore_plus is active and trusted for this run (boot's `dtsrestore` decision).
 static DTS_RESTORE_TRUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a saved row's route needs GStreamer ([`Need::Gstreamer`]).
+pub fn routes_need_gstreamer() -> bool {
+    need_gstreamer(AudioRow::ALL.map(audio_route))
+}
+
+fn need_gstreamer(routes: [AudioRoute; 4]) -> bool {
+    routes.iter().any(|&route| needs(route).contains(&Need::Gstreamer))
+}
 
 /// `route` as playback follows it: the server's transcode in place of a route this TV cannot take
 /// ([`unmet`]), as the app has always done with a format it cannot play.
@@ -1501,6 +1510,15 @@ mod tests {
             assert_eq!(serde_json::from_str::<AudioRoute>(&stored).unwrap(), route, "{stored}");
         }
         assert!(serde_json::from_str::<AudioRoute>(r#""auto""#).is_err(), "no Automatic in this build");
+    }
+
+    #[test]
+    fn only_a_saved_gstreamer_route_makes_the_check_needed() {
+        use AudioRoute::*;
+        assert!(!need_gstreamer(AudioRow::ALL.map(AudioRow::default_route)), "the default configuration");
+        assert!(!need_gstreamer([LiblxaHbr, Liblxa, Passthrough, ConvertAc3]));
+        assert!(need_gstreamer([ConvertAc3, DecodeOnTv, GstPassthrough, ConvertAc3]));
+        assert!(need_gstreamer([ConvertAc3, DecodeOnTv, DecodeOnTv, GstLpcm]));
     }
 
     #[test]

@@ -437,6 +437,9 @@ pub(crate) struct PreferencesPage {
     eac3_rate: nj_platform::devcaps::Eac3Rate,
     /// Whether HBR support was present when the rows were last built (`es_carrier::hbr_available`).
     hbr: bool,
+    /// Whether the audio check had finished then (`devcaps::readiness`): rows built without its
+    /// result grey out what it may yet find.
+    tv_checked: bool,
     /// Audio output: what the focused row is, beside the list (`field_panel`).
     panel: Option<crate::ui::route_screen::CursorPanel>,
     heard: Heard,
@@ -450,7 +453,7 @@ impl PreferencesPage {
             look: (crate::route::subtitle_size(), crate::route::subtitle_position()),
             font: Default::default(),
             player_title: PlayerTitle::Text,
-            next_episode: crate::route::next_episode_mode(), still_watching: crate::route::still_watching(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), back_hides_controls: crate::route::back_hides_controls(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), earc_rates: crate::route::earc_rates(), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation(), panel: None,
+            next_episode: crate::route::next_episode_mode(), still_watching: crate::route::still_watching(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), back_hides_controls: crate::route::back_hides_controls(), audio_routes: AudioRow::ALL.map(crate::route::audio_route), earc_rates: crate::route::earc_rates(), eac3_rate: crate::route::eac3_rate(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation(), panel: None, tv_checked: false,
             heard: Heard::open(kind) };
         if kind == Kind::Playback { crate::player::sub_font::refresh_list(); }
         s.rebuild(None);
@@ -500,6 +503,8 @@ impl PreferencesPage {
         self.earc_rates = crate::route::earc_rates();
         self.eac3_rate = crate::route::eac3_rate();
         self.hbr = crate::player::es_carrier::hbr_available();
+        // Read before the rows are built, so a check that finishes meanwhile rebuilds them again.
+        self.tv_checked = nj_platform::devcaps::readiness::finished();
         self.episode_navigation = crate::route::episode_navigation();
         self.skip_interval = crate::route::skip_interval();
         self.copy = copy_text(Subject::Page(self.state.kind), &self.state.io.status, self.state.direct_play).into_owned();
@@ -1009,6 +1014,7 @@ impl Machine<InnerHost> for PreferencesPage {
                     || self.earc_rates != crate::route::earc_rates()
                     || self.eac3_rate != crate::route::eac3_rate()
                     || self.hbr != crate::player::es_carrier::hbr_available()
+                    || self.tv_checked != nj_platform::devcaps::readiness::finished()
                     || self.episode_navigation != crate::route::episode_navigation()
                     || self.skip_interval != crate::route::skip_interval() {
                     self.rebuild_keeping();

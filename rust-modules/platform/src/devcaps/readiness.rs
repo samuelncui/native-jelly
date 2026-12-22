@@ -53,14 +53,30 @@ static FACTS: OnceLock<fn() -> u32> = OnceLock::new();
 pub fn start(facts: fn() -> u32) {
     let _ = FACTS.set(facts);
     let _ = std::thread::Builder::new().name("nj-readiness".into()).spawn(|| {
-        get();
+        get(true);
+        // Wakes the UI: rows built without the result are rebuilt ([`finished`]).
+        nj_machine::idle::invalidate();
     });
 }
 
-/// The check's result, worked out here (and waited for by any other caller) if [`start`]'s thread
-/// has not finished it yet.
-pub fn get() -> Readiness {
-    *READINESS.get_or_init(check)
+/// The check's result. With `wait` (a saved row's route needs GStreamer), one that is not there yet
+/// is waited for, or worked out here; without it, this never blocks and answers
+/// [`Readiness::default`] until the check has finished.
+pub fn get(wait: bool) -> Readiness {
+    read_or_wait(&READINESS, wait, check)
+}
+
+fn read_or_wait(cell: &OnceLock<Readiness>, wait: bool, check: impl FnOnce() -> Readiness) -> Readiness {
+    if wait {
+        *cell.get_or_init(check)
+    } else {
+        cell.get().copied().unwrap_or_default()
+    }
+}
+
+/// Whether the check has finished.
+pub fn finished() -> bool {
+    READINESS.get().is_some()
 }
 
 fn check() -> Readiness {
@@ -97,6 +113,15 @@ fn yes(v: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caller_that_does_not_wait_reads_only_a_finished_check() {
+        let cell = OnceLock::new();
+        let found = Readiness { gst: true, ..Readiness::default() };
+        assert_eq!(read_or_wait(&cell, false, || panic!("worked out without waiting")), Readiness::default());
+        assert_eq!(read_or_wait(&cell, true, || found), found);
+        assert_eq!(read_or_wait(&cell, false, || panic!("worked out twice")), found);
+    }
 
     #[test]
     fn the_gstreamer_routes_need_every_check() {
