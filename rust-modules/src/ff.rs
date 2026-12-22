@@ -9784,10 +9784,10 @@ pub(crate) fn demux(
                 if carrier_bypass {
                     crate::player::log("ff: each carrier frame's AU carries its packed chunk (audio bypass)");
                 }
-                if dts_audio {
+                if dts_audio && !es_carrier {
                     crate::player::log("ff: DTS core extraction on (DTS-HD extensions discarded)");
                 }
-                if dts_iec {
+                if dts_iec && !es_carrier {
                     crate::player::log("ff: DTS core as IEC 61937 bursts in S16LE stereo PCM");
                 }
                 if let Some((fi, ch)) = aac_adts {
