@@ -1126,9 +1126,10 @@ pub(super) fn parse<T: DeserializeOwned>(path: &str, body: &[u8]) -> Option<T> {
         Ok(v) => Some(v),
         Err(e) => {
             nj_base::eventlog::log(&format!(
-                "jf: GET {} answered {} bytes that will not parse — {e}",
+                "jf: GET {} answered {} bytes that will not parse — {}",
                 path.split('?').next().unwrap_or(path),
-                body.len()
+                body.len(),
+                crate::http::json_fault(&e)
             ));
             None
         }

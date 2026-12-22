@@ -160,7 +160,7 @@ impl PlayUrl {
 /// engine looking for `nativejelly-url` instead and the case would play something else entirely.
 #[cfg(any(feature = "devtriggers", test))]
 fn parse_playurl(s: &str) -> Result<PlayUrl, String> {
-    let p: PlayUrl = serde_json::from_str(s).map_err(|e| e.to_string())?;
+    let p: PlayUrl = serde_json::from_str(s).map_err(|e| crate::http::json_fault(&e))?;
     if p.url.is_empty() {
         return Err("no `url`".to_string());
     }

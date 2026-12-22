@@ -961,20 +961,15 @@ fn decode<T: DeserializeOwned>(verb: &str, url: &str, resp: nj_net::net::Resp) -
     }
     match serde_json::from_slice::<T>(&resp.body) {
         Ok(v) => Some(v),
-        // serde's CATEGORY and position, deliberately NOT its message: `Error`'s `Display` quotes
-        // the value it choked on (`invalid type: string "…"`), and the values on these endpoints
-        // include `Pin::auth_token` and `SwitchedUser::auth_token`. The category is the diagnostic
-        // half anyway — `Data` is one field's shape drifting, `Syntax` a body that is not JSON at
-        // all, `Eof` a truncated one — and the byte count separates "empty" from "a page of
-        // something else". The test below pins the reason, so this is not simplified back to `{e}`.
+        // `json_fault`, never `{e}`: the values on these endpoints include `Pin::auth_token` and
+        // `SwitchedUser::auth_token`. The byte count separates "empty" from "a page of something
+        // else".
         Err(e) => {
             nj_base::eventlog::log(&format!(
-                "account: {verb} {} -> HTTP {} but the body did not parse: {:?} at line {} col {} ({} bytes)",
+                "account: {verb} {} -> HTTP {} but the body did not parse: {} ({} bytes)",
                 endpoint_shape(url),
                 resp.status,
-                e.classify(),
-                e.line(),
-                e.column(),
+                crate::http::json_fault(&e),
                 resp.body.len()
             ));
             None
@@ -1431,7 +1426,7 @@ pub struct HomeUser {
 
 #[cfg(test)]
 mod tests {
-    use super::{endpoint_shape, pin_is_gone, AccountClient, Pin, Resource};
+    use super::{endpoint_shape, pin_is_gone, AccountClient, Resource};
     use std::time::Duration;
 
     fn audio_user(id: i64, uuid: &str) -> super::super::session::UserRef {
@@ -1731,33 +1726,6 @@ mod tests {
                 "https://discover.provider.plex.tv/library/people/5d77682aeb5d26001f1de4b0"
             ),
             "discover.provider.plex.tv/library/people/{id}"
-        );
-    }
-
-    /// Why the parse-failure line logs serde's CATEGORY and position instead of the message: the
-    /// message quotes the value it choked on, and the values these endpoints return include the
-    /// account token (`Pin::auth_token`). A `{e}` here would put a body field in the event log —
-    /// the file users are asked to attach to a bug report.
-    #[test]
-    fn a_serde_error_message_quotes_the_value_and_the_category_does_not() {
-        // Matched rather than `unwrap_err`, which needs `T: Debug` — `Pin` has none, and a DTO
-        // that carries a token is one to keep out of a formatter anyway.
-        let e = match serde_json::from_slice::<Pin>(br#"{"id":"a-value-from-the-body"}"#) {
-            Ok(_) => panic!("a string where an i64 is expected must not parse"),
-            Err(e) => e,
-        };
-        assert!(
-            e.to_string().contains("a-value-from-the-body"),
-            "serde quotes the value: {e}"
-        );
-        assert_eq!(
-            format!("{:?}", e.classify()),
-            "Data",
-            "the category names the KIND of failure only"
-        );
-        assert!(
-            e.line() > 0 || e.column() > 0,
-            "position is the other half that is safe to log"
         );
     }
 

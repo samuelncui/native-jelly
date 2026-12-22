@@ -529,12 +529,13 @@ impl Client {
                 // (XML because an Accept header was rewritten in flight, an error page from a
                 // proxy, a body that is simply a different shape).
                 //
-                // The ENDPOINT only — never the built path, which carries `X-Plex-Token`. Serde's
-                // own message names a type and an offset and quotes no content.
+                // The ENDPOINT only — never the built path, which carries `X-Plex-Token`. Nor
+                // serde's own message, which can quote the answer (`http::json_fault`).
                 nj_base::eventlog::log(&format!(
-                    "pms: GET {} answered {} bytes that will not parse — {e}",
+                    "pms: GET {} answered {} bytes that will not parse — {}",
                     path_no_token.split('?').next().unwrap_or(path_no_token),
-                    body.len()
+                    body.len(),
+                    http::json_fault(&e)
                 ));
                 None
             }
@@ -553,9 +554,10 @@ impl Client {
                 Ok(envelope) => Some(envelope.media_container),
                 Err(error) => {
                     nj_base::eventlog::log(&format!(
-                        "pms: GET {} answered {} bytes that will not parse — {error}",
+                        "pms: GET {} answered {} bytes that will not parse — {}",
                         path_no_token.split('?').next().unwrap_or(path_no_token),
-                        reply.body.len()
+                        reply.body.len(),
+                        http::json_fault(&error)
                     ));
                     None
                 }
@@ -588,9 +590,10 @@ impl Client {
                         Ok(envelope) => Some(envelope.media_container),
                         Err(error) => {
                             nj_base::eventlog::log(&format!(
-                                "pms: GET {} answered {} bytes that will not parse — {error}",
+                                "pms: GET {} answered {} bytes that will not parse — {}",
                                 path_no_token.split('?').next().unwrap_or(path_no_token),
-                                reply.body.len()
+                                reply.body.len(),
+                                http::json_fault(&error)
                             ));
                             None
                         }

@@ -75,8 +75,8 @@
 //! before its `Content-Length` (`note_short_body` — the difference between "the JSON would not
 //! parse" and "the server never answered"), and the plaintext arm below calls it; the TLS arm
 //! cannot, because libcurl owns that framing and `net.rs` sees only the assembled body. The gap is
-//! narrower than it looks: `plex::client::get_json` logs the status, the byte count and serde's own
-//! error whenever a 2xx will not parse, over either transport.
+//! narrower than it looks: `catalog::client::get_json` logs the byte count and where the parser stopped
+//! ([`json_fault`]) whenever a 2xx will not parse, over either transport.
 use crate::catalog::{CredentialPolicy, Origin, Scheme, ResolvePin};
 
 #[path = "http/compression.rs"]
@@ -156,6 +156,14 @@ impl Reply {
 /// `application/json`, and a request that forgets it silently parses to zero items rather than
 /// failing (`plex/CLAUDE.md`), so this constant is shared rather than spelled per call site.
 pub(crate) const ACCEPT_JSON: &str = "Accept: application/json";
+
+/// Why a JSON text would not parse, for the event log: the kind of error and where it stands. Never
+/// serde's own message: for a value of the wrong type it quotes the value, which in a server's
+/// answer can be a title and in a stored record a token. `Data` is one field of another shape,
+/// `Syntax` a text that is not JSON at all, `Eof` a truncated one.
+pub(crate) fn json_fault(e: &serde_json::Error) -> String {
+    format!("{:?} error at line {} column {}", e.classify(), e.line(), e.column())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BodyPolicy {
@@ -872,6 +880,16 @@ mod compression_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A field of the wrong type is where serde quotes what it read.
+    #[test]
+    fn a_json_fault_names_the_place_and_never_the_value() {
+        let e = serde_json::from_str::<Vec<u32>>("[1,\n \"The Long Voyage\"]").unwrap_err();
+        assert!(e.to_string().contains("The Long Voyage"), "serde quotes the value: {e}");
+        assert_eq!(json_fault(&e), format!("Data error at line {} column {}", e.line(), e.column()));
+        let e = serde_json::from_str::<Vec<u32>>("[1,").unwrap_err();
+        assert_eq!(json_fault(&e), "Eof error at line 1 column 3");
+    }
 
     /// Only a server's artwork follows a redirect. Every other policy either carries a credential
     /// a follow could replay (the API, bulk reads and the Jellyfin control plane's bodies, which

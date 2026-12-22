@@ -4235,7 +4235,7 @@ fn read_locked(canonical: persistence::CanonicalRead) -> ReadState {
                     retry_canonical: false,
                 },
                 Err(error) => {
-                    nj_base::eventlog::log(&format!("session: canonical record is invalid: {error}"));
+                    nj_base::eventlog::log(&format!("session: canonical record is invalid: {}", crate::http::json_fault(&error)));
                     ReadState::Blocked
                 }
             }
