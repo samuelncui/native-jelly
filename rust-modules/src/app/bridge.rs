@@ -375,6 +375,11 @@ impl Bridge {
     pub(crate) fn take_measurements(&self) -> Result<Vec<(crate::ui::rec::MetricKey,u32)>, &'static str> {
         self.measure.drain()
     }
+    /// The wall clock, for what a screen says about the time of day. A recorded or replayed run
+    /// has none: its frames must not depend on when it ran.
+    pub(crate) fn wall_ms(&self) -> Option<i64> {
+        if self.home_io.is_some() { None } else { crate::jf::ticks::now_unix_ms() }
+    }
     pub(crate) fn is_controlled_replay(&self) -> bool {
         self.home_io.as_ref().is_some_and(|io| io.replay)
     }
@@ -3521,6 +3526,17 @@ mod preference_effect_tests {
     use super::*;
     use crate::screens::registry::PreferenceCmd;
     use std::sync::mpsc::{self, TryRecvError};
+
+    #[test]
+    fn a_recorded_or_replayed_run_has_no_wall_clock() {
+        let _serial = nj_base::testlock::serial();
+        let mt = unsafe { nj_base::task::MainThread::assume() };
+        assert!(Bridge::for_test(|| 0).wall_ms().is_some(), "a live run reads it");
+        for replay in [false, true] {
+            let initial = super::super::bootstrap::Initial::synthetic_home(17, 32517, None).unwrap();
+            assert_eq!(Bridge::controlled_home(|| 0, &initial, &mt, replay).wall_ms(), None);
+        }
+    }
 
     #[test]
     fn controlled_preferences_are_rejected_before_capture_or_persistence() {

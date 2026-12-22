@@ -160,6 +160,9 @@ pub(crate) struct PlayerScreen {
     /// What the surfaces over this page do to the transport this frame — see [`HudPolicy`].
     /// Pushed once per frame by `app/run.rs` through [`Self::set_hud_policy`].
     hud_policy: HudPolicy,
+    /// This frame's wall clock, as the loop read it ([`Self::set_wall_ms`]): what the end time
+    /// counts from. `None` in a recorded or replayed run.
+    wall_ms: Option<i64>,
     /// Where this playback returns to — see [`Origin`].
     pub(crate) origin: Option<Origin>,
     render: PlayerRender,
@@ -200,6 +203,7 @@ impl PlayerScreen {
             busy: crate::appkit::player_hud::Busy::None,
             transport: true,
             hud_policy: HudPolicy::Normal,
+            wall_ms: None,
             origin: None,
             render: PlayerRender::default(),
             repair_alert: {
@@ -286,6 +290,7 @@ impl PlayerScreen {
             self.hud.nav.btn,
             self.hud.nav.tab,
             now,
+            self.wall_ms,
             self.transport,
             measure,
             meta,
@@ -417,7 +422,7 @@ impl PlayerScreen {
             mix(crate::player::seek_display_ns() as u64);
             mix(crate::player::TX.scrub_ns.load(Relaxed) as u64);
             // The end time under the clocks: with the film paused only the wall clock moves it.
-            mix(crate::appkit::player_hud::ends_at_minute(ps).unwrap_or(0) as u64);
+            mix(crate::appkit::player_hud::ends_at_minute(ps, self.wall_ms).unwrap_or(0) as u64);
         }
         mix(u64::from(crate::player::TX.paused.load(Relaxed)));
         // …subtitles are NOT conditional: they are drawn on every frame of the route, HUD or no
@@ -466,6 +471,12 @@ impl PlayerScreen {
             self.hud.dismissed = true;
         }
         self.hud_policy = policy;
+    }
+
+    /// Hand the page this frame's wall clock. The loop calls it before the fingerprint, so what is
+    /// compared and what is drawn read one instant.
+    pub(crate) fn set_wall_ms(&mut self, wall_ms: Option<i64>) {
+        self.wall_ms = wall_ms;
     }
 
     /// Does the caption block lift clear of the transport this frame? While the transport is up,
@@ -2344,18 +2355,17 @@ mod scrub_ownership_tests {
     /// when the minute it shows changes, and none before.
     #[test]
     fn a_paused_transport_owes_a_frame_when_its_end_time_reaches_the_next_minute() {
-        use crate::appkit::player_hud::WallClockGuard;
         let _serial = nj_base::testlock::serial();
         let _fixture = Fixture::new(true);
         let cx = cx();
         let ps = <TestHost as PlayerLike>::session(&cx);
-        let page = page_on_the_bar();
+        let mut page = page_on_the_bar();
         // 100 s are left to play, so at 1 000 000 s the end falls 20 s into its minute.
-        let fingerprint_at = |ms: i64| {
-            let _wall = WallClockGuard::set(ms);
+        assert!(page.hud_up(ps, 0), "paused: the transport is on screen");
+        let mut fingerprint_at = |ms: i64| {
+            page.set_wall_ms(Some(ms));
             page.clock_fingerprint(ps, 0)
         };
-        assert!(page.hud_up(ps, 0), "paused: the transport is on screen");
         let first = fingerprint_at(1_000_000_000);
         assert_eq!(fingerprint_at(1_000_039_000), first, "still the same minute");
         assert_ne!(fingerprint_at(1_000_040_000), first, "the end time reads a minute later");

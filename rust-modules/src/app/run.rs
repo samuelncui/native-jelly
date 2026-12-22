@@ -372,8 +372,11 @@ unsafe fn prepare_window(app: &mut App, fr: &mut Frame) {
     // `PlayerScreen::clock_fingerprint` is the inventory and the argument. Nothing to do off
     // the route — the page is not mounted and nothing it owns is on screen.
     if fr.player {
-        let fp = super::bridge::player(&app.pages)
-            .map(|p| p.clock_fingerprint(&app.player.session, fr.now));
+        let wall_ms = app.bridge.wall_ms();
+        let fp = super::bridge::player_mut(&mut app.pages).map(|p| {
+            p.set_wall_ms(wall_ms);
+            p.clock_fingerprint(&app.player.session, fr.now)
+        });
         if let Some(fp) = fp {
             if app.player.note_clock(fp) {
                 nj_machine::idle::invalidate();

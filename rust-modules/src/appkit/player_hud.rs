@@ -66,55 +66,24 @@ fn live_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
     )
 }
 
-/// The wall clock an end time counts from. A unit test has none unless it sets one
-/// ([`WallClockGuard`]), so nothing it draws or fingerprints depends on when it runs.
-#[cfg(not(test))]
-fn wall_ms() -> Option<i64> {
-    crate::jf::ticks::now_unix_ms()
-}
-
-#[cfg(test)]
-thread_local!(static TEST_WALL_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) });
-
-#[cfg(test)]
-fn wall_ms() -> Option<i64> {
-    TEST_WALL_MS.get()
-}
-
-/// Sets this thread's wall clock and clears it on drop.
-#[cfg(test)]
-pub(crate) struct WallClockGuard;
-#[cfg(test)]
-impl WallClockGuard {
-    pub(crate) fn set(unix_ms: i64) -> Self {
-        TEST_WALL_MS.set(Some(unix_ms));
-        Self
-    }
-}
-#[cfg(test)]
-impl Drop for WallClockGuard {
-    fn drop(&mut self) {
-        TEST_WALL_MS.set(None);
-    }
-}
-
 /// When playback that stands at `pos_ns` of `dur_ns` now would finish, in Unix seconds: now plus
-/// what is left. `None` with no duration to count down, on a live stream, or with no wall clock.
+/// what is left. `None` with no duration to count down, on a live stream, or with no wall clock
+/// (`wall_ms`, which a recorded or replayed run does not have).
 ///
 /// The playhead is published in steps (about 200 ms apart) while the clock runs on, so an end that
 /// falls within one step of a minute boundary can read either minute from frame to frame.
-fn ends_at_s(pos_ns: i64, dur_ns: i64, live_edge: bool) -> Option<i64> {
+fn ends_at_s(wall_ms: Option<i64>, pos_ns: i64, dur_ns: i64, live_edge: bool) -> Option<i64> {
     if live_edge || dur_ns <= 0 {
         return None;
     }
     let left_ms = (dur_ns - pos_ns).clamp(0, dur_ns) / 1_000_000;
-    Some((wall_ms()? + left_ms).div_euclid(1000))
+    Some((wall_ms? + left_ms).div_euclid(1000))
 }
 
 /// The minute the player's end time reads now: what has to change before the transport owes a frame
 /// for it. A paused film's moves with the clock while nothing else on screen does.
-pub(crate) fn ends_at_minute(ps: &crate::route::PlaybackSession) -> Option<i64> {
-    ends_at_s(live_pos_ns(ps), crate::player::duration_ns(), crate::route::is_live(ps))
+pub(crate) fn ends_at_minute(ps: &crate::route::PlaybackSession, wall_ms: Option<i64>) -> Option<i64> {
+    ends_at_s(wall_ms, live_pos_ns(ps), crate::player::duration_ns(), crate::route::is_live(ps))
         .map(|s| s.div_euclid(60))
 }
 
@@ -1757,6 +1726,7 @@ impl Playbar {
         focus: i32,
         since_play_ms: Option<u32>,
         now: u32,
+        wall_ms: Option<i64>,
     ) -> Self {
         let scrub = crate::player::TX.scrub_ns.load(Relaxed);
         // while a seek is loading, freeze the playhead at the target (no wobble through the reopen);
@@ -1789,7 +1759,7 @@ impl Playbar {
             mark: transport_mark(paused, busy, scrub >= 0, dispos, livepos, since_play_ms),
             now,
             live_edge,
-            ends_at_s: ends_at_s(dispos, dur_ns, live_edge),
+            ends_at_s: ends_at_s(wall_ms, dispos, dur_ns, live_edge),
         }
     }
 }
@@ -2001,6 +1971,7 @@ pub(crate) fn draw_hud(
     btn: i32,
     tab: i32,
     now: u32,
+    wall_ms: Option<i64>,
     transport: bool,
     measure: &dyn nj_machine::machine::Measure,
     meta: crate::metadata::MetadataView<'_>,
@@ -2096,7 +2067,7 @@ pub(crate) fn draw_hud(
             }
         }
 
-        let bar=Playbar::live(ps,busy,focus,row.since_play_ms(now),now);
+        let bar=Playbar::live(ps,busy,focus,row.since_play_ms(now),now,wall_ms);
         draw_playbar(p,bar,measure);
         let scrub=crate::player::TX.scrub_ns.load(Relaxed);
         if scrub>=0 {
@@ -2218,16 +2189,16 @@ mod tests {
         const MIN_NS: i64 = 60_000_000_000;
         const NOW_MS: i64 = 1_800_000_000_000;
         const NOW_S: i64 = NOW_MS / 1000;
-        assert_eq!(ends_at_s(0, 90 * MIN_NS, false), None, "no wall clock, no end time");
-        let _wall = WallClockGuard::set(NOW_MS);
-        assert_eq!(ends_at_s(30 * MIN_NS, 90 * MIN_NS, false), Some(NOW_S + 60 * 60));
+        let at = |pos_ns, dur_ns, live| ends_at_s(Some(NOW_MS), pos_ns, dur_ns, live);
+        assert_eq!(ends_at_s(None, 0, 90 * MIN_NS, false), None, "no wall clock, no end time");
+        assert_eq!(at(30 * MIN_NS, 90 * MIN_NS, false), Some(NOW_S + 60 * 60));
         // A preview or a seek target moves it with the position.
-        assert_eq!(ends_at_s(80 * MIN_NS, 90 * MIN_NS, false), Some(NOW_S + 10 * 60));
+        assert_eq!(at(80 * MIN_NS, 90 * MIN_NS, false), Some(NOW_S + 10 * 60));
         // Outside the item: nothing left, or all of it.
-        assert_eq!(ends_at_s(95 * MIN_NS, 90 * MIN_NS, false), Some(NOW_S));
-        assert_eq!(ends_at_s(-MIN_NS, 90 * MIN_NS, false), Some(NOW_S + 90 * 60));
-        assert_eq!(ends_at_s(0, 0, false), None, "unknown duration");
-        assert_eq!(ends_at_s(0, 90 * MIN_NS, true), None, "live");
+        assert_eq!(at(95 * MIN_NS, 90 * MIN_NS, false), Some(NOW_S));
+        assert_eq!(at(-MIN_NS, 90 * MIN_NS, false), Some(NOW_S + 90 * 60));
+        assert_eq!(at(0, 0, false), None, "unknown duration");
+        assert_eq!(at(0, 90 * MIN_NS, true), None, "live");
     }
 
     #[test]
