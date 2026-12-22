@@ -21,7 +21,7 @@ The panel beside the list says what the focused choice does and what it needs.
 
 | Choice | What happens | Works when |
 |---|---|---|
-| GStreamer | The soundtrack goes out unchanged through the app's own audio pipeline (on the PCM row: the app's PCM) | the TV has GStreamer audio (tested on webOS 26); a bitstream needs an eARC receiver |
+| GStreamer | The soundtrack goes out unchanged through the app's own audio pipeline (on the PCM row: the app's PCM) | the TV has GStreamer audio (tested on webOS 25 and 26); a bitstream needs an eARC receiver |
 | liblxa + HBR Plugin | Unchanged inside LG's Dolby Digital Plus pass-through, on the 8-channel high-bitrate link | the TV has LG's liblxa (2019–2021 LG TVs) and the HBR Plugin (rooted TV, see below) |
 | liblxa, Core via liblxa | The DTS core inside LG's Dolby Digital Plus pass-through | the TV has LG's liblxa |
 | System, Core via System | The DTS core to the TV's own decoder | the TV decodes DTS |
