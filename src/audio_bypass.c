@@ -154,7 +154,6 @@ static struct {
     void (*query_parse_latency)(void *, int *, GstClockTime *, GstClockTime *);
     void *(*factory_find)(const char *);
     void *(*feature_load)(void *);
-    unsigned (*feature_get_rank)(void *);
     unsigned long (*factory_get_element_type)(void *);
     void *(*type_class_ref)(unsigned long);
     void (*type_class_unref)(void *);
@@ -239,7 +238,6 @@ static int load_gst(void) {
     R(query_parse_latency, "gst_query_parse_latency");
     R(factory_find, "gst_element_factory_find");
     R(feature_load, "gst_plugin_feature_load");
-    R(feature_get_rank, "gst_plugin_feature_get_rank");
     R(factory_get_element_type, "gst_element_factory_get_element_type");
     R(type_class_ref, "g_type_class_ref");
     R(type_class_unref, "g_type_class_unref");
@@ -494,8 +492,6 @@ static struct {
  * bits). */
 #define FACT_GST 1u        /* every GStreamer and GLib function above resolved, gst_init succeeded */
 #define FACT_SINK 2u       /* LG's audiosink class has its pcm-bypass and pcm-multi-ch properties */
-#define FACT_DTS_DECODER 4u /* a DTS decoder is registered with a rank above zero */
-#define FACT_LG_DECODERS 8u /* LG's lgaudiodec family is registered (its aac_audiodec, which it always has) */
 
 /* A factory's class, without making an element: loading the feature loads its plugin (which
  * registers its types and opens no device), and the class is all a property lookup needs. NULL
@@ -513,23 +509,6 @@ static void *factory_class(const char *name) {
     return type ? gst.type_class_ref(type) : NULL;
 }
 
-/* Whether any decoder of DTS this firmware may carry is registered and ranked to be picked. */
-static int dts_decoder(const char **found) {
-    static const char *const names[] = {"dts_audiodec", "omxdtsdec", "avdec_dca"};
-    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) {
-        void *factory = gst.factory_find(names[i]);
-        if (!factory)
-            continue;
-        unsigned rank = gst.feature_get_rank(factory);
-        gst.unref(factory);
-        if (rank > 0) {
-            *found = names[i];
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static unsigned facts;
 static pthread_once_t facts_once = PTHREAD_ONCE_INIT;
 
@@ -543,26 +522,15 @@ static void compute_facts(void) {
             facts |= FACT_SINK;
         gst.type_class_unref(klass);
     }
-    const char *decoder = NULL;
-    if (dts_decoder(&decoder))
-        facts |= FACT_DTS_DECODER;
-    /* LG's decoder plugin registers one `<codec>_audiodec` per codec it decodes; where the family is
-     * there and no DTS decoder above is registered, this set has none (devcaps::tv_abilities) —
-     * unless a trusted dts_restore_plus decodes DTS through its own switch, which devcaps counts. */
-    void *lg = gst.factory_find("aac_audiodec");
-    if (lg) {
-        facts |= FACT_LG_DECODERS;
-        gst.unref(lg);
-    }
     int control = open(CONTROL_DEVICE, O_RDONLY | O_CLOEXEC);
     int earc = earc_mixing(control);
     if (control >= 0)
         close(control);
     unsigned uids[64];
     int converters = list_converters(uids, 64);
-    LOG("audiosink %s, DTS decoder %s, LG decoders %s, eARC output %s, converter list %s",
+    LOG("audiosink %s, eARC output %s, converter list %s",
         !klass ? "absent" : facts & FACT_SINK ? "with its pass-through properties" : "without its pass-through properties",
-        decoder ? decoder : "none", facts & FACT_LG_DECODERS ? "registered" : "not registered", earc < 0 ? "unreadable" : earc ? "mixing" : "not mixing",
+        earc < 0 ? "unreadable" : earc ? "mixing" : "not mixing",
         converters < 0 ? "unreadable" : "readable");
 }
 

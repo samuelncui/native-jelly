@@ -57,6 +57,9 @@ pub struct Port {
     /// What the set's audio libraries and converter device offer the GStreamer audio routes,
     /// looked at without loading or opening them (`devcaps::readiness`).
     pub audio_libraries: fn() -> AudioLibraries,
+    /// Whether the set's decoder plugin is there and takes no DTS (`devcaps::dts_decoder_from`).
+    /// Reads the file once per run, on the first call.
+    pub decoder_plugin_lacks_dts: fn() -> bool,
     /// The Starfish-shaped verb sink (see `sink::VideoSink`); the OS-neutral sink is step L15b.
     /// Read only by [`sink::installed`], the one way out of `tv` for it.
     pub sink: &'static dyn sink::VideoSink,
@@ -97,6 +100,7 @@ static ABSENT: Port = Port {
     root_status: || None,
     audio_session: || Err("no television".into()),
     audio_libraries: AudioLibraries::default,
+    decoder_plugin_lacks_dts: || false,
     sink: &sink::NoSink,
 };
 
@@ -129,6 +133,7 @@ pub fn root_exec(command: &str) -> Result<String, String> { (port().root_exec)(c
 pub fn root_status() -> Option<bool> { (port().root_status)() }
 pub fn audio_session() -> Result<Box<dyn AudioSession>, String> { (port().audio_session)() }
 pub fn audio_libraries() -> AudioLibraries { (port().audio_libraries)() }
+pub fn decoder_plugin_lacks_dts() -> bool { (port().decoder_plugin_lacks_dts)() }
 
 /// What the set's audio libraries and converter device offer the GStreamer audio routes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

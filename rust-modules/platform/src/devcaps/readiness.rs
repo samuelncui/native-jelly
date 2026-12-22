@@ -1,5 +1,4 @@
-//! Whether this television can run the app's own GStreamer audio routes, and whether it decodes
-//! DTS, checked at most once per App run and without side effects: at App start where a saved row's
+//! Whether this television can run the app's own GStreamer audio routes, checked at most once per App run and without side effects: at App start where a saved row's
 //! route needs GStreamer, else when Settings → Audio output first opens. Settings greys out the
 //! GStreamer routes where it fails or has not finished (`devcaps::unmet`), and a stored one sends
 //! its track to the server. Which LG TVs have each part: `docs/lg-audio-stacks.md`.
@@ -19,8 +18,6 @@ use crate::tv::AudioLibraries;
 /// The bits `nj_bypass_facts` returns (`FACT_*` in `src/audio_bypass.c`).
 const FACT_GST: u32 = 1;
 const FACT_SINK: u32 = 2;
-const FACT_DTS_DECODER: u32 = 4;
-const FACT_LG_DECODERS: u32 = 8;
 
 /// What the check found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,11 +26,6 @@ pub struct Readiness {
     pub gst: bool,
     /// LG's `audiosink` class has its `pcm-bypass` and `pcm-multi-ch` properties.
     pub sink: bool,
-    /// A DTS decoder is registered with a rank above zero.
-    pub dts_decoder: bool,
-    /// LG's decoder plugin (`lgaudiodec`) is registered: one `<codec>_audiodec` per codec the set
-    /// decodes, its `aac_audiodec` always among them.
-    pub lg_decoders: bool,
     /// libaabase defines `module_appsrc_push_event` and libaudcommon the `aud_event_value_*`
     /// functions the format event goes through.
     pub lg_events: bool,
@@ -114,13 +106,7 @@ fn check() -> Readiness {
     let libs = crate::tv::audio_libraries();
     let (r, asked) = read(libs, FACTS.get().copied());
     let gst = if asked {
-        format!(
-            "GStreamer {}, audiosink {}, DTS decoder {}, LG decoders {}",
-            yes(r.gst),
-            yes(r.sink),
-            yes(r.dts_decoder),
-            yes(r.lg_decoders),
-        )
+        format!("GStreamer {}, audiosink {}", yes(r.gst), yes(r.sink))
     } else {
         "GStreamer not asked".into()
     };
@@ -145,8 +131,6 @@ fn read(libs: AudioLibraries, facts: Option<impl FnOnce() -> u32>) -> (Readiness
     let r = Readiness {
         gst: facts & FACT_GST != 0,
         sink: facts & FACT_SINK != 0,
-        dts_decoder: facts & FACT_DTS_DECODER != 0,
-        lg_decoders: facts & FACT_LG_DECODERS != 0,
         lg_events: libs.lg_events,
         libpf_hook: libs.libpf_hook,
         converter: libs.converter,
@@ -197,9 +181,9 @@ mod tests {
 
     #[test]
     fn gstreamer_is_asked_only_where_every_file_check_passes() {
-        let facts = || FACT_GST | FACT_SINK | FACT_LG_DECODERS;
+        let facts = || FACT_GST | FACT_SINK;
         let (r, asked) = read(ALL_FILES, Some(facts));
-        assert!(asked && r.gst_routes() && r.lg_decoders);
+        assert!(asked && r.gst_routes());
         for libs in [
             AudioLibraries { lg_events: false, ..ALL_FILES },
             AudioLibraries { libpf_hook: false, ..ALL_FILES },
@@ -207,15 +191,15 @@ mod tests {
             AudioLibraries { sink_plugin: false, ..ALL_FILES },
         ] {
             let (r, asked) = read(libs, Some(|| -> u32 { panic!("GStreamer asked") }));
-            assert!(!asked && !r.gst && !r.lg_decoders && !r.dts_decoder, "{libs:?}");
+            assert!(!asked && !r.gst && !r.sink, "{libs:?}");
         }
         assert!(!read(ALL_FILES, None::<fn() -> u32>).1, "no GStreamer to ask");
     }
 
     #[test]
     fn the_gstreamer_routes_need_every_check() {
-        let all = Readiness { gst: true, sink: true, dts_decoder: false, lg_decoders: true, lg_events: true, libpf_hook: true, converter: true };
-        assert!(all.gst_routes(), "the DTS decoder is not one of them");
+        let all = Readiness { gst: true, sink: true, lg_events: true, libpf_hook: true, converter: true };
+        assert!(all.gst_routes());
         for off in [
             Readiness { gst: false, ..all },
             Readiness { sink: false, ..all },
