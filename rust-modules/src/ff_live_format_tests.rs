@@ -510,3 +510,55 @@ fn a_files_ac3_layout_change_is_fed_on_without_a_reload() {
     assert!(seen.lanes_ended, "the file did not play to its end: {seen:?}");
     assert_eq!(fed, frames, "not every audio frame of the file was fed: {seen:?}");
 }
+
+/// A live AAC 2.0 channel joined at a damaged frame: the first audio frame has lost its ADTS
+/// header, so the parser hands it on as a leading fragment.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_leading_adts_fragment_at_the_open_is_no_format_change() {
+    let _serial = nj_base::testlock::serial();
+    if !tool_present("ffmpeg") || !tool_present("ffprobe") {
+        assert!(std::env::var_os("CI").is_none(), "fragment: ffmpeg/ffprobe missing under CI");
+        eprintln!("SKIP fragment: the ffmpeg / ffprobe command line tools are not installed");
+        return;
+    }
+    let state = prepare_player();
+    // The open: nothing is on the panel yet, so a suspected change asks for its Load at once.
+    SHARED.seen_frame.store(false, Ordering::Relaxed);
+    let scratch = Scratch::new("live-format-fragment");
+    let first = Audio("aac", 2);
+    let path = segment(&scratch.0, "a.ts", first, AUDIO_PID, 0, 0, FIRST_SECS);
+    let mut body = std::fs::read(&path).expect("read a.ts");
+    break_first_adts_header(&mut body);
+    let server = LiveServer::start(body);
+    let mut run = Run::start(server.port, first);
+    let mut seen = Seen::default();
+    // The channel never ends, so this runs its whole time: well past what delivering it takes.
+    run.consume(Duration::from_secs(8), &first.label(), i64::MAX, &mut seen);
+    let action = crate::route::claim_route_action();
+    eprintln!(
+        "live-format fragment: {seen:?} intent={:?}",
+        action.as_ref().map(|a| &a.intent),
+    );
+    drop(run);
+    drop(state);
+
+    assert!(action.is_none(), "a reload was asked for: {:?}", action.map(|a| a.intent));
+    assert!(!seen.lanes_ended, "the lanes ended on a channel that is still on: {seen:?}");
+    assert_eq!(seen.formats.get("other"), Some(&1), "the open did not meet exactly one fragment: {seen:?}");
+    assert!(seen.formats.get(&first.label()).is_some_and(|n| *n > 100), "the channel was not fed: {seen:?}");
+}
+
+/// Zero the sync word of the first ADTS frame on [`AUDIO_PID`]: it starts the payload of that
+/// PID's first PES packet.
+fn break_first_adts_header(ts: &mut [u8]) {
+    let packet = ts
+        .chunks_mut(188)
+        .find(|p| (u32::from(p[1] & 0x1f) << 8 | u32::from(p[2])) == AUDIO_PID && p[1] & 0x40 != 0)
+        .expect("a PES start on the audio PID");
+    // The TS header, its adaptation field if any, then the PES header.
+    let pes = 4 + if packet[3] & 0x20 != 0 { 1 + usize::from(packet[4]) } else { 0 };
+    let frame = pes + 9 + usize::from(packet[pes + 8]);
+    assert_eq!(packet[frame], 0xff, "the PES does not start with an ADTS frame");
+    packet[frame..frame + 2].fill(0);
+}
