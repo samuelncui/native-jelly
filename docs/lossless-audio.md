@@ -40,9 +40,9 @@ Native Jelly does not go by the model: when it starts, it checks what the TV has
 the choices this TV cannot use.
 
 - **GStreamer** needs LG's own audio module, which the C, G and M series OLEDs have from 2022 on
-  (webOS 23 and later). It is tested on a 2026 G6 on webOS 26. LG's own firmware for the C2, C3,
-  C4, G4, C5 and G5 has everything it needs, but those TVs have not been tested with Native Jelly
-  yet. The B series OLEDs and the other LCD models checked (QNED, NANO, UT, UA, NU) do not have
+  (webOS 23 and later). It is tested on a 2026 G6 on webOS 26, and DTS / DTS-HD / DTS:X on a
+  2025 G5 on webOS 25 (TrueHD not yet tested on G5). LG's own firmware for the C2, C3, C4, G4 and
+  C5 has everything it needs, but those TVs have not been tested with Native Jelly yet. The B series OLEDs and the other LCD models checked (QNED, NANO, UT, UA, NU) do not have
   it, so the choice is greyed out there; one 2023 LCD platform (QNED756RA, UR91) does.
 - **liblxa** is on LG TVs from 2019 to 2021 (webOS 4.5 to 6), such as the CX and C1.
 - For lossless DTS and TrueHD through GStreamer, the receiver must be on eARC and take the format,
