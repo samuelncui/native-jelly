@@ -99,19 +99,17 @@ fn is_folder_kind(k: &str) -> bool {
 /// `2024-05-01T12:34:56.1234567Z` → unix seconds; 0 for anything unparseable (and for the
 /// `0001-01-01` sentinel Jellyfin sends for "never").
 pub fn iso_to_unix(s: &str) -> i64 {
-    let b = s.as_bytes();
-    if b.len() < 19 {
+    if s.get(..4).and_then(|y| y.parse::<i64>().ok()).is_none_or(|y| y < 1971) {
         return 0;
     }
+    instant(s).unwrap_or(0)
+}
+
+/// The unix seconds of `2024-05-01T12:34:56…`, in any year.
+fn instant(s: &str) -> Option<i64> {
     let num = |r: std::ops::Range<usize>| s.get(r).and_then(|x| x.parse::<i64>().ok());
-    let (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(se)) =
-        (num(0..4), num(5..7), num(8..10), num(11..13), num(14..16), num(17..19))
-    else {
-        return 0;
-    };
-    if y < 1971 {
-        return 0;
-    }
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, se) = (num(11..13)?, num(14..16)?, num(17..19)?);
     // days from civil (Howard Hinnant)
     let y2 = if mo <= 2 { y - 1 } else { y };
     let era = y2.div_euclid(400);
@@ -120,7 +118,29 @@ pub fn iso_to_unix(s: &str) -> i64 {
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    days * 86_400 + h * 3600 + mi * 60 + se
+    Some(days * 86_400 + h * 3600 + mi * 60 + se)
+}
+
+/// The day a date from the server names, `YYYY-MM-DD`; `""` for none.
+///
+/// Jellyfin keeps a release date as an instant: midnight in the SERVER's zone, converted to UTC. A
+/// server at UTC+8 therefore sends `2014-04-09T16:00:00Z` for 10 April, and the first ten
+/// characters name the day before. As in Jellyfin's web client, the instant is read in the zone of
+/// the device that shows it. Midnight UTC is left alone: it is what a server that runs in UTC sends
+/// (the default in a container), and a television west of Greenwich would turn it into the day before.
+pub fn day(value: &str) -> String {
+    // `time_t` is 32 bits on the television: a date outside it takes the offset at its edge.
+    day_with(value, |at| nj_base::wallclock::local_offset_s(at.clamp(i64::from(i32::MIN), i64::from(i32::MAX))))
+}
+
+fn day_with(value: &str, offset_s: impl Fn(i64) -> i64) -> String {
+    match instant(value) {
+        Some(at) if at.rem_euclid(86_400) != 0 => {
+            let (y, m, d) = nj_net::net::civil_date(at + offset_s(at));
+            format!("{y:04}-{m:02}-{d:02}")
+        }
+        _ => value.get(..10).unwrap_or("").to_string(),
+    }
 }
 
 /// ISO 639-2 (bibliographic or terminology) → (ISO 639-1, English name).
@@ -523,7 +543,7 @@ pub fn item(it: &BaseItemDto, section_id: i64) -> Metadata {
         summary: it.overview.clone().unwrap_or_default(),
         tagline: it.taglines.first().cloned().unwrap_or_default(),
         studio: it.studios.first().map(|s| s.name.clone()).unwrap_or_default(),
-        originally_available_at: it.premiere_date.as_deref().and_then(|d| d.get(..10)).unwrap_or("").to_string(),
+        originally_available_at: it.premiere_date.as_deref().map(day).unwrap_or_default(),
         duration,
         view_offset: ticks::to_ms(ud.playback_position_ticks),
         last_viewed_at: ud.last_played_date.as_deref().map(iso_to_unix).unwrap_or(0),
@@ -856,6 +876,23 @@ mod tests {
         assert_eq!(item(&it("MusicVideo", None), 0).kind, "movie");
         assert_eq!(item(&it("Video", Some("Featurette")), 0).kind, "clip");
         assert_eq!(item(&it("Trailer", None), 0).kind, "clip");
+    }
+
+    /// A server at UTC+8 sends the evening before for every release date.
+    #[test]
+    fn a_release_date_is_the_day_the_server_means() {
+        let at = |value: &str, hours: i64| day_with(value, |_| hours * 3600);
+        assert_eq!(at("2014-04-09T16:00:00.0000000Z", 8), "2014-04-10");
+        assert_eq!(at("1965-03-01T16:30:00Z", 8), "1965-03-02", "before 1970");
+        assert_eq!(at("2014-12-31T16:00:00Z", 8), "2015-01-01", "the year goes with the day");
+        assert_eq!(at("2014-04-10T05:00:00Z", -5), "2014-04-10");
+        assert_eq!(at("2014-04-10T14:04:32Z", 8), "2014-04-10", "a time of day is read where it is shown");
+        for hours in [-5, 0, 8] {
+            assert_eq!(at("2014-04-10T00:00:00.0000000Z", hours), "2014-04-10", "a server that runs in UTC");
+            assert_eq!(at("2014-04-10", hours), "2014-04-10");
+        }
+        assert_eq!(at("soon", 8), "");
+        assert_eq!(at("", 8), "");
     }
 
     #[test]

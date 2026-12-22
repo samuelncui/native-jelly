@@ -44,7 +44,7 @@ pub(crate) fn row(it: &BaseItemDto, sid: ServerId, sec: i64) -> PmsMovie {
     let kind = row_kind(&it.kind);
     let ud = it.user_data.clone().unwrap_or_default();
     let mut m = PmsMovie { sid, sec, kind, ..Default::default() };
-    m.aired = clean(it.premiere_date.as_deref().and_then(|d| d.get(..10)).unwrap_or(""));
+    m.aired = clean(&it.premiere_date.as_deref().map(convert::day).unwrap_or_default());
     let series_key = ids::rating_key(it.series_id.as_deref().unwrap_or(""));
     let series_name = it.series_name.as_deref().unwrap_or("");
     match kind {
@@ -181,6 +181,16 @@ mod tests {
                 same_as_converted(&dto(json), sec);
             }
         }
+    }
+
+    /// Tells the two readings apart only where local time is ahead of UTC, e.g. under `TZ=UTC-8`;
+    /// `convert`'s own test covers every zone.
+    #[test]
+    fn a_card_and_a_detail_page_read_the_release_date_as_a_day() {
+        let sent = "2014-04-09T16:00:00.0000000Z";
+        let film = dto(&format!(r#"{{"Id":"36edf81507b5c8eda566778b2a316c29","Type":"Movie","PremiereDate":"{sent}"}}"#));
+        assert_eq!(row(&film, ServerId::from_raw(2), 0).aired, convert::day(sent));
+        assert_eq!(convert::item(&film, 0).originally_available_at, convert::day(sent));
     }
 
     #[test]

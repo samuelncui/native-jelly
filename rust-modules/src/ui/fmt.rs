@@ -65,16 +65,7 @@ pub(crate) fn time_left(remaining_ms: i64) -> String {
     }
 }
 
-/// How far the TV's local time runs ahead of UTC at `unix_s`, in seconds — the zone the set is
-/// configured for (on webOS `/etc/localtime` links to the zone file the Settings app writes), with
-/// its summer time. 0 when the C library cannot say.
-pub(crate) fn local_offset_s(unix_s: i64) -> i64 {
-    let t = unix_s as libc::time_t;
-    // SAFETY: `localtime_r` writes only into the `tm` it is handed; both outlive the call.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() { return 0; }
-    i64::from(tm.tm_gmtoff)
-}
+pub(crate) use nj_base::wallclock::local_offset_s;
 
 /// The local time of day at `unix_s` (UTC seconds) under `offset_s` ([`local_offset_s`]) — "18:30",
 /// on the 24-hour clock.

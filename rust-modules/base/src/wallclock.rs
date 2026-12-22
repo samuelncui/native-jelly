@@ -33,6 +33,17 @@ pub fn pin(unix_s: i64) {
     PINNED.store(unix_s, Ordering::Relaxed);
 }
 
+/// How far the TV's local time runs ahead of UTC at `unix_s`, in seconds — the zone the set is
+/// configured for (on webOS `/etc/localtime` links to the zone file the Settings app writes), with
+/// its summer time. 0 when the C library cannot say.
+pub fn local_offset_s(unix_s: i64) -> i64 {
+    let t = unix_s as libc::time_t;
+    // SAFETY: `localtime_r` writes only into the `tm` it is handed; both outlive the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() { return 0; }
+    i64::from(tm.tm_gmtoff)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
