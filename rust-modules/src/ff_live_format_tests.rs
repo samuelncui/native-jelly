@@ -12,6 +12,9 @@
 //! and once the pipeline has played it out the demuxer asks for a fresh Load
 //! (`AutomaticRouteIntent::StreamFormatChanged`), which is declared from the reopened stream.
 //!
+//! A FILE, delivered with its length, is not checked mid-stream: a recording whose AC-3 switches
+//! between 2.0 and 5.1 is fed on to its end.
+//!
 //! **Real here:** the fixtures (two segments the `ffmpeg` CLI encodes, concatenated byte for byte
 //! as a broadcaster splices them, with `-tables_version` moving the PMT version), the unsized
 //! chunked HTTP delivery of a live channel (the body is never finished: the server holds the
@@ -26,7 +29,7 @@
 
 use super::*;
 use super::image_subtitle_tests::bind_host_ffmpeg;
-use super::late_audio_tests::{tool_present, Scratch};
+use super::late_audio_tests::{tool_present, FileServer, Scratch};
 use std::io::{Read, Write};
 use std::os::raw::c_long;
 use std::path::{Path, PathBuf};
@@ -304,6 +307,32 @@ impl Drop for Run {
     }
 }
 
+/// The process-wide player state a case starts from, put back when it is dropped. The caller holds
+/// `testlock::serial`.
+fn prepare_player() -> PlayerState {
+    bind_host_ffmpeg();
+    super::ABI_OK.store(true, Ordering::Relaxed);
+    SHARED.reset_session();
+    SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+    SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
+    SHARED.demux_failed.store(false, Ordering::Relaxed);
+    SHARED.demux_io_failed.store(false, Ordering::Relaxed);
+    FEED_AUDIO.store(true, Ordering::Relaxed);
+    // A picture is on the panel, so the old format has something to play out.
+    SHARED.seen_frame.store(true, Ordering::Relaxed);
+    crate::route::reset_player_control_for_test(&crate::route::PlaybackSession::IDLE);
+    PlayerState
+}
+
+struct PlayerState;
+
+impl Drop for PlayerState {
+    fn drop(&mut self) {
+        crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+        SHARED.reset_session();
+    }
+}
+
 /// Play a channel that switches from `first` to `second` (on `second_pid`) and grade it: the
 /// demuxer feeds every access unit of the first format and none of the second, ends both lanes,
 /// and — once the pipeline has played them out — asks for a fresh Load.
@@ -316,19 +345,7 @@ fn switch_case(tag: &str, first: Audio, second: Audio, second_pid: u32) {
         eprintln!("SKIP {tag}: the ffmpeg / ffprobe command line tools are not installed");
         return;
     }
-    bind_host_ffmpeg();
-    super::ABI_OK.store(true, Ordering::Relaxed);
-    SHARED.reset_session();
-    SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
-    SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
-    SHARED.demux_failed.store(false, Ordering::Relaxed);
-    SHARED.demux_io_failed.store(false, Ordering::Relaxed);
-    FEED_AUDIO.store(true, Ordering::Relaxed);
-    // A picture is on the panel, so the old format has something to play out.
-    SHARED.seen_frame.store(true, Ordering::Relaxed);
-    let ps = crate::route::PlaybackSession::IDLE;
-    crate::route::reset_player_control_for_test(&ps);
-
+    let state = prepare_player();
     let scratch = Scratch::new(&format!("live-format-{tag}"));
     let channel = switching_channel(&scratch.0, first, second, second_pid);
     let server = LiveServer::start(channel.body);
@@ -361,8 +378,7 @@ fn switch_case(tag: &str, first: Audio, second: Audio, second_pid: u32) {
         action.as_ref().map(|a| &a.intent),
     );
     drop(run);
-    crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
-    SHARED.reset_session();
+    drop(state);
 
     assert!(early.is_none(), "{tag}: a reload was asked for before the pipeline played the old format out");
     assert!(
@@ -416,4 +432,81 @@ fn ac3_to_aac_on_the_same_pid_is_played_out_then_reloaded() {
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
 fn aac_stereo_to_aac_5_1_on_the_same_pid_is_played_out_then_reloaded() {
     switch_case("channels", Audio("aac", 2), Audio("aac", 6), AUDIO_PID);
+}
+
+/// A recording remuxed to Matroska whose one AC-3 track is 2.0 for [`FIRST_SECS`] and then 5.1:
+/// the file, and how many audio frames it carries.
+fn switching_file(dir: &Path) -> (PathBuf, usize) {
+    let encode = |name: &str, channels: u32, secs: u32| {
+        let out = dir.join(name);
+        let status = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y"])
+            .args(["-f", "lavfi", "-t", &secs.to_string(), "-i", "sine=frequency=440:sample_rate=48000"])
+            .args(["-c:a", "ac3", "-b:a", "192k", "-ac", &channels.to_string(), "-f", "ac3"])
+            .arg(&out)
+            .status()
+            .expect("run ffmpeg");
+        assert!(status.success(), "ffmpeg could not write {name}");
+        std::fs::read(&out).expect("read the AC-3")
+    };
+    // AC-3 frames are self-contained, so two encodes joined byte for byte are one stream.
+    let mut audio = encode("a.ac3", 2, FIRST_SECS);
+    audio.extend(encode("b.ac3", 6, SECOND_SECS));
+    let joined = dir.join("ab.ac3");
+    std::fs::write(&joined, audio).expect("write ab.ac3");
+    let out = dir.join("recording.mkv");
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(["-f", "lavfi", "-t", &(FIRST_SECS + SECOND_SECS).to_string(), "-i", "testsrc2=size=320x240:rate=25"])
+        .arg("-i")
+        .arg(&joined)
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-pix_fmt", "yuv420p", "-c:a", "copy"])
+        .arg(&out)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg could not write the recording");
+    let frames = probe_audio(&out, &["-count_packets", "-show_entries", "stream=nb_read_packets"])
+        .parse::<usize>()
+        .expect("the recording's audio frame count");
+    (out, frames)
+}
+
+/// **A file's layout change asks for nothing.** A reload reopens a file at byte 0, so it would
+/// meet the same switch again, for ever.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
+fn a_files_ac3_layout_change_is_fed_on_without_a_reload() {
+    let _serial = nj_base::testlock::serial();
+    if !tool_present("ffmpeg") || !tool_present("ffprobe") {
+        assert!(std::env::var_os("CI").is_none(), "file: ffmpeg/ffprobe missing under CI");
+        eprintln!("SKIP file: the ffmpeg / ffprobe command line tools are not installed");
+        return;
+    }
+    let state = prepare_player();
+    let scratch = Scratch::new("live-format-file");
+    let (file, frames) = switching_file(&scratch.0);
+    let server = FileServer::start(&file);
+    let first = Audio("ac3", 2);
+    let mut run = Run::start(server.port, first);
+    let mut seen = Seen::default();
+    run.consume(Duration::from_secs(20), &first.label(), i64::MAX, &mut seen);
+    // A demuxer that stopped at a switch asks for its Load once the pipeline has played out.
+    SHARED.pipeline_eos.store(true, Ordering::Release);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !run.finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let action = crate::route::claim_route_action();
+    let fed = seen.formats.get(&first.label()).copied().unwrap_or(0);
+    eprintln!(
+        "live-format file: {seen:?} frames={frames} finished={} intent={:?}",
+        run.finished(),
+        action.as_ref().map(|a| &a.intent),
+    );
+    drop(run);
+    drop(state);
+
+    assert!(action.is_none(), "a reload was asked for in a file: {:?}", action.map(|a| a.intent));
+    assert!(seen.lanes_ended, "the file did not play to its end: {seen:?}");
+    assert_eq!(fed, frames, "not every audio frame of the file was fed: {seen:?}");
 }
