@@ -139,7 +139,14 @@ pub struct AudioLibraries {
     pub libpf_hook: bool,
     /// The sample-rate converter's control is writable.
     pub converter: bool,
+    /// LG's `audiosink` plugin file ([`LGAUDIOSINK_PLUGIN`]) is there.
+    pub sink_plugin: bool,
 }
+
+/// The sink plugin of LG's audio module, on the C, G and M series OLEDs from 2022 on and some LCD
+/// platforms (`docs/lg-audio-stacks.md`): it renders itself, so a `liblxa.so` such a set kept in
+/// its BSP partition (overlaid onto `/usr` at boot) is not the one playing.
+pub const LGAUDIOSINK_PLUGIN: &str = "/usr/lib/gstreamer-1.0/libgstlgaudiosink.so";
 
 /// One stream the audio bypass registers with the set's audio service.
 #[derive(Clone, Debug, PartialEq, Eq)]

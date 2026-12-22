@@ -567,7 +567,7 @@ static void compute_facts(void) {
 }
 
 /* GStreamer as libpf loads it, and what this set's GStreamer offers, worked out once on whichever
- * thread asks first (the app's start-up check, or the first bypass): FACT_* bits. Nothing here
+ * thread asks first (the app's audio check, or the first bypass): FACT_* bits. Nothing here
  * makes an element or opens a device for writing. */
 unsigned nj_bypass_facts(void) {
     pthread_once(&facts_once, compute_facts);

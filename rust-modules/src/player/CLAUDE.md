@@ -219,7 +219,7 @@ something.
   (2-arg calls corrupt memory / segfault).
 - **The audio bypass replaces Starfish's audio when the owner sets a format's row in Settings →
   Audio output to *GStreamer* or *PCM via GStreamer*** (`bypass.rs`, `src/audio_bypass.c`; followed
-  as chosen on a set that passes the start-up check `devcaps::readiness`, greyed out elsewhere, no
+  as chosen on a set that passes the audio check `devcaps::readiness`, greyed out elsewhere, no
   sound-output check, no fallback): the Load declares `needAudio:false`, and each audio-lane AU (a
   carrier chunk from `es_carrier`, 8 channels for TrueHD and DTS-HD, 2 channels at four times the
   core's rate for a DTS row's core; or PCM from the converter) goes to the app's own

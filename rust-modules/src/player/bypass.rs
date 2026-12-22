@@ -20,7 +20,7 @@
 //! ([`nj_bypass_connect`], as LG's own player does it) and unregistered after [`stop`].
 //!
 //! **Chosen, it is followed as chosen.** A row of Settings → Audio output set to *GStreamer* or
-//! *PCM via GStreamer* arms the bypass for that format on a set that passes the start-up check
+//! *PCM via GStreamer* arms the bypass for that format on a set that passes the audio check
 //! (`devcaps::readiness`; elsewhere the route is greyed out): no sound-output check and no
 //! fallback. A receiver that cannot take it plays silence, the event log says where it stopped
 //! (`bypass:` lines), and the owner picks another route (`docs/audio-bypass.md`).
@@ -36,8 +36,8 @@ use nj_base::task::MainThread;
 
 use super::{log, sink};
 
-/// What this set's GStreamer offers the bypass (`FACT_*` in `src/audio_bypass.c`), for the App
-/// start-up check (`devcaps::readiness`). Any thread; worked out once. Asks the installed sink
+/// What this set's GStreamer offers the bypass (`FACT_*` in `src/audio_bypass.c`), for the audio
+/// check (`devcaps::readiness`). Any thread; worked out once. Asks the installed sink
 /// itself, not [`sink`], whose release fence answers nothing: the facts do not touch the playback.
 pub(crate) fn gst_facts() -> u32 {
     nj_platform::tv::sink::installed().audio_bypass_facts()

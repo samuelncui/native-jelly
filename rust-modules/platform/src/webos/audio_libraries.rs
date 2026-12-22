@@ -1,11 +1,11 @@
-//! The set's audio libraries and converter device, as the GStreamer audio routes need them
+//! The set's audio libraries, LG sink plugin file and converter device, as the GStreamer audio routes need them
 //! (`tv::audio_libraries`, for `devcaps::readiness`). LG's audio libraries and libpf are read as
 //! files, never `dlopen`ed (that would run their constructors, and `dlsym` would find the app's own
 //! exports of the same names first); the converter device is tested with `access(2)`, never opened.
 
 /// What the files say: libaabase defines `module_appsrc_push_event` and libaudcommon the
-/// `aud_event_value_*` functions, libpf calls `gst_pipeline_new` through its PLT, and
-/// `/dev/lg/audio_uimc` is writable.
+/// `aud_event_value_*` functions, libpf calls `gst_pipeline_new` through its PLT,
+/// `/dev/lg/audio_uimc` is writable, and LG's `audiosink` plugin file is there.
 pub fn probe() -> crate::tv::AudioLibraries {
     let defines = |lib: &str, names: &[&str]| {
         read_lib(lib).is_some_and(|elf| names.iter().all(|n| lookup(&elf, n) == Some(Sym::Defined)))
@@ -20,6 +20,7 @@ pub fn probe() -> crate::tv::AudioLibraries {
         converter: std::ffi::CString::new("/dev/lg/audio_uimc")
             .map(|p| unsafe { libc::access(p.as_ptr(), libc::W_OK) } == 0)
             .unwrap_or(false),
+        sink_plugin: std::path::Path::new(crate::tv::LGAUDIOSINK_PLUGIN).exists(),
     }
 }
 

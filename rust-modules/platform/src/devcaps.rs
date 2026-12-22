@@ -285,7 +285,7 @@ pub fn is_dts_hd_profile(profile: &str) -> bool {
 /// receiver's formats) and the track never do: an owner's choice is followed as chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
-    /// The start-up check found the GStreamer audio output ([`readiness::Readiness::gst_routes`]).
+    /// The audio check found the GStreamer audio output ([`readiness::Readiness::gst_routes`]).
     Gstreamer,
     /// LG's liblxa is there for the app to hook (`player::es_carrier`).
     Liblxa,
@@ -400,7 +400,7 @@ pub fn noted_liblxa() -> (bool, bool) {
 }
 
 /// This TV's abilities as last read, under the install's stored native audio refusals `rows`
-/// (the ones [`effective_caps`] applies): the start-up check, the player's liblxa and HBR Plugin
+/// (the ones [`effective_caps`] applies): the audio check, the player's liblxa and HBR Plugin
 /// findings, and a DTS decoder ([`dts_decoder_from`]).
 ///
 /// Only where a saved route needs GStreamer ([`routes_need_gstreamer`]) does this wait for the

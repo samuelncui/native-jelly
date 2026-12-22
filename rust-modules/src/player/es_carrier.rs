@@ -26,6 +26,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
+use nj_platform::tv::LGAUDIOSINK_PLUGIN;
+
 /// LG's DD+ burst on the 192 kHz stereo carrier: 1536 samples x 4 (rate) x 4 bytes.
 pub(crate) const CHUNK: usize = 24576;
 /// One DTS-HD frame's burst at the same carrier: 512 samples x 4 x 4 bytes (IEC 61937 type IV,
@@ -113,10 +115,6 @@ pub(crate) fn liblxa_detected() -> bool {
 
 /// The liblxa stack's sink plugin (2019-2021 LG chips).
 const LXAUDIOSINK_PLUGIN: &str = "/usr/lib/gstreamer-1.0/libgstlxaudiosink.so";
-/// The sink plugin of LG's audio module, on the C, G and M series OLEDs from 2022 on and some LCD
-/// platforms (`docs/lg-audio-stacks.md`): it renders itself, so a `liblxa.so` such a set kept in
-/// its BSP partition (overlaid onto `/usr` at boot) is not the one playing.
-const LGAUDIOSINK_PLUGIN: &str = "/usr/lib/gstreamer-1.0/libgstlgaudiosink.so";
 
 /// liblxa by what this TV has, in this order, the first answer deciding: the `lxaudiosink` plugin
 /// (yes), else the `lgaudiosink` plugin (no), else a `liblxa.so*` in `/usr/lib` or `/lib` (`listed`).
