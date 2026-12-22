@@ -1,5 +1,5 @@
-//! The set's audio libraries, LG sink plugin file and converter device, as the GStreamer audio routes need them
-//! (`tv::audio_libraries`, for `devcaps::readiness`). LG's audio libraries and libpf are read as
+//! The set's audio libraries, LG sink plugin file and converter device, as the GStreamer audio
+//! routes need them (`tv::audio_libraries`, for `devcaps::readiness`). LG's libraries are read as
 //! files, never `dlopen`ed (that would run their constructors, and `dlsym` would find the app's own
 //! exports of the same names first); the converter device is tested with `access(2)`, never opened.
 //! LG's decoder plugin is read the same way, for whether it takes DTS.
