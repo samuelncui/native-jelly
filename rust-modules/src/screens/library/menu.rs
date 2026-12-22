@@ -24,7 +24,9 @@ use std::convert::Infallible;
 use crate::ui::table::MENU_MAX_W;
 use crate::ui::Rect;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::ffi::CString;
 use crate::ui::{theme, Spring};
 
@@ -74,6 +76,39 @@ struct MenuDraft {
     selected: Option<String>,
     /// A value list's index letters, each with the table row of its first value.
     strip: Vec<(char, usize)>,
+    /// A value list's marks, which change without a new draft.
+    checks: Option<Checks>,
+}
+
+/// The marks of the value list on screen. A list can hold thousands of values, so checking one
+/// re-marks its row ([`LibraryMenu::recheck`]) instead of drafting the list again.
+struct Checks {
+    dim: FilterDim,
+    /// The checked values' ids, shared with the rows built on demand.
+    chosen: Rc<RefCell<HashSet<String>>>,
+    /// Where the marks start in the menu's stamp ([`stamp_checks`]); what is before them does not
+    /// depend on them.
+    stamped_at: usize,
+}
+
+/// A value row's identity in the list of `dim`.
+fn value_identity(dim: FilterDim, id: &str) -> String {
+    format!("{}:{id}", dim.term())
+}
+
+/// The identity of the "All" row in the list of `dim`; no value has it, whatever its id.
+fn all_identity(dim: FilterDim) -> String {
+    format!("all:{}", dim.term())
+}
+
+/// The end of a value list's stamp: which of its values are checked.
+fn stamp_checks(stamp: &mut Stamp, chosen: &HashSet<String>) {
+    let mut ids: Vec<&String> = chosen.iter().collect();
+    ids.sort_unstable();
+    stamp.u32(ids.len() as u32);
+    for id in ids {
+        stamp.str(id);
+    }
 }
 
 /// The letter strip beside a long value list: its letters, the row each jumps to, and the
@@ -133,6 +168,15 @@ enum MenuInputs {
         values: [Identity<Vec<FilterEntry>>; 2],
         /// The directory's sections, which name the listed library's kind (the Type menu).
         sections: u32,
+    },
+    /// A value list's rows and their order. Which of them are checked is not part of it
+    /// ([`LibraryMenu::recheck`]).
+    Values {
+        dim: FilterDim,
+        /// the listed library: (table epoch, server, section)
+        library: Option<(u32, crate::catalog::ServerId, i64)>,
+        values: Identity<Vec<FilterEntry>>,
+        pinned: Vec<String>,
     },
     /// The source list's own content stamp (see [`LibraryMenu::redraft`]).
     Sources(Vec<u8>),
@@ -302,6 +346,7 @@ fn source_draft(
         form,
         selected,
         strip: Vec::new(),
+        checks: None,
     }
 }
 
@@ -352,6 +397,7 @@ fn sort_draft(sorts: &[SortEntry], sort_index: usize, sort_desc: bool) -> MenuDr
         form: MenuForm::new().section(section),
         selected,
         strip: Vec::new(),
+        checks: None,
     }
 }
 
@@ -385,7 +431,7 @@ fn type_draft((section_kind, assorted): (SecKind, bool), current: LibraryType) -
     stamp.tag(section_kind.index() as u8);
     stamp.tag(u8::from(assorted));
     stamp.u32(current.code());
-    MenuDraft { stamp: stamp.finish(), form: MenuForm::new().section(section), selected, strip: Vec::new() }
+    MenuDraft { stamp: stamp.finish(), form: MenuForm::new().section(section), selected, strip: Vec::new(), checks: None }
 }
 
 /// A value filter's row label and submenu title.
@@ -484,6 +530,7 @@ fn filter_form(unwatched: bool, dims: &[DimRow<'_>], match_all: Option<bool>) ->
         form: MenuForm::new().section(section),
         selected: None,
         strip: Vec::new(),
+        checks: None,
     }
 }
 
@@ -491,7 +538,7 @@ fn filter_form(unwatched: bool, dims: &[DimRow<'_>], match_all: Option<bool>) ->
 /// tags, and only the rows on screen are built ([`crate::ui::lazy`]).
 struct ValueRows {
     values: Arc<Vec<FilterEntry>>,
-    chosen: HashSet<String>,
+    chosen: Rc<RefCell<HashSet<String>>>,
     /// The values standing above these rows instead, as ascending indices into `values`.
     above: Vec<usize>,
 }
@@ -510,7 +557,7 @@ impl RowSource for ValueRows {
     }
     fn row(&self, i: usize) -> Row {
         let entry = &self.values[self.index(i)];
-        Row::new(&entry.title).checked(self.chosen.contains(&entry.id)).server_label()
+        Row::new(&entry.title).checked(self.chosen.borrow().contains(&entry.id)).server_label()
     }
 }
 
@@ -530,10 +577,9 @@ fn dim_draft(
     chosen: &[String],
     pinned: &[String],
 ) -> MenuDraft {
-    let term = dim.term();
     let chosen: HashSet<String> = chosen.iter().cloned().collect();
     let is_chosen = |entry: &FilterEntry| chosen.contains(&entry.id);
-    let identity = |entry: &FilterEntry| format!("{term}:{}", entry.id);
+    let identity = |entry: &FilterEntry| value_identity(dim, &entry.id);
     let action = |entry: &FilterEntry| Action::Toggle(dim, entry.id.clone());
     let mut above: Vec<usize> = pinned.iter()
         .filter_map(|id| values.iter().position(|entry| &entry.id == id))
@@ -544,7 +590,7 @@ fn dim_draft(
         let row = Row::new(&entry.title).checked(is_chosen(entry)).server_label();
         section = choice(section, identity(entry), action(entry), row);
     }
-    let all = format!("{term}:all");
+    let all = all_identity(dim);
     section = choice(
         section,
         all.clone(),
@@ -566,7 +612,6 @@ fn dim_draft(
         stamp.tag(11);
         stamp.str(&entry.id);
         stamp.str(&entry.title);
-        stamp.bool(is_chosen(entry));
         if above.binary_search(&i).is_ok() { continue; }
         bindings.push(Binding {
             id: identity(entry),
@@ -588,12 +633,16 @@ fn dim_draft(
             strip.push((letter, head + below(start)));
         }
     }
-    let rows = ValueRows { values, chosen, above };
+    let stamped_at = stamp.0.len();
+    stamp_checks(&mut stamp, &chosen);
+    let chosen = Rc::new(RefCell::new(chosen));
+    let rows = ValueRows { values, chosen: Rc::clone(&chosen), above };
     MenuDraft {
         stamp: stamp.finish(),
         form: MenuForm::new().section(section.rows(rows, bindings)),
         selected: Some(selected),
         strip,
+        checks: Some(Checks { dim, chosen, stamped_at }),
     }
 }
 
@@ -614,6 +663,7 @@ pub(crate) struct LibraryMenu {
     /// closes; `None` outside a value list.
     pinned: Option<Vec<String>>,
     strip: ValueStrip,
+    checks: Option<Checks>,
     #[cfg(test)] draft_rebuilds: usize,
 }
 
@@ -631,6 +681,7 @@ impl LibraryMenu {
             desired_picks: [None, None],
             pinned: None,
             strip: ValueStrip::new(),
+            checks: None,
             #[cfg(test)] draft_rebuilds: 0,
         }
     }
@@ -740,6 +791,14 @@ impl LibraryMenu {
             // the version.
             let draft = Self::draft(kind, desired, match_all, &chosen, &pinned, listing, directory);
             self.form.sync(MenuInputs::Sources(draft.stamp.clone()), || draft)
+        } else if let Some(dim) = kind_dim(kind) {
+            let inputs = MenuInputs::Values {
+                dim,
+                library: listing.id().map(|id| (id.epoch, id.sid, id.section)),
+                values: Identity(listing.values_shared(dim)),
+                pinned: pinned.clone(),
+            };
+            self.form.sync(inputs, || Self::draft(kind, desired, match_all, &chosen, &pinned, listing, directory))
         } else {
             let inputs = MenuInputs::Listing {
                 kind,
@@ -756,8 +815,35 @@ impl LibraryMenu {
             };
             self.form.sync(inputs, || Self::draft(kind, desired, match_all, &chosen, &pinned, listing, directory))
         };
-        let Some(draft) = draft else { return false };
-        self.apply_draft(draft);
+        match (draft, kind_dim(kind)) {
+            (Some(draft), _) => self.apply_draft(draft),
+            (None, Some(dim)) => return self.recheck(&chosen[dim.code() as usize]),
+            (None, None) => return false,
+        }
+        true
+    }
+
+    /// Mark exactly `chosen` in the value list on screen: the rows whose mark changes, and "All".
+    /// `true` when any did.
+    fn recheck(&mut self, chosen: &[String]) -> bool {
+        let Some(Checks { dim, chosen: marks, stamped_at }) = &self.checks else { return false };
+        let chosen: HashSet<String> = chosen.iter().cloned().collect();
+        let before = marks.replace(chosen.clone());
+        if before == chosen {
+            return false;
+        }
+        let rows = before.symmetric_difference(&chosen)
+            .map(|id| (value_identity(*dim, id), chosen.contains(id)))
+            .chain(std::iter::once((all_identity(*dim), chosen.is_empty())));
+        for (identity, on) in rows {
+            if let Some(row) = self.form.index_of(&identity) {
+                self.form.table.set_checked(row as i32, on);
+            }
+        }
+        let mut stamp = Stamp(std::mem::take(&mut self.stamp));
+        stamp.0.truncate(*stamped_at);
+        stamp_checks(&mut stamp, &chosen);
+        self.stamp = stamp.finish();
         true
     }
 
@@ -781,6 +867,7 @@ impl LibraryMenu {
             self.form.set(form, draft.selected.as_ref());
         }
         self.strip.set(draft.strip);
+        self.checks = draft.checks;
     }
 
     fn draft(
@@ -858,6 +945,7 @@ impl LibraryMenu {
             form: MenuForm::new().section(section),
             selected: None,
             strip: Vec::new(),
+            checks: None,
         }
     }
     fn activate<H: LibraryLike>(&mut self, elem: u32, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
@@ -1777,7 +1865,7 @@ mod tests {
         assert_eq!(draft.sections[0].rows.len(), 3);
         assert_eq!(draft.selected, 0);
         let ids: Vec<_> = draft.rows.iter().map(|(id, _, _)| id.as_str()).collect();
-        assert_eq!(ids, ["tag:Marvel", "tag:all", "tag:4K"]);
+        assert_eq!(ids, ["tag:Marvel", "all:tag", "tag:4K"]);
         assert!(matches!(&draft.rows[1].1, Action::All(FilterDim::Tag)));
         assert!(matches!(&draft.rows[2].1, Action::Toggle(FilterDim::Tag, id) if id == "4K"));
 
@@ -1956,6 +2044,45 @@ mod tests {
         assert_ne!(any.stamp, all.stamp);
     }
 
+    /// A mark changes in place: the list is not drafted again and its layout and width stand, yet
+    /// every row, and the state the recorder reads, is what a fresh draft would give.
+    #[test]
+    fn checking_a_value_re_marks_its_row_and_drafts_nothing() {
+        let (mut values, _) = lettered(61, 30);
+        values[7] = FilterEntry { id: "all".into(), title: values[7].title.clone() };
+        let snapshot = crate::browse::view::ListingSnapshot::fixture(ServerId::from_raw(1), Vec::new())
+            .with_values(FilterDim::Tag, values.clone());
+        let mut menu = tag_menu();
+        let pinned = [values[5].id.clone()];
+        menu.pinned = Some(pinned.to_vec());
+        menu.desired_picks[FilterDim::Tag.code() as usize] = Some(pinned.to_vec());
+        with_listing(snapshot.clone(), |cx| { menu.redraft(cx); });
+        let layout = menu.form.table.layout_rev();
+        let mut chosen = pinned.to_vec();
+        // below the pinned one, the pinned one itself, a value called "all", then none
+        for (query, id) in [&values[40].id, &values[5].id, &values[7].id, &values[40].id, &values[7].id].into_iter().enumerate() {
+            match chosen.iter().position(|c| c == id) { Some(at) => { chosen.remove(at); } None => chosen.push(id.clone()) }
+            // the row was on screen, so the table holds it built
+            let row = menu.form.index_of(&value_identity(FilterDim::Tag, id)).unwrap() as i32;
+            let _ = menu.form.table.rows_at(row).checked;
+            menu.desired_picks[FilterDim::Tag.code() as usize] = Some(chosen.clone());
+            // the grid's own answer to an earlier check arrives under a new query
+            with_listing(snapshot.clone().with_query(10 + query as u32), |cx| { assert!(menu.redraft(cx)); });
+
+            let fresh = dim_draft(FilterDim::Tag, values.clone().into(), &[], &chosen, &pinned);
+            assert_eq!(menu.stamp, fresh.stamp, "after {chosen:?}");
+            let mut table = MenuTable::new(crate::screens::registry::BAND);
+            table.set(number(fresh.form, &mut Vec::new()), None);
+            for row in 0..table.table.n_rows() {
+                let (now, wanted) = (menu.form.table.rows_at(row), table.table.rows_at(row));
+                assert_eq!((&now.label, now.checked), (&wanted.label, wanted.checked), "row {row} after {chosen:?}");
+            }
+        }
+        assert!(chosen.is_empty());
+        assert_eq!(menu.draft_rebuilds, 1);
+        assert_eq!(menu.form.table.layout_rev(), layout, "nothing is laid out or measured again");
+    }
+
     /// Checking values one after another asks for all of them each time, before the listing has
     /// answered the first, and leaves the list open with its rows in place.
     #[test]
@@ -1971,7 +2098,7 @@ mod tests {
                 .filter_map(|i| menu.form.binding_at(i).map(|b| b.id.clone())).collect::<Vec<_>>();
             let order = ids(&menu);
             let mut asked = Vec::new();
-            for id in ["genre:a", "genre:c", "genre:a", "genre:all"] {
+            for id in ["genre:a", "genre:c", "genre:a", "all:genre"] {
                 let row = (0..order.len()).find(|&i| menu.form.binding_at(i).is_some_and(|b| b.id == id)).unwrap();
                 let key = menu.form.key_at(row).unwrap().0;
                 let mut out = Vec::new();

@@ -2033,6 +2033,18 @@ impl TableView {
         usize::try_from(gi).ok().and_then(|gi| row_mut_in(&mut self.sections, gi))
     }
 
+    /// **Check or uncheck one row in place.** Every row keeps the leading column whether it is
+    /// checked or not, so the layout and the measured width stand: a list of thousands is neither
+    /// walked nor measured again for one mark. A row built on demand is dropped from the window and
+    /// built when next drawn, so its source must already answer with the new mark.
+    pub(crate) fn set_checked(&mut self, gi: i32, on: bool) {
+        let Ok(at) = usize::try_from(gi) else { return };
+        match row_mut_in(&mut self.sections, at) {
+            Some(row) => row.checked = on,
+            None => self.built.get_mut().retain(|(built, _)| *built as usize != at),
+        }
+    }
+
     /// Is row `gi` a separator (read from the layout, without building a tail row)?
     fn is_sep(&self, gi: i32) -> bool {
         usize::try_from(gi).ok().and_then(|i| self.layout().rows.get(i).map(|at| at.sep)).unwrap_or(false)
