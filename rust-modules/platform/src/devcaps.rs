@@ -121,16 +121,13 @@ pub enum AudioRoute {
     /// Declared to the TV's decoder as it is: System (the DTS rows; DTS-HD sends the core).
     DecodeOnTv,
     /// The DTS core as IEC 61937 bursts in PCM the TV forwards to the receiver: Passthrough,
-    /// Core via Passthrough. (An earlier fork build's `system_passthrough` is read by its row:
-    /// `catalog::session::StoredRoute`.)
+    /// Core via Passthrough.
     Passthrough,
     /// PCM through the app's own audiosink, decoded first where the track is not PCM: GStreamer on
     /// the PCM row, PCM via GStreamer elsewhere.
     GstLpcm,
     /// PCM handed to the TV's decoder, declared with its channels, rate and width (`route::audio_output::tv_pcm`),
     /// decoded first where the track is not PCM: System on the PCM row, PCM via System elsewhere.
-    /// The earlier 16-bit stereo route (`stereo_lpcm`) reads as it.
-    #[serde(alias = "stereo_lpcm")]
     TvPcm,
     /// Decoded by the app and encoded to E-AC-3 (`ff_audio_convert`).
     ConvertEac3,
@@ -335,8 +332,10 @@ pub fn unmet(route: AudioRoute, tv: &TvAbilities) -> Option<Need> {
 }
 
 /// Settings → eARC multichannel sample rates, by default: the rates more than two channels go out
-/// at over eARC, the bitstream's 8-channel 192 kHz carrier included. An LG G6 plays multichannel
-/// PCM at 32 kHz and the 44.1 kHz family silent there; a set without that fault can tick them all.
+/// at over eARC. A TV's eARC output can play fewer rates than the receiver declares, and nothing on
+/// the TV says which: a rate it lacks is silent, while one left out only costs a resample to the
+/// next. So the default is the 48 kHz family alone, and the owner ticks more. It goes when a TV's
+/// own eARC rates can be read.
 pub const EARC_RATES_DEFAULT: [u32; 3] = [48_000, 96_000, 192_000];
 
 /// Settings → E-AC-3 bitrate, for Convert to E-AC-3's 5.1: 2 Mb/s (`high`, the default) or 1 Mb/s
@@ -1476,13 +1475,6 @@ mod tests {
         let caps = attempt_caps(converting_caps(), saved, &tv, || false);
         assert!(!caps.converts_audio("truehd"), "TrueHD goes to the server");
         assert!(caps.converts_audio("mlp"), "MLP is still decoded by the app");
-    }
-
-    #[test]
-    fn the_earlier_stereo_route_reads_as_pcm_handed_to_the_tv() {
-        assert_eq!(serde_json::from_str::<AudioRoute>(r#""stereo_lpcm""#).unwrap(), AudioRoute::TvPcm);
-        assert_eq!(serde_json::to_string(&AudioRoute::TvPcm).unwrap(), r#""tv_pcm""#);
-        assert!(ROUTES.contains(&AudioRoute::TvPcm), "the in-memory table holds it");
     }
 
     #[test]
