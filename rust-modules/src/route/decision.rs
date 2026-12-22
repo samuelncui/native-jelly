@@ -9458,9 +9458,11 @@ pub(crate) fn restore_audio_route(row: crate::catalog::session::AudioRow, route:
 }
 /// Every row from the saved session, and Settings → eARC multichannel sample rates. The earlier
 /// receiver settings (`dts_passthrough`, `truehd_passthrough`) are read as routes on this TV
-/// (liblxa, the HBR Plugin) and written once, off this thread (`Session::with_audio_output_migrated`).
+/// (the webOS version, liblxa, the HBR Plugin) and written once, off this thread
+/// (`Session::with_audio_output_migrated`).
 pub(crate) fn restore_audio_routes(session: &crate::catalog::session::Session) {
     let (liblxa, hbr) = nj_platform::devcaps::noted_liblxa();
+    let liblxa = crate::catalog::session::legacy_liblxa(nj_platform::tv::device::info().major, liblxa);
     for row in crate::catalog::session::AudioRow::ALL {
         restore_audio_route(row, session.audio_route(row, liblxa, hbr));
     }
@@ -9475,7 +9477,7 @@ pub(crate) fn restore_audio_routes(session: &crate::catalog::session::Session) {
                 line = s.audio_migration_line(&next);
                 Some(next)
             });
-            nj_base::eventlog::log(&format!("settings: audio routes migrated (liblxa {liblxa}, HBR Plugin {hbr}): {}",
+            nj_base::eventlog::log(&format!("settings: audio routes migrated (earlier setting via liblxa {liblxa}, HBR Plugin {hbr}): {}",
                 if moved.is_some() { line.as_str() } else { "nothing to write" }));
         });
     }
