@@ -114,7 +114,6 @@ pub(crate) use bootstrap::HomeIo;
 pub(crate) mod diagnostics;
 pub(crate) mod words;
 pub(crate) mod clock;
-mod clock_notice;
 mod recorder;
 mod window_activity;
 pub(crate) mod events;

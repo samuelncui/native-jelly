@@ -479,9 +479,5 @@
   "browse.collection.items": "Položky",
   "browse.collection.order.release": "Podle data vydání",
   "browse.collection.order.title": "Podle abecedy",
-  "browse.collection.order.custom": "Vlastní pořadí",
-  "browse.clock.notice_year": "Hodiny televize jsou zřejmě špatně ({year}). Připojeno pomocí uloženého klíče.",
-  "browse.clock.notice": "Hodiny televize jsou zřejmě špatně. Připojeno pomocí uloženého klíče.",
-  "browse.clock.no_key": "Hodiny televize jsou zřejmě špatně. Připojte ji jednou k internetu a zkuste to znovu.",
-  "browse.clock.key_changed": "Klíč serveru se změnil. Připojte televizi jednou k internetu, aby jej aplikace mohla znovu ověřit."
+  "browse.collection.order.custom": "Vlastní pořadí"
 }

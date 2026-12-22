@@ -2,7 +2,7 @@
 //! The platform bus call itself is the port's (`webos::toast`); this is the vocabulary it answers
 //! in and the one door callers go through.
 //!
-//! **Blocking.** One platform round trip, so [`toast`] must run on a worker, never on the frame
+//! **Blocking.** One platform round trip, so [`send`] must run on a worker, never on the frame
 //! thread; it asserts that itself (`nj_base::task::assert_may_block`).
 //!
 //! **Without a platform bus** (the simulator, a host test, or no port installed) nothing here
@@ -41,13 +41,6 @@ pub struct Sent {
     pub outcome: Outcome,
 }
 
-/// Show `message` as a system toast, attributed to this app — the as-app call.
-///
-/// Blocks for a platform round trip: never call it from the frame thread.
-pub fn toast(message: &str) -> Outcome {
-    send(message, Identity::AsApp).outcome
-}
-
 /// One attempt under the chosen [`Identity`], reply and grade both. Blocks.
 pub fn send(message: &str, identity: Identity) -> Sent {
     let _block = nj_base::task::assert_may_block(const { &nj_base::task::BlockingLabel::new("LS2 toast") });
@@ -84,7 +77,6 @@ mod tests {
     fn off_device_no_bus_is_touched() {
         let sent = send("hello", Identity::AsApp);
         assert_eq!(sent, Sent { reply: None, outcome: Outcome::NoBus });
-        assert_eq!(toast("hello"), Outcome::NoBus);
         assert_eq!(send("hello", Identity::Anonymous).outcome, Outcome::NoBus);
     }
 

@@ -465,9 +465,5 @@
   "browse.collection.items": "Itens",
   "browse.collection.order.release": "Por data de lançamento",
   "browse.collection.order.title": "Em ordem alfabética",
-  "browse.collection.order.custom": "Ordem personalizada",
-  "browse.clock.notice_year": "O relógio da TV parece errado ({year}). Conectado pela chave salva.",
-  "browse.clock.notice": "O relógio da TV parece errado. Conectado pela chave salva.",
-  "browse.clock.no_key": "O relógio desta TV parece errado. Conecte a TV à internet uma vez e tente novamente.",
-  "browse.clock.key_changed": "A chave do seu servidor mudou. Conecte a TV à internet uma vez para o app verificá-la de novo."
+  "browse.collection.order.custom": "Ordem personalizada"
 }

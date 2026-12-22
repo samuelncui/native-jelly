@@ -46,7 +46,6 @@ use crate::ui::widgets::{
 };
 use crate::ui::{hero_alpha, on_axis, Env, Painter, Rect, Spring, View};
 
-use super::clock_readout::ClockWatch;
 use super::registry::{
     Compaction, RowSeats, RowDiff, tile_facts, AppFx, AppMsg, ContentArg, ContentReq, HomeCmd, HomeGroupKey, HomeHubIdentity, HomeItemIdentity, HomeItemKey, HomeLike,
     HomeMemory, HomeReq, HomeTab, LoopReq, PageMemory,
@@ -433,9 +432,6 @@ pub(crate) struct HomeScreen {
     strip_chosen: bool,
     snap: Spring,
     status_ms: f32,
-    /// Why key mode cannot help (`net::keypin::blocked`), held between ticks so a frame's draw and
-    /// its hit rects read ONE value — the reason line moves the action row.
-    clock: ClockWatch,
     hero_pop: CtlPop<HERO_NBTN>,
     backdrop: Backdrop,
     grid: Grid,
@@ -475,7 +471,6 @@ impl HomeScreen {
             strip_chosen: false,
             snap: Spring::at(0.0),
             status_ms: 0.0,
-            clock: ClockWatch::default(),
             hero_pop: CtlPop::new(),
             backdrop: Backdrop::new(),
             grid: Grid::new(),
@@ -1048,10 +1043,6 @@ impl HomeScreen {
         if self.rows.is_empty() {
             self.snap_target = 0.0;
             self.snap.jump(0.0);
-        }
-        let current = crate::catalog::client_for(crate::catalog::current_server()).map(|c| c.machine_id());
-        if self.clock.refresh(current) {
-            fx.invalidate(Provenance::Landing(fx.from()));
         }
         self.status_ms = (self.status_ms + dt * 1000.0)
             % (crate::ui::widgets::Spinner::PERIOD_MS as f32 * 1000.0);
@@ -1660,7 +1651,7 @@ impl HomeScreen {
     }
 
     fn draw_status(&self, view: HubsView<'_>, env: &Env, p: Painter, focus: Option<Located>) {
-        let Some(overlay) = status_overlay(view, &self.clock) else {
+        let Some(overlay) = status_overlay(view) else {
             return;
         };
         overlay
@@ -1864,9 +1855,7 @@ impl LogicalState for HomeScreen {
             // A press hand-off from a click to its commit, like `free`.
             reveal_press: _,
             visible_activation: _, cta_available: _, strip_chosen: _, snap: _, status_ms: _,
-            hero_pop: _, backdrop: _, grid: _,
-            // The clock fact is `net::keypin`'s, which no recording can raise.
-            clock: _ } = self;
+            hero_pop: _, backdrop: _, grid: _ } = self;
         c.f32(self.snap_target)
             .f32(self.snap.pos).f32(self.snap.vel)
             .f32(self.hero_flip_cd)
@@ -2222,7 +2211,7 @@ impl HomeScreen {
             if index != 0 || action.is_none() {
                 return None;
             }
-            return status_overlay(view, &self.clock)?.action_frame_measured(measure);
+            return status_overlay(view)?.action_frame_measured(measure);
         }
         let hero = self.selected_hero(view)?.item;
         let resumes = crate::metadata::resume_ns(hero.resume_ms, hero.dur_ns / 1_000_000) > 0;
@@ -2650,19 +2639,12 @@ fn status_read(
 /// action on both, so the pill a click lands in is the pill on screen. It fills the page, so a
 /// failure stands on the shared page lines (`StatusOverlay::page`), level with the sign-in
 /// failure's and a Library section's; loading and the empty answer stay centred.
-fn status_overlay<'a>(view: HubsView<'_>, clock: &ClockWatch) -> Option<StatusOverlay<'a>> {
+fn status_overlay<'a>(view: HubsView<'_>) -> Option<StatusOverlay<'a>> {
     let (caption, kind, action) = status_read(view)?;
     // Home's hub failure carries no typed cause of its own — it is the same untyped "can't reach
     // the server" verdict as the Library's own, so the two share the glyph rather than one
     // inventing a cause the other doesn't have.
-    let mut overlay = StatusOverlay::new(Rect::FULL, caption, kind).page(crate::ui::icons::Icon::ServerBadgeMinus);
-    if kind == StatusKind::Failed {
-        if let Some((reason, glyph)) = clock.reason() {
-            // A wrong clock is the one cause the read-out can name, and it brings its own glyph
-            // (the same placement, a different mark).
-            overlay = overlay.reason(reason).page(glyph);
-        }
-    }
+    let overlay = StatusOverlay::new(Rect::FULL, caption, kind).page(crate::ui::icons::Icon::ServerBadgeMinus);
     Some(match action {
         Some(label) => overlay.action(label),
         None => overlay,

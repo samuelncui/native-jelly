@@ -8,7 +8,7 @@
 //! the application-id call, `LSCallFromApplicationOneReply`, on that same anonymous handle. Whether
 //! the hub lets a jailed app say so about itself is what the `toast` dev trigger measures.
 //!
-//! **Blocking.** One LS2 round trip, so [`crate::tv::toast::toast`] must run on a worker, never on
+//! **Blocking.** One LS2 round trip, so [`crate::tv::toast::send`] must run on a worker, never on
 //! the frame thread; `crate::tv::toast::send` asserts that itself (`nj_base::task::assert_may_block`).
 //!
 //! **Off-device** there is no bus and nothing here touches one: `go_home`'s precedent, a log line

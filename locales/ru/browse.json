@@ -479,9 +479,5 @@
   "browse.collection.items": "Элементы",
   "browse.collection.order.release": "По дате выхода",
   "browse.collection.order.title": "По алфавиту",
-  "browse.collection.order.custom": "Произвольный порядок",
-  "browse.clock.notice_year": "Часы ТВ, похоже, неверны ({year}). Подключились по запомненному ключу.",
-  "browse.clock.notice": "Часы ТВ, похоже, неверны. Подключились по запомненному ключу.",
-  "browse.clock.no_key": "Часы этого ТВ, похоже, неверны. Подключите ТВ к интернету один раз, затем повторите.",
-  "browse.clock.key_changed": "Ключ вашего сервера изменился. Подключите ТВ к интернету один раз, чтобы приложение могло проверить его снова."
+  "browse.collection.order.custom": "Произвольный порядок"
 }

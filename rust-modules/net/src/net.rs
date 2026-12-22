@@ -2245,14 +2245,13 @@ pub mod resolve {
 /// A request that ran in key mode never reports a [`Resp::peer_pin`]: that handshake was not
 /// strictly verified, and a key learned from it would be a stranger's remembered as the server's.
 ///
-/// **Facts, and one toast.** Where each decision is already made this module also publishes what it
-/// means, for the app to poll by [`keypin::revision`] (`plex::grant`'s shape): [`keypin::engaged`]
+/// **Facts.** Where each decision is already made this module also publishes what it
+/// means, with [`keypin::revision`] counting the changes: [`keypin::engaged`]
 /// (key mode has engaged this run, with the year the device believed at the first time) and
 /// [`keypin::blocked_for`] ([`keypin::Blocked::NoKey`]: a date failure and no key held;
 /// [`keypin::Blocked::KeyChanged`]: rc 90), per host and asked per machine. A host's fact is its
 /// LATEST strict outcome: cleared by its strict or key-mode success or a pin change, and a
-/// [`keypin::Blocked::NoKey`] by a later strict failure that is not about the date. `app::clock_notice` turns the first engagement into the one system
-/// toast; the log lines remain the trace for everything else.
+/// [`keypin::Blocked::NoKey`] by a later strict failure that is not about the date.
 pub mod keypin {
     use super::{
         c_int, c_long, curl_easy_setopt_long, curl_easy_setopt_ptr, peer_leaf_pin, tls_verify_why,
@@ -2365,9 +2364,6 @@ pub mod keypin {
     pub fn blocked_for(machine_id: &str) -> Option<Blocked> {
         let st = state();
         let bound = st.bindings.iter().filter(|(m, _)| m == machine_id).map(|(_, hp)| hp.as_str());
-        // The dev `clockfact` plant is synthetic and belongs to no machine: it answers for all.
-        #[cfg(feature = "devtriggers")]
-        let bound = bound.chain([PLANTED_KEY]);
         bound
             .filter_map(|hp| st.blocked.get(hp).copied())
             .max()
@@ -2375,8 +2371,7 @@ pub mod keypin {
 
     /// `Some(year)` once key mode has engaged for any host in this app run, carrying the year the
     /// device believed at the FIRST engagement (`None` inside when it could not say). Survives the
-    /// latch lapsing and re-engaging, and a sign-out: it records what happened, and the once-per-run
-    /// toast it feeds owns its own flag.
+    /// latch lapsing and re-engaging, and a sign-out: it records what happened.
     pub fn engaged() -> Option<Option<i64>> {
         state().engaged.values().min_by_key(|(seq, _)| *seq).map(|(_, year)| *year)
     }
@@ -2498,41 +2493,6 @@ pub mod keypin {
         let mut st = state();
         st.machine_pins.insert(machine_id.to_owned(), pin.to_owned());
         recompute(&mut st);
-    }
-
-    /// What the dev `clockfact` trigger plants.
-    #[cfg(feature = "devtriggers")]
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Planted {
-        /// [`Blocked`], as if a bound server had just failed that way.
-        Blocked(Blocked),
-        /// Key mode engaged, the device believing `year`.
-        Engaged(Option<i64>),
-    }
-
-    /// The synthetic host a planted fact is filed under. Never bound, so no projection, pin change
-    /// or sign-out (all of which only touch BOUND hosts) can clear it, and no request can reach it.
-    #[cfg(feature = "devtriggers")]
-    pub const PLANTED_KEY: &str = "clockfact.invalid:0";
-
-    /// **Not a production path.** Publish a fact for the simulator and the television with no
-    /// request behind it, so a read-out that reads [`blocked_for`] / [`engaged`] can be looked at. It
-    /// is SYNTHETIC: it bypasses the bound-hosts rule of [`strict_failure`] on purpose, files
-    /// the fact under [`PLANTED_KEY`], and states itself in the log.
-    #[cfg(feature = "devtriggers")]
-    pub fn plant(fact: Planted) {
-        let mut st = state();
-        match fact {
-            Planted::Blocked(why) => set_blocked(&mut st, PLANTED_KEY, why),
-            Planted::Engaged(year) => {
-                let seq = st.engaged_seq;
-                st.engaged_seq += 1;
-                st.engaged.insert(PLANTED_KEY.to_owned(), (seq, year));
-                moved();
-            }
-        }
-        drop(st);
-        nj_base::eventlog::log("net: a synthetic key-mode fact was planted by the clockfact dev trigger");
     }
 
     /// The mode a request starts in: key mode while the host is latched and the latch is live,
@@ -2760,18 +2720,6 @@ pub mod keypin {
             st.latched.remove(key);
             clear_blocked(&mut st, key);
         }
-    }
-
-    /// Forget every published fact (not the tables, bindings or latches). For a test that asserts
-    /// on a GLOBAL read ([`engaged`]) and so must not depend on what an earlier test engaged; the
-    /// per-host tests need none, they key their own host and ask for it by machine.
-    #[cfg(test)]
-    pub fn reset_facts_for_test() {
-        let mut st = state();
-        st.blocked.clear();
-        st.engaged.clear();
-        st.engaged_seq = 0;
-        moved();
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -3432,31 +3380,6 @@ mod keypin_latch_tests {
         keypin::strict_failure(&key, 60, Some(10));
         assert_eq!(blocked_of(&key), Some(keypin::Blocked::NoKey));
         keypin::project(Vec::new(), &[], true);
-    }
-
-    /// The dev `clockfact` plant is read like any fact and survives what clears a bound host's
-    /// (a sign-out projection), since it belongs to no host a session could name.
-    #[cfg(feature = "devtriggers")]
-    #[test]
-    fn a_planted_fact_is_read_and_outlives_a_sign_out_projection() {
-        let _serial = nj_base::testlock::serial();
-        struct Forget;
-        impl Drop for Forget {
-            fn drop(&mut self) {
-                keypin::forget_for_test(keypin::PLANTED_KEY);
-            }
-        }
-        let _forget = Forget;
-        // `engaged()` below is a global read: start from no engagement an earlier test left.
-        keypin::reset_facts_for_test();
-        keypin::plant(keypin::Planted::Blocked(keypin::Blocked::NoKey));
-        assert_eq!(keypin::blocked_for("any-machine"), Some(keypin::Blocked::NoKey));
-        keypin::project(Vec::new(), &[], true);
-        assert_eq!(keypin::blocked_for("any-machine"), Some(keypin::Blocked::NoKey), "a projection touches bound hosts only");
-        keypin::plant(keypin::Planted::Blocked(keypin::Blocked::KeyChanged));
-        assert_eq!(keypin::blocked_for("any-machine"), Some(keypin::Blocked::KeyChanged));
-        keypin::plant(keypin::Planted::Engaged(Some(2019)));
-        assert_eq!(keypin::engaged(), Some(Some(2019)));
     }
 
     /// **Scenario A** (LAN-only cold boot, wrong clock, no key): NoKey stands, the viewer fixes the

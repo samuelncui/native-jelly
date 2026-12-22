@@ -233,9 +233,6 @@ pub(crate) struct LibraryScreen {
     library_pop: crate::ui::widgets::CtlPop<1>,
     ground: crate::ui::widgets::PageGround,
     ground_seeded: bool,
-    /// Why key mode cannot help (`net::keypin::blocked`), held between ticks so the draw and the
-    /// *Try again* hit rect of one frame read ONE value — the reason line moves the action row.
-    clock: super::clock_readout::ClockWatch,
 }
 
 impl LibraryScreen {
@@ -261,7 +258,6 @@ impl LibraryScreen {
             library_capsules: crate::ui::widgets::TabStrip::new(),
             library_pop: crate::ui::widgets::CtlPop::new(),
             ground: crate::ui::widgets::PageGround::new(), ground_seeded: false,
-            clock: Default::default(),
         }
     }
 
@@ -1067,9 +1063,6 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 self.follow_letter(tick.dt(), cx, fx);
                 #[cfg(feature = "devtriggers")]
                 self.log_pill(cx);
-                if self.watch_readout(cx) {
-                    fx.invalidate(Provenance::Landing(fx.from()));
-                }
                 if self.grid_reset_pending {
                     if let Some(elem) = self.pair.detail.elem_at(0) {
                         fx.remember(self.pair.groups_config().detail, elem);

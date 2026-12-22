@@ -15,9 +15,8 @@ impl LibraryScreen {
         // empty answer keep the region.
         // Same untyped "can't reach" verdict as Home's — no typed cause here either, so the two
         // pages share the glyph.
-        let glyph = self.clock_cause().map_or(crate::ui::icons::Icon::ServerBadgeMinus, |(_, glyph)| glyph);
         let mut overlay = StatusOverlay::new(self.status_frame(), caption, kind)
-            .page(glyph).phase(cx.tick.ms)
+            .page(crate::ui::icons::Icon::ServerBadgeMinus).phase(cx.tick.ms)
             .focused(self.status_elem().is_some_and(|elem| cx.focus.current == Some(self.key(elem))));
         // The tab strip (`draw_library_controls`) stays live above a failed section's read-out —
         // a section failing is not the app failing — so the glyph is told where that chrome's
@@ -34,25 +33,6 @@ impl LibraryScreen {
             None => {}
         }
         overlay
-    }
-
-    /// **The clock reason and glyph this read-out shows, if any** — the ONE rule, read by the text
-    /// and the glyph alike: only a Failed read-out. From the held
-    /// [`ClockWatch`](super::super::clock_readout::ClockWatch), so a frame's draw and hit rect agree.
-    fn clock_cause(&self) -> Option<(&'static CStr, crate::ui::icons::Icon)> {
-        if self.readout != Readout::Failed { return None; }
-        self.clock.reason()
-    }
-
-    /// Follow the clock fact about the failed source's server (`net::keypin::blocked_for`). `true`
-    /// when what the read-out shows changed, so the caller damages the frame (the reason line moves
-    /// the action row).
-    pub(super) fn watch_readout<H: LibraryLike>(&mut self, cx: &Cx<'_, H>) -> bool {
-        let machine = (self.readout == Readout::Failed)
-            .then(|| H::directory(cx).source().and_then(|(sid, _)| crate::catalog::client_for(*sid)))
-            .flatten()
-            .map(|client| client.machine_id());
-        self.clock.refresh(machine)
     }
 
     /// The read-out's one control: *Try again* on a failed source, *Clear filters* on a listing the
@@ -90,11 +70,7 @@ impl LibraryScreen {
             Readout::Failed => {
                 let owner = directory.source().map(|(_, source)| source.handle.as_str()).filter(|owner| !owner.is_empty());
                 let caption = self.failed_caption(cx);
-                // A wrong clock first, then who shares the server.
-                let reason = match self.clock_cause() {
-                    Some((reason, _)) => Some(reason.to_string_lossy().into_owned()),
-                    None => owner.map(|owner| nj_platform::i18n::msg::browse_library_shared_unreachable(owner)),
-                };
+                let reason = owner.map(|owner| nj_platform::i18n::msg::browse_library_shared_unreachable(owner));
                 (caption, reason)
             }
             Readout::Empty => {
