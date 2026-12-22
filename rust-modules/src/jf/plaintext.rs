@@ -137,9 +137,10 @@ pub(crate) fn mint_for_test(server_id: &str, origin: &Origin) {
     mint(crate::catalog::grant::scope(), server_id, origin).expect("a plaintext origin and a named server");
 }
 
-/// After the identity moved (a sign-out, a user switch: `catalog::revoke_all`), mint again every
-/// grant whose server was proved on THIS network generation and is still allowed. No network:
-/// the machine at the address was proved already; only who is signed in changed.
+/// After the identity moved (a sign-out: `catalog::revoke_all`; a user switched to or added:
+/// `catalog::revoke_for_user_switch`), mint again every grant whose server was proved on THIS
+/// network generation and is still allowed. No network: the machine at the address was proved
+/// already; only who is signed in changed.
 pub fn remint() {
     let now = crate::catalog::grant::scope();
     let proved: Vec<(String, Origin)> = PROVED

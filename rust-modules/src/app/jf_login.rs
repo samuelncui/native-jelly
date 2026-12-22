@@ -89,7 +89,7 @@ fn adopt(bridge: &mut super::bridge::Bridge, origin: crate::catalog::Origin, sig
     // would otherwise browse the previous one's server too, under the previous one's token.
     // Revoking also ends the grant this very sign-in was allowed; its server was proved on this
     // network a moment ago, so it is minted again before the install asks for it.
-    crate::catalog::revoke_all();
+    crate::catalog::revoke_for_user_switch();
     crate::jf::plaintext::remint();
     crate::jf::seat::register_with(&origin, signed_in.seat());
     let stored = Stored::new(&origin, &signed_in);
@@ -139,7 +139,7 @@ pub(super) fn pick_user(pages: &mut crate::ui::dispatch::Dispatcher<super::bridg
     // their own DeviceId, exactly as after a sign-in. Revoking ends every unencrypted-connection
     // grant with the identity; the server was proved on this network already, so it is minted
     // again before the install asks for it.
-    crate::catalog::revoke_all();
+    crate::catalog::revoke_for_user_switch();
     crate::jf::plaintext::remint();
     crate::jf::seat::register_with(&origin, user.seat());
     log(&format!("jf: switching user at {} — installing the server", origin.log_form()));
@@ -408,6 +408,32 @@ mod adopt_tests {
         land(&mut bridge, &b, person('b', '3'));
         assert_eq!(crate::catalog::server_ids().count(), 1);
         assert_eq!(crate::catalog::client_opt().unwrap().current_token(), "token-3");
+        nj_base::storage_worker::drain_for_test();
+        crate::jf::store::set_live(None);
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+    }
+
+    /// Adding a user, like switching to one, is an everyday act on a television that keeps the app
+    /// running for days: the servers keep their registry slots however often it happens.
+    #[test]
+    fn any_number_of_added_users_keeps_one_slot_per_server() {
+        let _g = nj_base::testlock::serial();
+        let _session = crate::catalog::session::TempSession::new("jf-add-user-slots");
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+        let servers = [('a', "https://a.example.test"), ('b', "https://b.example.test")]
+            .map(|(id, url)| (id, crate::catalog::Origin::parse(url).unwrap()));
+        let mut bridge = super::super::bridge::Bridge::for_test(|| 0);
+        let mut slots = std::collections::BTreeSet::new();
+        for n in 0..20 {
+            let (id, origin) = &servers[n % 2];
+            land(&mut bridge, origin, person(*id, if n % 4 < 2 { '1' } else { '2' }));
+            let live: Vec<_> = crate::catalog::server_ids().collect();
+            assert_eq!(live.len(), 1, "sign-in {n}: the added user's server is registered, and only it");
+            slots.insert(live[0].raw());
+        }
+        assert_eq!(slots.len(), 2, "one slot per server");
         nj_base::storage_worker::drain_for_test();
         crate::jf::store::set_live(None);
         crate::catalog::reset_servers_for_test();

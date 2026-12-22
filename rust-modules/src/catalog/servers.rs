@@ -36,10 +36,9 @@
 //! lands at frame N+1 while a worker thread is mid-request with it. Re-pointing publishes a
 //! NEW leaked `Client` and stores its pointer over the old one, so the worst case for a caller
 //! holding the previous reference is one request to the address that server used to be at —
-//! never a use-after-free. The leak is bounded by [`MAX_SERVERS`] pointers' worth of small
-//! structs for the life of the process (a household has a handful of servers, and registration
-//! happens on login / profile switch / server switch, never per frame), so "bounded and never
-//! freed" is cheaper than the refcount it replaces.
+//! never a use-after-free. What leaks is one small struct per server each time somebody signs in,
+//! a user is switched or a server is re-pointed (a household has a handful of servers, and none of
+//! these happens per frame), so "never freed" is cheaper than the refcount it replaces.
 //!
 //! ## Signing out: slots are REVOKED, never freed and never reused
 //!
@@ -61,6 +60,10 @@
 //! sign-in cycles consume slots: past [`MAX_SERVERS`] registration is refused and says so in the
 //! log, which for a table of 16 and a household of one or two servers is a great many sign-outs
 //! inside one process.
+//!
+//! **Switching to another user, or adding one, is not a sign-out** ([`revoke_for_user_switch`]). It
+//! happens many times a day in a process that lives for days, so it keeps each server's slot and
+//! replaces the client in it.
 
 use super::client::Client;
 use super::origin::{CredentialPolicy, Origin, ResolvePin};
@@ -1357,6 +1360,49 @@ fn commit_installed_roster(installed: &[ServerId]) {
     }
 }
 
+/// **Another person takes over** — a user switch, or a sign-in over whoever was installed. Every
+/// server registered so far is hidden, and `client()` answers with nothing until the caller
+/// registers the new person's server.
+///
+/// The slots stay this process's: registering a server that has one reuses it, so switching any
+/// number of times costs one slot per server and not one per switch ([`revoke_all`] costs one each
+/// time, and the table holds [`MAX_SERVERS`]). What must not carry over is the credential. Every
+/// slot gets a FRESH tokenless client, so a worker still holding the previous person's client keeps
+/// a blank token for good instead of following the slot to the next person's; the stores drop its
+/// late answer when they are reset for the new person (`app::boot::activate_server_owned`). A worker
+/// that kept only the id and asks [`client_for`] late gets the new person's client, so its request
+/// goes out as the new person, never as the previous one.
+pub(crate) fn revoke_for_user_switch() {
+    #[cfg(test)]
+    nj_base::testlock::assert_held("the plex server registry (revoke_for_user_switch)");
+    // As in `revoke_all`: the grants die with the identity, first and outside WRITE.
+    super::grant::identity_changed();
+    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let live = ids().count();
+    // CURRENT first, for the reason `revoke_all` gives.
+    CURRENT.store(ServerId::UNSET.0 as u32, Ordering::Release);
+    ACTIVE.store(0, Ordering::Release);
+    CREDENTIAL_ELIGIBLE.store(0, Ordering::Release);
+    ON_GRANT.store(0, Ordering::Release);
+    let n = COUNT.load(Ordering::Acquire);
+    for i in FLOOR.load(Ordering::Acquire).min(n)..n {
+        let id = ServerId(i as u16);
+        let Some(old) = populated(id) else { continue };
+        old.set_token("");
+        PROBES[i].store(PROBE_UNKNOWN, Ordering::Release);
+        publish(
+            id,
+            Client::new(id, old.machine_id(), old.origin().clone(), "", old.client_id())
+                .with_resolve_pin(old.resolve_pin().cloned()),
+        );
+    }
+    ROSTER_GEN.fetch_add(1, Ordering::AcqRel);
+    if live > 0 {
+        nj_base::eventlog::log(&format!("catalog: {live} server(s) revoked — another user takes over"));
+    }
+    nj_machine::idle::invalidate();
+}
+
 /// **Sign-out.** Retire every registered server: `client()` answers with nothing again, [`ids`]
 /// walks nothing, and each slot's token is blanked in place.
 ///
@@ -2173,6 +2219,49 @@ mod tests {
         );
         assert!(std::ptr::eq(client(), client_for(survivor).unwrap()));
         assert_eq!(token_of(client()), "fresh-b");
+    }
+
+    /// What a sign-in or a user switch registers: the server by address alone, as the current one.
+    fn install_user(origin: &Origin, token: &str) {
+        let id = register_pinned_with_client_id("", origin, token, None, "test-client-id", ConnectionFacts::default());
+        set_current(id);
+    }
+
+    /// Switching between kept users is an everyday act on a shared television, and the process lives
+    /// for days: it must not use the table up.
+    #[test]
+    fn any_number_of_user_switches_keeps_one_slot_per_server() {
+        let _g = fresh();
+        let a = Origin::http("10.0.0.1", 8096);
+        let b = Origin::http("10.0.0.2", 8096);
+        install_user(&a, "tok-first");
+        let first = current();
+        for n in 0..3 * MAX_SERVERS {
+            for (origin, token) in [(&b, format!("tok-b{n}")), (&a, format!("tok-a{n}"))] {
+                revoke_for_user_switch();
+                assert_eq!(ids().count(), 0, "nobody is installed between two people");
+                install_user(origin, &token);
+                assert_eq!(ids().count(), 1, "switch {n}: exactly the chosen server is installed");
+                assert_eq!(client().origin(), origin);
+                assert_eq!(token_of(client()), token);
+            }
+        }
+        assert_eq!(current(), first, "the server is still the one its id named");
+    }
+
+    /// The previous person's requests must never go out as the next person.
+    #[test]
+    fn a_client_held_across_a_user_switch_never_gets_the_next_persons_token() {
+        let _g = fresh();
+        let origin = Origin::http("10.0.0.1", 8096);
+        install_user(&origin, "tok-first");
+        let held: &'static Client = client();
+        revoke_for_user_switch();
+        assert_eq!(token_of(held), "");
+        install_user(&origin, "tok-second");
+        assert_eq!(token_of(client()), "tok-second");
+        assert_eq!(token_of(held), "", "the held client does not follow the slot");
+        assert_ne!(held.instance_gen(), client().instance_gen(), "and landings can tell the two apart");
     }
 
     /// The account that signs in next gets FRESH slot numbers, even for a machine the previous

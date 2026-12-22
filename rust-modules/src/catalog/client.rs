@@ -135,7 +135,8 @@ pub struct Client {
     /// is. Moves only when a token is revoked (blanked) or admitted after a revocation — the two
     /// edges every change of who is asking passes through, because the registry blanks a slot's
     /// token before a profile switch, a sign-out or a withdrawn plaintext grant re-keys it
-    /// (`servers::revoke_for_profile_switch`, `revoke_all`, `regrade_credentials`). A live token
+    /// (`servers::revoke_for_profile_switch`, `revoke_for_user_switch`, `revoke_all`,
+    /// `regrade_credentials`). A live token
     /// replaced in place by another live one is the same identity's credential refreshed —
     /// discovery re-registering a stored server under plex.tv's current grant — and keeps it.
     /// Read by caches of what a server SERVED rather than of a request string (resident poster
