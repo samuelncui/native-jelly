@@ -63,6 +63,7 @@ def main(src, dst, lead_s, skew=False):
                 out += b[cp:ce]
                 if cid == 0x1654AE6B:  # TrackEntry: TrackNumber 0xD7, TrackType 0x83
                     for tid, tp, tq, te in children(b, cq, ce):
+                        if tid != 0xAE: continue  # Tracks' CRC-32 (0xBF) has random bytes
                         num = typ = None
                         for fid, fp, fq, fe in children(b, tq, te):
                             if fid == 0xD7: num = int.from_bytes(b[fq:fe], "big")
