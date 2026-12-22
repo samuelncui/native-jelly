@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::OnceLock;
 
 mod collate;
+pub mod initials;
 
 pub const CONTRIBUTE_URL: &str =
     "https://github.com/sostk/native-jelly/blob/main/docs/localization.md";

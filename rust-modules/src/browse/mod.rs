@@ -495,6 +495,16 @@ pub(crate) struct FilterEntry {
     pub(crate) title: String,
 }
 
+/// Each index letter present in a value list, with the index of its first value.
+pub(crate) type LetterRuns = Vec<(char, usize)>;
+
+/// A value list's last step, on the fetch's worker: the values the listing can filter by, ordered
+/// by index letter so each letter's run together.
+fn order_values(dim: FilterDim, list: &mut Vec<FilterEntry>) -> LetterRuns {
+    list.retain(|entry| dim.accepts(entry));
+    nj_platform::i18n::initials::Initials::new().order(list, |entry| &entry.title)
+}
+
 /// A genre value, by the name the genre tests know it.
 #[cfg(test)]
 pub(crate) type GenreEntry = FilterEntry;
@@ -506,6 +516,8 @@ struct DimState {
     chosen: Option<Arc<FilterEntry>>,
     /// the menu's values (kept across re-queries)
     values: Arc<Vec<FilterEntry>>,
+    /// where each index letter starts in `values`
+    runs: Arc<LetterRuns>,
     /// a value-list fetch LANDED (even empty) — `kick_values` won't re-spawn
     done: bool,
 }
@@ -770,12 +782,13 @@ impl SecState {
 
     /// A value list landed for `dim`: the menu keeps the first answer and only the values the
     /// listing can filter by.
-    fn land_values(&mut self, dim: FilterDim, mut list: Vec<FilterEntry>) {
+    fn land_values(&mut self, dim: FilterDim, mut list: Vec<FilterEntry>, runs: LetterRuns) {
         let values = &mut self.dims[dim];
         values.done = true;
         if values.values.is_empty() {
             list.retain(|entry| dim.accepts(entry));
             values.values = Arc::new(list);
+            values.runs = Arc::new(runs);
         }
     }
 
@@ -1164,6 +1177,22 @@ impl BrowseState {
         self.requery();
         true
     }
+    /// Every filter off in one requery; the sort order and the listed type stay.
+    fn clear_filters(&mut self) -> bool {
+        let current = self.cur();
+        let Some(state) = self.states.get_mut(current) else {
+            return false;
+        };
+        if !state.unwatched && FilterDim::ALL.iter().all(|&dim| state.dims[dim].chosen.is_none()) {
+            return true;
+        }
+        state.unwatched = false;
+        for dim in FilterDim::ALL {
+            state.dims[dim].chosen = None;
+        }
+        self.requery();
+        true
+    }
     fn set_library_type(&mut self, library_type: LibraryType) -> bool {
         let current = self.cur();
         if !self.section_kind(current).is_some_and(|kind| LibraryType::offered(kind).contains(&library_type)) {
@@ -1370,6 +1399,7 @@ impl BrowseState {
         dir: &'static str,
         project: fn(&crate::catalog::LibrarySection) -> Option<T>,
         filtered: bool,
+        finish: impl FnOnce(&mut Vec<T>) -> LetterRuns + Send + 'static,
     ) {
         let current = self.cur();
         if self.states.get(current).is_none() || done {
@@ -1398,7 +1428,7 @@ impl BrowseState {
         };
         let worker_adapter = Arc::clone(&adapter);
         let spawned = nj_base::task::spawn_small("directory", move || {
-            let list = catch_unwind(|| {
+            let mut list = catch_unwind(|| {
                 let mut values = Vec::new();
                 if let Some(container) = client.section_directory(key, dir, metadata_type, &filters) {
                     values.extend(container.directory.iter().filter_map(project));
@@ -1406,6 +1436,7 @@ impl BrowseState {
                 values
             })
             .unwrap_or_default();
+            let runs = finish(&mut list);
             *mail(&worker_adapter).lock().unwrap_or_else(|e| e.into_inner()) = Some(DirectoryResult {
                 epoch,
                 sec: current,
@@ -1414,6 +1445,7 @@ impl BrowseState {
                 library_type,
                 asked,
                 list,
+                runs,
             });
         });
         if !spawned {
@@ -1429,7 +1461,7 @@ impl BrowseState {
             dim.term(), |directory| Some(FilterEntry {
                 id: directory.key.clone(),
                 title: directory.title.clone(),
-            }), false);
+            }), false, move |list| order_values(dim, list));
     }
     fn kick_letters(&self, adapter: &Arc<BrowseAdapter>) {
         // Counts landed for other filters are not done: the listing on screen still has none.
@@ -1448,6 +1480,7 @@ impl BrowseState {
                     .then(|| (directory.title.clone(), directory.size))
             },
             true,
+            |_| Vec::new(),
         );
     }
     pub(crate) fn addressed_with_adapter(
@@ -1496,6 +1529,7 @@ impl BrowseState {
                     Some(QueryEdit::Genre(id)) => self.set_pick_by_id(FilterDim::Genre, id.as_deref()),
                     Some(QueryEdit::Tag(id)) => self.set_pick_by_id(FilterDim::Tag, id.as_deref()),
                     Some(QueryEdit::LibraryType(library_type)) => self.set_library_type(library_type),
+                    Some(QueryEdit::ClearFilters) => self.clear_filters(),
                     None => true,
                 }
             }
@@ -2335,7 +2369,7 @@ impl BrowseState {
         gate: &nj_machine::landgate::Gate,
         flag: &AtomicBool,
         mail: &Mutex<Option<DirectoryResult<T>>>,
-        apply: impl FnOnce(&mut SecState, Vec<T>, LettersKey),
+        apply: impl FnOnce(&mut SecState, Vec<T>, LettersKey, LetterRuns),
     ) -> bool {
         let taken = crate::stores::take_landing(gate, crate::stores::StoreId::Browse, || {
             mail.lock().unwrap_or_else(|e| e.into_inner()).take()
@@ -2346,14 +2380,14 @@ impl BrowseState {
         if result.epoch != self.table_epoch() {
             return false;
         }
-        let DirectoryResult { sec, client, token_gen, library_type, asked, list, .. } = result;
+        let DirectoryResult { sec, client, token_gen, library_type, asked, list, runs, .. } = result;
         crate::catalog::commit_if_current(client.id(), client, token_gen, || {
             if self.section_sid(sec) == Some(client.id()) {
                 if let Some(state) = self.state_mut(sec) {
                     if state.library_type != library_type {
                         return false;
                     }
-                    apply(state, list, asked);
+                    apply(state, list, asked, runs);
                     return true;
                 }
             }
@@ -2368,7 +2402,7 @@ impl BrowseState {
     #[cfg(test)]
     fn land_directory_owned<T>(&mut self, flag: &AtomicBool,
         mail: &Mutex<Option<DirectoryResult<T>>>, apply: impl FnOnce(&mut SecState, Vec<T>)) -> bool {
-        self.land_directory_owned_with_gate(nj_machine::landgate::fixture_gate(), flag, mail, |state, list, _| apply(state, list))
+        self.land_directory_owned_with_gate(nj_machine::landgate::fixture_gate(), flag, mail, |state, list, _, _| apply(state, list))
     }
     fn maybe_spawn_owned(&mut self, adapter: &Arc<BrowseAdapter>) {
         if adapter.fetching.load(Ordering::SeqCst) || self.retry_cd > 0 {
@@ -2465,13 +2499,13 @@ impl BrowseState {
         for dim in FilterDim::ALL {
             changed |= self.land_directory_owned_with_gate(
                 gate,
-                &adapter.values_fetching[dim], &adapter.values_result[dim], |state, list, _| {
-                state.land_values(dim, list);
+                &adapter.values_fetching[dim], &adapter.values_result[dim], |state, list, _, runs| {
+                state.land_values(dim, list, runs);
             });
         }
         changed |= self.land_directory_owned_with_gate(
             gate,
-            &adapter.letters_fetching, &adapter.letter_result, |state, list, asked| {
+            &adapter.letters_fetching, &adapter.letter_result, |state, list, asked, _| {
                 state.letters_done = true;
                 state.letters_for = asked;
                 state.letters = Arc::new(list);
@@ -2730,6 +2764,8 @@ struct DirectoryResult<T> {
     /// The filters the request went out under, for a list that depends on them.
     asked: LettersKey,
     list: Vec<T>,
+    /// A value list's [`LetterRuns`].
+    runs: LetterRuns,
 }
 
 /// What a source-discovery worker brings back, per SOURCE — named by its index, which appending
@@ -3551,6 +3587,7 @@ pub(crate) fn queue_genre_for_owner_test(
             library_type: state.states[sec].library_type,
             asked: LettersKey::default(),
             list: vec![GenreEntry { id: "new".into(), title: "New Genre".into() }],
+            runs: Vec::new(),
         });
 }
 

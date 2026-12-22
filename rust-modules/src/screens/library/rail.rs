@@ -1,14 +1,17 @@
 //! Fixed-band rail owned by MasterDetail. Only Input owns its focused/remembered letter.
 use std::ffi::CString;
 use super::identity::{KeyRegistry, KeyRegion, region_of_elem};
-use super::layout::{rail_geom, rail_scroll_target, MAX_LETTERS, RAIL_CAP_PAD, RAIL_PITCH, RAIL_TRACK_W};
+use super::layout::{rail_geom, MAX_LETTERS};
+#[cfg(test)]
+use super::layout::RAIL_PITCH;
+use super::strip;
 use crate::screens::registry::{LibraryIdentity, LibraryLike, LibrarySectionIdentity};
 use crate::ui::consts::K_SCROLL;
 use crate::ui::frame::Budget;
 use nj_machine::machine::{Canon, Cx, EntryId, FocusKey, GroupId};
 use crate::ui::screen::{Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Focusable,
     GroupKind, GroupSpec, Hover, Part, Placed, Seat, Step, Stop};
-use crate::ui::{Rect, Spring, theme};
+use crate::ui::{Rect, Spring};
 
 pub(super) struct RailPart {
     entry: EntryId,
@@ -59,9 +62,8 @@ impl RailPart {
             self.elems.push(keys.register(LibraryIdentity::Rail { section: section.clone(), label: label.clone() }, self.group, index));
             self.labels.push(CString::new(label.as_str()).unwrap_or_default());
         }
-        let (y, cx, height, max) = rail_geom(self.elems.len());
-        self.rect = Rect::new(cx - RAIL_TRACK_W * 0.5, y, RAIL_TRACK_W, height);
-        self.scroll_target = self.scroll_target.clamp(0.0, max);
+        self.rect = rail_geom(self.elems.len());
+        self.scroll_target = self.scroll_target.clamp(0.0, strip::max_scroll(self.rect, self.elems.len()));
     }
 
     fn in_region<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> bool {
@@ -84,7 +86,7 @@ impl RailPart {
 
     fn step_motion(&mut self, drive: Option<usize>, active: bool, dt: f32) {
         if let Some(drive) = drive {
-            self.scroll_target = rail_scroll_target(self.scroll.pos, drive, self.elems.len());
+            self.scroll_target = strip::scroll_target(self.rect, self.elems.len(), self.scroll.pos, drive);
         }
         self.scroll.step(self.scroll_target, K_SCROLL, dt);
         self.alpha.step(if active { 1.0 } else { 0.0 }, K_SCROLL, dt);
@@ -101,18 +103,13 @@ impl RailPart {
     fn slot(&self, index: usize, at: At) -> Rect {
         let scroll = match at {
             At::Drawn => self.scroll.pos,
-            At::SpringTarget => rail_scroll_target(self.scroll.pos, index, self.elems.len()),
+            At::SpringTarget => strip::scroll_target(self.rect, self.elems.len(), self.scroll.pos, index),
         };
-        Rect::new(self.rect.x, self.rect.y + index as f32 * RAIL_PITCH - scroll, RAIL_TRACK_W, RAIL_PITCH)
+        strip::slot(self.rect, scroll, index)
     }
 
     fn letter_alpha(&self, index: usize) -> f32 {
-        let rel = self.slot(index, At::Drawn).cy() - self.rect.y;
-        let max = rail_geom(self.elems.len()).3;
-        let mut alpha = 1.0f32;
-        if self.scroll.pos > 0.5 { alpha = alpha.min(rel / RAIL_PITCH); }
-        if self.scroll.pos < max - 0.5 { alpha = alpha.min((self.rect.h - rel) / RAIL_PITCH); }
-        alpha.clamp(0.0, 1.0)
+        strip::letter_alpha(self.rect, self.elems.len(), self.scroll.pos, index)
     }
 
     pub(super) fn record_stops<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
@@ -130,24 +127,10 @@ impl RailPart {
     pub(super) fn draw_with_current<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>, _frame: Rect, grid_index: Option<usize>) {
         if self.elems.is_empty() || (!self.in_region(f.cx) && self.alpha.pos <= 0.01) { return; }
         let p = f.painter.alpha(f.page_alpha * self.alpha.pos);
-        let track = Rect::new(self.rect.x, self.rect.y - RAIL_CAP_PAD, self.rect.w, self.rect.h + 2.0 * RAIL_CAP_PAD);
-        p.rect_sheened(track, RAIL_TRACK_W * 0.5, theme::scrim_black(0.30), theme::scrim_black(0.40));
-        let _clip = (rail_geom(self.elems.len()).3 > 0.5).then(|| f.clip(p, self.rect));
         let current = grid_index.map(|index| self.letter_for_item(index));
-        for (index, label) in self.labels.iter().enumerate() {
-            let alpha = self.letter_alpha(index);
-            if alpha <= 0.0 { continue; }
-            let q = p.alpha(alpha);
-            let slot = self.slot(index, At::Drawn);
-            let focused = f.focus.current == Some(FocusKey { entry: self.entry, elem: self.elems[index] });
-            let ink = if focused {
-                let disc = Rect::new(slot.cx() - 19.0, slot.cy() - 19.0, 38.0, 38.0);
-                q.rect(disc, 19.0, crate::ui::ACCENT, crate::ui::ACCENT, 0.0);
-                crate::ui::ACCENT_INK
-            } else if current == Some(index) { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY };
-            crate::ui::label::Label::new(label.as_ptr(), theme::size::CAPTION, ink).bold()
-                .h(crate::ui::label::HAlign::Center).draw(q, slot);
-        }
+        let focused = f.focus.current.filter(|key| key.entry == self.entry)
+            .and_then(|key| self.elems.iter().position(|elem| *elem == key.elem));
+        strip::draw(f, p, self.rect, self.scroll.pos, &self.labels, focused, current);
         self.record_stops(f);
     }
 }
@@ -197,8 +180,7 @@ mod tests {
     fn model() -> RailPart {
         let mut rail = RailPart::new(EntryId(1), GroupId(2));
         rail.elems = (0..30).collect();
-        let (y, x, h, _) = rail_geom(30);
-        rail.rect = Rect::new(x - RAIL_TRACK_W * 0.5, y, RAIL_TRACK_W, h);
+        rail.rect = rail_geom(30);
         rail
     }
 
@@ -211,7 +193,7 @@ mod tests {
         assert!(rail.scroll.pos > 0.0 && rail.scroll.pos < rail.scroll_target);
         assert!(rail.alpha.pos > 0.0 && rail.alpha.pos < 1.0);
         for _ in 0..400 { rail.step_motion(Some(29), true, 0.016); }
-        assert!((rail.scroll.pos - rail_geom(30).3).abs() < 0.001);
+        assert!((rail.scroll.pos - strip::max_scroll(rail.rect, 30)).abs() < 0.001);
         assert!((rail.alpha.pos - 1.0).abs() < 0.001 && rail.alpha.vel.abs() < 0.001);
         for _ in 0..400 { rail.step_motion(None, false, 0.016); }
         assert!(rail.alpha.pos.abs() < 0.001 && rail.alpha.vel.abs() < 0.001);

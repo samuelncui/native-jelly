@@ -16,9 +16,35 @@ impl Chip {
 
 impl LibraryScreen {
     /// Every library lists more than one type ([`crate::browse::LibraryType::offered`]), so TYPE
-    /// always leads; FILTER goes while the listed type takes no filters (collections).
+    /// always leads; FILTER goes while the listed type takes no filters (collections), and CLEAR
+    /// follows it while one is on.
     pub(super) fn toolbar_elems(&self) -> &'static [u32] {
-        if self.listed.filters() { &[TYPE, SORT, FILTER] } else { &[TYPE, SORT] }
+        match (self.listed.filters(), self.filtered) {
+            (false, _) => &[TYPE, SORT],
+            (true, false) => &[TYPE, SORT, FILTER],
+            (true, true) => &[TYPE, SORT, FILTER, CLEAR],
+        }
+    }
+
+    /// The chosen genre's and tag's names and the Unwatched switch, each as queued, else as applied.
+    fn queued_filters<'a, H: LibraryLike>(&self, cx: &Cx<'a, H>) -> ([Option<&'a str>; 2], bool) {
+        let listing = H::listing(cx);
+        let queued = self.pending.grid().filter(|(target, _)| target.matches(listing)).map(|(_, action)| action);
+        if matches!(queued, Some(GridAction::ClearFilters)) { return ([None; 2], false); }
+        let dims = crate::browse::FilterDim::ALL.map(|dim| match queued.and_then(GridAction::pick) {
+            Some((queued, id)) if queued == dim => id.and_then(|id| listing.values(dim).iter().find(|entry| entry.id == id)),
+            _ => listing.chosen(dim),
+        }.map(|entry| entry.title.as_str()));
+        let unwatched = match queued {
+            Some(GridAction::Unwatched { desired }) => *desired,
+            _ => listing.unwatched(),
+        };
+        (dims, unwatched)
+    }
+
+    pub(super) fn filters_on<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> bool {
+        let (dims, unwatched) = self.queued_filters(cx);
+        unwatched || dims.iter().any(Option::is_some)
     }
 
     pub(super) fn view_section<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> Option<usize> {
@@ -68,17 +94,22 @@ impl LibraryScreen {
                 _ => listing.sorts().get(listing.sort_index()),
             };
             (nj_platform::i18n::msg::browse_library_sort_c(), sort.map_or(nj_platform::i18n::msg::browse_library_title(), |sort| sort.title.as_str()).to_owned())
+        } else if elem == CLEAR {
+            return Chip { name: nj_platform::i18n::msg::browse_library_clear_filters_c(), value: CString::default(), note: None };
         } else {
-            // Each value filter reads as queued, else as applied.
-            let [genre, tag] = crate::browse::FilterDim::ALL.map(|dim| match queued.and_then(GridAction::pick) {
-                Some((queued, id)) if queued == dim => id.and_then(|id| listing.values(dim).iter().find(|entry| entry.id == id)),
-                _ => listing.chosen(dim),
-            }.map(|entry| entry.title.as_str()));
-            let unwatched = match queued {
-                Some(GridAction::Unwatched { desired }) => *desired,
-                _ => listing.unwatched(),
-            };
-            (nj_platform::i18n::msg::browse_library_filter_c(), filter_value(genre, tag, unwatched))
+            let ([genre, tag], unwatched) = self.queued_filters(cx);
+            let mut value = filter_value(genre, tag, unwatched);
+            if self.filtered {
+                // Long server names give way, so the clear control stays on the screen.
+                let others: f32 = [TYPE, SORT, CLEAR].iter()
+                    .map(|&elem| self.toolbar_chip(elem, cx).width(cx.measure) + 16.0).sum();
+                let name = nj_platform::i18n::msg::browse_library_filter_c();
+                let room = layout::GRID_RIGHT - MARGIN_X - others
+                    - ValueChip::width(cx.measure, name, c" · ", None);
+                value = nj_gfx::text::elide_by(&value, room, false, |text| CString::new(text)
+                    .map_or(0.0, |text| cx.measure.width(&text, crate::ui::theme::size::LABEL, true)));
+            }
+            (nj_platform::i18n::msg::browse_library_filter_c(), value)
         };
         Chip { name, value: CString::new(format!(" · {value}")).unwrap_or_default(), note: None }
     }

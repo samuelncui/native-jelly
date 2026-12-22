@@ -38,6 +38,7 @@ pub(super) enum GridAction {
     Genre { id: Option<String> },
     Tag { id: Option<String> },
     LibraryType(crate::browse::LibraryType),
+    ClearFilters,
 }
 
 impl GridAction {
@@ -46,7 +47,7 @@ impl GridAction {
         match self {
             Self::Genre { id } => Some((crate::browse::FilterDim::Genre, id.as_deref())),
             Self::Tag { id } => Some((crate::browse::FilterDim::Tag, id.as_deref())),
-            Self::Sort { .. } | Self::Unwatched { .. } | Self::LibraryType(_) => None,
+            Self::Sort { .. } | Self::Unwatched { .. } | Self::LibraryType(_) | Self::ClearFilters => None,
         }
     }
 }
@@ -90,7 +91,7 @@ impl PendingTransactions {
     }
 }
 
-pub(super) const SHAPE: &str = "PendingTransactions{section:Option<{epoch:u32,index:u32,identity:{sid:u32,key:u64},kind:u32}>,grid:Option<{target:{epoch:u32,sid:u32,section:u64,query:u32},action:Sort{key:str,desc:bool}|Unwatched{desired:bool}|Genre{id:Option<str>}|Tag{id:Option<str>}|LibraryType{code:u32}}>}";
+pub(super) const SHAPE: &str = "PendingTransactions{section:Option<{epoch:u32,index:u32,identity:{sid:u32,key:u64},kind:u32}>,grid:Option<{target:{epoch:u32,sid:u32,section:u64,query:u32},action:Sort{key:str,desc:bool}|Unwatched{desired:bool}|Genre{id:Option<str>}|Tag{id:Option<str>}|LibraryType{code:u32}|ClearFilters}>}";
 
 impl nj_machine::machine::LogicalState for PendingTransactions {
     fn write(&self, c: &mut nj_machine::machine::Canon) {
@@ -110,6 +111,7 @@ impl nj_machine::machine::LogicalState for PendingTransactions {
                 GridAction::Genre { id } => { c.u32(2).option(id.as_deref(), |c, id| { c.str(id); }); }
                 GridAction::LibraryType(kind) => { c.u32(3).u32(kind.code()); }
                 GridAction::Tag { id } => { c.u32(4).option(id.as_deref(), |c, id| { c.str(id); }); }
+                GridAction::ClearFilters => { c.u32(5); }
             }
         });
     }

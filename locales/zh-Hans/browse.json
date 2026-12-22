@@ -456,6 +456,7 @@
   "browse.clock.no_key": "这台电视的时钟似乎有误。请将电视连接一次互联网，然后重试。",
   "browse.clock.key_changed": "你的服务器密钥已更改。请将电视连接一次互联网，以便应用重新验证。",
   "browse.library.all_tags": "全部标签",
+  "browse.library.clear_filters": "清除筛选",
   "browse.library.genre_tag": "{genre} · {tag}",
   "browse.library.tag": "标签"
 }

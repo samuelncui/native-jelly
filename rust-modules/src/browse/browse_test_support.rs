@@ -239,6 +239,7 @@ pub(super) fn queue_directories_from(
             id: "stale".into(),
             title: "Stale Genre".into(),
         }],
+        runs: Vec::new(),
     });
     *browse.adapter.letter_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(DirectoryResult {
         asked: Default::default(),
@@ -248,6 +249,7 @@ pub(super) fn queue_directories_from(
         client,
         token_gen,
         list: vec![("S".into(), 99)],
+        runs: Vec::new(),
     });
     browse.adapter.values_fetching[FilterDim::Genre].store(true, Ordering::SeqCst);
     browse.adapter.letters_fetching.store(true, Ordering::SeqCst);
