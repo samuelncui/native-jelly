@@ -65,6 +65,8 @@ pub(crate) struct PickerPage {
     awaiting: Option<Value>,
     /// The font-list generation the rows were last built from.
     fonts_seen: u32,
+    /// Whether the audio check had finished when the options were last built.
+    tv_checked: bool,
     /// The multi-select's ticks (`devcaps::rate_bits`), saved on BACK; the stored set until then.
     ticked: u8,
     /// Audio output: what the focused option is, beside the list (`option_panel`).
@@ -168,7 +170,7 @@ impl PickerPage {
                 checked: u32::MAX, confirming: false, affirmative: false, alert_scroll: 0 },
             copy: String::new(), txn: Txn::new(true),
             alert: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, nj_platform::i18n::msg::settings_cancel_c(), nj_platform::i18n::msg::settings_playback_enable_force_c()), awaiting: None,
-            fonts_seen: 0, ticked: nj_platform::devcaps::rate_bits(&crate::route::earc_rates()), panel: None,
+            fonts_seen: 0, tv_checked: false, ticked: nj_platform::devcaps::rate_bits(&crate::route::earc_rates()), panel: None,
             heard: Heard::open(field.kind()) };
         s.rebuild(true);
         s
@@ -252,6 +254,8 @@ impl PickerPage {
         self.state.confirming = self.alert.is_open(); self.state.affirmative = self.alert.choice();
         self.state.alert_scroll = self.alert.scroll_target_bits();
         self.fonts_seen = crate::player::sub_font::list_generation();
+        // Read before the options are built, so a check that finishes meanwhile rebuilds them again.
+        self.tv_checked = nj_platform::devcaps::readiness::finished();
         let busy = self.state.io.busy;
         let show_retry = self.account() && !busy && !self.state.io.status.is_empty();
         let (form, checked, current) = match self.state.field {
@@ -404,8 +408,10 @@ impl Machine<InnerHost> for PickerPage {
                     self.pop(fx);
                     return Handled::Yes;
                 }
-                // The server's font names arrive after the page is up.
-                if self.state.field == PickerKind::SubtitleFont && self.fonts_seen != crate::player::sub_font::list_generation() {
+                // The server's font names arrive after the page is up, and so may the audio check's
+                // result (which routes are greyed out).
+                if (self.state.field == PickerKind::SubtitleFont && self.fonts_seen != crate::player::sub_font::list_generation())
+                    || self.tv_checked != nj_platform::devcaps::readiness::finished() {
                     self.rebuild(false);
                     fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session));
                 }
