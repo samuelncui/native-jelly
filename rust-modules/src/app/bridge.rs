@@ -335,6 +335,7 @@ pub(crate) struct Bridge {
     section_hubs: crate::stores::browse::HubsSnapshot,
     search: crate::stores::search::SearchSnapshot,
     chrome: super::chrome::ChromeSnapshot,
+    wall_clock: super::wall_clock::WallClockSource,
     chrome_selection: u32,
     /// The shared top bar's render state — the strip's scroll/capsules/chip unfurl and the tab
     /// track's glass band (restructure phase 12, PX-WIDGETS, review finding 10). `Bridge` is this
@@ -550,6 +551,7 @@ impl Bridge {
             section_hubs: reads.section_hubs,
             search: reads.search,
             chrome: super::chrome::ChromeSnapshot::default(),
+            wall_clock: Default::default(),
             chrome_selection: 0,
             strip: crate::ui::widgets::StripRender::new(),
             home_commands: std::collections::VecDeque::new(),
@@ -1270,6 +1272,19 @@ impl Bridge {
 }
 
 impl Bridge {
+    /// Read the clock once a loop iteration; `true` when the corner clock's reading changed. A
+    /// recorded or replayed run shows none: its frames must not depend on when it ran.
+    pub(crate) fn tick_wall_clock(&mut self) -> bool {
+        let unix_s = if self.home_io.is_some() { None } else { self.wall_clock.read() };
+        crate::ui::wall_clock::update(unix_s)
+    }
+
+    /// The video plane's EDGE, from `Player::set_video_plane_bound` and from nowhere else
+    /// (spec §16 risk 10). Reaches both the dispatcher's present gate and this rig's own copy.
+    pub(crate) fn publish_video_plane(&mut self, bound: bool) {
+        self.video_plane = bound;
+    }
+
     /// **Publish this frame's playback session** (spec §2.3) — see `AppViews::session`.
     ///
     /// Called once per iteration by the loop, BEFORE the dispatcher frame and the tree draw, so
@@ -1277,12 +1292,6 @@ impl Bridge {
     /// entirely when nothing that reads it is mounted: off the player route the publication is
     /// `PlaybackSession::IDLE` and stays there, which is what keeps a still Home grid free of the
     /// dozen small allocations this otherwise costs at the loop rate.
-    /// The video plane's EDGE, from `Player::set_video_plane_bound` and from nowhere else
-    /// (spec §16 risk 10). Reaches both the dispatcher's present gate and this rig's own copy.
-    pub(crate) fn publish_video_plane(&mut self, bound: bool) {
-        self.video_plane = bound;
-    }
-
     pub(crate) fn publish_playback(&mut self, session: &crate::route::PlaybackSession, live: bool) {
         if live {
             self.playback = session.publication();
@@ -1309,6 +1318,7 @@ impl Rig<AppHost> for Bridge {
             chrome.chip_expand,
             glass.tab_face(),
         );
+        crate::ui::wall_clock::draw(p, &self.measure);
     }
     /// See [`crate::ui::dispatch::Rig::scrim_chrome_read`] — the account menu's chip lift borrows
     /// the SAME captured profile, labels and unfurl [`Bridge::draw_chrome`] used. The dispatcher

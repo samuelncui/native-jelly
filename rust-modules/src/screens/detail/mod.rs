@@ -2178,7 +2178,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
         self.draw_backdrop(p, d, f.measure, preview, meta);
         let hero_vis = hero_alpha(self.scroll.pos, HERO_FADE);
         if hero_vis > 0.01 {
-            self.draw_hero(p.translate(0.0, -self.scroll.pos).alpha(hero_vis), f, d, nav_page_alpha);
+            let header = p.translate(0.0, -self.scroll.pos).alpha(hero_vis);
+            self.draw_hero(header, f, d, nav_page_alpha);
+            // This page wears no bar: its clock belongs to the header and leaves with it.
+            crate::ui::wall_clock::draw(header.alpha(self.preview_chrome), f.measure);
         }
         if let Some(d) = d {
             self.draw_compact_title(p, d, hero_vis, f.measure);

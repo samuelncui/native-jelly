@@ -295,6 +295,8 @@
   "settings.account.sign_out_of": "登出{name}",
   "settings.cinema.title": "劇院模式",
   "settings.cinema.detail": "播放電影前播放伺服器片頭和預告片。",
+  "settings.clock.title": "顯示時鐘",
+  "settings.clock.detail": "在右上角顯示目前時間。",
   "settings.playback.player_title": "播放時標題",
   "settings.playback.player_title.copy": "在左上角顯示影片或影集的標誌代替文字標題。沒有標誌時仍顯示文字。",
   "settings.playback.player_title.text": "文字",

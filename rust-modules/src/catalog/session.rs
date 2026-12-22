@@ -598,6 +598,9 @@ pub struct Session {
     pub(crate) trailer_autoplay: bool,
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     pub(crate) cinema_mode: bool,
+    /// **Settings → Show clock, off.** Stored as the refusal so absence means the clock shows.
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) hide_clock: bool,
     /// **How bright the client-rendered subtitles are drawn** — white, or a rung of the grey
     /// ladder under it. Install-wide like [`Session::playback_quality`], because it answers a fact
     /// about the PANEL (an HDR picture maps graphics white to a searing level) rather than about
@@ -766,6 +769,8 @@ struct CanonicalSessionPreferences {
     trailer_autoplay: bool,
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     cinema_mode: bool,
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    hide_clock: bool,
     #[serde(default, deserialize_with = "de_soft_subtitle_tone")]
     subtitle_tone: SubtitleTone,
     #[serde(default, deserialize_with = "de_soft_subtitle_size", skip_serializing_if = "is_default_subtitle_size")]
@@ -827,6 +832,7 @@ impl Default for CanonicalSessionPreferences {
             last_hero_blur: None,
             trailer_autoplay: true,
             cinema_mode: false,
+            hide_clock: false,
             subtitle_tone: SubtitleTone::White,
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
@@ -898,6 +904,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         last_hero_blur: session.last_hero_blur,
         trailer_autoplay: session.trailer_autoplay,
         cinema_mode: session.cinema_mode,
+        hide_clock: session.hide_clock,
         subtitle_tone: session.subtitle_tone,
         subtitle_size: session.subtitle_size,
         subtitle_position: session.subtitle_position,
@@ -981,6 +988,7 @@ pub(crate) fn join_canonical(
         last_hero_blur: preferences.last_hero_blur,
         trailer_autoplay: preferences.trailer_autoplay,
         cinema_mode: preferences.cinema_mode,
+        hide_clock: preferences.hide_clock,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -1023,6 +1031,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         last_hero_blur: preferences.last_hero_blur,
         trailer_autoplay: preferences.trailer_autoplay,
         cinema_mode: preferences.cinema_mode,
+        hide_clock: preferences.hide_clock,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -4575,6 +4584,7 @@ fn prepare_load(read: &ReadState, mint: impl FnOnce() -> String) -> (Session, bo
             // writes the first file, so set it before that save.
             fresh.trailer_autoplay = true;
             fresh.cinema_mode = false;
+            fresh.hide_clock = false;
             fresh
         }
     };
@@ -6495,6 +6505,16 @@ mod playback_navigation_preferences_tests {
         let session = Session { cinema_mode: true, ..Default::default() };
         let saved = serde_json::to_string(&session).unwrap();
         assert!(serde_json::from_str::<Session>(&saved).unwrap().cinema_mode);
+    }
+
+    #[test]
+    fn the_clock_shows_until_it_is_switched_off_and_that_round_trips() {
+        let session: Session = serde_json::from_str("{}").unwrap();
+        assert!(!session.hide_clock);
+        assert!(!serde_json::to_string(&session).unwrap().contains("hide_clock"));
+        let session = Session { hide_clock: true, ..Default::default() };
+        let saved = serde_json::to_string(&session).unwrap();
+        assert!(serde_json::from_str::<Session>(&saved).unwrap().hide_clock);
     }
 
     #[test]

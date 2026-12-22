@@ -1360,7 +1360,11 @@ impl<H: AppLike> Screen<H> for LiveTvScreen {
         self.draw_page(f);
         if self.typing.open() {
             let reach = self.typing.best(numbers(&self.lineup)).map(|at| self.lineup[at].movie.title.as_str());
-            channel_entry::draw(f.painter, &self.typing, reach, f.measure);
+            // This page wears the top bar, with the clock where the number would stand.
+            let below_bar = if crate::ui::wall_clock::shown() {
+                widgets::TOP_BAR_BOTTOM + space::SM - crate::ui::consts::MARGIN_Y
+            } else { 0.0 };
+            channel_entry::draw(f.painter.translate(0.0, below_bar), &self.typing, reach, f.measure);
         }
     }
     fn ground_ready(&self) -> bool { self.ground_ready }

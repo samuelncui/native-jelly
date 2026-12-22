@@ -2047,6 +2047,10 @@ pub(crate) fn draw_hud(
         }
         px += pw + 16.0;
     }
+
+    // The clock comes and goes with the controls, never on the bare picture; last, so the logo
+    // title's top scrim does not dim it.
+    crate::ui::wall_clock::draw(p, measure);
 }
 
 /// **The transport's outermost drawn chrome, for the overscan audit**

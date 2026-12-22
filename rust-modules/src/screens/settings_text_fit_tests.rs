@@ -26,7 +26,7 @@ fn overflowing(page: &str, table: &TableView, out: &mut Vec<String>) {
 fn base_root_inputs() -> RootInputs {
     RootInputs {
         signed_in: true, multi_user: false, library_count: 0,
-        auto_sign_in: false, trailer_autoplay: true, cinema_mode: false,
+        auto_sign_in: false, trailer_autoplay: true, cinema_mode: false, clock: true,
         language: nj_platform::i18n::Preference::System, plaintext: Vec::new(),
     }
 }

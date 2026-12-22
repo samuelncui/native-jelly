@@ -295,6 +295,8 @@
   "settings.account.sign_out_of": "退出{name}的登录",
   "settings.cinema.title": "影院模式",
   "settings.cinema.detail": "播放电影前播放服务器片头和预告片。",
+  "settings.clock.title": "显示时钟",
+  "settings.clock.detail": "在右上角显示当前时间。",
   "settings.playback.player_title": "播放时标题",
   "settings.playback.player_title.copy": "在左上角显示影片或剧集的徽标代替文字标题。没有徽标时仍显示文字。",
   "settings.playback.player_title.text": "文字",

@@ -13,6 +13,8 @@
   "settings.auto_sign_in.detail": "Pula a lista de perfis ao abrir o app.",
   "settings.cinema.title": "Modo cinema",
   "settings.cinema.detail": "Vinhetas e trailers do servidor antes do filme.",
+  "settings.clock.title": "Mostrar relógio",
+  "settings.clock.detail": "A hora, no canto superior direito.",
   "settings.trailers.title": "Trailers automáticos",
   "settings.trailers.detail": "Reproduz o trailer com som após um instante.",
   "settings.about.title": "Sobre o Native Jelly",

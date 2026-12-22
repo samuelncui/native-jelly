@@ -55,6 +55,14 @@
     "value": "Play server intros and trailers before movies.",
     "description": "Cinema Mode switch in Settings: detail"
   },
+  "settings.clock.title": {
+    "value": "Show clock",
+    "description": "Show clock switch in Settings: title"
+  },
+  "settings.clock.detail": {
+    "value": "The time of day, at the top right.",
+    "description": "Show clock switch in Settings: detail"
+  },
   "settings.trailers.title": {
     "value": "Play trailers automatically",
     "description": "Settings, account, onboarding or privacy UI: settings.trailers.title"

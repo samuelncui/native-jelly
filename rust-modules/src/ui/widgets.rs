@@ -5468,22 +5468,31 @@ pub(crate) const TOP_BAR_BOTTOM: f32 = TOP_BAR_Y + TAB_PILL_H + TAB_TRACK_PAD; /
 /// here already carry — pill edge to pill edge reads the same). Doubles as the scroll-into-view
 /// context margin, exactly as the season tabs use their advance.
 const TAB_GAP: f32 = 16.0;
-/// How wide the pill strip may grow before it starts scrolling. The row stays CENTERED, but it
-/// must never reach the profile chip (a focus stop of its own at `MARGIN_X`), so the viewport is
-/// the screen less a symmetric chip-clearing margin, less the track's own inset on both ends.
+/// How wide the pill strip may grow before it starts scrolling ([`tab_view_max`]). The row stays
+/// CENTERED, but it must never reach the profile chip (a focus stop of its own at `MARGIN_X`), so
+/// the viewport is the screen less a symmetric chip-clearing margin, less the track's own inset on
+/// both ends.
 const TAB_SIDE_CLEAR: f32 = CHIP_FRAME.x + CHIP_D + theme::space::MD;
-const TAB_VIEW_MAX: f32 = crate::ui::consts::SCR_W - 2.0 * (TAB_SIDE_CLEAR + TAB_TRACK_PAD);
+/// The margin while the corner clock shows: it stands at the other end and is the wider of the two.
+const CLOCK_SIDE_CLEAR: f32 = crate::ui::consts::MARGIN_X + CLOCK_W + theme::space::MD;
+/// The corner clock's capsule ([`crate::ui::wall_clock`]): room for any "00:00", one width for all.
+pub(crate) const CLOCK_W: f32 = 128.0;
+fn tab_view_max() -> f32 {
+    let side = if crate::ui::wall_clock::shown() { CLOCK_SIDE_CLEAR } else { TAB_SIDE_CLEAR };
+    crate::ui::consts::SCR_W - 2.0 * (side + TAB_TRACK_PAD)
+}
 /// **The shared top bar's outermost drawn chrome, for the overscan audit**
 /// ([`crate::ui::consts::SAFE`]) — the band all top-level tabs wear, i.e. the
 /// "main page" LG's checklist item #2 is about.
 ///
-/// Each rect is the widest/tallest state the thing can be in: the track at [`TAB_VIEW_MAX`] (past
+/// Each rect is the widest/tallest state the thing can be in: the track at [`tab_view_max`] (past
 /// which the strip scrolls rather than growing), and the chip at full unfurl with a name at its
 /// budget. The chip's own capsule is the rect that matters rather than the avatar — it is the
 /// focused control's visible edge, and it sits [`TAB_TRACK_PAD`] outside the avatar on every side.
 #[cfg(test)]
 pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
-    let tw = TAB_VIEW_MAX + 2.0 * TAB_TRACK_PAD;
+    // No clock in a test, so this is the wider of the two viewports.
+    let tw = tab_view_max() + 2.0 * TAB_TRACK_PAD;
     out.push((
         "top tab track (widest)",
         Rect::new(
@@ -5496,9 +5505,9 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
     out.push((
         "top tab pill row",
         Rect::new(
-            (crate::ui::consts::SCR_W - TAB_VIEW_MAX) * 0.5,
+            (crate::ui::consts::SCR_W - tab_view_max()) * 0.5,
             TOP_BAR_Y,
-            TAB_VIEW_MAX,
+            tab_view_max(),
             TAB_PILL_H,
         ),
     ));
@@ -6345,9 +6354,9 @@ fn with_tab_metrics_for<R>(data: TabLabels<'_>, f: impl FnOnce(&[CString], &[f32
 fn tab_content_w(widths: &[f32]) -> f32 {
     widths.iter().sum::<f32>() + TAB_GAP * (widths.len() as f32 - 1.0).max(0.0)
 }
-/// The VISIBLE pill area: the strip's own width until it outgrows [`TAB_VIEW_MAX`], then that.
+/// The VISIBLE pill area: the strip's own width until it outgrows [`tab_view_max`], then that.
 fn tab_view_w(widths: &[f32]) -> f32 {
-    tab_content_w(widths).min(TAB_VIEW_MAX).max(0.0)
+    tab_content_w(widths).min(tab_view_max()).max(0.0)
 }
 /// The TRACK's own width — the pill area plus its uniform inset on both sides. What the glass
 /// budget is charged against ([`GLASS_TRACK_MAX`]), and what `draw_tab_row` builds its rect from.

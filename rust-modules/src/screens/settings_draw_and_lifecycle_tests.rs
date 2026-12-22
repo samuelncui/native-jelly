@@ -178,10 +178,10 @@ fn every_root_detail_line_fits_a_known_good_width() {
         }
     }
     assert_eq!(
-        checked, 11,
+        checked, 12,
         "expected a detail line on exactly Back on Home, Favorite libraries, Video & playback, Audio & \
-         subtitles, Language, Automatically Sign In, Play trailers automatically, Cinema Mode, Privacy & \
-         data, Legal notices, and About Native Jelly — got {checked}; \
+         subtitles, Language, Automatically Sign In, Play trailers automatically, Cinema Mode, Show clock, \
+         Privacy & data, Legal notices, and About Native Jelly — got {checked}; \
          did the signed-in multi-user fixture stop building one of these rows?"
     );
 }

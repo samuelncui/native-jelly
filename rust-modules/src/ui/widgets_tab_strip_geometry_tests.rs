@@ -172,6 +172,20 @@ fn every_pill_scrolls_fully_into_the_strips_viewport() {
     }
 }
 
+/// With the clock off the strip is as wide as it was before there was one; a reading narrows it
+/// until the track ends short of the clock's capsule.
+#[test]
+fn the_strip_makes_room_for_the_clock_only_while_it_shows() {
+    crate::ui::wall_clock::update(None);
+    let chip_only = crate::ui::consts::SCR_W
+        - 2.0 * (CHIP_FRAME.x + CHIP_D + theme::space::MD + TAB_TRACK_PAD);
+    assert_eq!(tab_view_max(), chip_only);
+    crate::ui::wall_clock::update(Some(1_800_000_000));
+    let track_right = (crate::ui::consts::SCR_W + tab_view_max()) * 0.5 + TAB_TRACK_PAD;
+    assert!(track_right < crate::ui::consts::SCR_W - crate::ui::consts::MARGIN_X - CLOCK_W);
+    crate::ui::wall_clock::update(None);
+}
+
 /// A row that fits must keep its centered, unscrolled tvOS look — the track IS the content and
 /// there is nowhere to scroll to. Past that the scroll is minimal, not eager: asking for a
 /// pill that is already on screen must leave the strip exactly where it is, wherever that is.
@@ -179,7 +193,7 @@ fn every_pill_scrolls_fully_into_the_strips_viewport() {
 fn the_strip_scrolls_only_once_it_outgrows_the_row_and_only_as_far_as_it_must() {
     let fits = widths_for(4);
     assert!(
-        tab_content_w(&fits) <= TAB_VIEW_MAX,
+        tab_content_w(&fits) <= tab_view_max(),
         "4 pills of this size must still fit"
     );
     assert_eq!(
@@ -195,12 +209,12 @@ fn the_strip_scrolls_only_once_it_outgrows_the_row_and_only_as_far_as_it_must() 
 
     let over = widths_for(12);
     assert!(
-        tab_content_w(&over) > TAB_VIEW_MAX,
+        tab_content_w(&over) > tab_view_max(),
         "12 pills of this size must overflow"
     );
     assert_eq!(
         tab_view_w(&over),
-        TAB_VIEW_MAX,
+        tab_view_max(),
         "the track caps at the viewport"
     );
     assert!(

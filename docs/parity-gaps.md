@@ -156,7 +156,7 @@ Additional same-type libraries are addressed through the Source panel rather tha
 
 **D. The transport is a scrubber and two discs.** No play/pause button (it is an unlabelled
 fallthrough; the drawn Pause glyph is documented as "a state read-out, not an action toggle"), no
-prev/next episode, no queue glyph, no kebab, no quality badge, no clock. Missing on the rail:
+prev/next episode, no queue glyph, no kebab, no quality badge, ~~no clock~~. Missing on the rail:
 chapter/marker ticks, buffered extent, BIF scrub thumbnails. And the **Chapters tab never appears for
 the main episode-play path** — the response carries `Chapter[]` and it is discarded.
 
@@ -258,8 +258,9 @@ Worth deciding *not* to build, rather than discovering mid-implementation:
 - **ASS/SSA styling now uses bundled libass** on a worker; it does not depend on a firmware or NDK copy. See `docs/ass-subtitles.md`.
 - **"Force Direct Play" is genuinely unsafe here** and must be gated or relabelled, not passed through.
 - **Frame step — no step primitive** in the buffer-feed seam (`src/starfish.c` exposes Play/Pause/flush).
-- **A clock is trivial to draw but the time is not trivial to read** — the app has no luna-service
-  client for the system clock.
+- ~~**A clock is trivial to draw but the time is not trivial to read** — the app has no luna-service
+  client for the system clock.~~ The clock reads the C library's local time (`ui::fmt::local_offset_s`),
+  as the programme guide does.
 - **BIF scrub thumbnails — substantial**: tens of MB of concatenated JPEGs against a 32-bit heap.
 - **Plex Companion / remote control — awkward**: there is no HTTP *server* in the app; `stream.rs` is
   client-only.
@@ -577,7 +578,7 @@ player, transport and tracks auditors, and is counted once in the themes above.
   *Where:* rust-modules/src/ui/widgets.rs card() (badge branch) and rust-modules/src/pms.rs (derive a watched flag in parse_item from viewCount / viewedLeafCount, both already parsed). No new endpoint.
   *Verified:* Confirmed: widgets.rs:52-64 inside the shared card() composite is the only per-poster badge and draws Icon::UnwatchedAngle only when m.unwatched && m.resume_ms == 0; nothing marks a watched item. Icon::Check exists and is already rendered elsewhere — icons.rs:16/37, drawn by table.rs:304 (TableView row check) and library.rs:904 (the Unwatched toolbar chip's icon). Data partial, more favourable than the auditor states: for movies/episodes 'watched' is already derivable today as !m.unwatched, since pms.rs:117-120 sets unwatched = (view_count == 0) for kind 0/3. Only shows/seasons need new state
 
-- **No live clock** — `polish` / `small`
+- ~~**No live clock** — `polish` / `small`~~ — **closed 2026-12-23.** Settings → Show clock puts the time of day at the right end of the top bar. The description that follows is what the gap was.
   The official home shows the current time top-right ('6:39 PM'). Our top chrome carries only the profile chip and the tab track; the FPS counter occupies that corner instead.
   *Where:* rust-modules/src/ui/fmt.rs (a time-of-day formatter over libc localtime_r) + rust-modules/src/ui/home.rs home_draw (and ui/library.rs for parity). No endpoint.
   *Verified:* Confirmed: home_draw (home.rs:818-830) is Backdrop/Hero/Grid + draw_chip + draw_tab_row and nothing else on the top band; library.rs:894 draws the same row. fmt.rs:40 clock(ms) is the PLAYBACK clock ('1:23:45'/'3:45'), used by chapters_panel.rs:151 and player_hud.rs:29. No wall-clock read exists anywhere in rust-modules/src: no localtime/strftime/gmtime/SystemTime/UNIX_EPOCH hits; the only time reads are monotonic Instant (capture.rs, task.rs:150, player/threads.rs:58) and SDL_GetTicks. Confirming the auditor's corner note: app.rs:2462-2463 draws the dev FPS number at SCR_W-70, y=64 on every n
@@ -683,7 +684,7 @@ player, transport and tracks auditors, and is counted once in the themes above.
   *Where:* metadata.rs (`Related` + `fetch_related` keep viewCount/viewOffset/duration), ui/detail.rs `draw_related` (pass a resume fraction to `draw_strip`), ui/widgets.rs `card()` if the angle should reach `Art::Thumb`.
   *Verified:* CONFIRMED, with a useful partial: half the plumbing is already there. card_row::draw_tile (ui/card_row.rs:204) and draw_focused (226) both take `resume: Option<f32>` and call the shared resume_bar (ui/card_row.rs:313) — detail's draw_strip just hard-codes None at ui/detail.rs:1034 and 1045. So the in-progress bar is one argument away once the data exists. The unwatched ANGLE really is Poster-only (ui/widgets.rs:49-62, inside the Art::Poster arm), and Related passes Art::Thumb (ui/detail.rs:1075) because Related has no PmsMovie behind it. Related (metadata.rs:86-90) is rk/title/thumb and fetch_
 
-- **No time-of-day clock** — `polish` / `small`
+- ~~**No time-of-day clock** — `polish` / `small`~~ — **closed 2026-12-23.** The detail page header carries the clock (`ui::wall_clock`). The description that follows is what the gap was.
   The reference shows a clock in the top-right of the detail page. The app renders no wall-clock anywhere — `fmt::clock` is a playback-position formatter, not a time of day.
   *Where:* ui/fmt.rs (a `time_of_day()` formatter) + ui/detail.rs `draw()` top-right (and, for consistency, the other screens' chrome).
   *Verified:* CONFIRMED. fmt::clock (ui/fmt.rs:40) formats a playback position (h:mm:ss from ms), nothing more. Grepped localtime|strftime|SystemTime|UNIX_EPOCH|clock_gettime|gettimeofday|chrono|tm_hour across rust-modules/src — no wall-clock source is read anywhere in the app; the only time reads are SDL_GetTicks (monotonic) and Instant. ui/detail.rs draws nothing in the top-right band (the only pinned chrome is the centred compact title, ui/detail.rs:870-884). polish/small confirmed. NB `docs/agent-reference.md` records that this TV's wall clock is ~3h skewed in pmlog — worth checking the app's own view of local
@@ -1258,7 +1259,7 @@ player, transport and tracks auditors, and is counted once in the themes above.
   *Device:* Play/pause and next-item are cheap: both already work through paths the auto-advance chain exercises (`player::pause`/`resume` and the stop+Load ritual in app.rs:824-845). Previous-item is the expensive one — starting a different item is a full engine teardown + fresh Starfish `Load` on the buffer-feed pipeline, and `next_after` deliberately DRAINS the queue rows rather than cloning them because 'a `Metadata` row carries the whole Media/Part/Stream/Role tree and this runs on the resolve worker on a 32-bit TV' (plex/timeline.rs:71-74), so retaining the predecessor row costs real heap on the ARM target.
   *Verified:* CONFIRMED. player_hud.rs:385-392 is the entire control row and it is a 3-way `match slot` over `ControlSlot::{UpNext, Skip, Discs}` only; player_hud.rs:394-431 is the rail+knob, 433-464 the clocks + the state read-out, 467-485 the Info/Chapters pills. Nothing else is drawn. The Pause glyph is `icons::Icon::Pause` at player_hud.rs:462, inside a `if loading || paused` block whose comment at 446-448 says verbatim 'a state read-out, not an action toggle' — and `rg 'Icon::Play|Icon::Pause'` shows Icon::Play is never used in the player at all (only home.rs:441, detail.rs:834, info_panel.rs:185, card
 
-- **No clock — nothing renders the time of day anywhere in the app** — `major` / `small`
+- ~~**No clock — nothing renders the time of day anywhere in the app** — `major` / `small`~~ — **closed 2026-12-23** for the clock: it shows with the player's transport (`ui::wall_clock`), in the zone `ui::fmt::local_offset_s` reads. An "ends at" readout is not part of it. The description that follows is what the gap was.
   Plex HTPC puts the wall clock in the top-right corner over the video while the HUD is up ('6:53 PM'). We render no time of day at all, on any screen. There is also no derived 'ends at' readout, which is the other place Plex-family clients surface wall time in the player.
   *Where:* ui/player_hud.rs:333-486 (a top-right Label at theme::size::CAPTION, drawn only while the transport is up), plus a new wall-clock formatter beside `clock` in ui/fmt.rs.
   *Device:* The drawing is trivial, but READING the right time is not guaranteed on this device. The app now has a small synchronous luna-service client for the authenticated Key Manager service (`keymanager.rs`), but still has no settings-service path for the configured TV timezone. Reuse or generalize that transport before implementing the clock: `localtime_r` would fall back to /etc/localtime, which on this webOS 4.5 unit may not track the user's setting. `docs/agent-reference.md` already records a ~3h wall-clock skew observed on this TV, so a clock must be verified on-device before it is trusted; a UTC-looking clock over the video is worse than none.

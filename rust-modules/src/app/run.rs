@@ -207,6 +207,9 @@ pub(crate) unsafe fn run(app: &mut App) {
         crate::player::engine::poll_release_frame(&mut app.player.session, &mut app.adapters.player);
         app.player.session.repair_status = app.player.repair.state();
         app.bridge.publish_playback(&app.player.session, was_player);
+        if app.bridge.tick_wall_clock() {
+            nj_machine::idle::invalidate();
+        }
         // The container runs its frame: the pending navigation's commit (at `PageDip`'s floor),
         // then the owned screens' inputs, ticks, timers and effects. `app/bridge.rs` is the seam.
         let supplied = match app.rec.replay_results(|id| app.bridge.recorded_client(id)) {
@@ -2551,7 +2554,8 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                             nj_gfx::gfx::draw_number(
                                 app.fps_shown,
                                 SCR_W as f32 - 70.0,
-                                64.0,
+                                // under the corner clock, which takes the top bar's line
+                                crate::ui::widgets::TOP_BAR_BOTTOM + crate::ui::theme::space::SM,
                                 46.0,
                                 fps_col.as_ptr(),
                             );

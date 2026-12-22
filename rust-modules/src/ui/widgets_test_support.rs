@@ -154,7 +154,7 @@ pub(super) fn detail_title_cap_top() -> f32 {
 
 /// A spread of pill widths. Deliberately wider than the device's (a real "TV" pill measures
 /// ≈67px at `size::BODY`, "Kids & Family Movies" ≈350) so a modest pill count crosses
-/// [`TAB_VIEW_MAX`] and the overflow arithmetic is exercised without inventing 30 libraries —
+/// [`tab_view_max`] and the overflow arithmetic is exercised without inventing 30 libraries —
 /// the thresholds below are therefore about the geometry, not about a particular server.
 pub(super) fn widths_for(n: usize) -> Vec<f32> {
     (0..n).map(|i| 140.0 + (i % 5) as f32 * 60.0).collect()

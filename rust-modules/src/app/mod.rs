@@ -125,6 +125,7 @@ mod jf_login;
 pub(crate) mod input;
 pub(crate) mod bridge;
 pub(crate) mod chrome;
+mod wall_clock;
 pub(crate) mod content;
 pub(crate) mod deep_link;
 pub(crate) mod run;
