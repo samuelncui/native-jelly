@@ -2,8 +2,7 @@
 //! below the biography in the text column. Shelves, biography panel and animation share the UI
 //! system, while navigation and focus are explicit contracts: the engine is the only cursor, card
 //! keys preserve item identity across store reshapes, and page changes leave through `ContentReq`
-//! effects. The Person owner observes the visible session generation and retires credential-bound
-//! metadata on identity changes; its normal store landing rebuilds this page without reopening it.
+//! effects.
 //!
 //! **The biography sheet left in phase 10** (`screens::person_bio`, `ContentPanel::Bio`): it is a
 //! `Style::Alert` surface on the container tree, so its input, its phase and its teardown are the
@@ -80,13 +79,9 @@ const PORTRAIT_RES: (std::os::raw::c_int, std::os::raw::c_int) = (300, 300);
 // from it.
 const HEADER_TOP: f32 = crate::ui::consts::MARGIN_Y;
 const BAND_GAP: f32 = theme::space::XL;
-// The owner's reference mock, 2026-09-19: name→roles measures one rung tighter than the shipped
+// The owner's reference mock, 2026-09-19: the name-to-facts gap measures one rung tighter than
 // `LG` — the header reads as one tight block rather than a loose stack.
 const META_GAP: f32 = theme::space::MD;
-// The owner's reference mock, 2026-09-19: roles→Born/Died measures the SAME rung as the line
-// above it (`MD`), not the tighter `SM` the two lines shipped with — they no longer read as one
-// fact split across two lines, so they no longer sit closer than the gap above them.
-const LIFE_GAP: f32 = theme::space::MD;
 // The highlight BOX, not the prose, keeps `space::MD` (24) from the facts line above it (design:
 // the bio highlight sits `--space-md` below the dates line) — and the box itself pads the prose by
 // `HL_PAD_Y` on every side, so the cap-to-prose gap this measures to has to carry both.
@@ -150,7 +145,6 @@ struct HeaderFlow {
     exp_d: f32,
     portrait_y: f32,
     name_y: f32,
-    meta_y: Option<f32>,
     life_y: Option<f32>,
     bio_y: Option<f32>,
     action_y: Option<f32>,
@@ -160,28 +154,18 @@ struct HeaderFlow {
 fn header_flow(
     pending: bool,
     bio: &str,
-    has_roles: bool,
     has_life: bool,
     has_favourite: bool,
     measure: &dyn Measure,
 ) -> HeaderFlow {
     let mut f = HeaderFlow::default();
     let mut y = measure.cap_h(theme::size::DISPLAY);
-    if pending || has_roles {
-        y += META_GAP;
-        f.meta_y = Some(y);
-        y += measure.cap_h(theme::size::LABEL);
-    }
     if pending || has_life {
-        y += if f.meta_y.is_some() {
-            LIFE_GAP
-        } else {
-            META_GAP
-        };
+        y += META_GAP;
         f.life_y = Some(y);
-        // The life line draws at `CAPTION` (see `draw_header`'s loop), not `LABEL` — advancing by
-        // the wrong rung's cap height left a few px of drift between the pending skeleton's
-        // reserved band and the loaded line's actual one.
+        // The life line draws at `CAPTION` (see `draw_header`) — advancing by another rung's cap
+        // height leaves a few px of drift between the pending skeleton's reserved band and the
+        // loaded line's actual one.
         y += measure.cap_h(theme::size::CAPTION);
     }
     if pending || !bio.is_empty() {
@@ -201,14 +185,14 @@ fn header_flow(
         f.action_y = Some(y);
         y += LinkedHeading::HEIGHT;
     }
-    let bare = !pending && f.meta_y.is_none() && f.life_y.is_none() && f.bio_y.is_none();
+    let bare = !pending && f.life_y.is_none() && f.bio_y.is_none();
     f.exp_d = if bare { PORTRAIT_BARE } else { PORTRAIT_EXP };
     f.exp_h = y.max(f.exp_d);
     if bare {
         f.portrait_y = (f.exp_h - f.exp_d) * 0.5;
         let ty = (f.exp_h - y) * 0.5;
         f.name_y = ty;
-        for v in [&mut f.meta_y, &mut f.life_y, &mut f.bio_y, &mut f.action_y]
+        for v in [&mut f.life_y, &mut f.bio_y, &mut f.action_y]
             .into_iter()
             .flatten()
         {
@@ -738,12 +722,10 @@ impl PersonScreen {
         let w = text_w(PORTRAIT_EXP);
         self.name_c = cstr_elide(&p.name, w, theme::size::DISPLAY, 1, measure);
 
-        // Roles and life are drawn through `widgets::dotted_run` now (see `draw_header`), which
-        // owns the `·` ink itself and elides nothing — `MAX_ROLES`/the fixed life-fact count are
-        // this line's width safety, the way the cap on any other fixed-vocabulary run is, so the
-        // per-character `cstr_elide` this used to run is no longer needed. Birthplace is its own
-        // part now (design: "Born …" · birthplace · "Died …"), not glued onto Born with a comma —
-        // it no longer depends on a birth date being known.
+        // The life line is drawn through `widgets::dotted_run` (see `draw_header`), which owns the
+        // `·` ink itself and elides nothing: the fixed life-fact count is this line's width safety.
+        // Birthplace is its own part (design: "Born …" · birthplace · "Died …"), so it does not
+        // depend on a birth date being known.
         self.life_parts = Vec::new();
         let born = crate::ui::fmt::pretty_date(&p.born, 0);
         if !born.is_empty() {
@@ -770,7 +752,6 @@ impl PersonScreen {
         self.header = header_flow(
             crate::person::facts_pending(p),
             &p.bio,
-            !p.roles.is_empty(),
             !self.life_parts.is_empty(),
             self.favourite_offered(),
             measure,
@@ -842,7 +823,7 @@ impl PersonScreen {
     }
 
     /// The Favourite action's frame at the action line's top `y`, in the TEXT column the name and
-    /// roles start at (`col_x`), never under the portrait. The one expression the draw, the focus
+    /// facts start at (`col_x`), never under the portrait. The one expression the draw, the focus
     /// and the hit stop read.
     fn favourite_frame(&self, y: f32, measure: &dyn Measure) -> Rect {
         let w = crate::ui::widgets::Button::pill_w_measured(self.favourite_label(), theme::size::LABEL, true, false,
@@ -1106,7 +1087,7 @@ impl PersonScreen {
         let marked = self.bio_marked(focus_elem);
         let pending = crate::person::facts_pending(person);
         // The bio block (plate, shadow and text) is drawn FIRST so its plate sits under the name,
-        // roles and life lines above it, as the old fixed highlight did. A resting bio never
+        // life line above it, as the old fixed highlight did. A resting bio never
         // measures for a plate: the lift block is skipped until the lift has a factor.
         if let Some(by) = flow.bio_y.filter(|_| !pending) {
             let bio = bio_view(&person.bio, 1.0, measure);
@@ -1148,21 +1129,17 @@ impl PersonScreen {
         .draw(p, Rect::new(col_x_, flow.name_y, 0.0, 0.0));
 
         let phase = crate::ui::widgets::skeleton_phase(self.spin_ms as u32);
-        // Roles and life-facts both draw through `widgets::dotted_run` — words in
-        // `TEXT_SECONDARY`, the `·` in `TEXT_SEPARATOR` — rather than one pre-joined `Label`, so
-        // the dot can carry its own ink (design: "Actor · Writer · Producer",
-        // "Born … · <birthplace> · Died …"). `theme::space::XS` is the same pad idiom
+        // The life facts draw through `widgets::dotted_run` — words in `TEXT_SECONDARY`, the `·` in
+        // `TEXT_SEPARATOR` — rather than one pre-joined `Label`, so the dot can carry its own ink
+        // (design: "Born … · <birthplace> · Died …"). `theme::space::XS` is the same pad idiom
         // `person_bio.rs`'s identity line and `detail.rs`'s facts row already pass it.
-        for (y, parts, sz, w) in [
-            (flow.meta_y, &person.roles, theme::size::LABEL, 0.42),
-            (flow.life_y, &self.life_parts, theme::size::CAPTION, 0.68),
-        ] {
-            let Some(y) = y else { continue };
+        if let Some(y) = flow.life_y {
+            let sz = theme::size::CAPTION;
             if pending {
                 let h = measure.cap_h(sz);
-                crate::ui::widgets::skeleton_bar(p, Rect::new(col_x_, y, BIO_W * w, h), phase);
+                crate::ui::widgets::skeleton_bar(p, Rect::new(col_x_, y, BIO_W * 0.68, h), phase);
             } else {
-                let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+                let refs: Vec<&str> = self.life_parts.iter().map(String::as_str).collect();
                 let (cap_top, _) = nj_gfx::text::text_cap_band(sz, 0);
                 crate::ui::widgets::dotted_run(
                     p,
@@ -1825,15 +1802,16 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "devtriggers")]
     fn populated_person_geometry_uses_recorded_metrics() {
         let _serial = nj_base::testlock::serial();
-        let path = nj_base::paths::in_runtime_dir("nativejelly-personbio");
-        assert!(!path.exists(), "this test needs an isolated runtime root");
-        std::fs::write(&path, "A populated biography whose words must pass through the recorded measurement capability. ".repeat(60)).unwrap();
         let (mut store, mut s) = seed(3, 2);
+        store.install_profile_for_test(crate::jf::PersonProfile {
+            bio: "A populated biography whose words must pass through the recorded measurement capability. ".repeat(60),
+            born: "1987-01-08".into(),
+            birthplace: "Somewhere".into(),
+            ..Default::default()
+        });
         s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
-        std::fs::remove_file(path).unwrap();
         assert!(!store.view().current().unwrap().bio.is_empty());
         crate::ui::rec::assert_measured_geometry(|measure| {
             s.remeasure_header(store.view().current().unwrap(), measure);
@@ -1866,15 +1844,19 @@ mod tests {
     #[test]
     fn the_header_skeleton_spinner_reports_motion_while_facts_are_pending() {
         let _serial = nj_base::testlock::serial();
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+        let sid = crate::catalog::register_for_test("person-spinner-jf", "127.0.0.1", 1, "jf", "cid");
+        crate::jf::seat::register(crate::catalog::client_for(sid).unwrap().origin());
         let mut store = crate::stores::person::PersonStore::default();
         store.run(PersonCmd::Open {
-            sid: ServerId::UNSET, key: "161".into(),
+            sid, key: "161".into(),
             guid: "5d77682aeb5d26001f1de4b0".into(), name: "Idina Menzel".into(),
             thumb: String::new(),
         });
         let mut s = PersonScreen::new(
             EntryId(0),
-            ServerId::UNSET,
+            sid,
             "161".to_string(),
             "5d77682aeb5d26001f1de4b0".to_string(),
             "Idina Menzel".to_string(),
@@ -1904,6 +1886,8 @@ mod tests {
             );
         }
         store.run(PersonCmd::Close);
+        crate::jf::seat::reset_for_test();
+        crate::catalog::reset_servers_for_test();
     }
 
     #[test]
@@ -2116,7 +2100,7 @@ mod tests {
         let measure = FixtureMeasure;
         let long = "A long biography whose visible lines must all remain above the action. ".repeat(60);
         for (pending, bio) in [(false, "Short biography."), (false, long.as_str()), (true, "")] {
-            let flow = header_flow(pending, bio, true, true, true, &measure);
+            let flow = header_flow(pending, bio, true, true, &measure);
             let action_y = flow.action_y.expect("the Favourite offers the action line");
             let biography_top = flow.bio_y.expect("biography or its placeholder is present");
             let biography_h = if pending { BIO_LEAD * BIO_LINES as f32 }
@@ -2126,7 +2110,7 @@ mod tests {
             assert!((action_y - biography_top - biography_h - ACTION_GAP).abs() < 0.01);
             assert!(flow.exp_h >= action_y + LinkedHeading::HEIGHT, "the next shelf clears the action");
         }
-        let bare = header_flow(false, "", false, false, true, &measure);
+        let bare = header_flow(false, "", false, true, &measure);
         let action_y = bare.action_y.unwrap();
         assert!((action_y - bare.name_y - measure.cap_h(theme::size::DISPLAY) - ACTION_GAP).abs() < 0.01,
             "without biography the centered identity and action remain one text stack");
@@ -2138,7 +2122,7 @@ mod tests {
     #[test]
     fn the_favourite_action_stays_inside_the_safe_frame() {
         let m = FixtureMeasure;
-        let flow = header_flow(false, "A short biography.", true, false, true, &m);
+        let flow = header_flow(false, "A short biography.", false, true, &m);
         let x = col_x(flow.exp_d);
         let y = HEADER_TOP + flow.action_y.unwrap();
         for preference in nj_platform::i18n::SHIPPED {
@@ -2179,7 +2163,6 @@ mod tests {
             "Down from the header lands on the Favourite");
         assert!(s.links_c.iter().all(|l| l.from != FAV_GROUP || l.dir != Dir::Left), "nothing to its left");
         assert_eq!(s.favourite_rect(&measure).unwrap().x, col_x(s.header.exp_d));
-        assert!(!crate::person::facts_pending(p), "the header waits on no profile");
         store.run(PersonCmd::Close);
         crate::jf::seat::reset_for_test();
         crate::catalog::reset_servers_for_test();
@@ -2271,27 +2254,23 @@ mod tests {
     #[test]
     fn header_flow_distinguishes_pending_from_answered_empty_from_answered_full() {
         let m = FixtureMeasure;
-        // answered, with nothing: no reserved space for the meta/life/bio lines at all.
-        let flow = header_flow(false, "", false, false, false, &m);
-        assert!(flow.meta_y.is_none() && flow.life_y.is_none() && flow.bio_y.is_none());
+        // answered, with nothing: no reserved space for the life/bio lines at all.
+        let flow = header_flow(false, "", false, false, &m);
+        assert!(flow.life_y.is_none() && flow.bio_y.is_none());
 
         // pending: not yet asked at all — reserves the full placeholder stack even though every
         // cached run is still empty.
-        let pending_flow = header_flow(true, "", false, false, false, &m);
-        assert!(
-            pending_flow.meta_y.is_some()
-                && pending_flow.life_y.is_some()
-                && pending_flow.bio_y.is_some()
-        );
+        let pending_flow = header_flow(true, "", false, false, &m);
+        assert!(pending_flow.life_y.is_some() && pending_flow.bio_y.is_some());
         assert!(
             pending_flow.exp_h > flow.exp_h,
             "the placeholder reserves real room, not the bare header's"
         );
 
         // answered, WITH content: the runs actually drive the reserved space.
-        let full_flow = header_flow(false, "", true, false, false, &m);
-        assert!(full_flow.meta_y.is_some());
-        assert!(full_flow.life_y.is_none(), "no life facts were given");
+        let full_flow = header_flow(false, "", true, false, &m);
+        assert!(full_flow.life_y.is_some());
+        assert!(full_flow.bio_y.is_none(), "no biography was given");
     }
 
     /// **The `MORE` gate is the header's measured answer, not a per-frame wrap.** The set's
@@ -2306,14 +2285,14 @@ mod tests {
         let m = FixtureMeasure;
         let long = "A biography far longer than the header's three lines can hold. ".repeat(40);
         for (bio, want) in [(long.as_str(), true), ("One short line.", false)] {
-            let flow = header_flow(false, bio, false, false, false, &m);
+            let flow = header_flow(false, bio, false, false, &m);
             assert_eq!(flow.bio_truncated, bio_view(bio, 1.0, &m).truncates(BIO_W));
             assert_eq!(flow.bio_truncated, want, "fixture sanity for {:.20}", bio);
             s.header = flow;
             s.header_dirty = false;
             assert_eq!(s.bio_more(), want);
         }
-        s.header = header_flow(false, &long, false, false, false, &m);
+        s.header = header_flow(false, &long, false, false, &m);
         s.header_dirty = true;
         assert!(!s.bio_more(), "a header awaiting its remeasure offers no panel yet");
         store.run(PersonCmd::Close);

@@ -106,6 +106,12 @@ impl PersonStore {
     }
 
     #[cfg(test)]
+    pub(crate) fn install_profile_for_test(&mut self, profile: crate::jf::PersonProfile) {
+        self.state.install_profile_for_test(profile);
+        self.bump();
+    }
+
+    #[cfg(test)]
     pub(crate) fn seed_ownership_fixture_for_test(&mut self) {
         self.state.seed_ownership_fixture_for_test(&self.adapter);
         self.bump();

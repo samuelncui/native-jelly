@@ -16,7 +16,7 @@
 //! through* decided what their page showed. It is the same page either way now.
 //!
 //! **The join key is the `tagKey`, and only the `tagKey`** ([`resolve_local`]). [`Person::guid`] is
-//! plex.tv's global person id; the numeric `personId` in [`Person::key`] is server-local exactly
+//! that `tagKey`; the numeric `personId` in [`Person::key`] is server-local exactly
 //! like a `ratingKey` (docs/shared-servers.md §1) and addresses a *different person* on the next
 //! machine. So every server but the origin costs one extra round trip — a `/hubs/search` for the
 //! name, whose `actor` hub is joined back on the guid — before its filmography can be asked for at
@@ -24,7 +24,7 @@
 //!
 //! ## The fetches, and their index space
 //!
-//! Three requests **per source**, plus ONE that is not per-source at all:
+//! Three requests **per source**, plus ONE that is asked of the origin server alone:
 //!
 //! * **[`K_RESOLVE`]** — `GET /hubs/search?query=<name>` on that server, joined on the `tagKey` to
 //!   its own local `personId`. Skipped entirely for the ORIGIN server, which handed us that id in
@@ -43,11 +43,9 @@
 //!   [`address`] expresses that by keying it on that source's shelf keys, which are empty until
 //!   then. Per source, because a `ratingKey` csv means nothing on another machine, and filtered on
 //!   the SOURCE's own local id, not the origin's.
-//! * **[`F_PROFILE`]** — the biography, from plex.tv: `GET
-//!   discover.provider.plex.tv/library/people/{tagKey}` over the TLS+DNS `net.rs` path (see
-//!   `plex/discover.rs` for the wire facts). **Deliberately still single.** It is already GLOBAL —
-//!   plex.tv answers about the person, not about anybody's library — so fanning it out would be the
-//!   same request N times for one answer.
+//! * **[`F_PROFILE`]** — the biography, birth and death dates and birthplace: the origin server's
+//!   own person item, `GET /Items/{guid}` ([`crate::jf::Jf::person_profile`]). Asked only of a
+//!   Jellyfin server; a person of any other has no profile, settled at [`open`].
 //!
 //! Every fetch's plumbing is indexed by ONE flat key ([`fx`]/[`un_fx`]): its mailbox and its
 //! single-flight claim as one [`Fetch`] ([`FETCH`]), its retry countdown beside them ([`RETRY_CD`],
@@ -56,18 +54,17 @@
 //! can never be applied to a different server because the source list moved under it.
 //!
 //! **The header still MOUNTS on what it was handed.** `Role[]` already carries the name and the
-//! headshot (`plex::Tag`), so the page draws instantly and the plex.tv fields fade in under the
+//! headshot (`plex::Tag`), so the page draws instantly and the profile fields fade in under the
 //! name when they land. That ordering is the whole degrade strategy: the biography request can
-//! fail, or the person can be one plex.tv has never heard of, and the page must then read as
+//! fail, or the server can know nothing about the person, and the page must then read as
 //! *finished* at portrait + name — never as a row of fields that failed to load. Nothing in the
 //! header is a placeholder; each line is drawn only when it has content.
 //!
 //! **The three id spaces are not interchangeable.** [`Person::key`] is the ORIGIN server's local
 //! `personId` (the numeric `Tag::id`, or its `tagKey` when that server omitted the number) and
 //! addresses `/media` **on `Person::sid` only**; [`Src::local`] is the same thing for every other
-//! source, resolved rather than given; [`Person::guid`] is the `tagKey` and is the ONLY thing
-//! plex.tv answers to — the numeric id 404s there (`"Invalid value provided for metadataId!"`).
-//! Keep all three; do not collapse them.
+//! source, resolved rather than given; [`Person::guid`] is the `tagKey` (on Jellyfin, the person
+//! item's id) and is what the profile is asked by. Keep all three; do not collapse them.
 use crate::catalog::{ServerId, Tag};
 use crate::catalog_fetch::{parse_item, PmsMovie};
 use std::panic::catch_unwind;
@@ -77,12 +74,6 @@ use std::sync::Arc;
 /// Home's shelves carry. A shelf is a horizontal strip, not a grid; a `CardRow` itself animates a
 /// row of any length.
 const SHELF_MAX: usize = crate::catalog_fetch::MAX_SHELF_ITEMS;
-
-/// How many departments the roles line names before it stops. Plex prints every one; on a couch
-/// that turns a one-line kicker into "Actor, Writer, Producer, Composer, Costume Makeup" for a
-/// jobbing actor (Peter Sallis has five). The wire order is most-credits-first, so the first three
-/// ARE the ones worth naming.
-const MAX_ROLES: usize = 3;
 
 /// Items asked of each hub in the cross-server resolve. `/hubs/search`'s `limit` is per-hub and
 /// defaults to **3** (`docs/plex-openapi.json`), which is too few to rely on: a search for a
@@ -175,40 +166,34 @@ impl Src {
     }
 }
 
-/// One person's page: the header handed in by the cast row, the plex.tv biography fields, and the
+/// One person's page: the header handed in by the cast row, the server's profile fields, and the
 /// MERGED Movies / Shows shelves every source contributed to.
 pub(crate) struct Person {
     /// The ORIGIN server — the one whose credit row opened this page, and the only one
     /// [`Person::key`] means anything on. A personId is server-local exactly like a ratingKey
     /// (docs/shared-servers.md §1), so `key` alone names a person on no machine in particular once
     /// a share is registered; the pair is the identity, compared through
-    /// [`crate::catalog::same_item`]. `guid` needs no such scoping: it is plex.tv's, and global.
+    /// [`crate::catalog::same_item`]. `guid` needs no such scoping: it is what servers are joined on.
     ///
     /// It is NOT "the server this page reads" any more — that is every entry of [`Person::srcs`].
     /// What it still decides is the header (`Art::Person` fetches the headshot from it) and the
-    /// trail's person identity.
+    /// trail's person identity. It is also the server the profile is read from.
     pub(crate) sid: ServerId,
     /// the ORIGIN server's local `personId` (numeric tag id, or the guid when that server sent no
     /// number) — addresses `/library/people/{key}/media` on [`Person::sid`] and nowhere else
     pub(crate) key: String,
-    /// the `tagKey` guid — plex.tv's global person id. The ONLY thing
-    /// `discover.provider.plex.tv` answers to (module docs), and the ONLY key two SERVERS can
-    /// agree on, which is what makes [`resolve_local`] possible. Empty when the credit row carried
-    /// none, which costs both the biography and every cross-server join.
+    /// the `tagKey` guid — on Jellyfin the person item's id, which the profile is asked by, and the
+    /// ONLY key two SERVERS can agree on, which is what makes [`resolve_local`] possible. Empty when
+    /// the credit row carried none, which costs both the biography and every cross-server join.
     pub(crate) guid: String,
     pub(crate) name: String,
     pub(crate) thumb: String,
-    /// Biography, from plex.tv. Empty until the profile fetch lands — and STAYS empty for a person
-    /// plex.tv has no record of. Drawn only when non-empty.
+    /// Biography. Empty until the profile fetch lands — and STAYS empty for a person the server has
+    /// none for. Drawn only when non-empty.
     pub(crate) bio: String,
-    /// The departments, already shortened + prettified for display, in flow order and capped at
-    /// [`MAX_ROLES`] — `["Actor", "Producer"]`, one entry per department. See [`roles_line`]; a
-    /// caller joins them with whatever separator its own line uses (the header's dotted run, the
-    /// bio panel's `", "`).
-    pub(crate) roles: Vec<String>,
-    /// ISO `YYYY-MM-DD` birth / death dates and the birthplace, verbatim from plex.tv — the SCREEN
-    /// formats them (`ui::fmt::pretty_date`), because how a date reads is a display decision.
-    /// `died` is empty for someone living, which is why the page tests "non-empty", never "unknown".
+    /// The days of birth and death, `YYYY-MM-DD` (the SCREEN words them, `ui::fmt::pretty_date`),
+    /// and the birthplace. `died` is empty for someone living, which is why
+    /// the page tests "non-empty", never "unknown".
     pub(crate) born: String,
     pub(crate) died: String,
     pub(crate) birthplace: String,
@@ -234,18 +219,15 @@ pub(crate) struct Person {
     /// has_content`] — an episodes-only credit lands exactly like that), must neither of them draw
     /// "nothing in your libraries" over a fetch still out on the server that does have them.
     pub(crate) landed: bool,
-    /// the plex.tv profile fetch has ANSWERED at least once — including the answer "no such
-    /// person", which arrives as an all-empty profile. Its only job is to stop the retry; the page
-    /// never renders a "loading" state for the header, because a header that is complete without a
-    /// biography must not flicker a spinner into a space it will never fill.
+    /// the profile fetch has ANSWERED at least once — including "the server has nothing", which
+    /// arrives as an all-empty profile. Its only job is to stop the retry; the page never renders a
+    /// "loading" state for the header, because a header that is complete without a biography must
+    /// not flicker a spinner into a space it will never fill.
     pub(crate) profiled: bool,
-    /// Whether the plex.tv profile fetch has COME BACK at all, success or failure — the bound on
+    /// Whether the profile fetch has COME BACK at all, success or failure — the bound on
     /// [`facts_pending`]'s wait. Distinct from `profiled`, which says the answer had content:
     /// "still waiting" and "asked, and got nothing" look identical to a placeholder and must not.
     pub(crate) profile_tried: bool,
-    /// Whether plex.tv knows this person's id at all ([`asks_discover`]): false for a Jellyfin
-    /// server's person, whose profile is settled as none when it opens.
-    asks_discover: bool,
     /// Exact registry identity this source vector was built from. Background roster refresh can
     /// add/remove/re-point while a page remains open, without going through `install_pms::reset`.
     roster_gen: u32,
@@ -298,8 +280,6 @@ pub(crate) struct PersonState {
     current: Option<Person>,
     generation: u32,
     retry_cd: [u32; NFETCH],
-    session_watch: crate::catalog::session::VisibleSessionWatch,
-    session_identity: (String, String),
 }
 
 impl Default for PersonState {
@@ -308,8 +288,6 @@ impl Default for PersonState {
             current: None,
             generation: 0,
             retry_cd: [0; NFETCH],
-            session_watch: Default::default(),
-            session_identity: Default::default(),
         }
     }
 }
@@ -326,7 +304,7 @@ impl PersonState {
 
 /// The open person publication is borrowed from its owner. Main-thread only; the reference is
 /// valid for the frame context that lent it.
-/// **The plex.tv profile has not answered yet** — the canvas's phase 0, and what the portrait, the
+/// **The profile has not answered yet** — the canvas's phase 0, and what the portrait, the
 /// identity pair and the bio draw a placeholder for.
 ///
 /// It is PENDING, not ABSENT: a profile that answered with no biography is `profiled` with an empty
@@ -336,15 +314,13 @@ impl PersonState {
 /// the wait.
 pub(crate) fn facts_pending(p: &Person) -> bool {
     // **Bounded by a real ATTEMPT, not only by success.** `!p.profiled` alone is unbounded whenever
-    // plex.tv cannot be reached — an offline or LAN-only television, a provider outage, or any
-    // headless boot, where the injected `/tmp/nativejelly-token` is a SERVER token that
-    // `discover.provider.plex.tv` answers 401. The profile mailbox then re-arms its back-off
-    // forever, `profiled` never turns true, and `draw_header` paints five `skeleton_bar`s a frame,
-    // each of which calls `idle::invalidate()` — so the whole-frame present gate never closes and
-    // the page repaints at 60fps for as long as it is open, for a sweep over content that is never
-    // arriving. One failed attempt is enough to say "this is what the page is": the band degrades
-    // to the name it already has, which is exactly the finished-not-broken read the doc above asks
-    // for. A later success still fills it in — `profiled` is what draws the content.
+    // the server cannot answer: the profile mailbox re-arms its back-off forever, `profiled` never
+    // turns true, and `draw_header` paints its `skeleton_bar`s every frame, each of which calls
+    // `idle::invalidate()` — so the whole-frame present gate never closes and the page repaints at
+    // 60fps for as long as it is open, for a sweep over content that is never arriving. One failed
+    // attempt is enough to say "this is what the page is": the band degrades to the name it already
+    // has, which is exactly the finished-not-broken read the doc above asks for. A later success
+    // still fills it in — `profiled` is what draws the content.
     !p.profiled && !p.profile_tried
 }
 
@@ -365,7 +341,7 @@ const K_MEDIA: usize = 1;
 const K_ROLES: usize = 2;
 const NKIND: usize = 3;
 
-/// The one fetch that is not per-server: plex.tv's biography, which is already global (module
+/// The one fetch that is not per source: the profile, asked of the origin server alone (module
 /// doc). It sits past every per-source mailbox, which is what keeps [`un_fx`] total.
 const F_PROFILE: usize = crate::catalog::MAX_SERVERS * NKIND;
 /// Mailboxes, single-flight claims and retry countdowns, all over this one index space.
@@ -387,16 +363,15 @@ fn fx(sid: ServerId, k: usize) -> Option<usize> {
 }
 
 /// …and back: which source and which kind mailbox `i` belongs to. `None` for [`F_PROFILE`], which
-/// belongs to no server.
+/// belongs to no source.
 fn un_fx(i: usize) -> Option<(ServerId, usize)> {
     (i < F_PROFILE).then(|| (ServerId::from_raw((i / NKIND) as u16), i % NKIND))
 }
 
 /// Frames left before fetch `i` may spawn again after a FAILED attempt (main-thread; [`PersonState::pump`]
 /// decrements). Stops a fast-failing network from spawning a worker every frame. PER FETCH AND PER
-/// SOURCE on purpose, which is the third of `pms.rs`'s three multi-source lessons: a plex.tv
-/// biography that cannot be reached (the TV is on a LAN with no internet — the case this app is
-/// built to keep working) must not hold the shelves off for two seconds a go, and a share that
+/// SOURCE on purpose, which is the third of `pms.rs`'s three multi-source lessons: a biography
+/// request that keeps failing must not hold the shelves off for two seconds a go, and a share that
 /// takes eight seconds to time out must not put the server that IS answering on its ladder.
 ///
 /// **The one piece of a fetch that stays its own array, and both halves of that are deliberate.**
@@ -416,15 +391,15 @@ const RETRY_FRAMES: u32 = 120;
 /// retried. It has to stay distinguishable from a successful answer that happens to be empty —
 /// installing empty shelves on a failure is the "one wifi hiccup blanked a populated grid" bug
 /// `browse.rs` carries its `total < 0` sentinel for; the profile has the same trap in a subtler
-/// form (plex.tv answers 200 with an empty container for a person it has never heard of, which is
-/// an ANSWER); and the resolve has it in the sharpest form of all, since "this server has no record
+/// form (a person the server knows nothing about answers with every field absent, which is an
+/// ANSWER); and the resolve has it in the sharpest form of all, since "this server has no record
 /// of them" is the NORMAL answer from a share and must never read as a fault.
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Landing {
     /// One source's own `personId`. `Some("")` = answered, and this server has never heard of them.
     Resolve(Option<String>),
     Media(Option<MediaLanding>),
-    Profile(Option<crate::catalog::discover::PersonProfile>),
+    Profile(Option<crate::jf::PersonProfile>),
     Roles(Option<RolesLanding>),
 }
 
@@ -555,7 +530,7 @@ fn sources(origin: ServerId, key: &str, name: &str) -> Vec<Src> {
 /// answer. `None` means it has never heard of them — an ANSWER, not a failure.
 ///
 /// **The guid is the join, and [`Tag::is_person`] is the comparison** — the same one the credit
-/// rows already use, not a second one written here. A `tagKey` is plex.tv's global person id and
+/// rows already use, not a second one written here. A `tagKey` is a global person id and
 /// therefore the one key two machines can agree on; the numeric `personId` beside it is dense from
 /// 1 on every server and names a different person on each.
 ///
@@ -732,17 +707,11 @@ fn open(
     {
         return;
     }
-    // Controlled content uses captured authority and supplied provider replies. The ambient
-    // session cache recovers asynchronously and is not an input in that transcript.
-    if !crate::stores::tape::active() {
-        let _ = state.session_watch.changed();
-        if let Some(session) = crate::catalog::session::peek_settled() {
-            state.session_identity = (session.client_id.clone(), session.account_token.clone());
-        }
-    }
     state.supersede(adapter);
     let srcs = sources(sid, key, name);
-    let asks_discover = asks_discover(sid);
+    // Only a Jellyfin server has a person record to read.
+    let ask_profile = !guid.is_empty()
+        && crate::catalog::client_for(sid).is_some_and(|c| c.jf().is_some());
     state.current = Some(Person {
         sid,
         key: key.to_string(),
@@ -750,7 +719,6 @@ fn open(
         name: name.to_string(),
         thumb: thumb.to_string(),
         bio: String::new(),
-        roles: Vec::new(),
         born: String::new(),
         died: String::new(),
         birthplace: String::new(),
@@ -758,108 +726,16 @@ fn open(
         srcs,
         landed: false,
         // Nothing to ask is an answer: no profile, settled now.
-        profiled: !asks_discover,
-        profile_tried: !asks_discover,
-        asks_discover,
+        profiled: !ask_profile,
+        profile_tried: !ask_profile,
         roster_gen: crate::catalog::server_roster_gen(),
     });
     // A page with NO source at all has already answered — see `resettle`'s fold. Deriving it
     // here rather than hardcoding `landed: false` is what keeps that rule in one place.
     if let Some(p) = state.current.as_mut() {
         resettle(p);
-        if !crate::stores::tape::active() {
-            seed_dev_profile(p);
-        }
     }
 }
-
-/// Whether a person opened from `sid` has a plex.tv profile to ask for ([`F_PROFILE`]). A
-/// Jellyfin server's person is a Jellyfin item, whose id `discover.provider.plex.tv` does not
-/// know: asking would fail and be retried for as long as the page is open.
-fn asks_discover(sid: ServerId) -> bool {
-    !crate::catalog::client_for(sid).is_some_and(|c| c.jf().is_some())
-}
-
-/// `/tmp/nativejelly-personbio[=<text>]` — **stand in for the plex.tv biography record**, so the
-/// person page's header bio and the bio alert panel behind it can be reached headlessly.
-///
-/// **Why this trigger has to exist.** Everything below the name on this page — roles, dates,
-/// birthplace and the biography itself — comes from `discover.provider.plex.tv`, which is a
-/// different identity from the PMS. An automated boot signs in with `/tmp/nativejelly-token`, a
-/// *server* token, and the provider answers that `401`; a real interactive session gets a real
-/// biography and an automated one never does. So neither `tests/run.py` nor `make sim-shot` can
-/// reach a person page with any prose on it at all, and the panel this seeds is by construction
-/// only reachable when there is MORE prose than the header shows. That is the same argument
-/// `/tmp/nativejelly-search`'s query seed makes (no harness can type) and `/tmp/nativejelly-failtest`'s
-/// (no server will refuse on cue) — the screen is real, the route to it is not automatable.
-///
-/// Empty file = a long built-in sample with paragraph breaks in it, which is the shape that
-/// exercises the panel (a one-paragraph blob would never show [`PARA_GAP`], and a short one would
-/// leave the rail and both feather edges undrawn). A value = that text, so a specific length or a
-/// specific wrap can be reproduced.
-///
-/// It sets `profiled`, which is the flag [`address`] gates the profile fetch on — so a seeded page makes no
-/// provider request at all, rather than racing one that would overwrite the seed a second later.
-/// The invented roles/dates/birthplace are what make the identity line's separator logic visible;
-/// they are as fictional as the rest of the trigger and never reach a release build (`devtrig::read` is
-/// `None` at compile time without `devtriggers`).
-#[allow(unused_variables)]
-fn seed_dev_profile(p: &mut Person) {
-    let Some(text) = nj_base::devtrig::read("personbio") else {
-        return;
-    };
-    p.bio = if text.is_empty() {
-        DEV_BIO.trim().replace("\\n", "\n").to_string()
-    } else {
-        text
-    };
-    if p.roles.is_empty() {
-        p.roles = vec![
-            "Actress".to_string(),
-            "Singer".to_string(),
-            "Songwriter".to_string(),
-        ];
-    }
-    if p.born.is_empty() {
-        p.born = "1987-01-08".to_string();
-    }
-    if p.birthplace.is_empty() {
-        p.birthplace = "Stockwell, London".to_string();
-    }
-    p.profiled = true;
-    #[cfg(feature = "devtriggers")]
-    nj_base::eventlog::log(&format!(
-        "person: DEV bio seeded ({}B) — /tmp/nativejelly-personbio",
-        p.bio.len()
-    ));
-}
-
-/// The built-in sample for an empty [`seed_dev_profile`] trigger: several paragraphs of plausible
-/// biography prose, long enough to scroll for a handful of pages at `size::BODY` in a 1120px sheet.
-/// Written out rather than generated so a shot taken today and one taken next month are comparable.
-#[cfg(feature = "devtriggers")]
-const DEV_BIO: &str = "\
-Cynthia Erivo is a British actress, singer and songwriter whose work spans the stage, the concert \
-hall and the screen. She trained at the Royal Academy of Dramatic Art, graduating in 2010 after an \
-earlier spell reading music psychology, and spent her first professional years in ensemble and \
-understudy work in London before the role that would define the next decade found her.\n\n\
-That role was Celie in the Menier Chocolate Factory's 2013 revival of The Color Purple, a stripped \
-back staging that traded spectacle for the voice at its centre. When the production transferred to \
-Broadway in 2015 it won two Tony Awards, one of them hers; the cast recording took a Grammy, and a \
-Daytime Emmy followed for a televised performance. Three of the four American entertainment awards \
-in under three years left her one short of a set that fewer than twenty people have completed.\n\n\
-Her screen career began in earnest with a run of ensemble thrillers before Harriet in 2019, in \
-which she played Harriet Tubman and earned nominations for both Best Actress and Best Original \
-Song in the same year. She has since moved between prestige television, animation and the kind of \
-large studio musical that asks a performer to sing live on camera, a discipline she has spoken \
-about as closer to theatre than to film.\n\n\
-Alongside acting she writes and records her own music, and has been open about the relationship \
-between the two: songs, she has said, are where the parts she plays go when the run ends. She \
-continues to divide her time between London and New York.";
-/// The release build has no sample — `seed_dev_profile` cannot be reached (`devtrig::read` is `None` at
-/// compile time), and a few hundred bytes of fiction has no business in a shipped binary.
-#[cfg(not(feature = "devtriggers"))]
-const DEV_BIO: &str = "";
 
 /// Drop the open person and supersede any fetch for it — on leaving the page. Without the
 /// supersede, a landing arriving after the page closed would repopulate the owner's model behind whatever
@@ -934,21 +810,7 @@ pub(crate) fn media_resolving(p: &Person, sid: ServerId) -> bool {
 /// cached header strings on it.
 impl PersonState {
     pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<PersonAdapter>, gate: &nj_machine::landgate::Gate) -> bool {
-        let mut session_changed = false;
-        if !crate::stores::tape::active() && self.session_watch.changed() {
-            if let Some(session) = crate::catalog::session::peek_settled() {
-                let identity = (session.client_id.clone(), session.account_token.clone());
-                if self.session_identity != identity {
-                    self.session_identity = identity;
-                    self.supersede(adapter);
-                    if let Some(person) = &mut self.current {
-                        person.profiled = !person.asks_discover;
-                        session_changed = true;
-                    }
-                }
-            }
-        }
-        let mut changed = sync_roster(self, adapter) || session_changed;
+        let mut changed = sync_roster(self, adapter);
         for i in 0..NFETCH {
             if self.retry_cd[i] > 0 {
                 self.retry_cd[i] -= 1;
@@ -1030,26 +892,21 @@ fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
             state.retry_cd[i] = RETRY_FRAMES;
             // The retry still stands; what ends here is the PLACEHOLDER's licence to keep sweeping.
             // See [`facts_pending`] — a wait nothing can end is not a wait, it is a repaint loop.
-            if matches!(what, Landing::Profile(None)) {
-                p.profile_tried = true;
-            }
-            false
+            // The first failure ends the wait, so the header is laid out again without it.
+            matches!(what, Landing::Profile(None)) && !std::mem::replace(&mut p.profile_tried, true)
         }
         Landing::Profile(Some(prof)) => {
             // The name is NOT overwritten from here: the local `Role[]` tag is what the credits
-            // shelf showed a moment ago, and swapping it for plex.tv's spelling mid-fetch would
+            // shelf showed a moment ago, and swapping it for another spelling mid-fetch would
             // rename the person under the user's eyes. Same for the headshot.
-            p.roles = roles_line(&prof);
-            p.bio = prof.summary;
-            p.born = prof.born_at;
-            p.died = prof.died_at;
-            p.birthplace = prof.birth_place;
+            p.bio = prof.bio;
+            p.born = prof.born;
+            p.died = prof.died;
+            p.birthplace = prof.birthplace;
             p.profiled = true;
             p.profile_tried = true;
             nj_base::eventlog::log(&format!(
-                "person: profile guid={} roles='{}' born={} died={} bio={}B",
-                p.guid,
-                p.roles.join(", "),
+                "person: profile born={} died={} bio={}B",
                 !p.born.is_empty(),
                 !p.died.is_empty(),
                 p.bio.len()
@@ -1144,51 +1001,12 @@ fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
     }
 }
 
-/// The roles list: the person's departments, most-credited first, prettified and capped at
-/// [`MAX_ROLES`]. Pure, so the wire→display mapping is host-testable. Returns one entry per
-/// department — the CALLER joins them (the header's dotted run, the bio panel's `", "`), because
-/// two screens want two different separators for the same list.
-///
-/// `CreditType.title` is the display name — **except** when the provider has none, where it repeats
-/// the raw slug (`"costume-makeup"`, live on Peter Sallis). A leading lower-case letter is what
-/// gives that away, so those are un-slugged and title-cased rather than printed as typed.
-pub(crate) fn roles_line(prof: &crate::catalog::discover::PersonProfile) -> Vec<String> {
-    prof.credit_types
-        .iter()
-        .filter_map(|c| {
-            let raw = if c.title.is_empty() {
-                &c.kind
-            } else {
-                &c.title
-            };
-            let pretty = pretty_department(raw);
-            (!pretty.is_empty()).then_some(pretty)
-        })
-        .take(MAX_ROLES)
-        .collect()
-}
-
-/// A department name as the provider hands it over → the display form.
-fn pretty_department(raw: &str) -> String {
-    raw.split(['-', '_', ' '])
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut ch = w.chars();
-            match ch.next() {
-                Some(f) => f.to_uppercase().collect::<String>() + ch.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// What fetch `i` should be addressed to right now, or `None` when it wants nothing — the ONE place
 /// each fetch's precondition and its key live together, so a fetch cannot be gated on one thing and
 /// keyed off another.
 ///
 /// `None` covers both "already answered" and **"not actionable"**, and the second is now the common
-/// case rather than the exception: a person with no `tagKey` never asks plex.tv anything, a source
+/// case rather than the exception: a person with no profile to ask for never asks, a source
 /// whose resolve came back empty never asks for its media, and neither is a failure or may spin
 /// a worker every frame. The two per-source dependencies are expressed as keys rather than as
 /// ordering machinery — `K_MEDIA` keys on the source's resolved id, `K_ROLES` on its shelf list,
@@ -1229,9 +1047,18 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
     // worker matches a credit row by either id space
     let guid = p.guid.clone();
     if i == F_PROFILE {
-        let controlled = crate::stores::tape::active();
-        let session = if controlled { None } else { crate::catalog::session::peek_settled() };
-        if !controlled && session.as_ref().is_none_or(|s| s.client_id.is_empty()) { return; }
+        // Controlled content, recorded or replayed, has no profile: no server is asked.
+        let client = if crate::stores::tape::active() {
+            None
+        } else {
+            let Some(c) = crate::catalog::client_for(p.sid) else {
+                state.retry_cd[i] = RETRY_FRAMES;
+                // The server has left the registry: nothing to wait for ([`facts_pending`]).
+                if let Some(p) = state.current.as_mut() { p.profile_tried = true; }
+                return;
+            };
+            Some(c)
+        };
         adapter.fetch[i].claim();
         let worker_adapter = Arc::clone(adapter);
         let spawned = crate::stores::tape::admit(serde_json::json!({
@@ -1239,7 +1066,7 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
             nj_base::task::spawn_small("person", move || {
             // filled OUTSIDE the guard so a panicking fetch still lands — as a FAILURE (None), not
             // as an empty biography
-            let what = Landing::Profile(if controlled { None } else { catch_unwind(|| fetch_profile(&arg[0], session.as_deref().expect("settled spawn identity"))).unwrap_or(None) });
+            let what = Landing::Profile(catch_unwind(|| client?.jf()?.person_profile(&arg[0])).unwrap_or(None));
             worker_adapter.land(i, generation, what);
         }));
         if !spawned {
@@ -1320,27 +1147,6 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
         // by itself.
         adapter.fetch[i].release();
     }
-}
-
-/// WORKER THREAD: the blocking plex.tv biography request, using the settled identity captured
-/// before spawning. Storage recovery is observed by the owner before retrying these requests.
-#[cfg(not(test))]
-fn fetch_profile(guid: &str, s: &crate::catalog::session::Session) -> Option<crate::catalog::discover::PersonProfile> {
-    let tok = (!s.account_token.is_empty()).then_some(s.account_token.as_str());
-    crate::catalog::account::AccountClient::new(&s.client_id, tok).person_profile(guid)
-}
-
-/// HOST SUITE: this is the crate's TLS seam, and the dev Mac has no libcurl to satisfy it — a test
-/// that merely *reaches* this function fails to **link**, not to assert (the boundary the root
-/// `docs/agent-reference.md` calls structural limit #1, and the reason `ff.rs` cfg-gates its `#[link]`s). `pump`
-/// is called by tests, so the reference has to be cut here rather than avoided by discipline.
-/// Everything downstream of the request — the mailbox, the generation guard, the unknown-vs-failed
-/// distinction and the roles mapping — is exercised directly through the adapter landing,
-/// [`PersonState::pump`] and [`roles_line`],
-/// which is where the logic worth testing actually lives.
-#[cfg(test)]
-fn fetch_profile(_guid: &str, _session: &crate::catalog::session::Session) -> Option<crate::catalog::discover::PersonProfile> {
-    None
 }
 
 /// `(ratingKey, character)` for every row of a batched `/library/metadata/{csv}` response, keeping
@@ -1465,6 +1271,11 @@ pub(crate) fn install_source_for_test(&mut self, sid: ServerId, movies: Vec<PmsM
     resettle(p);
 }
 
+/// TEST ONLY: land a profile as a successful request would.
+pub(crate) fn install_profile_for_test(&mut self, profile: crate::jf::PersonProfile) {
+    apply_landing(self, F_PROFILE, Landing::Profile(Some(profile)));
+}
+
 pub(crate) fn seed_ownership_fixture_for_test(&mut self, adapter: &Arc<PersonAdapter>) {
     self.retry_cd[0] = 17;
     adapter.fetch[1].claim();
@@ -1488,12 +1299,10 @@ pub(crate) fn late_completion_for_test(
     let adapter = Arc::clone(adapter);
     let generation = self.generation;
     Box::new(move || {
-        adapter.land(F_PROFILE, generation, Landing::Profile(Some(
-            crate::catalog::discover::PersonProfile {
-                summary: "late-old-worker".into(),
-                ..Default::default()
-            },
-        )));
+        adapter.land(F_PROFILE, generation, Landing::Profile(Some(crate::jf::PersonProfile {
+            bio: "late-old-worker".into(),
+            ..Default::default()
+        })));
     })
 }
 }
@@ -1513,6 +1322,8 @@ pub(crate) struct OwnershipFixture {
 mod tests {
     use super::*;
     use crate::catalog::{Hub, MediaContainer, Metadata};
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::Mutex;
 
     /// Slot 0 — the server every single-source test opens on. A real slot, so its mailboxes exist,
     /// but nothing is registered at it: `maybe_spawn` therefore refuses to dial (`client_for` is
@@ -1527,10 +1338,8 @@ mod tests {
 
     /// The guards a mailbox-driven fixture holds for its whole body: the serial lock, slot 0
     /// unregistered (the module contract above), and a session of its own with no persistence job
-    /// of an earlier test still in flight. `pump` supersedes the page when the visible session
-    /// changes — production behaviour — so a late write from a previous test landing mid-fixture
-    /// bumped the generation and discarded the next hand landing as stale (seen as a caption
-    /// surviving its list). Fields drop in order: the session is torn down under the lock.
+    /// of an earlier test still in flight. Fields drop in order: the session is torn down under the
+    /// lock.
     struct MailboxFixture {
         _session: crate::catalog::session::TempSession,
         _serial: nj_base::testlock::Serial,
@@ -1572,107 +1381,179 @@ mod tests {
         fn loading(&self) -> bool { self.state.view().loading() }
         /// Park EVERY fetch, so a take's RELEASE of a single-flight flag is observable rather than
         /// immediately masked by the next fetch claiming it — and, more importantly, so the host
-        /// suite spawns NO worker: one would reach for a PMS client that isn't installed and for a
-        /// plex.tv these tests must never touch, and a stray background thread also perturbs the
-        /// process-wide fd count `stream.rs`'s tests assert on. Call it before every
-        /// `owner.pump()`. A session change supersedes the page and clears this backoff, so a test
-        /// that changes the session leaves nothing unanswered before it pumps.
+        /// suite spawns NO worker: one would reach for a PMS client that isn't installed, and a
+        /// stray background thread also perturbs the process-wide fd count `stream.rs`'s tests
+        /// assert on. Call it before every `owner.pump()` of a page with something left to ask.
         fn hold_off(&mut self) { self.state.retry_cd = [RETRY_FRAMES; NFETCH]; }
         fn supersede(&mut self) { self.state.supersede(&self.adapter); }
     }
 
-    #[test]
-    fn controlled_person_ignores_ambient_session_recovery() {
-        let _g = nj_base::testlock::serial();
-        struct ResetTape;
-        impl Drop for ResetTape {
-            fn drop(&mut self) { crate::stores::tape::reset_for_test(); }
+    /// A loopback Jellyfin serving one person. Each `GET /Items/{id}` takes the next of `replies`
+    /// (500 once they run out); every other request is an empty page. The request heads are kept.
+    #[cfg(feature = "devtriggers")]
+    struct PersonServer {
+        sid: ServerId,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[cfg(feature = "devtriggers")]
+    impl PersonServer {
+        fn start(replies: &[(u16, &str)]) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().unwrap().port() as i32;
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let mut replies: std::collections::VecDeque<(u16, String)> =
+                replies.iter().map(|&(status, body)| (status, body.to_string())).collect();
+            let kept = Arc::clone(&seen);
+            // Detached: the listener lives as long as the test process, and answers nothing once idle.
+            std::thread::spawn(move || {
+                for mut socket in listener.incoming().flatten() {
+                    let mut reader = BufReader::new(socket.try_clone().expect("clone"));
+                    let mut head = String::new();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        head.push_str(&line);
+                    }
+                    let item = head.starts_with("GET /Items/");
+                    kept.lock().unwrap().push(head);
+                    let (status, body) = if item {
+                        replies.pop_front().unwrap_or((500, String::new()))
+                    } else {
+                        (200, r#"{"Items":[],"TotalRecordCount":0}"#.to_string())
+                    };
+                    let _ = write!(socket, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            });
+            let sid = crate::catalog::register_for_test("person-profile", "127.0.0.1", port, "jf", "cid");
+            crate::jf::seat::register_with(crate::catalog::client_for(sid).unwrap().origin(),
+                crate::jf::seat::Seat { user_id: "user-person".into(), ..Default::default() });
+            Self { sid, seen }
         }
-        for replay in [false, true] {
-            let _session = crate::catalog::session::TempSession::new("controlled-person-recovery");
-            crate::catalog::reset_servers_for_test();
-            let saved = crate::catalog::session::peek();
-            crate::catalog::session::install_transient_for_test(true);
-            crate::stores::tape::init(replay);
-            let _tape = ResetTape;
+
+        /// The request heads of the person-item reads so far.
+        fn profile_requests(&self) -> Vec<String> {
+            self.seen.lock().unwrap().iter().filter(|head| head.starts_with("GET /Items/")).cloned().collect()
+        }
+    }
+
+    #[cfg(feature = "devtriggers")]
+    const PERSON_GUID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// Pump until `done`, giving the workers time to answer.
+    #[cfg(feature = "devtriggers")]
+    fn pump_until(owner: &mut Owner, what: &str, done: impl Fn(&Person) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done(owner.current().expect("an open person")) {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+            owner.pump();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    // A store build refuses a credential over the loopback server's plain http.
+    #[cfg(feature = "devtriggers")]
+    #[test]
+    fn a_jellyfin_person_s_profile_is_read_from_its_item() {
+        let _isolated = fresh_registry();
+        crate::jf::seat::reset_for_test();
+        let server = PersonServer::start(&[(200, r#"{"Id":"0123456789abcdef0123456789abcdef","Name":"Ada",
+            "Overview":"First.\n\nSecond.","PremiereDate":"1956-03-05T00:00:00.0000000Z",
+            "EndDate":"2017-06-02T00:00:00.0000000Z","ProductionLocations":["Leeds","elsewhere"]}"#)]);
+        let mut owner = Owner::default();
+        owner.open(server.sid, PERSON_GUID, PERSON_GUID, "Ada", "");
+        assert!(facts_pending(owner.current().unwrap()), "asked, not yet answered");
+        pump_until(&mut owner, "the profile and the shelves", |p| p.profiled && p.landed);
+        let p = owner.current().unwrap();
+        assert_eq!(p.bio, "First.\n\nSecond.");
+        assert_eq!(p.born, "1956-03-05");
+        assert_eq!(p.died, "2017-06-02");
+        assert_eq!(p.birthplace, "Leeds");
+        let requests = server.profile_requests();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with(&format!("GET /Items/{PERSON_GUID}?userId=user-person ")),
+            "{}", requests[0]);
+        assert!(!requests[0].to_ascii_lowercase().contains("x-plex"), "no plex.tv identity headers");
+        owner.close();
+        crate::jf::seat::reset_for_test();
+    }
+
+    // A store build refuses a credential over the loopback server's plain http.
+    #[cfg(feature = "devtriggers")]
+    #[test]
+    fn a_person_the_server_knows_nothing_about_settles_and_is_not_asked_again() {
+        // An item with no facts, and an item the server says it does not have.
+        for reply in [(200, r#"{"Id":"0123456789abcdef0123456789abcdef","Name":"Ada","ProductionLocations":null}"#),
+            (404, "")]
+        {
+            let _isolated = fresh_registry();
+            crate::jf::seat::reset_for_test();
+            let server = PersonServer::start(&[reply]);
             let mut owner = Owner::default();
-            owner.open(S0, "1001", "", "Synthetic person", "");
-            owner.state.current.as_mut().unwrap().profiled = true;
-            let generation = owner.gen();
-            // Minimized from ARM: the ambient cache recovered at frame 26 while
-            // recording, but frame 20 on replay, retiring/reissuing Person work.
-            crate::catalog::session::save(&saved);
-            let changed = owner.pump();
-            assert_eq!(owner.gen(), generation,
-                "controlled Person must not retire recorded work on an ambient storage completion");
-            assert!(!changed);
-            assert!(owner.current().unwrap().profiled);
-            let (requests, failure) = crate::stores::tape::finish();
-            assert!(requests.is_empty());
-            assert_eq!(failure, None);
+            owner.open(server.sid, PERSON_GUID, PERSON_GUID, "Ada", "");
+            pump_until(&mut owner, "the profile and the shelves", |p| p.profiled && p.landed);
+            for _ in 0..2 * RETRY_FRAMES {
+                owner.pump();
+            }
+            let p = owner.current().unwrap();
+            assert!(p.bio.is_empty() && p.born.is_empty() && p.died.is_empty() && p.birthplace.is_empty());
+            assert!(!owner.adapter.fetch[F_PROFILE].busy(), "nothing is out");
+            assert_eq!(server.profile_requests().len(), 1);
+            owner.close();
+            crate::jf::seat::reset_for_test();
         }
     }
 
-    /// A person opened from a Jellyfin server asks plex.tv Discover for nothing: no profile is
-    /// addressed, it is settled as none so the header waits on no profile, and a session change
-    /// does not re-arm it. A person opened from a Plex server asks for it, as before.
+    // A store build refuses a credential over the loopback server's plain http.
+    #[cfg(feature = "devtriggers")]
     #[test]
-    fn a_jellyfin_person_never_asks_plex_tv_discover() {
-        let _g = nj_base::testlock::serial();
-        let _session = crate::catalog::session::TempSession::new("person-jellyfin-discover");
-        crate::catalog::reset_servers_for_test();
+    fn a_failed_profile_request_backs_off_and_fills_in_later() {
+        let _isolated = fresh_registry();
         crate::jf::seat::reset_for_test();
-        let saved = crate::catalog::session::peek();
-        crate::catalog::session::install_transient_for_test(true);
+        let server = PersonServer::start(&[(500, ""),
+            (200, r#"{"Id":"0123456789abcdef0123456789abcdef","Overview":"Later."}"#)]);
         let mut owner = Owner::default();
-        owner.reset();
-        let jf = crate::catalog::register_for_test("person-jf", "127.0.0.1", 1, "jf", "cid");
-        crate::jf::seat::register(crate::catalog::client_for(jf).unwrap().origin());
-        let settled = |p: &Person| {
-            assert_eq!(address(F_PROFILE, p), None, "no Discover profile request");
-            assert!(!facts_pending(p), "nothing to wait on");
-        };
-        owner.open(jf, "77", "0123456789abcdef0123456789abcdef", "Ada", "");
-        settled(owner.current().unwrap());
-        // The page's only source answers before the session changes, so the pump after it has
-        // nothing to fetch: a session change clears the backoff `hold_off` sets, and a pump with
-        // anything left to ask would start a real worker that outlives this test.
-        owner.land(at(jf, K_MEDIA), owner.gen(), media(Vec::new(), Vec::new()));
-        owner.hold_off();
-        owner.pump();
+        owner.open(server.sid, PERSON_GUID, PERSON_GUID, "Ada", "");
+        pump_until(&mut owner, "the failure", |p| p.profile_tried);
         let p = owner.current().unwrap();
-        assert!((0..NFETCH).all(|i| address(i, p).is_none()), "nothing left for a pump to fetch");
-        crate::catalog::session::save(&saved);
-        assert!(owner.pump(), "the session change reaches the open person");
-        settled(owner.current().unwrap());
-        owner.close();
-        // Registered only now, so it was never a source of the Jellyfin page above.
-        let plex = crate::catalog::register_for_test("person-plex", "127.0.0.1", 2, "plex", "cid");
-        owner.open(plex, "161", "5d77682aeb5d26001f1de4b0", "Plex person", "");
-        let p = owner.current().unwrap();
-        let guid = Some(vec!["5d77682aeb5d26001f1de4b0".to_string()]);
-        assert_eq!(address(F_PROFILE, p), guid, "Plex as before");
-        assert!(facts_pending(p));
+        assert!(!p.profiled && !facts_pending(p), "one failed attempt ends the wait");
+        assert!(owner.state.retry_cd[F_PROFILE] > 0, "a failure backs off");
+        pump_until(&mut owner, "the retry", |p| p.profiled && p.landed);
+        assert_eq!(owner.current().unwrap().bio, "Later.");
+        assert_eq!(server.profile_requests().len(), 2);
         owner.close();
         crate::jf::seat::reset_for_test();
-        crate::catalog::reset_servers_for_test();
     }
 
+    /// The header holds room for a profile it waits for: the first failure must lay it out again,
+    /// and the retries behind it must not.
     #[test]
-    fn session_refresh_retries_person_metadata_after_storage_recovers() {
-        let _g = nj_base::testlock::serial();
-        let _session = crate::catalog::session::TempSession::new("person-session-refresh");
-        crate::catalog::reset_servers_for_test();
-        let saved = crate::catalog::session::peek();
-        crate::catalog::session::install_transient_for_test(true);
+    fn only_the_first_failed_profile_request_changes_the_page() {
         let mut owner = Owner::default();
-        owner.open(S0, "1001", "", "Synthetic person", "");
-        owner.state.current.as_mut().unwrap().profiled = true;
-        let old_generation = owner.gen();
-        crate::catalog::session::save(&saved);
-        assert!(owner.pump());
-        assert!(owner.gen() > old_generation, "old credential-bound replies must be retired");
-        assert!(!owner.current().unwrap().profiled);
+        let _isolated = mailbox_fixture();
+        owner.open(S0, "7", "guid-7", "Ada", "");
+        let p = owner.state.current.as_mut().unwrap();
+        (p.profiled, p.profile_tried) = (false, false);
+        assert!(owner.apply(F_PROFILE, Landing::Profile(None)));
+        assert!(!facts_pending(owner.current().unwrap()));
+        assert!(!owner.apply(F_PROFILE, Landing::Profile(None)));
+    }
+
+    /// Only a Jellyfin server has a person record: a person of any other asks nothing, and the
+    /// header waits on no profile.
+    #[test]
+    fn a_person_of_another_server_asks_for_no_profile() {
+        let _isolated = fresh_registry();
+        crate::jf::seat::reset_for_test();
+        let other = crate::catalog::register_for_test("person-other", "127.0.0.1", 1, "a", "cid");
+        let mut owner = Owner::default();
+        owner.open(other, "161", "5d77682aeb5d26001f1de4b0", "Somebody", "");
+        let p = owner.current().unwrap();
+        assert_eq!(address(F_PROFILE, p), None);
+        assert!(p.profiled && !facts_pending(p));
+        owner.close();
     }
 
     #[test]
@@ -2091,11 +1972,11 @@ mod tests {
 
     // ---- the fetch machine -------------------------------------------------------------------
 
-    fn profile(bio: &str, born: &str, died: &str) -> crate::catalog::discover::PersonProfile {
-        crate::catalog::discover::PersonProfile {
-            summary: bio.to_string(),
-            born_at: born.to_string(),
-            died_at: died.to_string(),
+    fn profile(bio: &str, born: &str, died: &str) -> crate::jf::PersonProfile {
+        crate::jf::PersonProfile {
+            bio: bio.to_string(),
+            born: born.to_string(),
+            died: died.to_string(),
             ..Default::default()
         }
     }
@@ -2156,9 +2037,11 @@ mod tests {
             stale,
             media(vec![PmsMovie::default()], Vec::new()),
         );
+        owner.land(F_PROFILE, stale, Landing::Profile(Some(profile("The other one.", "", ""))));
         assert!(!owner.pump(), "a superseded landing must not publish");
 
         let p = owner.current().expect("the new person stays open");
+        assert!(p.bio.is_empty(), "the previous actor's biography leaked in");
         assert_eq!(p.key, "465");
         assert!(
             p.shelf(0).is_empty(),
@@ -2232,14 +2115,16 @@ mod tests {
         assert!(owner.current().is_none());
     }
 
-    /// The plex.tv profile lands into the HEADER fields and settles the fetch — and it must not
-    /// disturb the shelves, which come from a different service on a different mailbox. It stays a
-    /// SINGLE fetch on purpose: plex.tv answers about the person, not about anybody's library.
+    /// The profile lands into the HEADER fields and settles the fetch — and it must not
+    /// disturb the shelves, which come from a different request on a different mailbox. It stays a
+    /// SINGLE fetch on purpose: it asks the origin server about the person, not about its library.
     #[test]
     fn a_profile_landing_fills_the_header_without_touching_the_shelves() {
         let mut owner = Owner::default();
         let _isolated = mailbox_fixture();
         owner.open(S0, "6059", "5d7768268718ba001e311be6", "Peter Sallis", "");
+        // S0 holds no client, so `open` settled the profile; put the page back in its wait.
+        owner.state.current.as_mut().unwrap().profiled = false;
         let gen = owner.gen();
         owner.land(
             at(S0, K_MEDIA),
@@ -2279,8 +2164,8 @@ mod tests {
         owner.close();
     }
 
-    /// plex.tv answers **200 with an empty container** for a person it has never heard of, which
-    /// `person_profile` turns into a DEFAULT profile. That is an answer, not a failure: it must
+    /// A person the server knows nothing about is a successful read with every field absent, which
+    /// arrives as a DEFAULT profile. That is an answer, not a failure: it must
     /// settle `profiled` (so the page stops asking) and arm NO backoff — while a real failure does
     /// the opposite. Getting this backwards is a page that re-requests a biography forever.
     #[test]
@@ -2290,13 +2175,15 @@ mod tests {
         // `open` can spawn a worker that races these manual landings), and a session of its own.
         let _serial = mailbox_fixture();
         owner.open(S0, "6059", "0000000000000000000000ff", "Nobody", "");
+        // S0 holds no client, so `open` settled the profile; put the page back in its wait.
+        owner.state.current.as_mut().unwrap().profiled = false;
         let gen = owner.gen();
         owner.hold_off();
 
         owner.land(
             F_PROFILE,
             gen,
-            Landing::Profile(Some(crate::catalog::discover::PersonProfile::default())),
+            Landing::Profile(Some(crate::jf::PersonProfile::default())),
         );
         assert!(owner.pump());
         let p = owner.current().unwrap();
@@ -2305,7 +2192,7 @@ mod tests {
             "an 'unknown person' answer must settle, not retry forever"
         );
         assert!(
-            p.bio.is_empty() && p.roles.is_empty(),
+            p.bio.is_empty() && p.birthplace.is_empty(),
             "nothing may be invented for an unknown person"
         );
         assert!(
@@ -2461,10 +2348,7 @@ mod tests {
     /// discipline `plex::servers`' own tests document: a client left registered at a port that
     /// closed is one another module's pump will dial on a background thread.
     /// A registry with nothing in it, under the serial lock, on a session of its own with no
-    /// persistence job of an earlier test still in flight — [`MailboxFixture`]'s reason, which these
-    /// tests share because they too land mail by hand and `pump` supersedes the page when the
-    /// visible session moves. Without the drain a late write from the previous test bumped the
-    /// generation and the next hand landing was discarded as stale (`owner.pump()` false).
+    /// persistence job of an earlier test still in flight — [`MailboxFixture`]'s guards.
     struct FreshRegistry {
         _session: crate::catalog::session::TempSession,
         _serial: nj_base::testlock::Serial,
@@ -2705,50 +2589,18 @@ mod tests {
         owner.close();
     }
 
-    /// The roles line is Plex's "Actor, Producer" kicker: display titles, most-credited first,
-    /// capped — and the provider's own un-named departments (`title == the raw slug`, live on Peter
-    /// Sallis's `costume-makeup`) are un-slugged rather than printed as typed.
-    #[test]
-    fn the_roles_line_prettifies_slugs_and_caps_the_list() {
-        let ct = |kind: &str, title: &str| crate::catalog::discover::CreditType {
-            kind: kind.to_string(),
-            title: title.to_string(),
-        };
-        let mut prof = crate::catalog::discover::PersonProfile::default();
-        prof.credit_types = vec![
-            ct("actor", "Actor"),
-            ct("writer", "Writer"),
-            ct("producer", "Producer"),
-            ct("music", "Composer"), // past the cap
-        ];
-        assert_eq!(
-            roles_line(&prof),
-            vec!["Actor".to_string(), "Writer".to_string(), "Producer".to_string()]
-        );
-
-        prof.credit_types = vec![ct("costume-makeup", "costume-makeup"), ct("art", "")];
-        assert_eq!(
-            roles_line(&prof),
-            vec!["Costume Makeup".to_string(), "Art".to_string()],
-            "a raw slug reached the screen"
-        );
-
-        assert_eq!(
-            roles_line(&crate::catalog::discover::PersonProfile::default()),
-            Vec::<String>::new()
-        );
-    }
     /// **A wait nothing can end is not a wait.** `facts_pending` drives the header's placeholder
     /// sweep, and every one of those bars calls `idle::invalidate()` — so a pending state that can
     /// never resolve defeats the whole-frame present gate and repaints the page at 60fps forever.
-    /// That is the ordinary case whenever plex.tv is unreachable: an offline or LAN-only set, a
-    /// provider outage, or any headless boot, where the injected token is a SERVER token the
-    /// discover provider answers 401.
+    /// That is the ordinary case whenever the server cannot answer.
     #[test]
     fn the_header_stops_sweeping_once_the_profile_has_actually_been_asked() {
         let mut owner = Owner::default();
-        let _serial = nj_base::testlock::serial();
-        owner.open(ServerId::from_raw(0), "1", "guid", "Somebody", "");
+        let _isolated = fresh_registry();
+        crate::jf::seat::reset_for_test();
+        let sid = crate::catalog::register_for_test("person-waiting", "127.0.0.1", 1, "jf", "cid");
+        crate::jf::seat::register(crate::catalog::client_for(sid).unwrap().origin());
+        owner.open(sid, "1", "guid", "Somebody", "");
         let p = owner.state.current.as_mut().expect("open mounts a person");
         assert!(facts_pending(p), "before any attempt, the band is genuinely waiting");
         p.profile_tried = true;
@@ -2760,6 +2612,7 @@ mod tests {
         p.profiled = true;
         assert!(!facts_pending(p));
         owner.supersede();
+        crate::jf::seat::reset_for_test();
     }
 
 }

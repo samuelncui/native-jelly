@@ -109,7 +109,7 @@ pub(crate) fn device_name() -> &'static str {
 /// What this client offers the network. It plays; it is not a controller and not a server.
 pub(crate) const PROVIDES: &str = "player";
 
-/// The HTTP `User-Agent` for the libcurl transport (plex.tv + discover.provider.plex.tv).
+/// The HTTP `User-Agent` for the libcurl transport (plex.tv).
 ///
 /// This was `PlexForWebOS/1.0 (LG webOS)` — the same impersonation as the product string and
 /// arguably the worse one, since it is what lands in Plex's own server logs, and it named no

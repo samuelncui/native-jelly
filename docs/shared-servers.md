@@ -209,7 +209,7 @@ re-verified 2026-08-13 and all but one still hold:**
 | ~~`ui/trail.rs:42-59`~~ | `Node::Detail{rk}` — navigation history itself was server-less. **Retired with the file** (restructure phase 12, D1): the app keeps no second history, and a page's identity is its `AppArg` — `ContentArg::Detail{sid, rk}` carries the `plex::ServerId` the fix would have added, so the concern is structurally closed rather than outstanding |
 
 Already server-agnostic, needing no work: `img.rs`, `player/engine.rs` + `threads.rs` (they consume
-a full URL), `plex/discover.rs`, and the single `X-Plex-Client-Identifier` — one device on N servers
+a full URL), and the single `X-Plex-Client-Identifier` — one device on N servers
 is *correct*; do not per-server it.
 
 ---

@@ -117,5 +117,5 @@ Captures are the check — see the `ui-sim` and `which-tier` skills, and `../ui/
 - A screen's `name()` is the heartbeat word and must stay byte-identical to the route word the
   test manifest selects on (spec §15.3). Renaming it silently unselects every fps scene for that
   screen.
-- The person page's bio provider 401s on an injected token, so a headless boot cannot reach it —
-  sign in, or drive that leg a different way.
+- The person page's biography is the server's own person record, and its sheet is offered only when
+  the prose is longer than the header shows: boot a person who has one that long.

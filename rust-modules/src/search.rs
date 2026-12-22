@@ -174,8 +174,7 @@ impl Kind {
 pub(crate) struct TagHit {
     pub(crate) sid: ServerId,
     pub(crate) name: String,
-    /// plex.tv's global person guid — the only portable identity here, and the only id
-    /// `discover.provider.plex.tv` answers to. Empty on a collection.
+    /// The global person guid — the only portable identity here. Empty on a collection.
     pub(crate) tag_key: String,
     /// The server-local numeric tag id, as a string. Dense from 1 and meaningless off this server.
     pub(crate) id: String,

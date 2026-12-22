@@ -635,8 +635,8 @@ pub(crate) fn advance_content_boot(app: &mut App, fr: &Frame) {
         // door OK on the header uses (`ContentPanel::Bio`) and gated on the same predicate, so the
         // trigger cannot open a sheet an interactive press would have refused. It exists because
         // this sheet has no other headless route: OK on the header only opens it when the prose is
-        // TRUNCATED, and the bio comes from plex.tv, which answers an injected server token 401 —
-        // so pair it with `/tmp/nativejelly-personbio=<text>` for a boot that has any prose at all.
+        // TRUNCATED, so the person it boots needs a biography on the server longer than the header
+        // shows.
         let available = app
             .pages
             .nav

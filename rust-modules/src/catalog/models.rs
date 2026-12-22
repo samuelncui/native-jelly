@@ -1260,7 +1260,7 @@ mod tests {
     /// The `Directory[]` row is a [`super::Tag`] — the SAME record the detail page's cast row is
     /// built from — and every field the search screen reads off one must survive the round trip.
     ///
-    /// A person carries `tagKey` (the portable guid that `discover.provider.plex.tv` answers to)
+    /// A person carries `tagKey` (the portable guid)
     /// and an ABSOLUTE `metadata-static.plex.tv` `thumb`; a collection instead carries its own
     /// `collection://` guid plus a server-local tag `id`, `filter` and listing `key`, but no
     /// `ratingKey` or artwork. A screen that keys every tag by person `tagKey` still silently loses

@@ -206,6 +206,16 @@ fn sort_menu(jf_type: &str) -> Meta {
     Meta { types: vec![MetaType { active: 1, sort }] }
 }
 
+/// A person's biography, birth and death, and birthplace; each empty when the server has none.
+/// `born` and `died` are days, `YYYY-MM-DD` ([`convert::day`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PersonProfile {
+    pub bio: String,
+    pub born: String,
+    pub died: String,
+    pub birthplace: String,
+}
+
 pub struct Jf<'a> {
     c: &'a Client,
     /// The DeviceId basis for a sign-in, before the origin has a seat to hold it.
@@ -724,6 +734,24 @@ impl<'a> Jf<'a> {
         Some(self.items(Q::new("/Items").s("PersonIds", &guid).b("Recursive", true)
             .s("IncludeItemTypes", "Movie,Series").s("SortBy", "PremiereDate,SortName")
             .s("SortOrder", "Descending").s("Fields", LIST_FIELDS))?.items)
+    }
+
+    /// What the server knows about the person item `guid`: `GET /Items/{id}`, on which the server
+    /// also fetches metadata it is missing. `None` = the request failed; a person the server knows
+    /// nothing about, or refuses (401, 403, 404), is an all-empty [`PersonProfile`].
+    pub fn person_profile(&self, guid: &str) -> Option<PersonProfile> {
+        let path = Q::new(format!("/Items/{}", ids::normalize(guid))).s("userId", &self.user_id()?).build();
+        let (status, item) = self.get_status::<BaseItemDto>(&path);
+        if matches!(status, Some(401 | 403 | 404)) {
+            return Some(PersonProfile::default());
+        }
+        let item = item?;
+        Some(PersonProfile {
+            bio: item.overview.unwrap_or_default(),
+            born: item.premiere_date.as_deref().map(convert::day).unwrap_or_default(),
+            died: item.end_date.as_deref().map(convert::day).unwrap_or_default(),
+            birthplace: item.production_locations.into_iter().next().unwrap_or_default(),
+        })
     }
 
     /// `find_by_guid`: does this server hold the item a portable guid names (`imdb://tt…`)?

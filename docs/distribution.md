@@ -629,8 +629,8 @@ world-readable `/tmp` on the TV across many runs.
   `diag::scrub`'s `no_log_call_site_interpolates_viewing_content` greps the tree to keep it that
   way, and is itself proven to fail on a reintroduced leak.
 
-**Verified clean, no action:** the only outbound hosts are the user's PMS, plex.tv and
-`discover.provider.plex.tv` — plus, since the telemetry work, Sentry and PostHog in the EU, and
+**Verified clean, no action:** the only outbound hosts are the user's PMS and plex.tv
+— plus, since the telemetry work, Sentry and PostHog in the EU, and
 those two only after an explicit first-run Share choice or a later Done in Account → Settings →
 Privacy & data. First run asks about the two purposes separately and offers the exact payload
 preview before either answer: the first choice remains a draft, the second records both, and BACK
