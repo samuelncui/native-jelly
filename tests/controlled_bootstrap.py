@@ -91,7 +91,7 @@ def main():
             'install_id': 'UnrelatedSyntheticInstall', 'errors_id': 'UnrelatedSyntheticErrors',
         }))
         for name, value in [('settings', 'root'), ('consent', 'product'), ('token', 'UnrelatedSyntheticToken'),
-                            ('logintest', ''), ('firstrun', ''), ('playbackquality', 'auto'),
+                            ('firstrun', ''), ('playbackquality', 'auto'),
                             ('ffprobe', 'http://203.0.113.10:9')]:
             (root / ('nativejelly-' + name)).write_text(value)
 

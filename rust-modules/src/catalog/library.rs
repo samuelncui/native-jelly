@@ -73,25 +73,6 @@ impl Client {
         self.get_json(&q.build())
     }
 
-    /// GET /library/sections/{section_key}/all → `.metadata[]`
-    pub fn section_items(&self, section_key: i64) -> Option<MediaContainer> {
-        self.get_json(&format!("/library/sections/{section_key}/all"))
-    }
-
-    /// Paged variant (X-Plex-Container-Start/Size) for large libraries.
-    pub fn section_items_paged(
-        &self,
-        section_key: i64,
-        start: i64,
-        size: i64,
-    ) -> Option<MediaContainer> {
-        let path = QueryBuilder::new(format!("/library/sections/{section_key}/all"))
-            .int("X-Plex-Container-Start", start)
-            .int("X-Plex-Container-Size", size)
-            .build();
-        self.get_json(&path)
-    }
-
     /// Sorted/filtered/paged section listing — the Library browse grid's one fetch.
     /// `GET /library/sections/{k}/all?includeMeta=1&sort=…&genre=…&X-Plex-Container-Start&Size`
     /// → `.metadata[]` + `total_size` (+ `.meta` when `include_meta`). PMS only: a Jellyfin
@@ -231,7 +212,7 @@ impl Client {
     /// GET /:/scrobble — mark watched without a playback time (docs/pms-api.md §timeline).
     /// On a show/season it marks every leaf watched. Returns whether the server took it.
     ///
-    /// The verdict used to be discarded (`get_void`), which was harmless while the call was inline
+    /// The verdict used to be discarded, which was harmless while the call was inline
     /// on the frame loop and the blocking refetch behind it re-read the truth a moment later. It is
     /// not harmless now: the write runs on a worker (`crate::viewstate`) whose only report to the
     /// main thread is this bool, and "the server never answered" is the case the whole move exists

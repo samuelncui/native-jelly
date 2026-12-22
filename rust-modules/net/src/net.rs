@@ -3182,6 +3182,89 @@ mod request_tests {
     }
 }
 
+/// What a server's certificate must be before a request reaches it, over a real handshake.
+#[cfg(test)]
+mod certificate_tests {
+    use super::*;
+
+    /// One `GET` over https to a loopback server presenting `served`, with `trusted` as the only CA.
+    fn get(served: &std::sync::Arc<TestCert>, trusted: &TestCert, tag: &str) -> Result<Resp, RequestFailure> {
+        let _ca = TestCaGuard::install(&trusted.pem, tag);
+        let port = spawn_dual_protocol(std::sync::Arc::clone(served), b"{}".to_vec());
+        request_result_evidence(&format!("https://127.0.0.1:{port}/"), &[], "GET", None, API, false, None, None, false)
+    }
+
+    fn leaf(names: &[&str], from_days: i64, to_days: i64) -> std::sync::Arc<TestCert> {
+        std::sync::Arc::new(mint_ca_issued_cert(names, ymd_from_now(from_days), ymd_from_now(to_days)))
+    }
+
+    #[test]
+    fn a_trusted_certificate_in_its_dates_and_for_this_name_is_accepted() {
+        let _serial = nj_base::testlock::serial();
+        if !curl_ready() { return; }
+        let cert = leaf(&["127.0.0.1"], -30, 30);
+        assert_eq!(get(&cert, &cert, "cert-valid").expect("a good certificate").status, 200);
+    }
+
+    #[test]
+    fn a_certificate_for_another_name_is_refused() {
+        let _serial = nj_base::testlock::serial();
+        if !curl_ready() { return; }
+        let cert = leaf(&["not-this-name.example"], -30, 30);
+        let failure = get(&cert, &cert, "cert-name").err().expect("the name does not match");
+        assert!(matches!(failure.curl_rc, Some(51 | 60)), "{failure:?}");
+    }
+
+    #[test]
+    fn a_certificate_from_an_untrusted_issuer_is_refused() {
+        let _serial = nj_base::testlock::serial();
+        if !curl_ready() { return; }
+        let served = leaf(&["127.0.0.1"], -30, 30);
+        let failure = get(&served, &mint_cert(&["127.0.0.1"]), "cert-issuer").err().expect("nobody trusted issued it");
+        assert_eq!(failure.curl_rc, Some(60));
+    }
+
+    #[test]
+    fn a_certificate_that_is_not_valid_yet_is_refused() {
+        let _serial = nj_base::testlock::serial();
+        if !curl_ready() { return; }
+        let cert = leaf(&["127.0.0.1"], 30, 90);
+        let failure = get(&cert, &cert, "cert-early").err().expect("its dates have not begun");
+        assert_eq!(failure.curl_rc, Some(60));
+    }
+
+    /// **An expired certificate is refused, and logged as expired rather than as a stale CA store.**
+    /// GitHub discussion #351: a television cold-booted with no internet has a wrong clock, so a
+    /// genuine certificate fails its validity check (rc=60). The dates here are relative to now, so
+    /// the test does not rot. The host's libcurl (LibreSSL, 8.x) is not the television's (OpenSSL,
+    /// 7.53.1): when it does not report the X509 verify result at all, the line must still admit
+    /// that rather than blame the CA store, and the test says which one it saw.
+    #[test]
+    fn an_expired_certificate_is_refused_and_logged_as_expired() {
+        let _serial = nj_base::testlock::serial();
+        if !curl_ready() { return; }
+        let log = nj_base::eventlog::events_log();
+        let before = std::fs::metadata(&log).map_or(0, |m| m.len());
+        let cert = expired_leaf(&["127.0.0.1"]);
+        let failure = get(&cert, &cert, "cert-expired").err().expect("an expired certificate must not verify");
+        assert_eq!(failure.curl_rc, Some(60), "peer verification failure");
+
+        let tail = std::fs::read(&log).expect("event log readable");
+        let tail = String::from_utf8_lossy(&tail[before as usize..]).into_owned();
+        let line = tail
+            .lines()
+            .find(|l| l.contains("net: curl rc=60"))
+            .unwrap_or_else(|| panic!("no rc=60 line in the log tail: {tail:?}"));
+        assert!(!line.contains("CA store"), "an expired certificate is not a CA problem: {line}");
+        if line.contains("has expired") {
+            assert!(line.contains("clock"), "the clock is the actionable part: {line}");
+        } else {
+            eprintln!("host libcurl did not report X509_V_ERR_CERT_HAS_EXPIRED: {line}");
+            assert!(line.contains("X509 verify result"), "an unexplained result prints its number: {line}");
+        }
+    }
+}
+
 /// The latch's clock, through the `*_at` seam: it lapses after [`keypin::LATCH`] and a later key-mode
 /// success inside the interval does not slide it.
 #[cfg(test)]

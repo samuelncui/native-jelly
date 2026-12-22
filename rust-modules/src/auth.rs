@@ -328,8 +328,7 @@ fn may_resume(from: Picker, stored_is_protected: bool) -> bool {
 ///
 /// So a RESTART re-attaches through the BOOT GATE rather than through this one, and what happens
 /// there is that gate's policy, not this one's: with a roster of more than one it raises a picker
-/// unless Automatically Sign In is on and a profile is already seated
-/// ([`crate::catalog::session::Session::boot_shows_picker`]), and with a roster of one or none
+/// unless Automatically Sign In is on and a profile is already seated, and with a roster of one or none
 /// `app.rs` installs the stored profile directly, PIN or no PIN. Two known staleness/policy gaps
 /// sit behind that sentence and are deliberately NOT closed here — the single-user boot restore,
 /// and the fact that `protected` is read from a CACHED roster that plex.tv may have moved on from.

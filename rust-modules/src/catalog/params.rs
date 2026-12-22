@@ -44,13 +44,6 @@ impl TranscodeOffset {
     pub fn from_micros(micros: i64) -> Self {
         Self::AtMicros(micros.max(0))
     }
-
-    pub(crate) fn wire_seconds(self) -> Option<String> {
-        let Self::AtMicros(micros) = self else {
-            return None;
-        };
-        Some(format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000))
-    }
 }
 
 /// Plex Pass's per-track transcoder DSP (issue #266): dialog boost and loudness normalization.
@@ -243,11 +236,6 @@ impl Ceiling {
         max_h: 2160,
     };
 
-    /// `videoResolution`'s value for this bound.
-    pub fn resolution(&self) -> String {
-        format!("{}x{}", self.max_w, self.max_h)
-    }
-
     /// Does a source measured at `kbps` and `w`x`h` come in under this bound?
     ///
     /// **An unmeasured source does NOT** — `0` is "the server did not say", and it fails CLOSED
@@ -279,17 +267,6 @@ pub struct SectionQuery<'a> {
     /// `includeMeta=1` — the response's `Meta.Type[]` carries the section's full server-driven
     /// Sort/Filter menus; request it on the first page of a section, skip on later pages.
     pub include_meta: bool,
-}
-
-/// Server-side stream selection for a part (`PUT /library/parts/{id}`) — the transcoder
-/// encodes the part's SELECTED audio and burns its SELECTED subtitle; only a PUT changes
-/// them (query params on the stream URL do not).
-pub struct StreamSelection {
-    pub part_id: i64,
-    /// 0 = keep the server default (the PUT omits audioStreamID).
-    pub audio_stream_id: i64,
-    /// Always sent: 0 = subtitles OFF (suppresses a default-selected burn), else burn this id.
-    pub subtitle_stream_id: i64,
 }
 
 /// One `/:/timeline` progress report (POST — the spec verb). `play_queue_*` empty = omit;

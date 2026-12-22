@@ -85,8 +85,7 @@ pub(crate) const MODEL: &str = "LG webOS TV";
 ///
 /// It rides the **plex.tv** headers only. That surface is the account's authorized-device list,
 /// where a user picks their television out of a column of them and revokes it — the place the
-/// vendor is worth reading. PMS is told what it acts on instead (`Client::playback_identity`), and
-/// it acts on the codec profile, not on who built the set. See that method's doc for the split.
+/// vendor is worth reading.
 pub(crate) const VENDOR: &str = "LG";
 
 /// The FRIENDLY name, which is what a user actually reads in plex.tv's device list and in the

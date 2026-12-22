@@ -1224,8 +1224,8 @@ you its own numbers are wrong.
 >   assertions over a saved failing log costs seconds (`run.evaluate(case, lines)` off a saved
 >   `nativejelly-events.log`) and is the cheapest audit in this repo.
 >
-> The host simulator makes the whole loop cheap and takes no television: `tools/abr-scenario.sh`
-> builds and runs one scenario end to end, so an A/B of two builds over one scenario is minutes,
+> The host simulator makes the whole loop cheap and takes no television: `tools/abr-sim-case.py`
+> runs one manifest case end to end, so an A/B of two builds over one scenario is minutes,
 > not a device session.
 
 **Check the rendering path as well as the picture.** PR #161's sign-in cards looked complete in

@@ -3562,6 +3562,27 @@ mod tests {
         });
     }
 
+    /// Playback checks the server's certificate as strictly as every other request.
+    #[test]
+    fn a_media_open_refuses_a_bad_certificate_and_accepts_a_good_one() {
+        use nj_net::net::{expired_leaf, mint_ca_issued_cert, spawn_observed, ymd_from_now, TestCaGuard};
+        let Some(_gate) = curl_gate() else { return };
+        let dated = |name: &str| std::sync::Arc::new(mint_ca_issued_cert(&[name], ymd_from_now(-30), ymd_from_now(30)));
+        let open = |cert: &std::sync::Arc<nj_net::net::TestCert>, tag: &str| {
+            let _ca = TestCaGuard::install(&cert.pem, tag);
+            let served = spawn_observed(std::sync::Arc::clone(cert), b"media".to_vec());
+            let opened = CurlSource::open(&format!("https://127.0.0.1:{}/f.mkv", served.port), 0);
+            let status = opened.map(|source| source.status());
+            let requests = served.requests.lock().unwrap().len();
+            (status, requests)
+        };
+        assert_eq!(open(&dated("127.0.0.1"), "media-valid"), (Ok(200), 1));
+        assert_eq!(open(&expired_leaf(&["127.0.0.1"]), "media-expired"), (Err(OpenErr::Transport(60)), 0));
+        let (other_name, requests) = open(&dated("not-this-name.example"), "media-name");
+        assert!(matches!(other_name, Err(OpenErr::Transport(51 | 60))), "{other_name:?}");
+        assert_eq!(requests, 0, "nothing is asked of a server that cannot prove its name");
+    }
+
     /// The lost-wake regression: demux publishes a reservation, teardown fires, and only then
     /// does the demuxer finish constructing the source. The open must observe the already-latched
     /// abort before it sends even one byte to the server.

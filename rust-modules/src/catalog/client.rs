@@ -3,7 +3,7 @@
 //!   * `with_token` — the ONLY place `X-Plex-Token` is appended.
 //!   * `urlenc_str` / `QueryBuilder` — the ONLY place a value is percent-encoded or a query
 //!     string is assembled.
-//!   * `get_json`/`get_bytes`/`get_void`/`put`/`post` — the ONLY code that issues a PMS request.
+//!   * `get_json`/`get_ok`/`put` — the ONLY code that issues a PMS request.
 //!     They went straight at the raw socket in `nj_net::stream` until this layer learned to speak
 //!     to a server that is not on the LAN; they go through [`crate::http`] now, which dispatches
 //!     on the origin's SCHEME — `stream.rs` for plaintext, libcurl for TLS. Nothing below this
@@ -54,9 +54,8 @@ pub(super) enum JsonStatusOutcome {
 }
 
 /// The headers shared by EVERY PMS operation, over either transport. `X-Plex-Language` belongs
-/// here rather than in [`Client::playback_identity`]: it selects server-returned metadata for
-/// browse/search reads too, not only playback protocol calls. Owned strings keep the optional
-/// locale value alive while `crate::http` borrows the slice.
+/// here: it selects the metadata a server returns for every browse and search read. Owned strings
+/// keep the optional locale value alive while `crate::http` borrows the slice.
 fn pms_headers(headers: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = headers.iter().map(|h| (*h).to_string()).collect();
     if let Some(language) = super::identity::language() {
@@ -109,8 +108,7 @@ pub struct Client {
     // installed once we've logged in, and swapped when the user switches Plex Home profile (same
     // server, different per-user token). Read in exactly one place (`with_token`).
     pub(super) token: RwLock<String>,
-    // The §3b playback identity (X-Plex-* params on every playback request), so the server names
-    // + groups this client as ONE device and shows a proper Player in /status/sessions.
+    // The device this client is to its server.
     //
     // This is the SAME id the plex.tv transport sends — `session::Session.client_id`, the v4 UUID
     // minted from /dev/urandom on first boot and persisted. It used to be a hardcoded literal, and
@@ -124,9 +122,6 @@ pub struct Client {
     // What "fixed" was actually protecting is stability ACROSS RUNS, and the persisted UUID gives
     // that too, per install rather than per binary.
     pub(super) client_id: String, // X-Plex-Client-Identifier — stable device id (NEVER per-item)
-    pub(super) product: String,   // "Native Jelly"
-    pub(super) version: String,   // "0.1.0"
-    pub(super) platform: String,  // "webOS"
     // Token generation, PER SERVER. Bumped by `set_token`; read by caches keyed on a path that
     // bakes the token in (`app::adapters::poster::built_key`'s memo). This used to be a process-global
     // `static TOKEN_GEN`, which cannot express "server B's token changed" — with a registry that
@@ -240,10 +235,6 @@ pub(crate) fn decode_ip(c: u8) -> Option<IpVersion> {
     }
 }
 
-/// The device facts of the playback identity. Shared with the plex.tv transport — see
-/// [`identity`](super::identity) for why these stopped being literals in this file.
-use super::identity::{device_name, DEVICE, MODEL, PROVIDES};
-
 impl Client {
     #[cfg(test)]
     pub(crate) fn client_id_for_test(&self) -> &str { &self.client_id }
@@ -282,9 +273,6 @@ impl Client {
             resolve_pin: None,
             token: RwLock::new(token.to_owned()),
             client_id: client_id.to_owned(),
-            product: super::identity::PRODUCT.into(),
-            version: super::identity::VERSION.into(),
-            platform: super::identity::PLATFORM.into(),
             token_gen: AtomicU32::new(generation),
             grant_epoch: AtomicU32::new(generation),
             instance_gen: generation,
@@ -307,51 +295,6 @@ impl Client {
     /// media plane and what `http` receives on every control request.
     pub fn resolve_pin(&self) -> Option<&super::origin::ResolvePin> {
         self.resolve_pin.as_ref()
-    }
-
-    /// Append the full playback identity to a query — every playback-protocol request
-    /// (decision/start/stop/playQueues/timeline/direct-play GET) carries it.
-    ///
-    /// **This surface is what PMS ACTS ON**, which is the rule that decides what belongs here as
-    /// against the plex.tv header copy (`account::AccountClient::headers`, whose doc states the
-    /// other half). PMS draws these into the Player node of `/status/sessions`, groups a device's
-    /// sessions by the identifier, and keys `GET /video/:/transcode/universal/stop` on it. What it
-    /// does NOT do is choose a transcode from any of them — that is the capability profile
-    /// `transcoder.rs` sends, built from the television's own codec table (`devcaps.rs`).
-    ///
-    /// **Two headers the official webOS client sends are absent from both surfaces on purpose.**
-    /// Each was considered and each is a claim this app cannot honestly make:
-    ///
-    /// * **`X-Plex-Device-Screen-Resolution`.** The honest value is the PANEL — 3840x2160 on the
-    ///   dev set, whose UI surface is 1080p — and the panel is read behind a private accessor in
-    ///   `surface.rs`, which this layer does not own. Sending the drawable instead would announce
-    ///   `1920x1080` from a 4K television, and it would announce it *alongside* a capability
-    ///   profile that already says `videoResolution=3840x2160` with per-codec width and height
-    ///   bounds from the device's own table. Two contradictory resolution claims in one request
-    ///   can only cost quality, and the one that would lose is the truthful one.
-    /// * **`X-Plex-Features: external-media,indirect-media`.** Both are capability CLAIMS, and
-    ///   neither is true: nothing in `plex/` or `player/` handles an `indirect="1"` decision
-    ///   response (it needs a second fetch this client never makes), and there is no path that
-    ///   plays media the server does not host. Claiming them makes a server hand this app a
-    ///   payload it cannot play — which is a worse failure than not claiming them, and it is
-    ///   issue #22's lesson exactly: a claim true of the development environment asserted as
-    ///   universal.
-    ///
-    /// `X-Plex-Language` is broader than this PLAYBACK-only query identity: [`pms_headers`]
-    /// adds the resolved UI language to every PMS operation.
-    pub(super) fn playback_identity(&self, q: QueryBuilder) -> QueryBuilder {
-        q.str("X-Plex-Client-Identifier", &self.client_id)
-            .str("X-Plex-Product", &self.product)
-            .str("X-Plex-Version", &self.version)
-            .str("X-Plex-Platform", &self.platform)
-            .str(
-                "X-Plex-Platform-Version",
-                super::identity::platform_version(),
-            )
-            .str("X-Plex-Device", DEVICE)
-            .str("X-Plex-Device-Name", device_name())
-            .str("X-Plex-Model", MODEL)
-            .str("X-Plex-Provides", PROVIDES)
     }
 
     /// Swap the `X-Plex-Token` at runtime (Plex Home profile switch — same server, new per-user
@@ -662,11 +605,6 @@ impl Client {
         }
     }
 
-    /// GET raw bytes (image transcode / sidecar sub) — caller decodes.
-    pub(super) fn get_bytes(&self, path_no_token: &str) -> Option<Vec<u8>> {
-        self.body_2xx_bulk(path_no_token, &[])
-    }
-
     /// A size-bounded body on either transport, with a finite stalled-transfer timeout.
     pub(super) fn get_sidecar_bytes(&self, path_no_token: &str) -> Option<Vec<u8>> {
         if !self.may_send() { return None; }
@@ -684,7 +622,7 @@ impl Client {
     ///
     /// Its only caller is the poster store, and the reason is structural rather than stylistic:
     /// there, the built `/photo/:/transcode?…&X-Plex-Token=…` path *is* the LRU key, so the key
-    /// and the request must be the same bytes. Routing it through [`Client::get_bytes`] would
+    /// and the request must be the same bytes. Routing it through [`Client::with_token`] would
     /// append a second token — a URL with two `X-Plex-Token` params, whose meaning is the
     /// server's business and not ours. `pub(crate)` because `app/adapters/poster.rs` lives outside this
     /// module tree; it exists so that file stops calling `nj_net::stream` behind this layer's
@@ -728,61 +666,13 @@ impl Client {
         }
     }
 
-    /// GET whose body is discarded (transcode decision / stop registration side effects).
-    pub(super) fn get_void(&self, path_no_token: &str) {
-        let _ = self.send(path_no_token, Method::Get, &[]);
-    }
-
-    /// [`Client::get_void`], but reporting whether the request actually reached the server and came
+    /// Whether a GET with nothing to read actually reached the server and came
     /// back accepted. For the body-less **writes** whose caller is off the main thread and has no
     /// other way to know — see [`super::library::Client::scrobble`]. `false` covers a refused or
     /// timed-out connect as much as a rejected status, which is the distinction that matters here:
     /// a share that is asleep answers nothing at all.
     pub(super) fn get_ok(&self, path_no_token: &str) -> bool {
         self.body_2xx(path_no_token, Method::Get, &[]).is_some()
-    }
-
-    /// GET whose HTTP status is itself the protocol result. Unlike [`Self::get_ok`], this keeps
-    /// a 404 distinct from transport failure. The universal-transcoder ping uses that exact
-    /// distinction as its physical-session lookup: 200 means present, 404 means absent, while a
-    /// timeout/401/5xx proves neither state. The built path is still private to the Plex layer and
-    /// the token remains behind [`Self::with_token`].
-    pub(super) fn get_status(&self, path_no_token: &str) -> Option<i32> {
-        self.send(path_no_token, Method::Get, &[])
-            .map(|reply| reply.status)
-    }
-
-    /// POST whose HTTP status is the protocol result. The synchronous PMS Streaming Resource
-    /// close uses 200 for "terminated now" and 404 for the idempotent "already absent" case, so
-    /// folding both through [`Self::post_ok`] would lose the exact cleanup certificate its caller
-    /// needs while still confusing transport failure with a server answer.
-    pub(super) fn post_status(&self, path_no_token: &str) -> Option<i32> {
-        self.send(path_no_token, Method::Post, &[])
-            .map(|reply| reply.status)
-    }
-
-    /// Deadline-bearing GET status for one phase of a larger media transaction.
-    pub(super) fn get_status_until(
-        &self,
-        path_no_token: &str,
-        deadline: std::time::Instant,
-    ) -> Option<i32> {
-        match self.send_until(path_no_token, Method::Get, &[], deadline) {
-            http::RequestOutcome::Response(reply) => Some(reply.status),
-            http::RequestOutcome::Deadline | http::RequestOutcome::Transport(_) => None,
-        }
-    }
-
-    /// Deadline-bearing POST status for one phase of a larger media transaction.
-    pub(super) fn post_status_until(
-        &self,
-        path_no_token: &str,
-        deadline: std::time::Instant,
-    ) -> Option<i32> {
-        match self.send_until(path_no_token, Method::Post, &[], deadline) {
-            http::RequestOutcome::Response(reply) => Some(reply.status),
-            http::RequestOutcome::Deadline | http::RequestOutcome::Transport(_) => None,
-        }
     }
 
     /// PUT (no body) — returns the HTTP status (all `select_streams` reads), or `-1` when the
@@ -792,30 +682,6 @@ impl Client {
     pub(super) fn put(&self, path_no_token: &str) -> i32 {
         self.send(path_no_token, Method::Put, &[])
             .map_or(-1, |r| r.status)
-    }
-
-    /// POST whose body carries nothing to read — /:/timeline (spec verb; params ride the query
-    /// string) — reporting whether it reached the server and came back accepted.
-    ///
-    /// The POST twin of [`Client::get_ok`], and it exists for the same reason: this is a body-less
-    /// **write**, its caller is off the main thread, and the return value is the only thing that
-    /// can say the write landed. `false` covers a refused or timed-out connect as much as a
-    /// rejected status — a revoked token 401s and a sleeping server answers nothing at all, and
-    /// neither of those may read as a committed resume point.
-    ///
-    /// There is no discarding `post_void` beside it (as `get_void` sits beside `get_ok`): the
-    /// timeline is the only body-less POST in the layer, so a twin that dropped the outcome would
-    /// be a method with no callers.
-    pub(super) fn post_ok(&self, path_no_token: &str) -> bool {
-        self.body_2xx(path_no_token, Method::Post, &[]).is_some()
-    }
-
-    /// POST → parse the `{ "MediaContainer": … }` envelope — /playQueues (the returned ids).
-    pub(super) fn post_json(&self, path_no_token: &str) -> Option<MediaContainer> {
-        let body = self.body_2xx(path_no_token, Method::Post, &[ACCEPT_JSON])?;
-        serde_json::from_slice::<Envelope>(&body)
-            .ok()
-            .map(|e| e.media_container)
     }
 
     /// THE token choke point. Appends `X-Plex-Token=…` with the right separator — or, for a
@@ -1151,11 +1017,7 @@ mod tests {
             "/library/sections?X-Plex-Token=tok-a"
         );
         assert_eq!(c.with_token("/x?a=1"), "/x?a=1&X-Plex-Token=tok-a");
-        // the device id that was passed in is the one that goes on the wire
-        assert!(c
-            .playback_identity(QueryBuilder::new("/p"))
-            .build()
-            .contains("X-Plex-Client-Identifier=cid-42"));
+        assert_eq!(c.client_id(), "cid-42", "the device id that was passed in");
         let headers = pms_headers(&[ACCEPT_JSON]);
         let sent = headers
             .iter()

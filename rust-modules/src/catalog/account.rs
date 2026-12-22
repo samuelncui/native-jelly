@@ -212,8 +212,7 @@ impl AccountClient {
     /// The `X-Plex-*` identity headers every plex.tv request carries (+ the token when present).
     ///
     /// **This surface is the account's AUTHORIZED-DEVICE LIST**, and that is what decides which
-    /// fields belong here rather than on the PMS query-parameter copy
-    /// (`Client::playback_identity`). A user reads this list to find one television among several
+    /// fields belong here. A user reads this list to find one television among several
     /// and revoke it, so every field that helps them TELL DEVICES APART belongs here: what the app
     /// is, what it runs on, which firmware, who made the panel, and the per-install identifier the
     /// entry is keyed on. Fields that exist so a SERVER can decide what to send — a codec profile,
@@ -235,9 +234,9 @@ impl AccountClient {
     ///   `/api/v2/resources` (it is what `Resource::is_server` reads on the way in), so a client
     ///   that never sends it is asking to be classified by absence.
     ///
-    /// Two headers the official webOS client sends are **deliberately absent from both surfaces**,
-    /// and the reasons are in `Client::playback_identity`: `X-Plex-Device-Screen-Resolution` and
-    /// `X-Plex-Features`. `X-Plex-Language` carries the UI language resolved at boot by
+    /// Two headers the official webOS client sends are **deliberately absent**, because each is a claim this
+    /// app cannot honestly make: `X-Plex-Device-Screen-Resolution` and `X-Plex-Features`.
+    /// `X-Plex-Language` carries the UI language resolved at boot by
     /// `identity::language`, including the English fallback.
     fn headers(&self) -> Vec<String> {
         use super::identity as id;
@@ -344,11 +343,6 @@ impl AccountClient {
     /// it (`telemetry::incident::classify`). **No account call here answers `Option` any more**:
     /// an `Option` folded "plex.tv refused this identity" into "plex.tv never answered", which is
     /// how a managed profile's 401 read as nothing at all (#132). See [`CallEvidence`].
-    pub fn create_pin(&self) -> Result<Pin, CallEvidence> {
-        let url = format!("{}/api/v2/pins?strong=false", plex_tv());
-        decode_evidence("POST", &url, self.post_raw(&url))
-    }
-
     pub(crate) fn create_pin_with(&self, timeouts: nj_net::net::Timeouts) -> Result<Pin, CallEvidence> {
         let url = format!("{}/api/v2/pins?strong=false", plex_tv());
         let response = nj_net::net::request_evidence(&url, &self.headers(), "POST", Some(b""),

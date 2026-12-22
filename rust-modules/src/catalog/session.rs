@@ -2880,33 +2880,6 @@ impl Session {
         next
     }
 
-    /// Interactive boot with a multi-user Plex Home shows the who's-watching picker unless
-    /// Automatically Sign In is on and a profile is already seated.
-    ///
-    /// `force_pick` is `/tmp/nativejelly-pickuser`: it wins even on an automated boot. An empty
-    /// `user.uuid` still raises the picker when the switch is on — that is the abandoned-at-picker
-    /// session whose PMS token falls back to the owner. A uuid that is no longer in
-    /// [`Session::home_users`] (removed Home user, stale roster) raises it too: the switch is an
-    /// opt-in to skip the list for someone still on it, not a licence to boot leftover tokens.
-    pub(crate) fn boot_shows_picker(&self, automated: bool, force_pick: bool) -> bool {
-        if !self.can_go_local() || self.home_users.len() <= 1 {
-            return false;
-        }
-        if force_pick {
-            return true;
-        }
-        if automated {
-            return false;
-        }
-        !(self.auto_sign_in && self.seated_in_roster())
-    }
-
-    /// True when [`Session::user`]'s uuid names someone still on the cached Plex Home roster.
-    pub(crate) fn seated_in_roster(&self) -> bool {
-        !self.user.uuid.is_empty()
-            && self.home_users.iter().any(|u| u.uuid == self.user.uuid)
-    }
-
     /// True once we have a LAN server + a usable PMS token — i.e. we can run offline.
     ///
     /// The PORT is part of "we have a server", and this is the only gate in front of it: every

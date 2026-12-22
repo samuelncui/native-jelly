@@ -243,27 +243,6 @@ pub(crate) fn pickuser_index() -> Option<usize> {
     nj_base::devtrig::read("pickuser").and_then(|s| s.parse().ok())
 }
 
-/// `/tmp/nativejelly-logintest` — plex.tv PIN probe (unused; Jellyfin sign-in is the only path).
-#[allow(dead_code)]
-pub(crate) fn arm_logintest() {
-    if nj_base::devtrig::flag("logintest") {
-        let _ = nj_base::task::spawn_small("logintest", || {
-            let sess = crate::catalog::session::load();
-            let ac = crate::catalog::account::AccountClient::new(&sess.client_id, None);
-            match ac.create_pin() {
-                Ok(p) => nj_base::eventlog::log(&format!(
-                    "logintest: create_pin ok id={} code_len={} authToken_null={}",
-                    p.id,
-                    p.code.len(),
-                    p.auth_token.is_none()
-                )),
-                Err(evidence) => nj_base::eventlog::log(&format!("logintest: create_pin FAILED ({})",
-                    crate::catalog::account::describe_evidence(&evidence))),
-            }
-        });
-    }
-}
-
 /// `/tmp/nativejelly-stillclock=<ms>` — see [`screenshot::arm_stillclock`].
 pub(crate) fn arm_stillclock() {
     screenshot::arm_stillclock();
