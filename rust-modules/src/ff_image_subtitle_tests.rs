@@ -268,7 +268,7 @@ fn a_refused_p7_stream_frees_its_image_subtitle_decoders() {
         "/library/parts/1/file.mkv".into(),
         "aac".into(),
         0,
-        false,
+        0,
         true, // expected_p7
         0,
         None,
@@ -276,6 +276,8 @@ fn a_refused_p7_stream_frees_its_image_subtitle_decoders() {
         SendPtr(&mut *video),
         SendPtr(&mut *audio),
         SendPtr(&mut *hs),
+        false,
+        audio_convert::ConvertPlan::default(),
     );
     assert_eq!(SUB_DECODERS_OPENED.load(Ordering::Relaxed) - opened, 1, "the PGS track's decoder");
     assert_eq!(SUB_DECODERS_FREED.load(Ordering::Relaxed) - freed, 1, "freed on the refused exit");
