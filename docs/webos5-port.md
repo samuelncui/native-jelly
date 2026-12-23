@@ -222,8 +222,10 @@ ordinary placement ends a crop. The rect is always the whole panel and the regio
 proportions (`player::video_geometry::source_region`), so nothing is placed off screen. The frame
 size is the one the pipeline reports in `sourceInfo`, which it sends again when an adaptive stream
 reaches its new size (`measurements/p1b-logs/pipe_abr_oscillating_link.log` on webOS 4, and the same
-on webOS 11); until the first report the picture is fitted. Fit makes neither call. The symbols are in every inventoried release that has the binding; the picture itself
-is not device-verified on either.
+on webOS 11); until the first report the picture is fitted. Fit makes neither call. The symbols are
+in every inventoried release that has the binding. On webOS 11.2.0 (LG G6) screen captures showed
+the right picture for Fit, Crop and Stretch in SDR and HDR10, also paused, after a seek and across
+an adaptive size change; Dolby Vision and the ACB call are not device-verified.
 
 `vp_mode()` resolves which era this television is, once, by trying to `dlopen`/`dlsym` each.
 Neither is linked in either direction: naming `libAcbAPI` kills the process on webOS 5, and naming

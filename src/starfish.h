@@ -60,7 +60,7 @@ const char *vp_window_id(void);
  * (acb_start does the first placement there). */
 int  vp_place(int src_w, int src_h, int dst_x, int dst_y, int dst_w, int dst_h);
 /* Show only the src part of an org_w x org_h frame, over ALL of the on-screen rect: the caller owns
- * the proportions. vp_place ends it (read from LG's compositor for VP_EXPORTED, unproven on
+ * the proportions. vp_place ends it (seen on webOS 11.2.0 for VP_EXPORTED, unproven on
  * VP_ACB). vp_can_crop says whether this television has the call. */
 int  vp_can_crop(void);
 int  vp_crop(int org_w, int org_h, int src_x, int src_y, int src_w, int src_h,
