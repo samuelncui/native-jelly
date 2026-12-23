@@ -836,6 +836,8 @@ fn a_new_install_id_is_kept_after_a_clear_on_every_firmware() {
             refused.push(format!("webOS {major}, {keymanager:?}: {commit:?}"));
             continue;
         }
+        assert!(matches!(commit, persistence::CanonicalCommit::Durable { .. }),
+            "a kept install id is reported as kept: webOS {major}, {keymanager:?}: {commit:?}");
         let client::Load::Present(stored) = client::load_with(&mut transport).unwrap() else { panic!("helper snapshot") };
         assert_eq!(stored.state.status, state::Status::Active);
         assert_eq!(stored.state.auth_envelope.unwrap().contains("keymanager3-aes256-gcm-v1"),

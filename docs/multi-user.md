@@ -50,7 +50,7 @@ their picture from the first time they are picked.
 | Pick another user | Active user moves, clients revoked (the server keeps its registry slot, `catalog::revoke_for_user_switch`), server installed again under their token and DeviceId through the sign-in handoff (`bridge::follow_auth_landing`), every page of the previous user dropped | `app/jf_login.rs::pick_user` |
 | Account menu → Add user | Sign-in screen opened as *Add a user* (`Opening::AddUser`): the server's `GET /Users/Public` list, *Other user*, Quick Connect. The sign-in replaces the active user as a pick does, registry slots included | `screens/jf_login.rs`, `app/jf_login.rs::adopt` |
 | Account menu → Sign out of name | Only that user is forgotten and their token revoked; *Who's watching?* if anyone is left, else the sign-in screen with *Recent* | `app/jf_login.rs::sign_out` |
-| Delete all local data | Every user forgotten, every token revoked, the record and *Recent* erased; then the app restarts in place, on the sign-in screen | `app/jf_login.rs::sign_out_and_forget_server`, `app/run.rs::finish_local_erasure` |
+| Delete all local data | Every user forgotten, the server asked to revoke every token, the record and *Recent* erased; then the app restarts in place, on the sign-in screen | `app/jf_login.rs::sign_out_and_forget_server`, `app/run.rs::finish_local_erasure` |
 
 Screens never hold a token: *Who's watching?* sends a roster position and the loop reads the roster
 again before acting.
