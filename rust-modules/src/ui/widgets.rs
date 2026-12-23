@@ -332,8 +332,7 @@ impl Art<'_> {
 /// The size a landscape still is transcoded at — [`crate::ui::card_row::RowStyle::EPISODE`]'s tile,
 /// so the server scales once and the texture is 1:1 on the panel.
 const STILL_RES: (c_int, c_int) = (420, 236);
-/// The box a portrait poster card asks the transcoder for. The collection fan baker requests its
-/// members at this box too, so a member already fetched for a card is a disk hit, not a refetch.
+/// The box a portrait poster card asks the transcoder for.
 pub(crate) const POSTER_RES: (c_int, c_int) = (250, 375);
 
 /// **Which artwork a landscape tile draws, in order of preference.** The episode's own still, the
@@ -662,27 +661,12 @@ pub(crate) fn channel_logo_rect(r: Rect, tw: f32, th: f32) -> Rect {
 }
 
 /// The name a poster card draws on the neutral collection tile, when it draws one: a collection
-/// row whose server sent no `thumb`. A composite or custom thumb is artwork and draws as a poster.
+/// row whose server sent no `thumb`. A thumb is artwork and draws as a poster.
 fn neutral_collection_name<'a>(m: Option<&TileFacts<'a>>) -> Option<&'a str> {
     m.filter(|m| m.kind == TileKind::Collection && m.thumb.is_empty()).map(|m| m.title)
 }
 
 pub(crate) fn card(p: Painter, frame: Rect, art: Art, rad: f32, focused: bool, scale: f32, f: f32) {
-    card_named(p, frame, art, None, rad, focused, scale, f)
-}
-
-/// [`card`] for a caller whose art is a bare path to a collection's thumb and who knows the
-/// collection's name (the collection page's header): when the thumb is a server composite and so
-/// resolves to our baked fan, `fan_name` is set over it (`collection_tile::draw_fan_name`), as the
-/// poster arm does for a collection ROW by itself. `frame` is the RESTING rect in both.
-///
-/// **`fan_name` is `Some` only when the caller knows the thumb IS a composite.** Whether a path
-/// is one is the application's fact (it is how the Plex layer names its generated art), so the
-/// caller answers it and the library trusts the answer: `None` draws no name, which is what a
-/// custom poster wants.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn card_named(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, rad: f32, focused: bool,
-    scale: f32, f: f32) {
     // Text prewarming visits an offscreen page. This leaf has no text: starting
     // image work here would bypass on-screen admission, and pollute its history.
     if p.is_recording() { return; }
@@ -722,11 +706,6 @@ pub(crate) fn card_named(p: Painter, frame: Rect, art: Art, fan_name: Option<&st
             }
             if t != 0 {
                 p.tex_carded(t, art_uv(&art, tw, th, r), r, rad, theme::TINT_WHITE, f);
-                // A collection whose thumb is the server's composite is drawn as our baked fan,
-                // which leaves its name to be set live — on every tile, focused or not.
-                if let Some(m) = m.filter(|m| m.kind == TileKind::Collection && m.composite_thumb) {
-                    crate::ui::collection_tile::draw_fan_name(p, frame, r, m.title);
-                }
             } else {
                 p.rect_sheened(r, rad, theme::SKELETON_TOP, theme::SKELETON_BOT);
             }
@@ -766,9 +745,6 @@ pub(crate) fn card_named(p: Painter, frame: Rect, art: Art, fan_name: Option<&st
             let (t, tw, th) = image;
             if t != 0 {
                 p.tex_carded(t, art_uv(&art, tw, th, r), r, rad, theme::TINT_WHITE, f);
-                if let Some(name) = fan_name {
-                    crate::ui::collection_tile::draw_fan_name(p, frame, r, name);
-                }
             } else {
                 p.rrect_sheened(r, rad, theme::CARD_PLACEHOLDER);
             }

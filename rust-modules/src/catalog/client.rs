@@ -722,7 +722,7 @@ impl Client {
         nj_platform::imgcache::classify(&self.artwork_namespace(), request)
     }
 
-    /// The server's part of an artwork-cache key for a Plex transcode or an image the app bakes:
+    /// The server's part of an artwork-cache key for a Plex transcode:
     /// its persistent identity, never its registration-order slot. An origin is the conservative
     /// fallback for injected/older sessions that have not learned a machine id yet.
     pub(crate) fn artwork_namespace(&self) -> String {

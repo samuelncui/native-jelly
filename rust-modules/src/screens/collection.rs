@@ -451,15 +451,13 @@ impl CollectionScreen {
         let art = self.art_rect();
         let name = if collection.title.is_empty() { &collection.id.name } else { &collection.title };
         if collection.header_ready() && collection.thumb.is_empty() {
-            // No artwork of its own (an empty collection has no composite either): the neutral
-            // tile the Library grid draws for the same collection — its mark and its name.
+            // No artwork of its own: the neutral tile the Library grid draws for the same
+            // collection — its mark and its name.
             crate::ui::collection_tile::draw(p, art, art, theme::CARD_RING_RAD, name);
         } else {
-            // The name is set over the baked fan only when the thumb IS the server's composite.
-            let fan_name = tile_facts::is_composite_thumb(&collection.thumb).then_some(name.as_str());
-            widgets::card_named(p, art,
+            widgets::card(p, art,
                 Art::Thumb { sid: collection.id.sid.raw(), key: &collection.thumb, res: ART_RES },
-                fan_name, theme::CARD_RING_RAD, false, 1.0, 0.0);
+                theme::CARD_RING_RAD, false, 1.0, 0.0);
         }
         if collection.status == CollectionStatus::Ready {
             card_row::draw_heading(p, nj_platform::i18n::msg::browse_collection_items(), order_note(collection),

@@ -137,20 +137,6 @@ pub(crate) fn resolve_tag<'a>(rows: &'a [Metadata], tag_id: i64, title: &str) ->
         })
 }
 
-/// The `(ratingKey, stamp)` of an automatic collection composite
-/// (`/library/collections/{rk}/composite/{stamp}`, possibly with a query); `None` for a custom
-/// poster path or no art at all.
-pub(crate) fn composite_parts(thumb: &str) -> Option<(&str, &str)> {
-    let path = thumb.split_once('?').map_or(thumb, |(path, _)| path);
-    let mut segments = path.strip_prefix("/library/collections/")?.split('/');
-    match (segments.next(), segments.next(), segments.next(), segments.next()) {
-        (Some(rk), Some("composite"), Some(stamp), None) if !rk.is_empty() && !stamp.is_empty() => {
-            Some((rk, stamp))
-        }
-        _ => None,
-    }
-}
-
 /// The collection a promoted `custom.collection.{section}.{rk}.{rk}` hub lists, for a linked shelf
 /// heading: `(section, ratingKey)`. The rating key comes from the hub's listing `key`
 /// (`/library/collections/{rk}/children`) and falls back to the identifier's own segment; the
@@ -288,17 +274,6 @@ mod tests {
             "Title Match"
         );
         assert!(resolve_tag(&rows, 99, "Missing").is_none());
-    }
-
-    #[test]
-    fn art_distinguishes_composites_custom_paths_and_absence() {
-        assert_eq!(composite_parts(""), None);
-        assert_eq!(
-            composite_parts("/library/collections/420/composite/1700?width=400"),
-            Some(("420", "1700"))
-        );
-        assert_eq!(composite_parts("/library/metadata/420/thumb/1700"), None);
-        assert_eq!(composite_parts("/library/collections/420/composite/1700/x"), None);
     }
 
     #[test]

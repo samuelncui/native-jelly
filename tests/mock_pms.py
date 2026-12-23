@@ -1202,9 +1202,7 @@ class CatalogLibrary(Library):
                     "-bitexact", *encode, "-"])
             return ctype, self._scaled[key]
 
-    # Collections whose names exercise the collection tile's name fitting
-    # (`ui/collection_tile.rs::fit_name`): one short line, a balanced three, and one too long for
-    # three lines at either size, which steps down and elides. Demo-only: the generated library
+    # Collections with names of three lengths: short, medium and very long. Demo-only: the generated library
     # keeps its closed alphabet.
     NAME_FITTING_COLLECTIONS = (
         ("Shorts", 0),

@@ -46,7 +46,7 @@ pub struct Resume {
 ///
 /// The application fills this (a screen, from its `PmsMovie`); the widgets take it where they used
 /// to take the row, which is what keeps `ui` free of the Plex types. Every field is the row's own
-/// fact copied across, never a decision: the resume rule, the composite-thumb test and the kind
+/// fact copied across, never a decision: the resume rule and the kind
 /// mapping stay with the layer that owns them, and arrive here already answered.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TileFacts<'a> {
@@ -81,9 +81,6 @@ pub struct TileFacts<'a> {
     pub watched: bool,
     /// Never started at all (see [`Tile::unwatched`]).
     pub unwatched: bool,
-    /// `thumb` is the server's generated 2×2 composite of a collection, which the application
-    /// bakes into a fan of its members; the collection's name is then set over it, live.
-    pub composite_thumb: bool,
     /// The four-corner ambient colours the item's artwork lends the page behind it, when it has
     /// any.
     pub blur: Option<[[f32; 3]; 4]>,

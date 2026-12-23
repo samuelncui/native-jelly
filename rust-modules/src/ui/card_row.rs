@@ -724,7 +724,7 @@ pub(crate) fn draw_tile(
     // shadow via `f`.
     let f = ((s - 1.0) / sty.ring_denom()).clamp(0.0, 1.0);
     // `card` takes the RESTING rect and the scale, not the popped rect: whatever it sets from the
-    // tile's size (a fan's live name) must not re-layout on every frame of a pop.
+    // tile's size (a collection tile's name) must not re-layout on every frame of a pop.
     card(p, rect.scaled(1.0 / s), art, rad, true, s, f);
     if let Some(frac) = resume {
         resume_bar(p, rect, frac, rad);
@@ -856,7 +856,7 @@ pub(crate) fn draw_focused(
     // single composite pass and ramped in with the pop `f` (the same 0→1 pop scalar the ring used).
     let f = ((s - 1.0) / sty.ring_denom()).clamp(0.0, 1.0);
     // `card` takes the RESTING rect and the scale, not the popped rect: whatever it sets from the
-    // tile's size (a fan's live name) must not re-layout on every frame of a pop.
+    // tile's size (a collection tile's name) must not re-layout on every frame of a pop.
     card(p, rect.scaled(1.0 / s), art, rad, true, s, f);
     if let Some(frac) = resume {
         resume_bar(p, rect, frac, rad);

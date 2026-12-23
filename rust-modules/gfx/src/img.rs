@@ -74,8 +74,8 @@ fn decode_limits() -> image::Limits {
 }
 
 /// Decode compressed bytes into an OWNED RGBA buffer under the same limits, panic guard and
-/// failure lines as [`img_decode_rgba`] — for a worker that composes pixels itself (the collection
-/// fan baker) rather than handing a `malloc`'d buffer across the store.
+/// failure lines as [`img_decode_rgba`] — for a worker that works on the pixels itself rather than
+/// handing a `malloc`'d buffer across the store.
 pub fn img_decode_owned(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if data.is_empty() {
         return None;
@@ -156,7 +156,7 @@ pub fn img_malloc_copy(rgba: &[u8], detail: impl FnOnce() -> String) -> *mut c_u
     px
 }
 
-/// Encode OPAQUE RGBA as an RGB PNG, the format baked artwork is persisted in: the alpha channel
+/// Encode OPAQUE RGBA as an RGB PNG: the alpha channel
 /// is dropped (a quarter of the pixels to deflate, none of them information) and
 /// [`img_decode_owned`] restores it as 255. `None` if the encoder refuses.
 pub fn img_encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {

@@ -11,8 +11,6 @@
 //! - **what is in progress** is [`PmsMovie::resume_frac`], the one resume rule, applied here to fill
 //!   [`TileFacts::resume`], so the bar, the watched mark and the Continue Watching caption cannot
 //!   read it differently;
-//! - **whether a thumb is the server's generated collection composite** is
-//!   [`crate::catalog::collections::composite_parts`], answered here as `composite_thumb`;
 //! - **what kind a row is** is the row's numeric `kind`, named here.
 //!
 //! Cheap by construction: every text field is a borrow of the row, so building one per tile per
@@ -47,18 +45,8 @@ pub(crate) fn of(m: &PmsMovie) -> TileFacts<'_> {
         }),
         watched: m.watched,
         unwatched: m.unwatched,
-        // Only a collection's thumb can be a composite, and only a collection tile reads the
-        // flag, so the path is parsed for those alone rather than for every tile every frame.
-        composite_thumb: m.kind == KIND_COLLECTION && is_composite_thumb(&m.thumb),
         blur: m.has_blur.then_some(m.blur),
     }
-}
-
-/// Whether `thumb` is the server's generated composite of a collection
-/// (`/library/collections/{rk}/composite/{stamp}`), the thumb the poster store bakes into our fan
-/// and whose collection name the card then sets live. A custom poster, or no art at all, is not.
-pub(crate) fn is_composite_thumb(thumb: &str) -> bool {
-    crate::catalog::collections::composite_parts(thumb).is_some()
 }
 
 /// The row's numeric kind (`0` movie, `1` show, `2` season, `3` episode, `4` collection), named.
@@ -151,25 +139,6 @@ mod tests {
         let blur = [[0.1, 0.2, 0.3]; 4];
         let m = PmsMovie { has_blur: true, blur, ..Default::default() };
         assert_eq!(of(&m).blur, Some(blur));
-    }
-
-    /// Only a server composite is a fan; a collection with a custom thumb, or none, is not. (The
-    /// path rule itself is `plex::collections::composite_parts`'s, graded there.)
-    #[test]
-    fn only_a_collections_server_composite_is_a_fan() {
-        let collection = |thumb: &str| {
-            let m = PmsMovie { kind: KIND_COLLECTION, thumb: thumb.into(), ..Default::default() };
-            of(&m).composite_thumb
-        };
-        assert!(collection("/library/collections/7/composite/1700000000?width=400"));
-        assert!(!collection("/library/metadata/7/thumb/1700000000"));
-        assert!(!collection(""));
-        assert!(is_composite_thumb("/library/collections/7/composite/1700000000?width=400"));
-        assert!(!is_composite_thumb("/library/metadata/7/thumb/1700000000"));
-        assert!(!is_composite_thumb(""));
-        // a composite path on anything but a collection is not read as one: no tile asks
-        let film = PmsMovie { thumb: "/library/collections/7/composite/1".into(), ..Default::default() };
-        assert!(!of(&film).composite_thumb);
     }
 
     // ── The poster mark over a REAL row: the resume rule and the mark must agree ────────────────

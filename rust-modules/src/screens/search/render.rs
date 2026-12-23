@@ -468,8 +468,7 @@ pub(super) fn tile<H: SearchLike>(
 }
 
 /// What a result tile draws. A collection always draws through `Art::Poster` with its row, so the
-/// shared card composite decides between its poster (custom, or #274's fan for the server's
-/// composite) and the shared neutral collection tile (`ui::collection_tile`, for a row with no
+/// shared card composite decides between its poster and the shared neutral collection tile (`ui::collection_tile`, for a row with no
 /// thumb) — this screen draws no collection face of its own. A tag-shaped collection hit is
 /// already a thumb-less collection row by the time it lands (`search::CollectionHit::from_tag`).
 fn tile_art(kind: Kind, item: &Item) -> Art<'_> {
@@ -1333,7 +1332,7 @@ mod tests {
 
     /// Every collection result reaches the shared card as `Art::Poster` with a kind-4 row, which
     /// is what makes the card draw the shared neutral tile (`ui::collection_tile`) when the row has
-    /// no thumb and the poster (or the fan) when it has one. A tag-shaped hit is one of these by
+    /// no thumb and the poster when it has one. A tag-shaped hit is one of these by
     /// the time it lands (`search::CollectionHit::from_tag`).
     #[test]
     fn a_thumbless_collection_hit_reaches_the_card_as_a_neutral_collection_row() {

@@ -1,7 +1,6 @@
 //! Shared durable tier for server artwork — Plex image transcodes ([`classify`]) and any request
-//! a server's client has judged cacheable ([`classify_request`], Jellyfin's tagged artwork) — and
-//! for the images the app bakes from them (a collection's fan, [`classify_baked`]). The poster
-//! workers own fetch/decode/bake; this module owns canonical identities, bounded disk storage,
+//! a server's client has judged cacheable ([`classify_request`], Jellyfin's tagged artwork). The
+//! poster workers own fetch/decode; this module owns canonical identities, bounded disk storage,
 //! and sign-out generations. It never decides which server software a request belongs to.
 //!
 //! The index is scanned once, lazily on a worker's first access. Steady-state reads/writes use
@@ -165,31 +164,6 @@ pub fn classify_request(
         name: image_name(["plx-request-v1", namespace, path].into_iter().chain(fields)),
         legacy: None,
         freshness,
-    })
-}
-
-/// The durable key of an image the APP rendered (a collection fan), not one the server sent.
-/// It shares the directory, LRU and byte bound with transcodes, but its identity is its own
-/// versioned domain: the namespace (server machine identity plus the profile whose visibility
-/// chose the members), what was baked, the source item, the server's stamp for that item, and
-/// the output size. A new stamp is a new key, so an edited collection re-bakes and the old file
-/// ages out of the LRU. No field is a credential; callers pass identities only.
-pub fn classify_baked(
-    namespace: &str,
-    kind: &str,
-    rating_key: &str,
-    stamp: &str,
-    w: u32,
-    h: u32,
-) -> Option<DiskKey> {
-    if [namespace, kind, rating_key, stamp].iter().any(|f| f.is_empty()) || w == 0 || h == 0 {
-        return None;
-    }
-    let dims = format!("{w}x{h}");
-    Some(DiskKey {
-        name: image_name(["plx-baked-v1", namespace, kind, rating_key, stamp, &dims]),
-        legacy: None,
-        freshness: Freshness::Periodic,
     })
 }
 
