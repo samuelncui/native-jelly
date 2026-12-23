@@ -287,6 +287,11 @@ impl SecHubs {
         true
     }
 
+    /// The newest answer in hand, on screen or not yet.
+    fn latest(&self) -> &[Shelf] {
+        self.staged.as_deref().map_or(self.committed.as_slice(), Vec::as_slice)
+    }
+
     /// A successful landing. It **always stages**, and a newer success replaces an older staged
     /// set: the freshest answer is the one worth showing when the page finally lets it through.
     ///
@@ -409,7 +414,7 @@ impl super::BrowseState {
                     return Some(parse_jf_shelves(&j.library_shelves(key, HUB_FETCH_COUNT)?, sid));
                 }
                 let mc = client.library_hubs(key, HUB_FETCH_COUNT)?;
-                Some(parse_hubs(&mc, sid))
+                Some((parse_hubs(&mc, sid), Vec::new()))
             })
             .unwrap_or(None);
             *worker_adapter.hubs.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(HubResult {
@@ -458,11 +463,14 @@ impl super::BrowseState {
             return false;
         };
         match result.shelves {
-            Some(shelves) => {
+            Some((mut shelves, unanswered)) => {
+                let kept = crate::jf::keep_unanswered(&mut shelves, state.hubs.latest(), &unanswered,
+                    |shelf| (&shelf.id, &shelf.key));
                 nj_base::eventlog::log(&format!(
-                    "libhubs: section {} landed {} shelves",
+                    "libhubs: section {} landed {} shelves, {kept} of {} unanswered kept",
                     result.sec,
-                    shelves.len()
+                    shelves.len(),
+                    unanswered.len()
                 ));
                 state.hubs.land_ok(shelves);
             }
@@ -709,7 +717,7 @@ pub(super) struct HubResult {
     token_gen: u32,
     /// `None` is a FAILED fetch — kept distinguishable from a successful answer that happens to be
     /// empty, which on this endpoint is a common and legitimate reply.
-    shelves: Option<Vec<Shelf>>,
+    shelves: Option<(Vec<Shelf>, Vec<crate::jf::Unanswered>)>,
 }
 
 // ---- the pure half --------------------------------------------------------------------------
@@ -749,14 +757,24 @@ pub(crate) fn parse_hubs(mc: &crate::catalog::MediaContainer, sid: ServerId) -> 
 
 /// [`parse_hubs`] for a Jellyfin library: its Continue Watching, Next Up and Recently Added
 /// shelves, rows built straight from the `BaseItemDto`s under the same filter.
-pub(crate) fn parse_jf_shelves(shelves: &[crate::jf::JfShelf], sid: ServerId) -> Vec<Shelf> {
+pub(crate) fn parse_jf_shelves(shelves: &[crate::jf::JfShelf], sid: ServerId)
+    -> (Vec<Shelf>, Vec<crate::jf::Unanswered>)
+{
     let mut out = Vec::new();
+    let mut unanswered = Vec::new();
     for shelf in shelves {
         if out.len() >= MAX_SHELVES {
             break;
         }
-        let items: Vec<PmsMovie> = shelf
-            .items
+        let Some(answered) = &shelf.items else {
+            unanswered.push(crate::jf::Unanswered {
+                at: out.len() + unanswered.len(),
+                identifier: shelf.identifier.clone(),
+                key: shelf.key.clone(),
+            });
+            continue;
+        };
+        let items: Vec<PmsMovie> = answered
             .iter()
             .filter(|it| crate::catalog_fetch::jf_row::listable(it))
             .map(|it| crate::catalog_fetch::jf_row::row(it, sid, shelf.section))
@@ -768,7 +786,7 @@ pub(crate) fn parse_jf_shelves(shelves: &[crate::jf::JfShelf], sid: ServerId) ->
         }
         out.push(section_shelf(&shelf.identifier, &shelf.key, &shelf.title, items));
     }
-    out
+    (out, unanswered)
 }
 
 fn section_shelf(id: &str, key: &str, title: &str, items: Vec<PmsMovie>) -> Shelf {
@@ -1754,5 +1772,21 @@ mod tests {
         }
         assert_eq!(h.publication(), Publication::Fetching);
         assert!(h.shelves().is_empty());
+    }
+
+    /// A refresh keeps a shelf whose request failed from the newest answer in hand, be it on screen
+    /// or still staged.
+    #[test]
+    fn a_shelf_that_did_not_answer_is_kept_from_the_newest_answer() {
+        let shelf = |id: &str, title: &str| Shelf { id: id.into(), title: title.into(), ..Default::default() };
+        let mut hubs = SecHubs::default();
+        hubs.land_ok(vec![shelf("next", "first"), shelf("recent", "first")]);
+        assert!(hubs.commit_staged(true));
+        hubs.land_ok(vec![shelf("next", "second"), shelf("recent", "second")]);
+        let mut landing = vec![shelf("recent", "third")];
+        let unanswered = [crate::jf::Unanswered { at: 0, identifier: "next".into(), key: String::new() }];
+        assert_eq!(crate::jf::keep_unanswered(&mut landing, hubs.latest(), &unanswered, |s| (&s.id, &s.key)), 1);
+        let shown: Vec<_> = landing.iter().map(|s| (s.id.as_str(), s.title.as_str())).collect();
+        assert_eq!(shown, [("next", "second"), ("recent", "third")]);
     }
 }

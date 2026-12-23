@@ -861,7 +861,7 @@ mod tests {
         assert_eq!(lists(&view("CollectionFolder", Some("homevideos"))), "Video");
         assert_eq!(lists(&view("CollectionFolder", Some("musicvideos"))), "MusicVideo");
         assert_eq!(lists(&view("CollectionFolder", None)), "Movie,Series,Video");
-        assert_eq!(listing_item_types(None, None), "Movie", "an unread view is not a mixed library");
+        assert_eq!(listing_item_types(None, None), "Movie", "a view no longer listed is not a mixed library");
         assert_eq!(listing_item_types(Some("Episode"), Some(&view("CollectionFolder", None))), "Episode",
             "an explicit type filter wins");
     }

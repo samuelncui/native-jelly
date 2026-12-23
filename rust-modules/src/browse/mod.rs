@@ -66,6 +66,9 @@ const PAGE: usize = 60;
 /// keep one thread permanently occupied for a server that is simply switched off.
 const SRC_RETRY_CD: u32 = 600; // ~10 s at 60 fps
 
+/// Frames between attempts at a request the viewer is waiting on.
+const RETRY_CD: u32 = 120; // ~2 s at 60 fps
+
 // ---- the granted roster: the SOURCE dimension of the table ----------------------------------
 
 /// **How a source's last dial ended** — the widened form of what used to be one `bool`.
@@ -838,6 +841,9 @@ impl SecState {
     }
 }
 
+/// How often a pressed letter's count is asked before the press is let go.
+const JUMP_TRIES: u8 = 3;
+
 /// A letter pressed on the strip, and where it starts in the listing of query `gen` once the
 /// server has said. A newer press replaces it; a newer query leaves it unread.
 #[derive(Clone, Copy, Debug)]
@@ -845,6 +851,9 @@ struct Jump {
     letter: char,
     gen: u32,
     at: Option<usize>,
+    /// failed counts so far, and the frames until the next may go out
+    failed: u8,
+    retry_cd: u32,
 }
 
 /// The main-thread state of Browse. Worker mailboxes and their single-flight atomics live in the
@@ -1059,7 +1068,7 @@ impl BrowseState {
                 adapter.values_result[dim].lock().unwrap_or_else(|e| e.into_inner()).is_some()
             })
             || adapter.jump_result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
-            || self.jump_to_ask().is_some() && !adapter.jump_fetching.load(Ordering::SeqCst)
+            || self.jump_waiting().is_some() && !adapter.jump_fetching.load(Ordering::SeqCst)
             || adapter.hubs.result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
             || self.states.iter().any(|state| state.hubs.needs_tick()) {
             return true;
@@ -1529,12 +1538,12 @@ impl BrowseState {
         });
     }
     /// The press still waiting for its answer, under the listing it was made on.
-    fn jump_to_ask(&self) -> Option<Jump> {
+    fn jump_waiting(&self) -> Option<Jump> {
         self.jump.filter(|jump| jump.at.is_none() && jump.gen == self.query_gen())
     }
     /// One count: how many of the listing sort before the pressed letter.
     fn ask_jump(&self, adapter: &Arc<BrowseAdapter>) {
-        let Some(Jump { letter, gen, .. }) = self.jump_to_ask() else { return };
+        let Some(Jump { letter, gen, .. }) = self.jump_waiting().filter(|jump| jump.retry_cd == 0) else { return };
         let current = self.cur();
         let Some(section) = self.sections.get(current) else { return };
         let Some(state) = self.states.get(current) else { return };
@@ -1544,16 +1553,26 @@ impl BrowseState {
             (vec![(gen, letter, before)], LetterRuns::new())
         });
     }
-    /// An answer for another press or listing is dropped; a failed one leaves the grid where it is.
+    /// An answer for another press or listing is dropped; a failed one is asked again a little later,
+    /// [`JUMP_TRIES`] times in all, and leaves the grid where it is.
     fn land_jump(&mut self, answer: Option<JumpAnswer>) -> bool {
         let Some((gen, letter, before)) = answer else {
             self.jump = None;
             return false;
         };
-        if !self.jump.is_some_and(|jump| (jump.gen, jump.letter) == (gen, letter)) {
+        let Some(jump) = self.jump.as_mut().filter(|jump| (jump.gen, jump.letter) == (gen, letter)) else {
             return false;
+        };
+        match before {
+            Some(at) => jump.at = Some(at.max(0) as usize),
+            None => {
+                jump.failed += 1;
+                jump.retry_cd = RETRY_CD;
+                if jump.failed == JUMP_TRIES {
+                    self.jump = None;
+                }
+            }
         }
-        self.jump = before.map(|at| Jump { letter, gen, at: Some(at.max(0) as usize) });
         true
     }
     pub(crate) fn addressed_with_adapter(
@@ -1618,7 +1637,7 @@ impl BrowseState {
                 match work {
                     LibraryWork::Want { lo, hi } => self.want(lo, hi),
                     LibraryWork::Jump(letter) => {
-                        self.jump = Some(Jump { letter, gen: self.query_gen(), at: None });
+                        self.jump = Some(Jump { letter, gen: self.query_gen(), at: None, failed: 0, retry_cd: 0 });
                     }
                     LibraryWork::Values(dim) => self.kick_values(adapter, dim),
                     LibraryWork::Retry => self.retry_cur_source(),
@@ -2555,6 +2574,9 @@ impl BrowseState {
     ) -> crate::stores::StoreOutcome {
         let mut changed = false;
         self.retry_cd = self.retry_cd.saturating_sub(1);
+        if let Some(jump) = &mut self.jump {
+            jump.retry_cd = jump.retry_cd.saturating_sub(1);
+        }
         let discovery = self.land_discovery_owned_with_gate(adapter, gate);
         changed |= discovery.changed;
         let endpoints = discovery.endpoints;
@@ -2590,7 +2612,7 @@ impl BrowseState {
                             return false;
                         }
                         if result.total < 0 {
-                            self.retry_cd = 120;
+                            self.retry_cd = RETRY_CD;
                             if result.gen == self.query_gen() {
                                 if let Some(state) = self.state_mut(result.sec) {
                                     if state.fetch != SecFetch::Failed {

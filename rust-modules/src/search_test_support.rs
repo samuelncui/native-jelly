@@ -58,7 +58,7 @@ impl Owner {
         supersede(&mut self.state, &self.adapter);
     }
     pub(super) fn land(&self, i: usize, gen: u32, what: Option<Projection>) {
-        land(&self.adapter, i, gen, what);
+        land(&self.adapter, i, gen, what, false);
     }
     pub(super) fn pump(&mut self, dt: f32) -> bool {
         self.state.pump(&self.adapter, dt)

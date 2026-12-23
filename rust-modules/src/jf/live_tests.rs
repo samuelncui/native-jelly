@@ -110,15 +110,15 @@ fn live_home_detail_and_search() {
     let l = need_live!();
     let c = &l.client;
     let j = c.jf().expect("a Jellyfin seat");
-    let shelves = j.home_shelves(12).expect("home shelves").shelves;
-    eprintln!("home shelves: {:?}", shelves.iter().map(|s| (s.identifier.as_str(), s.items.len())).collect::<Vec<_>>());
-    let cw = j.continue_watching_items(12).expect("continue watching");
+    let shelves = j.home_shelves(12).expect("home shelves");
+    eprintln!("home shelves: {:?}", shelves.iter().map(|s| (s.identifier.as_str(), s.items.as_ref().map(Vec::len))).collect::<Vec<_>>());
+    let (cw, _) = j.continue_watching_items(12).expect("continue watching");
     eprintln!("continue watching: {}", cw.len());
     if let Some(sec) = first_section(c, "movie") {
         let lh = j.library_shelves(sec, 10).expect("library shelves");
-        eprintln!("library shelves: {:?}", lh.iter().map(|s| (s.identifier.as_str(), s.items.len())).collect::<Vec<_>>());
+        eprintln!("library shelves: {:?}", lh.iter().map(|s| (s.identifier.as_str(), s.items.as_ref().map(Vec::len))).collect::<Vec<_>>());
     }
-    let any = shelves.iter().flat_map(|s| s.items.iter()).next().map(|it| ids::rating_key(&it.id));
+    let any = shelves.iter().filter_map(|s| s.items.as_ref()).flatten().next().map(|it| ids::rating_key(&it.id));
     let Some(rk) = any else { return };
     let d = c.metadata(&rk).expect("detail");
     eprintln!("detail: kind {} media {} markers {} roles {}", d.kind, d.media.len(), d.marker.len(), d.role.len());
@@ -142,7 +142,7 @@ fn live_home_detail_and_search() {
     let _ = c.extras(&d.rating_key).expect("extras");
     let q: String = d.title.chars().take(4).collect();
     let s = j.search_results(&q, 10).expect("search");
-    let hits: usize = s.groups.iter().map(|(_, rows)| rows.len()).sum::<usize>() + s.people.len();
+    let hits: usize = s.groups.iter().map(|(_, rows)| rows.len()).sum::<usize>() + s.people.as_ref().map_or(0, Vec::len);
     eprintln!("search groups {} hits {hits}", s.groups.len());
     assert!(hits > 0, "an item's own title prefix finds something");
 }

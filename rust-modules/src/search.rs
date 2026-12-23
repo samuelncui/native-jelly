@@ -450,6 +450,8 @@ const NSRC: usize = crate::catalog::MAX_SERVERS;
 struct Mail {
     gen: u32,
     what: Option<Projection>,
+    /// `what` lacks the people, whose own request failed.
+    partial: bool,
 }
 
 /// One source's results, keyed by [`KINDS`] index. The worker builds this, so no wire DTO ever
@@ -487,8 +489,20 @@ enum Status {
     /// answered — possibly with nothing, which is an ANSWER. A source in this state is not asked
     /// again for this generation, which is why it can never regress to [`Status::Failed`].
     Answered,
+    /// answered without the people: what came is shown, and the source is asked again once
+    /// [`Source::retry_cd`] has counted down
+    Partial,
     /// the attempt failed; [`Source::retry_cd`] is counting down to the next one
     Failed,
+}
+
+impl Source {
+    /// Does this source have a say about the query? "No titles, and the people did not load" is none:
+    /// it is no ground for "No results".
+    fn answered(&self) -> bool {
+        self.status == Status::Answered
+            || self.status == Status::Partial && self.items.iter().any(|shelf| !shelf.is_empty())
+    }
 }
 
 /// One source's contribution to the merge, plus what its last attempt did. **Main thread only, in
@@ -500,7 +514,7 @@ struct Source {
     /// that is off must not hold our own library's results off for two seconds a go.
     retry_cd: u32,
     /// The last successful answer for the CURRENT generation. Meaningful only while `status` is
-    /// [`Status::Answered`], which is what [`merge`] filters on.
+    /// [`Status::Answered`] or [`Status::Partial`], which is what [`merge`] filters on.
     items: Projection,
 }
 
@@ -825,9 +839,9 @@ fn set_watched_local(state: &mut SearchState, sid: ServerId, rk: &str, on: bool)
 /// newer result the pump has not consumed yet. Named (not inlined in the worker closure) because
 /// the guard is the one piece of this machinery a test cannot reach through `set_query` —
 /// reaching it needs two overlapping real fetches.
-fn land(adapter: &SearchAdapter, i: usize, gen: u32, what: Option<Projection>) {
+fn land(adapter: &SearchAdapter, i: usize, gen: u32, what: Option<Projection>, partial: bool) {
     let fresh = what.is_some();
-    adapter.fetch[i].post(Mail { gen, what }, |old| match old {
+    adapter.fetch[i].post(Mail { gen, what, partial }, |old| match old {
         // A newer generation always wins — the monotone rule this mailbox exists for.
         m if m.gen != gen => m.gen < gen,
         // …but at the SAME generation an ANSWER beats a failure. The in-flight claim bounds spawns
@@ -991,7 +1005,13 @@ fn pump_with_optional_directory(
         });
         if let Some(m) = taken {
             if m.gen == state.gen {
+                let answered = m.what.is_some();
                 record(state, i, m.what);
+                if answered && m.partial {
+                    let source = &mut state.src[i];
+                    source.status = Status::Partial;
+                    source.retry_cd = RETRY_FRAMES;
+                }
                 landed = true;
             }
             // else superseded: this is news about a query that is no longer on screen. The FAILURE
@@ -1045,6 +1065,8 @@ fn record(state: &mut SearchState, i: usize, what: Option<Projection>) {
                 "search: q[{qlen}ch] sid={i} late failure ignored — already answered"
             ));
         }
+        // Asked again for the people, and nothing came at all: what came before stands.
+        None if state.src[i].status == Status::Partial => state.src[i].retry_cd = RETRY_FRAMES,
         None => {
             let s = &mut state.src[i];
             s.status = Status::Failed;
@@ -1117,7 +1139,7 @@ fn merge_refs(sources: &[&Source], favs: &[(ServerId, i64, bool)]) -> Vec<Shelf>
         // one that failed has nothing to say at all
         let live: Vec<&Vec<Item>> = sources
             .iter()
-            .filter(|s| s.status == Status::Answered)
+            .filter(|s| s.answered())
             .map(|s| &s.items[k])
             .collect();
         let deepest = live.iter().map(|v| v.len()).max().unwrap_or(0);
@@ -1187,7 +1209,7 @@ fn state_from_refs(sources: &[&Source], asking: bool) -> State {
     if !asking {
         return State::Idle;
     }
-    let is_answered = |s: &Source| s.status == Status::Answered;
+    let is_answered = Source::answered;
     if sources.iter().any(|s| s.status == Status::Pending) {
         // something is still out: only an answer with CONTENT is worth showing ahead of it
         let has_items = sources
@@ -1244,13 +1266,15 @@ fn maybe_spawn(state: &mut SearchState, adapter: &Arc<SearchAdapter>, i: usize) 
             // section's rows still come back), so it could not scope this even if we wanted it to.
             let client = crate::catalog::client_for(sid)?;
             if let Some(j) = client.jf() {
-                return Some(project_jf(&j.search_results(&q, LIMIT)?, sid, &favs));
+                let found = j.search_results(&q, LIMIT)?;
+                return Some((project_jf(&found, sid, &favs), found.people.is_none()));
             }
             let mc = client.search(&q, LIMIT, 0)?;
-            Some(project(&mc, sid, &favs))
+            Some((project(&mc, sid, &favs), false))
         })
         .unwrap_or(None);
-        land(&worker_adapter, i, gen, what);
+        let (what, partial) = what.unzip();
+        land(&worker_adapter, i, gen, what, partial.unwrap_or(false));
     });
     if !spawned {
         // nothing will ever fill the mailbox, and the claim is cleared only by a take — release it
@@ -1346,7 +1370,7 @@ fn project_jf(found: &crate::jf::JfSearch, sid: ServerId, favs: &[(ServerId, i64
         }
     }
     if let Some(k) = KINDS.iter().position(|x| *x == Kind::Person) {
-        for p in &found.people {
+        for p in found.people.iter().flatten() {
             let id = crate::jf::ids::intern(&p.id);
             out[k].push(Item::Tag(TagHit {
                 sid,
@@ -1502,7 +1526,7 @@ pub(crate) fn rebuild_for_test(state: &mut SearchState) {
 pub(crate) fn land_for_test(adapter: &SearchAdapter, i: usize, gen: u32, item: Item) {
     let mut projection: Projection = [const { Vec::new() }; NKIND];
     projection[0].push(item);
-    land(adapter, i, gen, Some(projection));
+    land(adapter, i, gen, Some(projection), false);
 }
 
 // ---------------------------------------------------------------------------------------

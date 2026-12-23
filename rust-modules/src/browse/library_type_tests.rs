@@ -19,7 +19,7 @@ mod tests {
     }
 
     /// Entering a library asks nothing about letters; one press is one count, under the listing's
-    /// own filters; a newer query or a failure leaves the grid where it is.
+    /// own filters; a newer query, or a count that keeps failing, leaves the grid where it is.
     #[test]
     #[cfg(feature = "devtriggers")]
     fn a_letter_is_counted_only_when_pressed_and_under_the_listings_filters() {
@@ -36,7 +36,7 @@ mod tests {
         let settle = |state: &mut BrowseState| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             // Not `pump_needs_work`: the seeded sources keep asking for their discovery.
-            while state.states[0].total < 0 || state.jump_to_ask().is_some()
+            while state.states[0].total < 0 || state.jump_waiting().is_some()
                 || adapter.fetching.load(Ordering::SeqCst) || adapter.jump_fetching.load(Ordering::SeqCst)
                 || adapter.jump_result.lock().unwrap().is_some() {
                 let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate());
@@ -72,11 +72,11 @@ mod tests {
         settle(&mut state);
         assert_eq!(state.listing_snapshot().view().jump(), None);
 
-        // A failed count is not asked again.
+        // A failed count is asked again a little later, and a server that keeps failing is let go.
         press(&mut state, 'Q');
         settle(&mut state);
         assert_eq!(state.listing_snapshot().view().jump(), None);
-        assert_eq!(counts().iter().filter(|p| p.contains("NameLessThan=q")).count(), 1);
+        assert_eq!(counts().iter().filter(|p| p.contains("NameLessThan=q")).count(), usize::from(JUMP_TRIES));
     }
 
     #[test]

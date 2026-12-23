@@ -248,7 +248,7 @@ mod tests {
             key: String::new(),
             section: 0,
             library: String::new(),
-            items: vec![channel, film],
+            items: Some(vec![channel, film]),
         };
         let built = super::super::project_jf(&[shelf], &[], ServerId::from_raw(2));
         let titles: Vec<&str> = built.shelves[0].items.iter().map(|m| m.title.as_str()).collect();

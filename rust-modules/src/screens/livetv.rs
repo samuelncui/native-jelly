@@ -680,7 +680,10 @@ impl LiveTvScreen {
         self.receipt = None;
         self.answered = self.now;
         match result {
-            Ok(guide) => {
+            Ok(mut guide) => {
+                if guide.schedule_missing {
+                    guide.keep_schedule(self.lineup.iter().map(|row| &row.channel), self.read_unix_s);
+                }
                 self.failed = false;
                 self.landed = Some(self.now);
                 self.read_unix_s = guide.read_unix_s;

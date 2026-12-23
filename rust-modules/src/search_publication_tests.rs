@@ -148,3 +148,29 @@ fn a_late_failure_cannot_unsay_an_answer_this_source_already_gave() {
     );
     crate::catalog::reset_servers_for_test();
 }
+
+/// The people are a request of their own. When it fails the titles are shown at once, the source is
+/// asked again. Without titles either there is nothing to show, which is a failure and not "No results".
+#[test]
+fn an_answer_without_the_people_is_shown_and_asked_again() {
+    let _g = fresh();
+    let mut owner = Owner::default();
+    register(&mut owner, 1);
+    owner.set_query("wallace");
+    let gen = owner.state.gen;
+    let mut deliver = |what: Option<Vec<Item>>, partial: bool| {
+        super::land(&owner.adapter, 0, gen, what.map(|items| answered(0, items).items), partial);
+        hold_off(&mut owner);
+        owner.pump(0.0);
+        let shown = owner.state.shelves().iter().map(|s| titles(s).join(",")).collect::<Vec<_>>();
+        (owner.state.state(), owner.state.src[0].status, shown)
+    };
+    let film = || vec![media("A Close Shave")];
+    let shown = vec!["A Close Shave".to_string()];
+    assert_eq!(deliver(Some(Vec::new()), true), (State::Failed, Status::Partial, Vec::new()));
+    assert_eq!(deliver(Some(film()), true), (State::Ready, Status::Partial, shown.clone()));
+    assert_eq!(deliver(None, false), (State::Ready, Status::Partial, shown.clone()), "what came before stands");
+    assert_eq!(deliver(Some(film()), false), (State::Ready, Status::Answered, shown));
+    assert_eq!(owner.state.src[0].retry_cd, RETRY_FRAMES - 1, "only the sentinel ticked: nothing is owed any more");
+    crate::catalog::reset_servers_for_test();
+}
