@@ -377,8 +377,8 @@ ifeq ($(CAPLINTS),1)
 RUST_CAPLINTS = --cap-lints=warn
 endif
 # The release build compiles each crate as one unit: the default 16 repeat generic code across units
-# and ship a larger binary. It costs compile time (no unit can be built in parallel), so development
-# builds keep the default.
+# and ship a larger binary. It costs compile time (a crate is no longer compiled in parallel), so
+# development builds keep the default.
 RUST_CODEGEN = $(if $(RELEASE),-C codegen-units=1)
 RUST_ENV = RUSTFLAGS="-C target-cpu=cortex-a9 -C target-feature=-neon -C force-frame-pointers=yes $(RUST_CODEGEN) $(RUST_DEBUGINFO) $(RUST_CAPLINTS) $(RUST_REMAP)"
 # -Iinclude keeps the TV's SDL2/GLES2 headers (its SDL is a 2.0.4 fork) ahead of
