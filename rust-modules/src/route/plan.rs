@@ -1296,7 +1296,9 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         let failure = if part.is_empty() { Some(ForcedFailure::NoOriginal) }
             else if !streamable { Some(ForcedFailure::Container) }
             else if !video_dp { Some(ForcedFailure::Video) }
-            else if audio_sel.is_none() && (!tracks.is_empty() || !audio_direct_plays_with(caps, env.direct_play_mode, acodec, false, 0)) {
+            // With tracks listed, the pick is the answer (a chosen one that fails is not replaced).
+            else if audio_sel.is_none() && !(tracks.is_empty() && audio_allows_direct_play(tracks, acodec,
+                |codec, dts_hd, channels| audio_direct_plays_with(caps, env.direct_play_mode, codec, dts_hd, channels))) {
                 Some(ForcedFailure::Audio)
             } else { None };
         if let Some(failure) = failure {
@@ -1644,6 +1646,19 @@ pub(super) fn pick_dp_audio_pref(
 /// an attempt in flight (which reads its own snapshot).
 pub(super) fn audio_direct_plays(mode: DirectPlayMode, codec: &str, dts_hd: bool, channels: i64) -> bool {
     audio_direct_plays_with(&crate::catalog::capabilities::start_caps(), mode, codec, dts_hd, channels)
+}
+
+/// The audio condition of a direct play: a track of the item passes `passes`, and an item without
+/// an audio track has no audio that could fail it. With no track listed, `default_acodec` (the
+/// item's own codec, "" when it names none) stands for one.
+pub(super) fn audio_allows_direct_play(
+    tracks: &[crate::metadata::Stream], default_acodec: &str, passes: impl Fn(&str, bool, i64) -> bool,
+) -> bool {
+    if tracks.is_empty() {
+        default_acodec.is_empty() || passes(default_acodec, false, 0)
+    } else {
+        tracks.iter().any(|t| passes(&t.codec, t.is_dts_hd(), t.channels))
+    }
 }
 
 /// [`audio_direct_plays`] over an explicit capability snapshot. Auto and Forced both go through
@@ -2012,7 +2027,7 @@ pub(super) fn video_direct_plays(
 
 /// The detail page's "how this plays" answer, BEFORE anything is played — the same FOUR gates
 /// `build_stream` will apply (codec+resolution via [`video_direct_plays`], container via
-/// [`part_is_streamable`], one direct-playable audio track, and the user's quality ceiling via
+/// [`part_is_streamable`], audio via [`audio_allows_direct_play`], and the user's quality ceiling via
 /// [`quality_policy`] — applied last and able only to downgrade), asked of the loaded `Detail`.
 /// The ceiling is the one a reader debugging "why does this ordinary h264/AC-3 MKV say Converts"
 /// will not think of, which is why it is named in the list rather than left to the code.
@@ -2055,9 +2070,7 @@ pub(crate) fn playback_preview_of(
         return None; // nothing playable loaded (a show still resolving its episode)
     }
     let video = video_direct_plays(vcodec, width, height, dv, &crate::catalog::capabilities::start_caps());
-    let audio = audio_streams
-        .iter()
-        .any(|a| crate::catalog::is_dp_audio_track(&a.codec, a.is_dts_hd(), a.channels));
+    let audio = audio_allows_direct_play(audio_streams, "", crate::catalog::is_dp_audio_track);
     // Mirrors `build_stream`'s own ladder: the video gate decides whether an ENCODER runs at all,
     // and only once it has passed do the container and the audio decide between pulling the file
     // ourselves and asking the server to repackage it.

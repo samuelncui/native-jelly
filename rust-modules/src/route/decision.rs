@@ -6483,7 +6483,8 @@ fn playback_preview_with_capability(
     if mode == DirectPlayMode::Forced {
         return (!part.is_empty() && part_is_streamable(part)
             && video_feed_supported(vcodec, presentation, &crate::catalog::capabilities::start_caps())
-            && audio.iter().any(|a| audio_direct_plays(mode, &a.codec, a.is_dts_hd(), a.channels)))
+            && audio_allows_direct_play(audio, &d.acodec,
+                |codec, dts_hd, channels| audio_direct_plays(mode, codec, dts_hd, channels)))
             .then_some(Preview::DirectPlay);
     }
     let p = playback_preview_of(
