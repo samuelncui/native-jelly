@@ -96,13 +96,16 @@ Built by `device_profile(&Capabilities, &ProfileAsk)`:
   (`h264`, `hevc` where measured); audio = pipeline codecs the device table lists (`aac`, `ac3`,
   `eac3`, `dts` where present), then `devcaps::CONVERTED_AUDIO_CODECS` (TrueHD, FLAC, PCM and the
   rest, converted to AC-3 on the television by `ff_audio_convert.rs`) when this attempt's converter
-  loaded, each bounded at 8 channels by a CodecProfile, in both the Auto and the Forced ask. The
-  `TranscodingProfiles` list them too, so a conversion may copy such a track and the television
-  converts it.
+  loaded, each bounded at 8 channels by a CodecProfile, in both the Auto and the Forced ask. Of
+  these, the `TranscodingProfiles` list TrueHD and FLAC, so a conversion may copy such a track and
+  the television converts it.
 * `TranscodingProfiles`: progressive `mkv` over `http`, `Context: Streaming`, video target
-  `h264,hevc` (or `h264`), audio target every codec the television plays under the current
-  settings, E-AC-3, AC-3 and AAC first (`Capabilities::conversion_audio_codecs`, the same list for
-  progressive and HLS). The server encodes to the head of each list after moving to the end what
+  `h264,hevc` (or `h264`), audio target the E-AC-3, AC-3, AAC, DTS, TrueHD and FLAC the
+  television plays under the current settings, the first three leading
+  (`Capabilities::conversion_audio_codecs`, the same list for progressive and HLS). The list is
+  short because the server copies it into the stream's `audioCodec` query, which takes at most 40
+  characters (`docs/jf-api/jellyfin-openapi-12.0.json`); the server re-encodes any other track.
+  The server encodes to the head of each list after moving to the end what
   it will not pick (`EncodingHelper.Shift{Video,Audio}CodecsIfNeeded`). For video, that is HEVC unless its
   administrator allowed HEVC encoding, which a client cannot read. H.264 is never moved, so it
   leads, as in the web client, and HEVC stays listed so an HEVC source can still be copied. For

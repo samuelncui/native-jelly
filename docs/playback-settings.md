@@ -95,9 +95,9 @@ own audio pipeline; *liblxa*, LG's Dolby Digital Plus pass-through; *System*, th
   the DTS row there only they are taken. A row set to a route this TV lacks counts as the server's,
   as playback follows it. Should the server still send such a
   track, the demuxer refuses it before any audio is fed (`ff::demux`'s `audio_to_server`), so the server
-  converts it. A conversion's audio list (`Capabilities::conversion_audio_codecs`) is what the TV
-  plays under these rows, E-AC-3, AC-3 and AAC first (the table's `transcode_rank`); a row on the
-  server takes its codec off it, so the server never copies such a track through. What the server
+  converts it. A conversion's audio list (`Capabilities::conversion_audio_codecs`) holds only what
+  the TV plays under these rows ([jellyfin-playback.md](jellyfin-playback.md) names its codecs); a
+  row on the server takes its codec off it, so the server never copies such a track through. What the server
   then copies or encodes is read from the stream that arrives, and the Load is declared from it. The server's answers are recorded in
   [jellyfin-audio-profile-probes-2026-12-16.md](measurements/jellyfin-audio-profile-probes-2026-12-16.md).
 

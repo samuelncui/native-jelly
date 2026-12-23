@@ -68,10 +68,10 @@ fn forced_mode_feeds_exactly_what_the_load_does_not_refuse() {
 }
 
 /// **One capability source for what a conversion may send** (`Capabilities::conversion_audio_codecs`):
-/// the progressive and the HLS `TranscodingProfiles` name the same list, which is exactly the set of
-/// codecs this television plays under the attempt's caps (`audio_codecs`), E-AC-3, AC-3 and AAC
-/// first in that order; every codec listed has a Load declaration; and a row Settings → Audio output
-/// sends to the server (#86) takes its codec off the list.
+/// the progressive and the HLS `TranscodingProfiles` name the same list, which is the E-AC-3, AC-3,
+/// AAC, DTS, TrueHD and FLAC this television plays under the attempt's caps (`audio_codecs`), the
+/// first three leading in that order; every codec listed has a Load declaration; and a row
+/// Settings → Audio output sends to the server (#86) takes its codec off the list.
 #[test]
 fn both_conversion_profiles_list_what_the_tv_plays_eac3_ac3_aac_first() {
     use nj_platform::devcaps::{AudioRoute, AudioRow, Caps};
@@ -106,10 +106,11 @@ fn both_conversion_profiles_list_what_the_tv_plays_eac3_ac3_aac_first() {
         let mut sorted = listed.clone();
         sorted.sort_unstable();
         let mut playable = caps.audio_codecs();
+        playable.retain(|c| ["eac3", "ac3", "aac", "dts", "truehd", "flac"].contains(c));
         sorted.dedup();
         assert_eq!(sorted.len(), listed.len(), "{name}: {listed:?} names a codec twice");
         playable.sort_unstable();
-        assert_eq!(sorted, playable, "{name}: the list is not what the television plays");
+        assert_eq!(sorted, playable, "{name}: the list is not what the television plays of these");
         let lead: Vec<&str> = ["eac3", "ac3", "aac"].into_iter().filter(|c| listed.contains(c)).collect();
         assert_eq!(&listed[..lead.len()], lead.as_slice(), "{name}: E-AC-3, AC-3 and AAC lead");
         for codec in &listed {

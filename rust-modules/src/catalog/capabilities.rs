@@ -250,15 +250,18 @@ impl<'a> Capabilities<'a> {
         codecs
     }
 
-    /// The audio a conversion may send, for both `TranscodingProfiles` (progressive and HLS): every
-    /// codec this television plays under the current settings — [`Self::audio_codecs`], whose
-    /// attempt caps already leave out what Settings → Audio output sends to the server — in the
-    /// format table's `transcode_rank` (E-AC-3, AC-3, AAC), the rest in the capability table's
-    /// order. The DeviceProfile states what the client can play; what the server then copies or
-    /// encodes is its own choice, and the Load is declared from the stream that arrives
-    /// (`player::load_facts`).
+    /// The audio a conversion may send, for both `TranscodingProfiles` (progressive and HLS): of
+    /// what this television plays under the current settings ([`Self::audio_codecs`], whose
+    /// attempt caps already leave out what Settings → Audio output sends to the server), the codecs
+    /// with a `transcode_rank` in the format table (E-AC-3, AC-3, AAC), then DTS, TrueHD and FLAC.
+    /// The list is short on purpose: the server copies it into the stream's `audioCodec` query,
+    /// which takes 40 characters at most (`docs/jf-api/jellyfin-openapi-12.0.json`,
+    /// `^[a-zA-Z0-9\-\._,|]{0,40}$`). The DeviceProfile states what the client can play; what the
+    /// server then copies or encodes is its own choice, and the Load is declared from the stream
+    /// that arrives (`player::load_facts`).
     pub(crate) fn conversion_audio_codecs(&self) -> Vec<&'a str> {
         let mut codecs = self.audio_codecs();
+        codecs.retain(|c| devcaps::transcode_rank(c).is_some() || matches!(*c, "dts" | "truehd" | "flac"));
         // Stable: a codec with no rank keeps its place in the capability table's order.
         codecs.sort_by_key(|c| devcaps::transcode_rank(c).map_or((1, 0), |rank| (0, rank)));
         codecs
