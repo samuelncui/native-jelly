@@ -773,6 +773,109 @@ fn production_client_coordinator_and_helper_backend_reconcile_committed_lost_rep
     assert_eq!(backend.rpc.puts, 2);
 }
 
+/// What the television's Keymanager does. The service is documented from webOS TV 24 on; older sets
+/// have none, and the store must keep working on both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Keymanager { Working, Missing, CannotReadBack }
+
+/// [`Db8`] beside a Keymanager. A key's ciphertext is a constant; its plaintext is what decrypting
+/// with that key hands back.
+struct Db8WithKeymanager {
+    db: Db8,
+    keymanager: Keymanager,
+    plaintext: std::collections::HashMap<String, Value>,
+    active_key: String,
+    decrypt: bool,
+}
+impl nj_platform::storage::keymanager::Rpc for Db8WithKeymanager {
+    fn call(&mut self, uri: &str, payload: &Value) -> Result<Value, ErrorCode> {
+        if !uri.contains("keymanager3") { return self.db.call(uri, payload); }
+        if self.keymanager == Keymanager::Missing { return Err(ErrorCode::Unavailable); }
+        if uri.ends_with("/begin") {
+            self.active_key = payload["name"].as_str().unwrap().to_owned();
+            self.decrypt = payload["params"]["purpose"][0] == "decrypt";
+            if self.decrypt && self.keymanager == Keymanager::CannotReadBack { return Err(ErrorCode::Unavailable); }
+            return Ok(serde_json::json!({"returnValue":true,"handle":"123","iv":"aXY="}));
+        }
+        if uri.ends_with("/finish") {
+            if self.decrypt {
+                return Ok(serde_json::json!({"returnValue":true,"output":self.plaintext[&self.active_key]}));
+            }
+            self.plaintext.insert(self.active_key.clone(), payload["data"].clone());
+            return Ok(serde_json::json!({"returnValue":true,"output":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="}));
+        }
+        Ok(serde_json::json!({"returnValue":true}))
+    }
+}
+
+/// **After "Delete all local data" the next start mints a new install id, and the store must take
+/// it.** Without one no server is registered and Home never loads. That write carries the routine
+/// authority, which on webOS 5 and later demands Keymanager and stages in two phases; a cleared
+/// record refuses the staging, and a set without the service refuses the write itself.
+#[test]
+fn a_new_install_id_is_kept_after_a_clear_on_every_firmware() {
+    let mut refused = Vec::new();
+    for (major, keymanager) in [(4, Keymanager::Missing), (5, Keymanager::Missing), (11, Keymanager::Working),
+        (11, Keymanager::CannotReadBack)] {
+        let mut backend = nj_platform::storage::backend::Backend::new(
+            Db8WithKeymanager { db: Db8::default(), keymanager, plaintext: Default::default(),
+                active_key: String::new(), decrypt: false },
+            state::Flavor::Stable, "com.sostk.nativejelly.storage".into());
+        let mut transport = |request: Request| Ok(backend.dispatch(request));
+        assert!(matches!(
+            persistence::commit_session_with(&fixture(), false, SaveAuthority::FreshReauthentication, major, &mut transport),
+            persistence::CanonicalCommit::Durable { .. }), "setup: the sign-in on webOS {major}, {keymanager:?}");
+        assert!(matches!(persistence::commit_clear_with(&mut transport),
+            persistence::CanonicalCommit::Durable { .. }), "setup: the clear on webOS {major}, {keymanager:?}");
+
+        let next = Session { client_id: "minted-at-start".into(), ..Session::default() };
+        let commit = persistence::commit_session_with(&next, false, SaveAuthority::Routine, major, &mut transport);
+        let kept = matches!(persistence::load_helper_with(&mut transport),
+            CanonicalRead::Opened { session, .. } if session.client_id == next.client_id);
+        if !kept {
+            refused.push(format!("webOS {major}, {keymanager:?}: {commit:?}"));
+            continue;
+        }
+        let client::Load::Present(stored) = client::load_with(&mut transport).unwrap() else { panic!("helper snapshot") };
+        assert_eq!(stored.state.status, state::Status::Active);
+        assert_eq!(stored.state.auth_envelope.unwrap().contains("keymanager3-aes256-gcm-v1"),
+            keymanager == Keymanager::Working, "sealed exactly where the television can: webOS {major}, {keymanager:?}");
+    }
+    assert!(refused.is_empty(), "the new install id was not kept: {refused:#?}");
+}
+
+/// The first write after a clear decides its protection from the record it has read. A sign-in that
+/// lands between that read and the write is newer, and the write must fail rather than replace it.
+#[test]
+fn a_sign_in_that_lands_before_the_first_write_after_a_clear_is_not_replaced() {
+    let mut backend = nj_platform::storage::backend::Backend::new(
+        Db8WithKeymanager { db: Db8::default(), keymanager: Keymanager::Working, plaintext: Default::default(),
+            active_key: String::new(), decrypt: false },
+        state::Flavor::Stable, "com.sostk.nativejelly.storage".into());
+    let signed_in = fixture();
+    let fresh = |backend: &mut nj_platform::storage::backend::Backend<Db8WithKeymanager>| {
+        let mut transport = |request: Request| Ok(backend.dispatch(request));
+        assert!(matches!(
+            persistence::commit_session_with(&signed_in, false, SaveAuthority::FreshReauthentication, 11, &mut transport),
+            persistence::CanonicalCommit::Durable { .. }));
+    };
+    fresh(&mut backend);
+    assert!(matches!(persistence::commit_clear_with(&mut |request: Request| Ok(backend.dispatch(request))),
+        persistence::CanonicalCommit::Durable { .. }));
+
+    let next = Session { client_id: "minted-at-start".into(), ..Session::default() };
+    let mut landed = false;
+    let commit = persistence::commit_session_with(&next, false, SaveAuthority::Routine, 11, &mut |request: Request| {
+        if matches!(&request, Request::Commit { .. }) && !std::mem::replace(&mut landed, true) { fresh(&mut backend); }
+        Ok(backend.dispatch(request))
+    });
+    assert!(landed && !matches!(commit, persistence::CanonicalCommit::Durable { .. }), "{commit:?}");
+    let CanonicalRead::Opened { session, .. } =
+        persistence::load_helper_with(&mut |request: Request| Ok(backend.dispatch(request))) else { panic!("the sign-in") };
+    assert_eq!(session.account_token, signed_in.account_token);
+    assert_eq!(session.client_id, signed_in.client_id);
+}
+
 /// The DB8 half of the PR #265 review: ClearTenure (sign-out) retains the install-wide language
 /// and a Cleared read reports it; the delete-all reset removes exactly that key, through the
 /// production coordinator and the real helper backend, without reviving any credential.

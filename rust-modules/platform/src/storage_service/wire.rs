@@ -38,7 +38,7 @@ pub enum Expectation {
 #[serde(rename_all = "snake_case")]
 pub enum ProtectionRequest {
     KeymanagerRequired,
-    /// Availability policy for complete fresh login/import payloads only.
+    /// Availability policy: complete fresh login/import payloads, and the first write after a clear.
     KeymanagerWithAclFallback,
     Db8AclOnlyExplicit,
 }

@@ -437,7 +437,8 @@ fn protection_for_auth_write(
         ProtectionRequest::Db8AclOnlyExplicit
     } else {
         // A routine refresh/new non-authenticated write on newer firmware fails closed. Only a
-        // fresh login or an explicit legacy import may trade encryption for login durability.
+        // fresh login, an explicit legacy import or the first write after a clear may trade
+        // encryption for durability.
         ProtectionRequest::KeymanagerRequired
     }
 }
@@ -491,7 +492,14 @@ pub(crate) fn commit_session_with(
     } else {
         String::new()
     };
-    let may_fallback = migration || authority == super::SaveAuthority::FreshReauthentication;
+    // A cleared record takes a write under the rule of a fresh sign-in, whatever its authority.
+    // `KeymanagerRequired` protects an old sign-in: it stages the new one beside it, which a cleared
+    // record refuses, and it fails on a television without Keymanager. Here there is no old sign-in,
+    // and what is written is the install id the next start mints; the sign-in itself follows under
+    // this same rule.
+    let cleared = matches!(&loaded, HelperLoad::Present(snapshot)
+        if snapshot.state.status == state::Status::Cleared);
+    let may_fallback = migration || cleared || authority == super::SaveAuthority::FreshReauthentication;
     let mutation = match &loaded {
         HelperLoad::Missing if migration => WireMutation::AdvanceMigration {
             migration: MigrationMutation::SessionComplete {
