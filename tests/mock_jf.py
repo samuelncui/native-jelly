@@ -14,12 +14,16 @@ The seeded files are not playable. `--media DIR` adds two verification items bac
 film per file, with any `.ass`, `.ssa`, `.srt` or `.vtt` beside it as a sidecar. Their streams are
 read with ffprobe at startup and their bytes are served with ranges; each prints its `rk=`. Both
 imply `--seed 1` unless one is given.
+
+`tools/screenshots.py` serves the demo library of `tests/demo_library/` instead (`CatalogLibrary`).
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
+import os
 import pathlib
 import random
 import re
@@ -144,12 +148,12 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path.rstrip("/") or "/"
         if path == "/System/Info/Public":
             return self._send(200, json_bytes({
-                "Id": SERVER_ID, "ServerName": "s00000001", "Version": "10.11.0",
+                "Id": SERVER_ID, "ServerName": getattr(self.server, "friendly_name", "s00000001"), "Version": "10.11.0",
                 "ProductName": "Jellyfin Server", "StartupWizardCompleted": True,
             }))
         if path == "/Users/Me":
             return self._send(200, json_bytes({
-                "Id": USER_ID, "Name": "suser0001", "ServerId": SERVER_ID,
+                "Id": USER_ID, "Name": getattr(self.server, "user_name", "suser0001"), "ServerId": SERVER_ID,
                 "Configuration": CONFIG,
             }))
         if path == "/Localization/Cultures":
@@ -613,6 +617,9 @@ class SeededLibrary:
             raise ValueError("sortby")
         return sorted(rows, key=lambda r: [values[f](r) for f in fields], reverse=descending)
 
+    def newest(self, rows: list) -> list:
+        return rows[::-1]  # the seeded keys rise with the date added
+
     def resume(self, q: dict) -> list:
         rows = [r for r in self.of("Movie", "Episode", "Video")
                 if r["UserData"]["PlaybackPositionTicks"] > 0
@@ -652,7 +659,7 @@ class SeededLibrary:
             rows = [r for r in self.of("Movie", "Series", "Video") if self.within(r, q.get("parentid", ""))]
             if CONFIG.get("HidePlayedInLatest"):
                 rows = [r for r in rows if not self.user_data(r)["Played"]]
-            return [self.dto(r, fields) for r in rows[::-1][:int(q.get("limit", 20))]]
+            return [self.dto(r, fields) for r in self.newest(rows)[:int(q.get("limit", 20))]]
         if path in ("/Items/Filters", "/Items/Filters2"):
             rows = self.items_query({**q, "recursive": "true"})
             genres = [g for g in self.genres if any(g["Name"] in r.get("Genres", []) for r in rows)]
@@ -761,6 +768,275 @@ class SeededLibrary:
             row["UserData"].update(PlaybackPositionTicks=position, LastPlayedDate=self.now())
 
 
+# ---------------------------------------------------------------- the demo library ----
+# The documentation screenshots' library (tools/screenshots.py), built from
+# tests/demo_library/catalog.json and the files tools/demo_library.py derives from its assets.
+# Keys are fixed by catalog order: movies 101.., shows 201.., a season `show*10+n`, an episode
+# `season*1000+n`, a collection 50001.., so a scene can name an item by key.
+
+# Collections with names of three lengths, listed with the catalog's own but holding few films.
+NAME_FITTING_COLLECTIONS = (
+    ("Shorts", 0),
+    ("Blender Studio Anniversary Collection", 1),
+    ("The Complete Blender Foundation Open Movie Projects Archive Collection", 2),
+)
+PERSON_KEYS, GENRE_KEYS, COLLECTION_KEYS = 300_000, 400_000, 50_000
+BLURHASH_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~"
+
+
+def demo_cache_dir() -> pathlib.Path:
+    env = os.environ.get("NJ_DEMO_CACHE")
+    return pathlib.Path(env) if env else pathlib.Path.home() / ".cache" / "nativejelly-demo"
+
+
+def blurhash(rgb: bytes, width: int, height: int, across: int = 4, down: int = 3) -> str:
+    """The BlurHash of packed RGB24 pixels, which is what a Jellyfin server sends for an image."""
+    def base83(value: int, digits: int) -> str:
+        return "".join(BLURHASH_DIGITS[value // 83 ** (digits - 1 - i) % 83] for i in range(digits))
+
+    def linear(byte: int) -> float:
+        v = byte / 255
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+    def srgb(v: float) -> int:
+        v = min(max(v, 0.0), 1.0)
+        return int((v * 12.92 if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055) * 255 + 0.5)
+
+    pixels = [[linear(c) for c in rgb[i:i + 3]] for i in range(0, width * height * 3, 3)]
+    factors = []
+    for j in range(down):
+        for i in range(across):
+            sums = [0.0, 0.0, 0.0]
+            for n, pixel in enumerate(pixels):
+                basis = math.cos(math.pi * i * (n % width) / width) * math.cos(math.pi * j * (n // width) / height)
+                sums = [s + basis * c for s, c in zip(sums, pixel)]
+            scale = (1 if i == j == 0 else 2) / (width * height)
+            factors.append([s * scale for s in sums])
+    dc, ac = factors[0], factors[1:]
+    quantised = max(0, min(82, int(max((abs(c) for f in ac for c in f), default=0) * 166 - 0.5)))
+    peak = (quantised + 1) / 166
+
+    def part(c: float) -> int:
+        return max(0, min(18, int(math.copysign(abs(c / peak) ** 0.5, c) * 9 + 9.5)))
+
+    out = base83(across - 1 + (down - 1) * 9, 1) + base83(quantised, 1)
+    out += base83((srgb(dc[0]) << 16) + (srgb(dc[1]) << 8) + srgb(dc[2]), 4)
+    return out + "".join(base83(part(r) * 361 + part(g) * 19 + part(b), 2) for r, g, b in ac)
+
+
+class CatalogLibrary(SeededLibrary):
+    def __init__(self, catalog_path, cache=None, hero=None):
+        catalog_path = pathlib.Path(catalog_path)
+        catalog = json.loads(catalog_path.read_text())
+        assets = json.loads((catalog_path.parent / "assets.json").read_text())["assets"]
+        self.cache = pathlib.Path(cache) if cache else demo_cache_dir()
+        self.derived = self.cache / "derived"
+        if not self.derived.is_dir():
+            raise ValueError(f"no derived demo artwork in {self.derived}: "
+                             "run `python3 tools/demo_library.py derive` first")
+        self.seed, self.rng = 0, random.Random(0)
+        self.catalog, self.now_s = catalog, int(catalog["now"])
+        self.clock = self.now_s
+        self.items, self.pictures, self.tags, self._scaled = {}, {}, [], {}
+        self._lock = threading.Lock()
+        self.by_slug: dict[str, dict] = {}  # "slug" / "slug/season/episode" -> row
+        self.people, self.genres, named = [], [], {}
+        movies, shows = self.views = [
+            self._named(int(s["key"]), "CollectionFolder", None, s["title"],
+                        CollectionType={"movie": "movies", "show": "tvshows"}[s["type"]])
+            for s in catalog["sections"]]
+
+        def entry(pool: list, base: int, kind: str, name: str) -> dict:
+            if (kind, name) not in named:
+                named[kind, name] = self._named(base + len(pool) + 1, kind, None, name)
+                pool.append(named[kind, name])
+            return named[kind, name]
+
+        def described(row: dict, rec: dict) -> None:
+            credits = [("Actor", c["name"], c["role"]) for c in rec.get("cast", [])]
+            credits += [(kind, name, None) for kind, field in (("Director", "directors"), ("Writer", "writers"))
+                        for name in rec.get(field, [])]
+            row.update(Overview=rec.get("summary", ""),
+                       Genres=[entry(self.genres, GENRE_KEYS, "Genre", g)["Name"] for g in rec.get("genres", [])],
+                       Studios=[{"Name": rec["studio"]}] if rec.get("studio") else [],
+                       People=[{"Name": name, "Id": entry(self.people, PERSON_KEYS, "Person", name)["Id"],
+                                "Type": kind, **({"Role": role} if role else {})}
+                               for kind, name, role in credits])
+            if "year" in rec:
+                row["ProductionYear"] = rec["year"]
+
+        for n, rec in enumerate(catalog["movies"]):
+            row = self._named(101 + n, "Movie", movies, rec["title"])
+            described(row, rec)
+            row["PremiereDate"] = rec["originallyAvailableAt"] + "T00:00:00.0000000Z"
+            self._art(row, rec, rec["id"])
+            if "media" in rec:
+                ext = assets[rec["media"]]["url"].rsplit(".", 1)[-1].lower()
+                self._back(row, self.cache / "src" / f"{rec['media']}.{ext}", [])
+            else:
+                self._demo_media(row, rec["minutes"])
+            row["Chapters"] = self._chapters(rec.get("chapters", []), row["RunTimeTicks"], rec["id"])
+            self.by_slug[rec["id"]] = row
+        for n, rec in enumerate(catalog["shows"]):
+            key = 201 + n
+            show = self._named(key, "Series", shows, rec["title"])
+            described(show, rec)
+            show.update(PremiereDate=f"{rec['year']}-01-01T00:00:00.0000000Z", ChildCount=len(rec["seasons"]),
+                        RecursiveItemCount=sum(len(s["episodes"]) for s in rec["seasons"]))
+            self._art(show, rec, rec["id"])
+            self.by_slug[rec["id"]] = show
+            inherited = {"SeriesId": show["Id"], "SeriesName": show["Name"]}
+            if "Primary" in show["ImageTags"]:
+                inherited["SeriesPrimaryImageTag"] = show["ImageTags"]["Primary"]
+            if show.get("BackdropImageTags"):
+                inherited.update(ParentBackdropItemId=show["Id"], ParentBackdropImageTags=show["BackdropImageTags"])
+            if "Logo" in show["ImageTags"]:
+                inherited.update(ParentLogoItemId=show["Id"], ParentLogoImageTag=show["ImageTags"]["Logo"])
+            for season in rec["seasons"]:
+                index = season["index"]
+                folder = self._named(key * 10 + index, "Season", show, f"Season {index}", IndexNumber=index,
+                                     ChildCount=len(season["episodes"]),
+                                     RecursiveItemCount=len(season["episodes"]), **inherited)
+                self._borrow(folder, show)
+                for episode in season["episodes"]:
+                    slug = f"{rec['id']}/{index}/{episode['index']}"
+                    row = self._named(folder["_key"] * 1000 + episode["index"], "Episode", folder,
+                                      episode["title"], IndexNumber=episode["index"], ParentIndexNumber=index,
+                                      SeasonId=folder["Id"], SeasonName=folder["Name"], **inherited)
+                    described(row, episode)
+                    row.update(ProductionYear=int(episode["date"][:4]),
+                               PremiereDate=episode["date"] + "T00:00:00.0000000Z")
+                    self._art(row, episode, slug)
+                    if episode.get("stand_in"):
+                        self._back(row, self.derived / slug.replace("/", "_") / "stand-in.mp4", [])
+                    else:
+                        self._demo_media(row, episode["minutes"])
+                    self.by_slug[slug] = row
+        self._collect(catalog)
+        self._pin_watch_state(hero or catalog["hero"])
+
+    def _named(self, key: int, kind: str, parent: dict | None, name: str, **extra) -> dict:
+        row = self._add(key, kind, parent, **extra)
+        row.update(Name=name, SortName=name, ImageTags={})
+        return row
+
+    def _art(self, row: dict, rec: dict, slug: str) -> None:
+        """The item's derived images, each with its tag, and the BlurHash of the still ones."""
+        folder = self.derived / slug.replace("/", "_")
+        files = {kind: folder / name for field, kind, name in
+                 (("poster", "Primary", "poster.jpg"), ("thumb", "Primary", "thumb.jpg"),
+                  ("art", "Backdrop", "art.jpg"), ("logo", "Logo", "logo.png")) if field in rec}
+        for kind, path in files.items():
+            if not path.is_file():
+                raise ValueError(f"{slug}: derived {path.name} is missing ({path}); rerun "
+                                 "`python3 tools/demo_library.py derive`")
+            tag = hashlib.sha256(f"{slug}:{path.name}".encode()).hexdigest()[:8]
+            if kind == "Backdrop":
+                row["BackdropImageTags"] = [tag]
+            else:
+                row["ImageTags"][kind] = tag
+            if kind != "Logo":
+                row.setdefault("ImageBlurHashes", {})[kind] = {tag: self._blur_of(path)}
+        self.pictures[row["Id"]] = files
+
+    def _borrow(self, row: dict, owner: dict) -> None:
+        """`row` shows `owner`'s artwork."""
+        for member in ("ImageTags", "BackdropImageTags", "ImageBlurHashes"):
+            if member in owner:
+                row[member] = owner[member]
+        self.pictures[row["Id"]] = self.pictures.get(owner["Id"], {})
+
+    @staticmethod
+    def _blur_of(path: pathlib.Path) -> str:
+        raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-vf", "scale=32:18:flags=area",
+                                       "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        return blurhash(raw, 32, 18)
+
+    def _demo_media(self, row: dict, minutes: int) -> None:
+        """A media source that describes a film without being one: nothing plays it."""
+        self._playable(row, minutes)
+        row["MediaSources"][0]["MediaStreams"].append(
+            {"Type": "Subtitle", "Index": 2, "Codec": "subrip", "Language": "eng", "IsTextSubtitleStream": True,
+             "DisplayTitle": "English (SRT)"})
+
+    @staticmethod
+    def _chapters(marks: list, ticks: int, slug: str) -> list:
+        """`[{"start": "m:ss", "title": …}]` as `Chapters`: from 0:00, rising, inside the film."""
+        starts = [(int(m) * 60 + int(s)) * TICKS_PER_SECOND
+                  for m, s in (c["start"].split(":") for c in marks)]
+        if marks and (starts[0] != 0 or starts != sorted(set(starts)) or starts[-1] >= ticks):
+            raise ValueError(f"{slug}: chapter starts must begin at 0:00, rise, and end inside the film")
+        return [{"StartPositionTicks": start, "Name": c["title"]} for start, c in zip(starts, marks)]
+
+    def _collect(self, catalog: dict) -> None:
+        """The catalog's collections, in their custom order where it pins one, an empty one, and
+        the name-fitting ones."""
+        order = catalog.get("collection_order", {})
+        films = [(rec, self.by_slug[rec["id"]]) for rec in catalog["movies"]]
+        added = {slug: n for n, slug in enumerate(catalog["added_order"])}
+        groups = []
+        for name in catalog["collections"]:
+            members = sorted((r["id"] for r, _ in films if name in r.get("collections", [])), key=added.get)
+            if name in order:
+                members.sort(key=order[name].index)
+            groups.append((name, [self.by_slug[slug] for slug in members]))
+        groups.append(("Empty Collection", []))
+        groups += [(name, [row for _, row in films[at * 3:at * 3 + 3]]) for name, at in NAME_FITTING_COLLECTIONS]
+        for n, (name, members) in enumerate(groups, start=1):
+            box = self._named(COLLECTION_KEYS + n, "BoxSet", None, name, ChildCount=len(members),
+                              _members=[m["Id"] for m in members])
+            if members:
+                self._borrow(box, members[0])
+
+    def _pin_watch_state(self, hero: str) -> None:
+        """Dates added, resume points and watched marks from the catalog and its pinned `now`, never
+        from the wall clock. `hero` heads Continue Watching, so Home's hero opens on it."""
+        catalog = self.catalog
+        if hero not in self.by_slug:
+            raise ValueError(f"--hero {hero!r} is not in the catalog")
+        for i, slug in enumerate(catalog["added_order"]):
+            row = self.by_slug[slug]
+            added = self.now_s - 86_400 * (2 + 3 * i)
+            row["DateCreated"] = iso(added)
+            for child in self.items.values():
+                if child.get("SeriesId") == row["Id"]:
+                    child["DateCreated"] = iso(added + child.get("IndexNumber", 0) * 60)
+        deck = [dict(c) for c in catalog["continue_watching"]]
+        if all(c["item"] != hero for c in deck):
+            deck.insert(0, {"item": hero, "progress": 0.42})
+        deck.sort(key=lambda c: c["item"] != hero)  # stable: the hero first, the rest in order
+        for i, c in enumerate(deck):
+            row = self.by_slug[c["item"]]
+            row["UserData"].update(PlaybackPositionTicks=int(row["RunTimeTicks"] * c["progress"]),
+                                   LastPlayedDate=iso(self.now_s - 600 - 3_600 * i))
+        for i, slug in enumerate(catalog["watched"]):
+            self.by_slug[slug]["UserData"].update(Played=True, PlayCount=1,
+                                                  LastPlayedDate=iso(self.now_s - 86_400 * (10 + i)))
+
+    def newest(self, rows: list) -> list:
+        return sorted(rows, key=lambda r: r["DateCreated"], reverse=True)
+
+    def segments(self, row: dict) -> dict:
+        return {"Items": [], "TotalRecordCount": 0}  # the catalog marks no intro or credits
+
+    def image(self, row: dict, kind: str, q: dict) -> bytes | None:
+        """The derived picture, fitted inside the asked box as Jellyfin fits it, never enlarged."""
+        path = self.pictures.get(row["Id"], {}).get(kind)
+        if path is None:
+            return None
+        width = max(1, min(int(q.get("maxwidth", 3840)), 3840))
+        height = max(1, min(int(q.get("maxheight", 2160)), 2160))
+        codec = (["-pix_fmt", "rgba", "-vcodec", "png"] if path.suffix == ".png" else
+                 ["-q:v", "3", "-vcodec", "mjpeg"])
+        with self._lock:
+            if (path, width, height) not in self._scaled:
+                self._scaled[path, width, height] = subprocess.check_output([
+                    "ffmpeg", "-v", "error", "-threads", "1", "-i", str(path), "-vf",
+                    f"scale='min({width},iw)':'min({height},ih)':force_original_aspect_ratio=decrease:flags=lanczos",
+                    "-bitexact", "-f", "image2pipe", *codec, "-"])
+            return self._scaled[path, width, height]
+
+
 class SeededHandler(Handler):
     """`Handler`'s server-level answers, with every catalog request answered from the library."""
 
@@ -794,7 +1070,9 @@ class SeededHandler(Handler):
             except ValueError:
                 return self._unknown()
             # An item without that artwork is a real 404, not a gap in the mock.
-            return self._send(200, picture, "image/png") if picture else self._send(404, b"{}")
+            if not picture:
+                return self._send(404, b"{}")
+            return self._send(200, picture, "image/jpeg" if picture[:2] == b"\xff\xd8" else "image/png")
         if row and len(parts) == 3 and parts[0] == "Videos" and parts[2].startswith("stream."):
             if "_file" in row:
                 return self._send_file(row["_file"])
@@ -903,13 +1181,17 @@ class SeededHandler(Handler):
 
 
 def make_server(host: str, port: int, seed: int | None = None, media=None,
-                extra_media=()) -> ThreadingHTTPServer:
+                extra_media=(), catalog=None, hero=None) -> ThreadingHTTPServer:
     if seed is None and (media is not None or extra_media):
         seed = 1
-    if seed is None:
+    if seed is None and catalog is None:
         return ThreadingHTTPServer((host, port), Handler)
     httpd = ThreadingHTTPServer((host, port), SeededHandler)
-    httpd.library = SeededLibrary(seed, media, extra_media)
+    if catalog is None:
+        httpd.library = SeededLibrary(seed, media, extra_media)
+    else:
+        httpd.library = CatalogLibrary(catalog, hero=hero)
+        httpd.friendly_name, httpd.user_name = httpd.library.catalog["server"]["friendlyName"], "demo"
     httpd.lock, httpd.unknown = threading.Lock(), []
     return httpd
 

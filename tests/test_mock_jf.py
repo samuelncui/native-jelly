@@ -10,7 +10,8 @@ import urllib.request
 import zlib
 from urllib.parse import quote
 
-from mock_jf import EXTRA_MEDIA_KEY, REFUSED_KEY, V1_KEY, V2_KEY, SeededLibrary as Library, make_server
+from mock_jf import (EXTRA_MEDIA_KEY, REFUSED_KEY, V1_KEY, V2_KEY, CatalogLibrary, SeededLibrary as Library,
+                     blurhash, make_server)
 
 # The server is on loopback; a proxy from the environment must not be asked for it.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -182,6 +183,9 @@ class SeededLibrary(unittest.TestCase):
 
     def test_it_names_itself_a_jellyfin_server(self):
         self.assertEqual(self.get("/System/Info/Public")["ProductName"], "Jellyfin Server")
+        # never the machine's own name: tools/mock-guest.py knows the mock by this one, and a
+        # recording taken against it keeps it
+        self.assertEqual(self.get("/System/Info/Public")["ServerName"], "s00000001")
 
     def test_values_it_cannot_answer_are_recorded(self):
         show = self.library(1, "Series")[0]["Id"]
@@ -303,6 +307,69 @@ class PlayableFiles(unittest.TestCase):
         self.addCleanup(plain.close)
         mine = self.server.httpd.library.items
         self.assertTrue(all(mine[iid] == row for iid, row in plain.httpd.library.items.items()))
+
+
+CATALOG = pathlib.Path(__file__).resolve().parent / "demo_library" / "catalog.json"
+
+
+class DemoLibrary(unittest.TestCase):
+    """The screenshot library over empty stand-ins for the derived files: no artwork is needed."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cache = pathlib.Path(folder.name)
+        catalog = json.loads(CATALOG.read_text())
+        assets = json.loads((CATALOG.parent / "assets.json").read_text())["assets"]
+        records = [(m["id"], m) for m in catalog["movies"]] + [(s["id"], s) for s in catalog["shows"]]
+        records += [(f"{s['id']}_{season['index']}_{e['index']}", e) for s in catalog["shows"]
+                    for season in s["seasons"] for e in season["episodes"]]
+        for slug, rec in records:
+            files = [name for field, name in (("poster", "poster.jpg"), ("thumb", "thumb.jpg"), ("art", "art.jpg"),
+                                              ("logo", "logo.png")) if field in rec]
+            files += ["stand-in.mp4"] if rec.get("stand_in") else []
+            (cache / "derived" / slug).mkdir(parents=True, exist_ok=True)
+            for name in files:
+                (cache / "derived" / slug / name).write_bytes(b"")
+        (cache / "src").mkdir()
+        for m in catalog["movies"]:
+            if "media" in m:
+                extension = assets[m["media"]]["url"].rsplit(".", 1)[-1].lower()
+                (cache / "src" / f"{m['media']}.{extension}").write_bytes(b"film")
+        probed = {**PROBED, "format": {"duration": "888.064"}}  # long enough for Sintel's chapters
+        for owner, name, stub in ((Library, "_probe", lambda _, path: probed),
+                                  (CatalogLibrary, "_blur_of", staticmethod(lambda path: "000000"))):
+            cls.addClassCleanup(setattr, owner, name, owner.__dict__[name])
+            setattr(owner, name, stub)
+        cls.lib = CatalogLibrary(CATALOG, cache)
+        cls.rows = {row["_key"]: row for row in cls.lib.items.values()}
+
+    def names(self, answer):
+        return [row["Name"] for row in answer["Items"]] if isinstance(answer, dict) else [r["Name"] for r in answer]
+
+    def test_the_keys_the_scenes_name(self):
+        self.assertEqual([self.rows[k]["Name"] for k in (102, 105, 2011002, 2011003)],
+                         ["Sintel", "Tears of Steel", "Gran Dillama", "Llamigos"])
+        self.assertEqual(self.rows[102]["_file"].name, "sintel-film.mp4")
+
+    def test_continue_watching_opens_on_the_hero_and_newest_is_by_date_added(self):
+        movies = self.lib.views[0]["Id"]
+        self.assertEqual(self.names(self.lib.get("/UserItems/Resume", {"parentid": movies}))[:2], ["Sintel", "Spring"])
+        self.assertEqual(self.names(self.lib.get("/Items/Latest", {"parentid": movies, "limit": "3"})),
+                         ["Singularity", "Charge", "Sprite Fright"])
+
+    def test_a_collection_keeps_its_custom_order(self):
+        box = next(r for r in self.lib.of("BoxSet") if r["Name"] == "Blender Open Movies")
+        self.assertEqual(self.names(self.lib.get("/Items", {"parentid": box["Id"]}))[:3],
+                         ["Singularity", "Charge", "Wing It!"])
+
+
+class BlurHash(unittest.TestCase):
+    def test_a_flat_picture_is_its_own_average_and_nothing_else(self):
+        # the size flag (4x3), then past the peak digit the average colour in four
+        hashed = blurhash(bytes([255, 0, 0]) * 64, 8, 8)
+        self.assertEqual((hashed[0], hashed[2:6], len(hashed)), ("L", "TI:j", 28))
 
 
 class FixedAnswers(unittest.TestCase):
