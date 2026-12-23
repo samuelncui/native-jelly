@@ -332,7 +332,7 @@ fn push_sid(s: &mut String, sid: crate::catalog::ServerId) {
 
 /// Append a rating key, keeping ASCII alphanumerics and dropping everything else.
 ///
-/// The filter is the redaction rule made structural rather than assumed. `pms::parse_item` fills
+/// The filter is the redaction rule made structural rather than assumed. `jf_row::row` fills
 /// `rk` from the wire's `ratingKey`, which PMS sends as a bare number — but this line goes to a log
 /// that gets pasted into public issues, and a field that simply trusted the server's string would
 /// be one upstream change away from carrying a path or a title into it. Bounded too, for the same

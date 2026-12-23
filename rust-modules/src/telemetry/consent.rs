@@ -91,7 +91,7 @@ pub(crate) struct Consent {
     /// The ANALYTICS id: 16 random bytes as lowercase hex, minted when usage analytics is enabled
     /// and dropped when usage analytics is withdrawn. PostHog's `distinct_id`, and nothing else's.
     /// **Never derived from anything**: not the serial, not the MAC, not LG's `LGUDID`,
-    /// not the Plex account id, not `X-Plex-Client-Identifier`, not the server's
+    /// not an account id, not the client identifier, not the server's
     /// `machineIdentifier`. A derived identifier would survive this file being deleted, which is
     /// the property that makes it an identifier rather than a preference.
     ///

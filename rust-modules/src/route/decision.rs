@@ -2153,7 +2153,7 @@ pub(super) static ENCODER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::
 /// One exact PMS transcode cleanup observation in flight. `stop_needed` is true only until one
 /// stop request was accepted; after that, completed HLS segments drive exact state checks. PMS
 /// 1.43.4 owns two independently-lived objects: `session=` names the physical encoder, while
-/// `X-Plex-Session-Identifier` names the Streaming Resource charged against the bandwidth
+/// the session identifier names the Streaming Resource charged against the bandwidth
 /// governor. A physical ping=404 proves only the first half. Once it is absent we synchronously
 /// close (or observe 404 for) the second half before releasing this record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2897,7 +2897,7 @@ impl HlsAbrControl {
             return Err(PrimeRefusal::Session);
         };
         // PMS exposes the two session fields separately, but the overlap TV spike proved it
-        // cannot prime a replacement while it shares the old X-Plex id: the first encoder dies
+        // cannot prime a replacement while it shares the old session id: the first encoder dies
         // before the candidate produces segment zero. Couple both wire fields per encoder.
         let spec = transcode_spec(
             &self.rating_key,

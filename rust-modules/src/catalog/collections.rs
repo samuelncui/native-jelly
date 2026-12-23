@@ -27,8 +27,7 @@ impl CollectionRef {
         Self { sid, rk: rk.to_owned(), sec, tag: 0, name: name.to_owned() }
     }
 
-    /// A link that knows only the collection's tag id within a section (a member's
-    /// `collection.related` hub, a tag-shaped search hit).
+    /// A link that knows only the collection's tag id within a section.
     pub(crate) fn by_tag(sid: ServerId, sec: i64, tag: i64, name: &str) -> Self {
         Self { sid, rk: String::new(), sec, tag, name: name.to_owned() }
     }

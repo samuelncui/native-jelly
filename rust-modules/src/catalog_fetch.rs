@@ -1793,7 +1793,7 @@ fn step_landings_with_scope(state: &mut PmsState, adapter: &PmsAdapter, dt: Opti
 }
 
 /// A source that has answered with `n` placeholder rows in one shelf (test fixture). Only the SHAPE
-/// is real — `project` would have dropped these rows for having no title/poster; what the tests
+/// is real — `project_jf` would have dropped these rows for having no title/poster; what the tests
 /// using it assert is the landing/merge bookkeeping, which never looks inside a row.
 ///
 /// Two fields ARE filled, and both because the hero pool reads them: `art`, since `merge` skips a

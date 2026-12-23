@@ -3895,7 +3895,7 @@ def report_case(passed, results, elapsed, run_secs, stopped_early, settled, verb
     This was copied from `run_case` into the synthetic runner and the copy dropped the
     redaction — harmless for a tier that injects no token, but the point of having ONE printer
     is that the property cannot be lost by a copy. The evidence strings are arbitrary log lines
-    and opened URLs; `redact()` is a no-op on anything that carries no `X-Plex-Token=`.
+    and opened URLs; `redact()` is a no-op on anything that carries no credential parameter.
     """
     for label, ok, evidence in results:
         mark = "PASS" if ok else "FAIL"

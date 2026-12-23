@@ -32,8 +32,8 @@ pub(crate) const DEVICE: &str = "LG webOS TV";
 ///
 /// **A flavoured install says so.** Two builds can sit on one television now
 /// ([`nj_base::paths::app_id`]) and they hold separate session files, so each mints its own
-/// `X-Plex-Client-Identifier` and each appears as its own authorized device. Without the suffix
-/// the account grows two entries spelled identically, and revoking "the one on the TV" is a
+/// client identifier and each appears as its own device. Without the suffix
+/// the server grows two entries spelled identically, and revoking "the one on the TV" is a
 /// coin flip. The shipped app's name is unchanged, which matters because it is already in every
 /// existing user's device list — a rename there would read as a new, unknown device.
 pub(crate) fn device_name() -> &'static str {
@@ -94,8 +94,7 @@ mod tests {
     /// and a build that is NOT a release must not report the published version.
     ///
     /// A release commit leaves every tracked file at the version it just published, so every
-    /// developer build after it reported that exact number: to `X-Plex-Version` on the account's
-    /// authorized-devices list, to Sentry as `nativejelly@X.Y.Z`, and on the diagnostics panel that
+    /// developer build after it reported that exact number: to the server's device list, to Sentry as `nativejelly@X.Y.Z`, and on the diagnostics panel that
     /// is designed to be photographed into a bug report. Nothing downstream could tell the shipped
     /// binary from a working tree. So a non-release build names the version it is working TOWARDS,
     /// suffixed — `0.5.0` published, `0.6.0-dev` in the tree, the next MINOR because trunk is where

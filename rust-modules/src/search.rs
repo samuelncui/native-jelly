@@ -18,11 +18,8 @@
 //! - **Hub ORDER moves per query** — `sta` ranks people first, `star` ranks films first. So the
 //!   shelf order here is FIXED ([`KINDS`]) and ranking is honoured only *inside* a shelf.
 //!   Reordering shelves per keystroke would move the row under the user's focus while they type.
-//! - **Items arrive in two different containers** — see [`crate::catalog::Hub::directory`]. That is
-//!   why [`Item`] is an enum instead of one struct. Collections are asked for with
-//!   `includeCollections=1`, which makes them full `Metadata[]` rows ([`Item::Collection`]) rather
-//!   than tag rows; a server that ignores the flag still sends tags, which [`project`] turns into
-//!   the same [`Item::Collection`] once folded.
+//! - **A collection hit is its own [`Item`]** ([`Item::Collection`]), which is why [`Item`] is an
+//!   enum: a person is a tag row, a title a card.
 //!
 //! ## Multi-source
 //!
@@ -191,11 +188,6 @@ pub(crate) struct TagHit {
     /// store on failures), so the tile draws the skeleton face the design specifies for art the
     /// server has not given us.
     ///
-    /// The search request now asks with `includeCollections=1`, which makes the server send the
-    /// collection hub as full rows — [`Item::Collection`], with a `thumb` and a `ratingKey` — so a
-    /// tag-shaped collection hit only reaches this struct from a server that ignored the flag, and
-    /// only until [`project`] has folded it: it then becomes an [`Item::Collection`] too
-    /// ([`CollectionHit::from_tag`]), whose page resolves the tag id to a ratingKey and artwork.
     pub(crate) thumb: String,
     /// The listing this tag opens — `/library/sections/1/all?collection=6068`.
     pub(crate) key: String,
@@ -1106,10 +1098,8 @@ fn merge_refs(sources: &[&Source], favs: &[(ServerId, i64, bool)]) -> Vec<Shelf>
         for d in 0..deepest {
             for v in &live {
                 let Some(it) = v.get(d) else { continue };
-                // **The same person on two servers is one person.** `project` folds per RESPONSE,
-                // so it cannot see across sources — and this is the only place both are in hand.
-                // `same_tag`'s doc already claimed the round-robin merge brought them together;
-                // nothing here acted on it, so a shared actor drew twice with a split count.
+                // **The same person on two servers is one person**, and this is the only place both
+                // are in hand.
                 //
                 // `tagKey` is what makes it safe across machines: `same_tag` compares the local id
                 // only within one server, so two servers' id 921 stay two people.
@@ -1119,7 +1109,7 @@ fn merge_refs(sources: &[&Source], favs: &[(ServerId, i64, bool)]) -> Vec<Shelf>
                         _ => None,
                     }) {
                         prev.count += t.count;
-                        // the SECOND fold, and the bit is OR'd here exactly as in `project`
+                        // the favourite bit is OR'd, never overwritten
                         prev.fav |= t.fav;
                         if prev.thumb.is_empty() {
                             prev.thumb = t.thumb.clone();

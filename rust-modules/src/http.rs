@@ -1,5 +1,5 @@
-//! **The one door out of the control plane** — the single place that decides which transport a
-//! Plex REST request takes, and the only place that knows there is more than one.
+//! **The one door out of the control plane** — the single place that decides which transport an API
+//! request takes, and the only place that knows there is more than one.
 //!
 //! ## Why this file exists
 //!
@@ -7,38 +7,26 @@
 //!
 //! * [`nj_net::stream`] is a raw TCP socket. It resolves through `getaddrinfo` and dials either
 //!   address family, it is fast, and it speaks **cleartext only**.
-//! * [`nj_net::net`] is libcurl. It also validates certificates, and it is what plex.tv has always
-//!   been reached through.
+//! * [`nj_net::net`] is libcurl. It also validates certificates.
 //!
 //! Media makes its own scheme decision under `ff.rs`: the same `stream.rs` socket for plaintext,
 //! or [`crate::curlio`]'s interruptible libcurl-multi pull source for HTTPS. That is deliberately
 //! outside this REST request façade.
 //!
-//! **TLS is now the only thing that separates them**, which `stream.rs`'s own module doc says in
-//! those words. Until this file, the PMS control plane was hard-wired to the first of the two, and
-//! that is the whole of why a reviewer with no Plex Media Server on their LAN dead-ends: an account
-//! signed in from anywhere else reaches its servers over `https://<something>.plex.direct` — a name
-//! carrying a certificate, and cleartext to the address behind it fails validation by design
-//! (`plex::origin`).
-//!
-//! So the dispatch is on [`Origin::scheme`] and nowhere else. An [`Origin`] is parsed from a URL
-//! and never rebuilt from an address, so by the time a request reaches here the question "which
-//! transport" has exactly one answer and no call site has to know it.
+//! **TLS is the only thing that separates them.** A server on the public internet is an `https`
+//! origin whose certificate names a host (`catalog::origin`), so cleartext to the address behind it
+//! is not an option. The dispatch is on [`Origin::scheme`] and nowhere else: an [`Origin`] is
+//! parsed from a URL and never rebuilt from an address, so by the time a request reaches here
+//! "which transport" has exactly one answer and no call site has to know it.
 //!
 //! ## What it returns, and why that is the interesting half
 //!
 //! [`Reply`] carries the **status and the body**, always.
 //!
-//! `stream.rs` used to offer three one-shot wrappers — `http_get`, `http_put`, `http_post` — and
-//! each folded away half the answer: the first two returned `Option<Vec<u8>>`, collapsing every
-//! non-2xx into the same `None` a refused connection produces, and the third returned the status
-//! with the body dropped. That collapse is precisely the bug [`crate::catalog::probe::Outcome`] exists
-//! to prevent: a final `401` is a TOKEN or
-//! access-policy problem, while a refusal is a REACHABILITY problem, and reporting the first as
-//! the second sends a user to look at their friend's router. `auth::get_identity` had already had
-//! to hand-roll its own
-//! open/read/close to keep the two apart; it calls this instead now, and gets the same answer over
-//! either transport. The three wrappers had no other callers and went with the change.
+//! Folding every non-2xx into the same `None` a refused connection produces is the bug
+//! [`crate::catalog::probe::Outcome`] exists to prevent: a `401` is a TOKEN or access-policy
+//! problem while a refusal is a REACHABILITY problem, and reporting the first as the second sends a
+//! user to look at their router.
 //!
 //! Callers that genuinely want the fold still write it, with [`Reply::ok`], rather than inheriting
 //! it from a transport.
@@ -56,7 +44,7 @@
 //! arm does the same for API requests. This is a correctness rule and a credential boundary: a
 //! request carries a credential in its headers or its query string, so an automatic cross-origin
 //! follow would give libcurl permission to replay it outside the origin we selected and verified. Only two fetches may follow one — at most five hops, HTTP(S) only, and never
-//! from HTTPS down to HTTP: the public, headerless QR-image fetch, and a server's artwork fetch
+//! from HTTPS down to HTTP: the public, headerless `net::https_get_public`, and a server's artwork fetch
 //! ([`request_image`]). The artwork fetch carries its credential in the FIRST hop's query alone
 //! and sends no header of its own; libcurl
 //! follows by requesting the `Location` it was handed, so the token reaches only the origin we
@@ -73,8 +61,8 @@
 //! before its `Content-Length` (`note_short_body` — the difference between "the JSON would not
 //! parse" and "the server never answered"), and the plaintext arm below calls it; the TLS arm
 //! cannot, because libcurl owns that framing and `net.rs` sees only the assembled body. The gap is
-//! narrower than it looks: `catalog::client::get_json` logs the byte count and where the parser stopped
-//! ([`json_fault`]) whenever a 2xx will not parse, over either transport.
+//! narrower than it looks: a 2xx that will not parse is logged by its reader with where the parser
+//! stopped ([`json_fault`]), over either transport.
 use crate::catalog::{CredentialPolicy, Origin, Scheme};
 
 #[path = "http/compression.rs"]
@@ -138,9 +126,8 @@ impl Reply {
 }
 
 /// `Accept: application/json` as one header line, without the CRLF — see [`request`] for the
-/// framing rule. PMS answers **XML** for `Accept: */*` or no Accept and only JSON for an explicit
-/// `application/json`, and a request that forgets it silently parses to zero items rather than
-/// failing (`plex/CLAUDE.md`), so this constant is shared rather than spelled per call site.
+/// framing rule. A request that forgets it can be answered in another format and silently parse to
+/// zero items rather than failing, so this constant is shared rather than spelled per call site.
 pub(crate) const ACCEPT_JSON: &str = "Accept: application/json";
 
 /// Why a JSON text would not parse, for the event log: the kind of error and where it stands. Never
@@ -201,7 +188,7 @@ pub(crate) fn request_image(
 
 /// [`request_bulk`] with a request BODY — the Jellyfin control plane, whose writes
 /// (`/Users/AuthenticateByName`, `/Items/{id}/PlaybackInfo`, `/Sessions/Playing*`) take JSON
-/// bodies where PMS put everything in the query string. `headers` must name the body's
+/// bodies. `headers` must name the body's
 /// `Content-Type`; `Content-Length` is added here, once, for both transports.
 pub(crate) fn request_with_body(
     origin: &Origin,
@@ -278,16 +265,16 @@ fn exchange(
     body: &[u8],
 ) -> (RequestOutcome, compression::Cost) {
     let mut cost = compression::Cost::default();
-    // This is the single dispatch chokepoint for every PMS/plex.tv REST call, plaintext or TLS.
+    // This is the single dispatch chokepoint for every API call, plaintext or TLS.
     // A frame-thread caller landing here blocks on SO_RCVTIMEO (up to 15s) with the HUD frozen; the
     // dev threadcheck watchdog SIGABRTs after 2s instead. `assert_may_block` panics (host tests) or
     // aborts (device, `feature="threadcheck"`) if this runs while `FrameScope` says we are on the
     // frame thread and nothing has explicitly called `allow_blocking` first. A call site that trips
-    // this in `cargo test` is doing PMS I/O on the main thread and needs to move to a worker (see
+    // this in `cargo test` is doing server I/O on the main thread and needs to move to a worker (see
     // `route::decision::try_retranscode` for the pattern) or, if it is a pre-existing, not-yet-split
     // path, wrap the call with `allow_blocking` and say why.
     let guard =
-        nj_base::task::assert_may_block(const { &nj_base::task::BlockingLabel::new("PMS HTTP") });
+        nj_base::task::assert_may_block(const { &nj_base::task::BlockingLabel::new("server HTTP") });
     if !credential_transport_allowed(origin, path, headers) {
         return (RequestOutcome::Transport(None), cost);
     }
@@ -394,8 +381,7 @@ fn plaintext_credential_report(
 /// The plaintext arm: [`nj_net::stream`]'s raw socket.
 ///
 /// Open, read `hs_status`, drain, close — the composition the three deleted one-shot wrappers each
-/// did a lopped-off version of (module doc), and exactly what `auth::get_identity` used to perform
-/// by hand for this same reason. It is the shape that lets both halves of the answer out.
+/// did a lopped-off version of (module doc). It is the shape that lets both halves of the answer out.
 ///
 /// [`Origin::host`] reaches `http_open` **unbracketed**, which is what `getaddrinfo` wants: the
 /// bracketed spelling is URL serialization and resolves nothing. `stream.rs` walks the whole
@@ -413,7 +399,7 @@ fn plaintext(
 ) -> RequestOutcome {
     // The raw socket takes ONE `extra` blob, CRLF-terminated per line and CRLF-terminated at the
     // end — it is spliced straight into the request head. Control-plane is one-shot: send
-    // `Connection: close` so PMS does not wait for a second request on an fd we are about to
+    // `Connection: close` so the server does not wait for a second request on an fd we are about to
     // `http_close`. Media sequential GETs call `stream::http_open` directly and omit the header
     // so the demux socket can reuse. A caller that already named Connection keeps their spelling.
     let extra = {
@@ -547,7 +533,7 @@ fn plaintext(
 /// `plex.direct` name a certificate is issued for, bracketed if it is a v6 literal — and never a
 /// pair reassembled from an address. `net` verifies peer and host (`SSL_VERIFYPEER` +
 /// `SSL_VERIFYHOST=2`) — so a retained
-/// public or matched-LAN candidate must authenticate the name plex.tv advertised. Unmatched private-LAN connections on a share are removed earlier by
+/// candidate must authenticate the name in its origin. Unmatched private-LAN connections are removed earlier by
 /// `probe::candidates`; validation could reject a stranger there, but could not refund its 8 s
 /// sequential connect setting (subject to the synchronous-resolver caveat in the module doc).
 fn tls(
@@ -561,8 +547,8 @@ fn tls(
 ) -> RequestOutcome {
     let url = format!("{}{}", origin.base(), path);
     let owned: Vec<String> = headers.iter().map(|h| (*h).to_string()).collect();
-    // A POST carries a body even when that body is empty — the Plex control plane's POSTs put
-    // their params in the query string — while GET and the body-less PUT carry none. `net` turns
+    // A POST carries a body even when that body is empty — a POST may put its
+    // params in the query string — while GET and the body-less PUT carry none. `net` turns
     // the second shape into `CURLOPT_CUSTOMREQUEST`.
     let body: Option<&[u8]> =
         (matches!(method, Method::Post) || !request_body.is_empty()).then_some(request_body);
@@ -578,7 +564,7 @@ fn tls(
             Some(max),
         ),
     };
-    // PMS redirects are responses, never instructions: the path already carries a token. Keeping
+    // An API redirect is a response, never an instruction: the request carries a credential. Keeping
     // `FOLLOWLOCATION` off also makes the TLS arm's 3xx semantics match the plaintext arm. The one
     // exception is a server's artwork, whose redirect leads to the image's public source and
     // carries no credential (`follows_redirects`; `net` bounds it to five hops, HTTP(S) only,
@@ -669,7 +655,7 @@ mod tests {
         );
         assert!(
             !r(301).ok(),
-            "a redirect is a response, not a successful PMS operation"
+            "a redirect is a response, not a successful operation"
         );
         assert!(!r(500).ok());
     }

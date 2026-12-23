@@ -1,6 +1,6 @@
 //! Item detail data layer for the detail page: full metadata (genres, cast, crew,
-//! audio/subtitle streams), the TV season/episode hierarchy, and the related hubs (a member
-//! movie's collection hub split out into its own shelf) — fetched on demand into a single
+//! audio/subtitle streams), the TV season/episode hierarchy, the related titles and the collection
+//! a movie belongs to — fetched on demand into a single
 //! CURRENT item. Idiomatic Rust (String/Vec), like the browse catalog (pms.rs) — the fixed C
 //! buffers from the C port are gone.
 use std::os::raw::c_int;
@@ -1056,12 +1056,9 @@ impl Season {
 /// gap — while the same hold on Home, the Library grid, Search and a person's filmography opened a
 /// menu.
 ///
-/// **The data was never missing.** `/related`'s rows are the SAME wire DTO every other listing
-/// parses, carrying `viewCount`, `viewOffset`, `duration`, `type` and `Media[0].Part[0]`;
-/// `fetch_related` simply copied three fields out and dropped the rest. So the fix is not to widen
-/// this struct field by field but to stop having one: [`crate::catalog_fetch::parse_item`] is the ONE
-/// `plex::Metadata` → row mapping that the hub catalog, the Library grid and the person page
-/// already share, and it owns rules a re-derivation gets wrong. The sharpest is that a related
+/// A related row is the same row every shelf draws ([`crate::catalog_fetch::jf_row::row`]): the ONE
+/// item → row mapping the hub catalog, the Library grid and the person page share, which owns rules
+/// a re-derivation gets wrong. The sharpest is that a related
 /// **SHOW** is watched on `viewedLeafCount >= leafCount` and never on `viewCount > 0`, so a series
 /// you are three episodes into is neither watched nor unwatched — which is exactly the state whose
 /// menu must offer BOTH write verbs (`ui::widgets::row_watch_state`).
@@ -1080,12 +1077,8 @@ pub(crate) const COLLECTION_MAX: usize = RELATED_MAX;
 /// The collection the page's item belongs to. Detail draws it as its own shelf above Related,
 /// headed by a link to the collection page, so the members are never also Related tiles.
 ///
-/// A Jellyfin server names the collection by its own key ([`fetch_collection_jf`]). PMS answers a
-/// member with a `collection.related.*` hub that lists the WHOLE collection in the collection's own
-/// order, the item itself included (a live probe, `docs/pms-api.md`), and names it by its TAG id —
-/// the hub's key filters the section by `tagId` — so there the page opens with
-/// `(section, tag, title)` and the collection store resolves the rating key from the section's
-/// collection listing.
+/// The server names the collection by its own key ([`fetch_collection_jf`]). A shelf without one is
+/// opened by `(section, tag, title)`, for the collection store to resolve; no server answers so now.
 #[derive(Clone, Default)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct CollectionShelf {
@@ -2063,7 +2056,7 @@ pub(crate) fn trailer_now_playing(
 // ---- fetches (all via the typed crate::catalog client; serde DTOs, no Value scraping) ----
 //
 // Every one of them takes the `ServerId` rather than reaching for `plex::client()`: they run on the
-// detail/season workers, and the house rule is that a worker reads no statics (`pms::parse_item`
+// detail/season workers, and the house rule is that a worker reads no statics (`jf_row::row`
 // carries the same note). It is also what stamps the row — an item fetched from slot 1 must be
 // recorded as slot 1's whatever `client()` answers with by the time the fetch returns.
 fn fetch_detail(sid: crate::catalog::ServerId, rk: &str) -> Option<(Detail, String)> {
@@ -3229,7 +3222,7 @@ fn fetch_full(sid: crate::catalog::ServerId, rk: &str) -> Option<Detail> {
     // `client_for(sid)?.metadata(rk)?`, so this arm is also taken when the server id resolves to no
     // client at all and no request was ever issued. One line for both is right — the page is equally
     // empty either way — but it must not assert a round trip that may not have happened.
-    // `/related` needs only the key, so it goes beside the item; the scope joins it on every exit.
+    // The related titles need only the key, so they go beside the item; the scope joins them on every exit.
     let (d, extras_src) = std::thread::scope(|s| {
         let related = nj_base::task::beside(s, "detail-related", || fetch_related(sid, rk));
         let Some((mut d, primary_extra_key)) = fetch_detail(sid, rk) else {

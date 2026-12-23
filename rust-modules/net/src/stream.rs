@@ -174,11 +174,8 @@ impl HttpStream {
 
 /// The part of a request path that may be written to the event log: everything before the query.
 ///
-/// Paths reaching this module routinely carry the PMS token in their query string —
-/// `plex::client::with_token` is the data layer's one token choke point and appends
-/// `X-Plex-Token=…` to what it is given, and the poster store's paths arrive with one already in
-/// them (`Client::fetch_built`, where the built path *is* the LRU key, so the key and the request
-/// have to be the same bytes). The event log is this app's support channel: a user is asked to paste
+/// Paths reaching this module routinely carry a credential in their query string (`ApiKey=`, which
+/// `jf::url` appends to a URL the media pipeline is handed). The event log
 /// `/tmp/nativejelly-events.log` into a public issue thread, so a line carrying a query string is a
 /// credential leak rather than a possible one — the same rule, for the same reason, that
 /// `app::diagnostics` applies to the diagnostics panel. The endpoint on its own is what makes a line
@@ -199,7 +196,7 @@ fn log_endpoint(path: &str) -> &str {
 /// [`http_read`] reports a clean end as 0 and a recv ERROR as -1 (a mid-body `SO_RCVTIMEO` firing,
 /// a reset), and the one-shot wrappers below hand back `Some(body)` for both — deliberately, since
 /// changing that would move every caller's behaviour. What the caller sees instead is a body short
-/// by however much never arrived: for `plex::client::get_json` that is a `serde_json` parse
+/// by however much never arrived: for a JSON reader that is a `serde_json` parse
 /// failure `.ok()`-folded to `None`, which is the same value a server that never answered
 /// produces. This line is the difference between those two.
 ///
@@ -1686,7 +1683,7 @@ unsafe fn perform_http_request(
     // §5.5: field values are octets, and a recipient must not reject the message for them).
     // This used to run on `from_utf8(...).unwrap_or("")`, which meant ONE stray byte anywhere
     // in the block — a Latin-1 character in a filename echoed back in a header, a mojibake
-    // title in an `X-Plex-*` round-trip — collapsed the WHOLE header block to "", left
+    // title echoed back in a header — collapsed the WHOLE header block to "", left
     // `status` at 0, and made the `status < 200` check below close a perfectly good 200 and
     // report it as a transport failure. The bytes we actually care about are all ASCII, so
     // reading them as bytes costs nothing and cannot be poisoned from a distance.
@@ -2377,10 +2374,9 @@ pub fn http_shutdown(hs: *mut HttpStream) {
 // They were the Plex control plane's transport, and each folded away half of the answer:
 // `http_get`/`http_post` returned `Option<Vec<u8>>`, collapsing every non-2xx into the same `None`
 // a refused connection produces, and `http_put` returned the status with the body dropped. That
-// collapse is precisely what `plex::probe::Outcome` exists to prevent — a final `401` after the
-// direct/relay candidates settle is a TOKEN or access-policy problem, while a refusal is a
-// REACHABILITY one, and reporting the first as the second sends a user to their friend's router.
-// `auth::get_identity` had already had to hand-roll its own open/read/close for that reason.
+// collapse is precisely what `catalog::probe::Outcome` exists to prevent — a `401` is a TOKEN or
+// access-policy problem, while a refusal is a REACHABILITY one, and reporting the first as the
+// second sends a user to their router.
 //
 // Their replacement is `crate::http`, the one door that dispatches a control-plane request on its
 // origin's SCHEME — this module for plaintext, `net.rs`/libcurl for TLS — and returns the status

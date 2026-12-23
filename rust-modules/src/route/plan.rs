@@ -139,7 +139,7 @@ pub(super) fn next_encoder_generation() -> u64 {
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct CarriedAudio {
     /// PMS `Stream.id` — the id this track is selected/burned by (`audioStreamID`,
-    /// `PUT /library/parts`).
+    /// the server's stream index).
     pub(crate) sid: i64,
     /// The demuxer-facing ordinal (`metadata::Stream.index` order) — what `set_audio_track` feeds
     /// on a direct play. `-1` mirrors the pre-refactor "unknown" sentinel.

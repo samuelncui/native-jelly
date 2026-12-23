@@ -383,9 +383,9 @@ impl Client {
         }
     }
 
-    /// One Jellyfin request: same origin, data-io gate and credential policy as
-    /// [`Self::send`], but the credential rides the caller's `Authorization` header rather than
-    /// the query string, and a write may carry a JSON body.
+    /// One Jellyfin request. The data-io gate and the credential policy apply, the credential rides
+    /// the caller's `Authorization` header rather than the query string, and a write may carry a
+    /// JSON body.
     ///
     /// This is the Jellyfin API's one door, and so the one place that asks for a compressed
     /// answer, for reads only: an answer that cannot be decoded is asked for again

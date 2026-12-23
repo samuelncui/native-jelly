@@ -107,7 +107,7 @@ impl EncodeContract {
 /// `route::universal_base`: the CURRENT audio/subtitle selection rides every transcode of the
 /// item. `session` is the PMS playback/timeline wire id; `encoder_session` owns the physical
 /// transcoder. The mismatch probe measured the two independently, but the simultaneous-encoder
-/// TV spike proved PMS cannot prime a replacement while it shares the old X-Plex id. Production
+/// TV spike proved PMS cannot prime a replacement while it shares the old session id. Production
 /// therefore keeps them equal for each encoder; the app's stable playback generation is internal
 /// and an adaptive replacement changes both wire fields together.
 ///
@@ -200,11 +200,9 @@ impl Ceiling {
 }
 
 /// One paged section-listing query (the Library browse grid). Built per fetch by the browse
-/// store; consumed by `library.rs::section_items_query`. Filters are `(param, value)` pairs
+/// store; consumed by `jf::Jf::section_page`. Filters are `(param, value)` pairs
 /// appended verbatim (`("genre","150")`, `("unwatched","1")`, shows: `("unwatchedLeaves","1")`)
-/// — tag-id values come from `section_directory` value lists. Paging: Start AND Size are
-/// always sent together — PMS silently ignores a lone `X-Plex-Container-Size` query param
-/// (verified live on PMS 1.43.2, 2026-07-19).
+/// — tag-id values come from `section_directory` value lists. Paging takes a start and a size.
 pub struct SectionQuery<'a> {
     pub section_key: i64,
     /// `sort=key[:desc]` value, e.g. "titleSort" / "addedAt:desc"; empty = server default.

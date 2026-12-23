@@ -870,14 +870,14 @@ pub(crate) unsafe fn construct(
     }
 
     // Boot gate. Order matters:
-    //  1. /tmp/nativejelly-login forces the QR login screen (to exercise the flow on demand).
+    //  1. /tmp/nativejelly-login forces the sign-in screen (to exercise the flow on demand).
     //  2. /tmp/nativejelly-token (the harness / headless runs) beats the stored session — automation
     //     must run as the injected test identity no matter who is signed in on the TV.
     //  3. A stored session (offline-capable LAN server) → Home. A multi-user Plex Home roster
     //     still goes through the who's-watching picker first on interactive boots, unless
     //     Automatically Sign In is on and a profile is already seated (that skip is an explicit
     //     opt-in, PIN included). Automated boots and a roster of one still skip the picker.
-    //  4. Nothing → the QR sign-in flow (no credentials are compiled in — like a real client).
+    //  4. Nothing → the sign-in screen (no credentials are compiled in — like a real client).
     // The destination itself is [`BootTo`], at module scope with the rest of the vocabulary.
     let mut session = match &initial {
         Some(initial) => initial.session.persisted.clone(),

@@ -62,8 +62,8 @@ pub(crate) struct Collection {
     pub(crate) total: usize,
     pub(crate) status: CollectionStatus,
     pub(crate) more: bool,
-    /// Server rows consumed so far — the next page's `X-Plex-Container-Start`. NOT
-    /// `items.len()`: `run_job` drops rows that are not `pms::listable` (a clip, an artist), so
+    /// Server rows consumed so far — the next page's start. NOT
+    /// `items.len()`: `run_job` drops rows that are not `jf_row::listable` (a clip, an artist), so
     /// the grid can hold fewer members than the server has handed over, and paging from
     /// `items.len()` would re-request rows already seen and append them twice.
     offset: usize,

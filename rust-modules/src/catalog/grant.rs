@@ -175,8 +175,8 @@ fn granted(machine_id: Option<&str>, origin: &Origin) -> bool {
 /// Pure: does any grant in `grants` admit `origin` at `now` — for `machine_id` when one is named?
 /// Only a grant minted under the current generations counts, and only for its exact origin —
 /// scheme, host and port.
-/// A Plex grant admits only its own server, and an empty `machine_id` names no server; a Jellyfin
-/// grant admits its verified origin for whichever slot holds it.
+/// A grant that is not by origin admits only its own server, and an empty `machine_id` names no
+/// server; a Jellyfin grant admits its verified origin for whichever slot holds it.
 fn admits(grants: &[PlaintextGrant], now: GrantScope, machine_id: Option<&str>, origin: &Origin) -> bool {
     grants.iter().any(|g| {
         g.scope == now
@@ -196,8 +196,7 @@ pub(crate) enum MintRefusal {
     NotConsented,
 }
 
-/// The grant table's name for a Jellyfin server: its own id, normalized, in a namespace no Plex
-/// `machineIdentifier` can collide with.
+/// The grant table's name for a Jellyfin server: its own id, normalized, in its own namespace.
 pub(crate) fn jellyfin_machine(server_id: &str) -> String {
     format!("jf:{server_id}")
 }

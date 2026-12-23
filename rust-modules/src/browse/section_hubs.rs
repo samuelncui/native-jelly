@@ -710,7 +710,7 @@ pub(super) struct HubResult {
 
 // ---- the pure half --------------------------------------------------------------------------
 
-/// [`parse_hubs`] for a Jellyfin library: its Continue Watching, Next Up and Recently Added
+/// A library's shelves: its Continue Watching, Next Up and Recently Added
 /// shelves, rows built straight from the `BaseItemDto`s under the same filter.
 pub(crate) fn parse_jf_shelves(shelves: &[crate::jf::JfShelf], sid: ServerId) -> Vec<Shelf> {
     let mut out = Vec::new();
@@ -768,12 +768,12 @@ impl std::fmt::Debug for Shelf {
 ///
 /// A TV section's `Recently Released Episodes` row is the case this exists for: every item is an
 /// episode, and an episode's `thumb` is deliberately substituted with its SHOW's poster
-/// (`pms::parse_item`, so a portrait card is not filled with a 16:9 still). Drawn as posters, four
+/// (`jf_row::row`, so a portrait card is not filled with a 16:9 still). Drawn as posters, four
 /// recent episodes of one show are four identical tiles — which answers "which show" and cannot
 /// answer "which episode" at all. Drawn as stills they are four different pictures.
 ///
 /// From the items because a hub's own `type` can be `mixed` and its identifier is not a promise
-/// about its contents — the same reason `parse_hubs` reads each item's own `type`. ALL of them must
+/// about its contents — the same reason the row builder reads each item's own type. ALL of them must
 /// be episodes: one film in the row would be letterboxed into a landscape slot, and a row that
 /// changes shape when a single item lands is worse than one that is consistently portrait.
 fn is_episode_shelf(items: &[PmsMovie]) -> bool {
@@ -1006,7 +1006,7 @@ mod tests {
     }
 
     /// A hub's own `type` can be `mixed`, so the ITEM's type is the only one worth reading — which
-    /// `pms::parse_item` already does. This pins that the mixed hub's two items survive with their
+    /// `jf_row::row` already does. This pins that the mixed hub's two items survive with their
     /// own kinds rather than being taken for the hub's.
     #[test]
     fn a_mixed_hub_keeps_each_items_own_type() {
@@ -1064,7 +1064,7 @@ mod tests {
     }
 
     /// An item with no thumb is not drawable in a shelf and is dropped, and a hub left with nothing
-    /// goes with it — the same filter `pms::project` applies to Home's rows, so one library's shelf
+    /// goes with it — the same filter Home's rows get, so one library's shelf
     /// cannot follow a different rule from the same server's Home shelf.
     #[test]
     fn an_item_with_no_artwork_is_dropped_and_can_empty_its_hub() {
@@ -1101,7 +1101,7 @@ mod tests {
     }
 
     /// **A row of episodes is a LANDSCAPE row, and it is decided from the items.** The case this
-    /// exists for is a TV section's `Recently Released Episodes`: `pms::parse_item` deliberately
+    /// exists for is a TV section's `Recently Released Episodes`: `jf_row::row` deliberately
     /// substitutes an episode's `thumb` with its SHOW's poster so portrait cards are not filled
     /// with 16:9 stills — so drawn as posters, four recent episodes of one show are four identical
     /// tiles.

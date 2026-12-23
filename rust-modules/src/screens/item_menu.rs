@@ -275,7 +275,7 @@ fn build_with(m: &PmsMovie, from_deck: bool, trailer: Option<&crate::metadata::E
     // The row set comes from the shared `widgets::row_watch_state`, over the catalog row this menu
     // captured when it was presented — so it is exact for a leaf (`viewCount`/`viewOffset` off the
     // same container the shelf was built from) AND for a container, whose three states are already
-    // on the row as the `unwatched`/`watched` PAIR (`pms::parse_item`: a show is "neither" exactly
+    // on the row as the `unwatched`/`watched` PAIR (`jf_row::row`: a show is "neither" exactly
     // while some of its leaves are viewed and some are not).
     let mut sec = state_rows(
         sec,
@@ -777,7 +777,7 @@ impl LogicalState for ItemMenuScreen {
 mod tests {
     use super::*;
 
-    /// A catalog row of `kind` in a given watch state, with the flags a real `pms::parse_item`
+    /// A catalog row of `kind` in a given watch state, with the flags a real `jf_row::row`
     /// would set — which is the part that matters here, since the menu's row set is derived from
     /// `unwatched`/`watched`/`resume_ms` together rather than from one of them.
     ///

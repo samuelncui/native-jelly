@@ -128,7 +128,7 @@ pub fn current_gen() -> u32 {
 /// of two jail profiles by install prefix, and they disagree about which directories are writable,
 /// so the one hardcoded path was correct under Developer Mode and did not exist under a Homebrew
 /// Channel install — where `save()` then dropped the error and the user re-did the QR sign-in on
-/// every boot, with a fresh `X-Plex-Client-Identifier` each time.
+/// every boot, with a fresh client identifier each time.
 ///
 /// The first entry is still deliberately OUTSIDE the app install dir: appinstalld replaces
 /// `applications/com.sostk.nativejelly/` wholesale on every ipk (re)install, which silently signed the
@@ -363,8 +363,8 @@ pub struct Session {
     /// did before localization — committed replay initials and the owner digest included.
     #[serde(default, skip_serializing_if = "nj_platform::i18n::Preference::is_system")]
     pub(crate) language: nj_platform::i18n::Preference,
-    /// Stable `X-Plex-Client-Identifier` — generated once, reused forever (plex.tv binds the pin
-    /// and the authorized-device entry to it).
+    /// Stable client identifier — generated once, reused forever (the server binds the device entry
+    /// to it).
     #[serde(default)]
     pub client_id: String,
     /// plex.tv account token (for online: re-discovery, home-users, switch). Not used for PMS.

@@ -725,12 +725,11 @@ the recipe and Splits 1 to 3:
   `cfg(test)` module's items (`net::{mint_cert, spawn_dual_protocol, spawn_observed, TestCert,
   TestCaGuard, curl_ready, ...}`, which `curlio`'s tests
   use), an associated function called through a type
-  (`ResolvePin::for_test`, from `http`'s and `curlio`'s tests), or behaviour: `request_result`
+  (from `http`'s and `curlio`'s tests), or behaviour: `request_result`
   honours `test_ca_bundle` only `cfg(test)`, which is what lets a loopback HTTPS server be
   trusted, so the bypass is `cfg(any(test, feature = "test-support"))` along with the module. The
   compiler found the first two (`cargo check --lib --tests`); only reading the code finds the
-  third. The seams that only this crate's tests use (`keypin::reset_facts_for_test`, the `*_tests`
-  modules) stay `cfg(test)`.
+  third. The seams that only this crate's tests use (the `*_tests` modules) stay `cfg(test)`.
 - **A fixture can live inside a test module.** `with_test_response` and `with_h2_reset_failure`
   were thin wrappers over functions inside `request_tests`, a `cfg(test)` module that also holds
   `#[test]`s, and `test-support` does not build tests. The two helpers moved to a module of their

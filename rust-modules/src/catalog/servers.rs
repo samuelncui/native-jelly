@@ -651,7 +651,7 @@ fn current_lifecycle_index(
 /// A no-op for an id that names no client: describing a slot nothing dials would leave a row in
 /// the Sources list that cannot be browsed.
 /// `grant` is the EVIDENCE ([`GrantEvidence`]), authoritative like the credit and for the same
-/// reason: every caller here holds a roster row plex.tv has just answered with, and the case that
+/// reason: every caller here holds a source record it has just read, and the case that
 /// matters is the one where the stored answer was wrong.
 pub fn describe(id: ServerId, name: &str, handle: &str, grant: GrantEvidence) {
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());

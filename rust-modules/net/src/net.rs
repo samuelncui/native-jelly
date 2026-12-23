@@ -2,18 +2,14 @@
 //! at runtime by the candidate list below (nothing is linked, and `stub/` — which this line named
 //! for months after it was deleted — is gone). The plain-HTTP socket in [`crate::stream`] can
 //! resolve names now, but it still cannot do TLS; this fills that gap. Every call is
-//! **blocking**, so callers must run it off the SDL main loop (the account and PMS workers).
+//! **blocking**, so callers must run it off the SDL main loop (on a worker).
 //!
-//! **It is no longer the plex.tv transport alone**, and that line stood here while it was becoming
-//! untrue. A PMS reached over the public internet is an `https://…plex.direct` origin — a NAME,
-//! because that is what the certificate is issued for — so the whole PMS control plane comes
-//! through here too whenever the origin is TLS. `crate::http` is the door that decides which of
-//! the two transports a request takes; this module is only ever the https half of it. Direct
-//! callers are `plex::account`, auth's public headerless QR-image fetch, and — since the telemetry
-//! work — [`crate::telemetry::sender`], which is the first traffic in this app's history to a host
-//! that is neither Plex nor the user's own server. It goes through [`post_ca`]: CA-verified,
-//! unpinned, bounded sink. **This list has stood here while becoming untrue before**, which is why
-//! it is worth checking rather than trusting; that is twice.
+//! A server reached over `https` has a certificate that names a host, so its whole control plane
+//! comes through here; `crate::http` is the door that decides which of the two transports a request
+//! takes, and this module is only ever the https half of it. Direct callers include the public,
+//! credential-free downloads of `player/hbr_support.rs` and [`crate::telemetry::sender`], whose host is not the user's own
+//! server: it goes through [`post_ca`], CA-verified, unpinned, bounded sink. Check this list against
+//! the callers rather than trusting it.
 //!
 //! Only the curl *easy* API is used here; [`crate::curlio`] binds the multi API separately for the
 //! media plane. This module owns their shared process init, including the mutex callbacks required
@@ -31,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// `Origin`, `Scheme`, `url_host`: the address types the transport reads, which the
-/// Plex layer re-exports (`plex::origin`). They live here so this layer names nothing above it.
+/// Plex layer re-exports (`catalog::origin`). They live here so this layer names nothing above it.
 pub mod origin;
 
 use crate::coding::ContentCoding;
@@ -351,7 +347,7 @@ pub fn threaded_tls_ready() -> bool {
 }
 
 /// The `User-Agent` every easy request sends. The transport does not know who the client is — that
-/// is the Plex layer's identity (`plex::identity::user_agent`) — so boot hands it over once, with
+/// is the Plex layer's identity (`catalog::identity::user_agent`) — so boot hands it over once, with
 /// [`set_user_agent`] before [`global_init`], instead of this layer naming the one above it. Unset
 /// (a host test that never booted) no `User-Agent` is set, which is all libcurl sends by default.
 static USER_AGENT: OnceLock<String> = OnceLock::new();
@@ -634,7 +630,7 @@ pub struct Timeouts {
 
 /// The deadlines for an **API call** — a request whose answer is small and whose caller is a user
 /// waiting behind a spinner. The values every call in this app used before they were a parameter,
-/// unchanged, so nothing about plex.tv sign-in moves.
+/// unchanged.
 pub const API: Timeouts = Timeouts {
     connect_s: 8,
     total_s: 25,
@@ -642,7 +638,7 @@ pub const API: Timeouts = Timeouts {
     low_speed_s: 0,
 };
 
-/// The deadlines for a PMS body whose size is content-dependent (library JSON, artwork, sidecar
+/// The deadlines for a server body whose size is content-dependent (library JSON, artwork, sidecar
 /// subtitles). A connect normally costs at most 8 s and fewer than one byte per second for 30 s
 /// ends a stalled transfer, but a healthy transfer has no wall-clock guillotine:
 /// `CURLOPT_TIMEOUT=0` is libcurl's documented disabled value.
@@ -777,12 +773,11 @@ pub mod test_ca_bundle {
     }
 }
 
-/// Real loopback PMS doubles for driving the discovery-probe race through the REAL curl/TLS
-/// stack (`auth::get_identity` → `http::request_probe` →
-/// `net::request_result_evidence`, unmodified) rather than a fake [`auth::ProbeDial`] closure.
-/// `test_ca_bundle` above is the other half: it is how
-/// curl is told to trust the certificate [`mint_cert`] mints here — the same PEM, so a real TLS
-/// handshake against [`spawn_dual_protocol`] genuinely verifies.
+/// Real loopback server doubles for driving a probe through the REAL curl/TLS stack
+/// (`http::request_probe` → `net::request_result_evidence`, unmodified) rather than a fake.
+/// `test_ca_bundle` above is the other half: it is how curl is told to trust the certificate
+/// [`mint_cert`] mints here — the same PEM, so a real TLS handshake against
+/// [`spawn_dual_protocol`] genuinely verifies.
 // Not `pub mod` directly: `ci/check-deps.sh`'s `threads` gate only recognises a bare
 // `#[cfg(test)]` + `mod ` pair when deciding a block is test-only and skipping the real
 // `std::thread::spawn` calls inside it (`spawn_dual_protocol`/`spawn_plain_only`, standing in for
@@ -1312,8 +1307,8 @@ fn request_tls_evidence(
                 curl_easy_setopt_ptr(easy.0, CURLOPT_HEADERDATA, sink);
                 curl_easy_setopt_ptr(easy.0, CURLOPT_HEADERFUNCTION, header_cb as *const c_void);
             }
-            // No curl call in this module may escape HTTP(S). The public QR fetch is the only one that
-            // follows redirects; it is capped, and an HTTPS start may never downgrade to plaintext.
+            // No curl call in this module may escape HTTP(S). Only the public download and artwork fetches
+            // follow redirects; they are capped, and an HTTPS start may never downgrade to plaintext.
             require_setopt!(
                 curl_easy_setopt_long(easy.0, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS),
                 "CURLOPT_PROTOCOLS"
@@ -1456,7 +1451,7 @@ fn request_tls_evidence(
             // Everything here rides the TELEVISION's curl and therefore its OpenSSL and its CA store —
             // the library webosbrew's caniuse data singles out as the one that varies most across
             // firmwares. Collapsing every failure to None made a stale CA bundle on a set nobody here
-            // owns indistinguishable from being offline: the QR sign-in simply never completes. These
+            // owns indistinguishable from being offline: a sign-in simply never completes. These
             // are the ones that mean something different from "the network is down". 60 and 51 are
             // explained by the verify result ([`tls_verify_why`]), not blamed on the CA store: a wrong
             // clock fails them too.
@@ -1681,9 +1676,9 @@ fn shipped_ca_bundle(dir: &std::path::Path) -> Option<String> {
 /// debugging a 400 and guessing at one.
 const TELEMETRY_MAX_REPLY: usize = 4096;
 
-/// Redirect-following HTTPS GET for a PUBLIC, credential-free resource. The QR image fetch is the
-/// only caller: at most five HTTP(S)-only redirects are followed, and an HTTPS request may never
-/// downgrade. Account/PMS requests keep redirects off because replayed headers/URLs carry tokens.
+/// Redirect-following HTTPS GET for a PUBLIC, credential-free resource. The downloads of
+/// `player/hbr_support.rs` are the only caller: at most five HTTP(S)-only redirects are followed, and an HTTPS request may never
+/// downgrade. API requests keep redirects off because replayed headers/URLs carry tokens.
 pub fn https_get_public(url: &str) -> Option<Resp> {
     request(url, &[], "GET", None, API, true, None)
 }
@@ -2265,8 +2260,8 @@ mod tls_mode_tests {
 mod blocking_guard_tests {
     use super::*;
 
-    /// plex.tv calls (`AccountClient`) never pass `http::request_with`, so its `assert_may_block`
-    /// cannot see them; the guard lives in the libcurl funnel instead. The address is never
+    /// Direct libcurl calls never pass `http::request_with`, so its `assert_may_block` cannot see
+    /// them; the guard lives in the libcurl funnel instead. The address is never
     /// dialled: the guard fires before the request is built.
     #[test]
     #[should_panic(expected = "main-thread block: curl request")]
