@@ -226,9 +226,10 @@ pub struct AudioFormat {
     pub row: Option<AudioRow>,
     /// Decoded by the app's converter ([`converted_audio_codecs`]) rather than taken as it is.
     pub converted: bool,
-    /// Its place at the head of a conversion's audio list (`Capabilities::conversion_audio_codecs`),
-    /// preferred first. A format with `None` is on that list only if it is DTS, TrueHD or FLAC,
-    /// which follow the ranked ones in the capability table's order. E-AC-3 leads: the client
+    /// Its place in a conversion's audio list (`Capabilities::conversion_audio_codecs`), preferred
+    /// first; a format with `None` is not on that list, which the server copies into a query of
+    /// 40 characters at most. E-AC-3, AC-3 and AAC lead, the codecs the server encodes to; DTS,
+    /// TrueHD and FLAC follow, for the server to copy. E-AC-3 leads: the client
     /// no longer predicts the arriving codec from the list's head (`lane_codec` is gone), it reads
     /// it from the stream.
     pub transcode_rank: Option<u8>,
@@ -407,6 +408,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         rfc6381: &[("dtsc", "dts"), ("dtse", "dts")],
         kind: AudioKind::Dts,
         aliases: &["dca"],
+        transcode_rank: Some(3),
         load: Some(("DTS", 4)),
         track_menu: Some("DTS"),
         badge: true,
@@ -439,6 +441,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         row: Some(AudioRow::Truehd),
         converted: true,
         atmos: Some(Atmos::Profile(30)),
+        transcode_rank: Some(4),
         rfc6381: &[("mlpa", "truehd")],
         track_menu: Some("Dolby TrueHD"),
         badge: true,
@@ -450,6 +453,7 @@ pub const AUDIO_FORMATS: [AudioFormat; 12] = [
         codecs: &["flac"],
         row: Some(AudioRow::Lpcm),
         converted: true,
+        transcode_rank: Some(5),
         rfc6381: &[("fLaC", "flac")],
         ..AudioFormat::BASE
     },
@@ -2000,15 +2004,17 @@ mod tests {
         assert_eq!(audio_format("mp3", ""), None);
     }
 
-    /// A conversion's audio list leads with E-AC-3, AC-3, AAC (`transcode_rank`), any spelling.
+    /// A conversion's audio list is E-AC-3, AC-3, AAC, then DTS, TrueHD, FLAC (`transcode_rank`), any
+    /// spelling.
     #[test]
     fn the_transcode_rank_puts_eac3_first() {
         let mut ranked: Vec<(u8, &str)> =
             AUDIO_FORMATS.iter().filter_map(|f| Some((f.transcode_rank?, f.codecs[0]))).collect();
         ranked.sort_unstable();
-        assert_eq!(ranked.iter().map(|(_, c)| *c).collect::<Vec<_>>(), ["eac3", "ac3", "aac"]);
+        assert_eq!(ranked.iter().map(|(_, c)| *c).collect::<Vec<_>>(), ["eac3", "ac3", "aac", "dts", "truehd", "flac"]);
         assert_eq!(transcode_rank("ec-3"), Some(0));
-        assert_eq!(transcode_rank("dts"), None);
+        assert_eq!(transcode_rank("dca"), Some(3));
+        assert_eq!(transcode_rank("alac"), None);
     }
 
     /// An opened stream's FFmpeg profile id finds the same format as Jellyfin's profile name: the
