@@ -807,8 +807,10 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8096)
-    p.add_argument("--seed", type=int)
-    p.add_argument("--convert-file", help="serve a converted-only movie streaming this file")
+    # The converted-only movie is one of the fixed answers; the seeded library has its own items.
+    library = p.add_mutually_exclusive_group()
+    library.add_argument("--seed", type=int)
+    library.add_argument("--convert-file", help="serve a converted-only movie streaming this file")
     args = p.parse_args()
     global CONVERT_FILE
     CONVERT_FILE = args.convert_file
