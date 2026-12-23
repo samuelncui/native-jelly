@@ -3823,7 +3823,7 @@ pub(crate) struct AltCopy {
     /// Libraries are what a person browses; the machine name (`nas-home`) belongs to the Sources
     /// list and to a failure read-out, and appears nowhere else in the product.
     pub(crate) library: String,
-    /// **The CREDIT for that server** — `plex::servers::owner_credit`'s answer, the same one the
+    /// **The CREDIT for that server** — `plex::ServerFacts::handle`, the same one the
     /// shelf headings and the Sources list draw, and NOT the raw `sourceTitle` it used to be.
     /// `Some(handle)` for a person outside this household; `None` when there is nobody to credit,
     /// which is our own server, the household's own server whichever Plex Home profile is watching,

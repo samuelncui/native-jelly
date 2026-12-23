@@ -489,21 +489,8 @@ pub struct Session {
     /// that never tuned a subtitle's timing serializes exactly as it did before the field existed.
     #[serde(default, deserialize_with = "de_soft_vec", skip_serializing_if = "Vec::is_empty")]
     pub subtitle_offsets: Vec<SubtitleOffsets>,
-    /// **Every profile this television has switched to, with the credentials that switch
-    /// resolved** — so the who's-watching picker can seat a household member with plex.tv
-    /// unreachable. Written by the profile switch on every ONLINE success (replace-by-uuid), read
-    /// by [`crate::auth`]'s offline fallback, and gone with the file on sign-out.
-    ///
-    /// It exists because the offline design's first cut let only the already-active, PIN-free
-    /// profile through without a network, and the first real outage (2026-09-06) showed what that
-    /// is worth in a house whose active profile is the PIN-protected admin: nothing. A protected
-    /// entry carries a [`PinVerifier`]; an unprotected one carries `None` and is seated on a pick.
-    ///
-    /// **Several profiles' server tokens in one file is not a new exposure.** The same file holds
-    /// `account_token`, which mints every one of them online (`/api/v2/home/users/{uuid}/switch`),
-    /// and it is 0600 or sealed by the key manager either way. What a reader of this file could
-    /// NOT do before is walk past a PIN, which is why the PIN itself is never here — see
-    /// [`PinVerifier`] for exactly what is.
+    /// **Every profile an earlier build switched to, with the credentials that switch resolved.**
+    /// Nothing writes or seats one any more; the record is kept as it was read.
     ///
     /// Soft-parsed like every list in this struct: an entry costs itself, never the credentials.
     #[serde(default, deserialize_with = "de_profile_cache")]
@@ -1683,8 +1670,8 @@ pub struct HomeUserRef {
 
 }
 
-/// One entry of [`Session::profiles`]: what a successful online switch to this profile resolved,
-/// kept so the same profile can be seated offline. `user`, `server` and `sources` are exactly
+/// One entry of [`Session::profiles`]: what a successful online switch to this profile resolved.
+/// `user`, `server` and `sources` are exactly
 /// what the switch wrote into the session when it was the active profile.
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
@@ -1695,9 +1682,8 @@ pub struct ProfileCreds {
     #[serde(deserialize_with = "de_soft_vec")]
     pub sources: Vec<SourceRef>,
     /// Present for a protected profile: the PIN plex.tv accepted at the last online switch, as a
-    /// verifier. Absent for an unprotected profile — and absent for a protected one whose last
-    /// switch predates this field, which [`Session::cached_profile`] treats as "cannot verify",
-    /// never as "no PIN".
+    /// verifier. Absent for an unprotected profile, and for a protected one whose last switch
+    /// predates this field.
     pub pin: Option<PinVerifier>,
     #[serde(flatten, default, skip_serializing_if = "OpaqueExtensions::is_empty")]
     pub(crate) extensions: OpaqueExtensions,
@@ -1705,14 +1691,7 @@ pub struct ProfileCreds {
 }
 
 /// A Plex Home PIN as something a PIN can be checked against, never the PIN: PBKDF2-HMAC-SHA-256
-/// over a random 16-byte salt ([`nj_base::sha256`]).
-///
-/// **What it does and does not protect.** A four-digit PIN has ten thousand values, so nothing
-/// stored can stop somebody who can read this file from grinding it — and that somebody already
-/// holds the account token in the same file, which switches to any profile online, so there is no
-/// new door. What the salt and the iteration count DO buy is the number itself: household PINs
-/// are reused for phones and cards, and a leaked session file must not hand one over in clear.
-/// The count is the highest a Cortex-A9 verifies in well under a second on the switch worker.
+/// over a random 16-byte salt. Written by earlier builds; only its shape is still checked.
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct PinVerifier {
@@ -1733,44 +1712,8 @@ impl PinVerifier {
             && (1..=Self::MAX_ITERS).contains(&self.iters)
     }
 
-    pub const ITERS: u32 = 20_000;
-    /// The largest count [`PinVerifier::verify`] will run. A record is this app's own writing,
-    /// so anything past a few times [`PinVerifier::ITERS`] is a hand edit or a newer build's
-    /// value, and either must fail the check rather than park the switch worker in PBKDF2 for
-    /// as long as a `u32` can count.
-    pub const MAX_ITERS: u32 = 4 * Self::ITERS;
-
-    /// A fresh verifier for `pin`, under a salt read from `/dev/urandom`.
-    pub fn new(pin: &str) -> PinVerifier {
-        Self::with_salt(pin, &random_bytes::<16>())
-    }
-
-    fn with_salt(pin: &str, salt: &[u8]) -> PinVerifier {
-        let hash = nj_base::sha256::pbkdf2_hmac_sha256(pin.as_bytes(), salt, Self::ITERS);
-        PinVerifier {
-            salt: hex(salt),
-            hash: hex(&hash),
-            iters: Self::ITERS,
-        extensions: Default::default(),
-        }
-    }
-
-    /// Does `pin` reproduce this verifier? A malformed record (no salt, an un-hex hash, a zero
-    /// count) verifies NOTHING rather than everything — the failure direction a lock must have.
-    pub fn verify(&self, pin: &str) -> bool {
-        let (Some(salt), Some(hash)) = (unhex(&self.salt), unhex(&self.hash)) else {
-            return false;
-        };
-        if salt.len() != 16 || hash.len() != 32 || self.iters == 0 || self.iters > Self::MAX_ITERS {
-            return false;
-        }
-        let got = nj_base::sha256::pbkdf2_hmac_sha256(pin.as_bytes(), &salt, self.iters);
-        nj_base::sha256::ct_eq(&got, &hash)
-    }
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    /// Earlier builds wrote 20 000; anything past a few times that is a hand edit.
+    const MAX_ITERS: u32 = 80_000;
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -1784,7 +1727,7 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
 }
 
 /// `N` bytes from `/dev/urandom`, the same source [`new_client_id`] draws from. A short read
-/// leaves zeros, which for a SALT costs uniqueness and nothing else.
+/// leaves zeros.
 fn random_bytes<const N: usize>() -> [u8; N] {
     use std::io::Read;
     let mut b = [0u8; N];
@@ -1841,8 +1784,8 @@ impl ServerRef {
     /// existed meant, and what every reader of this struct did with those two fields by hand.
     ///
     /// **TOTAL, unlike [`SourceRef::origin`].** The asymmetry is deliberate. A roster entry has
-    /// [`SourceRef::dialable`] in front of every caller, so `None` there costs one entry. This is
-    /// the PRIMARY: `app.rs`'s boot gate and `auth::cancel` read it unconditionally, gated only by
+    /// [`SourceRef::origin`]'s `Option` in front of every caller, so `None` there costs one entry. This is
+    /// the PRIMARY: `app.rs`'s boot gate reads it unconditionally, gated only by
     /// [`Session::can_go_local`], so a `None` here would be a NEW refusal on a path that has never
     /// had one — a silent sign-out at boot, which is the failure this whole field exists to avoid.
     /// The gate stays where it is, and the `port as i32` below is the same cast those readers were
@@ -1876,8 +1819,7 @@ pub struct SourceRef {
     pub machine_id: String,
     /// The machine name ("nas-home"). Settings surfaces only — a person is named by `shared_by`.
     pub name: String,
-    /// **The CREDIT** — whom to name, empty when there is nobody to name. It is
-    /// [`super::servers::owner_credit`]'s answer, decided once at ingest (`auth::credit_of`), and
+    /// **The CREDIT** — whom to name, empty when there is nobody to name;
     /// deliberately NOT the raw `sourceTitle` it used to be: plex.tv puts the Plex Home ADMIN's
     /// handle here for a managed profile's own household server, so the raw field named the person
     /// watching. Empty therefore covers three cases and the UI treats them alike — our own server,
@@ -1960,41 +1902,18 @@ impl SourceRef {
         };
         format!("{:?} {}:{} ({who})", self.name, self.address, self.port)
     }
-    /// Enough to dial: an address, a **dialable** port, and the credential that server accepts.
-    ///
-    /// The port goes through [`probe::dial_port`](super::probe::dial_port) rather than a bare
-    /// `> 0`, because this is the gate `auth::install_roster` filters on before `register(…,
-    /// s.port as i32, …)` — and the session file is not a trusted input: it is JSON on disk that a
-    /// hand edit, a truncated write or an older build can leave holding anything an `i64` can hold.
-    /// An out-of-range port wraps in that cast; here it costs the entry instead, and `de_soft_vec`
-    /// already establishes that one bad roster entry costs that entry and never the session.
-    ///
-    /// **This is a well-formedness check, not a credential-eligibility one.** A `true` answer says
-    /// only that there is an address, a dialable port and a non-empty token written down — it says
-    /// nothing about whether THIS BUILD may put that token on THIS origin's transport. Issue #95:
-    /// a stored `http://` entry is fully `dialable`. Issue #107 closed the gap that used to sit
-    /// between here and that answer — a plaintext credential over it is refused or not by the one
-    /// authority, `super::grant::credential_allowed` (the build's
-    /// [`CredentialPolicy`](super::CredentialPolicy), or a live consented grant — which a stored
-    /// entry can never supply by itself: grants are not persisted), asked again at registration
-    /// (`servers::register_origin` and its sibling entry points, before the entry can ever become
-    /// the current client) and again at the point of the actual request — never here.
-    pub fn dialable(&self) -> bool {
-        self.origin().is_some() && !self.token.is_empty()
-    }
 
     /// **Where to dial this source**, `None` when there is nothing dialable written down.
     ///
     /// [`SourceRef::origin`] when the file has one, else the legacy `http://{address}:{port}` — an
     /// entry written before the field existed, which is every entry in every session file on every
     /// television today. The port still goes through
-    /// [`probe::dial_port`](super::probe::dial_port) on that path, for the reason
-    /// [`SourceRef::dialable`] gives: this file is JSON on disk that a hand edit or an older build
-    /// can leave holding anything an `i64` can hold, and `port as i32` WRAPS.
+    /// [`probe::dial_port`](super::probe::dial_port) on that path, because this
+    /// file is JSON on disk that a hand edit or an older build can leave holding anything an `i64`
+    /// can hold, and `port as i32` WRAPS.
     ///
-    /// `Option`, unlike [`ServerRef::origin`], because every caller here is already behind
-    /// [`SourceRef::dialable`] — so `None` costs one roster entry, which is the rule `de_soft_vec`
-    /// establishes for this whole struct.
+    /// `Option`, unlike [`ServerRef::origin`]: `None` costs one roster entry, which is the rule
+    /// `de_soft_vec` establishes for this whole struct.
     pub fn origin(&self) -> Option<Origin> {
         if !self.origin_url.is_empty() {
             return Origin::parse_server(&self.origin_url);
@@ -2044,12 +1963,6 @@ pub(crate) enum PlaintextChoice {
     /// Turned off in Settings after it had been allowed. Distinct from `Declined` only so the
     /// read-out and the report can say which: both refuse the same way.
     Revoked,
-}
-
-impl PlaintextChoice {
-    pub(crate) fn allows(self) -> bool {
-        self == Self::Allowed
-    }
 }
 
 /// One server's recorded [`PlaintextChoice`].
@@ -2654,49 +2567,6 @@ where
 }
 
 impl Session {
-    /// Record (or replace) the cached credentials for one profile — the online switch's write.
-    pub fn remember_profile(&mut self, creds: ProfileCreds) {
-        if creds.uuid.is_empty() {
-            return;
-        }
-        self.profiles.retain(|p| p.uuid != creds.uuid);
-        self.profiles.push(creds);
-    }
-
-    /// Bring the ACTIVE profile's cached record up to date with the session's own user, primary
-    /// and roster — the late half of a switch (`merge_profile_roster`) and a roster refresh both
-    /// change those after the record was first written, and an offline seat from the old copy
-    /// would restore a roster missing the shares found since. The verifier is kept; nothing here
-    /// knows a PIN. No record, no write: an unprotected profile's first record comes from
-    /// `auth::remember_unprotected_active`, a protected one's from the switch that saw its PIN.
-    /// Returns whether the record CHANGED, so a writer that persists only on change (the roster
-    /// refresh) also persists a stale record's repair when the roster itself did not move.
-    pub fn refresh_profile_record(&mut self) -> bool {
-        let uuid = self.user.uuid.clone();
-        if uuid.is_empty() {
-            return false;
-        }
-        let Some(p) = self.profiles.iter_mut().find(|p| p.uuid == uuid) else {
-            return false;
-        };
-        let before = serde_json::to_string(&(&p.user, &p.server, &p.sources)).unwrap_or_default();
-        p.user = self.user.clone();
-        p.server = self.server.clone();
-        p.sources = self.sources.clone();
-        serde_json::to_string(&(&p.user, &p.server, &p.sources)).unwrap_or_default() != before
-    }
-
-    /// The cached credentials for `uuid`, if this television has switched to it online before
-    /// and the entry still names a usable primary. Nothing about a PIN is decided here — the
-    /// caller reads [`ProfileCreds::pin`] against the tile's `protected` flag.
-    pub fn cached_profile(&self, uuid: &str) -> Option<&ProfileCreds> {
-        if uuid.is_empty() {
-            return None;
-        }
-        self.profiles.iter().find(|p| {
-            p.uuid == uuid && !p.user.token.is_empty() && !p.server.origin().host().is_empty()
-        })
-    }
 
     /// The effective persisted playback quality. Absence is the literal legacy migration rule:
     /// builds that predate the field played Original, so they continue to play Original.
@@ -2738,32 +2608,6 @@ impl Session {
     pub(crate) fn with_trailer_autoplay(&self, on: bool) -> Self {
         let mut next = self.clone();
         next.trailer_autoplay = on;
-        next
-    }
-
-    /// The answer `account` (`plex::grant::account_key`) recorded for one server —
-    /// [`PlaintextChoice::Undecided`] when it was never asked (see [`Session::plaintext_consent`]).
-    pub(crate) fn plaintext_choice(&self, account: &str, machine_id: &str) -> PlaintextChoice {
-        self.plaintext_consent
-            .iter()
-            .find(|c| c.account == account && c.machine_id == machine_id)
-            .map_or(PlaintextChoice::Undecided, |c| c.choice)
-    }
-
-    /// Record one server's answer for `account`, leaving that account's other servers alone.
-    /// `Undecided` forgets it. Another account's answers are dropped on the way: they could never
-    /// be honoured again while this one answers, and the file keeps only the live account's.
-    pub(crate) fn with_plaintext_choice(&self, account: &str, machine_id: &str, choice: PlaintextChoice) -> Self {
-        let mut next = self.clone();
-        next.plaintext_consent.retain(|c| c.account == account && c.machine_id != machine_id);
-        if choice != PlaintextChoice::Undecided && !machine_id.is_empty() && !account.is_empty() {
-            next.plaintext_consent.push(PlaintextConsent {
-                machine_id: machine_id.to_owned(),
-                account: account.to_owned(),
-                choice,
-                extensions: Default::default(),
-            });
-        }
         next
     }
 
@@ -2965,7 +2809,7 @@ impl Session {
     /// True once we have a LAN server + a usable PMS token — i.e. we can run offline.
     ///
     /// The PORT is part of "we have a server", and this is the only gate in front of it: every
-    /// resume path (`app.rs`'s boot gate, `auth::cancel`) reads `server.port as i32` straight into
+    /// resume path (`app.rs`'s boot gate) reads `server.port as i32` straight into
     /// `plex::install` on the strength of this answer. A port outside `1..=65535` wraps in that
     /// cast into a plausible one, so it is refused here — the app lands on sign-in, which is the
     /// honest report for a session it cannot dial, rather than talking to a port nobody named. It
@@ -3007,34 +2851,6 @@ impl Session {
         }
     }
 
-    /// **Is the profile currently watching the one [`Session::account_token`] belongs to?**
-    ///
-    /// That token is the account OWNER's (the Plex Home admin's). It is written once, by the QR
-    /// sign-in, and a profile switch never replaces it. The switched user's plex.tv credential is
-    /// retained separately on [`UserRef::plex_tv_token`]. Anything asked of plex.tv with the
-    /// session account token is answered ABOUT THE OWNER: every `accessToken` that comes back is the owner's
-    /// per-(user, server) grant, and a restricted profile's answer would have been a shorter list.
-    /// A caller that installs those tokens while somebody else is watching has swapped identities
-    /// under them, which is why this exists as a gate rather than as a display fact.
-    ///
-    /// `true` for the owner with or without Plex Home; `false` for a managed profile — **and false
-    /// when the roster cannot say.** "We cannot prove this is the owner" and "this is the owner"
-    /// must not be one value on a question whose wrong answer is another identity's credentials:
-    /// `home_users` is empty for "never fetched" as well as for "no Plex Home"
-    /// (see [`Session::account`]), so the two are only told apart by a uuid actually being set.
-    pub fn active_profile_is_admin(&self) -> bool {
-        if self.user.uuid.is_empty() {
-            // No Plex Home selection was ever made, so there is no managed profile to be: auth's
-            // single-user path enters Home on the owner's own server token without writing one.
-            return true;
-        }
-        self.home_users
-            .iter()
-            .find(|u| u.uuid == self.user.uuid)
-            .map(|u| u.admin)
-            .unwrap_or(false)
-    }
-
     /// **Everyone in this house, as plex.tv account ids** — the input to
     /// [`super::servers::is_household`] and so to the one "Shared by …" rule: a server whose
     /// `ownerId` is in here belongs to the household and credits nobody.
@@ -3053,9 +2869,7 @@ impl Session {
     /// mattered, the ADMIN's, was one of the zeroes that got filtered. That is the exact legacy
     /// session the fallback exists for, and it was the only one it could not reach.
     ///
-    /// **An empty answer means "we cannot enumerate the house", never "the house is empty"** —
-    /// exactly the trap [`Session::active_profile_is_admin`] documents one function up, and it
-    /// falls the same way: an id we do not hold matches nothing, so the rule degrades to plex.tv's
+    /// **An empty answer means "we cannot enumerate the house", never "the house is empty"**: an id we do not hold matches nothing, so the rule degrades to plex.tv's
     /// own `owned`/`home` flags rather than to a confident wrong answer about somebody's server.
     /// `0` is filtered because it is the "no id" value on both sides of the comparison — an entry
     /// from a file written before [`HomeUserRef::id`] existed, and `Resource::ownerId` on our own
@@ -3076,57 +2890,6 @@ impl Session {
             .collect()
     }
 
-    /// **Is the profile this session would resume as behind a PIN?**
-    ///
-    /// The other flag on the same roster row as [`Session::active_profile_is_admin`], read for the
-    /// one question the boot who's-watching picker has to answer: may BACK out of it silently
-    /// reinstate what is on disk? A PIN-protected profile is one plex.tv validates a code for on
-    /// every switch (`auth::submit_pin` → `AccountClient::switch_user`), so resuming it without
-    /// one hands out precisely the session the PIN exists to gate — see [`crate::auth::cancel`].
-    ///
-    /// It answers the OPPOSITE way to `active_profile_is_admin` when the roster cannot say, and
-    /// for the same reason: on each question, "we cannot prove it" must land on the side whose
-    /// wrong answer costs nothing. There it is somebody else's credentials, so an unknown uuid is
-    /// not the owner; here it is a bypassed PIN, so an unknown uuid is treated as protected. The
-    /// cost of being wrong is one profile pick — the picker is still fully usable, and its
-    /// *Sign out* pill is reachable with the roster empty.
-    ///
-    /// **An EMPTY uuid answers TRUE**, and it is the case worth spelling out, because it reads as
-    /// the harmless one ("no profile chosen, so no PIN to be behind") and is the opposite. A
-    /// sign-in ABANDONED at the who's-watching picker persists exactly that shape: `auth`'s
-    /// `login_thread` saves the account token, the server and the roster the moment they exist —
-    /// deliberately, so that walking away does not cost the whole sign-in — and no profile has been
-    /// picked. Such a session's [`Session::pms_token`] falls back to the OWNER's server token, and
-    /// the next boot raises a picker over it (the gate needs a roster of more than one user, which
-    /// that file has). So "no profile chosen" is not "no PIN": it is *nobody has said who they
-    /// are*, and the picker is that question — which is why it belongs on the same side as an
-    /// unknown uuid rather than opposite it.
-    pub fn active_profile_is_protected(&self) -> bool {
-        if self.user.uuid.is_empty() {
-            return true; // see above — nobody has said who they are
-        }
-        self.home_users
-            .iter()
-            .find(|u| u.uuid == self.user.uuid)
-            .map(|u| u.protected)
-            .unwrap_or(true)
-    }
-
-    /// One source by `machineIdentifier` — the only key that identifies a server.
-    pub fn source(&self, machine_id: &str) -> Option<&SourceRef> {
-        if machine_id.is_empty() {
-            return None; // an unknown id must not match the entries that have none either
-        }
-        self.sources.iter().find(|s| s.machine_id == machine_id)
-    }
-    /// Our own server's entry in the roster, if discovery reached one.
-    pub fn owned_source(&self) -> Option<&SourceRef> {
-        self.sources.iter().find(|s| s.owned)
-    }
-    /// The shares — every source that is not ours, in discovery order.
-    pub fn shared_sources(&self) -> impl Iterator<Item = &SourceRef> {
-        self.sources.iter().filter(|s| !s.owned)
-    }
     /// One profile's Home selection, or `None` for a profile that has never been asked. The
     /// difference is load-bearing — see [`Session::home_pins`].
     pub fn pins_for(&self, user: &str) -> Option<&HomePins> {
@@ -3518,34 +3281,6 @@ pub(crate) fn queue_update_ticket(edit: impl FnOnce(&Session) -> Option<Session>
             edit(current)
         })
     }))
-}
-
-/// [`queue_update_ticket`] for an edit whose LANDING matters — a consent refusal
-/// (`plex::grant::record`), which must not be lost to a failed write. `settled` runs on the
-/// storage worker once the attempt is over: `true` when the file holds the edit afterwards (it
-/// already did, or the write persisted) or the edit no longer applies (a sign-out or another
-/// account replaced the one it was queued for), `false` when the store could not be read or the
-/// write failed — the caller's cue to try again.
-pub(crate) fn queue_update_settled(
-    edit: impl FnOnce(&Session) -> Option<Session> + Send + 'static,
-    settled: impl FnOnce(bool) + Send + 'static,
-) {
-    let expected = peek();
-    let tenure = REVOCATION_GENERATION.load(std::sync::atomic::Ordering::Acquire);
-    drop(nj_base::storage_worker::submit_retained(move || {
-        let (mut read, mut moot) = (false, false);
-        let write = update_with_outcome(|current| {
-            if REVOCATION_GENERATION.load(std::sync::atomic::Ordering::Acquire) != tenure
-                || (!expected.client_id.is_empty() && (current.client_id != expected.client_id
-                    || current.account_token != expected.account_token)) {
-                moot = true;
-                return None;
-            }
-            read = true;
-            edit(current)
-        });
-        settled(moot || write.map_or(read, |w| w.outcome.persisted()));
-    }));
 }
 
 /// Read the persisted session without minting or preference edits. A worker may migrate a marked
@@ -4484,24 +4219,6 @@ pub fn load() -> Session {
     load_with_id(new_client_id)
 }
 
-/// Resolve the install identifier on the persistence worker before starting a QR attempt.
-/// A revoked cache stays revoked: reading its old install id never republishes its credentials.
-/// If storage is unavailable, reuse one process-local id; persist only over Missing/Cleared.
-pub(crate) fn load_login_client_id() -> String {
-    let _io = io();
-    let read = read_live_locked();
-    if let ReadState::Ready { session, .. } = &read {
-        if !session.client_id.is_empty() { return session.client_id.clone(); }
-    }
-    static FALLBACK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let id = FALLBACK.get_or_init(new_client_id).clone();
-    if matches!(read, ReadState::Missing | ReadState::Cleared { .. }) {
-        let fresh = Session { client_id: id.clone(), ..session_from_read(&read) };
-        save_locked(&fresh);
-    }
-    id
-}
-
 /// A captured loader resource action, not serialized initialization. Dropping it has no effect.
 pub(crate) struct DeferredLoad {
     session: Session,
@@ -4687,13 +4404,6 @@ pub(crate) fn set_language(language: nj_platform::i18n::Preference) -> bool {
 pub(crate) fn update_with_outcome(
     edit: impl FnOnce(&Session) -> Option<Session>,
 ) -> Option<async_persistence::LiveWrite> {
-    update_guarded_with_outcome(edit, || true)
-}
-
-pub(crate) fn update_guarded_with_outcome(
-    edit: impl FnOnce(&Session) -> Option<Session>,
-    may_write: impl Fn() -> bool,
-) -> Option<async_persistence::LiveWrite> {
     let _io = io();
     if cache_revoked() { return None; }
     let read = std::sync::Arc::new(read_live_locked());
@@ -4706,7 +4416,7 @@ pub(crate) fn update_guarded_with_outcome(
         return None;
     }
     match edit(&cur) {
-        Some(next) if may_write() && !cache_revoked() => Some(save_locked_outcome(&next)),
+        Some(next) if !cache_revoked() => Some(save_locked_outcome(&next)),
         Some(_) => None,
         None => {
             // Refused by the caller's own policy: install the record it refused OVER, not
@@ -4716,50 +4426,6 @@ pub(crate) fn update_guarded_with_outcome(
             None
         }
     }
-}
-
-/// The whole-record write only a completed PIN authorization may perform (the 0.6.6
-/// `save_after_reauthentication` door). Unlike [`update_with_outcome`] it does NOT refuse when the
-/// disk reads as Locked/Blocked/Missing (those read as a default `Session`, whose empty `client_id`
-/// makes the read-modify-write a silent no-op): the user has just re-supplied everything the
-/// ciphertext held, and a sign-in nobody can read back next launch is the worst outcome available.
-///
-/// A disk that DOES hold a **readable** record (non-empty `client_id`) is still fenced against
-/// `fence`, exactly like an ordinary write — a fresh sign-in must still lose to a *readable*
-/// record a concurrent actor already replaced, the same OCC protection `update_with_outcome`'s
-/// `Routine` callers get. Only the unreadable case is deliberately left unfenced, since a
-/// Locked/Blocked/Missing read can never match anything the owner minted and refusing there is
-/// exactly the 0.6.3 symptom AUTH-03 exists to end. `fence` returning `false` refuses the write
-/// entirely (`Err`), before anything reaches disk.
-///
-/// Fresh authority without an account credential writes nothing (mirrors
-/// `async_persistence::Coordinator::admit_with`'s `account_token.is_empty()` refusal).
-pub(crate) fn replace_after_reauthentication_with_outcome(
-    fence: impl FnOnce(&Session) -> bool,
-    edit: impl FnOnce(&Session) -> Session,
-) -> Result<Option<async_persistence::LiveWrite>, ()> {
-    replace_after_reauthentication_guarded_with_outcome(fence, edit, || true)
-}
-
-pub(crate) fn replace_after_reauthentication_guarded_with_outcome(
-    fence: impl FnOnce(&Session) -> bool,
-    edit: impl FnOnce(&Session) -> Session,
-    may_write: impl Fn() -> bool,
-) -> Result<Option<async_persistence::LiveWrite>, ()> {
-    let _io = io();
-    let read = std::sync::Arc::new(read_live_locked());
-    let cur = session_of(&read);
-    if !cur.client_id.is_empty() && !fence(&cur) {
-        install_locked(read);
-        return Err(());
-    }
-    let next = edit(&cur);
-    if next.account_token.is_empty() {
-        install_locked(read);
-        return Ok(None);
-    }
-    if !may_write() { return Err(()); }
-    Ok(Some(save_locked_with_authority(&next, SaveAuthority::FreshReauthentication)))
 }
 
 /// What the routine-authority write actually did — the canonical verdict beside the
@@ -4787,11 +4453,6 @@ fn save_locked_outcome(s: &Session) -> async_persistence::LiveWrite {
 /// the instant it hit the disk. Passing the mode through `OpenOptionsExt` means it never *exists*
 /// in a permissive mode, which a chmod after the write cannot promise.
 pub fn save(s: &Session) {
-    let _io = io();
-    let _ = save_locked_with_authority(s, SaveAuthority::FreshReauthentication);
-}
-
-pub(crate) fn save_fresh_reauthentication(s: &Session) {
     let _io = io();
     let _ = save_locked_with_authority(s, SaveAuthority::FreshReauthentication);
 }

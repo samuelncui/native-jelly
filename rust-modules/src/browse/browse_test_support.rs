@@ -387,7 +387,7 @@ pub(super) const ADMIN_ID: i64 = 4_242;
 ///
 /// `owned:false`, because that is what plex.tv answers such a profile about the family machine;
 /// the admin's `ownerId`, which is the signal `is_household` actually decides on; `home:true`
-/// beside it; and no credit, because a household server is credited to nobody (`owner_credit`).
+/// beside it; and no credit, because a household server is credited to nobody.
 /// All three evidence fields are stated, because a fixture that sets only one of them is
 /// describing a grant that cannot occur.
 pub(super) fn a_household_source(name: &str) -> BrowseSource {

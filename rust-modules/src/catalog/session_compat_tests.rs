@@ -44,16 +44,16 @@ fn a_session_file_written_before_origins_existed_still_boots_as_plain_http() {
 
     // every roster entry too, including the share on its non-default port
     assert!(
-        s.sources.iter().all(|x| x.dialable()),
+        s.sources.iter().all(|x| x.origin().is_some()),
         "{:#?}",
         s.sources.len()
     );
     assert_eq!(
-        s.owned_source().unwrap().origin().unwrap().base(),
+        s.sources.iter().find(|x| x.owned).unwrap().origin().unwrap().base(),
         "http://192.168.0.10:32400"
     );
     assert_eq!(
-        s.source("bbbb2222").unwrap().origin().unwrap().base(),
+        s.sources.iter().find(|x| x.machine_id == "bbbb2222").unwrap().origin().unwrap().base(),
         "http://203.0.113.9:31234"
     );
 }
@@ -81,7 +81,7 @@ fn profile_plex_tv_credential_stays_only_in_the_protected_canonical_half() {
     let mut session = Session::default();
     session.user.uuid = "managed".into();
     session.user.plex_tv_token = Some("plex-tv-secret".into());
-    session.remember_profile(ProfileCreds { uuid: "managed".into(),
+    session.profiles.push(ProfileCreds { uuid: "managed".into(),
         user: session.user.clone(), ..Default::default() });
     let (public, protected) = split_canonical(&session).unwrap();
     assert!(!serde_json::to_string(&public).unwrap().contains("plex_tv_token"));

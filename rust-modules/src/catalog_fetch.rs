@@ -1139,7 +1139,7 @@ struct Src {
     /// pointer and credential generation are part of the source identity too.
     client: Option<&'static crate::catalog::Client>,
     token_gen: u32,
-    /// **The CREDIT** for this source — `plex::servers::owner_credit`'s answer, stamped onto every
+    /// **The CREDIT** for this source — `plex::ServerFacts::handle`, stamped onto every
     /// shelf and hero row this source contributes. `"friend"` for a borrowed server; **empty when
     /// there is nobody to credit**, which is our own server, the household's own server whichever
     /// Plex Home profile is watching, and a share plex.tv never named. Read from the registry at
@@ -1534,7 +1534,7 @@ fn sync_roster_with_scope(state: &mut PmsState, scope: &BrowseScope) {
     let want = roster_with_scope(scope);
     let mut srcs = std::mem::take(&mut state.srcs);
     let mut out: Vec<Src> = Vec::with_capacity(want.len());
-    // A retained source whose CREDIT moved — `plex::servers::owner_credit`'s answer, which is what
+    // A retained source whose CREDIT moved — `plex::ServerFacts::handle`, which is what
     // the shelves and the hero pool were stamped with. Updating `Src::handle` alone left the built
     // rows saying the old thing until the next successful hub fetch, and an OFFLINE source never
     // has one: "keep the last good shelves" would then have preserved a wrong attribution for good.

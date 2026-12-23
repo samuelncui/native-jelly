@@ -2255,8 +2255,8 @@ impl BrowseState {
                 None => {
                     let facts = crate::catalog::server_facts(sid);
                     let owned = facts.map(|facts| facts.owned).unwrap_or(true);
-                    // An undescribed slot is the session's own server (`servers::describe_name`
-                    // says why that is not a guess), so it carries no third-party evidence.
+                    // An undescribed slot is the session's own server
+                    // (`servers::install` is the only registration that does not describe), so it carries no third-party evidence.
                     let home = facts.is_some_and(|facts| facts.home);
                     let owner_id = facts.map_or(0, |facts| facts.owner_id);
                     let (name, handle) = facts.map(|facts| {

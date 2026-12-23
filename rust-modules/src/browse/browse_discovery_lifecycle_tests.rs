@@ -77,7 +77,7 @@ fn filling_a_source_name_refreshes_the_retained_directory() {
     directory.capture_from(&mut browse.state);
     let old = directory.clone();
     let generation = browse.state.source_list_gen();
-    crate::catalog::describe_server_name(sid, "Learned");
+    crate::catalog::describe_server(sid, "Learned", "", crate::catalog::GrantEvidence::ours());
     browse.sync_roster();
     assert_ne!(browse.state.source_list_gen(), generation);
     directory.capture_from(&mut browse.state);
@@ -91,8 +91,8 @@ fn filling_a_source_name_refreshes_the_retained_directory() {
         "a steady name does not republish"
     );
 }
-/// **A corrected credit reaches the Library panel.** `plex::servers::owner_credit` is the one
-/// rule, but this table is a per-source CACHE in front of it, and it used to fill the handle
+/// **A corrected credit reaches the Library panel.** `plex::ServerFacts::handle` holds
+/// the credit, but this table is a per-source CACHE in front of it, and it used to fill the handle
 /// only while its own copy was empty — so a source that had once been captioned could never
 /// lose or change that caption, whatever the registry later learned.
 ///

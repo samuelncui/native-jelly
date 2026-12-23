@@ -178,9 +178,7 @@ pub struct ServerFacts {
     /// The MACHINE name — "nas-home". "People in content, machines in settings": this is drawn
     /// only where the grant itself is the subject, i.e. the Sources list's group headers.
     pub name: String,
-    /// **The CREDIT** — the person to name, or empty when there is nobody to name. It is
-    /// [`owner_credit`]'s answer and never a raw `sourceTitle`; read that function's doc before
-    /// changing anything that writes this field.
+    /// **The CREDIT** — the person to name, or empty when there is nobody to name.
     ///
     /// Empty is the ABSENCE of an owner rather than an anonymous one: every surface that annotates
     /// a source draws nothing at all for it, no separator and no empty run. Empty for our own
@@ -209,8 +207,7 @@ pub struct ServerFacts {
 ///
 /// [`Grant`] is the borrowed wire row, alive only as long as the `/api/v2/resources` response it
 /// points into; this is its durable, owned reduction — the three fields [`is_household`] reads,
-/// with the handle deliberately left out because a describer's handle is already a *credit*
-/// ([`owner_credit`]'s answer) and not the raw `sourceTitle` the rule takes.
+/// with the handle deliberately left out because a describer's handle is already a *credit*.
 ///
 /// It exists so the registry cannot publish a partial grant. `describe` used to take `owned: bool`
 /// alone, and everything downstream that asked "is this our household's server?" had nothing else
@@ -228,16 +225,9 @@ pub struct GrantEvidence {
 }
 
 impl GrantEvidence {
-    /// The evidence half of a wire row, dropping only the handle.
-    pub fn of(g: Grant<'_>) -> Self {
-        Self { owned: g.owned, home: g.home, owner_id: g.owner_id }
-    }
-
-    /// What this carried evidence says as a [`Grant`], for [`is_household`]. `source_title` is
-    /// empty because the rule does not read it — [`owner_credit`] does, and a credit has already
-    /// been decided by the time evidence is carried.
-    pub fn grant(&self) -> Grant<'static> {
-        Grant { owned: self.owned, home: self.home, owner_id: self.owner_id, source_title: "" }
+    /// What this carried evidence says as a [`Grant`], for [`is_household`].
+    pub fn grant(&self) -> Grant {
+        Grant { owned: self.owned, home: self.home, owner_id: self.owner_id }
     }
 
     /// Our own server: owned, with nobody else's id on it.
@@ -269,12 +259,9 @@ impl GrantEvidence {
     }
 }
 
-/// One `/api/v2/resources` row reduced to **whose server it is** — the four fields the credit rule
-/// reads, and nothing else. `account::Resource::grant` is the one place a wire row becomes one of
-/// these; everything downstream (`auth`'s three ingest sites, this module's tests) takes the
-/// reduced form so the rule cannot quietly grow a fifth input at one call site only.
+/// **Whose server it is** — the three facts [`is_household`] reads, and nothing else.
 #[derive(Clone, Copy, Default)]
-pub struct Grant<'a> {
+pub struct Grant {
     /// plex.tv's `owned`: this ACCOUNT owns the server. `false` for a friend's share **and** for
     /// the household's own server seen through a Plex Home managed profile — which is the whole
     /// reason this is not the rule by itself.
@@ -283,8 +270,6 @@ pub struct Grant<'a> {
     pub home: bool,
     /// plex.tv's `ownerId`: the account id of whoever owns the server, `0` on our own.
     pub owner_id: i64,
-    /// plex.tv's `sourceTitle`: the owner's handle, empty when plex.tv did not name them.
-    pub source_title: &'a str,
 }
 
 /// **Is this grant OUR HOUSEHOLD'S?** — our own server, or one that reaches us through the Plex
@@ -320,49 +305,10 @@ pub struct Grant<'a> {
 /// trap is not hypothetical: while the watching profile's own id was in there, an upgraded managed
 /// session (every roster id still `0`, a `user.id` written by an old `/switch`) came back
 /// NON-empty, which silenced `home` with an id that could never match anybody's `ownerId`.
-pub fn is_household(g: Grant<'_>, household: &[i64]) -> bool {
+pub fn is_household(g: Grant, household: &[i64]) -> bool {
     g.owned
         || (household.is_empty() && g.home)
         || (g.owner_id != 0 && household.contains(&g.owner_id))
-}
-
-/// **THE "Shared by …" RULE, and the only one.** Whom a server is credited to, `""` for nobody.
-///
-/// > A server is credited to a person when, and only when, plex.tv says it belongs to somebody
-/// > **outside this household** and names them.
-///
-/// So the credit is `sourceTitle` exactly when the grant is not [`is_household`]'s and the handle
-/// is non-empty, and `""` in all four other cases:
-///
-/// | the server | plex.tv says | drawn |
-/// |---|---|---|
-/// | our own | `owned:true`, `sourceTitle:null` | nothing |
-/// | the household's, seen by a Plex Home managed profile | `owned:false`, the admin in `sourceTitle`, `ownerId` = the admin's | nothing |
-/// | a friend's share | `owned:false`, their handle, their `ownerId` | `Shared by <handle>` |
-/// | a share plex.tv did not name | `owned:false`, `sourceTitle` absent/empty | nothing |
-///
-/// **Absence is the safe direction and the rule is written to fall that way**, which is the whole
-/// reason it exists: the bug it closes is the app telling the person watching that their own
-/// household's library was *"Shared by"* the account holder — an annotation that is not merely
-/// noise but a false statement about who owns what, drawn on the hero, the detail page's facts
-/// row, the Library read-out, the search results and the "Also available" rows at once. A credit
-/// that is late (an unnamed share, a household we cannot yet enumerate) costs one quiet line of
-/// attribution; a credit that is wrong costs the user's trust in every other line beside it.
-///
-/// **A NOTE ON WHAT IS INSIDE THE HOUSEHOLD.** A second server owned by another member of the same
-/// Plex Home is *not* credited either, and that is a decision rather than a side effect: a Plex
-/// Home is one household sharing one subscription, "Shared by" means somebody outside it lent you
-/// their library, and one rule that says "inside the house, nobody is a guest" is worth more than
-/// a second rule for a case nobody here can measure. Change it here, not per screen.
-///
-/// Every surface that names an owner reads [`ServerFacts::handle`], and this is the only function
-/// that decides what goes into that field — see `docs/shared-servers.md` §13.
-pub fn owner_credit<'a>(g: Grant<'a>, household: &[i64]) -> &'a str {
-    if is_household(g, household) {
-        ""
-    } else {
-        g.source_title
-    }
 }
 
 /// The table. A null slot is unpopulated; a non-null one is a leaked `Client` that is never
@@ -642,8 +588,7 @@ pub fn commit_reachability_if_current<R>(
             // The grant EVIDENCE is carried through whole, for the same reason the credit is: a
             // server naming itself over `GET /` learned a machine name and nothing whatever about
             // whose grant this is. Dropping `home`/`owner_id` here would un-household the
-            // household's own server the moment its friendly name arrived — the `owned` bug
-            // `describe_name` documents, two fields over.
+            // household's own server the moment its friendly name arrived.
             owned: old.map(|f| f.owned).unwrap_or(true),
             home: old.map(|f| f.home).unwrap_or(false),
             owner_id: old.map(|f| f.owner_id).unwrap_or(0),
@@ -689,21 +634,14 @@ fn current_lifecycle_index(
 ///
 /// **`handle` is AUTHORITATIVE and `name` is MERGED, and the asymmetry is the whole point.**
 ///
-/// `handle` is a CREDIT, already decided by [`owner_credit`] at whichever ingest produced it —
-/// never a raw `sourceTitle` — and an empty one is a positive answer, *there is nobody to credit*,
+/// `handle` is a CREDIT, and an empty one is a positive answer, *there is nobody to credit*,
 /// not "I learned nothing". So it REPLACES: passing `""` takes a previously published credit off
-/// the server. It has to. Every caller here holds a roster row that has just been graded by the
-/// rule, and the case that matters is precisely the one where the old answer was wrong — a session
-/// file written by a build that stored the raw `sourceTitle`, replayed at boot by
-/// `auth::install_roster`, or a share whose `sourceTitle` plex.tv has stopped sending. Merging the
-/// credit made `refreshed_sources`' correction unobservable: it persisted the empty credit
-/// faithfully and the registry kept the stale name for the life of the process.
+/// the server.
 ///
 /// `name` still merges, because a machine NAME genuinely arrives from two describers in either
 /// order and empty there really does mean "I did not learn one". A server naming itself over
-/// `GET /` reaches the table through [`commit_reachability_if_current`] (which merges the name and
-/// carries the existing handle and ownership under the same lock); [`describe_name`] is the same
-/// idea for a caller that has only a name and no request to publish alongside it.
+/// `GET /` reaches the table through [`commit_reachability_if_current`], which merges the name and
+/// carries the existing handle and ownership under the same lock.
 ///
 /// This also enforces the half of the rule it can always see for itself, `owned ⇒ nobody is
 /// credited`, so no describer — the `nativejelly-servers` dev trigger, a future one — can put a
@@ -717,34 +655,15 @@ fn current_lifecycle_index(
 /// matters is the one where the stored answer was wrong.
 pub fn describe(id: ServerId, name: &str, handle: &str, grant: GrantEvidence) {
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    describe_locked(id, name, Some(handle), grant);
-}
-
-/// The body of [`describe`] and [`describe_name`], with the caller holding [`WRITE`].
-///
-/// `credit` says which of the two contracts this describer is under: `Some` is an ANSWER about who
-/// is credited (empty included — that is *nobody*), `None` is "I know nothing about the grant, keep
-/// what is there". Spelling the difference in the type rather than in an empty string is what stops
-/// the two collapsing back together, which is how the raw `sourceTitle` outlived its own correction.
-///
-/// The read-modify-write is inside the critical section for the ordinary reason: [`describe_name`]
-/// reads `facts` and writes back a value derived from it, and an authoritative describe landing
-/// between the two would be overwritten by the stale credit it had just replaced.
-fn describe_locked(id: ServerId, name: &str, credit: Option<&str>, grant: GrantEvidence) {
     let Some(i) = id.index().filter(|_| client_for(id).is_some()) else {
         return;
     };
     let old = facts(id);
     let merged = ServerFacts {
         name: pick(name, old.map(|f| f.name.as_str())),
-        handle: match (grant.owned, credit) {
-            (true, _) => String::new(),
-            (false, Some(c)) => c.to_owned(),
-            (false, None) => old.map(|f| f.handle.clone()).unwrap_or_default(),
-        },
-        // The grant has no "unknown" spelling, so the newest answer wins whole — but a describer
-        // that only learned a name passes back the evidence it read, which is what makes that a
-        // no-op rather than a lie. All three move together: `home` and `owner_id` are the same
+        handle: if grant.owned { String::new() } else { handle.to_owned() },
+        // The grant has no "unknown" spelling, so the newest answer wins whole. All three move
+        // together: `home` and `owner_id` are the same
         // answer about the same grant that `owned` is, and a half-updated trio would let a stale
         // `ownerId` outlive the `owned` that was corrected beside it.
         owned: grant.owned,
@@ -761,38 +680,6 @@ fn describe_locked(id: ServerId, name: &str, credit: Option<&str>, grant: GrantE
     // written, so without this the new name sat invisible until the 2 s keepalive or the next
     // keypress: a screen showing "your server and your server" for two seconds after it knew better.
     nj_machine::idle::invalidate();
-}
-
-/// Record a server's MACHINE NAME and nothing else — for a describer that learned it from the
-/// server itself (`GET /` → `friendlyName`) and knows nothing whatever about the grant.
-///
-/// **It has no production caller today** and is kept because it is the correct shape for that
-/// describer to reappear in: the live one, `Client::friendly_name`'s landing, publishes through
-/// [`commit_reachability_if_current`] instead, which merges the name under the same lock and for
-/// the same reasons.
-///
-/// It exists because [`describe`]'s `owned` has no "unknown" spelling, so a name-only describer has
-/// to pass SOMETHING — and its call site of the day computed it as `handle.is_empty()`, which is
-/// precisely the derivation [`ServerFacts::owned`] documents as wrong: a share whose `sourceTitle`
-/// plex.tv did not send has no handle and is still a share. So every such share flipped to "ours"
-/// the moment its friendly name arrived — un-attributing it on the detail page and the shelf
-/// headings, and pinning its libraries to Home by the ownership default. Carrying the stored flag
-/// through is the only honest answer, and doing it HERE rather than asking each call site to read
-/// [`facts`] back is what makes it unforgettable.
-///
-/// A slot nothing has described yet reads as ours, which is not a guess: the only registration that
-/// does not describe is [`install`], the SESSION path, whose server is the account's own.
-///
-/// The CREDIT is preserved for the same reason and by the same means as `owned` — `credit: None`,
-/// the "I know nothing about the grant" arm of [`describe_locked`]. A name-only describer that
-/// passed `""` would un-attribute a friend's share the moment its friendly name arrived: the exact
-/// shape of the `owned` bug this function was written to close, one field over.
-pub fn describe_name(id: ServerId, name: &str) {
-    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let grant = facts(id)
-        .map(|f| GrantEvidence { owned: f.owned, home: f.home, owner_id: f.owner_id })
-        .unwrap_or_else(GrantEvidence::ours);
-    describe_locked(id, name, None, grant);
 }
 
 /// `new` when it says something, else whatever was already known.
@@ -1489,6 +1376,12 @@ mod tests {
         register_with_client_id(machine_id, host, 32400, token, "test-client-id")
     }
 
+    /// A server naming itself: the live describer that knows a name and nothing about the grant.
+    fn learn_name(id: ServerId, name: &str) {
+        let c = client_for(id).expect("registered");
+        commit_reachability_if_current(id, c, c.token_gen(), true, Some(name), |_| ()).expect("current");
+    }
+
     #[test]
     fn registration_refuses_an_empty_client_identifier() {
         let _g = fresh();
@@ -1939,8 +1832,9 @@ mod tests {
     /// The CREDIT is the field that does not merge, and
     /// [`an_authoritative_describe_can_take_a_credit_away_again`] is where that is graded: every
     /// caller of [`describe`] holds a roster row the rule has just answered about, and an empty
-    /// answer is *nobody*. The describer that knows only a name is [`describe_name`], which carries
-    /// the credit through rather than spelling an absence it cannot vouch for.
+    /// answer is *nobody*. The describer that knows only a name is
+    /// [`commit_reachability_if_current`], which carries the credit through rather than spelling an
+    /// absence it cannot vouch for.
     #[test]
     fn the_roster_walks_in_registration_order_and_describing_it_never_blanks_a_known_field() {
         let _g = fresh();
@@ -1958,7 +1852,7 @@ mod tests {
 
         // plex.tv first (owner known, no machine name in this path), then the server itself
         describe(b, "", "friend", GrantEvidence::outside());
-        describe_name(b, "nas-home");
+        learn_name(b, "nas-home");
         let f = facts(b).expect("described");
         assert_eq!(
             (f.name.as_str(), f.handle.as_str(), f.owned),
@@ -1967,7 +1861,7 @@ mod tests {
 
         // and the other order, on the other slot
         describe(a, "mac-mini", "", GrantEvidence::ours());
-        describe_name(a, "");
+        learn_name(a, "");
         let f = facts(a).expect("described");
         assert_eq!(
             (f.name.as_str(), f.handle.as_str(), f.owned),
@@ -2146,8 +2040,8 @@ mod tests {
 
     /// **A full table answers with a SENTINEL, not with `current()`.** The caller's next line is a
     /// `describe_server`, so the old answer renamed the user's OWN server to whichever share had
-    /// nowhere to go and captioned it "Shared by <friend>" — `auth::install_roster` does exactly
-    /// this pair, and `pms::sync_roster` had to grow a de-duplication guard for the same value.
+    /// nowhere to go and captioned it "Shared by <friend>"; `pms::sync_roster` had to
+    /// grow a de-duplication guard for the same value.
     #[test]
     fn a_registration_that_does_not_fit_is_refused_rather_than_aliased_onto_the_current_server() {
         let _g = fresh();
@@ -2181,7 +2075,7 @@ mod tests {
         assert!(std::ptr::eq(client(), client_for(ours).unwrap()));
     }
 
-    /// [`describe_name`] is for the describer that learned a machine name off the server itself and
+    /// [`commit_reachability_if_current`] learned a machine name off the server itself and
     /// knows nothing about the grant. `owned` has no "unknown" in [`describe`], so that caller had
     /// to pass something and computed it as `handle.is_empty()` — which is the derivation
     /// [`ServerFacts::owned`] documents as wrong, and flipped every handle-less share to "ours" the
@@ -2196,8 +2090,8 @@ mod tests {
         describe(a, "", "", GrantEvidence::outside());
         describe(b, "", "friend", GrantEvidence::outside());
 
-        describe_name(a, "nas-home");
-        describe_name(b, "nas-loft");
+        learn_name(a, "nas-home");
+        learn_name(b, "nas-loft");
 
         assert_eq!(
             facts(a).map(|f| (f.name.as_str(), f.owned)),
@@ -2211,123 +2105,10 @@ mod tests {
 
         // a slot nothing has described is one `install` put there, i.e. the account's own server
         let c = reg("mach-C", "10.0.0.3", "tok-c");
-        describe_name(c, "Mac mini");
+        learn_name(c, "Mac mini");
         assert_eq!(
             facts(c).map(|f| (f.name.as_str(), f.owned)),
             Some(("Mac mini", true))
-        );
-    }
-
-    /// **[`owner_credit`]'s whole table**, one case per row of the doc — the rule this module owns
-    /// and the six screens read through [`ServerFacts::handle`].
-    ///
-    /// The field values are the live 2026-09-03 `/api/v2/resources` shapes with stand-in
-    /// identities: an owned server sends `sourceTitle`/`ownerId` as explicit nulls (`""`/`0` after
-    /// `Resource::grant`), a share sends the owner's handle and their plex.tv account id, and
-    /// `ownerId` shares an id space with `/api/v2/home/users[].id`.
-    #[test]
-    fn a_credit_names_a_person_outside_the_household_and_nobody_else() {
-        const ADMIN: i64 = 111_111;
-        const MANAGED: i64 = 222_222;
-        const FRIEND: i64 = 987_654;
-        let house = [ADMIN, MANAGED];
-
-        // ours — plex.tv names no owner at all, and `owned` says so on its own
-        let own = Grant {
-            owned: true,
-            ..Grant::default()
-        };
-        assert_eq!(owner_credit(own, &house), "");
-
-        // THE REPORTED BUG. Seen through a Plex Home managed profile, the household's own server
-        // is not "owned" and DOES carry a handle — the admin's. Both of plex.tv's household
-        // signals are asserted independently, because each has to carry the case on its own: the
-        // id comparison is the measured one, `home` is the one that still works on a roster whose
-        // `HomeUserRef::id`s a previous build never wrote.
-        let household_server = Grant {
-            owned: false,
-            home: true,
-            owner_id: ADMIN,
-            source_title: "admin",
-        };
-        assert_eq!(owner_credit(household_server, &house), "");
-        assert_eq!(
-            owner_credit(
-                Grant {
-                    home: false,
-                    ..household_server
-                },
-                &house
-            ),
-            "",
-            "the ownerId is enough on its own"
-        );
-        assert_eq!(
-            owner_credit(
-                Grant {
-                    owner_id: 0,
-                    ..household_server
-                },
-                &[]
-            ),
-            "",
-            "and `home` carries it for a session that cannot enumerate its own house"
-        );
-        // …but ONLY then. `home` is undocumented ("Unknown", python-plexapi) and must never be
-        // able to take a credit away from a friend's share on the strength of its name, so the
-        // measured signal silences it the moment the house can answer for itself.
-        assert_eq!(
-            owner_credit(
-                Grant {
-                    owned: false,
-                    home: true,
-                    owner_id: FRIEND,
-                    source_title: "friend",
-                },
-                &house
-            ),
-            "friend",
-            "an enumerable household outranks `home`"
-        );
-
-        // a friend: outside the house, named, and still credited — the case a rule that
-        // over-suppresses would break, which is the only way this change can regress anything
-        let share = Grant {
-            owned: false,
-            home: false,
-            owner_id: FRIEND,
-            source_title: "friend",
-        };
-        assert_eq!(owner_credit(share, &house), "friend");
-        assert_eq!(
-            owner_credit(share, &[]),
-            "friend",
-            "an un-enumerable household does not silence a share"
-        );
-
-        // a share plex.tv has not named yet: no credit rather than an anonymous one
-        assert_eq!(
-            owner_credit(
-                Grant {
-                    source_title: "",
-                    ..share
-                },
-                &house
-            ),
-            ""
-        );
-
-        // `0` is "no id" on BOTH sides and the two zeroes must never meet: a roster entry written
-        // before `HomeUserRef::id` existed carries one, and so does our own server's `ownerId`.
-        assert_eq!(
-            owner_credit(
-                Grant {
-                    owner_id: 0,
-                    ..share
-                },
-                &[0, ADMIN]
-            ),
-            "friend"
         );
     }
 
@@ -2344,7 +2125,7 @@ mod tests {
         let _g = fresh();
         let a = reg("mach-A", "10.0.0.1", "tok-a");
 
-        // what a build without the rule persisted, replayed by `install_roster` at boot
+        // a credit published before the server was known to be ours
         describe(a, "Mac mini", "admin", GrantEvidence::outside());
         assert_eq!(facts(a).map(|f| f.handle.as_str()), Some("admin"));
 
@@ -2370,7 +2151,7 @@ mod tests {
     /// un-attribute one: a server naming itself over `GET /` learned a machine name and nothing
     /// whatever about whose grant this is.
     ///
-    /// The `owned` bug this guards against is a shipped one (see [`describe_name`]); `home` and
+    /// The `owned` bug this guards against is a shipped one; `home` and
     /// `owner_id` are the same fact about the same grant, and dropping them would turn a managed
     /// profile's own household server into an outsider's the moment its friendly name landed.
     #[test]
@@ -2380,7 +2161,7 @@ mod tests {
 
         // a managed profile's view of its own household server: owned by nobody it knows of
         describe(a, "Mac mini", "", GrantEvidence { owned: false, home: true, owner_id: 111_111 });
-        describe_name(a, "nas-loft");
+        learn_name(a, "nas-loft");
 
         assert_eq!(
             facts(a).map(|f| (f.name.as_str(), f.owned, f.home, f.owner_id)),
@@ -2400,15 +2181,11 @@ mod tests {
     /// **An authoritative describe TAKES A CREDIT OFF a server we do not own** — the half that
     /// makes the fix observable at all, and the half a merge cannot express.
     ///
-    /// This is the reported bug's own recovery path. A session file written before the rule
-    /// existed holds the account holder's raw handle against the household's server;
-    /// `auth::refreshed_sources` re-grades it to no-credit and persists that, and
-    /// `auth::install_roster` republishes the roster as `describe(id, name, "", owned=false)` —
-    /// which is exactly `owned:false` with an empty credit. While the credit merged, that call
-    /// was a no-op and the wrong name outlived every correction for the life of the process.
+    /// While the credit merged, `describe(id, name, "", owned=false)` was a no-op and a wrong name
+    /// outlived every correction for the life of the process.
     ///
-    /// `describe_name` is the case that has to keep NOT clearing, and it does so by carrying the
-    /// credit rather than by the merge: a server naming itself over `GET /` knows nothing about
+    /// The name-only landing is the case that has to keep NOT clearing, and it does so by carrying
+    /// the credit rather than by the merge: a server naming itself over `GET /` knows nothing about
     /// the grant and may not un-attribute a share.
     #[test]
     fn an_authoritative_describe_can_take_a_credit_away_again() {
@@ -2436,7 +2213,7 @@ mod tests {
         // …while the describer that knows only a NAME still cannot un-attribute anybody
         let c = reg("mach-C", "10.0.0.3", "tok-c");
         describe(c, "", "friend", GrantEvidence::outside());
-        describe_name(c, "nas-loft");
+        learn_name(c, "nas-loft");
         assert_eq!(
             facts(c).map(|f| (f.name.as_str(), f.handle.as_str(), f.owned)),
             Some(("nas-loft", "friend", false))
