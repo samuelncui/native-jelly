@@ -2,6 +2,8 @@
 //! The ACB sourceInfo supplies the decoded raster and pixel aspect ratio; the dev
 //! TV's 1440x1080 capture proves that its full-panel window pillarboxes that picture.
 
+use crate::route::PictureZoom;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Viewport {
     pub x: i32,
@@ -44,10 +46,42 @@ impl Aspect {
     }
 }
 
+/// The part of the coded `raster` to show over the WHOLE panel for `zoom`, or `None` when the panel's
+/// own fit already is the answer: Fit, a picture of the panel's shape, or a raster not known yet.
+/// The offsets and the shortened side are even, because 4:2:0 chroma has no odd positions.
+pub(super) fn source_region(
+    zoom: PictureZoom,
+    aspect: Aspect,
+    raster: (i32, i32),
+    panel: (i32, i32),
+) -> Option<Viewport> {
+    let (w, h) = raster;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    // the picture's shape against the panel's, as one cross-multiplied pair
+    let wide = i64::from(aspect.0) * i64::from(panel.1);
+    let tall = i64::from(aspect.1) * i64::from(panel.0);
+    if wide == tall {
+        return None;
+    }
+    let (width, height) = match zoom {
+        PictureZoom::Fit => return None,
+        PictureZoom::Stretch => (w, h),
+        PictureZoom::Crop => {
+            let part = |len: i32, num: i64, den: i64| ((i64::from(len) * num / den) as i32 & !1).max(2);
+            if wide > tall { (part(w, tall, wide), h) } else { (w, part(h, wide, tall)) }
+        }
+    };
+    Some(Viewport { x: (w - width) / 2 & !1, y: (h - height) / 2 & !1, width, height })
+}
+
+/// The raster and displayed shape of the pipeline's sourceInfo.
+///
 /// Parse only the sourceInfo video object, never a similarly named nested field.
 /// Observed on the TV as `video:{width,height,pixelAspectRatio:{width,height}}`.
 /// This runs only on metadata callbacks, not on the frame/position callback path.
-pub(super) fn source_aspect(bytes: &[u8]) -> Option<Aspect> {
+pub(super) fn source_video(bytes: &[u8]) -> Option<(Aspect, Aspect)> {
     let root: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let video = root.get("video")?;
     let positive = |v: &serde_json::Value| v.as_u64().filter(|&n| n > 0 && n <= 65_536);
@@ -62,15 +96,17 @@ pub(super) fn source_aspect(bytes: &[u8]) -> Option<Aspect> {
     while b != 0 {
         (a, b) = (b, a % b);
     }
-    Some(Aspect(
-        u32::try_from(num / a).ok()?,
-        u32::try_from(den / a).ok()?,
-    ))
+    let shape = Aspect(u32::try_from(num / a).ok()?, u32::try_from(den / a).ok()?);
+    Some((Aspect(w as u32, h as u32), shape))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source_aspect(bytes: &[u8]) -> Option<Aspect> {
+        source_video(bytes).map(|(_, shape)| shape)
+    }
 
     #[test]
     fn picture_fit_covers_pillarbox_letterbox_and_anamorphic_sources() {
@@ -97,6 +133,48 @@ mod tests {
                 height: 1080
             }
         );
+    }
+
+    /// The displayed shape of `region` once it covers the 16:9 panel, against its shape in the
+    /// source: 1.0 is undistorted.
+    fn distortion(json: &[u8], raster: (i32, i32), region: Viewport) -> f64 {
+        let a = source_aspect(json).unwrap();
+        let pixel = f64::from(a.0) / f64::from(a.1) * f64::from(raster.1) / f64::from(raster.0);
+        (f64::from(region.width) * pixel / f64::from(region.height)) / (16.0 / 9.0)
+    }
+
+    #[test]
+    fn crop_fills_the_panel_undistorted_and_stretch_keeps_the_whole_raster() {
+        const PANEL: (i32, i32) = (1920, 1080);
+        let v = |x, y, width, height| Viewport { x, y, width, height };
+        for (json, raster, crop) in [
+            // 4:3 loses top and bottom
+            (br#"{"video":{"width":1440,"height":1080}}"#.as_slice(), (1440, 1080), v(0, 134, 1440, 810)),
+            // 2.40:1 loses the sides
+            (br#"{"video":{"width":1920,"height":800}}"#, (1920, 800), v(248, 0, 1422, 800)),
+            // the same shape at 4K: the region is in the source's own pixels
+            (br#"{"video":{"width":3840,"height":1600}}"#, (3840, 1600), v(498, 0, 2844, 1600)),
+            // 4:3 PAL with 16:15 pixels: the coded 5:4 raster alone would keep too few lines
+            (br#"{"video":{"width":720,"height":576,"pixelAspectRatio":{"width":16,"height":15}}}"#, (720, 576), v(0, 72, 720, 432)),
+        ] {
+            let aspect = source_aspect(json).unwrap();
+            let region = |zoom| source_region(zoom, aspect, raster, PANEL);
+            assert_eq!(region(PictureZoom::Fit), None);
+            assert_eq!(region(PictureZoom::Crop), Some(crop));
+            assert!((distortion(json, raster, crop) - 1.0).abs() < 0.005, "{raster:?} is distorted");
+            assert_eq!(region(PictureZoom::Stretch), Some(v(0, 0, raster.0, raster.1)));
+        }
+    }
+
+    #[test]
+    fn a_picture_of_the_panels_shape_or_an_unknown_raster_is_left_to_the_ordinary_fit() {
+        let anamorphic = source_aspect(br#"{"video":{"width":720,"height":576,"pixelAspectRatio":{"width":64,"height":45}}}"#).unwrap();
+        let four_three = Aspect::from_raster(4, 3).unwrap();
+        for zoom in PictureZoom::LADDER {
+            assert_eq!(source_region(zoom, Aspect::from_raster(3840, 2160).unwrap(), (3840, 2160), (1920, 1080)), None);
+            assert_eq!(source_region(zoom, anamorphic, (720, 576), (1920, 1080)), None);
+            assert_eq!(source_region(zoom, four_three, (0, 0), (1920, 1080)), None);
+        }
     }
 
     #[test]
