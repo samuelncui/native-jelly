@@ -83,6 +83,12 @@ pub(crate) fn time_of_day(unix_s: i64, offset_s: i64) -> String {
     format!("{:02}:{:02}", s / 3600, s % 3600 / 60)
 }
 
+/// [`time_of_day`] at `unix_s` in the TV's own zone. A pinned clock (`nj_base::wallclock`) reads as
+/// UTC, so a capture is the same picture on every machine.
+pub(crate) fn local_time_of_day(unix_s: i64) -> String {
+    time_of_day(unix_s, if nj_base::wallclock::is_pinned() { 0 } else { local_offset_s(unix_s) })
+}
+
 /// Playback clock — "1:23:45" past the hour, else "3:45" (scrubber clocks, chapter stamps).
 pub(crate) fn clock(ms: i64) -> String {
     let s = (ms / 1000).max(0);

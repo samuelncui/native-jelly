@@ -107,16 +107,21 @@ pub(crate) fn zero_is_free<'a>(mut numbers: impl Iterator<Item = &'a str>) -> bo
     !numbers.any(|n| digits_of(n).starts_with('0'))
 }
 
+/// The badge's upper edge where nothing else is at the top of the screen.
+pub(crate) const TOP: f32 = MARGIN_Y;
+/// …and on a page that wears the shared tab bar.
+pub(crate) const TOP_UNDER_BAR: f32 = crate::ui::widgets::TOP_BAR_BOTTOM + crate::ui::theme::space::SM;
 const W: f32 = 520.0;
 const H: f32 = 148.0;
 const PAD: f32 = 32.0;
 const RADIUS: f32 = 24.0;
 
 /// The badge: the digits typed, then the name of the channel they reach or "No channel N".
-/// `reach` is that channel's name, if any.
-pub(crate) fn draw(p: Painter, entry: &NumberEntry, reach: Option<&str>, measure: &dyn Measure) {
+/// `reach` is that channel's name, if any. `top` is its upper edge: [`TOP`] over a playing channel,
+/// [`TOP_UNDER_BAR`] on the tab, whose bar is drawn after the page and would cover the digits.
+pub(crate) fn draw(p: Painter, entry: &NumberEntry, reach: Option<&str>, top: f32, measure: &dyn Measure) {
     if !entry.open() { return; }
-    let r = Rect::new(SCR_W - MARGIN_X - W, MARGIN_Y, W, H);
+    let r = Rect::new(SCR_W - MARGIN_X - W, top, W, H);
     p.rrect(r, RADIUS, RADIUS, theme::PANEL_TOP);
     let inner = r.w - 2.0 * PAD;
     let digits = measure.fit_line(entry.typed(), inner, size::HEADLINE, true);

@@ -2970,6 +2970,7 @@ mod tests {
                 wcode: 0,
                 edge: Edge::Down,
                 at_edge: false,
+                held_ms: 0,
             },
         });
         assert_eq!(
@@ -3415,6 +3416,7 @@ mod tests {
                 wcode: 0,
                 edge: Edge::Down,
                 at_edge: false,
+                held_ms: 0,
             },
         });
         assert_eq!(run(&mut s, back, Some(card)), Handled::Yes);

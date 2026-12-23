@@ -299,7 +299,7 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   headers by hand. Neither bug is visible from the other's side: `webosbrew-ipk-verify` reads a
   GNU-named archive fine, and the TV never gets far enough to miss a descriptor. `check-package.py`
   now asserts both. Full account: `docs/distribution.md` §9.
-- `make macapp` / `make macapp-zip` — **`pkg/PlxNative.app`: the app as a self-contained macOS
+- `make macapp` / `make macapp-zip` — **`pkg/NativeJelly.app`: the app as a self-contained macOS
   application**, for sending to somebody who has none of this installed. Same `hostsim` core the
   simulator runs, built `--release --no-default-features` (so no dev counter, no `/tmp` trigger
   surface, no FIFO, no capture listener), with every non-system dylib copied in and rewritten to

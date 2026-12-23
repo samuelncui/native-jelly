@@ -295,6 +295,8 @@
   "settings.account.sign_out_of": "退出{name}的登录",
   "settings.cinema.title": "影院模式",
   "settings.cinema.detail": "播放电影前播放服务器片头和预告片。",
+  "settings.clock.title": "显示时钟",
+  "settings.clock.detail": "在屏幕右上角显示时间。",
   "settings.playback.player_title": "播放时标题",
   "settings.playback.player_title.copy": "在左上角显示影片或剧集的徽标代替文字标题。没有徽标时仍显示文字。",
   "settings.playback.player_title.text": "文字",
@@ -306,5 +308,7 @@
   "settings.language.restart_body": "新语言会在 Native Jelly 重启后生效。",
   "settings.language.restart_later": "稍后",
   "settings.language.restart_now": "立即重启",
-  "settings.language.restart_question": "重启以切换语言？"
+  "settings.language.restart_question": "重启以切换语言？",
+  "settings.hold_acceleration.detail": "按住方向键越久，移动越快。",
+  "settings.hold_acceleration.title": "长按加速"
 }

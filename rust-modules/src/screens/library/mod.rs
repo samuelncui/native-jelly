@@ -834,7 +834,7 @@ impl LibraryScreen {
                     ScreenEvent::Input(nj_machine::machine::InputEvent {
                         at: cx.tick, source: nj_machine::machine::Source::Script,
                         kind: InputKind::Key { key: if self.sweep_down { Key::Down } else { Key::Up },
-                            sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+                            sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
                     }))));
             }
             LibraryCmd::SwitchStep(step) => {

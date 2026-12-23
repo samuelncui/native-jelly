@@ -598,6 +598,9 @@ pub struct Session {
     pub(crate) trailer_autoplay: bool,
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     pub(crate) cinema_mode: bool,
+    /// **The clock at the top right** (`appkit::wall_clock`). Install-wide, off unless asked for.
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) show_clock: bool,
     /// **How bright the client-rendered subtitles are drawn** — white, or a rung of the grey
     /// ladder under it. Install-wide like [`Session::playback_quality`], because it answers a fact
     /// about the PANEL (an HDR picture maps graphics white to a searing level) rather than about
@@ -619,9 +622,9 @@ pub struct Session {
     /// The server fallback font text subtitles are drawn in, by file name; empty is Inter.
     #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
     pub(crate) subtitle_font: String,
-    /// The player HUD shows the item's logo at the top left instead of its title.
-    #[serde(default, deserialize_with = "de_soft_player_logo", skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) player_logo: bool,
+    /// How the player HUD names the playing item — see [`PlayerTitle`].
+    #[serde(default, deserialize_with = "de_soft_player_title", skip_serializing_if = "is_default_player_title")]
+    pub(crate) player_logo: PlayerTitle,
     /// **What the player does when an episode with a successor reaches its credits** — see
     /// [`NextEpisodeMode`]. Install-wide like [`Session::playback_quality`]. Absence is
     /// Countdown, which is what every build before the field did. Skipped at the default so a
@@ -645,6 +648,10 @@ pub struct Session {
     /// Install-wide, skipped at the default like [`Session::skip_interval`].
     #[serde(default, deserialize_with = "de_soft_back_hides_controls", skip_serializing_if = "is_default_back_hides_controls")]
     pub(crate) back_hides_controls: BackHidesControls,
+    /// **Hold acceleration** — see [`HoldAcceleration`]. Install-wide, skipped at the default like
+    /// [`Session::instant_dpad_seeking`].
+    #[serde(default, deserialize_with = "de_soft_hold_acceleration", skip_serializing_if = "is_default_hold_acceleration")]
+    pub(crate) hold_acceleration: HoldAcceleration,
     /// **DTS to a receiver as IEC 61937 bursts** — see [`DtsPassthrough`]. Install-wide, skipped
     /// at the default like [`Session::skip_interval`].
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
@@ -766,6 +773,8 @@ struct CanonicalSessionPreferences {
     trailer_autoplay: bool,
     #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
     cinema_mode: bool,
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    show_clock: bool,
     #[serde(default, deserialize_with = "de_soft_subtitle_tone")]
     subtitle_tone: SubtitleTone,
     #[serde(default, deserialize_with = "de_soft_subtitle_size", skip_serializing_if = "is_default_subtitle_size")]
@@ -774,8 +783,8 @@ struct CanonicalSessionPreferences {
     subtitle_position: SubtitlePosition,
     #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
     subtitle_font: String,
-    #[serde(default, deserialize_with = "de_soft_player_logo", skip_serializing_if = "std::ops::Not::not")]
-    player_logo: bool,
+    #[serde(default, deserialize_with = "de_soft_player_title", skip_serializing_if = "is_default_player_title")]
+    player_logo: PlayerTitle,
     #[serde(default, deserialize_with = "de_soft_next_episode_mode", skip_serializing_if = "is_default_next_episode_mode")]
     next_episode_mode: NextEpisodeMode,
     #[serde(default, deserialize_with = "de_soft_skip_interval", skip_serializing_if = "is_default_skip_interval")]
@@ -786,6 +795,8 @@ struct CanonicalSessionPreferences {
     instant_dpad_seeking: InstantDpadSeeking,
     #[serde(default, deserialize_with = "de_soft_back_hides_controls", skip_serializing_if = "is_default_back_hides_controls")]
     back_hides_controls: BackHidesControls,
+    #[serde(default, deserialize_with = "de_soft_hold_acceleration", skip_serializing_if = "is_default_hold_acceleration")]
+    hold_acceleration: HoldAcceleration,
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
     dts_passthrough: DtsPassthrough,
     #[serde(default, deserialize_with = "de_soft_truehd_passthrough", skip_serializing_if = "Option::is_none")]
@@ -827,16 +838,18 @@ impl Default for CanonicalSessionPreferences {
             last_hero_blur: None,
             trailer_autoplay: true,
             cinema_mode: false,
+            show_clock: false,
             subtitle_tone: SubtitleTone::White,
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
             subtitle_font: String::new(),
-            player_logo: false,
+            player_logo: PlayerTitle::Text,
             next_episode_mode: NextEpisodeMode::Countdown,
             skip_interval: SkipInterval::Seconds10,
             root_back: RootBack::PlatformHome,
             instant_dpad_seeking: InstantDpadSeeking::Off,
             back_hides_controls: BackHidesControls::Off,
+            hold_acceleration: HoldAcceleration::On,
             dts_passthrough: DtsPassthrough::Off,
             truehd_passthrough: None,
             episode_navigation: EpisodeNavigation::On,
@@ -898,6 +911,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         last_hero_blur: session.last_hero_blur,
         trailer_autoplay: session.trailer_autoplay,
         cinema_mode: session.cinema_mode,
+        show_clock: session.show_clock,
         subtitle_tone: session.subtitle_tone,
         subtitle_size: session.subtitle_size,
         subtitle_position: session.subtitle_position,
@@ -908,6 +922,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         root_back: session.root_back.clone(),
         instant_dpad_seeking: session.instant_dpad_seeking,
         back_hides_controls: session.back_hides_controls,
+        hold_acceleration: session.hold_acceleration,
         dts_passthrough: session.dts_passthrough,
         truehd_passthrough: session.truehd_passthrough,
         episode_navigation: session.episode_navigation,
@@ -981,6 +996,7 @@ pub(crate) fn join_canonical(
         last_hero_blur: preferences.last_hero_blur,
         trailer_autoplay: preferences.trailer_autoplay,
         cinema_mode: preferences.cinema_mode,
+        show_clock: preferences.show_clock,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -991,6 +1007,7 @@ pub(crate) fn join_canonical(
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
         back_hides_controls: preferences.back_hides_controls,
+        hold_acceleration: preferences.hold_acceleration,
         dts_passthrough: preferences.dts_passthrough,
         truehd_passthrough: preferences.truehd_passthrough,
         episode_navigation: preferences.episode_navigation,
@@ -1023,6 +1040,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         last_hero_blur: preferences.last_hero_blur,
         trailer_autoplay: preferences.trailer_autoplay,
         cinema_mode: preferences.cinema_mode,
+        show_clock: preferences.show_clock,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -1033,6 +1051,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
         back_hides_controls: preferences.back_hides_controls,
+        hold_acceleration: preferences.hold_acceleration,
         dts_passthrough: preferences.dts_passthrough,
         truehd_passthrough: preferences.truehd_passthrough,
         episode_navigation: preferences.episode_navigation,
@@ -1353,6 +1372,26 @@ impl SubtitleSize {
     }
 }
 
+/// How the player's controls name the playing item (#100): its title as text, or its logo at the top
+/// left at one of four sizes. Install-wide; an item without a logo keeps the text whatever this says.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PlayerTitle {
+    #[default]
+    Text,
+    Small,
+    Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl PlayerTitle {
+    /// The text, then the logo sizes smallest first — the order the picker lists them in.
+    pub(crate) const LADDER: [Self; 5] = [Self::Text, Self::Small, Self::Medium, Self::Large, Self::ExtraLarge];
+    pub(crate) fn from_index(i: u8) -> Self { Self::LADDER.get(i as usize).copied().unwrap_or_default() }
+    pub(crate) fn index(self) -> u8 { self as u8 }
+}
+
 /// The persisted subtitle vertical placements, lowest first — install-wide like [`SubtitleTone`].
 /// Absence is `Low`, which is where every build before this preference drew the caption
 /// (`appkit::player_hud`'s fixed `SUB_BASE_Y`/`SUB_CEIL_Y` baseline). Only the plain-text caption draw
@@ -1538,6 +1577,21 @@ fn de_soft_back_hides_controls<'de, D: Deserializer<'de>>(d: D) -> Result<BackHi
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
 fn is_default_back_hides_controls(value: &BackHidesControls) -> bool { *value == BackHidesControls::default() }
+/// Whether a held direction speeds up the longer it is held (`ui::hold`), everywhere a key can be
+/// held: lists, poster grids, the scrubbers and the subtitle Timing capsule. Off keeps the base
+/// rate. Install-wide; unknown persisted values use the default, On.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum HoldAcceleration {
+    #[default]
+    On,
+    Off,
+}
+fn de_soft_hold_acceleration<'de, D: Deserializer<'de>>(d: D) -> Result<HoldAcceleration, D::Error> {
+    let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(HoldAcceleration::default()); };
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+fn is_default_hold_acceleration(value: &HoldAcceleration) -> bool { *value == HoldAcceleration::default() }
 
 /// Send DTS to a receiver as IEC 61937 bursts (`devcaps::set_dts_passthrough`). Off by default:
 /// the bursts are noise to anything but a DTS decoder, and only the owner knows one is attached.
@@ -2482,12 +2536,17 @@ where
     Ok(serde_json::from_value::<String>(v).unwrap_or_default())
 }
 
-fn de_soft_player_logo<'de, D>(d: D) -> Result<bool, D::Error>
+/// `true` is what the first builds with a logo stored, before it had sizes: [`PlayerTitle::Medium`].
+/// Anything else this build does not know is the text title.
+fn de_soft_player_title<'de, D>(d: D) -> Result<PlayerTitle, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Ok(serde_json::Value::deserialize(d).ok().and_then(|v| v.as_bool()).unwrap_or(false))
+    let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(PlayerTitle::default()) };
+    if v.as_bool() == Some(true) { return Ok(PlayerTitle::Medium); }
+    Ok(serde_json::from_value(v).unwrap_or_default())
 }
+fn is_default_player_title(value: &PlayerTitle) -> bool { *value == PlayerTitle::default() }
 
 /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
 fn is_default_subtitle_position(position: &SubtitlePosition) -> bool {
@@ -2807,13 +2866,13 @@ impl Session {
         next
     }
 
-    pub(crate) fn player_logo(&self) -> bool {
+    pub(crate) fn player_title(&self) -> PlayerTitle {
         self.player_logo
     }
 
-    pub(crate) fn with_player_logo(&self, logo: bool) -> Self {
+    pub(crate) fn with_player_title(&self, title: PlayerTitle) -> Self {
         let mut next = self.clone();
-        next.player_logo = logo;
+        next.player_logo = title;
         next
     }
 
@@ -2848,6 +2907,13 @@ impl Session {
     }
     pub(crate) fn with_instant_dpad_seeking(&self, value: InstantDpadSeeking) -> Self {
         let mut next = self.clone(); next.instant_dpad_seeking = value; next
+    }
+    /// Whether a held direction accelerates ([`HoldAcceleration`]).
+    pub(crate) fn hold_acceleration(&self) -> bool { self.hold_acceleration == HoldAcceleration::On }
+    pub(crate) fn with_hold_acceleration(&self, on: bool) -> Self {
+        let mut next = self.clone();
+        next.hold_acceleration = if on { HoldAcceleration::On } else { HoldAcceleration::Off };
+        next
     }
 
     pub(crate) fn skip_interval(&self) -> SkipInterval {
@@ -6485,6 +6551,42 @@ mod server_key_pin_tests {
 #[cfg(test)]
 mod playback_navigation_preferences_tests {
     use super::*;
+    /// The text title is the default and is not written; every size survives a save; and the plain
+    /// `true` of the builds before the sizes reads as Medium rather than losing the logo.
+    #[test]
+    fn the_player_title_keeps_its_size_and_reads_the_old_switch() {
+        assert!(!serde_json::to_string(&Session::default()).unwrap().contains("player_logo"));
+        for (json, want) in [("true", PlayerTitle::Medium), ("false", PlayerTitle::Text), ("null", PlayerTitle::Text),
+            ("\"huge\"", PlayerTitle::Text), ("\"extra_large\"", PlayerTitle::ExtraLarge)] {
+            let s: Session = serde_json::from_str(&format!("{{\"player_logo\":{json}}}")).unwrap();
+            assert_eq!(s.player_title(), want, "{json}");
+        }
+        for title in PlayerTitle::LADDER {
+            assert_eq!(PlayerTitle::from_index(title.index()), title);
+            let s = Session::default().with_player_title(title);
+            let (public, protected) = split_canonical(&s).unwrap();
+            for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
+                serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap()] {
+                assert_eq!(restored.player_title(), title);
+            }
+        }
+    }
+
+    #[test]
+    fn show_clock_is_opt_in_and_survives_the_split_and_join() {
+        for json in ["{}", r#"{"show_clock":"unknown"}"#, r#"{"show_clock":null}"#] {
+            let session: Session = serde_json::from_str(json).unwrap();
+            assert!(!session.show_clock);
+            assert!(!serde_json::to_string(&session).unwrap().contains("show_clock"));
+        }
+        let session = Session { show_clock: true, ..Default::default() };
+        let (public, protected) = split_canonical(&session).unwrap();
+        for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap()] {
+            assert!(restored.show_clock);
+        }
+    }
+
     #[test]
     fn cinema_mode_is_opt_in_and_round_trips() {
         for json in ["{}", r#"{"cinema_mode":"unknown"}"#, r#"{"cinema_mode":null}"#] {
@@ -6553,6 +6655,24 @@ mod playback_navigation_preferences_tests {
             assert_eq!(restored.instant_dpad_seeking(), InstantDpadSeeking::On);
             assert_eq!(restored.back_hides_controls(), BackHidesControls::On);
             assert_eq!(restored.episode_navigation(), EpisodeNavigation::Off);
+        }
+    }
+
+    /// Hold acceleration is on by default, absent from a default session's file, soft-parsed to
+    /// on, and an explicit off survives the public/protected split and join.
+    #[test]
+    fn hold_acceleration_defaults_on_and_an_explicit_off_survives() {
+        assert!(Session::default().hold_acceleration());
+        assert!(!serde_json::to_string(&Session::default()).unwrap().contains("hold_acceleration"));
+        for raw in ["null", "42", "\"future\""] {
+            let s: Session = serde_json::from_str(&format!("{{\"hold_acceleration\":{raw}}}")).unwrap();
+            assert!(s.hold_acceleration(), "{raw} reads as on");
+        }
+        let s = Session::default().with_hold_acceleration(false);
+        let (public, protected) = split_canonical(&s).unwrap();
+        for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap()] {
+            assert!(!restored.hold_acceleration());
         }
     }
 }

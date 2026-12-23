@@ -504,16 +504,16 @@ fn the_channel_rocker_tunes_the_queue_neighbours() {
     ps.cur_rk = "2".into();
     ps.pq_item_id = "2".into();
     assert!(crate::route::adjacent_channel(&ps, true).is_none(), "no queue yet");
-    ps.queue = vec![channel("1"), channel("2"), channel("3")];
+    ps.queue = vec![channel("1"), channel("2"), channel("3")].into();
     assert_eq!((rk(&ps, true), rk(&ps, false)), (Some("3".into()), Some("1".into())));
     // The last channel's queue wraps to the first (`channel_neighbourhood`'s order).
-    ps.queue = vec![channel("2"), channel("3"), channel("1")];
+    ps.queue = vec![channel("2"), channel("3"), channel("1")].into();
     ps.pq_item_id = "3".into();
     ps.cur_rk = "3".into();
     assert_eq!((rk(&ps, true), rk(&ps, false)), (Some("1".into()), Some("2".into())));
-    ps.queue = vec![channel("3")];
+    ps.queue = vec![channel("3")].into();
     assert_eq!((rk(&ps, true), rk(&ps, false)), (None, None), "one channel tunes nothing");
-    ps.queue = vec![channel("3"), channel("1")];
+    ps.queue = vec![channel("3"), channel("1")].into();
     ps.request.as_mut().unwrap().part = "/library/parts/1/file.mkv".into();
     assert_eq!((rk(&ps, true), rk(&ps, false)), (None, None), "a film is not tuned");
 }
@@ -545,7 +545,7 @@ fn a_typed_channel_is_tuned_from_the_queue() {
     });
     ps.cur_sid = ServerId::from_raw(0);
     ps.cur_rk = "2".into();
-    ps.queue = vec![channel("1"), channel("2"), channel("3")];
+    ps.queue = vec![channel("1"), channel("2"), channel("3")].into();
     assert_eq!(crate::route::queued_channel(&ps, "3").map(|r| r.rk), Some("3".into()));
     assert!(crate::route::queued_channel(&ps, "2").is_none(), "the channel playing");
     assert!(crate::route::queued_channel(&ps, "9").is_none(), "not in the queue");

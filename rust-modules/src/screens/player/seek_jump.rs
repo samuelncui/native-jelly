@@ -42,6 +42,16 @@ impl PlayerScreen {
         }
     }
 
+    /// A later jump supersedes a pending target, a scrub's or a jump queued behind a busy
+    /// pipeline: the jump is what the viewer asked for last, so neither may land after it.
+    pub(super) fn supersede_scrub(&mut self) {
+        self.queued_jump = None;
+        self.instant_press_armed = false;
+        self.scrub.ns = -1;
+        self.scrub.disengage();
+        self.scrub.commit_at = 0;
+    }
+
     fn commit_jump<H: AppLike>(&mut self, ps: &crate::route::PlaybackSession,
         forward: bool, now: u32, fx: &mut Effects<'_, H>) {
         let duration = crate::player::duration_ns();
@@ -49,6 +59,8 @@ impl PlayerScreen {
         let step = input::scrub_step_ns() * if forward { 1 } else { -1 };
         let position = self.jump_position(ps);
         let target = self.seek_burst.jump(now, position, step, duration);
+        self.supersede_scrub();
+        self.instant_press_armed = true;
         self.dismiss_transport();
         // A second av_seek while the first keyframe is still queued can anchor stale packets.
         // Keep only the latest destination until both the seek and paused-frame prime finish.
@@ -61,8 +73,50 @@ impl PlayerScreen {
         self.publish();
     }
 
+    /// **A LEFT/RIGHT under Instant D-pad seeking, on a hidden transport.** The press jumps one
+    /// Skip interval at once, as a tap always has. A key held for `ui::hold::DRAG_AFTER_MS`
+    /// (0.4 s, counted from the press) turns into the same drag a held
+    /// direction runs on a visible transport: the transport comes up with its preview on the
+    /// jump's target, each step moves it one interval, and it commits once the target has settled.
+    /// Steps before that point do nothing: the jump was the whole gesture.
+    fn instant_key<H: AppLike>(&mut self, ps: &crate::route::PlaybackSession, forward: bool,
+        edge: Edge, held_ms: u32, now: u32, fx: &mut Effects<'_, H>) {
+        match edge {
+            Edge::Down => self.commit_jump(ps, forward, now, fx),
+            Edge::Repeat if held_ms >= crate::ui::hold::DRAG_AFTER_MS => {
+                // Only a fresh press on this screen arms one drag. A drag that has already settled
+                // and committed while the key is still down (at the end of the film), or a held
+                // key carried across playback replacement, must not start a drag again.
+                if self.scrub.dir == 0 {
+                    if !self.instant_press_armed {
+                        return;
+                    }
+                    self.instant_press_armed = false;
+                    // Start the drag where the jump left the viewer: the queued target if the
+                    // pipeline has not taken it yet, the playback position otherwise.
+                    // A jump the pipeline already took is where playback is: a drag that settles
+                    // before it has moved anything commits nothing (`reveal`, retired by real
+                    // travel). A queued one is the viewer's position still to be sought, and the
+                    // drag takes it over, so it must commit when it settles.
+                    let from = self.jump_position(ps);
+                    let queued = self.queued_jump.is_some();
+                    self.scrub.begin(now, forward);
+                    self.scrub.ns = from;
+                    self.scrub.reveal = !queued;
+                    self.hud.nav.focus = 0;
+                    self.seek_burst.reset();
+                }
+                self.hud.dismissed = false;
+                self.key_scrub_repeat(now, held_ms);
+                self.hud.extend(now, input::HUD_LINGER_MS);
+                self.publish();
+            }
+            _ => {} // a drag commits once its target has settled (`step_settle_commit`)
+        }
+    }
+
     pub(super) fn jump_key<H: AppLike>(&mut self, ps: &crate::route::PlaybackSession,
-        key: consts::Key, edge: Edge, now: u32, fx: &mut Effects<'_, H>) -> bool {
+        key: consts::Key, edge: Edge, held_ms: u32, now: u32, fx: &mut Effects<'_, H>) -> bool {
         let (forward, transport) = match key {
             consts::Key::Left { alt } => (false, alt),
             consts::Key::Right { alt } => (true, alt),
@@ -72,7 +126,7 @@ impl PlayerScreen {
             if edge == Edge::Down { self.drop_transport_tap(); }
             if crate::route::instant_dpad_seeking() == crate::route::InstantDpadSeeking::On
                 && !self.hud.visible_at_press {
-                if edge == Edge::Down { self.commit_jump(ps, forward, now, fx); }
+                self.instant_key(ps, forward, edge, held_ms, now, fx);
                 return true;
             }
             self.seek_burst.reset();
@@ -96,14 +150,14 @@ impl PlayerScreen {
                 self.queued_jump = None;
                 self.seek_burst.reset();
                 self.hud.dismissed = false;
-                self.key_scrub_repeat(now);
+                self.key_scrub_repeat(now, held_ms);
                 self.hud.extend(now, input::HUD_LINGER_MS);
             }
             Edge::Up => {
                 if self.transport_tap {
                     self.transport_tap = false;
                     self.commit_jump(ps, forward, now, fx);
-                } else { self.key_scrub_release(now, fx); }
+                } // a held drag commits once its target has settled (`step_settle_commit`)
             }
         }
         self.publish();

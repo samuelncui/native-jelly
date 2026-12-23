@@ -25,6 +25,7 @@ pub mod process; // `exit_now`: the app process never returns into libc `exit` (
 pub mod fontcov; // which codepoints a font file can draw, read from its cmap
 pub mod surface; // what we are actually drawing into: drawable vs the 1920x1080 logical canvas
 pub mod tile; // `Tile`: the shelf-tile trait the data layer implements and `ui` draws through
+pub mod wallclock; // the time of day: one door, pinnable for a deterministic capture
 pub mod devtrig; // the /tmp trigger PRIMITIVES (`flag`, `read`, `latched_flag!`, `no_wan`...)
 pub mod diag; // the frame instruments (`heartbeat`, `spans`) and the zlib helper
 #[cfg(any(test, feature = "test-support"))]

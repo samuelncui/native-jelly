@@ -103,7 +103,7 @@
   "widgets.tracks.count_heading": {
     "other": "{heading} · {count}条轨道"
   },
-  "widgets.reason.jail_help": "修复需要已 root 的电视并可使用 Homebrew Channel。如需帮助，请访问 github.com/GLinnik21/plx-native/issues/74。",
+  "widgets.reason.jail_help": "修复需要已 root 的电视并可使用 Homebrew Channel。如需帮助，请查看 github.com/sostk/native-jelly 上的 docs/troubleshooting.md。",
   "widgets.tracks.empty": "无轨道",
   "widgets.tracks.bytes": {
     "other": "{count}字节"

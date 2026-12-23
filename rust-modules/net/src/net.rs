@@ -68,7 +68,7 @@ pub struct CurlVersionInfo {
 // one-symbol-per-wrapper assumption.
 //
 // **The third name is macOS's, and it is what makes the desktop build able to SIGN IN.** The host
-// simulator and the `PlxNative.app` bundle run this same module, and on a Mac the two ELF SONAMEs
+// simulator and the `NativeJelly.app` bundle run this same module, and on a Mac the two ELF SONAMEs
 // simply do not open — which is why signing in "did not work off-device" and was written up as an
 // unfixable property of the simulator. It was one missing candidate: macOS ships libcurl in the
 // dyld shared cache and `dlopen("libcurl.4.dylib")` resolves it with no install, no Homebrew and

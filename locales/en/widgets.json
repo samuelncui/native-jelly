@@ -446,7 +446,7 @@
     }
   },
   "widgets.reason.jail_help": {
-    "value": "Repair requires a rooted TV and Homebrew Channel access. See github.com/GLinnik21/plx-native/issues/74 for help.",
+    "value": "Repair requires a rooted TV and Homebrew Channel access. For help, see docs/troubleshooting.md at github.com/sostk/native-jelly.",
     "description": "reason jail_help"
   },
   "widgets.tracks.empty": {

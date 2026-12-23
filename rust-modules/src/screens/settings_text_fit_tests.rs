@@ -26,7 +26,7 @@ fn overflowing(page: &str, table: &TableView, out: &mut Vec<String>) {
 fn base_root_inputs() -> RootInputs {
     RootInputs {
         signed_in: true, multi_user: false, library_count: 0,
-        auto_sign_in: false, trailer_autoplay: true, cinema_mode: false,
+        auto_sign_in: false, trailer_autoplay: true, cinema_mode: false, show_clock: false, hold_acceleration: true,
         language: nj_platform::i18n::Preference::System, plaintext: Vec::new(),
     }
 }
@@ -65,6 +65,8 @@ fn every_settings_row_fits_its_column_in_every_language() {
         for trailer_autoplay in [true, false] {
             overflowing_root(&format!("{tag} trailer_autoplay={trailer_autoplay}"),
                 &RootInputs { trailer_autoplay, ..base_root_inputs() }, &mut out);
+            overflowing_root(&format!("{tag} hold_acceleration={trailer_autoplay}"),
+                &RootInputs { hold_acceleration: trailer_autoplay, ..base_root_inputs() }, &mut out);
         }
         for &library_count in &[0i64, 1, 88] {
             overflowing_root(&format!("{tag} library_count={library_count}"),

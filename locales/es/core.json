@@ -37,5 +37,6 @@
   "core.unit_mb": "{value} MB",
   "core.unit_kb": "{value} kB",
   "core.percent": "{value} %",
-  "core.unit_b": "{value} B"
+  "core.unit_b": "{value} B",
+  "core.ends_at": "Termina a las {time}"
 }

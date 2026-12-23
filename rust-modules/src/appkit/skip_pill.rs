@@ -1,13 +1,15 @@
 //! The **Skip Intro / Skip Credits** control. While the playhead sits inside one of the playing
 //! leaf's server markers (`metadata::playing_markers`, fetched with `?includeMarkers=1`) this
 //! button TAKES THE PLACE of the transport's Subtitles/Audio discs — same row, same right edge,
-//! same height — and the discs return the moment the segment ends.
+//! same height — and the discs return the moment the segment ends. When the transport hides, the
+//! button stays: it slides down to the bottom of the screen and stands alone over the bare video
+//! for the rest of the segment ([`draw_alone`], `PlayerScreen::skip_alone`), and OK presses it.
+//! When the transport returns, the button slides back up into the row.
 //!
 //! Replacing them rather than joining them is the design call: one wide unmissable target in the
 //! spot the eye already goes for transport controls. The cost is that CC/Audio are unreachable for
-//! the length of the segment, and that the button only exists while the HUD is up — which is why
-//! `app.rs` RAISES the HUD once when a segment begins and parks focus here, so a bare OK still
-//! skips in one press instead of three.
+//! the length of the segment. A segment beginning does not raise the HUD (`HudState::offer_began`):
+//! over a hidden transport the button appears alone, and skipping from there leaves the film bare.
 #![allow(dead_code)]
 use crate::metadata::{self, MarkerKind};
 use crate::ui::theme;
@@ -70,13 +72,24 @@ pub(crate) fn prompt_for(m: metadata::Marker) -> Prompt {
     }
 }
 
-/// The button's rect — the SHARED control-row slot, so it and Up Next cannot drift apart.
+/// The button's rect — the SHARED control-row slot, so it and Up Next cannot drift apart, at the
+/// height the button's own travel has reached (`TransportRow::skip_y`).
 ///
 /// `row` is the player instance's own [`crate::appkit::player_hud::TransportRow`] (restructure phase
 /// 9): it carries both the label-width memo this measurement is cached in and the control row's
 /// focus springs. It was a module `static mut` on the other side of `ctrl_slot` until then.
 pub(crate) fn rect(row: &mut crate::appkit::player_hud::TransportRow, pr: Prompt, measure: &dyn nj_machine::machine::Measure) -> Rect {
-    crate::appkit::player_hud::ctrl_slot(row, pr.label(), measure)
+    let slot = crate::appkit::player_hud::ctrl_slot(row, pr.label(), measure);
+    Rect { y: row.skip_y(), ..slot }
+}
+
+/// Draw the button ALONE over the bare video, lower than the control-row slot it holds while the
+/// transport is up (`player_hud::SKIP_LOW_DY`). Always focused: with
+/// the transport down it is the one control on screen and the one OK presses
+/// (`PlayerScreen::skip_alone`). The focused `Unkeyed` face is a flat accent fill with a white
+/// rim, legible on the picture without the transport's ramp behind it.
+pub(crate) fn draw_alone(row: &mut crate::appkit::player_hud::TransportRow, pr: Prompt, measure: &dyn nj_machine::machine::Measure) {
+    draw(row, crate::ui::Painter::root(), pr, true, measure);
 }
 
 /// Draw the button in the control row. Called by `player_hud` INSTEAD of the two discs.

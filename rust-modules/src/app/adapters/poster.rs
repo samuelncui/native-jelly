@@ -10,7 +10,8 @@
 //! fetches + decodes off the lock) → DECODED (pixels waiting on the main thread) → READY (the
 //! pixels were handed to the cache by [`drain_decoded`]; the cache uploads them in PREPARE),
 //! EVICTED (the render cache could not keep that key resident, through rejection or pressure), or
-//! FAILED / RETRY (a transient fetch parked under bounded backoff). EVICTED does NOT re-arm on
+//! RETRY (a transient fetch parked under backoff) / FAILED (a final answer, or a server error that
+//! repeated [`SERVER_ERROR_ATTEMPTS`] times). EVICTED does NOT re-arm on
 //! a prefetch: [`lookup`]'s `P_EVICTED` branch answers a `Touch::Warm` probe with dormancy before
 //! the cooldown gate is even reached, so a background prefetch walking past an evicted key never
 //! revives it. Only a `Touch::Draw` probe re-arms the slot — so a poster or backdrop that lost
@@ -158,8 +159,15 @@ const P_EVICTED: c_int = 8;
 /// A fetch that failed for a reason that can change — the address race's plaintext window, a
 /// refused or timed-out connect, a 5xx — parked until [`Pslot::retry_at`]. Settled for the LRU
 /// like `P_FAILED`, but a DRAW that finds it due puts it back to `P_WANT`. `P_FAILED` is kept for
-/// an HTTP answer that is not transient, or bytes the decoder could not read.
+/// an HTTP answer that is not transient, bytes the decoder could not read, or a server error
+/// ([`is_server_error`]) that used up its attempts.
 const P_RETRY: c_int = 7;
+/// How many times in a row the server may answer one picture with its own error before the answer
+/// is believed. Three attempts in all is the usual default for a request an HTTP server failed.
+const SERVER_ERROR_ATTEMPTS: u8 = 3;
+/// Retry deadlines are rounded up to a multiple of this, so that tiles which failed close together
+/// come due together and share one redraw.
+const RETRY_GRID_MS: u32 = 1_000;
 
 /// Speculation may occupy one worker, never both. That leaves capacity for a visible miss that
 /// arrives after the prefetch began; workers cannot interrupt a fetch already off-lock.
@@ -218,14 +226,17 @@ struct Pslot {
     grant_epoch: u32,
     frame: c_uint, // last frame poster_get touched it (evict-protect)
     /// `P_RETRY` only: the app-clock tick (`app::clock::now`, ms) the next attempt may go at.
-    /// `None` = parked by the worker and not yet scheduled — the next DRAW on the main thread
-    /// sets it, because the clock is the loop's and a worker may not read it.
+    /// `None` = parked by the worker and not yet scheduled — the main thread sets it
+    /// ([`schedule_retry`]), because the clock is the loop's and a worker may not read it: at the
+    /// next [`begin_frame`] for a slot a draw has asked for, else at the first draw that does.
     retry_at: Option<u32>,
     /// The due deadline already requested its one present. Without this latch an off-screen retry
     /// would invalidate every loop iteration forever because no draw visits it to re-queue it.
     retry_wake_sent: bool,
     /// Transient failures in a row for THIS key — the backoff's exponent; cleared on a claim.
     attempts: u8,
+    /// Server errors in a row for THIS key, against [`SERVER_ERROR_ATTEMPTS`].
+    server_errors: u8,
     /// The app-clock tick of this slot's most recent READY→EVICTED transition (residency
     /// pressure, [`PosterSource::unresident`] — never a fresh claim). `None` until the first
     /// eviction. Compared against [`EVICT_THRASH_WINDOW_MS`] on the NEXT eviction to tell an
@@ -269,6 +280,7 @@ impl Pslot {
         retry_at: None,
         retry_wake_sent: false,
         attempts: 0,
+        server_errors: 0,
         evicted_at: None,
         evict_attempts: 0,
         evict_cooldown_until: None,
@@ -277,9 +289,10 @@ impl Pslot {
 }
 
 /// How long a slot waits after its `n`th transient failure: 1 s, 2 s, 4 s, 8 s, 16 s, then 30 s
-/// for good. The first step is short on purpose — the failure this exists for is the boot's
-/// plaintext window, which is over within a second — and the cap keeps a server that is really
-/// down from being asked more than twice a minute per tile.
+/// for good (a server error stops sooner, see [`park_server_error`]). The first step is short on
+/// purpose — the failure this exists for is the boot's plaintext window, which is over within a
+/// second — and the cap keeps a server that is really down from being asked more than twice a
+/// minute per tile.
 fn retry_backoff(attempts: u8) -> Duration {
     let secs = 1u64 << attempts.saturating_sub(1).min(5);
     Duration::from_secs(secs.min(30))
@@ -289,6 +302,15 @@ fn retry_backoff(attempts: u8) -> Duration {
 /// comparison wraps, like every `app::clock` comparison.
 fn retry_due(s: &Pslot, now: u32) -> bool {
     s.state == P_RETRY && s.retry_at.is_some_and(|t| now.wrapping_sub(t) < u32::MAX / 2)
+}
+
+/// MAIN thread. Give a parked slot its deadline: the backoff from `now`, on the [`RETRY_GRID_MS`]
+/// grid.
+fn schedule_retry(s: &mut Pslot, now: u32) {
+    let at = now.wrapping_add(retry_backoff(s.attempts).as_millis() as u32);
+    let past = at % RETRY_GRID_MS;
+    s.retry_at = Some(if past == 0 { at } else { at.wrapping_add(RETRY_GRID_MS - past) });
+    s.retry_wake_sent = false;
 }
 
 /// **The residency thrash guard (Codex P1 review on PR #182, `lookup`'s P_EVICTED branch).**
@@ -370,10 +392,13 @@ fn evict_wake_due(s: &Pslot, now: u32) -> bool {
     s.state == P_EVICTED && s.evict_cooldown_until.is_some_and(|t| now.wrapping_sub(t) < u32::MAX / 2)
 }
 
-/// Wake the present gate once a scheduled retry's main-thread deadline arrives. The loop calls this
-/// even while a settled screen skips draws; the draw it requests is what probes the slot again and
-/// moves it back to `P_WANT`.
+/// Schedule what the workers parked, and wake the present gate once a deadline arrives. The loop
+/// calls this even while a settled screen skips draws; the draw it requests is what probes the slot
+/// again and moves it back to `P_WANT`.
 fn invalidate_due_retries(slots: &mut [Pslot; PT_CAP], now: u32) {
+    for s in slots.iter_mut().filter(|s| s.state == P_RETRY && s.visible && s.retry_at.is_none()) {
+        schedule_retry(s, now);
+    }
     let mut due = false;
     for s in slots.iter_mut().filter(|s| !s.retry_wake_sent && retry_due(s, now)) {
         s.retry_wake_sent = true; // latch the whole batch; one frame probes every visible slot
@@ -403,20 +428,42 @@ fn invalidate_due_evictions(slots: &mut [Pslot; PT_CAP], now: u32) {
     }
 }
 
-/// Park one transient result and request the draw that assigns its main-thread deadline.
+/// Park one transient result. Nothing on screen changes, so no redraw is asked for here: the main
+/// thread schedules it ([`invalidate_due_retries`]) and wakes the page when it is due.
 fn park_retry(s: &mut Pslot) {
     s.attempts = s.attempts.saturating_add(1);
+    s.server_errors = 0;
     s.retry_at = None;
     s.retry_wake_sent = false;
     s.state = P_RETRY;
-    nj_machine::idle::invalidate();
+}
+
+/// Park a server error, or give the picture up once it has had [`SERVER_ERROR_ATTEMPTS`]: it then
+/// stands like a 404, until the slot is recycled or the account or profile changes.
+fn park_server_error(s: &mut Pslot) {
+    let errors = s.server_errors.saturating_add(1);
+    if errors >= SERVER_ERROR_ATTEMPTS {
+        s.state = P_FAILED;
+    } else {
+        park_retry(s);
+        s.server_errors = errors;
+    }
+}
+
+/// The server's own error about this request: a 500, for instance for a picture whose file it
+/// cannot read. It can clear, but usually does not, so it gets [`SERVER_ERROR_ATTEMPTS`]. The other
+/// 5xx statuses are not counted: a starting server (503) or a proxy whose origin is away (502, 504,
+/// Cloudflare's 52x and 530) answers every request that way until it is back.
+fn is_server_error(status: i32) -> bool {
+    status == 500
 }
 
 /// Does a failed fetch's outcome deserve another try? Transport failure and the statuses whose
 /// conditions can clear (401/403 after a re-point or token refresh, 408, 429 and 5xx) are
-/// transient. Other completed HTTP answers are final: retrying a redirect the fetch did not follow
-/// (`http::request_image` follows one over TLS; the plaintext arm never does), an unsupported
-/// method/media type, or a missing item can never change this request.
+/// transient (of these, [`is_server_error`] is tried only so often). Other completed HTTP answers
+/// are final: retrying a redirect the fetch did not follow (`http::request_image` follows one over
+/// TLS; the plaintext arm never does), an unsupported method/media type, or a missing item can
+/// never change this request.
 /// Bytes that arrived but did not decode are the decoder's verdict and final too.
 fn is_transient(outcome: &crate::catalog::ArtFetch) -> bool {
     match outcome {
@@ -1040,6 +1087,7 @@ fn lookup(srv: ServerId, key_s: &str, touch: Touch) -> (Hit, Warm) {
                 // same card-motion gate every other re-arm passes — instead of after up to 30 s.
                 if g.slots[i].state == P_RETRY && key_changed {
                     g.slots[i].attempts = 0;
+                    g.slots[i].server_errors = 0;
                     g.slots[i].retry_at = Some(crate::app::clock::now());
                     g.slots[i].retry_wake_sent = false;
                 }
@@ -1057,15 +1105,13 @@ fn lookup(srv: ServerId, key_s: &str, touch: Touch) -> (Hit, Warm) {
                 g.slots[i].ahead = false;
                 if g.slots[i].state == P_WANT { CV.notify_one(); }
             }
-            // a parked transient failure is SCHEDULED by the first draw that finds it, and goes
-            // back in the queue by the first draw after its wait — on a DRAW only, so a tile
+            // a parked transient failure not yet scheduled (a warm's, never drawn until now) is
+            // SCHEDULED by the first draw that finds it, and goes back in the queue by the first draw after its wait — on a DRAW only, so a tile
             // nobody is looking at does not keep dialling a server that is down
             if touch == Touch::Draw && g.slots[i].state == P_RETRY {
                 let now = crate::app::clock::now();
                 if g.slots[i].retry_at.is_none() {
-                    let wait = retry_backoff(g.slots[i].attempts).as_millis() as u32;
-                    g.slots[i].retry_at = Some(now.wrapping_add(wait));
-                    g.slots[i].retry_wake_sent = false;
+                    schedule_retry(&mut g.slots[i], now);
                 } else if retry_due(&g.slots[i], now) {
                     if decline {
                         crate::ui::card_motion::deferred();
@@ -1255,6 +1301,7 @@ fn lookup(srv: ServerId, key_s: &str, touch: Touch) -> (Hit, Warm) {
         s.retry_at = None;
         s.retry_wake_sent = false;
         s.attempts = 0;
+        s.server_errors = 0;
         // A recycled slot is a DIFFERENT key's identity now — the eviction-thrash history above
         // belongs to whatever image used to live here, not to this one.
         s.evicted_at = None;
@@ -1679,7 +1726,7 @@ fn warn_fetch_failed(srv: ServerId, cause: ArtFail) {
     // the one that flipped the bit may write the line.
     if word.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
         nj_base::eventlog::log(&format!(
-            "posters: art fetch FAILED on server {} - {} (permanent responses are final; transient failures retry with backoff while the tile is on screen; further ones like this are silent)",
+            "posters: art fetch FAILED on server {} - {} (permanent responses are final, repeated server errors too; other transient failures retry with backoff while the tile is on screen; further ones like this are silent)",
             srv.raw(),
             cause.why()
         ));
@@ -1732,6 +1779,8 @@ struct Loaded<T> {
     from_disk: bool,
     stale: Option<nj_platform::imgcache::DiskKey>,
     transient: bool,
+    /// The transient failure was the server's own error ([`is_server_error`]).
+    server_error: bool,
 }
 
 /// The shared disk-first/fetch path for one built request. A disk hit that does not decode is
@@ -1744,7 +1793,7 @@ fn load_art<T>(
     cache_gen: u64,
     mut decode: impl FnMut(&[u8]) -> Option<T>,
 ) -> Loaded<T> {
-    let mut out = Loaded { art: None, from_disk: false, stale: None, transient: false };
+    let mut out = Loaded { art: None, from_disk: false, stale: None, transient: false, server_error: false };
     let disk = if crate::dev::scenarios::imagecache_bypass_armed() {
         None
     } else {
@@ -1784,6 +1833,7 @@ fn load_art<T>(
         }
         outcome => {
             out.transient = is_transient(&outcome);
+            out.server_error = matches!(outcome, crate::catalog::ArtFetch::Status(s) if is_server_error(s));
             warn_fetch_failed(srv, ArtFail::NoResponse);
         }
     }
@@ -1865,6 +1915,7 @@ impl fan::FanIo for WorkerFanIo<'_> {
         });
         match loaded.art {
             Some(poster) => fan::Got::Ok(poster),
+            None if loaded.server_error => fan::Got::ServerError,
             None if loaded.transient => fan::Got::Transient,
             None => fan::Got::Final,
         }
@@ -1924,6 +1975,7 @@ fn poster_worker() {
         let mut px = std::ptr::null_mut();
         let mut stale = None;
         let mut transient = false;
+        let mut server_error = false;
         // Revoked servers cannot use disk as a route around sign-out. Keep this client snapshot
         // for both identity and transport; a later registry repoint must not mix the two.
         if let Some(client) = crate::catalog::client_for(srv)
@@ -1953,6 +2005,7 @@ fn poster_worker() {
                         "posters: collection {rk} has no usable member art - its card draws the neutral tile"
                     )),
                     fan::Got::Transient => transient = true,
+                    fan::Got::ServerError => server_error = true,
                 }
             } else {
                 // Kept no larger than the box it was asked for: a host that ignores the size
@@ -1978,7 +2031,8 @@ fn poster_worker() {
                 }
                 trace::disk(idx, gen, if loaded.from_disk { "hit" } else { "net" });
                 stale = loaded.stale.map(|k| (client, k));
-                transient = loaded.transient;
+                server_error = loaded.server_error;
+                transient = loaded.transient && !server_error;
             }
         } else {
             transient = cache_gen == nj_platform::imgcache::generation();
@@ -1994,11 +2048,14 @@ fn poster_worker() {
                     s.px = px as usize;
                     s.pw = w;
                     s.ph = h;
+                    s.server_errors = 0;
                     s.state = P_DECODED;
                     trace::decoded(idx, gen);
                     true
                 } else {
-                    if transient && cache_gen == nj_platform::imgcache::generation() { park_retry(s); }
+                    let current = cache_gen == nj_platform::imgcache::generation();
+                    if current && server_error { park_server_error(s); }
+                    else if current && transient { park_retry(s); }
                     else { s.state = P_FAILED; }
                     trace::lost(idx, gen, "failed");
                     false
@@ -3640,6 +3697,157 @@ mod tests {
         assert!(!is_transient(&ArtFetch::Bytes(vec![1])), "bytes are the decoder's to judge");
     }
 
+    /// A loopback server that answers every request with `status` and counts them.
+    struct Failing {
+        port: i32,
+        requests: std::sync::Arc<AtomicU32>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Failing {
+        fn new(status: u16) -> Self {
+            use std::io::{BufRead, Write};
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port() as i32;
+            l.set_nonblocking(true).unwrap();
+            let requests = std::sync::Arc::new(AtomicU32::new(0));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (got, stopped) = (requests.clone(), stop.clone());
+            let join = std::thread::spawn(move || {
+                while !stopped.load(Ordering::Relaxed) {
+                    let Ok((mut c, _)) = l.accept() else {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    };
+                    c.set_nonblocking(false).unwrap();
+                    let mut r = std::io::BufReader::new(c.try_clone().unwrap());
+                    let mut line = String::new();
+                    while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                        line.clear();
+                    }
+                    got.fetch_add(1, Ordering::Relaxed);
+                    let _ = write!(c, "HTTP/1.1 {status} x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            });
+            Failing { port, requests, stop, join: Some(join) }
+        }
+    }
+    impl Drop for Failing {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            let _ = self.join.take().map(|j| j.join());
+        }
+    }
+
+    /// Two minutes of a page that keeps drawing one tile, with the real worker fetching from a
+    /// server that answers `status`: (requests made, the slot's final state, wake-ups the main
+    /// thread asked for during the second minute).
+    fn two_minutes_of_one_tile_answered(status: u16) -> (u32, c_int, u32) {
+        let _g = nj_base::testlock::serial();
+        let server = Failing::new(status);
+        crate::catalog::reset_servers_for_test();
+        reset_key_memo();
+        let sid = crate::catalog::register_for_test(
+            "poster-test", "127.0.0.1", server.port, "tok-poster-test", "cid-poster-test");
+        let _fresh = Fresh(_g);
+        let path = key_for(sid, "/library/metadata/42/thumb", 2, 2, 0);
+        {
+            let mut g = store();
+            g.slots = [Pslot::ZERO; PT_CAP];
+            g.quit = false;
+        }
+        let worker = std::thread::spawn(poster_worker);
+        let mut late_wakes = 0;
+        for step in 0..1200u32 {
+            crate::app::clock::set_replay(10_000 + step * 100);
+            nj_machine::idle::take_local_damage();
+            begin_frame();
+            let wakes = nj_machine::idle::take_local_damage();
+            if step >= 600 {
+                late_wakes += wakes;
+            }
+            lookup(sid, &path, Touch::Draw);
+            let started = std::time::Instant::now();
+            while !store_idle() {
+                assert!(started.elapsed() < Duration::from_secs(10), "the worker never answered");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let state = store().slots[0].state;
+        store().quit = true;
+        CV.notify_all();
+        worker.join().unwrap();
+        let requests = server.requests.load(Ordering::Relaxed);
+        store().slots = [Pslot::ZERO; PT_CAP];
+        crate::app::clock::set_replay(0);
+        (requests, state, late_wakes)
+    }
+
+    /// A server that answers 500 for one picture (a broken file behind it, seen with cast photos)
+    /// is asked a few times and then believed, and the page is left alone.
+    #[test]
+    fn a_picture_the_server_keeps_failing_is_given_up() {
+        let (requests, state, late_wakes) = two_minutes_of_one_tile_answered(500);
+        assert_eq!(requests, 3, "a completed 500 is tried three times");
+        assert_eq!(state, P_FAILED);
+        assert_eq!(late_wakes, 0, "a given-up picture must not wake the page");
+    }
+
+    /// A proxy's Cloudflare-style statuses are not the server's word about one picture.
+    #[test]
+    fn only_a_500_counts_against_a_picture() {
+        assert!(is_server_error(500));
+        for s in [502, 503, 504, 521, 523, 530] {
+            assert!(!is_server_error(s), "{s} is answered for every request while a server is away");
+        }
+    }
+
+    /// The statuses a proxy or a starting server answers with do clear, however long it takes.
+    #[test]
+    fn a_server_that_is_not_up_yet_is_asked_for_as_long_as_the_tile_shows() {
+        let (requests, state, _) = two_minutes_of_one_tile_answered(503);
+        assert!(requests > 6, "1, 2, 4, 8, 16, then every 30 s: {requests}");
+        assert_eq!(state, P_RETRY);
+    }
+
+    /// Nine tiles on a still page fail one after another within half a second. The failures change
+    /// nothing on screen, and the retry they share needs one redraw.
+    #[test]
+    fn a_wave_of_failures_shares_its_redraw() {
+        let (_fresh, sid, _) = one_server();
+        let paths: Vec<String> = (0..9)
+            .map(|i| key_for(sid, &format!("/library/metadata/{i}/thumb"), 2, 2, 0))
+            .collect();
+        store().slots = [Pslot::ZERO; PT_CAP];
+        crate::app::clock::set_replay(10_000);
+        paths.iter().for_each(|p| { lookup(sid, p, Touch::Draw); });
+        for s in &mut store().slots[..9] {
+            s.state = P_LOADING;
+        }
+        nj_machine::idle::take_local_damage();
+        let mut wakes = 0;
+        for step in 0..160u32 {
+            let now = 10_000 + step * 16;
+            crate::app::clock::set_replay(now);
+            if step % 4 == 0 && step / 4 < 9 {
+                park_retry(&mut store().slots[(step / 4) as usize]);
+            }
+            begin_frame();
+            let asked = nj_machine::idle::take_local_damage();
+            if asked > 0 {
+                wakes += asked;
+                paths.iter().for_each(|p| { lookup(sid, p, Touch::Draw); });
+            }
+        }
+        assert!(
+            store().slots[..9].iter().all(|s| s.state == P_WANT),
+            "every tile must be queued again without any input"
+        );
+        assert!((1..=2).contains(&wakes), "one per grid step the deadlines fall in: {wakes}");
+        store().slots = [Pslot::ZERO; PT_CAP];
+        crate::app::clock::set_replay(0);
+    }
+
     /// The wait doubles from one second and caps at thirty: quick enough that the plaintext
     /// window costs one second, bounded enough that a dead server is not hammered.
     #[test]
@@ -3709,25 +3917,23 @@ mod tests {
         );
     }
 
-    /// The worker cannot schedule against the loop clock, but its transition to `P_RETRY` must
-    /// wake one draw to do so. Otherwise a settled screen waits for the keepalive before the
-    /// advertised one-second backoff even begins.
+    /// The worker cannot schedule against the loop clock, so the next frame does it, drawn or not:
+    /// a settled screen gets the advertised backoff without a redraw for the failure itself.
     #[test]
-    fn a_newly_parked_retry_wakes_the_draw_that_schedules_it() {
+    fn a_newly_parked_retry_is_scheduled_without_a_redraw() {
         let _g = nj_base::testlock::serial();
         nj_machine::idle::reset_for_test();
-        let mut s = Pslot {
-            state: P_LOADING,
-            attempts: 2,
-            ..Pslot::ZERO
-        };
+        let mut slots = [Pslot::ZERO; PT_CAP];
+        slots[3] = Pslot { state: P_LOADING, attempts: 2, visible: true, ..Pslot::ZERO };
 
-        park_retry(&mut s);
+        park_retry(&mut slots[3]);
 
-        assert_eq!(s.state, P_RETRY);
-        assert_eq!(s.attempts, 3);
-        assert_eq!(s.retry_at, None, "only a draw may read the loop clock and schedule");
-        assert_eq!(nj_machine::idle::take_local_damage(), 1);
+        assert_eq!(slots[3].state, P_RETRY);
+        assert_eq!(slots[3].attempts, 3);
+        assert_eq!(slots[3].retry_at, None, "only the main thread may read the loop clock");
+        invalidate_due_retries(&mut slots, 10_000);
+        assert_eq!(slots[3].retry_at, Some(14_000));
+        assert_eq!(nj_machine::idle::take_local_damage(), 0);
     }
 
     /// **The test the whole prefetch rests on.** `Touch::Warm` writes `use_ = 0` and a frame stamp

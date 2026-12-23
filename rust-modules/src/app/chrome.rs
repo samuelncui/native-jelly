@@ -188,6 +188,26 @@ mod tests {
         }).collect())
     }
 
+    /// The optional clock (`appkit::wall_clock`) sits where the strip never reaches in practice: with
+    /// every destination a server can offer, in the shipped faces, in each shipped language.
+    #[test]
+    fn the_clock_clears_every_languages_full_tab_strip() {
+        let measure = nj_base::fontcov::advances::ShippedMeasure;
+        let directory = directory(&[SecKind::Movie, SecKind::Show, SecKind::Other]);
+        let clock = crate::appkit::wall_clock::plate(&measure);
+        for language in nj_platform::i18n::SHIPPED {
+            let _l = nj_platform::i18n::language_on_this_thread_for_test(language.clone());
+            let mut snapshot = ChromeSnapshot::default();
+            snapshot.note_live_tv(true);
+            snapshot.refresh_tabs(&measure, directory.view(), true);
+            assert_eq!(snapshot.labels.len(), 8, "premise: every pill");
+            let mut members = Vec::new();
+            snapshot.members(0, None, 0.0, &mut members);
+            let right = members.iter().map(|m| m.drawn.x + m.drawn.w).fold(0.0, f32::max) + widgets::TAB_TRACK_PAD;
+            assert!(right + crate::ui::theme::space::XS <= clock.x, "{language:?}: the strip ends at {right}, the clock starts at {}", clock.x);
+        }
+    }
+
     #[test]
     fn session_refresh_rebuilds_the_profile_chip_without_a_profile_switch() {
         let _serial = nj_base::testlock::serial();

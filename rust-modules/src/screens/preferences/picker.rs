@@ -164,7 +164,7 @@ impl PickerPage {
             Value::SubtitleSize(v) => crate::catalog::session::peek().subtitle_size() == *v,
             Value::SubtitlePosition(v) => crate::catalog::session::peek().subtitle_position() == *v,
             Value::SubtitleFont(v) => crate::catalog::session::peek().subtitle_font() == v,
-            Value::PlayerTitle(v) => crate::catalog::session::peek().player_logo() == *v,
+            Value::PlayerTitle(v) => crate::catalog::session::peek().player_title() == *v,
             _ => true,
         }
     }

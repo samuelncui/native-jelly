@@ -809,10 +809,168 @@ mod item_menu_player_return_tests;
 ///
 /// **The scrub half is gone** (restructure phase 12, PX-PLAYER). It ran on
 /// `PlayerScreen::scrub` — a field of a screen that has owned the whole gesture since it began
-/// answering `HitSource::Engine`, and which arms its own `TAP_COMMIT_MS` debounce on
-/// `Edge::Up` — so the two together issued TWO seeks for one tap. The commit, the debounce and
-/// the reveal-cancel are `screens::player::PlayerScreen::key_scrub_release`'s now, and
+/// answering `HitSource::Engine`, and which commits it itself — so the two together issued TWO
+/// seeks for one tap. The commit (once the target has settled) and the reveal-cancel are
+/// `screens::player::PlayerScreen::step_settle_commit`'s now, and
 /// `repause_at` reaches `commit_seek` through `PlayerReq::CommitSeek` instead of through here.
+/// **A held direction, stepped by the loop on its own clock** — the ONE source of a hold's
+/// length and the one place a hold turns into steps (`ui::hold`).
+///
+/// A direction (or FF/REW) going down starts a hold here; its key-up ends it. Every frame while
+/// it is held, [`KeyHold::tick`] lengthens the hold by the frame's time (at most
+/// `ui::hold::MAX_TICK_MS`, so a stalled frame cannot jump it up a tier), asks `ui::hold` how many
+/// steps it is owed by now, and the loop delivers the difference as `Edge::Repeat` events of
+/// [`Source::Hold`], each carrying the hold time. On a poster grid the steps wait in
+/// `ui::hold::GridPending` until the grid is ready for each (`ui::focus::grid_step_ready`). The
+/// steps never wait for the remote: every remote walks the same distance in the same time, and the
+/// gap between two steps of a hold is at most `ui::hold::FIRST_REPEAT_MS` (the press to the first
+/// step), shorter than the scrub's settle time, so — while frames last at most
+/// `ui::hold::MAX_TICK_MS` — a held scrub commits only once its target stops moving.
+///
+/// **A key-up that never arrives** is a rare case, and only a deadline covers it; the main path
+/// does not depend on it. The key counts as released at the key-up, or past the later of
+/// `FIRST_REPEAT_MS + MAX_REPEAT_GAP_MS` after the press and `MAX_REPEAT_GAP_MS` after the remote's
+/// last native repeat ([`KeyHold::beat`]); a remote's repeats move nothing, they only extend the
+/// deadline. So a key-up lost before the remote's first repeat costs at most the steps of the first 0.8 s
+/// (four), one lost later at most 0.4 s of steps. Leaving the foreground ends any hold
+/// ([`KeyHold::clear`]).
+///
+/// [`Source::Hold`]: nj_machine::machine::Source::Hold
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct KeyHold {
+    held: Option<Held>,
+    pacer: crate::ui::hold::Pacer,
+    grid: crate::ui::hold::GridPending,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    sym: u32,
+    wcode: u32,
+    /// Wall-clock time of the press, for the uncapped release deadline.
+    pressed_at: u32,
+    /// The hold's length so far, counted from the press a frame at a time.
+    held_ms: u32,
+    /// The last time the hold was lengthened (the press, then each frame).
+    at: u32,
+    /// The last repeat the remote sent for it, once it has sent one.
+    beat: Option<u32>,
+    /// The steps handed out so far, for the dev build's hold log.
+    #[cfg(feature = "devtriggers")]
+    taken: u32,
+}
+
+impl KeyHold {
+    pub(crate) const IDLE: KeyHold =
+        KeyHold { held: None, pacer: crate::ui::hold::Pacer::IDLE, grid: crate::ui::hold::GridPending::IDLE };
+
+    /// A fresh press. A direction or FF/REW starts a hold; any other key ends the one before.
+    pub(crate) fn press(&mut self, sym: u32, wcode: u32, now: u32) {
+        let holdable = matches!(crate::ui::consts::classify(sym, wcode),
+            Key::Up | Key::Down | Key::Left { .. } | Key::Right { .. });
+        self.end("press");
+        self.held = holdable.then_some(Held { sym, wcode, pressed_at: now, held_ms: 0, at: now, beat: None,
+            #[cfg(feature = "devtriggers")] taken: 0 });
+        self.pacer.press();
+        self.grid = crate::ui::hold::GridPending::IDLE;
+    }
+
+    /// The remote repeated `sym`: the key is still down. Moves nothing.
+    pub(crate) fn beat(&mut self, sym: u32, now: u32) {
+        if let Some(held) = self.held.as_mut().filter(|h| h.sym == sym) {
+            held.beat = Some(now);
+        }
+    }
+
+    /// How long `sym` has been held; 0 when it is not the held key.
+    pub(crate) fn held_ms(&self, sym: u32) -> u32 {
+        self.held.filter(|h| h.sym == sym).map_or(0, |h| h.held_ms)
+    }
+
+    /// `sym` came up.
+    pub(crate) fn release(&mut self, sym: u32) {
+        if self.held.is_some_and(|h| h.sym == sym) {
+            self.end("up");
+        }
+    }
+
+    /// A key is held.
+    pub(crate) fn holding(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The direction of the held key, for the grid's readiness question.
+    pub(crate) fn dir(&self) -> Option<crate::ui::screen::Dir> {
+        use crate::ui::screen::Dir;
+        match crate::ui::consts::classify(self.held?.sym, self.held?.wcode) {
+            Key::Up => Some(Dir::Up),
+            Key::Down => Some(Dir::Down),
+            Key::Left { .. } => Some(Dir::Left),
+            Key::Right { .. } => Some(Dir::Right),
+            _ => None,
+        }
+    }
+
+    /// The app left the foreground (or the key came up): no step is owed any more.
+    pub(crate) fn clear(&mut self) {
+        self.end("clear");
+    }
+
+    /// End the hold. A dev build armed for focus logging (`nativejelly-focus`) logs how it ended,
+    /// once per hold.
+    fn end(&mut self, _reason: &str) {
+        #[cfg(feature = "devtriggers")]
+        if let Some(held) = self.held.filter(|_| crate::focusprobe::armed()) {
+            nj_base::eventlog::log(&format!("hold: end held={} taken={} reason={_reason}",
+                held.held_ms, held.taken));
+        }
+        self.held = None;
+        self.grid = crate::ui::hold::GridPending::IDLE;
+    }
+
+    /// The steps to deliver this frame, as the repeat event to deliver that many times.
+    /// `accelerate` is the Hold acceleration setting; `grid` is `Some(ready)` when focus is on a
+    /// poster grid, `ready` saying whether it can take a step now.
+    pub(crate) fn tick(&mut self, now: u32, accelerate: bool, grid: Option<bool>)
+        -> Option<(nj_machine::machine::InputEvent<u32>, u32)> {
+        use crate::ui::hold::{FIRST_REPEAT_MS, MAX_REPEAT_GAP_MS, MAX_TICK_MS};
+        let held = self.held.as_mut()?;
+        held.held_ms += now.wrapping_sub(held.at).min(MAX_TICK_MS);
+        held.at = now;
+        // Past the deadline the key is taken as released: the later of the first repeat's due
+        // time plus a gap (measured on the wall clock, not the capped pacing clock), and the last
+        // native repeat plus a gap.
+        let past_first = now.wrapping_sub(held.pressed_at) > FIRST_REPEAT_MS + MAX_REPEAT_GAP_MS;
+        let past_beat = held.beat.is_none_or(|beat| now.wrapping_sub(beat) > MAX_REPEAT_GAP_MS);
+        if past_first && past_beat {
+            self.end("deadline");
+            return None;
+        }
+        let (sym, wcode, held_ms) = (held.sym, held.wcode, held.held_ms);
+        let earned = self.pacer.due(accelerate, held_ms);
+        let steps = match grid {
+            None => earned,
+            Some(ready) => {
+                self.grid.add(earned);
+                u32::from(self.grid.take(ready))
+            }
+        };
+        #[cfg(feature = "devtriggers")]
+        if let Some(held) = self.held.as_mut() {
+            held.taken += steps;
+        }
+        (steps > 0).then(|| (super::bridge::key_input(sym, wcode, 0x101, held_ms,
+            nj_machine::machine::Tick { ms: now, dt_us: 0 }, nj_machine::machine::Source::Hold), steps))
+    }
+}
+
+/// Keys whose native auto-repeats still pass through to the screen tree: OK keeps the deferred
+/// card press alive (`press.note_alive`), and Backspace lets text fields delete continuously while
+/// held (directions are paced by `KeyHold` instead).
+pub(crate) fn forwards_native_repeat(sym: c_uint) -> bool {
+    is_ok(sym) || sym == crate::ui::consts::SDLK_BACKSPACE
+}
+
 pub(crate) fn on_key_up(
     sym: c_uint,
     ok_armed: bool,
@@ -837,7 +995,7 @@ pub(crate) fn on_key_up(
 /// home grid, detail, the Settings family, the player's four panels and, last of them, the item
 /// context menu — is an owned screen or a surface on the dispatcher, so a repeat reaching one is
 /// an `InputEvent` carrying `Edge::Repeat` handed over before this function is reached, and the
-/// cadence is applied THERE (`RepeatGate`, to the DIRECTIONS only).
+/// cadence is the loop's own clock (`KeyHold::tick`, `hold_tick`).
 ///
 /// The player's continuous scrub was the last thing this drove directly, and it went the same way
 /// in phase 12 (PX-PLAYER): `PlayerScreen::key_scrub_repeat` engages the ramp off its own
@@ -1356,7 +1514,7 @@ mod delete_all_tests {
 // and flipped `app.route` back to the host, BACK closed, UP/DOWN moved the cursor and armed the
 // client-side hold-repeat timer. The menu is a `ModalStack` surface since phase 10, so every one
 // of those is the container's: the dispatcher hands it the key, `ItemMenuScreen::step` answers
-// BACK with `NavOp::Dismiss` and paces the repeats itself (`RepeatGate`/`PANEL_REPEAT_MS`), the
+// BACK with `NavOp::Dismiss`, the loop steps a held key (`KeyHold::tick`), the
 // focus engine walks the rows, and `Activate::Immediate` commits. It was the LAST caller of
 // `HeldKey::arm`, which is why `App::held_key` went with it.)
 
@@ -1701,5 +1859,210 @@ mod edge_scroll_tests {
         e.moved(SCR_W - 10.0, 540.0, false);
         assert!(!e.moved(SCR_W - 12.0, 540.0, false), "a sideways glide never holds the pointer's hover");
         assert!((0..100).filter_map(|i| e.pan(true, i * 16)).next().is_none(), "nor runs over a bar button");
+    }
+}
+
+#[cfg(test)]
+mod key_hold_tests {
+    use super::KeyHold;
+    use crate::ui::consts::{SDLK_DOWN, SDLK_RETURN};
+    use crate::ui::hold::{owed, GRID_MAX_PENDING, MAX_REPEAT_GAP_MS, MAX_TICK_MS};
+    use nj_machine::machine::{Edge, InputKind, Source};
+
+    /// Holds `SDLK_DOWN` from 0 to `until` ms, ticking every 16 ms frame, with the remote's own
+    /// repeats arriving at `beats` (ms). Returns the steps delivered in total.
+    fn hold(beats: &[u32], until: u32, accelerate: bool) -> u32 {
+        let mut hold = KeyHold::IDLE;
+        hold.press(SDLK_DOWN, 0, 0);
+        let mut beats = beats.iter().copied().peekable();
+        let mut total = 0;
+        for now in (16..=until).step_by(16) {
+            while beats.next_if(|&b| b <= now).is_some() {
+                hold.beat(SDLK_DOWN, now);
+            }
+            if let Some((event, steps)) = hold.tick(now, accelerate, None) {
+                assert_eq!(event.source, Source::Hold);
+                assert!(matches!(event.kind, InputKind::Key { edge: Edge::Repeat, held_ms, .. } if held_ms == now));
+                total += steps;
+            }
+        }
+        total
+    }
+
+    /// **A hold walks on the loop's clock, not on the remote's repeats.** A remote repeating every
+    /// 50 ms, one every 300 ms and one at an uneven cadence: the same hold time delivers exactly the
+    /// same number of steps, with acceleration on and off, and it is the number `ui::hold` owes for
+    /// the last frame.
+    #[test]
+    fn the_steps_of_a_hold_do_not_depend_on_the_remotes_repeats() {
+        let every = |start: u32, gap: u32, until: u32| (start..until).step_by(gap as usize).collect::<Vec<_>>();
+        let uneven: Vec<u32> = [400, 430, 570, 630, 740, 785, 900, 1100, 1210, 1390, 1500, 1640, 1700, 1880,
+            2000, 2300, 2350, 2600, 2900, 3100, 3200, 3500, 3700, 3800, 4100, 4300, 4500, 4800, 5000].to_vec();
+        for accelerate in [true, false] {
+            for until in [300, 800, 2000, 5200] {
+                let want = owed(accelerate, until / 16 * 16);
+                for (name, beats) in [("50 ms", every(500, 50, until)),
+                    ("300 ms", every(400, 300, until)), ("uneven", uneven.clone())] {
+                    assert_eq!(hold(&beats, until, accelerate), want,
+                        "{name} repeats, acceleration {accelerate}, held {until} ms");
+                }
+            }
+        }
+    }
+
+    /// **A stalled frame counts at most `MAX_TICK_MS`** (Litefin's 200 ms): the hold does not jump
+    /// up a tier and the steps of the whole stall are not released at once.
+    #[test]
+    fn a_stalled_frame_adds_at_most_two_hundred_ms_to_the_hold() {
+        let mut hold = KeyHold::IDLE;
+        hold.press(SDLK_DOWN, 0, 0);
+        for now in (16..=592).step_by(16) {
+            hold.beat(SDLK_DOWN, now);
+            hold.tick(now, true, None);
+        }
+        assert_eq!(hold.held_ms(SDLK_DOWN), 592);
+        let before = owed(true, 592);
+        // The repeats the stall queued arrive before the frame that ends it is stepped.
+        hold.beat(SDLK_DOWN, 592 + 2_000);
+        let (event, steps) = hold.tick(592 + 2_000, true, None).expect("the stall still earns its 200 ms");
+        assert!(matches!(event.kind, InputKind::Key { held_ms, .. } if held_ms == 592 + MAX_TICK_MS));
+        assert_eq!(steps, owed(true, 592 + MAX_TICK_MS) - before, "not owed(2592) - owed(592)");
+        assert!(steps <= 2, "a 2 s stall at the base rate releases 200 ms worth: {steps}");
+    }
+
+    /// **A press whose key-up is lost and that never repeats stops at its deadline**
+    /// (`FIRST_REPEAT_MS + MAX_REPEAT_GAP_MS`, 0.8 s): at most the four steps of the first 0.8 s,
+    /// then nothing, however long the app waits.
+    #[test]
+    fn a_press_whose_key_up_is_lost_stops_at_its_deadline() {
+        let mut hold = KeyHold::IDLE;
+        hold.press(SDLK_DOWN, 0, 0);
+        let mut steps = 0;
+        for now in (16..=3_000).step_by(16) {
+            steps += hold.tick(now, true, None).map_or(0, |(_, n)| n);
+        }
+        assert_eq!(steps, owed(true, 800), "the steps of the first 0.8 s");
+        assert_eq!(steps, 4);
+        assert!(!hold.holding(), "past the deadline the key counts as released");
+    }
+
+    /// A hold whose repeats stop without a key-up stops stepping within `MAX_REPEAT_GAP_MS` of the
+    /// last repeat.
+    #[test]
+    fn a_hold_whose_repeats_stop_stops_within_the_gap() {
+        let mut hold = KeyHold::IDLE;
+        hold.press(SDLK_DOWN, 0, 0);
+        let last_beat = 1_000;
+        let mut last_step = 0;
+        for now in (16..=3_000).step_by(16) {
+            if (450..=last_beat).contains(&now) {
+                hold.beat(SDLK_DOWN, now);
+            }
+            if hold.tick(now, true, None).is_some() {
+                last_step = now;
+            }
+        }
+        assert!(last_step > last_beat - 100, "the hold walked while the repeats came");
+        assert!(last_step <= last_beat + MAX_REPEAT_GAP_MS, "it stopped within the gap: last step at {last_step}");
+        assert!(!hold.holding());
+    }
+
+    /// A remote that has shown it repeats and then goes quiet has lost its key-up: the hold ends
+    /// `MAX_REPEAT_GAP_MS` after the last repeat (once past 0.8 s). One that never repeats walks
+    /// until its key-up, or its 0.8 s deadline; a trip to the background ends any hold.
+    #[test]
+    fn a_hold_ends_on_its_key_up_on_a_silent_heartbeat_or_in_the_background() {
+        let mut hold = KeyHold::IDLE;
+        hold.press(SDLK_DOWN, 0, 0);
+        for now in (16..=500).step_by(16) {
+            hold.tick(now, true, None);
+        }
+        hold.beat(SDLK_DOWN, 500);
+        for now in (516..=500 + MAX_REPEAT_GAP_MS).step_by(16) {
+            hold.tick(now, true, None);
+        }
+        assert!(hold.holding(), "inside the gap the hold stands");
+        assert!(hold.tick(501 + MAX_REPEAT_GAP_MS, true, None).is_none());
+        assert!(!hold.holding(), "a silent heartbeat is a lost key-up");
+
+        hold.press(SDLK_DOWN, 0, 0);
+        let steps: u32 = (16..=600).step_by(16).map(|now| hold.tick(now, true, None).map_or(0, |(_, n)| n)).sum();
+        assert!(steps > 0, "no repeats at all: it still walks on its own clock");
+        hold.release(SDLK_DOWN);
+        assert!(!hold.holding());
+
+        hold.press(SDLK_DOWN, 0, 0);
+        hold.clear();
+        assert!(hold.tick(1_000, true, None).is_none(), "the background ends the hold");
+
+        hold.press(SDLK_RETURN, 0, 0);
+        assert!(!hold.holding(), "OK is not a held direction");
+    }
+
+    /// **On a poster grid the steps wait for the grid** (Leanback's pending moves): at most one per
+    /// ready frame, never more than ten waiting, nothing while the grid is not ready, and nothing
+    /// left over after the key comes up.
+    #[test]
+    fn a_grid_takes_one_waiting_step_per_ready_frame() {
+        let mut hold = KeyHold::IDLE;
+        hold.press(SDLK_DOWN, 0, 0);
+        let mut delivered = 0;
+        for now in (16..=6_000).step_by(16) {
+            hold.beat(SDLK_DOWN, now);
+            if let Some((_, steps)) = hold.tick(now, true, Some(false)) {
+                delivered += steps;
+            }
+        }
+        assert_eq!(delivered, 0, "a grid that is never ready takes nothing");
+        assert_eq!(hold.grid.pending(), GRID_MAX_PENDING);
+        hold.beat(SDLK_DOWN, 6_016);
+        assert_eq!(hold.tick(6_016, true, Some(true)).map(|(_, n)| n), Some(1), "one per ready frame");
+        hold.release(SDLK_DOWN);
+        assert_eq!(hold.grid.pending(), 0, "a released key drops what was waiting");
+    }
+
+    /// **A held grid's focus never leaves the visible rows.** A model grid that shows three rows and
+    /// scrolls one row per 100 ms toward its focus, held at the top rate: a step is taken only when
+    /// the row it lands on is shown, so the focused row is on screen every frame.
+    #[test]
+    fn a_held_grid_keeps_its_focus_on_screen_at_the_top_rate() {
+        let (shown, scroll_ms) = (3u32, 100u32);
+        let (mut top, mut focus, mut since_scroll) = (0u32, 0u32, 0u32);
+        let mut hold = KeyHold::IDLE;
+        hold.press(SDLK_DOWN, 0, 0);
+        for now in (16..=8_000).step_by(16) {
+            hold.beat(SDLK_DOWN, now);
+            let ready = focus + 1 < top + shown;
+            if let Some((_, steps)) = hold.tick(now, true, Some(ready)) {
+                focus += steps;
+            }
+            since_scroll += 16;
+            if since_scroll >= scroll_ms && focus >= top + shown - 1 {
+                top += 1;
+                since_scroll = 0;
+            }
+            assert!(focus >= top && focus < top + shown, "frame {now}: focus {focus} outside rows {top}..{}", top + shown);
+        }
+        assert!(focus > 40, "the hold still walked: {focus}");
+    }
+
+    #[test]
+    fn forwards_native_repeat_keeps_ok_and_backspace_only() {
+        use super::forwards_native_repeat;
+        use crate::ui::consts::{SDLK_BACKSPACE, SDLK_LEFT, SDLK_RETURN, SDLK_RIGHT, SDLK_UP};
+        assert!(forwards_native_repeat(SDLK_RETURN));
+        assert!(forwards_native_repeat(SDLK_BACKSPACE));
+        for sym in [SDLK_UP, SDLK_DOWN, SDLK_LEFT, SDLK_RIGHT] {
+            assert!(!forwards_native_repeat(sym), "directional repeat {sym} must stay suppressed");
+        }
+    }
+
+    #[test]
+    fn a_lost_key_up_past_a_stalled_frame_ends_at_the_wall_clock_deadline() {
+        let mut hold = KeyHold::IDLE;
+        hold.press(SDLK_DOWN, 0, 0);
+        assert!(hold.tick(2_000, true, None).is_none());
+        assert!(!hold.holding(), "past the 800 ms wall-clock deadline the key counts as released");
+        assert!(hold.tick(2_200, true, None).is_none());
     }
 }

@@ -109,7 +109,7 @@
     "many": "{heading} · {count} FAIXAS",
     "other": "{heading} · {count} FAIXAS"
   },
-  "widgets.reason.jail_help": "O reparo requer uma TV com root e acesso ao Homebrew Channel. Veja github.com/GLinnik21/plx-native/issues/74 para obter ajuda.",
+  "widgets.reason.jail_help": "O reparo requer uma TV com root e acesso ao Homebrew Channel. Para obter ajuda, veja docs/troubleshooting.md em github.com/sostk/native-jelly.",
   "widgets.tracks.empty": "Nenhuma faixa",
   "widgets.tracks.bytes": {
     "one": "{count} byte",

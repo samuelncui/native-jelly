@@ -55,6 +55,14 @@
     "value": "Play server intros and trailers before movies.",
     "description": "Cinema Mode switch in Settings: detail"
   },
+  "settings.clock.title": {
+    "value": "Show clock",
+    "description": "Settings root, System section: title of the on/off switch that shows the time of day at the top right"
+  },
+  "settings.clock.detail": {
+    "value": "The time at the top right of the screen.",
+    "description": "Settings root, System section: the line under the Show clock switch. While a film plays the clock is only on screen with the playback controls."
+  },
   "settings.trailers.title": {
     "value": "Play trailers automatically",
     "description": "Settings, account, onboarding or privacy UI: settings.trailers.title"
@@ -62,6 +70,14 @@
   "settings.trailers.detail": {
     "value": "After a moment on a title, play its trailer with sound.",
     "description": "Settings, account, onboarding or privacy UI: settings.trailers.detail"
+  },
+  "settings.hold_acceleration.title": {
+    "value": "Hold acceleration",
+    "description": "Settings root, System section: title of the on/off switch that makes a held arrow key (in lists, poster grids, the seek bar) move faster the longer it is held"
+  },
+  "settings.hold_acceleration.detail": {
+    "value": "A held direction speeds up the longer you hold it.",
+    "description": "Settings root, System section: the line under the Hold acceleration switch, explaining it"
   },
   "settings.about.title": {
     "value": "About Native Jelly",
@@ -678,19 +694,19 @@
   },
   "settings.playback.subtitle_size.small": {
     "value": "Small",
-    "description": "Subtitle size picker option: the smallest client-rendered caption size."
+    "description": "Subtitle size picker option: the smallest client-rendered caption size. Also names the player logo's size, as in \"Logo · Large\"."
   },
   "settings.playback.subtitle_size.medium": {
     "value": "Medium",
-    "description": "Subtitle size picker option: the default client-rendered caption size."
+    "description": "Subtitle size picker option: the default client-rendered caption size. Also names the player logo's size, as in \"Logo · Large\"."
   },
   "settings.playback.subtitle_size.large": {
     "value": "Large",
-    "description": "Subtitle size picker option: a larger client-rendered caption size."
+    "description": "Subtitle size picker option: a larger client-rendered caption size. Also names the player logo's size, as in \"Logo · Large\"."
   },
   "settings.playback.subtitle_size.extra_large": {
     "value": "Extra Large",
-    "description": "Subtitle size picker option: the largest client-rendered caption size."
+    "description": "Subtitle size picker option: the largest client-rendered caption size. Also names the player logo's size, as in \"Logo · Large\"."
   },
   "settings.playback.player_title": {
     "value": "Title during playback",

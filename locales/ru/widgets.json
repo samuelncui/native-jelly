@@ -112,7 +112,7 @@
     "many": "{heading} · {count} ДОРОЖЕК",
     "other": "{heading} · {count} ДОРОЖКИ"
   },
-  "widgets.reason.jail_help": "Для исправления нужен рутованный ТВ и доступ к Homebrew Channel. См. github.com/GLinnik21/plx-native/issues/74.",
+  "widgets.reason.jail_help": "Для исправления нужен рутованный ТВ и доступ к Homebrew Channel. См. docs/troubleshooting.md на github.com/sostk/native-jelly.",
   "widgets.tracks.empty": "Нет дорожек",
   "widgets.tracks.bytes": {
     "one": "{count} байт",

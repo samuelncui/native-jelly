@@ -706,7 +706,7 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                 for edge in [Edge::Down, Edge::Up] {
                     fx.push(Fx::Deliver(fx.from(), Delivery::Screen(ScreenEvent::Input(
                         nj_machine::machine::InputEvent { at: cx.tick, source: nj_machine::machine::Source::Script,
-                            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false } },
+                            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false, held_ms: 0 } },
                     ))));
                 }
                 return Handled::Yes;

@@ -177,16 +177,16 @@ pub(super) struct Transport {
     // ---- LEFT/RIGHT's hold-to-scrub gesture ----------------------------------------------------
     //
     // The same idiom `screens::player::input::Scrub` drives the real HUD's scrubber with — a
-    // fresh press hops `scrub_step_ns()`, a HELD key (auto-repeat) engages a continuous ramp
-    // (`SCRUB_BASE`→`SCRUB_MAX`), and the release commits at once for a hold or arms a short
-    // debounce for a tap — but not the same STATE TYPE: `ci/check-deps.sh`'s `sibling` gate
+    // fresh press hops `scrub_step_ns()`, each step of a HELD key moves one more interval (the
+    // steps come faster the longer it is held, `ui::hold`), and the release commits at once for a
+    // hold or arms a short debounce for a tap — but not the same STATE TYPE: `ci/check-deps.sh`'s `sibling` gate
     // forbids this module from naming `crate::screens::player` at all. The tuning constants and
     // the clamp formula ARE shared, from `appkit::player_hud` (see that module's own doc for why).
     // `scrub_ns < 0` means no gesture is in progress; a caller reads it via [`Self::scrubbing`]
     // rather than the raw field, matching how `until_ms`/`revealed` are read through a method.
     scrub_dir: i32,        // -1 back / +1 forward / 0 = no scrub in progress
     scrub_hold: bool,      // a repeat arrived → continuous accelerating scrub engaged
-    scrub_hold_since: u32, // when that hold engaged — the acceleration ramp is measured from here
+    scrub_hold_since: u32, // when the held key went down — the speed curve is measured from here
     scrub_t: u32,          // last continuous-advance tick
     scrub_alive: u32,      // last held (repeat) event — for the lost-keyup safety commit
     scrub_commit_at: u32,  // tap released → commit at this tick (0 = none)
@@ -258,89 +258,58 @@ impl Transport {
             self.scrub_hold_since = now;
             self.scrub_ns = live_ns;
         }
-        self.scrub_commit_at = 0; // more input → cancel a pending tap commit
         self.scrub_alive = now;
-        if !self.scrub_hold {
-            let step = if fwd {
-                crate::appkit::player_hud::scrub_step_ns()
-            } else {
-                -crate::appkit::player_hud::scrub_step_ns()
-            };
-            self.scrub_ns =
-                crate::appkit::player_hud::scrub_clamp_target(self.scrub_ns.max(0) + step, dur_ns);
-        }
+        self.scrub_hold = false; // a fresh press is a new gesture, never a step of the last hold
+        let step = if fwd {
+            crate::appkit::player_hud::scrub_step_ns()
+        } else {
+            -crate::appkit::player_hud::scrub_step_ns()
+        };
+        self.scrub_ns =
+            crate::appkit::player_hud::scrub_clamp_target(self.scrub_ns.max(0) + step, dur_ns);
+        // The hop is a change of target: the settle time starts over from it (`step_settle_commit`).
+        self.scrub_commit_at = now.wrapping_add(crate::appkit::player_hud::TAP_COMMIT_MS).max(1);
         self.scrub_dir = if fwd { 1 } else { -1 };
     }
 
-    /// A hardware auto-repeat while a direction is held: port of the HUD's `key_scrub_repeat`.
-    pub(super) fn scrub_repeat(&mut self, now: u32) {
-        if self.scrub_dir != 0 && !self.scrub_hold {
+    /// One step of a held direction: the preview moves one Skip interval — port of the HUD's
+    /// `key_scrub_repeat`. The loop delivers a hold's steps faster the longer it is held
+    /// (`ui::hold`); `held_ms` is the step's hold time, kept as when the key went down.
+    /// A step that finds no gesture in progress (its scrub has already committed) does nothing.
+    pub(super) fn scrub_repeat(&mut self, now: u32, held_ms: u32, dur_ns: i64) {
+        if self.scrub_dir == 0 {
+            return;
+        }
+        if !self.scrub_hold {
             self.scrub_hold = true;
-            self.scrub_hold_since = now;
+            self.scrub_hold_since = now.wrapping_sub(held_ms);
             self.scrub_t = now;
         }
-        if self.scrub_dir != 0 {
-            self.scrub_alive = now;
-            self.scrub_commit_at = 0;
+        self.scrub_alive = now;
+        let was = self.scrub_ns;
+        let step = self.scrub_dir as i64 * crate::appkit::player_hud::scrub_step_ns();
+        self.scrub_ns = crate::appkit::player_hud::scrub_clamp_target(self.scrub_ns.max(0) + step, dur_ns);
+        if self.scrub_ns != was {
+            self.scrub_commit_at = now.wrapping_add(crate::appkit::player_hud::TAP_COMMIT_MS).max(1);
         }
+        self.reveal();
     }
 
-    /// The continuous accelerating advance while a direction is held, and the lost-keyup safety
-    /// net — same formula and constants as the player HUD's `step_scrub_hold`. Returns the commit
-    /// target once `SCRUB_LOST_MS` has passed with no repeat (a dropped keyup, exactly as the
-    /// HUD's own safety commit exists for); `None` otherwise. The caller asks `player::preview` to
-    /// seek there — this type only tracks the gesture, it does not perform the seek.
-    pub(super) fn step_scrub_hold(&mut self, now: u32, dur_ns: i64) -> Option<i64> {
+    /// While a held scrub is engaged the transport stays up — the player HUD's `step_scrub_hold`.
+    /// (No commit here: the settle time alone commits, `step_settle_commit`.)
+    pub(super) fn step_scrub_hold(&mut self, now: u32) {
         if self.scrub_dir == 0 || !self.scrub_hold {
-            return None;
+            return;
         }
-        let held = now.wrapping_sub(self.scrub_hold_since) as f32 / 1000.0;
-        let speed = (crate::appkit::player_hud::SCRUB_BASE + crate::appkit::player_hud::SCRUB_ACCEL * held)
-            .min(crate::appkit::player_hud::SCRUB_MAX);
-        let mut sdt = now.wrapping_sub(self.scrub_t) as f32 / 1000.0;
-        if sdt > 0.1 {
-            sdt = 0.1;
-        }
-        let was = self.scrub_ns;
-        self.scrub_ns = crate::appkit::player_hud::scrub_clamp_target(
-            was + (self.scrub_dir as f64 * speed as f64 * sdt as f64 * 1e9) as i64,
-            dur_ns,
-        );
         self.scrub_t = now;
         self.reveal();
-        if now.wrapping_sub(self.scrub_alive) > crate::appkit::player_hud::SCRUB_LOST_MS {
-            let target = self.scrub_ns;
-            self.cancel_scrub();
-            return Some(target);
-        }
-        None
     }
 
-    /// Key-up: a hold commits at once; a plain tap arms the debounce instead, so a rapid burst
-    /// coalesces into one seek — the HUD's own `key_scrub_release`, minus the `reveal`-only-press
-    /// case it needs and this transport does not (see [`scrub_fresh`](Self::scrub_fresh)'s doc).
-    pub(super) fn scrub_release(&mut self, now: u32) -> Option<i64> {
-        if self.scrub_dir == 0 {
-            return None;
-        }
-        if self.scrub_hold {
-            let target = self.scrub_ns;
-            self.cancel_scrub();
-            Some(target)
-        } else {
-            // A tap → commit on a short debounce so a quick burst accumulates first. `dir`/`hold`
-            // are deliberately left alone (not `cancel_scrub`): a same-direction tap arriving
-            // before the debounce fires must see `scrub_dir != 0` and keep accumulating from the
-            // preview already in flight, exactly like the HUD's own `key_scrub_release` tap arm.
-            self.scrub_commit_at = now.wrapping_add(crate::appkit::player_hud::TAP_COMMIT_MS).max(1);
-            None
-        }
-    }
-
-    /// The tap debounce, stepped every frame — the HUD's own `step_tap_commit`. Fires once
-    /// `commit_at` has passed, returning the target to commit; a pending commit whose gesture was
-    /// cancelled in the meantime (`scrub_ns` already `-1`) simply retires with nothing to give.
-    pub(super) fn step_tap_commit(&mut self, now: u32) -> Option<i64> {
+    /// The one commit rule, stepped every frame — the HUD's own `step_settle_commit`: once the
+    /// target has sat still for `TAP_COMMIT_MS` (every change of target moves `commit_at`), it is
+    /// returned to commit, whatever the key is doing. A pending commit whose gesture was cancelled
+    /// in the meantime (`scrub_ns` already `-1`) simply retires with nothing to give.
+    pub(super) fn step_settle_commit(&mut self, now: u32) -> Option<i64> {
         if self.scrub_commit_at == 0 || now.wrapping_sub(self.scrub_commit_at) >= 0x8000_0000 {
             return None;
         }
@@ -476,6 +445,7 @@ impl Transport {
                 mark: self.mark(paused, live_ns),
                 now: self.now_ms,
                 live_edge: false,
+                ends_at_s: 0,
             },
             measure,
         );
@@ -588,36 +558,26 @@ mod tests {
         assert_eq!(trailer_key(MKey::Other, 0, 0), None, "an unbound key is not ours");
     }
 
-    /// **Requirement 4's key-ladder half: a fresh LEFT/RIGHT hops the default step, and a plain tap
-    /// (key-up with no auto-repeat ever arriving) does not commit at once** — it arms the
-    /// [`TAP_COMMIT_MS`](crate::appkit::player_hud::TAP_COMMIT_MS) debounce instead, so a rapid burst
-    /// of taps coalesces into one seek rather than issuing a reload per press.
+    /// **Requirement 4's key-ladder half: a fresh LEFT/RIGHT hops the default step, and nothing
+    /// commits until the target has settled** — the
+    /// [`TAP_COMMIT_MS`](crate::appkit::player_hud::TAP_COMMIT_MS) after the hop, so a rapid
+    /// burst of taps coalesces into one seek rather than issuing a reload per press.
     #[test]
-    fn a_fresh_press_hops_the_default_step_and_a_tap_arms_the_debounce_instead_of_committing_at_once()
-    {
+    fn a_fresh_press_hops_the_default_step_and_commits_once_it_settles() {
         let _g = nj_base::testlock::serial();
         let mut t = Transport::IDLE;
         let dur = 120_000_000_000i64;
         let live = 30_000_000_000i64;
+        let settle = crate::appkit::player_hud::TAP_COMMIT_MS;
 
         t.scrub_fresh(true, 0, dur, live);
         assert!(t.scrubbing(), "a fresh press starts a gesture");
-        assert_eq!(
-            t.scrub_ns,
-            live + 10_000_000_000,
-            "one default-step hop (10 s) forward from the live position"
-        );
-
-        assert_eq!(t.scrub_release(0), None, "a tap does not commit at once");
-        assert!(t.scrubbing(), "the preview stays up while the debounce runs");
-        assert_eq!(t.step_tap_commit(100), None, "the debounce has not elapsed yet");
-
-        let target = t.step_tap_commit(crate::appkit::player_hud::TAP_COMMIT_MS);
-        assert_eq!(
-            target,
-            Some(live + 10_000_000_000),
-            "the debounce commits the accumulated target once it elapses"
-        );
+        assert_eq!(t.scrub_ns, live + 10_000_000_000, "one default-step hop (10 s) forward from the live position");
+        assert_eq!(t.step_settle_commit(settle - 1), None, "not settled yet");
+        // A second tap inside the settle time accumulates and starts it over.
+        t.scrub_fresh(true, 300, dur, live);
+        assert_eq!(t.step_settle_commit(settle), None, "the second hop restarted the settle time");
+        assert_eq!(t.step_settle_commit(300 + settle), Some(live + 20_000_000_000), "one commit for the burst");
         assert!(!t.scrubbing(), "committing ends the gesture");
     }
 
@@ -639,58 +599,33 @@ mod tests {
         }
     }
 
-    /// **Requirement 4's other half: a HELD LEFT/RIGHT accumulates continuously via the auto-repeat
-    /// ramp, and commits AT ONCE on key-up** — unlike a tap, a hold does not wait for the debounce,
-    /// matching the player HUD's own `key_scrub_release`.
+    /// **Requirement 4's other half, by the same one rule as the player's:** each step of a HELD
+    /// LEFT/RIGHT moves the preview one interval, and the scrub commits once the target has sat
+    /// still for the settle time after its last step — with or without its key-up (the trailer's
+    /// key ladder does nothing on `Edge::Up`), and never while steps keep coming.
     #[test]
-    fn a_held_press_advances_continuously_and_commits_at_once_on_release() {
-        let mut t = Transport::IDLE;
+    fn a_held_trailer_scrub_commits_the_settle_time_after_its_last_step() {
+        let settle = crate::appkit::player_hud::TAP_COMMIT_MS;
         let dur = 600_000_000_000i64;
-        let live = 100_000_000_000i64;
-
-        t.scrub_fresh(true, 0, dur, live);
+        let mut t = Transport::IDLE;
+        t.scrub_fresh(true, 0, dur, 100_000_000_000);
         let after_hop = t.scrub_ns;
-        let mut now = 0u32;
-        t.scrub_repeat(now);
-        // The hardware auto-repeat pulses roughly every 100ms; `step_scrub_hold` is stepped every
-        // frame (16ms) in between, same cadence `preview_tick` drives it at. Each repeat refreshes
-        // `scrub_alive`, well inside `SCRUB_LOST_MS` (400ms), so the ramp must never self-commit.
-        for _ in 0..5 {
-            for _ in 0..6 {
-                now += FRAME_MS;
-                assert_eq!(
-                    t.step_scrub_hold(now, dur),
-                    None,
-                    "a live repeat stream must not self-commit"
-                );
+        let mut now = 450;
+        while now <= 2_000 {
+            t.scrub_repeat(now, now, dur);
+            for f in 1..=6 {
+                t.step_scrub_hold(now + f * FRAME_MS);
+                assert_eq!(t.step_settle_commit(now + f * FRAME_MS), None, "a live hold never commits");
             }
-            t.scrub_repeat(now);
+            now += 6 * FRAME_MS;
         }
-        assert!(t.scrub_ns > after_hop, "the hold ramp advances the preview forward");
-
-        let before_release = t.scrub_ns;
-        assert_eq!(
-            t.scrub_release(now),
-            Some(before_release),
-            "a held direction commits at once on key-up"
-        );
-        assert!(!t.scrubbing(), "committing ends the gesture");
-    }
-
-    /// The lost-keyup safety net: if the hardware auto-repeat stream silently stops (a dropped
-    /// keyup — the same failure mode the player HUD's own `step_scrub_hold` guards against),
-    /// `step_scrub_hold` commits on its own once `SCRUB_LOST_MS` has passed with no repeat.
-    #[test]
-    fn a_dropped_keyup_still_commits_once_the_repeat_stream_goes_quiet() {
-        let mut t = Transport::IDLE;
-        let dur = 600_000_000_000i64;
-        let live = 100_000_000_000i64;
-
-        t.scrub_fresh(false, 0, dur, live);
-        t.scrub_repeat(0);
-        assert_eq!(t.step_scrub_hold(100, dur), None, "well inside the alive window");
-        let target = t.step_scrub_hold(100 + crate::appkit::player_hud::SCRUB_LOST_MS + 1, dur);
-        assert!(target.is_some(), "no repeat for SCRUB_LOST_MS — the safety net commits");
+        let last_step = now - 6 * FRAME_MS;
+        let target = t.scrub_ns;
+        assert!(target > after_hop, "each step of the hold advances the preview");
+        for at in (last_step + FRAME_MS..last_step + settle).step_by(FRAME_MS as usize) {
+            assert_eq!(t.step_settle_commit(at), None, "still settling at {at}");
+        }
+        assert_eq!(t.step_settle_commit(last_step + settle), Some(target));
         assert!(!t.scrubbing(), "committing ends the gesture");
     }
 
@@ -706,17 +641,16 @@ mod tests {
         let live = 100_000_000_000i64;
         let mut now = 0u32;
         t.scrub_fresh(true, now, dur, live);
-        t.scrub_repeat(now);
+        t.scrub_repeat(now, now, dur);
         // 400 frames * 16ms ~= 6.4s, comfortably past LINGER_MS (4.5s) if nothing kept reviving it.
-        // A repeat every ~96ms (well inside SCRUB_LOST_MS) keeps the hold alive throughout, same
-        // as a real hardware auto-repeat stream would.
+        // A step every ~96ms keeps the hold going throughout, as a real hold would.
         for _ in 0..66 {
             for _ in 0..6 {
                 now += FRAME_MS;
-                t.step_scrub_hold(now, dur);
+                t.step_scrub_hold(now);
                 t.update(now, FRAME_S, true, false, false);
             }
-            t.scrub_repeat(now);
+            t.scrub_repeat(now, now, dur);
         }
         assert!(t.revealed(), "a live hold must not let the linger expire under it");
     }

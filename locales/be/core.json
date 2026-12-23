@@ -37,5 +37,6 @@
   "core.unit_mb": "{value} МБ",
   "core.unit_kb": "{value} КБ",
   "core.percent": "{value} %",
-  "core.unit_b": "{value} Б"
+  "core.unit_b": "{value} Б",
+  "core.ends_at": "Скончыцца ў {time}"
 }

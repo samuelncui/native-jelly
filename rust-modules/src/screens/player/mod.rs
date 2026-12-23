@@ -137,10 +137,9 @@ pub(crate) struct PlayerScreen {
     // wrote two constant zeros into this screen's canonical state; the type is deleted with the
     // loop's timer in phase 10 and this field with it.
     //
-    // `repeat: RepeatGate` is NOT here either, and spec §9's target shape lists it: the paced
-    // 110 ms admission is the OVERLAY's — `PlayerOverlayScreen` is what has a list to walk under
-    // a held key. The bare transport's own directions run the continuous scrub instead, which is
-    // a ramp rather than a discrete move and was never gated.)
+    // `repeat: RepeatGate` is NOT here either, and spec §9's target shape lists it: a held key is
+    // stepped by the loop on its own clock, by hold time (`app::input::KeyHold`, `ui::hold`). The bare transport's own
+    // directions run the continuous scrub instead, whose speed reads the same hold time.)
     /// The control row's focus springs, its label-width memo and the resume clock
     /// (`player_hud`'s `ROW_POP`/`MEMO`/`PLAY_AT`/`PAUSE_SEEN`).
     pub(crate) row: TransportRow,
@@ -183,6 +182,10 @@ pub(crate) struct PlayerScreen {
     /// An OK or BACK press closed the number badge: its release is the badge's too, and must not
     /// reach the transport.
     entry_held: bool,
+    /// Armed by an Instant D-pad `Edge::Down` on this screen and cleared once its hold starts a
+    /// drag or is superseded, keeping hold identity independent of the capped acceleration clock
+    /// and preventing a held key carried across playback replacement from dragging the new item.
+    instant_press_armed: bool,
 }
 
 impl PlayerScreen {
@@ -215,7 +218,14 @@ impl PlayerScreen {
             on_channel: None,
             previous_channel: None,
             entry_held: false,
+            instant_press_armed: false,
         }
+    }
+
+    /// Retire any pending keyboard scrub when a later explicit seek (e.g. a chapter pick) lands.
+    pub(crate) fn retire_scrub(&mut self) {
+        self.supersede_scrub();
+        self.publish();
     }
 
     /// **Mirror the two published fields into `player::TX`** (§2.3).
@@ -350,7 +360,9 @@ impl PlayerScreen {
         match g {
             GROUP_REPAIR => self.repair_alert.is_open() && self.repair_alert.settled(),
             GROUP_FAILURE => !self.repair_alert.visible() && player_hud::failure_row_drawn(self.busy),
-            GROUP_SCRUB | GROUP_ROW => hud_drawn && !failed && self.transport,
+            GROUP_SCRUB => hud_drawn && !failed && self.transport,
+            // …and the row alone while a Skip pill stands over the bare video (`skip_alone`).
+            GROUP_ROW => (hud_drawn && !failed && self.transport) || (!hud_drawn && self.skip_may_stand_alone()),
             GROUP_TABS => hud_drawn && !failed,
             _ => false,
         }
@@ -429,7 +441,9 @@ impl PlayerScreen {
         ));
         mix(match self.slot {
             ControlSlot::Discs(c) => 1 | (c.fingerprint() << 8),
-            ControlSlot::Skip(_) => 2,
+            // the kind too: a Skip pill now stands over the bare video, where an intro pill
+            // turning into a credits pill is the only thing in the frame that changed
+            ControlSlot::Skip(pr) => 2 | ((pr.kind as u64) << 8),
             ControlSlot::UpNext(_) => 3,
         });
         mix(match crate::appkit::player_hud::busy(ps) {
@@ -463,6 +477,34 @@ impl PlayerScreen {
             self.hud.dismissed = true;
         }
         self.hud_policy = policy;
+    }
+
+    /// **May the Skip pill stand alone over the video?** Everything [`Self::skip_alone`] asks
+    /// except whether the transport is drawn: a Skip offer is in the row, the middle is the
+    /// transport's (no Info card or Chapters strip), no surface sits where the row would (the
+    /// Timing capsule), and neither a failure read-out nor the repair alert owns the frame. Up
+    /// Next never stands alone — its countdown already holds the transport up while it runs.
+    fn skip_may_stand_alone(&self) -> bool {
+        matches!(self.slot, ControlSlot::Skip(_))
+            && self.transport
+            && self.hud_policy != HudPolicy::Hidden
+            && !player_hud::readout_owns_frame(self.busy)
+            && !self.repair_alert.visible()
+    }
+
+    /// **Is the Skip pill standing alone over the bare video this frame?** A Skip Intro / Skip
+    /// Credits segment keeps its pill on screen for its whole length: with the transport up it is
+    /// the control row's occupant as ever, and once the transport hides it slides down to the
+    /// bottom of the screen (`TransportRow::skip_y`), drawn focused (it is the one thing OK acts on then), clickable, and pressed by OK instead of
+    /// play/pause — see [`Self::key_ok`].
+    pub(crate) fn skip_alone(&self, ps: &crate::route::PlaybackSession, now: u32) -> bool {
+        self.skip_may_stand_alone() && !self.hud_drawn(ps, now)
+    }
+
+    /// The Skip pill's state on screen: `None` while none is drawn, else whether it stands alone.
+    fn skip_on_screen(&self, ps: &crate::route::PlaybackSession, now: u32) -> Option<bool> {
+        let hud_drawn = self.hud_drawn(ps, now);
+        (matches!(self.slot, ControlSlot::Skip(_)) && self.group_drawn(GROUP_ROW, hud_drawn)).then_some(!hud_drawn)
     }
 
     /// Does the caption block lift clear of the transport this frame? While the transport is up,
@@ -513,11 +555,11 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
     /// **The scrub gesture has exactly ONE owner, and it is this screen** (restructure phase 12,
     /// PX-PLAYER). Phase 9 left the loop a CO-owner of `PlayerScreen::scrub`: `app/input.rs`'s
     /// `on_key_up`/`on_auto_repeat` wrote it on every key edge, and `app/run.rs` ran the continuous
-    /// advance, the `SCRUB_LOST_MS` safety commit and the tap debounce on it once per frame. The
+    /// advance, a lost-keyup safety commit and the tap debounce on it once per frame. The
     /// three "documented simplifications" that stood in this doc were consequences of that split
     /// rather than choices, and all three are gone with the arms that forced them:
-    /// 1. A plain LEFT/RIGHT hop commits on the `TAP_COMMIT_MS` DEBOUNCE again — armed by the
-    ///    release, fired from this screen's own `Tick` — so a rapid burst is ONE seek and not one
+    /// 1. A LEFT/RIGHT scrub commits once its target has settled (`TAP_COMMIT_MS`, fired from
+    ///    this screen's own `Tick`, `step_settle_commit`) — so a rapid burst is ONE seek and not one
     ///    per tap. (Each commit is a full reopen + prime on the engine, and back-to-back in-flight
     ///    seeks are what race the demux.) With the loop also arming that same field, the interim
     ///    behaviour was worse than either: one tap issued TWO seeks.
@@ -525,7 +567,8 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
     ///    rather than [`PlayerReq::SeekTo`], which resumes it. `App::repause_at` is still the
     ///    loop's — the screen states the INTENT and the loop performs it, which is what a request
     ///    is for.
-    /// 3. The lost-keyup safety commit is reproduced, on the same `Tick` as the ramp it guards.
+    /// 3. A key-up the television drops needs no commit of its own: the target stops moving, and
+    ///    the settle time commits it like any other.
     ///
     /// The POINTER half is here for the same reason. A click on the scrubber's registered stop
     /// seeds the preview under the pointer, an `InputKind::Drag` carries it (§7.5: a drag drives
@@ -590,17 +633,17 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
                 if !self.slot.enabled(self.hud.nav.btn) { self.hud.nav.btn = self.slot.primary_btn(); }
                 self.row
                     .step(self.slot, self.hud.nav.focus, self.hud.nav.btn, tick.dt(), tick.ms);
+                let skip = self.skip_on_screen(H::session(cx), tick.ms);
+                self.row.step_skip(skip, tick.dt());
                 // …and the Up Next countdown, which arms on APPEARANCE and is dropped with the
                 // segment. Stepped for the whole route, not per-overlay: the countdown must keep
                 // running whichever panel is up (`up_next::tick`).
                 self.up_next.tick(self.slot, tick.ms);
                 // The scrub gesture's whole per-frame half — `app/run.rs`'s old
-                // per-loop-iteration block, now on this screen's own Tick: the continuous
-                // accelerating advance with its lost-keyup safety commit, then the tap debounce.
-                // In that order, because the safety commit disengages the gesture and a debounce
-                // armed by a real release must not then be answered twice.
-                self.step_scrub_hold(tick.ms, fx);
-                self.step_tap_commit(tick.ms, fx);
+                // per-loop-iteration block, now on this screen's own Tick: the transport kept up
+                // while a hold is engaged, then the one commit rule (the target has settled).
+                self.step_scrub_hold(tick.ms);
+                self.step_settle_commit(tick.ms, fx);
                 self.step_queued_jump(H::session(cx), fx);
                 if self.scrub.ns<0 || !self.transport || !self.hud_drawn(H::session(cx),tick.ms) {
                     self.render.preview.release();
@@ -636,8 +679,8 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
                         }
                         Handled::Yes
                     }
-                    InputKind::Key { key, sym, wcode, edge, .. } => {
-                        self.handle_key(ps, consts::classify_input(*key, *sym, *wcode), *edge, input.at.ms, fx, H::metadata(cx))
+                    InputKind::Key { key, sym, wcode, edge, held_ms, .. } => {
+                        self.handle_key(ps, consts::classify_input(*key, *sym, *wcode), *edge, *held_ms, input.at.ms, fx, H::metadata(cx))
                     }
                     InputKind::Click { hit, x, .. } => {
                         self.handle_click(ps, *hit, *x, input.at.ms, fx)
@@ -818,6 +861,10 @@ impl PlayerScreen {
             Self::ask(fx, PlayerReq::Transport(None));
             return Handled::Yes;
         };
+        if elem == ELEM_ROW_BASE && self.skip_alone(ps, now) {
+            self.press_lone_skip(fx);
+            return Handled::Yes;
+        }
         // A click on a control is a fresh interaction with the transport, exactly as a key is: it
         // re-arms the linger. Without it a pointer that had rested still for most of the 4.5 s
         // could click a disc whose deferred press (~210 ms) then committed AFTER the auto-hide had
@@ -849,6 +896,9 @@ impl PlayerScreen {
             e if (ELEM_ROW_BASE..ELEM_TAB_BASE).contains(&e) => {
                 self.hud.nav.focus = 1;
                 self.hud.nav.btn = (e - ELEM_ROW_BASE) as i32;
+                if self.slot.moves_playback(self.hud.nav.btn) {
+                    self.supersede_scrub();
+                }
                 Self::ask(fx, PlayerReq::ArmControlRow);
                 Handled::Yes
             }
@@ -921,6 +971,7 @@ impl PlayerScreen {
         ps: &crate::route::PlaybackSession,
         key: consts::Key,
         edge: Edge,
+        held_ms: u32,
         now: u32,
         fx: &mut Effects<'_, H>,
         meta: crate::metadata::MetadataView<'_>,
@@ -964,7 +1015,7 @@ impl PlayerScreen {
             self.drop_transport_tap();
             self.seek_burst.reset();
         }
-        if self.jump_key(ps, key, edge, now, fx) { return Handled::Yes; }
+        if self.jump_key(ps, key, edge, held_ms, now, fx) { return Handled::Yes; }
         match key {
             Key::Play | Key::Pause | Key::PlayPause => {
                 if edge == Edge::Down {
@@ -1007,8 +1058,8 @@ impl PlayerScreen {
             Key::Left { .. } | Key::Right { .. } => {
                 match edge {
                     Edge::Down => self.key_scrub_fresh(ps, key, now, meta),
-                    Edge::Repeat => self.key_scrub_repeat(now),
-                    Edge::Up => self.key_scrub_release(now, fx),
+                    Edge::Repeat => self.key_scrub_repeat(now, held_ms),
+                    Edge::Up => {} // the settle time commits (`step_settle_commit`)
                 }
                 Handled::Yes
             }
@@ -1034,27 +1085,27 @@ impl PlayerScreen {
             && !input::hud_visible(ps, now, 0, false, true)
     }
 
-    /// BACK's hide: a released tap still inside its debounce is a seek the viewer already chose,
-    /// so it lands now rather than leaving with the transport; then the transport goes down. A
-    /// preview whose key is still held was never chosen and is abandoned with it.
+    /// BACK's hide: a pending seek that is not a reveal and not still held lands now rather than
+    /// leaving with the transport; then the transport goes down. A reveal (at the current position)
+    /// or a preview whose key is still held is abandoned with it.
     fn hide_on_back<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
-        if self.scrub.commit_at != 0 && self.scrub.ns >= 0 {
+        if self.scrub.commit_at != 0 && self.scrub.ns >= 0 && !self.scrub.reveal && !self.scrub.hold {
             nj_base::eventlog::log(&format!("scrub: tap commit on hide {}s", self.scrub.ns / 1_000_000_000));
             self.commit_scrub(fx);
         }
         self.dismiss_transport();
     }
 
-    /// **The one spelling of "take the transport down by hand"** — UP off the control row, BACK
-    /// (with the option On) and an immediate jump all end here. Retire the whole scrub gesture
-    /// (preview, ramp and any pending tap commit: a caller that wants a pending tap to land, as
-    /// BACK does, commits it first), park the ring on the scrubber, drop the linger, and dismiss
-    /// until a bound key raises it again. One body so the sites cannot drift: they had, three
-    /// copies disagreeing about whether a pending tap commit survived.
-    pub(super) fn dismiss_transport(&mut self) {
+    /// **The one spelling of "take the transport down and drop the gesture"** — BACK (with the
+    /// option On; `hide_on_back` commits a pending tap first), an immediate jump (`commit_jump`)
+    /// and a press of the lone Skip pill (`press_lone_skip`, whose own seek replaces any pending
+    /// one) end here. Leaves `queued_jump` alone (`commit_jump` calls `supersede_scrub` first to
+    /// drop it). (`key_updown` hides the HUD while leaving a pending scrub to settle.)
+    pub(crate) fn dismiss_transport(&mut self) {
         self.scrub.ns = -1;
         self.scrub.disengage();
         self.scrub.commit_at = 0;
+        self.transport_tap = false;
         self.hud.nav.focus = 0;
         self.hud.until = 0;
         self.hud.dismissed = true;
@@ -1068,6 +1119,9 @@ impl PlayerScreen {
     fn key_ok<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) {
         let vis = self.hud.visible_at_press;
         if vis && self.hud.nav.focus == 1 {
+            if self.slot.moves_playback(self.hud.nav.btn) {
+                self.supersede_scrub();
+            }
             Self::ask(fx, PlayerReq::ArmControlRow);
         } else if vis && self.hud.nav.focus == 2 {
             let kind = if self.hud.nav.tab == 0 {
@@ -1080,10 +1134,27 @@ impl PlayerScreen {
             if let Some(kind) = kind {
                 Self::ask(fx, PlayerReq::OpenOverlay(kind));
             }
+        } else if !vis && self.skip_may_stand_alone() {
+            // The transport was hidden, so the one control on screen was the lone Skip pill
+            // (`skip_alone`): OK presses it, through the same deferred row press a focused pill
+            // takes, and the transport stays down — skipping is not a reason to cover the film.
+            self.press_lone_skip(fx);
+            return;
         } else {
             Self::ask(fx, PlayerReq::Transport(None));
         }
         self.hud.extend(now, input::HUD_LINGER_MS);
+        self.publish();
+    }
+
+    /// Press the lone Skip pill, by OK or by a click. The dismissal is renewed, not merely left
+    /// alone: the press that got here has cleared it, and a linger still running (or a pause)
+    /// would bring the transport up under the press.
+    fn press_lone_skip<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
+        self.dismiss_transport();
+        self.hud.nav.focus = 1;
+        self.hud.nav.btn = 0;
+        Self::ask(fx, PlayerReq::ArmControlRow);
         self.publish();
     }
 
@@ -1110,19 +1181,21 @@ impl PlayerScreen {
                 _ => {}
             }
         }
+        // Moving the focus off the scrubber, or hiding the HUD, leaves a pending scrub alone: it
+        // commits once its target has sat still (`step_settle_commit`), wherever the focus went.
+        // A chapter seek accepted before the settle deadline retires it (`PlayerReq::SeekTo`).
         if hide {
-            self.dismiss_transport();
-            return;
+            self.hud.nav.focus = 0;
+            self.hud.until = 0;
+            self.hud.dismissed = true;
+            nj_machine::idle::invalidate();
+        } else {
+            self.hud.extend(now, input::HUD_LINGER_MS);
         }
-        if self.hud.nav.focus != 0 {
-            self.scrub.ns = -1;
-            self.scrub.disengage();
-        }
-        self.hud.extend(now, input::HUD_LINGER_MS);
     }
 
     /// A FRESH LEFT/RIGHT press: port of `key_scrub`'s `ScrubPress` dispatch. It commits NOTHING —
-    /// the release does (`key_scrub_release`), on the debounce for a tap and at once for a hold.
+    /// the settle time does (`step_settle_commit`), once the target has stopped moving.
     fn key_scrub_fresh(
         &mut self,
         ps: &crate::route::PlaybackSession,
@@ -1146,7 +1219,7 @@ impl PlayerScreen {
             input::ScrubPress::Reveal => {
                 self.hud.nav.focus = 0;
                 if dur > 0 {
-                    self.scrub.begin(now, fwd);
+                    self.scrub.begin(now, fwd); // a reveal that never moves retires at the settle time
                     self.scrub.reveal = true;
                     self.scrub.ns = self.jump_position(ps);
                 }
@@ -1160,79 +1233,55 @@ impl PlayerScreen {
                     (self.hud.nav.tab + if fwd { 1 } else { -1 }).clamp(0, max_tab);
             }
             input::ScrubPress::Jump => {
-                // scrubber focus, FRESH press: the Skip interval hop, and NOTHING committed. A held
-                // key's repeats engage the continuous ramp below and the release commits; a tap's
-                // release arms the debounce so that a rapid burst coalesces into one seek. The
-                // commit belonging to the press was this package's first regression.
-                self.scrub.commit_at = 0; // more input → cancel a pending tap commit
+                // scrubber focus, FRESH press: the Skip interval hop, and NOTHING committed yet.
+                // The press is a change of target, so the settle time starts over from it
+                // (`step_settle_commit`); a held key's steps move it again, and a rapid burst of
+                // taps coalesces into one seek. The commit belonging to the press was this
+                // package's first regression.
                 self.scrub.alive = now;
                 self.scrub.reveal = false; // a visible press is a real gesture whatever raised the HUD
+                self.scrub.hold = false; // a fresh press is a new gesture, never a step of the last hold
                 if self.scrub.dir == 0 && self.scrub.ns < 0 {
                     self.scrub.ns = self.jump_position(ps);
                 }
                 self.queued_jump = None;
-                if !self.scrub.hold {
-                    let step = if fwd { input::scrub_step_ns() } else { -input::scrub_step_ns() };
-                    self.scrub.ns = Scrub::clamp_target(self.scrub.ns.max(0) + step, dur);
-                }
+                let step = if fwd { input::scrub_step_ns() } else { -input::scrub_step_ns() };
+                self.scrub.ns = Scrub::clamp_target(self.scrub.ns.max(0) + step, dur);
+                self.scrub.commit_at = now.wrapping_add(input::TAP_COMMIT_MS).max(1);
                 self.scrub.dir = if fwd { 1 } else { -1 };
             }
             input::ScrubPress::Nothing => {}
         }
     }
 
-    /// A hardware auto-repeat while the scrubber holds a direction: port of `on_auto_repeat`'s
-    /// engage-only half — the continuous ramp's per-frame advance is `step_scrub_hold`, driven by
-    /// `Tick` rather than by the repeat event itself (a held key's repeats and the frame rate are
-    /// two different clocks).
-    fn key_scrub_repeat(&mut self, now: u32) {
+    /// **One step of a held direction** while the scrubber holds it: the preview moves one Skip
+    /// interval. The loop delivers a held key's steps on its own clock, faster the longer it is
+    /// held (`ui::hold`), so a step is always one interval and the hold's speed is how often steps
+    /// come. `held_ms` is the step's hold time, kept as when the key went down. A step that finds
+    /// no gesture in progress (its scrub has already committed, at the end of the film) does
+    /// nothing.
+    fn key_scrub_repeat(&mut self, now: u32, held_ms: u32) {
         if self.hud.nav.focus == 0 && self.scrub.dir != 0 {
             self.queued_jump = None;
             self.scrub.alive = now;
-            self.scrub.commit_at = 0;
             if !self.scrub.hold {
                 self.scrub.hold = true;
-                self.scrub.hold_since = now;
+                self.scrub.hold_since = now.wrapping_sub(held_ms);
                 self.scrub.t = now;
-                // `reveal` is deliberately NOT cleared here. Engaging the hold is not the same
-                // event as the preview MOVING: `t` is stamped now, so the advance's first pass
-                // computes `sdt ≈ 0` and travels nothing, and at ~10 s/s it takes ~100 ms before
-                // the preview has moved even a second. A firm tap that trips one hardware repeat
-                // and releases inside that window would otherwise commit a seek to the spot
-                // playback is already sitting on — a full reopen + prime and a visible stall, out
-                // of a press the reveal rule promises moves nothing. `step_scrub_hold` clears it
-                // once there is real travel.
-                nj_base::eventlog::log("scrub: hold engaged (0x101 repeat)");
+                nj_base::eventlog::log("scrub: hold engaged");
             }
-        }
-    }
-
-    /// **The release**, port of `on_key_up`'s scrub half — the arm `app/input.rs` kept running on
-    /// this very field after phase 9 had given the gesture to this screen.
-    ///
-    /// Three outcomes, and the ORDER of the first two is load-bearing. A reveal-only gesture
-    /// throws the preview away: the press was spent raising the transport and the preview sits on
-    /// the seed, so committing it is a full reopen + prime to the spot playback is already on.
-    /// Tested BEFORE `hold`, because a hold that engaged but has not TRAVELLED yet is still that
-    /// case — the ramp is what retires `reveal`, on real travel. A travelled hold commits now. A
-    /// plain tap arms the debounce instead, so that a rapid burst of hops becomes one seek.
-    fn key_scrub_release<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) {
-        if self.scrub.dir == 0 {
-            return;
-        }
-        if self.scrub.reveal {
-            self.scrub.ns = -1;
-            self.scrub.disengage();
-        } else if self.scrub.hold {
-            nj_base::eventlog::log(&format!(
-                "scrub: keyup commit (held) {}s",
-                self.scrub.ns / 1_000_000_000
-            ));
-            self.commit_scrub(fx);
-            self.scrub.disengage();
-        } else {
-            // a tap → commit on a short debounce so quick taps accumulate first
-            self.scrub.commit_at = now.wrapping_add(input::TAP_COMMIT_MS).max(1);
+            if self.scrub.ns >= 0 && !self.scrub.drag {
+                let was = self.scrub.ns;
+                let step = self.scrub.dir as i64 * input::scrub_step_ns();
+                self.scrub.ns = Scrub::clamp_target(was + step, crate::player::duration_ns());
+                // Real travel is what turns a reveal into a scrub, and every move of the target
+                // starts the settle time over (`step_settle_commit`).
+                if self.scrub.ns != was {
+                    self.scrub.reveal = false;
+                    self.scrub.commit_at = now.wrapping_add(input::TAP_COMMIT_MS).max(1);
+                }
+                self.hud.extend(now, input::HUD_LINGER_MS);
+            }
         }
     }
 
@@ -1250,20 +1299,26 @@ impl PlayerScreen {
         self.scrub.ns = -1;
     }
 
-    /// **The tap DEBOUNCE**, fired from `Tick` — port of `app/run.rs`'s per-frame block.
+    /// **The one commit rule for a keyboard scrub: the target has sat still for
+    /// `TAP_COMMIT_MS`.** Every change of target (a press's hop, each step of a hold) moves
+    /// `commit_at` to the settle time after it; the key's state plays no part, so a tap, a burst of
+    /// taps, a hold released and a hold whose key-up the television dropped all commit the same way,
+    /// once. (Whether the key is still held decides only whether the target still MOVES:
+    /// `app::input::KeyHold`.) A reveal whose preview never left the seed retires without a seek:
+    /// committing it would reopen and prime at the spot playback is already on.
     ///
     /// `commit_at` is an absolute instant and `0` means none; the wrapping comparison is the
     /// loop's own, so a `SDL_GetTicks` wrap cannot fire every frame for 24 days. A pending commit
     /// whose preview was thrown away in the meantime simply retires.
-    fn step_tap_commit<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) {
+    fn step_settle_commit<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) {
         if self.scrub.commit_at == 0
             || now.wrapping_sub(self.scrub.commit_at) >= 0x8000_0000
         {
             return;
         }
-        if self.scrub.ns >= 0 {
+        if self.scrub.ns >= 0 && !self.scrub.reveal {
             nj_base::eventlog::log(&format!(
-                "scrub: tap commit {}s",
+                "scrub: settled commit {}s",
                 self.scrub.ns / 1_000_000_000
             ));
             self.commit_scrub(fx);
@@ -1273,48 +1328,14 @@ impl PlayerScreen {
         self.scrub.commit_at = 0;
     }
 
-    /// The continuous accelerating scrub's per-frame advance while a KEY is held, and the
-    /// lost-keyup safety commit that bounds it — port of `app/run.rs`'s per-loop-iteration block,
-    /// formula for formula.
-    ///
-    /// Skipped while a pointer drag owns the preview: the hand says where it is, and an advance
-    /// underneath it would fight the pointer. That `!dragging` term was the loop's too, read off
-    /// `app::input::Pointer::drag`; the flag moved onto the gesture with the gesture.
-    ///
-    /// **The safety commit is not optional.** This remote emits a held key as auto-repeat keydowns
-    /// followed by ONE keyup, and a dropped keyup leaves `hold` armed with the preview slewing at
-    /// up to `SCRUB_MAX` for as long as the page is up. `alive` is stamped by every repeat, so
-    /// `SCRUB_LOST_MS` without one is the release that never arrived.
-    fn step_scrub_hold<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) {
+    /// While a held scrub is engaged the transport stays up. (No commit here: the settle time
+    /// alone commits, `step_settle_commit`.)
+    fn step_scrub_hold(&mut self, now: u32) {
         if self.scrub.dir == 0 || !self.scrub.hold || self.scrub.ns < 0 || self.scrub.drag {
             return;
         }
-        let held = now.wrapping_sub(self.scrub.hold_since) as f32 / 1000.0;
-        let speed = (input::SCRUB_BASE + input::SCRUB_ACCEL * held).min(input::SCRUB_MAX);
-        let mut sdt = now.wrapping_sub(self.scrub.t) as f32 / 1000.0;
-        if sdt > 0.1 {
-            sdt = 0.1;
-        }
-        let was = self.scrub.ns;
-        let dur = crate::player::duration_ns();
-        let s = Scrub::clamp_target(
-            was + (self.scrub.dir as f64 * speed as f64 * sdt as f64 * 1e9) as i64,
-            dur,
-        );
-        self.scrub.ns = s;
-        // Real travel is what turns a reveal into a scrub — not the hold edge, which fires a beat
-        // earlier with nothing moved yet. Once the preview has left the seed the release commits
-        // like any other held gesture.
-        if s != was {
-            self.scrub.reveal = false;
-        }
         self.hud.extend(now, input::HUD_LINGER_MS);
         self.scrub.t = now;
-        if now.wrapping_sub(self.scrub.alive) > input::SCRUB_LOST_MS {
-            nj_base::eventlog::log(&format!("scrub: lost keyup commit {}s", s / 1_000_000_000));
-            self.commit_scrub(fx);
-            self.scrub.disengage();
-        }
     }
 }
 
@@ -1550,10 +1571,16 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Screen<H> for Playe
         // what the element means — including the scrubber, whose meaning needs the click's `x`
         // and so cannot be carried by a bare `ScreenEvent::Activate` at all.
         let hud_drawn = self.hud_drawn(ps, now);
+        if let Some(alone) = self.skip_on_screen(ps, now) {
+            self.row.settle_skip(alone);
+        }
         if hud_drawn {
             self.draw_hud(ps, now, f.measure, H::metadata(f.cx));
         } else {
             self.row.reset_title();
+            if let (true, ControlSlot::Skip(pr)) = (self.skip_alone(ps, now), self.slot) {
+                crate::appkit::skip_pill::draw_alone(&mut self.row, pr, f.measure);
+            }
         }
         // The read-out is NOT transport chrome — it is drawn whether or not the HUD is up, so a
         // terminal `Error` (which is not `is_busy()`, so it does not pin the HUD) keeps its message
@@ -1563,7 +1590,7 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Screen<H> for Playe
         if self.channel_entry.open() {
             let reach = self.channel_entry.best(channel_numbers(ps)).and_then(|at| crate::route::channel_lineup(ps).get(at))
                 .map(|row| row.title.as_str());
-            channel_entry::draw(f.painter, &self.channel_entry, reach, f.measure);
+            channel_entry::draw(f.painter, &self.channel_entry, reach, channel_entry::TOP, f.measure);
         }
         if self.repair_alert.visible() {
             self.repair_alert.draw_scrim();
@@ -1849,6 +1876,7 @@ mod step_ladder_tests {
                 wcode,
                 edge,
                 at_edge: false,
+                held_ms: 0,
             },
             at: Tick { ms: 1_000, dt_us: 0 },
             source: Source::Sdl,
@@ -2051,6 +2079,7 @@ mod step_ladder_tests {
             page.slot = slot;
             page.busy = busy;
             page.transport = true;
+            page.hud.until = 1_001; // the transport really is up, with its linger nearly spent
             let cx = cx();
             let mut f = DrawFrame::new(&cx, crate::ui::Painter::root());
             page.record_stops(&mut f, true);
@@ -2364,6 +2393,22 @@ mod scrub_ownership_tests {
         edge: Edge,
         ms: u32,
     ) -> (Handled, Vec<PlayerReq>) {
+        key_hw(page, sym, wcode, edge, 0, ms)
+    }
+
+    /// A repeat that carries its hold time, as the loop stamps it (`app::input::KeyHold`).
+    fn key_held(page: &mut PlayerScreen, sym: u32, held_ms: u32, ms: u32) -> (Handled, Vec<PlayerReq>) {
+        key_hw(page, sym, 0, Edge::Repeat, held_ms, ms)
+    }
+
+    fn key_hw(
+        page: &mut PlayerScreen,
+        sym: u32,
+        wcode: u32,
+        edge: Edge,
+        held_ms: u32,
+        ms: u32,
+    ) -> (Handled, Vec<PlayerReq>) {
         run(
             page,
             ScreenEvent::Input(InputEvent {
@@ -2373,6 +2418,7 @@ mod scrub_ownership_tests {
                     wcode,
                     edge,
                     at_edge: false,
+                    held_ms,
                 },
                 at: Tick { ms, dt_us: 0 },
                 source: Source::Sdl,
@@ -2527,8 +2573,10 @@ mod scrub_ownership_tests {
         let target = page.scrub.ns;
         assert!(target > 0);
         assert!(!page.hud.dismissed);
-        assert_eq!(seeks(key(&mut page, consts::WCODE_FASTFORWARD, Edge::Up, 1_610).1),
-            vec![PlayerReq::CommitSeek(target)]);
+        assert!(seeks(key(&mut page, consts::WCODE_FASTFORWARD, Edge::Up, 1_610).1).is_empty(),
+            "a held transport key commits once its target has settled, not on release");
+        assert!(seeks(tick(&mut page, 1_500 + input::TAP_COMMIT_MS - 1).1).is_empty());
+        assert_eq!(seeks(tick(&mut page, 1_500 + input::TAP_COMMIT_MS).1), vec![PlayerReq::CommitSeek(target)]);
     }
 
     #[test]
@@ -2640,6 +2688,204 @@ mod scrub_ownership_tests {
         assert!(!page.hud_up(ps, 2_000), "…and the controls are down");
     }
 
+/// **Instant D-pad seeking: a hold turns the jump into a drag.** The press jumps one Skip
+    /// interval at once, as a tap does. Steps before `ui::hold::DRAG_AFTER_MS` (counted from the
+    /// press) do nothing more; from the first one at or past it the transport comes up and every step moves the preview one interval, and the travelled
+    /// preview commits once it has settled.
+    #[test]
+    fn instant_dpad_hold_drags_and_commits_once_settled() {
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(true);
+        let _i = player_hud::SkipIntervalGuard::set(crate::catalog::session::SkipInterval::Seconds10);
+        struct Restore(crate::route::InstantDpadSeeking);
+        impl Drop for Restore { fn drop(&mut self) { crate::route::restore_instant_dpad_seeking(self.0); } }
+        let _restore = Restore(crate::route::instant_dpad_seeking());
+        crate::route::restore_instant_dpad_seeking(crate::route::InstantDpadSeeking::On);
+        let mut page = PlayerScreen::new(ENTRY);
+        assert_eq!(seeks(key(&mut page, SDLK_RIGHT, Edge::Down, 1_000).1), vec![PlayerReq::CommitSeek(DEFAULT_HOP)]);
+        let before = crate::ui::hold::DRAG_AFTER_MS - 1;
+        assert!(seeks(key_held(&mut page, SDLK_RIGHT, before, 1_000 + before).1).is_empty());
+        assert_eq!(page.scrub.dir, 0, "short of a hold the jump is the whole gesture");
+
+        let at = 1_000 + crate::ui::hold::DRAG_AFTER_MS;
+        assert!(seeks(key_held(&mut page, SDLK_RIGHT, crate::ui::hold::DRAG_AFTER_MS, at).1).is_empty());
+        assert!(page.scrub.hold, "a hold drags");
+        assert_eq!(page.scrub.hold_since, 1_000, "the hold is counted from the press");
+        assert!(!page.hud.dismissed, "the drag shows the transport it is moving");
+        let start = page.scrub.ns - DEFAULT_HOP;
+        assert!(start >= 0, "the step that started the drag moved one interval");
+        key_held(&mut page, SDLK_RIGHT, crate::ui::hold::DRAG_AFTER_MS + 60, at + 60);
+        let travelled = page.scrub.ns;
+        assert_eq!(travelled, start + 2 * DEFAULT_HOP, "one interval per step");
+        assert!(seeks(key(&mut page, SDLK_RIGHT, Edge::Up, at + 70).1).is_empty(), "the release does not commit");
+        assert_eq!(seeks(tick(&mut page, at + 60 + input::TAP_COMMIT_MS).1), vec![PlayerReq::CommitSeek(travelled)],
+            "the drag commits once its target has settled");
+        assert_eq!(page.scrub.dir, 0, "the commit ends the drag");
+    }
+
+    /// **Every step of a held scrub is one Skip interval.** The hold's speed is how often the loop
+    /// delivers a step (`ui::hold`), never the size of a step, and the frame clock alone moves
+    /// nothing.
+    #[test]
+    fn every_step_of_a_held_scrub_is_one_skip_interval() {
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(true);
+        let _i = player_hud::SkipIntervalGuard::set(crate::catalog::session::SkipInterval::Seconds10);
+        let mut page = page_on_the_bar();
+        key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
+        assert_eq!(page.scrub.ns, DEFAULT_HOP, "the press is the first step");
+        for (i, held) in [400u32, 525, 650, 4_600, 4_612].into_iter().enumerate() {
+            key_held(&mut page, SDLK_RIGHT, held, 1_000 + held);
+            assert_eq!(page.scrub.ns, DEFAULT_HOP * (i as i64 + 2), "step {i}");
+        }
+        assert_eq!(page.scrub.hold_since, 1_000);
+        let at = page.scrub.ns;
+        tick(&mut page, 5_700);
+        assert_eq!(page.scrub.ns, at, "frames move nothing; steps do");
+    }
+
+    /// **A Skip Intro / Skip Credits segment keeps its pill over the bare video.** The pill used
+    /// to exist only as the transport's control-row occupant, so it vanished with the 4.5 s
+    /// linger and the viewer had to raise the transport to skip. Now, while the transport is
+    /// hidden, the pill stands alone for the whole segment: it is drawn, it is
+    /// clickable, and OK presses it (instead of play/pause) without raising the transport. Only
+    /// a Skip offer stands alone — Up Next and the discs keep their old behaviour — and never under
+    /// an open panel, the Timing capsule or a failure read-out.
+    #[test]
+    fn a_skip_segment_keeps_its_pill_over_bare_video() {
+        use crate::metadata::{Marker, MarkerKind};
+        use crate::ui::hit::{HitMap, PointerKind};
+        use crate::ui::screen::{At, DrawFrame};
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        let marker = |kind| Marker { kind, start_ms: 1_000, end_ms: 2_000, final_seg: false };
+        let intro = player_hud::slot_for(Some(marker(MarkerKind::Intro)), false, crate::route::NextEpisodeMode::Countdown);
+        let credits = player_hud::slot_for(Some(marker(MarkerKind::Credits)), false, crate::route::NextEpisodeMode::Countdown);
+        let hidden = |slot| {
+            let mut page = PlayerScreen::new(ENTRY);
+            page.slot = slot;
+            page.transport = true;
+            page.hud.until = 0;
+            page.hud.dismissed = true;
+            page
+        };
+
+        let mut page = hidden(intro);
+        assert!(!page.hud_drawn(ps, 1_000), "premise: the transport is hidden");
+        assert!(page.skip_alone(ps, 1_000), "the pill stands alone over the video");
+
+        // Clickable where it is drawn.
+        let mut f = DrawFrame::new(&cx, crate::ui::Painter::root());
+        page.record_stops(&mut f, false);
+        let mut map = HitMap::new();
+        map.fill(f.into_stops());
+        map.swap();
+        let pill = Focusable::<TestHost>::place(&page, &player_hud::ELEM_ROW_BASE, &cx, At::Drawn)
+            .expect("the pill has a place").rect;
+        let hit = map.resolve(Some(ENTRY), PointerKind::Click, pill.cx(), pill.cy(), None);
+        assert_eq!(hit.activate.map(|(k, _)| k.elem), Some(player_hud::ELEM_ROW_BASE), "the lone pill is clickable");
+
+        // OK presses the pill — not play/pause — and leaves the transport down.
+        page.hud.visible_at_press = false;
+        page.hud.dismissed = false; // what `note_fresh_press` leaves behind for a bound key
+        let (handled, reqs) = key(&mut page, SDLK_RETURN, Edge::Down, 1_000);
+        assert_eq!(handled, Handled::Yes);
+        assert_eq!(reqs, vec![PlayerReq::ArmControlRow], "OK on the lone pill skips");
+        assert_eq!((page.hud.nav.focus, page.hud.nav.btn), (1, 0), "…by arming the pill itself");
+        assert!(!page.hud_up(ps, 1_000), "…without raising the transport");
+
+        // …even when a hand-hidden transport still had linger left, which the key un-dismissed.
+        let mut page = hidden(intro);
+        page.hud.until = 60_000;
+        page.hud.note_fresh_press(ps, 1_000, false);
+        assert_eq!(key(&mut page, SDLK_RETURN, Edge::Down, 1_000).1, vec![PlayerReq::ArmControlRow]);
+        assert!(page.skip_alone(ps, 1_000), "still alone when the press commits");
+
+        // A click on it is the same press, and keeps the film as bare.
+        let mut page = hidden(intro);
+        let clicked = ScreenEvent::Input(InputEvent {
+            kind: InputKind::Click { x: pill.cx(), y: pill.cy(), hit: Some(player_hud::ELEM_ROW_BASE) },
+            at: Tick { ms: 1_000, dt_us: 0 },
+            source: Source::Sdl,
+        });
+        assert_eq!(run(&mut page, clicked).1, vec![PlayerReq::ArmControlRow]);
+        assert!(page.skip_alone(ps, 1_000), "a click does not raise the transport either");
+
+        // With the discs in the row, OK over bare video is still play/pause.
+        let mut page = hidden(ControlSlot::Discs(player_hud::Controls::NONE));
+        assert!(!page.skip_alone(ps, 1_000));
+        page.hud.visible_at_press = false;
+        assert_eq!(key(&mut page, SDLK_RETURN, Edge::Down, 1_000).1, vec![PlayerReq::Transport(None)]);
+
+        // Never under a panel, the Timing capsule or a failure; never for Up Next.
+        let mut page = hidden(intro);
+        page.transport = false;
+        assert!(!page.skip_alone(ps, 1_000), "an open Info card or Chapters strip owns the middle");
+        let mut page = hidden(intro);
+        page.set_hud_policy(HudPolicy::Hidden);
+        assert!(!page.skip_alone(ps, 1_000), "the Timing capsule hides the transport row");
+        let mut page = hidden(intro);
+        page.busy = player_hud::Busy::Readout(crate::ui::widgets::StatusKind::Failed, c"Playback failed");
+        assert!(!page.skip_alone(ps, 1_000), "a failure read-out owns the frame");
+        let up_next = player_hud::slot_for(Some(Marker { final_seg: true, ..marker(MarkerKind::Credits) }), true,
+            crate::route::NextEpisodeMode::Countdown);
+        assert!(!hidden(up_next).skip_alone(ps, 1_000), "Up Next keeps its own behaviour");
+
+        // An intro pill turning into a credits pill is a different picture: the frame gate sees it.
+        assert_ne!(hidden(intro).clock_fingerprint(ps, 1_000), hidden(credits).clock_fingerprint(ps, 1_000));
+    }
+
+    /// **The lone Skip pill rests at the bottom of the screen and gives way to the transport.**
+    /// With the controls hidden it sits on the safe area's bottom edge; when they appear it
+    /// travels up into the control row, and back down when they hide. A pill that APPEARS starts
+    /// at its rest. The hit region is the drawn rect at every step.
+    #[test]
+    fn the_lone_skip_pill_rests_low_and_travels_to_the_control_row() {
+        use crate::metadata::{Marker, MarkerKind};
+        use crate::ui::screen::At;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        let intro = Marker { kind: MarkerKind::Intro, start_ms: 1_000, end_ms: 2_000, final_seg: false };
+        let slot = player_hud::slot_for(Some(intro), false, crate::route::NextEpisodeMode::Countdown);
+        let ControlSlot::Skip(pr) = slot else { panic!("premise: a Skip offer") };
+        // What `draw` does before it paints, then the two readings of the pill's place.
+        let y = |page: &mut PlayerScreen| {
+            if let Some(alone) = page.skip_on_screen(ps, 1_000) { page.row.settle_skip(alone); }
+            let hit = Focusable::<TestHost>::place(page, &player_hud::ELEM_ROW_BASE, &cx, At::Drawn).unwrap().rect;
+            let drawn = crate::appkit::skip_pill::rect(&mut page.row, pr, cx.measure);
+            assert_eq!((hit.x, hit.y, hit.w, hit.h), (drawn.x, drawn.y, drawn.w, drawn.h), "clickable where drawn");
+            hit.y
+        };
+        let low = crate::ui::consts::SAFE.y + crate::ui::consts::SAFE.h - player_hud::CTRL_H;
+        let page_with = |until| {
+            let mut page = PlayerScreen::new(ENTRY);
+            page.slot = slot;
+            page.transport = true;
+            page.hud.until = until;
+            page
+        };
+        let mut page = page_with(0);
+        assert_eq!(y(&mut page), low, "appearing over bare video: at the bottom at once");
+
+        page.hud.until = 60_000;
+        assert_eq!(y(&mut page), low, "the transport's first frame: the pill has not jumped");
+        tick(&mut page, 1_000);
+        let mid = y(&mut page);
+        assert!(mid < low && mid > player_hud::CTRL_Y, "it travels up, at {mid}");
+        for _ in 0..240 { tick(&mut page, 1_000); }
+        assert_eq!(y(&mut page), player_hud::CTRL_Y, "…and lands in the control row");
+
+        page.hud.until = 0;
+        for _ in 0..240 { tick(&mut page, 1_000); }
+        assert_eq!(y(&mut page), low, "the transport hides: back to the bottom");
+
+        assert_eq!(y(&mut page_with(60_000)), player_hud::CTRL_Y, "appearing with the transport: in the row at once");
+    }
+
     #[test]
     fn episode_controls_have_matching_focus_and_hit_eligibility() {
         let _g = nj_base::testlock::serial();
@@ -2685,16 +2931,17 @@ mod scrub_ownership_tests {
         assert_eq!(page.scrub.ns, DEFAULT_HOP, "…and the preview hopped 10 s");
 
         let (_, reqs) = key(&mut page, SDLK_RIGHT, Edge::Up, 1_020);
-        assert!(seeks(reqs).is_empty(), "the release ARMS the debounce; it does not commit");
+        assert!(seeks(reqs).is_empty(), "the release does not commit");
+        assert!(seeks(tick(&mut page, 1_000 + input::TAP_COMMIT_MS - 1).1).is_empty(), "not settled yet");
 
-        let (_, reqs) = tick(&mut page, 1_020 + input::TAP_COMMIT_MS + 1);
+        let (_, reqs) = tick(&mut page, 1_000 + input::TAP_COMMIT_MS);
         assert_eq!(
             seeks(reqs).len(),
             1,
-            "the debounce expiring is the ONE commit this tap earns",
+            "the target settling is the ONE commit this tap earns",
         );
 
-        let (_, reqs) = tick(&mut page, 1_020 + input::TAP_COMMIT_MS + 500);
+        let (_, reqs) = tick(&mut page, 1_000 + input::TAP_COMMIT_MS + 500);
         assert!(seeks(reqs).is_empty(), "…and it is not repeated on every frame after it");
     }
 
@@ -2749,7 +2996,7 @@ mod scrub_ownership_tests {
         key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
         let target = page.scrub.ns;
         key(&mut page, SDLK_RIGHT, Edge::Up, 1_020);
-        let (_, reqs) = tick(&mut page, 1_020 + input::TAP_COMMIT_MS + 1);
+        let (_, reqs) = tick(&mut page, 1_000 + input::TAP_COMMIT_MS);
         assert_eq!(
             seeks(reqs),
             vec![PlayerReq::CommitSeek(target)],
@@ -2757,42 +3004,269 @@ mod scrub_ownership_tests {
         );
     }
 
-    /// **A HELD direction runs the ramp and commits on the release** — and, when the release never
-    /// arrives, on the `SCRUB_LOST_MS` net.
-    ///
-    /// This remote emits a held key as auto-repeat keydowns followed by ONE keyup, so a dropped
-    /// keyup leaves `hold` armed with the preview slewing at up to `SCRUB_MAX` for as long as the
-    /// page is up. The net was `app/run.rs`'s and phase 9 did not reproduce it; it is the screen's
-    /// `Tick` now, beside the ramp it guards.
+    /// **One commit rule for a keyboard scrub: the target has sat still for the settle time.** Not
+    /// the release: a hold commits once, the settle time after its last step, whether its key-up
+    /// arrives or not.
     #[test]
-    fn a_held_direction_commits_on_release_and_on_the_lost_keyup_net() {
+    fn a_held_scrub_commits_once_the_settle_time_after_its_last_step() {
+        const X: u32 = input::TAP_COMMIT_MS;
         let _g = nj_base::testlock::serial();
         let _f = Fixture::new(false);
+        for key_up in [true, false] {
+            let mut page = page_on_the_bar();
+            key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
+            key_held(&mut page, SDLK_RIGHT, 450, 1_450);
+            let target = page.scrub.ns;
+            if key_up {
+                assert!(seeks(key(&mut page, SDLK_RIGHT, Edge::Up, 1_500).1).is_empty(), "the release does not commit");
+            }
+            for now in (1_516..1_450 + X).step_by(16) {
+                assert!(seeks(tick(&mut page, now).1).is_empty(), "key up {key_up}: still settling at {now}");
+            }
+            assert_eq!(seeks(tick(&mut page, 1_450 + X).1), vec![PlayerReq::CommitSeek(target)], "key up {key_up}");
+            assert!(seeks(tick(&mut page, 1_450 + 3 * X).1).is_empty(), "key up {key_up}: once");
+        }
+    }
 
-        // …the release that does arrive.
+    /// **A hold that runs into the end of the film still commits, once.** From 80 s of a 100 s
+    /// film a held RIGHT reaches the 97 s cap and keeps stepping against it; the target stops
+    /// moving there, so it commits the settle time after its last move — once, held or released.
+    #[test]
+    fn a_hold_into_the_end_commits_once() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        crate::player::SHARED.playpos_ns.store(80_000_000_000, Relaxed);
+        let mut page = page_on_the_bar();
+        // Each commit lands: playback moves to its target, as the real seek would.
+        let mut commits = Vec::new();
+        let land = |reqs: Vec<PlayerReq>, commits: &mut Vec<PlayerReq>| {
+            for r in seeks(reqs) {
+                if let PlayerReq::CommitSeek(t) = r { crate::player::SHARED.playpos_ns.store(t, Relaxed); }
+                commits.push(r);
+            }
+        };
+        land(key(&mut page, SDLK_RIGHT, Edge::Down, 1_000).1, &mut commits);
+        for held in (400..2_400).step_by(125) {
+            land(key_held(&mut page, SDLK_RIGHT, held, 1_000 + held).1, &mut commits);
+            land(tick(&mut page, 1_000 + held + 60).1, &mut commits);
+        }
+        land(key(&mut page, SDLK_RIGHT, Edge::Up, 3_400).1, &mut commits);
+        for now in (3_416..5_000).step_by(16) {
+            land(tick(&mut page, now).1, &mut commits);
+        }
+        assert_eq!(commits, vec![PlayerReq::CommitSeek(DUR - 3_000_000_000)], "one commit, at the cap");
+    }
+
+    /// **Instant D-pad seeking: a drag that settles at the end of the film while the key is still
+    /// held commits once.** Playback moves on past the committed spot; the hold's later steps must
+    /// not start a second drag from there.
+    #[test]
+    fn an_instant_drag_settled_at_the_end_commits_once() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let _i = player_hud::SkipIntervalGuard::set(crate::catalog::session::SkipInterval::Seconds10);
+        struct Restore(crate::route::InstantDpadSeeking);
+        impl Drop for Restore { fn drop(&mut self) { crate::route::restore_instant_dpad_seeking(self.0); } }
+        let _restore = Restore(crate::route::instant_dpad_seeking());
+        crate::route::restore_instant_dpad_seeking(crate::route::InstantDpadSeeking::On);
+        crate::player::SHARED.playpos_ns.store(80_000_000_000, Relaxed);
+        let mut page = PlayerScreen::new(ENTRY);
+        // Each commit lands, and playback then runs on a little, as it would.
+        let land = |reqs: Vec<PlayerReq>, commits: &mut Vec<PlayerReq>| {
+            for r in seeks(reqs) {
+                if let PlayerReq::CommitSeek(t) = r { crate::player::SHARED.playpos_ns.store(t + 300_000_000, Relaxed); }
+                commits.push(r);
+            }
+        };
+        let mut commits = Vec::new();
+        land(key(&mut page, SDLK_RIGHT, Edge::Down, 1_000).1, &mut commits);
+        for held in (400..4_000).step_by(125) {
+            land(key_held(&mut page, SDLK_RIGHT, held, 1_000 + held).1, &mut commits);
+            land(tick(&mut page, 1_000 + held + 60).1, &mut commits);
+        }
+        assert_eq!(commits, vec![PlayerReq::CommitSeek(90_000_000_000), PlayerReq::CommitSeek(DUR - 3_000_000_000)],
+            "the jump, then the drag once, at the cap");
+        // A stalled frame shifting `now - held_ms` must not arm a second drag for the same hold.
+        land(key_held(&mut page, SDLK_RIGHT, 4_000, 5_300).1, &mut commits);
+        land(tick(&mut page, 5_300 + input::TAP_COMMIT_MS).1, &mut commits);
+        assert_eq!(commits.len(), 2, "a shifted now-held_ms must not restart the settled drag");
+    }
+
+    #[test]
+    fn instant_dpad_repeat_without_a_press_on_this_screen_does_not_drag() {
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(true);
+        let _i = player_hud::SkipIntervalGuard::set(crate::catalog::session::SkipInterval::Seconds10);
+        struct Restore(crate::route::InstantDpadSeeking);
+        impl Drop for Restore { fn drop(&mut self) { crate::route::restore_instant_dpad_seeking(self.0); } }
+        let _restore = Restore(crate::route::instant_dpad_seeking());
+        crate::route::restore_instant_dpad_seeking(crate::route::InstantDpadSeeking::On);
+        let mut page = PlayerScreen::new(ENTRY);
+        assert!(seeks(key_held(&mut page, SDLK_RIGHT, crate::ui::hold::DRAG_AFTER_MS, 2_000).1).is_empty());
+        assert_eq!(page.scrub.dir, 0);
+        assert!(seeks(tick(&mut page, 2_000 + input::TAP_COMMIT_MS).1).is_empty());
+    }
+
+    #[test]
+    fn retire_scrub_cancels_a_pending_keyboard_commit() {
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
         let mut page = page_on_the_bar();
         key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
-        key(&mut page, SDLK_RIGHT, Edge::Repeat, 1_050);
-        assert!(page.scrub.hold, "a hardware repeat engages the continuous scrub");
-        tick(&mut page, 1_400); // the ramp travels
-        let travelled = page.scrub.ns;
-        assert!(travelled > DEFAULT_HOP, "the ramp advanced past the press's own hop");
-        let (_, reqs) = key(&mut page, SDLK_RIGHT, Edge::Up, 1_420);
+        assert!(page.scrub.commit_at != 0);
+        page.retire_scrub();
+        assert_eq!(page.scrub.commit_at, 0);
+        assert_eq!(page.scrub.ns, -1);
+        assert!(seeks(tick(&mut page, 1_000 + input::TAP_COMMIT_MS).1).is_empty());
+    }
+
+    /// **Moving the HUD's focus off the scrubber does not discard the pending target**: the commit is
+    /// decided by how long the target has sat still. A drag followed within the settle time by DOWN
+    /// (to the tabs), a tap followed by UP (to the control row), and a tap followed by UP, UP (which
+    /// hides the HUD) each commit once, at the settle time.
+    #[test]
+    fn leaving_the_scrubber_keeps_the_pending_target() {
+        use crate::ui::consts::{SDLK_DOWN, SDLK_UP};
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let settle = input::TAP_COMMIT_MS;
+
+        // A drag, then DOWN to the tabs.
+        let mut page = page_on_the_bar();
+        key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
+        key_held(&mut page, SDLK_RIGHT, 450, 1_450);
+        let target = page.scrub.ns;
+        key(&mut page, SDLK_RIGHT, Edge::Up, 1_500);
+        key(&mut page, SDLK_DOWN, Edge::Down, 1_600);
+        assert_eq!(page.hud.nav.focus, 2, "premise: focus moved to the tabs");
+        assert!(seeks(tick(&mut page, 1_450 + settle - 1).1).is_empty());
+        assert_eq!(seeks(tick(&mut page, 1_450 + settle).1), vec![PlayerReq::CommitSeek(target)], "drag, then DOWN");
+        assert!(seeks(tick(&mut page, 1_450 + 3 * settle).1).is_empty(), "once");
+
+        // A tap, then UP to the control row.
+        let mut page = page_on_the_bar();
+        key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
+        key(&mut page, SDLK_RIGHT, Edge::Up, 1_020);
+        key(&mut page, SDLK_UP, Edge::Down, 1_050);
+        assert_eq!(page.hud.nav.focus, 1, "premise: focus moved to the control row");
+        assert_eq!(seeks(tick(&mut page, 1_000 + settle).1), vec![PlayerReq::CommitSeek(DEFAULT_HOP)], "tap, then UP");
+
+        // A tap, then UP and UP again, which hides the HUD.
+        let mut page = page_on_the_bar();
+        key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
+        key(&mut page, SDLK_RIGHT, Edge::Up, 1_020);
+        key(&mut page, SDLK_UP, Edge::Down, 1_050);
+        key(&mut page, SDLK_UP, Edge::Down, 1_080);
+        assert!(page.hud.dismissed, "premise: the second UP hid the HUD");
+        assert_eq!(seeks(tick(&mut page, 1_000 + settle).1), vec![PlayerReq::CommitSeek(DEFAULT_HOP)], "tap, then hide");
+    }
+
+    /// A control-row press that moves playback (Previous, Next, Skip, Up Next's Next Episode) is a
+    /// later jump, and a later jump supersedes a pending target, as `commit_jump` does: only the
+    /// press acts. A row press that only opens a panel leaves the target to settle.
+    #[test]
+    fn a_jump_on_the_control_row_supersedes_a_pending_scrub() {
+        use crate::metadata::{Marker, MarkerKind};
+        use crate::ui::consts::SDLK_UP;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let settle = input::TAP_COMMIT_MS;
+        let marker = |kind| Marker { kind, start_ms: 1_000, end_ms: 2_000, final_seg: kind == MarkerKind::Credits };
+        let next = ControlSlot::Discs(player_hud::Controls::for_item(true, false, true, false));
+        let previous = ControlSlot::Discs(player_hud::Controls::for_item(true, true, false, false));
+        let skip = player_hud::slot_for(Some(marker(MarkerKind::Intro)), false, crate::route::NextEpisodeMode::Countdown);
+        let up_next = player_hud::slot_for(Some(marker(MarkerKind::Credits)), true, crate::route::NextEpisodeMode::Countdown);
+        let tap_then_ok = |slot: ControlSlot, btn: Option<i32>| {
+            let mut page = page_on_the_bar();
+            page.slot = slot;
+            key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
+            key(&mut page, SDLK_RIGHT, Edge::Up, 1_020);
+            key(&mut page, SDLK_UP, Edge::Down, 1_050);
+            assert_eq!(page.hud.nav.focus, 1, "premise: focus on the control row");
+            if let Some(btn) = btn {
+                page.hud.nav.btn = btn;
+            }
+            let (_, reqs) = key(&mut page, SDLK_RETURN, Edge::Down, 1_100);
+            assert!(reqs.contains(&PlayerReq::ArmControlRow), "premise: OK presses the row");
+            key(&mut page, SDLK_RETURN, Edge::Up, 1_150);
+            (1_100..=1_000 + 3 * settle).step_by(50).flat_map(|ms| seeks(tick(&mut page, ms).1)).collect::<Vec<_>>()
+        };
+        for (name, slot, btn) in [
+            ("next", next, None),
+            ("previous", previous, None),
+            ("skip", skip, None),
+            ("up next", up_next, Some(crate::appkit::up_next::BTN_NEXT)),
+        ] {
+            assert!(tap_then_ok(slot, btn).is_empty(), "{name}: the row press supersedes the tap");
+        }
+        assert_eq!(tap_then_ok(next, Some(0)), vec![PlayerReq::CommitSeek(DEFAULT_HOP)], "a panel disc leaves the tap pending");
         assert_eq!(
-            seeks(reqs),
-            vec![PlayerReq::CommitSeek(travelled)],
-            "a travelled hold commits AT ONCE on release — no debounce, it is not a tap",
+            tap_then_ok(up_next, Some(crate::appkit::up_next::BTN_CREDITS)),
+            vec![PlayerReq::CommitSeek(DEFAULT_HOP)],
+            "Watch Credits moves nothing and leaves the tap pending",
         );
+    }
 
-        // …and the release that never does.
+    /// A jump queued while the pipeline is busy is a pending target too: a control-row jump
+    /// supersedes it, so it is not sent once the pipeline is free.
+    #[test]
+    fn a_jump_on_the_control_row_supersedes_a_queued_jump() {
+        use crate::metadata::{Marker, MarkerKind};
+        use crate::player::{self, PlaybackState};
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let _i = player_hud::SkipIntervalGuard::set(crate::catalog::session::SkipInterval::Seconds10);
+        let marker = Marker { kind: MarkerKind::Intro, start_ms: 1_000, end_ms: 2_000, final_seg: false };
+        let mut page = page_on_the_bar();
+        page.slot = player_hud::slot_for(Some(marker), false, crate::route::NextEpisodeMode::Countdown);
+        player::swap_state_for_test(PlaybackState::Seeking);
+        key(&mut page, consts::WCODE_FASTFORWARD, Edge::Down, 1_000);
+        key(&mut page, consts::WCODE_FASTFORWARD, Edge::Up, 1_001);
+        assert_eq!(page.queued_jump, Some(DEFAULT_HOP), "premise: the jump is queued");
+        page.hud.visible_at_press = true;
+        page.hud.nav.focus = 1;
+        page.hud.nav.btn = page.slot.primary_btn();
+        let (_, reqs) = key(&mut page, SDLK_RETURN, Edge::Down, 1_100);
+        assert!(reqs.contains(&PlayerReq::ArmControlRow), "premise: OK presses Skip");
+        player::swap_state_for_test(PlaybackState::Playing);
+        assert!(seeks(tick(&mut page, 1_200).1).is_empty(), "the queued jump is not sent after the skip");
+        assert_eq!(page.take_queued_jump(), None);
+    }
+
+    /// BACK still leaves the player rather than committing a pending scrub: it asks for the exit,
+    /// and the step that answers it carries no seek.
+    #[test]
+    fn back_leaves_without_committing_a_pending_scrub() {
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
         let mut page = page_on_the_bar();
         key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
-        key(&mut page, SDLK_RIGHT, Edge::Repeat, 1_050);
-        let (_, reqs) = tick(&mut page, 1_050 + input::SCRUB_LOST_MS / 2);
-        assert!(seeks(reqs).is_empty(), "inside the net's window the ramp just runs");
-        let (_, reqs) = tick(&mut page, 1_050 + input::SCRUB_LOST_MS + 1);
-        assert_eq!(seeks(reqs).len(), 1, "the repeats stopped without a keyup: commit and let go");
-        assert_eq!(page.scrub.dir, 0, "…and the gesture is over, not slewing forever");
+        key(&mut page, SDLK_RIGHT, Edge::Up, 1_020);
+        let (_, reqs) = key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_050);
+        assert!(reqs.contains(&PlayerReq::Exit), "BACK leaves the player");
+        assert!(seeks(reqs).is_empty(), "BACK commits nothing");
+    }
+
+    /// The press's own hop is a change of target too: from it, the settle time runs, and the hold's
+    /// first step inside it moves the target again and starts the settle time over. Nothing commits
+    /// in the pause between the hop and the first step.
+    #[test]
+    fn the_pause_before_the_first_repeat_does_not_commit() {
+        const X: u32 = input::TAP_COMMIT_MS;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let mut page = page_on_the_bar();
+        key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
+        for now in (1_016..1_450).step_by(16) {
+            assert!(seeks(tick(&mut page, now).1).is_empty(), "before the first repeat, at {now}");
+        }
+        key_held(&mut page, SDLK_RIGHT, 450, 1_450);
+        for now in (1_466..1_450 + X).step_by(16) {
+            assert!(seeks(tick(&mut page, now).1).is_empty(), "the repeat restarted the settle time, at {now}");
+        }
+        assert_eq!(seeks(tick(&mut page, 1_450 + X).1).len(), 1);
     }
 
     /// A key gesture SUPERSEDES a pointer one and throws its preview away rather than hopping from
@@ -3074,23 +3548,24 @@ mod repair_confirmation_tests {
         out.into_iter().filter_map(|e| match e.fx { Fx::App(AppFx::Player(req)) => Some(req), _ => None }).collect()
     }
     fn key_event(sym: u32, wcode: u32) -> ScreenEvent<TestHost> {
-        ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: nj_machine::machine::Key::Other, sym, wcode, edge: Edge::Down, at_edge: false }, at: Tick::default(), source: Source::Sdl })
+        ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: nj_machine::machine::Key::Other, sym, wcode, edge: Edge::Down, at_edge: false, held_ms: 0 }, at: Tick::default(), source: Source::Sdl })
     }
     fn digit_at(page: &mut PlayerScreen, ps: &crate::route::PlaybackSession, d: char, edge: Edge, ms: u32) -> Vec<PlayerReq> {
         deliver(page, ps, None, ScreenEvent::Input(InputEvent {
-            kind: InputKind::Key { key: nj_machine::machine::Key::Other, sym: d as u32, wcode: 0, edge, at_edge: false },
+            kind: InputKind::Key { key: nj_machine::machine::Key::Other, sym: d as u32, wcode: 0, edge, at_edge: false, held_ms: 0 },
             at: Tick { ms, dt_us: 0 }, source: Source::Sdl }))
     }
     fn tune(rk: &str) -> Vec<PlayerReq> { vec![PlayerReq::TuneTo { rk: rk.into() }] }
 
     /// Over a live channel the number keys type a channel number: one no other number goes on
     /// from tunes at once, a shorter one after the badge's timeout, and the channel already
-    /// playing tunes nothing.
+    /// playing tunes nothing. Typed against the PUBLISHED session, which is what a screen is handed
+    /// (found on a television: the copy carried no queue, so every number was "No channel").
     #[test]
     fn a_typed_channel_number_tunes_that_channel() {
         let _g = nj_base::testlock::serial();
         let lineup = [("10", "1"), ("20", "2"), ("21", "21"), ("30", "3")];
-        let ps = crate::route::live_session_for_test(&lineup, "10");
+        let ps = crate::route::live_session_for_test(&lineup, "10").publication();
         crate::route::reset_player_control_for_test(&ps);
         let mut page = PlayerScreen::new(EntryId(1));
         assert_eq!(digit_at(&mut page, &ps, '3', Edge::Down, 0), tune("30"));
@@ -3111,7 +3586,7 @@ mod repair_confirmation_tests {
         crate::route::reset_player_control_for_test(&ps);
         let mut page = PlayerScreen::new(EntryId(1));
         let ok = |edge| ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: nj_machine::machine::Key::Ok,
-            sym: consts::SDLK_RETURN, wcode: 0, edge, at_edge: false }, at: Tick::default(), source: Source::Sdl });
+            sym: consts::SDLK_RETURN, wcode: 0, edge, at_edge: false, held_ms: 0 }, at: Tick::default(), source: Source::Sdl });
         digit_at(&mut page, &ps, '2', Edge::Down, 0);
         assert_eq!(deliver(&mut page, &ps, None, ok(Edge::Down)), tune("20"));
         assert!(deliver(&mut page, &ps, None, ok(Edge::Up)).is_empty());

@@ -1846,6 +1846,7 @@ fn back_from_grid_folds_to_hero_before_root_back() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     });
     let (_, fold, _) = step(&mut s, snapshot.view(), Some(card), &back);
@@ -2467,7 +2468,7 @@ fn the_heading_keeps_focus_on_the_grid_and_reveals_its_row() {
     let back = ScreenEvent::Input(InputEvent {
         at: Tick::default(),
         source: Source::Sdl,
-        kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+        kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
     });
     let (_, out, _) = step(&mut s, snapshot.view(), Some(heading), &back);
     assert!(has_home(&out, |r| matches!(r, HomeReq::FoldToHero)));
@@ -2612,7 +2613,7 @@ fn hero_edge_right() -> ScreenEvent<TestHost> {
     ScreenEvent::Input(InputEvent {
         at: Tick::default(),
         source: Source::Sdl,
-        kind: InputKind::Key { key: Key::Right, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true },
+        kind: InputKind::Key { key: Key::Right, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true, held_ms: 0 },
     })
 }
 
@@ -3361,4 +3362,62 @@ fn the_sideways_glide_moves_the_shelf_under_the_pointer_and_a_click_brings_it_ba
     tick(&mut s, first);
     tick(&mut s, first);
     assert!(s.grid.shelves[0].scroll_x() < 1.0, "a click on its first card brings the shelf back: {}", s.grid.shelves[0].scroll_x());
+}
+
+/// **A held direction along a long shelf keeps its focus on screen at the top rate.** The real
+/// Home layout and springs: a 40-card shelf held RIGHT at 80 steps a second (the top tier), with
+/// the steps taken the way the loop takes them (`ui::hold::GridPending`, a step only when
+/// `ui::focus::grid_step_ready` says the grid can take it, judged from the engine's own probe of
+/// the move). Every frame, the focused card is drawn inside the screen.
+#[test]
+fn a_held_shelf_keeps_its_focus_on_screen_at_the_top_rate() {
+    use crate::ui::hold::{GridPending, Pacer};
+    use crate::ui::screen::{At, By, Dir, Focusable};
+    use crate::ui::Rect;
+    let _guard = nj_base::testlock::serial();
+    let mut state = crate::catalog_fetch::PmsState::default();
+    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
+    crate::catalog_fetch::seed_named_hubs_for_test(&mut state, &adapter, 40, &COLLECTION_ROWS);
+    let snapshot = crate::catalog_fetch::hubs_snapshot(&state);
+    let view = snapshot.view();
+    let mut s = screen(view);
+    on_grid(&mut s);
+    let owner = InputOwner::Entry(s.entry);
+    let mut engine = FocusEngine::<u32>::new();
+    let first = first_card(&s);
+    let group = Focusable::<TestHost>::group_of(&s, &first.elem, &cx(view, Some(first)));
+    engine.set(owner, first, group, By::Restore);
+    step(&mut s, view, Some(first), &ScreenEvent::FocusMoved { from: None, to: first, by: By::Restore });
+    let screen_rect = Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
+    let (mut pacer, mut grid) = (Pacer::IDLE, GridPending::IDLE);
+    pacer.press();
+    let mut links = Vec::new();
+    <HomeScreen as Screen<TestHost>>::links(&s, &mut links);
+    let mut moved = 0;
+    // Start the hold already at the top tier: 10 s in, 80 steps a second.
+    for frame in 0..400u32 {
+        let now = 16 * frame;
+        let focus = engine.current(owner);
+        let context = cx(view, focus);
+        let drawn = focus.and_then(|k| Focusable::<TestHost>::place(&s, &k.elem, &context, At::Drawn));
+        let target = focus.and_then(|k| Focusable::<TestHost>::place(&s, &k.elem, &context, At::SpringTarget));
+        let to = engine.probe_dir(owner, &s, &links, Dir::Right, &context)
+            .map(|k| Focusable::<TestHost>::place(&s, &k.elem, &context, At::Drawn));
+        let ready = crate::ui::focus::grid_step_ready(drawn, target, to, screen_rect);
+        grid.add(pacer.due(true, 10_000 + now));
+        if grid.take(ready) {
+            if let Outcome::Moved { from, to, by } = move_from(&s, view, &mut engine, Dir::Right) {
+                step(&mut s, view, Some(to), &ScreenEvent::FocusMoved { from, to, by });
+                moved += 1;
+            }
+        }
+        step(&mut s, view, engine.current(owner), &ScreenEvent::Tick(Tick { ms: now, dt_us: 16_000 }));
+        let focus = engine.current(owner).expect("focus stays on the shelf");
+        let drawn = Focusable::<TestHost>::place(&s, &focus.elem, &cx(view, Some(focus)), At::Drawn)
+            .expect("the focused card is drawn");
+        let r = drawn.rect;
+        assert!(r.x < screen_rect.w && r.x + r.w > 0.0 && r.y < screen_rect.h && r.y + r.h > 0.0,
+            "frame {frame}: the focused card {:?} left the screen", r);
+    }
+    assert!(moved >= 20, "the hold walked the shelf: {moved} steps");
 }

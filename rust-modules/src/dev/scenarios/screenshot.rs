@@ -68,6 +68,9 @@ pub(crate) fn arm_stillclock() {
     if let Some(v) = nj_base::devtrig::read("stillclock") {
         let ms = v.parse().unwrap_or(0);
         nj_machine::motion::hold_phase_clocks(Some(ms));
+        // The time of day the playbar's "ends at" reads is held too (2026-01-01 20:00 UTC, drawn
+        // as UTC): a still capture must not change with the minute it was taken in.
+        nj_base::wallclock::pin(1_767_297_600);
         nj_base::eventlog::log(&format!("motion: free-running clocks held at {ms} ms by /tmp/nativejelly-stillclock"));
     }
 }

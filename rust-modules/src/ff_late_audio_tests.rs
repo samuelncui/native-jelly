@@ -72,7 +72,7 @@ const FIXTURE_VIDEO_BPS: i64 = 12_000_000;
 const LATE_AUDIO_DELAY_S: f64 = 11.008;
 
 /// Whether a command line tool runs at all. A missing tool is a skip, never a failure.
-fn tool_present(name: &str) -> bool {
+pub(super) fn tool_present(name: &str) -> bool {
     Command::new(name)
         .arg("-version")
         .stdout(Stdio::null())
@@ -82,10 +82,10 @@ fn tool_present(name: &str) -> bool {
 }
 
 /// A scratch directory removed on drop, however the test leaves.
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
-    fn new(tag: &str) -> Scratch {
+    pub(super) fn new(tag: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!("plx-late-audio-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create the scratch directory");
@@ -186,13 +186,13 @@ fn first_audio_and_video_bytes_before_it(path: &Path) -> (f64, u64) {
 /// A loopback HTTP server over one file that honours `Range: bytes=a-[b]` — what the AVIO's
 /// `seek_cb` reopens with when libavformat reads the Cues at the end of the file. One thread per
 /// connection; everything stops when the value drops.
-struct FileServer {
-    port: u16,
+pub(super) struct FileServer {
+    pub(super) port: u16,
     stop: std::sync::Arc<AtomicBool>,
 }
 
 impl FileServer {
-    fn start(path: &Path) -> FileServer {
+    pub(super) fn start(path: &Path) -> FileServer {
         let body = std::sync::Arc::new(std::fs::read(path).expect("read the fixture"));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();
@@ -599,9 +599,15 @@ fn an_ordinary_file_never_raises_the_video_lane_cap() {
     let sampler = {
         let (max_cap, stop) = (max_cap.clone(), stop.clone());
         std::thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) {
+            // Sample once more after `stop`: on a loaded runner this thread may first run only
+            // after the demuxer has ended, and nothing drains the lanes here.
+            loop {
+                let done = stop.load(Ordering::Acquire);
                 let cap = i64::from(crate::aq::aq_cap(lane as *mut AuQueue));
                 max_cap.fetch_max(cap, Ordering::AcqRel);
+                if done {
+                    break;
+                }
                 std::thread::yield_now();
             }
         })
@@ -849,11 +855,16 @@ fn an_interleaved_file_never_queues_audio_past_the_soft_cap() {
     let sampler = {
         let (max_cap, max_queued, stop) = (max_cap.clone(), max_queued.clone(), stop.clone());
         std::thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) {
+            // The last sample after `stop`, as in the video test above.
+            loop {
+                let done = stop.load(Ordering::Acquire);
                 let cap = i64::from(crate::aq::aq_cap(lane as *mut AuQueue));
                 max_cap.fetch_max(cap, Ordering::AcqRel);
                 let queued = i64::from(crate::aq::aq_bytes(lane as *mut AuQueue));
                 max_queued.fetch_max(queued, Ordering::AcqRel);
+                if done {
+                    break;
+                }
                 std::thread::yield_now();
             }
         })

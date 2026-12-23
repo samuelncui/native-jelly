@@ -211,5 +211,12 @@
       "value": "str"
     },
     "description": "A size in bytes, abbreviated (B), for compact technical read-outs."
+  },
+  "core.ends_at": {
+    "value": "Ends at {time}",
+    "args": {
+      "time": "str"
+    },
+    "description": "The player bar's \"ends at\" label: the local time of day the title will finish if playback continues now (24-hour, e.g. 21:45)."
   }
 }

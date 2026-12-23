@@ -95,3 +95,22 @@ fn hidden_titles_restart_and_null_titles_release_the_clock() {
         std::ptr::null(), right, &FM, true, &row.title_clock, false));
     assert!(paint()[1].text.ends_with('…'));
 }
+
+/// Each logo size is larger than the last for a wordmark, a wide title and a square emblem alike,
+/// none is wider than the picture the server sends (so none is stretched), and the largest still
+/// leaves the clock's corner and the middle of the picture alone.
+#[test]
+fn the_logo_sizes_step_up_without_stretching_the_picture() {
+    assert!(art_rung(PlayerTitle::Text).is_none());
+    // (source, as the 600x240 request box returns it)
+    for (w, h) in [(600.0, 120.0), (600.0, 200.0), (240.0, 240.0)] {
+        let mut last = 0.0;
+        for title in &PlayerTitle::LADDER[1..] {
+            let (dw, dh) = crate::ui::hero_logo::fit(art_rung(*title).unwrap(), w, h, ART_MAX_W);
+            assert!(dh > last, "{title:?} at {w}x{h}: {dh} after {last}");
+            assert!(dw <= w + 0.01 && dh <= h + 0.01, "{title:?} stretches {w}x{h} to {dw}x{dh}");
+            assert!(ART_TOP + dh < SCR_H * 0.25, "{title:?} reaches {}", ART_TOP + dh);
+            last = dh;
+        }
+    }
+}

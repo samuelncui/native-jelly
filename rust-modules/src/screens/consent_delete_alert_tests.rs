@@ -307,7 +307,7 @@ fn the_dismissal_fade_traps_activate_presscommit_and_keys_the_same_as_the_open_a
         &ScreenEvent::Input(InputEvent {
             at: Tick::default(),
             source: Source::Script,
-            kind: InputKind::Key { key: Key::Right, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true },
+            kind: InputKind::Key { key: Key::Right, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true, held_ms: 0 },
         }),
         &cx_right,
         &mut mk_fx(&mut out, &mut present),

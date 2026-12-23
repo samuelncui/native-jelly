@@ -101,6 +101,7 @@ impl Frame {
 pub(crate) unsafe fn run(app: &mut App) {
     let watchdog = nj_base::task::watchdog::LoopWatch::start();
     let mut clock_notice = super::clock_notice::ClockNotice::new();
+    let mut minute = crate::appkit::wall_clock::MinuteWatch::default();
     while app.running {
         watchdog.advance();
         let _frame_scope = nj_base::task::FrameScope::enter();
@@ -146,6 +147,10 @@ pub(crate) unsafe fn run(app: &mut App) {
         }
         // The one toast key mode owes the viewer (`net::keypin`'s facts), on every route.
         clock_notice.poll();
+        // A settled page draws nothing until asked: the clock's minute is what asks.
+        if minute.turned(crate::appkit::wall_clock::shown(), nj_base::wallclock::unix_s()) {
+            nj_machine::idle::invalidate();
+        }
         ingest(app, fr);
         app.instr.mark(nj_base::diag::heartbeat::Phase::Ingest); // ingest
 
@@ -207,6 +212,7 @@ pub(crate) unsafe fn run(app: &mut App) {
         crate::player::engine::poll_release_frame(&mut app.player.session, &mut app.adapters.player);
         app.player.session.repair_status = app.player.repair.state();
         app.bridge.publish_playback(&app.player.session, was_player);
+        hold_tick(app, fr.now);
         // The container runs its frame: the pending navigation's commit (at `PageDip`'s floor),
         // then the owned screens' inputs, ticks, timers and effects. `app/bridge.rs` is the seam.
         let supplied = match app.rec.replay_results(|id| app.bridge.recorded_client(id)) {
@@ -704,6 +710,8 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
     restore_window: impl FnOnce(*mut c_void)) {
     let et = rd_u32(&app.ev, 0);
     app.window_activity.event(et);
+    // Leaving the foreground: no key-up will come for a key held across it.
+    if matches!(et, 0x103 | 0x104) { app.hold.clear(); }
     crate::telemetry::window::lifecycle(et, matches!(app.route(), AppArg::Player));
     if controlled_replay(app) {
         // The tape owns logical ingress; real SDL startup notifications must not be
@@ -915,8 +923,10 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         // panels and the CH▲/CH▼ pager, which still spell their own key tests.
         let key = classify(sym, wcode);
         if app.boot_initial.is_some() {
-            let event = super::bridge::key_input(sym, wcode, state,
-                nj_machine::machine::Tick { ms: clock::now(), dt_us: 0 }, nj_machine::machine::Source::Sdl);
+            let now = clock::now();
+            let held = app.hold.held_ms(sym);
+            let event = super::bridge::key_input(sym, wcode, state, held,
+                nj_machine::machine::Tick { ms: now, dt_us: 0 }, nj_machine::machine::Source::Sdl);
             controlled_key_input(app, event);
             return;
         }
@@ -944,7 +954,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         };
         if (state & 0xff) != 1 {
             if tree_owns_key {
-                app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, nj_machine::machine::Source::Sdl));
+                app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
             }
             // …and the loop's own key-up bookkeeping runs either way: it retires the sym
             // from the physically-down slot and releases a deferred press, both of which are
@@ -954,10 +964,10 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             //
             // **It no longer touches the scrub** (restructure phase 12, PX-PLAYER). It used to
             // commit, cancel or debounce `PlayerScreen::scrub` from here — a field the page
-            // itself has owned since it began answering `HitSource::Engine`, and which arms its
-            // own `TAP_COMMIT_MS` debounce on the very same `Edge::Up` — so one tap of RIGHT
-            // issued two seeks. The publish that followed went with it: nothing here moves a
+            // itself has owned since it began answering `HitSource::Engine`, and which commits it
+            // itself — so one tap of RIGHT issued two seeks. The publish that followed went with it: nothing here moves a
             // published field any more.
+            app.hold.release(sym);
             on_key_up(sym, app.ok_armed, &mut app.down_sym, &mut app.input.press);
             return;
         }
@@ -966,16 +976,18 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         // the FIRST of their own gesture, and dropping those loses one press in two.
         if state & 0x100 != 0 && sym == app.down_sym {
             if tree_owns_key {
-                // **Item 13 survives the migration, and only the DIRECTIONS are gated.**
-                // A held key repeats every ~50 ms; a settings row or a line of reading
-                // text per beat is a blur nobody can track, and the focus engine has no
-                // cadence of its own — so `RepeatGate` still throttles the moves. The OK
-                // edges go through UNGATED, deliberately: `dispatch`'s ingest reads an OK
-                // `Edge::Repeat` as `press.note_alive`, so a swallowed beat is a hold that
-                // looks like a lost key-up and springs back without activating.
-                let ok = is_ok(sym);
-                if ok || app.modal_repeat.ready(tree_tick.ms) {
-                    app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, nj_machine::machine::Source::Sdl));
+                // **Item 13 survives the migration: a held key moves on the loop's clock,
+                // never on the remote's repeats** (`KeyHold`, `ui::hold`). The steps of a held
+                // direction are generated each frame (`hold_tick`); the remote's repeat only
+                // says the key is still down. OK's repeat goes through as it always has:
+                // `dispatch`'s ingest reads an OK `Edge::Repeat` as `press.note_alive`, so a
+                // swallowed beat is a hold that looks like a lost key-up and springs back
+                // without activating. Backspace repeats go through so text fields (Search,
+                // Jellyfin login, playlists, RootBack) keep deleting while held. Any other key's
+                // repeat has no reader.
+                app.hold.beat(sym, tree_tick.ms);
+                if super::input::forwards_native_repeat(sym) {
+                    app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
                 }
                 return;
             }
@@ -998,6 +1010,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             &mut app.ok_armed,
             &mut app.input.press,
         );
+        app.hold.press(sym, wcode, app.last_input);
         // `note_fresh_press` may have extended the auto-hide deadline; publish it once, here.
         if let Some(player) = super::bridge::player_mut(&mut app.pages) {
             player.publish();
@@ -1047,7 +1060,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         // it. Nothing is stranded by going to the television's Home — the question is
         // neither answered nor dismissed, and selecting the tile again comes back to it.
         if tree_owns_key {
-            app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, nj_machine::machine::Source::Sdl));
+            app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
             return;
         }
         // `Route::Login | Route::Profiles` is deliberately absent here (phase 6, mirroring
@@ -1405,10 +1418,9 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             } else if super::bridge::owns_input(&app.pages) {
                 // A tick becomes the DIRECTION KEY it stands for (`bridge::wheel_input`),
                 // rather than a `Wheel` the family's tables would each have to interpret:
-                // one tick is one row, which is what `on_updown(±1)` meant. `RepeatGate`
-                // is deliberately NOT applied — a wheel gesture's ticks are the user's own
-                // cadence and the gate is armed against the remote's 50 ms hardware
-                // repeat, so sharing it would let a held key mute a scroll and vice versa.
+                // one tick is one row, which is what `on_updown(±1)` meant. The hold pacing
+                // (`KeyHold`) is deliberately NOT applied — a wheel gesture's ticks are the
+                // user's own cadence, and a tick is a press, not a repeat.
                 app.inputs.extend(super::bridge::wheel_input(
                     dy,
                     nj_machine::machine::Tick { ms: app.last_input, dt_us: 0 },
@@ -1550,13 +1562,29 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 }
             }
         }
+        // Post-playback refreshes. Both read the server's user data for what was just played, so
+        // both wait until the stop's own report has been attempted (`timeline_stops_settled`):
+        // asked earlier, the answer predates the position that report carries.
+        let stops_settled = crate::route::timeline_stops_settled();
+        // The detail page the player returned to (armed by `restore_played_entry`): refetch its
+        // item, whose resume point is otherwise the one it was opened with. `refresh_content`
+        // starts the fetch if the page is still on top, defers it to its next Enter if another
+        // page covers it, and does nothing if it has been left.
+        if stops_settled && !matches!(app.route(), AppArg::Player) {
+            if let Some(target) = app.refresh_detail_after_playback.take() {
+                log(&format!("detail: refetch after playback rk={}", target.rk));
+                refresh_content(&mut app.pages, &mut app.bridge, target);
+            }
+        }
         // post-playback home refresh (armed by every exit_player): refetch the hubs so
-        // Continue Watching shows the new resume point / next episode; the small delay lets
-        // the final timeline PUT land server-side first. The request is worker-only; the
-        // landing logs the resulting item count when it actually commits.
+        // Continue Watching shows the new resume point / next episode. The 800 ms arm is a
+        // debounce, not the ordering: `stops_settled` is what keeps the fetch behind the final
+        // `/Sessions/Playing/Stopped` POST, which a delay cannot prove has gone out. The request
+        // is worker-only; the landing logs the resulting item count when it actually commits.
         if app.refresh_hubs_at != 0
             && fr.now.wrapping_sub(app.refresh_hubs_at) < 0x8000_0000
             && !matches!(app.route(), AppArg::Player)
+            && stops_settled
         {
             app.refresh_hubs_at = 0;
             super::bridge::execute_endpoint_outcomes(
@@ -1593,9 +1621,8 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         //
         // Every list it ever served is an owned screen or a surface on the dispatcher now. The
         // Settings family left in 5b, Home and the Library in 8, Search in 7, the player's four
-        // panels in 9 — each applying the SAME 110 ms cadence to the hardware's ~50 ms
-        // `Edge::Repeat` itself (`screens::registry::PANEL_REPEAT_MS` / `RepeatGate`) — and
-        // the item context menu, the last consumer, in 10. With no arm left to fire, `HeldKey::arm`
+        // panels in 9 — the loop paces the `Edge::Repeat` it hands them by hold time
+        // (`KeyHold`, `ui::hold`) — and the item context menu, the last consumer, in 10. With no arm left to fire, `HeldKey::arm`
         // had no caller and `App::held_key`'s `sym`/`since`/`last_rep`/`alive` had no producer;
         // `down_sym`, which is a fact about the PHYSICAL key rather than about this timer, survives
         // as `App::down_sym`.)
@@ -1603,10 +1630,10 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // says so itself now, from its own `Tick` — `PlayerOverlayScreen::step` pushes
         // `PlayerReq::ExtendHud`.)
         // (The scrub gesture's per-frame block stood here: the continuous accelerating advance,
-        // the `SCRUB_LOST_MS` lost-keyup safety commit and the tap-release debounce, all three run
-        // against the mounted `PlayerScreen`'s own `scrub` from the loop. They are that screen's
-        // `Tick` now — `step_scrub_hold` and `step_tap_commit`, formula for formula — which is
-        // what makes the field have one owner. Phase 12, PX-PLAYER.)
+        // a lost-keyup safety commit and the tap-release debounce, all three run against the
+        // mounted `PlayerScreen`'s own `scrub` from the loop. That screen's `Tick` owns the
+        // gesture now (`step_scrub_hold`, `step_settle_commit`), which is what makes the field
+        // have one owner. Phase 12, PX-PLAYER.)
         // Focus follows the control row's OCCUPANT, on both edges. Driven by slot identity
         // rather than a "was something shown" bool, because the two edges have different jobs
         // and the previous bool implemented neither of the ones its comment promised.
@@ -1628,11 +1655,10 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 if let Some((kind, start)) = offer {
                     log(&format!("marker offer: {kind:?} at {}s", start / 1000));
                 }
-                // A segment beginning puts the HUD ON SCREEN and offers the row — the timer,
-                // the DISMISSAL and the ring in one act, because raising the timer alone left
-                // the tile behind a transport nobody drew. `HudState::raise_for_offer` is where
-                // that rule, its resting-position clause and the bug are written down.
-                player.hud.raise_for_offer(fr.now, fr.ctrl.primary_btn());
+                // Up Next puts the HUD ON SCREEN; a Skip pill stands alone over the bare video
+                // and leaves a hidden HUD hidden. `HudState::offer_began` holds that rule.
+                let shown = player.hud_up(&app.player.session, fr.now);
+                player.hud.offer_began(fr.ctrl, shown, fr.now);
             } else if crate::appkit::player_hud::standin_left_the_ring(
                 player.hud.was_standin,
                 fr.ctrl,
@@ -1645,6 +1671,12 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 // fired on a user who walked UP to the discs on purpose, yanking the ring back
                 // the same frame and making OK on a disc unreachable by remote.
                 player.hud.nav = HudNav::HOME;
+                // A press still in flight was aimed at that stand-in, and commits on whatever the
+                // row holds by then: it goes with its control.
+                if app.ok_armed {
+                    app.input.press.cancel();
+                    app.ok_armed = false;
+                }
             }
             player.hud.was_standin = !fr.ctrl.is_discs();
             player.publish();
@@ -2991,7 +3023,7 @@ unsafe fn replay_inject(app: &mut App, fr: &mut Frame, v: &serde_json::Value) {
             Ok(None) => {}
         }
         match super::recorder::decode_input(v) {
-            Ok(input) if input.source == nj_machine::machine::Source::Script => {
+            Ok(input) if matches!(input.source, nj_machine::machine::Source::Script | nj_machine::machine::Source::Hold) => {
                 // The typed initial scenario regenerates this internal step at its recorded
                 // clock. Dispatch still observes and grades it once; it is not external ingress.
             }
@@ -3049,7 +3081,7 @@ unsafe fn controlled_key_input(app: &mut App, event: nj_machine::machine::InputE
         app.inputs.push(event);
         return;
     }
-    if matches!(event.kind,InputKind::Key { key:Key::Ok,sym:0,wcode:0,edge:Edge::Up,at_edge:false })
+    if matches!(event.kind,InputKind::Key { key:Key::Ok,sym:0,wcode:0,edge:Edge::Up,at_edge:false, .. })
         && event.source==nj_machine::machine::Source::Sdl {
         app.last_input=event.at.ms;
         app.input.press.release(event.at.ms);
@@ -3057,7 +3089,7 @@ unsafe fn controlled_key_input(app: &mut App, event: nj_machine::machine::InputE
         app.inputs.push(event);
         return;
     }
-    let InputKind::Key { key, sym, wcode, edge, at_edge: false } = event.kind else {
+    let InputKind::Key { key, sym, wcode, edge, at_edge: false, .. } = event.kind else {
         app.rec.refuse("unsupported controlled Home input"); return;
     };
     if !matches!(key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Ok | Key::Back)
@@ -3065,17 +3097,84 @@ unsafe fn controlled_key_input(app: &mut App, event: nj_machine::machine::InputE
         app.rec.refuse("unsupported controlled key destination"); return;
     }
     match edge {
-        Edge::Up => on_key_up(sym, app.ok_armed, &mut app.down_sym, &mut app.input.press),
+        Edge::Up => {
+            app.hold.release(sym);
+            on_key_up(sym, app.ok_armed, &mut app.down_sym, &mut app.input.press);
+        }
         Edge::Repeat if sym == app.down_sym => {
-            if !app.modal_repeat.ready(event.at.ms) { return; }
+            app.hold.beat(sym, event.at.ms);
+            if key != Key::Ok {
+                // The held key's steps are generated each frame (`hold_tick`) and replay by being
+                // regenerated; this repeat is only the evidence that the key is still down, and it
+                // is recorded as such so a replay ends a hold where the recording did.
+                if let Ok(encoded) = super::bootstrap::effects::input(&event) { app.rec.input(encoded); }
+                return;
+            }
         }
         _ => {
             app.last_input = event.at.ms;
             begin_fresh_press(&mut app.player.session, classify(sym, wcode), sym, wcode,
                 event.at.ms, &mut app.down_sym, None, &mut app.ptr, &mut app.ok_armed, &mut app.input.press);
+            app.hold.press(sym, wcode, event.at.ms);
         }
     }
     app.inputs.push(event);
+}
+
+/// The on-screen state of a held grid's focused card last logged (`hold: grid shown=`); 2 = none
+/// yet for this hold.
+#[cfg(feature = "devtriggers")]
+static GRID_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// **The held key's steps for this frame** (`KeyHold`, `ui::hold`): what the hold has earned by
+/// `now` and not yet taken, delivered as that many `Edge::Repeat` events of `Source::Hold`, before
+/// the dispatcher runs the frame. Runs identically while recording and while replaying, on the
+/// frame's own clock, which is why a replay regenerates these steps rather than reading them.
+fn hold_tick(app: &mut App, now: u32) {
+    if !app.hold.holding() {
+        // A new hold logs where its focused card starts (`hold: grid shown=`).
+        #[cfg(feature = "devtriggers")]
+        GRID_SHOWN.store(2, std::sync::atomic::Ordering::Relaxed);
+        return;
+    }
+    // On a poster grid, a step waits until the grid can take it (`ui::focus::grid_step_ready`).
+    let screen = crate::ui::Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
+    let grid = match app.hold.dir() {
+        Some(dir) if hold_on_grid(app) => Some(app.pages.held_grid_step_ready(&mut app.bridge, dir, screen)),
+        _ => None,
+    };
+    // A dev build armed for focus logging (`nativejelly-focus`) logs whether a held grid's focused
+    // card is on screen, when that changes.
+    #[cfg(feature = "devtriggers")]
+    if grid.is_some() && crate::focusprobe::armed() {
+        if let Some(shown) = app.pages.focus_shown(&mut app.bridge, screen) {
+            if GRID_SHOWN.swap(u8::from(shown), std::sync::atomic::Ordering::Relaxed) != u8::from(shown) {
+                nj_base::eventlog::log(&format!("hold: grid shown={}", u8::from(shown)));
+            }
+        }
+    }
+    let accelerate = crate::catalog::session::peek().hold_acceleration();
+    if let Some((event, steps)) = app.hold.tick(now, accelerate, grid) {
+        if super::bridge::owns_input(&app.pages) {
+            #[cfg(feature = "devtriggers")]
+            if crate::focusprobe::armed() {
+                if let nj_machine::machine::InputKind::Key { held_ms, .. } = &event.kind {
+                    nj_base::eventlog::log(&format!("hold: step n={steps} held={held_ms} accel={} grid={}",
+                        u8::from(accelerate), if grid.is_some() { "1" } else { "-" }));
+                }
+            }
+            for _ in 0..steps {
+                app.inputs.push(event.clone());
+            }
+        }
+    }
+}
+
+/// Focus is on a poster grid (Home's or the Library's) with nothing over it: a hold there keeps at
+/// most `ui::hold::GRID_MAX_PENDING` steps waiting for the grid's scroll.
+fn hold_on_grid(app: &App) -> bool {
+    !app.pages.surface_up()
+        && (app.bridge.home_grid_focused(&app.pages) || super::bridge::Bridge::library_card_focused(&app.pages))
 }
 
 #[cfg(all(test, feature = "hostsim"))]
@@ -3299,7 +3398,7 @@ mod lifecycle_regression_tests {
             #[cfg(feature = "devtools")]
             buffer_flip_count: Default::default(),
             down_sym: Default::default(),
-            modal_repeat: RepeatGate::IDLE,
+            hold: KeyHold::IDLE,
             diagnostics: Default::default(),
             player: crate::player::machine::Player::new(),
             adapters: Adapters {
@@ -3315,6 +3414,7 @@ mod lifecycle_regression_tests {
             deep_link: None,
             prev: Default::default(),
             refresh_hubs_at: Default::default(),
+            refresh_detail_after_playback: None,
             library_poll: Default::default(),
             plaintext_upgrade: Default::default(),
             ev: [0; 128],
@@ -4266,6 +4366,8 @@ mod lifecycle_regression_tests {
             &mut rig.app.adapters.player,
             vec![crate::screens::registry::PlayerReq::Exit],
             fr.now,
+            fr.ctrl,
+            false,
             &mut rig.app.refresh_hubs_at,
             &mut rig.app.pages,
             &mut rig.app.bridge,
@@ -4416,6 +4518,50 @@ mod lifecycle_regression_tests {
             rig.app.route().id(),
         );
         assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+    }
+
+    /// A GET of the fixture film's own item — the request a detail page's fetch makes — as opposed
+    /// to its `PlaybackInfo`, artwork or any other sub-resource.
+    fn is_first_item_get(request: &str) -> bool {
+        let path = request.split_whitespace().nth(1).unwrap_or("");
+        request.starts_with("GET ")
+            && path.starts_with(&format!("/Items/{LIFECYCLE_FIRST}"))
+            && !path.starts_with(&format!("/Items/{LIFECYCLE_FIRST}/"))
+    }
+
+    /// Field report (LG C8, webOS 4.4, 2026-12-22): a film started from its detail page, stopped
+    /// at 38 min with BACK, then Play on that same page started it from the beginning. The stop had
+    /// reached the server (`timeline stopped t=2326s ok=1`, and Continue Watching gained the film on
+    /// the refresh that followed); the page still held the resume point it was opened with, before
+    /// any of the film had been watched, and never asked again. The page a player returns to must
+    /// fetch its item again — and only once the stop's own report has been handed to the server,
+    /// or the answer would predate the position it is fetched for.
+    #[test]
+    fn back_from_the_player_refetches_the_detail_page_it_returns_to() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::serving(false) else {
+            eprintln!("SKIPPED back_from_the_player_refetches_the_detail_page_it_returns_to: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let mut t = product_transition(&mut rig.app);
+        settle(&mut rig.app, &mut t);
+        super::super::bridge::open_detail(&mut rig.app.pages, &mut rig.app.bridge, rig.sid, "1", None, None);
+        settle(&mut rig.app, &mut t);
+        let origin = play_with_a_landing_inside_the_dip(&mut rig, &mut t);
+        let before = rig.requests.lock().unwrap().len();
+        let back = back_key(t + 16);
+        step(&mut rig.app, &mut t, vec![back]);
+        poll_until("the detail page never fetched its item again after the player left", || {
+            step(&mut rig.app, &mut t, vec![]);
+            rig.requests.lock().unwrap()[before..].iter().any(|r| is_first_item_get(r))
+        });
+        assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+        let after = rig.requests.lock().unwrap()[before..].to_vec();
+        let refetch = after.iter().position(|r| is_first_item_get(r)).unwrap();
+        if let Some(stopped) = after.iter().position(|r| r.contains("/Sessions/Playing/Stopped")) {
+            assert!(stopped < refetch, "the page was fetched before the stop was reported: {after:?}");
+        }
     }
 
     /// The same session drained to its end with nothing queued after it: `finish_playback` leaves
@@ -4588,6 +4734,161 @@ mod lifecycle_regression_tests {
             rig.app.route().id(),
         );
         assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+    }
+
+    /// **Skipping from the lone Skip pill never brings the transport up.** The press is deferred,
+    /// so the skip itself runs in `activate_player_row`, which ends by re-arming the linger, and
+    /// the seek it asks for is a loading state that shows the transport unless it is dismissed.
+    /// Both came up over the film on the television. With the transport already up, a skip keeps
+    /// it up as before.
+    #[test]
+    fn skipping_from_the_lone_pill_leaves_the_transport_down() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED skipping_from_the_lone_pill_leaves_the_transport_down: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        struct Restore(u8);
+        impl Drop for Restore { fn drop(&mut self) { crate::player::restore_state_for_test(self.0); } }
+        let _restore = Restore(crate::player::swap_state_for_test(crate::player::PlaybackState::Playing));
+        rig.request();
+        rig.resolve();
+        rig.accept_start();
+        frame(&mut rig.app, 16);
+        let marker = crate::metadata::Marker { kind: crate::metadata::MarkerKind::Intro,
+            start_ms: 1_000, end_ms: 60_000, final_seg: false };
+        let slot = crate::appkit::player_hud::slot_for(Some(marker), false, crate::route::NextEpisodeMode::Countdown);
+        let now = 10_000;
+        let mut skip = |until: u32| {
+            crate::player::swap_state_for_test(crate::player::PlaybackState::Playing);
+            let app = &mut rig.app;
+            let player = super::super::bridge::player_mut(&mut app.pages).expect("premise: the player is mounted");
+            player.slot = slot;
+            player.transport = true;
+            player.hud.dismissed = false; // a bound key has just cleared any dismissal
+            player.hud.until = until;
+            assert_eq!(player.skip_alone(&app.player.session, now), until == 0, "premise");
+            let mut refresh = 0;
+            unsafe {
+                activate_player_row(&mut app.player.session, &mut app.adapters.player, slot, now,
+                    &mut refresh, &mut app.pages, &mut app.bridge);
+            }
+            let up = |app: &App, t| super::super::bridge::player(&app.pages).unwrap().hud_up(&app.player.session, t);
+            let after = up(app, now + 16);
+            crate::player::swap_state_for_test(crate::player::PlaybackState::Seeking);
+            (after, up(app, now + 32))
+        };
+        assert_eq!(skip(0), (false, false), "(after the skip, while its seek loads): the film stays bare");
+        assert!(skip(now + 1_000).0, "a skip from the visible transport keeps it up");
+    }
+
+    /// One mounted, playing player with the lone Skip pill up, and an OK key-down sent through the
+    /// real ingest. `released` puts the key-up in the same input batch. The page is dispatched and
+    /// its requests are drained against `row`, the control row the loop resolved for this frame.
+    fn press_ok_on_the_lone_pill(rig: &mut Rig, now: u32, released: bool,
+        row: crate::appkit::player_hud::ControlSlot) {
+        let app = &mut rig.app;
+        crate::player::swap_state_for_test(crate::player::PlaybackState::Playing);
+        let _ = app.bridge.take_player_reqs();
+        let player = super::super::bridge::player_mut(&mut app.pages).expect("premise: the player is mounted");
+        player.slot = intro_pill();
+        player.transport = true;
+        player.hud = HudState { was_standin: !row.is_discs(), ..HudState::IDLE };
+        assert!(player.skip_alone(&app.player.session, now), "premise: the pill stands alone");
+        clock::set_replay(now);
+        let mut fr = Frame::begin(&app.player.session, app.bridge.metadata_view());
+        fr.now = now;
+        fr.ctrl = row;
+        app.ev = crate::app::events::encode_key(crate::ui::consts::SDLK_RETURN, 0, true);
+        event(app, &mut fr, SDL_KEYDOWN);
+        if released {
+            app.ev = crate::app::events::encode_key(crate::ui::consts::SDLK_RETURN, 0, false);
+            event(app, &mut fr, SDL_KEYUP);
+        }
+        let inputs = std::mem::take(&mut app.inputs);
+        super::super::bridge::frame(&mut app.pages, &mut app.bridge,
+            nj_machine::machine::Tick { ms: now, dt_us: 16_000 }, inputs);
+        super::super::content::content_requests(app, &fr);
+    }
+
+    fn intro_pill() -> crate::appkit::player_hud::ControlSlot {
+        crate::appkit::player_hud::slot_for(
+            Some(crate::metadata::Marker { kind: crate::metadata::MarkerKind::Intro,
+                start_ms: 1_000, end_ms: 60_000, final_seg: false }),
+            false, crate::route::NextEpisodeMode::Countdown)
+    }
+
+    struct RestorePlayback(u8);
+    impl Drop for RestorePlayback {
+        fn drop(&mut self) { crate::player::restore_state_for_test(self.0); }
+    }
+
+    /// **A tap whose key-up shares the key-down's input batch still commits as a tap.** The loop
+    /// releases its press at ingest, but the page's press is armed when its request is drained,
+    /// later in the same frame: the release found nothing armed and was lost, so the skip waited
+    /// for the one-second hold ceiling. A key still down waits for its release as before.
+    #[test]
+    fn an_ok_released_before_its_press_is_armed_commits_without_the_hold_ceiling() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED an_ok_released_before_its_press_is_armed_commits_without_the_hold_ceiling: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _restore = RestorePlayback(crate::player::swap_state_for_test(crate::player::PlaybackState::Playing));
+        rig.request();
+        rig.resolve();
+        rig.accept_start();
+        frame(&mut rig.app, 16);
+        for (now, released) in [(10_000u32, true), (20_000, false)] {
+            press_ok_on_the_lone_pill(&mut rig, now, released, intro_pill());
+            assert!(rig.app.ok_armed, "premise: OK on the pill arms the row press");
+            let mut committed = false;
+            for t in (now + 16..now + 500).step_by(16) {
+                rig.app.input.press.tick(t, 0.016);
+                committed |= rig.app.input.press.take_commit(t);
+            }
+            assert_eq!(committed, released, "released in the batch: {released}");
+            rig.app.input.press.cancel();
+            rig.app.ok_armed = false;
+            rig.app.down_sym = 0;
+        }
+    }
+
+    /// **A press on a Skip pill dies with the pill.** The press commits a beat after the key and
+    /// acts on whatever the control row holds by then: when the segment ended in between, that was
+    /// the discs, and an OK meant to skip opened the Subtitles menu. Both orders: the segment ends
+    /// while the press is in flight, and it ends on the very frame that delivers the key (the page
+    /// still answers for the row it last drew).
+    #[test]
+    fn a_press_on_a_skip_pill_is_dropped_when_its_segment_ends() {
+        use crate::appkit::player_hud::{ControlSlot, Controls};
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED a_press_on_a_skip_pill_is_dropped_when_its_segment_ends: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _restore = RestorePlayback(crate::player::swap_state_for_test(crate::player::PlaybackState::Playing));
+        rig.request();
+        rig.resolve();
+        rig.accept_start();
+        frame(&mut rig.app, 16);
+        let discs = ControlSlot::Discs(Controls::NONE);
+        for (now, row) in [(10_000u32, intro_pill()), (20_000, discs)] {
+            press_ok_on_the_lone_pill(&mut rig, now, true, row);
+            let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+            fr.now = now + 16;
+            fr.ctrl = discs;
+            unsafe { playback_tick(&mut rig.app, &mut fr); }
+            assert!(!rig.app.ok_armed && !rig.app.input.press.is_live(),
+                "the segment ended {}: nothing is left to commit",
+                if row.is_discs() { "as the key arrived" } else { "mid-press" });
+            let player = super::super::bridge::player(&rig.app.pages).unwrap();
+            assert_eq!(player.hud.nav.focus, 0, "…and the ring is back at rest");
+            rig.app.down_sym = 0;
+        }
     }
 
     /// **"Back hides controls", through the real loop.** The screen-level test drives

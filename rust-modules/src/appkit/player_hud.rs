@@ -13,6 +13,8 @@ use crate::ui::theme;
 use crate::ui::widgets::{
     ControlGround, Spinner, StatusKind, StatusOverlay, TabPill, TransportButton,
 };
+use crate::catalog::session::PlayerTitle;
+use crate::ui::hero_logo::LogoRung;
 use crate::ui::{Env, Painter, Rect, View};
 use std::ffi::CString;
 use std::os::raw::{c_int, c_uint};
@@ -29,9 +31,24 @@ fn hud_env() -> Env {
 // both are already well above the couch floor; they're named here rather than left as bare literals.
 const HUD_TITLE_SZ: i32 = 54;
 /// The playback logo ([`draw_title_art`]): where it sits, how wide it may be, and its ground.
-const ART_TOP: f32 = 60.0;
-const ART_MAX_W: f32 = 480.0;
+const ART_TOP: f32 = crate::ui::consts::MARGIN_Y;
+/// The widest logo: what the server is asked for (`app::adapters::poster`'s `LOGO_REQ_W`), so no
+/// size stretches the picture.
+const ART_MAX_W: f32 = 600.0;
 const ART_SCRIM_H: f32 = 260.0;
+
+/// The logo's size rule at each setting. The heights are where a 5:1 wordmark lands, so its widths
+/// are 270, 360, 480 and 600; Small is the detail page's compact mark.
+fn art_rung(title: PlayerTitle) -> Option<LogoRung> {
+    let rung = |h: f32, h_max: f32| LogoRung::Custom { area: 5.0 * h * h, h_min: h, h_max, fallback_sz: theme::size::TITLE };
+    match title {
+        PlayerTitle::Text => None,
+        PlayerTitle::Small => Some(LogoRung::Compact),
+        PlayerTitle::Medium => Some(rung(72.0, 104.0)),
+        PlayerTitle::Large => Some(rung(96.0, 136.0)),
+        PlayerTitle::ExtraLarge => Some(rung(120.0, 176.0)),
+    }
+}
 
 /// the shared playback clock ([`crate::ui::fmt::clock`]) with the HUD's leading '-' for remaining
 fn fmt_time(ns: i64, neg: bool) -> String {
@@ -41,6 +58,38 @@ fn fmt_time(ns: i64, neg: bool) -> String {
     } else {
         c
     }
+}
+
+/// Clear space the "ends at" label keeps from the clock on either side of it.
+const ENDS_GAP: f32 = 24.0;
+
+/// **When the title will end** (issue #109), as UTC seconds: `now_s` plus what is left at the
+/// playhead the bar shows. 0 when there is nothing honest to say — no duration (Live TV, a probe
+/// that has not answered), a playhead at or past the end, or a wall clock that never ran. The sum
+/// stands still while playback runs (the remaining time shrinks as the clock advances) and moves
+/// while paused, which is the web client's behaviour too.
+fn ends_at_unix_s(now_s: i64, dur_ns: i64, pos_ns: i64) -> i64 {
+    if now_s <= 0 || dur_ns <= 0 || pos_ns >= dur_ns {
+        return 0;
+    }
+    now_s + (dur_ns - pos_ns.max(0)) / 1_000_000_000
+}
+
+/// The label for [`ends_at_unix_s`]'s answer: "Ends at 21:45", on the 24-hour clock in the TV's
+/// own zone.
+fn ends_at_text(end_unix_s: i64) -> String {
+    nj_platform::i18n::msg::core_ends_at(&crate::ui::fmt::local_time_of_day(end_unix_s))
+}
+
+/// Where the label's RIGHT edge sits: against the remaining clock while that is drawn, else at the
+/// bar's right end (`bar_right`).
+fn ends_at_right(bar_right: f32, rem_left: f32, rem_shown: bool) -> f32 {
+    if rem_shown { rem_left - ENDS_GAP } else { bar_right }
+}
+
+/// Whether a label `width` wide ending at `right` clears the elapsed clock (`el_right`) by a gap.
+fn ends_at_fits(el_right: f32, right: f32, width: f32) -> bool {
+    right - width > el_right + ENDS_GAP
 }
 
 /// The position the playbar SHOWS: a loading seek's target, else the live scrub preview, else the
@@ -79,6 +128,9 @@ pub(crate) struct ClockWarm {
     key: Option<(i64, i64)>,
     /// `(text, bold)` exactly as [`draw_playbar`] hands them to `Painter::text`.
     strings: Vec<(CString, c_int)>,
+    /// The "ends at" label ([`ends_at_text`]) and the wall-clock minute it was formatted for: it
+    /// changes once a minute, not once a second, so it is kept apart from `strings`.
+    ends: Option<(i64, CString)>,
 }
 
 impl ClockWarm {
@@ -90,7 +142,26 @@ impl ClockWarm {
             crate::player::TX.scrub_ns.load(Relaxed),
             crate::player::playpos_ns(),
         );
-        self.queue(pos, crate::player::duration_ns());
+        let dur = crate::player::duration_ns();
+        self.queue(pos, dur);
+        self.queue_ends(ends_at_unix_s(nj_base::wallclock::unix_s(), dur, pos));
+    }
+
+    /// Queue the "ends at" label for `end_s` ([`ends_at_unix_s`]; 0 for none), formatted again only
+    /// when the minute it names moves.
+    fn queue_ends(&mut self, end_s: i64) {
+        if end_s <= 0 {
+            self.ends = None;
+            return;
+        }
+        let minute = end_s.div_euclid(60);
+        if self.ends.as_ref().map(|(m, _)| *m) != Some(minute) {
+            let text = ends_at_text(end_s);
+            self.ends = CString::new(text).ok().map(|c| (minute, c));
+        }
+        if let Some((_, text)) = &self.ends {
+            nj_gfx::text::queue_prewarm(text.as_ptr(), theme::size::CAPTION, 0);
+        }
     }
 
     /// Queue the clocks [`draw_playbar`] draws at `pos_ns` of `dur_ns`, and one second on.
@@ -465,6 +536,10 @@ pub(crate) const CTRL_Y: f32 = BTN_Y;
 /// track and `…` panels were aligned to the same 80 (`track_menu`/`more_menu`). All three moved onto
 /// `MARGIN_X` together on 2026-08-23 — they are one right edge by design, so they take one number.
 pub(crate) const CTRL_RIGHT: f32 = SCR_W - crate::ui::consts::MARGIN_X;
+/// How far BELOW the control row the Skip pill rests while it stands alone over the bare video:
+/// its bottom edge on the safe area's. With the transport down nothing else is there, and the
+/// control row's own height is too far into the picture for a button with no controls around it.
+pub(crate) const SKIP_LOW_DY: f32 = SCR_H - crate::ui::consts::MARGIN_Y - CTRL_H - CTRL_Y;
 /// how many control discs the row holds: Subtitles, Audio, More
 const BTN_N: i32 = 3;
 
@@ -509,6 +584,12 @@ pub(crate) struct TransportRow {
     /// without this a session that ended paused would hand the next one a spurious resume edge on
     /// its first frame and flash `Play` over a start nobody pressed play for.
     pause_seen: Option<bool>,
+    /// The Skip pill's place between its two rests: 0 in the control row (transport up), 1 at the
+    /// bottom of the screen ([`SKIP_LOW_DY`] lower, standing alone over the bare video).
+    skip_drop: crate::ui::Spring,
+    /// Was the pill on screen as of the last draw? Only a pill the viewer can see travels; one
+    /// that is appearing starts at its rest ([`Self::settle_skip`]).
+    skip_shown: bool,
 }
 
 impl Default for TransportRow {
@@ -525,7 +606,37 @@ impl TransportRow {
             widths: Vec::new(),
             play_at: None,
             pause_seen: None,
+            skip_drop: crate::ui::Spring::at(0.0),
+            skip_shown: false,
         }
+    }
+
+    /// Step the Skip pill's travel, once per frame from the player's `Tick` like [`Self::step`].
+    /// `alone` is `None` while no Skip pill is on screen, else whether it stands alone.
+    pub(crate) fn step_skip(&mut self, alone: Option<bool>, dt: f32) {
+        match alone {
+            None => self.skip_shown = false,
+            Some(alone) if self.skip_shown => {
+                let target = f32::from(u8::from(alone));
+                self.skip_drop.step(target, crate::ui::consts::K_SCROLL, dt);
+                self.skip_drop.land(target, dt);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// The draw's half: a pill that was not on screen APPEARS at its rest instead of travelling
+    /// there. Decided at the draw because the slot and the HUD can both change after the `Tick`.
+    pub(crate) fn settle_skip(&mut self, alone: bool) {
+        if !self.skip_shown {
+            self.skip_drop.jump(f32::from(u8::from(alone)));
+            self.skip_shown = true;
+        }
+    }
+
+    /// The Skip pill's top edge this frame, for its draw and its hit region alike.
+    pub(crate) fn skip_y(&self) -> f32 {
+        CTRL_Y + SKIP_LOW_DY * self.skip_drop.pos
     }
 
     /// Step the control row's focus pop AND the resume clock — once per FRAME, from the player
@@ -700,6 +811,16 @@ impl ControlSlot {
             ControlSlot::Skip(_) => 1,
         }
     }
+    /// Does pressing `btn` move playback — a new position or a new item? Previous, Next, a Skip
+    /// button and Up Next's *Next Episode* do (`app::playback::activate_player_row`); the panel
+    /// discs and *Watch Credits* do not.
+    pub(crate) fn moves_playback(self, btn: c_int) -> bool {
+        match self {
+            ControlSlot::Discs(_) => btn == BTN_PREVIOUS || btn == BTN_NEXT,
+            ControlSlot::Skip(_) => true,
+            ControlSlot::UpNext(_) => btn == crate::appkit::up_next::BTN_NEXT,
+        }
+    }
     /// Where the focus ring parks when this row APPEARS. Episode discs prefer Next, then Previous;
     /// other disc rows start at 0. Up Next's primary is on the RIGHT: the countdown's
     /// cancel rule is a steady state (`up_next::countdown_may_run`), so parking on item 0 there
@@ -754,7 +875,7 @@ impl ControlSlot {
             ControlSlot::Discs(_) => disc_hit_rect(idx),
             ControlSlot::Skip(pr) => {
                 let w = ctrl_slot_w(row, pr.label(), measure);
-                Rect::new(CTRL_RIGHT - w, CTRL_Y, w, CTRL_H)
+                Rect::new(CTRL_RIGHT - w, row.skip_y(), w, CTRL_H)
             }
             ControlSlot::UpNext(_) => {
                 let l = crate::appkit::up_next::layout_peek(row, measure);
@@ -1468,7 +1589,7 @@ pub(crate) const LINGER_MS: u32 = 4500;
 // ---- scrub tuning, shared by the player HUD's scrubber and the trailer transport's own --------
 //
 // Both hold-to-scrub gestures want the same feel — a press jumps `scrub_step_ns()`; holding engages
-// a continuous scrub ramping `SCRUB_BASE`→`SCRUB_MAX` (playback-seconds per real-second) — but the
+// a scrub that moves one Skip interval per step of the hold (`ui::hold`) — but the
 // STATE (`screens::player::input::Scrub`, and `screens::detail::trailer::Transport`'s own fields)
 // cannot live in one shared type: `ci/check-deps.sh`'s `sibling` gate forbids a file under
 // `screens/detail/` from naming `crate::screens::player` at all, the same rule that keeps
@@ -1480,13 +1601,17 @@ pub(crate) const LINGER_MS: u32 = 4500;
 pub(crate) fn scrub_step_ns() -> i64 {
     crate::route::skip_interval().ns()
 }
-pub(crate) const SCRUB_BASE: f32 = 10.0;
-pub(crate) const SCRUB_ACCEL: f32 = 45.0; // added per second of hold
-pub(crate) const SCRUB_MAX: f32 = 140.0;
-// tap released → commit after this (further taps accumulate); see `screens::player::input`'s own
-// doc for why this debounce exists (coalescing a rapid tap burst into one Load/reload).
-pub(crate) const TAP_COMMIT_MS: u32 = 450;
-pub(crate) const SCRUB_LOST_MS: u32 = 400; // holding but no repeat this long → lost keyup → commit
+/// **A keyboard scrub commits once its target has sat still this long**, whatever the key is doing
+/// (a tap, a burst of taps, a hold released or a key-up the television dropped); a rapid tap burst
+/// coalesces into one Load/reload. 500 ms is longer than both the pause between steps of a hold
+/// (1000 / `ui::hold::BASE_STEPS_PER_S` = 125 ms) and the wait before stepping starts
+/// (`ui::hold::FIRST_REPEAT_MS`, 400 ms), so neither commits a hold early;
+/// `tests::the_settle_time_outlasts_a_step_and_the_first_repeat_wait` pins both. One frame adds at
+/// most `ui::hold::MAX_TICK_MS` (200 ms) to a hold while this runs on the wall clock, so a single
+/// frame longer than 300 ms before the first step lets it run out early. After the first step a
+/// long frame always earns the next one: a base-rate step needs only 125 ms of hold. A remote whose first native repeat comes after 0.8 s walks the four steps its
+/// deadline allows (`app::input::KeyHold`), then commits here as usual.
+pub(crate) const TAP_COMMIT_MS: u32 = 500;
 
 /// Sets the Skip interval for one test and puts the prior value back on drop. The caller holds
 /// `testlock::serial()`: the live value is a process global, like every preference.
@@ -1531,13 +1656,20 @@ pub(crate) fn draw_scrim(p: Painter) {
     );
 }
 
+/// The ground under whatever the transport draws at the top: the logo, the clock, or both.
+/// `bottom` is how far down that reaches: the ground outlasts it by the air a small logo has.
+fn draw_top_scrim(p: Painter, bottom: f32) {
+    p.rect(Rect::new(0.0, 0.0, SCR_W, (bottom * 1.8).max(ART_SCRIM_H)), 0.0, theme::scrim_black(0.72), theme::scrim_black(0.0), 0.0);
+}
+
 /// The playing item's logo at the top left, over its own scrim. `false` while it is not in (or the
 /// item has none), and the caller keeps the text title.
 fn draw_title_art(p: Painter, ps: &crate::route::PlaybackSession) -> bool {
+    let Some(rung) = art_rung(crate::player::title_art::title()) else { return false };
     let (sid, rk) = (crate::route::cur_sid(ps), crate::route::cur_rk(ps));
     let Some((tex, sw, sh)) = crate::ui::tex::logo_src(sid.raw(), &rk) else { return false };
-    let (w, h) = crate::ui::hero_logo::fit(crate::ui::hero_logo::LogoRung::Compact, sw, sh, ART_MAX_W);
-    p.rect(Rect::new(0.0, 0.0, SCR_W, ART_SCRIM_H), 0.0, theme::scrim_black(0.72), theme::scrim_black(0.0), 0.0);
+    let (w, h) = crate::ui::hero_logo::fit(rung, sw, sh, ART_MAX_W);
+    draw_top_scrim(p, ART_TOP + h);
     p.tex(tex, Rect::new(SB_X, ART_TOP, w, h), 0.0, theme::TEXT_PRIMARY);
     true
 }
@@ -1675,6 +1807,9 @@ pub(crate) struct Playbar {
     /// A Live TV channel ([`crate::route::is_live`]): no duration and nothing to seek, so the bar
     /// stands full at the live edge and the clocks give way to a LIVE label.
     pub(crate) live_edge: bool,
+    /// When the title ends, UTC seconds ([`ends_at_unix_s`]); 0 draws no label. The detail page's
+    /// trailer transport leaves it 0: a trailer's end is not what the viewer is asking about.
+    pub(crate) ends_at_s: i64,
 }
 
 impl Playbar {
@@ -1716,6 +1851,11 @@ impl Playbar {
             mark: transport_mark(paused, busy, scrub >= 0, dispos, livepos, since_play_ms),
             now,
             live_edge: crate::route::is_live(ps),
+            ends_at_s: if crate::route::is_live(ps) {
+                0
+            } else {
+                ends_at_unix_s(nj_base::wallclock::unix_s(), crate::player::duration_ns(), dispos)
+            },
         }
     }
 }
@@ -1830,6 +1970,19 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
     if rem_shown {
         if let Ok(cs) = CString::new(rem.as_str()) {
             p.text(cs.as_ptr(), sx + sw, ty, theme::size::CAPTION, dim, 2, 0);
+        }
+    }
+    // "Ends at 21:45" beside the remaining clock (issue #109). Measured on the '0'-template like
+    // the clocks, so a changing digit never moves it; it gives way before either clock does.
+    if bar.ends_at_s > 0 && !bar.live_edge {
+        let label = ends_at_text(bar.ends_at_s);
+        let tmpl: String = label.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+        let w = measure.width_str(&tmpl, theme::size::CAPTION, true);
+        let right = ends_at_right(sx + sw, rem_l, rem_shown);
+        if ends_at_fits(el_r, right, w) {
+            if let Ok(cs) = CString::new(label) {
+                p.text(cs.as_ptr(), right, ty, theme::size::CAPTION, dim, 2, 0);
+            }
         }
     }
     // transport state indicator just past the elapsed clock — the four-state READ-OUT resolved by
@@ -1954,7 +2107,11 @@ pub(crate) fn draw_hud(
     if transport {
         let right = title_right(slot, row, measure);
         let paused = crate::player::TX.paused.load(Relaxed);
-        let art = crate::player::title_art::logo() && draw_title_art(p, ps);
+        let art = draw_title_art(p, ps);
+        if super::wall_clock::shown() {
+            if !art { draw_top_scrim(p, 0.0); }
+            super::wall_clock::draw_on_scrim(p);
+        }
         // title block under the playbar: for an episode, "S1, E1 · Episode Name" (white) sits above the
         // SHOW title; for a movie (or any extra, trailers included), the route ctxline over the movie
         // title. (Apple-TV layout.) Gated on `is_real_episode`, not `is_episode` — a show's trailer
@@ -2065,6 +2222,10 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
         "player control row",
         Rect::new(CTRL_RIGHT - CTRL_ROW_W, CTRL_Y, CTRL_ROW_W, CTRL_H),
     ));
+    out.push((
+        "player lone skip pill",
+        Rect::new(CTRL_RIGHT - CTRL_ROW_W, CTRL_Y + SKIP_LOW_DY, CTRL_ROW_W, CTRL_H),
+    ));
     let py = (SB_Y + SCR_H) * 0.5 - BTN_S * 0.5;
     out.push(("player bottom tab row", Rect::new(SB_X, py, 0.0, BTN_S)));
     out.push((
@@ -2075,6 +2236,14 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
 
 #[cfg(test)]
 mod tests {
+    /// The settle time is longer than a held step's pause and than the wait before steps start,
+    /// so neither commits a hold early (`TAP_COMMIT_MS`).
+    #[test]
+    fn the_settle_time_outlasts_a_step_and_the_first_repeat_wait() {
+        assert!(super::TAP_COMMIT_MS > crate::ui::hold::FIRST_REPEAT_MS);
+        assert!(super::TAP_COMMIT_MS > 1000 / crate::ui::hold::BASE_STEPS_PER_S);
+    }
+
     #[test]
     fn chapter_panel_retains_selection_without_borrowing_hud_focus() {
         assert_eq!(super::hud_tab_state(false, 2, 1, 1), (false, true));
@@ -2086,6 +2255,44 @@ mod tests {
     }
 
     use super::*;
+
+    /// Issue #109: the bar says when the title will END, as a time of day. 35 minutes left at
+    /// 20:10 ends at 20:45.
+    #[test]
+    fn the_end_time_is_now_plus_what_remains_in_the_sets_own_zone() {
+        let _g = nj_base::testlock::serial();
+        const NOW: i64 = 1_700_000_000 - 1_700_000_000 % 86_400 + 20 * 3600 + 10 * 60;
+        let min = 35 * 60 * 1_000_000_000;
+        assert_eq!(ends_at_unix_s(NOW, 120 * 60 * 1_000_000_000, 85 * 60 * 1_000_000_000), NOW + 35 * 60);
+        // The words around `fmt::time_of_day`, whose own tests hold the zone and the midnight wrap.
+        let end = NOW + min / 1_000_000_000;
+        let read = crate::ui::fmt::time_of_day(end, crate::ui::fmt::local_offset_s(end));
+        assert_eq!(ends_at_text(end), nj_platform::i18n::msg::core_ends_at(&read));
+    }
+
+    /// A stream with no duration (Live TV, a probe that has not answered) and a playhead past the
+    /// end have no end time to state: the label is absent, never "Ends at <now>".
+    #[test]
+    fn there_is_no_end_time_without_a_duration_or_remaining_time() {
+        assert_eq!(ends_at_unix_s(1_000, 0, 0), 0);
+        assert_eq!(ends_at_unix_s(1_000, -1, 0), 0);
+        assert_eq!(ends_at_unix_s(1_000, 60_000_000_000, 60_000_000_000), 0);
+        assert_eq!(ends_at_unix_s(1_000, 60_000_000_000, 90_000_000_000), 0);
+        assert_eq!(ends_at_unix_s(0, 60_000_000_000, 0), 0, "a clock that never ran is not a time");
+    }
+
+    /// The label gives way before either clock does: it needs a clear gap on both sides, and it
+    /// sits against the remaining clock while that is shown, else against the bar's right end.
+    #[test]
+    fn the_end_time_hides_before_it_could_touch_a_clock() {
+        // Remaining shown at x=1700: the label's right edge stops short of it.
+        assert_eq!(ends_at_right(1800.0, 1700.0, true), 1700.0 - ENDS_GAP);
+        assert_eq!(ends_at_right(1800.0, 1700.0, false), 1800.0);
+        // 300 px wide label with the elapsed clock ending at x=300 and the right edge at 1000.
+        assert!(ends_at_fits(300.0, 1000.0, 300.0));
+        assert!(!ends_at_fits(700.0, 1000.0, 300.0), "the playhead's clock is in the way");
+        assert!(!ends_at_fits(300.0, 1000.0, 700.0 + 1.0), "wider than the room");
+    }
 
     /// **The transport's clocks are resident before the draw, this second's and the next one's.**
     /// On the TV the draw met each new clock string cold AFTER the back-buffer wait (`clear:12.4 …

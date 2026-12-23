@@ -389,7 +389,10 @@ pub(crate) struct PlaybackSession {
     /// so even a whole show is tens of KB. The capping that matters is the DRAWING (a still per row
     /// is a GL texture); that belongs to the overlay, and `apply_plan` deliberately warms only
     /// `up_next`'s.
-    queue: Vec<crate::catalog::QueueRow>,
+    ///
+    /// Shared, so [`PlaybackSession::publication`] can hand it to a screen every frame for the price
+    /// of a pointer: the player's channel-number entry types against it.
+    queue: SharedQueue,
     /// **This frame's millisecond stamp, mirrored from [`crate::player::machine::Player::now_ms`]**
     /// (spec §4.1), whose `set_now` is its ONLY writer — the loop calls it once per iteration from
     /// the same `fr.now` every other phase of the frame reads.
@@ -498,13 +501,30 @@ impl PlaybackSession {
         title: [0; 128],
         ctxline: [0; 96],
         up_next: None,
-        queue: Vec::new(),
+        queue: SharedQueue::EMPTY,
         now_ms: 0,
         preview: false,
         resolved_as_preview: false,
         attempt_caps: None,
         open_recovery: super::open_recovery::OpenRecovery::NEW,
     };
+}
+
+/// A play queue's rows behind one pointer; reads as a slice.
+#[derive(Clone, Default)]
+pub(super) struct SharedQueue(Option<std::sync::Arc<[crate::catalog::QueueRow]>>);
+
+impl SharedQueue {
+    const EMPTY: Self = Self(None);
+}
+
+impl std::ops::Deref for SharedQueue {
+    type Target = [crate::catalog::QueueRow];
+    fn deref(&self) -> &Self::Target { self.0.as_deref().unwrap_or(&[]) }
+}
+
+impl From<Vec<crate::catalog::QueueRow>> for SharedQueue {
+    fn from(rows: Vec<crate::catalog::QueueRow>) -> Self { Self((!rows.is_empty()).then(|| rows.into())) }
 }
 
 impl PlaybackSession {
@@ -517,9 +537,9 @@ impl PlaybackSession {
     /// from inside a draw), the loop publishes this copy into the rig once per frame, exactly as
     /// `capture_views` publishes every store's snapshot beside it.
     ///
-    /// **Everything except [`queue`](Self::queue).** The PlayQueue rows are the only unbounded
-    /// field and nothing outside this module reads them ([`with_queue`] has no caller in `ui/`,
-    /// `screens/` or `app/`), so they are the one thing a per-frame copy must not carry. The
+    /// **[`queue`](Self::queue) is the one unbounded field, and it is SHARED, not copied**: up to a
+    /// thousand channel rows would otherwise be cloned per frame. It is published because the
+    /// player's channel-number entry reads it ([`channel_lineup`]). The
     /// destructuring is deliberate and load-bearing: adding a field to [`PlaybackSession`] without
     /// deciding whether a screen may see it FAILS THE BUILD here rather than silently publishing
     /// it or silently dropping it.
@@ -579,7 +599,7 @@ impl PlaybackSession {
             ctxline,
             up_next,
             now_ms,
-            queue: _,
+            queue,
             preview: _,
             resolved_as_preview,
             attempt_caps,
@@ -640,7 +660,7 @@ impl PlaybackSession {
             ctxline: *ctxline,
             up_next: up_next.clone(),
             now_ms: *now_ms,
-            queue: Vec::new(),
+            queue: queue.clone(),
             // A screen copy is not the live preview. The loop reads the real session.
             preview: false,
             resolved_as_preview: *resolved_as_preview,
@@ -5313,6 +5333,12 @@ impl TimelineStopFence {
         }
     }
 
+    /// Every stop announced so far has finished its ordered `stopped` attempt. Non-blocking.
+    fn settled(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.completed >= state.announced
+    }
+
     fn complete(&self, generation: u64) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if generation > state.completed {
@@ -5323,6 +5349,14 @@ impl TimelineStopFence {
 }
 
 static TIMELINE_STOP_FENCE: TimelineStopFence = TimelineStopFence::new();
+
+/// Has every playback stop announced so far finished its ordered `stopped` report attempt? A read
+/// of the server's user data for a just-played item (its resume point, Continue Watching) asked
+/// before this is true can predate the position that report carries. Never blocks: the frame loop
+/// asks it every frame until it is true.
+pub(crate) fn timeline_stops_settled() -> bool {
+    TIMELINE_STOP_FENCE.settled()
+}
 
 struct TimelineStopCompletion {
     generation: u64,
@@ -6644,7 +6678,7 @@ fn request_play_inner(
         // very episode from here, the one now on screen. The retained rows go with it, for the
         // same reason and because a fresh `Vec` also hands their strings back to the allocator.
         s.up_next = None;
-        s.queue = Vec::new();
+        s.queue = SharedQueue::EMPTY;
         // …and the PREVIOUS item's refusal, for the same reason and one more: `player::state()`
         // derives `Error` from it, so a verdict left standing would put the failure read-out over
         // the item now being resolved. `play_pending()` outranks it for this frame either way, but
@@ -7370,7 +7404,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
             title,
             ctxline,
             up_next: plan.up_next,
-            queue: plan.queue,
+            queue: plan.queue.into(),
             // The frame tick is the MACHINE's, not the plan's: a landing replaces the session's
             // contents and must not rewind the stamp `Player::set_now` wrote this iteration.
             now_ms,
@@ -9489,7 +9523,7 @@ pub(crate) fn live_session_for_test(channels: &[(&str, &str)], playing: &str) ->
     ps.queue = channels.iter().map(|(rk, number)| crate::catalog::QueueRow {
         sid: ServerId::from_raw(0), rk: (*rk).into(), kind: crate::jf::convert::CHANNEL_KIND.into(),
         title: format!("Channel {number}"), channel_number: (*number).into(), part: part(rk), ..Default::default()
-    }).collect();
+    }).collect::<Vec<_>>().into();
     ps
 }
 

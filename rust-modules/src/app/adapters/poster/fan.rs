@@ -277,8 +277,10 @@ pub(super) enum Got<T> {
     /// this is final for its key: a changed collection has a new stamp and so a new key, and the
     /// consumer draws its neutral tile.
     Final,
-    /// A failure that can change (transport, 5xx): retry under the store's transient backoff.
+    /// A failure that can change (transport, a 5xx other than 500): retry under the store's transient backoff.
     Transient,
+    /// A 500 for a member poster: retried only so often.
+    ServerError,
 }
 
 /// Member thumbs in collection order, each with its UltraBlur corners when present.
@@ -311,9 +313,11 @@ pub(super) fn bake(io: &mut dyn FanIo) -> Got<Rgba> {
         Got::Ok(v) => v,
         Got::Final => return Got::Final,
         Got::Transient => return Got::Transient,
+        Got::ServerError => return Got::ServerError,
     };
     let mut got: Vec<Member> = Vec::with_capacity(FAN_MEMBERS);
     let mut transient = false;
+    let mut server_error = false;
     for (thumb, blur) in listed
         .into_iter()
         .filter(|(t, _)| !t.is_empty())
@@ -322,11 +326,16 @@ pub(super) fn bake(io: &mut dyn FanIo) -> Got<Rgba> {
         match io.poster(&thumb) {
             Got::Ok(poster) if poster.w > 0 && poster.h > 0 => got.push(Member { poster, blur }),
             Got::Transient => transient = true,
+            Got::ServerError => server_error = true,
             Got::Ok(_) | Got::Final => {}
         }
     }
     if got.is_empty() {
-        return if transient { Got::Transient } else { Got::Final };
+        return match (transient, server_error) {
+            (true, _) => Got::Transient,
+            (false, true) => Got::ServerError,
+            (false, false) => Got::Final,
+        };
     }
     let out = {
         let mut it = got.into_iter();
@@ -334,9 +343,9 @@ pub(super) fn bake(io: &mut dyn FanIo) -> Got<Rgba> {
         let (left, right) = (it.next(), it.next());
         compose(&front, left.as_ref(), right.as_ref())
     };
-    // A member that failed transiently would freeze a degraded fan on disk until the stamp
+    // A member that failed but may yet load would freeze a degraded fan on disk until the stamp
     // moves; show it now, but let the next demand bake the whole one.
-    if !transient {
+    if !transient && !server_error {
         if let Some(png) = nj_gfx::img::img_encode_png(out.w, out.h, &out.px) {
             io.persist(&png);
         }

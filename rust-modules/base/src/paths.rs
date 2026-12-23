@@ -228,7 +228,7 @@ pub fn in_app_dir(name: &str) -> PathBuf {
 /// `None` — the one platform where the app's payload is not the executable's own directory.
 ///
 /// Structural, not name-based: it asks whether the two directories above the binary are literally
-/// `Contents/MacOS`, which is what makes something a bundle. A `PlxNative.app` renamed by the
+/// `Contents/MacOS`, which is what makes something a bundle. A `NativeJelly.app` renamed by the
 /// person it was sent to still answers yes; a loose `nativejelly-sim` in `target-sim/debug` still
 /// answers no, so the dev loop is untouched.
 ///
@@ -784,7 +784,7 @@ mod tests {
         .is_none());
         // The macOS bundle layout, for the same reason.
         assert!(super::installed_app_id(Path::new(
-            "/A/PlxNative.app/Contents/MacOS/nativejelly-sim"
+            "/A/NativeJelly.app/Contents/MacOS/nativejelly-sim"
         ))
         .is_none());
         // …and the real process resolves to SOMETHING, on either platform, without panicking.

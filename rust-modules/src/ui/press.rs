@@ -51,7 +51,7 @@ const MIN_DIP_MS: u32 = 90;
 /// Delay from release to committing the activation, so the spring-back bounce is on screen first.
 const COMMIT_MS: u32 = 120;
 /// Heartbeats were arriving and then stopped for this long ⇒ the key-up was dropped ⇒ auto-release
-/// (twin of `SCRUB_LOST_MS`). Only consulted once a heartbeat has actually been seen (`got_beat`) —
+/// (twin of `ui::hold::MAX_REPEAT_GAP_MS`). Only consulted once a heartbeat has actually been seen (`got_beat`) —
 /// THIS remote's OK sends no auto-repeat, so without that gate a plain hold looked like a lost up.
 const LOST_MS: u32 = 350;
 /// Absolute hold ceiling — the last-resort dropped-key-up safety when no heartbeat ever arrives (so a

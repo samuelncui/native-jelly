@@ -521,7 +521,7 @@ fn cancelled_focus_restoration_still_terminates_reconciliation_on_success_or_fai
         screen.refresh = DetailRefreshPhase::Requested;
         step(&mut screen, &ScreenEvent::Input(nj_machine::machine::InputEvent {
             at: Default::default(), source: nj_machine::machine::Source::Script,
-            kind: InputKind::Key { key: Key::Down, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false },
+            kind: InputKind::Key { key: Key::Down, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
         }), None);
         assert!(screen.restore_intent.is_none());
         assert_eq!(screen.refresh, DetailRefreshPhase::Requested);
@@ -1730,6 +1730,7 @@ fn episode_text_ok_activates_on_down_without_arming_a_holdable_press() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     });
     let (handled, effects) = step(&mut screen, &event, Some(elem));
@@ -1753,7 +1754,7 @@ fn back_and_down_both_collapse_full_trailer_mode_and_are_a_no_op_otherwise() {
         ScreenEvent::Input(InputEvent {
             at: Default::default(),
             source: nj_machine::machine::Source::Script,
-            kind: InputKind::Key { key, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+            kind: InputKind::Key { key, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
         })
     }
     for key in [Key::Back, Key::Down] {
@@ -1796,7 +1797,7 @@ fn full_trailer_mode_swallows_every_edge_of_an_owned_key_but_acts_only_on_the_do
         ScreenEvent::Input(InputEvent {
             at: Default::default(),
             source: nj_machine::machine::Source::Script,
-            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false },
+            kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: false, held_ms: 0 },
         })
     }
     let play = Some(hero::HeroCtl::Play.elem());
@@ -1844,7 +1845,7 @@ fn trailer_act_edge(
         nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(1)),
         &mut present,
     );
-    screen.trailer_act::<TestHost>(act, edge, now, &mut sink);
+    screen.trailer_act::<TestHost>(act, edge, 0, now, &mut sink);
     drop(sink);
     effects
 }
@@ -1929,12 +1930,11 @@ impl Drop for DurationFixture {
 }
 
 /// **`TrailerKey::Scrub` is dispatched on every edge, not just `Down`** — `Down` hops the fixed
-/// step, `Up` (with no repeat in between, i.e. a tap) arms the debounce rather than committing at
-/// once, and it fires a `ContentReq::PreviewSeek` — never `PreviewTransport` — once the debounce's
-/// own tick (driven by `preview_tick`, not exercised by this direct `trailer_act` harness) elapses.
-/// This proves the wiring from the key ladder into `Transport::scrub_fresh`/`scrub_release`; the
-/// gesture math itself (accumulation, the hold ramp, the lost-keyup net) is graded in
-/// `screens::detail::trailer`'s own tests.
+/// step, `Up` commits nothing, and a `ContentReq::PreviewSeek` — never `PreviewTransport` — is
+/// fired once the target has settled (`step_settle_commit`, driven by `preview_tick`, not exercised
+/// by this direct `trailer_act` harness). This proves the wiring from the key ladder into
+/// `Transport::scrub_fresh`; the gesture math itself (accumulation, the steps, the settle commit)
+/// is graded in `screens::detail::trailer`'s own tests.
 #[test]
 fn left_right_scrub_hops_on_down_and_asks_for_no_transport_request() {
     let sid = ServerId::UNSET;
@@ -1953,12 +1953,14 @@ fn left_right_scrub_hops_on_down_and_asks_for_no_transport_request() {
     clear();
 }
 
-/// A HELD scrub commits at once on its key-up, through `ContentReq::PreviewSeek` — never
-/// `route::request_seek`'s own `PlayerReq::SeekTo`/`CommitSeek`, which is the whole point of
-/// routing a preview's seek through `player::preview::seek` instead (see `ContentReq::PreviewSeek`
-/// and `player/preview.rs`'s own module doc for the watch-state promise this keeps).
+/// A HELD scrub commits nothing on its key-up: the target commits once it has settled
+/// (`trailer::Transport::step_settle_commit`, stepped by `preview_tick`), and it goes out as
+/// `ContentReq::PreviewSeek` — never `route::request_seek`'s own `PlayerReq::SeekTo`/`CommitSeek`,
+/// which is the whole point of routing a preview's seek through `player::preview::seek` instead
+/// (see `ContentReq::PreviewSeek` and `player/preview.rs`'s own module doc for the watch-state
+/// promise this keeps).
 #[test]
-fn a_held_left_right_scrub_commits_a_preview_seek_on_key_up() {
+fn a_held_left_right_scrub_commits_nothing_on_key_up_and_settles_to_its_preview() {
     let sid = ServerId::UNSET;
     let _guard = install(detail(sid, "show"));
     let _dur = DurationFixture::new();
@@ -1970,8 +1972,11 @@ fn a_held_left_right_scrub_commits_a_preview_seek_on_key_up() {
     let target = screen.trailer_ctl.preview_ns_for_test();
     let effects = trailer_act_edge(&mut screen, trailer::TrailerKey::Scrub(true), Edge::Up, 0);
 
-    assert_eq!(seek_reqs(&effects), vec![target], "the hold's own preview position, verbatim");
-    assert!(transport_reqs(&effects).is_empty(), "a seek is not a pause/resume");
+    assert!(seek_reqs(&effects).is_empty(), "the key-up commits nothing");
+    assert!(transport_reqs(&effects).is_empty(), "nor is it a pause/resume");
+    assert!(screen.trailer_ctl.scrubbing(), "the preview waits to settle");
+    let settled = crate::appkit::player_hud::TAP_COMMIT_MS;
+    assert_eq!(screen.trailer_ctl.step_settle_commit(settled), Some(target), "the hold's own preview position, verbatim");
     assert!(!screen.trailer_ctl.scrubbing(), "committing ends the gesture");
     clear();
 }
@@ -2053,7 +2058,7 @@ fn back_falls_through_to_navigation_when_no_background_preview_is_up() {
     let event = ScreenEvent::Input(InputEvent {
         at: Default::default(),
         source: nj_machine::machine::Source::Script,
-        kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+        kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
     });
     let (handled, effects) = step(&mut screen, &event, None);
     assert_eq!(handled, Handled::Yes);

@@ -141,6 +141,7 @@ fn right_on_automatically_sign_in_does_not_push() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: true,
+            held_ms: 0,
         },
     });
     let _ = step(&mut s, right, Some(row));
@@ -175,6 +176,7 @@ fn back_at_the_surface_s_own_root_is_not_handled() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     });
     let mut out = Vec::new();
@@ -245,6 +247,7 @@ fn a_pop_from_legal_restores_focus_to_the_row_that_opened_it() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     });
     let out = step(&mut s, back, None);
@@ -371,6 +374,7 @@ fn remembered_does_not_grow_across_repeated_visits_to_the_same_page() {
                 wcode: 0,
                 edge: Edge::Down,
                 at_edge: false,
+                held_ms: 0,
             },
         });
         step(&mut s, back, None);
@@ -466,6 +470,7 @@ fn a_settled_pop_leaves_the_surface_at_rest_at_depth_two() {
             wcode: 0,
             edge: Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     });
     step(&mut s, back, None);
@@ -702,9 +707,30 @@ fn turning_an_unencrypted_connection_on_asks_the_shared_question_first() {
     crate::catalog::reset_servers_for_test();
 }
 
+/// The switch saves both ways (off is the omitted default, which must not read back as the old
+/// on), and what it saves is what the bar and the player ask before drawing the clock.
+#[test]
+fn the_show_clock_switch_saves_on_and_off() {
+    let _g = nj_base::testlock::serial();
+    let _sess = multi_user_session("root-show-clock");
+    let mut root = RootPage::new(EntryId(0), cx(None).views);
+    assert!(!crate::appkit::wall_clock::shown(), "off until asked for");
+    for want in [true, false] {
+        let mut out = Vec::new();
+        let mut present = Present::new();
+        let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+        root.activate(root_key(RootId::ShowClock), cx(None).views, &mut fx);
+        assert_eq!(root.state.show_clock, want, "shown at once");
+        nj_base::storage_worker::drain_for_test();
+        assert_eq!(crate::appkit::wall_clock::shown(), want, "and saved");
+        root.pending_clock = None;
+        root.rebuild(cx(None).views);
+    }
+}
+
 fn inputs_for(signed_in: bool) -> RootInputs {
     RootInputs {
-        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, cinema_mode: false,
+        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, cinema_mode: false, show_clock: false, hold_acceleration: true,
         language: nj_platform::i18n::Preference::System, plaintext: Vec::new(),
     }
 }

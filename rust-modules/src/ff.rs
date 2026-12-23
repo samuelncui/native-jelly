@@ -1408,7 +1408,27 @@ unsafe fn open_sub_decoder(cp: *const AVCodecParameters) -> *mut AVCodecContext 
         avcodec_free_context(&mut c);
         return std::ptr::null_mut();
     }
+    #[cfg(test)]
+    SUB_DECODERS_OPENED.fetch_add(1, Ordering::Relaxed);
     ctx
+}
+
+/// How many decoders [`open_sub_decoder`] has handed out and [`free_sub_decoders`] has taken back.
+#[cfg(test)]
+static SUB_DECODERS_OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static SUB_DECODERS_FREED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Free every image-subtitle decoder `demux` opened, leaving the slots null. Every exit between
+/// opening them and the end of the stream's cleanup goes through here.
+unsafe fn free_sub_decoders(sub_streams: &mut [(c_int, SubKind, *mut AVCodecContext)]) {
+    for (_, _, dec) in sub_streams.iter_mut() {
+        if !dec.is_null() {
+            avcodec_free_context(dec); // frees + nulls
+            #[cfg(test)]
+            SUB_DECODERS_FREED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The subtitle stream's AUTHORING CANVAS (the coordinate space the decoded rects' x/y/w/h are
@@ -9802,6 +9822,7 @@ pub(crate) fn demux(
                     crate::player::log("ff: refused P7 conversion — container configuration disagrees with route");
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
+                    free_sub_decoders(&mut sub_streams);
                     break;
                 }
                 if dv_p7 {
@@ -9861,6 +9882,7 @@ pub(crate) fn demux(
                     crate::player::log("ff: packet_alloc failed");
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
+                    free_sub_decoders(&mut sub_streams);
                     break;
                 }
 
@@ -10446,11 +10468,7 @@ pub(crate) fn demux(
                 headroom.withdraw(aq_p);
 
                 // cleanup this stream (we own pb, so close_input won't free the AVIO)
-                for (_, _, dec) in sub_streams.iter_mut() {
-                    if !dec.is_null() {
-                        avcodec_free_context(dec); // frees + nulls; reopened fresh on the next outer pass
-                    }
-                }
+                free_sub_decoders(&mut sub_streams); // reopened fresh on the next outer pass
                 let mut pkt_m = pkt;
                 av_packet_free(&mut pkt_m);
                 avformat_close_input(&mut fmt);

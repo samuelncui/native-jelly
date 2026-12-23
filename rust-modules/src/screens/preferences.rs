@@ -21,6 +21,7 @@ use std::sync::mpsc::{self, Receiver};
 use crate::jf::preferences::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate, SubtitleMode};
 use crate::player::hbr_support::HbrError;
 use crate::route::{DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, InstantDpadSeeking, BackHidesControls, DtsPassthrough, EpisodeNavigation, SubtitlePosition, SubtitleSize};
+use crate::catalog::session::PlayerTitle;
 use crate::ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
 use crate::ui::frame::Budget;
 use nj_machine::machine::{Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId,
@@ -96,7 +97,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(String), PlayerTitle(bool), NextEpisode(NextEpisodeMode), SkipInterval(SkipInterval), EpisodeNavigation(EpisodeNavigation), InstantDpadSeeking(InstantDpadSeeking), BackHidesControls(BackHidesControls), DtsPassthrough(DtsPassthrough), TruehdPassthrough(DtsPassthrough), HbrSupport(bool), Language(String), Mode(SubtitleMode), DefaultTrack(bool) }
+enum Value { Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(String), PlayerTitle(PlayerTitle), NextEpisode(NextEpisodeMode), SkipInterval(SkipInterval), EpisodeNavigation(EpisodeNavigation), InstantDpadSeeking(InstantDpadSeeking), BackHidesControls(BackHidesControls), DtsPassthrough(DtsPassthrough), TruehdPassthrough(DtsPassthrough), HbrSupport(bool), Language(String), Mode(SubtitleMode), DefaultTrack(bool) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -225,9 +226,13 @@ impl Txn {
             Value::SubtitleSize(size) => PreferenceCmd::SubtitleSize { size, reply },
             Value::SubtitlePosition(position) => PreferenceCmd::SubtitlePosition { position, reply },
             Value::SubtitleFont(font) => PreferenceCmd::SubtitleFont { font, reply },
-            Value::PlayerTitle(logo) => PreferenceCmd::PlayerTitle { logo, reply },
+            Value::PlayerTitle(title) => PreferenceCmd::PlayerTitle { title, reply },
             Value::NextEpisode(mode) => PreferenceCmd::NextEpisode { mode, reply },
-            Value::InstantDpadSeeking(value) => PreferenceCmd::InstantDpadSeeking { value, reply },
+            Value::InstantDpadSeeking(value) => {
+                #[cfg(feature = "devtriggers")]
+                nj_base::eventlog::log(if value == InstantDpadSeeking::On { "settings: instant dpad seeking on" } else { "settings: instant dpad seeking off" });
+                PreferenceCmd::InstantDpadSeeking { value, reply }
+            }
             Value::BackHidesControls(value) => PreferenceCmd::BackHidesControls { value, reply },
             Value::DtsPassthrough(value) => PreferenceCmd::DtsPassthrough { value, reply },
             Value::TruehdPassthrough(value) => PreferenceCmd::TruehdPassthrough { value, reply },
@@ -362,7 +367,7 @@ pub(crate) struct PreferencesPage {
     /// The font list and choice the rows were last built from.
     font: (u32, String),
     /// The playback-title pick the rows were last built from.
-    player_logo: bool,
+    player_title: PlayerTitle,
     /// The next-episode mode and skip interval the rows were last built from (not canonical
     /// state, like `look`).
     next_episode: NextEpisodeMode,
@@ -383,7 +388,7 @@ impl PreferencesPage {
             copy: String::new(), txn: Txn::new(false),
             look: (crate::route::subtitle_size(), crate::route::subtitle_position()),
             font: Default::default(),
-            player_logo: false,
+            player_title: PlayerTitle::Text,
             next_episode: crate::route::next_episode_mode(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), back_hides_controls: crate::route::back_hides_controls(), dts_passthrough: crate::route::dts_passthrough(), truehd_passthrough: crate::route::truehd_passthrough(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation() };
         if kind == Kind::Playback { crate::player::sub_font::refresh_list(); }
         s.rebuild(None);
@@ -411,7 +416,7 @@ impl PreferencesPage {
         self.state.direct_play = crate::route::direct_play_mode();
         self.look = (crate::route::subtitle_size(), crate::route::subtitle_position());
         self.font = (crate::player::sub_font::list_generation(), crate::player::sub_font::choice());
-        self.player_logo = crate::player::title_art::logo();
+        self.player_title = crate::player::title_art::title();
         self.next_episode = crate::route::next_episode_mode();
         self.instant_dpad_seeking = crate::route::instant_dpad_seeking();
         self.back_hides_controls = crate::route::back_hides_controls();
@@ -468,7 +473,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::SubtitleSize => Value::SubtitleSize(crate::route::subtitle_size()),
         PickerKind::SubtitlePosition => Value::SubtitlePosition(crate::route::subtitle_position()),
         PickerKind::SubtitleFont => Value::SubtitleFont(crate::player::sub_font::choice()),
-        PickerKind::PlayerTitle => Value::PlayerTitle(crate::player::title_art::logo()),
+        PickerKind::PlayerTitle => Value::PlayerTitle(crate::player::title_art::title()),
         PickerKind::NextEpisode => Value::NextEpisode(crate::route::next_episode_mode()),
         PickerKind::InstantDpadSeeking => Value::InstantDpadSeeking(crate::route::instant_dpad_seeking()),
         PickerKind::BackHidesControls => Value::BackHidesControls(crate::route::back_hides_controls()),
@@ -485,6 +490,19 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
     }
 }
 /// `PickerKind`'s picker options.
+/// "Text", or the logo with the size it is drawn at ("Logo · Large"), in the subtitle ladder's words.
+fn player_title_label(title: PlayerTitle) -> String {
+    use nj_platform::i18n::msg;
+    let size = match title {
+        PlayerTitle::Text => return msg::settings_playback_player_title_text().into(),
+        PlayerTitle::Small => msg::settings_playback_subtitle_size_small(),
+        PlayerTitle::Medium => msg::settings_playback_subtitle_size_medium(),
+        PlayerTitle::Large => msg::settings_playback_subtitle_size_large(),
+        PlayerTitle::ExtraLarge => msg::settings_playback_subtitle_size_extra_large(),
+    };
+    format!("{} \u{b7} {size}", msg::settings_playback_player_title_logo())
+}
+
 fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>) -> Vec<(String, Value)> {
     match field {
         PickerKind::Quality => crate::route::available_quality_ladder().iter()
@@ -497,9 +515,8 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
             .map(|p| (subtitle_position_label(p).into(), Value::SubtitlePosition(p))).collect(),
         PickerKind::SubtitleFont => crate::player::sub_font::options(&crate::player::sub_font::choice()).into_iter()
             .map(|(label, file)| (label, Value::SubtitleFont(file))).collect(),
-        PickerKind::PlayerTitle => [false, true].into_iter()
-            .map(|logo| ((if logo { nj_platform::i18n::msg::settings_playback_player_title_logo() }
-                else { nj_platform::i18n::msg::settings_playback_player_title_text() }).into(), Value::PlayerTitle(logo))).collect(),
+        PickerKind::PlayerTitle => PlayerTitle::LADDER.into_iter()
+            .map(|t| (player_title_label(t), Value::PlayerTitle(t))).collect(),
         PickerKind::NextEpisode => NextEpisodeMode::LADDER.into_iter()
             .map(|m| (next_episode_label(m).into(), Value::NextEpisode(m))).collect(),
         PickerKind::InstantDpadSeeking => InstantDpadSeeking::LADDER.into_iter()
@@ -689,7 +706,7 @@ impl Machine<InnerHost> for PreferencesPage {
                     || self.state.direct_play != crate::route::direct_play_mode()
                     || self.look != (crate::route::subtitle_size(), crate::route::subtitle_position())
                     || self.font != (crate::player::sub_font::list_generation(), crate::player::sub_font::choice())
-                    || self.player_logo != crate::player::title_art::logo()
+                    || self.player_title != crate::player::title_art::title()
                     || self.next_episode != crate::route::next_episode_mode()
                     || self.instant_dpad_seeking != crate::route::instant_dpad_seeking()
                     || self.back_hides_controls != crate::route::back_hides_controls()

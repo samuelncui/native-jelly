@@ -48,15 +48,15 @@ case "$1" in
 install)
     [ "$(id -u)" = 0 ] || { echo "hbr: REFUSED: not root (needs a rooted TV with Homebrew Channel)"; exit 1; }
     [ -f "$2/hbr/earc_route-4.4.ko" ] || { echo "hbr: REFUSED: no module in $2/hbr"; exit 1; }
-    mkdir -p "$D" "$R/var/lib/webosbrew/init.d" || exit 1
-    cp "$2/hbr/earc_route-4.4.ko" "$2/hbr/earc-route-load.sh" "$2/hbr/nativejelly-hbr.sh" "$D/" || exit 1
+    mkdir -p "$D" "$R/var/lib/webosbrew/init.d" || { echo "hbr: REFUSED: could not create $D"; exit 1; }
+    cp "$2/hbr/earc_route-4.4.ko" "$2/hbr/earc-route-load.sh" "$2/hbr/nativejelly-hbr.sh" "$D/" || { echo "hbr: REFUSED: could not copy the module to $D"; exit 1; }
     if [ -n "$3" ]; then
         if [ "$(sha256sum "$D/earc_route-4.4.ko" | cut -d' ' -f1)" != "$3" ] ||
            [ "$(sha256sum "$D/earc-route-load.sh" | cut -d' ' -f1)" != "$4" ]; then
             rm -rf "$D"; echo "hbr: REFUSED: the downloaded module does not match its checksum"; exit 1
         fi
     fi
-    printf '#!/bin/sh\nexec sh %s/nativejelly-hbr.sh boot\n' "$D" > "$HOOK" && chmod 755 "$HOOK" || exit 1
+    printf '#!/bin/sh\nexec sh %s/nativejelly-hbr.sh boot\n' "$D" > "$HOOK" && chmod 755 "$HOOK" || { echo "hbr: REFUSED: the boot hook could not be written"; exit 1; }
     exec sh "$D/nativejelly-hbr.sh" boot
     ;;
 boot)
@@ -66,7 +66,7 @@ boot)
     fi
     [ -w "$P/es_ch" ] || { echo "hbr: REFUSED: the loaded earc_route has no HBR settings (DTS Enabler before 2.86.9?); update it or reboot without it"; exit 1; }
     if [ ! -e "$MINE" ] && [ ! -e "$SAVED" ]; then
-        echo "$(cat "$P/es_out") $(cat "$P/es_ch") $(cat "$P/es_rate")" > "$SAVED" || exit 1
+        echo "$(cat "$P/es_out") $(cat "$P/es_ch") $(cat "$P/es_rate")" > "$SAVED" || { echo "hbr: REFUSED: could not save the previous HBR settings to $SAVED"; exit 1; }
     fi
     echo 8 > "$P/es_ch"; echo 192000 > "$P/es_rate"; echo 1 > "$P/es_out"
     # Mokto's build exposes arc_type; DTS Enabler's fixes it at the tested value and has no such file.

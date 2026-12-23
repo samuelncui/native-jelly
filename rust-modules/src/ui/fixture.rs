@@ -1209,6 +1209,7 @@ pub(crate) fn key(k: Key, at: Tick) -> InputEvent<u32> {
             wcode: 0,
             edge: nj_machine::machine::Edge::Down,
             at_edge: false,
+            held_ms: 0,
         },
     }
 }
@@ -1713,7 +1714,9 @@ fn the_present_bit_is_recorded_and_replayed() {
 fn the_fixture_bundles_state_shape_is_pinned() {
     // Re-pin only with a named reason: a shape change invalidates every fixture of this bundle.
     // The fixture bundle now versions the input machine and queued whole-input payloads too.
-    assert_eq!(fixture_state_fp(), 0x23c4_4e83_a90a_8644);
+    // 0x23c4_4e83_a90a_8644 until a queued repeat carried its hold time (`Repeat{held_ms:u32}`) and
+    // the loop's own held-key steps got a source (`Hold`).
+    assert_eq!(fixture_state_fp(), 0x3ada_5460_6872_8599);
 }
 
 pub(crate) fn booted() -> (Dispatcher<FixtureHost>, FixtureRig, nj_machine::machine::InstanceId) {

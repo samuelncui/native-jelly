@@ -1002,7 +1002,7 @@ pub(crate) unsafe fn construct(
     crate::route::restore_subtitle_size(session.subtitle_size());
     crate::route::restore_subtitle_position(session.subtitle_position());
     crate::player::sub_font::restore(session.subtitle_font());
-    crate::player::title_art::restore(session.player_logo());
+    crate::player::title_art::restore(session.player_title());
     crate::route::restore_next_episode_mode(session.next_episode_mode());
     crate::route::restore_skip_interval(session.skip_interval());
     crate::route::restore_root_back(session.root_back());
@@ -1329,12 +1329,11 @@ pub(crate) unsafe fn construct(
 
     // All that is left of `HeldKey` on the loop's side (phase 10) — see `App::down_sym`.
     let down_sym = 0u32;
-    // Item 13: rate-limits a hardware auto-repeat forwarded into the Settings family, which is
-    // owned by the dispatcher since phase 5b — so the gate is applied at the loop's hand-over,
-    // to the DIRECTIONS only. See `run`'s auto-repeat arm for why the OK edges go through
-    // ungated, and `on_auto_repeat`'s doc for the one thing left on the legacy side (the
-    // deferred press's liveness beat, and nothing else since phase 12).
-    let modal_repeat = RepeatGate::IDLE;
+    // Item 13: paces a hardware auto-repeat forwarded to the dispatcher by hold time
+    // (`KeyHold`, `ui::hold`), at the loop's hand-over. See `run`'s auto-repeat arm for why the
+    // OK edges go through unpaced, and `on_auto_repeat`'s doc for the one thing left on the
+    // legacy side (the deferred press's liveness beat, and nothing else since phase 12).
+    let hold = KeyHold::IDLE;
     let marker_tried = false; // dev: the /tmp/nativejelly-marker jump has been resolved
     let player = crate::player::machine::Player::new();
     // The token stops being an argument here and becomes a field. `PlayerAdapter::new` CONSUMES
@@ -1477,8 +1476,9 @@ pub(crate) unsafe fn construct(
     let pause_resume_at: Option<u32> = None;
     let prev = 0u32;
     // Home data refresh, armed on every player exit (Stop/BACK/EOS): the hubs are refetched a
-    // beat later so the final timeline PUT lands first — Continue Watching then shows the new
-    // resume point / next episode instead of the state from boot.
+    // beat later (a debounce), and only once the final `stopped` report has been attempted
+    // (`route::timeline_stops_settled`) — Continue Watching then shows the new resume point /
+    // next episode instead of the state from boot.
     let refresh_hubs_at = 0u32;
 
     let ev = [0u8; 128];
@@ -1503,7 +1503,7 @@ pub(crate) unsafe fn construct(
         #[cfg(feature = "devtools")]
         buffer_flip_count,
         down_sym,
-        modal_repeat,
+        hold,
         diagnostics: crate::app::diagnostics::Diagnostics::default(),
         player,
         adapters,
@@ -1515,6 +1515,7 @@ pub(crate) unsafe fn construct(
         deep_link: super::deep_link::take_launch(),
         prev,
         refresh_hubs_at,
+        refresh_detail_after_playback: None,
         library_poll: Default::default(),
         plaintext_upgrade: Default::default(),
         ev,

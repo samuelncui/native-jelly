@@ -130,7 +130,7 @@ fn force_requires_acknowledgement_and_cancel_never_saves() {
     assert!(page.txn.pending.is_none());
     assert_eq!(crate::route::direct_play_mode(), DirectPlayMode::Auto);
     let cancel = ScreenEvent::Input(InputEvent { at: Tick::default(), source: Source::RemoteFifo,
-        kind: InputKind::Key { key: Key::Back, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false } });
+        kind: InputKind::Key { key: Key::Back, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 } });
     let emitted = drive(&mut page, cancel, ALERT);
     assert!(!page.alert.is_open());
     assert_eq!(preference_commands(&emitted), 0);
@@ -184,7 +184,7 @@ fn back_is_held_while_an_account_write_is_in_flight() {
     let other = key_of(&page, &Value::DefaultTrack(true));
     drive(&mut page, ScreenEvent::Activate(other), other);
     let back = ScreenEvent::Input(InputEvent { at: Tick::default(), source: Source::RemoteFifo,
-        kind: InputKind::Key { key: Key::Back, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false } });
+        kind: InputKind::Key { key: Key::Back, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 } });
     let mut out = Vec::new(); let mut present = nj_machine::present::Present::new();
     let handled = page.step(&back, &context(other), &mut Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present));
     assert_eq!(handled, Handled::Yes, "BACK is swallowed until the receipt lands");

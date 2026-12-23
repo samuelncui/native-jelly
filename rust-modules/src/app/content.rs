@@ -721,6 +721,8 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
             &mut app.adapters.player,
             player_reqs,
             fr.now,
+            fr.ctrl,
+            is_ok(app.down_sym) || app.ptr.button_down,
             &mut app.refresh_hubs_at,
             &mut app.pages,
             &mut app.bridge,
@@ -1960,7 +1962,7 @@ mod library_publication_tests {
         let at = nj_machine::machine::Tick { ms: *frame_no * 16, dt_us: 16_000 };
         let (_, report) = bridge::frame(pages, rig, at, vec![nj_machine::machine::InputEvent {
             at, source: nj_machine::machine::Source::Script,
-            kind: nj_machine::machine::InputKind::Key { key, edge, sym: 0, wcode: 0, at_edge: false },
+            kind: nj_machine::machine::InputKind::Key { key, edge, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
         }]);
         *frame_no += 1;
         pages.prune(&report.unmounted);
@@ -2202,13 +2204,24 @@ pub(crate) fn restore_played_entry(app: &mut App) {
     // spot, a copy of the same thing kept beside the tree.
     let Some(entry) = app.pages.nav.top_page() else { return };
     let AppArg::Content(ContentArg::Detail { sid, rk }) = &entry.arg else { return };
+    let meta = app.bridge.metadata_view();
+    let played_episode = meta.playing().filter(|p| p.sid == *sid)
+        .and_then(|_| meta.now_playing())
+        .filter(|n| n.is_episode && n.detail_rk == *rk);
+    // The page's item was fetched before the playback that just ended: its resume point (the
+    // Play button's offset) and watch state are the ones it was opened with. Fetch it again —
+    // `run::playback_tick` does, once the stop's report has reached the server, so the answer
+    // carries the position it reported. Field report: a film stopped at 38 min started again
+    // from 0 on the same page's Play.
+    app.refresh_detail_after_playback = Some(crate::stores::viewstate::DetailRefresh {
+        sid: *sid,
+        rk: rk.clone(),
+        keep: played_episode.map(|_| crate::route::cur_rk(&app.player.session)),
+    });
     let Some(instance) = entry.inst.as_ref().map(|i| i.id) else { return };
     let PageMemory::Detail(memory) = &entry.ret.memory else { return };
     let mut spot = memory.spot.clone();
-    let meta = app.bridge.metadata_view();
-    let episode = meta.playing().filter(|p| p.sid == *sid)
-        .and_then(|_| meta.now_playing())
-        .filter(|n| n.is_episode && n.detail_rk == *rk)
+    let episode = played_episode
         .map(|n| { spot.season = Some(n.season); crate::route::cur_rk(&app.player.session) });
     if episode.is_some() {
         app.pages.emit(MachineId::Nav, Fx::Deliver(MachineId::Instance(instance),

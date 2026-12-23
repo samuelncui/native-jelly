@@ -111,8 +111,8 @@ pub(super) fn execute(command: PreferenceCmd) {
         PreferenceCmd::SubtitleFont { font, reply } => {
             crate::player::sub_font::select(font, Some(reply))
         }
-        PreferenceCmd::PlayerTitle { logo, reply } => {
-            crate::player::title_art::select(logo, Some(reply))
+        PreferenceCmd::PlayerTitle { title, reply } => {
+            crate::player::title_art::select(title, Some(reply))
         }
         PreferenceCmd::SubtitlePosition { position, reply } => {
             crate::route::select_subtitle_position(position, Some(reply))
