@@ -31,7 +31,7 @@ struct ListingData {
     sorts: Arc<Vec<SortEntry>>,
     /// each value filter's menu values
     values: Dims<Arc<Vec<FilterEntry>>>,
-    letters: Arc<Vec<(String, i64)>>,
+    jump: Option<(char, usize)>,
     sort_idx: usize,
     sort_desc: bool,
     /// each value filter's chosen value
@@ -47,6 +47,14 @@ impl ListingSnapshot {
     #[cfg(test)]
     pub(crate) fn empty_for_test() -> Self {
         Self::empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_jump(mut self, letter: char, at: usize) -> Self {
+        if let Some(data) = &mut self.data {
+            data.jump = Some((letter, at));
+        }
+        self
     }
 
     #[cfg(test)]
@@ -123,7 +131,6 @@ impl ListingSnapshot {
     pub(crate) fn fixture(
         sid: ServerId,
         items: Vec<Option<crate::catalog_fetch::PmsMovie>>,
-        letters: Vec<(String, i64)>,
     ) -> Self {
         Self {
             data: Some(ListingData {
@@ -144,7 +151,7 @@ impl ListingSnapshot {
                     default_desc: false,
                 }]),
                 values: Dims::default(),
-                letters: Arc::new(letters),
+                jump: None,
                 sort_idx: 0,
                 sort_desc: false,
                 chosen: Dims::default(),
@@ -229,8 +236,9 @@ impl<'a> ListingView<'a> {
     pub(crate) fn values_shared(self, dim: FilterDim) -> Option<Arc<Vec<FilterEntry>>> {
         self.0.data.as_ref().map(|s| s.values[dim].clone())
     }
-    pub(crate) fn letters(self) -> &'a [(String, i64)] {
-        self.0.data.as_ref().map_or(&[], |s| s.letters.as_slice())
+    /// Where the last pressed letter starts, once the server has said.
+    pub(crate) fn jump(self) -> Option<(char, usize)> {
+        self.0.data.as_ref()?.jump
     }
     pub(crate) fn sort_index(self) -> usize {
         self.0.data.as_ref().map_or(0, |s| s.sort_idx)
@@ -257,20 +265,16 @@ impl<'a> ListingView<'a> {
     pub(crate) fn library_type(self) -> super::LibraryType {
         self.0.data.as_ref().map_or(super::LibraryType::default(), |s| s.library_type)
     }
+    /// Title order only, and not for seasons or episodes: their `SortName`s start with numbers, so
+    /// every letter would mean the end of the list.
     pub(crate) fn rail_available(self) -> bool {
+        use super::LibraryType::{Episodes, Seasons};
         self.id().is_some()
+            && !matches!(self.library_type(), Seasons | Episodes)
             && self
                 .sorts()
                 .get(self.sort_index())
                 .is_none_or(|s| s.key == "titleSort" && !self.sort_desc())
-            && self.letters().len() > 1
-    }
-    pub(crate) fn letter_start(self, index: usize) -> usize {
-        self.letters()
-            .iter()
-            .take(index)
-            .map(|(_, n)| (*n).max(0) as usize)
-            .fold(0usize, usize::saturating_add)
     }
 }
 
@@ -329,7 +333,8 @@ impl super::BrowseState {
                     items: state.items.clone(),
                     sorts: state.sorts.clone(),
                     values: Dims(FilterDim::ALL.map(|dim| state.dims[dim].values.clone())),
-                    letters: state.live_letters(),
+                    jump: self.jump.filter(|jump| jump.gen == self.query_gen())
+                        .and_then(|jump| Some((jump.letter, jump.at?))),
                     sort_idx: state.sort_idx,
                     sort_desc: state.sort_desc,
                     chosen: Dims(FilterDim::ALL.map(|dim| state.dims[dim].chosen.clone())),
@@ -615,9 +620,7 @@ mod tests {
         };
         let first = ListingSnapshot::fixture(
             sid,
-            (0..super::super::PAGE).map(|i| Some(movie(i))).collect(),
-            Vec::new(),
-        )
+            (0..super::super::PAGE).map(|i| Some(movie(i))).collect(),)
         .with_total(10_000);
         let second = first.clone().with_page(
             super::super::PAGE,
@@ -695,7 +698,7 @@ mod tests {
         let mut owner = super::super::BrowseState::default();
         super::super::seed_two_source_table_for_owner_test(&mut owner);
         owner.set_cur(0);
-        let (sorts, genres, letters) = {
+        let (sorts, genres) = {
             let section = owner.state_mut(0).unwrap();
             section.sorts = Arc::new(vec![SortEntry {
                 desc_key: String::new(),
@@ -707,8 +710,8 @@ mod tests {
                 id: "7".into(),
                 title: "Drama".into(),
             }]);
-            section.letters = Arc::new(vec![("A".into(), 3), ("B".into(), 4)]);
-            (section.sorts.clone(), section.dims[FilterDim::Genre].values.clone(), section.letters.clone())
+            section.total = 7;
+            (section.sorts.clone(), section.dims[FilterDim::Genre].values.clone())
         };
         let initial = owner.listing_snapshot();
         assert!(Arc::ptr_eq(
@@ -719,17 +722,11 @@ mod tests {
             &initial.data.as_ref().unwrap().values[FilterDim::Genre],
             &genres
         ));
-        assert!(Arc::ptr_eq(
-            &initial.data.as_ref().unwrap().letters,
-            &letters
-        ));
         assert_eq!(initial.view().sort_index(), 0);
         assert!(!initial.view().sort_desc());
         assert_eq!(initial.view().sorts()[0].key, "titleSort");
         assert_eq!(initial.view().genres()[0].id, "7");
         assert!(initial.view().rail_available());
-        assert_eq!(initial.view().letter_start(1), 3);
-        assert_eq!(initial.view().letter_start(99), 7);
         owner.set_pick_by_id(FilterDim::Genre, Some("7"));
         owner.set_unwatched(true);
         owner.set_sort_by_key("titleSort", true);
@@ -745,10 +742,6 @@ mod tests {
             &initial.data.as_ref().unwrap().sorts,
             &filtered.data.as_ref().unwrap().sorts
         ));
-        assert_eq!(
-            filtered.view().rail_available(),
-            owner.rail_available()
-        );
         owner.reset();
         assert_eq!(filtered.view().genre().unwrap().title, "Drama");
         assert!(!owner.listing_snapshot().view().rail_available());

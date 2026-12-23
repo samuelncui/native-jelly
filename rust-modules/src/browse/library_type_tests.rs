@@ -3,63 +3,82 @@
 mod tests {
     use super::super::*;
 
-    /// Under a filter the rail needs counts of the filtered listing: the unfiltered ones would jump
-    /// to the wrong rows, so they are not offered, and a landing for the wrong filters is not "done".
-    #[test]
-    fn the_letter_rail_follows_the_filters_it_counted() {
-        let _guard = nj_base::testlock::serial();
-        let mut state = BrowseState::default();
-        seed_two_source_table_for_owner_test(&mut state);
-        let current = state.cur();
-        let st = state.state_mut(current).unwrap();
-        st.letters = Arc::new(vec![("A".into(), 3), ("B".into(), 4)]);
-        st.letters_done = true;
-        assert!(state.rail_available(), "unfiltered counts describe the unfiltered listing");
-
-        state.set_unwatched(true);
-        assert!(!state.rail_available(), "they do not describe the filtered one");
-        assert!(state.listing_snapshot().view().letters().is_empty());
-
-        // The answer for these filters lands, as the landing records it.
-        let key = state.cur_state().unwrap().letters_key();
-        assert!(key.unwatched);
-        let st = state.state_mut(current).unwrap();
-        st.letters_for = key;
-        st.letters = Arc::new(vec![("A".into(), 1), ("C".into(), 2)]);
-        assert!(state.rail_available(), "the rail stays under Unwatched");
-        let snapshot = state.listing_snapshot();
-        assert_eq!(snapshot.view().letter_start(1), 1);
-
-        state.set_unwatched(false);
-        assert!(!state.rail_available(), "turning it off owes the unfiltered counts again");
-        let st = state.cur_state().unwrap();
-        assert_ne!(st.letters_for, st.letters_key());
+    /// A Jellyfin library of one title, so its first page is the whole of it; a count answers 3.
+    #[cfg(feature = "devtriggers")]
+    fn titles_server(path: &str) -> String {
+        if path.contains("NameLessThan=q") {
+            return "nonsense".into();
+        }
+        if path.contains("NameLessThan=") {
+            return r#"{"Items":[],"TotalRecordCount":3}"#.into();
+        }
+        if path.starts_with("/Items?") {
+            return r#"{"Items":[{"Id":"cccccccccccccccccccccccccccccccc","Name":"Alpha","SortName":"alpha"}],"TotalRecordCount":1}"#.into();
+        }
+        "{}".into()
     }
 
-    /// The counts go out under the listing's own terms, or they would be offsets into another list.
+    /// Entering a library asks nothing about letters; one press is one count, under the listing's
+    /// own filters; a newer query or a failure leaves the grid where it is.
     #[test]
     #[cfg(feature = "devtriggers")]
-    fn letter_counts_are_asked_under_the_listings_filters() {
+    fn a_letter_is_counted_only_when_pressed_and_under_the_listings_filters() {
+        use crate::stores::browse::{LibraryWork, SectionAddress};
         let _guard = nj_base::testlock::serial();
         assert!(nj_net::net::global_init());
-        fn answer(path: &str) -> String {
-            if path.starts_with("/Items?") {
-                return r#"{"Items":[{"Id":"cccccccccccccccccccccccccccccccc","Name":"Alpha","SortName":"alpha"}],"TotalRecordCount":1}"#.into();
+        let server = crate::catalog::rendezvous_test_support::Rendezvous::start(&[], titles_server);
+        let mut state = BrowseState::default();
+        seed_registered_table_for_owner_test(&mut state, [server.sid, server.sid]);
+        state.set_cur(0);
+        state.sections[0].key = crate::jf::ids::intern("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        state.set_unwatched(true);
+        let adapter = Arc::new(BrowseAdapter::default());
+        let settle = |state: &mut BrowseState| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            // Not `pump_needs_work`: the seeded sources keep asking for their discovery.
+            while state.states[0].total < 0 || state.jump_to_ask().is_some()
+                || adapter.fetching.load(Ordering::SeqCst) || adapter.jump_fetching.load(Ordering::SeqCst)
+                || adapter.jump_result.lock().unwrap().is_some() {
+                let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate());
+                assert!(std::time::Instant::now() < deadline, "the store never settled");
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            "{}".into()
+        };
+        let press = |state: &mut BrowseState, letter| {
+            let target = SectionAddress { epoch: state.table_epoch(), sid: server.sid, section: state.sections[0].key };
+            assert!(state.addressed_with_adapter(&adapter, target, LibraryWork::Jump(letter)));
+        };
+        let counts = || server.seen().into_iter().filter(|p| p.contains("NameLessThan")).collect::<Vec<_>>();
+        state.want(0, 1);
+        settle(&mut state);
+        assert_eq!(state.listing_snapshot().view().total(), 1);
+        assert!(counts().is_empty() && !server.seen().iter().any(|p| p.contains("NameStartsWith")), "{:?}", server.seen());
+
+        let before = server.seen().len();
+        press(&mut state, 'M');
+        settle(&mut state);
+        assert_eq!(state.listing_snapshot().view().jump(), Some(('M', 3)));
+        let sent: Vec<String> = server.seen().split_off(before).into_iter().filter(|p| p.starts_with("/Items")).collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        for term in ["NameLessThan=m", "Limit=0", "IncludeItemTypes=Movie", "Recursive=true", "ParentId=", "Filters=IsUnplayed"] {
+            assert!(sent[0].contains(term), "{term}: {sent:?}");
         }
-        let server = crate::catalog::rendezvous_test_support::Rendezvous::start(&[], answer);
-        let client = crate::catalog::client_for(server.sid).unwrap();
-        let section = crate::jf::ids::intern("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-        let terms = [("unwatched".to_string(), "1".to_string())];
-        let letters = client.section_directory(section, "firstCharacter", Some(1), &terms).expect("an answer");
-        assert_eq!(letters.directory[0].size, 1);
-        assert!(server.seen().iter().any(|p| p.starts_with("/Items?") && p.contains("Filters=IsUnplayed")), "{:?}", server.seen());
+
+        // A new filter: the old place is not this listing's, nor is an answer still on the way.
+        press(&mut state, 'N');
+        let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate());
+        state.set_unwatched(false);
+        assert_eq!(state.listing_snapshot().view().jump(), None);
+        settle(&mut state);
+        assert_eq!(state.listing_snapshot().view().jump(), None);
+
+        // A failed count is not asked again.
+        press(&mut state, 'Q');
+        settle(&mut state);
+        assert_eq!(state.listing_snapshot().view().jump(), None);
+        assert_eq!(counts().iter().filter(|p| p.contains("NameLessThan=q")).count(), 1);
     }
 
-    /// The genre menu is the library's whole genre list, shown by name, so it reads in the UI
-    /// language's order — not the server's, which sorts by a Latin transliteration of each name
-    /// (Боевик, Драма, Фантастика, Комедия, Ужасы for "boevik … fantastika, komediya, uzhasy").
     #[test]
     #[cfg(feature = "devtriggers")]
     fn genres_read_in_the_ui_languages_order() {
@@ -80,7 +99,7 @@ mod tests {
         let server = crate::catalog::rendezvous_test_support::Rendezvous::start(&[], answer);
         let client = crate::catalog::client_for(server.sid).unwrap();
         let section = crate::jf::ids::intern("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-        let genres = client.section_directory(section, "genre", Some(1), &[]).expect("an answer");
+        let genres = client.section_directory(section, "genre", Some(1)).expect("an answer");
         let names: Vec<&str> = genres.directory.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(names, ["Боевик", "Драма", "Комедия", "Ужасы", "Фантастика"]);
     }
@@ -95,8 +114,6 @@ mod tests {
             st.total = 1;
             st.items = SecItems::from_vec(vec![Some(PmsMovie::default())]);
             st.cursor = Some(Arc::new(Cursor { at: CursorAt::SlotIndex(0), scroll: 12.0 }));
-            st.letters = Arc::new(vec![("A".into(), 1)]);
-            st.letters_done = true;
         }
         state
     }
@@ -119,7 +136,7 @@ mod tests {
 
         assert!(state.listings_changed(foreign_sid, true));
         assert_eq!(state.states[foreign].total, -1, "a section nobody is on fetches afresh next visit");
-        assert!(state.states[foreign].cursor.is_none() && !state.states[foreign].letters_done);
+        assert!(state.states[foreign].cursor.is_none());
 
         state.set_cur(foreign);
         assert_eq!(state.states[current].total, -1, "the stale grid lets go when the reader leaves it");
@@ -174,8 +191,6 @@ mod tests {
         current.sort_desc = true;
         current.dims[FilterDim::Genre].chosen = Some(Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() }));
         current.dims[FilterDim::Genre].done = true;
-        current.letters = Arc::new(vec![("A".into(), 1), ("B".into(), 1)]);
-        current.letters_done = true;
         current.cursor = Some(Arc::new(Cursor { at: CursorAt::SlotIndex(0), scroll: 12.0 }));
         current.unwatched = true;
 
@@ -192,10 +207,9 @@ mod tests {
         assert!(listing.view().sorts().is_empty());
         assert!(!listing.view().sort_desc());
         assert!(listing.view().genre().is_none());
-        assert!(listing.view().letters().is_empty());
         assert!(listing.view().cursor().is_none());
         assert!(listing.view().unwatched());
-        assert!(!state.states[1].dims[FilterDim::Genre].done && !state.states[1].letters_done);
+        assert!(!state.states[1].dims[FilterDim::Genre].done);
         assert!(!state.set_pick_by_id(FilterDim::Genre, Some("7")));
         assert_eq!(state.states[1].query_filters(SecKind::Show),
             vec![("type".into(), "4".into()), ("unwatched".into(), "1".into())]);
@@ -221,7 +235,7 @@ mod tests {
     }
 
     /// **Design A: a movie library lists its collections from the TYPE menu.** The listing asks
-    /// for `type=18` (and `firstCharacter?type=18` for its letters, via `plex_type`), sends neither
+    /// for `type=18`, sends neither
     /// filter — a collection has no watch state or genre — and shows neither as applied. Unwatched
     /// is the section's own switch and comes back with its films; a genre belongs to one metadata
     /// type's menu, so a type change drops it, as it always has between TV types.
@@ -268,21 +282,20 @@ mod tests {
         assert!(browse.state.set_library_type(LibraryType::Episodes));
         let mail = Mutex::new(Some(DirectoryResult {
             epoch: browse.state.table_epoch(), sec: 0, client, token_gen: client.token_gen(),
-            library_type: captured_type, asked: Default::default(), list: vec![("S".into(), 99)],
+            library_type: captured_type, list: vec![FilterEntry { id: "7".into(), title: "Drama".into() }],
         }));
         let fetching = AtomicBool::new(true);
         assert!(!browse.state.land_directory_owned(&fetching, &mail, |state, list| {
-            state.letters = Arc::new(list);
-            state.letters_done = true;
+            state.land_values(FilterDim::Genre, list);
         }));
         assert!(!fetching.load(Ordering::SeqCst));
-        assert!(browse.state.states[0].letters.is_empty());
-        assert!(!browse.state.states[0].letters_done);
+        assert!(browse.state.states[0].dims[FilterDim::Genre].values.is_empty());
+        assert!(!browse.state.states[0].dims[FilterDim::Genre].done);
     }
 
     #[cfg(feature = "devtriggers")]
     #[test]
-    fn tv_library_type_scopes_wire_pages_and_letters_and_confirms_the_active_sort() {
+    fn tv_library_type_scopes_wire_pages_and_confirms_the_active_sort() {
         use std::io::{BufRead, BufReader, Write};
 
         let _guard = nj_base::testlock::serial();
@@ -297,7 +310,6 @@ mod tests {
                 r#"{"MediaContainer":{"totalSize":121,"Metadata":[{"type":"episode","ratingKey":"11","title":"Episode","thumb":"/episode/still","grandparentThumb":"/show/poster"}]}}"#,
                 r#"{"MediaContainer":{"totalSize":121,"Metadata":[{"type":"episode","ratingKey":"71"}]}}"#,
                 r#"{"MediaContainer":{"totalSize":121,"Metadata":[{"type":"episode","ratingKey":"91"}]}}"#,
-                r#"{"MediaContainer":{"Directory":[{"key":"A","title":"A","size":121}]}}"#,
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut request = String::new();
@@ -327,9 +339,8 @@ mod tests {
         assert_eq!(descending, "show.titleSort:desc,episode.index");
         let reversed = SectionQuery { start: 0, sort: &descending, ..next };
         assert_eq!(fetch_listing_page(client, sid, &reversed, true, None).items[0].rk, "91");
-        assert_eq!(client.section_directory(2, "firstCharacter", Some(4), &[]).unwrap().directory[0].size, 121);
-        let requests: Vec<String> = (0..5).map(|_| rx.recv().unwrap()).collect();
-        for request in &requests[..4] {
+        let requests: Vec<String> = (0..4).map(|_| rx.recv().unwrap()).collect();
+        for request in &requests {
             assert!(request.contains("type=4"), "{request}");
             assert!(request.contains("unwatched=1"), "{request}");
             assert!(!request.contains("unwatchedLeaves"), "{request}");
@@ -342,7 +353,6 @@ mod tests {
         assert!(requests[2].contains("sort=show.titleSort%2Cepisode.index&"));
         assert!(requests[2].contains("X-Plex-Container-Start=60"));
         assert!(requests[3].contains("sort=show.titleSort%3Adesc%2Cepisode.index&"));
-        assert!(requests[4].contains("/library/sections/2/firstCharacter?type=4"));
         server.join().unwrap();
     }
 
@@ -370,8 +380,7 @@ mod tests {
     }
 
     /// **A tag filters like a genre, beside it.** The menu keeps only tags the listing can send
-    /// (Jellyfin splits `Tags=` on `|`), a chosen tag goes out by name with the genre id and into
-    /// the letter counts' key, "All Tags" clears it alone, and a type change drops it.
+    /// (Jellyfin splits `Tags=` on `|`), a chosen tag goes out by name with the genre id, "All Tags" clears it alone, and a type change drops it.
     #[test]
     fn a_tag_filter_intersects_with_the_genre_and_never_survives_a_type_change() {
         let _guard = nj_base::testlock::serial();
@@ -392,8 +401,6 @@ mod tests {
         assert_ne!(state.query_gen(), gen, "choosing a tag requeries");
         assert_eq!(state.states[0].query_filters(SecKind::Movie),
             vec![("genre".into(), "7".into()), ("tag".into(), "4K".into())]);
-        let key = state.states[0].letters_key();
-        assert_eq!((key.chosen[FilterDim::Genre].as_deref(), key.chosen[FilterDim::Tag].as_deref()), (Some("7"), Some("4K")));
         let listing = state.listing_snapshot();
         assert_eq!(listing.view().chosen(FilterDim::Tag).unwrap().title, "4K");
         assert_eq!(listing.view().genre().unwrap().title, "Drama");

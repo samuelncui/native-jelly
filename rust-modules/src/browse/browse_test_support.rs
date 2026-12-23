@@ -184,9 +184,7 @@ pub(super) fn registered_directory_source(
         id: "new".into(),
         title: "New Genre".into(),
     }]);
-    state.letters = Arc::new(vec![("N".into(), 7)]);
     state.dims[FilterDim::Genre].done = false;
-    state.letters_done = false;
     (cleanup, browse, sid, client)
 }
 pub(super) fn queue_success_from(
@@ -217,7 +215,7 @@ pub(super) fn queue_page_from(
         start: 0,
         items: Vec::new(),
         total: 0,
-        sorts: None, restored: None,
+        sorts: None, restored: None, item_types: "",
     });
     browse.adapter.fetching.store(true, Ordering::SeqCst);
     let _outcome = browse.pump();
@@ -229,7 +227,6 @@ pub(super) fn queue_directories_from(
 ) {
     let epoch = browse.state.table_epoch();
     *browse.adapter.values_result[FilterDim::Genre].lock().unwrap_or_else(|e| e.into_inner()) = Some(DirectoryResult {
-        asked: Default::default(),
         library_type: browse.state.states[0].library_type,
         epoch,
         sec: 0,
@@ -240,26 +237,11 @@ pub(super) fn queue_directories_from(
             title: "Stale Genre".into(),
         }],
     });
-    *browse.adapter.letter_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(DirectoryResult {
-        asked: Default::default(),
-        library_type: browse.state.states[0].library_type,
-        epoch,
-        sec: 0,
-        client,
-        token_gen,
-        list: vec![("S".into(), 99)],
-    });
     browse.adapter.values_fetching[FilterDim::Genre].store(true, Ordering::SeqCst);
-    browse.adapter.letters_fetching.store(true, Ordering::SeqCst);
     browse.state.land_directory_owned(
         &browse.adapter.values_fetching[FilterDim::Genre], &browse.adapter.values_result[FilterDim::Genre], |st, list| {
         st.dims[FilterDim::Genre].done = true;
         st.dims[FilterDim::Genre].values = Arc::new(list);
-    });
-    browse.state.land_directory_owned(
-        &browse.adapter.letters_fetching, &browse.adapter.letter_result, |st, list| {
-        st.letters_done = true;
-        st.letters = Arc::new(list);
     });
 }
 pub(super) fn assert_new_directories_survive(browse: &TestBrowse) {
@@ -267,9 +249,7 @@ pub(super) fn assert_new_directories_survive(browse: &TestBrowse) {
     assert_eq!(state.dims[FilterDim::Genre].values.len(), 1);
     assert_eq!(state.dims[FilterDim::Genre].values[0].id, "new");
     assert_eq!(state.dims[FilterDim::Genre].values[0].title, "New Genre");
-    assert_eq!(*state.letters, vec![("N".into(), 7)]);
     assert!(!state.dims[FilterDim::Genre].done);
-    assert!(!state.letters_done);
 }
 // ---- the three-state fetch machine ---------------------------------------------------------
 //
@@ -296,7 +276,7 @@ pub(super) fn land_page(browse: &mut TestBrowse, total: i64, items: usize) {
         start: 0,
         items: (0..items).map(|_| PmsMovie::default()).collect(),
         total,
-        sorts: None, restored: None,
+        sorts: None, restored: None, item_types: "",
     };
     *browse.adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
     let _outcome = browse.pump();
@@ -314,7 +294,7 @@ pub(super) fn land_page_with_sorts(browse: &mut TestBrowse, sorts: Vec<SortEntry
         start: 0,
         items: Vec::new(),
         total: 0,
-        sorts: Some(sorts), restored: None,
+        sorts: Some(sorts), restored: None, item_types: "",
     };
     *browse.adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
     let _outcome = browse.pump();

@@ -78,6 +78,9 @@ pub struct PmsMovie {
     /// only thing that can keep an UNPINNED library's items off Home without a per-library fetch.
     pub(crate) sec: i64,
     pub(crate) title: String,
+    /// The letter strip's entry this title sorts under; `None` where no `SortName` was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) initial: Option<char>,
     pub(crate) year: c_int,
     pub(crate) rating: String,
     pub(crate) dur_ns: i64,

@@ -32,6 +32,11 @@ fn row_kind(jf_type: &str) -> c_int {
     }
 }
 
+/// The strip letter a `SortName` falls under: `#` for anything but A–Z.
+fn initial(sort_name: &str) -> char {
+    sort_name.chars().next().filter(char::is_ascii_alphabetic).map_or('#', |c| c.to_ascii_uppercase())
+}
+
 /// One item → one row. `sid` is the server the answer came from (captured by the spawning thread,
 /// as for `parse_item`); `sec` the library it was listed under, 0 when the listing named none.
 pub(crate) fn row(it: &BaseItemDto, sid: ServerId, sec: i64) -> PmsMovie {
@@ -78,6 +83,7 @@ pub(crate) fn row(it: &BaseItemDto, sid: ServerId, sec: i64) -> PmsMovie {
         m.child_count = it.child_count.unwrap_or(0).max(0);
     }
     m.title = clean(&it.name);
+    m.initial = it.sort_name.as_deref().map(initial);
     m.year = it.production_year.unwrap_or(0) as c_int;
     m.rating = clean(it.official_rating.as_deref().unwrap_or(""));
     m.dur_ns = ticks::to_ms(it.run_time_ticks.unwrap_or(0)) * 1_000_000;
@@ -120,6 +126,13 @@ mod tests {
         let direct = serde_json::to_value(row(it, sid, sec)).unwrap();
         let via_plex = serde_json::to_value(super::super::parse_item(&convert::item(it, sec), sid)).unwrap();
         assert_eq!(direct, via_plex, "{} ({})", it.name, it.kind);
+    }
+
+    #[test]
+    fn the_strip_letter_is_the_sort_names_initial_or_the_hash_group() {
+        let letter = |name: &str| initial(name);
+        assert_eq!(['a', 'Z'].map(|c| letter(&c.to_string())), ['A', 'Z']);
+        assert_eq!(["0000000007", "_x", "~y", "\u{3c9}", ""].map(letter), ['#'; 5]);
     }
 
     #[test]

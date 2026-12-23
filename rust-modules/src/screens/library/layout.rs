@@ -9,7 +9,6 @@ const EPISODE_COLS: usize = 4;
 pub(super) const MAX_LIBRARY_PILLS: usize = 8;
 pub(super) const MAX_SHELVES: usize = 12;
 pub(super) use crate::ui::poster_grid::{GridBand, MAX_GRID_BANDS};
-pub(super) const MAX_LETTERS: usize = 64;
 pub(super) const CONTENT_TOP: f32 = crate::ui::consts::GRID_TOP_Y;
 pub(super) const CHIP_H: f32 = 52.0;
 const PIN_Y: f32 = crate::ui::widgets::TOP_BAR_BOTTOM + theme::space::LG;
@@ -134,6 +133,11 @@ impl Layout {
     pub(super) fn card_w(&self) -> f32 { self.style().w }
 
     pub(super) fn card_h(&self) -> f32 { self.style().h }
+
+    /// Are `total` items all on one screen of this grid?
+    pub(super) fn fits_screen(&self, total: usize) -> bool {
+        total.div_ceil(self.cols()) <= ((SCR_H - CONTENT_TOP) / self.grid_pitch()) as usize
+    }
 
     pub(super) fn grid_pitch(&self) -> f32 {
         self.card_h() + crate::ui::card_row::LABEL_BAND_COLLAPSED + crate::ui::consts::UNDER_LABEL_AIR

@@ -287,7 +287,8 @@ pad back to the roster.
 Reached from any library pill in the top strip. A poster grid, four-way navigable, with:
 
 - **Sort** and **Filter** pills above the grid (left), each reading its current choice;
-- an **A–Z rail** down the right edge, which jumps the grid to a letter;
+- an **A–Z rail** (`#`, A–Z) down the right edge while the grid is sorted by title and longer than
+  one screen: the grid follows the letter focus rests on, and OK also takes focus into the grid;
 - watched check marks on the cards.
 
 **CH ▲ / CH ▼ page the grid**, which is the fast way through a large library.

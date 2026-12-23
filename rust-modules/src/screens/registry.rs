@@ -2360,7 +2360,11 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // its cells' keys (the interned item ids) and where each was last seen. The Library's pending grid
 // action can be a tag choice.
 // Previous pins: 0x5440383a735a23e0 (the card rows alone); 0xc8408b6375e15585 (the tag filter alone).
-const SCREEN_SHAPES_PIN: u64 = 0x88dc14bf3f77da2f;
+// The Library's letter strip keeps no per-letter offsets (`LibraryRail` loses `starts`), and the
+// page records the letter it is waiting for, how long focus has rested on it and whether OK was
+// pressed.
+// Previous pin: 0x88dc14bf3f77da2f.
+const SCREEN_SHAPES_PIN: u64 = 0x9a3d0589e9c0b324;
 
 #[cfg(test)]
 mod arg_tests {

@@ -133,7 +133,7 @@ impl BrowseStore {
             work: LibraryWork::SaveCursor { .. } | LibraryWork::Hubs { .. }, ..
         });
         let quiet = matches!(&cmd, BrowseCmd::Addressed {
-            work: LibraryWork::Want { .. } | LibraryWork::Letters | LibraryWork::Values(_), ..
+            work: LibraryWork::Want { .. } | LibraryWork::Values(_), ..
         });
         let roster_changed = if matches!(&cmd, BrowseCmd::RecheckShares) {
             self.sync_roster()
@@ -287,10 +287,6 @@ impl BrowseStore {
         crate::browse::append_section_for_owner_test(&mut self.state, source, key, title, kind);
     }
 
-    #[cfg(test)]
-    pub(crate) fn seed_letter_counts_for_test(&mut self, letters: &[(&str, i64)]) {
-        crate::browse::seed_letter_counts_for_owner_test(&mut self.state, letters);
-    }
 
     #[cfg(test)]
     pub(crate) fn seed_query_choices_for_test(
@@ -456,7 +452,8 @@ pub(crate) enum LibraryWork {
         lo: usize,
         hi: usize,
     },
-    Letters,
+    /// a letter pressed on the strip: ask where it starts
+    Jump(char),
     /// fetch a value filter's menu values, once per section and type
     Values(FilterDim),
     Hubs {

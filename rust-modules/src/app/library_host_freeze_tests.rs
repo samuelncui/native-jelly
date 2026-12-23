@@ -157,7 +157,8 @@ fn a_host_page_spring_under_an_open_panel_is_host_motion() {
             },
         })),
     );
-    for i in 80..120u32 {
+    // long enough for the letter strip to finish fading out under the menu
+    for i in 80..240u32 {
         frame(&mut d, &mut rig, AppArg::Library, tick(i), vec![]);
     }
     let menu = d.nav.modals.surfaces.first().expect("the menu is up").entry.id;
@@ -165,15 +166,15 @@ fn a_host_page_spring_under_an_open_panel_is_host_motion() {
     // a settled panel over a settled page: nothing moves, and in particular the panel's own
     // appear spring (`ModalStack::tick`, now in a scope of its own) is not the page's motion
     nj_machine::idle::frame_begin(1.0 / 60.0);
-    frame(&mut d, &mut rig, AppArg::Library, tick(120), vec![]);
+    frame(&mut d, &mut rig, AppArg::Library, tick(240), vec![]);
     assert!(!nj_machine::idle::page_moving(), "a settled host does not move");
 
     // dismiss: input returns to the page while the panel is still visible, and the page is driven
     d.request(MachineId::Nav, NavOp::Dismiss(menu));
-    frame(&mut d, &mut rig, AppArg::Library, tick(121), vec![]);
+    frame(&mut d, &mut rig, AppArg::Library, tick(241), vec![]);
     Bridge::library_command(&mut d, crate::screens::registry::LibraryCmd::FocusGrid { row: 0, col: 0 });
     let mut moved = 0;
-    for i in 122..136u32 {
+    for i in 242..256u32 {
         nj_machine::idle::frame_begin(1.0 / 60.0);
         let (_, report) = frame(&mut d, &mut rig, AppArg::Library, tick(i), vec![]);
         if !nj_machine::idle::present_moving() {

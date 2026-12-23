@@ -76,9 +76,7 @@ impl Fixture {
                         ..Default::default()
                     })
                 })
-                .collect(),
-            vec![("A".into(), 18), ("Z".into(), 18)],
-        );
+                .collect(),);
         let directory = crate::stores::browse::DirectorySnapshot::fixture(
             1,
             0,
@@ -156,9 +154,7 @@ fn fresh_bookmarks_follow_stable_items_then_slots_and_keep_the_returned_card_vis
         };
         fixture.listing = crate::stores::browse::ListingSnapshot::fixture(
             crate::catalog::ServerId::from_raw(0),
-            items,
-            vec![("A".into(), 18), ("Z".into(), 18)],
-        )
+            items,)
         .with_cursor(crate::stores::browse::Cursor {
             at: crate::stores::browse::CursorAt::ItemKey {
                 sid: crate::catalog::ServerId::from_raw(if scenario == 3 { 1 } else { 0 }),
@@ -238,9 +234,7 @@ fn leaving_with_a_foreign_frame_snapshot_cannot_bookmark_that_section() {
         } else {
             crate::stores::browse::ListingSnapshot::fixture(
                 crate::catalog::ServerId::from_raw(sid),
-                vec![None; 36],
-                Vec::new(),
-            )
+                vec![None; 36],)
             .with_section(epoch, section)
         };
         let mut cx = fixture.cx(Some(grid));
@@ -329,9 +323,7 @@ fn a_late_listing_keeps_its_bookmark_seed_pending_until_the_card_is_placeable() 
         let loaded = fixture.listing.clone().with_cursor(saved.clone());
         fixture.listing = crate::stores::browse::ListingSnapshot::fixture(
             crate::catalog::ServerId::from_raw(0),
-            Vec::new(),
-            Vec::new(),
-        )
+            Vec::new(),)
         .with_cursor(saved)
         .with_fetch(fetch, -1);
         // Two favorite rows make the document's first block available before its grid arrives.
@@ -433,7 +425,8 @@ fn switch_diagnostic_requests_type_sort_filter_and_rail_actions() {
         );
         assert!(output.iter().any(|e| matches!(&e.fx, Fx::App(AppFx::Library(LibraryReq::Menu {kind: actual, ..})) if *actual == kind)));
     }
-    for (step, index) in [(12, 18), (13, 0)] {
+    // The last entry asks the server for `Z`; the first, `#`, is the head.
+    for step in [12, 13] {
         output.clear();
         page.command(
             LibraryCmd::SwitchStep(step),
@@ -444,9 +437,13 @@ fn switch_diagnostic_requests_type_sort_filter_and_rail_actions() {
                 &mut present,
             ),
         );
-        assert!(output.iter().any(
-            |e| matches!(&e.fx, Fx::Remember {elem,..} if *elem == page.pair.detail.elems[index])
-        ));
+        assert!(output.iter().any(|e| match (step, &e.fx) {
+            (12, Fx::App(AppFx::Store(_, crate::stores::StoreCmd::Browse(crate::stores::browse::BrowseCmd::Addressed {
+                work: crate::stores::browse::LibraryWork::Jump(letter), ..
+            })))) => *letter == 'Z',
+            (13, Fx::Remember { elem, .. }) => *elem == page.pair.detail.elems[0],
+            _ => false,
+        }), "step {step}");
     }
 }
 

@@ -27,11 +27,7 @@ fn keyboard_rail_ok_down_up_returns_without_arming_or_requesting_a_card() {
     rig.stores.browse.borrow_mut().seed_registered_table_for_test([sid, shared]);
     rig.refresh_browse_directory();
     rig.browse_run(crate::stores::browse::BrowseCmd::SetCur(0));
-    {
-        let mut browse = rig.stores.browse.borrow_mut();
-        browse.seed_items_for_test(120);
-        browse.seed_letter_counts_for_test(&[("A", 60), ("Z", 60)]);
-    }
+    rig.stores.browse.borrow_mut().seed_items_for_test(120);
     frame(&mut d, &mut rig, AppArg::Library, tick(0), vec![]);
     Bridge::library_command(
         &mut d,
@@ -88,14 +84,16 @@ fn keyboard_rail_ok_down_up_returns_without_arming_or_requesting_a_card() {
             }],
             &mut tap,
         );
+        let page = d.top_screen().unwrap().as_any().unwrap()
+            .downcast_ref::<crate::screens::library::LibraryScreen>().unwrap();
         assert_eq!(
-            d.focus(),
-            Some(grid),
-            "both key edges keep the exact midway-letter item"
+            page.grid_position(d.focus()),
+            Some((0, 0)),
+            "the seeded titles sit under `#`: OK brings the grid to its head, asking nothing"
         );
         assert!(
             !d.input.press.is_live(),
-            "rail OK must not arm a card press on its returned grid item"
+            "rail OK must not arm a card press on the item it lands on"
         );
         assert!(rig.take_library_reqs().iter().all(|(_, req, _)| !matches!(
             req,

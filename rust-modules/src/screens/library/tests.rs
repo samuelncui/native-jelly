@@ -207,7 +207,7 @@ fn duplicate_across_pages_keeps_full_projection_recovery_metadata() {
     let mut items = (0..120).map(movie).collect::<Vec<_>>();
     items[85] = items[5].clone();
     fixture.listing = crate::browse::view::ListingSnapshot::fixture(sid,
-        items.iter().cloned().map(Some).collect(), Vec::new()).with_total(10_000);
+        items.iter().cloned().map(Some).collect()).with_total(10_000);
     let mut partial = fixture.screen();
     let mut full = fixture.screen();
     let duplicate = partial.pair.detail.elem_at(5).unwrap();
@@ -278,7 +278,7 @@ fn large_listing_publication_work_is_bounded_by_initial_slots_then_changed_page(
         sid, rk: format!("large-{i}"), title: format!("Large {i}"), ..Default::default()
     }).collect::<Vec<_>>();
     fixture.listing = crate::browse::view::ListingSnapshot::fixture(
-        sid, movies(0).into_iter().map(Some).collect(), Vec::new()).with_total(TOTAL);
+        sid, movies(0).into_iter().map(Some).collect()).with_total(TOTAL);
 
     let mut page = fixture.screen();
     let (initial_slots, initial_known) = page.pair.detail.publication_ops();
@@ -343,8 +343,7 @@ fn down_from_a_missing_final_row_column_clamps_to_the_last_item() {
     let mut fixture = Fixture::new();
     let sid = crate::catalog::ServerId::from_raw(0);
     fixture.listing = crate::browse::view::ListingSnapshot::fixture(sid,
-        (0..8).map(|i| Some(crate::catalog_fetch::PmsMovie { sid, rk: format!("{i}"), ..Default::default() })).collect(),
-        Vec::new());
+        (0..8).map(|i| Some(crate::catalog_fetch::PmsMovie { sid, rk: format!("{i}"), ..Default::default() })).collect());
     let mut page = fixture.screen();
     let mut engine = FocusEngine::new();
     let key = page.key(page.pair.detail.elems[5]);
@@ -364,8 +363,7 @@ fn rail_eligibility_and_last_producer_hold_over_a_long_shelf() {
     let view = fixture.listing.view();
     let id = view.id().unwrap();
     let items = (0..view.total() as usize).map(|i| view.item(i).cloned()).collect();
-    fixture.listing = crate::browse::view::ListingSnapshot::fixture(id.sid, items,
-        (0..9).map(|i| (format!("{i}"), 14)).collect()).with_section(id.epoch, id.section);
+    fixture.listing = crate::browse::view::ListingSnapshot::fixture(id.sid, items).with_section(id.epoch, id.section);
     let mut page = fixture.screen();
     assert!(page.layout.row_y(0, page.scroll.pos) > SCR_H, "the fixture grid starts below the viewport");
     let shelf = page.key(*page.shelves[0].elems.last().unwrap());
@@ -396,21 +394,35 @@ fn rail_eligibility_and_last_producer_hold_over_a_long_shelf() {
 }
 
 #[test]
-fn owned_rail_keeps_the_fixed_legacy_origin_and_short_window() {
+fn owned_rail_keeps_the_fixed_origin_and_is_absent_when_the_grid_fits_one_screen() {
     let _guard = nj_base::testlock::serial();
-    for n in [9, 30] {
+    let sid = crate::catalog::ServerId::from_raw(0);
+    for (total, shown) in [(12, false), (13, true)] {
         let mut fixture = Fixture::new();
-        let sid = crate::catalog::ServerId::from_raw(0);
         fixture.listing = crate::browse::view::ListingSnapshot::fixture(sid,
-            (0..36).map(|i| Some(crate::catalog_fetch::PmsMovie { sid, rk: format!("{i}"), ..Default::default() })).collect(),
-            (0..n).map(|i| (format!("{i}"), 1)).collect());
+            (0..total).map(|i| Some(crate::catalog_fetch::PmsMovie { sid, rk: format!("{i}"), ..Default::default() })).collect());
         let page = fixture.screen();
         let mut groups = Vec::new();
         page.pair.master.groups(&fixture.cx(Some(page.key(page.pair.detail.elems[0]))), &mut groups);
-        let rail = groups.first().expect("the fixture has a real rail").extent;
-        assert_eq!(rail.y, 240.0, "the rail is not attached to the scrolling first grid row");
-        if n == 9 { assert_eq!(rail.h, 9.0 * layout::RAIL_PITCH); }
-        else { assert!(rail.h < n as f32 * layout::RAIL_PITCH, "long alphabets scroll at the same pitch"); }
+        assert_eq!(!groups.is_empty(), shown, "{total} items");
+        if let Some(rail) = groups.first() {
+            assert_eq!(rail.extent.y, 240.0, "the rail is not attached to the scrolling first grid row");
+            assert_eq!(rail.len, 27, "the same entries for every listing");
+            assert!(rail.extent.h < 27.0 * layout::RAIL_PITCH, "they scroll at the same pitch");
+        }
+    }
+}
+
+#[test]
+fn season_and_episode_listings_have_no_strip() {
+    let _guard = nj_base::testlock::serial();
+    use crate::browse::LibraryType;
+    for (kind, shown) in [(LibraryType::Primary, true), (LibraryType::Collections, true),
+        (LibraryType::Seasons, false), (LibraryType::Episodes, false)] {
+        let mut fixture = Fixture::new();
+        fixture.listing = fixture.listing.clone().with_library_type(kind);
+        let page = fixture.screen();
+        assert_eq!(!page.pair.master.elems.is_empty(), shown, "{kind:?}");
     }
 }
 
@@ -977,7 +989,7 @@ fn section_grid_memories_do_not_overwrite_one_another() {
     // Enter the rail through a toolbar: projection must consult only this section's grid memory.
     engine.set(OWNER, page.key(FILTER), Some(page.toolbar_group()), By::Dir);
     direction(&mut page, &mut engine, &fixture, Dir::Right);
-    assert_eq!(page.pair.master.start_for_elem(engine.current(OWNER).unwrap().elem), Some(0));
+    assert_eq!(page.pair.master.letter(engine.current(OWNER).unwrap().elem), Some('A'));
 }
 
 #[test]
@@ -1036,7 +1048,7 @@ impl Fixture {
                 sid, rk: i.to_string(), kind: if episodes { 3 } else { 0 },
                 thumb: format!("/poster/{i}"), still: format!("/still/{i}"),
                 ..Default::default()
-            })).collect(), Vec::new()).with_library_type(if episodes {
+            })).collect()).with_library_type(if episodes {
                 crate::browse::LibraryType::Episodes
             } else { crate::browse::LibraryType::Primary });
         fixture
@@ -1045,8 +1057,8 @@ impl Fixture {
     pub(super) fn new() -> Self {
         let sid = crate::catalog::ServerId::from_raw(0);
         let listing = crate::browse::view::ListingSnapshot::fixture(sid, (0..36).map(|i|
-            Some(crate::catalog_fetch::PmsMovie { sid, rk: format!("{}", i + 1), title: format!("s{i:04x}"), ..Default::default() })).collect(),
-            vec![("A".into(), 18), ("Z".into(), 18)]);
+            Some(crate::catalog_fetch::PmsMovie { sid, rk: format!("{}", i + 1), title: format!("s{i:04x}"),
+                initial: Some(if i < 18 { 'A' } else { 'Z' }), ..Default::default() })).collect());
         let directory = crate::browse::view::DirectorySnapshot::fixture(1, 0, vec![
             crate::browse::view::SectionView { sid: Some(sid), key: 1, kind: SecKind::Movie,
                 row: crate::browse::SrcRow { section: 0, title: "Cinema".into(), pinned: true, current: true, ..Default::default() } }]);
@@ -1169,7 +1181,7 @@ fn shelf_return_follows_the_film_then_its_last_published_slot() {
 }
 
 #[test]
-fn projected_entry_preserves_the_last_item_within_a_letter_then_live_move_jumps() {
+fn rail_entry_lands_on_the_focused_items_letter_and_moving_along_it_asks_nothing() {
     let _guard = nj_base::testlock::serial();
     let fixture = Fixture::new();
     let mut page = fixture.screen();
@@ -1178,14 +1190,10 @@ fn projected_entry_preserves_the_last_item_within_a_letter_then_live_move_jumps(
     engine.set(OWNER, exact, Some(page.pair.groups_config().detail), By::Restore);
     assert_eq!(direction(&mut page, &mut engine, &fixture, Dir::Right), 0);
     assert_eq!(engine.current_group(OWNER), Some(page.pair.groups_config().master));
-    assert_eq!(page.pair.master.start_for_elem(engine.current(OWNER).unwrap().elem), Some(0));
-    assert_eq!(engine.remembered_for(ENTRY).iter().find(|(g, _)| *g == page.pair.groups_config().detail).unwrap().1, exact.elem);
+    assert_eq!(page.pair.master.letter(engine.current(OWNER).unwrap().elem), Some('A'));
+    assert_eq!(direction(&mut page, &mut engine, &fixture, Dir::Down), 0, "a move alone asks and moves nothing");
     direction(&mut page, &mut engine, &fixture, Dir::Left);
     assert_eq!(engine.current(OWNER), Some(exact));
-    direction(&mut page, &mut engine, &fixture, Dir::Right);
-    assert_eq!(direction(&mut page, &mut engine, &fixture, Dir::Down), 1);
-    direction(&mut page, &mut engine, &fixture, Dir::Left);
-    assert_eq!(page.grid_position(engine.current(OWNER)), Some((3, 0)));
 }
 
 #[test]
@@ -1198,7 +1206,7 @@ fn toolbar_rail_entry_uses_engine_grid_memory_and_returns_to_toolbar() {
     engine.set(OWNER, exact, Some(page.pair.groups_config().detail), By::Restore);
     engine.set(OWNER, page.key(FILTER), Some(page.toolbar_group()), By::Dir);
     assert_eq!(direction(&mut page, &mut engine, &fixture, Dir::Right), 0);
-    assert_eq!(page.pair.master.start_for_elem(engine.current(OWNER).unwrap().elem), Some(18));
+    assert_eq!(page.pair.master.letter(engine.current(OWNER).unwrap().elem), Some('Z'));
     direction(&mut page, &mut engine, &fixture, Dir::Left);
     assert_eq!(engine.current(OWNER), Some(page.key(FILTER)));
     assert_eq!(engine.remembered_for(ENTRY).iter().find(|(g, _)| *g == page.pair.groups_config().detail).unwrap().1, exact.elem);
@@ -1212,27 +1220,178 @@ fn removed_grid_key_keeps_its_typed_master_detail_reconciliation_path() {
     let original = page.key(page.pair.detail.elem_at(17).unwrap());
     let sid = crate::catalog::ServerId::from_raw(0);
     fixture.listing = crate::browse::view::ListingSnapshot::fixture(sid,
-        (0..35).map(|i| Some(crate::catalog_fetch::PmsMovie { sid, rk: format!("{}", i + 100), ..Default::default() })).collect(),
-        vec![("A".into(), 18), ("Z".into(), 17)]);
+        (0..35).map(|i| Some(crate::catalog_fetch::PmsMovie { sid, rk: format!("{}", i + 100), ..Default::default() })).collect());
     page.sync(&fixture.cx(Some(original)));
     assert_eq!(<LibraryScreen as Focusable<HostFixture>>::group_of(&page, &original.elem, &fixture.cx(Some(original))), None);
     let recovered = <LibraryScreen as Focusable<HostFixture>>::reconcile(&page, original, &fixture.cx(Some(original)));
     assert_eq!(page.grid_position(Some(recovered)), Some((2, 5)));
 }
 
-#[test]
-fn direct_rail_activation_jumps_even_when_the_letter_was_already_selected() {
-    let _guard = nj_base::testlock::serial();
-    let fixture = Fixture::new();
+/// What one event made the page do: the letters it asked for, the grid item it remembered and
+/// whether it moved focus into the grid.
+fn strip_effects(page: &mut LibraryScreen, engine: &FocusEngine<u32>, fixture: &Fixture, event: ScreenEvent<HostFixture>)
+    -> (Vec<char>, Option<u32>, bool) {
+    let grid = page.pair.groups_config().detail;
+    let mut output = Vec::new();
+    let mut present = nj_machine::present::Present::new();
+    page.step(&event, &fixture.cx(engine.current(OWNER)),
+        &mut Effects::new(&mut output, MachineId::Instance(InstanceId(19)), &mut present));
+    let (mut asked, mut remembered, mut seated) = (Vec::new(), None, false);
+    for effect in output {
+        match effect.fx {
+            Fx::App(AppFx::Store(_, StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::Jump(letter), .. }))) => asked.push(letter),
+            Fx::Remember { group, elem } if group == grid => remembered = Some(elem),
+            Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::ContainerGroup(group) })))
+                => seated |= group == grid,
+            _ => {}
+        }
+    }
+    (asked, remembered, seated)
+}
+
+/// A page whose focus stepped from a card (item 17, under `A`) onto the strip.
+fn on_the_strip(fixture: &Fixture) -> (LibraryScreen, FocusEngine<u32>) {
     let mut page = fixture.screen();
     let mut engine = FocusEngine::new();
-    let exact = page.key(page.pair.detail.elem_at(17).unwrap());
-    engine.set(OWNER, exact, Some(page.pair.groups_config().detail), By::Restore);
-    direction(&mut page, &mut engine, &fixture, Dir::Right);
-    let letter = engine.current(OWNER).unwrap().elem;
-    assert_eq!(deliver(&mut page, &mut engine, &fixture, ScreenEvent::Activate(letter)), 1);
-    direction(&mut page, &mut engine, &fixture, Dir::Left);
-    assert_eq!(page.grid_position(engine.current(OWNER)), Some((0, 0)));
+    let card = page.key(page.pair.detail.elem_at(17).unwrap());
+    engine.set(OWNER, card, Some(page.pair.groups_config().detail), By::Restore);
+    direction(&mut page, &mut engine, fixture, Dir::Right);
+    (page, engine)
+}
+
+/// `seconds` of 50 ms ticks, gathered.
+fn rest(page: &mut LibraryScreen, engine: &FocusEngine<u32>, fixture: &Fixture, seconds: f32)
+    -> (Vec<char>, Option<u32>, bool) {
+    let mut all = (Vec::new(), None, false);
+    for _ in 0..(seconds / 0.05).round() as usize {
+        let tick = ScreenEvent::Tick(Tick { ms: 0, dt_us: 50_000 });
+        let (asked, remembered, seated) = strip_effects(page, engine, fixture, tick);
+        all.0.extend(asked);
+        all.1 = remembered.or(all.1);
+        all.2 |= seated;
+    }
+    all
+}
+
+fn focused_letter(page: &LibraryScreen, engine: &FocusEngine<u32>) -> u32 {
+    engine.current(OWNER).filter(|key| page.pair.master.letter(key.elem).is_some()).unwrap().elem
+}
+
+const NOTHING: (Vec<char>, Option<u32>, bool) = (Vec::new(), None, false);
+
+#[test]
+fn the_grid_follows_the_letter_focus_rests_on_and_not_those_passed() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    let original = fixture.listing.clone();
+    let (mut page, mut engine) = on_the_strip(&fixture);
+    // `A` to `B` to `C`, each passed before its rest is up.
+    for _ in 0..2 {
+        direction(&mut page, &mut engine, &fixture, Dir::Down);
+        assert_eq!(rest(&mut page, &engine, &fixture, 0.2), NOTHING);
+    }
+    let letter = focused_letter(&page, &engine);
+    assert_eq!(page.pair.master.letter(letter), Some('C'));
+    assert_eq!(rest(&mut page, &engine, &fixture, 0.6), (vec!['C'], None, false), "asked once");
+
+    // A passed letter's answer is not this one's.
+    fixture.listing = original.clone().with_jump('B', 3);
+    assert_eq!(rest(&mut page, &engine, &fixture, 0.05), NOTHING);
+    fixture.listing = original.clone().with_jump('C', 20);
+    let target = page.pair.detail.elem_at(20);
+    assert_eq!(rest(&mut page, &engine, &fixture, 0.2), (vec![], target, false), "focus stays on the strip");
+    // OK on a letter already placed only moves focus.
+    assert_eq!(strip_effects(&mut page, &engine, &fixture, ScreenEvent::Activate(letter)), (vec![], target, true));
+}
+
+/// The strip under the app's own hold clock (`ui::hold`): the press is one step, a held key steps
+/// again only after `FIRST_REPEAT_MS` and then faster. Letters a hold passes ask nothing; the one
+/// it is let go on is asked once.
+#[test]
+fn a_held_direction_asks_only_for_the_letter_it_is_let_go_on() {
+    let _guard = nj_base::testlock::serial();
+    for hold_ms in [0, 450, 900, 2600] {
+        let fixture = Fixture::new();
+        let (mut page, mut engine) = on_the_strip(&fixture);
+        let mut pacer = crate::ui::hold::Pacer::IDLE;
+        pacer.press();
+        let tick = |page: &mut LibraryScreen, engine: &FocusEngine<u32>, us: u32|
+            strip_effects(page, engine, &fixture, ScreenEvent::Tick(Tick { ms: 0, dt_us: us })).0;
+        direction(&mut page, &mut engine, &fixture, Dir::Down);
+        // The first tick after the press carries the idle stretch before it.
+        let mut asked = tick(&mut page, &engine, 2_000_000);
+        let mut held = 0;
+        while held < hold_ms {
+            held += 16;
+            for _ in 0..pacer.due(true, held) { direction(&mut page, &mut engine, &fixture, Dir::Down); }
+            asked.extend(tick(&mut page, &engine, 16_000));
+        }
+        assert_eq!(asked, Vec::<char>::new(), "held {hold_ms} ms: nothing while the key is down");
+        for _ in 0..60 { asked.extend(tick(&mut page, &engine, 16_000)); }
+        let landed = page.pair.master.letter(focused_letter(&page, &engine)).unwrap();
+        assert_eq!(asked, vec![landed], "held {hold_ms} ms");
+    }
+}
+
+#[test]
+fn ok_on_a_letter_asks_at_once_and_takes_focus_to_the_grid() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    let original = fixture.listing.clone();
+    let (mut page, mut engine) = on_the_strip(&fixture);
+    direction(&mut page, &mut engine, &fixture, Dir::Down);
+    let letter = focused_letter(&page, &engine);
+    assert_eq!(strip_effects(&mut page, &engine, &fixture, ScreenEvent::Activate(letter)), (vec!['B'], None, false));
+    // Past the end is the last item, and one answer moves once.
+    fixture.listing = original.with_jump('B', 99);
+    let last = page.pair.detail.elem_at(35);
+    assert_eq!(rest(&mut page, &engine, &fixture, 0.5), (vec![], last, true));
+}
+
+#[test]
+fn the_head_entry_waits_like_a_letter_but_asks_nothing() {
+    let _guard = nj_base::testlock::serial();
+    let fixture = Fixture::new();
+    let (mut page, mut engine) = on_the_strip(&fixture);
+    let first = page.pair.detail.elem_at(0);
+    direction(&mut page, &mut engine, &fixture, Dir::Up);
+    assert_eq!(page.pair.master.letter(focused_letter(&page, &engine)), Some('#'));
+    assert_eq!(rest(&mut page, &engine, &fixture, 0.2), NOTHING);
+    assert_eq!(rest(&mut page, &engine, &fixture, 0.4), (vec![], first, false));
+    let head = focused_letter(&page, &engine);
+    assert_eq!(strip_effects(&mut page, &engine, &fixture, ScreenEvent::Activate(head)), (vec![], first, true));
+}
+
+#[test]
+fn leaving_the_strip_the_page_or_the_listing_withdraws_a_letter() {
+    let _guard = nj_base::testlock::serial();
+    #[derive(Debug)]
+    enum Away { Strip, Page, Listing }
+    for away in [Away::Strip, Away::Page, Away::Listing] {
+        for asked in [false, true] {
+            let mut fixture = Fixture::new();
+            let original = fixture.listing.clone();
+            let (mut page, mut engine) = on_the_strip(&fixture);
+            direction(&mut page, &mut engine, &fixture, Dir::Down);
+            if asked {
+                assert_eq!(rest(&mut page, &engine, &fixture, 0.6).0, vec!['B']);
+            }
+            match away {
+                Away::Strip => { direction(&mut page, &mut engine, &fixture, Dir::Left); }
+                Away::Page => {
+                    strip_effects(&mut page, &engine, &fixture, ScreenEvent::Cover);
+                    strip_effects(&mut page, &engine, &fixture, ScreenEvent::Uncover);
+                }
+                Away::Listing => {
+                    fixture.listing = original.clone().with_query(2);
+                    rest(&mut page, &engine, &fixture, 0.05);
+                }
+            }
+            fixture.listing = original.with_query(if matches!(away, Away::Listing) { 2 } else { 1 }).with_jump('B', 3);
+            assert_eq!(rest(&mut page, &engine, &fixture, 0.5).0, Vec::<char>::new(), "{away:?} asked={asked}");
+            assert!(page.jump.is_none(), "{away:?} asked={asked}");
+        }
+    }
 }
 
 #[test]
@@ -1497,7 +1656,8 @@ fn incremental_republication_changes_only_one_library_row() {
         assert_eq!(page.shelves[row].elems.as_ptr(), before[row].0);
         assert_eq!(page.shelves[row].elems, before[row].1);
     }
-    assert!(page.keys.register_probes() < 40);
+    // the strip re-registers its fixed entries on every publication
+    assert!(page.keys.register_probes() < 40 + page.pair.master.elems.len());
     assert_eq!(PageMemory::Library(saved).hash(), old_hash);
 }
 

@@ -1010,9 +1010,7 @@ mod tests {
     fn with_cx<R>(test: impl FnOnce(&Cx<'_, HostFixture>) -> R) -> R {
         let listing = crate::browse::view::ListingSnapshot::fixture(
             ServerId::from_raw(1),
-            Vec::new(),
-            Vec::new(),
-        );
+            Vec::new(),);
         let directory = crate::stores::browse::DirectorySnapshot::default();
         let hubs = crate::stores::browse::HubsSnapshot::empty_for_test();
         let measure = FixtureMeasure;

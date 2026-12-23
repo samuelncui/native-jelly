@@ -80,7 +80,7 @@ const TYPE: u32 = 7;
 const STRIP: GroupId = crate::ui::containers::tabs::STRIP;
 
 pub(crate) const SHAPE: [&str; 8] = [
-    "LibraryScreen{entry:u32,instance:u32,kind:u32,wanted_kind:Option<u32>,scroll:{pos:f32,vel:f32},scroll_target:f32,restore_scroll:Option<f32>,live:bool,initial:bool,provisional:Option<u32>,placed:[(group:u32,elem:u32)],sweep_down:bool,epoch:Option<u32>,query:Option<u32>,grid_reset_pending:bool,shelf_publication:Option<(HubsId{epoch:u32,sid:u32,section:u64},revision:u64)>,page_fade:Xfade{phase:u8,t:f32},grid_fade:Xfade{phase:u8,t:f32},pair:MasterDetailState{side:u32,follow:u32,band:u32,door:Option<u32>},pending:PendingTransactions,ground_seeded:bool,ground:PageGround,chrome:LibraryChrome,memory:PageMemory::Library,viewport_cache:[LibraryViewport],shelves:[{id:str,group:u32,heading:Option<(group:u32,elem:u32)>,landscape:bool,elems:[u32],motion:CardRow}],libraries:[(elem:u32,section:u32)],readout:u32,layout:LibraryLayout,target_layout:LibraryLayout,grid:LibraryGrid,rail:LibraryRail}",
+    "LibraryScreen{entry:u32,instance:u32,kind:u32,wanted_kind:Option<u32>,scroll:{pos:f32,vel:f32},scroll_target:f32,restore_scroll:Option<f32>,live:bool,initial:bool,provisional:Option<u32>,placed:[(group:u32,elem:u32)],sweep_down:bool,epoch:Option<u32>,query:Option<u32>,grid_reset_pending:bool,jump:Option<{letter:u32,rest:Option<f32>,enter:bool}>,shelf_publication:Option<(HubsId{epoch:u32,sid:u32,section:u64},revision:u64)>,page_fade:Xfade{phase:u8,t:f32},grid_fade:Xfade{phase:u8,t:f32},pair:MasterDetailState{side:u32,follow:u32,band:u32,door:Option<u32>},pending:PendingTransactions,ground_seeded:bool,ground:PageGround,chrome:LibraryChrome,memory:PageMemory::Library,viewport_cache:[LibraryViewport],shelves:[{id:str,group:u32,heading:Option<(group:u32,elem:u32)>,landscape:bool,elems:[u32],motion:CardRow}],libraries:[(elem:u32,section:u32)],readout:u32,layout:LibraryLayout,target_layout:LibraryLayout,grid:LibraryGrid,rail:LibraryRail}",
     transactions::SHAPE,
     crate::ui::widgets::PageGround::SHAPE,
     crate::ui::widgets::TabStrip::SHAPE,
@@ -131,6 +131,23 @@ impl ShelfBasis {
     }
 }
 
+/// The most one tick adds to a letter's rest: the first tick after a key press carries the whole
+/// idle stretch before it.
+const LETTER_REST_STEP_S: f32 = 0.05;
+/// How long focus rests on a letter before the grid follows it. The longest gap between two steps
+/// of a held direction is the press to its first repeat (`ui::hold::FIRST_REPEAT_MS`), so the rest
+/// outlasts that by more than one capped tick, and letters passed by a hold ask nothing.
+const LETTER_REST_S: f32 = crate::ui::hold::FIRST_REPEAT_MS as f32 / 1000.0 + 2.0 * LETTER_REST_STEP_S;
+
+#[derive(Clone, Copy, Debug)]
+struct LetterJump {
+    letter: char,
+    /// Seconds rested so far; `None` once the server has been asked.
+    rest: Option<f32>,
+    /// OK was pressed: focus goes to the grid with it.
+    enter: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Readout { Loading, Empty, Failed, Grid }
 
@@ -179,6 +196,8 @@ pub(crate) struct LibraryScreen {
     epoch: Option<u32>,
     query: Option<u32>,
     grid_reset_pending: bool,
+    /// The letter the grid is about to go to, until it does or the reader leaves the strip.
+    jump: Option<LetterJump>,
     shelf_publication: Option<(crate::browse::section_hubs::HubsId, u64)>,
     layout: Layout,
     target_layout: Layout,
@@ -232,7 +251,7 @@ impl LibraryScreen {
             ),
             toolbar: TOOLBAR_GROUP,
             libraries: Vec::new(), shelves: Vec::new(), section: None, epoch: None, query: None, grid_reset_pending: false,
-            shelf_publication: None, layout, target_layout: layout,
+            jump: None, shelf_publication: None, layout, target_layout: layout,
             scroll: Spring::at(0.0), scroll_target: 0.0, restore_scroll: None,
             viewports: Vec::new(),
             pending: PendingTransactions::default(), page_fade: Xfade::new(), grid_fade: Xfade::new(),
@@ -356,6 +375,7 @@ impl LibraryScreen {
             self.scroll.jump(self.restore_scroll.unwrap_or(0.0));
             self.scroll_target = self.scroll.pos;
         }
+        if self.query != listing.id().map(|id| id.query) || changed { self.jump = None; }
         self.query = listing.id().map(|id| id.query);
         let table = if directory.sections().is_empty() { directory.discovery() } else { directory.source_fetch() };
         self.readout = readout(table, directory.sections().len(), listing.fetch(), listing.total());
@@ -465,7 +485,8 @@ impl LibraryScreen {
         }
         self.pair.detail.refresh(cx, &mut self.keys);
         self.relayout(cx.focus.current);
-        self.pair.master.refresh(cx, &mut self.keys);
+        let total = H::listing(cx).total().max(0) as usize;
+        self.pair.master.refresh(cx, &mut self.keys, self.layout.fits_screen(total));
     }
 
     fn relayout(&mut self, focus: Option<FocusKey<u32>>) {
@@ -579,14 +600,62 @@ impl LibraryScreen {
             self.scroll_target = self.scroll_target.clamp(0.0, self.target_layout.max_scroll());
         }
         self.relayout(Some(key));
-        self.pair.master.refresh(cx, &mut self.keys);
+        let total = H::listing(cx).total().max(0) as usize;
+        self.pair.master.refresh(cx, &mut self.keys, self.layout.fits_screen(total));
     }
 
-    fn follow<H: LibraryLike>(&mut self, elem: u32, fx: &mut Effects<'_, H>) {
-        let Some(index) = self.pair.master.start_for_elem(elem) else { return };
+    /// Focus moved onto a letter: the grid follows once it has rested there.
+    fn rest_on<H: LibraryLike>(&mut self, elem: u32) {
+        self.jump = self.pair.master.letter(elem)
+            .map(|letter| LetterJump { letter, rest: Some(0.0), enter: false });
+    }
+
+    /// Bring the grid to `letter` now; `enter` takes focus there too. `#` is the head of the
+    /// listing. Where the server has already placed the letter for this listing it is not asked
+    /// again, otherwise [`Self::follow_letter`] goes there when it answers.
+    fn go_to_letter<H: LibraryLike>(&mut self, letter: char, enter: bool, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
+        self.jump = None;
+        let known = if letter == '#' { Some(0) }
+            else { H::listing(cx).jump().and_then(|(placed, index)| (placed == letter).then_some(index)) };
+        if let Some(index) = known {
+            self.jump_to(index, enter, cx, fx);
+        } else if let Some(target) = self.address(cx) {
+            self.jump = Some(LetterJump { letter, rest: None, enter });
+            self.store(target, LibraryWork::Jump(letter), fx);
+        }
+        fx.invalidate(Provenance::Input);
+    }
+
+    /// One tick of a pending letter: count its rest, or go where the answer says.
+    fn follow_letter<H: LibraryLike>(&mut self, dt: f32, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
+        let Some(mut jump) = self.jump else { return };
+        if let Some(mut rested) = jump.rest {
+            crate::ui::dwell::accumulate(&mut rested, dt.min(LETTER_REST_STEP_S), &mut |e| fx.note(e));
+            if rested >= LETTER_REST_S {
+                self.go_to_letter(jump.letter, false, cx, fx);
+            } else {
+                jump.rest = Some(rested);
+                self.jump = Some(jump);
+            }
+        } else if let Some((letter, index)) = H::listing(cx).jump() {
+            if letter == jump.letter {
+                self.jump = None;
+                self.jump_to(index, jump.enter, cx, fx);
+            }
+        }
+    }
+
+    /// Bring the grid to item `index` (past the end: the last one); with `enter`, take focus off
+    /// the strip.
+    fn jump_to<H: LibraryLike>(&mut self, index: usize, enter: bool, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
+        let index = index.min((H::listing(cx).total().max(1) - 1) as usize);
         let Some(target) = self.pair.detail.elem_at(index) else { return };
-        fx.remember(self.pair.groups_config().detail, target);
+        let grid = self.pair.groups_config().detail;
+        fx.remember(grid, target);
         self.scroll_target = self.target_layout.with_grid_focus(None).row_reveal(index / self.layout.cols());
+        if enter && cx.focus.current.is_some_and(|key| key.entry == self.entry && region_of_elem(key.elem) == Some(KeyRegion::Rail)) {
+            self.reseat(FocusTarget::ContainerGroup(grid), fx);
+        }
         fx.invalidate(Provenance::Input);
     }
 
@@ -697,7 +766,10 @@ impl LibraryScreen {
             }
             return Handled::Yes;
         }
-        if region_of_elem(elem) == Some(KeyRegion::Rail) { self.follow(elem, fx); return Handled::Yes; }
+        if region_of_elem(elem) == Some(KeyRegion::Rail) {
+            if let Some(letter) = self.pair.master.letter(elem) { self.go_to_letter(letter, true, cx, fx); }
+            return Handled::Yes;
+        }
         if let Some(index) = self.shelves.iter().position(|row| row.heading_elem() == Some(elem)) {
             // OK on a linked heading opens the collection its shelf lists.
             let hubs = H::section_hubs(cx);
@@ -858,7 +930,9 @@ impl LibraryScreen {
                     7 => return self.activate(FILTER, false, cx, fx),
                     12 | 13 => {
                         let letter = if step % 14 == 12 { self.pair.master.elems.last() } else { self.pair.master.elems.first() };
-                        if let Some(elem) = letter { self.follow(*elem, fx); }
+                        if let Some(letter) = letter.and_then(|elem| self.pair.master.letter(*elem)) {
+                            self.go_to_letter(letter, true, cx, fx);
+                        }
                     }
                     // Menu steps are delivered to their actual input-owning entry by the bridge.
                     _ => {}
@@ -886,7 +960,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
             ScreenEvent::Mount | ScreenEvent::StoreChanged(..) => { self.sync(cx); }
             ScreenEvent::RestoreMemory(PageMemory::Library(memory)) => { self.restore(memory); self.sync(cx); }
             ScreenEvent::Enter(_) => { self.live = true; self.sync(cx); }
-            ScreenEvent::Cover => { self.live = false; }
+            ScreenEvent::Cover => { self.live = false; self.jump = None; }
             ScreenEvent::Uncover => { self.live = true; self.sync(cx); }
             ScreenEvent::WillLeave(_) => { self.save_cursor(cx, fx); self.flush(fx); }
             ScreenEvent::App(AppMsg::Library(command)) => return self.command(*command, cx, fx),
@@ -956,16 +1030,19 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     if self.provisional == Some(group) { self.placed.push((group, to.elem)); }
                 }
                 let outcome = self.pair.focus_moved(from_group, to_group, *to);
+                let strip = Some(self.pair.groups_config().master);
+                // Leaving the strip withdraws a letter not yet gone to.
+                if from_group == strip && to_group != strip { self.jump = None; }
                 // Projected entry names the letter but preserves the exact remembered grid item.
-                // Only a move within the rail (or direct pointer entry) jumps to its first title.
-                if matches!(outcome, MasterOutcome::Follow(_))
-                    && (from_group == Some(self.pair.groups_config().master) || *by == By::Pointer) {
-                    self.follow(to.elem, fx);
+                // Only a move within the strip (or direct pointer entry) follows its letter.
+                if matches!(outcome, MasterOutcome::Follow(_)) && (from_group == strip || *by == By::Pointer) {
+                    self.rest_on::<H>(to.elem);
                 }
                 self.reveal(*to, *by, cx);
             }
             ScreenEvent::Tick(tick) => {
                 self.sync(cx);
+                self.follow_letter(tick.dt(), cx, fx);
                 #[cfg(feature = "devtriggers")]
                 self.log_pill(cx);
                 if self.watch_readout(cx) {
@@ -1076,7 +1153,6 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 if let Some(target) = self.address(cx).filter(|_| self.wanted_kind.is_none()) {
                     let (lo, hi) = self.layout.visible_rows(self.scroll.pos);
                     self.store(target, LibraryWork::Want { lo: lo.saturating_sub(1) * self.layout.cols(), hi: (hi + 1) * self.layout.cols() }, fx);
-                    self.store(target, LibraryWork::Letters, fx);
                     let at_head = self.scroll.pos.abs() < 1.0 && self.scroll.vel.abs() < 1.0 && self.scroll_target.abs() < 0.5;
                     fx.push(Fx::App(AppFx::Library(LibraryReq::PublishShelves {
                         target, at_head, hidden_page: self.page_fade.is_swapping() && self.page_fade.alpha() <= 0.01,
@@ -1107,7 +1183,9 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 }
                 if matches!(input.kind, InputKind::Key { key: Key::Ok, edge: Edge::Down, .. })
                     && cx.focus.current.is_some_and(|key| key.entry == self.entry && region_of_elem(key.elem) == Some(KeyRegion::Rail)) {
-                    self.reseat(FocusTarget::ContainerGroup(self.pair.groups_config().detail), fx);
+                    if let Some(letter) = cx.focus.current.and_then(|key| self.pair.master.letter(key.elem)) {
+                        self.go_to_letter(letter, true, cx, fx);
+                    }
                     return Handled::Yes;
                 }
                 // A click brings the page to the card it clicked, the way a key's move does.
@@ -1412,6 +1490,11 @@ impl LogicalState for LibraryScreen {
         c.option(self.epoch, |c, value| { c.u32(value); });
         c.option(self.query, |c, value| { c.u32(value); });
         c.bool(self.grid_reset_pending);
+        c.option(self.jump, |c, jump| {
+            c.u32(u32::from(jump.letter));
+            c.option(jump.rest, |c, rested| { c.f32(rested); });
+            c.bool(jump.enter);
+        });
         c.option(self.shelf_publication, |c, (id, revision)| {
             c.u32(id.epoch).u32(u32::from(id.sid.raw())).u64(id.section as u64).u64(revision);
         });

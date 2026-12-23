@@ -1,7 +1,7 @@
 //! Fixed-band rail owned by MasterDetail. Only Input owns its focused/remembered letter.
 use std::ffi::CString;
 use super::identity::{KeyRegistry, KeyRegion, region_of_elem};
-use super::layout::{rail_geom, rail_scroll_target, MAX_LETTERS, RAIL_CAP_PAD, RAIL_PITCH, RAIL_TRACK_W};
+use super::layout::{rail_geom, rail_scroll_target, RAIL_CAP_PAD, RAIL_PITCH, RAIL_TRACK_W};
 use crate::screens::registry::{LibraryIdentity, LibraryLike, LibrarySectionIdentity};
 use crate::ui::consts::K_SCROLL;
 use crate::ui::frame::Budget;
@@ -10,12 +10,14 @@ use crate::ui::screen::{Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKi
     GroupKind, GroupSpec, Hover, Part, Placed, Seat, Step, Stop};
 use crate::ui::{Rect, Spring, theme};
 
+/// The strip's entries, the same for every listing; `#` is what sorts outside A–Z.
+const LETTERS: &str = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
 pub(super) struct RailPart {
     entry: EntryId,
     group: GroupId,
     pub(super) elems: Vec<u32>,
     labels: Vec<CString>,
-    starts: Vec<usize>,
     rect: Rect,
     scroll: Spring,
     scroll_target: f32,
@@ -23,41 +25,40 @@ pub(super) struct RailPart {
 }
 
 impl RailPart {
-    pub(super) const SHAPE: &'static str = "LibraryRail{group:u32,elems:[u32],labels:[str],starts:[u32],rect:{x:f32,y:f32,w:f32,h:f32},scroll:Spring{pos:f32,vel:f32},scroll_target:f32,alpha:Spring{pos:f32,vel:f32}}";
+    pub(super) const SHAPE: &'static str = "LibraryRail{group:u32,elems:[u32],labels:[str],rect:{x:f32,y:f32,w:f32,h:f32},scroll:Spring{pos:f32,vel:f32},scroll_target:f32,alpha:Spring{pos:f32,vel:f32}}";
 
     pub(super) fn new(entry: EntryId, group: GroupId) -> Self {
-        Self { entry, group, elems: Vec::new(), labels: Vec::new(), starts: Vec::new(),
+        Self { entry, group, elems: Vec::new(), labels: Vec::new(),
             rect: Rect::new(0.0, 0.0, 0.0, 0.0), scroll: Spring::at(0.0),
             scroll_target: 0.0, alpha: Spring::at(0.0) }
     }
 
     pub(super) fn clear_projection(&mut self) {
-        self.elems.clear(); self.labels.clear(); self.starts.clear();
+        self.elems.clear(); self.labels.clear();
         self.scroll.jump(0.0); self.scroll_target = 0.0;
     }
 
     pub(super) fn write(&self, c: &mut Canon) {
-        let Self { entry: _, group, elems, labels, starts, rect, scroll, scroll_target, alpha } = self;
+        let Self { entry: _, group, elems, labels, rect, scroll, scroll_target, alpha } = self;
         c.u32(group.0).seq(elems.len());
         for elem in elems { c.u32(*elem); }
         c.seq(labels.len());
         for label in labels { c.str(label.to_str().unwrap_or("")); }
-        c.seq(starts.len());
-        for index in starts { c.u32(*index as u32); }
         c.f32(rect.x).f32(rect.y).f32(rect.w).f32(rect.h);
         c.f32(scroll.pos).f32(scroll.vel).f32(*scroll_target).f32(alpha.pos).f32(alpha.vel);
     }
 
-    pub(super) fn refresh<H: LibraryLike>(&mut self, cx: &Cx<'_, H>, keys: &mut KeyRegistry) {
+    /// `fits`: the whole listing is on one screen, so there is nowhere to jump.
+    pub(super) fn refresh<H: LibraryLike>(&mut self, cx: &Cx<'_, H>, keys: &mut KeyRegistry, fits: bool) {
         let view = H::listing(cx);
         let Some(id) = view.id() else { self.clear_projection(); return };
-        self.elems.clear(); self.labels.clear(); self.starts.clear();
-        if view.total() <= 0 || !view.rail_available() { self.clear_projection(); return; }
+        self.elems.clear(); self.labels.clear();
+        if fits || !view.rail_available() { self.clear_projection(); return; }
         let section = LibrarySectionIdentity { sid: id.sid, key: id.section };
-        for (index, (label, _)) in view.letters().iter().take(MAX_LETTERS).enumerate() {
-            self.starts.push(view.letter_start(index));
+        for (index, letter) in LETTERS.chars().enumerate() {
+            let label = letter.to_string();
             self.elems.push(keys.register(LibraryIdentity::Rail { section: section.clone(), label: label.clone() }, self.group, index));
-            self.labels.push(CString::new(label.as_str()).unwrap_or_default());
+            self.labels.push(CString::new(label).unwrap_or_default());
         }
         let (y, cx, height, max) = rail_geom(self.elems.len());
         self.rect = Rect::new(cx - RAIL_TRACK_W * 0.5, y, RAIL_TRACK_W, height);
@@ -78,7 +79,7 @@ impl RailPart {
     pub(super) fn advance<H: LibraryLike>(&mut self, cx: &Cx<'_, H>, grid_index: Option<usize>, live: bool, dt: f32) {
         let drive = cx.focus.current.filter(|key| key.entry == self.entry)
             .and_then(|key| self.elems.iter().position(|elem| *elem == key.elem))
-            .or_else(|| grid_index.map(|index| self.letter_for_item(index)));
+            .or_else(|| grid_index.and_then(|index| Self::letter_of_item(cx, index)));
         self.step_motion(drive, live && !self.elems.is_empty() && self.in_region(cx), dt);
     }
 
@@ -90,12 +91,15 @@ impl RailPart {
         self.alpha.step(if active { 1.0 } else { 0.0 }, K_SCROLL, dt);
     }
 
-    pub(super) fn letter_for_item(&self, index: usize) -> usize {
-        self.starts.iter().enumerate().rev().find(|(_, start)| **start <= index).map(|(i, _)| i).unwrap_or(0)
+    /// The entry the grid's item `index` sorts under, once its page is here.
+    fn letter_of_item<H: LibraryLike>(cx: &Cx<'_, H>, index: usize) -> Option<usize> {
+        let initial = H::listing(cx).item(index)?.initial?;
+        LETTERS.find(initial)
     }
 
-    pub(super) fn start_for_elem(&self, elem: u32) -> Option<usize> {
-        self.elems.iter().position(|key| *key == elem).and_then(|index| self.starts.get(index).copied())
+    pub(super) fn letter(&self, elem: u32) -> Option<char> {
+        let index = self.elems.iter().position(|key| *key == elem)?;
+        LETTERS.chars().nth(index)
     }
 
     fn slot(&self, index: usize, at: At) -> Rect {
@@ -133,7 +137,7 @@ impl RailPart {
         let track = Rect::new(self.rect.x, self.rect.y - RAIL_CAP_PAD, self.rect.w, self.rect.h + 2.0 * RAIL_CAP_PAD);
         p.rect_sheened(track, RAIL_TRACK_W * 0.5, theme::scrim_black(0.30), theme::scrim_black(0.40));
         let _clip = (rail_geom(self.elems.len()).3 > 0.5).then(|| f.clip(p, self.rect));
-        let current = grid_index.map(|index| self.letter_for_item(index));
+        let current = grid_index.and_then(|index| Self::letter_of_item(f.cx, index));
         for (index, label) in self.labels.iter().enumerate() {
             let alpha = self.letter_alpha(index);
             if alpha <= 0.0 { continue; }
@@ -180,8 +184,8 @@ impl<H: LibraryLike> Focusable<H> for RailPart {
             self.elems.first().map(|elem| FocusKey { entry: self.entry, elem: *elem }).unwrap_or(want)
         }
     }
-    fn seat(&self, _: GroupId, from: Placed, _: &Cx<'_, H>) -> FocusKey<u32> {
-        let index = self.letter_for_item(from.index.unwrap_or(0) as usize);
+    fn seat(&self, _: GroupId, from: Placed, cx: &Cx<'_, H>) -> FocusKey<u32> {
+        let index = Self::letter_of_item(cx, from.index.unwrap_or(0) as usize).unwrap_or(0);
         FocusKey { entry: self.entry, elem: self.elems.get(index).copied().unwrap_or(0) }
     }
 }

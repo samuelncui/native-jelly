@@ -63,6 +63,8 @@ pub struct JfPage {
     pub start: i64,
     /// The sort menu, when the query asked for it.
     pub meta: Option<Meta>,
+    /// The `IncludeItemTypes` this page named.
+    pub item_types: &'static str,
 }
 
 /// A search answer: title hits per [`SEARCH_GROUPS`] type, in that order, and person hits.
@@ -448,16 +450,14 @@ impl<'a> Jf<'a> {
             .b("Recursive", true)
             .s("SortBy", &sort)
             .s("SortOrder", order)
-            .s("Fields", if jf_type == "Episode" { PLAYABLE_FIELDS } else { LIST_FIELDS })
+            // `SortName`: the letter strip lights the focused title's initial.
+            .s("Fields", &format!("{},SortName", if jf_type == "Episode" { PLAYABLE_FIELDS } else { LIST_FIELDS }))
             .s("ImageTypeLimit", "1")
             .s("EnableImageTypes", "Primary,Backdrop,Logo,Thumb")
             .b("EnableTotalRecordCount", true)
             .i("StartIndex", q.start)
             .i("Limit", q.size);
-        if jf_type != "BoxSet" {
-            b = b.s("ParentId", &section_guid);
-        }
-        let b = with_listing_filters(b, q.filters);
+        b = in_listing(b, &section_guid, jf_type, q.filters);
         // Dev builds log a listing's first page and what it answered, so a device test can replay
         // the very request (`userId` is added by `items`) and compare. Ids only: the tag's name is
         // logged as its digest, and the request with its `Tags=` term left out.
@@ -479,10 +479,28 @@ impl<'a> Jf<'a> {
             total: r.total_record_count,
             start: r.start_index,
             meta: q.include_meta.then(|| sort_menu(jf_type)),
+            item_types: jf_type,
         })
     }
 
-    pub fn section_directory(&self, section_key: i64, directory: &str, metadata_type: Option<i64>, filters: &[(String, String)]) -> Option<MediaContainer> {
+    /// How many titles of a listing sort before `letter`: where the letter starts in title order.
+    /// `jf_type` and `filters` are the listing's own, or this would be a place in another list.
+    ///
+    /// Jellyfin 10.11.0–10.11.2 also compare `NameLessThan` with the name's first character, so
+    /// the jump lands short or long there; before 10.11.3 the value is not lowercased for us.
+    pub fn count_before(&self, section_key: i64, jf_type: &str, filters: &[(String, String)], letter: char) -> Option<i64> {
+        let b = Q::new("/Items")
+            .s("IncludeItemTypes", jf_type)
+            .b("Recursive", true)
+            .s("NameLessThan", &letter.to_ascii_lowercase().to_string())
+            .b("EnableImages", false)
+            .b("EnableUserData", false)
+            .i("Limit", 0);
+        let b = in_listing(b, &ids::guid_of(section_key)?, jf_type, filters);
+        self.items(b).map(|r| r.total_record_count)
+    }
+
+    pub fn section_directory(&self, section_key: i64, directory: &str, metadata_type: Option<i64>) -> Option<MediaContainer> {
         let section_guid = ids::guid_of(section_key)?;
         let jf_type = metadata_type.and_then(convert::jf_type_of_number)
             .unwrap_or_else(|| self.section_type(&section_guid, &[]));
@@ -503,32 +521,6 @@ impl<'a> Jf<'a> {
                     .s("IncludeItemTypes", jf_type)
                     .build())?;
                 tag_values(&f)
-            }
-            "firstCharacter" => {
-                // One sorted read of every name, grouped by its first character — the server's own
-                // SortName order, which is what the grid scrolls through.
-                // Under the listing's own filters: these counts are the offsets a letter jumps to.
-                let r = self.items(with_listing_filters(Q::new("/Items")
-                    .s("ParentId", &section_guid)
-                    .s("IncludeItemTypes", jf_type)
-                    .b("Recursive", true)
-                    .s("SortBy", "SortName")
-                    .s("Fields", "SortName")
-                    .b("EnableImages", false)
-                    .b("EnableUserData", false), filters))?;
-                let mut out: Vec<LibrarySection> = Vec::new();
-                for it in &r.items {
-                    let name = it.sort_name.as_deref().unwrap_or(&it.name);
-                    let c = name.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or('#');
-                    let key = if c.is_ascii_alphabetic() { c.to_string() } else { "#".to_string() };
-                    match out.last_mut() {
-                        Some(last) if last.key == key => last.size += 1,
-                        _ => out.push(LibrarySection {
-                            key: key.clone(), kind: String::new(), title: key, size: 1, ..Default::default()
-                        }),
-                    }
-                }
-                out
             }
             _ => Vec::new(),
         };
@@ -994,8 +986,15 @@ fn tag_values(f: &QueryFiltersLegacy) -> Vec<LibrarySection> {
     f.tags.iter().map(|t| value_row("tag", t.clone(), t)).collect()
 }
 
-/// A listing's filter terms (`SecState::query_filters`), as Jellyfin says them. The grid's page and
-/// its letter counts both pass through here, so they cannot count different things.
+/// The library and filters a listing is under. The grid's page and a letter's count both pass
+/// through here, so they cannot count different things.
+fn in_listing(b: Q, section_guid: &str, jf_type: &str, filters: &[(String, String)]) -> Q {
+    // Collections are server-wide, not under a library.
+    let b = if jf_type == "BoxSet" { b } else { b.s("ParentId", section_guid) };
+    with_listing_filters(b, filters)
+}
+
+/// A listing's filter terms (`SecState::query_filters`), as Jellyfin says them.
 fn with_listing_filters(mut b: Q, filters: &[(String, String)]) -> Q {
     for (k, v) in filters {
         b = match k.as_str() {
@@ -1148,7 +1147,7 @@ mod tests {
         }
     }
 
-    /// The grid and its letter counts filter by a tag NAME (`Tags=`) beside the genre id, and the
+    /// The grid and a letter's count filter by a tag NAME (`Tags=`) beside the genre id, and the
     /// value filters intersect with Unwatched in one request.
     #[test]
     fn listing_filters_send_a_tag_by_name_beside_the_genre() {

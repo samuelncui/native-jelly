@@ -2375,7 +2375,10 @@ mod tests {
         // spells the edge `Repeat{held_ms:u32}` and the source alphabet ends in `Hold`. A press and
         // a release encode as before, but the shape is the schema, and a recording graded under the
         // old one is refused and rerecorded. The predecessor 0x30c2_e571_b86e_d7b6 is kept above.
-        assert_eq!(crate::ui::rec::state_fp(APP_SHAPES), 0x3402_b316_6e52_8a39);
+        //
+        // **The letter strip's initial moves it to the value below** (0x3402_b316_6e52_8a39
+        // before): `PmsMovie` gained `initial:Option<char>`, in the hubs record and initial state.
+        assert_eq!(crate::ui::rec::state_fp(APP_SHAPES), 0xdf88_a94f_aaaa_a296);
     }
 
     /// The gate at the REAL hubs landing site, through the recording the driver loads: a result

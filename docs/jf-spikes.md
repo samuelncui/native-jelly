@@ -143,9 +143,18 @@ Skip Credits work unchanged.
   synthesized from that set (`jf::api::sort_menu`); every advertised key maps.
 * Genres: `/Items/Filters2?ParentId=&IncludeItemTypes=` → `Genres[{Name, Id}]`; filter with
   `GenreIds`.
-* A–Z: `NameStartsWith` filters, but there is no per-letter count endpoint. The jump bar is built
-  from ONE `Fields=SortName` read grouped client-side (the live test asserts the letter counts sum
-  to the library total).
+* A–Z: the letter strip is fixed (`#`, A–Z) and asks nothing until focus rests on a letter or OK
+  is pressed on it. That sends one `NameLessThan=<lowercase letter>&Limit=0` under the listing's
+  own filters, and its `TotalRecordCount` is the grid index of that letter; `#` is index 0. The lit
+  letter is the focused item's `SortName` initial. Season and episode listings have no strip: their
+  `SortName`s start with numbers. Two server differences move the landing, and the app works
+  around neither:
+  * 10.11.0–10.11.2 also compare `NameLessThan` with the name's first character. Before 10.11.3 the
+    value is not lowercased for the caller, so the app sends it lowercase.
+  * 10.11.x with collections grouped (`EnableGroupingMoviesIntoCollections` / `…Shows…`) filters
+    members by name before grouping them (`Folder.PostFilterAndSort` over filtered children), so a
+    collection that sorts before the letter while none of its members do is not counted and the
+    grid lands that many items early. 12.x filters after grouping.
 * Unwatched: `Filters=IsUnplayed`. Collections: `IncludeItemTypes=BoxSet` (server-wide, not per
   library).
 * Cross-server match: `AnyProviderIdEquals=Imdb.tt…` plus a client-side provider-id check.

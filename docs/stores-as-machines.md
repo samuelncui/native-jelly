@@ -92,7 +92,7 @@ PersonBio read only the owner-borrowed
 `PersonView`; Filmography reacts to Person notices but does not mutate the store.
 
 Every one of those calls is followed, in the SAME frame and often in the same statement, by a
-read that assumes it took effect: `set_cur` then `kick_letters` (reads `cur()`), `set_query` then
+read that assumes it took effect: `set_cur` then `kick_values` (reads `cur()`), `set_query` then
 the caret placed against `query()`, `set_sort_by_key`'s returned bool deciding `grid_reset()`,
 `clear()` ordered before `request_detail` because it supersedes the generation the request is
 about to establish. That fact is what decides §3 below.

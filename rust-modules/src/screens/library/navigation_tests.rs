@@ -113,12 +113,7 @@ impl Fixture {
                         ..Default::default()
                     })
                 })
-                .collect(),
-            vec![
-                ("A".into(), items as i64 / 2),
-                ("Z".into(), items as i64 - items as i64 / 2),
-            ],
-        )
+                .collect(),)
         .with_section(self.epoch, current as i64 + 1);
     }
     fn cx(&self, engine: &FocusEngine<u32>) -> Cx<'_, TestHost> {

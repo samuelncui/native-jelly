@@ -41,7 +41,7 @@ fn scrolled_grid_admits_only_visible_art_and_never_rewarms_hidden_rows() {
                 sid, rk: i.to_string(), kind: if episodes { 3 } else { 0 },
                 thumb: format!("/poster/{i}"), still: format!("/still/{i}"),
                 ..Default::default()
-            })).collect(), Vec::new()).with_library_type(if episodes {
+            })).collect()).with_library_type(if episodes {
                 crate::browse::LibraryType::Episodes
             } else { crate::browse::LibraryType::Primary });
         let mut page = fixture.screen();

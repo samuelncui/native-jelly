@@ -287,7 +287,7 @@ fn page_failure_and_recovery_republish_directory_reachability() {
                 }]
             },
             total,
-            sorts: None, restored: None,
+            sorts: None, restored: None, item_types: "",
         });
         browse.adapter.fetching.store(true, Ordering::SeqCst);
         let _outcome = browse.pump();
@@ -470,9 +470,7 @@ fn directory_landings_for_the_current_lifecycle_commit_both_menus() {
     queue_directories_from(&mut browse, client, client.token_gen());
     let state = browse.state.states().first().unwrap();
     assert_eq!(state.dims[FilterDim::Genre].values[0].id, "stale");
-    assert_eq!(*state.letters, vec![("S".into(), 99)]);
     assert!(state.dims[FilterDim::Genre].done);
-    assert!(state.letters_done);
 }
 #[test]
 fn blocking_section_discovery_discards_a_same_slot_repoint_during_the_request() {
@@ -553,7 +551,7 @@ fn reset_clears_the_single_flight_flags_with_the_mailboxes() {
     let mut browse = TestBrowse::default();
     browse.adapter.fetching.store(true, Ordering::SeqCst);
     browse.adapter.values_fetching[FilterDim::Genre].store(true, Ordering::SeqCst);
-    browse.adapter.letters_fetching.store(true, Ordering::SeqCst);
+    browse.adapter.jump_fetching.store(true, Ordering::SeqCst);
     *browse.adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
     browse.reset();
@@ -567,8 +565,8 @@ fn reset_clears_the_single_flight_flags_with_the_mailboxes() {
         "genre fetch stayed latched"
     );
     assert!(
-        !browse.adapter.letters_fetching.load(Ordering::SeqCst),
-        "letters fetch stayed latched"
+        !browse.adapter.jump_fetching.load(Ordering::SeqCst),
+        "letter count stayed latched"
     );
 }
 /// `reset()` must also drop the retry backoff, or a profile switch inherits the previous

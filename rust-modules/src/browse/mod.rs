@@ -50,9 +50,7 @@
 //! second call.
 use crate::catalog::{SectionQuery, ServerId};
 use crate::catalog_fetch::{parse_item, PmsMovie};
-use std::panic::catch_unwind;
-#[cfg(test)]
-use std::panic::AssertUnwindSafe;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -578,13 +576,6 @@ struct SecState {
     dims: Dims<DimState>,
     // menus (kept across re-queries)
     sorts: Arc<Vec<SortEntry>>,
-    /// per-letter (label, count) in titleSort order, from `/firstCharacter` — the letter rail.
-    /// The counts are the offsets a letter jumps to, so they mean something only for the listing
-    /// they counted ([`letters_for`](Self::letters_for)); otherwise the rail is not offered.
-    letters: Arc<Vec<(String, i64)>>,
-    letters_done: bool,
-    /// What [`letters`](Self::letters) counted. Default: the unfiltered listing.
-    letters_for: LettersKey,
     /// **The library's OWN shelves** — `Library Recommended`, as its server's owner arranged it.
     /// A field here rather than a store of its own because this struct is already the per-section
     /// aggregate; `section_hubs`' module doc argues it, and `reset()` clearing it on a profile
@@ -593,18 +584,13 @@ struct SecState {
     // data
     fetch: SecFetch, // what the last page fetch for this section did
     total: i64,      // -1 = unknown (first fetch of this query still out)
+    /// `IncludeItemTypes` as the last page named it (Jellyfin); a letter is counted under it.
+    item_types: &'static str,
     items: SecItems,
     cursor: Option<Arc<Cursor>>,
     /// The server's library changed while a reader was on this grid: its pages are forgotten when
     /// they leave it, not under them (`BrowseState::listings_changed`).
     listing_stale: bool,
-}
-
-/// The filters a set of letter counts was asked under.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct LettersKey {
-    unwatched: bool,
-    chosen: Dims<Option<String>>,
 }
 
 /// A section's items, CHUNKED BY PAGE (restructure phase 4, the O(result) rule of spec §5.2 —
@@ -726,12 +712,10 @@ impl Default for SecState {
             unwatched: false,
             dims: Dims::default(),
             sorts: Arc::default(),
-            letters: Arc::default(),
-            letters_done: false,
-            letters_for: LettersKey::default(),
             hubs: Default::default(),
             fetch: SecFetch::Loading,
             total: -1,
+            item_types: "",
             items: SecItems::default(),
             cursor: None,
             listing_stale: false,
@@ -746,26 +730,7 @@ impl SecState {
         self.total = -1;
         self.items.clear();
         self.cursor = None;
-        self.letters = Arc::new(Vec::new());
-        self.letters_done = false;
         self.listing_stale = false;
-    }
-
-    /// The filters as applied now: a type the filters do not apply to lists unfiltered.
-    fn letters_key(&self) -> LettersKey {
-        if !self.library_type.filters() {
-            return LettersKey::default();
-        }
-        let mut chosen = Dims::default();
-        for dim in FilterDim::ALL {
-            chosen[dim] = self.dims[dim].chosen.as_ref().map(|entry| entry.id.clone());
-        }
-        LettersKey { unwatched: self.unwatched, chosen }
-    }
-
-    /// The letters, only while they describe the listing on screen.
-    fn live_letters(&self) -> Arc<Vec<(String, i64)>> {
-        if self.letters_for == self.letters_key() { self.letters.clone() } else { Arc::default() }
     }
 
     /// A value list landed for `dim`: the menu keeps the first answer and only the values the
@@ -803,6 +768,15 @@ impl SecState {
     }
 }
 
+/// A letter pressed on the strip, and where it starts in the listing of query `gen` once the
+/// server has said. A newer press replaces it; a newer query leaves it unread.
+#[derive(Clone, Copy, Debug)]
+struct Jump {
+    letter: char,
+    gen: u32,
+    at: Option<usize>,
+}
+
 /// The main-thread state of Browse. Worker mailboxes and their single-flight atomics live in the
 /// sibling [`BrowseAdapter`]; everything whose identity belongs to a Browse instance lives here.
 #[derive(Clone)]
@@ -815,6 +789,7 @@ pub(crate) struct BrowseState {
     /// Wanted item-index range (inclusive lo, exclusive hi) — set by the grid each frame from its
     /// visible rows + lookahead; [`pump`] fetches the first missing page inside it.
     want: (usize, usize),
+    jump: Option<Jump>,
     gen: u32,
     sections_gen: u32,
     epoch: u32,
@@ -856,11 +831,11 @@ pub(crate) struct BrowseAdapter {
     fetching: AtomicBool,
     /// per filter dimension: its value-list fetch is out / has landed
     values_fetching: Dims<AtomicBool>,
-    letters_fetching: AtomicBool,
+    jump_fetching: AtomicBool,
     src_fetching: AtomicBool,
     page_result: Mutex<Option<PageResult>>,
     values_result: Dims<Mutex<Option<DirectoryResult<FilterEntry>>>>,
-    letter_result: Mutex<Option<DirectoryResult<(String, i64)>>>,
+    jump_result: Mutex<Option<DirectoryResult<JumpAnswer>>>,
     src_result: Mutex<Option<(u32, usize, SrcLanding)>>,
     hubs: section_hubs::HubAdapter,
 }
@@ -875,11 +850,11 @@ impl Default for BrowseAdapter {
         Self {
             fetching: AtomicBool::new(false),
             values_fetching: Dims::default(),
-            letters_fetching: AtomicBool::new(false),
+            jump_fetching: AtomicBool::new(false),
             src_fetching: AtomicBool::new(false),
             page_result: Mutex::new(None),
             values_result: Dims::default(),
-            letter_result: Mutex::new(None),
+            jump_result: Mutex::new(None),
             src_result: Mutex::new(None),
             hubs: Default::default(),
         }
@@ -893,10 +868,10 @@ impl BrowseAdapter {
             *self.values_result[dim].lock().unwrap_or_else(|e| e.into_inner()) = None;
             self.values_fetching[dim].store(false, Ordering::SeqCst);
         }
-        *self.letter_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.jump_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.src_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.hubs.result.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        for flag in [&self.fetching, &self.letters_fetching,
+        for flag in [&self.fetching, &self.jump_fetching,
             &self.src_fetching, &self.hubs.fetching] {
             flag.store(false, Ordering::SeqCst);
         }
@@ -911,6 +886,7 @@ impl Default for BrowseState {
             states: Vec::new(),
             cur: 0,
             want: (0, 0),
+            jump: None,
             gen: 0,
             sections_gen: 0,
             epoch: 0,
@@ -983,7 +959,8 @@ impl BrowseState {
             || FilterDim::ALL.iter().any(|&dim| {
                 adapter.values_result[dim].lock().unwrap_or_else(|e| e.into_inner()).is_some()
             })
-            || adapter.letter_result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            || adapter.jump_result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            || self.jump_to_ask().is_some() && !adapter.jump_fetching.load(Ordering::SeqCst)
             || adapter.hubs.result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
             || self.states.iter().any(|state| state.hubs.needs_tick()) {
             return true;
@@ -1174,14 +1151,11 @@ impl BrowseState {
             return true;
         }
         state.library_type = library_type;
-        // Menus and letter counts describe a metadata type. Never reuse the show's menus
-        // or offsets for episodes, and never send a sort key the new type hasn't advertised.
+        // Menus describe a metadata type. Never reuse the show's menus for episodes, and never send a sort key the new type hasn't advertised.
         state.sorts = Arc::default();
         state.sort_idx = 0;
         state.sort_desc = false;
         state.dims = Dims::default();
-        state.letters = Arc::default();
-        state.letters_done = false;
         self.requery();
         true
     }
@@ -1367,9 +1341,7 @@ impl BrowseState {
         done: bool,
         flag: impl Fn(&BrowseAdapter) -> &AtomicBool,
         mail: impl Fn(&BrowseAdapter) -> &Mutex<Option<DirectoryResult<T>>> + Send + 'static,
-        dir: &'static str,
-        project: fn(&crate::catalog::LibrarySection) -> Option<T>,
-        filtered: bool,
+        fetch: impl FnOnce(&'static crate::catalog::Client) -> Vec<T> + Send + 'static,
     ) {
         let current = self.cur();
         if self.states.get(current).is_none() || done {
@@ -1385,34 +1357,17 @@ impl BrowseState {
         if flag(&adapter).swap(true, Ordering::SeqCst) {
             return;
         }
-        let key = self.sections[current].key;
         let library_type = self.states[current].library_type;
-        let metadata_type = library_type.plex_type(self.sections[current].kind);
         let epoch = self.table_epoch();
-        let asked = self.states[current].letters_key();
-        let filters: Vec<(String, String)> = if filtered {
-            self.states[current].query_filters(self.sections[current].kind)
-                .into_iter().filter(|(term, _)| term != "type").collect()
-        } else {
-            Vec::new()
-        };
         let worker_adapter = Arc::clone(&adapter);
         let spawned = nj_base::task::spawn_small("directory", move || {
-            let list = catch_unwind(|| {
-                let mut values = Vec::new();
-                if let Some(container) = client.section_directory(key, dir, metadata_type, &filters) {
-                    values.extend(container.directory.iter().filter_map(project));
-                }
-                values
-            })
-            .unwrap_or_default();
+            let list = catch_unwind(AssertUnwindSafe(|| fetch(client))).unwrap_or_default();
             *mail(&worker_adapter).lock().unwrap_or_else(|e| e.into_inner()) = Some(DirectoryResult {
                 epoch,
                 sec: current,
                 client,
                 token_gen,
                 library_type,
-                asked,
                 list,
             });
         });
@@ -1425,30 +1380,43 @@ impl BrowseState {
             .cur_state()
             .map(|state| state.dims[dim].done)
             .unwrap_or(true);
-        self.kick_directory(adapter, done, |a| &a.values_fetching[dim], move |a| &a.values_result[dim],
-            dim.term(), |directory| Some(FilterEntry {
-                id: directory.key.clone(),
-                title: directory.title.clone(),
-            }), false);
+        let current = self.cur();
+        let Some(section) = self.sections.get(current) else { return };
+        let Some(state) = self.states.get(current) else { return };
+        let (key, metadata_type) = (section.key, state.library_type.plex_type(section.kind));
+        self.kick_directory(adapter, done, |a| &a.values_fetching[dim], move |a| &a.values_result[dim], move |client| {
+            client.section_directory(key, dim.term(), metadata_type).map_or_else(Vec::new, |mc| mc.directory.iter()
+                .map(|directory| FilterEntry { id: directory.key.clone(), title: directory.title.clone() })
+                .collect())
+        });
     }
-    fn kick_letters(&self, adapter: &Arc<BrowseAdapter>) {
-        // Counts landed for other filters are not done: the listing on screen still has none.
-        let done = self
-            .cur_state()
-            .map(|state| state.letters_done && state.letters_for == state.letters_key())
-            .unwrap_or(true);
-        self.kick_directory(
-            adapter,
-            done,
-            |a| &a.letters_fetching,
-            |a| &a.letter_result,
-            "firstCharacter",
-            |directory| {
-                (!directory.key.is_empty() && directory.size > 0)
-                    .then(|| (directory.title.clone(), directory.size))
-            },
-            true,
-        );
+    /// The press still waiting for its answer, under the listing it was made on.
+    fn jump_to_ask(&self) -> Option<Jump> {
+        self.jump.filter(|jump| jump.at.is_none() && jump.gen == self.query_gen())
+    }
+    /// One count: how many of the listing sort before the pressed letter.
+    fn ask_jump(&self, adapter: &Arc<BrowseAdapter>) {
+        let Some(Jump { letter, gen, .. }) = self.jump_to_ask() else { return };
+        let current = self.cur();
+        let Some(section) = self.sections.get(current) else { return };
+        let Some(state) = self.states.get(current) else { return };
+        let (key, types, filters) = (section.key, state.item_types, state.query_filters(section.kind));
+        self.kick_directory(adapter, false, |a| &a.jump_fetching, |a| &a.jump_result, move |client| {
+            let before = client.jf().and_then(|j| j.count_before(key, types, &filters, letter));
+            vec![(gen, letter, before)]
+        });
+    }
+    /// An answer for another press or listing is dropped; a failed one leaves the grid where it is.
+    fn land_jump(&mut self, answer: Option<JumpAnswer>) -> bool {
+        let Some((gen, letter, before)) = answer else {
+            self.jump = None;
+            return false;
+        };
+        if !self.jump.is_some_and(|jump| (jump.gen, jump.letter) == (gen, letter)) {
+            return false;
+        }
+        self.jump = before.map(|at| Jump { letter, gen, at: Some(at.max(0) as usize) });
+        true
     }
     pub(crate) fn addressed_with_adapter(
         &mut self,
@@ -1509,7 +1477,9 @@ impl BrowseState {
                 }
                 match work {
                     LibraryWork::Want { lo, hi } => self.want(lo, hi),
-                    LibraryWork::Letters => self.kick_letters(adapter),
+                    LibraryWork::Jump(letter) => {
+                        self.jump = Some(Jump { letter, gen: self.query_gen(), at: None });
+                    }
                     LibraryWork::Values(dim) => self.kick_values(adapter, dim),
                     LibraryWork::Retry => self.retry_cur_source(),
                     LibraryWork::Commit { .. }
@@ -1684,17 +1654,6 @@ impl BrowseState {
             return Vec::new();
         };
         self.rows_where(|section| section.kind == kind && section.pinned)
-    }
-    #[cfg(test)]
-    fn rail_available(&self) -> bool {
-        let Some(state) = self.cur_state() else {
-            return false;
-        };
-        let title_asc = match state.sorts.get(state.sort_idx) {
-            Some(sort) => sort.key == "titleSort" && !state.sort_desc,
-            None => true,
-        };
-        title_asc && state.live_letters().len() > 1
     }
     fn discovery_state(&self) -> SecFetch {
         if !self.sections.is_empty() || self.sources.iter().all(|source| source.sections_done) {
@@ -2335,7 +2294,7 @@ impl BrowseState {
         gate: &nj_machine::landgate::Gate,
         flag: &AtomicBool,
         mail: &Mutex<Option<DirectoryResult<T>>>,
-        apply: impl FnOnce(&mut SecState, Vec<T>, LettersKey),
+        apply: impl FnOnce(&mut SecState, Vec<T>),
     ) -> bool {
         let taken = crate::stores::take_landing(gate, crate::stores::StoreId::Browse, || {
             mail.lock().unwrap_or_else(|e| e.into_inner()).take()
@@ -2346,14 +2305,14 @@ impl BrowseState {
         if result.epoch != self.table_epoch() {
             return false;
         }
-        let DirectoryResult { sec, client, token_gen, library_type, asked, list, .. } = result;
+        let DirectoryResult { sec, client, token_gen, library_type, list, .. } = result;
         crate::catalog::commit_if_current(client.id(), client, token_gen, || {
             if self.section_sid(sec) == Some(client.id()) {
                 if let Some(state) = self.state_mut(sec) {
                     if state.library_type != library_type {
                         return false;
                     }
-                    apply(state, list, asked);
+                    apply(state, list);
                     return true;
                 }
             }
@@ -2368,7 +2327,7 @@ impl BrowseState {
     #[cfg(test)]
     fn land_directory_owned<T>(&mut self, flag: &AtomicBool,
         mail: &Mutex<Option<DirectoryResult<T>>>, apply: impl FnOnce(&mut SecState, Vec<T>)) -> bool {
-        self.land_directory_owned_with_gate(nj_machine::landgate::fixture_gate(), flag, mail, |state, list, _| apply(state, list))
+        self.land_directory_owned_with_gate(nj_machine::landgate::fixture_gate(), flag, mail, apply)
     }
     fn maybe_spawn_owned(&mut self, adapter: &Arc<BrowseAdapter>) {
         if adapter.fetching.load(Ordering::SeqCst) || self.retry_cd > 0 {
@@ -2422,6 +2381,7 @@ impl BrowseState {
                 Some(PageResult {
                     client, token_gen, gen, sec: current, start, items: page.items,
                     total: page.total, sorts: page.sorts, restored: page.restored,
+                    item_types: page.item_types,
                 });
         });
         if !spawned {
@@ -2465,17 +2425,15 @@ impl BrowseState {
         for dim in FilterDim::ALL {
             changed |= self.land_directory_owned_with_gate(
                 gate,
-                &adapter.values_fetching[dim], &adapter.values_result[dim], |state, list, _| {
+                &adapter.values_fetching[dim], &adapter.values_result[dim], |state, list| {
                 state.land_values(dim, list);
             });
         }
-        changed |= self.land_directory_owned_with_gate(
-            gate,
-            &adapter.letters_fetching, &adapter.letter_result, |state, list, asked| {
-                state.letters_done = true;
-                state.letters_for = asked;
-                state.letters = Arc::new(list);
-            });
+        let mut answer = None;
+        if self.land_directory_owned_with_gate(gate, &adapter.jump_fetching, &adapter.jump_result,
+            |_, list| answer = list.into_iter().next()) {
+            changed |= self.land_jump(answer);
+        }
         let page = crate::stores::take_landing(gate, crate::stores::StoreId::Browse, || {
             adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()).take()
         });
@@ -2526,6 +2484,7 @@ impl BrowseState {
                                         state.sorts = Arc::new(sorts);
                                     }
                                 }
+                                state.item_types = result.item_types;
                                 if state.total != result.total {
                                     state.total = result.total;
                                     state.items.resize(state.total as usize);
@@ -2541,6 +2500,7 @@ impl BrowseState {
             }
         }
         self.maybe_spawn_owned(adapter);
+        self.ask_jump(adapter);
         crate::stores::StoreOutcome { changed, endpoints }
     }
     #[cfg(test)]
@@ -2570,11 +2530,12 @@ struct ListingPage {
     /// The remembered `(sort key, descending)` this page was fetched in, when a [`Restore`] was
     /// asked for and the menu offered its key — what the landing points the menu at.
     restored: Option<(String, bool)>,
+    item_types: &'static str,
 }
 
 impl ListingPage {
     fn failed() -> Self {
-        Self { items: Vec::new(), total: -1, sorts: None, restored: None }
+        Self { items: Vec::new(), total: -1, sorts: None, restored: None, item_types: "" }
     }
 }
 
@@ -2620,6 +2581,13 @@ impl Listing {
         match self {
             Self::Plex(mc) => mc.total_size,
             Self::Jf(p) => p.total.max(p.items.len() as i64),
+        }
+    }
+
+    fn item_types(&self) -> &'static str {
+        match self {
+            Self::Plex(_) => "",
+            Self::Jf(p) => p.item_types,
         }
     }
 
@@ -2687,7 +2655,7 @@ fn fetch_listing_page(
     let total = if container.total_size() > 0 { container.total_size() }
         else { query.start + container.len() as i64 };
     let items = container.rows(sid, query.section_key);
-    ListingPage { items, total, sorts, restored }
+    ListingPage { items, total, sorts, restored, item_types: container.item_types() }
 }
 
 /// Bumped whenever the section table's SHAPE changes — a source's sections appended, or the whole
@@ -2702,6 +2670,9 @@ fn fetch_listing_page(
 /// either, because appending never moves an existing index.
 /// Frames left before another page fetch may spawn after a FAILED one (main-thread; pump
 /// decrements). Stops a fast-failing network from spawning a worker per frame.
+
+/// (query generation, pressed letter, titles before it; `None`: the count failed).
+type JumpAnswer = (u32, char, Option<i64>);
 
 struct PageResult {
     /// Exact registry lifecycle the worker dialled. Section/query generations do not move when a
@@ -2718,6 +2689,7 @@ struct PageResult {
     sorts: Option<Vec<SortEntry>>, // Some when the fetch carried includeMeta=1
     /// Some when the page was fetched in a remembered sort — see [`ListingPage::restored`].
     restored: Option<(String, bool)>,
+    item_types: &'static str,
 }
 // menu-data landings carry the table EPOCH so a landing spawned before a [`reset`] (profile
 // switch) can never populate the NEW user's state at the same index
@@ -2727,8 +2699,6 @@ struct DirectoryResult<T> {
     client: &'static crate::catalog::Client,
     token_gen: u32,
     library_type: LibraryType,
-    /// The filters the request went out under, for a list that depends on them.
-    asked: LettersKey,
     list: Vec<T>,
 }
 
@@ -3468,9 +3438,6 @@ pub(crate) fn seed_registered_table_for_owner_test(
                 owned: source.owned, home: source.home, owner_id: source.owner_id,
             });
     }
-    for section in &mut state.states {
-        section.letters_done = true;
-    }
 }
 
 #[cfg(test)]
@@ -3483,24 +3450,6 @@ pub(crate) fn append_section_for_owner_test(
 ) {
     nj_base::testlock::assert_held("an owned browse section table (append_section_for_test)");
     state.append_sections_with(source, vec![(key, title.into(), kind, false)], None);
-}
-
-#[cfg(test)]
-pub(crate) fn seed_letter_counts_for_owner_test(
-    state: &mut BrowseState,
-    letters: &[(&str, i64)],
-) {
-    nj_base::testlock::assert_held("an owned browse section table (seed_letter_counts_for_test)");
-    let current = state.cur();
-    if let Some(section) = state.state_mut(current) {
-        section.letters = Arc::new(
-            letters
-                .iter()
-                .map(|(label, count)| ((*label).into(), *count))
-                .collect(),
-        );
-        section.letters_done = true;
-    }
 }
 
 #[cfg(test)]
@@ -3549,7 +3498,6 @@ pub(crate) fn queue_genre_for_owner_test(
         Some(DirectoryResult {
             epoch: state.table_epoch(), sec, client, token_gen: client.token_gen(),
             library_type: state.states[sec].library_type,
-            asked: LettersKey::default(),
             list: vec![GenreEntry { id: "new".into(), title: "New Genre".into() }],
         });
 }
@@ -3585,7 +3533,7 @@ pub(crate) fn queue_page_failure_for_owner_test(
     adapter.fetching.store(true, Ordering::SeqCst);
     *adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(PageResult {
         client, token_gen: client.token_gen(), gen: state.query_gen(), sec, start: 0,
-        items: Vec::new(), total: -1, sorts: None, restored: None,
+        items: Vec::new(), total: -1, sorts: None, restored: None, item_types: "",
     });
 }
 
@@ -3617,7 +3565,7 @@ pub(crate) fn spawn_owned_page_for_test(
             Some(PageResult {
                 client, token_gen, gen, sec, start: 0,
                 items: vec![PmsMovie { sid, title, ..Default::default() }],
-                total: 1, sorts: None, restored: None,
+                total: 1, sorts: None, restored: None, item_types: "",
             });
         done_tx.send(()).expect("test receives worker completion");
     }));

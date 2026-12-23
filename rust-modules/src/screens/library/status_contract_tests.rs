@@ -66,9 +66,7 @@ impl Fixture {
                 rk: format!("status-{i}"),
                 title: format!("Status {i}"),
                 ..Default::default()
-            })).collect(),
-            vec![("A".into(), 18), ("Z".into(), 18)],
-        );
+            })).collect(),);
         let directory = crate::stores::browse::DirectorySnapshot::fixture(1, 0, vec![
             Self::section(0, 1, "Cinema", true),
             Self::section(1, 2, "Television", false),
@@ -94,9 +92,7 @@ impl Fixture {
                 rk: format!("status-{i}"),
                 title: format!("Status {i}"),
                 ..Default::default()
-            })).collect(),
-            Vec::new(),
-        ).with_fetch(fetch, total)
+            })).collect(),).with_fetch(fetch, total)
     }
 
     fn cx(&self, focus: Option<FocusKey<u32>>) -> Cx<'_, StatusHost> {
