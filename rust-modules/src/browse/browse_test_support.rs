@@ -232,6 +232,7 @@ pub(super) fn queue_directories_from(
         sec: 0,
         client,
         token_gen,
+        asked_at: 0,
         list: Some(vec![GenreEntry {
             id: "stale".into(),
             title: "Stale Genre".into(),

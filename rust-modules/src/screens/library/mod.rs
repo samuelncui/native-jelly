@@ -1175,7 +1175,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                         && listing.library_type() == crate::browse::LibraryType::Primary
                         && crate::browse::FilterDim::ALL.iter().any(|&dim| listing.values_fetch(dim) == SecFetch::Loading
                             || self.live && listing.values_stale(dim)) {
-                        self.store(target, LibraryWork::PreloadValues, fx);
+                        self.store(target, LibraryWork::PreloadValues { refresh: self.live }, fx);
                     }
                     let at_head = self.scroll.pos.abs() < 1.0 && self.scroll.vel.abs() < 1.0 && self.scroll_target.abs() < 0.5;
                     fx.push(Fx::App(AppFx::Library(LibraryReq::PublishShelves {

@@ -9,6 +9,8 @@ mod tests {
 
     const LIBRARIES: [&str; 2] = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"];
 
+    const PRELOAD: LibraryWork = LibraryWork::PreloadValues { refresh: true };
+
     /// Each library has one genre and one tag, named after its id's first letter.
     fn answer(path: &str) -> String {
         let letter = if path.contains(LIBRARIES[0]) { "A" } else { "B" };
@@ -76,14 +78,14 @@ mod tests {
         let adapter = Arc::new(BrowseAdapter::default());
         state.set_cur(0);
         for _ in 0..3 {
-            send(&mut state, &adapter, LibraryWork::PreloadValues);
+            send(&mut state, &adapter, PRELOAD);
             for dim in FilterDim::ALL {
                 send(&mut state, &adapter, LibraryWork::Values(dim));
             }
         }
         land(&mut state, &adapter);
         assert_eq!(titles(&state, 0), [["Genre A"], ["Tag A"]]);
-        send(&mut state, &adapter, LibraryWork::PreloadValues);
+        send(&mut state, &adapter, PRELOAD);
         send(&mut state, &adapter, LibraryWork::Values(FilterDim::Genre));
         land(&mut state, &adapter);
         assert_eq!(asked(&server), 2, "one request per list: {:?}", server.seen());
@@ -99,14 +101,14 @@ mod tests {
         let mut state = table(&server);
         let adapter = Arc::new(BrowseAdapter::default());
         state.set_cur(0);
-        send(&mut state, &adapter, LibraryWork::PreloadValues);
+        send(&mut state, &adapter, PRELOAD);
         state.set_cur(1);
-        send(&mut state, &adapter, LibraryWork::PreloadValues);
+        send(&mut state, &adapter, PRELOAD);
         assert!(FilterDim::ALL.iter().all(|&dim| state.states[1].dims[dim].fetch == SecFetch::Loading));
         land(&mut state, &adapter);
         assert_eq!(titles(&state, 0), [["Genre A"], ["Tag A"]]);
         assert_eq!(titles(&state, 1), [Vec::<&str>::new(), Vec::new()]);
-        send(&mut state, &adapter, LibraryWork::PreloadValues);
+        send(&mut state, &adapter, PRELOAD);
         land(&mut state, &adapter);
         assert_eq!(titles(&state, 1), [["Genre B"], ["Tag B"]]);
         assert_eq!(asked(&server), 4);
@@ -123,7 +125,7 @@ mod tests {
         let adapter = Arc::new(BrowseAdapter::default());
         state.set_cur(0);
         DOWN.store(true, Ordering::SeqCst);
-        send(&mut state, &adapter, LibraryWork::PreloadValues);
+        send(&mut state, &adapter, PRELOAD);
         land(&mut state, &adapter);
         let failed = asked(&server);
         assert_eq!(state.listing_snapshot().view().values_fetch(FilterDim::Genre), SecFetch::Failed);
@@ -135,7 +137,7 @@ mod tests {
         for _ in 0..RETRY_CD {
             let _ = state.pump_owned(&adapter);
         }
-        send(&mut state, &adapter, LibraryWork::PreloadValues);
+        send(&mut state, &adapter, PRELOAD);
         assert_eq!(asked(&server), failed, "a preload is not repeated");
         send(&mut state, &adapter, LibraryWork::Values(FilterDim::Genre));
         land(&mut state, &adapter);
@@ -163,7 +165,7 @@ mod tests {
         let mut state = table(&server);
         let adapter = Arc::new(BrowseAdapter::default());
         state.set_cur(0);
-        send(&mut state, &adapter, LibraryWork::PreloadValues);
+        send(&mut state, &adapter, PRELOAD);
         land(&mut state, &adapter);
         assert!(state.set_picks(FilterDim::Tag, &["Tag A"]));
         state.states[0].total = 0;
@@ -172,16 +174,17 @@ mod tests {
         state.listings_changed(server.sid, true);
         assert!(state.listing_snapshot().view().values_stale(FilterDim::Tag));
         send(&mut state, &adapter, LibraryWork::Values(FilterDim::Tag));
+        send(&mut state, &adapter, LibraryWork::PreloadValues { refresh: false });
         assert!(!adapter.values_fetching[FilterDim::Tag].load(Ordering::SeqCst));
         assert_eq!(titles(&state, 0), [["Genre A"], ["Tag A"]]);
 
-        send(&mut state, &adapter, LibraryWork::PreloadValues);
+        send(&mut state, &adapter, PRELOAD);
         land(&mut state, &adapter);
         assert_eq!(titles(&state, 0), [["Genre A"], ["Newer"]]);
         assert_eq!(state.states[0].dims[FilterDim::Genre].fetch, SecFetch::Ready);
-        let dims = &state.states[0].dims;
-        assert!(dims[FilterDim::Genre].stale && dims[FilterDim::Genre].retry_cd > 0, "it is tried again later");
-        assert!(!dims[FilterDim::Tag].stale);
+        let section = &state.states[0];
+        assert!(section.values_stale(FilterDim::Genre) && section.dims[FilterDim::Genre].retry_cd > 0, "it is tried again later");
+        assert!(!section.values_stale(FilterDim::Tag));
         assert!(state.set_picks(FilterDim::Tag, &["Tag A", "Newer"]), "a chosen tag that left the list can stay chosen");
     }
 
@@ -199,7 +202,7 @@ mod tests {
         let adapter = Arc::new(BrowseAdapter::default());
         state.set_cur(0);
         let settle = |state: &mut BrowseState| for _ in 0..4 {
-            send(state, &adapter, LibraryWork::PreloadValues);
+            send(state, &adapter, PRELOAD);
             land(state, &adapter);
         };
         settle(&mut state);
@@ -208,9 +211,38 @@ mod tests {
         settle(&mut state);
         assert_eq!(asked(&server), 4);
         state.listings_changed(server.sid, true);
-        send(&mut state, &adapter, LibraryWork::PreloadValues);
+        send(&mut state, &adapter, PRELOAD);
         state.listings_changed(server.sid, true);
         settle(&mut state);
         assert_eq!(asked(&server), 8, "the answer on its way may be from before the second change");
+
+        // The type was changed and changed back while the answer was on its way: it is taken, and it is
+        // from before the change.
+        state.listings_changed(server.sid, true);
+        send(&mut state, &adapter, PRELOAD);
+        state.listings_changed(server.sid, true);
+        assert!(state.set_library_type(LibraryType::Collections) && state.set_library_type(LibraryType::Primary));
+        settle(&mut state);
+        assert_eq!(asked(&server), 12);
+        assert!(FilterDim::ALL.iter().all(|&dim| !state.states[0].values_stale(dim)));
+
+        // An answer for a sign-in that was renewed meanwhile is dropped, and the change is not forgotten.
+        state.listings_changed(server.sid, true);
+        send(&mut state, &adapter, PRELOAD);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        for dim in FilterDim::ALL {
+            while adapter.values_result[dim].lock().unwrap().is_none() {
+                assert!(Instant::now() < deadline, "no answer arrived");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut mail = adapter.values_result[dim].lock().unwrap();
+            let answer = mail.as_mut().unwrap();
+            answer.token_gen = answer.token_gen.wrapping_sub(1);
+        }
+        land(&mut state, &adapter);
+        assert!(FilterDim::ALL.iter().all(|&dim| state.states[0].values_stale(dim)), "dropped, so still to be asked for");
+        settle(&mut state);
+        assert_eq!(asked(&server), 16);
+        assert!(FilterDim::ALL.iter().all(|&dim| !state.states[0].values_stale(dim)));
     }
 }

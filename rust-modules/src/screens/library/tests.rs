@@ -1780,7 +1780,7 @@ fn value_lists_are_preloaded_once_the_grid_has_settled() {
         page.step(&ScreenEvent::Tick(Tick { ms: 20, dt_us: 20_000 }), &fixture.cx(None),
             &mut Effects::new(&mut out, MachineId::Instance(InstanceId(19)), &mut nj_machine::present::Present::new()));
         out.iter().any(|effect| matches!(&effect.fx, Fx::App(AppFx::Store(StoreId::Browse,
-            StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::PreloadValues, .. })))))
+            StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::PreloadValues { .. }, .. })))))
     };
     let mut fixture = Fixture::new();
     let loaded = fixture.listing.clone();

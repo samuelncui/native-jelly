@@ -402,7 +402,7 @@ impl super::BrowseState {
                     sorts: state.sorts.clone(),
                     values: Dims(FilterDim::ALL.map(|dim| state.dims[dim].values.clone())),
                     values_fetch: Dims(FilterDim::ALL.map(|dim| state.dims[dim].fetch)),
-                    values_stale: Dims(FilterDim::ALL.map(|dim| state.dims[dim].stale)),
+                    values_stale: Dims(FilterDim::ALL.map(|dim| state.values_stale(dim))),
                     runs: Dims(FilterDim::ALL.map(|dim| state.dims[dim].runs.clone())),
                     jump: self.jump.filter(|jump| jump.gen == self.query_gen())
                         .and_then(|jump| Some((jump.letter, jump.at?))),

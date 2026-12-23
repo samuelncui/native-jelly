@@ -133,7 +133,7 @@ impl BrowseStore {
             work: LibraryWork::SaveCursor { .. } | LibraryWork::Hubs { .. }, ..
         });
         let quiet = matches!(&cmd, BrowseCmd::Addressed {
-            work: LibraryWork::Want { .. } | LibraryWork::Values(_) | LibraryWork::PreloadValues, ..
+            work: LibraryWork::Want { .. } | LibraryWork::Values(_) | LibraryWork::PreloadValues { .. }, ..
         });
         let roster_changed = if matches!(&cmd, BrowseCmd::RecheckShares) {
             self.sync_roster()
@@ -461,8 +461,9 @@ pub(crate) enum LibraryWork {
     Jump(char),
     /// a menu shows a value filter's values: fetch them, once per section and type
     Values(FilterDim),
-    /// the listing is on screen: fetch every value filter's values before a menu asks
-    PreloadValues,
+    /// the listing is on screen: fetch every value filter's values before a menu asks, and with
+    /// `refresh` those from before the library changed
+    PreloadValues { refresh: bool },
     Hubs {
         may_publish: bool,
     },

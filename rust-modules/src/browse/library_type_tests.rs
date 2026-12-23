@@ -289,12 +289,12 @@ mod tests {
         assert!(browse.state.set_library_type(LibraryType::Episodes));
         let mail = Mutex::new(Some(DirectoryResult {
             epoch: browse.state.table_epoch(), sec: 0, client, token_gen: client.token_gen(),
-            library_type: captured_type, list: Some(vec![FilterEntry { id: "7".into(), title: "Drama".into() }]),
+            library_type: captured_type, asked_at: 0, list: Some(vec![FilterEntry { id: "7".into(), title: "Drama".into() }]),
             runs: Vec::new(),
         }));
         let fetching = AtomicBool::new(true);
         assert!(!browse.state.land_directory_owned(&fetching, &mail, |state, list| {
-            state.land_values_answer(FilterDim::Genre, list, Vec::new());
+            state.land_values_answer(FilterDim::Genre, list, Vec::new(), 0);
         }));
         assert!(!fetching.load(Ordering::SeqCst));
         assert!(browse.state.states[0].dims[FilterDim::Genre].values.is_empty());
