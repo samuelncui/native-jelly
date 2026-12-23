@@ -315,6 +315,9 @@ class GuestIdentity(unittest.TestCase):
                 (root / "src" / "config.local.h").write_text(header, encoding="utf-8")
             script_link = root / "tools" / "tv-session.sh"
             script_link.symlink_to(SCRIPT)
+            # the script reads which triggers only observe a boot off the app's own list
+            (root / "rust-modules" / "src").mkdir(parents=True)
+            (root / "rust-modules" / "src" / "dev.rs").symlink_to(SCRIPT.parents[1] / "rust-modules" / "src" / "dev.rs")
 
             bin_dir = root / "bin"
             bin_dir.mkdir()
@@ -534,13 +537,44 @@ class GuestIdentity(unittest.TestCase):
                 self.assertIn("cannot be combined", out)
 
     def test_a_boot_on_the_stored_sign_in_starts_no_playback(self):
-        for options in ("--screen player=5", "--arm play=5"):
+        refused = (
+            "--screen player=5", "--screen person=5", "--server 1 --screen player=5",
+            "--arm play=5", "--arm autoplay", "--arm playurl=x", "--arm press", "--arm detailplay",
+            "--screen detail=5 --arm detailok", "--arm recplay=/tmp/x", "--arm a-trigger-added-later",
+            "--server 1 --screen detail=5 --arm play=5",
+        )
+        for options in refused:
             with self.subTest(options):
+                no_token = "" if "--server" in options else "--no-token "
                 rc, out = self._run(
-                    f'cmd_up --no-token {options} --dry-run\necho "AFTER:$?"\n', guest_ok="0")
+                    f'cmd_up {no_token}{options} --dry-run\necho "AFTER:$?"\n', guest_ok="0")
                 self.assertEqual(rc, 1, out)
                 self.assertNotIn("AFTER:", out)
                 self.assertIn("starts no playback", out)
+
+    def test_a_boot_on_the_stored_sign_in_keeps_no_earlier_triggers(self):
+        for options in ("--no-token --keep", "--screen profiles --keep"):
+            with self.subTest(options):
+                rc, out = self._run(f'cmd_up {options} --dry-run\n', guest_ok="0")
+                self.assertEqual(rc, 1, out)
+                self.assertIn("starts no playback", out)
+
+    def test_the_stored_sign_in_boot_is_refused_before_the_television_is_touched(self):
+        rc, out = self._run(
+            self.NO_TV + 'require_lock() { echo LOCKED; }\nensure_awake() { echo WOKEN; }\n'
+            'tv() { echo "COMMAND:$*"; }\ncmd_up --no-token --arm autoplay\n',
+            guest_ok="0",
+        )
+        self.assertEqual(rc, 1, out)
+        for touched in ("LOCKED", "WOKEN", "COMMAND:", "LAUNCHED"):
+            self.assertNotIn(touched, out)
+
+    def test_a_stored_sign_in_boot_that_only_observes_is_allowed(self):
+        rc, out = self._run(
+            'cmd_up --no-token --screen detail=5 --arm framedrop=25 --arm imgtrace --dry-run\n'
+            'echo "AFTER:$?"\n', guest_ok="0")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("AFTER:0", out)
 
     def test_guest_without_mock_is_refused(self):
         rc, out = self._run('cmd_up --guest --dry-run\necho "AFTER:$?"\n', guest_ok="1")

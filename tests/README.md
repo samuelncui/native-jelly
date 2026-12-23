@@ -478,10 +478,8 @@ bypassing the catalog lookup entirely. It honors the server `viewOffset` for res
 `nativejelly-play: rk=<rk> server=<slot> start` so the harness can confirm both halves of the item
 identity that fired. A bare `nativejelly-play` keeps the historical current-server behaviour;
 `nativejelly-server=<slot>` makes a by-hand/direct-screen run target a registered secondary server and
-fails closed when that slot does not exist. `tools/tv-session.sh up --screen player=<rk> --server
-<slot>` writes the pair without navigating the UI, boots from the signed-in stored roster (rather
-than the singular injected-token server), and exits nonzero unless the log confirms the exact
-`ratingKey + server slot` that started.
+fails closed when that slot does not exist. `tools/tv-session.sh` does not start playback this way:
+its `--server` boot uses the television's stored sign-in, which may be a real person's.
 
 ## Coverage — the 8 matrix item shapes + operations
 

@@ -96,15 +96,21 @@ on the screen you asked for → the remote FIFO exists. A live view is one flag 
 `itemmenu`.
 (That is the script's whole `case`; `tools/tv-session.sh --help` is the other copy.)
 
-For a multi-server boot, `--server <slot>` supplies the server half of a `detail=` or `player=`
-item identity. Use it instead of navigating through Search/Sources with key presses: for example,
-`--screen player=5469 --server 1` arms `nativejelly-play` and `nativejelly-server` together. The app
-refuses an invalid or unregistered explicit slot rather than falling back to the current server,
-because the same numeric rating key normally names a different item on each PMS. The option also
-selects the signed-in stored-session boot automatically: that is the credential source which
-restores the persisted multi-server roster. After launch the command requires both the requested
-route and the exact `ratingKey + server slot` success marker; a missing slot exits nonzero instead
-of printing a misleading `session up`.
+For a multi-server boot, `--server <slot>` supplies the server half of a `detail=` or
+`collection=` item identity. Use it instead of navigating through Search/Sources with key presses:
+for example, `--screen detail=5469 --server 1` arms `nativejelly-detail` and `nativejelly-server`
+together. The app refuses an invalid or unregistered explicit slot rather than falling back to the
+current server, because the same numeric rating key normally names a different item on each server.
+The option also selects the signed-in stored-session boot automatically: that is the credential
+source which restores the persisted multi-server roster. For `detail=` the command requires both
+the requested route and the exact `ratingKey + server slot` success marker; a missing slot exits
+nonzero instead of printing a misleading `session up`.
+
+**A boot on the television's stored sign-in starts no playback**: whoever is signed in there may be
+a real person, whose watch state a playback would write. With `--no-token`, `--screen profiles` or
+`--server`, `up` refuses `--screen player=` and `person=` (the latter presses OK on its way),
+`--keep`, and any `--arm` name that is not one of the triggers that only observe (`DIAG` in
+`rust-modules/src/dev.rs`, less `recplay`), before it takes the lock or touches the television.
 
 `itemmenu` is the press-and-hold card context menu, and it is the only boot path to it. The
 interactive gesture is a real ≥500 ms hold (`press::LONG_MS`), which no boot trigger can express,

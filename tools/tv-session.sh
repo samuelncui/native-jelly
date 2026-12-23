@@ -24,7 +24,7 @@
 # `up` options:
 #   --screen <name>   home (default) | profiles | library[=N] | detail=<rk> | collection=<rk> | person=<movie rk>
 #                     | player=<rk> | login | account | itemmenu
-#   --server <slot>   open detail=/player= on this registered Plex server slot instead of the
+#   --server <slot>   open detail=/collection= on this registered server slot instead of the
 #                     current one; boots through the signed-in stored roster so secondary slots
 #                     exist (an already-armed nativejelly-servers also survives with --keep)
 #   --guest --mock    boot as the synthetic identity of tests/mock_jf.py at the configured
@@ -588,8 +588,9 @@ configure_direct_screen() {
     *) bad "--server must use canonical decimal (no leading zero), got: $server_slot"; return 2 ;;
   esac
   case "$screen" in
-    detail=*|collection=*|player=*) ;;
-    *) bad "--server applies only to --screen detail=<rk>, collection=<rk>, or player=<rk>"; return 2 ;;
+    detail=*|collection=*) ;;
+    player=*) bad "a --server boot uses the television's stored sign-in, which starts no playback"; return 1 ;;
+    *) bad "--server applies only to --screen detail=<rk> or collection=<rk>"; return 2 ;;
   esac
   direct_kind="${screen%%=*}"
   direct_rk="${screen#*=}"
@@ -603,7 +604,6 @@ configure_direct_screen() {
   # reason `--server 1` could otherwise select a slot the same command had just erased.
   no_token=1
   case "$direct_kind" in
-    player) direct_marker="nativejelly-play: rk=$direct_rk server=$server_slot start" ;;
     detail) direct_marker="nativejelly-detail: rk=$direct_rk server=$server_slot start" ;;
   esac
 }
@@ -670,6 +670,14 @@ await_direct_screen() {
   return 1
 }
 
+# The triggers that only observe a boot, read off the app's own list: `DIAG` in
+# rust-modules/src/dev.rs, less `recplay`, which replays recorded key presses. An unreadable list
+# is an empty one, so nothing is accepted.
+observer_triggers() {
+  sed -n '/^const DIAG:/,/^];/p' "$REPO/rust-modules/src/dev.rs" 2>/dev/null \
+    | sed -n 's/^ *"\(nativejelly-[^"]*\)".*/\1/p' | grep -vx nativejelly-recplay
+}
+
 # ------------------------------------------------------------ commands -------
 cmd_up() {
   local screen=home guest=0 mock=0 owner=0 dry_run=0 stream="" no_token=0 keep=0 remote="" server_slot="" server_set=0
@@ -714,7 +722,7 @@ cmd_up() {
     echo "--guest and --no-token are mutually exclusive: --no-token boots the stored session (or the who's-watching picker), which is a THIRD identity, distinct from both --guest and --owner" >&2
     exit 2
   fi
-  configure_direct_screen || exit 2
+  configure_direct_screen || exit $?
   # --remote is --stream plus a front door: there is nothing to publish without a stream, so it
   # turns one on rather than making the caller remember to pass both.
   if [ -n "$remote" ]; then
@@ -785,13 +793,20 @@ cmd_up() {
     exit 1
   fi
   # Whoever is signed in on the television may be a real person, whose watch state a playback
-  # would write.
-  if [ "$no_token" = 1 ] && [ "$server_set" = 0 ]; then
-    for a in ${files[@]+"${files[@]}"}; do
-      case "$a" in
-        nativejelly-play=*) bad "a boot on the television's stored sign-in starts no playback"; exit 1 ;;
-      esac
+  # would write. So such a boot only opens pages: `person=` presses OK on its way there, `--keep`
+  # leaves an earlier boot's triggers armed, and `--arm` takes only triggers that observe.
+  if [ "$no_token" = 1 ]; then
+    local refused="" observers
+    [ "$keep" = 1 ] && refused="--keep"
+    case "$screen" in player=*|person=*) refused="--screen ${screen%%=*}=" ;; esac
+    observers=$(observer_triggers)
+    for a in ${extra_arm[@]+"${extra_arm[@]}"}; do
+      printf '%s\n' "$observers" | grep -qxF "nativejelly-${a%%=*}" || refused="--arm ${a%%=*}"
     done
+    if [ -n "$refused" ]; then
+      bad "$refused is refused: a boot on the television's stored sign-in starts no playback (--arm takes only what DIAG in rust-modules/src/dev.rs lists, less recplay)"
+      exit 1
+    fi
   fi
 
   # Identity is decided HERE — before a single trigger is armed, before the TV lock, before the
@@ -955,16 +970,10 @@ cmd_up() {
 # run by `make check`; keeping it in this script proves the same Bash-3 code cmd_up calls rather
 # than a Python reimplementation of the option semantics.
 cmd_selftest() {
-  local screen=player=5469 server_set=1 server_slot=1 no_token=0
+  local screen=detail=42 server_set=1 server_slot=0 no_token=0
   local direct_kind="" direct_rk="" direct_marker=""
-  configure_direct_screen >/dev/null || { bad "direct-screen selftest setup failed"; return 1; }
-  [ "$no_token" = 1 ] || { bad "--server did not select the stored-roster boot"; return 1; }
-  [ "$direct_marker" = "nativejelly-play: rk=5469 server=1 start" ] || {
-    bad "wrong player identity marker: $direct_marker"; return 1;
-  }
-
-  screen=detail=42; server_slot=0; no_token=0; direct_kind=""; direct_rk=""; direct_marker=""
   configure_direct_screen >/dev/null || { bad "detail selftest setup failed"; return 1; }
+  [ "$no_token" = 1 ] || { bad "--server did not select the stored-roster boot"; return 1; }
   [ "$direct_marker" = "nativejelly-detail: rk=42 server=0 start" ] || {
     bad "wrong detail identity marker: $direct_marker"; return 1;
   }
@@ -973,11 +982,15 @@ cmd_selftest() {
   if configure_direct_screen >/dev/null 2>&1; then
     bad "--server incorrectly accepted a non-item screen"; return 1
   fi
-  screen=player=not-a-rating-key
+  screen=player=42
+  if configure_direct_screen >/dev/null 2>&1; then
+    bad "--server incorrectly accepted a playback screen"; return 1
+  fi
+  screen=detail=not-a-rating-key
   if configure_direct_screen >/dev/null 2>&1; then
     bad "--server incorrectly accepted a nonnumeric ratingKey"; return 1
   fi
-  screen=player=42; server_slot=01
+  screen=detail=42; server_slot=01
   if configure_direct_screen >/dev/null 2>&1; then
     bad "--server incorrectly accepted a noncanonical slot"; return 1
   fi
