@@ -1835,7 +1835,8 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   runtime root — a DIFFERENT name from the trigger file, which is why the directory is not
   `nativejelly-rec/` — private, gitignored and refused by the outbound guard; `tests/focusfp.sh
   --rec` records a flow and `tools/nativejelly-rec import` turns a recording taken against
-  `tests/mock_pms.py` into a committed fixture), **`/tmp/nativejelly-recplay=<dir>`** (REPLAY that
+  `tests/mock_pms.py` into a committed fixture; live runs can use the Jellyfin mock instead, see
+  the script's header), **`/tmp/nativejelly-recplay=<dir>`** (REPLAY that
   recording: the loop runs on the recorded ticks through `app::clock`, re-injects each frame's
   inputs through the remote FIFO's own synthesis, grades the state hash frame by frame — every
   mismatch is its own `replay: diverge` line and the run continues — and ends with one `replay:

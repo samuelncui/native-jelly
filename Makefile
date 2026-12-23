@@ -1601,6 +1601,7 @@ check-python: check-localization
 	python3 tests/player_pointer.py --selftest
 	python3 tests/test_replay_fixtures.py
 	python3 tests/test_mock_pms_library.py
+	python3 tests/test_mock_jf.py
 	@# The demo library and the screenshot scene manifest (make screenshots). Offline: the cases
 	@# that serve the catalog skip, and say so, where the derived artwork cache is absent.
 	python3 tests/test_demo_library.py
