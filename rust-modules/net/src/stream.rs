@@ -271,6 +271,12 @@ pub fn hs_content_length(hs: *const HttpStream) -> i64 {
 pub fn hs_status(hs: *const HttpStream) -> c_int {
     unsafe { (*hs).status }
 }
+/// A chunked body whose last chunk has not been read. A connection that closes between two chunks
+/// ends the read like a whole body does, and only this tells the two apart.
+#[inline]
+pub fn hs_chunks_unfinished(hs: *const HttpStream) -> bool {
+    unsafe { (*hs).chunked != 0 && (*hs).body_done == 0 }
+}
 /// What the response's `Content-Encoding` named.
 #[inline]
 pub fn hs_content_coding(hs: *const HttpStream) -> ContentCoding {

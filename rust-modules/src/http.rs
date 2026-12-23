@@ -69,7 +69,8 @@
 //! **Compressed answers.** A request that carries [`nj_net::coding::ACCEPT_GZIP`] has its answer
 //! decompressed here, one decoder for both transports ([`compression`]): neither of them decodes,
 //! so their framing and libcurl's own limits count the bytes as sent. Only the Jellyfin API asks,
-//! through `Client::jf_send`.
+//! through `Client::jf_send`, and only for a read. A read whose answer cannot be decoded is asked
+//! once more without the header.
 //!
 //! **A short body is reported on one arm only.** `stream.rs` logs a line when a response ends
 //! before its `Content-Length` (`note_short_body` — the difference between "the JSON would not
@@ -391,7 +392,7 @@ fn exchange(
     // this in `cargo test` is doing PMS I/O on the main thread and needs to move to a worker (see
     // `route::decision::try_retranscode` for the pattern) or, if it is a pre-existing, not-yet-split
     // path, wrap the call with `allow_blocking` and say why.
-    let _guard =
+    let guard =
         nj_base::task::assert_may_block(const { &nj_base::task::BlockingLabel::new("PMS HTTP") });
     if !credential_transport_allowed(origin, path, headers) {
         return (RequestOutcome::Transport(None), cost);
@@ -418,12 +419,21 @@ fn exchange(
             compression::MAX_API_BYTES
         }
     };
+    // A read can be asked twice; a write cannot, and a refusal's status is its answer.
+    let again = method == Method::Get && reply.ok();
     let inflating = std::time::Instant::now();
     let decoded = compression::decoded(reply, cost.coding, max);
     cost.inflate = inflating.elapsed();
     match decoded {
-        Some(reply) => (RequestOutcome::Response(reply), cost),
-        None => (RequestOutcome::Transport(None), cost),
+        Ok(reply) => (RequestOutcome::Response(reply), cost),
+        Err(compression::Refused::Undecodable) if again => {
+            drop(guard);
+            nj_base::eventlog::log("http: asking once more without gzip");
+            // Without the header this arm is not reached again.
+            let plain: Vec<&str> = headers.iter().copied().filter(|h| *h != nj_net::coding::ACCEPT_GZIP).collect();
+            exchange(origin, path, method, &plain, body_policy, pin, body)
+        }
+        Err(_) => (RequestOutcome::Transport(None), cost),
     }
 }
 
@@ -719,6 +729,7 @@ fn plaintext(
         }
     }
     let content_length = nj_net::stream::hs_content_length(&*hs);
+    let unfinished = nj_net::stream::hs_chunks_unfinished(&*hs);
     *coding = nj_net::stream::hs_content_coding(&*hs);
     nj_net::stream::http_close(&mut *hs);
     if let Some(failure) = deadline_failure {
@@ -728,11 +739,12 @@ fn plaintext(
         nj_base::eventlog::log("http: response exceeded body limit");
         return RequestOutcome::Transport(None);
     }
-    if matches!(body_policy, BodyPolicy::Deadline { .. })
-        && opened == 0
-        && content_length >= 0
-        && (body.len() as i64) < content_length
-    {
+    // Cut off short of its framing: a failed transfer where the caller has a deadline, and for a
+    // gzip answer too, which must not be mistaken for a damaged stream and asked for again.
+    let short = content_length >= 0 && (body.len() as i64) < content_length;
+    let cut = matches!(body_policy, BodyPolicy::Deadline { .. }) && short
+        || headers.contains(&nj_net::coding::ACCEPT_GZIP) && (short || recv_err || unfinished);
+    if opened == 0 && cut {
         return RequestOutcome::Transport(None);
     }
     // A status of 0 is not something a server sent — it is what `http_open`'s parser leaves when

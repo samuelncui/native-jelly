@@ -25,29 +25,37 @@ pub(super) struct Cost {
     pub inflate: Duration,
 }
 
-/// `reply` with its body decompressed, or `None` when the request failed: a coding other than
-/// gzip, a truncated or damaged stream, or more than `max` bytes of output.
-pub(super) fn decoded(mut reply: Reply, coding: ContentCoding, max: usize) -> Option<Reply> {
+/// Why an answer that was asked for in gzip cannot be used.
+pub(super) enum Refused {
+    /// A coding that was not asked for, or a truncated or damaged stream. A server or proxy that
+    /// gets compression wrong does this, so asking again without it can still answer.
+    Undecodable,
+    /// More than `max` bytes of output, however it is sent.
+    TooLarge,
+}
+
+/// `reply` with its body decompressed.
+pub(super) fn decoded(mut reply: Reply, coding: ContentCoding, max: usize) -> Result<Reply, Refused> {
     // Nothing to decode: these statuses have no body, and the plaintext transport does not read
     // a refused request's.
     let bodyless = matches!(reply.status, 204 | 304) || !reply.ok();
     if reply.body.is_empty() && bodyless {
-        return Some(reply);
+        return Ok(reply);
     }
     match coding {
-        ContentCoding::Identity => Some(reply),
+        ContentCoding::Identity => Ok(reply),
         ContentCoding::Gzip => {
             reply.body = gunzip(&reply.body, max)?;
-            Some(reply)
+            Ok(reply)
         }
         ContentCoding::Other => {
             nj_base::eventlog::log("http: answer in a content coding that was not asked for");
-            None
+            Err(Refused::Undecodable)
         }
     }
 }
 
-fn gunzip(packed: &[u8], max: usize) -> Option<Vec<u8>> {
+fn gunzip(packed: &[u8], max: usize) -> Result<Vec<u8>, Refused> {
     let mut out = Vec::new();
     // One byte past the ceiling tells an exactly-full answer from one that is too large. Reading
     // to the end is what checks each member's length and checksum.
@@ -56,13 +64,13 @@ fn gunzip(packed: &[u8], max: usize) -> Option<Vec<u8>> {
         .read_to_end(&mut out);
     if let Err(e) = read {
         nj_base::eventlog::log(&format!("http: bad gzip answer — {e}"));
-        return None;
+        return Err(Refused::Undecodable);
     }
     if out.len() > max {
         nj_base::eventlog::log("http: response exceeded body limit");
-        return None;
+        return Err(Refused::TooLarge);
     }
-    Some(out)
+    Ok(out)
 }
 
 /// Developer builds only: this thread's last API endpoint, which [`parse`] names.

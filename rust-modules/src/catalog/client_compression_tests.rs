@@ -63,7 +63,8 @@ impl Drop for Recorder {
 
 /// Every kind of request the app's clients make to their server (the libcurl media source, which
 /// sits above this layer, has its own twin in `curlio`), with the setting on and off: only the API's
-/// JSON asks for gzip, and switching it changes nothing else in any request.
+/// reads ask for gzip (a write is never sent twice, so it never risks an answer it would have to
+/// ask for again), and switching it changes nothing else in any request.
 #[test]
 fn only_api_requests_ask_for_gzip_and_only_while_the_setting_is_on() {
     use crate::catalog::session::{self, Session};
@@ -87,11 +88,11 @@ fn only_api_requests_ask_for_gzip_and_only_while_the_setting_is_on() {
     type Kind<'a> = (&'a str, bool, Box<dyn Fn() + 'a>);
     let kinds: Vec<Kind<'_>> = vec![
         ("lists and details", true, Box::new(|| drop(jf.get::<serde_json::Value>("/Items?limit=50")))),
-        ("playback info", true, Box::new(|| drop(jf.reply("/Items/a/PlaybackInfo", Method::Post, Some(b"{}"))))),
-        ("preferences", true, Box::new(|| drop(jf.reply("/Users/Configuration", Method::Post, Some(b"{}"))))),
-        ("playback report", true, Box::new(|| { jf.status("/Sessions/Playing", Method::Post, None); })),
-        ("delete", true, Box::new(|| { jf.status("/Videos/ActiveEncodings", Method::Delete, None); })),
-        ("sign-in", true, Box::new(|| drop(client.jf_send("/Users/AuthenticateByName", Method::Post, &[crate::http::ACCEPT_JSON], Some(b"{}"))))),
+        ("playback info", false, Box::new(|| drop(jf.reply("/Items/a/PlaybackInfo", Method::Post, Some(b"{}"))))),
+        ("preferences", false, Box::new(|| drop(jf.reply("/Users/Configuration", Method::Post, Some(b"{}"))))),
+        ("playback report", false, Box::new(|| { jf.status("/Sessions/Playing", Method::Post, None); })),
+        ("delete", false, Box::new(|| { jf.status("/Videos/ActiveEncodings", Method::Delete, None); })),
+        ("sign-in", false, Box::new(|| drop(client.jf_send("/Users/AuthenticateByName", Method::Post, &[crate::http::ACCEPT_JSON], Some(b"{}"))))),
         ("poster or backdrop", false, Box::new(|| drop(client.fetch_built_outcome("/Items/a/Images/Primary?tag=t")))),
         ("trickplay tile", false, Box::new(|| drop(jf.preview_bytes("/Videos/a/Trickplay/320/0.jpg", 1024)))),
         ("font list and file", false, Box::new(|| drop(jf.fallback_fonts()))),
