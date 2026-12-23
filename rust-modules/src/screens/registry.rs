@@ -2368,7 +2368,9 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // of a value list and the letter strip beside it. Previous pin: 0x9a3d0589e9c0b324.
 // A value filter's pending choice is a set of values, the pending action can be the match mode, and
 // the menu records the choices the listing does not show yet. Previous pin: 0xea72b91e243b4d45.
-const SCREEN_SHAPES_PIN: u64 = 0x743295c37a10cb10;
+// The Library's layout keeps a band below the last row while its listing is still being read.
+// Previous pin: 0x743295c37a10cb10.
+const SCREEN_SHAPES_PIN: u64 = 0x2853bc2f91be84b5;
 
 #[cfg(test)]
 mod arg_tests {

@@ -83,20 +83,25 @@ impl LibraryScreen {
         self.status_overlay(cx, &caption, reason.as_deref()).action_frame_measured(cx.measure)
     }
 
+    /// The current source did not answer, in one line.
+    pub(super) fn failed_caption<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> String {
+        let source = H::directory(cx).source().map(|(_, source)| source);
+        let name = source.map(|source| source.name.as_str()).filter(|name| !name.is_empty()).unwrap_or(nj_platform::i18n::msg::browse_library_server());
+        // Your own server is "your Plex server", the words Home uses for the same fault;
+        // a borrowed one is named, since "your" would be untrue of it.
+        match source.map(|source| source.handle.as_str()).filter(|owner| !owner.is_empty()) {
+            None => nj_platform::i18n::msg::browse_home_failed().to_string(),
+            Some(_) => nj_platform::i18n::msg::browse_library_unreachable(name),
+        }
+    }
+
     pub(super) fn status_text<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> (CString, Option<CString>) {
         let directory = H::directory(cx);
         let listing = H::listing(cx);
         let (caption, reason) = match self.readout {
             Readout::Failed => {
-                let source = directory.source().map(|(_, source)| source);
-                let name = source.map(|source| source.name.as_str()).filter(|name| !name.is_empty()).unwrap_or(nj_platform::i18n::msg::browse_library_server());
-                let owner = source.map(|source| source.handle.as_str()).filter(|owner| !owner.is_empty());
-                // Your own server is "your Plex server", the words Home uses for the same fault;
-                // a borrowed one is named, since "your" would be untrue of it.
-                let caption = match owner {
-                    None => nj_platform::i18n::msg::browse_home_failed().to_string(),
-                    Some(_) => nj_platform::i18n::msg::browse_library_unreachable(name),
-                };
+                let owner = directory.source().map(|(_, source)| source.handle.as_str()).filter(|owner| !owner.is_empty());
+                let caption = self.failed_caption(cx);
                 // A server discovery offers "Connect without encryption?" for says why instead,
                 // and names what *Connect* / *Try again* does (`auth::plaintext_copy`).
                 let reason = match self.plaintext.verdict() {
@@ -123,6 +128,14 @@ impl LibraryScreen {
             Readout::Grid => (String::new(), None),
         };
         (CString::new(caption).unwrap_or_default(), reason.map(|reason| CString::new(reason).unwrap_or_default()))
+    }
+
+    /// What stands under the last row of a listing that goes on: a spinner while it is read, the
+    /// page's own failure line while a failed read waits for its retry (which needs no key).
+    pub(super) fn more_status<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> Option<(Rect, StatusKind)> {
+        let (top, h) = self.layout.more_band()?;
+        let kind = if H::listing(cx).fetch() == SecFetch::Failed { StatusKind::Failed } else { StatusKind::Working };
+        Some((Rect::new(MARGIN_X, CONTENT_TOP + top - self.scroll.pos, layout::GRID_RIGHT - MARGIN_X, h), kind))
     }
 
     pub(super) fn status_frame(&self) -> Rect {

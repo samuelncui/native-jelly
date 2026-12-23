@@ -159,6 +159,7 @@ impl LibraryScreen {
             }
         });
         self.draw_grid_header(f);
+        self.draw_more(f);
         if self.readout == Readout::Loading {
             // Preserve the Library's standalone loading spinner, outside either content fade.
             crate::ui::widgets::Spinner::new(SCR_W * 0.5, SCR_H * 0.52, 26.0)
@@ -172,6 +173,17 @@ impl LibraryScreen {
         if !self.plaintext_alert.visible() {
             // the question owns the pointer while it is up; nothing under it is a target
             self.record_document_stops(f);
+        }
+    }
+
+    fn draw_more<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
+        let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha() * self.grid_fade.alpha());
+        let Some((band, kind)) = self.more_status(f.cx).filter(|(band, _)| document_band_visible(p, band.y, band.h, 1.0)) else { return };
+        if kind == crate::ui::widgets::StatusKind::Working {
+            crate::ui::widgets::Spinner::new(band.cx(), band.cy(), 22.0).phase(f.cx.tick.ms).draw(&Env::inert(), p);
+        } else {
+            let caption = std::ffi::CString::new(self.failed_caption(f.cx)).unwrap_or_default();
+            crate::ui::widgets::StatusOverlay::new(band, &caption, kind).draw_measured(&Env::inert(), p, f.cx.measure);
         }
     }
 

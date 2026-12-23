@@ -854,7 +854,8 @@ impl Bridge {
         if self.home_io.is_none() { self.section_hubs = owned.section_hubs; }
         let listing = if self.home_io.is_some() { self.listing.clone() } else { owned.listing };
         let listing_changed = !self.listing.view().same_items(listing.view())
-            || self.listing.view().fetch() != listing.view().fetch();
+            || self.listing.view().fetch() != listing.view().fetch()
+            || self.listing.view().more() != listing.view().more();
         self.listing = listing;
         let browse_changed = listing_changed || !self.directory.same_publication(&directory_before)
             || hubs_before != (self.section_hubs.view().id(), self.section_hubs.view().revision());

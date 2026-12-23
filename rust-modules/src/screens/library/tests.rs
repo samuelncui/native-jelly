@@ -1234,6 +1234,43 @@ fn the_letters_are_reached_through_clear_filters() {
     assert_eq!(engine.current(OWNER), Some(page.key(CLEAR)));
 }
 
+/// The last loaded row is not the end while the listing is still being read: the page goes on
+/// below it and says so, and says it too when the read fails.
+#[test]
+fn a_listing_still_being_read_says_so_under_its_last_row() {
+    use crate::ui::widgets::StatusKind;
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    let whole = fixture.listing.clone();
+    let mut page = fixture.screen();
+    let end = page.target_layout.max_scroll();
+    let last = page.pair.detail.elems.len() - 1;
+    page.reveal(page.key(page.pair.detail.elem_at(last).unwrap()), By::Dir, &fixture.cx(None));
+    assert!(page.more_status(&fixture.cx(None)).is_none(), "nothing under the last row of a whole listing");
+
+    fixture.listing = whole.clone().with_more(true);
+    page.sync(&fixture.cx(None));
+    assert!(page.target_layout.max_scroll() > end);
+    page.reveal(page.key(page.pair.detail.elem_at(last).unwrap()), By::Dir, &fixture.cx(None));
+    page.scroll.jump(page.scroll_target);
+    let (band, kind) = page.more_status(&fixture.cx(None)).unwrap();
+    assert_eq!(kind, StatusKind::Working);
+    assert!(band.y >= page.layout.row_y(last / page.layout.cols(), page.scroll.pos) + page.layout.card_h());
+    assert!(band.y + band.h <= SCR_H, "on screen with focus on the last row: {band:?}");
+
+    let total = whole.view().total();
+    fixture.listing = whole.clone().with_more(true).with_fetch(SecFetch::Failed, total);
+    page.sync(&fixture.cx(None));
+    assert_eq!(page.readout, Readout::Grid, "what was read stays");
+    assert_eq!(page.more_status(&fixture.cx(None)).unwrap().1, StatusKind::Failed);
+    assert!(!page.failed_caption(&fixture.cx(None)).is_empty());
+
+    fixture.listing = whole;
+    page.sync(&fixture.cx(None));
+    assert!(page.more_status(&fixture.cx(None)).is_none());
+    assert!(page.scroll_target <= end, "the page does not stay below its end");
+}
+
 #[test]
 fn removed_grid_key_keeps_its_typed_master_detail_reconciliation_path() {
     let _guard = nj_base::testlock::serial();

@@ -41,6 +41,8 @@ struct ListingData {
     match_all: bool,
     /// Titles are dropped here, so the server's own positions are not this listing's.
     thinned: bool,
+    /// The listing goes on past `total`, which is only what has been found so far.
+    more: bool,
     unwatched: bool,
     cursor: Option<Arc<super::Cursor>>,
 }
@@ -101,6 +103,14 @@ impl ListingSnapshot {
     pub(crate) fn with_query(mut self, query: u32) -> Self {
         if let Some(data) = &mut self.data {
             data.id.query = query;
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_more(mut self, more: bool) -> Self {
+        if let Some(data) = &mut self.data {
+            data.more = more;
         }
         self
     }
@@ -180,6 +190,7 @@ impl ListingSnapshot {
                 chosen: Dims::default(),
                 match_all: false,
                 thinned: false,
+                more: false,
                 unwatched: false,
                 cursor: None,
             }),
@@ -232,6 +243,10 @@ impl<'a> ListingView<'a> {
     /// -1 means the first page has not answered; zero is a known empty listing.
     pub(crate) fn total(self) -> i64 {
         self.0.data.as_ref().map_or(-1, |s| s.total)
+    }
+    /// Is the server's listing still being read past [`Self::total`]?
+    pub(crate) fn more(self) -> bool {
+        self.0.data.as_ref().is_some_and(|s| s.more)
     }
     pub(crate) fn fetch(self) -> SecFetch {
         self.0.data.as_ref().map_or(SecFetch::Loading, |s| s.fetch)
@@ -379,6 +394,7 @@ impl super::BrowseState {
                     chosen: Dims(FilterDim::ALL.map(|dim| state.dims[dim].chosen.clone())),
                     match_all: state.match_all,
                     thinned: state.plan.as_ref().is_some_and(|plan| !plan.keep.is_empty()),
+                    more: state.next.is_some(),
                     unwatched: state.unwatched,
                     cursor: state.cursor.clone(),
                 }),

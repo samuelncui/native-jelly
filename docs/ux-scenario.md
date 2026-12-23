@@ -320,6 +320,10 @@ follows, and the list stays open until BACK. The Filter menu's **Match** row say
 must carry *Any* of a list's values or *All* of them; genre, tag and Unwatched always add up. The pill
 and the menu name the first value and count the rest ("Drama +2").
 
+A listing in which every value must match is read on as the grid nears its end. Until that read is
+over, a spinner stands under the last row; when a read fails, the page's failure line stands there and
+the app tries again by itself.
+
 The lists open with the chosen values at the top, focused, then *All*, then the other values ordered
 by index letter; a value checked later joins the top the next time the list opens. A list long enough to scroll has the **A–Z strip** at its right
 edge: RIGHT enters it, moving along it jumps the list to that letter's first value, and LEFT, OK or

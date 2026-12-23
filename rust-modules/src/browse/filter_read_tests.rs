@@ -114,6 +114,8 @@ mod tests {
         assert_eq!((state.states[0].total, state.states[0].next), (60, Some(120)));
         assert_eq!(titles(&state), (0..60).map(|n| n * 6).collect::<Vec<_>>());
 
+        assert!(state.listing_snapshot().view().more(), "the page can say that the listing goes on");
+
         // Nothing more until the grid nears the end of what is known.
         assert!(!wants_page(&state));
         let _ = state.pump_owned(&adapter);
@@ -130,6 +132,7 @@ mod tests {
         }
         assert_eq!(titles(&state), (0..1000).map(|n| n * 6).collect::<Vec<_>>());
         assert!(!wants_page(&state), "the length is known: nothing left to ask");
+        assert!(!state.listing_snapshot().view().more());
         // The two values were counted once.
         assert_eq!(server.seen().iter().filter(|p| param(p, "Limit") == Some("0")).count(), 2);
     }

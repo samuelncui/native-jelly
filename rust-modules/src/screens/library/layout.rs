@@ -30,6 +30,9 @@ pub(super) const GRID_RIGHT: f32 = SCR_W - MARGIN_X - RAIL_BAND;
 pub(super) const GRID_GAP: f32 =
     (GRID_RIGHT - MARGIN_X - COLS as f32 * CARD_W) / (COLS as f32 - 1.0);
 
+/// The band under the last row of a listing still being read: a spinner, or why it stopped.
+const MORE_H: f32 = 2.0 * crate::ui::widgets::StatusOverlay::CTRL_H;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Block {
     LibraryRow,
@@ -49,17 +52,19 @@ pub(super) struct Layout {
     /// An empty answer under the heading row: the document keeps one grid pitch below the
     /// heading for its read-out, so the read-out scrolls with the page and never lands on a shelf.
     pub empty: bool,
+    /// The listing goes on after the last row: the document keeps [`Layout::more_band`] below it.
+    pub more: bool,
     episodes: bool,
     pitches: [f32; MAX_SHELVES],
     grid_bands: [GridBand; MAX_GRID_BANDS],
 }
 
 impl Layout {
-    pub(super) const SHAPE: &'static str = "LibraryLayout{libraries:bool,shelves:u32,rows:u32,grid_head:bool,status:bool,empty:bool,episodes:bool,pitches:[f32;12],grid_bands:[(row:u32,expansion:f32)]}";
+    pub(super) const SHAPE: &'static str = "LibraryLayout{libraries:bool,shelves:u32,rows:u32,grid_head:bool,status:bool,empty:bool,more:bool,episodes:bool,pitches:[f32;12],grid_bands:[(row:u32,expansion:f32)]}";
 
     pub(super) fn write(&self, c: &mut nj_machine::machine::Canon) {
-        let Self { libraries, shelves, rows, grid_head, status, empty, episodes, pitches, grid_bands } = self;
-        c.bool(*libraries).u32(*shelves as u32).u32(*rows as u32).bool(*grid_head).bool(*status).bool(*empty).bool(*episodes);
+        let Self { libraries, shelves, rows, grid_head, status, empty, more, episodes, pitches, grid_bands } = self;
+        c.bool(*libraries).u32(*shelves as u32).u32(*rows as u32).bool(*grid_head).bool(*status).bool(*empty).bool(*more).bool(*episodes);
         for pitch in pitches { c.f32(*pitch); }
         c.seq(grid_bands.iter().filter(|band| band.row != usize::MAX).count());
         for band in grid_bands.iter().filter(|band| band.row != usize::MAX) {
@@ -79,6 +84,7 @@ impl Layout {
             grid_head,
             status: false,
             empty: false,
+            more: false,
             episodes: false,
             pitches,
             grid_bands: [GridBand::CLOSED; MAX_GRID_BANDS],
@@ -196,7 +202,14 @@ impl Layout {
 
     pub(super) fn doc_to_grid(&self, scroll: f32) -> f32 { scroll - self.grid_top() }
 
-    pub(super) fn doc_h(&self) -> f32 { self.row_top(self.rows) + self.empty_band().map_or(0.0, |(_, h)| h) }
+    pub(super) fn doc_h(&self) -> f32 {
+        self.row_top(self.rows) + self.empty_band().or(self.more_band()).map_or(0.0, |(_, h)| h)
+    }
+
+    /// `(top, height)` in document space of the band that says the listing goes on, when it does.
+    pub(super) fn more_band(&self) -> Option<(f32, f32)> {
+        (self.more && self.rows > 0).then(|| (self.row_top(self.rows), MORE_H))
+    }
 
     /// The document band an empty answer's read-out stands in — `(top, height)` in document
     /// space, directly under the heading row — when the layout reserves one.
