@@ -302,6 +302,8 @@ pub(crate) struct Bridge {
     initial_subhash: u64,
     session: crate::auth::SessionMachine,
     session_adapter: super::adapters::session::SessionAdapter,
+    /// Delete all local data was confirmed and waits for its sign-outs (`run::step_local_erasure`).
+    pub(super) erase_after_sign_outs: bool,
     session_ready: Option<(u64, crate::auth::owner::ProfileScope, crate::catalog::session::ServerRef, String, crate::auth::owner::ReadyInstall)>,
     /// A Jellyfin sign-in the login screen just adopted (`app::jf_login::adopt`), waiting for the
     /// same landing a Session handoff takes. It never passes through the Session owner, which
@@ -536,6 +538,7 @@ impl Bridge {
             session: crate::auth::SessionMachine::from_init(init),
             session_adapter,
             session_ready: None,
+            erase_after_sign_outs: false,
             jf_ready: None,
             consent_adapter,
             stores,

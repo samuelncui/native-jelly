@@ -44,11 +44,8 @@
 //! off `consent.rs`'s "Delete all local data" flow (2026-09-03): confirming jumped straight to an
 //! instant hide because the confirm arm reused the screen's own defensive `close()` reset instead
 //! of `dismiss()` — this alert had the same appearance animation `exit_alert` shares, and none
-//! leaving. A
-//! caller that tears its OWN host down synchronously under the alert (as that same confirm arm
-//! still does, to the Settings screen behind it) may keep doing so; the alert's fade then simply
-//! runs over whatever the app shows next, exactly like a dismissed `account_menu`/`item_menu`
-//! fading over the host it returned to.
+//! leaving. An answer that takes time to carry out keeps the alert up instead, with
+//! [`Answers::None`], and it leaves with the page that asked: what that delete flow does now.
 
 use std::borrow::Cow;
 
@@ -94,6 +91,8 @@ pub(crate) enum Choice {
 /// means, so the card needs no second vocabulary.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Answers {
+    /// The answer was given and is being carried out: nothing left to choose, no control drawn.
+    None,
     One,
     Two,
 }
@@ -131,7 +130,8 @@ pub(crate) fn layout(question_h: f32, body_h: f32) -> Layout {
 pub(crate) fn layout_with(question_h: f32, body_h: f32, answers: Answers) -> Layout {
     let body_block = if body_h > 0.0 { BODY_GAP + body_h } else { 0.0 };
     let text_h = question_h + body_block;
-    let fixed_h = PAD_TOP + QUESTION_GAP + StatusOverlay::CTRL_H + PAD_BOTTOM;
+    let controls_h = if answers == Answers::None { PAD_TOP } else { QUESTION_GAP + StatusOverlay::CTRL_H + PAD_BOTTOM };
+    let fixed_h = PAD_TOP + controls_h;
     let overflow = text_h + fixed_h > SAFE.h;
     let viewport_h = text_h.min(SAFE.h - fixed_h);
     let h = fixed_h + viewport_h;
@@ -139,7 +139,10 @@ pub(crate) fn layout_with(question_h: f32, body_h: f32, answers: Answers) -> Lay
     let row_w = BUTTON_W * 2.0 + BUTTON_GAP;
     let x = panel.cx() - row_w * 0.5;
     let by = panel.y + PAD_TOP + viewport_h + QUESTION_GAP;
-    let (cancel, destructive) = if answers == Answers::One {
+    let (cancel, destructive) = if answers == Answers::None {
+        let none = Rect::new(panel.cx(), panel.y + h, 0.0, 0.0);
+        (none, none)
+    } else if answers == Answers::One {
         (Rect::new(panel.cx() - BUTTON_W * 0.5, by, BUTTON_W, StatusOverlay::CTRL_H),
          Rect::new(panel.cx(), by, 0.0, StatusOverlay::CTRL_H))
     } else {
@@ -432,6 +435,9 @@ impl DecisionAlert {
                     scroll, l.text_viewport.h + l.scroll_max, l.text_viewport.h);
             }
         });
+        if self.answers == Answers::None {
+            return;
+        }
         let env = Env::inert();
         crate::ui::profile::phase("da.ctl", || {
         Button::new(cancel.as_ptr(), theme::size::BODY, l.cancel)

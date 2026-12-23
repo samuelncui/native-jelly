@@ -107,6 +107,7 @@
   "settings.consent.share_analytics": "Отправлять",
   "settings.consent.share_reports": "Отправлять",
   "settings.consent.do_not_share": "Не отправлять",
+  "settings.consent.deleting": "Удаление всех локальных данных…",
   "settings.consent.delete_question": "Удалить все локальные данные?",
   "settings.cancel": "Отмена",
   "settings.delete": "Удалить",

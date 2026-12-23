@@ -100,21 +100,6 @@ fn prove(origin: &Origin, server_id: &str) -> Result<(), AuthError> {
     mint_allowed(scope, server_id, origin)
 }
 
-/// **One last request to a server the person had allowed** — the sign-out that revokes a token,
-/// sent after Delete all local data has already erased the answer. The answer is passed in, read
-/// before it was erased; the server is proved again first, as for any grant.
-pub fn admit_for_sign_out(origin: &Origin, server_id: &str, allowed: bool) -> Result<(), AuthError> {
-    if !needs_consent(origin) || granted(origin) {
-        return Ok(());
-    }
-    if !allowed {
-        return Err(AuthError::NeedsConsent);
-    }
-    let scope = crate::catalog::grant::scope();
-    verify(origin, server_id)?;
-    mint(scope, server_id, origin)
-}
-
 /// [`admit`] for an answer the caller has JUST proved — the sign-in's own probe of `origin`
 /// returned `server_id` under `scope`, captured before it asked.
 pub(crate) fn admit_proved(scope: crate::catalog::grant::GrantScope, origin: &Origin, server_id: &str) -> Result<(), AuthError> {
@@ -124,8 +109,7 @@ pub(crate) fn admit_proved(scope: crate::catalog::grant::GrantScope, origin: &Or
     mint_allowed(scope, server_id, origin)
 }
 
-/// [`mint`], if the person's answer still allows it NOW (all but [`admit_for_sign_out`], whose answer
-/// is erased already): a proof takes up to [`PROBE_TIMEOUT_S`],
+/// Mint the grant, if the person's answer still allows it NOW: a proof takes up to [`PROBE_TIMEOUT_S`],
 /// and the switch in Settings may have been turned off meanwhile. The answer is read under the lock
 /// [`withdraw`] takes after it has changed, so a grant is either refused here or withdrawn there.
 fn mint_allowed(scope: crate::catalog::grant::GrantScope, server_id: &str, origin: &Origin) -> Result<(), AuthError> {
@@ -136,6 +120,7 @@ fn mint_allowed(scope: crate::catalog::grant::GrantScope, server_id: &str, origi
     mint_into(&mut proved, scope, server_id, origin)
 }
 
+#[cfg(test)]
 fn mint(scope: crate::catalog::grant::GrantScope, server_id: &str, origin: &Origin) -> Result<(), AuthError> {
     mint_into(&mut PROVED.lock().unwrap_or_else(|e| e.into_inner()), scope, server_id, origin)
 }

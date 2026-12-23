@@ -198,63 +198,78 @@ pub(super) fn sign_out() -> SignedOut {
     // this network already: mint again, so the sign-out below reaches it, and whoever is still
     // kept picks themselves next over the same connection.
     crate::jf::plaintext::remint();
-    revoke(live, false);
+    revoke(live);
     left
 }
 
-/// Sign-out for Delete all local data: every kept user and the server go, and every stored copy
-/// with them. Each kept user's token is revoked at the server. Nothing is written back — the
-/// session file is about to be deleted, and a write queued behind that delete would bring it back.
-pub(super) fn sign_out_and_forget_server() {
-    let users = crate::jf::store::roster().users;
-    // Each sign-out below may need the answer this erases (a server reached without encryption):
-    // read it first, and let each worker prove its server once more for that last request.
-    let allowed: Vec<bool> = users
-        .iter()
-        .map(|u| u.origin().is_some_and(|o| {
-            crate::jf::store::plaintext_choice(&crate::jf::ids::normalize(&u.server_id), &o) == Some(true)
-        }))
-        .collect();
-    crate::jf::store::forget_everything();
-    let _ = nj_base::storage_worker::submit_retained(crate::jf::store::erase);
+/// The first half of Delete all local data: sign every kept user out at their server, as
+/// [`sign_out`] does the active one. They and the answers stay kept until [`everyone_signed_out`]: a
+/// server reached without encryption is only told while the person's answer about it is here, and a
+/// write of the kept users that lands meanwhile must not empty the stored record.
+pub(super) fn sign_everyone_out() {
     crate::catalog::revoke_all();
-    for (user, allowed) in users.into_iter().zip(allowed) {
-        revoke(user, allowed);
+    crate::jf::plaintext::remint();
+    for user in crate::jf::store::roster().users {
+        revoke(user);
     }
 }
 
+/// Has every sign-out ended, or had its [`SIGN_OUT_WAIT`]? Asked once a frame by the deletion.
+pub(super) fn everyone_signed_out() -> bool {
+    if SIGN_OUTS.wait(std::time::Duration::ZERO) {
+        return true;
+    }
+    let late = SIGN_OUTS.left().is_zero();
+    if late {
+        log("jf: a sign-out was not answered in time — deleting without it (the token may stay valid there)");
+    }
+    late
+}
+
+/// The second half: the users, the server and every answer go, and every stored copy with them.
+/// Nothing is written back — the session file is about to be deleted, and a write queued behind
+/// that delete would bring it back.
+pub(super) fn forget_everything() {
+    crate::jf::store::forget_everything();
+    let _ = nj_base::storage_worker::submit_retained(crate::jf::store::erase);
+}
+
 /// Tell the server to revoke `stored`'s token, on a worker, and forget its seat here.
-/// `last_allowed`: the person's (now erased) answer for a server reached without encryption —
-/// Delete all local data's last request to it; the grant it needs is withdrawn again after.
-fn revoke(stored: Stored, last_allowed: bool) {
+fn revoke(stored: Stored) {
     let Some(origin) = stored.origin() else { return };
     crate::jf::seat::forget(&origin);
     let client_id = crate::catalog::session::peek().client_id.clone();
     let unanswered = SIGN_OUTS.begin();
     nj_base::task::spawn_small("jf sign-out", move || {
         let _unanswered = unanswered;
-        let server_id = crate::jf::ids::normalize(&stored.server_id);
-        if last_allowed {
-            let _ = crate::jf::plaintext::admit_for_sign_out(&origin, &server_id, true);
-        }
-        let revoked = crate::jf::auth::sign_out_detached(&origin, &client_id, &stored.token, &stored.device_user);
-        if last_allowed {
-            crate::jf::plaintext::withdraw(&server_id);
-        }
+        let revoked = tell_server(&stored, &origin, &client_id);
         log(if revoked { "jf: signed out — the server revoked this device's token" }
             else { "jf: signed out — the server could not be told (the token stays valid there)" });
     });
 }
 
-/// How long the exit waits for a sign-out the server has not answered. A server that is there
-/// answers within milliseconds; for one that is not, the request itself would hold the exit for
-/// its own limit (`nj_net`: 8 s to connect, 25 s in all) and still revoke nothing.
+/// [`revoke`]'s request. `true` when the server has revoked the token.
+fn tell_server(stored: &Stored, origin: &crate::catalog::Origin, client_id: &str) -> bool {
+    // Only the active user's server is kept admitted without encryption; another kept user's is
+    // proved here. The transport refuses the token to a server that is not admitted.
+    if !crate::jf::plaintext::granted(origin) {
+        let _ = crate::jf::plaintext::admit(origin, &crate::jf::ids::normalize(&stored.server_id));
+    }
+    crate::jf::auth::sign_out_detached(origin, client_id, &stored.token, &stored.device_user)
+}
+
+/// How long the exit, and Delete all local data, wait for the sign-outs a server has not answered,
+/// all of them together. A server that is there answers within milliseconds; for one that is not, the
+/// request itself would hold them for its own limit (`nj_net`: 8 s to connect, 25 s in all) and still
+/// revoke nothing.
 const SIGN_OUT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The sign-outs still on their way to a server.
 struct SignOuts {
     unanswered: std::sync::Mutex<u32>,
     changed: std::sync::Condvar,
+    /// When the last one was sent, on the loop's clock ([`super::clock`]).
+    sent: std::sync::atomic::AtomicU32,
 }
 
 /// One of them. Dropped when its worker ends, or was never started.
@@ -264,12 +279,19 @@ static SIGN_OUTS: SignOuts = SignOuts::new();
 
 impl SignOuts {
     const fn new() -> Self {
-        Self { unanswered: std::sync::Mutex::new(0), changed: std::sync::Condvar::new() }
+        Self { unanswered: std::sync::Mutex::new(0), changed: std::sync::Condvar::new(), sent: std::sync::atomic::AtomicU32::new(0) }
     }
 
     fn begin(&'static self) -> Unanswered {
         *self.unanswered.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.sent.store(super::clock::now(), std::sync::atomic::Ordering::Relaxed);
         Unanswered(self)
+    }
+
+    /// What is left of [`SIGN_OUT_WAIT`]: a deletion that has waited leaves the exit nothing to wait.
+    fn left(&self) -> std::time::Duration {
+        let gone = super::clock::now().wrapping_sub(self.sent.load(std::sync::atomic::Ordering::Relaxed));
+        SIGN_OUT_WAIT.saturating_sub(std::time::Duration::from_millis(gone.into()))
     }
 
     /// Wait until every sign-out has ended, `limit` at most. `true` when they all have.
@@ -288,10 +310,26 @@ impl Drop for Unanswered {
     }
 }
 
+/// Test seam: the sign-outs on their way have had their time.
+#[cfg(test)]
+pub(super) fn age_sign_outs_for_test() {
+    SIGN_OUTS.sent.fetch_sub(SIGN_OUT_WAIT.as_millis() as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(super) fn exit_wait_for_test() -> std::time::Duration {
+    SIGN_OUTS.left()
+}
+
+#[cfg(test)]
+pub(super) fn sign_outs_ended_for_test() -> bool {
+    SIGN_OUTS.wait(std::time::Duration::ZERO)
+}
+
 /// At exit: let a sign-out reach its server before the process ends with its worker. Returns at
 /// once when none is on its way.
 pub(super) fn finish_sign_outs() {
-    if !SIGN_OUTS.wait(SIGN_OUT_WAIT) {
+    if !SIGN_OUTS.wait(SIGN_OUTS.left()) {
         log("jf: a sign-out was not answered in time — exiting without it (the token may stay valid there)");
     }
 }
@@ -489,10 +527,52 @@ mod sign_out_wait_tests {
         super::revoke(crate::jf::store::Stored::new(&origin, &crate::jf::auth::SignedIn {
             token: "token".into(), user_id: "a".repeat(32), user_name: "person".into(), server_id: "b".repeat(32),
             server_name: "server".into(), server_version: "10.11".into(), device_user: "person".into(), image_tag: String::new(),
-        }), false);
+        }));
         assert!(super::SIGN_OUTS.wait(LONG));
         assert!(answered.load(std::sync::atomic::Ordering::SeqCst), "the exit did not wait for the server's answer");
         worker.join().unwrap();
+    }
+
+    /// Another kept user's server, reached without encryption, has no permission of its own while the
+    /// active user's has: the sign-out proves it, by the person's answer, and only by that.
+    #[test]
+    fn a_store_build_tells_every_kept_users_server_the_person_allowed() {
+        use std::io::{Read, Write};
+        let _serial = nj_base::testlock::serial();
+        let _session = crate::catalog::session::TempSession::new("jf-sign-out-plain");
+        let _store = crate::catalog::origin::StorePolicyForTest::new();
+        crate::catalog::grant::reset_for_test();
+        crate::jf::store::forget_everything();
+        let id = "b".repeat(32);
+        for allowed in [true, false] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = listener.local_addr().unwrap();
+            let origin = crate::catalog::Origin::parse(&format!("http://{at}")).unwrap();
+            let body = format!(r#"{{"Id":"{id}","ServerName":"Home","Version":"10.11.0"}}"#);
+            let server = std::thread::spawn(move || {
+                let mut asked = Vec::new();
+                loop {
+                    let (mut c, _) = listener.accept().unwrap();
+                    let mut request = [0; 4096];
+                    let n = c.read(&mut request).unwrap_or(0);
+                    if n == 0 { return asked; } // the test's own connection: no more is coming
+                    asked.push(String::from_utf8_lossy(&request[..n]).lines().next().unwrap_or("").to_owned());
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            });
+            crate::jf::store::set_plaintext(&id, "Home", &origin, allowed);
+            let stored = crate::jf::store::Stored::new(&origin, &crate::jf::auth::SignedIn {
+                token: "token".into(), user_id: "a".repeat(32), user_name: "person".into(), server_id: id.clone(),
+                server_name: "Home".into(), server_version: "10.11".into(), device_user: "person".into(), image_tag: String::new(),
+            });
+            assert_eq!(super::tell_server(&stored, &origin, "cid"), allowed);
+            drop(std::net::TcpStream::connect(at).unwrap());
+            let expected: &[&str] = if allowed { &["GET /System/Info/Public HTTP/1.1", "POST /Sessions/Logout HTTP/1.1"] } else { &[] };
+            assert_eq!(server.join().unwrap(), expected);
+        }
+        crate::jf::plaintext::withdraw(&id);
+        crate::jf::store::forget_everything();
+        crate::catalog::grant::reset_for_test();
     }
 
     #[test]

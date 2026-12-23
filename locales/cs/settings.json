@@ -101,6 +101,7 @@
   "settings.consent.share_analytics": "Sdílet",
   "settings.consent.share_reports": "Sdílet",
   "settings.consent.do_not_share": "Nesdílet",
+  "settings.consent.deleting": "Mazání všech místních dat…",
   "settings.consent.delete_question": "Smazat všechna místní data?",
   "settings.cancel": "Zrušit",
   "settings.delete": "Smazat",

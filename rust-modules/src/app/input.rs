@@ -1734,7 +1734,8 @@ pub(crate) fn hand_screen_back() {
 }
 
 /// **Delete all local data, confirmed** — `LoopReq::DeleteAllLocalData`, the one Settings
-/// operation that outlives the screen that asked for it.
+/// operation that outlives the screen that asked for it. The servers have been told by now
+/// (`run::step_local_erasure`).
 ///
 /// It was `commit_consent`'s tail: the legacy consent screen latched a delete REQUEST and the key
 /// ladder collected it on the next press, because the press and the sweep had no other way to meet.
@@ -1745,7 +1746,7 @@ pub(crate) fn hand_screen_back() {
 /// The SURFACE is dismissed by the caller, not here: the screen under it is going, and there is no
 /// host left for a fade to run over (what `settings::hide()` used to say).
 pub(crate) fn delete_all_local_data_and_sign_out(pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>) {
-    super::jf_login::sign_out_and_forget_server();
+    super::jf_login::forget_everything();
     super::bridge::execute_session_command(pages, crate::auth::SessionCmd::EraseLocal);
 }
 

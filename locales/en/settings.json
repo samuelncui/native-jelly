@@ -408,6 +408,10 @@
     "value": "Don’t share",
     "description": "Settings, account, onboarding or privacy UI: settings.consent.do_not_share"
   },
+  "settings.consent.deleting": {
+    "value": "Deleting all local data…",
+    "description": "Title of the delete alert once the deletion was confirmed and is running."
+  },
   "settings.consent.delete_question": {
     "value": "Delete all local data?",
     "description": "Settings, account, onboarding or privacy UI: settings.consent.delete_question"

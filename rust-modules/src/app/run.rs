@@ -2015,8 +2015,20 @@ pub(super) fn request_local_erasure(rec: &mut super::recorder::Recplay,
     }
     let failed = super::finish_recording(rec, bridge.landgate());
     bridge.recording_retired_for_erasure(failed);
-    delete_all_local_data_and_sign_out(pages);
+    super::jf_login::sign_everyone_out();
+    bridge.erase_after_sign_outs = true;
+    step_local_erasure(bridge, pages);
     true
+}
+
+/// A confirmed deletion waiting for the sign-outs it sent, once per frame: erase once they have
+/// ended or had their time. Until then the question stays up as *Deleting* (`screens::consent`).
+pub(super) fn step_local_erasure(bridge: &mut super::bridge::Bridge,
+    pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>) {
+    if bridge.erase_after_sign_outs && super::jf_login::everyone_signed_out() {
+        bridge.erase_after_sign_outs = false;
+        delete_all_local_data_and_sign_out(pages);
+    }
 }
 
 /// The stored data is gone (a clear that did not land retries and never gets here): leave for the
@@ -2070,15 +2082,10 @@ fn loop_requests(app: &mut App) {
             // already flipped `app.route` to `Route::Login`, so a Settings surface that took even
             // one more frame to start fading, let alone the several a spring takes to settle,
             // would composite its cached snapshot of the now-gone Settings/Home page over the
-            // freshly-mounted sign-in screen. And the confirmed answer's own decision alert
-            // (`screens::consent.rs`'s `DecisionAlert`, nested inside this same surface) DOES
-            // still fade on its own spring — legacy's `close_delete_and_menu(true)` never made
-            // that one instant either, only the popover behind it — so its panel is still
-            // fading over the frozen host snapshot of the Settings page for the length of that
-            // fade. `blur_invalidate()` is the same fix legacy reached for at the same call
-            // site and for the same reason (`consent.rs::close_delete_and_menu`'s comment): it
-            // forces a recapture, so the alert's exit shows whatever is actually on screen now —
-            // the incoming sign-in page — rather than a ghost of the screen the sweep just erased.
+            // freshly-mounted sign-in screen. The confirmed answer's own decision alert
+            // (`screens::consent.rs`'s `DecisionAlert`, nested inside this same surface) says
+            // *Deleting* until then and goes with the surface; it had frozen the page under it, so
+            // `blur_invalidate()` forces a recapture of what is on screen now.
             crate::screens::registry::LoopReq::DeleteAllLocalData => {
                 if request_local_erasure(&mut app.rec, &mut app.bridge, &mut app.pages) {
                     app.boot_initial = None;
@@ -2409,8 +2416,12 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         let upgrades = app.plaintext_upgrade.due(fr.now);
         super::bridge::execute_endpoint_outcomes(&mut app.pages, upgrades);
         // …and a Jellyfin server reached without encryption is proved again whenever its grant
-        // has ended (`jf::plaintext`).
-        super::jf_login::step_plaintext(fr.now);
+        // has ended (`jf::plaintext`), but not to reconnect users a deletion is signing out.
+        if app.bridge.erase_after_sign_outs {
+            step_local_erasure(&mut app.bridge, &mut app.pages);
+        } else {
+            super::jf_login::step_plaintext(fr.now);
+        }
         app.bridge.person_pump();
         app.bridge.collection_pump();
         if let Some(target) = app.bridge.take_detail_refresh() {

@@ -17,7 +17,7 @@
 use std::borrow::Cow;
 
 use crate::telemetry::consent::{self, Consent};
-use crate::ui::decision_alert::{Choice as AlertChoice, DecisionAlert};
+use crate::ui::decision_alert::{Answers, Choice as AlertChoice, DecisionAlert};
 use crate::ui::document_reader::DocumentReader;
 use crate::ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKeys, RowKind};
 use crate::ui::frame::Budget;
@@ -497,13 +497,20 @@ impl ConsentPage {
         fx.invalidate(nj_machine::present::Provenance::Input);
     }
 
+    /// The deletion was confirmed and runs: the alert says so and takes no more input, until the loop
+    /// drops this page with the data (`app::run::finish_local_erasure`). Not in [`ConsentState`]: a
+    /// recording ends with the confirmation, and a replay deletes nothing.
+    fn deleting(&self) -> bool {
+        self.alert.answers() == Answers::None
+    }
+
     fn alert_answer(&mut self, destructive: bool, fx: &mut Effects<'_, InnerHost>) {
         if destructive {
             fx.push(Fx::App(AppFx::Loop(LoopReq::DeleteAllLocalData)));
-            self.alert.dismiss();
-        } else {
-            self.alert.dismiss();
+            self.alert.reconcile_card(nj_platform::i18n::msg::settings_consent_deleting_c(), Vec::new(), Answers::None);
+            return;
         }
+        self.alert.dismiss();
         self.state.alert = false;
         fx.push(Fx::Deliver(
             MachineId::Instance(nj_machine::machine::InstanceId(0)),
@@ -751,7 +758,7 @@ impl Machine<InnerHost> for ConsentPage {
                     // regression test below (`a_stale_presscommit_after_the_alert_was_already_
                     // dismissed_deletes_nothing`) reproduces the exact ordering rather than
                     // taking this reasoning on faith.
-                    if self.alert.is_open() {
+                    if self.alert.is_open() && !self.deleting() {
                         self.alert_answer(i == 1, fx);
                     }
                 } else if !self.alert.visible() {
@@ -796,6 +803,9 @@ impl Machine<InnerHost> for ConsentPage {
                 kind: InputKind::Key { key, edge: nj_machine::machine::Edge::Down, at_edge, .. },
                 ..
             }) => {
+                if self.deleting() {
+                    return Handled::Yes;
+                }
                 if self.alert.is_open() {
                     // the alert answers its own keys: BACK dismisses, OK is the press
                     if *key == Key::Back {
@@ -941,7 +951,7 @@ impl Screen<InnerHost> for ConsentPage {
             // frame one would let an impatient click land on "Delete" at a point where the panel
             // has not visually arrived yet — `ui::decision_alert`'s own doc names this as rule 11
             // and says every pointer caller gates on it; this is that gate, applied here.
-            if alert_open && self.alert.settled() {
+            if alert_open && self.alert.settled() && !self.deleting() {
                 for (i, r) in [frames.0, frames.1].into_iter().enumerate() {
                     f.stop(
                         crate::ui::Painter::root(),

@@ -107,6 +107,7 @@
   "settings.consent.share_analytics": "Дасылаць",
   "settings.consent.share_reports": "Дасылаць",
   "settings.consent.do_not_share": "Не дасылаць",
+  "settings.consent.deleting": "Выдаленне ўсіх лакальных даных…",
   "settings.consent.delete_question": "Выдаліць усе лакальныя даныя?",
   "settings.cancel": "Скасаваць",
   "settings.delete": "Выдаліць",

@@ -72,22 +72,31 @@ fn the_delete_row_opens_the_alert_and_asks_to_be_reseated_on_it() {
     assert!(requests_group(&out, ALERT_GROUP));
 }
 
-/// **Confirming asks the LOOP to sweep local data — this screen never touches disk itself.**
-/// The legacy screen's `take_delete_request` seam moved one level up, to `AppFx::Loop`.
+/// **Confirming asks the LOOP to sweep local data — this screen never touches disk itself.** The
+/// servers are told first, which can take seconds: the alert stays up, says so, and neither BACK, OK,
+/// a move nor a click reaches it or the page under it.
 #[test]
-fn confirming_the_alert_asks_the_loop_to_delete_and_reseats_the_table() {
+fn a_confirmed_deletion_is_asked_for_once_and_takes_no_more_input() {
     let _g = nj_base::testlock::serial();
     let m = FixtureMeasure;
-    let c = test_cx(&m);
+    let mut c = test_cx(&m);
     let (mut out, mut present) = sink();
     let mut page = ConsentPage::settings(EntryId(1), &c, &mut mk_fx(&mut out, &mut present));
-    page.alert.open_with_body(nj_platform::i18n::msg::settings_consent_delete_question_c(), nj_platform::i18n::msg::settings_consent_delete_scope());
-    page.alert.set_choice(AlertChoice::Destructive);
+    let delete_row = page.key_of(RowId::Delete);
+    page.row_commit(delete_row, &mut mk_fx(&mut out, &mut present));
+    c.focus.current = Some(FocusKey { entry: EntryId(1), elem: ALERT + 1 });
     out.clear();
-    page.alert_answer(true, &mut mk_fx(&mut out, &mut present));
-    assert!(!page.alert.is_open(), "input modality ends on the press frame, same as every other popover");
+    page.step(&ScreenEvent::PressCommit(PressId(0)), &c, &mut mk_fx(&mut out, &mut present));
     assert!(out.iter().any(|s| matches!(&s.fx, Fx::App(AppFx::Loop(LoopReq::DeleteAllLocalData)))));
-    assert!(requests_group(&out, TABLE_GROUP));
+    assert!(page.alert.is_open());
+    assert_eq!(page.alert.answers(), Answers::None);
+
+    out.clear();
+    for event in [key_down(Key::Back), key_down(Key::Left), key_down(Key::Right), key_down(Key::Ok),
+        ScreenEvent::PressCommit(PressId(1)), ScreenEvent::Activate(delete_row)] {
+        assert_eq!(page.step(&event, &c, &mut mk_fx(&mut out, &mut present)), Handled::Yes);
+    }
+    assert!(out.is_empty() && page.alert.is_open());
 }
 
 /// Cancelling never asks the loop for anything destructive.
