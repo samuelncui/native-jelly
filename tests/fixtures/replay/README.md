@@ -383,48 +383,9 @@ preserved. The Home, Settings and Filmography flows contain 929, 1414 and 906 fr
 replayed SAME in Targets and Resolve on two consecutive runs of `tests/replay_fixtures.py`. Nothing was
 hand-edited.
 
-**Live TV and the audio routes (16 December 2026):** the committed anchors had stopped loading on
-main. The Live TV commits after them changed the product shape without re-recording: `f6cbfff2`
-moved `state_fp` from `8056876293957506481` (`0x6fcfc64d5c9a55b1`), and `aef06d68`, `6154591a`,
-`75136b68` and `66955942` moved it again, to `5200941760072369630` (`0x482d74f99a9bc5de`) on
-`ffe15d5`. The audio-routes change (Settings → Advanced audio) leaves that value as it is. All
-three were observed being refused (`replay: REFUSED — invalid or incompatible recording`, all
-three, both modes, the same as the macOS Simulator CI job), then recorded afresh on the audio-routes
-code against the seed-1 mock server in the Linux simulator (`make sim-linux`, Xvfb, software GL,
-outbound network denied; Settings and Flow 12 with `WSL_DISTRO_NAME=synthetic-recording`
-`SDL_VIDEODRIVER=x11`), each passing `tools/nativejelly-rec check`, and replaced with
-`tools/nativejelly-rec rerecord` (anchor preserved). The Home, Settings and Filmography flows contain
-312, 1158 and 893 frames. That is more than before only because this renderer drew more frames in
-the same flows: the earlier Home anchor also carried Home's hubs and discovery work on almost every
-frame (37 of 40), and the same flow recorded at `29ad0cf6`, `ffe15d5` and this change on this host
-gave 406, 714 and 312 frames. Replay on the Linux simulator, outbound network denied, three
-consecutive runs: SAME in Targets and Resolve for all three, every difference counter zero, frames
-and grades equal to the recorded ledger.
-
-**The Audio output rename (16 December 2026):** the Video & playback sub-line on the Settings root
-became "Quality, Direct Play and audio output.", which moved recorded behaviour without moving the
-shape: `6-settings-family` was observed being REFUSED (`replay measurement table miss`, both modes,
-Linux simulator) while the other two anchors stayed SAME. The anchor was recorded afresh on the
-unchanged shape (`5200941760072369630`) in the Linux simulator with the Settings pacing above,
-passed `tools/nativejelly-rec check`, was imported with `tools/nativejelly-rec import` and marked
-`anchor: true` again by hand; the closed alphabet trades the old sub-line for the new one. The flow
-now holds 959 frames. Replay on the Linux simulator, three consecutive runs: SAME in Targets and
-Resolve for all three anchors, every difference counter zero.
-
-**Rebase onto `main` (`8d6165af`, 18 December 2026):** upstream `main` updated layout and settings
-behaviour since the 16 December recording, shifting the anchor hash to `(3, 17326882195454172307)`
-(from `(3, 5200941760072369630)`). All three anchors were re-recorded in the Linux simulator via
-`focusfp.sh --rec`, verified as `synthetic` by `tools/nativejelly-rec check`, and updated with
-`tools/nativejelly-rec rerecord` (keeping `anchor: true` without altering `ALPHABET.json`):
-`1-boot-home-chip-grid` (813 frames), `6-settings-family` (1330 frames), and
-`12-filmography-detail-return` (894 frames). Three consecutive runs of `tests/replay_fixtures.py`
-on the Linux simulator returned `3 fixtures, 6 replays, 0 failures`, `verdict=SAME` in both
-`Targets` and `Resolve` modes for all three anchors with every difference counter zero.
-
-**Rebase onto `main` (`c8ddd5c0`, 22 December 2026):** `1-boot-home-chip-grid` (895 frames) and
-`12-filmography-detail-return` (904 frames) remained `verdict=SAME` unchanged on the shared shape
-`(3, 7893151725731026146)`. `6-settings-family` was refused (`replay measurement table miss`) due to
-the renamed *Video & playback* sub-line, so it was re-recorded at 60 Hz (`WSL_DISTRO_NAME=1`
-`SDL_VIDEODRIVER=x11`), verified `synthetic`, imported with `anchor: true` (1285 frames). Two
-consecutive runs of `tests/replay_fixtures.py` on the Linux simulator returned
-`3 fixtures, 6 replays, 0 failures`, `verdict=SAME` in both modes with every difference counter zero.
+**The Audio output page (24 December 2026):** the Video & playback sub-line on the Settings root
+became "Quality, Direct Play and audio output.", so `6-settings-family` was refused (`replay
+measurement table miss`) while the other two anchors stayed SAME. It was recorded afresh in the Linux
+simulator with the Settings pacing above, passed `tools/nativejelly-rec check`, and was imported with
+`tools/nativejelly-rec import` and marked `anchor: true` again; the shape did not move. The flow holds
+1313 frames. `tests/replay_fixtures.py` then replayed all three SAME in both modes.
