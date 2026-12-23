@@ -27,9 +27,7 @@
     "detail": "1001",
     "detailok": true,
     "detailsec": 1,
-    "filmography": true,
-    "nowan": true,
-    "personcredits": 9
+    "nowan": true
    },
    "entropy": {
     "Seeded": 1
@@ -176,17 +174,15 @@
     "nativejelly-detail",
     "nativejelly-detailsec",
     "nativejelly-detailok",
-    "nativejelly-filmography",
-    "nativejelly-personcredits",
     "nativejelly-nowan"
    ],
    "version": 1
   },
-  "hash": 11034485498063704586,
+  "hash": 5038589689571186153,
   "probe": "controlled=home version=1"
  },
  "schema": 3,
- "state_fp": 6441281704065769728,
+ "state_fp": 6228953114585231676,
  "triggers": [
   "nativejelly-app-init",
   "nativejelly-rec",
@@ -195,8 +191,6 @@
   "nativejelly-detail",
   "nativejelly-detailsec",
   "nativejelly-detailok",
-  "nativejelly-filmography",
-  "nativejelly-personcredits",
   "nativejelly-nowan"
  ]
 }
