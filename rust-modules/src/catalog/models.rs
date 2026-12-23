@@ -201,13 +201,6 @@ pub struct Hub {
     pub total_size: i64,
 }
 
-impl Hub {
-    /// Every item the hub's listing holds: `totalSize`, else `size`, never negative.
-    pub fn total(&self) -> usize {
-        self.total_size.max(self.size).max(0) as usize
-    }
-}
-
 /// One of an item's per-item settings — the show page's "Advanced" dialog in Plex Web. Only the
 /// id and the CURRENT value are read; `value` is empty for "Library/Account default".
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -483,17 +476,6 @@ pub struct MediaPart {
 }
 
 impl MediaPart {
-    /// Veto: a remux that copies video is forbidden only when a video `Stream` on this part
-    /// is `decision=transcode`. Silence is not a video re-encode — missing `Stream[]`, `copy`,
-    /// unnamed, or any other spelling leave copy allowed. Library metadata omits
-    /// `Stream.decision`; this reader is for `/decision` bodies. `Part.decision=transcode` is a
-    /// container change: TrueHD-only and Profile 5 are `Part=transcode` with video `copy`
-    /// (`docs/pms-api.md`).
-    pub fn video_forbids_copy(&self) -> bool {
-        self.stream
-            .iter()
-            .any(|s| s.stream_type == 1 && s.decision == "transcode")
-    }
 }
 
 /// D-2: channels/title/hearingImpaired/audioDescription/forced are real PMS fields the spec
@@ -516,8 +498,8 @@ pub struct Stream {
     pub key: String,
     #[serde(default)]
     pub codec: String,
-    /// `/decision` only: this lane's verdict — `"directplay"` | `"transcode"` | `"copy"`.
-    /// [`MediaPart::video_forbids_copy`] is the playback reader; a library metadata body omits it.
+    /// A per-stream playback verdict — `"directplay"` | `"transcode"` | `"copy"`. A library
+    /// metadata body omits it.
     #[serde(default)]
     pub decision: String,
     #[serde(default)]
@@ -645,8 +627,8 @@ pub struct Stream {
 /// `null` does not lose one field: serde fails the whole `MediaContainer`, so one null in one
 /// `Directory[]` row of one hub blanks the entire search — which reads as the transport having
 /// failed while the server is answering perfectly. The plain `#[serde(default)]` these carried
-/// fills an ABSENT field and does nothing at all for one that is present and null (`de_vec`'s doc
-/// states the same trap one container up), and a share is exactly the machine whose PMS version,
+/// fills an ABSENT field and does nothing at all for one that is present and null (the same trap holds one
+/// container up, for a list), and a share is exactly the machine whose PMS version,
 /// scanner and agents are not ours.
 #[derive(Deserialize, Default)]
 pub struct Tag {
@@ -896,18 +878,6 @@ pub(super) fn de_i64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::E
     })
 }
 
-/// Lenient `Vec<T>`: a JSON array, or null → empty. Same trap as [`de_str`], one container up:
-/// `#[serde(default)]` fills an ABSENT field and does nothing for one that is present and `null`,
-/// and a strict `Vec` meeting a `null` fails the whole array it sits in. `connections` is the field
-/// that matters — a server with a null connection list must cost that server, never the roster.
-pub(super) fn de_vec<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
-}
-
 /// Lenient Option<i64>: like `de_i64` but preserves "field absent/null" as None (the decision
 /// verdict codes are logged as `Some(code)`/`None`, mirroring the old find_num scan).
 fn de_opt_i64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
@@ -1062,33 +1032,6 @@ mod tests {
                 mc.transcode_decision_text.as_str()
             ),
             ("", "")
-        );
-    }
-
-    /// `Part.decision=transcode` is a container change. A remux that copies video is forbidden
-    /// only when the VIDEO stream itself is `transcode` — the measured P5 shape was video `copy`.
-    #[test]
-    fn a_transcode_part_forbids_copy_only_when_the_video_stream_is_transcode() {
-        let copy: super::MediaPart = serde_json::from_slice(
-            br#"{"decision":"transcode","Stream":[{"streamType":1,"decision":"copy"},{"streamType":2,"decision":"transcode"}]}"#,
-        )
-        .expect("parse");
-        assert!(
-            !copy.video_forbids_copy(),
-            "audio transcode + video copy is a remux"
-        );
-
-        let video_tc: super::MediaPart = serde_json::from_slice(
-            br#"{"decision":"transcode","Stream":[{"streamType":1,"decision":"transcode"}]}"#,
-        )
-        .expect("parse");
-        assert!(video_tc.video_forbids_copy());
-
-        let unnamed: super::MediaPart =
-            serde_json::from_slice(br#"{"decision":"transcode"}"#).expect("parse");
-        assert!(
-            !unnamed.video_forbids_copy(),
-            "a part with no Stream[] cannot claim the video must re-encode"
         );
     }
 

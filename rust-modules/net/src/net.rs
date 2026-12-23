@@ -116,7 +116,6 @@ const CURLOPT_SSL_VERIFYHOST: c_int = 81;
 const CURLOPT_NOSIGNAL: c_int = 99;
 const CURLOPT_CONNECTTIMEOUT: c_int = 78;
 const CURLOPT_TIMEOUT: c_int = 13;
-const CURLOPT_TIMEOUT_MS: c_int = 155;
 /// The numeric protocol allow-list options are the compatibility surface for this project's curl
 /// floor. Their `_STR` replacements arrived in 7.85; the television has 7.53.1. Both numeric
 /// options have existed since 7.19.4.
@@ -629,10 +628,6 @@ fn finish_response(
 pub struct Timeouts {
     pub connect_s: c_long,
     pub total_s: c_long,
-    /// Millisecond whole-request deadline when non-zero. It takes precedence over `total_s` and
-    /// lets an ABR transaction spend its exact remaining reserve rather than rounding it up to a
-    /// whole generic API second.
-    pub total_ms: c_long,
     pub low_speed_bps: c_long,
     pub low_speed_s: c_long,
 }
@@ -643,7 +638,6 @@ pub struct Timeouts {
 pub const API: Timeouts = Timeouts {
     connect_s: 8,
     total_s: 25,
-    total_ms: 0,
     low_speed_bps: 0,
     low_speed_s: 0,
 };
@@ -655,7 +649,6 @@ pub const API: Timeouts = Timeouts {
 pub const BULK: Timeouts = Timeouts {
     connect_s: 8,
     total_s: 0,
-    total_ms: 0,
     low_speed_bps: 1,
     low_speed_s: 30,
 };
@@ -1404,11 +1397,7 @@ fn request_tls_evidence(
             }
             curl_easy_setopt_long(easy.0, CURLOPT_NOSIGNAL, 1 as c_long);
             curl_easy_setopt_long(easy.0, CURLOPT_CONNECTTIMEOUT, t.connect_s);
-            if t.total_ms > 0 {
-                curl_easy_setopt_long(easy.0, CURLOPT_TIMEOUT_MS, t.total_ms);
-            } else {
-                curl_easy_setopt_long(easy.0, CURLOPT_TIMEOUT, t.total_s);
-            }
+            curl_easy_setopt_long(easy.0, CURLOPT_TIMEOUT, t.total_s);
             curl_easy_setopt_long(easy.0, CURLOPT_LOW_SPEED_LIMIT, t.low_speed_bps);
             curl_easy_setopt_long(easy.0, CURLOPT_LOW_SPEED_TIME, t.low_speed_s);
             if let Some(ua) = &ua {
@@ -1898,7 +1887,7 @@ mod request_tests {
         let _serial = nj_base::testlock::serial();
         assert!(global_init() && available());
         let reply = b"HTTP/1.1 403 Refused\r\nContent-Length: 1000\r\n\r\nshort".to_vec();
-        let t = Timeouts { total_ms: 200, ..API };
+        let t = Timeouts { total_s: 1, ..API };
         with_response(reply.clone(), true, |url| {
             let failure = request_evidence(url, &[], "GET", None, t, false, None).err().unwrap();
             assert_eq!(failure.status, Some(403));
@@ -1921,7 +1910,7 @@ mod request_tests {
         }
         // Redirect target is the same synthetic server, whose one reply ends its accept loop.
         with_response(b"HTTP/1.1 302 Move\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".to_vec(), false, |url| {
-            let failure = request_evidence(url, &[], "GET", None, Timeouts { total_ms: 200, ..API }, true, None).err().unwrap();
+            let failure = request_evidence(url, &[], "GET", None, Timeouts { total_s: 1, ..API }, true, None).err().unwrap();
             assert_eq!(failure.status, None, "a prior redirect is not final-origin evidence");
         });
     }
@@ -1982,8 +1971,7 @@ mod request_tests {
             Timeouts {
                 connect_s: 8,
                 total_s: 25,
-                total_ms: 0,
-                low_speed_bps: 0,
+                            low_speed_bps: 0,
                 low_speed_s: 0,
             }
         );
@@ -1992,8 +1980,7 @@ mod request_tests {
             Timeouts {
                 connect_s: 8,
                 total_s: 0,
-                total_ms: 0,
-                low_speed_bps: 1,
+                            low_speed_bps: 1,
                 low_speed_s: 30,
             }
         );

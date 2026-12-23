@@ -572,7 +572,6 @@ fn tls(
             nj_net::net::Timeouts {
                 connect_s: timeout_s as _,
                 total_s: timeout_s as _,
-                total_ms: 0,
                 low_speed_bps: 0,
                 low_speed_s: 0,
             },

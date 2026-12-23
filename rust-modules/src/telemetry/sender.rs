@@ -134,7 +134,6 @@ const POSTHOG_HOST: &str = "https://eu.i.posthog.com";
 const TIMEOUTS: nj_net::net::Timeouts = nj_net::net::Timeouts {
     connect_s: 6,
     total_s: 12,
-    total_ms: 0,
     low_speed_bps: 0,
     low_speed_s: 0,
 };
