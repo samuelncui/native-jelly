@@ -1005,6 +1005,14 @@ impl<'a> Jf<'a> {
         self.collection_query(q)
     }
 
+    /// The BoxSets the item itself was added to, by name (`/Items/{id}/Collections`). The server
+    /// leaves out those the user may not see, and an episode is not in its series' ones. Jellyfin
+    /// 12 added the route; an older server answers `Missing`.
+    pub(crate) fn collections_of(&self, rk: &str) -> CollectionOutcome<QueryResult<BaseItemDto>> {
+        let Some(guid) = self.guid(rk) else { return CollectionOutcome::Missing };
+        self.collection_query(Q::new(format!("/Items/{guid}/Collections")).s("Fields", "SortName"))
+    }
+
     fn collection_query(&self, q: Q) -> CollectionOutcome<QueryResult<BaseItemDto>> {
         let q = match self.user_id() {
             Some(uid) => q.s("userId", &uid),

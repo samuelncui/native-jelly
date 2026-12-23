@@ -778,8 +778,8 @@ player, transport and tracks auditors, and is counted once in the themes above.
 
 - **Collections the item belongs to are never shown** — `minor` / `medium`
   The official detail page surfaces an item's collections as links into that collection.
-  *Where:* rust-modules/src/metadata.rs (`CollectionShelf`, from the member's `collection.related.*` hub), rust-modules/src/screens/detail/collection.rs (the linked shelf heading)
-  *Verified:* Addressed by #205: the detail page's collection shelf links into the collection page. Member `Collection[]` tags are not deserialized — the shelf is fed by the `/related` collection hub, which names the collection by its tag id. Collection tag ids and collection ratingKeys are distinct; the collection store resolves a tag to its full collection row by tag id (`index`), then exact title.
+  *Where:* rust-modules/src/metadata.rs (`CollectionShelf`; `fetch_collection_jf` for a Jellyfin server, the member's `collection.related.*` hub for a PMS), rust-modules/src/screens/detail/collection.rs (the linked shelf heading)
+  *Verified:* Addressed by #205: the detail page's collection shelf links into the collection page. A Jellyfin server (12 or newer) names the collections in `GET /Items/{id}/Collections`; a title in several shows the first by name that has another title. On a PMS, member `Collection[]` tags are not deserialized: the shelf is fed by the `/related` collection hub, which names the collection by its tag id. Collection tag ids and collection ratingKeys are distinct; the collection store resolves a tag to its full collection row by tag id (`index`), then exact title.
 
 - **Social action row (like, clap-with-count, more)** — `polish` / `medium`
   Under the reviews the official client shows a circular thumbs-up, a clap reaction with a count, and a "…" button. Nothing equivalent exists.

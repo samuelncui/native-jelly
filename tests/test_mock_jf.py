@@ -105,6 +105,12 @@ class SeededLibrary(unittest.TestCase):
         similar = self.get(f"/Items/{detail['Id']}/Similar?Limit=20")["Items"]
         self.assertTrue(similar and detail["Id"] not in [i["Id"] for i in similar])
 
+    def test_an_items_collections_are_those_that_list_it(self):
+        boxes = self.get("/Items?IncludeItemTypes=BoxSet&Recursive=true")["Items"]
+        members = self.get(f"/Items?ParentId={boxes[0]['Id']}")["Items"]
+        self.assertEqual([c["Id"] for c in self.get(f"/Items/{members[0]['Id']}/Collections")["Items"]], [boxes[0]["Id"]])
+        self.assertEqual(self.get(f"/Items/{self.library(0)[0]['Id']}/Collections")["Items"], [])
+
     def test_seasons_and_episodes(self):
         show = self.library(1, "Series")[0]["Id"]
         seasons = self.get(f"/Shows/{show}/Seasons")["Items"]
@@ -216,6 +222,15 @@ class SeededLibrary(unittest.TestCase):
 
 
 class FixedAnswers(unittest.TestCase):
+    def test_an_items_collections_are_those_that_list_it(self):
+        server = Server(None)
+        self.addCleanup(server.close)
+        movie, video = "c" * 32, "8" * 32
+        found = server.get(f"/Items/{movie}/Collections")["Items"]
+        self.assertEqual([c["Type"] for c in found], ["BoxSet"])
+        self.assertEqual(server.get(f"/Items/{found[0]['Id']}")["Type"], "BoxSet")
+        self.assertEqual(server.get(f"/Items/{video}/Collections")["Items"], [])
+
     def test_latest_and_filters_are_not_taken_for_an_item(self):
         server = Server(None)
         self.addCleanup(server.close)

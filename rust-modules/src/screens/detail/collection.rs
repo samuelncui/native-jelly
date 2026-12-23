@@ -1,8 +1,8 @@
-//! The collection shelf of [`super::DetailScreen`]: a member movie's collection, split out of the
-//! Related row. It is headed by the shared linked heading (`ui::linked_heading`), whose own focus
-//! group sits above the shelf's cards: UP from any card reaches it, DOWN returns to the card the
-//! shelf remembered, OK opens the collection page. The members are ordinary poster cards drawn by
-//! the same strip as Related ([`super::related::draw_strip`]).
+//! The collection shelf of [`super::DetailScreen`]: the collection the page's item belongs to. It
+//! is headed by the shared linked heading (`ui::linked_heading`), whose own focus group sits above
+//! the shelf's cards: UP from any card reaches it, DOWN returns to the card the shelf remembered,
+//! OK opens the collection page. The members are ordinary poster cards drawn by the same strip as
+//! Related ([`super::related::draw_strip`]).
 
 use crate::metadata::{CollectionShelf, Detail};
 use crate::catalog_fetch::PmsMovie;
@@ -49,16 +49,17 @@ pub(crate) fn item<'a>(d: &'a Detail, key: u32) -> Option<&'a PmsMovie> {
     members(d).get(locate(key)?)
 }
 
-/// OK on a member card: that member's Detail, exactly as a Related card opens one.
+/// OK on a member card: that member's Detail, exactly as a Related card opens one. The page's own
+/// item is already open, and the shelf is the one row that lists it.
 pub(crate) fn action(d: &Detail, key: u32) -> related::Action {
     match item(d, key) {
+        Some(m) if crate::catalog::same_item((m.sid, &m.rk), (d.sid, &d.rk)) => related::Action::None,
         Some(m) if !m.rk.is_empty() => related::Action::OpenDetail(m.sid, m.rk.clone()),
         _ => related::Action::None,
     }
 }
 
-/// Where OK on the heading goes: the collection page, by section and tag — `/related` names the
-/// collection by its TAG id, and the collection store resolves the rating key from it.
+/// Where OK on the heading goes: the collection page ([`CollectionShelf::link`]).
 pub(crate) fn target(d: &Detail) -> Option<crate::screens::registry::ContentArg> {
     let c = d.collection.as_ref()?;
     Some(crate::screens::registry::ContentArg::Collection(c.link(d.sid)))

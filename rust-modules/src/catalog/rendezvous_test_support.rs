@@ -22,7 +22,7 @@ struct State {
 
 impl Rendezvous {
     /// `pairs` of path fragments ask to overlap, each side holding for the other; `answer` is the
-    /// JSON body for a path.
+    /// JSON body for a path, or empty for a 404.
     pub(crate) fn start(pairs: &'static [(&'static str, &'static str)], answer: fn(&str) -> String) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port() as i32;
@@ -92,5 +92,6 @@ fn serve(
     }
     drop(st);
     let body = answer(&path);
-    let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
+    let _ = write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
 }

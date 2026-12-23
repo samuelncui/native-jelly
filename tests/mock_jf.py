@@ -31,6 +31,7 @@ LIBRARY_ID = "e" * 32
 MIXED_ID = "f" * 32
 HOME_VIDEOS_ID = "9" * 32
 VIDEO_ID = "8" * 32
+COLLECTION_ID = "7" * 32
 
 
 def item(iid: str, itype: str, name: str, **extra) -> dict:
@@ -66,7 +67,9 @@ CONTENTS = {
     LIBRARY_ID: [CATALOG[1]],
     MIXED_ID: [CATALOG[1], CATALOG[2], CATALOG[3]],
     HOME_VIDEOS_ID: [CATALOG[3]],
+    COLLECTION_ID: [CATALOG[1], CATALOG[2]],
 }
+COLLECTIONS = [item(COLLECTION_ID, "BoxSet", "s44444444")]
 
 
 # The user's configuration: GET /Users/Me serves it and POST /Users/Configuration replaces it
@@ -137,9 +140,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json_bytes([CATALOG[1]]))
         if path == "/Items/Filters2":
             return self._send(200, json_bytes({"Genres": []}))
+        if path.startswith("/Items/") and path.endswith("/Collections"):
+            iid = path.split("/")[2]
+            rows = [c for c in COLLECTIONS if any(m["Id"] == iid for m in CONTENTS[c["Id"]])]
+            return self._send(200, json_bytes({"Items": rows, "TotalRecordCount": len(rows)}))
         if path.startswith("/Items/") and "/Images/" not in path:
             iid = path.split("/")[2]
-            found = next((x for x in CATALOG if x["Id"] == iid), CATALOG[1])
+            found = next((x for x in CATALOG + COLLECTIONS if x["Id"] == iid), CATALOG[1])
             return self._send(200, json_bytes(found))
         if path in ("/UserItems/Resume", "/Shows/NextUp"):
             return self._send(200, json_bytes({"Items": [CATALOG[1]], "TotalRecordCount": 1}))
@@ -523,6 +530,8 @@ class SeededLibrary:
                 return []
             if parts[2] == "Intros":
                 return {"Items": [], "TotalRecordCount": 0}
+            if parts[2] == "Collections":
+                return self.listing([b for b in self.of("BoxSet") if row["Id"] in b["_members"]], q)
             if parts[2] == "Similar":
                 shared = set(row.get("Genres", []))
                 return self.listing([r for r in self.of(row["Type"])

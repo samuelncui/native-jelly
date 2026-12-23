@@ -1088,18 +1088,22 @@ pub(crate) type Related = crate::catalog_fetch::PmsMovie;
 /// The collection shelf holds at most this many members — the Related shelf's own bound.
 pub(crate) const COLLECTION_MAX: usize = RELATED_MAX;
 
-/// A member movie's collection, split out of `/related`. PMS answers a member with a
-/// `collection.related.*` hub that lists the WHOLE collection in the collection's own order, the
-/// item itself included (a live probe, `docs/pms-api.md`). Detail draws it as its own shelf above
-/// Related, headed by a link to the collection page, so the members are never also Related tiles.
+/// The collection the page's item belongs to. Detail draws it as its own shelf above Related,
+/// headed by a link to the collection page, so the members are never also Related tiles.
 ///
-/// The collection is named by its TAG id, not its rating key — the hub's key filters the section
-/// by `tagId` — so the page opens with `(section, tag, title)` and the collection store resolves
-/// the rating key from the section's collection listing.
+/// A Jellyfin server names the collection by its own key ([`fetch_collection_jf`]). PMS answers a
+/// member with a `collection.related.*` hub that lists the WHOLE collection in the collection's own
+/// order, the item itself included (a live probe, `docs/pms-api.md`), and names it by its TAG id —
+/// the hub's key filters the section by `tagId` — so there the page opens with
+/// `(section, tag, title)` and the collection store resolves the rating key from the section's
+/// collection listing.
 #[derive(Clone, Default)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct CollectionShelf {
     pub(crate) title: String,
+    /// The collection's own key; empty when only `section` and `tag` name it.
+    #[serde(default)]
+    pub(crate) rk: String,
     pub(crate) section: i64,
     pub(crate) tag: i64,
     /// Server order, the page's own item included and unmarked, capped at [`COLLECTION_MAX`].
@@ -1110,14 +1114,17 @@ pub(crate) struct CollectionShelf {
 }
 
 impl CollectionShelf {
-    /// Where the shelf's linked heading leads: the collection by section and tag, for the
-    /// collection store to resolve.
+    /// Where the shelf's linked heading leads: the collection by its key, else by section and tag,
+    /// for the collection store to resolve.
     pub(crate) fn link(&self, sid: crate::catalog::ServerId) -> crate::catalog::collections::CollectionRef {
+        if !self.rk.is_empty() {
+            return crate::catalog::collections::CollectionRef::by_rk(sid, &self.rk, self.section, &self.title);
+        }
         crate::catalog::collections::CollectionRef::by_tag(sid, self.section, self.tag, &self.title)
     }
 }
 
-/// What `/related` becomes on a Detail page: the item's own collection (when it shares one with
+/// What a Detail page shows of other titles: the item's own collection (when it shares one with
 /// another title) and the flattened Related row, which never repeats a collection member.
 #[derive(Default)]
 pub(crate) struct RelatedRows {
@@ -1567,8 +1574,7 @@ pub(crate) struct Detail {
     pub(crate) on_deck: Option<Episode>,
     pub(crate) cur_season: usize,
     pub(crate) related: Vec<Related>,
-    /// The item's collection shelf ([`CollectionShelf`]); `None` for a non-member, a lone member
-    /// and every show/episode page.
+    /// The item's collection shelf ([`CollectionShelf`]); `None` for a non-member and a lone member.
     #[serde(default)]
     pub(crate) collection: Option<CollectionShelf>,
     pub(crate) chapters: Vec<Chapter>,
@@ -3199,27 +3205,106 @@ fn project_extras(
 }
 
 fn fetch_related(sid: crate::catalog::ServerId, rk: &str) -> RelatedRows {
+    // Same shape as `fetch_seasons` above: the degrade is deliberate, the silence is not —
+    // an item with no related hub and a refused GET both reach `fetch_full`'s `related=0`.
+    let refused = || nj_base::eventlog::log(&format!(
+        "detail: rk={rk} /related did not answer — the related= below is that refusal"
+    ));
     let client = crate::catalog::client_for(sid);
-    let answer = match client.and_then(|c| c.jf()) {
-        Some(j) => j.similar_items(rk).map(|items| related_rows_jf(&items, sid, rk)),
-        None => client.and_then(|c| c.related(rk)).map(|mc| related_rows(&mc, sid, rk)),
-    };
-    answer.unwrap_or_else(|| {
-        // Same shape as `fetch_seasons` above: the degrade is deliberate, the silence is not —
-        // an item with no related hub and a refused GET both reach `fetch_full`'s `related=0`.
-        nj_base::eventlog::log(&format!(
-            "detail: rk={rk} /related did not answer — the related= below is that refusal"
-        ));
+    if let Some(j) = client.and_then(|c| c.jf()) {
+        // Asked together, the page waits for the slower of the two, which is normally the similar
+        // titles: the server computes those, and looks a collection up. Both land with the page,
+        // so no shelf moves what is already on screen. Neither depends on the other's success.
+        return std::thread::scope(|s| {
+            let collection = nj_base::task::beside(s, "detail-collection", || fetch_collection_jf(sid, rk));
+            let similar = j.similar_items(rk).unwrap_or_else(|| { refused(); Vec::new() });
+            related_rows_jf(&similar, collection.finish(), sid, rk)
+        });
+    }
+    client.and_then(|c| c.related(rk)).map(|mc| related_rows(&mc, sid, rk)).unwrap_or_else(|| {
+        refused();
         RelatedRows::default()
     })
 }
 
-/// A Jellyfin item's "More Like This" (`/Items/{id}/Similar`) as the Related row: listable titles
-/// other than the item itself, each once, capped at [`RELATED_MAX`]. Jellyfin lists no collection
-/// beside similar titles, so the collection shelf stays empty.
-fn related_rows_jf(items: &[crate::jf::models::BaseItemDto], sid: crate::catalog::ServerId, rk: &str) -> RelatedRows {
+/// How many of an item's collections are read for one with another member. The first nearly always
+/// has one; the bound is for a title that sits alone in several.
+const COLLECTIONS_READ: usize = 3;
+
+/// The collection shelf of a Jellyfin item: of the collections it was added to, the first by name
+/// that shows the user another title. One request for the list, then one per collection tried.
+///
+/// `None` also when a read fails, or on a server older than the route: the page is whole without
+/// the shelf. The log tells the three apart, and names no title.
+fn fetch_collection_jf(sid: crate::catalog::ServerId, rk: &str) -> Option<CollectionShelf> {
+    use crate::catalog::collections::CollectionOutcome;
+    let j = crate::catalog::client_for(sid)?.jf()?;
+    let mut found = match j.collections_of(rk) {
+        CollectionOutcome::Ok(page) => page.items,
+        CollectionOutcome::Missing => {
+            nj_base::eventlog::log(&format!("detail: rk={rk} — no collection list for it (an older server, or an item it does not have)"));
+            return None;
+        }
+        CollectionOutcome::Denied | CollectionOutcome::Transport => {
+            nj_base::eventlog::log(&format!("detail: rk={rk} — its collections did not answer"));
+            return None;
+        }
+    };
+    // The route promises no order, and the page must show the same collection on every visit.
+    found.sort_by(|a, b| (&a.sort_name, &a.id).cmp(&(&b.sort_name, &b.id)));
+    for of in found.iter().take(COLLECTIONS_READ) {
+        let key = crate::jf::ids::rating_key(&of.id);
+        let CollectionOutcome::Ok(page) = j.collection_members(&key, 0, COLLECTION_MAX as i64) else {
+            nj_base::eventlog::log(&format!("detail: rk={rk} — the members of its collection rk={key} did not answer"));
+            return None;
+        };
+        let shelf = collection_shelf_jf(of, &page, sid, rk);
+        if shelf.is_some() {
+            return shelf;
+        }
+    }
+    None
+}
+
+/// One collection and the first page of its members → the shelf, or `None` when the page shows no
+/// title but the item itself. The count is the listing's total: it covers what the user may see,
+/// which the collection's own `ChildCount` does not.
+fn collection_shelf_jf(
+    of: &crate::jf::models::BaseItemDto,
+    page: &crate::jf::models::QueryResult<crate::jf::models::BaseItemDto>,
+    sid: crate::catalog::ServerId,
+    rk: &str,
+) -> Option<CollectionShelf> {
+    let members: Vec<Related> = page.items
+        .iter()
+        .filter(|it| crate::catalog_fetch::jf_row::listable(it))
+        .map(|it| crate::catalog_fetch::jf_row::row(it, sid, 0))
+        .collect();
+    if members.iter().all(|m| m.rk == rk) {
+        return None;
+    }
+    Some(CollectionShelf {
+        title: of.name.clone(),
+        rk: crate::jf::ids::rating_key(&of.id),
+        section: 0,
+        tag: 0,
+        count: (page.total_record_count.max(0) as usize).max(members.len()),
+        members,
+    })
+}
+
+/// A Jellyfin item's "More Like This" (`/Items/{id}/Similar`) as the Related row beside its
+/// `collection`: listable titles other than the item itself and the shelf's members, each once,
+/// capped at [`RELATED_MAX`].
+fn related_rows_jf(
+    items: &[crate::jf::models::BaseItemDto],
+    collection: Option<CollectionShelf>,
+    sid: crate::catalog::ServerId,
+    rk: &str,
+) -> RelatedRows {
     let mut seen = std::collections::HashSet::new();
     seen.insert(rk.to_string());
+    seen.extend(collection.iter().flat_map(|c| &c.members).map(|m| m.rk.clone()));
     let related = items
         .iter()
         .filter(|it| crate::catalog_fetch::jf_row::listable(it))
@@ -3227,7 +3312,7 @@ fn related_rows_jf(items: &[crate::jf::models::BaseItemDto], sid: crate::catalog
         .filter(|m| !m.rk.is_empty() && seen.insert(m.rk.clone()))
         .take(RELATED_MAX)
         .collect();
-    RelatedRows { collection: None, related }
+    RelatedRows { collection, related }
 }
 
 /// Related tiles this shelf holds at most. PMS answers `/related` with several titled hubs and we
@@ -3311,7 +3396,7 @@ fn collection_shelf(
     }
     // A key that named no section falls back to the members' own library.
     let section = if section > 0 { section } else { members.iter().map(|m| m.sec).find(|s| *s > 0).unwrap_or(0) };
-    Some(CollectionShelf { title: h.title.clone(), section, tag, members, count })
+    Some(CollectionShelf { title: h.title.clone(), rk: String::new(), section, tag, members, count })
 }
 
 /// The full detail fetch for `rk` (movie or show): item metadata + cast + streams, plus — for
@@ -5257,6 +5342,11 @@ mod dolby_vision_tests;
 #[cfg(test)]
 #[path = "metadata_detail_mailbox_tests.rs"]
 mod detail_mailbox_tests;
+
+#[cfg(test)]
+#[cfg(feature = "devtriggers")]
+#[path = "metadata_collection_tests.rs"]
+mod collection_tests;
 
 #[cfg(test)]
 #[path = "metadata_season_mailbox_tests.rs"]

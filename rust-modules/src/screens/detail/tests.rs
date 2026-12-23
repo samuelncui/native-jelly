@@ -3348,6 +3348,7 @@ fn collection_movie(sid: ServerId) -> Detail {
         part: "/library/parts/1".into(),
         collection: Some(crate::metadata::CollectionShelf {
             title: "Example Trilogy".into(),
+            rk: String::new(),
             section: 1,
             tag: 812,
             members: ["m1", "m2", "m3", "m4"].iter().map(|rk| collection_member(sid, rk)).collect(),
@@ -3476,10 +3477,26 @@ fn ok_on_the_heading_opens_the_collection_and_ok_on_a_member_opens_its_detail() 
         Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Collection(id))))
             if id.rk.is_empty() && id.sec == 1 && id.tag == 812 && id.name == "Example Trilogy")),
         "the page opens by section and tag; the collection store resolves the rating key");
+    clear();
+    let mut d = collection_movie(sid);
+    let shelf = d.collection.as_mut().unwrap();
+    (shelf.rk, shelf.section, shelf.tag) = ("c9".into(), 0, 0);
+    let _guard = { drop(_guard); install(d) };
+    let mut screen = bare(&_guard, sid, "m1");
+    let (_, effects) = step(&mut screen, &ScreenEvent::Activate(collection::HEADING_ELEM),
+        Some(collection::HEADING_ELEM));
+    assert!(effects.iter().any(|e| matches!(&e.fx,
+        Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Collection(id))))
+            if id.rk == "c9" && id.name == "Example Trilogy")),
+        "a collection named by its own key opens by that key");
     let member = collection::elem(1).unwrap();
     let (_, effects) = step(&mut screen, &ScreenEvent::Activate(member), Some(member));
     assert!(effects.iter().any(|e| matches!(&e.fx,
         Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Detail { rk, .. }))) if rk == "m2")));
+    let own = collection::elem(0).unwrap();
+    let (_, effects) = step(&mut screen, &ScreenEvent::Activate(own), Some(own));
+    assert!(!effects.iter().any(|e| matches!(&e.fx, Fx::App(AppFx::Content(ContentReq::Push(_))))),
+        "the page's own film is already open");
     clear();
 }
 

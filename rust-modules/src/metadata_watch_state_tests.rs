@@ -264,6 +264,7 @@ fn an_optimistic_watch_flip_reaches_the_collection_shelf() {
         rk: "m1".into(),
         collection: Some(crate::metadata::CollectionShelf {
             title: "A Pair".into(),
+            rk: String::new(),
             section: 1,
             tag: 5,
             members: vec![member("m1"), member("m2")],
