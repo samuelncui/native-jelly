@@ -5648,7 +5648,18 @@ unsafe fn hls_demux_segment(
     let mut facts = stream_facts::stream_facts(vst, ast, first_audio.as_deref(), fps.playlist);
     facts.load.fps = *fps.taken.get_or_insert(facts.load.fps);
     let format_changed = match lanes.as_ref() {
-        Some(open) => facts.load != open.loaded,
+        Some(open) => {
+            // With no audio packet (a film's audio may end before its video), what only the
+            // track's packets or frames state is not known: the loaded track's stands. A first
+            // segment without audio has nothing to take it from and declares what it can read.
+            if first_audio.is_none() && facts.load.acodec == open.loaded.acodec {
+                facts.load.atmos = open.loaded.atmos;
+                facts.load.dts_hd = open.loaded.dts_hd;
+                facts.load.channels = open.loaded.channels;
+                facts.load.rate = open.loaded.rate;
+            }
+            facts.load != open.loaded
+        }
         None => {
             *lanes = Some(HlsLanes::open(facts.clone(), framing, vcp, ast.map(|ast| stream_codecpar(ast)))?);
             false
