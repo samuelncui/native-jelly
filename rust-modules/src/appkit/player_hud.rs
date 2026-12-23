@@ -60,36 +60,23 @@ fn fmt_time(ns: i64, neg: bool) -> String {
     }
 }
 
-/// Clear space the "ends at" label keeps from the clock on either side of it.
-const ENDS_GAP: f32 = 24.0;
-
-/// **When the title will end** (issue #109), as UTC seconds: `now_s` plus what is left at the
+/// **When the title will end** (issue #109), as UTC seconds: `now_ms` plus what is left at the
 /// playhead the bar shows. 0 when there is nothing honest to say — no duration (Live TV, a probe
 /// that has not answered), a playhead at or past the end, or a wall clock that never ran. The sum
 /// stands still while playback runs (the remaining time shrinks as the clock advances) and moves
-/// while paused, which is the web client's behaviour too.
-fn ends_at_unix_s(now_s: i64, dur_ns: i64, pos_ns: i64) -> i64 {
-    if now_s <= 0 || dur_ns <= 0 || pos_ns >= dur_ns {
+/// while paused, which is the web client's behaviour too. Added in milliseconds and rounded down
+/// once: rounding the clock and the remainder separately makes the sum alternate by a second.
+fn ends_at_unix_s(now_ms: i64, dur_ns: i64, pos_ns: i64) -> i64 {
+    if now_ms <= 0 || dur_ns <= 0 || pos_ns >= dur_ns {
         return 0;
     }
-    now_s + (dur_ns - pos_ns.max(0)) / 1_000_000_000
+    (now_ms + (dur_ns - pos_ns.max(0)) / 1_000_000) / 1000
 }
 
 /// The label for [`ends_at_unix_s`]'s answer: "Ends at 21:45", on the 24-hour clock in the TV's
 /// own zone.
 fn ends_at_text(end_unix_s: i64) -> String {
     nj_platform::i18n::msg::core_ends_at(&crate::ui::fmt::local_time_of_day(end_unix_s))
-}
-
-/// Where the label's RIGHT edge sits: against the remaining clock while that is drawn, else at the
-/// bar's right end (`bar_right`).
-fn ends_at_right(bar_right: f32, rem_left: f32, rem_shown: bool) -> f32 {
-    if rem_shown { rem_left - ENDS_GAP } else { bar_right }
-}
-
-/// Whether a label `width` wide ending at `right` clears the elapsed clock (`el_right`) by a gap.
-fn ends_at_fits(el_right: f32, right: f32, width: f32) -> bool {
-    right - width > el_right + ENDS_GAP
 }
 
 /// The position the playbar SHOWS: a loading seek's target, else the live scrub preview, else the
@@ -144,7 +131,7 @@ impl ClockWarm {
         );
         let dur = crate::player::duration_ns();
         self.queue(pos, dur);
-        self.queue_ends(ends_at_unix_s(nj_base::wallclock::unix_s(), dur, pos));
+        self.queue_ends(ends_at_unix_s(nj_base::wallclock::unix_ms(), dur, pos));
     }
 
     /// Queue the "ends at" label for `end_s` ([`ends_at_unix_s`]; 0 for none), formatted again only
@@ -1429,12 +1416,17 @@ pub(crate) fn ctrl_row_hit_rect() -> Rect {
     Rect::new(CTRL_RIGHT - CTRL_ROW_W, CTRL_Y, CTRL_ROW_W, CTRL_H)
 }
 
+/// The bottom tab row's centre line: midway between the scrubber and the bottom of the screen.
+const fn tab_row_cy() -> f32 {
+    (SB_Y + SCR_H) * 0.5
+}
+
 /// One bottom tab's rect, matching the left-to-right layout [`draw_hud`] lays the pills out with.
 pub(crate) fn tab_hit_rect(idx: i32, has_chapters: bool, measure: &dyn nj_machine::machine::Measure) -> Option<Rect> {
     let tabs: &[&str] = if has_chapters { &[nj_platform::i18n::msg::widgets_player_info(), nj_platform::i18n::msg::widgets_player_chapters()] } else { &[nj_platform::i18n::msg::widgets_player_info()] };
     let label = *tabs.get(idx as usize)?;
     let ph = BTN_S;
-    let py = (SB_Y + SCR_H) * 0.5 - ph * 0.5;
+    let py = tab_row_cy() - ph * 0.5;
     let mut px = SB_X;
     for (i, l) in tabs.iter().enumerate() {
         let pw = TabPill::width_measured(l, theme::size::BODY, measure);
@@ -1854,7 +1846,7 @@ impl Playbar {
             ends_at_s: if crate::route::is_live(ps) {
                 0
             } else {
-                ends_at_unix_s(nj_base::wallclock::unix_s(), crate::player::duration_ns(), dispos)
+                ends_at_unix_s(nj_base::wallclock::unix_ms(), crate::player::duration_ns(), dispos)
             },
         }
     }
@@ -1972,17 +1964,12 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
             p.text(cs.as_ptr(), sx + sw, ty, theme::size::CAPTION, dim, 2, 0);
         }
     }
-    // "Ends at 21:45" beside the remaining clock (issue #109). Measured on the '0'-template like
-    // the clocks, so a changing digit never moves it; it gives way before either clock does.
+    // "Ends at 21:45" under the remaining clock, level with the bottom tabs (issue #109): on the
+    // clocks' own row the moving elapsed clock would reach it long before the end.
     if bar.ends_at_s > 0 && !bar.live_edge {
-        let label = ends_at_text(bar.ends_at_s);
-        let tmpl: String = label.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
-        let w = measure.width_str(&tmpl, theme::size::CAPTION, true);
-        let right = ends_at_right(sx + sw, rem_l, rem_shown);
-        if ends_at_fits(el_r, right, w) {
-            if let Ok(cs) = CString::new(label) {
-                p.text(cs.as_ptr(), right, ty, theme::size::CAPTION, dim, 2, 0);
-            }
+        if let Ok(cs) = CString::new(ends_at_text(bar.ends_at_s)) {
+            let y = nj_gfx::text::text_vcenter_y(theme::size::CAPTION, 0, tab_row_cy());
+            p.text(cs.as_ptr(), sx + sw, y, theme::size::CAPTION, dim, 2, 0);
         }
     }
     // transport state indicator just past the elapsed clock — the four-state READ-OUT resolved by
@@ -2188,7 +2175,7 @@ pub(crate) fn draw_hud(
     // tabs match the transport control buttons' height (BTN_S), centred vertically between the
     // play bar (scrubber, at SB_Y) and the bottom edge of the screen
     let ph = BTN_S; // = 64, same as the Subtitles/Audio buttons
-    let py = (SB_Y + SCR_H) * 0.5 - ph * 0.5;
+    let py = tab_row_cy() - ph * 0.5;
     let mut px = SB_X;
     for (i, label) in tabs.iter().enumerate() {
         let (focused, selected) = hud_tab_state(transport, focus, tab, i as i32);
@@ -2226,7 +2213,7 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
         "player lone skip pill",
         Rect::new(CTRL_RIGHT - CTRL_ROW_W, CTRL_Y + SKIP_LOW_DY, CTRL_ROW_W, CTRL_H),
     ));
-    let py = (SB_Y + SCR_H) * 0.5 - BTN_S * 0.5;
+    let py = tab_row_cy() - BTN_S * 0.5;
     out.push(("player bottom tab row", Rect::new(SB_X, py, 0.0, BTN_S)));
     out.push((
         "player title / elapsed clock",
@@ -2263,7 +2250,7 @@ mod tests {
         let _g = nj_base::testlock::serial();
         const NOW: i64 = 1_700_000_000 - 1_700_000_000 % 86_400 + 20 * 3600 + 10 * 60;
         let min = 35 * 60 * 1_000_000_000;
-        assert_eq!(ends_at_unix_s(NOW, 120 * 60 * 1_000_000_000, 85 * 60 * 1_000_000_000), NOW + 35 * 60);
+        assert_eq!(ends_at_unix_s(NOW * 1000, 120 * 60 * 1_000_000_000, 85 * 60 * 1_000_000_000), NOW + 35 * 60);
         // The words around `fmt::time_of_day`, whose own tests hold the zone and the midnight wrap.
         let end = NOW + min / 1_000_000_000;
         let read = crate::ui::fmt::time_of_day(end, crate::ui::fmt::local_offset_s(end));
@@ -2281,17 +2268,63 @@ mod tests {
         assert_eq!(ends_at_unix_s(0, 60_000_000_000, 0), 0, "a clock that never ran is not a time");
     }
 
-    /// The label gives way before either clock does: it needs a clear gap on both sides, and it
-    /// sits against the remaining clock while that is shown, else against the bar's right end.
+    /// The strings a playbar draws at `pos_min` of a 120-minute item.
+    fn playbar_runs(pos_min: i64, live_edge: bool, ends_at_s: i64) -> Vec<crate::ui::draw_census::TextRun> {
+        const MIN_NS: i64 = 60_000_000_000;
+        let bar = Playbar {
+            pos_ns: pos_min * MIN_NS,
+            dur_ns: 120 * MIN_NS,
+            knob: Knob::Tick,
+            mark: TransportMark::None,
+            now: 0,
+            live_edge,
+            ends_at_s,
+        };
+        crate::ui::draw_census::capture_runs(|| {
+            draw_playbar(Painter::recording(), bar, &crate::ui::fixture::FixtureMeasure)
+        })
+    }
+
+    /// The label has its own row, so the elapsed clock never takes its place: it is there at every
+    /// position, up to the very end.
     #[test]
-    fn the_end_time_hides_before_it_could_touch_a_clock() {
-        // Remaining shown at x=1700: the label's right edge stops short of it.
-        assert_eq!(ends_at_right(1800.0, 1700.0, true), 1700.0 - ENDS_GAP);
-        assert_eq!(ends_at_right(1800.0, 1700.0, false), 1800.0);
-        // 300 px wide label with the elapsed clock ending at x=300 and the right edge at 1000.
-        assert!(ends_at_fits(300.0, 1000.0, 300.0));
-        assert!(!ends_at_fits(700.0, 1000.0, 300.0), "the playhead's clock is in the way");
-        assert!(!ends_at_fits(300.0, 1000.0, 700.0 + 1.0), "wider than the room");
+    fn the_end_time_stays_under_the_remaining_time_to_the_end() {
+        let _g = nj_base::testlock::serial();
+        let end = 1_700_000_000;
+        let labels = [0, 60, 90, 102, 114, 119].map(|pos_min| {
+            let runs = playbar_runs(pos_min, false, end);
+            let label = runs.into_iter().find(|r| r.text == ends_at_text(end));
+            label.unwrap_or_else(|| panic!("no end time at minute {pos_min}"))
+        });
+        for label in labels {
+            assert_eq!(label.at.x, SB_X + sb_w(), "right-aligned with the bar");
+            assert!(label.at.y > SB_Y + 30.0 + theme::size::CAPTION as f32, "below the clocks' row");
+        }
+    }
+
+    #[test]
+    fn a_live_stream_and_an_unknown_duration_draw_no_end_time() {
+        let _g = nj_base::testlock::serial();
+        let end = 1_700_000_000;
+        for (live_edge, ends_at_s) in [(true, end), (false, 0)] {
+            let runs = playbar_runs(60, live_edge, ends_at_s);
+            assert!(!runs.iter().any(|r| r.text == ends_at_text(end)), "{runs:?}");
+        }
+    }
+
+    /// An end that falls just past a minute boundary reads the same minute all through playback,
+    /// whatever fraction of a second the clock and the playhead each stand at.
+    #[test]
+    fn the_end_time_holds_still_across_a_minute_boundary() {
+        // 100 s are left and the end falls 0.5 s into a minute; the clock and the playhead then
+        // advance together for two seconds, a tenth of a second at a time.
+        const DUR_NS: i64 = 7_200_000_000_000;
+        const POS_NS: i64 = DUR_NS - 100_300_000_000;
+        const NOW_MS: i64 = 1_700_000_040_000 - 100_300 + 500;
+        let end = |t_ms: i64| ends_at_unix_s(NOW_MS + t_ms, DUR_NS, POS_NS + t_ms * 1_000_000);
+        for t_ms in (0..2_000).step_by(100) {
+            assert_eq!(end(t_ms), end(0), "after {t_ms} ms");
+        }
     }
 
     /// **The transport's clocks are resident before the draw, this second's and the next one's.**

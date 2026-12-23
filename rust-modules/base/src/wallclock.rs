@@ -13,13 +13,18 @@ static PINNED: AtomicI64 = AtomicI64::new(0);
 
 /// Seconds since the Unix epoch, or the pinned instant; 0 if the set's clock reads before 1970.
 pub fn unix_s() -> i64 {
+    unix_ms() / 1000
+}
+
+/// [`unix_s`] in milliseconds, for a sum whose parts must not be rounded down one by one.
+pub fn unix_ms() -> i64 {
     let pinned = PINNED.load(Ordering::Relaxed);
     if pinned != 0 {
-        return pinned;
+        return pinned * 1000;
     }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Whether [`unix_s`] is held at one instant — the zone is then the viewer's no more than the time
