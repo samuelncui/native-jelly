@@ -51,9 +51,10 @@ trusted on these checks together, not on a version list (`es_carrier::write_fits
 Word 0 is not read to check the content: with another layout it need not be a pointer.
 
 If LG makes no ES write that the hook recognises by the 75th picture, LG's DD+ route is not in
-pass-through on this output, or its writes are not the ones the carrier knows. liblxa then reads
-as unavailable for the rest of the app run, and the title reloads at the same position, so a row
-on a liblxa route plays through the server's transcode. Only titles with video reach this engine (a
+pass-through on this output, or its writes are not the ones the carrier knows. The title then
+reloads at the same position, and for the rest of the app run the rows on a liblxa route play
+without it: the two DTS rows as *Passthrough* (the PCM core below), TrueHD as *Convert to AC-3*
+(`devcaps::playable_route`). The owner's choice is kept, and the next app run tries it again. Only titles with video reach this engine (a
 direct play needs a video track), so the picture count always advances.
 
 ### Finding liblxa
@@ -83,8 +84,9 @@ repository's installer (`companion/hbr/nativejelly-hbr.sh`), run as root through
 `exec`, either:
 - by the companion app in `companion/hbr/` (Native Jelly HBR), or
 - by Native Jelly itself, on explicit request (`player/hbr_support.rs`). Where liblxa is found, the
-  Audio output page shows the *HBR Plugin* row. Its *Install* is greyed out until Homebrew Channel's
-  `getConfiguration` reports the TV as rooted, and asks for a confirmation. It downloads the module
+  Audio output page shows the *HBR Plugin* row. Its *Install* is greyed out where Homebrew
+  Channel's `getConfiguration`, asked once at App start, reports that the TV is not rooted; with no
+  answer it can be tried, and fails with the reason if there is no root. It asks for a confirmation. It downloads the module
   and loader from this repository at a pinned commit, refuses them unless their SHA-256 values match
   the ones compiled in, and runs the installer, which checks its root-owned copies against the same
   values before loading anything.

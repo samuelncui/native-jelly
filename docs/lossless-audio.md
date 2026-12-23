@@ -33,7 +33,9 @@ The panel beside the list says what the focused choice does and what it needs.
 
 The defaults are what Native Jelly always did: TrueHD and PCM convert to AC-3, DTS and DTS-HD go
 to the TV's decoder (on a TV without one, to the server). A TV that had *DTS to receiver* or
-*Dolby TrueHD to receiver* on keeps that behaviour, written once into the rows.
+*Dolby TrueHD to receiver* on keeps the route it had, written once into the rows. One thing changes
+there: on webOS 6 without the HBR Plugin, DTS-HD MA now reaches the receiver as its DTS 5.1 core,
+where up to v0.13.0 the lossless stream went out when it fitted. The HBR Plugin sends it whole.
 
 **DTS without sound.** Some TVs cannot decode DTS, but Native Jelly cannot tell, because they lack
 LG's decoder plugin and their own list of formats names DTS: by their firmware, the B5, B6,
@@ -86,8 +88,8 @@ can. Native Jelly uses it whenever a package on the TV provides the module's `/d
 lease node in Native Jelly's sandbox. On a TV with liblxa there are two ways to install it, both
 opt-in:
 
-- **From Native Jelly.** *Audio output → HBR Plugin → Install* (greyed out until Homebrew Channel
-  reports the TV as rooted). Native Jelly downloads the module from this repository at a pinned
+- **From Native Jelly.** *Audio output → HBR Plugin → Install* (greyed out where Homebrew
+  Channel reports that the TV is not rooted). Native Jelly downloads the module from this repository at a pinned
   commit, refuses it unless its SHA-256 matches the one built into the app, and installs it as root
   through the Homebrew Channel, loaded now and at every start of the TV. The module is built for
   the kernel of webOS 6 TVs; on another kernel the install is refused with the reason and nothing is

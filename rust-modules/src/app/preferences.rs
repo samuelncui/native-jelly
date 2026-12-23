@@ -94,7 +94,7 @@ pub(super) fn execute(command: PreferenceCmd) {
             let started = nj_base::task::spawn_small("hbr support", move || {
                 let result = if install { crate::player::hbr_support::install() } else { crate::player::hbr_support::remove() };
                 // The HBR Plugin is one of the TV abilities the audio routes need.
-                nj_platform::devcaps::note_liblxa(crate::player::es_carrier::available(), crate::player::es_carrier::hbr_available());
+                nj_platform::devcaps::note_liblxa(crate::player::es_carrier::liblxa_detected(), crate::player::es_carrier::hbr_available());
                 let _ = reply.send(result);
                 nj_machine::idle::invalidate();
             });

@@ -311,6 +311,18 @@ fn the_key_hints_are_their_own_line() {
         nj_platform::devcaps::AudioRoute::DecodeOnTv)).keys.is_empty());
 }
 
+/// Only Homebrew Channel's "not rooted" greys *Install* out; with no answer yet it can be tried, and
+/// the panel says nothing of the condition.
+#[test]
+fn install_is_greyed_out_only_on_a_tv_known_not_to_be_rooted() {
+    assert_eq!([Some(true), Some(false), None].map(|root| root_condition(false, root)), [Some(true), Some(false), None]);
+    assert_eq!([Some(false), None].map(|root| root_condition(true, root)), [Some(true); 2], "installed: it was rooted");
+    // A host test never asks Homebrew Channel.
+    assert!(crate::player::hbr_support::root().is_none());
+    assert!(option_unavailable(&Value::HbrSupport(true)).is_none());
+    assert!(option_panel(PickerKind::HbrSupport, "Install", &Value::HbrSupport(true)).group.is_none());
+}
+
 /// The GStreamer bitstream option on the TrueHD, DTS and DTS-HD rows tells the user to set the
 /// TV's Digital Sound Output to Pass Through, after what the route needs; PCM via GStreamer, which
 /// the TV may mix, does not.

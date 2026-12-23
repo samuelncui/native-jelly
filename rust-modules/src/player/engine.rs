@@ -1793,7 +1793,7 @@ fn start_bufferfeed_inner(
             // A stored route this TV cannot take (`devcaps::unmet`) sends the track to the server, as
             // the app has always done with a format it cannot play.
             let tv = crate::catalog::capabilities::tv_abilities();
-            let pick = row.map(|r| route_pick(nj_platform::devcaps::playable_route(caps.audio_routes[r.index()], &tv),
+            let pick = row.map(|r| route_pick(nj_platform::devcaps::playable_route(r, caps.audio_routes[r.index()], &tv),
                 crate::route::stream_achannels(ps), crate::route::stream_arate(ps)));
             let route = pick.map(|p| p.route);
             if let (Some(r), Some(p)) = (row, pick) {

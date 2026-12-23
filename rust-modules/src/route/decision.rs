@@ -5878,8 +5878,8 @@ pub(crate) fn forced_direct_play(ps: &PlaybackSession) -> bool {
     ps.direct_play_mode == DirectPlayMode::Forced
 }
 
-pub(crate) fn audio_track_direct_plays(ps: &PlaybackSession, codec: &str, channels: i64) -> bool {
-    audio_direct_plays_with(&attempt_caps(ps), ps.direct_play_mode, codec, channels)
+pub(crate) fn audio_track_direct_plays(ps: &PlaybackSession, codec: &str, dts_hd: bool, channels: i64) -> bool {
+    audio_direct_plays_with(&attempt_caps(ps), ps.direct_play_mode, codec, dts_hd, channels)
 }
 
 /// The capability snapshot the current attempt was planned under; before any plan has landed
@@ -6376,7 +6376,7 @@ fn playback_preview_with_capability(
     if mode == DirectPlayMode::Forced {
         return (!part.is_empty() && part_is_streamable(part)
             && video_feed_supported(vcodec, presentation, &crate::catalog::capabilities::start_caps())
-            && audio.iter().any(|a| audio_direct_plays(mode, &a.codec, a.channels)))
+            && audio.iter().any(|a| audio_direct_plays(mode, &a.codec, a.is_dts_hd(), a.channels)))
             .then_some(Preview::DirectPlay);
     }
     let p = playback_preview_of(
@@ -8362,7 +8362,7 @@ pub(crate) enum LegacyAction {
 
 pub(crate) fn legacy_action(ps: &PlaybackSession) -> LegacyAction {
     match (live_family(ps), ps.cur_audio.as_ref()) {
-        (RouteFamily::Direct, Some(a)) if audio_track_direct_plays(ps, &a.codec, a.channels) => {
+        (RouteFamily::Direct, Some(a)) if audio_track_direct_plays(ps, &a.codec, a.dts_hd, a.channels) => {
             LegacyAction::Native {
                 ordinal: a.ordinal,
                 codec: a.codec.clone(),
@@ -9101,7 +9101,7 @@ pub(crate) fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSessio
 /// CONTAINER audio ordinal (the menu converts its row via metadata::audio_ordinal); `audio` itself
 /// is the frozen `CarriedAudio` snapshot (issue #266) the menu built via `CarriedAudio::from_stream`.
 pub(crate) fn commit_audio_selection(ps: &mut PlaybackSession, audio: CarriedAudio) {
-    if forced_direct_play(ps) && !audio_track_direct_plays(ps, &audio.codec, audio.channels) {
+    if forced_direct_play(ps) && !audio_track_direct_plays(ps, &audio.codec, audio.dts_hd, audio.channels) {
         ps.play_verdict = Some(PlayVerdict::Forced(ForcedFailure::AudioNeedsConversion));
         return;
     }
@@ -9122,7 +9122,7 @@ pub(crate) fn commit_audio_selection(ps: &mut PlaybackSession, audio: CarriedAud
     // Original candidate; the queued reload below crosses its own action boundary afterwards.
     let _edit = begin_user_contract_boundary();
     let family = live_family(ps);
-    let direct_plays = audio_track_direct_plays(ps, &audio.codec, audio.channels);
+    let direct_plays = audio_track_direct_plays(ps, &audio.codec, audio.dts_hd, audio.channels);
     match family {
         // The recovery declaration captures one exact source/audio pairing. Once the user changes
         // that pairing while HLS is live, do not later resurrect the old track behind their back.

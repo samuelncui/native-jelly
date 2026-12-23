@@ -609,11 +609,18 @@ fn player_title_label(title: PlayerTitle) -> String {
 fn option_unavailable(value: &Value) -> Option<&'static str> {
     match value {
         Value::AudioRoute(_, route) => nj_platform::devcaps::unmet(*route, &crate::catalog::capabilities::tv_abilities()).map(need_label),
-        // Installing the HBR Plugin needs a rooted TV (Homebrew Channel says so); removing it does not.
-        Value::HbrSupport(true) if !crate::player::es_carrier::hbr_available() && !crate::player::hbr_support::rooted() =>
+        // Installing the HBR Plugin needs a rooted TV; removing it does not.
+        Value::HbrSupport(true) if root_condition(crate::player::es_carrier::hbr_available(), crate::player::hbr_support::root()) == Some(false) =>
             Some(nj_platform::i18n::msg::settings_audio_need_root()),
         _ => None,
     }
+}
+
+/// Whether *Install*'s one condition, a rooted TV, is met: an installed plugin shows that it is, else
+/// Homebrew Channel's answer (`root`). `None` while there is none, which neither greys *Install* out
+/// nor crosses the condition.
+fn root_condition(installed: bool, root: Option<bool>) -> Option<bool> {
+    if installed { Some(true) } else { root }
 }
 
 /// The line under an option saying what it does (an audio route, the Dolby row's option); `None`
@@ -739,7 +746,8 @@ fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::rou
         Value::EarcRate(_) => (receiver_pcm_line().unwrap_or_default(), None),
         Value::HbrSupport(true) => (
             msg::settings_audio_hbr_panel_install().into(),
-            Some((msg::settings_audio_conditions().into(), vec![(installed || crate::player::hbr_support::rooted(), msg::settings_audio_need_root().into())])),
+            root_condition(installed, crate::player::hbr_support::root())
+                .map(|met| (msg::settings_audio_conditions().into(), vec![(met, msg::settings_audio_need_root().into())])),
         ),
         Value::HbrSupport(false) if installed => (msg::settings_audio_hbr_panel_removed().into(), None),
         Value::HbrSupport(false) => (msg::settings_audio_hbr_panel_skip().into(), None),

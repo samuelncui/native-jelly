@@ -181,9 +181,9 @@ pub(crate) fn silent_route(frames: i32) -> bool {
         return false;
     }
     set_on(false);
-    // The TV abilities follow: liblxa is unavailable for this app run, so a liblxa route stored
-    // for any row sends its track to the server on the reload (`devcaps::playable_route`).
-    nj_platform::devcaps::note_liblxa(available(), hbr_available());
+    // The reload goes round liblxa, and so does every later playback of this app run
+    // (`devcaps::playable_route`): the DTS core as Passthrough, TrueHD converted to AC-3.
+    nj_platform::devcaps::note_liblxa_silent(true);
     crate::player::log("es_carrier: no DD+ write the carrier knows; liblxa off for this app run");
     true
 }
@@ -940,6 +940,8 @@ mod tests {
         assert!(!super::silent_route(10), "too early to judge");
         assert!(super::silent_route(super::SILENT_ROUTE_FRAMES));
         assert!(!super::on() && !super::available());
+        assert!(nj_platform::devcaps::tv_abilities(&[]).liblxa_silent, "playback goes round it");
+        nj_platform::devcaps::note_liblxa_silent(false);
         assert!(!super::silent_route(500), "fires once");
         // A route that does write is never judged silent.
         super::UNAVAILABLE.store(false, std::sync::atomic::Ordering::Relaxed);

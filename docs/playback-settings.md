@@ -75,8 +75,8 @@ own audio pipeline; *liblxa*, LG's Dolby Digital Plus pass-through; *System*, th
   output is a receiver.
 - The routes through the TV's own output (*Passthrough*, *Core via Passthrough*, *liblxa*, *Core via
   liblxa*, *liblxa + HBR Plugin*) send DTS on only while the sound goes to a receiver; elsewhere the
-  TV's decoder gets the track. So DTS is declared to the server past the TV's codec table for them
-  only while the output is a receiver (`devcaps::dts_through_tv_output`), judged on the last
+  TV's decoder gets the track, or the server where the TV has none. So DTS is declared to the server
+  past the TV's codec table for them only while the output is a receiver (`devcaps::dts_through_tv_output`), judged on the last
   reading, as before the rows existed: the first play after the output changes may be transcoded.
   The engine judges again on a fresh reading at the start. The output is read only when such a
   route is chosen. TrueHD on *liblxa + HBR Plugin* away from a receiver is converted to AC-3 in the
@@ -106,8 +106,7 @@ own audio pipeline; *liblxa*, LG's Dolby Digital Plus pass-through; *System*, th
 - *GStreamer*, for both GStreamer routes: the audio check `devcaps::readiness` passes
   ([audio-bypass.md](audio-bypass.md#the-audio-check)).
 - *liblxa*: LG's liblxa sound stack, told by its GStreamer sink plugin
-  ([starfish-audio-routes.md](starfish-audio-routes.md#finding-liblxa)), and no fallback this app
-  run.
+  ([starfish-audio-routes.md](starfish-audio-routes.md#finding-liblxa)).
 - *HBR Plugin*: the `earc_route` lease node in the sandbox.
 - *DTS decoder* (`devcaps::dts_decoder_from`): `DTS` in the TV's codec table, no refusal of a DTS
   Load stored for this firmware build, of any width, and LG's decoder plugin not saying otherwise.
