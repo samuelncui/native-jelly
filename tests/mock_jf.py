@@ -155,6 +155,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json_bytes({
                 "Id": USER_ID, "Name": getattr(self.server, "user_name", "suser0001"), "ServerId": SERVER_ID,
                 "Configuration": CONFIG,
+                "Policy": {"IsAdministrator": getattr(self.server, "user_admin", False)},
             }))
         if path == "/Localization/Cultures":
             return self._send(200, json_bytes(CULTURES))
@@ -1159,6 +1160,13 @@ class SeededHandler(Handler):
             except ValueError:
                 return self._unknown()
             return self._send(204, b"")
+        if row and len(parts) == 3 and parts[0] == "UserItems" and parts[2] == "UserData":
+            position = body.get("PlaybackPositionTicks") if isinstance(body, dict) else None
+            if not isinstance(position, int):
+                return self._unknown()
+            with self.server.lock:
+                row["UserData"]["PlaybackPositionTicks"] = position
+            return self._json(library.user_data(row))
         if row and len(parts) == 3 and parts[0] == "Items" and parts[2] == "PlaybackInfo":
             if row["_key"] == REFUSED_KEY:
                 return self._json({"MediaSources": [], "ErrorCode": "NoCompatibleStream"})

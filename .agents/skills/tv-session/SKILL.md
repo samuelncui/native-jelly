@@ -33,8 +33,10 @@ the television and observe. That ritual has a lot of steps and each fails in its
 silent way, so it lives in one asserting driver.
 
 All paths are relative to the repo root. The TV address comes from the `Makefile`
-(override with `TV=…`); no addresses or credentials live in this skill. The PMS token is
-read from the gitignored `src/config.local.h` at runtime and never printed.
+(override with `TV=…`); no addresses or credentials live in this skill. The access token is
+read from the gitignored `src/config.local.h` at runtime and never printed. `up` pushes it only for
+the `test_user` that `tests/manifest.local.json` names (`tests/run.py --test-user-token`), never
+for another user or an administrator.
 
 ## The driver
 

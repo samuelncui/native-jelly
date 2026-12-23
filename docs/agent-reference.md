@@ -859,11 +859,11 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   answer). `off` proves both halves from the set's own tables or fails. `off` writes the restore script
   ON the set and starts a watchdog there, so a dead harness or a sleeping Mac cannot leave the
   household offline past the TTL; `on` restores at once. `tests/run.py` drives it from a case's
-  `"wan": "off"`, restores in the case's `finally` and again in `teardown()`. One more case
-  attribute came with it: `"session": "stored"` boots from the install's OWN sign-in instead of
-  the injected token (the injected path installs a plaintext origin and never touches the
-  origin a real sign-in persists, so an offline case through it is a false pass by
-  construction; the case refuses when the install holds no sign-in). **The release build
+  `"wan": "off"`, restores in the case's `finally` and again in `teardown()`. An offline case
+  would have to boot from the install's OWN sign-in (the injected token installs a plaintext
+  origin and never touches the origin a real sign-in persists), and `run.py` skips a case that
+  declares `"session": "stored"`: it cannot check whose sign-in that is, and the case would write
+  that person's watch state. **The release build
   cannot be a harness case** — `run.py` refuses a release binary and its key injection needs
   the dev-only FIFO — so the store configuration is proven by hand: `make RELEASE=1
   FLAVOR=debug deploy`, `tools/tv-session.sh wan off 900`, launch, browse, play, then read
@@ -1431,11 +1431,11 @@ the bring-up/observe/drive loop; **`profile-tv`** handles a live but slow or stu
 three-layer graphics profile; **`crash-triage`** handles a death; **`bind-tv-lib-abi`** covers new
 FFI into the TV's own libraries. **`./tests/run.py` needs a gitignored `tests/manifest.local.json`**
 — `manifest.json` holds only the installation-INDEPENDENT case definitions, and each case names the
-SHAPE of item it needs (`item: "movie_h264_ac3_1080p"`); the overlay maps that to a ratingKey on
-this server and supplies the PMS host, TV address and test user. Copy
+SHAPE of item it needs (`item: "movie_h264_ac3_1080p"`); the overlay maps that to an item id on
+this server and supplies the server and TV addresses and the test user's name. Copy
 `tests/manifest.local.json.example` and fill it in; the runner refuses to start without the FILE, and
-without `pms.host` / `tv` / `test_user.id`. **An `item` key it cannot resolve is a SKIP, not a
-death** (since 2026-08-22) — absent or left as the example's `<ratingKey>`, it skips the cases and
+without `pms.host` / `tv`. **An `item` key it cannot resolve is a SKIP, not a
+death** (since 2026-08-22) — absent or left as the example's `<item id>`, it skips the cases and
 fps scenes naming it, prints the reason in the summary and in `--list`, and runs the rest. The
 matrix is a SUPERSET of what any one library holds (it names 4K DoVi P8, TrueHD, PGS, AV1-with-no-
 DP-audio), so before that change the suite ran for exactly one library in the world; one ordinary

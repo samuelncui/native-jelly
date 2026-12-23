@@ -1,6 +1,6 @@
 # On-device regression harness
 
-Headless regression tests for the native webOS Plex player. Nothing on the host decodes a frame or
+Headless regression tests for Native Jelly's player on webOS. Nothing on the host decodes a frame or
 talks to Starfish/ACB, so every test here drives the **real app on the real TV** via the
 `nativejelly-*` dev triggers and asserts on the on-device event log (`nativejelly-events.log`) — both
 of them inside that install's **runtime root**, which is `/tmp` for the stable install and
@@ -14,21 +14,21 @@ how a green run means nothing.
 
 | | **synthetic** — the DEFAULT | **server** (`--server`) |
 |---|---|---|
-| what it proves | **transport and decode**: raw-socket GET → `ff.rs` demux over the custom AVIO → the two-lane AU queues → the Starfish `Feed()` pump → the ACB bind, and the Load payload's codec/Dolby **declaration** | **selection**: plex.tv auth, `/decision`, direct-play vs transcode, the PlayQueue, track menus from PMS metadata, markers, resume, the `/:/timeline` reporter |
-| what it needs | a TV address and `make fixtures-pipeline` | a Plex server, a token, a `manifest.local.json`, and a library holding the shapes the matrix names |
-| media | generated clips, served off your Mac | real items on your PMS |
+| what it proves | **transport and decode**: raw-socket GET → `ff.rs` demux over the custom AVIO → the two-lane AU queues → the Starfish `Feed()` pump → the ACB bind, and the Load payload's codec/Dolby **declaration** | **selection**: `PlaybackInfo`, direct-play vs transcode, the play queue, track menus from the server's metadata, markers, resume, the progress reporter |
+| what it needs | a TV address and `make fixtures-pipeline` | a Jellyfin server, a token, a `manifest.local.json`, and a library holding the shapes the matrix names |
+| media | generated clips, served off your Mac | real items on your server |
 | who can run it | **anyone** | whoever owns that library |
 | cost | ~0.9 GB, a few minutes to build; seconds per case | ~3 GB, ~20 minutes to build; ten to twenty minutes to run |
 
 ```sh
 ./tests/run.py                  # the synthetic tier — 20 cases, ~7 min, needs nothing
-./tests/run.py --server         # the library-backed 21, through the whole Plex chain
+./tests/run.py --server         # the library-backed cases, through the whole Jellyfin chain
 ```
 
 **The synthetic tier is the default**, and that inversion (2026-08-22) is about what a bare
 `./tests/run.py` should mean. The default has to be the thing that runs for everybody, needs no
 credentials, touches nobody's watch history, and answers *"is the player broken"* — which is asked
-far more often than *"is my library's metadata right"*. Charging a PMS, a token and a filled-in
+far more often than *"is my library's metadata right"*. Charging a server, a token and a filled-in
 overlay for the obvious command meant most people could not type it at all. `--server` is the
 explicit opt-in; `--fps` / `--fps-player` imply it, because those scenes navigate a real signed-in
 Home and would otherwise grade a QR screen. `--pipeline` still parses — it names the default — but
@@ -109,10 +109,10 @@ since 2026-09-03) — the profile sent to PMS still carries no frame-rate limita
 
 - `manifest.json` — the test matrix, and **installation-independent**: the triggers each case
   needs, the expected log signals, and the *shape* of the item it needs (`item`, a symbolic key
-  like `movie_h264_ac3_1080p`) rather than any ratingKey.
+  like `movie_h264_ac3_1080p`) rather than any item id.
 - `manifest.local.json` — **gitignored, one per installation**, and required. Maps each `item`
-  key to a ratingKey on *your* server, and carries your `pms` host, `tv` address, `test_user`,
-  which `flavour` to drive, and (optionally) the `shared_server` a two-source case needs.
+  key to an item id on *your* server, and carries your server's address (`pms`), the `tv` address,
+  the `test_user` and which `flavour` to drive.
   Copy it from `manifest.local.json.example` and fill it in; `run.py` merges it over the manifest
   at load and refuses to run without it. An `item` key it cannot resolve is **not** fatal — see
   *Running it against your own library*.
@@ -201,115 +201,32 @@ two pids, in an order busybox does not promise. Use `fuser <appdir>/nativejelly`
 `readlink /proc/<pid>/exe` per pid. And any match on the app id must be **anchored on a delimiter**:
 `com.sostk.nativejelly` is a prefix of `com.sostk.nativejelly.debug`.
 
-## Security
+## Identity and security
 
-The PMS **X-Plex-Token is secret and is never committed**. `run.py` reads it from the
-gitignored `src/config.local.h` (`#define PMS_TOKEN "..."`) at runtime and never prints,
-logs, or writes it — progress URLs are redacted to `<token>` in output. The TV ssh
-credentials are already in the committed `tools/tv-ssh` (the published dev-mode password, tried only
-after this machine's ssh key is refused), so the runner shells out to `make` / `tools/tv-ssh` for
-device I/O (no new secret is introduced).
-
-Every other token the harness uses is **derived from that one at run time and stored nowhere**: the
-managed user's per-server token (below), and a second server's access token (further below). Both
-are written to a `nativejelly-*` file in the TV's runtime root and cleared by the same glob wipe —
-before every case, and again by `teardown()` on *every* exit path, including Ctrl-C and a crash.
-
-## Test identity — runs as a managed user (no watch-history pollution)
-
-By default the harness plays **as the Plex Home managed user in `manifest.local.json` →
-`test_user`**, so test playback + timeline scrobbles land on *that* user's history and your real
-account stays clean. It works without storing any new secret:
-
-- `run.py` uses the owner token (from `config.local.h`) to look up that user's **per-server
-  access token** from `GET https://plex.tv/api/servers/<machineId>/shared_servers` (keyed by
-  `userID` — which is what `test_user.id` is). The managed user must already have the libraries
-  shared with it.
-- That token is used for the `/:/progress` resume seed **and** written to `nativejelly-token` in the
-  TV's runtime root. The binary carries **no** token, so this file is the only way an automated run
-  gets PMS access at all (see `nj_run`); the **app itself** then plays and scrobbles as the
-  managed user, not just the seed. The token value is never printed (redacted to
-  `<…, redacted>`), and `nativejelly-token` is cleared between cases like every other trigger.
-- Pass **`--owner`** to run as the `config.local.h` owner token instead (history *will* be
-  affected). If the overlay has no `test_user`, the runner falls back to owner with a warning.
-
-## A second server (a friend's shared one)
-
-`nativejelly-token` carries exactly **one** token, and a shared server is a **separate
-authority**: its own `machineIdentifier`, its own per-(user,server) access token, and a 401 for
-anybody else's. So a screen that shows two sources at once could only ever be checked by hand, one
-capture at a time. `nativejelly-servers` is the second credential channel — **purely additive**:
-the primary server is still `nativejelly-token` against the compiled-in host, unchanged, and a run
-that names one server behaves exactly as it always did.
-
-**Configure it once**, in the gitignored `manifest.local.json` (the block is optional — delete it if
-you have no such server):
-
-```json
-"shared_server": {
-  "machine_id": "aaaabbbbccccddddeeeeffff0000111122223333",
-  "name": "nas-home",
-  "host": "10.0.0.9",
-  "port": 32400
-}
-```
-
-- `machine_id` (the server's `clientIdentifier`) is the match key; `name` alone also works,
-  case-insensitively, but is not stable. **No token here** — `run.py` looks the server up in
-  `GET https://plex.tv/api/v2/resources` with the owner token from `config.local.h` and takes the
-  `accessToken` plex.tv returns for it, exactly like it does for `test_user`.
-- `host`/`port` are **optional but usually right to set**. Without them the runner picks a
-  connection from plex.tv and prints which — and for a *shared* server plex.tv's `local` flag means
-  the **owner's** LAN, not yours (a real one here advertises `10.9.9.5:32400 local=true`, which
-  the TV can never reach), so the public address is preferred instead, dotted quads before
-  hostnames (the app's transport has no DNS). Anything but a LAN address prints a NOTE saying so.
-- **Watch history:** there is no managed-user token for someone *else's* server, so a case that
-  plays from it plays as **you** on your friend's server. `test_user` isolation does not extend
-  there.
-
-**Ask for it per case**, in `manifest.json` (installation-independent — it says *that* a second
-server is needed, never *which*):
-
-```json
-{ "name": "shared_home_shelf", "needs_shared_server": true, ... }
-```
-
-- With `shared_server` configured, the runner resolves it **before touching the TV** and writes
-  `nativejelly-servers` for those cases only — a JSON array of
-  `{name, machine_id, host, port, token}` — beside `nativejelly-token`. Value never on stdout; the
-  printed line is `nativejelly-servers: <nas-home @ 10.0.0.9:32400, token redacted>`.
-- Without it, those cases are **SKIPPED**, with the reason, and appear as `[SKIP]` in the summary —
-  an installation with no friend's server is a normal installation. Anything unresolvable *is* a
-  loud exit that names it (server no longer shared, no `accessToken`, no address).
-- `./tests/run.py --shared-server` injects it into **every** case/scene of one run — for bringing a
-  second-source screen up by hand. It exits if the overlay has no `shared_server` block.
-- `./tests/run.py --list` marks such entries `[+2nd server]` and says whether one is configured.
-  It is offline: nothing is resolved, plex.tv is not called.
-
-On the device the app parses the file in `dev::servers()` (`rust-modules/src/dev.rs`) and logs
-
-```
-servers: #0 name="nas-home" 10.0.0.9:32400 mid=a348a464.. creds=ok
-servers: 1 extra server(s) injected, 1 usable
-```
-
-— never a token (`DevServer` has no `Debug`, and `describe()` prints everything but). That pair of
-lines is the headless proof the credentials arrived, and is what a shared-server case can assert on
-before any of its screen exists. `nativejelly-servers` is deliberately **not** on `dev.rs`'s `DIAG`
-exemption list: it names a host *and* the token to trust it with, so like `nativejelly-token` it marks
-the boot automated and skips the who's-watching picker — a run that landed on the picker would grade
-the wrong screen.
+**Every server-tier case plays as the user the access token belongs to, and writes that user's
+watch state.** The token is `PMS_TOKEN` in the gitignored `src/config.local.h`: put the token of a
+user kept for testing there, never a household account's, and put that user's name in the overlay
+as `test_user`. Before each case, before an FPS scene signs in and before every write, `run.py`
+asks the server whose token it holds (`GET /Users/Me`) and refuses to run on any other name, on no
+name, or on an administrator account. `run.py` reads the token at runtime and never
+prints, logs, or writes it on this machine; its own API calls carry it in a header, and media URLs
+are redacted to `<token>` in output. On the television it is written to `nativejelly-token` in the
+runtime root, beside `nativejelly-jf` (which says it is a Jellyfin token), and both are cleared by
+the same glob wipe as every trigger — before every case, and again by `teardown()` on *every* exit
+path, including Ctrl-C and a crash. The TV ssh credentials are already in the committed
+`tools/tv-ssh` (the published dev-mode password, tried only after this machine's ssh key is
+refused), so the runner shells out to `make` / `tools/tv-ssh` for device I/O.
 
 ## Running it against your own library
 
 **The matrix is a superset of what any one library can exercise.** It was derived from a survey of
 the maintainer's server, so it names shapes — 4K Dolby Vision P8, a TrueHD default with an AC-3
-sibling, a PGS subtitle track, AV1 with no direct-playable audio — that most Plex libraries simply
+sibling, a PGS subtitle track, AV1 with no direct-playable audio — that most libraries simply
 do not contain. Until 2026-08-22 that made the suite unrunnable by anyone else: a single
 unresolvable key called `_die_no_overlay` and killed all 21 cases, so the honest answer to "can I
 test my change?" was no.
 
-Now an `item` key the overlay cannot resolve — **absent, or left as the example's `<ratingKey>`
+Now an `item` key the overlay cannot resolve — **absent, or left as the example's `<item id>`
 placeholder** — skips the cases and fps scenes that need it and runs the rest:
 
 ```
@@ -336,33 +253,32 @@ Three things are worth knowing before you read a green run as a portable claim:
   six cases with it, including the whole marker/up-next tier.
 - **Two shapes are not portable and never will be.** VC-1 has no free encoder anywhere, and Dolby
   Vision profile 5 / dual-layer profile 7 cannot be authored with free tooling — see *Library gaps*.
-- **A mis-mapped item fails as a player bug.** The harness cannot tell "this ratingKey is the wrong
+- **A mis-mapped item fails as a player bug.** The harness cannot tell "this item is the wrong
   shape" from "the player regressed": map an mp4 to a case expecting mkv direct play and you get a
   transcode assertion failure that reads exactly like a routing regression. When a case fails on a
-  fresh installation, confirm the item's shape in Plex before believing the failure.
+  fresh installation, confirm the item's shape on the server before believing the failure.
 
-**Watch history:** every case clears the item's resume point (`/:/unscrobble`) before it runs and
-may seed a fake one. That is intentional and documented below, but it is destructive against a
-library you care about — which is what `test_user` is for.
+**Watch history:** every case clears the item's resume point and watched mark (it marks the item
+unplayed), may seed a fake resume point, and resets the remembered track selection. That is
+intentional and documented below, but it is destructive against a user you care about — see
+*Identity and security*.
 
 ## Prerequisites
 
 - The same toolchain the main dev loop needs: the webOS NDK (`make setup-env`), `sshpass`
   (only when the TV refuses your ssh key), and (for `--build`) the Rust nightly + `rust-src` (see the repo `Makefile` / `docs/agent-reference.md`).
 - `tests/manifest.local.json` present — `cp tests/manifest.local.json.example` and fill in the
-  PMS host/port, the TV address, `test_user`, and **as many `item` ratingKeys as your library can
+  server host/port, the TV address, and **as many `item` ids as your library can
   actually supply**; leave the rest bracketed and the cases that need them are skipped (below).
   If your library cannot supply them, **generate them**: `make fixtures` builds every shape from
   ffmpeg and writes a `fixtures.json` keyed by the same symbolic names — see
-  `tests/fixtures/README.md`, including the three `marker_*` cases it cannot solve. Its
-  `shared_server` block is optional; delete it unless a second server is shared with your account
-  (see below). Its `flavour` key is optional too — see above; the fallback is the Makefile's own
+  `tests/fixtures/README.md`, including the three `marker_*` cases it cannot solve. Its `flavour` key is optional too — see above; the fallback is the Makefile's own
   default.
 - **The install being driven must already exist on the TV.** `make deploy` scp's into an app
   directory SAM already knows about; a flavour is registered once with
   `make FLAVOR=<f> install`, which builds its .ipk, installs it and then deploys into it.
 - The TV powered on and reachable (`root@<tv>`, the overlay's `tv`).
-- The PMS reachable at `http://<pms-host>:32400` (the overlay's `pms` block).
+- The Jellyfin server reachable at `http://<server-host>:8096` (the overlay's `pms` block).
 - `src/config.local.h` present with `PMS_TOKEN`.
 
 ## Running
@@ -386,12 +302,6 @@ library you care about — which is what `test_user` is for.
 
 # drive the OTHER install (overrides the overlay's `flavour`; read the boot-line check first)
 ./tests/run.py --flavor stable --filter dp_h264
-
-# run as the OWNER token instead of the overlay's test_user (history WILL be affected)
-./tests/run.py --owner --filter dp_h264
-
-# hand the app a SECOND server's credentials for every case of this run (see below)
-./tests/run.py --shared-server --filter dp_h264
 ```
 
 The runner prints per-assertion PASS/FAIL with the failing evidence line, then a final
@@ -434,7 +344,7 @@ cast+about / info-panel regressions.
 # to QR sign-in and grades a screen it never reached.
 ./tests/run.py --fps
 
-# add the player tier (info panel, track menu) — these decode video as the test_user, slower.
+# add the player tier (info panel, track menu) — these decode video, slower.
 ./tests/run.py --fps-player
 
 # build first, or list the scenes:
@@ -547,8 +457,9 @@ marks pacing invalid if a render-profiler trigger is armed.
 ### What each case does (per case, automatically)
 
 1. `make kill` — close the app (luna-send `closeByAppId` + `fuser -k`) **first**.
-2. If the case sets `viewOffset_ms`: `PUT /:/progress` to seed the resume point — done
-   **after** the close so the app's `timeline_thread` can't re-scrobble over it.
+2. Reset the item's remembered track selection (subtitles off, the file's default audio), clear
+   its resume point, and seed `viewOffset_ms` if the case sets one — all **after** the close, so the
+   app's `timeline_thread` can't report over them.
 3. Create the runtime root (`mkdir` + `chmod 1777`), clear every `nativejelly-*` trigger in it,
    then write only the ones this case needs.
 4. `make run TV=<tv> RUN_SECS=<n> FLAVOR=<f>` — relaunch, wait, and cat that install's
@@ -557,7 +468,8 @@ marks pacing invalid if a render-profiler trigger is armed.
 
 ## The `nativejelly-play=<rk>` trigger (added for this harness)
 
-Tests use `nativejelly-play=<ratingKey>` instead of the fragile `nativejelly-detail`. `nativejelly-detail`
+Tests use `nativejelly-play=<ratingKey>` (the app's key for the item: the first 13 hex digits of its id,
+as a decimal) instead of the fragile `nativejelly-detail`. `nativejelly-detail`
 only *plays* if the rk is in the home catalog (Continue Watching / hubs); off-catalog it loads
 data-only and never plays. `nativejelly-play` fetches the item's metadata fresh (`metadata::load_detail`,
 works for **any** rk) and drives the same field-based play path the detail Play button uses
@@ -565,7 +477,7 @@ works for **any** rk) and drives the same field-based play path the detail Play 
 bypassing the catalog lookup entirely. It honors the server `viewOffset` for resume and logs
 `nativejelly-play: rk=<rk> server=<slot> start` so the harness can confirm both halves of the item
 identity that fired. A bare `nativejelly-play` keeps the historical current-server behaviour;
-`nativejelly-server=<slot>` makes a by-hand/direct-screen run target a registered secondary PMS and
+`nativejelly-server=<slot>` makes a by-hand/direct-screen run target a registered secondary server and
 fails closed when that slot does not exist. `tools/tv-session.sh up --screen player=<rk> --server
 <slot>` writes the pair without navigating the UI, boots from the signed-in stored roster (rather
 than the singular injected-token server), and exits nonzero unless the log confirms the exact
@@ -573,7 +485,7 @@ than the singular injected-token server), and exits nonzero unless the log confi
 
 ## Coverage — the 8 matrix item shapes + operations
 
-The `item` column is the symbolic key `manifest.local.json` maps to a ratingKey on your server;
+The `item` column is the symbolic key `manifest.local.json` maps to an item id on your server;
 it is also the specification of what that item has to be.
 
 Base playback (decision + codec + not-stuck), one case each:
@@ -597,7 +509,7 @@ Operation cases (each also re-checks not-stuck / no-error afterward):
 | `seek_rapid_h264` | `movie_h264_ac3_1080p` | rapid tap-burst seek (6 requests @300ms, fwd+back — exercises coalescing): ≥2 in-place seeks, **no** `reload_at`, post-burst timeline reaches ~130s **and keeps climbing**, audio lane resumes (`feed a#` after the last seek) |
 | `seek_rapid_hevc_4k` | `episode_hevc_4k_hdr10_eac3` | rapid 10s-**back**-tap burst on 4K HEVC HDR10 (the historical stale-audio-silence shape): same assertions, final ~160s |
 | `seek_transcode` | `movie_av1_no_dp_audio` | transcode seek (`seek(transcode)` **or** `reload_at: fresh Load at 140s`), timeline reaches ~140s |
-| `resume_directplay` | `movie_h264_ac3_1080p` | viewOffset 600s honored — first `timeline` near 600s, not 0 |
+| `resume_directplay` | `movie_h264_ac3_1080p` | resume point 600s honored — first `timeline` near 600s, not 0 |
 | `resume_transcode` | `movie_av1_no_dp_audio` | `resume(transcode): restart at offset 600s`, first timeline near 600s |
 | `audio_switch_native` | `episode_hevc_4k_hdr10_eac3` | native audio switch (eac3→eac3) — `route transition: native audio idx=` (older logs: `audio switch (native)`), codec **stays 174** |
 | `audio_switch_transcode` | `movie_h264_ac3_many_audio` | English (MP2) audio → transcode — `re-transcode` + `reload_transcode`, codec 174 (HEVC target; the video is re-encoded H264→HEVC — an audio-only/video-copy transcode is a future improvement) |
@@ -627,8 +539,8 @@ Operation cases (each also re-checks not-stuck / no-error afterward):
 
 ## Gotchas the harness handles for you
 
-- **Close-before-progress.** A live `timeline_thread` re-scrobbles every ~10 s and would
-  overwrite a seeded `viewOffset`; the runner does `make kill` before every `PUT /:/progress`.
+- **Close-before-progress.** A live `timeline_thread` reports every ~10 s and would
+  overwrite a seeded resume point; the runner does `make kill` before it sets one up.
 - **`make` runs from the repo root** (via `make -C <root>`), and `--build` shells out to it
   (the Makefile owns the cargo invocation), so cwd/toolchain flags can't drift.
 - **Type=43 flood** is filtered on every log read.
@@ -671,9 +583,6 @@ Append an entry to `manifest.json` → `cases`:
   "covers": ["…"],
   "run_secs": 60,
   "setup": { "viewOffset_ms": 600000 },        // optional — seeds resume
-  "needs_shared_server": true,                 // optional — also inject a SECOND server's
-                                               // credentials (see "A second server" above);
-                                               // SKIPPED where none is configured
   "operations": [
     { "op": "play" },
     { "op": "seek", "mode": "inplace", "target_s": 140 }

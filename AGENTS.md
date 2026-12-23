@@ -126,8 +126,9 @@ the macOS simulator are valuable, but they cannot prove every device behavior.
 - There is one physical television. Before any command that deploys, runs, drives, captures, or
   tests it, use the `tv-lock` skill and acquire the repository TV lock. Prefer `ui-sim` when the
   device is unnecessary or busy. Read-only status/log collection is the documented exception.
-- **Never write to a real person's Plex account.** Boot with `--guest` and verify the identity
-  line in the log before sending any key; never press `ok` on a card whose `ratingKey` you have not
+- **Never write to a real person's Plex account.** Boot with `--guest --mock` or as the
+  `test_user` (a bare `up`, which checks that it is), and verify the identity line before sending
+  any key; never press `ok` on a card whose `ratingKey` you have not
   read from the log; reopen a screen by relaunching with `--screen` rather than walking Home. A
   Continue Watching tile RESUMES PLAYBACK on OK, which is how two separate sessions started real
   playback on the owner's account. Seeding, scrobbling, unscrobbling, marking watched and "Remove

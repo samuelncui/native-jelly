@@ -73,7 +73,7 @@ tools/tv-session.sh up --guest --mock --screen home       # debug flavor only; d
 All three gitignored files are per-checkout, so a fresh worktree has none of them. `up` deploys
 the built binary itself; `make FLAVOR=debug install` is needed only on a TV that has never had
 the debug build. `--mock` makes `--guest` use `tools/mock-guest.py`, which refuses any server that
-is not the synthetic mock, instead of resolving a managed user through a live Jellyfin server. Take the TV lock
+is not the synthetic mock. Take the TV lock
 first (`tv-lock` skill).
 
 Its seeded files are not playable (`--media` and `--extra-media` add ones that are). To measure

@@ -27,21 +27,19 @@
 #   --server <slot>   open detail=/player= on this registered Plex server slot instead of the
 #                     current one; boots through the signed-in stored roster so secondary slots
 #                     exist (an already-armed nativejelly-servers also survives with --keep)
-#   --guest           boot as tests/manifest.local.json's managed TEST USER, never the owner.
-#                     Reuses run.py's own identity resolution (fetch_managed_user_token, the
-#                     plex.tv shared_servers lookup) rather than re-deriving it, so the two
-#                     never disagree about what "guest" means. REFUSES (exit 1) rather than
-#                     falling through to the owner when no manifest.local.json/test_user is
-#                     configured — see the 2026-09-10 postmortem below `cmd_up`'s definition:
-#                     a caller asked for a guest, got the owner silently, and a real playback
-#                     wrote progress into the household account.
-#   --owner           boot as the household account (the config.local.h owner token). This is
+#   --guest --mock    boot as the synthetic identity of tests/mock_jf.py at the configured
+#                     endpoint, never a real user. REFUSES (exit 1) rather than falling through to
+#                     the owner when that identity cannot be resolved — see the 2026-09-10
+#                     postmortem on resolve_guest_token: a caller asked for a guest, got the owner
+#                     silently, and a real playback wrote progress into the household account.
+#                     `--guest` without `--mock` is refused.
+#   --owner           boot with the config.local.h token, as the user it belongs to. This is
 #                     also what a bare `up` does with neither flag — spelling it out is for a
 #                     script that wants the choice to be visible in its own command line.
-#   --mock            with --guest, use only tests/mock_jf.py at the configured PMS endpoint.
-#                     Verifies its synthetic identity; never uses an account token or contacts plex.tv.
-#   --dry-run         resolve and print the identity `up` would use (including a real --guest
-#                     token lookup, which touches plex.tv but never the TV) and the shape of the
+#                     REFUSES unless that user is the `test_user` tests/manifest.local.json names
+#                     and no administrator (`tests/run.py --test-user-token`).
+#   --dry-run         resolve and print the identity `up` would use (asking the server, as `up`
+#                     would, but never the TV) and the shape of the
 #                     commands it would run, then exit 0 without contacting the television at all.
 #   --stream[=PORT]   also start tools/stream-screen.py for a live browser view (default 8909)
 #                     STREAM_RES=480x270 makes mpeg encode ~4x cheaper (see the skill)
@@ -391,42 +389,33 @@ clear_triggers() {
   ok "triggers cleared ($RUNDIR)"
 }
 
-# token: read host-side, pushed in its own round-trip, never echoed
+# token: the one check_test_user read and checked, sent on stdin, never on a command line
 push_token() {
-  local tok
-  tok=$(sed -n 's/.*PMS_TOKEN *"\([^"]*\)".*/\1/p' "$REPO/src/config.local.h" 2>/dev/null | head -1)
-  [ -n "$tok" ] || { bad "no PMS_TOKEN in src/config.local.h (gitignored) — boot will hit QR sign-in"; return 1; }
+  [ -n "$OWNER_TOKEN" ] || { bad "no checked token to inject"; return 1; }
   # the header's token is a Jellyfin one, which the app has to be told
-  printf '%s' "$tok" | tv "cat > $RUNDIR/nativejelly-token && touch $RUNDIR/nativejelly-jf" || return 1
+  printf '%s' "$OWNER_TOKEN" | tv "cat > $RUNDIR/nativejelly-token && touch $RUNDIR/nativejelly-jf" || return 1
   ok "token injected (value not printed)"
 }
 
-# guest identity: reuse tests/run.py's OWN resolution instead of re-deriving the plex.tv call.
-# `--print-test-token` is that path exposed standalone (tests/manifest.local.json's `test_user`
-# -> fetch_managed_user_token, the same owner-token + shared_servers lookup run.py already makes
-# for the identical reason -- keeping test playback off the real account's watch history).
+# guest identity: the mock server's, never a real user's (tools/mock-guest.py verifies that the
+# configured endpoint IS the mock and sends it no token).
 #
-# On success sets GUEST_TOKEN and returns 0. On failure sets GUEST_ERROR to run.py's own reason
-# (no manifest.local.json, no test_user block, the managed user has no shared_servers entry, …)
-# and returns 1 -- the caller MUST refuse rather than fall back to push_token, which is exactly
-# the 2026-09-10 defect this replaced: `--guest` printed a warning and booted as the owner anyway,
-# and a real playback wrote progress into the household account (clearing it needed
-# /:/unscrobble, which also reset that item's viewCount — real data loss, not a test artifact).
+# On success sets GUEST_TOKEN and returns 0. On failure sets GUEST_ERROR to that script's own
+# reason and returns 1 -- the caller MUST refuse rather than fall back to push_token, which is
+# exactly the 2026-09-10 defect this replaced: `--guest` printed a warning and booted as the owner
+# anyway, and a real playback wrote progress into the household account (real data loss, not a
+# test artifact).
 GUEST_TOKEN=""
 GUEST_ERROR=""
 resolve_guest_token() {
   GUEST_TOKEN=""; GUEST_ERROR=""
   local errfile tok rc
   errfile=$(mktemp 2>/dev/null) || errfile=/dev/null
-  if [ "${mock:-0}" = 1 ]; then
-    tok=$(python3 "$REPO/tools/mock-guest.py" "$REPO/src/config.local.h" 2>"$errfile")
-  else
-  tok=$(cd "$REPO/tests" && python3 run.py --print-test-token 2>"$errfile")
-  fi
+  tok=$(python3 "$REPO/tools/mock-guest.py" "$REPO/src/config.local.h" 2>"$errfile")
   rc=$?
   if [ $rc -ne 0 ] || [ -z "$tok" ]; then
     GUEST_ERROR=$(cat "$errfile" 2>/dev/null)
-    [ -n "$GUEST_ERROR" ] || GUEST_ERROR="tests/run.py --print-test-token exited $rc with no output"
+    [ -n "$GUEST_ERROR" ] || GUEST_ERROR="tools/mock-guest.py exited $rc with no output"
     [ "$errfile" = /dev/null ] || rm -f "$errfile"
     return 1
   fi
@@ -434,16 +423,37 @@ resolve_guest_token() {
   GUEST_TOKEN="$tok"
 }
 
-# Decide the Plex identity this boot will use, and do it BEFORE a single trigger is armed or the
+# The check tests/run.py makes before it writes: the config.local.h token must be the `test_user`
+# named in tests/manifest.local.json, and no administrator. run.py is the one reader of that token:
+# on success it is in OWNER_TOKEN (never printed); on failure OWNER_ERROR says why.
+OWNER_ERROR=""
+OWNER_TOKEN=""
+check_test_user() {
+  OWNER_ERROR=""; OWNER_TOKEN=""
+  local errfile tok rc
+  errfile=$(mktemp 2>/dev/null) || errfile=/dev/null
+  tok=$(cd "$REPO/tests" && python3 run.py --test-user-token 2>"$errfile")
+  rc=$?
+  if [ $rc -ne 0 ] || [ -z "$tok" ]; then
+    OWNER_ERROR=$(cat "$errfile" 2>/dev/null)
+    [ -n "$OWNER_ERROR" ] || OWNER_ERROR="tests/run.py --test-user-token exited $rc with no token"
+    [ "$errfile" = /dev/null ] || rm -f "$errfile"
+    return 1
+  fi
+  [ "$errfile" = /dev/null ] || rm -f "$errfile"
+  OWNER_TOKEN="$tok"
+}
+
+# Decide the identity this boot will use, and do it BEFORE a single trigger is armed or the
 # television is touched — so --dry-run can print exactly the decision a real `up` would make, and
 # so an unresolvable --guest fails before the TV lock is even taken instead of after. Reads the
 # CALLER's (cmd_up's, or cmd_selftest's) locals guest/owner/no_token/server_set/server_slot by
 # Bash's dynamic scope — the same convention configure_direct_screen above already uses — and sets
 # the caller's identity_desc/push_guest/push_owner the same way.
 #
-# Returns 1 ONLY for an unresolvable --guest, and the caller MUST treat that as fatal: falling
-# through to the owner from here is the exact 2026-09-10 defect this function replaced (see
-# resolve_guest_token's doc above).
+# Returns 1 for an unresolvable --guest and for a config.local.h token that is not the test
+# user's, and the caller MUST treat both as fatal: falling through from a guest to the owner is
+# the exact 2026-09-10 defect this function replaced (see resolve_guest_token's doc above).
 resolve_identity() {
   identity_desc=""; push_guest=0; push_owner=0
   if [ "$no_token" = 1 ]; then
@@ -457,20 +467,19 @@ resolve_identity() {
   if [ "$guest" = 1 ]; then
     if resolve_guest_token; then
       push_guest=1
-      if [ "${mock:-0}" = 1 ]; then
-        identity_desc="guest — synthetic mock Jellyfin (no account or account token)"
-      else
-      identity_desc="guest — the manifest's managed test user (token via tests/run.py, value not printed)"
-      fi
+      identity_desc="guest — synthetic mock Jellyfin (no account or account token)"
       return 0
     fi
     bad "cannot resolve a guest identity: $GUEST_ERROR"
     bad "refusing to boot — falling through to the owner here is the exact defect this guard replaced"
-    info "alternative: tests/run.py --server --filter <case>   (drives the harness AS the managed test user)"
-    info "alternative: tv-session.sh up --owner                (boot as the household account, explicitly)"
+    info "alternative: tv-session.sh up --owner                (boot with the config.local.h token, explicitly)"
     return 1
   fi
-  identity_desc="owner (household account) — the config.local.h token"
+  if ! check_test_user; then
+    bad "cannot boot with the config.local.h token: $OWNER_ERROR"
+    return 1
+  fi
+  identity_desc="owner — the config.local.h token, checked to be the test_user's"
   push_owner=1
 }
 
@@ -693,6 +702,9 @@ cmd_up() {
   if [ "$mock" = 1 ] && [ "$guest" != 1 ]; then
     bad "--mock requires --guest (synthetic identity only)"; exit 2
   fi
+  if [ "$guest" = 1 ] && [ "$mock" != 1 ]; then
+    bad "--guest is the mock server's identity only: add --mock"; exit 2
+  fi
   if [ "$mock" = 1 ] && [ "$FLAVOR" != debug ]; then
     bad "--mock requires the debug install"; exit 2
   fi
@@ -765,13 +777,22 @@ cmd_up() {
   # number the streamer dials are the one variable resolved at the top of this file.
   [ -n "$stream" ] && files+=("nativejelly-capture=$APPPORT")
 
-  # A caller who typed --guest gets a REFUSAL, not a silently different identity, the moment the
-  # chosen screen/server turns out to force the stored-session boot instead (profiles; any
-  # --server slot, via configure_direct_screen above). Silently downgrading here would be the same
-  # shape of bug this whole change exists to close, just moved one option combination sideways.
-  if [ "$guest" = 1 ] && [ "$no_token" = 1 ]; then
-    bad "--guest cannot be combined with --screen $screen (server_set=$server_set): that combination requires the stored-session boot (no injected token), which is a different identity from the managed test user"
+  # A caller who typed --guest or --owner gets a REFUSAL, not a silently different identity, when
+  # the options force the stored-session boot instead (--no-token; profiles; any --server slot,
+  # via configure_direct_screen above).
+  if [ "$no_token" = 1 ] && { [ "$guest" = 1 ] || [ "$owner" = 1 ]; }; then
+    local asked="--owner"; [ "$guest" = 1 ] && asked="--guest"
+    bad "$asked cannot be combined with --no-token, --screen profiles or --server (--screen $screen, server_set=$server_set): that boot uses the television's stored sign-in, which nothing here checks"
     exit 1
+  fi
+  # Whoever is signed in on the television may be a real person, whose watch state a playback
+  # would write.
+  if [ "$no_token" = 1 ] && [ "$server_set" = 0 ]; then
+    for a in ${files[@]+"${files[@]}"}; do
+      case "$a" in
+        nativejelly-play=*) bad "a boot on the television's stored sign-in starts no playback"; exit 1 ;;
+      esac
+    done
   fi
 
   # Identity is decided HERE — before a single trigger is armed, before the TV lock, before the
@@ -838,13 +859,11 @@ cmd_up() {
   fi
 
   if [ "$push_guest" = 1 ]; then
-    # the mock is a Jellyfin server; run.py's managed user is not one
-    local mark=""; [ "$mock" = 1 ] && mark=" && touch $RUNDIR/nativejelly-jf"
-    printf '%s' "$GUEST_TOKEN" | tv "cat > $RUNDIR/nativejelly-token$mark" \
+    printf '%s' "$GUEST_TOKEN" | tv "cat > $RUNDIR/nativejelly-token && touch $RUNDIR/nativejelly-jf" \
       && ok "guest token injected (value not printed)" \
       || { bad "failed to inject the guest token"; exit 1; }
   elif [ "$push_owner" = 1 ]; then
-    push_token || info "continuing without a token — expect the QR sign-in screen"
+    push_token || { bad "failed to inject the token — not launching as whoever the television is signed in as"; exit 1; }
   fi
 
   PREV_PIDS=$(app_pids)
@@ -981,12 +1000,12 @@ cmd_selftest() {
   }
   ok "tv-session direct-screen contract"
 
-  # ---- identity: `--guest` must resolve the real managed-user token or REFUSE, and must never
+  # ---- identity: `--guest` must resolve its own token or REFUSE, and must never
   # fall through to the owner's — the 2026-09-10 TV session 5 defect (a warning printed, then the
   # owner's token pushed anyway; a real playback wrote progress into the household Plex account,
   # and clearing it needed /:/unscrobble, which also reset that item's viewCount).
   #
-  # Stubs resolve_guest_token so this never shells out to python3/plex.tv. A Bash function
+  # Stubs resolve_guest_token and check_test_user so this never shells out to python3. A Bash function
   # definition is GLOBAL, not scoped to this one — cmd_selftest itself runs as a side effect of
   # simply `source`ing this script with "selftest" as $1 (see the dispatch `case` at the bottom of
   # the file), which is exactly what ci/test_tv_session.py's own harness does to reach OTHER
@@ -1002,6 +1021,9 @@ cmd_selftest() {
     else GUEST_TOKEN=""; GUEST_ERROR="stubbed failure"; return 1
     fi
   }
+
+  local _real_check_test_user; _real_check_test_user=$(declare -f check_test_user)
+  check_test_user() { return 0; }
 
   local _identity_rc=0
   resolve_identity || { bad "resolve_identity failed on a resolvable guest"; _identity_rc=1; }
@@ -1062,6 +1084,7 @@ cmd_selftest() {
 
   # Restore the REAL resolve_guest_token unconditionally, whichever branch above set _identity_rc.
   eval "$_real_resolve_guest_token"
+  eval "$_real_check_test_user"
   [ "$_identity_rc" = 0 ] || return 1
   ok "tv-session identity contract (guest resolves-or-refuses, never falls back to owner)"
 }

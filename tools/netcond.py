@@ -146,7 +146,7 @@ def say(msg):
 
 def _redact(s: str) -> str:
     """A PMS request line carries X-Plex-Token in the query string. Never print it."""
-    return re.sub(r"([?&](?:X-Plex-Token|token)=)[^&\s]*", r"\1<redacted>", s)
+    return re.sub(r"([?&](?:X-Plex-Token|ApiKey|api_key|token)=)[^&\s]*", r"\1<redacted>", s)
 
 
 class Mode:
