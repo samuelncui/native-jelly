@@ -165,6 +165,10 @@ jobs:
     # Builds the macOS simulator, runs the host FFmpeg and ASS tests over the macOS staging, and
     # launches it; the replay gate runs in the Linux job.
     name: macOS simulator build + launch
+    # Not on pull requests. When GitHub has no macOS runner free it cancels the job after 15 minutes
+    # without starting it, and that alone marks the pull request failed. `continue-on-error` cannot
+    # help: no step has run.
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     # Measured max 22.6 min over the last 40 successful runs; limit ~2x, rounded up to 5 (unset = 360).
     timeout-minutes: 50
