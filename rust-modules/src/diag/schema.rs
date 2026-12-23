@@ -181,6 +181,7 @@ pub(crate) enum Feature {
     SkipInterval(crate::catalog::session::SkipInterval),
 }
 
+#[allow(dead_code)] // no producer is left; it goes with the sign-in events
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SignInFailure {
     PinCreate,

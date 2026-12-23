@@ -23,7 +23,9 @@
 pub(crate) mod classes;
 pub(crate) mod consent;
 pub(crate) mod crashreport;
+#[allow(dead_code)] // no producer is left; it goes with `incident`
 pub(crate) mod delivery;
+#[allow(dead_code)] // no producer is left; only the consent preview still reads it
 pub(crate) mod incident;
 pub(crate) mod oneoff;
 pub(crate) mod persistence;

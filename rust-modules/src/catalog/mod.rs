@@ -79,7 +79,6 @@ pub(crate) mod retry;
 
 // The re-exports are the public surface the call sites import.
 pub(crate) use client::ArtFetch;
-pub(crate) use client::JsonDeadlineOutcome;
 // The one percent-encoder (RFC 3986 unreserved passthrough) — see its doc.
 pub(crate) use client::urlenc_str;
 pub(crate) use client::query_box;
@@ -112,7 +111,7 @@ pub use servers::{
 // `set_current`, and one that wants to forget a share wants plex.tv to stop granting it.
 #[cfg(test)]
 pub(crate) use servers::{finish_profile_switch, revoke_for_profile_switch};
-pub(crate) use servers::{finish_roster_refresh, id_of_machine, revoke_before_foreign_retoken, revoke_all, revoke_for_user_switch};
+pub(crate) use servers::{revoke_all, revoke_for_user_switch};
 // The registry as a TEST FIXTURE, for suites outside this module (`route.rs` grades which server a
 // `/:/timeline` POST reaches). `register_for_test` skips the `session::load` the public `register`
 // does — that call mints and PERSISTS a device uuid, which a host test has no business writing —
@@ -133,84 +132,12 @@ pub(crate) use servers::{
 #[allow(unused_imports)]
 pub(crate) use servers::register_pinned_with_client_id;
 
-/// Evidence from the authenticated admission request made when an identity winner is considered
-/// for primary. Reaching `/identity` proves the machine; this proves the exact per-(profile,
-/// machine) token can browse it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EndpointAdmission {
-    Usable,
-    Refused(i32),
-    Http(i32),
-    Timeout,
-    Transport,
-    InsecureOnly,
-    Malformed,
-}
-
-fn classify_endpoint_response(status: i32, parsed: bool) -> EndpointAdmission {
-    if matches!(status, 401 | 403) {
-        EndpointAdmission::Refused(status)
-    } else if !(200..300).contains(&status) {
-        EndpointAdmission::Http(status)
-    } else if parsed {
-        EndpointAdmission::Usable
-    } else {
-        EndpointAdmission::Malformed
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn endpoint_admission_from_reply(status: i32, body: &[u8]) -> EndpointAdmission {
-    classify_endpoint_response(status, serde_json::from_slice::<models::Envelope>(body).is_ok())
-}
-
-/// Validate a freshly reached source with `GET /library/sections`, using the source's own token,
-/// origin and resolve pin through the ordinary PMS client/transport boundary.
-pub(crate) fn admit_source_until(source: &session::SourceRef, client_id: &str,
-    overall_deadline: std::time::Instant) -> EndpointAdmission {
-    let Some(origin) = source.origin() else { return EndpointAdmission::Transport };
-    if !grant::credential_allowed_for(&source.machine_id, &origin) {
-        return EndpointAdmission::InsecureOnly;
-    }
-    let client = Client::new(ServerId::UNSET, &source.machine_id, origin, &source.token, client_id)
-        .with_resolve_pin(source.resolve_pin());
-    let now = std::time::Instant::now();
-    if now >= overall_deadline { return EndpointAdmission::Timeout; }
-    let attempt_budget = if source.tier == Some(probe::Location::Local) {
-        std::time::Duration::from_secs(5)
-    } else {
-        std::time::Duration::from_secs(10)
-    };
-    let deadline = now
-        .checked_add(attempt_budget)
-        .unwrap_or(overall_deadline)
-        .min(overall_deadline);
-    if let Some(j) = client.jf() {
-        return match j.status("/Users/Me", crate::http::Method::Get, None) {
-            Some(status) => classify_endpoint_response(status, true),
-            None => EndpointAdmission::Transport,
-        };
-    }
-    match client.get_json_with_headers_until("/library/sections", &[], deadline) {
-        JsonDeadlineOutcome::Response { reply, parsed } =>
-            classify_endpoint_response(reply.status, parsed.is_some()),
-        JsonDeadlineOutcome::Deadline => EndpointAdmission::Timeout,
-        JsonDeadlineOutcome::Transport => EndpointAdmission::Transport,
-    }
-}
-
 /// A registry-less client for one origin — the Jellyfin sign-in and probe, which talk to a server
 /// before it has a slot.
 pub(crate) fn unregistered_client(origin: Origin, token: &str, client_id: &str) -> Client {
     Client::new(ServerId::UNSET, "", origin, token, client_id)
 }
 
-pub(crate) fn admit_source(source: &session::SourceRef, client_id: &str) -> EndpointAdmission {
-    let deadline = std::time::Instant::now()
-        .checked_add(std::time::Duration::from_secs(10))
-        .unwrap_or_else(std::time::Instant::now);
-    admit_source_until(source, client_id, deadline)
-}
 // #95 step 8: connection facts applied AT registration, atomically with the registry write. See
 // `servers::ConnectionFacts`'s doc for why `None` means "leave unchanged" rather than "unknown".
 // `register_origin` took the `ConnectionFacts` parameter directly rather than keeping a

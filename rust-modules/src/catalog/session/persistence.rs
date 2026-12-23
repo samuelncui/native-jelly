@@ -1525,30 +1525,6 @@ pub(crate) fn cleanup_after_confirmed_clear() -> ClearCleanupOutcome {
 }
 
 #[cfg(test)]
-pub(crate) fn uncertain_helper_reply_for_test(reconcile: bool) -> super::async_persistence::CompletionOutcome {
-    use nj_platform::storage::wire::{failure, ReconcileStatus};
-    let mut transport = |request| {
-        if reconcile && matches!(request, nj_platform::storage::wire::Request::Commit { .. }) {
-            return Err(client::ClientError::Unavailable);
-        }
-        failure::remember(failure::Stage::Wire, None);
-        failure::update(|f| f.helper = Some(failure::Detail::new(failure::Stage::Db8, Some(-3963))));
-        Ok(if reconcile {
-            Response::Reconcile { status: ReconcileStatus::Unknown, db_rev: None, applied: None, protection: None }
-        } else {
-            Response::Commit { status: CommitStatus::Unavailable, db_rev: None, state: None,
-                applied: None, verified: false, protection: None }
-        })
-    };
-    let commit = helper_commit_with(&mut transport, state::Flavor::Stable, None,
-        Generation([2; 16]), WireMutation::ClearTenure {});
-    assert!(matches!(commit, CanonicalCommit::Uncertain { .. }));
-    // The diagnostic must travel with the commit, not a later thread-local observation.
-    failure::clear();
-    super::async_persistence::LiveWrite::canonical(commit, None).classify()
-}
-
-#[cfg(test)]
 mod commit_flavor_tests {
     use super::*;
 

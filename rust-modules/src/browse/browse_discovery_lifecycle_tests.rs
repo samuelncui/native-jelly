@@ -157,32 +157,6 @@ fn a_discovery_landing_from_before_a_same_slot_repoint_is_inert() {
     );
 }
 #[test]
-fn endpoint_outcomes_follow_only_current_failed_discovery_through_both_pumps() {
-    let _g = nj_base::testlock::serial();
-    let (_cleanup, mut browse, sid, client) = registered_source();
-    with_refused_discovery_for_test(|| {
-        queue_discovery_for_owner_test(
-            &mut browse.state, &browse.adapter, client, client.token_gen(), false);
-        let requests = browse.discover_pump();
-        assert_eq!(requests.endpoints.iter().map(|r| r.sid).collect::<Vec<_>>(), [sid]);
-        assert!(
-            !crate::catalog::write_held_for_test(),
-            "intent returned after lifecycle lock release"
-        );
-        queue_discovery_for_owner_test(
-            &mut browse.state, &browse.adapter, client, client.token_gen(), false);
-        assert_eq!(browse.pump().endpoints.iter().count(), 1);
-        queue_discovery_for_owner_test(
-            &mut browse.state, &browse.adapter, client, client.token_gen(), true);
-        assert_eq!(browse.discover_pump().endpoints.iter().count(), 0);
-        let old_gen = client.token_gen();
-        client.set_token("new-synthetic");
-        queue_discovery_for_owner_test(
-            &mut browse.state, &browse.adapter, client, old_gen, false);
-        assert_eq!(browse.pump().endpoints.iter().count(), 0);
-    });
-}
-#[test]
 fn a_same_slot_repoint_rearms_section_discovery_without_erasing_known_rows() {
     let _g = nj_base::testlock::serial();
     let (_cleanup, mut browse, sid, _) = registered_page_source();

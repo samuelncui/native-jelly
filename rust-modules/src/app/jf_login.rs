@@ -1,8 +1,8 @@
 //! Live executor for the Jellyfin sign-in screen (`screens::jf_login`), and the two account moves
 //! that are Jellyfin's own: adopting a sign-in and signing out of one.
 //!
-//! The Session owner speaks plex.tv only, so a Jellyfin sign-in never passes through it. Adopting
-//! one registers the seat, keeps the token (`jf::store`) and queues the same landing a Session
+//! The Session owner installs the boot's server and erases local data; a Jellyfin sign-in never
+//! passes through it. Adopting one registers the seat, keeps the token (`jf::store`) and queues the same landing a Session
 //! handoff takes (`bridge::follow_auth_landing`), which installs the server and enters Home.
 use crate::jf::store::Stored;
 use crate::screens::registry::{JfAuthCmd, JfAuthReply};
@@ -174,8 +174,6 @@ fn enter_signed_in(pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::Ap
 /// What a Jellyfin sign-out left on this television.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SignedOut {
-    /// No Jellyfin user was signed in: the caller signs out of plex.tv instead.
-    NotJellyfin,
     /// Other users are still kept: the who's-watching screen offers them.
     OthersRemain,
     /// Nobody is kept: the sign-in screen, with the server under *Recent*.
@@ -186,7 +184,10 @@ pub(super) enum SignedOut {
 /// worker, and drop every registered client. Everyone else kept on this television stays, and so
 /// do the server's address and name, for the sign-in screen's *Recent* row.
 pub(super) fn sign_out() -> SignedOut {
-    let Some(live) = crate::jf::store::current() else { return SignedOut::NotJellyfin };
+    let Some(live) = crate::jf::store::current() else {
+        crate::catalog::revoke_all();
+        return SignedOut::Nobody;
+    };
     crate::jf::store::forget_user(&live.server, &live.user_id);
     let roster = crate::jf::store::roster();
     let left = if roster.users.is_empty() { SignedOut::Nobody } else { SignedOut::OthersRemain };

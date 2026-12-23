@@ -356,7 +356,7 @@ exit 0
 """
         result = self._run_isolated_focusfp(script)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("=== focusfp: 3 passed, 0 failed, 9 skipped of 12 ===", result.stdout)
+        self.assertIn("=== focusfp: 3 passed, 0 failed, 8 skipped of 11 ===", result.stdout)
 
 
     def test_only_counts_a_failed_simulator_and_the_tv_root_as_selected_outcomes(self):

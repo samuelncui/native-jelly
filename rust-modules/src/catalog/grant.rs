@@ -479,17 +479,6 @@ pub(crate) fn granted_origin(machine_id: &str) -> Option<Origin> {
     grants.iter().find(|g| g.scope == now && g.machine_id == machine_id).map(|g| g.origin.clone())
 }
 
-/// The machines holding a live grant — the servers the upgrade retry is watching.
-pub(crate) fn granted_machines() -> Vec<String> {
-    if COUNT.load(Ordering::Acquire) == 0 {
-        return Vec::new();
-    }
-    let now = scope();
-    let grants = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
-    // A Jellyfin grant is the Jellyfin side's to re-prove, never plex.tv discovery's.
-    grants.iter().filter(|g| g.scope == now && !g.by_origin).map(|g| g.machine_id.clone()).collect()
-}
-
 /// **Revoke `machine_id`'s grant now** — consent withdrawn in Settings, or the server verified
 /// over HTTPS and needs plaintext no more. Returns whether there was one.
 pub(crate) fn revoke(machine_id: &str) -> bool {
@@ -733,33 +722,6 @@ fn written(answer: &Answer, landed: bool) {
     UNSAVED_COUNT.store(unsaved.len(), Ordering::Release);
 }
 
-/// The frame step for [`UNSAVED`]: arm a failed refusal on the upgrade backoff ([`after`]) and
-/// write it again when due. One relaxed load when nothing is waiting.
-fn rewrite_unsaved(now: u32) {
-    if UNSAVED_COUNT.load(Ordering::Acquire) == 0 {
-        return;
-    }
-    let mut again = Vec::new();
-    {
-        let mut unsaved = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
-        for u in unsaved.iter_mut().filter(|u| !u.in_flight) {
-            match u.due {
-                None => u.due = Some(after(now, u.attempts)),
-                Some(at) if now.wrapping_sub(at) < 0x8000_0000 => {
-                    u.due = None;
-                    u.in_flight = true;
-                    u.attempts = u.attempts.saturating_add(1);
-                    again.push(u.answer.clone());
-                }
-                Some(_) => {}
-            }
-        }
-    }
-    for answer in again {
-        persist(answer);
-    }
-}
-
 /// **What the person has answered, as the account `account_token` belongs to** — the persisted
 /// answers in `persisted` that carry its [`account_key`], overlaid by this launch's. The one
 /// reading of consent: [`PlaintextAsk::capture`] and Settings' list both use it.
@@ -844,95 +806,6 @@ impl PlaintextAsk {
     }
 }
 
-/// **The HTTPS upgrade retry.** While a server is on a grant, its endpoint is re-discovered:
-/// first on [`super::retry::backoff_secs`]'s hub-retry ladder (2 s doubling to 30 s), then still doubling to a
-/// ten-minute ceiling ([`retry_secs`]) — a server that stays on plaintext all evening costs a few
-/// re-discoveries an hour. Discovery races every HTTPS candidate first, so the attempt that finds
-/// one verifying registers the HTTPS origin, and the registry commit then retires the grant
-/// (`auth::execute_session_registry`). A server that left the grant table leaves the clock with
-/// it, and starts again from the first step if it returns.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct UpgradeRetry {
-    /// `(machine, due at frame ms, attempts made)`.
-    watching: Vec<(String, u32, u32)>,
-    /// The [`revision`] the table was last read at.
-    seen: u64,
-    /// The earliest due time in `watching`, if any — so a frame with nothing due and nothing moved
-    /// reads two atomics and returns, with no lock and no allocation.
-    next: Option<u32>,
-}
-
-impl UpgradeRetry {
-    /// The live step: the servers on a grant now, and the slots whose retry is due at `now` (frame
-    /// milliseconds, wrapping). Called every frame; see [`UpgradeRetry::poll`].
-    ///
-    /// The same step writes again any refusal whose write has not landed ([`record`]).
-    /// And it requests, once, the endpoint of every server a network change stranded
-    /// ([`network_changed`]).
-    pub(crate) fn due(&mut self, now: u32) -> super::retry::EndpointRefreshSet {
-        rewrite_unsaved(now);
-        let mut out = super::retry::EndpointRefreshSet::default();
-        let mut machines = take_stranded();
-        machines.extend(self.poll(now, revision(), granted_machines));
-        for machine in machines {
-            if let Some(sid) = super::servers::id_of_machine(&machine) {
-                let _ = out.insert(super::retry::EndpointRefresh { sid });
-            }
-        }
-        out
-    }
-
-    /// Read the grant table (`granted`) only when it moved since the last read (`revision`) or a
-    /// retry is due; otherwise answer nothing without touching it.
-    fn poll(&mut self, now: u32, revision: u64, granted: impl FnOnce() -> Vec<String>) -> Vec<String> {
-        let waiting = self.next.is_none_or(|at| now.wrapping_sub(at) >= 0x8000_0000);
-        if revision == self.seen && waiting {
-            return Vec::new();
-        }
-        self.seen = revision;
-        let due = self.step(&granted(), now);
-        self.next = self.watching.iter().map(|(_, at, _)| *at).min_by_key(|at| at.wrapping_sub(now));
-        due
-    }
-
-    /// Pure: follow `granted` and return the machines due at `now`, re-arming each on the next
-    /// backoff step.
-    fn step(&mut self, granted: &[String], now: u32) -> Vec<String> {
-        self.watching.retain(|(m, _, _)| granted.contains(m));
-        for machine in granted {
-            if !self.watching.iter().any(|(m, _, _)| m == machine) {
-                self.watching.push((machine.clone(), after(now, 1), 1));
-            }
-        }
-        let mut due = Vec::new();
-        for (machine, at, attempts) in &mut self.watching {
-            if now.wrapping_sub(*at) < 0x8000_0000 {
-                *attempts = attempts.saturating_add(1);
-                *at = after(now, *attempts);
-                due.push(machine.clone());
-            }
-        }
-        due
-    }
-}
-
-/// How many attempts follow the hub retry's own backoff before [`retry_secs`] keeps doubling.
-const HUB_STEPS: u32 = 5;
-/// The upgrade retry's ceiling, in seconds.
-const UPGRADE_CEILING_S: f32 = 600.0;
-
-/// The delay before upgrade attempt `attempt`: the hub retry's backoff for the first [`HUB_STEPS`],
-/// then doubling from its ceiling to [`UPGRADE_CEILING_S`].
-fn retry_secs(attempt: u32) -> f32 {
-    let hub = super::retry::backoff_secs(attempt.min(HUB_STEPS));
-    let doublings = attempt.saturating_sub(HUB_STEPS).min(16);
-    (hub * (1u32 << doublings) as f32).min(UPGRADE_CEILING_S)
-}
-
-/// `now` plus [`retry_secs`] for `attempt`, in frame milliseconds.
-fn after(now: u32, attempt: u32) -> u32 {
-    now.wrapping_add((retry_secs(attempt) * 1000.0) as u32)
-}
 
 /// Keep only the grants `keep` accepts; when any went, re-grade the registry so no published
 /// client keeps a token its origin may no longer carry. Returns whether any went.
@@ -1051,7 +924,6 @@ mod tests {
         assert!(credential_allowed_for("", &jf) || CredentialPolicy::build() == CredentialPolicy::AllowPlaintext);
         assert!(granted_now("", &jf), "the Jellyfin slot is admitted");
         assert_eq!(granted_origin(&jellyfin_machine("abc")), Some(jf.clone()));
-        assert!(granted_machines().is_empty(), "plex.tv rediscovery does not watch it");
         network_changed();
         assert!(!granted_now("", &jf), "the network moved");
         assert!(take_stranded().is_empty(), "nothing queued for plex.tv rediscovery");
@@ -1169,66 +1041,7 @@ mod tests {
         mint(scope(), "m", &moved, &eligible()).expect("eligible");
         assert!(!allowed_under(CredentialPolicy::HttpsOnly, &lan()));
         assert!(allowed_under(CredentialPolicy::HttpsOnly, &moved));
-        assert_eq!(granted_machines(), vec!["m".to_owned()]);
         reset_for_test();
-    }
-
-    /// The upgrade retry follows the grant table: the hub retry's backoff for the first attempts
-    /// (2 s doubling to 30 s), then still doubling, to a ten-minute ceiling — a server that stays on
-    /// plaintext for an evening costs a handful of re-discoveries an hour, not one every 30 s. A
-    /// server that leaves the table leaves the clock, and one that returns starts again from the
-    /// first step.
-    #[test]
-    fn the_upgrade_retry_backs_off_to_a_ten_minute_ceiling_and_follows_the_grant_table() {
-        let mut clock = UpgradeRetry::default();
-        let m = vec!["m".to_owned()];
-        assert!(clock.step(&m, 0).is_empty(), "armed, not due");
-        assert!(clock.step(&m, 1_999).is_empty());
-        assert_eq!(clock.step(&m, 2_000), m, "the first step is due");
-        assert!(clock.step(&m, 5_999).is_empty(), "then the doubled step");
-        assert_eq!(clock.step(&m, 6_000), m);
-        let mut at = 6_000u32;
-        let mut gaps = Vec::new();
-        for _ in 0..10 {
-            let mut gap = 1_000u32;
-            while clock.step(&m, at + gap).is_empty() {
-                gap += 1_000;
-            }
-            at += gap;
-            gaps.push(gap / 1_000);
-        }
-        assert_eq!(gaps, [8, 16, 30, 60, 120, 240, 480, 600, 600, 600]);
-        assert!(clock.step(&[], at + 60_000).is_empty(), "left the table");
-        assert!(clock.watching.is_empty());
-        let back = at + 60_000;
-        assert!(clock.step(&m, back).is_empty());
-        assert_eq!(clock.step(&m, back.wrapping_add(2_000)), m, "back at the first step");
-    }
-
-    /// An idle frame costs two atomic loads: the table is read only when it moved or a retry is
-    /// due, never on the frames in between.
-    #[test]
-    fn an_idle_upgrade_retry_reads_the_table_only_when_it_moved_or_a_retry_is_due() {
-        let mut clock = UpgradeRetry::default();
-        let reads = std::cell::Cell::new(0);
-        let m = || { reads.set(reads.get() + 1); vec!["m".to_owned()] };
-        assert!(clock.poll(0, 1, m).is_empty(), "the first read arms the clock");
-        assert_eq!(reads.get(), 1);
-        for now in (16..2_000).step_by(16) {
-            assert!(clock.poll(now, 1, m).is_empty());
-        }
-        assert_eq!(reads.get(), 1, "nothing moved and nothing was due");
-        assert_eq!(clock.poll(2_000, 1, m), vec!["m".to_owned()]);
-        assert_eq!(reads.get(), 2, "a due retry reads the table");
-        assert!(clock.poll(2_016, 2, m).is_empty());
-        assert_eq!(reads.get(), 3, "a moved table is read at once");
-        let mut idle = UpgradeRetry::default();
-        let none = || { reads.set(reads.get() + 1); Vec::new() };
-        let _ = idle.poll(0, 1, none);
-        for now in (16..600_000).step_by(1_000) {
-            let _ = idle.poll(now, 1, none);
-        }
-        assert_eq!(reads.get(), 4, "a household with no grant reads nothing after the first frame");
     }
 
     /// **Consent is the account's.** An answer recorded under one account's key is honoured for
@@ -1278,72 +1091,6 @@ mod tests {
         assert!(!allowed_under(CredentialPolicy::HttpsOnly, &lan()));
         let fresh = PlaintextAsk::undecided().with("m", PlaintextChoice::Allowed);
         fresh.settle("m", &lan(), &eligible()).expect("a capture after a new Allowed mints");
-        reset_for_test();
-    }
-
-    /// **A refusal that did not reach the disk is written again until it does.** A *Not now* or a
-    /// switch turned off while the preferences store could not be read (keymanager3 locked, the
-    /// storage worker's write failing) used to be dropped; the store coming back still held the
-    /// old *Allowed*, and the next launch minted the grant from it with nobody asked. The refusal
-    /// holds this launch at once, and the frame step writes it again until the file says it.
-    #[test]
-    fn a_refusal_whose_write_failed_is_written_again_until_it_lands() {
-        use crate::catalog::session::{Session, TempSession};
-        let _g = nj_base::testlock::serial();
-        let _sess = TempSession::new("grant-unsaved-refusal");
-        crate::catalog::reset_servers_for_test();
-        reset_for_test();
-        let account = account_key("acct");
-        // The store cannot be read: an empty client id is the locked/blocked read.
-        crate::catalog::session::save(&Session::default());
-        record(&account, "m", PlaintextChoice::Revoked).expect("queued");
-        nj_base::storage_worker::drain_for_test();
-        assert_eq!(choices(&[], "acct"), vec![("m".to_owned(), PlaintextChoice::Revoked)],
-            "the refusal holds this launch at once");
-        // The store reads again — still holding the answer the refusal replaced.
-        let readable = Session { client_id: "cid".into(), account_token: "acct".into(), ..Default::default() };
-        crate::catalog::session::save(&readable.with_plaintext_choice(&account, "m", PlaintextChoice::Allowed));
-        let mut clock = UpgradeRetry::default();
-        for now in (0..=60_000u32).step_by(500) {
-            let _ = clock.due(now);
-            nj_base::storage_worker::drain_for_test();
-        }
-        assert_eq!(crate::catalog::session::peek().plaintext_choice(&account, "m"), PlaintextChoice::Revoked,
-            "a restart would read back Allowed");
-        reset_for_test();
-    }
-
-    /// **An unsaved refusal is the account's that gave it, and dies with that sign-in.** A refusal
-    /// whose write failed, then a sign-out (or Delete all, or another sign-in): the retry must not
-    /// write the old account's row into the session that follows — `with_plaintext_choice` keeps
-    /// only the writing account's rows, so it would erase the new account's own answers too.
-    #[test]
-    fn an_unsaved_refusal_never_writes_into_the_next_session() {
-        use crate::catalog::session::{Session, TempSession};
-        let _g = nj_base::testlock::serial();
-        let _sess = TempSession::new("grant-unsaved-identity");
-        crate::catalog::reset_servers_for_test();
-        reset_for_test();
-        let old = account_key("old-acct");
-        // The store cannot be read: the refusal's write fails and stays queued.
-        crate::catalog::session::save(&Session::default());
-        record(&old, "m", PlaintextChoice::Revoked).expect("queued");
-        nj_base::storage_worker::drain_for_test();
-        // Sign-out, then another account signs in and allows its own server.
-        identity_changed();
-        let new = account_key("new-acct");
-        let next = Session { client_id: "cid".into(), account_token: "new-acct".into(), ..Default::default() }
-            .with_plaintext_choice(&new, "n", PlaintextChoice::Allowed);
-        crate::catalog::session::save(&next);
-        let mut clock = UpgradeRetry::default();
-        for now in (0..=60_000u32).step_by(500) {
-            let _ = clock.due(now);
-            nj_base::storage_worker::drain_for_test();
-        }
-        let after = crate::catalog::session::peek();
-        assert_eq!(after.plaintext_consent, next.plaintext_consent,
-            "the previous account's refusal was written into the new session");
-        assert_eq!(after.account_token, "new-acct");
         reset_for_test();
     }
 

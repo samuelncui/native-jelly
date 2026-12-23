@@ -239,15 +239,6 @@ fn fallback_file() -> std::path::PathBuf {
     .clone()
 }
 
-/// The same process-global scratch path [`fallback_file`] resolves to, exposed to other modules'
-/// test code (the adapter regression test for the Finding 1 canonical-verdict path) so it can
-/// snapshot and restore the file rather than leaving residue for whichever other test falls
-/// through to it next.
-#[cfg(test)]
-pub(crate) fn fallback_file_for_test() -> std::path::PathBuf {
-    fallback_file()
-}
-
 /// A whole CANDIDATE LIST a test wants `auth_paths()` to answer, distinct from [`TEST_FILE`]'s
 /// single scratch path. [`TEST_FILE`] can only ever stand for the ONE file a fixture like
 /// [`TempSession`] owns; it cannot represent "several candidates, some unwritable, in a specific
@@ -306,13 +297,6 @@ pub(crate) fn redirect_for_test(p: Option<std::path::PathBuf>) {
     // A test swapping the scratch file changes what `peek` answers just as surely as a write
     // does — a cache primed against the old file must not survive the swap. See `CACHE`.
     replace_cache(Cached::Unloaded, None, true);
-}
-
-/// Snapshot the current [`TEST_FILE`] redirect so a caller can restore it exactly with
-/// `redirect_for_test`, rather than assuming `None` is always the value to go back to.
-#[cfg(test)]
-pub(crate) fn redirect_snapshot_for_test() -> Option<std::path::PathBuf> {
-    TEST_FILE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// **A signed-in session at a scratch path, taken back on drop — THE guard, not one of several.**
@@ -4880,10 +4864,6 @@ fn save_locked_with_authority(
     // Every caller of this function holds `IO` already (it is private and reached only through
     // the entry points that took it) — which is what makes installing this write's outcome into
     // `CACHE` below safe. See the module doc's cache invariants.
-    #[cfg(test)]
-    {
-        *LAST_WRITE_AUTHORITY.lock().unwrap_or_else(|e| e.into_inner()) = Some(authority);
-    }
     // Before the write, not after: a failed persist still means these names are live in THIS run,
     // and the log wants them redacted either way.
     publish_identities(s);
@@ -6002,22 +5982,6 @@ mod cache_tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]
 pub(crate) enum SaveAuthority { PublicOnly, Routine, FreshReauthentication }
-
-/// Test-only witness of the authority the last [`save_locked_with_authority`] call actually used —
-/// what a fixture cannot observe any other way, since the adapter's `LiveWrite` carries the
-/// canonical verdict but not which door produced it.
-#[cfg(test)]
-static LAST_WRITE_AUTHORITY: Mutex<Option<SaveAuthority>> = Mutex::new(None);
-
-#[cfg(test)]
-pub(crate) fn last_write_authority_for_test() -> Option<SaveAuthority> {
-    *LAST_WRITE_AUTHORITY.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[cfg(test)]
-pub(crate) fn reset_last_write_authority_for_test() {
-    *LAST_WRITE_AUTHORITY.lock().unwrap_or_else(|e| e.into_inner()) = None;
-}
 
 #[cfg(test)]
 thread_local! {

@@ -564,14 +564,6 @@ pub fn ids() -> impl Iterator<Item = ServerId> {
         .map(|i| ServerId(i as u16))
 }
 
-/// The active slot `machine_id` is registered in, if any.
-pub(crate) fn id_of_machine(machine_id: &str) -> Option<ServerId> {
-    if machine_id.is_empty() {
-        return None;
-    }
-    ids().find(|&id| client_for(id).is_some_and(|c| c.machine_id() == machine_id))
-}
-
 /// What the roster says about one server, `None` until something has described it — and `None`
 /// again once [`revoke_all`] has retired it, on the same floor [`client_for`] applies. The pair has
 /// to answer alike or a stale `ServerId` held past a sign-out would still put the previous account's
@@ -1255,58 +1247,10 @@ pub(crate) fn finish_profile_switch(installed: &[ServerId]) {
     commit_installed_roster(installed);
 }
 
-/// **Roster refresh** — the SAME seated identity's roster re-read from plex.tv (the admin's boot
-/// reconcile), committed after `auth::install_roster` re-registered what it lists. Nothing about WHO is asking
-/// changed, so a slot the refresh re-installed keeps its identity — its token was swapped live to
-/// live, in place, which is a credential refresh (`Client::grant_epoch`) and costs no resident art.
-/// Only a slot the refreshed roster no longer lists is retired: its token blanked (the grant is
-/// gone) and hidden, exactly what the switch's revoke-then-commit did to it.
-///
-/// Before this existed the refresh went through the switch path, so an ordinary stored-session
-/// launch whose stored token differed from plex.tv's current grant logged `plex: 2 server(s)
-/// revoked — profile changed`, blanked every client, blinked every poster and refetched every hub.
-pub(crate) fn finish_roster_refresh(installed: &[ServerId]) {
-    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let dropped: Vec<ServerId> = ids().filter(|id| !installed.contains(id)).collect();
-    for id in &dropped {
-        if let Some(c) = client_for(*id) {
-            c.set_token("");
-        }
-        if let Some(i) = id.index() {
-            PROBES[i].store(PROBE_UNKNOWN, Ordering::Release);
-        }
-    }
-    commit_installed_roster(installed);
-    if !dropped.is_empty() {
-        nj_base::eventlog::log(&format!(
-            "catalog: {} server(s) retired — no longer granted",
-            dropped.len()
-        ));
-    }
-}
-
-/// **Retoken across an identity edge.** Before a registration hands `machine_id`'s live slot a
-/// DIFFERENT token whose identity the caller cannot prove is the seated one (a roster listed with
-/// the account holder's token while another Home profile is seated), revoke the live token first:
-/// the new token then lands blank → live, [`super::Client::grant_epoch`] moves, and nothing
-/// claimed under the seated identity — resident art above all — carries over. The same token, or
-/// no live slot for the machine, changes nothing.
-pub(crate) fn revoke_before_foreign_retoken(machine_id: &str, token: &str) {
-    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(id) = ids().find(|&id| client_for(id).is_some_and(|c| c.machine_id() == machine_id)) else {
-        return;
-    };
-    if client_for(id).is_some_and(|c| c.revoke_unless_same(token)) {
-        if let Some(i) = id.index() {
-            PROBES[i].store(PROBE_UNKNOWN, Ordering::Release);
-        }
-        nj_machine::idle::invalidate();
-    }
-}
-
-/// The commit point of [`finish_roster_refresh`]: `installed`
+/// The commit point of [`finish_profile_switch`]: `installed`
 /// becomes the authoritative roster, and `current` moves to its first eligible survivor when the
 /// old one is not among them. Caller holds [`WRITE`].
+#[cfg(test)]
 fn commit_installed_roster(installed: &[ServerId]) {
     let floor = FLOOR.load(Ordering::Acquire);
     let mut exact = 0u32;

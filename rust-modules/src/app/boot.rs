@@ -527,7 +527,7 @@ fn captured_dev_sources(servers: &[crate::dev::DevServer]) -> Vec<crate::catalog
     // being fetched from server B: the same catalog index opening a different film.
 pub(super) fn activate_server_owned(
     bridge: &mut super::bridge::Bridge,
-) -> crate::stores::EndpointRefreshSet {
+) {
     bridge.browse_run(crate::stores::browse::BrowseCmd::Reset);
     bridge.refresh_browse_directory();
     bridge.search_run(crate::stores::search::SearchCmd::Reset);
@@ -536,10 +536,9 @@ pub(super) fn activate_server_owned(
     bridge.collection_run(crate::stores::collection::CollectionCmd::Reset);
     bridge.viewstate_run(crate::stores::viewstate::ViewStateCmd::Reset);
     bridge.metadata_run(crate::stores::metadata::MetadataCmd::Reset);
-    let mut endpoints = bridge.hubs_run(crate::stores::hubs::HubsCmd::RefetchHubs).endpoints;
-    endpoints.merge(bridge.browse_discover_pump().endpoints);
+    bridge.hubs_run(crate::stores::hubs::HubsCmd::RefetchHubs);
+    bridge.browse_discover_pump();
     log("catalog: activation queued");
-    endpoints
 }
 
     // Install the PMS client (the read layer AND the playback path) as the CURRENT server,
@@ -557,7 +556,7 @@ pub(super) fn install_pms_owned(
     tier: Option<crate::catalog::probe::Location>,
     pin: Option<&crate::catalog::ResolvePin>,
     install: &crate::auth::owner::ReadyInstall,
-) -> crate::stores::EndpointRefreshSet {
+) {
     if let crate::auth::owner::ReadyInstall::PrimaryAndExtras(extras) = install {
         crate::auth::install_captured_registry(origin, address, token, tier, pin, extras, None);
     }
@@ -888,13 +887,6 @@ pub(crate) unsafe fn construct(
     // The remembered server keys of the session this boot runs on, handed over before any request
     // can leave: a captured session was never READ through the cache that projects them.
     crate::catalog::session::project_server_keys(&session, false);
-    // dev: /tmp/nativejelly-tls-selftest — exercises the wrong-clock TLS fallback on both planes with
-    // no account (a no-op without the trigger; absent in shipping builds). Armed HERE, after the
-    // projection above, and not beside `global_init`: the projection replaces the key table
-    // wholesale, and the self-test's pin is filed under a machine no session holds, so a projection
-    // landing while round 1's first handshake is in flight would wipe it and the round be refused.
-    #[cfg(feature = "devtriggers")]
-    crate::dev::scenarios::tls_selftest::arm_at_boot();
     // dev: /tmp/nativejelly-toast=<text> — asks the TV's notification service for a system toast,
     // once plain and once as the app, and logs each full outcome (`toast-probe …`).
     #[cfg(feature = "devtriggers")]
@@ -1044,9 +1036,8 @@ pub(crate) unsafe fn construct(
                 pages.emit(MachineId::Nav, Fx::App(AppFx::StoreWork(StoreWork::BrowseDiscovery)));
                 pages.frame_with(bridge, nj_machine::machine::Tick::default(), Vec::new(), Vec::new(), rec, false);
             } else {
-                let endpoints = install_pms_owned(bridge, &ready.origin, &ready.address,
+                install_pms_owned(bridge, &ready.origin, &ready.address,
                     &ready.token, ready.tier, ready.pin.as_ref(), &ready.install);
-                super::bridge::execute_endpoint_outcomes(pages, endpoints);
             }
             BootTo::Home
         } else { BootTo::Login }
@@ -1469,7 +1460,6 @@ pub(crate) unsafe fn construct(
         refresh_hubs_at,
         refresh_detail_after_playback: None,
         library_poll: Default::default(),
-        plaintext_upgrade: Default::default(),
         ev,
         remote,
         win,

@@ -123,7 +123,6 @@ mod favourite_mark_tests {
 
 /// The application's effects (spec §3.1). `Store` since phase 4; `Consent` and `Loop` since 5b.
 pub(crate) enum AppFx {
-    Session(crate::auth::SessionCmd),
     SessionEffect(crate::auth::owner::SessionFx),
     /// Account and install preference IO, admitted by the application before work starts.
     Preferences(PreferenceCmd),
@@ -1293,8 +1292,6 @@ pub(crate) enum DetailRefreshPhase {
 pub(crate) enum AppMsg {
     Session(crate::auth::owner::SessionEvent),
     Consent(ConsentCmd),
-    RestartReply { #[allow(dead_code)] correlation: u32, #[allow(dead_code)] accepted: bool },
-    BackReply { #[allow(dead_code)] correlation: u32, #[allow(dead_code)] resumed: bool },
     Store(StoreCmd),
     StoreWork(StoreWork),
     HubsResult(crate::stores::hubs::HubsResult),

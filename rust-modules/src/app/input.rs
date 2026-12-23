@@ -11,11 +11,9 @@
 //! (`maybe_ask_consent`), never an arm that reads its keys.
 //!
 //! **Phase 6 (2026-09-07) did the same to the QR sign-in and the who's-watching picker.** Both
-//! are owned screens now (`screens::login`/`screens::profiles`), so `key_onboarding` itself —
-//! along with the pure `onboarding_back`/`OnboardBack`/`profiles_pin_pad_open` rule it called —
-//! is gone; see the note where it stood. Their root BACK now goes directly to Session; its
-//! adapter owns the platform claim/result. The loop retains the phase→route follower and
-//! consumes only the Session owner's committed Ready handoff.
+//! are owned screens now, so `key_onboarding` itself is gone. Their root BACK is the loop's
+//! `LoopReq::BackAtRoot`; the loop retains the server install a boot or a sign-in hands over
+//! (`bridge::follow_auth_landing`).
 
 use super::*;
 
@@ -1174,44 +1172,6 @@ mod unsupported_key_tests {
         assert!(!dismissed);
     }
 }
-
-/// What the root press does once `auth::cancel` has answered.
-///
-/// A plan rather than a bool so the production code visibly OWNS each call and the log line names
-/// what was decided. It used to have a third arm, `RestartAndHome`, because `auth::cancel`
-/// invalidated the running sign-in BEFORE deciding whether it could back out, so a `false` on the
-/// QR screen left a dead poller behind a live code and the press had to `auth::retry` on the way
-/// out. That ordering was issue #30 and is gone: a refused `cancel` changes nothing (`auth::cancel`'s
-/// doc, `a_refused_back_leaves_the_live_pin_poll_running`), so the flow it refused to leave is
-/// still running and a restart here would DISCARD it — a fresh code over a poll the user's phone may
-/// already have answered. Retired 2026-09-04 on Codex's integrated review.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum AfterCancel {
-    /// There was somewhere to go inside the app; the main loop's phase→route follower takes it
-    /// from here. Nothing to ask the platform for.
-    BackedOut,
-    /// Nowhere to go inside the app, and nothing was disturbed. Straight to the television's Home.
-    Home,
-}
-
-/// The whole of the rule, pure so the pairing with the log line is gradeable: a `cancel` that
-/// backed out is not a root press after all; one that refused leaves everything as it was and hands
-/// the screen to the television.
-pub(crate) fn after_cancel(backed_out: bool) -> AfterCancel {
-    if backed_out {
-        AfterCancel::BackedOut
-    } else {
-        AfterCancel::Home
-    }
-}
-
-// `key_onboarding`, `OnboardBack`, `onboarding_back` and `profiles_pin_pad_open` stood here.
-// **Phase 6 retired all four.** Login and Who's Watching are OWNED screens now
-// (`screens::login`/`screens::profiles`, mounted through `app::bridge`), so their keys are
-// `InputEvent`s the loop hands the dispatcher before this ladder is ever consulted — the same
-// coexistence rule phase 5b applied to the Settings family and to first-run Favourites, above.
-// Login/Profiles now distinguish local pad BACK from root themselves, then send the addressed
-// Session command directly. The Session adapter uses after_cancel for the platform half.
 
 // `settings_root_owns_input` stood here, with `settings_child_input_tests` beside it: "Settings
 // remains open behind its Home editor, but it must not own input while that child route is

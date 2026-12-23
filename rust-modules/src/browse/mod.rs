@@ -2133,11 +2133,7 @@ impl BrowseState {
         if committed != Some(true) {
             return Default::default();
         }
-        let mut endpoints = crate::stores::EndpointRefreshSet::default();
-        if !ok {
-            endpoints.insert(crate::stores::EndpointRefresh { sid: client.id() });
-        }
-        crate::stores::StoreOutcome { changed: true, endpoints }
+        crate::stores::StoreOutcome::changed(true)
     }
     fn refresh_tab_shape(&mut self) {
         let mask = TAB_KINDS.iter().enumerate().fold(0u32, |mask, (i, &kind)| {
@@ -2543,11 +2539,6 @@ impl BrowseState {
         self.maybe_discover_owned(adapter, &mut execute_discovery);
         outcome
     }
-    #[cfg(test)]
-    pub(crate) fn discover_pump_owned(&mut self, adapter: &Arc<BrowseAdapter>)
-        -> crate::stores::StoreOutcome {
-        self.discover_pump_owned_with_gate(adapter, nj_machine::landgate::fixture_gate())
-    }
     pub(crate) fn pump_owned_with_gate(
         &mut self,
         adapter: &Arc<BrowseAdapter>,
@@ -2557,7 +2548,6 @@ impl BrowseState {
         self.retry_cd = self.retry_cd.saturating_sub(1);
         let discovery = self.land_discovery_owned_with_gate(adapter, gate);
         changed |= discovery.changed;
-        let endpoints = discovery.endpoints;
         self.maybe_discover_owned(adapter, &mut execute_discovery);
         changed |= self.hubs_land(adapter, gate);
         changed |= self.hubs_tick_all(adapter);
@@ -2644,7 +2634,7 @@ impl BrowseState {
         }
         self.maybe_spawn_owned(adapter);
         self.ask_jump(adapter);
-        crate::stores::StoreOutcome { changed, endpoints }
+        crate::stores::StoreOutcome::changed(changed)
     }
     #[cfg(test)]
     pub(crate) fn pump_owned(&mut self, adapter: &Arc<BrowseAdapter>)
@@ -3390,18 +3380,6 @@ fn spawn_discovery(job: impl FnOnce() + Send + 'static) -> bool {
 #[cfg(test)]
 thread_local! {
     static REFUSE_DISCOVERY_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(crate) fn with_refused_discovery_for_test<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            REFUSE_DISCOVERY_FOR_TEST.with(|flag| flag.set(self.0));
-        }
-    }
-    let _restore = Restore(REFUSE_DISCOVERY_FOR_TEST.with(|flag| flag.replace(true)));
-    f()
 }
 
 /// Supply a transport observation, retaining the actual source epoch and captured lifecycle.

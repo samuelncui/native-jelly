@@ -890,9 +890,8 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
                 player.still_watching.resume(app.last_input);
             }
             // Nothing proves the television is still on the network the person allowed
-            // unencrypted connections on: every plaintext grant ends here, and each server that
-            // lost one is queued for a fresh discovery (requested by the upgrade retry's frame
-            // step) that re-proves eligibility before minting again (`plex::grant`).
+            // unencrypted connections on: every plaintext grant ends here, and
+            // `jf_login::step_plaintext` proves the server again before minting another.
             crate::catalog::grant::network_changed();
             // Reacquire only on DID foreground, before playback restoration and rendering.
             restore_window(app.win);
@@ -1633,10 +1632,7 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
             && stops_settled
         {
             app.refresh_hubs_at = 0;
-            super::bridge::execute_endpoint_outcomes(
-                &mut app.pages,
-                app.bridge.hubs_run(crate::stores::hubs::HubsCmd::RefetchHubs).endpoints,
-            );
+            app.bridge.hubs_run(crate::stores::hubs::HubsCmd::RefetchHubs);
             // …and every library's OWN shelves, for the same reason and at the same moment:
             // a finished playback moves Continue Watching and watch state, so invalidate each
             // Bridge-owned Browse store through `Bridge::browse_run`.
@@ -1652,10 +1648,7 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 app.bridge.browse_run(crate::stores::browse::BrowseCmd::ListingsChanged { sid: *sid, library_on_stack });
             }
             if !changed.is_empty() {
-                super::bridge::execute_endpoint_outcomes(
-                    &mut app.pages,
-                    app.bridge.hubs_run(crate::stores::hubs::HubsCmd::RefetchHubs).endpoints,
-                );
+                app.bridge.hubs_run(crate::stores::hubs::HubsCmd::RefetchHubs);
                 app.bridge.browse_run(crate::stores::browse::BrowseCmd::HubsInvalidateAll);
             }
         }
@@ -2104,10 +2097,6 @@ fn loop_requests(app: &mut App) {
             crate::screens::registry::LoopReq::AccountSignOut => {
                 use super::jf_login::SignedOut;
                 let to = match super::jf_login::sign_out() {
-                    SignedOut::NotJellyfin => {
-                        super::bridge::execute_session_command(&mut app.pages, crate::auth::SessionCmd::SignOut);
-                        AppArg::Login
-                    }
                     SignedOut::OthersRemain => AppArg::Profiles,
                     SignedOut::Nobody => AppArg::Login,
                 };
@@ -2382,13 +2371,7 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         // unconditional for the same reason as the two pumps around it — the user can walk off
         // Home or off the detail page between pressing and the server answering, and the refresh
         // is owed either way. Invalidates from inside, per landing.
-        let endpoints = app.bridge.viewstate_pump();
-        super::bridge::execute_endpoint_outcomes(&mut app.pages, endpoints);
-        // A server on a plaintext grant keeps trying HTTPS (`plex::grant::UpgradeRetry`): its
-        // endpoint re-discovery races every HTTPS route first and retires the grant when one
-        // verifies. Route-unconditional — the upgrade is owed whatever is on screen.
-        let upgrades = app.plaintext_upgrade.due(fr.now);
-        super::bridge::execute_endpoint_outcomes(&mut app.pages, upgrades);
+        app.bridge.viewstate_pump();
         // …and a Jellyfin server reached without encryption is proved again whenever its grant
         // has ended (`jf::plaintext`).
         super::jf_login::step_plaintext(fr.now);
@@ -3435,7 +3418,6 @@ mod lifecycle_regression_tests {
             refresh_hubs_at: Default::default(),
             refresh_detail_after_playback: None,
             library_poll: Default::default(),
-            plaintext_upgrade: Default::default(),
             ev: [0; 128],
             remote: Default::default(),
             win: Default::default(),

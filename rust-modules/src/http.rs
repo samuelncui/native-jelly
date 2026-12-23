@@ -319,24 +319,6 @@ pub(crate) fn request_probe(
     probe(origin, path, method, headers, max_body, timeout_s, pin, false)
 }
 
-/// [`request_probe`] that also reads the peer's public key off a connection libcurl verified, into
-/// [`Reply::peer_pin`] (issue #380, for the offline fallback of #378). The identity probe is its
-/// only caller, and only for a candidate that has a [`ResolvePin`] (`auth::get_identity`):
-/// reading the chain makes libcurl decode all of it, which no ordinary request should pay, and the
-/// key is only worth remembering when the same probe also learns WHICH machine answered. The rules for when a pin is present live on [`nj_net::net::Resp::peer_pin`]; over
-/// plaintext it is always `None`.
-pub(crate) fn request_probe_learning_key(
-    origin: &Origin,
-    path: &str,
-    method: Method,
-    headers: &[&str],
-    max_body: usize,
-    timeout_s: i32,
-    pin: Option<&ResolvePin>,
-) -> Result<Reply, Option<nj_net::net::RequestFailure>> {
-    probe(origin, path, method, headers, max_body, timeout_s, pin, true)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn probe(
     origin: &Origin,

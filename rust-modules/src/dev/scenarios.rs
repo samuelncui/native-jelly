@@ -47,8 +47,6 @@ pub(crate) mod poster_gate;
 #[cfg(feature = "devtriggers")]
 pub(crate) mod restart_watch;
 #[cfg(feature = "devtriggers")]
-pub(crate) mod tls_selftest;
-#[cfg(feature = "devtriggers")]
 pub(crate) mod toast_probe;
 
 /// The dev triggers read ONCE at boot and consulted by the loop every frame after (each is
@@ -2592,8 +2590,7 @@ pub(crate) fn app_init_value() -> Option<Result<serde_json::Value, &'static str>
     None
 }
 
-// The sign-in trouble arms (`nativejelly-signinfail`, `nativejelly-readout`), the consent-state boot
-// override (`nativejelly-consentstate`) and the harness-driven test are READ by modules below this
-// layer — `auth`, `telemetry`, the login screen — and only read trigger files, so their reads
-// moved down beside them (`auth::scripted`, `telemetry::consent::state_override`,
+// The consent-state boot override (`nativejelly-consentstate`) and the harness-driven test are READ
+// by modules below this layer — `telemetry`, the login screen — and only read trigger files, so
+// their reads moved down beside them (`telemetry::consent::state_override`,
 // `screens::login::harness_driven`) instead of being reached up into from here.

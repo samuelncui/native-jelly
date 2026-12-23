@@ -26,37 +26,9 @@ use super::models::{de_bool, de_i64, de_str, de_vec};
 
 const PLEX_TV: &str = "https://plex.tv";
 
-/// plex.tv's base URL: [`PLEX_TV`], or — in a dev build only — a LOOPBACK stand-in named by
-/// `/tmp/nativejelly-plextv=http://127.0.0.1:<port>`. The screenshot pipeline's mock
-/// (`tests/mock_pms.py --catalog`) answers the sign-in pin and serves its QR there, so no
-/// documentation figure ever shows a live code minted by the real service. Anything that is not
-/// plain `http://` to `127.0.0.1`/`localhost` is refused and logged: this trigger must never be
-/// able to point the account API, and the token it carries, at another host. Read once.
-pub(crate) fn plex_tv() -> &'static str {
-    static BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    BASE.get_or_init(|| match nj_base::devtrig::read("plextv") {
-        Some(v) if loopback_http(&v) => {
-            #[cfg(feature = "devtriggers")]
-            nj_base::eventlog::log("account: plex.tv replaced by a loopback stand-in (/tmp/nativejelly-plextv)");
-            v.trim_end_matches('/').to_string()
-        }
-        Some(_) => {
-            #[cfg(feature = "devtriggers")]
-            nj_base::eventlog::log("BADTRIGGER plextv: only http://127.0.0.1:<port> or http://localhost:<port> is accepted");
-            PLEX_TV.to_string()
-        }
-        None => PLEX_TV.to_string(),
-    })
-}
+/// plex.tv's base URL.
+pub(crate) fn plex_tv() -> &'static str { PLEX_TV }
 
-/// `http://127.0.0.1:<port>` or `http://localhost:<port>`, optionally with a trailing `/`.
-fn loopback_http(v: &str) -> bool {
-    let port = v
-        .strip_prefix("http://127.0.0.1:")
-        .or_else(|| v.strip_prefix("http://localhost:"))
-        .map(|rest| rest.strip_suffix('/').unwrap_or(rest));
-    port.is_some_and(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))
-}
 const AUDIO_PREFERENCES_SUCCESS_TTL: Duration = Duration::from_secs(5 * 60);
 const AUDIO_PREFERENCES_FAILURE_TTL: Duration = Duration::from_secs(45);
 const AUDIO_PREFERENCES_FAILURE_TTL_MAX: Duration = Duration::from_secs(10 * 60);
@@ -777,26 +749,6 @@ pub(crate) fn set_unreachable_for_test(unreachable: bool) {
 #[cfg(test)]
 mod reachability_tests {
     use super::*;
-
-    /// The `plextv` stand-in is loopback-only: a trigger file must never be able to aim the
-    /// account API (and the token it carries) at any other host.
-    #[test]
-    fn only_a_loopback_http_origin_may_stand_in_for_plex_tv() {
-        assert!(loopback_http("http://127.0.0.1:32612"));
-        assert!(loopback_http("http://localhost:8080/"));
-        for refused in [
-            "https://127.0.0.1:32612",
-            "http://127.0.0.1",
-            "http://127.0.0.1:",
-            "http://127.0.0.1:80@evil.example",
-            "http://127.0.0.1:123456",
-            "http://127.0.0.2:80",
-            "http://localhost.evil.example:80",
-            "https://plex.tv",
-        ] {
-            assert!(!loopback_http(refused), "{refused} must be refused");
-        }
-    }
 
     /// Process globals — serialized on the crate-wide lock.
     #[test]

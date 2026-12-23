@@ -764,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_outcomes_leave_onboard_in_the_same_tick_as_discovery() {
+    fn a_discovery_landing_rebuilds_the_editor_in_the_same_tick() {
         let _g = nj_base::testlock::serial();
         let _t = TempSession::new("endpoint-onboard");
         crate::catalog::reset_servers_for_test();
@@ -774,8 +774,7 @@ mod tests {
         let mut s = OnboardScreen::settings(EntryId(0), browse.capture());
         browse.stores.browse.borrow_mut().queue_discovery_for_test(
             client, client.token_gen(), false);
-        let outcome = browse.stores.browse_discover_pump();
-        assert_eq!(outcome.endpoints.iter().map(|request| request.sid).collect::<Vec<_>>(), [sid]);
+        browse.stores.browse_discover_pump();
         let directory = browse.capture();
         let source_list_gen = directory.source_list_gen();
         let (_, effects) = step_ev(

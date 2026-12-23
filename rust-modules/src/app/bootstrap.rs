@@ -232,8 +232,7 @@ impl Initial {
         if !self.home.validate_boot() { return Err("unsupported populated Home initial state"); }
         if s.phase != crate::auth::Phase::Idle || s.epoch != 1 || s.next_req != 0
             || !s.pending.is_empty() || s.pending_commit.is_some() || s.pending_erase.is_some()
-            || !s.inbox.is_empty() || s.pump_pending || s.signin_active || s.apply_pending
-            || s.active_profile.is_some() || s.profile_scope.0 != 0 {
+            || s.profile_scope.0 != 0 {
             return Err("initial state is not a pre-effect boot");
         }
         let BootstrapAuthority::DevPms { primary, extras } = &s.authority else {
