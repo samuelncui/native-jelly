@@ -292,6 +292,9 @@ mod tests {
     fn the_first_use_fits_a_small_workers_stack() {
         const CHILD: &str = "NJ_TEST_INITIALS_FIRST_USE";
         if std::env::var_os(CHILD).is_none() {
+            if romanizing().is_none() {
+                return;
+            }
             let run = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "i18n::initials::tests::the_first_use_fits_a_small_workers_stack"])
                 .env(CHILD, "1").output().unwrap();
@@ -301,7 +304,8 @@ mod tests {
         }
         let worker = nj_base::task::spawn_small_keeping("initials-test", || {
             let mut names = vec!["动作", "アニメ", "한국 영화", "Драма", "Ελλάδα", "دراما", "ละคร", "नाटक"];
-            Initials::new().order(&mut names, |n| n);
+            let runs = Initials::new().order(&mut names, |n| n);
+            assert_eq!(runs.iter().map(|r| r.0).collect::<String>(), "ADEHLN");
         });
         worker.unwrap().join().unwrap();
     }
