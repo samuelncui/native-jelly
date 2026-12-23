@@ -631,8 +631,9 @@ pub(crate) unsafe fn construct(
     // this call and `SDL_EnableScreenSaver` are both no-ops. Soaked 34 min on Home with the
     // TV's own `screenSaverEnabled: on`: no screensaver, no `LIFECYCLE: background`, CPU flat,
     // our UI still at full brightness on the panel. webOS does not blank a foreground native
-    // app, and nothing reachable from SDL changes that. The line stays because it costs
-    // nothing and states the intent; it is not what keeps the screensaver away.
+    // app, and nothing reachable from SDL changes that, which is why the app draws its own
+    // (`app::screensaver`). The line stays because it costs nothing and states the intent; it is
+    // not what keeps the platform's screensaver away.
     SDL_SetHint(c"SDL_VIDEO_ALLOW_SCREENSAVER".as_ptr(), c"0".as_ptr());
     if SDL_Init(SDL_INIT_VIDEO) != 0 {
         log("SDL_Init failed");
@@ -1496,6 +1497,7 @@ pub(crate) unsafe fn construct(
         play_prev,
         running,
         window_activity: super::window_activity::WindowActivity::new(),
+        screensaver: super::screensaver::Screensaver::new(),
         #[cfg(feature = "devtools")]
         buffer_flip_count,
         down_sym,
