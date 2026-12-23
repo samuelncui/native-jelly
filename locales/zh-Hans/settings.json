@@ -170,6 +170,10 @@
   "settings.playback.next_episode.countdown": "接下来倒计时",
   "settings.playback.next_episode.after_credits": "片尾后",
   "settings.playback.next_episode.off": "关",
+  "settings.playback.still_watching": "“还在看吗”提示",
+  "settings.playback.still_watching.after": {
+    "other": "{count}集或{minutes}分钟"
+  },
   "settings.playback.skip_interval": "快进/快退间隔",
   "settings.playback.skip_interval.seconds": {
     "other": "{count}秒"
@@ -187,6 +191,7 @@
   "settings.playback.subtitle_size.copy": "字幕文字的大小。图形字幕和带样式字幕保持其自身大小。也可在播放器“字幕”菜单的“样式”中设置。",
   "settings.playback.subtitle_position.copy": "字幕在画面上的高度。图形字幕和带样式字幕保持其自身位置。也可在播放器“字幕”菜单的“样式”中设置。",
   "settings.playback.next_episode.copy": "“接下来倒计时”在片尾开始时显示“下一集”按钮。“片尾后”让片尾播完，再开始下一集。“关”则关闭播放器。",
+  "settings.playback.still_watching.copy": "连续这么久没有按键时，在下一集开始前询问是否还在看。“下一集”设为“关”时不起作用。",
   "settings.playback.skip_interval.copy": "在播放器中按一次左键或右键跳转的时长。",
   "settings.playback.enable_force": "启用强制",
   "settings.playback.force_question": "强制直接播放？",

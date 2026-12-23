@@ -30,6 +30,7 @@ pub(crate) mod scrub_preview;
 pub(crate) mod skip_pill; // the Skip Intro / Skip Credits pill — a `ControlSlot` occupant of the player HUD's control row
 pub mod source_list; // the Sources ROW MODEL, shared by the Library panel and that route
 pub mod timing_capsule; // the on-video Subtitle Timing capsule (plan `subtitle-menu-capsule` §4)
+pub(crate) mod still_watching; // "Are you still watching?" before an episode starts by itself
 pub mod track_menu;
 pub(crate) mod wall_clock; // the optional clock at the top right: the shared bar and the player transport
 pub mod up_next; // end-of-episode Up Next card + auto-advance countdown

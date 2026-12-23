@@ -103,6 +103,7 @@ pub(crate) enum PickerKind {
     SubtitleSize,
     SubtitlePosition,
     NextEpisode,
+    StillWatching,
     SkipInterval,
     AudioLanguage,
     SubtitleMode,
@@ -134,7 +135,7 @@ impl PickerKind {
     /// The page that lists this field (its picker is pushed from there and returns there).
     pub(crate) fn parent(self) -> SettingsPage {
         match self {
-            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::BackHidesControls | PickerKind::EpisodeNavigation | PickerKind::DtsPassthrough | PickerKind::TruehdPassthrough | PickerKind::HbrSupport | PickerKind::SubtitleFont | PickerKind::PlayerTitle => SettingsPage::Playback,
+            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::StillWatching | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::BackHidesControls | PickerKind::EpisodeNavigation | PickerKind::DtsPassthrough | PickerKind::TruehdPassthrough | PickerKind::HbrSupport | PickerKind::SubtitleFont | PickerKind::PlayerTitle => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::DefaultAudioTrack => SettingsPage::AudioSubtitles,
         }
     }

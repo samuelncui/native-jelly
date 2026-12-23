@@ -186,6 +186,13 @@
   "settings.playback.next_episode.countdown": "Odpočet do další",
   "settings.playback.next_episode.after_credits": "Po závěru",
   "settings.playback.next_episode.off": "Vypnuto",
+  "settings.playback.still_watching": "Dotaz, zda se díváte",
+  "settings.playback.still_watching.after": {
+    "one": "{count} epizoda nebo {minutes} minut",
+    "few": "{count} epizody nebo {minutes} minut",
+    "many": "{count} epizody nebo {minutes} minut",
+    "other": "{count} epizod nebo {minutes} minut"
+  },
   "settings.playback.skip_interval": "Interval přeskočení",
   "settings.playback.skip_interval.seconds": {
     "one": "{count} sekunda",
@@ -206,6 +213,7 @@
   "settings.playback.subtitle_size.copy": "Jak velký je text titulků. Obrazové a stylované titulky si ponechají vlastní velikost. Najdete také pod volbou Styl v nabídce Titulky v přehrávači.",
   "settings.playback.subtitle_position.copy": "Jak vysoko jsou titulky v obraze. Obrazové a stylované titulky si ponechají vlastní umístění. Najdete také pod volbou Styl v nabídce Titulky v přehrávači.",
   "settings.playback.next_episode.copy": "Odpočet do další zobrazí na začátku závěrečných titulků tlačítko Další epizoda. Po závěru je nechá doběhnout a pak spustí další epizodu. Vypnuto místo toho zavře přehrávač.",
+  "settings.playback.still_watching.copy": "Když po tuto dobu nestisknete žádné tlačítko, před spuštěním další epizody se zeptá, zda se ještě díváte. Nemá vliv, když je Další epizoda nastavena na Vypnuto.",
   "settings.playback.skip_interval.copy": "O kolik v přehrávači skočí jedno stisknutí šipky doleva nebo doprava.",
   "settings.playback.enable_force": "Vynutit",
   "settings.playback.force_question": "Vynutit přímé přehrávání?",

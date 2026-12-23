@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use crate::jf::preferences::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate, SubtitleMode};
 use crate::player::hbr_support::HbrError;
-use crate::route::{DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, InstantDpadSeeking, BackHidesControls, DtsPassthrough, EpisodeNavigation, SubtitlePosition, SubtitleSize};
+use crate::route::{DirectPlayMode, NextEpisodeMode, StillWatching, Quality, SkipInterval, InstantDpadSeeking, BackHidesControls, DtsPassthrough, EpisodeNavigation, SubtitlePosition, SubtitleSize};
 use crate::catalog::session::PlayerTitle;
 use crate::ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
 use crate::ui::frame::Budget;
@@ -49,6 +49,7 @@ impl PickerKind {
         Self::SubtitleFont => nj_platform::i18n::msg::settings_playback_subtitle_font(),
         Self::PlayerTitle => nj_platform::i18n::msg::settings_playback_player_title(),
         Self::NextEpisode => nj_platform::i18n::msg::settings_playback_next_episode(),
+        Self::StillWatching => nj_platform::i18n::msg::settings_playback_still_watching(),
         Self::InstantDpadSeeking => nj_platform::i18n::msg::settings_playback_instant_dpad_seeking(),
         Self::BackHidesControls => nj_platform::i18n::msg::settings_playback_back_hides_controls(),
         Self::DtsPassthrough => nj_platform::i18n::msg::settings_playback_dts_passthrough(),
@@ -69,6 +70,7 @@ impl PickerKind {
         Self::SubtitleFont => nj_platform::i18n::msg::settings_playback_subtitle_font_copy(),
         Self::PlayerTitle => nj_platform::i18n::msg::settings_playback_player_title_copy(),
         Self::NextEpisode => nj_platform::i18n::msg::settings_playback_next_episode_copy(),
+        Self::StillWatching => nj_platform::i18n::msg::settings_playback_still_watching_copy(),
         Self::InstantDpadSeeking => nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_copy(),
         Self::BackHidesControls => nj_platform::i18n::msg::settings_playback_back_hides_controls_copy(),
         Self::DtsPassthrough => nj_platform::i18n::msg::settings_playback_dts_passthrough_copy(),
@@ -81,7 +83,7 @@ impl PickerKind {
     /// The field-list page this field belongs to.
     fn kind(self) -> Kind {
         match self {
-            Self::Quality | Self::DirectPlay | Self::SubtitleSize | Self::SubtitlePosition | Self::NextEpisode | Self::SkipInterval | Self::InstantDpadSeeking | Self::BackHidesControls | Self::EpisodeNavigation | Self::DtsPassthrough | Self::TruehdPassthrough | Self::HbrSupport | Self::SubtitleFont | Self::PlayerTitle => Kind::Playback,
+            Self::Quality | Self::DirectPlay | Self::SubtitleSize | Self::SubtitlePosition | Self::NextEpisode | Self::StillWatching | Self::SkipInterval | Self::InstantDpadSeeking | Self::BackHidesControls | Self::EpisodeNavigation | Self::DtsPassthrough | Self::TruehdPassthrough | Self::HbrSupport | Self::SubtitleFont | Self::PlayerTitle => Kind::Playback,
             Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::DefaultAudioTrack => Kind::AudioSubtitles,
         }
     }
@@ -97,7 +99,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(String), PlayerTitle(PlayerTitle), NextEpisode(NextEpisodeMode), SkipInterval(SkipInterval), EpisodeNavigation(EpisodeNavigation), InstantDpadSeeking(InstantDpadSeeking), BackHidesControls(BackHidesControls), DtsPassthrough(DtsPassthrough), TruehdPassthrough(DtsPassthrough), HbrSupport(bool), Language(String), Mode(SubtitleMode), DefaultTrack(bool) }
+enum Value { Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(String), PlayerTitle(PlayerTitle), NextEpisode(NextEpisodeMode), StillWatching(StillWatching), SkipInterval(SkipInterval), EpisodeNavigation(EpisodeNavigation), InstantDpadSeeking(InstantDpadSeeking), BackHidesControls(BackHidesControls), DtsPassthrough(DtsPassthrough), TruehdPassthrough(DtsPassthrough), HbrSupport(bool), Language(String), Mode(SubtitleMode), DefaultTrack(bool) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -228,6 +230,7 @@ impl Txn {
             Value::SubtitleFont(font) => PreferenceCmd::SubtitleFont { font, reply },
             Value::PlayerTitle(title) => PreferenceCmd::PlayerTitle { title, reply },
             Value::NextEpisode(mode) => PreferenceCmd::NextEpisode { mode, reply },
+            Value::StillWatching(value) => PreferenceCmd::StillWatching { value, reply },
             Value::InstantDpadSeeking(value) => {
                 #[cfg(feature = "devtriggers")]
                 nj_base::eventlog::log(if value == InstantDpadSeeking::On { "settings: instant dpad seeking on" } else { "settings: instant dpad seeking off" });
@@ -332,6 +335,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::HbrSupport) => 10,
             Self::Field(PickerKind::TruehdPassthrough) => 11,
             Self::Field(PickerKind::BackHidesControls) => 14,
+            Self::Field(PickerKind::StillWatching) => 15,
             Self::Retry => 6,
         })
     }
@@ -371,6 +375,7 @@ pub(crate) struct PreferencesPage {
     /// The next-episode mode and skip interval the rows were last built from (not canonical
     /// state, like `look`).
     next_episode: NextEpisodeMode,
+    still_watching: StillWatching,
     skip_interval: SkipInterval,
     episode_navigation: EpisodeNavigation,
     instant_dpad_seeking: InstantDpadSeeking,
@@ -389,7 +394,7 @@ impl PreferencesPage {
             look: (crate::route::subtitle_size(), crate::route::subtitle_position()),
             font: Default::default(),
             player_title: PlayerTitle::Text,
-            next_episode: crate::route::next_episode_mode(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), back_hides_controls: crate::route::back_hides_controls(), dts_passthrough: crate::route::dts_passthrough(), truehd_passthrough: crate::route::truehd_passthrough(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation() };
+            next_episode: crate::route::next_episode_mode(), still_watching: crate::route::still_watching(), skip_interval: crate::route::skip_interval(), instant_dpad_seeking: crate::route::instant_dpad_seeking(), back_hides_controls: crate::route::back_hides_controls(), dts_passthrough: crate::route::dts_passthrough(), truehd_passthrough: crate::route::truehd_passthrough(), hbr: crate::player::es_carrier::hbr_available(), episode_navigation: crate::route::episode_navigation() };
         if kind == Kind::Playback { crate::player::sub_font::refresh_list(); }
         s.rebuild(None);
         s
@@ -418,6 +423,7 @@ impl PreferencesPage {
         self.font = (crate::player::sub_font::list_generation(), crate::player::sub_font::choice());
         self.player_title = crate::player::title_art::title();
         self.next_episode = crate::route::next_episode_mode();
+        self.still_watching = crate::route::still_watching();
         self.instant_dpad_seeking = crate::route::instant_dpad_seeking();
         self.back_hides_controls = crate::route::back_hides_controls();
         self.dts_passthrough = crate::route::dts_passthrough();
@@ -458,8 +464,8 @@ impl PreferencesPage {
 /// Which fields `kind`'s list shows: Audio & subtitle languages has none until a snapshot has loaded.
 fn fields_of(inputs: &FieldListInputs<'_>) -> &'static [PickerKind] {
     match inputs.kind {
-        Kind::Playback if inputs.hbr_row => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleFont, PickerKind::PlayerTitle, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::BackHidesControls, PickerKind::EpisodeNavigation, PickerKind::DtsPassthrough, PickerKind::TruehdPassthrough, PickerKind::HbrSupport],
-        Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleFont, PickerKind::PlayerTitle, PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::BackHidesControls, PickerKind::EpisodeNavigation, PickerKind::DtsPassthrough, PickerKind::TruehdPassthrough],
+        Kind::Playback if inputs.hbr_row => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleFont, PickerKind::PlayerTitle, PickerKind::NextEpisode, PickerKind::StillWatching, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::BackHidesControls, PickerKind::EpisodeNavigation, PickerKind::DtsPassthrough, PickerKind::TruehdPassthrough, PickerKind::HbrSupport],
+        Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleFont, PickerKind::PlayerTitle, PickerKind::NextEpisode, PickerKind::StillWatching, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::BackHidesControls, PickerKind::EpisodeNavigation, PickerKind::DtsPassthrough, PickerKind::TruehdPassthrough],
         Kind::AudioSubtitles if inputs.prefs.is_some() => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack],
         _ => &[],
     }
@@ -475,6 +481,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::SubtitleFont => Value::SubtitleFont(crate::player::sub_font::choice()),
         PickerKind::PlayerTitle => Value::PlayerTitle(crate::player::title_art::title()),
         PickerKind::NextEpisode => Value::NextEpisode(crate::route::next_episode_mode()),
+        PickerKind::StillWatching => Value::StillWatching(crate::route::still_watching()),
         PickerKind::InstantDpadSeeking => Value::InstantDpadSeeking(crate::route::instant_dpad_seeking()),
         PickerKind::BackHidesControls => Value::BackHidesControls(crate::route::back_hides_controls()),
         PickerKind::DtsPassthrough => Value::DtsPassthrough(crate::route::dts_passthrough()),
@@ -519,6 +526,8 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
             .map(|t| (player_title_label(t), Value::PlayerTitle(t))).collect(),
         PickerKind::NextEpisode => NextEpisodeMode::LADDER.into_iter()
             .map(|m| (next_episode_label(m).into(), Value::NextEpisode(m))).collect(),
+        PickerKind::StillWatching => StillWatching::LADDER.into_iter()
+            .map(|v| (still_watching_label(v), Value::StillWatching(v))).collect(),
         PickerKind::InstantDpadSeeking => InstantDpadSeeking::LADDER.into_iter()
             .map(|v| ((if v == InstantDpadSeeking::On { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_on() }
                 else { nj_platform::i18n::msg::settings_playback_instant_dpad_seeking_off() }).into(), Value::InstantDpadSeeking(v))).collect(),
@@ -645,6 +654,13 @@ fn next_episode_label(mode: NextEpisodeMode) -> &'static str {
         NextEpisodeMode::Off => nj_platform::i18n::msg::settings_playback_next_episode_off(),
     }
 }
+fn still_watching_label(value: StillWatching) -> String {
+    match value.limit() {
+        None => nj_platform::i18n::msg::settings_playback_next_episode_off().into(),
+        Some((episodes, minutes)) =>
+            nj_platform::i18n::msg::settings_playback_still_watching_after(episodes.into(), minutes.into()),
+    }
+}
 fn skip_interval_label(interval: SkipInterval) -> String {
     nj_platform::i18n::msg::settings_playback_skip_interval_seconds(interval.seconds())
 }
@@ -708,6 +724,7 @@ impl Machine<InnerHost> for PreferencesPage {
                     || self.font != (crate::player::sub_font::list_generation(), crate::player::sub_font::choice())
                     || self.player_title != crate::player::title_art::title()
                     || self.next_episode != crate::route::next_episode_mode()
+                    || self.still_watching != crate::route::still_watching()
                     || self.instant_dpad_seeking != crate::route::instant_dpad_seeking()
                     || self.back_hides_controls != crate::route::back_hides_controls()
                     || self.dts_passthrough != crate::route::dts_passthrough()

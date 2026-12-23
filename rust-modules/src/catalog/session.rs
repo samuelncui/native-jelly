@@ -639,6 +639,10 @@ pub struct Session {
     /// it did before.
     #[serde(default, deserialize_with = "de_soft_next_episode_mode", skip_serializing_if = "is_default_next_episode_mode")]
     pub(crate) next_episode_mode: NextEpisodeMode,
+    /// **When the player asks whether anybody is still watching** — see [`StillWatching`].
+    /// Install-wide, skipped at the default like [`Session::next_episode_mode`].
+    #[serde(default, deserialize_with = "de_soft_still_watching", skip_serializing_if = "is_default_still_watching")]
+    pub(crate) still_watching: StillWatching,
     /// **How far one Left/Right press jumps in the player** — see [`SkipInterval`]. Install-wide
     /// like [`Session::playback_quality`], one value for both directions. Absence is 10 s, the
     /// hop every build before the field made. Skipped at the default so a session predating this
@@ -796,6 +800,8 @@ struct CanonicalSessionPreferences {
     player_logo: PlayerTitle,
     #[serde(default, deserialize_with = "de_soft_next_episode_mode", skip_serializing_if = "is_default_next_episode_mode")]
     next_episode_mode: NextEpisodeMode,
+    #[serde(default, deserialize_with = "de_soft_still_watching", skip_serializing_if = "is_default_still_watching")]
+    still_watching: StillWatching,
     #[serde(default, deserialize_with = "de_soft_skip_interval", skip_serializing_if = "is_default_skip_interval")]
     skip_interval: SkipInterval,
     #[serde(default, deserialize_with = "de_soft_root_back", skip_serializing_if = "is_default_root_back")]
@@ -855,6 +861,7 @@ impl Default for CanonicalSessionPreferences {
             subtitle_font: String::new(),
             player_logo: PlayerTitle::Text,
             next_episode_mode: NextEpisodeMode::Countdown,
+            still_watching: StillWatching::Off,
             skip_interval: SkipInterval::Seconds10,
             root_back: RootBack::PlatformHome,
             instant_dpad_seeking: InstantDpadSeeking::Off,
@@ -929,6 +936,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         subtitle_font: session.subtitle_font.clone(),
         player_logo: session.player_logo,
         next_episode_mode: session.next_episode_mode,
+        still_watching: session.still_watching,
         skip_interval: session.skip_interval,
         root_back: session.root_back.clone(),
         instant_dpad_seeking: session.instant_dpad_seeking,
@@ -1015,6 +1023,7 @@ pub(crate) fn join_canonical(
         subtitle_font: preferences.subtitle_font,
         player_logo: preferences.player_logo,
         next_episode_mode: preferences.next_episode_mode,
+        still_watching: preferences.still_watching,
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
@@ -1060,6 +1069,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         subtitle_font: preferences.subtitle_font,
         player_logo: preferences.player_logo,
         next_episode_mode: preferences.next_episode_mode,
+        still_watching: preferences.still_watching,
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
@@ -1478,6 +1488,43 @@ impl NextEpisodeMode {
         Self::LADDER.iter().position(|&m| m == self).unwrap_or(0) as u8
     }
 }
+
+/// When automatic playback stops to ask whether anybody is still watching: after so many episodes
+/// or so many minutes without input, whichever comes first. The steps and the default, `Off`, are
+/// those of the official Jellyfin clients (`StillWatchingBehavior` in the Android TV client,
+/// `StillWatchingConfiguration` in the web client). No effect while [`NextEpisodeMode`] is `Off`.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StillWatching {
+    #[default]
+    Off,
+    Episodes2,
+    Episodes3,
+    Episodes5,
+    Episodes8,
+}
+impl StillWatching {
+    /// Every choice, the order the picker lists them in.
+    pub(crate) const LADDER: [Self; 5] =
+        [Self::Off, Self::Episodes2, Self::Episodes3, Self::Episodes5, Self::Episodes8];
+    /// The episodes and the minutes, or `None` for never.
+    pub(crate) fn limit(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Off => None,
+            Self::Episodes2 => Some((2, 60)),
+            Self::Episodes3 => Some((3, 90)),
+            Self::Episodes5 => Some((5, 150)),
+            Self::Episodes8 => Some((8, 240)),
+        }
+    }
+    pub(crate) fn from_index(i: u8) -> Self { Self::LADDER.get(i as usize).copied().unwrap_or_default() }
+    pub(crate) fn index(self) -> u8 { Self::LADDER.iter().position(|&v| v == self).unwrap_or(0) as u8 }
+}
+fn de_soft_still_watching<'de, D: Deserializer<'de>>(d: D) -> Result<StillWatching, D::Error> {
+    let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(StillWatching::default()); };
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+fn is_default_still_watching(value: &StillWatching) -> bool { *value == StillWatching::default() }
 
 /// How far one Left/Right press jumps in the player (and the trailer transport) — install-wide
 /// like [`SubtitleTone`], the same for both directions. Absence is `Seconds10`, the fixed hop
@@ -2905,6 +2952,11 @@ impl Session {
         let mut next = self.clone();
         next.next_episode_mode = mode;
         next
+    }
+
+    pub(crate) fn still_watching(&self) -> StillWatching { self.still_watching }
+    pub(crate) fn with_still_watching(&self, value: StillWatching) -> Self {
+        let mut next = self.clone(); next.still_watching = value; next
     }
 
     pub(crate) fn episode_navigation(&self) -> EpisodeNavigation { self.episode_navigation }
@@ -6617,15 +6669,17 @@ mod playback_navigation_preferences_tests {
     #[test]
     fn defaults_omit_and_unknown_values_preserve_the_session() {
         for raw in ["null", "42", "\"future\""] {
-            let s: Session = serde_json::from_str(&format!("{{\"instant_dpad_seeking\":{raw},\"episode_navigation\":{raw},\"back_hides_controls\":{raw}}}")).unwrap();
+            let s: Session = serde_json::from_str(&format!("{{\"instant_dpad_seeking\":{raw},\"episode_navigation\":{raw},\"back_hides_controls\":{raw},\"still_watching\":{raw}}}")).unwrap();
             assert_eq!(s.instant_dpad_seeking(), InstantDpadSeeking::Off);
             assert_eq!(s.back_hides_controls(), BackHidesControls::Off);
+            assert_eq!(s.still_watching(), StillWatching::Off);
             assert_eq!(s.episode_navigation(), EpisodeNavigation::On);
         }
         let s = Session::default();
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("instant_dpad_seeking"));
         assert!(!json.contains("back_hides_controls"));
+        assert!(!json.contains("still_watching"));
         assert!(!json.contains("episode_navigation"));
     }
     #[test]
@@ -6660,15 +6714,17 @@ mod playback_navigation_preferences_tests {
         }
     }
     #[test]
-    fn both_options_survive_public_protected_split_and_join() {
+    fn the_playback_options_survive_public_protected_split_and_join() {
         let s = Session::default().with_instant_dpad_seeking(InstantDpadSeeking::On)
             .with_back_hides_controls(BackHidesControls::On)
+            .with_still_watching(StillWatching::Episodes3)
             .with_episode_navigation(EpisodeNavigation::Off);
         let (public, protected) = split_canonical(&s).unwrap();
         for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap()] {
             assert_eq!(restored.instant_dpad_seeking(), InstantDpadSeeking::On);
             assert_eq!(restored.back_hides_controls(), BackHidesControls::On);
+            assert_eq!(restored.still_watching(), StillWatching::Episodes3);
             assert_eq!(restored.episode_navigation(), EpisodeNavigation::Off);
         }
     }

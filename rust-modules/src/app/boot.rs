@@ -1004,6 +1004,7 @@ pub(crate) unsafe fn construct(
     crate::player::sub_font::restore(session.subtitle_font());
     crate::player::title_art::restore(session.player_title());
     crate::route::restore_next_episode_mode(session.next_episode_mode());
+    crate::route::restore_still_watching(session.still_watching());
     crate::route::restore_skip_interval(session.skip_interval());
     crate::route::restore_root_back(session.root_back());
     crate::route::restore_instant_dpad_seeking(session.instant_dpad_seeking());

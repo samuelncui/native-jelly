@@ -2197,7 +2197,11 @@ fn activate_home_item(app: &mut App, source: MachineId, entry: EntryId,
 // request exists without the state it returns to.)
 
 /// Playback restores the retained origin, then asks that instance to reveal the played episode.
-pub(crate) fn restore_played_entry(app: &mut App) {
+///
+/// `next_held` says the player was left from "Are you still watching?" (`appkit::still_watching`):
+/// the episode on screen was over and the next one held back, so the page reveals that next one,
+/// and one press goes on from there.
+pub(crate) fn restore_played_entry(app: &mut App, next_held: bool) {
     // **The origin entry has just been uncovered by `exit_player`'s `PopTo`**, so the page to
     // address is the top one and the `Spot` to restore is its OWN `ReturnState` — the state the
     // container captured when the Play was requested. It was `App.play_from`'s `Node::Detail`
@@ -2208,6 +2212,10 @@ pub(crate) fn restore_played_entry(app: &mut App) {
     let played_episode = meta.playing().filter(|p| p.sid == *sid)
         .and_then(|_| meta.now_playing())
         .filter(|n| n.is_episode && n.detail_rk == *rk);
+    let next = crate::route::up_next(&app.player.session).filter(|_| next_held);
+    let reveal = played_episode.map(|played| next.map_or_else(
+        || (played.season, crate::route::cur_rk(&app.player.session)),
+        |next| (next.season, next.rk.clone())));
     // The page's item was fetched before the playback that just ended: its resume point (the
     // Play button's offset) and watch state are the ones it was opened with. Fetch it again —
     // `run::playback_tick` does, once the stop's report has reached the server, so the answer
@@ -2216,13 +2224,12 @@ pub(crate) fn restore_played_entry(app: &mut App) {
     app.refresh_detail_after_playback = Some(crate::stores::viewstate::DetailRefresh {
         sid: *sid,
         rk: rk.clone(),
-        keep: played_episode.map(|_| crate::route::cur_rk(&app.player.session)),
+        keep: reveal.as_ref().map(|(_, rk)| rk.clone()),
     });
     let Some(instance) = entry.inst.as_ref().map(|i| i.id) else { return };
     let PageMemory::Detail(memory) = &entry.ret.memory else { return };
     let mut spot = memory.spot.clone();
-    let episode = played_episode
-        .map(|n| { spot.season = Some(n.season); crate::route::cur_rk(&app.player.session) });
+    let episode = reveal.map(|(season, rk)| { spot.season = Some(season); rk });
     if episode.is_some() {
         app.pages.emit(MachineId::Nav, Fx::Deliver(MachineId::Instance(instance),
             Delivery::Screen(ScreenEvent::App(AppMsg::DetailRestore {

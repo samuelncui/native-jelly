@@ -160,6 +160,22 @@
     "value": "Skip Credits",
     "description": "Player action that skips the currently offered introduction or credits marker."
   },
+  "widgets.still_watching.question": {
+    "value": "Are you still watching?",
+    "description": "Title of the card the player shows before the next episode starts by itself, after several episodes without any input."
+  },
+  "widgets.still_watching.body": {
+    "value": "Playback stops if there is no answer within 10 seconds.",
+    "description": "Text of the Are you still watching? card. The time starts again whenever a button is pressed."
+  },
+  "widgets.still_watching.stop": {
+    "value": "Stop",
+    "description": "Are you still watching? card: leave playback."
+  },
+  "widgets.still_watching.continue": {
+    "value": "Continue",
+    "description": "Are you still watching? card: start the next episode. This answer has the focus."
+  },
   "widgets.next.episode": {
     "value": "Next Episode",
     "description": "Up-next episode card over the player; keep the supplied episode title intact."

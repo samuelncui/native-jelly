@@ -414,6 +414,7 @@ pub(super) fn start_playback_with<R: PlaybackResources>(
         player.hud = HudState::IDLE;
         player.scrub = Scrub::IDLE;
         player.up_next.reset();
+        player.still_watching_over();
         player.hud.extend(clock::now(), hud_ms);
         player.publish();
     }
@@ -677,6 +678,11 @@ pub(crate) fn player_requests(
             // escape all reach the same ritual.
             PlayerReq::Exit => {
                 exit_player(ps, pa, refresh_hubs_at, pages);
+            }
+            PlayerReq::PlayUpNext => {
+                if !play_up_next(ps, pa, HUD_LINGER_MS, pages, bridge) {
+                    exit_player(ps, pa, refresh_hubs_at, pages);
+                }
             }
             PlayerReq::Tune { up } => {
                 if let Some(row) = crate::route::adjacent_channel(ps, up) {

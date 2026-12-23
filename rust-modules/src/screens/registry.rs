@@ -253,6 +253,7 @@ pub(crate) enum PreferenceCmd {
     DirectPlay { mode: crate::catalog::session::DirectPlayMode, reply: std::sync::mpsc::Sender<bool> },
     NextEpisode { mode: crate::catalog::session::NextEpisodeMode, reply: std::sync::mpsc::Sender<bool> },
     InstantDpadSeeking { value: crate::catalog::session::InstantDpadSeeking, reply: std::sync::mpsc::Sender<bool> },
+    StillWatching { value: crate::catalog::session::StillWatching, reply: std::sync::mpsc::Sender<bool> },
     BackHidesControls { value: crate::catalog::session::BackHidesControls, reply: std::sync::mpsc::Sender<bool> },
     DtsPassthrough { value: crate::catalog::session::DtsPassthrough, reply: std::sync::mpsc::Sender<bool> },
     TruehdPassthrough { value: crate::catalog::session::DtsPassthrough, reply: std::sync::mpsc::Sender<bool> },
@@ -373,6 +374,9 @@ pub(crate) enum PlayerReq {
     /// activate_player_row(...)`) is unchanged and performs whatever the row decides once the
     /// spring-back has played.
     ArmControlRow,
+    /// The viewer is still watching: start the episode the question held back
+    /// (`appkit::still_watching`).
+    PlayUpNext,
     /// CH▲ (`up`) or CH▼ on a Live TV channel: tune the neighbouring channel
     /// (`route::adjacent_channel`). Nothing happens while the channel list has not landed.
     Tune { up: bool },

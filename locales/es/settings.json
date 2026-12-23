@@ -190,6 +190,12 @@
   "settings.playback.next_episode.countdown": "Cuenta atrás de A continuación",
   "settings.playback.next_episode.after_credits": "Después de los créditos",
   "settings.playback.next_episode.off": "Desactivado",
+  "settings.playback.still_watching": "Aviso de si sigues viendo",
+  "settings.playback.still_watching.after": {
+    "one": "{count} episodio o {minutes} min",
+    "many": "{count} episodios o {minutes} min",
+    "other": "{count} episodios o {minutes} min"
+  },
   "settings.playback.skip_interval": "Intervalo de salto",
   "settings.playback.skip_interval.seconds": {
     "one": "{count} segundo",
@@ -209,6 +215,7 @@
   "settings.playback.subtitle_size.copy": "El tamaño del texto de los subtítulos. Los subtítulos de imagen y con estilo mantienen el suyo. También en Estilo, dentro del menú Subtítulos del reproductor.",
   "settings.playback.subtitle_position.copy": "A qué altura aparecen los subtítulos en la imagen. Los de imagen y con estilo mantienen su posición. También en Estilo, dentro del menú Subtítulos del reproductor.",
   "settings.playback.next_episode.copy": "Cuenta atrás de A continuación muestra un botón Siguiente episodio al empezar los créditos. Después de los créditos los deja terminar e inicia el siguiente episodio. Desactivado cierra el reproductor.",
+  "settings.playback.still_watching.copy": "Pregunta si sigues viendo antes de iniciar el siguiente episodio, si no se ha pulsado ningún botón en ese tiempo. No tiene efecto si Siguiente episodio está en Desactivado.",
   "settings.playback.skip_interval.copy": "Cuánto salta el reproductor con cada pulsación de Izquierda o Derecha.",
   "settings.playback.enable_force": "Forzar",
   "settings.playback.force_question": "¿Forzar la reproducción directa?",

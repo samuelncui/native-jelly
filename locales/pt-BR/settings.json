@@ -190,6 +190,12 @@
   "settings.playback.next_episode.countdown": "Contagem de A seguir",
   "settings.playback.next_episode.after_credits": "Depois dos créditos",
   "settings.playback.next_episode.off": "Desativado",
+  "settings.playback.still_watching": "Ainda assistindo?",
+  "settings.playback.still_watching.after": {
+    "one": "{count} episódio ou {minutes} min",
+    "many": "{count} episódios ou {minutes} min",
+    "other": "{count} episódios ou {minutes} min"
+  },
   "settings.playback.skip_interval": "Intervalo de salto",
   "settings.playback.skip_interval.seconds": {
     "one": "{count} segundo",
@@ -209,6 +215,7 @@
   "settings.playback.subtitle_size.copy": "O tamanho do texto da legenda. Legendas de imagem e com estilo mantêm o próprio tamanho. Também em Estilo, no menu Legendas do player.",
   "settings.playback.subtitle_position.copy": "A altura da legenda na imagem. Legendas de imagem e com estilo mantêm a própria posição. Também em Estilo, no menu Legendas do player.",
   "settings.playback.next_episode.copy": "Contagem de A seguir mostra um botão Próximo episódio quando os créditos começam. Depois dos créditos deixa os créditos passarem e então inicia o próximo episódio. Desativado fecha o player.",
+  "settings.playback.still_watching.copy": "Pergunta se você ainda está assistindo antes de iniciar o próximo episódio, quando nenhum botão foi pressionado nesse tempo. Não tem efeito se Próximo episódio estiver em Desativado.",
   "settings.playback.skip_interval.copy": "Quanto o player salta a cada toque em Esquerda ou Direita.",
   "settings.playback.enable_force": "Forçar",
   "settings.playback.force_question": "Forçar reprodução direta?",

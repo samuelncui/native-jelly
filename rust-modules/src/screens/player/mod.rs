@@ -145,6 +145,8 @@ pub(crate) struct PlayerScreen {
     pub(crate) row: TransportRow,
     /// The Up Next auto-advance countdown (`up_next`'s `DEADLINE`/`CANCELLED`).
     pub(crate) up_next: Countdown,
+    /// How long this page has played by itself, and the question that follows from it.
+    pub(crate) still_watching: crate::appkit::still_watching::Unattended,
     /// This frame's control-row occupant, sampled ONCE by the loop and pushed here (`slot()`'s own
     /// doc: `playpos_ns` is written by LG's media thread and `player::pump` runs between the input
     /// handlers and the draw, so re-deriving it per call site let a keypress dispatch to a control
@@ -162,7 +164,8 @@ pub(crate) struct PlayerScreen {
     /// Where this playback returns to — see [`Origin`].
     pub(crate) origin: Option<Origin>,
     render: PlayerRender,
-    /// The page's one decision card: the sandbox repair's confirmation.
+    /// The page's one decision card: the sandbox repair's confirmation, or, while
+    /// `still_watching` is asking, that question.
     repair_alert: crate::ui::decision_alert::DecisionAlert,
     repair_scroll: u32,
     /// Which control of the failure read-out's row holds focus — an index into
@@ -199,6 +202,7 @@ impl PlayerScreen {
             queued_jump: None,
             row: TransportRow::new(),
             up_next: Countdown::default(),
+            still_watching: Default::default(),
             slot: ControlSlot::Discs(crate::appkit::player_hud::Controls::NONE),
             busy: crate::appkit::player_hud::Busy::None,
             transport: true,
@@ -219,6 +223,14 @@ impl PlayerScreen {
             previous_channel: None,
             entry_held: false,
             instant_press_armed: false,
+        }
+    }
+
+    /// Another item started on this page: the question that held it back is over, card included.
+    pub(crate) fn still_watching_over(&mut self) {
+        if self.still_watching.asking() {
+            self.still_watching.started();
+            self.repair_alert.close();
         }
     }
 
@@ -327,7 +339,7 @@ impl PlayerScreen {
         let mut groups = Vec::new();
         Focusable::<H>::groups(self, f.cx, &mut groups);
         for g in groups.iter().filter(|g| self.group_drawn(g.id, hud_drawn)) {
-            // The repair alert's buttons are ordinary pressable controls (hover parks focus, the
+            // The decision card's buttons are ordinary pressable controls (hover parks focus, the
             // press dips and commits on release); the transport's are `Direct` — see `draw`.
             let (hover, activate) = if g.id == GROUP_REPAIR {
                 (Hover::Focus, Activate::Press)
@@ -482,7 +494,7 @@ impl PlayerScreen {
     /// **May the Skip pill stand alone over the video?** Everything [`Self::skip_alone`] asks
     /// except whether the transport is drawn: a Skip offer is in the row, the middle is the
     /// transport's (no Info card or Chapters strip), no surface sits where the row would (the
-    /// Timing capsule), and neither a failure read-out nor the repair alert owns the frame. Up
+    /// Timing capsule), and neither a failure read-out nor the decision card owns the frame. Up
     /// Next never stands alone — its countdown already holds the transport up while it runs.
     fn skip_may_stand_alone(&self) -> bool {
         matches!(self.slot, ControlSlot::Skip(_))
@@ -514,7 +526,7 @@ impl PlayerScreen {
     }
 
     /// Is the transport actually DRAWN this frame? Whenever the captions lift for it, unless the
-    /// repair alert has the screen.
+    /// decision card has the screen.
     fn hud_drawn(&self, ps: &crate::route::PlaybackSession, now: u32) -> bool {
         self.subs_lift(ps, now) && !self.repair_alert.visible()
     }
@@ -593,6 +605,7 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
                 }
                 ScreenEvent::Activate(_) => return Handled::Yes,
                 ScreenEvent::Input(input) => {
+                    self.still_watching.touched(input.at.ms);
                     if !self.repair_alert.is_open() { return Handled::Yes; }
                     return match input.kind {
                         InputKind::Key { key, sym, wcode, edge, .. } => match consts::classify_input(key, sym, wcode) {
@@ -623,8 +636,17 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
                     self.failure_sel = 0;
                 }
                 self.failure_up = failed;
-                let stale = !H::session(cx).jail_load_blocked;
+                let stale = !H::session(cx).jail_load_blocked && !self.still_watching.asking();
                 if self.repair_alert.visible() && stale { self.repair_alert.close(); }
+                if self.still_watching.open(tick.ms) {
+                    use nj_platform::i18n::msg;
+                    self.repair_scroll = 0;
+                    self.repair_alert.open_with_body(msg::widgets_still_watching_question_c(), msg::widgets_still_watching_body());
+                    self.repair_alert.set_choice(crate::ui::decision_alert::Choice::Destructive);
+                    Self::repair_focus(fx, GROUP_REPAIR);
+                } else if self.still_watching.unanswered(tick.ms) {
+                    self.repair_answer(false, fx);
+                }
                 self.repair_alert.update(tick.dt());
                 // The control row's springs and the resume clock are stepped once per FRAME and
                 // never from `draw_hud` — this row is not drawn on every frame of the route, so a
@@ -812,6 +834,12 @@ impl PlayerScreen {
     fn repair_answer<H: AppLike>(&mut self, confirm: bool, fx: &mut Effects<'_, H>) {
         if !self.repair_alert.is_open() { return; }
         self.repair_alert.dismiss();
+        if self.still_watching.asking() {
+            self.still_watching.answered();
+            Self::ask(fx, if confirm { PlayerReq::PlayUpNext } else { PlayerReq::Exit });
+            Self::repair_focus(fx, GROUP_SCRUB);
+            return;
+        }
         if confirm { Self::ask(fx, PlayerReq::RepairSandbox); }
         Self::repair_focus(fx, GROUP_FAILURE);
     }
@@ -1485,6 +1513,7 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Focusable<H> for Pl
             GROUP_ROW => player_hud::ELEM_ROW_BASE + self.slot.primary_btn() as u32,
             GROUP_TABS => player_hud::ELEM_TAB_BASE,
             GROUP_FAILURE => player_hud::ELEM_FAILURE_BASE,
+            GROUP_REPAIR if self.still_watching.asking() => REPAIR_CONFIRM,
             GROUP_REPAIR => REPAIR_CANCEL,
             _ => player_hud::ELEM_SCRUB,
         };
@@ -1606,7 +1635,13 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Screen<H> for Playe
         }
         if self.repair_alert.visible() {
             self.repair_alert.draw_scrim();
-            self.repair_alert.draw(nj_platform::i18n::msg::settings_cancel_c(), nj_platform::i18n::msg::widgets_repair_action_c(), f.measure);
+            use nj_platform::i18n::msg;
+            let (cancel, confirm) = if self.still_watching.asking() {
+                (msg::widgets_still_watching_stop_c(), msg::widgets_still_watching_continue_c())
+            } else {
+                (msg::settings_cancel_c(), msg::widgets_repair_action_c())
+            };
+            self.repair_alert.draw(cancel, confirm, f.measure);
         }
         self.record_stops(f, hud_drawn);
     }

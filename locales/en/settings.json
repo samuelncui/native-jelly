@@ -769,6 +769,21 @@
     "value": "Off",
     "description": "Next episode picker option: nothing is shown during the credits and the next episode does not start by itself."
   },
+  "settings.playback.still_watching": {
+    "value": "Still watching prompt",
+    "description": "Playback settings row and picker title: when the player asks \"Are you still watching?\" before the next episode starts by itself."
+  },
+  "settings.playback.still_watching.after": {
+    "value": {
+      "one": "{count} episode or {minutes} minutes",
+      "other": "{count} episodes or {minutes} minutes"
+    },
+    "description": "Still watching prompt picker option and row read-out: ask after this many episodes (2, 3, 5 or 8) or this many minutes (60, 90, 150 or 240) without any input, whichever comes first. The Off option is settings.playback.next_episode.off.",
+    "args": {
+      "count": "i64",
+      "minutes": "i64"
+    }
+  },
   "settings.playback.skip_interval": {
     "value": "Skip interval",
     "description": "Settings, consent or sign-in UI: how far one Left or Right press jumps while watching."
@@ -834,6 +849,10 @@
   "settings.playback.next_episode.copy": {
     "value": "Up Next countdown shows a Next episode button when the credits start. After credits lets them play, then starts the next episode. Off closes the player instead.",
     "description": "Explanation under the title of the Next episode picker. It names the three options by their picker labels (Up Next countdown, After credits, Off); keep those words identical to settings.playback.next_episode.countdown, .after_credits and .off. Only credits that run to the end of the item trigger the button."
+  },
+  "settings.playback.still_watching.copy": {
+    "value": "Asks whether you are still watching before the next episode starts, when no button was pressed for this long. No effect when Next episode is Off.",
+    "description": "Explanation under the title of the Still watching prompt picker. It names the Next episode setting and its Off option; keep those words identical to settings.playback.next_episode and settings.playback.next_episode.off."
   },
   "settings.playback.skip_interval.copy": {
     "value": "How far one press of Left or Right jumps in the player.",

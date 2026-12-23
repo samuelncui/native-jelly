@@ -198,6 +198,7 @@ pub(crate) unsafe fn run(app: &mut App) {
         // the tree and the loop's route mirror ("the tree still says player, the route already
         // says home"); with one authority it is an EDGE, read either side of the frame.
         let was_player = super::bridge::player(&app.pages).is_some();
+        let next_held = super::bridge::player(&app.pages).is_some_and(|p| p.still_watching.asking());
         // **Publish the playback session into the tree** (spec §2.3) before the dispatcher's frame
         // and the draw that follows it, so every owned screen in one frame reads one consistent
         // picture. Only while something that reads it is mounted — see `Bridge::publish_playback`.
@@ -277,7 +278,7 @@ pub(crate) unsafe fn run(app: &mut App) {
         // the wash's own dissolve is in it, and the function itself is gone now — every wash
         // dithers on every frame.)
         fr.underlay_moving |= tree_report.underlay_moving;
-        if was_player && super::bridge::player(&app.pages).is_none() { restore_played_entry(app); }
+        if was_player && super::bridge::player(&app.pages).is_none() { restore_played_entry(app, next_held); }
         content_requests(app, fr);
         crate::dev::scenarios::advance_content_boot(app, fr);
         loop_requests(app);
@@ -784,6 +785,9 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             "LIFECYCLE: background (playing={})",
             matches!(app.route(), AppArg::Player) as i32
         ));
+        if let Some(player) = super::bridge::player_mut(&mut app.pages) {
+            player.still_watching.suspend();
+        }
         // **The TELEVISION'S KEYBOARD goes with the panel, and it is not ours to keep.**
         // The compositor tears its own IME down when it takes the screen away, and it
         // tells the app nothing — so a field left `editing` comes back to the
@@ -880,7 +884,14 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         // `will` and `did` and the app is told nothing about which of the two it will get first;
         // `Navigation::resume` is idempotent, so the pair is safe and a lost one is not.
         super::bridge::foreground(&mut app.pages);
+        // Somebody brought the app back: the hours it was away are not hours of playback with
+        // nobody at the remote (`appkit::still_watching`).
+        app.last_input = clock::now();
         if et == 0x106 {
+            // Not on WILL: nothing is drawn, and no playback restored, before this edge.
+            if let Some(player) = super::bridge::player_mut(&mut app.pages) {
+                player.still_watching.resume(app.last_input);
+            }
             // Nothing proves the television is still on the network the person allowed
             // unencrypted connections on: every plaintext grant ends here, and each server that
             // lost one is queued for a fresh discovery (requested by the upgrade retry's frame
@@ -1458,6 +1469,34 @@ fn playback_may_run(app: &App) -> bool {
     app.window_activity.allow_present(true) && !app.player.lifecycle.awaiting_load()
 }
 
+/// The next episode is about to start by itself: hold it back while the player asks whether
+/// anybody is still watching (`appkit::still_watching`). Both automatic hand-offs of
+/// [`playback_tick`], the end of the stream and the Up Next countdown, pass here; nothing a viewer
+/// presses does.
+///
+/// The episode that brought the question up has reached its hand-off, so however it is left now it
+/// counts as finished, exactly as [`play_up_next`] would have left it.
+fn hold_for_still_watching(app: &mut App, now: u32) -> bool {
+    let ps = &mut app.player.session;
+    if ps.cinema.is_some()
+        || crate::route::next_episode_mode() == crate::route::NextEpisodeMode::Off
+        || crate::route::up_next(ps).is_none()
+    {
+        return false;
+    }
+    let Some(player) = super::bridge::player_mut(&mut app.pages) else { return false };
+    let asked = player.still_watching.asking();
+    if !player.still_watching.hold(crate::route::still_watching(), app.last_input, now) {
+        return false;
+    }
+    if !asked {
+        ps.finished = true;
+        close_player_overlays(&mut app.pages);
+        log("still watching: asked before the next episode");
+    }
+    true
+}
+
 /// The playback side of an iteration before the tick: the engine pump, the foreground load
 /// poll, the reporter, EOS / Up Next, the hub refresh, the held key, the scrubber and the paused
 /// seek — everything that reads `fr.now` and no `dt`.
@@ -1521,7 +1560,9 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // on the last frame.
         let failed_intro = app.player.session.cinema.is_some()
             && crate::player::state(&app.player.session) == crate::player::PlaybackState::Error;
-        if playback_may_run(app) && super::bridge::player(&app.pages).is_some() && (crate::player::ended() || failed_intro) {
+        if playback_may_run(app) && super::bridge::player(&app.pages).is_some() && (crate::player::ended() || failed_intro)
+            && !hold_for_still_watching(app, fr.now)
+        {
             let handed_off_to_up_next = finish_playback(&mut app.player.session,
                 &mut app.adapters.player,
                 &mut app.refresh_hubs_at,
@@ -1550,6 +1591,7 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // handoff so the whole auto-advance chain reads in one place.
         if playback_may_run(app)
             && super::bridge::player(&app.pages).is_some_and(|p| p.up_next.expired(fr.now))
+            && !hold_for_still_watching(app, fr.now)
         {
             if !play_up_next(&mut app.player.session,
                 &mut app.adapters.player,
@@ -4424,11 +4466,12 @@ mod lifecycle_regression_tests {
         fr.now = *t;
         fr.dt = 0.016;
         let was_player = super::super::bridge::player(&app.pages).is_some();
+        let next_held = asking(app);
         unsafe { playback_tick(app, &mut fr); }
         super::super::bridge::frame(&mut app.pages, &mut app.bridge,
             nj_machine::machine::Tick { ms: *t, dt_us: 16_000 }, std::mem::take(&mut app.inputs));
         if was_player && super::super::bridge::player(&app.pages).is_none() {
-            restore_played_entry(app);
+            restore_played_entry(app, next_held);
         }
         content_requests(app, &fr);
         loop_requests(app);
@@ -4734,6 +4777,268 @@ mod lifecycle_regression_tests {
             rig.app.route().id(),
         );
         assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+    }
+
+    /// Sets the Still watching preference and puts it back whatever the test did.
+    struct StillWatchingGuard(crate::route::StillWatching);
+    impl StillWatchingGuard {
+        fn set(value: crate::route::StillWatching) -> Self {
+            let prior = crate::route::still_watching();
+            crate::route::restore_still_watching(value);
+            Self(prior)
+        }
+    }
+    impl Drop for StillWatchingGuard {
+        fn drop(&mut self) {
+            crate::route::restore_still_watching(self.0);
+        }
+    }
+
+    fn asking(app: &App) -> bool {
+        super::super::bridge::player(&app.pages).is_some_and(|p| p.still_watching.asking())
+    }
+
+    /// Nobody has touched the remote for an hour.
+    fn an_hour_without_input(app: &mut App, t: u32) {
+        app.last_input = t.wrapping_sub(60 * 60_000);
+    }
+
+    /// **The Up Next countdown asks first**: when it runs out after an hour without input,
+    /// nothing is requested until the question is answered, and OK, on the answer that has the
+    /// focus, starts the next episode.
+    #[test]
+    fn the_countdown_asks_before_the_next_episode_and_ok_continues() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED the_countdown_asks_before_the_next_episode_and_ok_continues: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::Countdown);
+        let _still = StillWatchingGuard::set(crate::route::StillWatching::Episodes2);
+        let mut t = playing_inside_final_credits(&mut rig);
+        an_hour_without_input(&mut rig.app, t);
+        assert!(!asking(&rig.app), "the credits alone ask nothing");
+        t += crate::appkit::up_next::COUNTDOWN_MS;
+        settle(&mut rig.app, &mut t);
+        assert!(asking(&rig.app));
+        // the credits run out behind the question
+        crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        settle(&mut rig.app, &mut t);
+        assert!(asking(&rig.app) && !crate::route::play_pending(), "the question holds the next episode back");
+        assert_eq!(crate::route::cur_rk(&rig.app.player.session), "1");
+
+        press_ok(&mut rig.app, &mut t);
+        assert!(crate::route::play_pending(), "OK starts the next episode");
+        assert!(!asking(&rig.app));
+    }
+
+    /// The question opens over credits that go on to their end, and nobody answers: the end of
+    /// the stream neither starts the next episode nor strands the player on a finished picture.
+    #[test]
+    fn credits_that_end_behind_an_unanswered_question_leave_the_player() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED credits_that_end_behind_an_unanswered_question_leave_the_player: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::Countdown);
+        let _still = StillWatchingGuard::set(crate::route::StillWatching::Episodes2);
+        let mut t = playing_inside_final_credits(&mut rig);
+        an_hour_without_input(&mut rig.app, t);
+        t += crate::appkit::up_next::COUNTDOWN_MS;
+        step(&mut rig.app, &mut t, vec![]);
+        step(&mut rig.app, &mut t, vec![]);
+        assert!(asking(&rig.app) && !crate::player::ended(), "asked with the credits still running");
+        crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        t += crate::appkit::still_watching::ANSWER_MS / 2;
+        step(&mut rig.app, &mut t, vec![]);
+        assert!(asking(&rig.app) && !crate::route::play_pending(), "the stream ended, the question stands");
+        t += crate::appkit::still_watching::ANSWER_MS / 2;
+        settle(&mut rig.app, &mut t);
+        assert!(super::super::bridge::player(&rig.app.pages).is_none(), "no answer leaves the player");
+        assert!(!crate::route::play_pending());
+    }
+
+    /// **Neither a pause nor time in the background counts**: a pause ends with a key and the
+    /// background with the app being brought back, and the time runs from either.
+    #[test]
+    fn a_key_or_a_return_to_the_app_ends_the_idle_time() {
+        let _serial = nj_base::testlock::serial();
+        for et in [SDL_KEYDOWN, 0x105] {
+            let mut app = app();
+            app.ev[12] = 1; // pressed
+            app.ev[20..24].copy_from_slice(&crate::ui::consts::SDLK_RIGHT.to_ne_bytes());
+            let now = clock::now();
+            an_hour_without_input(&mut app, now);
+            let mut fr = Frame::begin(&app.player.session, app.bridge.metadata_view());
+            event(&mut app, &mut fr, et);
+            assert!(app.last_input.wrapping_sub(now) < 60_000, "event {et:#x} is somebody being there");
+        }
+    }
+
+    /// The question waits for its answer while the app is in the background, instead of ending a
+    /// playback whose foreground load is still owed.
+    #[test]
+    fn the_question_does_not_run_out_in_the_background() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED the_question_does_not_run_out_in_the_background: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::Countdown);
+        let _still = StillWatchingGuard::set(crate::route::StillWatching::Episodes2);
+        let mut t = playing_inside_final_credits(&mut rig);
+        an_hour_without_input(&mut rig.app, t);
+        t += crate::appkit::up_next::COUNTDOWN_MS;
+        settle(&mut rig.app, &mut t);
+        assert!(asking(&rig.app));
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+        fr.now = t;
+        event(&mut rig.app, &mut fr, 0x104);
+        t += 3 * crate::appkit::still_watching::ANSWER_MS;
+        settle(&mut rig.app, &mut t);
+        assert!(asking(&rig.app), "still asked after half a minute in the background");
+        clock::set_replay(t);
+        event(&mut rig.app, &mut fr, 0x105);
+        t += 2 * crate::appkit::still_watching::ANSWER_MS;
+        settle(&mut rig.app, &mut t);
+        assert!(asking(&rig.app), "WILL foreground restores no playback yet, so it starts no wait");
+        clock::set_replay(t);
+        rig.app.ev[..4].copy_from_slice(&0x106u32.to_ne_bytes());
+        unsafe { ingest_sdl_event_with_window(&mut rig.app, &mut fr, |_| {}); }
+        t += crate::appkit::still_watching::ANSWER_MS / 2;
+        step(&mut rig.app, &mut t, vec![]);
+        assert!(asking(&rig.app), "back in front, the wait starts again");
+        t += crate::appkit::still_watching::ANSWER_MS / 2;
+        settle(&mut rig.app, &mut t);
+        assert!(!asking(&rig.app), "…and runs out as usual");
+    }
+
+    /// Left from the question, a show's page reveals the episode that was held back, so one press
+    /// goes on; left any other way it reveals the episode that played.
+    #[test]
+    fn the_shows_page_reveals_the_episode_the_question_held_back() {
+        let _serial = nj_base::testlock::serial();
+        for (setting, want) in [(crate::route::StillWatching::Episodes2, "2"), (crate::route::StillWatching::Off, "1")] {
+            let Some(mut rig) = Rig::serving(true) else {
+                eprintln!("SKIPPED the_shows_page_reveals_the_episode_the_question_held_back: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::AfterCredits);
+            let _still = StillWatchingGuard::set(setting);
+            let show = crate::jf::ids::rating_key(LIFECYCLE_SERIES);
+            let mut t = product_transition(&mut rig.app);
+            settle(&mut rig.app, &mut t);
+            super::super::bridge::open_detail(&mut rig.app.pages, &mut rig.app.bridge, rig.sid, &show, None, None);
+            settle(&mut rig.app, &mut t);
+            play_with_a_landing_inside_the_dip(&mut rig, &mut t);
+            rig.app.bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(Some(
+                crate::metadata::NowPlaying {
+                    is_episode: true, is_real_episode: true, title: "Series".into(), ep_title: "First".into(),
+                    season: 1, index: 1, summary: String::new(), year: 0, dur_ms: 60_000,
+                    rating: String::new(), thumb: String::new(), detail_rk: show.clone(),
+                },
+            )));
+            an_hour_without_input(&mut rig.app, t);
+            if setting == crate::route::StillWatching::Off {
+                let back = back_key(t + 16);
+                step(&mut rig.app, &mut t, vec![back]);
+            } else {
+                crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+                settle(&mut rig.app, &mut t);
+                assert!(asking(&rig.app));
+                t += crate::appkit::still_watching::ANSWER_MS;
+            }
+            let revealed = (0..24).find_map(|_| {
+                step(&mut rig.app, &mut t, vec![]);
+                rig.app.refresh_detail_after_playback.as_ref().map(|r| r.keep.clone())
+            });
+            assert_eq!(revealed.flatten().as_deref(), Some(want), "{setting:?}");
+        }
+    }
+
+    fn press_ok(app: &mut App, t: &mut u32) {
+        for edge in [nj_machine::machine::Edge::Down, nj_machine::machine::Edge::Up] {
+            let mut ok = crate::ui::fixture::key(nj_machine::machine::Key::Ok, crate::ui::fixture::tick(*t + 16));
+            if let nj_machine::machine::InputKind::Key { sym, edge: e, .. } = &mut ok.kind {
+                *sym = crate::ui::consts::SDLK_RETURN;
+                *e = edge;
+            }
+            step(app, t, vec![ok]);
+        }
+        settle(app, t);
+    }
+
+    /// **The end of the stream asks first**, and every way of not continuing leaves the player for
+    /// the page it was started from, with the next episode never requested: no answer within the
+    /// wait, BACK, and Stop.
+    #[test]
+    fn no_answer_back_or_stop_ends_playback_without_the_next_episode() {
+        let _serial = nj_base::testlock::serial();
+        for answer in ["none", "back", "stop"] {
+            let Some(mut rig) = Rig::serving(true) else {
+                eprintln!("SKIPPED no_answer_back_or_stop_ends_playback_without_the_next_episode: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::AfterCredits);
+            let _still = StillWatchingGuard::set(crate::route::StillWatching::Episodes2);
+            let mut t = product_transition(&mut rig.app);
+            settle(&mut rig.app, &mut t);
+            super::super::bridge::open_detail(&mut rig.app.pages, &mut rig.app.bridge, rig.sid, "1", None, None);
+            settle(&mut rig.app, &mut t);
+            let origin = play_with_a_landing_inside_the_dip(&mut rig, &mut t);
+            an_hour_without_input(&mut rig.app, t);
+            crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+            settle(&mut rig.app, &mut t);
+            assert!(asking(&rig.app), "the end of the stream asks");
+            assert!(rig.app.player.session.finished, "the episode that ended counts as watched");
+            match answer {
+                "back" => {
+                    let key = back_key(t + 16);
+                    step(&mut rig.app, &mut t, vec![key]);
+                }
+                "stop" => {
+                    let left = crate::ui::fixture::key(nj_machine::machine::Key::Left, crate::ui::fixture::tick(t + 16));
+                    step(&mut rig.app, &mut t, vec![left]);
+                    press_ok(&mut rig.app, &mut t);
+                }
+                _ => t += crate::appkit::still_watching::ANSWER_MS,
+            }
+            settle(&mut rig.app, &mut t);
+            assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin), "{answer}");
+            assert!(!crate::route::play_pending());
+            let next = LIFECYCLE_NEXT.replace('-', "");
+            assert!(
+                !rig.requests.lock().unwrap().iter().any(|r| {
+                    let r = r.replace('-', "");
+                    r.contains(&next) && r.contains("PlaybackInfo")
+                }),
+                "{answer}: the next episode was opened",
+            );
+        }
+    }
+
+    /// Off, which is the default, changes nothing: the end of the stream plays on after any time.
+    #[test]
+    fn with_the_question_off_an_idle_hour_plays_on() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED with_the_question_off_an_idle_hour_plays_on: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::AfterCredits);
+        let _still = StillWatchingGuard::set(crate::route::StillWatching::default());
+        let mut t = playing_inside_final_credits(&mut rig);
+        an_hour_without_input(&mut rig.app, t);
+        crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        step(&mut rig.app, &mut t, vec![]);
+        assert!(crate::route::play_pending() && !asking(&rig.app));
     }
 
     /// **Skipping from the lone Skip pill never brings the transport up.** The press is deferred,

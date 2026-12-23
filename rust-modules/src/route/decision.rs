@@ -9439,6 +9439,22 @@ pub(crate) fn set_dts_passthrough(value: DtsPassthrough) -> bool {
     if saved { restore_dts_passthrough(value); nj_machine::idle::invalidate(); }
     saved
 }
+/// Cached after durable storage, like [`instant_dpad_seeking`]: read before an episode starts by
+/// itself (`app::run::hold_for_still_watching`).
+static STILL_WATCHING: AtomicU8 = AtomicU8::new(0);
+pub(crate) fn still_watching() -> StillWatching { StillWatching::from_index(STILL_WATCHING.load(Ordering::Relaxed)) }
+pub(crate) fn restore_still_watching(value: StillWatching) {
+    #[cfg(test)]
+    nj_base::testlock::assert_held("still watching preference");
+    STILL_WATCHING.store(value.index(), Ordering::Relaxed);
+}
+pub(crate) fn set_still_watching(value: StillWatching) -> bool {
+    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_still_watching(value)))
+        .is_some_and(|write| matches!(write.classify(),
+            crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
+    if saved { restore_still_watching(value); nj_machine::idle::invalidate(); }
+    saved
+}
 /// Cached after durable storage, like [`instant_dpad_seeking`]: the player's BACK reads it.
 static BACK_HIDES_CONTROLS: AtomicU8 = AtomicU8::new(0);
 pub(crate) fn back_hides_controls() -> BackHidesControls { BackHidesControls::from_index(BACK_HIDES_CONTROLS.load(Ordering::Relaxed)) }

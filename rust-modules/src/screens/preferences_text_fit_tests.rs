@@ -83,6 +83,11 @@ fn every_field_readout_and_detail_fits_its_column_in_every_language() {
             check_field_section(&format!("{tag} next_episode={mode:?}"), &playback(Quality::Original, DirectPlayMode::Auto), &mut out);
         }
         crate::route::restore_next_episode_mode(crate::route::NextEpisodeMode::Countdown);
+        for value in crate::route::StillWatching::LADDER {
+            crate::route::restore_still_watching(value);
+            check_field_section(&format!("{tag} still_watching={value:?}"), &playback(Quality::Original, DirectPlayMode::Auto), &mut out);
+        }
+        crate::route::restore_still_watching(crate::route::StillWatching::Off);
         for interval in crate::route::SkipInterval::LADDER {
             crate::route::restore_skip_interval(interval);
             check_field_section(&format!("{tag} skip_interval={interval:?}"), &playback(Quality::Original, DirectPlayMode::Auto), &mut out);
@@ -126,7 +131,7 @@ fn every_picker_level_fits_its_column_in_every_language() {
         for kind in [Kind::Playback, Kind::AudioSubtitles] {
             let prefs = AudioPreferences::default();
             let fields: &[PickerKind] = match kind {
-                Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval],
+                Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::StillWatching, PickerKind::SkipInterval],
                 Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack],
             };
             for &field in fields {
@@ -226,7 +231,7 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     let _serial = nj_base::testlock::serial();
     let layout = RouteLayout::screen();
     let all_fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition,
-        PickerKind::NextEpisode, PickerKind::SkipInterval, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
+        PickerKind::NextEpisode, PickerKind::StillWatching, PickerKind::SkipInterval, PickerKind::AudioLanguage, PickerKind::SubtitleMode,
         PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack];
     let mut out = Vec::new();
     for language in SHIPPED {
@@ -258,7 +263,7 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
 
-/// Each local picker explains ITS setting: no two of the six read the same, none is the page's
+/// Each local picker explains ITS setting: no two of them read the same, none is the page's
 /// blurb, and only the Default quality picker carries the More-menu sentence (the page blurb
 /// names no single setting). Pinned per language so a translation cannot drift back to the page
 /// text or copy a neighbour.
@@ -266,7 +271,7 @@ fn every_explanation_under_a_title_fits_the_column_in_every_language() {
 fn each_local_picker_has_its_own_explanation_in_every_language() {
     let _serial = nj_base::testlock::serial();
     let fields = [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition,
-        PickerKind::NextEpisode, PickerKind::SkipInterval];
+        PickerKind::NextEpisode, PickerKind::StillWatching, PickerKind::SkipInterval];
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
         let tag = language.tag();
