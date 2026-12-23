@@ -112,7 +112,9 @@ mod tests {
         let foreign = (0..state.sections.len()).find(|&i| state.section_sid(i) != Some(sid)).expect("a second server");
         let foreign_sid = state.section_sid(foreign).unwrap();
 
+        let listed = state.query_gen();
         assert!(state.listings_changed(sid, true) || state.states[current].listing_stale);
+        assert_eq!(state.query_gen(), listed, "forgetting other sections is not a new listing for this one");
         assert_eq!(state.states[current].total, 1, "the grid under the reader stands");
         assert!(state.states[current].cursor.is_some());
         assert_eq!(state.states[foreign].total, 1, "another server's section moves nothing");
@@ -132,8 +134,10 @@ mod tests {
         let mut state = table_with_every_section_loaded();
         let current = state.cur();
         let sid = state.section_sid(current).unwrap();
+        let listed = state.query_gen();
         assert!(state.listings_changed(sid, false));
         assert_eq!(state.states[current].total, -1);
+        assert_ne!(state.query_gen(), listed, "a forgotten listing is a new one: pages still out are dropped");
     }
 
     #[test]

@@ -276,3 +276,47 @@ fn library_sweep_visits_the_whole_document_and_reverses_at_its_ends() {
         "the real engine sweep reverses and returns to the document head"
     );
 }
+
+/// The server's library changes while a reader is deep in one of its libraries: the others are
+/// forgotten, and the grid on screen stays where it is.
+#[test]
+fn a_change_to_other_libraries_leaves_the_grid_where_the_reader_is() {
+    let _guard = nj_base::testlock::serial();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            crate::catalog::reset_servers_for_test();
+        }
+    }
+    let _cleanup = Cleanup;
+    let session = crate::catalog::session::TempSession::new("library-change-keeps-place");
+    session.watching("u-library-change-keeps-place");
+    crate::catalog::reset_servers_for_test();
+    let sid = crate::catalog::register_for_test("keep-own", "127.0.0.1", 9, "synthetic", "fixture");
+    crate::catalog::set_current(sid);
+    let mut d = Dispatcher::<AppHost>::new();
+    let mut rig = Bridge::for_test(|| 0);
+    rig.stores.browse.borrow_mut().seed_registered_table_for_test([sid, sid]);
+    rig.refresh_browse_directory();
+    rig.browse_run(crate::stores::browse::BrowseCmd::SetCur(0));
+    rig.stores.browse.borrow_mut().seed_items_for_test(120);
+    frame(&mut d, &mut rig, AppArg::Library, tick(0), vec![]);
+    Bridge::library_command(&mut d, crate::screens::registry::LibraryCmd::FocusGrid { row: 8, col: 4 });
+    for i in 1..80 {
+        frame(&mut d, &mut rig, AppArg::Library, tick(i), vec![]);
+    }
+    let place = |d: &Dispatcher<AppHost>| {
+        let page = d.top_screen().unwrap().as_any().unwrap()
+            .downcast_ref::<crate::screens::library::LibraryScreen>().unwrap();
+        (page.grid_position(d.focus()), d.focus())
+    };
+    let before = place(&d);
+    assert_eq!(before.0, Some((8, 4)));
+
+    assert!(rig.browse_run(crate::stores::browse::BrowseCmd::ListingsChanged { sid, library_on_stack: true }),
+        "the other library on this server is forgotten");
+    for i in 80..160 {
+        frame(&mut d, &mut rig, AppArg::Library, tick(i), vec![]);
+    }
+    assert_eq!(place(&d), before);
+}

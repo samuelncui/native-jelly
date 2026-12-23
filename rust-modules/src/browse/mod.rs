@@ -1070,10 +1070,12 @@ impl BrowseState {
             } else {
                 state.forget_listing();
                 hit = true;
+                // The generation is the current section's listing: it moves only when that one
+                // is forgotten. Another section's pages are not out, and `set_cur` moves it anyway.
+                if i == current {
+                    self.bump_gen();
+                }
             }
-        }
-        if hit {
-            self.bump_gen();
         }
         hit
     }
