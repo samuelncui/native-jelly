@@ -301,7 +301,7 @@ fn a_silent_item_direct_plays_and_the_preview_says_so() {
             height: 1080,
             ..Default::default()
         });
-        seen.push((mode, plan.url.contains("static=true"), plan.verdict.map(|v| v.text()), preview));
+        seen.push((mode, plan.url.contains("static=true"), plan.verdict, preview));
     }
     restore_direct_play_mode(DirectPlayMode::Auto);
     assert_eq!(
