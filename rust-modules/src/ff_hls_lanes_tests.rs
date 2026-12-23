@@ -151,7 +151,11 @@ fn packets(file: &Path, kind: &str) -> usize {
         .expect("run ffprobe");
     // ffprobe 7 lists the stream once per program it belongs to as well: take the first line.
     let text = String::from_utf8_lossy(&out.stdout);
-    text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().parse().expect("a packet count")
+    match text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim() {
+        // ffprobe writes no count for a stream it read no packet of.
+        "N/A" => 0,
+        count => count.parse().expect("a packet count"),
+    }
 }
 
 /// The process-wide demuxer state a run reads, set as the engine sets it at a start.
