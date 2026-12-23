@@ -6015,8 +6015,7 @@ class JellyfinLogGrading(unittest.TestCase):
             self.assertFalse(run.op_resume_transcode([line, "timeline playing t=1201s/1900s"], 1200)[0])
 
     def test_the_token_reaches_the_tv_on_stdin_and_on_no_command_line(self):
-        """It is marked as a Jellyfin one, and the text of a timed-out ssh, which the suites print,
-        does not hold it."""
+        """The text of a timed-out ssh, which the suites print, does not hold it."""
         calls = []
 
         def expire(argv, **kwargs):
@@ -6030,7 +6029,7 @@ class JellyfinLogGrading(unittest.TestCase):
         argv, kwargs = calls[0]
         self.assertNotIn("invented-token", " ".join(argv) + str(caught.exception))
         self.assertEqual(kwargs["input"], "invented-token")
-        self.assertIn("cat > /tmp/x/nativejelly-token && touch /tmp/x/nativejelly-jf", argv[-1])
+        self.assertIn("cat > /tmp/x/nativejelly-token", argv[-1])
 
 
 class _ParallelSuite(unittest.TestSuite):

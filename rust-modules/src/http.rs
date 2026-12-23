@@ -40,25 +40,22 @@
 //! open/read/close to keep the two apart; it calls this instead now, and gets the same answer over
 //! either transport. The three wrappers had no other callers and went with the change.
 //!
-//! Callers that genuinely want the fold still write it — `plex::client`'s read choke points check
-//! [`Reply::ok`] — but they write it, rather than inheriting it from a transport.
+//! Callers that genuinely want the fold still write it, with [`Reply::ok`], rather than inheriting
+//! it from a transport.
 //!
 //! ## Two asymmetries worth knowing before you read a failure
 //!
-//! **Deadlines.** Small API calls take [`net::API`] (8 s connect, 25 s total). Content-dependent
-//! PMS reads take [`net::BULK`] instead: the same connect setting, a 1-byte/s-for-30-s low-speed
+//! **Deadlines.** A request takes [`net::BULK`]: a connect timeout, a 1-byte/s-for-30-s low-speed
 //! guard, and no whole-transfer timeout, so a healthy large library/art/subtitle response is not
-//! cut off at 25 s while a stalled body is still bounded. The connect value is not a promise over
-//! a synchronous resolver when `NOSIGNAL` is set; `net::global_init` logs the runtime's
-//! `AsynchDNS` feature bit. The plaintext arm cannot select either policy: `stream.rs` compiles in
-//! its own 2 s connect and 15 s `SO_RCVTIMEO`.
+//! cut off while a stalled body is still bounded; a probe takes its caller's bound instead. The
+//! connect value is not a promise over a synchronous resolver when `NOSIGNAL` is set;
+//! `net::global_init` logs the runtime's `AsynchDNS` feature bit. The plaintext arm cannot select
+//! either policy: `stream.rs` compiles in its own 2 s connect and 15 s `SO_RCVTIMEO`.
 //!
 //! **Redirects.** The plaintext transport returns a 3xx response and never follows it. The TLS
-//! arm does the same for PMS requests. This is a correctness rule and a credential boundary:
-//! every PMS path carries `X-Plex-Token` in its query string, so an automatic cross-origin follow
-//! would give libcurl permission to replay a token-bearing URL outside the origin we selected and
-//! verified. The plex.tv account wrappers also keep redirects off because their custom headers
-//! carry a token. Only two fetches may follow one — at most five hops, HTTP(S) only, and never
+//! arm does the same for API requests. This is a correctness rule and a credential boundary: a
+//! request carries a credential in its headers or its query string, so an automatic cross-origin
+//! follow would give libcurl permission to replay it outside the origin we selected and verified. Only two fetches may follow one — at most five hops, HTTP(S) only, and never
 //! from HTTPS down to HTTP: the public, headerless QR-image fetch, and a server's artwork fetch
 //! ([`request_image`]). The artwork fetch carries its credential in the FIRST hop's query alone
 //! and sends no header of its own; libcurl
@@ -83,13 +80,10 @@ use crate::catalog::{CredentialPolicy, Origin, Scheme};
 #[path = "http/compression.rs"]
 pub(crate) mod compression;
 
-/// The verb. Three, because three is what the Plex control plane uses: reads, the body-less
-/// `PUT /library/parts/{id}` that selects a track server-side, and the POSTs whose params ride the
-/// query string (`/:/timeline`, `/playQueues`).
+/// The verb: reads, the control plane's POSTs and its body-less deletes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Method {
     Get,
-    Put,
     Post,
     /// Jellyfin's `DELETE /UserPlayedItems/{id}` (mark unplayed). Body-less.
     Delete,
@@ -100,7 +94,6 @@ impl Method {
     fn as_str(self) -> &'static str {
         match self {
             Method::Get => "GET",
-            Method::Put => "PUT",
             Method::Post => "POST",
             Method::Delete => "DELETE",
         }
@@ -110,21 +103,17 @@ impl Method {
 /// One completed HTTP response: the status the server sent, and the bytes it sent with it.
 ///
 /// A `Reply` means the request COMPLETED. The ordinary compatibility entry points put `None`
-/// around transport failure; [`request_until_outcome`] instead retains transport and deadline as
-/// distinct variants. Neither contract may collapse an HTTP response into either failure.
+/// around transport failure, never around an HTTP response.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Reply {
     pub status: i32,
     pub body: Vec<u8>,
 }
 
-/// One deadline-bearing request, classified where its transport still knows what ended it.
-/// `Response` is any completed HTTP answer, not only a 2xx; neither a later clock read nor JSON
-/// parsing is allowed to turn it into `Deadline` or `Transport`.
+/// One request's end: any completed HTTP answer, not only a 2xx, or none at all.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RequestOutcome {
     Response(Reply),
-    Deadline,
     /// Nothing answered. Carries libcurl's [`nj_net::net::RequestFailure`] when the TLS transport
     /// ran and produced one; `None` from the plaintext transport and from a request refused
     /// before any transport ran.
@@ -135,7 +124,7 @@ impl RequestOutcome {
     fn response(self) -> Option<Reply> {
         match self {
             Self::Response(reply) => Some(reply),
-            Self::Deadline | Self::Transport(_) => None,
+            Self::Transport(_) => None,
         }
     }
 }
@@ -164,13 +153,11 @@ pub(crate) fn json_fault(e: &serde_json::Error) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BodyPolicy {
-    Api,
     Bulk,
     /// [`Bulk`](BodyPolicy::Bulk) timeouts for a server's artwork, which — on the TLS arm alone —
     /// follows a redirect to the image's public source (module doc, *Redirects*).
     Image,
     Probe { max: usize, timeout_s: i32 },
-    Deadline { at: std::time::Instant },
 }
 
 /// Does a request under `policy` follow a redirect? Only a server's artwork does
@@ -180,44 +167,14 @@ fn follows_redirects(policy: BodyPolicy) -> bool {
     matches!(policy, BodyPolicy::Image)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DeadlineOwner {
-    Caller,
-    Liveness,
-}
-
-fn effective_deadline(
-    caller: std::time::Instant,
-    liveness: std::time::Instant,
-) -> (std::time::Instant, DeadlineOwner) {
-    if caller <= liveness {
-        (caller, DeadlineOwner::Caller)
-    } else {
-        (liveness, DeadlineOwner::Liveness)
-    }
-}
-
-/// **The one entry point.** One request to `origin` for `path`, over whichever transport that
-/// origin's scheme names.
+/// **One request** to `origin` for `path`, over whichever transport that origin's scheme names,
+/// with no whole-transfer deadline, so a response of any size completes.
 ///
-/// `path` is everything after the authority — it must already carry its query string and, for the
-/// PMS, its `X-Plex-Token` (appended by `plex::client::with_token`, the one token choke point).
-/// `headers` are full `"Name: value"` lines **without** CRLF; this function adds the framing each
-/// transport wants, which is the one place the two disagree about the shape of a header.
+/// `path` is everything after the authority, already carrying its query string. `headers` are full
+/// `"Name: value"` lines **without** CRLF; this function adds the framing each transport wants.
 ///
 /// `None` is a transport failure. Anything the server actually answered — including a `401` and a
 /// `500` — comes back as `Some`.
-pub(crate) fn request(
-    origin: &Origin,
-    path: &str,
-    method: Method,
-    headers: &[&str],
-) -> Option<Reply> {
-    request_with(origin, path, method, headers, BodyPolicy::Api, &[]).response()
-}
-
-/// A PMS request whose response size is content-dependent. Only the TLS arm differs from
-/// [`request`]: it keeps the connect timeout and disables the 25 s whole-transfer deadline.
 pub(crate) fn request_bulk(
     origin: &Origin,
     path: &str,
@@ -259,29 +216,6 @@ pub(crate) fn request_with_body(
     Some(reply)
 }
 
-/// A small control-plane request inside an already-running transaction reserve. Plaintext composes
-/// the caller's absolute projection with a rolling inactivity deadline; complete headers and body
-/// bytes renew only that liveness clock. TLS instead composes the remaining reserve with the
-/// ordinary 25-second whole-request API cap, which progress does not renew. Neither transport can
-/// renew the caller's reserve. The typed result distinguishes an issued HTTP/transport result from
-/// the absolute timer which actually fired.
-pub(crate) fn request_until_outcome(
-    origin: &Origin,
-    path: &str,
-    method: Method,
-    headers: &[&str],
-    deadline: std::time::Instant,
-) -> RequestOutcome {
-    request_with(
-        origin,
-        path,
-        method,
-        headers,
-        BodyPolicy::Deadline { at: deadline },
-        &[],
-    )
-}
-
 /// A bounded probe. The caller chooses the bound; this façade carries it into either transport
 /// without either arm trying to infer locality from an address.
 ///
@@ -320,9 +254,6 @@ fn probe(
     ) {
         RequestOutcome::Response(reply) => Ok(reply),
         RequestOutcome::Transport(failure) => Err(failure),
-        // A probe carries no caller deadline (`BodyPolicy::Probe`), so this is unreachable; it is
-        // a failure without evidence rather than a panic if that ever changes.
-        RequestOutcome::Deadline => Err(None),
     }
 }
 
@@ -377,9 +308,7 @@ fn exchange(
     }
     let max = match body_policy {
         BodyPolicy::Probe { max, .. } => max,
-        BodyPolicy::Api | BodyPolicy::Bulk | BodyPolicy::Image | BodyPolicy::Deadline { .. } => {
-            compression::MAX_API_BYTES
-        }
+        BodyPolicy::Bulk | BodyPolicy::Image => compression::MAX_API_BYTES,
     };
     // A read can be asked twice; a write cannot, and a refusal's status is its answer.
     let again = method == Method::Get && reply.ok();
@@ -399,8 +328,8 @@ fn exchange(
     }
 }
 
-/// Is there a credential in this request? `X-Plex-Token=` (PMS) and `ApiKey=` (Jellyfin) in the
-/// query, or an `X-Plex-Token` / `Authorization` header. The Jellyfin query parameter is matched
+/// Is there a credential in this request? `ApiKey=` in the query, or an `Authorization` header.
+/// The query parameter is matched
 /// as a whole parameter NAME, so a path segment that merely contains the letters cannot trip it.
 /// `path` is server-relative: a mounted server's request target goes through [`Origin::relative`]
 /// first, or `/jellyfin/Users/AuthenticateByName` would not read as the sign-in it is.
@@ -409,12 +338,8 @@ fn carries_credential(path: &str, headers: &[&str]) -> bool {
         // A Jellyfin sign-in carries the password (or the Quick Connect secret) in its BODY: it is
         // a credential whatever its headers say.
         || path.to_ascii_lowercase().starts_with("/users/authenticate")
-        || path.to_ascii_lowercase().contains("x-plex-token=")
         || headers.iter().any(|header| {
-            header.split_once(':').is_some_and(|(name, _)| {
-                name.trim().eq_ignore_ascii_case("x-plex-token")
-                    || name.trim().eq_ignore_ascii_case("authorization")
-            })
+            header.split_once(':').is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
         })
 }
 
@@ -519,12 +444,6 @@ fn plaintext(
     let extra_ptr = extra_c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
 
     let mut hs = nj_net::stream::http_stream_boxed();
-    let mut deadline_liveness = matches!(body_policy, BodyPolicy::Deadline { .. }).then(|| {
-        std::time::Instant::now()
-            .checked_add(nj_net::stream::media_stall_budget())
-            .unwrap_or_else(std::time::Instant::now)
-    });
-    let mut response_status = None;
     let opened = match body_policy {
         BodyPolicy::Probe { timeout_s, .. } => nj_net::stream::http_open_probe(
             &mut *hs,
@@ -535,45 +454,6 @@ fn plaintext(
             method.as_str(),
             timeout_s.saturating_mul(1000),
         ),
-        BodyPolicy::Deadline { at } => {
-            if std::time::Instant::now() >= at {
-                return RequestOutcome::Deadline;
-            }
-            let (effective, owner) = deadline_liveness
-                .map_or((at, DeadlineOwner::Caller), |liveness| {
-                    effective_deadline(at, liveness)
-                });
-            match nj_net::stream::http_open_until_result(
-                &mut *hs,
-                host_c.as_ptr(),
-                origin.port(),
-                path_c.as_ptr(),
-                extra_ptr,
-                method.as_str(),
-                effective,
-                &mut nj_base::checkpoint::NoCheckpoint,
-            ) {
-                Ok(()) => 0,
-                Err(nj_net::stream::HttpOpenError::Status(status)) => {
-                    response_status = Some(status);
-                    -1
-                }
-                Err(nj_net::stream::HttpOpenError::Deadline) => {
-                    return match owner {
-                        DeadlineOwner::Caller => RequestOutcome::Deadline,
-                        DeadlineOwner::Liveness => RequestOutcome::Transport(None),
-                    };
-                }
-                // `Stopped` cannot occur: this request has no checkpoint.
-                Err(
-                    nj_net::stream::HttpOpenError::Aborted
-                    | nj_net::stream::HttpOpenError::Stopped
-                    | nj_net::stream::HttpOpenError::Transport,
-                ) => {
-                    return RequestOutcome::Transport(None);
-                }
-            }
-        }
         _ if !request_body.is_empty() => nj_net::stream::http_open_with_body(
             &mut *hs,
             host_c.as_ptr(),
@@ -592,20 +472,10 @@ fn plaintext(
             method.as_str(),
         ),
     };
-    if opened == 0 && matches!(body_policy, BodyPolicy::Deadline { .. }) {
-        // A complete response head is transport progress. Preserve the caller's reserve instant,
-        // but begin a fresh ordinary inactivity epoch for the body just as the HLS path and
-        // SO_RCVTIMEO do; connect/header latency cannot silently consume the body's watchdog.
-        deadline_liveness = Some(
-            std::time::Instant::now()
-                .checked_add(nj_net::stream::media_stall_budget())
-                .unwrap_or_else(std::time::Instant::now),
-        );
-    }
     // Read the status BEFORE anything else: a non-2xx open has already closed the socket, and the
     // code survives on the struct (`http_open` says so where it closes). That is the whole reason
     // this arm is a composition rather than a wrapper call.
-    let status = response_status.unwrap_or_else(|| nj_net::stream::hs_status(&*hs));
+    let status = nj_net::stream::hs_status(&*hs);
     let mut body = Vec::new();
     // The two non-positive returns are split rather than folded into one `n <= 0`: -1 is a recv
     // ERROR and 0 a clean end, and `note_short_body` needs them apart to say which ended the
@@ -613,7 +483,6 @@ fn plaintext(
     // handed back exactly as it is, and only the event log gains a fact.
     let mut recv_err = false;
     let mut overflowed = false;
-    let mut deadline_failure = None;
     if opened == 0 {
         let mut chunk = vec![0u8; 65536];
         loop {
@@ -622,52 +491,15 @@ fn plaintext(
             // ever extending `body` past the cap.
             let room = match body_policy {
                 BodyPolicy::Probe { max, .. } => max.saturating_sub(body.len()),
-                BodyPolicy::Api
-                | BodyPolicy::Bulk
-                | BodyPolicy::Image
-                | BodyPolicy::Deadline { .. } => chunk.len(),
+                BodyPolicy::Bulk | BodyPolicy::Image => chunk.len(),
             };
             let want = match body_policy {
                 BodyPolicy::Probe { .. } => chunk.len().min(room.saturating_add(1)),
-                BodyPolicy::Api
-                | BodyPolicy::Bulk
-                | BodyPolicy::Image
-                | BodyPolicy::Deadline { .. } => chunk.len(),
+                BodyPolicy::Bulk | BodyPolicy::Image => chunk.len(),
             };
-            let (n, read_deadline_owner) = match body_policy {
-                BodyPolicy::Deadline { at } => {
-                    let (effective, owner) = deadline_liveness
-                        .map_or((at, DeadlineOwner::Caller), |liveness| {
-                            effective_deadline(at, liveness)
-                        });
-                    (
-                        nj_net::stream::http_read_until(
-                            &mut *hs,
-                            chunk.as_mut_ptr(),
-                            want as i32,
-                            Some(effective),
-                            &mut nj_base::checkpoint::NoCheckpoint,
-                        ),
-                        Some(owner),
-                    )
-                }
-                _ => (
-                    nj_net::stream::http_read(&mut *hs, chunk.as_mut_ptr(), want as i32),
-                    None,
-                ),
-            };
+            let n = nj_net::stream::http_read(&mut *hs, chunk.as_mut_ptr(), want as i32);
             if n < 0 {
                 recv_err = true;
-                if matches!(body_policy, BodyPolicy::Deadline { .. }) {
-                    deadline_failure = Some(if n == nj_net::stream::HTTP_READ_DEADLINE {
-                        match read_deadline_owner.unwrap_or(DeadlineOwner::Caller) {
-                            DeadlineOwner::Caller => RequestOutcome::Deadline,
-                            DeadlineOwner::Liveness => RequestOutcome::Transport(None),
-                        }
-                    } else {
-                        RequestOutcome::Transport(None)
-                    });
-                }
                 break;
             }
             if n == 0 {
@@ -678,13 +510,6 @@ fn plaintext(
                 break;
             }
             body.extend_from_slice(&chunk[..n as usize]);
-            if matches!(body_policy, BodyPolicy::Deadline { .. }) {
-                deadline_liveness = Some(
-                    std::time::Instant::now()
-                        .checked_add(nj_net::stream::media_stall_budget())
-                        .unwrap_or_else(std::time::Instant::now),
-                );
-            }
         }
         if !overflowed {
             nj_net::stream::note_short_body(method.as_str(), path, &hs, recv_err);
@@ -694,18 +519,14 @@ fn plaintext(
     let unfinished = nj_net::stream::hs_chunks_unfinished(&*hs);
     *coding = nj_net::stream::hs_content_coding(&*hs);
     nj_net::stream::http_close(&mut *hs);
-    if let Some(failure) = deadline_failure {
-        return failure;
-    }
     if overflowed {
         nj_base::eventlog::log("http: response exceeded body limit");
         return RequestOutcome::Transport(None);
     }
-    // Cut off short of its framing: a failed transfer where the caller has a deadline, and for a
-    // gzip answer too, which must not be mistaken for a damaged stream and asked for again.
+    // Cut off short of its framing, a gzip answer is a failed transfer: it must not be mistaken
+    // for a damaged stream and asked for again.
     let short = content_length >= 0 && (body.len() as i64) < content_length;
-    let cut = matches!(body_policy, BodyPolicy::Deadline { .. }) && short
-        || headers.contains(&nj_net::coding::ACCEPT_GZIP) && (short || recv_err || unfinished);
+    let cut = headers.contains(&nj_net::coding::ACCEPT_GZIP) && (short || recv_err || unfinished);
     if opened == 0 && cut {
         return RequestOutcome::Transport(None);
     }
@@ -745,45 +566,8 @@ fn tls(
     // the second shape into `CURLOPT_CUSTOMREQUEST`.
     let body: Option<&[u8]> =
         (matches!(method, Method::Post) || !request_body.is_empty()).then_some(request_body);
-    let (timeouts, max_body, caller_owns_timeout) = match body_policy {
-        BodyPolicy::Api => (nj_net::net::API, None, false),
-        BodyPolicy::Bulk | BodyPolicy::Image => (nj_net::net::BULK, None, false),
-        BodyPolicy::Deadline { at } => {
-            let now = std::time::Instant::now();
-            if now >= at {
-                return RequestOutcome::Deadline;
-            }
-            let remaining = at.saturating_duration_since(now);
-            let reserve_us = remaining.as_micros();
-            let reserve_ms = ((reserve_us.saturating_add(999) / 1_000)
-                .max(1)
-                .min(std::os::raw::c_long::MAX as u128))
-                as std::os::raw::c_long;
-            let api_ms = nj_net::net::API
-                .total_s
-                .saturating_mul(1_000)
-                .max(nj_net::net::API.total_ms)
-                .max(1);
-            let effective_ms = reserve_ms.min(api_ms);
-            // Curl reports both connect and total expiry as code 28. The caller owns that code only
-            // when its reserve is no later than BOTH ordinary ceilings; otherwise the issued fact
-            // is ambiguous and must remain Transport rather than being relabelled from the clock.
-            let ordinary_connect_ms = nj_net::net::API.connect_s.saturating_mul(1_000).max(1);
-            let caller_owns_timeout = reserve_ms <= api_ms && reserve_ms <= ordinary_connect_ms;
-            (
-                nj_net::net::Timeouts {
-                    connect_s: nj_net::net::API
-                        .connect_s
-                        .min((effective_ms.saturating_add(999) / 1_000).max(1)),
-                    total_s: 0,
-                    total_ms: effective_ms,
-                    low_speed_bps: 0,
-                    low_speed_s: 0,
-                },
-                None,
-                caller_owns_timeout,
-            )
-        }
+    let (timeouts, max_body) = match body_policy {
+        BodyPolicy::Bulk | BodyPolicy::Image => (nj_net::net::BULK, None),
         BodyPolicy::Probe { max, timeout_s, .. } => (
             nj_net::net::Timeouts {
                 connect_s: timeout_s as _,
@@ -793,7 +577,6 @@ fn tls(
                 low_speed_s: 0,
             },
             Some(max),
-            false,
         ),
     };
     // PMS redirects are responses, never instructions: the path already carries a token. Keeping
@@ -816,9 +599,6 @@ fn tls(
                 status: r.status as i32,
                 body: r.body,
             })
-        }
-        Err(failure) if failure.cause == nj_net::net::RequestError::TimedOut && caller_owns_timeout => {
-            RequestOutcome::Deadline
         }
         Err(failure) => RequestOutcome::Transport(Some(failure)),
     }
@@ -844,26 +624,13 @@ mod tests {
 
     /// Only a server's artwork follows a redirect. Every other policy either carries a credential
     /// a follow could replay (the API, bulk reads and the Jellyfin control plane's bodies, which
-    /// send an `Authorization` header) or is a probe/deadline answer whose 3xx is a response — so
+    /// send an `Authorization` header) or is a probe answer whose 3xx is a response — so
     /// widening this set is a credential-boundary change, not a convenience (module doc, *Redirects*).
     #[test]
     fn only_artwork_follows_a_redirect() {
         assert!(follows_redirects(BodyPolicy::Image));
-        assert!(!follows_redirects(BodyPolicy::Api));
         assert!(!follows_redirects(BodyPolicy::Bulk));
         assert!(!follows_redirects(BodyPolicy::Probe { max: 1, timeout_s: 1 }));
-        assert!(!follows_redirects(BodyPolicy::Deadline { at: std::time::Instant::now() }));
-    }
-
-    fn cross(deadline: std::time::Instant) {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if !left.is_zero() {
-            std::thread::sleep(left + std::time::Duration::from_millis(10));
-        }
-        assert!(
-            std::time::Instant::now() >= deadline,
-            "the fixture did not cross its deadline"
-        );
     }
 
     #[test]
@@ -874,8 +641,8 @@ mod tests {
         assert_eq!(http.scheme(), Scheme::Http);
         assert_eq!(https.scheme(), Scheme::Https);
 
-        assert!(request(&http, "/identity", Method::Get, &[ACCEPT_JSON]).is_none());
-        assert!(request(&https, "/identity", Method::Get, &[ACCEPT_JSON]).is_none());
+        assert!(request_bulk(&http, "/identity", Method::Get, &[ACCEPT_JSON]).is_none());
+        assert!(request_bulk(&https, "/identity", Method::Get, &[ACCEPT_JSON]).is_none());
     }
 
     /// The verb tokens are what goes on the request line, and `plex::client::put` and the
@@ -884,7 +651,6 @@ mod tests {
     #[test]
     fn each_method_names_itself_the_way_http_spells_it() {
         assert_eq!(Method::Get.as_str(), "GET");
-        assert_eq!(Method::Put.as_str(), "PUT");
         assert_eq!(Method::Post.as_str(), "POST");
     }
 
@@ -929,7 +695,7 @@ mod tests {
 
     /// `GET /x` at a loopback port through [`request`], the door the control plane uses.
     fn loopback(port: u16) -> Option<Reply> {
-        request(&Origin::http("127.0.0.1", port as i32), "/x", Method::Get, &[])
+        request_bulk(&Origin::http("127.0.0.1", port as i32), "/x", Method::Get, &[])
     }
 
     /// The plaintext arm's composition, end to end against a real socket: the stream primitives'
@@ -1043,7 +809,7 @@ mod tests {
     fn store_policy_refuses_credentials_over_plaintext_http() {
         let http = Origin::http("127.0.0.1", 32400);
         let https = Origin::parse("https://127-0-0-1.hash.plex.direct:32400").unwrap();
-        let token_path = "/identity?X-Plex-Token=secret";
+        let token_path = "/identity?ApiKey=secret";
 
         assert!(!credential_transport_allowed_by_policy(
             &http,
@@ -1103,87 +869,5 @@ mod tests {
         let origin = Origin::http("127.0.0.1", port as i32);
         assert!(request_probe(&origin, "/identity", Method::Get, &[ACCEPT_JSON], 4, 1).is_err());
         server.join().expect("server");
-    }
-
-    #[test]
-    fn a_completed_500_cannot_become_a_deadline_after_the_caller_crosses_the_boundary() {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().expect("accept");
-            let mut request = [0u8; 2048];
-            let _ = socket.read(&mut request).expect("request");
-            socket
-                .write_all(
-                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope",
-                )
-                .expect("response");
-        });
-        let origin = Origin::http("127.0.0.1", port as i32);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-
-        let outcome = request_until_outcome(&origin, "/decision", Method::Get, &[], deadline);
-        server.join().unwrap();
-        cross(deadline);
-
-        assert!(matches!(
-            outcome,
-            RequestOutcome::Response(Reply { status: 500, ref body, .. }) if body.is_empty()
-        ));
-    }
-
-    #[test]
-    fn a_transport_reset_cannot_become_a_deadline_after_the_caller_crosses_the_boundary() {
-        use std::io::Read;
-        use std::os::fd::AsRawFd;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().expect("accept");
-            let mut request = [0u8; 2048];
-            let _ = socket.read(&mut request).expect("request");
-            let reset = libc::linger {
-                l_onoff: 1,
-                l_linger: 0,
-            };
-            let rc = unsafe {
-                libc::setsockopt(
-                    socket.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_LINGER,
-                    &reset as *const _ as *const std::ffi::c_void,
-                    std::mem::size_of::<libc::linger>() as libc::socklen_t,
-                )
-            };
-            assert_eq!(rc, 0, "arm reset-on-close");
-        });
-        let origin = Origin::http("127.0.0.1", port as i32);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-
-        let outcome = request_until_outcome(&origin, "/decision", Method::Get, &[], deadline);
-        server.join().unwrap();
-        cross(deadline);
-
-        assert!(matches!(outcome, RequestOutcome::Transport(_)));
-    }
-
-    #[test]
-    fn only_the_timer_that_stops_the_request_is_a_deadline() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().unwrap().port();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let server = std::thread::spawn(move || {
-            let (_silent_peer, _) = listener.accept().expect("accept");
-            let _ = release_rx.recv();
-        });
-        let origin = Origin::http("127.0.0.1", port as i32);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(80);
-
-        let outcome = request_until_outcome(&origin, "/decision", Method::Get, &[], deadline);
-        let _ = release_tx.send(());
-        server.join().unwrap();
-
-        assert!(matches!(outcome, RequestOutcome::Deadline));
     }
 }

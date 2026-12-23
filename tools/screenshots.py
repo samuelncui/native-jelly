@@ -182,7 +182,7 @@ def capture(binary, scene, defaults, hero, keep):
     try:
         triggers = {"stillclock": str(defaults["stillclock_ms"])}
         if not scene.get("no_token"):
-            triggers.update(token=PLACEHOLDER_TOKEN, jf="")
+            triggers.update(token=PLACEHOLDER_TOKEN)
         triggers.update(scene.get("triggers", {}))
         for name, value in triggers.items():
             (rt / f"nativejelly-{name}").write_text(value)

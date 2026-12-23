@@ -56,7 +56,7 @@
 #![allow(dead_code)] // the accessors are Landing 3's; see the Dormant note above
 
 use crate::catalog::ServerId;
-use crate::catalog_fetch::{listable, parse_item, PmsMovie, MAX_SHELF_ITEMS};
+use crate::catalog_fetch::{PmsMovie, MAX_SHELF_ITEMS};
 use std::panic::catch_unwind;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -405,11 +405,7 @@ impl super::BrowseState {
         let worker_adapter = Arc::clone(&adapter);
         let spawned = nj_base::task::spawn_small("libhubs", move || {
             let shelves = catch_unwind(|| {
-                if let Some(j) = client.jf() {
-                    return Some(parse_jf_shelves(&j.library_shelves(key, HUB_FETCH_COUNT)?, sid));
-                }
-                let mc = client.library_hubs(key, HUB_FETCH_COUNT)?;
-                Some(parse_hubs(&mc, sid))
+                Some(parse_jf_shelves(&client.jf()?.library_shelves(key, HUB_FETCH_COUNT)?, sid))
             })
             .unwrap_or(None);
             *worker_adapter.hubs.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(HubResult {
@@ -713,39 +709,6 @@ pub(super) struct HubResult {
 }
 
 // ---- the pure half --------------------------------------------------------------------------
-
-/// One response into published shelves. **Pure**, so every rule below is host-graded against the
-/// fixture in this module's tests rather than inferred from a screenshot.
-///
-/// The filter is [`crate::catalog_fetch`]'s: allow only the types this product can list, require a title
-/// and a thumb, and read the ITEM's own `type` rather than the hub's — which can be `mixed`. An
-/// EMPTY hub is dropped entirely, which §3a measured as the common case (one movie section
-/// answered with 6 hubs of which 5 were empty), so this is required rather than tidy: a client
-/// that draws what it is given draws five headings over nothing.
-pub(crate) fn parse_hubs(mc: &crate::catalog::MediaContainer, sid: ServerId) -> Vec<Shelf> {
-    let mut out = Vec::new();
-    for hub in &mc.hub {
-        if out.len() >= MAX_SHELVES {
-            break;
-        }
-        let items: Vec<PmsMovie> = hub
-            .metadata
-            .iter()
-            .filter(|m| listable(&m.kind))
-            .map(|m| parse_item(m, sid))
-            .filter(|m| !m.title.is_empty() && !m.thumb.is_empty())
-            .take(MAX_SHELF_ITEMS)
-            .collect();
-        if items.is_empty() {
-            continue;
-        }
-        if hub.title.is_empty() {
-            continue; // a row with no heading has nothing to say about what is in it
-        }
-        out.push(section_shelf(&hub.hub_identifier, &hub.key, &hub.title, items));
-    }
-    out
-}
 
 /// [`parse_hubs`] for a Jellyfin library: its Continue Watching, Next Up and Recently Added
 /// shelves, rows built straight from the `BaseItemDto`s under the same filter.

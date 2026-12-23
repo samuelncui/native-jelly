@@ -42,9 +42,7 @@ mod transcoder;
 // (`app::diagnostics`) — and deliberately nothing else: see its module doc.
 pub(crate) mod serverinfo;
 
-// The plex.tv ACCOUNT surface (login/discovery/home-users) — a separate service from the PMS
-// `Client` above (own host + HTTPS transport), so it's its own `AccountClient`, not an `impl`.
-// pub(crate): the login/boot code (app.rs) + the UI screens construct these directly.
+// The retry ladder's capped geometric delay.
 pub(crate) mod account;
 pub(crate) mod languages;
 pub(crate) mod session;

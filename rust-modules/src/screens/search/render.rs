@@ -1273,19 +1273,13 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(subtitle(Kind::Person, &person, ""), "");
-        // a tag-shaped collection lands as a collection hit carrying the tag's count
-        let tagged = |count| Item::Collection(crate::search::CollectionHit::from_tag(&TagHit {
-            count,
-            ..Default::default()
-        }));
-        assert_eq!(subtitle(Kind::Collection, &tagged(4), ""), "4 items");
-        assert_eq!(subtitle(Kind::Collection, &tagged(1), ""), "1 item");
-        // a collection that arrived as a full row reads its childCount through the shared
+        // a collection reads its childCount through the shared
         // formatter — an empty collection is "0 items", as on its own page
         let full = |child_count| Item::Collection(crate::search::CollectionHit {
             item: crate::catalog_fetch::PmsMovie { child_count, kind: crate::catalog_fetch::KIND_COLLECTION, ..Default::default() },
             ..Default::default()
         });
+        assert_eq!(subtitle(Kind::Collection, &full(4), ""), "4 items");
         assert_eq!(subtitle(Kind::Collection, &full(12), ""), "12 items");
         assert_eq!(subtitle(Kind::Collection, &full(1), "friend"), "1 item · friend");
         assert_eq!(subtitle(Kind::Collection, &full(0), ""), "0 items");

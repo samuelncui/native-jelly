@@ -1317,13 +1317,8 @@ mod tests {
         Fresh(g)
     }
 
-    /// The token as the wire would carry it — `with_token` is the only reader of the field.
     fn token_of(c: &Client) -> String {
-        c.with_token("/x")
-            .rsplit('=')
-            .next()
-            .unwrap_or_default()
-            .to_owned()
+        c.current_token()
     }
 
     fn reg(machine_id: &str, host: &str, token: &str) -> ServerId {

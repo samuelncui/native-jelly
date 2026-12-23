@@ -213,12 +213,6 @@ pub(crate) fn pms_origin() -> Option<crate::catalog::Origin> {
     nj_base::devtrig::read("pms-origin").and_then(|s| crate::catalog::Origin::parse(s.trim()))
 }
 
-nj_base::devtrig::latched_flag! {
-    /// `/tmp/nativejelly-jf` — the injected primary (`nativejelly-token` at `nativejelly-pms-origin`, or
-    /// the configured host) is a Jellyfin server and the token a Jellyfin access token. Absent in
-    /// shipping builds.
-    pub(crate) fn jf_armed = "jf";
-}
 nj_base::devtrig::latched_flag! { pub(crate) fn imagecache_stats_armed = "imagecache-stats"; }
 nj_base::devtrig::latched_flag! {
     /// `/tmp/nativejelly-imgtrace` — per-image poster timeline and every picture-lost event

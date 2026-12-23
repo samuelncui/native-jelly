@@ -5,7 +5,7 @@
 //! own bytes, Transcode for anything from the `TranscodingUrl`), the URL to open, and per lane the
 //! source codec beside the codec that will arrive — or a typed [`Refusal`].
 //! A server without a Jellyfin seat has no playback here: every call answers "unreachable".
-use super::client::{Client, QueryBuilder, StreamUrl};
+use super::client::{Client, StreamUrl};
 use super::params::TranscodeSpec;
 pub use crate::jf::playback::{
     Ask as PlaybackAsk, Lane, LanguagePrefs, Negotiated, Negotiation, NoAnswer, PlayMethod, Refusal, SubtitleDelivery,
@@ -89,22 +89,11 @@ impl Client {
         self.jf()?.language_prefs()
     }
 
-    /// GET /photo/:/transcode?width&height&minSize=1&url=…[&format=png]&X-Plex-Token — returns
-    /// the built PATH (the sole path-returning method): posters uses it as the LRU key AND the
-    /// http_get path. `src_path` is the raw thumb/art path; encoding is centralized in enc().
+    /// The artwork request for `src_path`, a thumb or art path as the server named it, at most
+    /// `w` by `h`: posters uses it as the LRU key AND the request path. Empty when no request
+    /// stands for that path (its item is not known yet), so nothing is asked for.
     pub fn image_transcode_path(&self, src_path: &str, w: i64, h: i64, png: bool) -> String {
-        if self.jf().is_some() {
-            return crate::jf::images::jf_image_path(src_path, w, h, png).unwrap_or_else(|| src_path.to_string());
-        }
-        let mut q = QueryBuilder::new("/photo/:/transcode")
-            .int("width", w)
-            .int("height", h)
-            .int("minSize", 1)
-            .str("url", src_path);
-        if png {
-            q = q.str("format", "png");
-        }
-        self.with_token(&q.build())
+        crate::jf::images::jf_image_path(src_path, w, h, png).unwrap_or_default()
     }
 
     /// **The box a built artwork request asked for**, in pixels — the inverse of
@@ -112,12 +101,7 @@ impl Client {
     /// larger than that is kept at the size it is drawn (`nj_gfx::img::shrink_to_box`). `None`
     /// when the request names no complete box.
     pub(crate) fn artwork_box(&self, request: &str) -> Option<(u32, u32)> {
-        if self.jf().is_some() {
-            return crate::jf::images::artwork_box(request);
-        }
-        let (path, query) = request.split_once('?')?;
-        (path == "/photo/:/transcode").then_some(())?;
-        super::client::query_box(query, "width", "height")
+        crate::jf::images::artwork_box(request)
     }
 }
 
@@ -131,11 +115,9 @@ mod tests {
         assert!(!super::is_dp_subtitle("vplayer"), "obscure aliases stay off the advertised set");
     }
 
-    fn client_at(url: &str, jellyfin: bool) -> super::Client {
+    fn client_at(url: &str) -> super::Client {
         let origin = crate::catalog::Origin::parse_server(url).expect("a server url");
-        if jellyfin {
-            crate::jf::seat::register_with(&origin, Default::default());
-        }
+        crate::jf::seat::register_with(&origin, Default::default());
         super::Client::new(crate::catalog::ServerId::from_raw(7), "", origin, "tok", "cid-42")
     }
 
@@ -143,28 +125,18 @@ mod tests {
     /// picture a host sent larger than that can be kept at the size it is drawn.
     #[test]
     fn a_jellyfin_artwork_request_names_its_box() {
-        let c = client_at("https://jf-box.test/jellyfin", true);
+        let c = client_at("https://jf-box.test/jellyfin");
         let poster = "/Items/abc/Images/Primary?maxWidth=250&maxHeight=375&quality=90&tag=t";
         assert_eq!(c.artwork_box(poster), Some((250, 375)));
         let avatar = "/UserImage?userId=u1&maxWidth=96&maxHeight=96&quality=90";
         assert_eq!(c.artwork_box(avatar), Some((96, 96)));
     }
 
-    /// A Plex transcode request reads back the box it was built with, token and all.
-    #[test]
-    fn a_plex_transcode_request_reads_back_the_box_it_was_built_with() {
-        let c = client_at("http://10.0.0.9:32400", false);
-        let built = c.image_transcode_path("/library/metadata/42/thumb/1", 1280, 720, false);
-        assert_eq!(c.artwork_box(&built), Some((1280, 720)));
-        let png = c.image_transcode_path("/library/metadata/42/clearLogo", 600, 240, true);
-        assert_eq!(c.artwork_box(&png), Some((600, 240)));
-    }
-
     /// No box, half a box or a zero box means "keep it as it came", and so does a request that is
     /// not artwork at all.
     #[test]
     fn a_request_without_a_complete_box_names_none() {
-        let jf = client_at("https://jf-nobox.test", true);
+        let jf = client_at("https://jf-nobox.test");
         for request in [
             "/Items/abc/Images/Primary?quality=90&tag=t",
             "/Items/abc/Images/Primary?maxWidth=250&quality=90",
@@ -172,12 +144,8 @@ mod tests {
             "/Items/abc/Images/Primary?maxWidth=wide&maxHeight=375",
             "/Items/abc/Images/Primary",
             "/Items/abc/PlaybackInfo?maxWidth=250&maxHeight=375",
-            "/photo/:/transcode?width=250&height=375",
         ] {
             assert_eq!(jf.artwork_box(request), None, "{request}");
         }
-        let plex = client_at("http://10.0.0.10:32400", false);
-        assert_eq!(plex.artwork_box("/photo/:/transcode?width=250&minSize=1"), None);
-        assert_eq!(plex.artwork_box("/Items/abc/Images/Primary?maxWidth=250&maxHeight=375"), None);
     }
 }

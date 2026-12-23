@@ -383,8 +383,8 @@ def read_token():
 
 def token_command():
     """The shell command that hands the app the harness's identity: the access token, read from
-    stdin, and the mark that it is a Jellyfin one. The value is on no command line."""
-    return f"cat > {RUNDIR}/nativejelly-token && touch {RUNDIR}/nativejelly-jf"
+    stdin. The value is on no command line."""
+    return f"cat > {RUNDIR}/nativejelly-token"
 
 
 def sh_squote(s):

@@ -392,8 +392,7 @@ clear_triggers() {
 # token: the one check_test_user read and checked, sent on stdin, never on a command line
 push_token() {
   [ -n "$OWNER_TOKEN" ] || { bad "no checked token to inject"; return 1; }
-  # the header's token is a Jellyfin one, which the app has to be told
-  printf '%s' "$OWNER_TOKEN" | tv "cat > $RUNDIR/nativejelly-token && touch $RUNDIR/nativejelly-jf" || return 1
+  printf '%s' "$OWNER_TOKEN" | tv "cat > $RUNDIR/nativejelly-token" || return 1
   ok "token injected (value not printed)"
 }
 
@@ -859,7 +858,7 @@ cmd_up() {
   fi
 
   if [ "$push_guest" = 1 ]; then
-    printf '%s' "$GUEST_TOKEN" | tv "cat > $RUNDIR/nativejelly-token && touch $RUNDIR/nativejelly-jf" \
+    printf '%s' "$GUEST_TOKEN" | tv "cat > $RUNDIR/nativejelly-token" \
       && ok "guest token injected (value not printed)" \
       || { bad "failed to inject the guest token"; exit 1; }
   elif [ "$push_owner" = 1 ]; then

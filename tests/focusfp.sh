@@ -25,12 +25,8 @@
 #   tests/focusfp.sh --replay --only 1  # REPLAY tests/fixtures/replay/<n>-<name> instead of
 #                                       #   sending tokens; a flow passes when the app's own
 #                                       #   `replay: done … verdict=SAME` line is produced
-#   tests/focusfp.sh --server pms       # the same flows against the synthetic PMS
-#                                       #   (`tests/mock_pms.py --seed`); --rec is refused with
-#                                       #   it, because the recordings are made against mock_jf.py
-#   tests/focusfp.sh --server pms --pms 10.0.0.5:32400   # against a real server (fingerprints then
-#                                       #   carry
-#                                       #   real ratingKeys: NOT committable)
+#   tests/focusfp.sh --pms 10.0.0.5:8096   # against a real server (fingerprints then carry real
+#                                       #   ratingKeys: NOT committable)
 #
 # Needs `make sim` (the binary) and nothing else. Every flow gets a fresh instance root.
 set -euo pipefail
@@ -40,7 +36,6 @@ SIM_BIN="${SIM_BIN:-$ROOT/rust-modules/target-sim/debug/nativejelly-sim}"
 OUT="${OUT:-/tmp/nativejelly-focusfp}"
 PORT="${MOCK_PORT:-32498}"
 SEED="${MOCK_SEED:-1}"
-SERVER=jf
 PMS=""
 ONLY=""
 REC=""
@@ -54,7 +49,6 @@ SETTLE=3         # seconds after the last token before the run is read
 while [ $# -gt 0 ]; do
   case "$1" in
     --pms) PMS="$2"; shift 2 ;;
-    --server) SERVER="$2"; shift 2 ;;
     --only) ONLY="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --seed) SEED="$2"; shift 2 ;;
@@ -68,11 +62,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$SERVER" in pms|jf) ;; *) echo "focusfp: --server takes jf or pms" >&2; exit 2 ;; esac
-if [ "$SERVER" = pms ] && [ -n "$REC" ]; then
-  echo "focusfp: --rec is not available with --server pms — the recordings are made against mock_jf.py" >&2
-  exit 2
-fi
 [ -x "$SIM_BIN" ] || { echo "focusfp: no simulator at $SIM_BIN — run \`make sim\` first" >&2; exit 2; }
 mkdir -p "$OUT"
 
@@ -80,8 +69,8 @@ MOCK_PID=""
 if [ -n "$REPLAY" ]; then
   PMS="127.0.0.1:$PORT"
 elif [ -z "$PMS" ]; then
-  MOCK_LOG="$OUT/mock_$SERVER.log"
-  python3 "$ROOT/tests/mock_$SERVER.py" --port "$PORT" --seed "$SEED" > "$MOCK_LOG" 2>&1 &
+  MOCK_LOG="$OUT/mock_jf.log"
+  python3 "$ROOT/tests/mock_jf.py" --port "$PORT" --seed "$SEED" > "$MOCK_LOG" 2>&1 &
   MOCK_PID=$!
   for _ in $(seq 1 30); do
     grep -q 'serving' "$MOCK_LOG" 2>/dev/null && break
@@ -100,14 +89,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The synthetic library's ratingKeys are dense and seeded (tests/mock_jf.py and mock_pms.py): the
+# The synthetic library's ratingKeys are dense and seeded (tests/mock_jf.py): the
 # first movie is 1001 and the first show is 2001 — under any seed. A real server needs `--rk`; not offered yet.
 RK_MOVIE=1001
 RK_SHOW=2001
-# The film flow 9 plays: the Jellyfin mock refuses it (`REFUSED_KEY`); the PMS mock's part bytes
-# are not a film, so any of its movies reads out a failure.
+# The film flow 9 plays: the Jellyfin mock refuses it (`REFUSED_KEY`).
 RK_REFUSED=1130
-[ "$SERVER" = pms ] && RK_REFUSED=$RK_MOVIE
 
 # run_flow <n> <name> "<triggers: name[=value] …>" "<tokens …>" <boot-marker-regex>
 run_flow() {
@@ -129,8 +116,6 @@ run_flow() {
     printf 'synthetic-token' > "$d/nativejelly-token"
   fi
   touch "$d/nativejelly-focus" "$d/nativejelly-noidle"
-  # The injected token is a Jellyfin one, at the address on the command line.
-  [ "$SERVER" = jf ] && touch "$d/nativejelly-jf"
   [ -n "$REC" ] && touch "$d/nativejelly-rec"
   if [ -n "$REPLAY" ]; then
     local fixture="${REPLAY_FIXTURE:-$ROOT/tests/fixtures/replay/$n-$name}"
@@ -304,7 +289,7 @@ record_flow 11 pointer-stops "" "ck:960,92 sleep:1 ck:133,92 sleep:1 back sleep:
 record_flow 12 person-detail-return "detail=$RK_MOVIE detailsec=1 detailok nowan" "sleep:2 down down ok sleep:2 back sleep:2 back" 'route=person'
 
 # What the Jellyfin mock could not answer. Listed, not graded.
-if [ "$SERVER" = jf ] && [ -n "$MOCK_PID" ]; then
+if [ -n "$MOCK_PID" ]; then
   unknown=$(sed -n 's/^mock_jf: UNKNOWN /  /p' "$MOCK_LOG" | sort -u)
   [ -z "$unknown" ] || printf 'focusfp: requests mock_jf.py did not know:\n%s\n' "$unknown"
 fi

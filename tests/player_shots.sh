@@ -50,7 +50,7 @@ trap cleanup EXIT
 sleep 1
 
 printf 'synthetic-token' > "$D/nativejelly-token"
-touch "$D/nativejelly-jf" "$D/nativejelly-noidle" "$D/nativejelly-clocksink"
+touch "$D/nativejelly-noidle" "$D/nativejelly-clocksink"
 printf '{"url":"http://127.0.0.1:%s/%s","vcodec":"h264","acodec":"aac","fps":24.0}' \
   "$MEDIA_PORT" "$(basename "$CLIP")" > "$D/nativejelly-playurl"
 

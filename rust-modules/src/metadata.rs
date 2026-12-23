@@ -3092,25 +3092,22 @@ fn project_extras(
 }
 
 fn fetch_related(sid: crate::catalog::ServerId, rk: &str) -> RelatedRows {
-    // Same shape as `fetch_seasons` above: the degrade is deliberate, the silence is not —
-    // an item with no related hub and a refused GET both reach `fetch_full`'s `related=0`.
     let refused = || nj_base::eventlog::log(&format!(
-        "detail: rk={rk} /related did not answer — the related= below is that refusal"
+        "detail: rk={rk} similar items did not answer — the related= below is that refusal"
     ));
-    let client = crate::catalog::client_for(sid);
-    if let Some(j) = client.and_then(|c| c.jf()) {
-        // Asked together, the page waits for the slower of the two, which is normally the similar
-        // titles: the server computes those, and looks a collection up. Both land with the page,
-        // so no shelf moves what is already on screen. Neither depends on the other's success.
-        return std::thread::scope(|s| {
-            let collection = nj_base::task::beside(s, "detail-collection", || fetch_collection_jf(sid, rk));
-            let similar = j.similar_items(rk).unwrap_or_else(|| { refused(); Vec::new() });
-            related_rows_jf(&similar, collection.finish(), sid, rk)
-        });
-    }
-    client.and_then(|c| c.related(rk)).map(|mc| related_rows(&mc, sid, rk)).unwrap_or_else(|| {
+    // Same shape as `fetch_seasons` above: the degrade is deliberate, the silence is not —
+    // an item with nothing similar and a refused GET both reach `fetch_full`'s `related=0`.
+    let Some(j) = crate::catalog::client_for(sid).and_then(|c| c.jf()) else {
         refused();
-        RelatedRows::default()
+        return RelatedRows::default();
+    };
+    // Asked together, the page waits for the slower of the two, which is normally the similar
+    // titles: the server computes those, and looks a collection up. Both land with the page,
+    // so no shelf moves what is already on screen. Neither depends on the other's success.
+    std::thread::scope(|s| {
+        let collection = nj_base::task::beside(s, "detail-collection", || fetch_collection_jf(sid, rk));
+        let similar = j.similar_items(rk).unwrap_or_else(|| { refused(); Vec::new() });
+        related_rows_jf(&similar, collection.finish(), sid, rk)
     })
 }
 
@@ -3202,89 +3199,8 @@ fn related_rows_jf(
     RelatedRows { collection, related }
 }
 
-/// Related tiles this shelf holds at most. PMS answers `/related` with several titled hubs and we
-/// concatenate them, so without a cap a well-connected film can carry a hundred rows into a strip
-/// that shows six.
+/// Related tiles this shelf holds at most; the strip shows six at a time.
 const RELATED_MAX: usize = 20;
-
-/// `/related`'s response for item `rk` → the page's collection shelf and Related row. **PURE**,
-/// split out of [`fetch_related`] so the things that can be wrong here are host-testable: which
-/// fields survive the copy, the collection split, the de-duplication across hubs, and the caps.
-///
-/// The FIRST `collection.related.*` hub becomes the collection shelf ([`collection_shelf`]) and
-/// takes no part in the Related row; its members — the item itself included — seed the
-/// de-duplication, so no member is also a Related tile. A second collection hub, which a film in
-/// two collections would carry, stays in the flattened row as before.
-///
-/// De-duplication is across the WHOLE response and not per hub, which is the point of it: PMS's
-/// related hubs overlap heavily ("Similar Movies" and "More with <actor>" routinely name the same
-/// film), and a flattened strip that listed it twice would put two tiles of one title side by side.
-fn related_rows(mc: &crate::catalog::MediaContainer, sid: crate::catalog::ServerId, rk: &str) -> RelatedRows {
-    let own = mc.hub.iter().position(|h| {
-        crate::catalog::collections::related_collection_hub(&h.hub_identifier, &h.key).is_some()
-    });
-    let mut seen = std::collections::HashSet::new();
-    seen.insert(rk.to_string());
-    if let Some(h) = own.map(|i| &mc.hub[i]) {
-        seen.extend(h.metadata.iter().map(|x| x.rating_key.clone()));
-    }
-    let collection = own.and_then(|i| collection_shelf(&mc.hub[i], sid, rk));
-    let mut out = Vec::new();
-    for (i, h) in mc.hub.iter().enumerate() {
-        if Some(i) == own {
-            continue;
-        }
-        for x in &h.metadata {
-            if !crate::catalog_fetch::listable(&x.kind) || x.rating_key.is_empty()
-                || !seen.insert(x.rating_key.clone()) {
-                continue;
-            }
-            // THE shared row mapping, not a three-field copy — see [`Related`]. `sid` is the
-            // server this response came from, passed in and never looked up: `fetch_related` runs
-            // on the detail worker, and the house rule (`pms::parse_item`'s own doc) is that a
-            // worker reads no statics, because "the current server" can change while a fetch is in
-            // flight and the rows in hand belong to the machine that was asked.
-            out.push(crate::catalog_fetch::parse_item(x, sid));
-            if out.len() >= RELATED_MAX {
-                return RelatedRows { collection, related: out };
-            }
-        }
-    }
-    RelatedRows { collection, related: out }
-}
-
-/// One `collection.related.*` hub → the collection shelf, or `None` when the item is the
-/// collection's only listed member: a shelf of the page's own poster is no way to a collection.
-/// Members keep server order, the item's own tile included, capped at [`COLLECTION_MAX`].
-fn collection_shelf(
-    h: &crate::catalog::Hub,
-    sid: crate::catalog::ServerId,
-    rk: &str,
-) -> Option<CollectionShelf> {
-    let (section, tag) = crate::catalog::collections::related_collection_hub(&h.hub_identifier, &h.key)?;
-    let mut seen = std::collections::HashSet::new();
-    let listed: Vec<&crate::catalog::Metadata> = h
-        .metadata
-        .iter()
-        .filter(|x| {
-            crate::catalog_fetch::listable(&x.kind) && !x.rating_key.is_empty()
-                && seen.insert(x.rating_key.as_str())
-        })
-        .collect();
-    // The heading's count is the collection's, not the shelf's: the hub's total when the server
-    // sent one, else every member it listed — both before the shelf's cap.
-    let count = h.total().max(listed.len());
-    let members: Vec<Related> = listed.into_iter()
-        .take(COLLECTION_MAX)
-        .map(|x| crate::catalog_fetch::parse_item(x, sid))
-        .collect();
-    if members.iter().all(|m| m.rk == rk) {
-        return None;
-    }
-    // A key that named no section falls back to the members' own library.
-    let section = if section > 0 { section } else { members.iter().map(|m| m.sec).find(|s| *s > 0).unwrap_or(0) };
-    Some(CollectionShelf { title: h.title.clone(), rk: String::new(), section, tag, members, count })
-}
 
 /// The full detail fetch for `rk` (movie or show): item metadata + cast + streams, plus — for
 /// shows — seasons, the first season's episodes and its stream backfill, plus the related hub.

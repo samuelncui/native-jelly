@@ -139,6 +139,11 @@ that the page asks and never performs the read, in recording and replay alike, s
 Favourite button; writing a Favourite stays refused. The flow was then captured the same way and
 replaced with `import`, anchor flag set again.
 
+**Trigger migration (24 December 2026):** an injected token is now always a Jellyfin one, so the
+`nativejelly-jf` trigger is gone from the app and from the typed synthetic input, and a recording
+that lists it is refused. All three flows were captured again the same way and replaced with
+`import`, anchor flags set again.
+
 **Earlier migration:** Home, Settings, and Flow 12 Filmography anchors are accepted
 controlled-replay coverage. Flow 12 has typed initial state, exact synchronous admissions,
 recorded content results, and denied resource execution. This bounded support does not imply

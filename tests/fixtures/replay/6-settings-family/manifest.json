@@ -105,12 +105,11 @@
     "nativejelly-rec",
     "nativejelly-focus",
     "nativejelly-noidle",
-    "nativejelly-jf",
     "nativejelly-settings"
    ],
    "version": 1
   },
-  "hash": 6916943716437823730,
+  "hash": 16943311602678054739,
   "probe": "controlled=home version=1"
  },
  "schema": 3,
@@ -120,7 +119,6 @@
   "nativejelly-rec",
   "nativejelly-focus",
   "nativejelly-noidle",
-  "nativejelly-jf",
   "nativejelly-settings"
  ]
 }

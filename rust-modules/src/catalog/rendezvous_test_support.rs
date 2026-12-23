@@ -17,6 +17,7 @@ pub(crate) struct Rendezvous {
 #[derive(Default)]
 struct State {
     seen: Vec<String>,
+    headers: Vec<String>,
     missed: Vec<String>,
 }
 
@@ -52,6 +53,11 @@ impl Rendezvous {
     pub(crate) fn seen(&self) -> Vec<String> {
         self.state.0.lock().unwrap().seen.clone()
     }
+
+    /// Every header line that arrived, over all requests.
+    pub(crate) fn headers(&self) -> Vec<String> {
+        self.state.0.lock().unwrap().headers.clone()
+    }
 }
 
 fn serve(
@@ -63,11 +69,13 @@ fn serve(
     let mut reader = BufReader::new(socket.try_clone().expect("clone"));
     let mut line = String::new();
     let _ = reader.read_line(&mut line);
+    let mut headers = Vec::new();
     loop {
         let mut h = String::new();
         if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
             break;
         }
+        headers.push(h);
     }
     let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
     let partners: Vec<&str> = pairs
@@ -78,6 +86,7 @@ fn serve(
         .collect();
     let mut st = state.0.lock().unwrap();
     st.seen.push(path.clone());
+    st.headers.append(&mut headers);
     state.1.notify_all();
     let deadline = Instant::now() + PATIENCE;
     for partner in partners {

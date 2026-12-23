@@ -110,7 +110,7 @@ fn fetch_once(id: ServerId, c: &Client) {
     // for the stats panel to photograph. The SLOT number names which server said it, because the
     // `machineIdentifier` that really identifies one is a permanent household fingerprint
     // (`servers::register` keeps it out of the log for the same reason), and the address is the
-    // owner's. The token never appears: the URL is built and consumed inside `get_json`.
+    // owner's. The token never appears: the URL is built and consumed inside `jf`.
     nj_base::eventlog::log(&format!(
         "catalog: server {i} version={}",
         if mc.version.is_empty() {
@@ -144,8 +144,7 @@ fn store(id: ServerId, version: &str) {
 impl Client {
     /// The server root: its self-description envelope, read for the version.
     fn server_root(&self) -> Option<super::models::MediaContainer> {
-        if let Some(j) = self.jf() { return j.server_root(); }
-        self.get_json("/")
+        self.jf()?.server_root()
     }
 }
 

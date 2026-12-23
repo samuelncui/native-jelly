@@ -301,7 +301,7 @@ fn the_second_answer_is_the_last_whatever_it_is() {
 fn writes_refusals_and_lost_connections_are_not_sent_again() {
     let _g = nj_base::testlock::serial();
     let damaged = sized("200 OK", GZIP, JSON);
-    for method in [Method::Post, Method::Delete, Method::Put] {
+    for method in [Method::Post, Method::Delete] {
         let seen = replies_in_turn(vec![damaged.clone(), damaged.clone()], |o| assert_eq!(send(o, method), None));
         assert_eq!(seen.len(), 1, "{seen:?}");
     }

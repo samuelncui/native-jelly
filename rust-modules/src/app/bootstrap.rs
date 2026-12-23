@@ -191,7 +191,7 @@ impl Initial {
             consent:Default::default(),home:crate::catalog_fetch::initial::Initial::fresh(),clock_start:0,
             entropy:Entropy::Seeded(seed),primary_client:1,automated:true,settings:settings.clone(),
             content:None, triggers:vec!["nativejelly-app-init".into(),"nativejelly-rec".into(),
-                "nativejelly-focus".into(),"nativejelly-noidle".into(),"nativejelly-jf".into()] };
+                "nativejelly-focus".into(),"nativejelly-noidle".into()] };
         let mut initial = initial;
         if settings.is_some() { initial.triggers.push("nativejelly-settings".into()); }
         initial.validate()?;

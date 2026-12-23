@@ -49,7 +49,7 @@
 //! that replaces it, and it holds for every source that lands later rather than only for the
 //! second call.
 use crate::catalog::{SectionQuery, ServerId};
-use crate::catalog_fetch::{parse_item, PmsMovie};
+use crate::catalog_fetch::PmsMovie;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -2684,61 +2684,45 @@ fn restorable(sorts: &[SortEntry], restore: &Restore) -> Option<SortEntry> {
     })
 }
 
-/// One listing page as the server answered it: a PMS container or a Jellyfin page.
+/// One listing page as the server answered it.
 enum Listing {
-    Plex(crate::catalog::MediaContainer),
     Jf(crate::jf::JfPage),
 }
 
 impl Listing {
     fn fetch(client: &crate::catalog::Client, query: &SectionQuery<'_>, keep: &[crate::jf::Keep],
         alive: &dyn Fn() -> bool) -> Option<Self> {
-        match client.jf() {
-            Some(j) => j.section_page(query, keep, alive).map(Self::Jf),
-            None => client.section_items_query(query).map(Self::Plex),
-        }
+        client.jf()?.section_page(query, keep, alive).map(Self::Jf)
     }
 
     fn meta(&self) -> Option<&crate::catalog::Meta> {
-        match self {
-            Self::Plex(mc) => mc.meta.as_ref(),
-            Self::Jf(p) => p.meta.as_ref(),
-        }
+        let Self::Jf(p) = self;
+        p.meta.as_ref()
     }
 
     fn len(&self) -> usize {
-        match self {
-            Self::Plex(mc) => mc.metadata.len(),
-            Self::Jf(p) => p.items.len(),
-        }
+        let Self::Jf(p) = self;
+        p.items.len()
     }
 
     fn total_size(&self) -> i64 {
-        match self {
-            Self::Plex(mc) => mc.total_size,
-            Self::Jf(p) => p.total.max(p.items.len() as i64),
-        }
+        let Self::Jf(p) = self;
+        p.total.max(p.items.len() as i64)
     }
 
     fn item_types(&self) -> &'static str {
-        match self {
-            Self::Plex(_) => "",
-            Self::Jf(p) => p.item_types,
-        }
+        let Self::Jf(p) = self;
+        p.item_types
     }
 
     fn next(&self) -> Option<i64> {
-        match self {
-            Self::Plex(_) => None,
-            Self::Jf(p) => p.next,
-        }
+        let Self::Jf(p) = self;
+        p.next
     }
 
     fn rows(&self, sid: ServerId, section: i64) -> Vec<PmsMovie> {
-        match self {
-            Self::Plex(mc) => mc.metadata.iter().map(|item| parse_item(item, sid)).collect(),
-            Self::Jf(p) => p.items.iter().map(|it| crate::catalog_fetch::jf_row::row(it, sid, section)).collect(),
-        }
+        let Self::Jf(p) = self;
+        p.items.iter().map(|it| crate::catalog_fetch::jf_row::row(it, sid, section)).collect()
     }
 }
 

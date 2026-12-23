@@ -61,8 +61,8 @@ so that a recording of the UI can be COMMITTED to this public repository:
 - **`tests/focusfp.sh`** drives eleven focus flows (boot → grid, grid → detail → BACK, the
   Library, Search with a seeded query, detail ↔ person, the Settings family, first-run consent,
   press-and-hold, the player read-out, pointer clicks; flow 10 — root BACK — is a television flow
-  and is SKIPPED here) on the simulator against the Jellyfin mock (`--server pms` for the PMS
-  one), and writes one `.fp` file per flow:
+  and is SKIPPED here) on the simulator against the Jellyfin mock, and writes one `.fp` file per
+  flow:
   every `focus …` fingerprint (`crate::focusprobe`, `nativejelly-focus`) and every heartbeat route
   transition. In phase 0 it is a live-sim SMOKE (the app must survive and fingerprint); from
   phase 2 the flows replay from a committed recording, and from 3b `--resolve` grades the focus
@@ -211,7 +211,7 @@ asks the server whose token it holds (`GET /Users/Me`) and refuses to run on any
 name, or on an administrator account. `run.py` reads the token at runtime and never
 prints, logs, or writes it on this machine; its own API calls carry it in a header, and media URLs
 are redacted to `<token>` in output. On the television it is written to `nativejelly-token` in the
-runtime root, beside `nativejelly-jf` (which says it is a Jellyfin token), and both are cleared by
+runtime root and cleared by
 the same glob wipe as every trigger — before every case, and again by `teardown()` on *every* exit
 path, including Ctrl-C and a crash. The TV ssh credentials are already in the committed
 `tools/tv-ssh` (the published dev-mode password, tried only after this machine's ssh key is
