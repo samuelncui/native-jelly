@@ -1588,7 +1588,7 @@ mod tests {
         assert_eq!(p["TranscodingProfiles"][0]["Container"], "mkv");
         assert_eq!(p["TranscodingProfiles"][0]["VideoCodec"], "h264,hevc");
         assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "eac3,ac3,aac,dts",
-            "everything the panel plays, E-AC-3, AC-3 and AAC first (`conversion_audio_codecs`)");
+            "E-AC-3, AC-3 and AAC first, then DTS (`conversion_audio_codecs`)");
         let video = &p["CodecProfiles"][0]["Conditions"];
         assert_eq!(video[0]["Value"], "3840");
         assert_eq!(video[1]["Value"], "2176");

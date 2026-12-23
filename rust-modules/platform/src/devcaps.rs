@@ -235,7 +235,8 @@ pub struct AudioFormat {
     /// Decoded by the app's converter ([`CONVERTED_AUDIO_CODECS`]) rather than taken as it is.
     pub converted: bool,
     /// Its place at the head of a conversion's audio list (`Capabilities::conversion_audio_codecs`),
-    /// preferred first; `None` follows in the capability table's order. E-AC-3 leads: the client
+    /// preferred first. A format with `None` is on that list only if it is DTS, TrueHD or FLAC,
+    /// which follow the ranked ones in the capability table's order. E-AC-3 leads: the client
     /// no longer predicts the arriving codec from the list's head (`lane_codec` is gone), it reads
     /// it from the stream.
     pub transcode_rank: Option<u8>,

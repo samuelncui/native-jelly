@@ -1072,8 +1072,9 @@ fn with_opus_info(p: &str, channels: i64) -> Option<String> {
 
 /// The pipeline reads the true dimensions from the SPS (Phase 0 HEVC probe), so mw/mh are only
 /// the sink envelope.
-/// `audio` empty declares no audio (`needAudio:false`): the audio bypass plays the sound itself
-/// (`player::bypass`), and the rest of the payload stays the A/V one.
+/// `audio` empty declares no audio (`needAudio:false`) and the rest of the payload stays the A/V
+/// one: the audio bypass plays the sound itself (`player::bypass`), the stream has no audio track,
+/// or the `noaudio` dev trigger feeds video only.
 fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str, env: SinkEnvelope, convert: &crate::ff::audio_convert::ConvertPlan) -> String {
     let declared = if audio.is_empty() { String::new() } else { format!(r#","audio":"{audio}""#) };
     let mut p = PAYLOAD_AV
