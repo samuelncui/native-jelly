@@ -369,3 +369,13 @@ every difference counter zero, frames and grades equal to the recorded ledger. F
 replay gate runs in the Linux job of Simulator CI. The audio-routes pull request (#86) re-recorded
 these anchors on its own code; whichever of the two merges second re-records them on the merged
 code.
+
+**Clear filters (23 December 2026):** the Library's pending grid action can be "clear filters", and its
+menu records the values pinned at the top of a value list and the letter strip beside it
+(`SCREEN_SHAPES_PIN`). The anchors recorded against `11925134467131152387` no longer replayed (all
+three, both modes). They were captured afresh against the seed-1 mock server in the Linux simulator
+(Xvfb, software GL; Settings and Flow 12 with `WSL_DISTRO_NAME=synthetic-recording`
+`SDL_VIDEODRIVER=x11`) and replaced with `tools/nativejelly-rec rerecord` against shape
+`10801614454259710254`, anchors preserved. The Home, Settings and Filmography flows contain 617, 1391
+and 900 frames. All three replayed SAME in Targets and Resolve, every difference counter zero. Nothing
+was hand-edited.
