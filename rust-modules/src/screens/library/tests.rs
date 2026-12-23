@@ -529,8 +529,8 @@ fn owned_card_stops_clip_pointer_hits_and_hold_the_engine_item() {
     let fixture = Fixture::new();
     let mut page = fixture.screen();
     page.initial = false;
-    page.scroll.jump(400.0);
-    page.scroll_target = 400.0;
+    page.scroll.jump(324.0);
+    page.scroll_target = 324.0;
     let first = page.key(page.pair.detail.elems[0]);
     let chosen = page.key(page.pair.detail.elems[1]);
     page.relayout(Some(first));

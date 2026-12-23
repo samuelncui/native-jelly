@@ -501,8 +501,13 @@ impl LibraryScreen {
         self.target_layout = Layout::new(!self.libraries.is_empty(), &targets, rows, grid_head).with_episodes(episodes)
             .with_grid_focus(grid_focus.map(|index| index / self.layout.cols()));
         if self.grid_reset_pending {
-            self.scroll_target = self.target_layout.row_reveal(0);
-            self.scroll.jump(self.scroll_target);
+            // Rows further down are gone, dark by now; a page that had not come this far (the
+            // pointer picked from where the toolbar stood) stays where it is.
+            let head = self.target_layout.row_reveal(0);
+            if self.scroll_target > head {
+                self.scroll_target = head;
+                self.scroll.jump(head);
+            }
         }
         self.layout.status = self.readout == Readout::Failed;
         self.target_layout.status = self.layout.status;
@@ -573,7 +578,7 @@ impl LibraryScreen {
         } else if let Some(index) = self.shelves.iter().position(|row| row.elems.contains(&key.elem)) {
             Some(self.target_layout.shelf_reveal(index))
         } else if matches!(key.elem, TYPE | SORT | FILTER | CLEAR | CLEAR_EMPTY) {
-            Some(self.scroll_target.max(self.target_layout.grid_block_top()).clamp(0.0, self.target_layout.max_scroll()))
+            Some(self.scroll_target.max(self.target_layout.toolbar_rest()).clamp(0.0, self.target_layout.max_scroll()))
         } else if self.libraries.iter().any(|(elem, _)| *elem == key.elem) || key.elem == RETRY {
             Some(0.0)
         } else { None };
@@ -1116,6 +1121,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                         let group = match self.layout.seat_for_scroll(self.scroll.pos, self.layout.visible_rows(self.scroll.pos).0) {
                             Some(Block::Grid(_)) => self.pair.groups_config().detail,
                             Some(Block::Shelf(index)) => self.shelves[index].group,
+                            Some(Block::Toolbar) => self.toolbar,
                             _ => self.first_group(),
                         };
                         // Only the page's OWN head seat is provisional. Any restore is the reader's:
@@ -1239,7 +1245,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
 impl<H: LibraryLike> Focusable<H> for LibraryScreen {
     fn groups(&self, cx: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
         if !self.libraries.is_empty() {
-            out.push(row_group(LIBRARY_GROUP, self.libraries.len(), Rect::new(MARGIN_X, CONTENT_TOP - self.scroll.pos, layout::GRID_RIGHT - MARGIN_X, 52.0), ElemKind::Control));
+            out.push(row_group(LIBRARY_GROUP, self.libraries.len(), Rect::new(MARGIN_X, CONTENT_TOP - self.scroll_target, layout::GRID_RIGHT - MARGIN_X, 52.0), ElemKind::Control));
         }
         for (index, row) in self.shelves.iter().enumerate() {
             let shelf = row_group(row.group, row.elems.len(), Rect::new(MARGIN_X, self.target_layout.shelf_y(index, self.scroll_target) + CARD_DY, SCR_W - 2.0 * MARGIN_X, row_style(row).h), ElemKind::Card);

@@ -132,6 +132,8 @@ impl LibraryScreen {
     fn draw_document<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
         let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
         let env = Env::inert();
+        let edge = self.layout.head_clip_top(self.scroll.pos);
+        let above = (edge > 0.0).then(|| f.clip(p, Rect::new(0.0, edge, SCR_W, SCR_H - edge)));
         self.draw_library_controls(f);
         crate::ui::profile::phase("lb.shelves", || {
             for (index, row) in self.shelves.iter().enumerate() {
@@ -151,6 +153,7 @@ impl LibraryScreen {
                 }
             }
         });
+        drop(above);
         self.draw_grid_header(f);
         self.draw_more(f);
         if self.readout == Readout::Loading {

@@ -165,10 +165,10 @@ fn owned_library_overscan_probe_covers_every_legacy_edge() {
             ),
         ),
         (
-            "library grid heading (no chip, no shelves)",
+            "library grid heading (under the library pills)",
             Rect::new(
                 MARGIN_X,
-                CONTENT_TOP + bare.grid_block_top(),
+                Layout::new(true, &[], 40, true).grid_heading_y(0.0).expect("drawn at the page's head"),
                 CARD_W,
                 crate::ui::consts::TITLE_DY,
             ),
@@ -177,9 +177,7 @@ fn owned_library_overscan_probe_covers_every_legacy_edge() {
             "library grid control row (no chip, no shelves)",
             Rect::new(
                 MARGIN_X,
-                CONTENT_TOP + bare.grid_block_top()
-                    + crate::ui::consts::TITLE_DY
-                    + crate::ui::consts::CARD_DY,
+                bare.toolbar_y(0.0),
                 control_width,
                 crate::ui::widgets::StatusOverlay::CTRL_H,
             ),
