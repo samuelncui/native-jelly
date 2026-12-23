@@ -16,8 +16,8 @@
   "settings.clock.title": "Mostrar reloj",
   "settings.clock.detail": "La hora en la esquina superior derecha.",
   "settings.screensaver.title": "Salvapantallas",
-  "settings.screensaver.detail": "Pantalla oscura cuando no se reproduce nada.",
-  "settings.screensaver.copy": "Cuánto tiempo sin pulsar nada hasta que la pantalla se oscurece. Nunca durante un vídeo, pero sí en pausa.",
+  "settings.screensaver.detail": "Imágenes de tus bibliotecas.",
+  "settings.screensaver.copy": "Cuánto tiempo sin pulsar nada hasta que empieza. Nunca durante un vídeo, pero sí en pausa.",
   "settings.screensaver.minutes": {
     "one": "{count} minuto",
     "many": "{count} minutos",

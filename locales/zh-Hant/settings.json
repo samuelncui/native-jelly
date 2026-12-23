@@ -286,8 +286,8 @@
   "settings.clock.title": "顯示時鐘",
   "settings.clock.detail": "在螢幕右上角顯示時間。",
   "settings.screensaver.title": "螢幕保護",
-  "settings.screensaver.detail": "沒有播放且無人操作時讓螢幕變暗。",
-  "settings.screensaver.copy": "多久沒有按鍵後讓螢幕變暗。播放影片時不會出現，暫停時會出現。",
+  "settings.screensaver.detail": "輪播媒體庫裡的劇照。",
+  "settings.screensaver.copy": "多久沒有按鍵後開始。播放影片時不會開始，暫停時會開始。",
   "settings.screensaver.minutes": {
     "other": "{count}分鐘"
   },

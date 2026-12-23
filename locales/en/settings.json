@@ -65,14 +65,14 @@
   },
   "settings.screensaver.title": {
     "value": "Screensaver",
-    "description": "Settings root, System section, row and page title: how long without a key press before the app darkens the screen"
+    "description": "Settings root, System section, row and page title: how long without a key press before the app shows its screensaver"
   },
   "settings.screensaver.detail": {
-    "value": "Darkens the screen when nothing is playing.",
+    "value": "Artwork from your libraries.",
     "description": "Settings root, System section: the line under the Screensaver row"
   },
   "settings.screensaver.copy": {
-    "value": "How long without a key press before the screen goes dark. The screen stays on while a video plays, but not while it is paused.",
+    "value": "How long without a key press before it starts. It never starts while a video plays, but it does while one is paused.",
     "description": "Explanation under the title of the Screensaver picker, whose options are Off and a number of minutes"
   },
   "settings.screensaver.minutes": {

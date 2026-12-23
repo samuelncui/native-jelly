@@ -3788,6 +3788,24 @@ mod lifecycle_regression_tests {
     }
 
     #[test]
+    fn leaving_the_foreground_ends_the_screensaver_and_coming_back_starts_the_wait_again() {
+        let _serial=nj_base::testlock::serial();
+        let _session = crate::catalog::session::TempSession::new("screensaver-background");
+        let mut app=app();
+        asleep_on(&mut app, AppArg::Home);
+        app.window_activity.event(0x103);
+        super::super::screensaver::tick(&mut app, 302_000);
+        assert!(!app.screensaver.shown());
+        super::super::screensaver::tick(&mut app, 902_000);
+        app.window_activity.event(0x106);
+        super::super::screensaver::tick(&mut app, 902_016);
+        super::super::screensaver::tick(&mut app, 1_201_999);
+        assert!(!app.screensaver.shown());
+        super::super::screensaver::tick(&mut app, 1_202_016);
+        assert!(app.screensaver.shown());
+    }
+
+    #[test]
     fn a_running_video_holds_the_screensaver_off_and_a_paused_one_does_not() {
         use crate::player::PlaybackState as S;
         let _serial=nj_base::testlock::serial();

@@ -16,8 +16,8 @@
   "settings.clock.title": "Mostrar relógio",
   "settings.clock.detail": "A hora no canto superior direito da tela.",
   "settings.screensaver.title": "Protetor de tela",
-  "settings.screensaver.detail": "Tela escura quando nada está em reprodução.",
-  "settings.screensaver.copy": "Quanto tempo sem apertar nada até a tela escurecer. Nunca durante um vídeo, mas sim em pausa.",
+  "settings.screensaver.detail": "Imagens das suas bibliotecas.",
+  "settings.screensaver.copy": "Quanto tempo sem apertar nada até começar. Nunca durante um vídeo, mas sim em pausa.",
   "settings.screensaver.minutes": {
     "one": "{count} minuto",
     "many": "{count} minutos",

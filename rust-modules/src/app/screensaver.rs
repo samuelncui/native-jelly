@@ -4,10 +4,9 @@
 //! one does not ask which: where both exist, the shorter wait comes first, and the television's is drawn on
 //! top without the app being told.
 //!
-//! After the chosen wait without a key or pointer event the frame is black with the app's name on it,
-//! dim, for [`STAY_MS`] in each of [`CELLS`] places in turn. It shows nothing of the library, so it is
-//! the same on the sign-in page and "Who's watching?" as anywhere else, and it asks the server for
-//! nothing. It never starts while a video plays; a paused one counts as an idle page.
+//! After the chosen wait without a key or pointer event the page gives way to artwork of the viewer's own
+//! films and series, or to the app's name where there is none to show ([`slides`]). It never starts while a
+//! video plays; a paused one counts as an idle page.
 //!
 //! The page underneath is not told: it is only not drawn, so its focus, scroll position and paused
 //! picture are what they were. The event that ends the screensaver goes no further
@@ -16,35 +15,8 @@
 use super::*;
 use crate::player::PlaybackState;
 
-/// How long the name stays in one place, its two fades included.
-const STAY_MS: u32 = 15_000;
-const FADE_MS: u32 = 600;
-/// The places are the cells of this grid over the safe frame.
-const COLS: u32 = 4;
-const ROWS: u32 = 5;
-const CELLS: u32 = COLS * ROWS;
-/// Cells moved per stay: coprime with [`CELLS`], so every cell is lit for the same time, and never
-/// onto a neighbour in the same row or column.
-const STRIDE: u32 = 7;
-
-/// What one frame shows: the name's centre and its opacity.
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct Look { x: f32, y: f32, alpha: f32 }
-
-/// The screensaver `shown_ms` after it started. A function of time alone, so nothing integrates and
-/// the screensaver asks for a frame only when this moves.
-fn look(shown_ms: u32) -> Look {
-    use crate::ui::consts::{MARGIN_X, SCR_H, SCR_W};
-    let cell = (shown_ms / STAY_MS).wrapping_mul(STRIDE) % CELLS;
-    let (w, h) = ((SCR_W - 2.0 * MARGIN_X) / COLS as f32, (SCR_H - 2.0 * MARGIN_X) / ROWS as f32);
-    let at = shown_ms % STAY_MS;
-    let edge = at.min(STAY_MS - at).min(FADE_MS);
-    Look {
-        x: MARGIN_X + w * ((cell % COLS) as f32 + 0.5),
-        y: MARGIN_X + h * ((cell / COLS) as f32 + 0.5),
-        alpha: edge as f32 / FADE_MS as f32,
-    }
-}
+mod slides;
+use slides::{Scene, Slides, Viewer};
 
 /// The longest silence inside one gesture that began by ending the screensaver: a held key repeats and
 /// a moving pointer reports well within it.
@@ -56,8 +28,10 @@ pub(super) struct Screensaver {
     idle_ms: u32,
     /// The previous frame's clock and the input stamp it saw.
     last_tick: Option<(u32, u32)>,
-    shown_at: Option<u32>,
-    drawn: Option<Look>,
+    shown: bool,
+    /// What it shows, while it is shown and until its pictures are let go of.
+    slides: Option<Slides>,
+    drawn: Option<Scene>,
     /// What ended the screensaver, and when it was last heard from: the rest of that gesture is not
     /// aimed at the page either.
     waking: Option<(Waking, u32)>,
@@ -76,16 +50,15 @@ enum Waking {
 impl Screensaver {
     pub(super) fn new() -> Self {
         let test_wait_ms = nj_base::devtrig::read("screensaver").and_then(|s| s.trim().parse::<u32>().ok()).map(|s| s * 1000);
-        Self { idle_ms: 0, last_tick: None, shown_at: None, drawn: None, waking: None, test_wait_ms }
+        Self { idle_ms: 0, last_tick: None, shown: false, slides: None, drawn: None, waking: None, test_wait_ms }
     }
 
     pub(super) fn shown(&self) -> bool {
-        self.shown_at.is_some()
+        self.shown
     }
 
-    /// One iteration, before the present decision. `wait_ms` is `None` while the setting is off.
-    /// True when the picture changed and a frame is owed.
-    fn tick(&mut self, now: u32, last_input: u32, held: bool, wait_ms: Option<u32>) -> bool {
+    /// One iteration's decision whether it is up. `wait_ms` is `None` while the setting is off.
+    fn tick(&mut self, now: u32, last_input: u32, held: bool, wait_ms: Option<u32>) {
         self.idle_ms = match self.last_tick {
             _ if held => 0,
             Some((at, input)) if input == last_input => self.idle_ms.saturating_add(now.wrapping_sub(at)),
@@ -93,13 +66,22 @@ impl Screensaver {
         };
         self.last_tick = Some((now, last_input));
         let wanted = !held && self.test_wait_ms.or(wait_ms).is_some_and(|wait| self.idle_ms >= wait);
-        if wanted != self.shown() {
-            self.shown_at = wanted.then_some(now);
+        if wanted != self.shown {
+            self.shown = wanted;
             log(if wanted { "screensaver: shown" } else { "screensaver: ended" });
         }
-        let look = self.shown_at.map(|at| look(now.wrapping_sub(at)));
-        let changed = look != self.drawn;
-        self.drawn = look;
+    }
+
+    /// Bring the picture to `now`; true when a frame is owed.
+    fn compose(&mut self, now: u32, library: &mut dyn slides::Library, viewer_chosen: bool) -> bool {
+        if self.shown {
+            self.slides.get_or_insert_with(|| Slides::new(now)).step(now, library, viewer_chosen);
+        } else if let Some(slides) = self.slides.take() {
+            slides.end(library);
+        }
+        let scene = self.slides.as_ref().map(|s| s.scene(now));
+        let changed = scene != self.drawn;
+        self.drawn = scene;
         changed
     }
 
@@ -140,7 +122,7 @@ impl Screensaver {
             Input::Text => None,
         };
         self.waking = waking;
-        self.shown_at = None;
+        self.shown = false;
         log("screensaver: ended by input");
         true
     }
@@ -202,10 +184,19 @@ fn video_running(ps: &crate::route::PlaybackSession) -> bool {
 pub(super) fn tick(app: &mut App, now: u32) {
     let held = video_running(&app.player.session)
         || app.hold.holding()
+        // In the background nobody sees it, and it would go on asking for pictures.
+        || !app.window_activity.allow_present(true)
         // A recording replays frame for frame whatever the wait is set to.
         || app.boot_initial.is_some() || !matches!(app.rec, super::recorder::Recplay::Off);
     let wait_ms = crate::catalog::session::peek().screensaver.wait_ms();
-    if app.screensaver.tick(now, app.last_input, held, wait_ms) {
+    app.screensaver.tick(now, app.last_input, held, wait_ms);
+    if !app.screensaver.shown && app.screensaver.slides.is_none() {
+        return;
+    }
+    // Nobody's library on the pages before a viewer is chosen, or before they have chosen theirs.
+    let viewer_chosen = !matches!(app.route(), AppArg::Login | AppArg::Profiles | AppArg::Onboard);
+    let mut library = Viewer::on(app.bridge.browse_directory());
+    if app.screensaver.compose(now, &mut library, viewer_chosen) {
         nj_machine::idle::invalidate();
     }
 }
@@ -215,12 +206,9 @@ pub(super) fn tick(app: &mut App, now: u32) {
 pub(super) unsafe fn draw(app: &App) {
     glClearColor(0.0, 0.0, 0.0, 1.0);
     glClear(GL_COLOR_BUFFER_BIT);
-    let Some(look) = app.screensaver.drawn else { return };
-    let Ok(name) = std::ffi::CString::new(crate::catalog::identity::PRODUCT) else { return };
-    let size = crate::ui::theme::size::DISPLAY;
-    let y = nj_gfx::text::text_vcenter_y(size, 1, look.y);
-    crate::ui::Painter::root().alpha(look.alpha)
-        .text(name.as_ptr(), look.x, y, size, crate::ui::theme::TEXT_TERTIARY, 1, 1);
+    if let (Some(slides), Some(scene)) = (&app.screensaver.slides, &app.screensaver.drawn) {
+        slides.draw(crate::ui::Painter::root(), scene);
+    }
 }
 
 #[cfg(test)]
@@ -231,7 +219,7 @@ mod tests {
     const OK: (u32, u32) = (13, 0);
 
     fn saver() -> Screensaver {
-        Screensaver { idle_ms: 0, last_tick: None, shown_at: None, drawn: None, waking: None, test_wait_ms: None }
+        Screensaver { idle_ms: 0, last_tick: None, shown: false, slides: None, drawn: None, waking: None, test_wait_ms: None }
     }
     /// One shown since `at`, after a whole wait.
     fn shown_at(at: u32) -> Screensaver {
@@ -249,9 +237,9 @@ mod tests {
     fn it_starts_after_the_wait_and_not_a_moment_before() {
         let mut s = saver();
         s.tick(1_000, 1_000, false, Some(WAIT));
-        assert!(!s.tick(1_000 + WAIT - 1, 1_000, false, Some(WAIT)));
+        s.tick(1_000 + WAIT - 1, 1_000, false, Some(WAIT));
         assert!(!s.shown());
-        assert!(s.tick(1_000 + WAIT, 1_000, false, Some(WAIT)));
+        s.tick(1_000 + WAIT, 1_000, false, Some(WAIT));
         assert!(s.shown());
     }
 
@@ -389,27 +377,5 @@ mod tests {
         assert!(!s.takes(key(OK, false, false), WAIT));
         assert!(!s.takes(Input::Release, WAIT));
         assert!(s.shown());
-    }
-
-    /// The burn-in rule: no place is lit for longer than one stay, all are lit equally, and two places
-    /// in a row do not overlap.
-    #[test]
-    fn the_name_never_stays_and_visits_every_place_equally() {
-        let at = |i: u32| { let l = look(i * STAY_MS + STAY_MS / 2); assert_eq!(l.alpha, 1.0); (l.x as i32, l.y as i32) };
-        let visited: std::collections::BTreeSet<_> = (0..CELLS).map(at).collect();
-        assert_eq!(visited.len() as u32, CELLS);
-        for i in 0..CELLS {
-            let (a, b) = (at(i), at(i + 1));
-            assert!(a.0 != b.0 && a.1 != b.1, "{a:?} -> {b:?}");
-            assert_eq!(look(i * STAY_MS).alpha, 0.0, "it moves while it is dark");
-        }
-    }
-
-    /// The animation's two halves: it asks for frames while fading and for none while it stands.
-    #[test]
-    fn it_asks_for_frames_only_while_the_name_fades() {
-        let mut s = shown_at(WAIT);
-        let owed = (1..=STAY_MS / 16).filter(|i| s.tick(WAIT + i * 16, 0, false, Some(WAIT))).count() as u32;
-        assert!((2 * FADE_MS / 16 - 2..=2 * FADE_MS / 16 + 2).contains(&owed), "{owed} frames in one stay");
     }
 }

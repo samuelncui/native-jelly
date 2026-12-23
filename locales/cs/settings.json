@@ -310,8 +310,8 @@
   "settings.clock.title": "Zobrazit hodiny",
   "settings.clock.detail": "Čas v pravém horním rohu obrazovky.",
   "settings.screensaver.title": "Spořič obrazovky",
-  "settings.screensaver.detail": "Tmavá obrazovka, když se nic nepřehrává.",
-  "settings.screensaver.copy": "Po jaké době bez stisku tlačítka obrazovka ztmavne. Během videa nikdy, při pozastavení ano.",
+  "settings.screensaver.detail": "Obrázky z vašich knihoven.",
+  "settings.screensaver.copy": "Po jaké době bez stisku tlačítka se spustí. Během videa nikdy, při pozastavení ano.",
   "settings.screensaver.minutes": {
     "one": "{count} minuta",
     "few": "{count} minuty",

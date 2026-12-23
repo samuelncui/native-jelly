@@ -16,8 +16,8 @@
   "settings.clock.title": "Паказваць гадзіннік",
   "settings.clock.detail": "Час у правым верхнім куце экрана.",
   "settings.screensaver.title": "Застаўка",
-  "settings.screensaver.detail": "Чорны экран, калі нічога не прайграецца.",
-  "settings.screensaver.copy": "Праз колькі без націску клавіш экран цямнее. Падчас відэа не з’яўляецца; на паўзе — з’яўляецца.",
+  "settings.screensaver.detail": "Кадры з вашых бібліятэк.",
+  "settings.screensaver.copy": "Праз колькі без націску клавіш яна з’яўляецца. Падчас відэа — ніколі, на паўзе — так.",
   "settings.screensaver.minutes": {
     "one": "{count} хвіліна",
     "few": "{count} хвіліны",
