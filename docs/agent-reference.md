@@ -1014,8 +1014,8 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
 - **SAM keeps stale "running" state after a hard kill**, so a launch is a silent no-op relaunch
   unless you close-first — `make run`/`kill` do the `closeByAppId` first (and `luna-send -i` must
   stay subscribed for the launch to take).
-- **The app restarts itself in place, never through SAM** (Settings → Language's *Restart now*,
-  `tv::home::request_restart`; dev trigger `/tmp/nativejelly-restart`, which the app must be able
+- **The app restarts itself in place, never through SAM** (Settings → Language's *Restart now* and
+  a completed *Delete all local data*, `tv::home::request_restart`; dev trigger `/tmp/nativejelly-restart`, which the app must be able
   to remove: `/tmp` is sticky and the app runs as its own uid, so write it as that uid, or write and
   `chown` it elsewhere and `mv` it into place; a root-owned trigger is logged `restart-watch IGNORED`,
   the watcher stops for that run, and the file must be removed and the app relaunched). The loop ends, the

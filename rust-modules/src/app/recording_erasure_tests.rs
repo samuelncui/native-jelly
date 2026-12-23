@@ -78,7 +78,11 @@ fn owned_recording_files_are_erased_after_quiescence_and_leftovers_are_acked() {
             .take_reqs()
             .iter()
             .any(|req| matches!(req, LoopReq::LocalDataErased)));
+        assert!(!nj_platform::tv::home::restart_requested(), "nothing restarts before the ACK is handled");
         run::finish_local_erasure(&bridge, &mut pages);
+        assert!(nj_platform::tv::home::restart_requested() && nj_platform::tv::home::take_exit(),
+            "the app starts again once the data is gone, leftovers or not");
+        nj_platform::tv::home::restart_if_requested(); // no port here: spends the request
         pages.frame_with(
             &mut bridge,
             Tick::default(),
@@ -114,6 +118,41 @@ fn owned_recording_files_are_erased_after_quiescence_and_leftovers_are_acked() {
         session::ProfilePublisher::new(&mt).publish(None, 0);
         crate::catalog::reset_servers_for_test();
     }
+}
+
+/// A credential that survives the clear keeps it retrying: no completion, so no restart.
+#[test]
+fn a_clear_that_did_not_land_neither_completes_nor_restarts() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = nj_base::testlock::serial();
+    let mt = unsafe { nj_base::task::MainThread::assume() };
+    let temp = session::TempSession::new("erase-incomplete");
+    session::save(&Session { client_id: "synthetic-erasure".into(), account_token: "old".into(), ..Default::default() });
+    let file = temp.path().to_path_buf();
+    let dir = file.parent().unwrap().to_path_buf();
+    let mode = |path: &std::path::Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    let mut bridge = Bridge::for_session_test(crate::auth::SessionInit::captured(Session {
+        client_id: "synthetic-erasure".into(), ..Default::default() }));
+    bridge.session_adapter =
+        super::super::adapters::session::SessionAdapter::live_recording_resources_for_test(&mt, dir.clone());
+    let mut pages = Dispatcher::<AppHost>::new();
+    let mut rec = recorder::Recplay::Off;
+    // Neither unlink (directory) nor neutralize (file) is permitted.
+    mode(&file, 0o400);
+    mode(&dir, 0o500);
+    assert!(run::request_local_erasure(&mut rec, &mut bridge, &mut pages));
+    for _ in 0..3 {
+        pages.frame_with(&mut bridge, Tick::default(), Vec::new(), Vec::new(), &mut rec, false);
+        nj_base::storage_worker::drain_for_test();
+    }
+    let completed = bridge.take_reqs().iter().any(|req| matches!(req, LoopReq::LocalDataErased));
+    mode(&dir, 0o700);
+    mode(&file, 0o600);
+    assert!(file.exists(), "setup: the credential survived");
+    assert!(!completed, "an incomplete clear must not report completion");
+    assert!(!nj_platform::tv::home::restart_requested());
+    session::ProfilePublisher::new(&mt).publish(None, 0);
+    crate::catalog::reset_servers_for_test();
 }
 
 #[test]

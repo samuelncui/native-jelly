@@ -1366,7 +1366,8 @@ pub(crate) enum LoopReq {
     /// Settings → Language, *Restart now* after a saved language change: end the loop and start
     /// the app again in place (`tv::home::request_restart`), so the new language applies.
     Restart,
-    /// The ordered Session erase and local-file sweep completed; leave the old account's UI.
+    /// The ordered Session erase and local-file sweep completed; leave the old account's UI and
+    /// start the app again.
     LocalDataErased,
     /// The first-run Favourites screen (`Route::Onboard`) finished: enter Home. Retires with the
     /// route enum (phase 12, after 6 puts Login/Profiles/Onboard on one stack).

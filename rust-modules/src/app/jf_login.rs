@@ -230,7 +230,9 @@ fn revoke(stored: Stored, last_allowed: bool) {
     let Some(origin) = stored.origin() else { return };
     crate::jf::seat::forget(&origin);
     let client_id = crate::catalog::session::peek().client_id.clone();
+    let unanswered = SIGN_OUTS.begin();
     nj_base::task::spawn_small("jf sign-out", move || {
+        let _unanswered = unanswered;
         let server_id = crate::jf::ids::normalize(&stored.server_id);
         if last_allowed {
             let _ = crate::jf::plaintext::admit_for_sign_out(&origin, &server_id, true);
@@ -242,6 +244,56 @@ fn revoke(stored: Stored, last_allowed: bool) {
         log(if revoked { "jf: signed out — the server revoked this device's token" }
             else { "jf: signed out — the server could not be told (the token stays valid there)" });
     });
+}
+
+/// How long the exit waits for a sign-out the server has not answered. A server that is there
+/// answers within milliseconds; for one that is not, the request itself would hold the exit for
+/// its own limit (`nj_net`: 8 s to connect, 25 s in all) and still revoke nothing.
+const SIGN_OUT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The sign-outs still on their way to a server.
+struct SignOuts {
+    unanswered: std::sync::Mutex<u32>,
+    changed: std::sync::Condvar,
+}
+
+/// One of them. Dropped when its worker ends, or was never started.
+struct Unanswered(&'static SignOuts);
+
+static SIGN_OUTS: SignOuts = SignOuts::new();
+
+impl SignOuts {
+    const fn new() -> Self {
+        Self { unanswered: std::sync::Mutex::new(0), changed: std::sync::Condvar::new() }
+    }
+
+    fn begin(&'static self) -> Unanswered {
+        *self.unanswered.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Unanswered(self)
+    }
+
+    /// Wait until every sign-out has ended, `limit` at most. `true` when they all have.
+    fn wait(&self, limit: std::time::Duration) -> bool {
+        let unanswered = self.unanswered.lock().unwrap_or_else(|e| e.into_inner());
+        let (unanswered, _) = self.changed.wait_timeout_while(unanswered, limit, |n| *n > 0)
+            .unwrap_or_else(|e| e.into_inner());
+        *unanswered == 0
+    }
+}
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        *self.0.unanswered.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
+/// At exit: let a sign-out reach its server before the process ends with its worker. Returns at
+/// once when none is on its way.
+pub(super) fn finish_sign_outs() {
+    if !SIGN_OUTS.wait(SIGN_OUT_WAIT) {
+        log("jf: a sign-out was not answered in time — exiting without it (the token may stay valid there)");
+    }
 }
 
 /// The re-admission of a server reached without encryption: one attempt in flight at most, the
@@ -384,6 +436,70 @@ mod reconnect_tests {
         reconnect(&same, &b, &(b.clone(), "token-2".into()), install);
         assert_eq!(crate::catalog::client_opt().unwrap().current_token(), "token-2");
         crate::catalog::reset_servers_for_test();
+    }
+}
+
+#[cfg(test)]
+mod sign_out_wait_tests {
+    use super::SignOuts;
+    use std::time::Duration;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn an_exit_with_no_sign_out_on_its_way_does_not_wait() {
+        static NONE: SignOuts = SignOuts::new();
+        assert!(NONE.wait(Duration::MAX)); // a wait would never end
+    }
+
+    #[test]
+    fn the_exit_waits_until_the_last_sign_out_is_answered() {
+        static TWO: SignOuts = SignOuts::new();
+        let (first, last) = (TWO.begin(), TWO.begin());
+        let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = answered.clone();
+        drop(first);
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(last);
+        });
+        assert!(TWO.wait(LONG));
+        assert!(answered.load(std::sync::atomic::Ordering::SeqCst), "it returned before the answer");
+        worker.join().unwrap();
+    }
+
+    /// The request a deletion or a sign-out sends is one the exit waits for.
+    #[test]
+    fn a_revocation_on_its_way_to_the_server_is_waited_for() {
+        use std::io::{Read, Write};
+        let _serial = nj_base::testlock::serial();
+        let _session = crate::catalog::session::TempSession::new("jf-sign-out-wait");
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = crate::catalog::Origin::parse(&format!("http://{}", server.local_addr().unwrap())).unwrap();
+        let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = answered.clone();
+        let worker = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let _ = c.read(&mut [0; 4096]);
+            std::thread::sleep(Duration::from_millis(100));
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = c.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        super::revoke(crate::jf::store::Stored::new(&origin, &crate::jf::auth::SignedIn {
+            token: "token".into(), user_id: "a".repeat(32), user_name: "person".into(), server_id: "b".repeat(32),
+            server_name: "server".into(), server_version: "10.11".into(), device_user: "person".into(), image_tag: String::new(),
+        }), false);
+        assert!(super::SIGN_OUTS.wait(LONG));
+        assert!(answered.load(std::sync::atomic::Ordering::SeqCst), "the exit did not wait for the server's answer");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn an_unanswered_sign_out_holds_the_exit_for_the_limit_only() {
+        static SILENT: SignOuts = SignOuts::new();
+        let _never = SILENT.begin();
+        assert!(!SILENT.wait(Duration::from_millis(50)));
     }
 }
 

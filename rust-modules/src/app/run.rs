@@ -1973,6 +1973,9 @@ pub(super) fn request_local_erasure(rec: &mut super::recorder::Recplay,
     true
 }
 
+/// The stored data is gone (a clear that did not land retries and never gets here): leave for the
+/// sign-in screen and start the app again. This process keeps its session revoked, which only a
+/// new start ends; a sign-in made in it could not be kept, and Home would never load.
 pub(super) fn finish_local_erasure(bridge: &super::bridge::Bridge,
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>) {
     if delete_outcome(bridge.auth_read().0.delete_leftovers).to_sign_in {
@@ -1980,6 +1983,8 @@ pub(super) fn finish_local_erasure(bridge: &super::bridge::Bridge,
     }
     super::bridge::dismiss_surfaces_now(pages);
     crate::ui::popover::host::blur_invalidate();
+    log("restart: all local data was deleted");
+    nj_platform::tv::home::request_restart();
 }
 
 /// The request-to-performer boundary for root navigation. The live loop and owned-screen
@@ -2983,6 +2988,7 @@ pub(crate) unsafe fn shutdown(
     // resume point the user just earned is silently dropped. Same cost the old inline call
     // paid, except now it is paid once at exit instead of on every BACK out of a movie.
     crate::route::drain_scrobble();
+    super::jf_login::finish_sign_outs();
     // The stop's `Unload` runs off-frame; the process must not exit inside it, nor with the object
     // it is releasing left undestroyed. The wait is bounded, and a worker still inside firmware (an
     // overdue `Unload`, or a timed-out Load's media thread) means the display must not be torn down
