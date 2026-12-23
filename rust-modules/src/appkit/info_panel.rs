@@ -270,13 +270,7 @@ impl InfoPanelState {
         // and what the pipeline actually sends (`audio_lines`).
         let audio_rows = if now_fact.is_some() {
             audio_lines(
-                crate::route::source_audio_track(ps).map(|(codec, channels, rate)| {
-                    // The source's own profile from the item's track list: what the route knows of
-                    // Atmos is what it feeds, which a transcode does not carry.
-                    let listed = audio.iter().find(|s| s.id != 0 && s.id == crate::route::cur_audio_sid(ps));
-                    let atmos = listed.map_or_else(|| crate::route::stream_track_atmos(ps), |s| s.has_atmos());
-                    SourceAudio { codec, atmos, dts_hd: crate::route::stream_track_dts_hd(ps), channels, rate }
-                }),
+                playing_source_audio(ps, audio),
                 crate::player::audio_output(),
                 crate::player::audio_format(),
             )
@@ -532,6 +526,17 @@ struct SourceAudio {
     dts_hd: bool,
     channels: u32,
     rate: u32,
+}
+
+/// The playing track as the source has it: its codec, channels and rate as carried, its Atmos and
+/// DTS-HD profile from the item's track list. What the route knows of those is what it feeds, which
+/// a transcode does not carry.
+fn playing_source_audio(ps: &crate::route::PlaybackSession, audio: &[metadata::Stream]) -> Option<SourceAudio> {
+    crate::route::source_audio_track(ps).map(|(codec, channels, rate)| {
+        let listed = audio.iter().find(|s| s.id != 0 && s.id == crate::route::cur_audio_sid(ps));
+        let atmos = listed.map_or_else(|| crate::route::stream_track_atmos(ps), |s| s.has_atmos());
+        SourceAudio { codec, atmos, dts_hd: crate::route::stream_track_dts_hd(ps), channels, rate }
+    })
 }
 
 /// The Info card's audio lines while a track plays: *Audio track* (as the source has it), *Audio
@@ -999,6 +1004,19 @@ mod tests {
             assert_eq!(lines[1].1, msg::settings_audio_route_server_transcode(), "{name}");
             assert!(lines[2].1.starts_with("AC-3"));
         }
+        // A DTS-HD track the server converts: the opened stream's facts (AC-3, no DTS-HD) replace the
+        // route's, and the card still names the source's track.
+        let hd = crate::metadata::Stream {
+            id: 7, codec: "dca".into(), profile: "DTS-HD MA".into(), channels: 8, sample_rate: 48_000, ..Default::default()
+        };
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        crate::route::carry_audio_for_test(&mut ps, &hd);
+        crate::route::adopt_stream_facts(&mut ps, &crate::player::load_facts::LoadFacts {
+            vcodec: "h264".into(), acodec: "ac3".into(), channels: 6, rate: 48_000, ..Default::default()
+        });
+        let source = super::playing_source_audio(&ps, std::slice::from_ref(&hd));
+        let lines = audio_lines(source, None, sent()).unwrap();
+        assert!(lines[0].1.starts_with("DTS-HD \u{b7}"), "{}", lines[0].1);
         let dolby = audio_lines(Some(SourceAudio { codec: "eac3".into(), atmos: true, channels: 6, rate: 48_000, ..Default::default() }), None, sent()).unwrap();
         assert!(dolby[0].1.starts_with("E-AC-3 Atmos"));
         assert_eq!(dolby[1].1, msg::settings_audio_route_system());

@@ -8087,6 +8087,12 @@ pub(crate) fn fed_audio(ps: &PlaybackSession) -> Option<super::open_recovery::Fe
         .then(|| super::open_recovery::FedAudio::new(&ps.stream_acodec, stream_achannels(ps)))
 }
 
+/// A route carrying this track of the item, for a page's tests.
+#[cfg(test)]
+pub(crate) fn carry_audio_for_test(ps: &mut PlaybackSession, track: &crate::metadata::Stream) {
+    ps.cur_audio = Some(CarriedAudio::from_stream(track, 0));
+}
+
 /// A route feeding this audio natively, for the pump's tests.
 #[cfg(all(test, feature = "hostsim"))]
 pub(crate) fn feed_native_audio_for_test(ps: &mut PlaybackSession, codec: &str, channels: i64) {
