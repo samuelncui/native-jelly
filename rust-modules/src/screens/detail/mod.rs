@@ -1540,7 +1540,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
         if known && (self.return_pending || self.restore_intent.is_some())
             && (self.refresh != DetailRefreshPhase::None
                 || meta.detail_request_status(self.sid, &self.rk) == Some(true)
-                || self.detail(meta).is_some() && (meta.season_loading() || self.return_waiting(meta))) {
+                // Back from another item's page took this one's detail out of the store, and the
+                // `Enter(Restored)` read that replaces it is queued the same way.
+                || self.return_waiting(meta)
+                || self.detail(meta).is_some() && meta.season_loading()) {
             return want;
         }
         if self.detail(meta).is_some() {

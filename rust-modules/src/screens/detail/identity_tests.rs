@@ -235,6 +235,32 @@ fn retained_detail_back_keeps_the_engine_key_until_its_own_landing() {
     crate::metadata::set_current_for_test(test_store().state_mut(), None);
 }
 
+/// Back from another item's page finds this one's detail gone, and the read that replaces it is
+/// queued behind the return: for a frame the store knows of no request.
+#[test]
+fn retained_detail_back_keeps_the_engine_key_before_its_read_is_admitted() {
+    let _guard = nj_base::testlock::serial();
+    test_store().run(MetadataCmd::Clear);
+    let (mut d, mut rig) = boot();
+    let key = first(&d, related::RELATED_GROUP);
+    d.set_focus_in(Some(key), Some(related::RELATED_GROUP));
+    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
+    frame(&mut d, &mut rig, 32);
+    test_store().run(MetadataCmd::Clear);
+    d.request(MachineId::Nav, NavOp::Pop);
+    frame(&mut d, &mut rig, 48);
+    assert_eq!(test_store().view().detail_request_status(ServerId::UNSET, "a"), None);
+    assert_eq!(d.focus(), Some(key), "the return waits for its own read");
+    let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
+    frame(&mut d, &mut rig, 64);
+    assert!({ let (__s, __a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(__s, __a, ServerId::UNSET, "a", request, Some(item("a", false))) });
+    d.store_changed(StoreId::Metadata.ord(), 80);
+    frame(&mut d, &mut rig, 80);
+    assert_eq!(d.focus(), Some(key));
+    crate::metadata::set_current_for_test(test_store().state_mut(), None);
+}
+
 #[test]
 fn an_evicted_detail_reuses_its_item_registry_after_a_reordered_landing() {
     let _guard = nj_base::testlock::serial();
