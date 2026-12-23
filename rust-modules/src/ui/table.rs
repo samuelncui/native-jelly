@@ -63,6 +63,8 @@ pub struct Row {
     /// `toggle` if both are somehow set.
     pub value: Option<String>,
     pub value_origin: Origin,
+    /// The word `value` turns into on a press ([`Row::either`]).
+    other_value: Option<String>,
     /// Quieten the read-out a further step (the value is context rather than the point).
     pub value_dim: bool,
     /// THE trailing accessory icon slot (an SVG asset, never a font glyph): the drill-in
@@ -92,6 +94,11 @@ pub struct Row {
     /// measure), so it lives in a `Cell` and draw may refresh it through `&self`.
     pub(crate) note_lines: std::cell::Cell<u8>,
 }
+/// A switch's state in words.
+fn toggle_word(on: bool) -> &'static str {
+    if on { nj_platform::i18n::msg::widgets_toggle_on() } else { nj_platform::i18n::msg::widgets_toggle_off() }
+}
+
 impl Row {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -104,6 +111,7 @@ impl Row {
             toggle: None,
             value: None,
             value_origin: Origin::default(),
+            other_value: None,
             value_dim: false,
             ticon: None,
             licon: None,
@@ -168,6 +176,22 @@ impl Row {
         self.value = Some(v.into());
         self
     }
+    /// A two-way setting stated in words of its own: `value` reads `on` or `off`. As with a
+    /// [`Row::toggle`], a panel that hugs its rows is wide enough for both, so turning it moves
+    /// nothing.
+    pub fn either(mut self, is_on: bool, on: &str, off: &str) -> Self {
+        let (now, other) = if is_on { (on, off) } else { (off, on) };
+        self.other_value = Some(other.into());
+        self.value(now)
+    }
+    /// The word the trailing slot shows once this row is pressed, for a switch or [`Row::either`].
+    fn other_readout(&self) -> Option<&str> {
+        match (&self.value, self.toggle) {
+            (Some(_), _) => self.other_value.as_deref(),
+            (None, Some(on)) => Some(toggle_word(!on)),
+            (None, None) => None,
+        }
+    }
     /// Quieten the read-out a step — see [`Row::value_dim`].
     pub fn value_dim(mut self, v: bool) -> Self {
         self.value_dim = v;
@@ -178,7 +202,7 @@ impl Row {
     fn readout(&self) -> Option<&str> {
         match (&self.value, self.toggle) {
             (Some(v), _) => Some(v.as_str()),
-            (None, Some(on)) => Some(if on { nj_platform::i18n::msg::widgets_toggle_on() } else { nj_platform::i18n::msg::widgets_toggle_off() }),
+            (None, Some(on)) => Some(toggle_word(on)),
             (None, None) => None,
         }
     }
@@ -1002,10 +1026,13 @@ impl TableView {
         w
     }
 
-    /// [`Self::measured_width`], measured afresh.
+    /// [`Self::measured_width`], measured afresh. A row with a second word to its value
+    /// ([`Row::other_readout`]) takes the room of the wider one, as far as [`MENU_MAX_W`]: the panel
+    /// keeps its size when the row is pressed.
     fn measure_width(&self, measure: &dyn nj_machine::machine::Measure) -> f32 {
         let h = fit::HEADROOM;
         let mut width: f32 = 0.0;
+        let mut pressed: f32 = 0.0;
         if let Some((title, x0)) = self.title_run(measure) {
             width = 2.0 * CONTENT_X + x0 + measure.width_str(&title, theme::size::CAPTION, false) / h;
         }
@@ -1035,10 +1062,15 @@ impl TableView {
                     None => primary,
                 };
                 let fixed = self.trailing_width(row, measure) - Self::value_slot(row, measure);
-                width = width.max(2.0 * CONTENT_X + CHECK_W + GAP + fixed + text);
+                let around = 2.0 * CONTENT_X + CHECK_W + GAP + fixed;
+                width = width.max(around + text);
+                if let Some(other) = row.other_readout() {
+                    let other = measure.width_str(other, theme::size::LABEL, VALUE_BOLD != 0);
+                    pressed = pressed.max(around + primary + ROW_VALUE_GAP + other / h);
+                }
             });
         }
-        width.ceil()
+        width.max(pressed.min(MENU_MAX_W)).ceil()
     }
 
     /// The shared popover-menu width rule: the table's own [`Self::measured_width`] (longest
