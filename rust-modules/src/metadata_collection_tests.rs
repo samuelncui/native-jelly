@@ -59,7 +59,7 @@ fn serve(pairs: &'static [(&'static str, &'static str)], answer: fn(&str) -> Str
 
 fn fetch(answer: fn(&str) -> String) -> (Detail, Rendezvous) {
     let server = serve(&[], answer);
-    let d = fetch_full(server.sid, &key('1')).expect("the item loads");
+    let d = fetch_full(server.sid, &key('1'), None, &|_| {}).expect("the item loads");
     (d, server)
 }
 
@@ -193,10 +193,10 @@ fn the_shelf_survives_a_refused_similar_list() {
     assert_eq!(d.collection.expect("a shelf").members.len(), 2);
 }
 
-/// The collection is on the wire while the similar titles are, and an answer that comes after
-/// theirs is still part of the page's one landing: no shelf is inserted into a page already shown.
+/// The collection is on the wire while the similar titles are. When it answers after them it lands
+/// on the shown page, and the similar titles still leave its members out.
 #[test]
-fn a_late_collection_lands_with_the_page() {
+fn a_late_collection_lands_on_the_page_and_similar_titles_leave_its_members_out() {
     let _g = nj_base::testlock::serial();
     fn answer(path: &str) -> String {
         if path.contains("/Collections") {
@@ -209,7 +209,7 @@ fn a_late_collection_lands_with_the_page() {
     let server = serve(&[("/Collections", "/Similar")], answer);
     let adapter = std::sync::Arc::new(MetadataAdapter::default());
     let mut state = MetadataState::default();
-    request_detail(&adapter, server.sid, &key('1'));
+    request_detail(&state, &adapter, server.sid, &key('1'), None);
     assert!(!pump_detail(&mut state, &adapter) && state.current.is_none());
     adapter.run_held_detail_fetches_for_test();
     assert!(pump_detail(&mut state, &adapter));
@@ -218,6 +218,52 @@ fn a_late_collection_lands_with_the_page() {
     assert_eq!(keys(&d.related), [key('7')]);
     assert!(!pump_detail(&mut state, &adapter), "nothing follows");
     assert_eq!(server.missed(), Vec::<String>::new());
+}
+
+/// The shelf does not wait for the similar titles either: those are held here until it has landed.
+#[test]
+fn the_shelf_lands_while_similar_titles_are_still_out() {
+    let _g = nj_base::testlock::serial();
+    fn answer(path: &str) -> String {
+        if path.contains("/Collections") { return boxes(&[('a', "a")]); }
+        if members_of(path, 'a') { return films("12"); }
+        page(path)
+    }
+    let server = serve(&[("/Similar", "/shelf-landed")], answer);
+    let d = fetch_full(server.sid, &key('1'), None, &|d| {
+        if d.collection.is_some() {
+            let jf = crate::catalog::client_for(server.sid).and_then(|c| c.jf()).expect("a Jellyfin client");
+            let _: Option<serde_json::Value> = jf.get("/shelf-landed");
+        }
+    }).expect("the item loads");
+    assert_eq!(server.missed(), Vec::<String>::new(), "the shelf waited: {:?}", server.seen());
+    assert_eq!(keys(&d.related), [key('7')]);
+}
+
+/// A refresh that cannot read the collection keeps the shelf it had, and its members stay out of the
+/// similar titles, which did answer.
+#[test]
+fn a_kept_shelf_still_keeps_its_members_out_of_the_similar_titles() {
+    let _g = nj_base::testlock::serial();
+    static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn answer(path: &str) -> String {
+        if path.contains("/Collections") {
+            return if REFUSED.load(std::sync::atomic::Ordering::SeqCst) { "not json".into() } else { boxes(&[('a', "a")]) };
+        }
+        if members_of(path, 'a') { return films("12"); }
+        page(path)
+    }
+    let server = serve(&[], answer);
+    let (mut state, adapter) = (MetadataState::default(), std::sync::Arc::new(MetadataAdapter::default()));
+    for refused in [false, true] {
+        REFUSED.store(refused, std::sync::atomic::Ordering::SeqCst);
+        request_detail(&state, &adapter, server.sid, &key('1'), None);
+        adapter.run_held_detail_fetches_for_test();
+        assert!(pump_detail(&mut state, &adapter));
+        let d = state.current.as_ref().expect("the page");
+        assert_eq!(d.collection.as_ref().expect("the shelf").members.len(), 2, "refused: {refused}");
+        assert_eq!(keys(&d.related), [key('7')], "refused: {refused}");
+    }
 }
 
 /// The suite shares sixteen registry slots: reading many pages here must not use them up.

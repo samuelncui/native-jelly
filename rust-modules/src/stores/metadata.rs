@@ -26,6 +26,8 @@
 //! - `detail_loading() -> bool`, `season_loading() -> bool` — status flags for a spinner/read-out.
 //! - `detail_request_status(sid, rk) -> Option<bool>` — the addressed detail request: `None` for
 //!   another target, `Some(true)` while pending, `Some(false)` after success or failure settles.
+//! - `detail_row_loading(sid, rk, row: DetailRow) -> bool`, `detail_rows_loading() -> bool` — the
+//!   rows that land after the item: the request above has settled, and these are still out.
 //! - `active_marker(head: Playhead) -> Option<Marker>`,
 //!   `synthesized_tail_marker(head: Playhead, has_next: bool) -> Option<Marker>` — the
 //!   skip-segment/Up-Next window logic; both take the playhead (`is_playing`, `playpos_ns`,
@@ -53,8 +55,9 @@
 //!
 //! ## 2. The WRITE surface — every [`MetadataCmd`] variant, and what it wraps
 //!
-//! - `RequestDetail{sid, rk}` → `metadata::request_detail` — supersede any in-flight load, fetch
-//!   off-thread; lands through the identity-keyed `DETAIL_LANDING` and `pump_detail`.
+//! - `RequestDetail{sid, rk, season}` → `metadata::request_detail` — supersede any in-flight load, fetch
+//!   off-thread; lands through the identity-keyed `DETAIL_LANDING` and `pump_detail`. A refresh
+//!   of the loaded show asks for the season it has open, and a return for the one it left.
 //! - `Clear` → `metadata::clear` — drop the loaded item, supersede everything in flight.
 //! - `LoadSeason(usize)` → `metadata::load_season` — flip the season strip optimistically, fetch
 //!   the episodes off-thread (debounced landing through `pump_season`).
@@ -155,7 +158,9 @@ use super::StoreEv;
 #[derive(Clone)]
 pub(crate) enum MetadataCmd {
     /// Supersede any in-flight load and fetch `(sid, rk)` off-thread; lands through `pump_detail`.
-    RequestDetail { sid: ServerId, rk: String },
+    /// `season` is the number of the season to open a show at, for a page that goes back to one;
+    /// the season open in the loaded item goes before it.
+    RequestDetail { sid: ServerId, rk: String, season: Option<i64> },
     /// Close the page: drop the item and supersede everything in flight.
     Clear,
     /// The server/profile switch: drop the COMPLETE owned state — including the `now`/`playing`

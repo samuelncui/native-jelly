@@ -96,6 +96,7 @@ fn bare(sid: ServerId, rk: &str) -> DetailScreen {
         preview_started_for: None,
         preview_had_picture: false,
         trailer_ctl: super::trailer::Transport::IDLE,
+        drawn_flow: std::cell::Cell::new(None),
         restore_intent: None,
         teardown_cleared: false,
         refresh: DetailRefreshPhase::None,

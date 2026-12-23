@@ -336,7 +336,7 @@ impl PlaybackResources for LivePlaybackResources {
     fn describe_movie(&mut self, meta: &mut crate::stores::metadata::MetadataStore,
         sid: crate::catalog::ServerId, rk: &str) {
         meta.run(crate::stores::metadata::MetadataCmd::SetNowPlaying(None));
-        meta.run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.to_string() });
+        meta.run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.to_string(), season: None });
     }
     fn prepare_start(&mut self, ps: &mut crate::route::PlaybackSession,
         pa: &mut crate::player::adapter::PlayerAdapter, resume_ns: i64) -> bool {
@@ -992,7 +992,7 @@ pub(super) fn request_cinema_item(
 /// the loop.
 pub(super) fn follow_new_playing(meta: &mut crate::stores::metadata::MetadataStore, sid: crate::catalog::ServerId, rk: String) {
     meta.run(crate::stores::metadata::MetadataCmd::RetirePlaying);
-    meta.run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk });
+    meta.run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk, season: None });
 }
 
 /// Shared hand-off for automatic Up Next and explicit episode navigation. The owned descriptor

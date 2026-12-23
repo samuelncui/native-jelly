@@ -244,7 +244,8 @@ fn store(command: &crate::stores::StoreCmd) -> Result<Value, &'static str> {
         StoreCmd::Metadata(cmd) => {
             use crate::stores::metadata::MetadataCmd;
             json!({"metadata":match cmd {
-                MetadataCmd::RequestDetail { sid, rk } => json!({"request_detail":[sid.raw(),rk]}),
+                // the season is the page's own memory, which the recording holds
+                MetadataCmd::RequestDetail { sid, rk, season: _ } => json!({"request_detail":[sid.raw(),rk]}),
                 MetadataCmd::Clear => json!("clear"),
                 _ => return Err("unsupported controlled metadata command"),
             }})

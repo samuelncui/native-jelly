@@ -2273,6 +2273,7 @@ pub(crate) fn refresh_content(
         bridge.metadata_run(crate::stores::metadata::MetadataCmd::RequestDetail {
             sid: target.sid,
             rk: target.rk.clone(),
+            season: spot.season,
         });
     }
     pages.emit(MachineId::Nav, Fx::Deliver(MachineId::Instance(instance),

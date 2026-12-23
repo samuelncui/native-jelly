@@ -536,15 +536,15 @@ fn rapid_detail_supersedes_bound_spawns_and_settle_capacity_refusal() {
     clear(test_state(), test_adapter());
     let sid = crate::catalog::ServerId::UNSET;
     let mut workers = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..DETAIL_INFLIGHT {
         request_detail_with_spawn(test_adapter(), sid, "old", |gen| { workers.push(gen); true });
         assert!(detail_loading(test_adapter()));
     }
-    assert_eq!(workers.len(), 4);
+    assert_eq!(workers.len(), DETAIL_INFLIGHT as usize);
     request_detail_with_spawn(test_adapter(), sid, "latest-refused", |_| panic!("refused admission must not spawn"));
     assert!(!detail_loading(test_adapter()), "capacity refusal settles synchronously");
     assert_eq!(detail_request_status(test_adapter(), sid, "latest-refused"), Some(false));
-    assert_eq!(test_adapter().detail_landing.inflight(detail_addr(0).to), 4);
+    assert_eq!(test_adapter().detail_landing.inflight(detail_addr(0).to), DETAIL_INFLIGHT);
     assert!(test_adapter().detail_landing.is_empty(), "no queued capacity refusal");
     for gen in workers {
         landing(gen, "old");
@@ -569,7 +569,7 @@ fn a_panicking_detail_fetch_acknowledges_and_settles_its_request() {
     clear(test_state(), test_adapter());
     let sid = crate::catalog::ServerId::UNSET;
     request_detail_with_spawn(test_adapter(), sid, "panic", |gen| {
-        finish_detail_fetch(test_adapter(), sid, "panic", gen, || panic!("synthetic fetch panic"));
+        finish_detail_fetch(test_adapter(), sid, "panic", gen, |_| panic!("synthetic fetch panic"));
         true
     });
     assert!(detail_loading(test_adapter()), "terminal waits for pump");
@@ -675,4 +675,96 @@ fn controlled_cancelled_detail_ack_is_recorded_and_recovers_capacity() {
     assert_eq!(crate::stores::tape::finish().1, None);
     clear(test_state(), test_adapter());
     crate::stores::tape::reset_for_test();
+}
+
+fn related(rk: &str) -> Related {
+    Related { rk: rk.into(), ..Default::default() }
+}
+
+fn waiting(rk: &str, pending: Parts) -> Detail {
+    Detail { rk: rk.into(), pending, ..Default::default() }
+}
+
+const BOTH: Parts = Parts { extras: true, collection: false, related: true, seasons: false, episodes: false, streams: false };
+
+/// The item settles the page; its rows follow under the same request and write nothing else, so
+/// what the viewer chose meanwhile stays.
+#[test]
+fn rows_land_after_their_item_and_leave_the_rest_of_it_alone() {
+    let _serial = nj_base::testlock::serial();
+    clear(test_state(), test_adapter());
+    let sid = crate::catalog::ServerId::UNSET;
+    let loading = |row| MetadataView { state: test_state(), adapter: test_adapter() }.detail_row_loading(sid, "a", row);
+    let gen = begin_detail_for_test(test_adapter(), sid, "a");
+    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), gen, waiting("a", BOTH)));
+    assert!(!detail_loading(test_adapter()), "the page stands");
+    assert!(loading(DetailRow::Related) && loading(DetailRow::Extras));
+
+    test_state().current.as_mut().unwrap().cur_season = 1;
+    let mut more = waiting("a", Parts { related: true, ..Default::default() });
+    more.extras = vec![Extra { rk: "x".into(), ..Default::default() }];
+    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), gen, more.clone()));
+    assert!(!loading(DetailRow::Extras) && loading(DetailRow::Related));
+
+    more.pending.related = false;
+    more.related = vec![related("r")];
+    land_detail(test_adapter(), sid, "a", gen, Some(more));
+    assert!(pump_detail(test_state(), test_adapter()));
+    let d = current(test_state()).unwrap();
+    assert_eq!((d.extras.len(), d.related.len(), d.cur_season), (1, 1, 1));
+    assert!(!loading(DetailRow::Related));
+    assert_eq!(test_adapter().detail_landing.inflight(detail_addr(gen).to), 0);
+    clear(test_state(), test_adapter());
+}
+
+/// A refresh of the page on screen (back from playback) keeps its rows until their own answers are
+/// here, and keeps the one whose request failed.
+#[test]
+fn a_refresh_keeps_the_rows_on_screen_until_their_own_answers() {
+    let _serial = nj_base::testlock::serial();
+    clear(test_state(), test_adapter());
+    let sid = crate::catalog::ServerId::UNSET;
+    let shown = Detail {
+        rk: "a".into(),
+        related: vec![related("old")],
+        extras: vec![Extra { rk: "old".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    set_current_for_test(test_state(), Some(shown));
+    let gen = begin_detail_for_test(test_adapter(), sid, "a");
+    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), gen, waiting("a", BOTH)));
+    let rows = || current(test_state()).map(|d| (d.related[0].rk.clone(), d.extras.len())).unwrap();
+    assert_eq!(rows(), ("old".to_string(), 1), "the rows stay while theirs are out");
+    // Related failed; the extras answered with an empty list.
+    let mut last = waiting("a", Parts::default());
+    last.refused.related = true;
+    land_detail(test_adapter(), sid, "a", gen, Some(last));
+    assert!(pump_detail(test_state(), test_adapter()));
+    assert_eq!(rows(), ("old".to_string(), 0));
+    clear(test_state(), test_adapter());
+}
+
+/// Leaving the page, or opening another, ends the wait for its rows: what arrives late goes nowhere.
+#[test]
+fn rows_of_a_page_that_was_left_land_nowhere() {
+    let _serial = nj_base::testlock::serial();
+    clear(test_state(), test_adapter());
+    let sid = crate::catalog::ServerId::UNSET;
+    let old = begin_detail_for_test(test_adapter(), sid, "a");
+    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), old, waiting("a", BOTH)));
+    let new = begin_detail_for_test(test_adapter(), sid, "b");
+    assert!(!land_detail_so_far_for_test(test_state(), test_adapter(), old, waiting("a", BOTH)));
+    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), new, waiting("b", BOTH)));
+    let mut late = waiting("a", Parts::default());
+    late.related = vec![related("r")];
+    land_detail(test_adapter(), sid, "a", old, Some(late));
+    assert!(!pump_detail(test_state(), test_adapter()));
+    assert_eq!(cur_rk().as_deref(), Some("b"));
+    assert!(current(test_state()).unwrap().related.is_empty());
+    clear(test_state(), test_adapter());
+    assert!(!land_detail_so_far_for_test(test_state(), test_adapter(), new, waiting("b", BOTH)));
+    assert_eq!(cur_rk(), None);
+    land_detail(test_adapter(), sid, "b", new, None);
+    assert!(!pump_detail(test_state(), test_adapter()));
+    assert_eq!(test_adapter().detail_landing.inflight(detail_addr(new).to), 0);
 }

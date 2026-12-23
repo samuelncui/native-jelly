@@ -333,7 +333,7 @@ pub(crate) unsafe fn activate_card(
                 };
                 // a show/season row's parent lives on the SAME server as the row itself
                 let sid = mm.sid;
-                bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: expect.clone() });
+                bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: expect.clone(), season: None });
                 *menu_play_await = Some(MenuPlayAwait {
                     sid,
                     expect,

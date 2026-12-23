@@ -23,7 +23,7 @@ mod geometry_tests;
 #[cfg(test)]
 mod identity_tests;
 
-use crate::metadata::{Detail, Extra, Spot};
+use crate::metadata::{Detail, DetailRow, Extra, Spot};
 use crate::screens::registry::PlayIntent;
 use crate::catalog::ServerId;
 use crate::stores::metadata::MetadataCmd;
@@ -259,6 +259,9 @@ pub(crate) struct DetailScreen {
     /// walk cost O(episodes²) (issue 18: a one-season show held the TV at 27 fps, and the frame
     /// walks the page up to three times: backdrop discovery, blur sources, visible). Never hashed.
     layout_pinned: Cell<bool>,
+    /// The section geometry the last drawn frame stood on: what a landing is measured against to
+    /// keep the page still ([`hold_ground`](Self::hold_ground)). Never hashed.
+    drawn_flow: Cell<Option<LayoutCache>>,
     /// Cached answer to every metadata read `spot()` needs, refreshed only where a real
     /// [`crate::metadata::MetadataView`] is in hand (`tick`, `draw`, end of `sync_keys`). See
     /// Opus decision D7: `memory_at` runs with no store in reach at all, so this is the only way
@@ -455,6 +458,7 @@ impl DetailScreen {
             spin_phase: nj_machine::motion::Phase::default(),
             layout: Cell::new(None),
             layout_pinned: Cell::new(false),
+            drawn_flow: Cell::new(None),
             spot_facts: SpotFacts::default(),
         }
     }
@@ -1074,7 +1078,7 @@ impl DetailScreen {
     }
 
     fn restore_focus(&self, meta: crate::metadata::MetadataView<'_>) -> Option<u32> {
-        if self.return_pending { return None; }
+        if self.return_pending || self.row_waiting(meta) { return None; }
         let intent = self.restore_intent.as_ref()?;
         let d = self.detail(meta)?;
         if season::restore_step(
@@ -1758,13 +1762,15 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 // then reopening the same item picks up whatever changed while it was away —
                 // watched state, progress — instead of showing the stale store entry the item's
                 // identity still matches. The only thing that suppresses it is a fetch for this
-                // item already in flight. Restored enters (and every other case) keep reusing the
+                // item already in flight, its rows included. Restored enters (and every other case) keep reusing the
                 // cached detail instead of duplicating a request.
                 let fresh_open = matches!(kind, Enter::Fresh { .. });
+                let in_flight = request_status == Some(true)
+                    || self.detail(meta).is_some() && meta.detail_rows_loading();
                 let request = refresh == DetailRefreshPhase::Deferred
                     || refresh == DetailRefreshPhase::Requested && request_status.is_none()
                     || refresh == DetailRefreshPhase::None
-                        && request_status != Some(true)
+                        && !in_flight
                         && (fresh_open || self.detail(meta).is_none());
                 if request && refresh == DetailRefreshPhase::None {
                     fx.push(Fx::App(AppFx::Store(
@@ -1772,6 +1778,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                         StoreCmd::Metadata(MetadataCmd::RequestDetail {
                             sid: self.sid,
                             rk: self.rk.clone(),
+                            season: self.restore_intent.as_ref().and_then(|intent| intent.spot.season),
                         }),
                     )));
                 }
@@ -1794,6 +1801,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                     }
                 }
                 self.pump_restore(meta, fx);
+                self.hold_ground(cx.focus.current, cx.measure, meta);
                 if self.free {
                     // the page stays where the pointer put it, inside what the landing left
                     self.scroll_target = self.scroll_target.clamp(0.0, self.max_scroll(meta, cx.measure));
@@ -1917,7 +1925,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                     return Handled::Yes;
                 }
                 let on_held = cx.focus.current.filter(|k| k.entry == self.entry)
-                    .is_some_and(|k| self.locate(k.elem, meta).is_none() && self.holds(k.elem, meta));
+                    .is_some_and(|k| self.locate(k.elem, meta).filter(|l| self.valid(*l, meta)).is_none() && self.holds(k.elem, meta));
                 if matches!(input.kind, InputKind::Key { key: Key::Up | Key::Down | Key::Left | Key::Right, edge: Edge::Down, .. }) {
                     self.restore_intent = None;
                     self.return_pending = false;
@@ -2135,6 +2143,7 @@ impl DetailScreen {
             StoreCmd::Metadata(MetadataCmd::RequestDetail {
                 sid: self.sid,
                 rk: self.rk.clone(),
+                season: self.restore_intent.as_ref().and_then(|intent| intent.spot.season),
             }),
         )));
         self.refresh = DetailRefreshPhase::Requested;
@@ -2169,6 +2178,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
         self.spot_facts = SpotFacts::of(self, meta);
         let measure = f.cx.measure;
         let _layout = self.pin_layout(meta, measure);
+        self.drawn_flow.set(self.layout.get());
         let preview = crate::player::preview::view();
         if preview_punch_through(preview.picture) {
             nj_gfx::gfx::frame_clear_through();
@@ -2183,7 +2193,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
         if hero_vis > 0.01 {
             self.draw_hero(p.translate(0.0, -self.scroll.pos).alpha(hero_vis), f, d, nav_page_alpha);
         }
-        if let Some(d) = d {
+        let row_waiting = self.row_waiting(meta);
+        if let Some(d) = d.filter(|_| !row_waiting) {
             self.draw_compact_title(p, d, hero_vis, f.measure);
             let focus = f
                 .focus
@@ -2299,10 +2310,12 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                     _ => {}
                 }
             }
-        } else if meta.detail_loading() {
+        } else if row_waiting || meta.detail_loading() {
+            // A page waiting for a row it goes back to keeps the scroll it was left at.
+            let scrolled = if row_waiting { 0.0 } else { self.scroll.pos };
             crate::ui::widgets::Spinner::new(
                 crate::ui::consts::SCR_W * 0.5,
-                (self.content_top(measure, meta) + crate::ui::consts::SCR_H) * 0.5 - self.scroll.pos,
+                (self.content_top(measure, meta) + crate::ui::consts::SCR_H) * 0.5 - scrolled,
                 26.0,
             )
             .phase(self.spin_ms as u32)
@@ -3271,9 +3284,52 @@ impl DetailScreen {
         };
     }
 
+    /// Is the row this page is going back to still on its way? The rows of [`DetailRow`] land after
+    /// the item, and until then the page has no place for a focus that was on one of their cards.
+    fn row_waiting(&self, meta: crate::metadata::MetadataView<'_>) -> bool {
+        use section::SectionId;
+        let (Some(intent), Some(d)) = (self.restore_intent.as_ref(), self.detail(meta)) else { return false };
+        let section = intent.spot.section;
+        let row = if section == SectionId::Extras.raw() && d.extras.is_empty() {
+            DetailRow::Extras
+        } else if section == SectionId::Collections.raw() && collection::len(d) == 0 {
+            DetailRow::Collection
+        } else if section == SectionId::Related.raw() && d.related.is_empty() {
+            DetailRow::Related
+        } else {
+            return false;
+        };
+        meta.detail_row_loading(self.sid, &self.rk, row)
+    }
+
+    /// A row that lands above what the viewer is looking at takes its room from the page, not from
+    /// them: the scroll moves by as much as their section did, so it stays where it is drawn. Their
+    /// section is the focused one. Where the pointer has moved the page away from the focus, or a
+    /// surface over the page has it, it is the one under the top of the screen.
+    fn hold_ground(&mut self, focus: Option<FocusKey<u32>>, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) {
+        if self.return_waiting(meta) || self.row_waiting(meta) { return; }
+        let (Some(was), Some(d)) = (self.drawn_flow.get(), self.detail(meta)) else { return };
+        let now = self.ensure_layout(d, measure);
+        let at = |flow: &LayoutCache, section: usize| (flow.seen & (1 << section) != 0).then(|| flow.top[section]);
+        let focused = focus.filter(|key| key.entry == self.entry && !self.free)
+            .and_then(|key| self.locate(key.elem, meta))
+            .map(|located| located.section() as usize);
+        let edge = self.scroll_target + crate::ui::detail_layout::TOP_MARGIN;
+        let under_the_top = || (1..section::SLOTS)
+            .filter_map(|section| Some((section, at(&was, section)?)))
+            .filter(|(_, top)| *top <= edge + 0.5)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(section, _)| section);
+        let section = focused.or_else(under_the_top);
+        let Some(moved) = section.and_then(|section| Some(at(&now, section)? - at(&was, section)?)) else { return };
+        self.scroll.pos += moved;
+        self.scroll_target += moved;
+        self.drawn_flow.set(Some(now));
+    }
+
     fn return_waiting(&self, meta: crate::metadata::MetadataView<'_>) -> bool {
         self.return_pending && self.restore_intent.as_ref().is_some_and(|intent| {
-            self.refresh != DetailRefreshPhase::None || self.detail(meta).is_none()
+            self.refresh != DetailRefreshPhase::None || self.detail(meta).is_none() || self.row_waiting(meta)
                 || season::restore_step(self.detail(meta), intent.spot.season,
                 intent.season_requested, meta.season_loading()) != season::RestoreStep::Ready
         })
@@ -3297,13 +3353,14 @@ impl DetailScreen {
     /// is precisely that.
     fn holds(&self, elem: u32, meta: crate::metadata::MetadataView<'_>) -> bool {
         (self.return_pending || self.restore_intent.is_some())
-            && self.keys.iter().any(|key| key.elem == elem)
+            // the collection's heading has one fixed key; the cards have theirs by identity
+            && (elem == collection::HEADING_ELEM || self.keys.iter().any(|key| key.elem == elem))
             && (self.refresh != DetailRefreshPhase::None
                 || meta.detail_request_status(self.sid, &self.rk) == Some(true)
                 // Back from another item's page took this one's detail out of the store, and the
                 // `Enter(Restored)` read that replaces it is queued the same way.
                 || self.return_waiting(meta)
-                || self.detail(meta).is_some() && meta.season_loading())
+                || self.detail(meta).is_some() && (meta.season_loading() || self.row_waiting(meta)))
     }
 
     /// The group of a key this page [`Self::holds`]: the row its card was left in. The engine
@@ -3312,6 +3369,9 @@ impl DetailScreen {
     fn held_group(&self, elem: u32, meta: crate::metadata::MetadataView<'_>) -> Option<GroupId> {
         if !self.holds(elem, meta) {
             return None;
+        }
+        if elem == collection::HEADING_ELEM {
+            return Some(collection::HEADING_GROUP);
         }
         Some(match &self.keys.iter().find(|key| key.elem == elem)?.identity {
             DetailIdentity::Slot(local) => Self::locate_local(*local, false)?.group(),
@@ -3556,7 +3616,7 @@ impl DetailScreen {
             self.restore_intent = None;
             self.return_pending = false;
         }
-        if !loaded {
+        if !loaded || self.row_waiting(meta) {
             self.spin_ms = self.spin_phase.advance(t, &mut fx.present());
         }
         if moving || meta.season_loading() {

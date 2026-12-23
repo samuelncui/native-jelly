@@ -76,10 +76,14 @@ pub(super) fn reset_tracker_for_test(adapter: &super::MetadataAdapter, enabled: 
     arm(adapter, enabled);
 }
 
+/// Replies one batch may hold: a terminal per request that may be out, and what the live one landed
+/// before its own.
+const MAX_REPLIES: usize = super::DETAIL_INFLIGHT as usize + super::DETAIL_LANDINGS;
+
 pub(super) fn admit(adapter: &super::MetadataAdapter, addr: nj_machine::machine::Addr)
     -> Result<(), nj_machine::landing::AdmissionError> {
     let mut tracker = tracker(adapter);
-    let result = adapter.detail_landing_ref().admit(addr);
+    let result = adapter.detail_landing_ref().admit_stream(addr);
     if result.is_ok() && tracker.enabled && tracker.active.insert(addr.req.0, false).is_some() {
         tracker.failure = Some("duplicate tracked detail admission");
     }
@@ -106,7 +110,7 @@ pub(super) fn cancel_all(adapter: &super::MetadataAdapter) {
                 publish_replies(adapter, &mut tracker, &retired)?;
                 if !tracker.pending.is_empty() { return Err("unrecorded local detail cancellation"); }
             } else { tracker.pending.clear(); }
-            for reply in retired { tracker.active.remove(&reply.req); }
+            for reply in retired.iter().filter(|reply| reply.terminal) { tracker.active.remove(&reply.req); }
             Ok(())
         })();
         if let Err(reason) = result {
@@ -117,35 +121,54 @@ pub(super) fn cancel_all(adapter: &super::MetadataAdapter) {
     adapter.detail_landing_ref().clear();
 }
 
-fn push_terminal(tracker: &mut Tracker, req: u32, lane: ReplyLane) {
+fn push(tracker: &mut Tracker, req: u32, terminal: bool, lane: ReplyLane) {
     if !tracker.enabled { return; }
     if !tracker.active.contains_key(&req) {
         tracker.failure = Some("unknown detail publication");
         return;
     }
-    if tracker.pending.iter().any(|reply| reply.req == req) || tracker.pending.len() >= 4 {
+    if tracker.pending.iter().any(|reply| reply.req == req && reply.terminal) || tracker.pending.len() >= MAX_REPLIES {
         tracker.failure = Some("duplicate or excess detail publication");
         return;
     }
     tracker.seq = tracker.seq.wrapping_add(1);
-    tracker.pending.push_back(Reply { seq:tracker.seq, req, terminal:true, lane });
+    tracker.pending.push_back(Reply { seq:tracker.seq, req, terminal, lane });
+}
+
+/// What `Tracker` records of `data`: a copy through the wire format. `None` while it is off.
+fn shadow(tracker: &Tracker, data: &Option<Detail>) -> Option<Option<Detail>> {
+    if !tracker.enabled { return None; }
+    serde_json::to_value(data).ok().and_then(|value| serde_json::from_value(value).ok())
 }
 
 pub(super) fn put(adapter: &super::MetadataAdapter, addr: nj_machine::machine::Addr, key: DetailKey, data: Option<Detail>) {
     let mut tracker = tracker(adapter);
-    let shadow = if tracker.enabled {
-        serde_json::to_value(&data).ok().and_then(|value| serde_json::from_value(value).ok())
-    } else { None };
+    let shadow = shadow(&tracker, &data);
     let result = adapter.detail_landing_ref().put(addr, key.clone(), data);
-    let lane = if tracker.active.get(&addr.req.0).copied().unwrap_or(false)
-        || result == Err(nj_machine::landing::PublishError::Full) {
+    let lane = if tracker.active.get(&addr.req.0).copied().unwrap_or(false) {
         Some(ReplyLane::Dropped(addr.req.0))
     } else if result.is_ok() {
         shadow.map(|data| ReplyLane::Data(((key.0).raw(), key.1), data))
     } else { None };
-    if let Some(lane) = lane { push_terminal(&mut tracker, addr.req.0, lane); }
+    if let Some(lane) = lane { push(&mut tracker, addr.req.0, true, lane); }
     else if tracker.enabled {
         tracker.failure = Some("failed detail publication");
+    }
+}
+
+/// A landing that does not end its request. One for a cancelled request goes nowhere and is not
+/// recorded; one past the queue's bound ended the request with a `Dropped` terminal.
+pub(super) fn progress(adapter: &super::MetadataAdapter, addr: nj_machine::machine::Addr, key: DetailKey, data: Option<Detail>) {
+    use nj_machine::landing::PublishError;
+    let mut tracker = tracker(adapter);
+    let shadow = shadow(&tracker, &data);
+    match adapter.detail_landing_ref().progress(addr, key.clone(), data) {
+        Ok(()) => if let Some(data) = shadow {
+            push(&mut tracker, addr.req.0, false, ReplyLane::Data(((key.0).raw(), key.1), data));
+        },
+        Err(PublishError::Cancelled) => {}
+        Err(PublishError::Full) => push(&mut tracker, addr.req.0, true, ReplyLane::Dropped(addr.req.0)),
+        Err(_) => if tracker.enabled { tracker.failure = Some("failed detail publication"); },
     }
 }
 
@@ -162,7 +185,7 @@ pub(super) fn refused(adapter: &super::MetadataAdapter, addr: nj_machine::machin
             // assigned when the recorded observation arrives: unsupplied worker completions may
             // precede this synchronous refusal. Never advance the replay sequence here.
             tracker.pending.push_back(Reply { seq:0, req:addr.req.0, terminal:true, lane });
-        } else { push_terminal(&mut tracker, addr.req.0, lane); }
+        } else { push(&mut tracker, addr.req.0, true, lane); }
     }
     else if tracker.enabled { tracker.failure = Some("failed detail refusal publication"); }
 }
@@ -181,15 +204,24 @@ fn matches_landed(reply: &Reply, landed: &nj_machine::landing::Landed<DetailKey,
 }
 
 pub(crate) fn validate(value: &serde_json::Value) -> Result<(), &'static str> {
+    validate_replies(value, false)
+}
+
+/// A landing before the terminal always carries data. In a cancellation (`retired`) it is discarded
+/// data, which keeps its place in the sequence.
+fn validate_replies(value: &serde_json::Value, retired: bool) -> Result<(), &'static str> {
     let replies: Vec<Reply> = serde_json::from_value(value.clone()).map_err(|_| "invalid detail replies")?;
-    if replies.is_empty() || replies.len() > 4 || serde_json::to_value(&replies).ok().as_ref() != Some(value) {
+    if replies.is_empty() || replies.len() > MAX_REPLIES || serde_json::to_value(&replies).ok().as_ref() != Some(value) {
         return Err("noncanonical detail replies");
     }
     let mut seen = BTreeSet::new();
     let mut last = None;
     for reply in &replies {
-        if !reply.terminal { return Err("nonterminal detail reply"); }
-        if !seen.insert(reply.req) { return Err("duplicate detail terminal"); }
+        if !reply.terminal && !retired && !matches!(reply.lane, ReplyLane::Data(_, Some(_))) {
+            return Err("nonterminal detail reply");
+        }
+        if seen.contains(&reply.req) { return Err("duplicate detail terminal"); }
+        if reply.terminal { seen.insert(reply.req); }
         if last.is_some_and(|seq| reply.seq <= seq) { return Err("incoherent detail reply sequence"); }
         last = Some(reply.seq);
         match &reply.lane {
@@ -206,7 +238,7 @@ pub(crate) fn validate(value: &serde_json::Value) -> Result<(), &'static str> {
 }
 
 pub(crate) fn validate_retired(value: &serde_json::Value) -> Result<(), &'static str> {
-    validate(value)?;
+    validate_replies(value, true)?;
     let replies: Vec<Reply> = serde_json::from_value(value.clone()).map_err(|_| "invalid detail cancellation replies")?;
     if replies.iter().any(|r| !matches!(r.lane, ReplyLane::Dropped(req) if req == r.req)) {
         return Err("non-dropped detail cancellation terminal");
@@ -226,7 +258,7 @@ pub(super) fn drain_live(adapter: &super::MetadataAdapter, want: &Option<DetailK
     if out.iter().any(|landed| !replies.iter().any(|reply| matches_landed(reply, landed))) {
         tracker.failure = Some("detail drain did not match recorded completion");
     }
-    for reply in &replies { tracker.active.remove(&reply.req); }
+    for reply in replies.iter().filter(|reply| reply.terminal) { tracker.active.remove(&reply.req); }
     if let Some(reason) = tracker.failure.take() { crate::stores::tape::fail(reason); }
     if replies.is_empty() && out.is_empty() { None } else { Some((replies, Drain { landed:out })) }
 }
@@ -244,7 +276,7 @@ pub(super) fn supply(adapter: &super::MetadataAdapter, replies: Vec<Reply>, want
     if out.iter().any(|landed| !replies.iter().any(|reply| matches_landed(reply, landed))) {
         return Err("detail drain did not match supplied completion");
     }
-    for reply in &replies { tracker.active.remove(&reply.req); }
+    for reply in replies.iter().filter(|reply| reply.terminal) { tracker.active.remove(&reply.req); }
     Ok((replies, Drain { landed:out }))
 }
 
@@ -265,12 +297,18 @@ fn publish_replies(adapter: &super::MetadataAdapter, tracker: &mut Tracker, repl
             tracker.seq = reply.seq;
             continue; // Already published by the real false-spawn path; consume it once below.
         }
+        if cancelled && !reply.terminal {
+            tracker.seq = reply.seq; // landed and discarded before a pump; the request is still out
+            continue;
+        }
         let addr = detail_addr(reply.req);
         let result = match &reply.lane {
             ReplyLane::Data((sid, rk), data) => {
                 let data = serde_json::to_value(data).ok().and_then(|value| serde_json::from_value(value).ok())
                     .ok_or("invalid detail result encoding")?;
-                adapter.detail_landing_ref().put(addr, (crate::catalog::ServerId::from_raw(*sid), rk.clone()), data)
+                let key = (crate::catalog::ServerId::from_raw(*sid), rk.clone());
+                if reply.terminal { adapter.detail_landing_ref().put(addr, key, data) }
+                else { adapter.detail_landing_ref().progress(addr, key, data) }
             }
             ReplyLane::Dropped(_) => adapter.detail_landing_ref().dropped(addr),
             ReplyLane::Refused(_) => adapter.detail_landing_ref().refused(addr),
@@ -288,7 +326,7 @@ pub(crate) struct Validator {
     last_boundary: u64,
     // Preflight visits a frame's effects before its results. A cancellation effect can describe
     // a completion AFTER that frame's pump. Compress consecutive retirements until the missing
-    // pump batch is checked; at most four gaps can come from the four reserved completions.
+    // pump batch is checked; each gap comes from a reserved completion, so they are bounded alike.
     retired_ranges: VecDeque<(u64, u64)>,
 }
 
@@ -320,14 +358,15 @@ impl Validator {
     }
 
     fn complete(&mut self, value: &serde_json::Value, cancelled: bool) -> Result<(), &'static str> {
-        validate(value)?;
+        validate_replies(value, cancelled)?;
         let replies: Vec<Reply> = serde_json::from_value(value.clone()).map_err(|_| "invalid detail replies")?;
         for reply in replies {
             if !cancelled && reply.seq != self.last_seq.wrapping_add(1) {
                 return Err("incoherent detail reply sequence");
             }
-            let (launched, sid, rk) = self.admitted.remove(&reply.req)
+            let (launched, sid, rk) = self.admitted.get(&reply.req).cloned()
                 .ok_or("unknown detail publication")?;
+            if reply.terminal { self.admitted.remove(&reply.req); }
             if let ReplyLane::Data((actual_sid, actual_rk), _) = &reply.lane {
                 if *actual_sid != sid || actual_rk != &rk {
                     return Err("mismatched detail admission identity");
@@ -351,7 +390,7 @@ impl Validator {
             while self.retired_ranges.front().is_some_and(|(start, _)| *start == self.last_seq + 1) {
                 self.last_seq = self.retired_ranges.pop_front().unwrap().1;
             }
-            if self.retired_ranges.len() > 4 { return Err("excess detail cancellation sequence gaps"); }
+            if self.retired_ranges.len() > MAX_REPLIES { return Err("excess detail cancellation sequence gaps"); }
         }
         Ok(())
     }
@@ -504,34 +543,92 @@ mod tests {
         use crate::stores::tape;
         controlled(false);
         let mut workers = Vec::new();
-        for n in 0..4 { workers.push(request(&format!("item-{n}"), true, false)); }
-        // Exactly three cancelled workers still running; the fourth has completed before clear.
-        land_detail(test_adapter(), crate::catalog::ServerId::from_raw(0), "item-3", workers[3], None);
-        let fifth = request("fifth", true, false);
-        assert_ne!(fifth, 0, "recording admits the fifth without a pump");
+        let full = super::super::DETAIL_INFLIGHT;
+        for n in 0..full { workers.push(request(&format!("item-{n}"), true, false)); }
+        // Every worker but the last is cancelled and still running; the last completes before clear.
+        let last = workers.pop().unwrap();
+        land_detail(test_adapter(), crate::catalog::ServerId::from_raw(0), &format!("item-{}", full - 1), last, None);
+        let next = request("next", true, false);
+        assert_ne!(next, 0, "recording admits one more without a pump");
         let (admissions, failure) = tape::finish();
         assert_eq!(failure, None);
         let recording_drops = test_adapter().detail_landing.dropped_count();
         // Finish all actual reservations before resetting the test environment.
-        for &req in workers.iter().take(3).chain(std::iter::once(&fifth)) {
+        for &req in workers.iter().chain(std::iter::once(&next)) {
             land_detail(test_adapter(), crate::catalog::ServerId::from_raw(0), "unused", req, None);
         }
         pump_detail(test_state(), test_adapter());
         controlled(true);
         let before = test_adapter().detail_landing.dropped_count();
         tape::begin(admissions.clone().into(), Default::default());
-        for n in 0..4 { request(&format!("item-{n}"), true, true); }
-        let replay_fifth = request("fifth", true, true);
+        for n in 0..full { request(&format!("item-{n}"), true, true); }
+        let replay_next = request("next", true, true);
         let outcome = tape::finish();
         let replay_drops = test_adapter().detail_landing.dropped_count() - before;
-        // Cleanup works on RED too, when the fifth was capacity-rejected.
-        for req in 1..=5 { let _ = test_adapter().detail_landing.dropped(detail_addr(req)); }
+        // Cleanup works on RED too, when the last was capacity-rejected.
+        for req in 1..=full + 1 { let _ = test_adapter().detail_landing.dropped(detail_addr(req)); }
         test_adapter().detail_landing.clear();
         tape::reset_for_test();
-        assert_eq!(replay_fifth, fifth, "cancellation must retire at the boundary before admission");
+        assert_eq!(replay_next, next, "cancellation must retire at the boundary before admission");
         assert_eq!(outcome, (admissions, None));
         assert!(recording_drops > 0);
         assert_eq!(replay_drops, 1, "the cancellation drop is observed before the pump too");
+    }
+
+    /// An item, its rows and the end of the request replay as they were recorded; so does a request
+    /// that is cancelled between them, before and after its first landing was pumped.
+    #[test]
+    fn landings_before_the_terminal_replay_as_recorded() {
+        let _guard = nj_base::testlock::serial();
+        use crate::stores::tape;
+        let sid = crate::catalog::ServerId::from_raw(0);
+        let so_far = |rk: &str| Detail { sid, rk: rk.into(),
+            pending: Parts { extras: true, related: true, ..Default::default() }, ..Default::default() };
+        let script = |replay: bool| {
+            controlled(replay);
+            move |step: usize, req: &mut u32| match step {
+                0 => { *req = request("a", true, replay); if !replay { land_detail_so_far(test_adapter(), sid, "a", *req, so_far("a")); } }
+                1 => if !replay { land_detail(test_adapter(), sid, "a", *req, Some(Detail { sid, rk: "a".into(), ..Default::default() })); },
+                2 => { *req = request("b", true, replay); if !replay { land_detail_so_far(test_adapter(), sid, "b", *req, so_far("b")); } }
+                // cancels "b", whose second landing no pump has seen
+                3 => {
+                    if !replay { land_detail_so_far(test_adapter(), sid, "b", *req, so_far("b")); }
+                    let b = std::mem::replace(req, request("c", true, replay));
+                    if !replay { land_detail(test_adapter(), sid, "b", b, None); land_detail(test_adapter(), sid, "c", *req, Some(so_far("c"))); }
+                }
+                _ => unreachable!(),
+            }
+        };
+        let mut frames = Vec::new();
+        let mut shown = Vec::new();
+        let (run, mut req) = (script(false), 0);
+        for step in 0..4 {
+            run(step, &mut req);
+            pump_detail(test_state(), test_adapter());
+            shown.push(super::super::current(test_state()).map(|d| (d.rk.clone(), d.pending)));
+            let results = tape::take_results();
+            let (admissions, failure) = tape::finish();
+            assert_eq!(failure, None, "recording step {step}");
+            frames.push((admissions, results));
+        }
+        let mut validator = Validator::default();
+        for (admissions, results) in &frames {
+            for admission in admissions { validator.admission(admission).unwrap(); }
+            for result in results { validator.completion(&result["data"]).unwrap(); }
+        }
+        let (run, mut req) = (script(true), 0);
+        for (step, (admissions, results)) in frames.iter().enumerate() {
+            tape::begin(admissions.clone().into(), results.clone().into());
+            run(step, &mut req);
+            pump_detail(test_state(), test_adapter());
+            assert_eq!(super::super::current(test_state()).map(|d| (d.rk.clone(), d.pending)), shown[step], "step {step}");
+            assert_eq!(&tape::take_results(), results, "step {step}");
+            assert_eq!(tape::finish(), (admissions.clone(), None), "step {step}");
+        }
+        assert_eq!(test_adapter().detail_landing.inflight(detail_addr(req).to), 0);
+        super::super::clear(test_state(), test_adapter());
+        reset(false);
+        tape::reset_for_test();
     }
 
     fn dropped(seq: u64, req: u32) -> Reply {

@@ -148,7 +148,9 @@ about to establish. That fact is what decides §3 below.
    once, while an explicit terminal already queued/consumed makes guard drop a no-op. The caller
    still answers OS spawn refusal, because no worker guard exists when the closure never starts.
    This clarifies §5.2's one-answer rule for §2.3's multievent login protocol as one terminal per
-   admitted stream, with progress explicitly nonterminal. Metadata remains strictly one-shot.
+   admitted stream, with progress explicitly nonterminal. A Metadata detail request is such a
+   stream: the item lands first and settles the spinner, its rows (`DetailRow`) follow as each
+   answers, and the terminal carries the whole item with the last of them.
    The bounds count records/reservations, not bytes of unconstrained payloads: Session integration
    must enforce QR/HTTP/result payload limits. Session adapter wiring and full queued-payload
    canonical replay hashing remain mandatory subsequent work.

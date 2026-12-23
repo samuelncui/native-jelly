@@ -71,6 +71,7 @@ fn body(entry: EntryId, rk: &str) -> DetailScreen {
         preview_started_for: None,
         preview_had_picture: false,
         trailer_ctl: super::trailer::Transport::IDLE,
+        drawn_flow: std::cell::Cell::new(None),
         restore_intent: None, teardown_cleared: false, scroll: Spring::at(0.0),
         refresh: DetailRefreshPhase::None,
         refresh_gen: 0,
@@ -250,6 +251,47 @@ fn retained_detail_back_keeps_the_engine_key_until_its_own_landing() {
     crate::metadata::set_current_for_test(test_store().state_mut(), None);
 }
 
+/// Back to a Related card: the item is there before its similar titles are, and the focus waits for
+/// the card rather than falling to Play. When that request fails there is no card to wait for.
+#[test]
+fn a_return_to_a_row_waits_for_that_row_and_not_past_its_failure() {
+    let _guard = nj_base::testlock::serial();
+    for answered in [true, false] {
+        let (mut d, mut rig) = boot();
+        let key = first(&d, related::RELATED_GROUP);
+        d.set_focus_in(Some(key), Some(related::RELATED_GROUP));
+        d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
+        crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
+        frame(&mut d, &mut rig, 32);
+        crate::metadata::set_current_for_test(test_store().state_mut(), None);
+        let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
+        d.request(MachineId::Nav, NavOp::Pop);
+        frame(&mut d, &mut rig, 48);
+        let mut so_far = item("a", false);
+        so_far.related.clear();
+        so_far.pending.related = true;
+        assert!({ let (s, a) = test_store().split_for_test(); crate::metadata::land_detail_so_far_for_test(s, a, request, so_far.clone()) });
+        d.store_changed(StoreId::Metadata.ord(), 64);
+        frame(&mut d, &mut rig, 64);
+        assert_eq!(d.focus(), Some(key), "the item alone must not end the return");
+        let last = if answered { item("a", false) } else {
+            so_far.pending.related = false;
+            so_far.refused.related = true;
+            so_far
+        };
+        assert!({ let (s, a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(s, a, ServerId::UNSET, "a", request, Some(last)) });
+        d.store_changed(StoreId::Metadata.ord(), 80);
+        frame(&mut d, &mut rig, 80);
+        if answered {
+            assert_eq!(d.focus(), Some(key));
+            assert!(screen(&d).scroll_target > 0.0);
+        } else {
+            assert_eq!(d.focus().unwrap().elem, hero::ELEM_PLAY);
+        }
+        test_store().run(MetadataCmd::Clear);
+    }
+}
+
 /// Back from another item's page finds this one's detail gone, and the read that replaces it is
 /// queued behind the return: for a frame the store knows of no request.
 #[test]
@@ -314,6 +356,44 @@ fn a_direction_while_the_page_waits_for_its_read_seats_the_focus_on_play() {
     assert_eq!(d.focus(), Some(key));
     assert_eq!(recorded_press(&mut d, &mut rig, Key::Right, 64), Vec::<&str>::new());
     assert_eq!(d.focus().map(|k| k.elem), Some(hero::ELEM_PLAY));
+}
+
+/// The collection's heading waits for its row the same way, and OK does nothing before it is there.
+#[test]
+fn a_return_to_the_collections_heading_waits_for_the_collection() {
+    let _guard = nj_base::testlock::serial();
+    let film = || {
+        let mut film = item("a", false);
+        film.collection = Some(crate::metadata::CollectionShelf {
+            title: "set".into(), rk: "c1".into(), section: 0, tag: 0, count: 2,
+            members: ["m1", "m2"].map(|rk| crate::catalog_fetch::PmsMovie { rk: rk.into(), ..Default::default() }).into(),
+        });
+        film
+    };
+    let (mut d, mut rig) = boot_with(film());
+    let key = FocusKey { elem: collection::HEADING_ELEM, ..first(&d, related::RELATED_GROUP) };
+    d.set_focus_in(Some(key), Some(collection::HEADING_GROUP));
+    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
+    frame(&mut d, &mut rig, 32);
+    crate::metadata::set_current_for_test(test_store().state_mut(), None);
+    let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
+    d.request(MachineId::Nav, NavOp::Pop);
+    frame(&mut d, &mut rig, 48);
+    let mut so_far = film();
+    so_far.collection = None;
+    so_far.pending.collection = true;
+    assert!({ let (s, a) = test_store().split_for_test(); crate::metadata::land_detail_so_far_for_test(s, a, request, so_far) });
+    d.store_changed(StoreId::Metadata.ord(), 64);
+    frame(&mut d, &mut rig, 64);
+    assert_eq!(d.focus(), Some(key), "the item alone must not end the return");
+    assert_eq!(recorded_press(&mut d, &mut rig, Key::Ok, 72), Vec::<&str>::new());
+    assert!(rig.opened.is_empty() && d.focus() == Some(key));
+    assert!({ let (s, a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(s, a, ServerId::UNSET, "a", request, Some(film())) });
+    d.store_changed(StoreId::Metadata.ord(), 80);
+    frame(&mut d, &mut rig, 80);
+    assert_eq!(d.focus(), Some(key));
+    test_store().run(MetadataCmd::Clear);
 }
 
 #[test]
