@@ -1015,6 +1015,18 @@ impl PlayerScreen {
             self.drop_transport_tap();
             self.seek_burst.reset();
         }
+        // A LEFT/RIGHT key-up ends what only the press held, on every path below: the hold is
+        // over (so BACK's hide lands a released hold as it lands a tap, `hide_on_back`), and a
+        // press that only raised a hidden transport drops its preview now rather than at the
+        // settle time. An FF/REW tap is a jump, not a reveal, and lands on its key-up (`jump_key`).
+        if matches!(key, Key::Left { .. } | Key::Right { .. }) && edge == Edge::Up {
+            self.scrub.hold = false;
+            if self.scrub.reveal && !self.transport_tap {
+                self.scrub.ns = -1;
+                self.scrub.disengage();
+                self.scrub.commit_at = 0;
+            }
+        }
         if self.jump_key(ps, key, edge, held_ms, now, fx) { return Handled::Yes; }
         match key {
             Key::Play | Key::Pause | Key::PlayPause => {
@@ -1219,7 +1231,7 @@ impl PlayerScreen {
             input::ScrubPress::Reveal => {
                 self.hud.nav.focus = 0;
                 if dur > 0 {
-                    self.scrub.begin(now, fwd); // a reveal that never moves retires at the settle time
+                    self.scrub.begin(now, fwd); // a reveal retires on its key-up (`handle_key`), or settles unmoved
                     self.scrub.reveal = true;
                     self.scrub.ns = self.jump_position(ps);
                 }
@@ -2686,6 +2698,66 @@ mod scrub_ownership_tests {
         assert_eq!(seeks(asked), vec![PlayerReq::CommitSeek(DEFAULT_HOP)],
             "the tapped seek lands exactly once");
         assert!(!page.hud_up(ps, 2_000), "…and the controls are down");
+    }
+
+    /// …and a released hold is a pending seek like a tap: a BACK that hides the controls within the
+    /// settle time lands it, on each path a hold reaches the scrubber by (the arrows on the bar,
+    /// FF/REW, and Instant D-pad seeking's drag on a hidden transport).
+    #[test]
+    fn back_hiding_the_controls_lands_a_released_hold() {
+        use crate::route::{BackHidesControls, InstantDpadSeeking};
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let _i = player_hud::SkipIntervalGuard::set(crate::catalog::session::SkipInterval::Seconds10);
+        struct Restore(BackHidesControls, InstantDpadSeeking);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::route::restore_back_hides_controls(self.0);
+                crate::route::restore_instant_dpad_seeking(self.1);
+            }
+        }
+        let _restore = Restore(crate::route::back_hides_controls(), crate::route::instant_dpad_seeking());
+        crate::route::restore_back_hides_controls(BackHidesControls::On);
+        let held = crate::ui::hold::DRAG_AFTER_MS + 50;
+        for (name, sym, instant) in [("arrow", SDLK_RIGHT, false), ("FF", consts::WCODE_FASTFORWARD, false), ("instant drag", SDLK_RIGHT, true)] {
+            crate::route::restore_instant_dpad_seeking(if instant { InstantDpadSeeking::On } else { InstantDpadSeeking::Off });
+            let mut page = if instant { PlayerScreen::new(ENTRY) } else { page_on_the_bar() };
+            page.hud.until = 60_000;
+            let mut asked = Vec::new();
+            asked.extend(key(&mut page, sym, Edge::Down, 1_000).1);
+            asked.extend(key_held(&mut page, sym, held, 1_000 + held).1);
+            let target = page.scrub.ns;
+            asked.extend(key(&mut page, sym, Edge::Up, 1_000 + held + 20).1);
+            let before = seeks(std::mem::take(&mut asked));
+            page.hud.visible_at_press = true; // the BACK finds the controls up
+            asked.extend(key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_000 + held + 100).1);
+            asked.extend(tick(&mut page, 1_000 + held + 100 + input::TAP_COMMIT_MS + 100).1);
+            assert!(!asked.contains(&PlayerReq::Exit), "{name}: the BACK hides, it does not leave");
+            let landed = seeks(asked);
+            assert_eq!(landed, vec![PlayerReq::CommitSeek(target)], "{name}: the released hold lands once (before BACK: {before:?})");
+        }
+    }
+
+    /// A tap on a hidden transport only raises it: once the key is up the preview is gone, so no
+    /// still frame or REW mark lingers until the settle time. An FF/REW tap is a jump, not a reveal,
+    /// and still lands on its key-up.
+    #[test]
+    fn a_reveal_tap_ends_its_preview_on_the_key_up() {
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let _i = player_hud::SkipIntervalGuard::set(crate::catalog::session::SkipInterval::Seconds10);
+        let mut page = PlayerScreen::new(ENTRY);
+        key(&mut page, SDLK_RIGHT, Edge::Down, 1_000);
+        assert!(page.scrub.reveal && page.scrub.ns >= 0, "premise: the press reveals with a preview");
+        let up = seeks(key(&mut page, SDLK_RIGHT, Edge::Up, 1_050).1);
+        assert!(up.is_empty(), "a reveal seeks nothing");
+        assert_eq!((page.scrub.ns, page.scrub.commit_at, page.scrub.dir), (-1, 0, 0), "the preview ends on the key-up");
+        assert!(seeks(tick(&mut page, 1_000 + 3 * input::TAP_COMMIT_MS).1).is_empty(), "and nothing settles later");
+
+        let mut page = PlayerScreen::new(ENTRY);
+        key(&mut page, consts::WCODE_FASTFORWARD, Edge::Down, 1_000);
+        assert_eq!(seeks(key(&mut page, consts::WCODE_FASTFORWARD, Edge::Up, 1_050).1),
+            vec![PlayerReq::CommitSeek(DEFAULT_HOP)], "an FF tap on a hidden transport still jumps");
     }
 
 /// **Instant D-pad seeking: a hold turns the jump into a drag.** The press jumps one Skip
