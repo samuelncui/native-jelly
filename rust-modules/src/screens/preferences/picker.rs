@@ -187,7 +187,7 @@ impl PickerPage {
         } else { false }
     }
     /// Rebuild the list. `seat_current` opens it on the checked option (construction, a snapshot
-    /// landing); otherwise the cursor stays on its row by identity.
+    /// landing); otherwise the cursor stays on its row by identity, and the list where it has scrolled.
     fn rebuild(&mut self, seat_current: bool) {
         self.state.quality = crate::route::quality();
         self.state.direct_play = crate::route::direct_play_mode();
@@ -221,7 +221,7 @@ impl PickerPage {
         let keep = if seat_current { OptionId::Choice(current.clone()) } else {
             self.form.selected_id().cloned().unwrap_or_else(|| OptionId::Choice(current.clone())) };
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
-        self.form.set(form, Some(&keep));
+        if seat_current { self.form.set(form, Some(&keep)); } else { self.form.set_sliding(form, Some(&keep)); }
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
         true
     }

@@ -50,6 +50,37 @@ fn choosing_the_checked_value_pops_without_a_write() {
     crate::route::restore_quality(previous);
 }
 
+/// A language list that has scrolled stays there when its rows are rebuilt under the cursor: OK on a
+/// language, the save that fails (the list then glides on to Retry), and Retry itself.
+#[test]
+fn a_scrolled_language_list_stays_in_place_while_a_pick_is_saved() {
+    let _serial = nj_base::testlock::serial();
+    let _session = crate::catalog::session::TempSession::new("picker-keeps-scroll");
+    let cultures = std::sync::Arc::new(
+        (0..100).map(|i| crate::jf::preferences::Culture { code: format!("l{i:03}"), name: format!("Language {i:03}") }).collect::<Vec<_>>(),
+    );
+    let account = Account::new("picker-keeps-scroll", 23, AudioPreferences { audio_language: Some("l007".into()), cultures, ..Default::default() });
+    let mut page = audio_picker(&account, PickerKind::AudioLanguage);
+    let settle = |page: &mut PickerPage| {
+        for _ in 0..600 { page.form.table.update(1.0 / 60.0, 600.0); }
+        page.form.table.scroll_pos()
+    };
+    let pick = key_of(&page, &Value::Language("l050".into()));
+    form_focus(&mut page.form, pick);
+    let middle = settle(&mut page);
+    assert!(middle > 0.0, "the list has scrolled");
+    let reply = save_reply(drive(&mut page, ScreenEvent::Activate(pick), pick));
+    assert_eq!((page.form.selected_key(), page.form.table.scroll_pos()), (Some(RowKey(pick)), middle), "OK on a language");
+    reply.send(AccountPreferenceReply { request: Some(account.request.clone()), outcome: Err(PreferenceError::Unavailable) }).unwrap();
+    drive(&mut page, tick(), pick);
+    assert_eq!(page.form.selected_key(), Some(RowKey(RETRY_KEY)));
+    assert!(page.form.table.scroll_pos() >= middle, "down to Retry from where the list was, not from the top");
+    let end = settle(&mut page);
+    assert!(end > middle, "the list goes on to Retry");
+    save_reply(drive(&mut page, ScreenEvent::Activate(RETRY_KEY), RETRY_KEY));
+    assert_eq!(page.form.table.scroll_pos(), end, "OK on Retry");
+}
+
 /// OK on the already-checked language is not a change and must not write to the server; a
 /// different one still does.
 #[test]
