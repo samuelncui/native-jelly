@@ -66,6 +66,8 @@ impl Drop for Cleanup {
     fn drop(&mut self) {
         crate::player::ffi_host::force_clocksink_for_test(false);
         crate::player::ffi_host::reset_native_lifecycle_for_test();
+        // The stop parks the native object for a frame poll these tests never run.
+        SHARED.test_force_native_idle();
         SHARED.reset_session();
         crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
     }
