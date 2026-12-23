@@ -3534,6 +3534,35 @@ fn the_heading_is_a_hover_focus_stop_that_wins_over_the_member_cards() {
     clear();
 }
 
+/// Back to an episode of another season: the page is there, its season is still being read. OK then
+/// must not arm a press on the card, which the landing would complete as a play.
+#[test]
+fn ok_on_a_card_the_page_still_waits_for_is_taken_by_the_page() {
+    let sid = ServerId::UNSET;
+    let guard = install(detail(sid, "show"));
+    let mut screen = bare(&guard, sid, "show");
+    screen.sync_keys(test_store().view());
+    let elem = screen.next_elem;
+    screen.keys.push(DetailKey {
+        identity: DetailIdentity::Episode { sid, rk: "another season's".into(), text: false },
+        elem,
+    });
+    screen.restore_intent = Some(RestoreIntent { spot: Spot::default(), episode: None, season_requested: true });
+    screen.refresh = DetailRefreshPhase::Requested;
+    let press = |edge| ScreenEvent::Input(InputEvent {
+        at: Default::default(), source: nj_machine::machine::Source::Script,
+        kind: InputKind::Key { key: Key::Ok, edge, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
+    });
+    for edge in [Edge::Down, Edge::Repeat] {
+        let (handled, effects) = step(&mut screen, &press(edge), Some(elem));
+        assert!(handled == Handled::Yes && effects.is_empty(), "{edge:?}");
+    }
+    let listed = screen.engine_key(episodes::elem(0, episodes::Row::Still).unwrap()).unwrap();
+    let (handled, _) = step(&mut screen, &press(Edge::Down), Some(listed));
+    assert!(handled == Handled::No, "a card that is there is the engine's to press");
+    clear();
+}
+
 #[test]
 fn member_keys_follow_the_member_and_the_heading_spot_restores_the_heading() {
     let sid = ServerId::UNSET;

@@ -1310,8 +1310,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
 
     fn group_of(&self, key: &u32, cx: &Cx<'_, H>) -> Option<GroupId> {
         let meta = H::metadata(cx);
-        let located = self.locate(*key, meta)?;
-        self.valid(located, meta).then(|| located.group())
+        match self.locate(*key, meta) {
+            Some(located) if self.valid(located, meta) => Some(located.group()),
+            _ => self.held_group(*key, meta),
+        }
     }
 
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, H>) -> Step<u32> {
@@ -1383,7 +1385,16 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
     fn place(&self, key: &u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
         let meta = H::metadata(cx);
         let measure = cx.measure;
-        let located = self.locate(*key, meta).filter(|l| self.valid(*l, meta))?;
+        let Some(located) = self.locate(*key, meta).filter(|l| self.valid(*l, meta)) else {
+            // The card of a held key is not laid out before the data is back, and nothing else
+            // takes the focus meanwhile: the page is where it stands.
+            return self.held_group(*key, meta).map(|_| Placed {
+                rect: Rect::FULL,
+                rest_rect: Rect::FULL,
+                clip: Rect::FULL,
+                index: None,
+            });
+        };
         let d = self.detail(meta);
         let vertical = if at == At::Drawn {
             self.scroll.pos
@@ -1522,28 +1533,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 }
             }
         }
-        let known = self.keys.iter().any(|key| key.elem == want.elem);
-        // `self.refresh != None` is the page's OWN outstanding server obligation, and it belongs
-        // beside the store's answer rather than behind it. The store's `Some(true)` only reports a
-        // request that has already been ADMITTED; a reconciliation this page started on the
-        // `Enter(Restored)` that Back just delivered has not been, because the command crosses
-        // `AppFx::Store` and the engine's `after_step` runs before the drain reaches that effect
-        // (`ui/dispatch.rs`: `execute_deliver` calls `after_step` immediately after `screen.step`,
-        // and `absorb` queues `Fx::App` at the BACK). Reading the store alone there answers "no
-        // request" for a page that is holding one, and the restored episode key — still in
-        // `self.keys`, still `known` — loses to the hero fallback for exactly one frame, after
-        // which `want.elem` is 0 and unrecoverable. This is not the phase standing in for the
-        // store (trap T2): T2 forbids treating an unadmitted `Requested` as a COMPLETED or
-        // in-flight request, which `pump_restore` above still asks the store about. Here the only
-        // question is whether this page is still waiting for something, and an obligation it has
-        // not discharged is precisely that.
-        if known && (self.return_pending || self.restore_intent.is_some())
-            && (self.refresh != DetailRefreshPhase::None
-                || meta.detail_request_status(self.sid, &self.rk) == Some(true)
-                // Back from another item's page took this one's detail out of the store, and the
-                // `Enter(Restored)` read that replaces it is queued the same way.
-                || self.return_waiting(meta)
-                || self.detail(meta).is_some() && meta.season_loading()) {
+        if self.holds(want.elem, meta) {
             return want;
         }
         if self.detail(meta).is_some() {
@@ -1926,9 +1916,19 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                     fx.invalidate(Provenance::Input);
                     return Handled::Yes;
                 }
+                let on_held = cx.focus.current.filter(|k| k.entry == self.entry)
+                    .is_some_and(|k| self.locate(k.elem, meta).is_none() && self.holds(k.elem, meta));
                 if matches!(input.kind, InputKind::Key { key: Key::Up | Key::Down | Key::Left | Key::Right, edge: Edge::Down, .. }) {
                     self.restore_intent = None;
                     self.return_pending = false;
+                }
+                // A held key's card is not on the page. A direction only ends the wait, and
+                // `reconcile` seats the focus; OK must not arm a press that the card's landing
+                // would complete.
+                if on_held && matches!(input.kind, InputKind::Key {
+                    key: Key::Up | Key::Down | Key::Left | Key::Right | Key::Ok, edge: Edge::Down | Edge::Repeat, .. })
+                {
+                    return Handled::Yes;
                 }
                 if matches!(
                     input.kind,
@@ -3276,6 +3276,51 @@ impl DetailScreen {
             self.refresh != DetailRefreshPhase::None || self.detail(meta).is_none()
                 || season::restore_step(self.detail(meta), intent.spot.season,
                 intent.season_requested, meta.season_loading()) != season::RestoreStep::Ready
+        })
+    }
+
+    /// Does this returning page keep its focus on `elem` until its own data is back?
+    ///
+    /// `self.refresh != None` is the page's OWN outstanding server obligation, and it belongs
+    /// beside the store's answer rather than behind it. The store's `Some(true)` only reports a
+    /// request that has already been ADMITTED; a reconciliation this page started on the
+    /// `Enter(Restored)` that Back just delivered has not been, because the command crosses
+    /// `AppFx::Store` and the engine's `after_step` runs before the drain reaches that effect
+    /// (`ui/dispatch.rs`: `execute_deliver` calls `after_step` immediately after `screen.step`,
+    /// and `absorb` queues `Fx::App` at the BACK). Reading the store alone there answers "no
+    /// request" for a page that is holding one, and the restored episode key, still in
+    /// `self.keys`, loses to the hero fallback of `reconcile` for exactly one frame, after which
+    /// the wanted element is 0 and unrecoverable. This is not the phase standing in for the store
+    /// (trap T2): T2 forbids treating an unadmitted `Requested` as a COMPLETED or in-flight
+    /// request, which [`Self::pump_restore`] still asks the store about. Here the only question is
+    /// whether this page is still waiting for something, and an obligation it has not discharged
+    /// is precisely that.
+    fn holds(&self, elem: u32, meta: crate::metadata::MetadataView<'_>) -> bool {
+        (self.return_pending || self.restore_intent.is_some())
+            && self.keys.iter().any(|key| key.elem == elem)
+            && (self.refresh != DetailRefreshPhase::None
+                || meta.detail_request_status(self.sid, &self.rk) == Some(true)
+                // Back from another item's page took this one's detail out of the store, and the
+                // `Enter(Restored)` read that replaces it is queued the same way.
+                || self.return_waiting(meta)
+                || self.detail(meta).is_some() && meta.season_loading())
+    }
+
+    /// The group of a key this page [`Self::holds`]: the row its card was left in. The engine
+    /// remembers the key with that group, and moves nothing from it: the page takes the directions
+    /// and OK itself while the card is missing.
+    fn held_group(&self, elem: u32, meta: crate::metadata::MetadataView<'_>) -> Option<GroupId> {
+        if !self.holds(elem, meta) {
+            return None;
+        }
+        Some(match &self.keys.iter().find(|key| key.elem == elem)?.identity {
+            DetailIdentity::Slot(local) => Self::locate_local(*local, false)?.group(),
+            DetailIdentity::Season { .. } => season::SEASON_GROUP,
+            DetailIdentity::Episode { .. } => episodes::EPISODES_GROUP,
+            DetailIdentity::Related { .. } => related::RELATED_GROUP,
+            DetailIdentity::Cast { .. } => cast::CAST_GROUP,
+            DetailIdentity::Extra { .. } => extras::EXTRAS_GROUP,
+            DetailIdentity::CollectionMember { .. } => collection::COLLECTION_GROUP,
         })
     }
 

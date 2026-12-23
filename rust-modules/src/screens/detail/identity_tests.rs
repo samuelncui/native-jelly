@@ -118,6 +118,21 @@ impl Rig<TestHost> for TestRig {
     fn clear_opaque_region(&mut self) {}
     fn now_us(&self) -> u64 { 0 }
 }
+struct Recording(Vec<&'static str>);
+impl crate::ui::dispatch::Tap<TestHost> for Recording {
+    fn resolution_active(&self) -> bool { true }
+    fn resolution_error(&mut self, reason: &'static str) { self.0.push(reason); }
+}
+/// One key down in a recorded frame; what the recorder refused.
+fn recorded_press(d: &mut Dispatcher<TestHost>, rig: &mut TestRig, key: Key, ms: u32) -> Vec<&'static str> {
+    let mut recorder = Recording(Vec::new());
+    let report = d.frame_with(rig, tick(ms), vec![nj_machine::machine::InputEvent {
+        at: Default::default(), source: nj_machine::machine::Source::Script,
+        kind: InputKind::Key { key, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
+    }], vec![], &mut recorder, false);
+    d.prune(&report.unmounted);
+    recorder.0
+}
 fn frame(d: &mut Dispatcher<TestHost>, rig: &mut TestRig, ms: u32) {
     let report = d.frame_with(rig, tick(ms), vec![], vec![], &mut NoTap, false);
     d.prune(&report.unmounted);
@@ -249,9 +264,30 @@ fn retained_detail_back_keeps_the_engine_key_before_its_read_is_admitted() {
     frame(&mut d, &mut rig, 32);
     test_store().run(MetadataCmd::Clear);
     d.request(MachineId::Nav, NavOp::Pop);
-    frame(&mut d, &mut rig, 48);
+    // The recorder grades each frame's focus, so the held key has to be a legitimate one.
+    let mut recorder = Recording(Vec::new());
+    let report = d.frame_with(&mut rig, tick(48), vec![], vec![], &mut recorder, false);
+    d.prune(&report.unmounted);
+    assert_eq!(recorder.0, Vec::<&str>::new());
     assert_eq!(test_store().view().detail_request_status(ServerId::UNSET, "a"), None);
     assert_eq!(d.focus(), Some(key), "the return waits for its own read");
+    {
+        let measure = FixtureMeasure;
+        let context = Cx {
+            views: (), tick: Tick::default(), measure: &measure,
+            press: Default::default(), focus: Default::default(), owner: InputOwner::Entry(key.entry),
+        };
+        let page = screen(&d);
+        assert_eq!(Focusable::<TestHost>::group_of(page, &key.elem, &context), Some(related::RELATED_GROUP));
+        let mut groups = Vec::new();
+        Focusable::<TestHost>::groups(page, &context, &mut groups);
+        assert!(groups.iter().all(|g| g.id != related::RELATED_GROUP),
+            "no direction and no OK acts on a card that is not there");
+        let stranger = key.elem + 1000;
+        assert!(Focusable::<TestHost>::place(page, &stranger, &context, At::Drawn).is_none());
+    }
+    assert_eq!(recorded_press(&mut d, &mut rig, Key::Ok, 56), Vec::<&str>::new());
+    assert!(rig.opened.is_empty() && d.focus() == Some(key));
     let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
     frame(&mut d, &mut rig, 64);
     assert!({ let (__s, __a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(__s, __a, ServerId::UNSET, "a", request, Some(item("a", false))) });
@@ -259,6 +295,25 @@ fn retained_detail_back_keeps_the_engine_key_before_its_read_is_admitted() {
     frame(&mut d, &mut rig, 80);
     assert_eq!(d.focus(), Some(key));
     crate::metadata::set_current_for_test(test_store().state_mut(), None);
+}
+
+/// A direction during that wait ends it: the card is not on the page, so the focus goes to Play.
+#[test]
+fn a_direction_while_the_page_waits_for_its_read_seats_the_focus_on_play() {
+    let _guard = nj_base::testlock::serial();
+    test_store().run(MetadataCmd::Clear);
+    let (mut d, mut rig) = boot();
+    let key = first(&d, related::RELATED_GROUP);
+    d.set_focus_in(Some(key), Some(related::RELATED_GROUP));
+    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
+    frame(&mut d, &mut rig, 32);
+    test_store().run(MetadataCmd::Clear);
+    d.request(MachineId::Nav, NavOp::Pop);
+    frame(&mut d, &mut rig, 48);
+    assert_eq!(d.focus(), Some(key));
+    assert_eq!(recorded_press(&mut d, &mut rig, Key::Right, 64), Vec::<&str>::new());
+    assert_eq!(d.focus().map(|k| k.elem), Some(hero::ELEM_PLAY));
 }
 
 #[test]

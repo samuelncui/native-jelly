@@ -1101,8 +1101,9 @@ pub(crate) const COLLECTION_MAX: usize = RELATED_MAX;
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct CollectionShelf {
     pub(crate) title: String,
-    /// The collection's own key; empty when only `section` and `tag` name it.
-    #[serde(default)]
+    /// The collection's own key; empty when only `section` and `tag` name it. Kept off the wire
+    /// then, so a recorded shelf from before the field still round-trips.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) rk: String,
     pub(crate) section: i64,
     pub(crate) tag: i64,

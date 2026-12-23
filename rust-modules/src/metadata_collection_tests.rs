@@ -50,9 +50,15 @@ fn members_of(path: &str, c: char) -> bool {
     path.starts_with("/Items?") && path.contains(&format!("ParentId={}", guid(c)))
 }
 
-fn fetch(answer: fn(&str) -> String) -> (Detail, Rendezvous) {
+/// A server of its own in an empty registry: the registry is the whole suite's and holds sixteen.
+fn serve(pairs: &'static [(&'static str, &'static str)], answer: fn(&str) -> String) -> Rendezvous {
     assert!(nj_net::net::global_init());
-    let server = Rendezvous::start(&[], answer);
+    crate::catalog::reset_servers_for_test();
+    Rendezvous::start(pairs, answer)
+}
+
+fn fetch(answer: fn(&str) -> String) -> (Detail, Rendezvous) {
+    let server = serve(&[], answer);
     let d = fetch_full(server.sid, &key('1')).expect("the item loads");
     (d, server)
 }
@@ -192,7 +198,6 @@ fn the_shelf_survives_a_refused_similar_list() {
 #[test]
 fn a_late_collection_lands_with_the_page() {
     let _g = nj_base::testlock::serial();
-    assert!(nj_net::net::global_init());
     fn answer(path: &str) -> String {
         if path.contains("/Collections") {
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -201,7 +206,7 @@ fn a_late_collection_lands_with_the_page() {
         if members_of(path, 'a') { return films("12"); }
         page(path)
     }
-    let server = Rendezvous::start(&[("/Collections", "/Similar")], answer);
+    let server = serve(&[("/Collections", "/Similar")], answer);
     let adapter = std::sync::Arc::new(MetadataAdapter::default());
     let mut state = MetadataState::default();
     request_detail(&adapter, server.sid, &key('1'));
@@ -213,4 +218,21 @@ fn a_late_collection_lands_with_the_page() {
     assert_eq!(keys(&d.related), [key('7')]);
     assert!(!pump_detail(&mut state, &adapter), "nothing follows");
     assert_eq!(server.missed(), Vec::<String>::new());
+}
+
+/// The suite shares sixteen registry slots: reading many pages here must not use them up.
+#[test]
+fn reading_many_pages_leaves_the_server_registry_room() {
+    let _g = nj_base::testlock::serial();
+    for _ in 0..=crate::catalog::MAX_SERVERS {
+        fetch(page);
+    }
+}
+
+/// `metadata::record` refuses a reply that does not re-serialize as it was recorded.
+#[test]
+fn a_shelf_recorded_before_it_had_a_key_round_trips() {
+    let old = serde_json::json!({"title": "set a", "section": 1, "tag": 812, "members": [], "count": 2});
+    let shelf: CollectionShelf = serde_json::from_value(old.clone()).expect("reads");
+    assert_eq!(serde_json::to_value(shelf).expect("writes"), old);
 }
