@@ -65,8 +65,40 @@ matched LG's own AC-3 channel for channel. On eARC and on the TV's speakers both
 
 On an LG G6, PCM at 32 to 192 kHz played on eARC, under WOW Orchestra and on the TV's speakers, and
 2.0, 5.1 and 7.1 reached the eARC output as PCM (output type `2,1,2`, `2,1,6`, `2,1,8`), also after a
-pause and a seek. A per-channel tone test placed the centre and LFE; where the receiver puts the
-left and right surrounds was not verified.
+pause and a seek. Which speaker the receiver gives each surround was not verified.
+
+**7.1 needs Digital Sound Output on Pass Through.** When the TV mixes the sound on eARC, a G6 drops
+the four surrounds of 8-channel PCM and keeps every channel of 6-channel PCM
+([the 2026-12-23 round](measurements/pcm-7.1-mixing-g6-2026-12-23.md)). WOW Orchestra and the TV's
+speakers play through the TV's mix as well, so 7.1 probably loses its surrounds there too; that was
+not tested channel by channel.
+
+**The first playback after the TV wakes can lose channels.** On the same G6, while the TV mixed the
+sound on eARC, 4 of 10 first playbacks of 5.1, 6.0 or 7.1 PCM had only the front left and right, with
+the centre, LFE and surrounds silent to the end of the clip. The next playback was normal, and no
+later one had the fault. Four first playbacks passed through were normal, too few to show that it
+never happens there. The app's log shows no difference between a good and a bad start. A possible
+cause, not shown, is that the soundbar misses the change from the idle stereo signal to multichannel:
+it dropped the signal once at most bad starts and twice at most good ones.
+
+## When a bitstream goes as PCM
+
+A TrueHD, DTS or DTS-HD row set to *GStreamer* sends PCM, as *PCM via GStreamer* does, for a playback
+whose bitstream cannot go out (`route::audio_output::gst_passthrough`, decided at each start):
+
+- **The TV plays the sound itself** (`tv_speaker*`, WOW Orchestra included): its mix has no use for a
+  bitstream.
+- **The rate does not fit the carrier**, on an `external_arc*` output unless it was read as plain ARC.
+  The 8-channel carrier of TrueHD and DTS-HD always runs at 192 kHz, which only the 48 kHz family
+  matches, so 32, 44.1, 88.2 and 176.4 kHz go as PCM. A DTS row's core has a 2-channel carrier at four
+  times its own rate: it goes as PCM where its rate (48 kHz for a 96 kHz track, 44.1 for 88.2) is not
+  among the ticked *eARC multichannel rates*. With none ticked it goes as it is.
+
+An output or a rate that could not be read leaves the bitstream as chosen. That the TV mixes a
+receiver's sound cannot be read before a start, and the receiver's formats are not checked: a
+bitstream lost there stays silent (see [What it needs](#what-it-needs-from-the-owner-and-its-limits)).
+The Info card's *Audio output* names *PCM via GStreamer* for such a playback, and the event log's
+`start_bufferfeed: audio route` line has both routes.
 
 ## The first buffer and the audio service
 
@@ -160,7 +192,8 @@ playbacks after one played normally.
   stack, not by a typed call (see [The exported hooks](#the-exported-hooks)).
 - **PCM goes through `pcm-multi-ch`,** not `pcm-bypass` (see [PCM](#pcm)).
 - **The route is chosen per format by the owner.** Kodi reads the receiver's format list and falls
-  back; this app checks no receiver formats and has no fallback.
+  back; this app checks no receiver formats, and turns to PCM only by the output and the track's rate
+  ([When a bitstream goes as PCM](#when-a-bitstream-goes-as-pcm)).
 - **After a seek the app waits for Starfish's new segment.** Kodi waits for a new base time, but
   Starfish's seek can keep its base time, and waiting for a new one left the sound off.
 - **No ALSA writes.** Kodi writes the eARC output type back to mixed PCM at stop; this app only reads
@@ -172,13 +205,14 @@ playbacks after one played normally.
 - **Digital Sound Output set to Pass Through.** In Auto or PCM the TV mixes the bitstream and the
   receiver gets silence. The app cannot tell which mode is in effect: the settings service reads
   Auto whatever the mode is. The panel of the *GStreamer* option therefore asks for Pass Through.
-- **A receiver that takes the format.** The route runs whenever the row chooses it and the TV passes
-  the audio check, with no sound-output check and no fallback. On a receiver that cannot take
-  the format the title plays without sound, the event log's `bypass:` lines say how far it got (the
-  sink's pass-through properties, the eARC output type, the converter device and the audio
-  service's answers are logged once), and the owner picks another route.
-- **WOW Orchestra** mixes everything itself: a bitstream through the bypass has no sound there,
-  while PCM plays as part of the TV's mix (see [PCM](#pcm)).
+- **A receiver that takes the format.** Where the bitstream does not [go as
+  PCM](#when-a-bitstream-goes-as-pcm), it goes out whatever formats the receiver declares. On a
+  receiver that cannot take the format the title plays without sound, the event log's `bypass:`
+  lines say how far it got (the sink's pass-through properties, the eARC output type, the converter
+  device and the audio service's answers are logged once), and the owner picks another route.
+- **WOW Orchestra** mixes everything itself: a bitstream through the bypass has no sound there, so
+  the row sends PCM, which plays as part of the TV's mix (see
+  [When a bitstream goes as PCM](#when-a-bitstream-goes-as-pcm)).
 - **Seen on an LG G6 with an LG S80TR** ([the 2026-12-16 round](measurements/audio-routes-g6-2026-12-16.md)):
   - DTS at 44.1 kHz (the 2-channel carrier at 176.4 kHz) was silent; the cause is not known.
   - Multichannel PCM at 32 kHz and at the 44.1 kHz family of rates is silent over eARC, likely the

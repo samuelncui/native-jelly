@@ -104,7 +104,7 @@ pub fn set_audio_converter(available: bool) {
 }
 
 /// How one audio format leaves the app, as the owner set it in Settings → Audio output, one per
-/// [`AudioRow`]: followed as chosen. Stored by these names; what a route is CALLED depends on its
+/// [`AudioRow`]. Stored by these names; what a route is CALLED depends on its
 /// row (`track_menu::audio_route_label`): GStreamer, liblxa, System, Passthrough on the
 /// rows that send the track as it is, "PCM via …"/"Core via …" where the app changes it first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -279,7 +279,8 @@ pub fn is_dts_hd_profile(profile: &str) -> bool {
 
 /// A TV ability a route needs: the only facts that grey a route out (Settings) and send a stored
 /// route's track to the server instead (playback). The output (eARC, Digital Sound Output, the
-/// receiver's formats) and the track never do: an owner's choice is followed as chosen.
+/// receiver's formats) and the track never do; at a start they can turn GStreamer's bitstream into
+/// PCM (`route::audio_output::gst_passthrough`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
     /// The audio check found the GStreamer audio output ([`readiness::Readiness::gst_routes`]).

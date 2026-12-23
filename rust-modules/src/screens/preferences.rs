@@ -734,9 +734,11 @@ fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::rou
     let (body, group): (String, Option<(String, Vec<(bool, String)>)>) = match value {
         // The bitstream through GStreamer reaches the receiver only while the TV does not mix it,
         // which its Digital Sound Output decides: the setting the user must make comes after
-        // what the route needs (design 4.4, rule 3: the description holds the prerequisites).
+        // what the route needs (design 4.4, rule 3: the description holds the prerequisites). Last,
+        // when the start sends PCM instead (`route::audio_output::gst_passthrough`).
         Value::AudioRoute(_, AudioRoute::GstPassthrough) => (
-            format!("{}\n{}", route_panel_text(AudioRoute::GstPassthrough), msg::settings_audio_panel_passthrough()),
+            format!("{}\n{}\n{}", route_panel_text(AudioRoute::GstPassthrough), msg::settings_audio_panel_passthrough(),
+                msg::settings_audio_panel_bitstream_pcm()),
             conditions_of(AudioRoute::GstPassthrough),
         ),
         Value::AudioRoute(_, route) => (route_panel_text(*route).into(), conditions_of(*route)),

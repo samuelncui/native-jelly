@@ -80,6 +80,7 @@
   "settings.audio.panel_older": "适用于较老的 webOS 电视，不需要 root。",
   "settings.audio.panel_dts_decoder": "电视需要支持 DTS 解码。",
   "settings.audio.panel_passthrough": "电视的“数字声音输出”需设为“直通”。",
+  "settings.audio.panel_bitstream_pcm": "音轨的采样率送不出去，或声音由电视喇叭播放（包括 WOW Orchestra）时，改为解码成 PCM。",
   "settings.audio.panel_newer": "适用于较新的 webOS 电视，不需要 root。",
   "settings.audio.panel_tv_pcm": "声道数取决于当前输出。电视的解码器只接受 48 kHz 以下的 PCM，更高的采样率会重采样为 48 kHz。",
   "settings.audio.panel_convert_eac3": "最多 5.1 声道，码率按“E-AC-3 码率”。结果交给电视的解码器。",

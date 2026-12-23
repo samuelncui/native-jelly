@@ -80,6 +80,7 @@
   "settings.audio.panel_older": "Для старых ТВ на webOS. Root не нужен.",
   "settings.audio.panel_dts_decoder": "ТВ должен поддерживать декодирование DTS.",
   "settings.audio.panel_passthrough": "Установите цифровой выход звука ТВ в «Сквозной канал».",
+  "settings.audio.panel_bitstream_pcm": "Если частоту дискретизации дорожки нельзя передать или звук идёт через динамики ТВ (включая WOW Orchestra), приложение декодирует её в PCM.",
   "settings.audio.panel_newer": "Для новых ТВ на webOS. Root не нужен.",
   "settings.audio.panel_tv_pcm": "Число каналов зависит от текущего выхода. Декодер ТВ принимает PCM до 48 кГц; более высокие частоты приложение пересчитывает в 48 кГц.",
   "settings.audio.panel_convert_eac3": "До 5.1 каналов, с битрейтом из «Битрейт E-AC-3». Результат воспроизводит декодер ТВ.",

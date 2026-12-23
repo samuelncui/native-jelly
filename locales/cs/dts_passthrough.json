@@ -80,6 +80,7 @@
   "settings.audio.panel_older": "Pro starší televize s webOS. Root není potřeba.",
   "settings.audio.panel_dts_decoder": "Televize musí podporovat dekódování DTS.",
   "settings.audio.panel_passthrough": "Digitální zvukový výstup televize nastavte na Průchod.",
+  "settings.audio.panel_bitstream_pcm": "Pokud vzorkovací frekvenci stopy nelze odeslat nebo zvuk hrají reproduktory televize (včetně WOW Orchestra), aplikace stopu dekóduje do PCM.",
   "settings.audio.panel_newer": "Pro novější televize s webOS. Root není potřeba.",
   "settings.audio.panel_tv_pcm": "Počet kanálů závisí na aktuálním výstupu. Dekodér televize přijímá PCM do 48 kHz. Vyšší frekvence aplikace převzorkuje na 48 kHz.",
   "settings.audio.panel_convert_eac3": "Nejvýše 5.1 kanálu, s datovým tokem podle volby „Datový tok E-AC-3“. Výsledek přehraje dekodér televize.",

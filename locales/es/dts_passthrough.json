@@ -80,6 +80,7 @@
   "settings.audio.panel_older": "Para TV webOS antiguos. No hace falta root.",
   "settings.audio.panel_dts_decoder": "El TV debe decodificar DTS.",
   "settings.audio.panel_passthrough": "Ponga la Salida de sonido digital del TV en Paso directo.",
+  "settings.audio.panel_bitstream_pcm": "Si no se puede enviar la frecuencia de muestreo de la pista, o si suenan los altavoces del TV (también con WOW Orchestra), la app la decodifica a PCM.",
   "settings.audio.panel_newer": "Para TV webOS recientes. No hace falta root.",
   "settings.audio.panel_tv_pcm": "Los canales dependen de la salida actual. El decodificador del TV acepta PCM hasta 48 kHz; la app remuestrea las frecuencias más altas a 48 kHz.",
   "settings.audio.panel_convert_eac3": "Hasta 5.1 canales, con la tasa de \"Tasa de bits E-AC-3\". El decodificador del TV reproduce el resultado.",

@@ -92,6 +92,52 @@ pub(crate) fn gst_lpcm(f: &OutputFacts) -> Option<Pick> {
     Some(Pick { route: AudioRoute::GstLpcm, channels, rate })
 }
 
+/// What PCM via GStreamer sends for `f`'s track: as [`gst_lpcm`] fits it, else at its own rate,
+/// padded to 2, 6 or 8 channels.
+pub(crate) fn gst_lpcm_pick(f: &OutputFacts) -> Pick {
+    gst_lpcm(f).unwrap_or(Pick { route: AudioRoute::GstLpcm, channels: pcm_channels(f.channels).unwrap_or(f.channels), rate: f.rate })
+}
+
+/// GStreamer on the TrueHD, DTS and DTS-HD rows for `f`'s track: the bitstream as it is, or
+/// PCM via GStreamer ([`gst_lpcm_pick`]) where the bitstream is known not to get through
+/// ([`bitstream_goes`]).
+pub(crate) fn gst_passthrough(row: AudioRow, f: &OutputFacts) -> Pick {
+    if bitstream_goes(row, f) {
+        return Pick { route: AudioRoute::GstPassthrough, channels: f.channels, rate: f.rate };
+    }
+    gst_lpcm_pick(f)
+}
+
+/// Can `row`'s bitstream go out on `f`'s output, as far as it can be told? Not on the set's own mix
+/// (`tv_speaker*`, WOW Orchestra included), which has no use for one. To a receiver (`external_arc*`,
+/// except a link read as plain ARC) it depends on the rate: the 8-channel carrier of TrueHD and
+/// DTS-HD always runs at 192 kHz, which only the 48 kHz family matches; a DTS row's core has a
+/// carrier at its own rate, so the owner's eARC rates decide, unless none is ticked (that says how
+/// PCM goes, not that every rate is silent). An output or a rate that was not read passes.
+fn bitstream_goes(row: AudioRow, f: &OutputFacts) -> bool {
+    let output = f.output.label();
+    if output.starts_with("tv_speaker") {
+        return false;
+    }
+    if !output.starts_with("external_arc") || f.link.earc == Some(false) || f.rate == 0 {
+        return true;
+    }
+    if row == AudioRow::Dts {
+        return f.earc_rates.is_empty() || f.earc_rates.contains(&dts_core_rate(f.rate));
+    }
+    f.rate % 48_000 == 0
+}
+
+/// The rate the core of a DTS track at `rate` Hz runs at: a 96 or 88.2 kHz track is an extension
+/// over a core at half that. 48 kHz for an unknown or any other rate.
+fn dts_core_rate(rate: u32) -> u32 {
+    match rate {
+        32_000 | 44_100 => rate,
+        88_200 => 44_100,
+        _ => 48_000,
+    }
+}
+
 /// The rates a DTS core goes out at over the Passthrough route: the IEC 61937 bursts ride LG's stereo
 /// PCM input at the core's own rate, and libpf declares only these of the core's rates.
 pub(crate) const SYSTEM_DTS_RATES: [u32; 3] = [32_000, 44_100, 48_000];
@@ -177,7 +223,7 @@ pub(crate) struct AudioPlan {
     pub(crate) dts_bypass: bool,
     pub(crate) dts_lxa: bool,
     /// A DTS row's core through the bypass, on the 2-channel carrier at four times this rate (32,
-    /// 44.1 or 48 kHz; an unknown or other rate goes as 48).
+    /// 44.1 or 48 kHz; [`dts_core_rate`]).
     pub(crate) dts_core_rate: Option<u32>,
 }
 
@@ -226,10 +272,7 @@ pub(crate) fn audio_plan(input: &AudioPlanInput<'_>) -> AudioPlan {
         pcm_bypass,
         dts_bypass,
         dts_lxa: dts && matches!(route, Some(Liblxa | LiblxaHbr)),
-        dts_core_rate: (dts_bypass && input.row == Some(AudioRow::Dts)).then_some(match input.core_rate {
-            rate @ (32_000 | 44_100 | 48_000) => rate,
-            _ => 48_000,
-        }),
+        dts_core_rate: (dts_bypass && input.row == Some(AudioRow::Dts)).then(|| dts_core_rate(input.core_rate)),
     }
 }
 
@@ -326,6 +369,61 @@ mod tests {
         }
     }
 
+    /// GStreamer on the bitstream rows: each rule's two sides, and what was not read.
+    #[test]
+    fn a_bitstream_that_cannot_go_out_goes_as_pcm() {
+        use AudioRoute::*;
+        use AudioRow::*;
+        let (earc, arc) = (s80tr(true), s80tr(false));
+        let unread = sound_output::Link { earc: None, ..earc.clone() };
+        let mut six = earc.clone();
+        six.sads.iter_mut().filter(|s| s.format == "PCM").for_each(|s| s.channels = 6);
+        let (bar, wow, spk, opt) = ("external_arc_sound_mode_sync", "tv_speaker_external_arc", "tv_speaker", "external_optical");
+        let ticked = EARC_RATES_DEFAULT.to_vec();
+        let with_44 = vec![44_100, 48_000];
+        let only_48 = vec![48_000];
+        let hd: &[AudioRow] = &[Truehd, Dtshd];
+        let all: &[AudioRow] = &[Truehd, Dts, Dtshd];
+        #[rustfmt::skip]
+        let cases: &[(&str, &[AudioRow], &str, &sound_output::Link, &[u32], u32, u32, (AudioRoute, u32, u32))] = &[
+            ("48 kHz, eARC",                          all, bar, &earc, &ticked, 6, 48_000,  (GstPassthrough, 6, 48_000)),
+            ("96 kHz, eARC",                          all, bar, &earc, &ticked, 6, 96_000,  (GstPassthrough, 6, 96_000)),
+            ("192 kHz, eARC",                         hd,  bar, &earc, &ticked, 8, 192_000, (GstPassthrough, 8, 192_000)),
+            ("96 kHz, only 48 ticked",                all, bar, &earc, &only_48, 6, 96_000, (GstPassthrough, 6, 96_000)),
+            ("7.1 44.1 kHz, eARC",                    all, bar, &earc, &ticked, 8, 44_100,  (GstLpcm, 8, 48_000)),
+            ("7.1 44.1 kHz, a 5.1 receiver",          all, bar, &six,  &ticked, 8, 44_100,  (GstLpcm, 6, 48_000)),
+            ("32 kHz, eARC",                          all, bar, &earc, &ticked, 6, 32_000,  (GstLpcm, 6, 48_000)),
+            ("88.2 kHz, eARC",                        all, bar, &earc, &ticked, 6, 88_200,  (GstLpcm, 6, 96_000)),
+            ("176.4 kHz, eARC",                       hd,  bar, &earc, &ticked, 6, 176_400, (GstLpcm, 6, 192_000)),
+            ("44.1 kHz, eARC state not read",         all, bar, &unread, &ticked, 6, 44_100, (GstLpcm, 6, 48_000)),
+            ("44.1 kHz ticked: the core goes",        &[Dts], bar, &earc, &with_44, 6, 44_100, (GstPassthrough, 6, 44_100)),
+            ("88.2 kHz, 44.1 ticked: the core goes",  &[Dts], bar, &earc, &with_44, 6, 88_200, (GstPassthrough, 6, 88_200)),
+            ("44.1 kHz ticked: not the HD carrier's", hd,  bar, &earc, &with_44, 6, 44_100, (GstLpcm, 6, 44_100)),
+            ("44.1 kHz, none ticked: the core goes",  &[Dts], bar, &earc, &[], 6, 44_100,   (GstPassthrough, 6, 44_100)),
+            ("48 kHz, none ticked",                   all, bar, &earc, &[], 6, 48_000,      (GstPassthrough, 6, 48_000)),
+            ("44.1 kHz, none ticked, HD: stereo",     hd,  bar, &earc, &[], 6, 44_100,      (GstLpcm, 2, 44_100)),
+            ("44.1 kHz, plain ARC",                   all, bar, &arc,  &ticked, 6, 44_100,  (GstPassthrough, 6, 44_100)),
+            ("44.1 kHz, optical",                     all, opt, &earc, &ticked, 6, 44_100,  (GstPassthrough, 6, 44_100)),
+            ("unknown rate, eARC",                    all, bar, &earc, &ticked, 6, 0,       (GstPassthrough, 6, 0)),
+            ("unknown channels, 44.1 kHz",            all, bar, &earc, &ticked, 0, 44_100,  (GstLpcm, 0, 44_100)),
+            ("unknown channels, the speakers",        all, spk, &earc, &ticked, 0, 48_000,  (GstLpcm, 0, 48_000)),
+            ("7.1 48 kHz, the speakers",              all, spk, &earc, &ticked, 8, 48_000,  (GstLpcm, 8, 48_000)),
+            ("5.1 44.1 kHz, WOW",                     all, wow, &earc, &ticked, 6, 44_100,  (GstLpcm, 6, 44_100)),
+            ("unknown rate, the speakers",            all, spk, &earc, &ticked, 6, 0,       (GstLpcm, 6, 0)),
+        ];
+        for (case, rows, output, link, rates, channels, rate, want) in cases {
+            for &row in *rows {
+                let f = OutputFacts { earc_rates: rates.to_vec(), ..facts(output, link, *channels, *rate) };
+                let pick = gst_passthrough(row, &f);
+                assert_eq!((pick.route, pick.channels, pick.rate), *want, "{row:?}: {case}");
+            }
+        }
+        for row in all {
+            let f = OutputFacts { output: sound_output::SoundOutput::default(), ..facts(bar, &earc, 6, 44_100) };
+            assert_eq!(gst_passthrough(*row, &f).route, GstPassthrough, "{row:?}: an output that did not answer");
+        }
+    }
+
     #[test]
     fn the_encoders_take_the_rate_fitted_to_theirs() {
         for (track, want) in [(96_000, 48_000), (176_400, 48_000), (44_100, 44_100), (22_050, 32_000), (0, 0)] {
@@ -373,6 +471,7 @@ mod tests {
             ("TrueHD PCM via GStreamer", plan("truehd", thd, GstLpcm, 8, 48_000),      "AC3", true, false, false, false, false, true, false, false, None),
             ("TrueHD server",          plan("truehd", thd, ServerTranscode, 8, 48_000), "AC3", true, true, false, false, false, false, false, false, None),
             ("DTS GStreamer 44.1",     plan("dts", dts, GstPassthrough, 6, 44_100),    "DTS", false, false, false, false, false, false, true, false, Some(44_100)),
+            ("DTS GStreamer 88.2",     plan("dts", dts, GstPassthrough, 6, 88_200),    "DTS", false, false, false, false, false, false, true, false, Some(44_100)),
             ("DTS GStreamer 96",       plan("dts", dts, GstPassthrough, 6, 96_000),    "DTS", false, false, false, false, false, false, true, false, Some(48_000)),
             ("DTS-HD GStreamer",       plan("dts", dtshd, GstPassthrough, 8, 48_000),  "DTS", false, false, false, false, false, false, true, false, None),
             ("DTS liblxa",             plan("dts", dts, Liblxa, 6, 48_000),            "DTS", false, false, false, false, false, false, false, true, None),
