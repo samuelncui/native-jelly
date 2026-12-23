@@ -253,10 +253,12 @@ struct Readmit {
     /// The error the last failed attempt was logged with — so a server that stays away for an
     /// hour says so a few times while the back-off grows, then again only when the reason changes.
     last_logged: Option<crate::jf::auth::AuthError>,
+    /// The server a worker has just proved again, and the token it was proved for ([`reconnect`]).
+    proved: Option<(crate::catalog::Origin, String)>,
 }
 
 static READMIT: std::sync::Mutex<Readmit> =
-    std::sync::Mutex::new(Readmit { in_flight: false, due: 0, attempt: 0, last_logged: None });
+    std::sync::Mutex::new(Readmit { in_flight: false, due: 0, attempt: 0, last_logged: None, proved: None });
 
 /// The back-off step from which a repeated failure is no longer logged. Attempts grow 5 s, 10 s,
 /// 20 s, 40 s; past that the delay stops growing, and so does anything new a repeat could say.
@@ -284,12 +286,22 @@ fn readmit_failure_line(
 /// the network (the app returning to the foreground) and is never minted when the server could not
 /// be proved (it was off at boot), and Settings can turn it back on; in each case the server is
 /// proved again here on a worker — never by asking the person again — and the token the registry
-/// blanked is put back. Backs off from 5 s to a minute between attempts; costs one lock when there
-/// is nothing to do.
+/// blanked is put back ([`reconnect`]). Backs off from 5 s to a minute between attempts; costs two
+/// locks when there is nothing to do.
 pub(super) fn step_plaintext(now: u32) {
     let Some(user) = crate::jf::store::current() else { return };
     let Some(origin) = user.origin() else { return };
-    if !crate::jf::plaintext::needs_consent(&origin) || crate::jf::plaintext::granted(&origin) {
+    if !crate::jf::plaintext::needs_consent(&origin) {
+        return;
+    }
+    // Taken before the grant is read: the worker grants first and leaves its proof after, so a proof
+    // in hand always meets the grant it earned.
+    let proved = READMIT.lock().unwrap_or_else(|e| e.into_inner()).proved.take();
+    if crate::jf::plaintext::granted(&origin) {
+        if let Some(proved) = proved {
+            reconnect(&user, &origin, &proved, |origin, token|
+                crate::catalog::install(origin, token, None, crate::catalog::ConnectionFacts::default()));
+        }
         return;
     }
     let server_id = crate::jf::ids::normalize(&user.server_id);
@@ -306,13 +318,9 @@ pub(super) fn step_plaintext(now: u32) {
     nj_base::task::spawn_small("jf readmit", move || {
         let outcome = crate::jf::plaintext::admit(&origin, &server_id);
         let admitted = outcome.is_ok();
-        if admitted {
-            // The registry blanked this server's token when its grant ended: put it back.
-            crate::catalog::install(&origin, &user.token, None, crate::catalog::ConnectionFacts::default());
-            log(&format!("jf: unencrypted connection to {} proved again — reconnected", origin.log_form()));
-        }
         let mut r = READMIT.lock().unwrap_or_else(|e| e.into_inner());
         r.in_flight = false;
+        r.proved = admitted.then(|| (origin, user.token));
         // Counted uncapped (saturating) so the log can tell the fifth failure from the fourth;
         // the delay below still stops growing at 40 s.
         let failures = if admitted { 0 } else { r.attempt.saturating_add(1) };
@@ -331,6 +339,52 @@ pub(super) fn step_plaintext(now: u32) {
         drop(r);
         nj_machine::idle::invalidate();
     });
+}
+
+/// The registry blanked this server's token when its grant ended: put it back. On the main thread,
+/// where users change, and only for the sign-in the server was proved for: another user may have
+/// been picked while the worker was asking, and has been installed with their own token.
+fn reconnect(user: &Stored, origin: &crate::catalog::Origin, proved: &(crate::catalog::Origin, String),
+    install: impl FnOnce(&crate::catalog::Origin, &str)) {
+    if (&proved.0, &proved.1) != (origin, &user.token) {
+        return;
+    }
+    install(origin, &user.token);
+    log(&format!("jf: unencrypted connection to {} proved again — reconnected", origin.log_form()));
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+
+    /// A server proved again for one user must not bring that user's token back over the one who was
+    /// picked while the server was being asked, on the same server or on another.
+    #[test]
+    fn a_proof_made_for_the_previous_user_does_not_sign_them_back_in() {
+        let _g = nj_base::testlock::serial();
+        crate::catalog::reset_servers_for_test();
+        // `catalog::install` without its request to the server.
+        let install = |origin: &crate::catalog::Origin, token: &str| {
+            let id = crate::catalog::register_for_test("", origin.host(), origin.port(), token, "cid");
+            crate::catalog::set_current(id);
+        };
+        let origin = |url: &str| crate::catalog::Origin::parse(url).unwrap();
+        let (a, b) = (origin("http://192.0.2.10:8096"), origin("http://192.0.2.20:8096"));
+        for (server, now) in [(&a, "same server"), (&b, "another server")] {
+            crate::catalog::revoke_all();
+            install(server, "token-2");
+            let picked = Stored { server: server.server_url(), token: "token-2".into(), user_id: "2".into(), ..Default::default() };
+            reconnect(&picked, server, &(a.clone(), "token-1".into()), install);
+            assert_eq!(crate::catalog::server_ids().count(), 1, "{now}");
+            assert_eq!(crate::catalog::client_opt().unwrap().current_token(), "token-2", "{now}");
+        }
+        // The user it was proved for, whose token the registry had blanked.
+        crate::catalog::client_opt().unwrap().set_token("");
+        let same = Stored { server: b.server_url(), token: "token-2".into(), user_id: "2".into(), ..Default::default() };
+        reconnect(&same, &b, &(b.clone(), "token-2".into()), install);
+        assert_eq!(crate::catalog::client_opt().unwrap().current_token(), "token-2");
+        crate::catalog::reset_servers_for_test();
+    }
 }
 
 #[cfg(test)]

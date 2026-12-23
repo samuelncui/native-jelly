@@ -87,12 +87,17 @@ pub fn admit(origin: &Origin, server_id: &str) -> Result<(), AuthError> {
     if !needs_consent(origin) {
         return Ok(());
     }
+    prove(origin, server_id)
+}
+
+/// [`admit`] where consent is needed.
+fn prove(origin: &Origin, server_id: &str) -> Result<(), AuthError> {
     if super::store::plaintext_choice(server_id, origin) != Some(true) {
         return Err(AuthError::NeedsConsent);
     }
     let scope = crate::catalog::grant::scope();
     verify(origin, server_id)?;
-    mint(scope, server_id, origin)
+    mint_allowed(scope, server_id, origin)
 }
 
 /// **One last request to a server the person had allowed** — the sign-out that revokes a token,
@@ -116,15 +121,27 @@ pub(crate) fn admit_proved(scope: crate::catalog::grant::GrantScope, origin: &Or
     if !needs_consent(origin) {
         return Ok(());
     }
+    mint_allowed(scope, server_id, origin)
+}
+
+/// [`mint`], if the person's answer still allows it NOW (all but [`admit_for_sign_out`], whose answer
+/// is erased already): a proof takes up to [`PROBE_TIMEOUT_S`],
+/// and the switch in Settings may have been turned off meanwhile. The answer is read under the lock
+/// [`withdraw`] takes after it has changed, so a grant is either refused here or withdrawn there.
+fn mint_allowed(scope: crate::catalog::grant::GrantScope, server_id: &str, origin: &Origin) -> Result<(), AuthError> {
+    let mut proved = PROVED.lock().unwrap_or_else(|e| e.into_inner());
     if super::store::plaintext_choice(server_id, origin) != Some(true) {
         return Err(AuthError::NeedsConsent);
     }
-    mint(scope, server_id, origin)
+    mint_into(&mut proved, scope, server_id, origin)
 }
 
 fn mint(scope: crate::catalog::grant::GrantScope, server_id: &str, origin: &Origin) -> Result<(), AuthError> {
+    mint_into(&mut PROVED.lock().unwrap_or_else(|e| e.into_inner()), scope, server_id, origin)
+}
+
+fn mint_into(proved: &mut Vec<Proved>, scope: crate::catalog::grant::GrantScope, server_id: &str, origin: &Origin) -> Result<(), AuthError> {
     crate::catalog::grant::mint_jellyfin(scope, server_id, origin).map_err(|_| AuthError::NeedsConsent)?;
-    let mut proved = PROVED.lock().unwrap_or_else(|e| e.into_inner());
     proved.retain(|p| !(p.server_id == server_id && p.origin == *origin));
     proved.push(Proved { server_id: server_id.to_owned(), origin: origin.clone(), scope });
     Ok(())
@@ -150,15 +167,15 @@ pub fn remint() {
         .map(|p| (p.server_id.clone(), p.origin.clone()))
         .collect();
     for (server_id, origin) in proved {
-        if super::store::plaintext_choice(&server_id, &origin) == Some(true) {
-            let _ = mint(now, &server_id, &origin);
-        }
+        let _ = mint_allowed(now, &server_id, &origin);
     }
 }
 
-/// Withdraw `server_id`'s grant now — the person turned it off in Settings.
+/// Withdraw `server_id`'s grant now — the person turned it off in Settings, and the answer is
+/// already recorded ([`mint_allowed`]).
 pub fn withdraw(server_id: &str) {
-    PROVED.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.server_id != server_id);
+    let mut proved = PROVED.lock().unwrap_or_else(|e| e.into_inner());
+    proved.retain(|p| p.server_id != server_id);
     crate::catalog::grant::revoke(&crate::catalog::grant::jellyfin_machine(server_id));
 }
 
@@ -182,6 +199,43 @@ mod tests {
             assert!(on_internet(&Origin::parse(internet).unwrap()), "{internet}");
         }
         assert!(on_internet(&Origin::parse("http://name.invalid:8096").unwrap()), "a name that resolves to nothing gets the stronger warning");
+    }
+
+    /// Turning the switch off while the server is still being asked who it is: the answer that
+    /// arrives afterwards must not bring the permission back.
+    #[test]
+    fn a_proof_that_lands_after_the_switch_was_turned_off_grants_nothing() {
+        use std::io::{Read, Write};
+        let _g = nj_base::testlock::serial();
+        crate::catalog::grant::reset_for_test();
+        super::super::store::forget_everything();
+        PROVED.lock().unwrap().clear();
+        let id = "a".repeat(32);
+        let machine = crate::catalog::grant::jellyfin_machine(&id);
+        // Off while the server is asked, or left on: the second shows that the proof itself works.
+        for turned_off in [true, false] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = Origin::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            super::super::store::set_plaintext(&id, "Living Room", &origin, true);
+            let (server, at) = (id.clone(), origin.clone());
+            let answering = std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                let _ = conn.read(&mut [0u8; 2048]);
+                if turned_off {
+                    super::super::store::set_plaintext(&server, "Living Room", &at, false);
+                    withdraw(&server);
+                }
+                let body = format!(r#"{{"Id":"{server}","ServerName":"Living Room","Version":"10.11.0"}}"#);
+                write!(conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let outcome = prove(&origin, &id);
+            answering.join().unwrap();
+            assert_eq!(outcome.is_ok(), !turned_off, "{outcome:?}");
+            assert_eq!(crate::catalog::grant::granted_origin(&machine), (!turned_off).then_some(origin));
+        }
+        withdraw(&id);
+        super::super::store::forget_everything();
+        crate::catalog::grant::reset_for_test();
     }
 
     /// The re-mint after a sign-out or a switch needs the person's answer AND a proof on this same
