@@ -12,8 +12,8 @@
 //!
 //! Failures the legacy `0`/`-1` return cannot carry are reported to the event log instead: a
 //! non-2xx response (where the code is known and the socket is about to close) and a body that came
-//! up short of its `Content-Length` ([`short_body_line`]). [`http_open_until_result`] additionally
-//! preserves the setup failure's typed cause for deadline-aware callers. A truncated body is still
+//! up short of its `Content-Length` ([`short_body_line`]). A deadline-aware caller gets the setup
+//! failure's typed cause instead ([`HttpOpenError`]). A truncated body is still
 //! handed to its caller, and no line built here carries a query string, which is [`log_endpoint`]'s
 //! rule and the reason it exists.
 use std::ffi::CStr;
@@ -1279,41 +1279,6 @@ pub fn http_open_probe(
         false,
         &mut NoCheckpoint,
     ))
-}
-
-/// Open a candidate media request inside one absolute setup snapshot. Unlike
-/// [`http_open_probe`], this bound applies to the whole connect/send/header chain and is removed
-/// after successful headers; body reads receive their own current projection from the caller.
-///
-/// The result records the cause at the transport seam, before a higher layer can cross `deadline`
-/// and accidentally reclassify a known HTTP status as timeout.
-///
-/// `checkpoint` is consulted before and during every blocking connect/send/header wait (not DNS,
-/// which is a synchronous `getaddrinfo`); [`HttpOpenError::Stopped`] is its answer, never a redial.
-pub fn http_open_until_result(
-    hs: *mut HttpStream,
-    host: *const c_char,
-    port: c_int,
-    path: *const c_char,
-    extra: *const c_char,
-    method: &str,
-    deadline: Instant,
-    checkpoint: &mut dyn Checkpoint,
-) -> Result<(), HttpOpenError> {
-    http_open_with_timeouts(
-        hs,
-        host,
-        port,
-        path,
-        extra,
-        method,
-        CONNECT_TIMEOUT_MS,
-        MEDIA_RECV_TIMEOUT_MS,
-        MEDIA_SEND_TIMEOUT_MS,
-        Some(deadline),
-        true,
-        checkpoint,
-    )
 }
 
 /// [`http_open`] for a request that carries a BODY — a JSON control-plane POST. `extra` must

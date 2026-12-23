@@ -230,7 +230,7 @@ fn normal_and_controlled_activation_publish_the_owner_supplied_scope() {
     crate::jf::seat::register(client.origin());   // as the boot seats the injected server
     assert_eq!(client.denied_data_requests(),0);
     assert!(client.sections().is_none(),"real Client GET is denied before HTTP");
-    assert!(client.fetch_built("/synthetic").is_none(),"poster HTTP arm is denied too");
+    assert_eq!(client.fetch_built_outcome("/synthetic"),crate::catalog::ArtFetch::NoResponse,"poster HTTP arm is denied too");
     assert_eq!(client.denied_data_requests(),2);
     assert_eq!(controlled.controlled_failure(),Some("unrecorded client IO attempted"));
     crate::jf::seat::reset_for_test();

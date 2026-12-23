@@ -320,17 +320,8 @@ impl Client {
 
     // ---- transport choke points: the only code that touches nj_net::stream ----
 
-    /// GET raw bytes for an artwork path this server's client ALREADY BUILT (`app/adapters/poster.rs`,
-    /// where the built path is also the cache key). `None` once the sign-in behind this client is
-    /// gone, like every other request.
-    pub(crate) fn fetch_built(&self, path_with_token: &str) -> Option<Vec<u8>> {
-        match self.fetch_built_outcome(path_with_token) {
-            ArtFetch::Bytes(b) => Some(b),
-            ArtFetch::Status(_) | ArtFetch::NoResponse => None,
-        }
-    }
-
-    /// [`Self::fetch_built`] keeping WHY there are no bytes, which is the difference between a
+    /// GET the bytes of an artwork path this server's client ALREADY BUILT (`app/adapters/poster.rs`,
+    /// where the built path is also the cache key), keeping WHY there are none: the difference between a
     /// poster that will never exist (a 404) and one that could not be fetched right now (a refused
     /// or timed-out connect, a link this client may not send on yet — the shapes a boot's
     /// address race and an endpoint refresh take). The poster store retries the second kind and
@@ -561,7 +552,7 @@ mod tests {
         let _ = client.remove_from_continue_watching("1001");
         let _ = client.machine_identity();
         let art = client.image_transcode_path("/library/metadata/1001/thumb", 100, 150, false);
-        let _ = client.fetch_built(&art);
+        let _ = client.fetch_built_outcome(&art);
     }
 
     /// Signing out forgets the seat while background work may still hold the client. It asks the
@@ -819,7 +810,7 @@ mod tests {
             String::from_utf8(request).expect("ascii request")
         });
         let c = a_jf_client(&format!("http://127.0.0.1:{port}"));
-        assert_eq!(c.fetch_built(JF_POSTER), Some(b"art".to_vec()));
+        assert_eq!(c.fetch_built_outcome(JF_POSTER), ArtFetch::Bytes(b"art".to_vec()));
         let request = server.join().expect("the server thread");
         assert!(request.starts_with(&format!("GET {JF_POSTER} ")), "{request}");
         assert!(!request.to_ascii_lowercase().contains("x-plex"), "{request}");

@@ -41,7 +41,6 @@
 //! The server is a FIELD on the slot, not a prefix on the key, deliberately: keys go into a
 //! fixed [`PT_KEYLEN`]-byte array (see [`Pslot::key`]), and a `u16` compare is also the
 //! cheaper half of the per-frame identity scan, so it goes first.
-mod refresh;
 mod trace;
 mod trickplay;
 
@@ -1690,13 +1689,8 @@ fn warn_fetch_failed(srv: ServerId, cause: ArtFail) {
     }
 }
 
-/// Cumulative network attempts, including stale refreshes. No URL or credential is logged.
+/// Cumulative network attempts. No URL or credential is logged.
 static FETCHES: AtomicU64 = AtomicU64::new(0);
-
-fn fetch_image(client: &crate::catalog::Client, path: &str) -> Option<Vec<u8>> {
-    FETCHES.fetch_add(1, Ordering::Relaxed);
-    client.fetch_built(path)
-}
 
 /// The slowest artwork shrink so far, in microseconds: a line reaches the event log only when a
 /// shrink beats it, so a session leaves a handful of lines that bound what shrinking costs a
@@ -1728,13 +1722,12 @@ pub(crate) fn log_cache_stats() {
     ));
 }
 
-/// What [`load_art`] produced: the decoded art (if any), the disk key to refresh when the hit
-/// was stale, and whether a failure is one that can change.
+/// What [`load_art`] produced: the decoded art (if any), where it came from, and whether a failure
+/// is one that can change.
 struct Loaded<T> {
     art: Option<T>,
     /// The art came from the disk tier (a hit that decoded), not the network.
     from_disk: bool,
-    stale: Option<nj_platform::imgcache::DiskKey>,
     transient: bool,
     /// The transient failure was the server's own error ([`is_server_error`]).
     server_error: bool,
@@ -1750,7 +1743,7 @@ fn load_art<T>(
     cache_gen: u64,
     mut decode: impl FnMut(&[u8]) -> Option<T>,
 ) -> Loaded<T> {
-    let mut out = Loaded { art: None, from_disk: false, stale: None, transient: false, server_error: false };
+    let mut out = Loaded { art: None, from_disk: false, transient: false, server_error: false };
     let disk = if crate::dev::scenarios::imagecache_bypass_armed() {
         None
     } else {
@@ -1758,13 +1751,10 @@ fn load_art<T>(
     };
     if let Some(k) = &disk {
         if let Some(cached) = nj_platform::imgcache::read_at(cache_gen, k) {
-            match decode(&cached.bytes) {
+            match decode(&cached) {
                 Some(art) => {
                     out.art = Some(art);
                     out.from_disk = true;
-                    if cached.stale {
-                        out.stale = Some(k.clone());
-                    }
                     return out;
                 }
                 None => nj_platform::imgcache::remove_at(cache_gen, k),
@@ -1820,7 +1810,6 @@ fn poster_worker() {
         trace::worker_start(idx, gen);
         let (mut w, mut h) = (0, 0);
         let mut px = std::ptr::null_mut();
-        let mut stale = None;
         let mut transient = false;
         let mut server_error = false;
         // Revoked servers cannot use disk as a route around sign-out. Keep this client snapshot
@@ -1865,7 +1854,6 @@ fn poster_worker() {
                     (px, w, h) = (p, dw, dh);
                 }
                 trace::disk(idx, gen, if loaded.from_disk { "hit" } else { "net" });
-                stale = loaded.stale.map(|k| (client, k));
                 server_error = loaded.server_error;
                 transient = loaded.transient && !server_error;
             }
@@ -1898,11 +1886,6 @@ fn poster_worker() {
             } else { false }
         };
         if !accepted && !px.is_null() { img::img_free(px); }
-        if accepted {
-            if let Some((client, key)) = stale {
-                refresh::enqueue(client, key_s, key, cache_gen, token_gen);
-            }
-        }
     }
 }
 
@@ -1923,7 +1906,6 @@ pub(crate) fn init() {
         .filter_map(|_| nj_base::task::spawn("poster", poster_worker))
         .collect();
     store().workers = handles;
-    refresh::init();
 }
 
 pub(crate) fn shutdown() {
@@ -1932,7 +1914,6 @@ pub(crate) fn shutdown() {
         g.quit = true;
     }
     CV.notify_all();
-    refresh::shutdown();
     let handles = std::mem::take(&mut store().workers);
     for h in handles {
         // these park in `stream::http_get`, whose socket nothing outside the call can reach —

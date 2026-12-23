@@ -90,7 +90,7 @@ fn live_sections_page_sort_and_filter() {
     assert!(ids::rating_key(&first.id).parse::<i64>().is_ok());
     let img = c.image_transcode_path(&super::images::primary(first), 300, 450, false);
     assert!(img.starts_with("/Items/") && img.contains("/Images/Primary"), "artwork resolves to a Jellyfin image");
-    let bytes = c.fetch_built(&img).expect("poster bytes");
+    let crate::catalog::ArtFetch::Bytes(bytes) = c.fetch_built_outcome(&img) else { panic!("poster bytes") };
     assert!(bytes.len() > 1000);
 
     let genres = c.section_directory(movies, "genre", None).expect("genres");

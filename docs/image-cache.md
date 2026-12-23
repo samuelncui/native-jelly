@@ -9,27 +9,21 @@ and size, without choosing a caching policy. The sign-in QR code is transient au
 and remains outside the artwork cache; bundled icons and fonts already live in the app package.
 
 Disk entries contain compressed image bytes and a small versioned header with fetch time and
-payload length. A SHA-256 filename identifies the stable Plex machine id (canonical server origin
-until an id is known), source and every requested transform. The outer `X-Plex-Token` is excluded.
-Source version queries, size, cover mode and format remain distinct. Only the recognized Plex
-avatar roster's volatile `c=` stamp is ignored. No request URL or token is stored as metadata.
-Existing avatar files migrate on their first hit while preserving their original refresh time.
+payload length. A request is kept only when it carries its image tag, the artwork's version
+(`jf::images::artwork_cache_key`): a kept image is never fetched again, and a changed picture
+arrives under a new key. A SHA-256 filename identifies the server's address with its mount, the
+path and the whole query except `api_key`. No request URL or token is stored as metadata. Files an
+older version left, `avatar-*.img` included, are read by nothing and stay under the limits below
+until evicted or erased.
 
 The cache chooses a writable persistent directory through `paths::image_cache_candidates`,
 isolated by installation flavour (or simulator instance). It caps committed storage at **128 MiB**
 and **8,192 files**, with **4 MiB** maximum compressed image size. One temporary write can consume
 up to another image's size. A lazy startup scan builds a byte-accounted LRU index; normal reads
 and writes use that index, avoiding repeated directory scans. Reads advance recency in memory;
-file modification times persist recency at most once an hour per accessed entry. The header's
-fetch timestamp never moves on a hit. Writes use a temporary file and rename, cache reads are
+file modification times persist recency at most once an hour per accessed entry. Writes use a temporary file and rename, cache reads are
 size-bounded, and corrupt entries are removed and fetched again. Unavailable storage is a cache
 miss; a failed write cannot prevent the image from displaying.
-
-On a disk hit older than **24 hours**, stale artwork is displayed immediately. A separate refresh worker starts work
-when demand loading is idle, with at most 32 queued jobs and a bounded recent-attempt set to
-suppress retry storms. Refresh validates decoding before replacing a file and affects the next
-load; it never holds the source-store lock while accessing the network. A failed refresh keeps
-the old image. Changed versioned source paths miss immediately rather than waiting for expiry.
 
 RAM residency remains independent of library size: 64 source slots and a 44 MiB GPU texture
 budget. Demand workers stop claiming requests when combined decoded and pending-upload pixels
@@ -38,7 +32,7 @@ pixels again through the same disk-first path, respecting the initial placement 
 residency backoff. Sign-out advances the cache epoch and sweeps all
 candidate directories; requests capture that epoch when queued, so old work cannot read, remove,
 write or publish images after account erasure. Profile switching within one account retains
-reusable artwork. Filesystem deletion failures remain best effort, like the existing avatar cache.
+reusable artwork. Filesystem deletion failures remain best effort.
 
 ## Library prefetch and visible requests
 
