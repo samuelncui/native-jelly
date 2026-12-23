@@ -132,8 +132,8 @@ fn both_conversion_profiles_list_what_the_tv_plays_eac3_ac3_aac_first() {
 /// server only shortens a list.
 #[test]
 fn every_conversion_profile_list_fits_the_stream_endpoints_query_pattern() {
-    use nj_platform::devcaps::{Caps, DP_AUDIO_CODECS};
-    let rows: Vec<&str> = DP_AUDIO_CODECS.split(',').collect();
+    use nj_platform::devcaps::{dp_audio_codecs, Caps};
+    let rows = dp_audio_codecs();
     for audio_bits in 0..1u32 << rows.len() {
         let audio = rows.iter().enumerate().filter(|(i, _)| audio_bits & (1 << i) != 0).map(|(_, c)| *c)
             .collect::<Vec<_>>().join(",");
