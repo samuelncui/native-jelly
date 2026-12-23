@@ -641,6 +641,39 @@ fn the_unencrypted_connection_switch_shows_the_grant_and_revokes_it_at_once() {
     crate::catalog::reset_servers_for_test();
 }
 
+/// A Jellyfin server behind a reverse proxy lives under a path, and the answer is kept under the
+/// whole URL. The switch must change THAT answer: one written for the address alone leaves the
+/// server allowed, and the next time it is proved it gets the token without encryption again.
+#[test]
+fn turning_off_a_server_mounted_under_a_path_changes_its_own_answer() {
+    let _g = nj_base::testlock::serial();
+    let _sess = multi_user_session("root-plaintext-path");
+    crate::catalog::reset_servers_for_test();
+    crate::catalog::grant::reset_for_test();
+    crate::jf::store::forget_everything();
+    let server = crate::catalog::Origin::parse_server("http://192.0.2.10:8096/jellyfin").unwrap();
+    crate::jf::store::set_plaintext("lan", "Basement", &server, true);
+    crate::catalog::grant::mint_jellyfin(crate::catalog::grant::scope(), "lan", &server).unwrap();
+
+    let mut root = RootPage::new(EntryId(0), cx(None).views);
+    let row = root.form.index_of(&RootId::Plaintext(ServerMachineId(jellyfin_row("lan", &server.server_url()))))
+        .expect("an allowed server has its switch");
+    let drawn = root.form.table.sections.iter().flat_map(|s| &s.rows).nth(row).unwrap();
+    assert_eq!(drawn.label, "Basement \u{b7} 192.0.2.10:8096/jellyfin");
+    assert_eq!(drawn.detail, "Allowed on this network. Connected without encryption.");
+
+    let mut out = Vec::new();
+    let mut present = Present::new();
+    let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+    root.activate(root.form.key_at(row).unwrap().0, cx(None).views, &mut fx);
+    assert_eq!(crate::jf::store::plaintext_choice("lan", &server), Some(false), "the server's own answer");
+    assert_eq!(crate::jf::store::plaintext_answers().len(), 1, "and no second one beside it");
+    nj_base::storage_worker::drain_for_test();
+    crate::jf::store::forget_everything();
+    crate::catalog::grant::reset_for_test();
+    crate::catalog::reset_servers_for_test();
+}
+
 /// Nobody was ever asked, so there is nothing to turn off: no section at all.
 #[test]
 fn no_unencrypted_connection_section_without_an_answer() {

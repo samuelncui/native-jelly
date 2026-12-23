@@ -1082,9 +1082,9 @@ fn jellyfin_row(server_id: &str, server: &str) -> String {
     format!("jfplain:{server_id}@{server}")
 }
 
-/// `host:port` of an origin's base, for a row's name.
+/// A server's `host:port` and the path it lives under, for a row's name.
 fn address_of(base: &str) -> String {
-    crate::catalog::Origin::parse(base).map_or_else(|| base.to_owned(), |o| format!("{}:{}", o.host(), o.port()))
+    crate::catalog::Origin::parse_server(base).map_or_else(|| base.to_owned(), |o| format!("{}:{}{}", o.host(), o.port(), o.mount()))
 }
 
 /// One unencrypted-connection switch's plain data — see [`RootPage::plaintext_inputs`] for how
@@ -1398,7 +1398,7 @@ impl RootPage {
                         address_of(&answer.server)
                     };
                     let connected = on && crate::catalog::grant::granted_origin(&crate::catalog::grant::jellyfin_machine(&answer.server_id))
-                        .is_some_and(|o| o.base() == answer.server);
+                        .is_some_and(|o| o.server_url() == answer.server);
                     return PlaintextRowInput { machine: ServerMachineId(machine), name, named: true, on, connected };
                 }
                 // An offered server was never reached, so the session file does not know it yet:
@@ -1493,7 +1493,7 @@ impl RootPage {
                 // turning the switch on IS the answer.
                 if let Some(answer) = crate::jf::store::plaintext_answers().into_iter()
                     .find(|a| jellyfin_row(&a.server_id, &a.server) == machine) {
-                    let Some(origin) = crate::catalog::Origin::parse(&answer.server) else { return };
+                    let Some(origin) = crate::catalog::Origin::parse_server(&answer.server) else { return };
                     crate::jf::store::set_plaintext(&answer.server_id, &answer.server_name, &origin, !on);
                     if on {
                         crate::jf::plaintext::withdraw(&answer.server_id);
