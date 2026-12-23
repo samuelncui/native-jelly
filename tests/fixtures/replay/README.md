@@ -369,3 +369,13 @@ every difference counter zero, frames and grades equal to the recorded ledger. F
 replay gate runs in the Linux job of Simulator CI. The audio-routes pull request (#86) re-recorded
 these anchors on its own code; whichever of the two merges second re-records them on the merged
 code.
+
+**Letter strip on demand (23 December 2026):** the screen census moved on purpose: `PmsMovie` gains
+`initial` (the SortName's first letter), `LibraryScreen` records the pending letter (the letter, its
+rest time and the OK flag) and `LibraryRail` drops `starts`. The anchors recorded against `state_fp`
+`11925134467131152387` can no longer be loaded on the new shape, `6385658447527794155`. All three
+were captured afresh on the Linux simulator against the seed-1 mock server with `tests/focusfp.sh
+--rec` under Xvfb (Settings and Flow 12 with the software pacing above), passed
+`tools/nativejelly-rec check`, and were replaced with `tools/nativejelly-rec rerecord` (anchor
+preserved). The Home, Settings and Filmography flows contain 661, 1391 and 628 frames. Nothing was
+hand-edited.
