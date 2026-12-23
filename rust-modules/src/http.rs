@@ -116,10 +116,6 @@ impl Method {
 pub(crate) struct Reply {
     pub status: i32,
     pub body: Vec<u8>,
-    /// The peer leaf's `CURLOPT_PINNEDPUBLICKEY` string. Present only on the answer to a
-    /// [`request_probe_learning_key`] over a strictly verified TLS connection (see
-    /// [`nj_net::net::Resp::peer_pin`]); `None` for every other request and always over plaintext.
-    pub peer_pin: Option<String>,
 }
 
 /// One deadline-bearing request, classified where its transport still knows what ended it.
@@ -173,7 +169,7 @@ enum BodyPolicy {
     /// [`Bulk`](BodyPolicy::Bulk) timeouts for a server's artwork, which — on the TLS arm alone —
     /// follows a redirect to the image's public source (module doc, *Redirects*).
     Image,
-    Probe { max: usize, timeout_s: i32, learn_pin: bool },
+    Probe { max: usize, timeout_s: i32 },
     Deadline { at: std::time::Instant },
 }
 
@@ -316,25 +312,7 @@ pub(crate) fn request_probe(
     timeout_s: i32,
     pin: Option<&ResolvePin>,
 ) -> Result<Reply, Option<nj_net::net::RequestFailure>> {
-    probe(origin, path, method, headers, max_body, timeout_s, pin, false)
-}
-
-/// [`request_probe`] that also reads the peer's public key off a connection libcurl verified, into
-/// [`Reply::peer_pin`] (issue #380, for the offline fallback of #378). The identity probe is its
-/// only caller, and only for a candidate that has a [`ResolvePin`] (`auth::get_identity`):
-/// reading the chain makes libcurl decode all of it, which no ordinary request should pay, and the
-/// key is only worth remembering when the same probe also learns WHICH machine answered. The rules for when a pin is present live on [`nj_net::net::Resp::peer_pin`]; over
-/// plaintext it is always `None`.
-pub(crate) fn request_probe_learning_key(
-    origin: &Origin,
-    path: &str,
-    method: Method,
-    headers: &[&str],
-    max_body: usize,
-    timeout_s: i32,
-    pin: Option<&ResolvePin>,
-) -> Result<Reply, Option<nj_net::net::RequestFailure>> {
-    probe(origin, path, method, headers, max_body, timeout_s, pin, true)
+    probe(origin, path, method, headers, max_body, timeout_s, pin)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -346,7 +324,6 @@ fn probe(
     max_body: usize,
     timeout_s: i32,
     pin: Option<&ResolvePin>,
-    learn_pin: bool,
 ) -> Result<Reply, Option<nj_net::net::RequestFailure>> {
     match request_with(
         origin,
@@ -356,7 +333,6 @@ fn probe(
         BodyPolicy::Probe {
             max: max_body,
             timeout_s,
-            learn_pin,
         },
         pin,
         &[],
@@ -762,7 +738,7 @@ fn plaintext(
     if status == 0 {
         RequestOutcome::Transport(None)
     } else {
-        RequestOutcome::Response(Reply { status, body, peer_pin: None })
+        RequestOutcome::Response(Reply { status, body })
     }
 }
 
@@ -771,8 +747,7 @@ fn plaintext(
 /// The URL is `origin.base()` + `path`, so the authority is the one the origin PARSED — the
 /// `plex.direct` name a certificate is issued for, bracketed if it is a v6 literal — and never a
 /// pair reassembled from an address. `net` verifies peer and host (`SSL_VERIFYPEER` +
-/// `SSL_VERIFYHOST=2`) — with one exception, `net::keypin`'s wrong-clock retry, which replaces the
-/// chain-and-date check with a pin on a remembered key and still checks the name — so a retained
+/// `SSL_VERIFYHOST=2`) — so a retained
 /// public or matched-LAN candidate must authenticate the name plex.tv advertised. Unmatched private-LAN connections on a share are removed earlier by
 /// `probe::candidates`; validation could reject a stranger there, but could not refund its 8 s
 /// sequential connect setting (subject to the synchronous-resolver caveat in the module doc).
@@ -858,7 +833,6 @@ fn tls(
     // exception is a server's artwork, whose redirect leads to the image's public source and
     // carries no credential (`follows_redirects`; `net` bounds it to five hops, HTTP(S) only,
     // never HTTPS down to HTTP).
-    let learn_pin = matches!(body_policy, BodyPolicy::Probe { learn_pin: true, .. });
     match nj_net::net::request_result_evidence(
         &url,
         &owned,
@@ -868,14 +842,12 @@ fn tls(
         follows_redirects(body_policy),
         max_body,
         resolve.as_deref(),
-        learn_pin,
     ) {
         Ok(r) => {
             *coding = r.coding;
             RequestOutcome::Response(Reply {
                 status: r.status as i32,
                 body: r.body,
-                peer_pin: r.peer_pin,
             })
         }
         Err(failure) if failure.cause == nj_net::net::RequestError::TimedOut && caller_owns_timeout => {
@@ -912,7 +884,7 @@ mod tests {
         assert!(follows_redirects(BodyPolicy::Image));
         assert!(!follows_redirects(BodyPolicy::Api));
         assert!(!follows_redirects(BodyPolicy::Bulk));
-        assert!(!follows_redirects(BodyPolicy::Probe { max: 1, timeout_s: 1, learn_pin: false }));
+        assert!(!follows_redirects(BodyPolicy::Probe { max: 1, timeout_s: 1 }));
         assert!(!follows_redirects(BodyPolicy::Deadline { at: std::time::Instant::now() }));
     }
 
@@ -975,9 +947,8 @@ mod tests {
         });
     }
 
-    /// **`request_probe` — one of the two discovery-probe entry points; `auth::get_identity`
-    /// uses `request_probe_learning_key`, the same request that also reads the peer key, when it
-    /// holds a pin, and this one otherwise — carries a pin the same way [`request`] does over TLS, and structurally cannot over plaintext.** `auth::race_batch`
+    /// **`request_probe` — the discovery-probe entry point — carries a pin the same way [`request`]
+    /// does over TLS, and structurally cannot over plaintext.** `auth::race_batch`
     /// builds a [`ResolvePin`] only for a TLS origin (`ResolvePin::for_origin` refuses anything
     /// else outright), and `request_with`'s `Scheme::Http` arm calls `plaintext(...)`, which has no
     /// `pin` parameter at all — there is no plumbing left for a foreign value to travel through even
@@ -1068,7 +1039,6 @@ mod tests {
         let r = |status| Reply {
             status,
             body: Vec::new(),
-            peer_pin: None,
         };
         assert!(r(200).ok() && r(204).ok() && r(299).ok());
         assert!(
