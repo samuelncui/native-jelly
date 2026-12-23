@@ -1104,10 +1104,15 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                 {
                     if cx.focus.current.is_some_and(|key| self.strip_index(key.elem).is_some()) {
                         self.leave_strip(fx);
-                    } else if kind_dim(self.kind).is_some() {
+                    } else if let Some(dim) = kind_dim(self.kind) {
                         self.kind = LibraryMenuKind::Filter;
                         self.stamp.clear();
                         self.redraft(cx);
+                        // back on the row the list was opened from
+                        if let Some(row) = self.form.index_of(&dim.term().to_owned()) {
+                            let height = self.frame(cx.measure).h;
+                            self.form.table.jump_to_row(row as i32, height);
+                        }
                     } else {
                         fx.push(Fx::Nav(NavOp::Dismiss(self.entry)));
                     }
@@ -1190,7 +1195,8 @@ impl<H: LibraryLike> Focusable<H> for LibraryMenu {
         } else {
             FocusKey {
                 entry: self.entry,
-                elem: self.form.opening_key().map_or(0, |key| key.0),
+                // the row the page opened on: its first, a chosen value, or the one BACK returns to
+                elem: self.form.selected_key().or_else(|| self.form.opening_key()).map_or(0, |key| key.0),
             }
         }
     }
@@ -2114,6 +2120,30 @@ mod tests {
         assert!(menu.form.index_of_key(RowKey(genre)).is_none(), "rig: the engine's row is not on this page");
         step(&mut menu, ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }), Some(genre));
         assert_eq!((menu.form.table.sel, menu.form.table.highlight_motion()), (0, resting));
+    }
+
+    /// BACK from a value list returns to the row that opened it, for the highlight and the focus.
+    #[test]
+    fn back_from_a_value_list_returns_to_its_row() {
+        let _guard = nj_base::testlock::serial();
+        let mut menu = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Filter, [0; 4]));
+        menu.apply_draft(filter_draft(false, None, true));
+        let genre = menu.form.key_at(1).unwrap().0;
+        step(&mut menu, ScreenEvent::Activate(genre), Some(genre));
+        let value = menu.form.selected_key().unwrap().0;
+        assert_ne!(value, genre);
+        step(&mut menu, ScreenEvent::Input(nj_machine::machine::InputEvent {
+            at: Tick::default(), source: nj_machine::machine::Source::Script,
+            kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
+        }), Some(value));
+        assert_eq!((menu.kind, menu.form.selected_key()), (LibraryMenuKind::Filter, Some(RowKey(genre))));
+        let resting = menu.form.table.highlight_motion();
+        step(&mut menu, ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }), Some(value));
+        assert_eq!(menu.form.table.highlight_motion(), resting, "it is already there");
+        with_cx(|cx| {
+            let lost = FocusKey { entry: EntryId(7), elem: value };
+            assert_eq!(<LibraryMenu as Focusable<HostFixture>>::reconcile(&menu, lost, cx).elem, genre);
+        });
     }
 
     /// Checking values one after another asks for all of them each time, before the listing has
