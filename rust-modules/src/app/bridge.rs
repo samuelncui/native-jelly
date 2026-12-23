@@ -2453,7 +2453,6 @@ pub(crate) fn follow_auth_landing(pages: &mut Dispatcher<AppHost>, bridge: &mut 
         crate::route::restore_truehd_passthrough(saved.truehd_passthrough());
         crate::route::restore_episode_navigation(saved.episode_navigation());
         crate::player::restore_subtitle_tone(saved.subtitle_tone());
-        crate::player::restore_audio_enhancements(saved.audio_enhancements());
         super::boot::install_pms_owned(bridge, &c.origin,
             &c.address, &c.token, c.tier, c.pin.as_ref(), &c.install);
         // **A new user must never be able to walk BACK into the previous one's pages**, which is

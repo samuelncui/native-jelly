@@ -49,8 +49,6 @@
   "browse.detail.converts": "Пераўтвараецца на серверы",
   "browse.detail.direct_play": "Прамое прайграванне",
   "browse.detail.direct_stream": "Прамы паток",
-  "browse.detail.hardware_needs": "апаратнае пераўтварэнне патрабуе",
-  "browse.detail.tonemap_needs": "танальная кампрэсія патрабуе",
   "browse.home.continue": "Працягнуць",
   "browse.home.failed": "Не ўдалося злучыцца з вашым серверам Jellyfin",
   "browse.home.empty": "На гэтым серверы пакуль нічога няма",

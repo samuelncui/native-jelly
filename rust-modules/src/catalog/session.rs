@@ -649,15 +649,6 @@ pub struct Session {
     /// byte-identical to what it wrote before. Soft-parsed: an unreadable entry costs that entry.
     #[serde(default, deserialize_with = "de_soft_vec", skip_serializing_if = "Vec::is_empty")]
     pub(crate) server_key_pins: Vec<ServerKeyPin>,
-    /// Plex Pass per-track transcoder DSP preference (issue #266): dialog boost / loudness
-    /// normalization. `NONE` by default and skipped on write while `NONE`, so every session
-    /// persisted before the field existed — and every viewer who never opted in — round-trips
-    /// byte-identical to what it wrote before. Restored into `player::audio_enhancements` at boot
-    /// and at the credentials handoff; written by `player::set_audio_enhancements`. Soft-parsed
-    /// like every preference in this struct: an unknown shape costs the preference, never the
-    /// credentials.
-    #[serde(default, deserialize_with = "de_soft_audio_enhancements", skip_serializing_if = "crate::catalog::AudioEnhancements::is_none")]
-    pub(crate) audio_enhancements: crate::catalog::AudioEnhancements,
     /// **Native audio combinations the pipeline was watched refusing on this television**
     /// (Opus direct play, C3). A fact about the SET's firmware, not about the account, so it is a
     /// public, install-wide preference that sign-out leaves alone. Each row is scoped to the exact
@@ -749,8 +740,6 @@ struct CanonicalSessionPreferences {
     plaintext_consent: Vec<PlaintextConsent>,
     #[serde(default, deserialize_with = "de_soft_vec", skip_serializing_if = "Vec::is_empty")]
     server_key_pins: Vec<ServerKeyPin>,
-    #[serde(default, deserialize_with = "de_soft_audio_enhancements", skip_serializing_if = "crate::catalog::AudioEnhancements::is_none")]
-    audio_enhancements: crate::catalog::AudioEnhancements,
     #[serde(default, deserialize_with = "de_soft_vec", skip_serializing_if = "Vec::is_empty")]
     native_audio_refused: Vec<NativeAudioRefusal>,
     /// Parsed only so a future preference does not make the known fields disappear. The shipping
@@ -799,7 +788,6 @@ impl Default for CanonicalSessionPreferences {
             episode_navigation: EpisodeNavigation::On,
             plaintext_consent: Vec::new(),
             server_key_pins: Vec::new(),
-            audio_enhancements: crate::catalog::AudioEnhancements::NONE,
             native_audio_refused: Vec::new(),
             extensions: BTreeMap::new(),
         }
@@ -874,7 +862,6 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         episode_navigation: session.episode_navigation,
         plaintext_consent: session.plaintext_consent.clone(),
         server_key_pins: session.server_key_pins.clone(),
-        audio_enhancements: session.audio_enhancements,
         native_audio_refused: session.native_audio_refused.clone(),
         extensions: BTreeMap::new(),
     })
@@ -961,7 +948,6 @@ pub(crate) fn join_canonical(
         episode_navigation: preferences.episode_navigation,
         plaintext_consent: preferences.plaintext_consent,
         server_key_pins: preferences.server_key_pins,
-        audio_enhancements: preferences.audio_enhancements,
         native_audio_refused: preferences.native_audio_refused,
         profiles,
         extensions: auth.extensions,
@@ -1007,7 +993,6 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         episode_navigation: preferences.episode_navigation,
         plaintext_consent: preferences.plaintext_consent,
         server_key_pins: preferences.server_key_pins,
-        audio_enhancements: preferences.audio_enhancements,
         native_audio_refused: preferences.native_audio_refused,
         home_pins, recent_searches,
         ..Default::default()
@@ -1120,17 +1105,6 @@ pub(crate) fn set_subtitle_tone(tone: SubtitleTone) -> bool {
             return None;
         }
         Some(cur.with_subtitle_tone(tone))
-    })
-}
-
-/// Persist the Plex Pass audio-DSP preference (issue #266) through [`update`], merging with the
-/// current disk record — the same door as [`set_subtitle_tone`].
-pub(crate) fn set_audio_enhancements(enhancements: crate::catalog::AudioEnhancements) -> bool {
-    update(|cur| {
-        if cur.audio_enhancements == enhancements {
-            return None;
-        }
-        Some(cur.with_audio_enhancements(enhancements))
     })
 }
 
@@ -2519,18 +2493,6 @@ fn is_default_root_back(choice: &RootBack) -> bool {
     *choice == RootBack::default()
 }
 
-/// The audio-enhancement toggle is a preference too: an unknown shape degrades to both flags
-/// off rather than failing the enclosing [`Session`].
-fn de_soft_audio_enhancements<'de, D>(d: D) -> Result<crate::catalog::AudioEnhancements, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let Ok(v) = serde_json::Value::deserialize(d) else {
-        return Ok(crate::catalog::AudioEnhancements::NONE);
-    };
-    Ok(serde_json::from_value::<crate::catalog::AudioEnhancements>(v).unwrap_or(crate::catalog::AudioEnhancements::NONE))
-}
-
 /// An opt-in-or-out switch: garbage degrades to unset, so the default decides.
 fn de_soft_opt_bool<'de, D>(d: D) -> Result<Option<bool>, D::Error>
 where
@@ -2793,16 +2755,6 @@ impl Session {
     pub(crate) fn with_root_back(&self, choice: RootBack) -> Self {
         let mut next = self.clone();
         next.root_back = choice;
-        next
-    }
-
-    pub(crate) fn audio_enhancements(&self) -> crate::catalog::AudioEnhancements {
-        self.audio_enhancements
-    }
-
-    pub(crate) fn with_audio_enhancements(&self, enhancements: crate::catalog::AudioEnhancements) -> Self {
-        let mut next = self.clone();
-        next.audio_enhancements = enhancements;
         next
     }
 
@@ -5793,131 +5745,6 @@ mod skip_interval_tests {
     }
 }
 
-/// Issue #266 (PR1): `Session::audio_enhancements` — the persisted Plex Pass DSP preference.
-/// This PR never sets a toggle on from any production code path; these tests establish the
-/// field's own contract in isolation (soft-parse, omit-when-NONE, round-trip) so a later PR's
-/// offering policy has a settled place to write into.
-#[cfg(test)]
-mod audio_enhancements_tests {
-    use super::*;
-
-    #[test]
-    fn audio_enhancements_absent_key_is_none() {
-        let session: Session = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert_eq!(session.audio_enhancements(), crate::catalog::AudioEnhancements::NONE);
-    }
-
-    #[test]
-    fn audio_enhancements_garbage_is_none() {
-        for value in [
-            serde_json::json!({"audio_enhancements": null}),
-            serde_json::json!({"audio_enhancements": "future"}),
-            serde_json::json!({"audio_enhancements": 17}),
-            serde_json::json!({"audio_enhancements": {"boost_dialog": "yes"}}),
-            serde_json::json!({"audio_enhancements": []}),
-        ] {
-            let session: Session = serde_json::from_value(value.clone()).unwrap_or_else(|e| {
-                panic!("{value}: a malformed audio_enhancements value must not fail the whole session: {e}")
-            });
-            assert_eq!(
-                session.audio_enhancements(),
-                crate::catalog::AudioEnhancements::NONE,
-                "{value}"
-            );
-        }
-    }
-
-    #[test]
-    fn audio_enhancements_none_not_serialized() {
-        let session = Session::default();
-        assert_eq!(session.audio_enhancements(), crate::catalog::AudioEnhancements::NONE);
-        let json = serde_json::to_string(&session).unwrap();
-        assert!(
-            !json.contains("audio_enhancements"),
-            "a NONE preference must stay omitted, exactly like every other preference in this \
-             struct, so a session written before this field existed serializes unchanged: {json}"
-        );
-        let prefs_json =
-            serde_json::to_string(&split_public(&session).unwrap().preferences).unwrap();
-        assert!(
-            !prefs_json.contains("audio_enhancements"),
-            "the canonical public preferences payload must omit it too: {prefs_json}"
-        );
-    }
-
-    #[test]
-    fn audio_enhancements_round_trip() {
-        for enh in [
-            crate::catalog::AudioEnhancements { boost_dialog: true, normalize_loudness: false },
-            crate::catalog::AudioEnhancements { boost_dialog: false, normalize_loudness: true },
-            crate::catalog::AudioEnhancements { boost_dialog: true, normalize_loudness: true },
-        ] {
-            let session = Session::default().with_audio_enhancements(enh);
-            assert_eq!(session.audio_enhancements(), enh);
-
-            // Legacy fallback format: the whole `Session` serialized directly.
-            let round: Session =
-                serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
-            assert_eq!(round.audio_enhancements(), enh);
-            let json = serde_json::to_string(&session).unwrap();
-            assert!(json.contains("audio_enhancements"), "{json}");
-
-            // Canonical split/join format: the public-preferences half.
-            let (public, protected) = split_canonical(&session).unwrap();
-            let joined = join_canonical(&public, &protected).unwrap();
-            assert_eq!(joined.audio_enhancements(), enh);
-        }
-    }
-
-    /// Real fixture-shaped session credentials predate #266 (`committed_credentials` in every
-    /// `tests/fixtures/replay/*/manifest.json` carries exactly the auth-half fields
-    /// `CanonicalSessionAuth` expects: `account_token`, `client_id`, `home_users`, `server`,
-    /// `sources`, `user`). Building a `Session` from one and re-serializing it must never grow
-    /// an `audio_enhancements` key — the whole point of `skip_serializing_if` — so replaying a
-    /// fixture recorded before this PR stays byte-stable rather than drifting the moment this
-    /// field is read back in.
-    #[test]
-    fn replay_manifest_session_is_byte_stable() {
-        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let repo = manifest_dir.parent().expect("rust-modules has a parent directory");
-        let replay_dir = repo.join("tests/fixtures/replay");
-        let entries = std::fs::read_dir(&replay_dir)
-            .unwrap_or_else(|e| panic!("{}: {e}", replay_dir.display()));
-        let mut checked = 0;
-        for entry in entries {
-            let entry = entry.expect("readable fixture directory entry");
-            let manifest_path = entry.path().join("manifest.json");
-            if !manifest_path.is_file() {
-                continue;
-            }
-            let bytes = std::fs::read(&manifest_path)
-                .unwrap_or_else(|e| panic!("{}: {e}", manifest_path.display()));
-            let manifest: serde_json::Value = serde_json::from_slice(&bytes)
-                .unwrap_or_else(|e| panic!("{}: {e}", manifest_path.display()));
-            let Some(committed) = manifest.pointer("/init/data/session/committed_credentials")
-            else {
-                continue;
-            };
-            let session: Session = serde_json::from_value(committed.clone())
-                .unwrap_or_else(|e| panic!("{}: {e}", manifest_path.display()));
-            assert_eq!(
-                session.audio_enhancements(),
-                crate::catalog::AudioEnhancements::NONE,
-                "{}: a fixture predating #266 must default both toggles off",
-                manifest_path.display()
-            );
-            let reserialized = serde_json::to_string(&session)
-                .unwrap_or_else(|e| panic!("{}: {e}", manifest_path.display()));
-            assert!(
-                !reserialized.contains("audio_enhancements"),
-                "{}: NONE must stay omitted, not just default-valued",
-                manifest_path.display()
-            );
-            checked += 1;
-        }
-        assert!(checked > 0, "expected at least one replay fixture manifest to exercise");
-    }
-}
 
 /// Issue #380: `Session::server_key_pins` — each server's remembered leaf public key. The reader
 /// is [`project_server_keys`] (issue #378); these pin the storage contract it relies on.

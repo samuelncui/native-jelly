@@ -49,8 +49,6 @@
   "browse.detail.converts": "Převádí server",
   "browse.detail.direct_play": "Přímé přehrávání",
   "browse.detail.direct_stream": "Přímý stream",
-  "browse.detail.hardware_needs": "hardwarový převod vyžaduje",
-  "browse.detail.tonemap_needs": "mapování tónů vyžaduje",
   "browse.home.continue": "Pokračovat",
   "browse.home.failed": "Server Jellyfin je nedostupný",
   "browse.home.empty": "Na tomto serveru zatím nic není",

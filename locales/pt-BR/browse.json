@@ -49,8 +49,6 @@
   "browse.detail.converts": "Convertido no servidor",
   "browse.detail.direct_play": "Reprodução direta",
   "browse.detail.direct_stream": "Transmissão direta",
-  "browse.detail.hardware_needs": "a conversão por hardware requer",
-  "browse.detail.tonemap_needs": "o mapeamento de tons requer",
   "browse.home.continue": "Continuar",
   "browse.home.failed": "Não foi possível conectar ao seu servidor Jellyfin",
   "browse.home.empty": "Ainda não há nada neste servidor",

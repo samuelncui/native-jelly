@@ -1023,7 +1023,7 @@ mod tests {
 
     /// Finding: `starts_rebuffer` read every `Playing -> Buffering` edge as a stall, and a claim's
     /// presentation hold (`claim_hold`) makes `state()` answer Buffering on purpose — so each held
-    /// track pick, enhancement toggle or quality change counted as a rebuffer in the quality
+    /// track pick or quality change counted as a rebuffer in the quality
     /// telemetry a viewer never experienced as one.
     #[test]
     fn a_claim_hold_is_not_a_rebuffer() {

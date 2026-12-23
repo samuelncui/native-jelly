@@ -49,8 +49,6 @@
   "browse.detail.converts": "服务器转码",
   "browse.detail.direct_play": "直接播放",
   "browse.detail.direct_stream": "直接串流",
-  "browse.detail.hardware_needs": "需要硬件转码",
-  "browse.detail.tonemap_needs": "需要色调映射",
   "browse.home.continue": "继续",
   "browse.home.failed": "无法连接到你的 Jellyfin 服务器",
   "browse.home.empty": "此服务器上还没有内容",

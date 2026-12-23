@@ -138,7 +138,7 @@ pub(crate) struct Scenarios {
     pub(crate) menu_tried: bool,
     pub(crate) menupick_tried: bool,
     /// dev: the row `/tmp/nativejelly-menupick` still owes the track menu, as its RAW second field
-    /// (an absolute row number, or a named Audio-tab target such as `"boost"`/`"loudness"` — see
+    /// (an absolute row number, or `"track:N"` — see
     /// `menupick_arm`'s doc): the panel opens and is picked on separate frames, so the pick is
     /// carried here until the surface it names exists.
     pub(crate) menupick_target: Option<String>,
@@ -322,47 +322,6 @@ pub(crate) fn arm_noidle() {
         #[cfg(feature = "devtriggers")]
         nj_base::eventlog::log("idle: present gate DISABLED by /tmp/nativejelly-noidle");
     }
-}
-
-/// `/tmp/nativejelly-audioenh=off|boost|loudness` — force the PERSISTED Boost Dialog / Normalize
-/// Loudness preference (issue #266) at boot, harness-only.
-///
-/// Every other boot override here (`dev::playback_quality_override`, `arm_glassload`, …) is
-/// deliberately in-memory-only, so a test can never mutate a real person's saved preference. This
-/// one is the one exception, and on purpose: `player::set_audio_enhancements` is the SAME call a
-/// person's own track-menu pick makes (it both updates the live route and re-persists through the
-/// storage worker), and an on-device harness case needs the persisted value itself pinned before
-/// boot, not just the in-memory copy — one case proves the cold-start "a saved preference turns an
-/// otherwise-direct-playable route into a remux" path (`route::plan`'s cold-start audio branch) by
-/// booting with the preference already ON, and the very next boot must not inherit whatever a
-/// FAILED previous case's toggle left behind. A toggle-based reset cannot promise that: if the
-/// pick never lands, the preference is stuck at whatever the last successful toggle set it to.
-/// Forcing the value at boot, every time, is what makes a case's starting preference a property of
-/// the manifest instead of of history — the same argument `run_case`'s per-case viewOffset reset
-/// already makes for resume position.
-///
-/// `off` clears both flags; `boost`/`loudness` sets exactly one (never both — no case here needs
-/// both at once, and a value this test-only can grow a second name later without breaking the
-/// existing ones). An unrecognised value is ignored rather than guessed at.
-pub(crate) fn arm_audio_enhancements() {
-    let Some(v) = nj_base::devtrig::read("audioenh") else { return };
-    let a = match v.trim() {
-        "off" => crate::catalog::AudioEnhancements::NONE,
-        "boost" => crate::catalog::AudioEnhancements { boost_dialog: true, normalize_loudness: false },
-        "loudness" => crate::catalog::AudioEnhancements { boost_dialog: false, normalize_loudness: true },
-        #[allow(unused_variables)]
-        other => {
-            #[cfg(feature = "devtriggers")]
-            nj_base::eventlog::log(&format!("audioenh: unrecognised value {other:?} — ignored"));
-            return;
-        }
-    };
-    crate::player::set_audio_enhancements(a);
-    #[cfg(feature = "devtriggers")]
-    nj_base::eventlog::log(&format!(
-        "audioenh: forced boost_dialog={} normalize_loudness={} by /tmp/nativejelly-audioenh",
-        a.boost_dialog, a.normalize_loudness,
-    ));
 }
 
 /// `/tmp/nativejelly-nobudget` — the frame budget's A/B CONTROL LEG (spec §8.1, phase 11).
@@ -1371,14 +1330,10 @@ fn menu_arm(app: &mut App, fr: &mut Frame) {
 }
 
 /// `/tmp/nativejelly-menupick=<tab>,<target>`: `target` is either an absolute `TableView` row
-/// number (the original contract), on the Audio tab a NAMED target — `"boost"`/`"loudness"` —
-/// resolved through the panel's own [`crate::appkit::track_menu::TrackRow`] identities
-/// (`TrackMenuState::row_for_audio_target`), or on the Subtitles tab `"track:N"`, the N-th track in
+/// number, or on the Subtitles tab `"track:N"`, the N-th track in
 /// page order (root tracks, then those behind Other languages), committed by its own index
 /// (`TrackMenuState::sub_track_for_target` / `commit_sub_track`). A name survives a track-count change a hand-written
-/// row number does not: `audio_enhancement_arm` below writes one instead of deriving the row
-/// itself, which is the issue #266 PR4 fix this trigger inherits (see
-/// `TrackMenuState::row_for_audio_target`'s doc for that history). An unrecognized name logs a
+/// row number does not. An unrecognized name logs a
 /// clear line and commits nothing, same shape as the existing "row already active" no-commit log.
 fn menupick_arm(app: &mut App, fr: &mut Frame) {
     if !app.scenarios.menupick_tried && matches!(app.route(), AppArg::Player) && fr.now.wrapping_sub(app.t0) > 7000 {

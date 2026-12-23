@@ -199,14 +199,6 @@
     "value": "Direct Stream",
     "description": "browse detail direct_stream"
   },
-  "browse.detail.hardware_needs": {
-    "value": "hardware conversion needs",
-    "description": "browse detail hardware_needs"
-  },
-  "browse.detail.tonemap_needs": {
-    "value": "tone-mapping needs",
-    "description": "browse detail tonemap_needs"
-  },
   "browse.home.continue": {
     "value": "Continue",
     "description": "browse home continue"

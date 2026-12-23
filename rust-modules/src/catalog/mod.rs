@@ -37,10 +37,9 @@ mod timeline;
 pub(crate) mod capabilities; // what this client plays: device decoders ∩ pipeline limits, beneath the DeviceProfile
 mod transcoder;
 
-// The server's self-description (version + Plex Pass tristate), refreshed by `install` on every
+// The server's self-description (its version), refreshed by `install` on every
 // session path. pub(crate) because it is a DIAGNOSTICS surface with readers outside this layer
-// (`app::diagnostics`, `player::error_shape`) — and deliberately nothing else: see its module doc for
-// why subscription state must never become a routing input.
+// (`app::diagnostics`) — and deliberately nothing else: see its module doc.
 pub(crate) mod serverinfo;
 
 // The plex.tv ACCOUNT surface (login/discovery/home-users) — a separate service from the PMS

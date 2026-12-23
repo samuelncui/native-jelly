@@ -49,8 +49,6 @@
   "browse.detail.converts": "Конвертируется на сервере",
   "browse.detail.direct_play": "Прямое воспроизведение",
   "browse.detail.direct_stream": "Прямой поток",
-  "browse.detail.hardware_needs": "нужно аппаратное конвертирование",
-  "browse.detail.tonemap_needs": "нужен тон-маппинг",
   "browse.home.continue": "Продолжить",
   "browse.home.failed": "Не удаётся связаться с сервером Jellyfin",
   "browse.home.empty": "На этом сервере пока ничего нет",
