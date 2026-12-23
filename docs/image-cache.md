@@ -5,8 +5,8 @@
 All reusable remote artwork enters `app/adapters/poster.rs` through the shared `ui::tex::Source`.
 Its two demand workers read the disk tier before fetching and decode off the render thread.
 `imgcache.rs` owns persistence; `ui::tex::TexCache` owns GPU residency. Screens choose the image
-and size, without choosing a caching policy. The sign-in QR code is transient authentication data
-and remains outside the artwork cache; bundled icons and fonts already live in the app package.
+and size, without choosing a caching policy. Bundled icons and fonts already live
+in the app package and stay outside the artwork cache.
 
 Disk entries contain compressed image bytes and a small versioned header with fetch time and
 payload length. A request is kept only when it carries its image tag, the artwork's version

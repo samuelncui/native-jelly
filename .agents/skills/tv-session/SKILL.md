@@ -22,7 +22,7 @@ description: >
 > again for the next run; other lanes are waiting on the same set.
 
 > **Before booking the TV: can the simulator answer this?** `make sim` runs the same app core on
-> macOS — real UI, real PMS data, boot triggers, the same FIFO tokens, self-screenshotting, and
+> macOS — real UI, real server data, boot triggers, the same FIFO tokens, self-screenshotting, and
 > several instances at once. Layout, focus, navigation and the whole data layer are answerable
 > there without touching the television, which is a single shared resource. See the **`ui-sim`**
 > skill. Come back here for frame rates, text rasterization, video, the video plane, or a final
@@ -265,9 +265,9 @@ Two halves are needed and a single grep is the trap: a path literal now only eve
 COMMENT, and four triggers (`grid`, `h265`, `playidx`, `ptype`) are named nowhere but their
 `devtrig::flag`/`devtrig::read` call, so grepping paths alone silently under-reports the catalog.
 
-Boot gate order, when you care which identity you land as: `nativejelly-login` forces the QR
+Boot gate order, when you care which identity you land as: `nativejelly-login` forces the sign-in
 screen → `nativejelly-token` beats any stored session → a stored session (with the picker
-for a multi-user account) → otherwise QR sign-in. Nothing is compiled into the binary.
+for a multi-user account) → otherwise the sign-in screen. Nothing is compiled into the binary.
 
 ## Observing: pick the right capture source
 
@@ -404,8 +404,7 @@ the TV is signed in as whatever the automation chose.
   split separates the app directories and the runtime roots, and nothing else: one panel,
   one video plane, one capture service, one set of luna calls. Run `tv-session.sh down`
   (or just stop the streamer) first.
-- **`BACK` at a ROOT hands the screen to the LG launcher** (`tv::home::go_home`) — Home's root, the
-  who's-watching picker and the QR sign-in all do this since 2026-09-03, and none of them ends the
+- **`BACK` at a ROOT hands the screen to the LG launcher** (`tv::home::go_home`) — Home's root, the who's-watching picker and the sign-in screen all do this since 2026-09-03, and none of them ends the
   session. The consequence for a driver: a stray `back` at a root puts the **LG launcher RIBBON
   over the still-running, still-drawing app** — on this webOS 4 set the launcher is an overlay, so
   the app keeps its pid, keeps presenting, and receives NO `LIFECYCLE: background` (device-measured
@@ -436,7 +435,7 @@ the TV is signed in as whatever the automation chose.
 |---|---|
 | `no route= heartbeat` after launch | Check the install-scoped PID with `fuser`. No PID: `crash-triage`; live PID: `profile-tv` / `tools/nativejelly-sample snapshot`. |
 | Landed on the wrong screen | A stale trigger. Re-run `up` (it clears), or check `status`, which lists what is armed. |
-| Boot shows the QR sign-in screen | No token — `src/config.local.h` is missing/unreadable, or you passed `--no-token`. |
+| Boot shows the sign-in screen | No token — `src/config.local.h` is missing/unreadable, or you passed `--no-token`. |
 | Picker appeared during an automated run | You armed only DIAG-exempt triggers. Add any other trigger, or use `--screen profiles` deliberately. |
 | `<appdir> does not exist … the <f> flavour is not installed` | The one thing a deploy cannot do. `make FLAVOR=<f> install` once, then re-run `up`. |
 | `deploy did not land (md5 still differs)` | The TV likely slept mid-scp. Re-run `up`. **Check the install first** — if the flavour was never installed, `up` says so in the line above and no amount of re-running fixes it. |

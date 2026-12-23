@@ -1068,7 +1068,7 @@ impl Season {
 ///
 /// Carrying `sid` is the second thing this buys, and it is a correctness property rather than a
 /// convenience: a related item is a key on the server THIS PAGE is mounted on, and both servers
-/// number their ratingKeys from 1 (`docs/shared-servers.md` §2). `fetch_related` stamps each row
+/// number their ratingKeys from 1 (`docs/shared-servers.md` §1). `fetch_related` stamps each row
 /// with the sid it fetched from, so every downstream use — the art request, the context menu's
 /// `SID`, the scrobble — addresses the right machine BY CONSTRUCTION rather than by a comment
 /// asking the next caller to remember `plex::current_server()` is the wrong answer here.
@@ -1439,7 +1439,7 @@ fn convert_ratings(it: &crate::catalog::Metadata) -> Vec<Rating> {
 pub(crate) struct Detail {
     /// WHICH SERVER this item was fetched from — the other half of its identity. `rk` on its own
     /// names an item on no machine in particular the moment a shared server is registered (both
-    /// number from 1; docs/shared-servers.md §2), and every equality test that reads this struct
+    /// number from 1; docs/shared-servers.md §1), and every equality test that reads this struct
     /// therefore compares the pair through [`crate::catalog::same_item`]: `cached_playing`'s cache
     /// hit, `pump_season`'s ownership test, `detail::reselect`, and the BACK trail's node.
     #[serde(with = "record::server_id")]
@@ -3692,9 +3692,8 @@ pub(crate) struct AltCopy {
     ///
     /// `None` is the ABSENCE of an owner, not an empty one: it is what the row spells
     /// "This account", and it is the ordering's own-before-a-friend's tiebreak. That read-out is
-    /// exactly right for the first two cases and a slight over-claim for the third — see
-    /// `docs/shared-servers.md` §13, which records why an unnamed external share is not
-    /// distinguishable here today.
+    /// exactly right for the first two cases and a slight over-claim for the third: an unnamed
+    /// external share is not distinguishable here today.
     ///
     /// Stamped when the resolve lands and RE-stamped by [`alt_restamp_owners`] whenever the
     /// registry re-describes a source, because this is a copy of a fact that can be corrected under

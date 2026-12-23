@@ -48,7 +48,7 @@
 #                     (default dpad port 8908). Prints a URL + generated password; `down` revokes
 #                     both. Needs cloudflared (brew install cloudflared). See the skill for why
 #                     this is a tunnel and never a router port forward.
-#   --no-token        boot with no injected token (exercises the QR sign-in flow, or the
+#   --no-token        boot with no injected token (exercises the sign-in screen, or the
 #                     who's-watching picker for a stored session — a THIRD identity, distinct
 #                     from both --guest and --owner)
 #   --arm NAME[=VAL]  also arm trigger nativejelly-NAME (repeatable), written with the screen's own
@@ -459,7 +459,7 @@ resolve_identity() {
     if [ "$server_set" = 1 ]; then
       identity_desc="stored session — restoring the signed-in multi-server roster for slot $server_slot"
     else
-      identity_desc="stored session / picker — boots as a real user would (picker, or QR if $APPID has no session)"
+      identity_desc="stored session / picker — boots as a real user would (picker, or the sign-in screen if $APPID has no session)"
     fi
     return 0
   fi
@@ -745,7 +745,7 @@ cmd_up() {
     # triggers.
     # The session is PER-INSTALL (paths::session_candidates names auth.json for the app id,
     # and the legacy in-app-dir entry is offered only to the shipped install), so this screen
-    # is reachable on the flavour that signed itself in and lands on QR on the other. That is
+    # is reachable on the flavour that signed itself in and lands on sign-in on the other. That is
     # the design — two installs are two devices to the account — not a broken picker.
     profiles)  no_token=1; want_route=profiles ;;
     login)     files+=("nativejelly-login="); want_route=login ;;

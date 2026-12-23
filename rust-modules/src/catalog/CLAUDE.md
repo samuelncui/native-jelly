@@ -1,19 +1,15 @@
 # catalog/ — the catalog facade (Plex-shaped DTOs over Jellyfin)
 
-This is **`catalog::Client`**: the typed data layer screens, stores and the player still speak.
+This is **`catalog::Client`**: the typed data layer screens, stores and the player speak.
 Field names (`ratingKey`, `MediaContainer`, `Metadata`, hub identifiers such as `home.continue`)
-are the screenshot/replay contract, not a live Plex protocol. **Product traffic is Jellyfin** —
-implemented in `crate::jf` (REST + convert) and installed after `screens/jf_login.rs`. Do not add
-plex.tv, `X-Plex-Token`, or PMS REST callers on the product path.
+are the screenshot/replay contract, not a protocol of their own. **Product traffic is Jellyfin** —
+implemented in `crate::jf` (REST + convert) and installed after `screens/jf_login.rs`. A client
+whose sign-in is gone has no `jf()`: its operations fail and send nothing.
 
-The HTTP client is `client.rs` (one server) and the registry that holds them is `servers.rs`.
+The client is `client.rs` (one server) and the registry that holds them is `servers.rs`.
 Library/hubs/metadata reads (`library.rs`/`hubs.rs`/`models.rs`) and playback ops (`transcoder.rs`,
 `timeline.rs`) stay here as the facade; `route/` holds playback *state* (`decision.rs`) + policy
 (`plan.rs`), never a query string. Jellyfin endpoints belong in `jf/`.
-
-Historical notes below describe the PlxNative PMS client this module was renamed from. The plex.tv
-sign-in, server discovery and profile switch are gone; Jellyfin installs one server
-(`app/jf_login.rs`, `app/boot.rs`).
 
 ## The guiding principle: direct-play first
 
@@ -26,14 +22,12 @@ and the `soft-subs` note below for why "direct-play everything" keeps paying off
 
 ## More than one server: the registry (`servers.rs`)
 
-**A friend's shared server is not a second address, it is a second AUTHORITY** — its own
-`machineIdentifier`, its own per-(user, server) `accessToken`, its own `ratingKey` space and its own
-watch state. Measured live against a real share (`docs/shared-servers.md` §2): our own server's
-token gets a **401** from it, and its section key `1` is a different library from our section key
-`1`. So this layer is keyed on servers, not on one host and port.
+**A second server is not a second address, it is a second AUTHORITY** — its own identifier, its
+own token, its own `ratingKey` space and its own watch state (`docs/shared-servers.md`). So this
+layer is keyed on servers, not on one host and port.
 
 `client()` and `client_opt()` still mean what they always did, they just mean **the CURRENT
-credential-eligible server** now — which is why nothing outside `plex/` changed when the
+credential-eligible server** now — which is why nothing outside `catalog/` changed when the
 `OnceLock<Client>` singleton became a table. `client_for(id)` is the multi-server addition;
 `register_origin(machine_id, &Origin, token, ConnectionFacts)` puts a server
 in the table. **`install(&Origin, token, ConnectionFacts)` is the SESSION
@@ -53,23 +47,15 @@ a `plex.direct` origin's host is a certificate NAME `IpVersion::of_host` cannot 
 which is why that used to read `unknown` on almost every real boot (issue #95's R3(a)).
 
 **A server's address is an `Origin` — scheme + host + port — and it is PARSED FROM A URL, never
-assembled from an address.** `net/origin.rs` is the type and the reasoning (it lives in the transport so the
-transport can read it; `plex/origin.rs` re-exports it and keeps `CredentialPolicy`); the short version is that
-plex.tv advertises a server's TLS origin as the `plex.direct` HOSTNAME (`Connection.uri`) while
-`Connection.address` stays the dotted quad behind it, and the certificate is issued for the name —
-so a control plane carrying only an address can never validate one, however much TLS is added
-underneath it. Two invariants come with it: `Origin::host()` is
-**always unbracketed** (it is the `getaddrinfo` node) while `Origin::authority()` **always**
-brackets a v6 literal (it is URL serialization) — confusing the two makes URL construction keep
-looking right while name resolution quietly stops working. `register(machine_id, host, port, token)`
-and `Origin::http(host, port)` still exist and are honest about what they mean: **every caller of
-either is a place that still assumes cleartext**, which is what makes them the grep for the TLS
-work. The CONTROL plane no longer makes that assumption: `http.rs` sends an HTTPS origin through
-libcurl. Neither does playback: `StreamUrl` preserves the scheme and `ff.rs` selects `stream.rs`
-for plaintext or `curlio.rs` for HTTPS. One dev-only caller also still throws an origin away:
-`metadata.rs`'s `alt_stand_in_slot` registers a stand-in from `c.host()`/`c.port()` and must move
-to `register_origin`. (It was `ui/alt_sources.rs`'s until restructure phase 10 moved the *Also
-available* store to the data layer beside the resolve that fills it.)
+assembled from an address.** `net/origin.rs` is the type and the reasoning (it lives in the
+transport so the transport can read it; `catalog/origin.rs` re-exports it and keeps
+`CredentialPolicy`). A certificate is issued for a name, so a control plane carrying only an address
+cannot validate one. Two invariants come with it: `Origin::host()` is **always unbracketed** (it is
+the `getaddrinfo` node) while `Origin::authority()` **always** brackets a v6 literal (it is URL
+serialization). `register(machine_id, host, port, token)` and `Origin::http(host, port)` assume
+cleartext, which makes them the grep for such places. `http.rs` sends an HTTPS origin through
+libcurl, and playback keeps the scheme too: `StreamUrl` preserves it and `ff.rs` selects
+`stream.rs` for plaintext or `curlio.rs` for HTTPS.
 
 A server's name is resolved through DNS like any other. `/tmp/nativejelly-nowan` makes every name
 fail as a dead resolver would, which is how a LAN with its uplink down is reproduced on a desk.
@@ -115,7 +101,7 @@ The whole shared-source feature rests on keeping these apart:
 
 - **granted** — the server is registered with a credential of its own. Not a setting of ours.
 - **pinned** — the only thing the USER controls, it governs **every browsing surface**, and it is
-  **per Plex Home PROFILE**. The user reads it as **Favorite libraries**; the identifier and the
+  **per profile**. The user reads it as **Favorite libraries**; the identifier and the
   persisted `Session::home_pins` key keep their names on purpose (renaming the key would break
   rollback, not upgrade). It governed **Home alone** until 2026-09-05 and this paragraph said so;
   the owner's direction was that the setting affects the whole app. What reads it: Home's shelves,
@@ -142,48 +128,12 @@ a dead source is **absent** from Home and states itself in its own library secti
 
 ## Gotchas that bite (all verified in code)
 
-- **A hub's `title` is PMS's own localized text — except for the standard hubs, which this app
-  now overrides client-side at BOTH scopes it draws hubs on.** `hubs.rs`/`models.rs`'s
-  `Hub::title` still carries whatever PMS sent, but neither `screens/home/mod.rs` nor a library's
-  own browse grid renders it verbatim: `plex::hub_title::localized_hub_title` is the ONE shared
-  table both `pms.rs::project` (Home's `/hubs` merge) and `browse::section_hubs::parse_hubs` (a
-  library's own `/hubs/sections/{id}`) call, so the two cannot drift apart, parameterized by a
-  `hub_title::Scope` (`Home` / `Section`) because PMS itself titles the "Recently Added" family
-  differently at the two endpoints. For a hubIdentifier the catalog recognizes it substitutes a
-  client-side string, **unconditionally**, the same way `home.continue`'s title never came from
-  PMS at all (`i18n::msg::browse_home_continue_watching()`, set where the dedicated
-  `/hubs/continueWatching` deck becomes a `HubRow`):
-  - Home: the two whole-server `home.{movies,television}.recent` ids → a per-type string ("Recently Added Movies") when the id
-    names the household's ONLY hub of that type in the response (`pms.rs::project` counts
-    `hubIdentifier` occurrences before choosing — `hub_identifier_counts`), else (PMS minted more
-    than one, or the id is a numbered `movie.recentlyadded.<id>`/`tv.recentlyadded.<id>`) → "Recently Added in {library}" using the hub's own
-    `librarySectionTitle`.
-  - Section: the same `*.recentlyadded.<id>` family → plain "Recently Added", no library name —
-    the section page already is that library, and PMS itself drops the qualifier at this scope
-    (§3a). A per-section deck (`*.inprogress.<id>`) and every id this catalog has not specifically
-    enumerated keep PMS's title verbatim at this scope too.
-
-  `client.rs::pms_headers` sends the literal selected UI tag (`identity::language()`) as
-  `X-Plex-Language` on every PMS metadata operation, hubs included (artwork requests send no
-  header), which the `pms_headers_carry_the_literal_selected_ui_language_be_included` test pins for
-  `en`/`es`/`be` — what changed is what each screen does with the *response*.
-  A Home screen with SOME hub titles translated into the selected language and others not (issue
-  #12, a Belarusian UI mixing `be` and ru/en titles) was PMS's own per-string translation coverage
-  for that tag answering back on every shelf; it now answers back only on a hubIdentifier this
-  catalog has never enumerated — a rotating genre/actor rail, or a rail under an id nothing here recognizes, which still renders
-  `hub.title` verbatim because there is no substitute catalog for arbitrary server-owned text (and
-  no live evidence any of those families need one). `metadata.rs`'s `CollectionShelf` is the one
-  Hub-title consumer that deliberately does NOT go through this table: a collection's own name is
-  server-owned exactly the way a movie's title is, not a standard shelf heading, so it keeps
-  `h.title.clone()` verbatim by design. See `docs/pms-api.md` §3/§3a for the full table and the
-  tests (`pms_multi_source_merge_tests.rs`:
-  `a_recently_added_library_hub_renders_the_be_catalog_string_under_a_be_ui`,
-  `one_movie_and_one_tv_library_get_the_natural_per_type_recently_added_titles`,
-  `a_lone_movie_library_renders_the_be_per_type_catalog_string_under_a_be_ui`,
-  `an_unrecognized_hub_identifier_keeps_the_pms_title_verbatim`; `section_hubs.rs`:
-  `a_be_ui_localizes_the_section_recently_added_hub_and_leaves_an_unknown_one_alone`); don't infer
-  a different PMS-side fallback chain from one field report without a live server to verify it
-  against.
+- **A standard hub's title is the app's own.** `hub_title::localized_hub_title` is the ONE table
+  Home's merge (`catalog_fetch`) and a library's shelves (`browse::section_hubs`) both call, scoped
+  by `hub_title::Scope` (`Home` / `Section`): a recognized hub identifier gets a localized string
+  (on Home, "Recently Added Movies" for the only shelf of its type and "Recently Added in
+  {library}" otherwise), and an unrecognized one keeps the title it came with. A collection's name
+  is the server's, like a film's title, and does not go through the table.
 - **A ceiling is answered by the transcode FLAVOR *first*, and only then by a parameter.** A
   **user-chosen** ceiling (`route::Quality`, the picker in the player's `…` menu, for LG checklist
   #43 CASE1) makes `route::quality_policy` deny direct play *and* the container remux — the remux is
@@ -204,17 +154,9 @@ a dead source is **absent** from Home and states itself in its own library secti
   are never freed — but it means "the current server", not "the server this play started from", and
   it is the line to change when a play can begin on a server that is not current.
 
-- **Content negotiation: send `Accept: application/json` explicitly.** PMS returns **XML** for
-  `Accept: */*` (or no Accept), and only JSON for an explicit `application/json`. A request that
-  forgets it silently gets XML → the JSON parser finds no `Metadata` → **0 items, empty home**. The
-  raw-socket `stream.rs` used to force `*/*` on every request; the client sends JSON Accept unless the
-  caller overrides it (playback/part/photo endpoints ignore Accept).
-- **PMS string-encodes numbers, so deserializers must be lenient.** Fields like `size`/`viewOffset`/
-  `duration` arrive as JSON **strings** (`"1234"`) on some endpoints and **numbers** on others; some
-  bools (`Stream.default`/`selected`) arrive as `true`/`false` *and* as `"1"`/`"0"`. Every numeric
-  field goes through `de_i64`/`de_f64` (in `models.rs`) whose untagged enum accepts int **and** string
-  **and** bool. Omitting a lenient adapter doesn't just drop one field — serde fails the **whole
-  `MediaContainer`** parse → empty result. When you add a model field, use the lenient adapter.
+- **The deserializers are lenient** (`de_i64`/`de_f64` and friends in `models.rs`): a strict
+  field that meets a string or `null` fails the whole `MediaContainer`, not one field. A new model
+  field uses the lenient adapter.
 - **The session file has several writers and exactly one door for changing part of it.** `session.rs`'s
   `update(|s| …)` does the read-modify-write under the module's own lock and writes through a
   sibling tmp + `rename`; `save` is a whole-file REPLACE that only tests use. Reach for `update` for anything that touches one field — the roster,
@@ -251,13 +193,10 @@ a dead source is **absent** from Home and states itself in its own library secti
     per-field cache once was (the bug PR #120's stopgap shipped and this cache replaced).
   - Sign-out (`clear()`) drops the cached `Arc` immediately; the tokens it held must not remain
     reachable in memory after a sign-out just because nothing had overwritten the cache yet.
-  - `plex::session::async_persistence`'s Stage B coordinator is unwired and keeps its own,
+  - `catalog::session::async_persistence`'s Stage B coordinator is unwired and keeps its own,
     separate `CACHE` today; when it is wired up, it must install into/drop the cache above
     (`install_locked`/`drop_cache_locked`, under `IO`) instead of maintaining a second copy of the
     session.
-- **Track selection is server-side, via `PUT /library/parts/{id}`** (set the chosen audio/subtitle
-  stream + subtitle burn), **not** query params on the stream URL. The server re-selects for the next
-  decision; the client re-requests the part. See `[[audio-subtitle-track-switching]]`.
 - **Subtitles: the client renders them, and a conversion burns only what it must.** Direct play
   draws the file's own track. A conversion asks for the selected subtitle and the PlaybackInfo
   answer says how it arrives (`MediaStream.DeliveryMethod` → `jf::playback::SubtitleDelivery`): a

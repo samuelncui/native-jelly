@@ -56,7 +56,7 @@ Now build:
 make                  # -> pkg/nativejelly
 ```
 
-### With a TV but no Plex account or token
+### With a TV but no account or token
 
 The build needs no private data, and neither does driving the TV: the app can run against the
 synthetic `tests/mock_jf.py`, which accepts any non-empty token.

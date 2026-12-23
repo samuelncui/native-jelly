@@ -26,9 +26,8 @@
 //!
 //! ## Multi-source
 //!
-//! Search is single-server: `/hubs/search` answers for the machine you asked, and
-//! `docs/shared-servers.md` states that nothing aggregates server-side — the merge is the client's
-//! job. So this fans out one query per [`crate::catalog::server_ids`] and merges into the shelves
+//! A server's search answers for itself alone: nothing aggregates server-side
+//! (`docs/shared-servers.md` §3). So this fans out one query per [`crate::catalog::server_ids`] and merges into the shelves
 //! below, which is why every [`Item`] carries its own `ServerId`.
 //!
 //! The merge is **round robin** ([`merge`]), not source-by-source the way Home groups its shelves.

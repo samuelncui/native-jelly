@@ -1530,15 +1530,16 @@ def _parsed(pattern, fields, lines, numeric=True):
 # The LINK CONDITIONER — a real server over a link this harness controls.
 #
 # The synthetic tier shapes its own fixture server, which is why it can grade a rung. The server
-# tier could not: it plays a real item off a real PMS over whatever the LAN happens to be doing,
+# tier could not: it plays a real item off a real server over whatever the LAN happens to be doing,
 # so an Auto assertion there would grade the afternoon. `tools/netcond.py` closes that — one
 # shared token bucket, live-switchable under an open transfer — and this is its lifecycle.
 #
 # **The binary decides whether any of this is reachable, and the harness can only read that.**
 # The app's primary server is `nj_run(PMS_HOST, PMS_PORT)` (`src/main.c`) plus the injected
-# `nativejelly-token`; `nativejelly-servers` is strictly ADDITIVE and cannot move the primary. So the
-# link is conditioned only if the DEPLOYED BINARY was built with `PMS_PORT` pointing at the proxy
-# rather than at the server. When it was not, a case that declares `link_profile` SKIPS with that
+# `nativejelly-token`; `nativejelly-servers` is strictly ADDITIVE and cannot move the primary, and an
+# extra must be at the primary's origin (elsewhere it gets no Jellyfin seat, `app/boot.rs`, and
+# sends nothing). So the link is conditioned only if the DEPLOYED BINARY was built with `PMS_PORT`
+# pointing at the proxy rather than at the server. When it was not, a case that declares `link_profile` SKIPS with that
 # reason spelled out — it must never run unconditioned and report a pass, because "Auto held a
 # rung it could afford" and "Auto was never squeezed" produce the same green.
 # ---------------------------------------------------------------------------
