@@ -254,10 +254,13 @@ something.
   pair of lanes across segments and compares each segment's `LoadFacts` with the loaded ones: a
   segment whose format differs (the server copies E-AC-3 on one rung and encodes AC-3 on another)
   is fed nothing, and the worker asks for a fresh Load at the playhead
-  (`AutomaticRouteIntent::StreamFormatChanged`, a visible switch). A progressive stream holds its
-  audio to the same identity: a live MPEG-TS channel can switch AAC and AC-3 at an ad break, on a
-  new PID (the programme moves to a new `AVStream`) or on the same PID (its `codecpar` changes in
-  place), or keep the codec and change the layout (AAC 2.0 to 5.1, which only the ADTS headers
+  (`AutomaticRouteIntent::StreamFormatChanged`, a visible switch). A progressive stream without a
+  length (a live channel, a progressive conversion) holds its audio to the same identity. A file,
+  which has one, is not checked: its streams do not change, and a reopen starts at byte 0, so a
+  reload for a recording whose layout changes would meet the switch again. A live MPEG-TS channel can
+  switch AAC and AC-3 at an ad break, on a new PID (the programme moves to a new `AVStream`) or on
+  the same PID (its `codecpar` changes in place), or keep the codec and change the layout (AAC 2.0
+  to 5.1, which only the ADTS headers
   say), and FFmpeg signals none of it, so `ff::demux` checks each packet (`format_change_suspected`:
   the selected stream's codec, channel count and sample rate, read by the open's rule; or the
   programme having dropped it while another of its audio streams delivers) and re-reads the facts

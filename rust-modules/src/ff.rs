@@ -1004,7 +1004,16 @@ enum AudioPacket {
 /// extradata size of each stream, and the programme's streams). `programmed`: the selected
 /// stream was in a programme at the open; a container without programmes (Matroska, MP4) never
 /// moves. This only asks for the facts to be read again: `LoadFacts` `!=` decides, as for HLS.
-fn format_change_suspected(loaded: AudioShape, programmed: bool, packet: AudioPacket) -> bool {
+///
+/// `sized`: the body came with a length, so it is a file, and nothing in it counts. The fresh Load
+/// is for a stream that changes under the player (a live channel, a progressive conversion); a
+/// file's streams do not change, and a reopen of a file starts at byte 0. So where one track of a
+/// file does change its layout (a recording whose AC-3 goes from 2.0 to 5.1), a reload would meet
+/// the same switch again, for ever: it is fed on under the loaded format.
+fn format_change_suspected(loaded: AudioShape, programmed: bool, sized: bool, packet: AudioPacket) -> bool {
+    if sized {
+        return false;
+    }
     match packet {
         AudioPacket::Selected(shape) => shape != loaded,
         AudioPacket::Other { in_programme, selected_in_programme } => {
@@ -1049,7 +1058,7 @@ mod audio_switch_rule_tests {
     /// even suspected; and facts that differ only in bitrate are the same Load.
     #[test]
     fn a_bitrate_change_is_no_format_change() {
-        assert!(!format_change_suspected(AAC, true, AudioPacket::Selected(AAC)));
+        assert!(!format_change_suspected(AAC, true, false, AudioPacket::Selected(AAC)));
         let loaded = crate::player::load_facts::StreamFacts {
             load: crate::player::load_facts::LoadFacts { acodec: "aac".into(), channels: 2, rate: 48_000, ..Default::default() },
             audio_bit_rate: 128_000,
@@ -1063,7 +1072,7 @@ mod audio_switch_rule_tests {
     /// the programme's new PID is silent, only the selected stream's own packets and video are read.
     #[test]
     fn a_new_stream_without_a_packet_cannot_count() {
-        assert!(!format_change_suspected(AAC, true, AudioPacket::Selected(AAC)));
+        assert!(!format_change_suspected(AAC, true, false, AudioPacket::Selected(AAC)));
     }
 
     /// **A second track beside the selected one never counts**: a multi-language channel, or a new
@@ -1071,27 +1080,28 @@ mod audio_switch_rule_tests {
     #[test]
     fn a_track_beside_the_selected_one_never_counts() {
         let beside = AudioPacket::Other { in_programme: true, selected_in_programme: true };
-        assert!(!format_change_suspected(AAC, true, beside));
+        assert!(!format_change_suspected(AAC, true, false, beside));
     }
 
     /// The two ways a live channel changes its audio: the same PID's codec changes in place, or the
     /// programme drops the selected stream and another of its audio streams delivers a packet.
     #[test]
     fn a_codec_changed_in_place_or_a_programme_that_moved_counts() {
-        assert!(format_change_suspected(AAC, true, AudioPacket::Selected(AC3)));
+        assert!(format_change_suspected(AAC, true, false, AudioPacket::Selected(AC3)));
         let moved = AudioPacket::Other { in_programme: true, selected_in_programme: false };
-        assert!(format_change_suspected(AAC, true, moved));
+        assert!(format_change_suspected(AAC, true, false, moved));
     }
 
     /// **The same codec in another layout counts**: AAC 2.0 in the programme and 5.1 in the ads, or
-    /// another sample rate. It counts in any container: only the facts decide whether it reloads.
+    /// another sample rate. It counts with or without programmes: only the facts decide whether it
+    /// reloads.
     #[test]
     fn a_channel_count_or_sample_rate_change_counts() {
         let surround = AudioShape { channels: 6, ..AAC };
-        assert!(format_change_suspected(AAC, true, AudioPacket::Selected(surround)));
-        assert!(format_change_suspected(AAC, false, AudioPacket::Selected(surround)));
+        assert!(format_change_suspected(AAC, true, false, AudioPacket::Selected(surround)));
+        assert!(format_change_suspected(AAC, false, false, AudioPacket::Selected(surround)));
         let resampled = AudioShape { rate: 44_100, ..AAC };
-        assert!(format_change_suspected(AAC, true, AudioPacket::Selected(resampled)));
+        assert!(format_change_suspected(AAC, true, false, AudioPacket::Selected(resampled)));
     }
 
     /// A container without programmes (Matroska, MP4) never moves, and an audio stream of another
@@ -1099,9 +1109,19 @@ mod audio_switch_rule_tests {
     #[test]
     fn a_container_without_programmes_or_another_programme_never_counts() {
         let moved = AudioPacket::Other { in_programme: true, selected_in_programme: false };
-        assert!(!format_change_suspected(AAC, false, moved));
+        assert!(!format_change_suspected(AAC, false, false, moved));
         let elsewhere = AudioPacket::Other { in_programme: false, selected_in_programme: false };
-        assert!(!format_change_suspected(AAC, true, elsewhere));
+        assert!(!format_change_suspected(AAC, true, false, elsewhere));
+    }
+
+    /// **Nothing in a file counts**: a reload would reopen it at byte 0, ahead of the same packet.
+    #[test]
+    fn nothing_in_a_body_with_a_length_counts() {
+        let surround = AudioShape { channels: 6, ..AAC };
+        assert!(!format_change_suspected(AAC, false, true, AudioPacket::Selected(surround)));
+        assert!(!format_change_suspected(AAC, true, true, AudioPacket::Selected(AC3)));
+        let moved = AudioPacket::Other { in_programme: true, selected_in_programme: false };
+        assert!(!format_change_suspected(AAC, true, true, moved));
     }
 
     /// **A pick is carried by its language, else the default track** (the user's decision L2, as
@@ -10512,7 +10532,7 @@ pub(crate) fn demux(
                                 in_programme: in_programme(fmt, programme, si),
                                 selected_in_programme: in_programme(fmt, programme, ai),
                             };
-                            if format_change_suspected(loaded_shape, programmed, packet) {
+                            if format_change_suspected(loaded_shape, programmed, size >= 0, packet) {
                                 let lang = pick_language(fmt, ai, want_aidx);
                                 let pick = lang.as_deref().map_or(AudioPick::Codec(&audio_hint), AudioPick::Language);
                                 let candidates = audio_candidates(fmt, Some(programme));
@@ -10541,7 +10561,7 @@ pub(crate) fn demux(
                     if changed.is_none() && si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = stream_at(fmt, ai);
                         if let Some(shape) = AudioShape::of(ast, pkt) {
-                            if format_change_suspected(loaded_shape, programmed, AudioPacket::Selected(shape)) {
+                            if format_change_suspected(loaded_shape, programmed, size >= 0, AudioPacket::Selected(shape)) {
                                 changed = changed_facts(vst, ast, pkt, &loaded);
                                 if changed.is_none() {
                                     loaded_shape = shape;

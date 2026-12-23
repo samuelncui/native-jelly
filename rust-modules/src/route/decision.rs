@@ -3502,9 +3502,9 @@ pub(crate) fn arm_auto_fixture(
 /// for a fresh Load, which is declared from the new stream. A server conversion (the HLS route the
 /// worker committed, or a progressive one) is re-requested at `offset_secs`
 /// ([`claimed_transcode_seek`]: the pump has claimed the action), so the server opens its source
-/// again; a direct stream is reopened at the same URL — a live channel answers a new request near
-/// its live edge, and a file's streams do not change mid-way. The viewer sees the reload, so it is
-/// charged to the anti-flap history like any other mode switch. The synthetic ABR fixture has no
+/// again; a direct stream is reopened at the same URL — only a live channel gets here (a file is not
+/// checked mid-stream, `ff::format_change_suspected`), and it answers a new request near its live
+/// edge. The viewer sees the reload, so it is charged to the anti-flap history like any other mode switch. The synthetic ABR fixture has no
 /// server to ask: its rungs list the whole clip, so the committed rung's URL is reopened as it is.
 pub(crate) fn reload_for_stream_format(ps: &mut PlaybackSession, offset_secs: i64) -> Option<String> {
     let fixture_hls = if ps.auto_fixture_base.is_empty() { None } else { sync_active_hls_to_session(ps) };
