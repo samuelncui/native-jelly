@@ -47,9 +47,7 @@
 //! its live per-server tokens and the next account browsed, searched and built Home from BOTH.
 //! [`revoke_all`] raises a [`FLOOR`]: every slot below it is dead — invisible to [`ids`], resolved
 //! to `None` by [`client_for`], and blanked to an empty token so a `&'static Client` grabbed before
-//! the sign-out cannot dial with the old one either. [`revoke_for_profile_switch`] uses the same
-//! token blanking without raising the floor: it temporarily deactivates this account's slots, then
-//! the newly granted roster reactivates only the machines that profile may use.
+//! the sign-out cannot dial with the old one either.
 //!
 //! **A revoked slot number is never handed out again**, not even to the same `machineIdentifier`.
 //! [`ServerId`]'s whole contract is that it names one server for the life of the process — it sits
@@ -1217,16 +1215,9 @@ pub fn install(origin: &Origin, token: &str, pin: Option<&ResolvePin>, connectio
     set_current(id); // eligible session installs retarget; recovery-only metadata is refused
 }
 
-/// **Profile switch.** Blank every live token and hide every non-current slot before the new
-/// profile's grants are registered. Unlike [`revoke_all`], this does not raise [`FLOOR`]:
-/// registering a machine the new profile may use reactivates its stable slot, while an omitted
-/// share stays invisible and its previously handed-out `Client` stays tokenless.
-///
-/// The current slot remains visible but tokenless until its new grant is installed. Keeping that
-/// shell is load-bearing for the lock-free `client()` contract: a reader that sampled CURRENT just
-/// before this write must still resolve the slot rather than panic. The switch response already
-/// proved this primary machine is granted to the new profile, so the caller immediately re-tokens
-/// it while holding auth's activation gate.
+/// Test rig: the seated identity loses every credential while slot numbers stay reusable. The app
+/// itself changes identity through [`revoke_all`], which retires the slots as well.
+#[cfg(test)]
 pub(crate) fn revoke_for_profile_switch() {
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let live: Vec<ServerId> = ids().collect();
@@ -1257,21 +1248,15 @@ pub(crate) fn revoke_for_profile_switch() {
     nj_machine::idle::invalidate();
 }
 
-/// Finish a profile/roster replacement with exactly the slots the caller just installed.
-///
-/// [`revoke_for_profile_switch`] temporarily retains `current` as a tokenless shell so a reader
-/// which sampled its id immediately before the revoke cannot resolve a vanished slot. Once the
-/// replacement grants have been published, that bridge must be removed: the old primary may no
-/// longer be granted at all. This is the commit point that turns the temporary union into the
-/// authoritative roster and, when necessary, moves `current` to the first installed survivor.
+/// Test rig: end a [`revoke_for_profile_switch`] with exactly the slots just installed.
+#[cfg(test)]
 pub(crate) fn finish_profile_switch(installed: &[ServerId]) {
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     commit_installed_roster(installed);
 }
 
 /// **Roster refresh** — the SAME seated identity's roster re-read from plex.tv (the admin's boot
-/// reconcile), committed after `auth::install_roster` re-registered what it lists. Not a
-/// profile switch, and deliberately not [`revoke_for_profile_switch`]: nothing about WHO is asking
+/// reconcile), committed after `auth::install_roster` re-registered what it lists. Nothing about WHO is asking
 /// changed, so a slot the refresh re-installed keeps its identity — its token was swapped live to
 /// live, in place, which is a credential refresh (`Client::grant_epoch`) and costs no resident art.
 /// Only a slot the refreshed roster no longer lists is retired: its token blanked (the grant is
@@ -1319,7 +1304,7 @@ pub(crate) fn revoke_before_foreign_retoken(machine_id: &str, token: &str) {
     }
 }
 
-/// The shared commit point of [`finish_profile_switch`] and [`finish_roster_refresh`]: `installed`
+/// The commit point of [`finish_roster_refresh`]: `installed`
 /// becomes the authoritative roster, and `current` moves to its first eligible survivor when the
 /// old one is not among them. Caller holds [`WRITE`].
 fn commit_installed_roster(installed: &[ServerId]) {
@@ -2138,82 +2123,6 @@ mod tests {
             "",
             "a worker mid-request must not carry the old credential"
         );
-    }
-
-    #[test]
-    fn a_profile_switch_reactivates_only_the_new_profiles_granted_servers() {
-        let _g = fresh();
-        let ours = reg("mach-A", "10.0.0.1", "owner-a");
-        let share = reg("mach-B", "10.0.0.2", "owner-b");
-        let old_ours: &'static Client = client_for(ours).unwrap();
-        let old_share: &'static Client = client_for(share).unwrap();
-
-        revoke_for_profile_switch();
-
-        assert_eq!(
-            count(),
-            1,
-            "the current slot remains as a lock-free tokenless shell"
-        );
-        assert_eq!(ids().collect::<Vec<_>>(), vec![ours]);
-        assert_eq!(token_of(client_for(ours).unwrap()), "");
-        assert!(client_for(share).is_none());
-        assert_eq!(token_of(old_ours), "");
-        assert_eq!(
-            token_of(old_share),
-            "",
-            "an omitted share loses the old profile's credential"
-        );
-
-        let again = reg("mach-A", "10.0.0.1", "managed-a");
-        assert_eq!(
-            again, ours,
-            "a profile switch preserves the machine's stable slot"
-        );
-        assert_eq!(ids().collect::<Vec<_>>(), vec![ours]);
-        assert_eq!(token_of(client_for(ours).unwrap()), "managed-a");
-        assert!(
-            client_for(share).is_none(),
-            "the ungranted share stays out of every roster walk"
-        );
-        assert_eq!(
-            token_of(old_share),
-            "",
-            "and even a stale reference remains defanged"
-        );
-        assert!(std::ptr::eq(client(), client_for(ours).unwrap()));
-    }
-
-    #[test]
-    fn a_removed_primary_shell_disappears_after_the_surviving_roster_is_committed() {
-        let _g = fresh();
-        let gone = reg("mach-A", "10.0.0.1", "owner-a");
-        let survivor = reg("mach-B", "10.0.0.2", "owner-b");
-        let stale_gone: &'static Client = client_for(gone).unwrap();
-
-        revoke_for_profile_switch();
-        assert_eq!(
-            ids().collect::<Vec<_>>(),
-            vec![gone],
-            "the old current is only a temporary shell"
-        );
-        assert_eq!(reg("mach-B", "10.0.0.2", "fresh-b"), survivor);
-        set_current(survivor);
-        finish_profile_switch(&[survivor]);
-
-        assert_eq!(count(), 1);
-        assert_eq!(ids().collect::<Vec<_>>(), vec![survivor]);
-        assert!(
-            client_for(gone).is_none(),
-            "a revoked primary is absent from the authoritative roster"
-        );
-        assert_eq!(
-            token_of(stale_gone),
-            "",
-            "its already-issued reference stays defanged"
-        );
-        assert!(std::ptr::eq(client(), client_for(survivor).unwrap()));
-        assert_eq!(token_of(client()), "fresh-b");
     }
 
     /// What a sign-in or a user switch registers: the server by address alone, as the current one.

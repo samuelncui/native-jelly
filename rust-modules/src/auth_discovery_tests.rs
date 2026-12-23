@@ -133,25 +133,6 @@ fn login_home_users_publishes_the_first_miss_before_the_second_request_returns()
 }
 
 #[test]
-fn background_home_roster_refresh_retries_before_preserving_the_cache() {
-    struct Clock(Duration);
-    impl RetryClock for Clock {
-        fn elapsed(&self) -> Duration { self.0 }
-        fn wait(&mut self, duration: Duration) -> bool { self.0 += duration; true }
-    }
-    let account = AccountClient::new("client", Some("token"));
-    let dns = Err(nj_net::net::RequestFailure { cause: nj_net::net::RequestError::Transport,
-        status: None, body_limit: None, curl_rc: Some(6) });
-    let mut calls = 0;
-    let graded = home_roster_with_io_and_clock(&account, &mut Clock(Duration::ZERO), |_, _| {
-        calls += 1;
-        Err(dns)
-    }).expect("the worker remains live");
-    assert_eq!(calls, BACKGROUND_ACCOUNT.max_attempts as usize);
-    assert!(graded.is_none(), "an unanswered refresh preserves the cached roster");
-}
-
-#[test]
 fn retry_reuses_an_authorized_account_only_for_discovery_errors() {
     let mut old = owner::SessionInit::captured(Session {
         account_token: "persisted-but-not-authorized-now".into(),
@@ -950,20 +931,6 @@ fn resolved_none_insecure_outranks_refused_and_every_other_shape_is_unchanged() 
         Err(Discovery::InsecureOnly(_))
     ));
     assert!(matches!(resolved_without_roster(Resolved::Reached(vec![]), DiscoveryTrigger::Login), Ok(v) if v.is_empty()));
-}
-
-/// Sign-in and rediscovery must say the SAME sentence for the SAME verdict — the whole point
-/// of a shared const (plan §4) is that the two paths cannot drift apart on this copy the way
-/// the three other Discovery failures never had a name collision to drift on. `discover_and_store`
-/// itself needs a live plex.tv edge no host test can reach, so this pins the SHARED CONST's
-/// content directly; the two call sites (`login_worker_with_output`, `rediscovery_worker_with_output`)
-/// are both spelled `output_failed(output, epoch, discovery_insecure_only_message())` — greppable,
-/// and unable to drift apart without a compile error renaming one identifier but not the other.
-#[test]
-fn insecure_only_copy_is_one_shared_const_naming_the_fixable_cause() {
-    assert!(!discovery_insecure_only_message().is_empty());
-    assert!(discovery_insecure_only_message().contains("securely"));
-    assert!(discovery_insecure_only_message().contains("HTTPS"));
 }
 
 // ---- issue #95, step 4: probe pinning ----

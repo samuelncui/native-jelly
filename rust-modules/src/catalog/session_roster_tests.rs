@@ -261,7 +261,7 @@ fn a_single_server_session_behaves_as_it_always_has() {
         Some(s.server.address.as_str())
     );
     assert_eq!(s.shared_sources().count(), 0);
-    assert!(s.account(None).signed_in && s.account(None).can_switch);
+    assert!(s.account(None).signed_in);
 }
 
 /// The Search screen's recent terms are ordinary session content: they survive a write/read

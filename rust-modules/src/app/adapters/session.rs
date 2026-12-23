@@ -56,7 +56,6 @@ pub(crate) struct FixtureResources {
     pub native_endpoints: BTreeMap<u16, &'static crate::catalog::Client>,
     pub registry_writes: Vec<crate::auth::owner::RegistryPlan>,
     pub profile: Option<crate::auth::owner::ProfilePublication>,
-    pub recently_unreachable: bool,
     pub minted_client_id: String,
     pub coordinator_events: Vec<crate::auth::owner::CoordinatorAction>,
     pub root_press_available: bool,
@@ -130,7 +129,6 @@ fn settle_incident_watch(
 #[cfg(test)]
 struct ResourceTestIo {
     recording_root: Option<std::path::PathBuf>,
-    recently_unreachable: bool,
     coordinator_events: Vec<crate::auth::owner::CoordinatorAction>,
     erase_sweeps: Vec<bool>,
 }
@@ -336,13 +334,12 @@ impl SessionAdapter {
         adapter
     }
     #[cfg(test)]
-    pub(crate) fn live_resources_for_test(mt: &nj_base::task::MainThread,
-        recently_unreachable: bool) -> Self {
+    pub(crate) fn live_resources_for_test(mt: &nj_base::task::MainThread) -> Self {
         nj_base::testlock::assert_held("live Session resource test");
         let mut adapter = Self::empty(|_, _| false, Resources::Live {
             publisher: crate::catalog::session::ProfilePublisher::new(mt),
         });
-        adapter.resource_test_io = Some(ResourceTestIo { recently_unreachable, recording_root: None,
+        adapter.resource_test_io = Some(ResourceTestIo { recording_root: None,
             coordinator_events: Vec::new(), erase_sweeps: Vec::new() });
         adapter
     }
@@ -355,7 +352,7 @@ impl SessionAdapter {
     #[cfg(test)]
     pub(crate) fn live_recording_resources_for_test(mt: &nj_base::task::MainThread, root: std::path::PathBuf) -> Self {
         assert!(root.is_absolute() && root.is_dir());
-        let mut adapter = Self::live_resources_for_test(mt, false);
+        let mut adapter = Self::live_resources_for_test(mt);
         adapter.resource_test_io.as_mut().unwrap().recording_root = Some(root);
         adapter
     }
@@ -366,7 +363,7 @@ impl SessionAdapter {
     pub(crate) fn fixture_with(disk: crate::catalog::session::Session) -> Self {
         Self::empty(|_, _| false, Resources::Fixture(FixtureResources {
             disk, endpoints: BTreeMap::new(), native_endpoints: BTreeMap::new(), registry_writes: Vec::new(), profile: None,
-            recently_unreachable: false, minted_client_id: "synthetic-client".into(),
+            minted_client_id: "synthetic-client".into(),
             coordinator_events: Vec::new(), root_press_available: true, back_results: Vec::new(), sweep_leftovers: 0,
             next_completion_outcome: None, incident_reports: Vec::new(),
         }))
@@ -418,21 +415,9 @@ impl SessionAdapter {
     }
 
     pub(crate) fn capture(&mut self, req: u32, epoch: u64, request: SessionReadRequest) -> SessionReadReply {
-        #[cfg(test)]
-        if let Some(io) = &self.resource_test_io {
-            if matches!(request, SessionReadRequest::ProfilePolicy) {
-                return SessionReadReply { addr: Addr { to: MachineId::Session, req: RequestId(req) },
-                    epoch, value: SessionReadValue::ProfilePolicy {
-                        recently_unreachable: io.recently_unreachable,
-                    } };
-            }
-        }
         let value = match &mut self.resources {
             Resources::Live { .. } => match request {
                 SessionReadRequest::LoginClientId => SessionReadValue::LoginClientId(crate::catalog::session::peek().client_id.clone()),
-                SessionReadRequest::ProfilePolicy => SessionReadValue::ProfilePolicy {
-                    recently_unreachable: crate::catalog::account::plex_tv_recently_unreachable(),
-                },
                 SessionReadRequest::Endpoint { sid } => {
                     let endpoint = crate::catalog::client_for(crate::catalog::ServerId::from_raw(sid))
                         .filter(|client| !client.machine_id().is_empty()).map(|client| {
@@ -450,9 +435,6 @@ impl SessionAdapter {
                     if resources.disk.client_id.is_empty() { resources.disk.client_id = resources.minted_client_id.clone(); }
                     SessionReadValue::LoginClientId(resources.disk.client_id.clone())
                 }
-                SessionReadRequest::ProfilePolicy => SessionReadValue::ProfilePolicy {
-                    recently_unreachable: resources.recently_unreachable,
-                },
                 SessionReadRequest::Endpoint { sid } => {
                     if let Some(&client) = resources.native_endpoints.get(&sid) {
                         let native = crate::auth::ClientLifecycle::capture(client);
@@ -975,11 +957,9 @@ impl SessionAdapter {
         let (name, stream) = match key.op {
             SessionOp::Login => ("login", true),
             SessionOp::Rediscover => ("rediscover", true),
-            SessionOp::HomeRoster => ("roster", false),
             SessionOp::ServerRoster => ("roster-srv", true),
-            SessionOp::ProfileSwitch => ("switch", true),
             SessionOp::Endpoint(_) => ("endpoint", false),
-            SessionOp::Ready | SessionOp::Picker | SessionOp::DevBoundary => return Err(AdmissionReply {
+            SessionOp::Ready | SessionOp::DevBoundary => return Err(AdmissionReply {
                 addr: Addr { to: MachineId::Session, req }, key, correlation: admission, accepted: false,
             }),
         };
@@ -1196,7 +1176,7 @@ mod tests {
         let _clock = ResetClock;
         crate::app::clock::set_replay(start);
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         if erase {
             adapter.erasures.push_back(PendingErase { epoch: 1, all_local: false, diagnostics: false, ticket: None,
                 retry_at: crate::app::clock::now(), incomplete: 0, language: None });
@@ -1251,7 +1231,7 @@ mod tests {
         let disk = crate::catalog::session::Session { client_id: "install".into(), account_token: "old".into(), ..Default::default() };
         crate::catalog::session::save(&disk);
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         enqueue_test_commit(&mut adapter, queued_plan(&disk));
         let (started, entered) = std::sync::mpsc::channel();
         *CREDENTIAL_IO_STARTED.lock().unwrap() = Some(started);
@@ -1269,7 +1249,7 @@ mod tests {
         let _serial = nj_base::testlock::serial();
         let _session = crate::catalog::session::TempSession::new("erase-before-commit");
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         adapter.erasures.push_back(PendingErase { epoch: 1, all_local: false, diagnostics: false, ticket: None,
             retry_at: crate::app::clock::now().wrapping_add(STORAGE_RETRY_MS), incomplete: 0, language: None });
         enqueue_test_commit(&mut adapter, queued_plan(&crate::catalog::session::Session::default()));
@@ -1285,7 +1265,7 @@ mod tests {
             client_id: "install".into(), account_token: "old".into(), ..Default::default() });
         std::fs::remove_file(session.path()).unwrap();
         let erofs = nj_platform::storage::UnlinkFaultForTest::install(session.path().parent().unwrap(), libc::EROFS);
-        (erofs, SessionAdapter::live_resources_for_test(mt, false))
+        (erofs, SessionAdapter::live_resources_for_test(mt))
     }
 
     /// Before the fix the erase never completed, and `submit_commit` holds every credential commit
@@ -1352,7 +1332,7 @@ mod tests {
             crate::catalog::session::load()
         };
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         let mut meta = crate::stores::metadata::MetadataStore::default();
 
         assert!(adapter.begin_erase(1, false, &mut meta).is_none());
@@ -1411,7 +1391,7 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
         crate::app::clock::set_replay(100);
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         let mut meta = crate::stores::metadata::MetadataStore::default();
         assert!(adapter.begin_erase(1, false, &mut meta).is_none());
         let mut waits = Vec::new();
@@ -1448,7 +1428,7 @@ mod tests {
         let id = crate::catalog::session::load().client_id;
         crate::catalog::session::revoke_cached_session();
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         {
             let _frame = nj_base::task::FrameScope::enter();
             assert!(adapter.begin_capture(1, 1, SessionReadRequest::LoginClientId).is_none());
@@ -1466,7 +1446,7 @@ mod tests {
         std::fs::remove_file(_session.path()).unwrap();
         crate::catalog::session::invalidate_for_test();
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         {
             let _frame = nj_base::task::FrameScope::enter();
             assert!(adapter.begin_capture(1, 1, SessionReadRequest::LoginClientId).is_none());
@@ -1477,7 +1457,7 @@ mod tests {
         assert!(!id.is_empty());
         assert_eq!(crate::catalog::session::load().client_id, id);
         crate::catalog::session::invalidate_for_test();
-        let mut restarted = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut restarted = SessionAdapter::live_resources_for_test(&mt);
         {
             let _frame = nj_base::task::FrameScope::enter();
             assert!(restarted.begin_capture(2, 2, SessionReadRequest::LoginClientId).is_none());
@@ -1494,7 +1474,7 @@ mod tests {
             client_id: "stable-install".into(), ..Default::default()
         });
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         let _frame = nj_base::task::FrameScope::enter();
         for req in [1, 2] {
             let reply = adapter.capture(req, 1, SessionReadRequest::LoginClientId);
@@ -1505,7 +1485,7 @@ mod tests {
     #[test]
     fn post_sign_out_registration_uses_login_capture_not_disk_validation_identity() {
         use crate::auth::owner::{CommitDelta, Identity, Pending, PendingCommit,
-            RegistryPlan, SessionInit, SessionMachine, StreamPhase};
+            RegistryPlan, SessionInit, SessionMachine};
         let _serial = nj_base::testlock::serial();
         let _session = crate::catalog::session::TempSession::new("registry-capture-vs-validation");
         crate::catalog::reset_servers_for_test();
@@ -1515,14 +1495,14 @@ mod tests {
         init.epoch = 1;
         init.pending.insert(1, Pending { key: SessionWorkKey { epoch: 1, op: SessionOp::Ready },
             expected: Identity::of(&disk), lifecycle: None, last_arrival: Some(0),
-            phase: StreamPhase::Running, capture: None,
+            capture: None,
             admission: crate::auth::owner::AdmissionState::NotRequested });
         init.pending_commit = Some(PendingCommit { req: 1, epoch: 1, arrival: 0, terminal: true,
             writes_credentials: false, receipt: None, delta: CommitDelta::default(),
             admitted_revision: None, purpose: None, fresh: false });
         let owner = SessionMachine::from_init(init);
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         let plan = CommitPlan { registry_client_id: "captured-login-id".into(),
             expected_disk: Identity::of(&disk), credentials: None, lifecycle: None,
             registry: vec![RegistryPlan::Activate { source: crate::catalog::session::SourceRef {
@@ -1541,11 +1521,11 @@ mod tests {
     #[test]
     fn the_bridge_takes_the_live_durability_verdict_exactly_once() {
         use crate::auth::owner::{CommitDelta, CredentialPatch, Identity, Pending, PendingCommit,
-            SessionInit, SessionMachine, StreamPhase};
+            SessionInit, SessionMachine};
         let _serial = nj_base::testlock::serial();
         let _session = crate::catalog::session::TempSession::new("live-durability-verdict");
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         assert!(adapter.take_live_completion().is_none(),
             "nothing is outstanding before a durable commit");
 
@@ -1554,7 +1534,7 @@ mod tests {
         init.epoch = 1;
         init.pending.insert(1, Pending { key: SessionWorkKey { epoch: 1, op: SessionOp::Ready },
             expected: Identity::of(&disk), lifecycle: None, last_arrival: Some(0),
-            phase: StreamPhase::Running, capture: None,
+            capture: None,
             admission: crate::auth::owner::AdmissionState::NotRequested });
         init.pending_commit = Some(PendingCommit { req: 1, epoch: 1, arrival: 0, terminal: true,
             writes_credentials: true, receipt: None, delta: CommitDelta::default(),
@@ -1606,7 +1586,7 @@ mod tests {
     #[test]
     fn the_bridge_reports_a_failed_write_as_failed_not_durable() {
         use crate::auth::owner::{CommitDelta, CredentialPatch, Identity, Pending, PendingCommit,
-            SessionInit, SessionMachine, StreamPhase};
+            SessionInit, SessionMachine};
         use std::os::unix::fs::PermissionsExt;
         let _serial = nj_base::testlock::serial();
         // Declared FIRST so it is dropped LAST (Rust drops locals in reverse declaration order):
@@ -1614,7 +1594,7 @@ mod tests {
         // remove this same now-read-only directory.
         let session = crate::catalog::session::TempSession::new("live-write-failure");
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         assert!(adapter.take_live_completion().is_none(),
             "nothing is outstanding before any commit");
 
@@ -1623,7 +1603,7 @@ mod tests {
         init.epoch = 1;
         init.pending.insert(1, Pending { key: SessionWorkKey { epoch: 1, op: SessionOp::Ready },
             expected: Identity::of(&disk), lifecycle: None, last_arrival: Some(0),
-            phase: StreamPhase::Running, capture: None,
+            capture: None,
             admission: crate::auth::owner::AdmissionState::NotRequested });
         init.pending_commit = Some(PendingCommit { req: 1, epoch: 1, arrival: 0, terminal: true,
             writes_credentials: true, receipt: None, delta: CommitDelta::default(),
@@ -1720,7 +1700,7 @@ mod tests {
     #[test]
     fn the_bridge_reports_an_uncertain_canonical_commit_as_uncertain_not_durable() {
         use crate::auth::owner::{CommitDelta, CredentialPatch, Identity, Pending, PendingCommit,
-            SessionInit, SessionMachine, StreamPhase};
+            SessionInit, SessionMachine};
         let _serial = nj_base::testlock::serial();
 
         // Point the canonical persistence root at a directory of this test's own, and take it
@@ -1817,7 +1797,7 @@ mod tests {
         let _clear_injected_failure = ClearInjectedFailure;
 
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         assert!(adapter.take_live_completion().is_none(),
             "nothing is outstanding before any commit");
 
@@ -1841,7 +1821,7 @@ mod tests {
         init.epoch = 1;
         init.pending.insert(1, Pending { key: SessionWorkKey { epoch: 1, op: SessionOp::Ready },
             expected: Identity::of(&disk), lifecycle: None, last_arrival: Some(0),
-            phase: StreamPhase::Running, capture: None,
+            capture: None,
             admission: crate::auth::owner::AdmissionState::NotRequested });
         init.pending_commit = Some(PendingCommit { req: 1, epoch: 1, arrival: 0, terminal: true,
             writes_credentials: true, receipt: None, delta: CommitDelta::default(),
@@ -1907,7 +1887,7 @@ mod tests {
     #[test]
     fn a_fresh_sign_in_over_an_unopenable_envelope_is_persisted_for_the_next_launch() {
         use crate::auth::owner::{CommitAdmission, CommitDelta, CredentialPatch, Identity, Pending,
-            PendingCommit, SessionInit, SessionMachine, StreamPhase};
+            PendingCommit, SessionInit, SessionMachine};
         use crate::catalog::session::async_persistence::PersistencePurpose;
         let _serial = nj_base::testlock::serial();
 
@@ -1974,7 +1954,7 @@ mod tests {
             "setup: launch 1 has nothing usable — the legacy envelope cannot be opened");
 
         let mt = unsafe { nj_base::task::MainThread::assume() };
-        let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut adapter = SessionAdapter::live_resources_for_test(&mt);
         assert!(adapter.take_live_completion().is_none());
 
         let disk = crate::catalog::session::peek();
@@ -1982,7 +1962,7 @@ mod tests {
         init.epoch = 1;
         init.pending.insert(1, Pending { key: SessionWorkKey { epoch: 1, op: SessionOp::Login },
             expected: Identity::of(&disk), lifecycle: None, last_arrival: Some(0),
-            phase: StreamPhase::Running, capture: None,
+            capture: None,
             admission: crate::auth::owner::AdmissionState::NotRequested });
         init.pending_commit = Some(PendingCommit { req: 1, epoch: 1, arrival: 0, terminal: true,
             writes_credentials: true, receipt: None, delta: CommitDelta::default(),
@@ -2039,13 +2019,13 @@ mod tests {
     #[test]
     fn the_live_adapter_refuses_a_write_over_a_readable_disk_whose_identity_moved() {
         use crate::auth::owner::{CommitAdmission, CommitDelta, CredentialPatch, Identity, Pending,
-            PendingCommit, SessionInit, SessionMachine, StreamPhase};
+            PendingCommit, SessionInit, SessionMachine};
         let _serial = nj_base::testlock::serial();
         for authority in [crate::catalog::session::SaveAuthority::Routine,
                           crate::catalog::session::SaveAuthority::FreshReauthentication] {
             let _session = crate::catalog::session::TempSession::new("stale-write-readable-disk");
             let mt = unsafe { nj_base::task::MainThread::assume() };
-            let mut adapter = SessionAdapter::live_resources_for_test(&mt, false);
+            let mut adapter = SessionAdapter::live_resources_for_test(&mt);
 
             let disk = crate::catalog::session::peek();
             let expected = Identity::of(&disk);
@@ -2053,7 +2033,7 @@ mod tests {
             init.epoch = 1;
             init.pending.insert(1, Pending { key: SessionWorkKey { epoch: 1, op: SessionOp::Ready },
                 expected: expected.clone(), lifecycle: None, last_arrival: Some(0),
-                phase: StreamPhase::Running, capture: None,
+                capture: None,
                 admission: crate::auth::owner::AdmissionState::NotRequested });
             init.pending_commit = Some(PendingCommit { req: 1, epoch: 1, arrival: 0, terminal: true,
                 writes_credentials: true, receipt: None, delta: CommitDelta::default(),
@@ -2081,47 +2061,15 @@ mod tests {
     }
 
     #[test]
-    fn fixture_commit_uses_latest_preferences_and_never_writes_another_adapter() {
-        use crate::auth::owner::{CommitDelta, CredentialPatch, Identity, Pending, PendingCommit,
-            SessionInit, SessionMachine, StreamPhase};
-        let disk = crate::catalog::session::Session { client_id: "synthetic-client".into(), ..Default::default() };
-        let mut init = SessionInit::captured(disk.clone());
-        init.pending.insert(1, Pending { key: SessionWorkKey { epoch: 1, op: SessionOp::Ready },
-            expected: Identity::of(&disk), lifecycle: None, last_arrival: Some(0),
-            phase: StreamPhase::Running, capture: None, admission: crate::auth::owner::AdmissionState::NotRequested });
-        init.pending_commit = Some(PendingCommit { req: 1, epoch: 1, arrival: 0, terminal: true,
-            writes_credentials: true, receipt: None, delta: CommitDelta::default(),
-            admitted_revision: None, purpose: None, fresh: false });
-        let owner = SessionMachine::from_init(init);
-        let mut a = SessionAdapter::fixture_with(disk.clone());
-        let mut b = SessionAdapter::fixture_with(disk.clone());
-        a.fixture_resources().disk.playback_quality = Some(crate::catalog::session::PlaybackQuality::Original);
-        let mut next = disk.clone();
-        next.account_token = "synthetic-new-token".into();
-        let plan = CommitPlan { registry_client_id: disk.client_id.clone(), expected_disk: Identity::of(&disk),
-            credentials: Some(CredentialPatch::of(&next)), registry: Vec::new(), lifecycle: None,
-            purpose: crate::catalog::session::async_persistence::PersistencePurpose::Final,
-            writes_durable: true, authority: crate::catalog::session::SaveAuthority::Routine };
-        assert!(a.commit(owner.commit_permit(1, 1, 0).unwrap(), &plan).admission.accepted());
-        assert_eq!(a.fixture_resources().disk.account_token, "synthetic-new-token");
-        assert_eq!(a.fixture_resources().disk.playback_quality, Some(crate::catalog::session::PlaybackQuality::Original));
-        assert!(b.fixture_resources().disk.account_token.is_empty());
-        assert!(a.fixture_resources().profile.is_none());
-        assert!(a.fixture_resources().registry_writes.is_empty());
-        let captured = a.capture(2, 1, SessionReadRequest::ProfilePolicy);
-        assert!(matches!(captured.value, SessionReadValue::ProfilePolicy { recently_unreachable: false }));
-    }
-
-    #[test]
     fn endpoint_commit_rejects_another_machine_before_patching_disk() {
         use crate::auth::owner::{CommitDelta, CredentialPatch, Identity, Pending, PendingCommit,
-            RegistryPlan, SessionInit, SessionMachine, StreamPhase};
+            RegistryPlan, SessionInit, SessionMachine};
         let disk = crate::catalog::session::Session { client_id: "synthetic-client".into(), ..Default::default() };
         let lifecycle = ServerLifecycle { sid: 0, instance_gen: 11, token_gen: 12 };
         let mut init = SessionInit::captured(disk.clone());
         init.pending.insert(1, Pending { key: SessionWorkKey { epoch: 1, op: SessionOp::Endpoint(0) },
             expected: Identity::of(&disk), lifecycle: Some(lifecycle), last_arrival: Some(1),
-            phase: StreamPhase::Running, capture: None, admission: crate::auth::owner::AdmissionState::Accepted(AdmissionId(1)) });
+            capture: None, admission: crate::auth::owner::AdmissionState::Accepted(AdmissionId(1)) });
         init.pending_commit = Some(PendingCommit { req: 1, epoch: 1, arrival: 1, terminal: true,
             writes_credentials: true, receipt: None, delta: CommitDelta::default(),
             admitted_revision: None, purpose: None, fresh: false });

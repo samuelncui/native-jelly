@@ -228,40 +228,6 @@ fn try_again_recovers_dev_boundary_errors_through_revoke_ack() {
 
 struct Cleanup<'a>(&'a nj_base::task::MainThread);
 
-#[test]
-fn dev_retry_is_inert_outside_error_and_restart_wait_remains_account_only() {
-    use crate::auth::{Phase, SessionCmd};
-    use crate::auth::owner::ReplyTo;
-    for phase in [Phase::Idle, Phase::Creating, Phase::Ready, Phase::Error] {
-        let mut init = dev_fixture().session.snapshot_init();
-        init.phase = phase;
-        let mut rig = Bridge::for_session_test(init);
-        rig.session_adapter.fixture_resources().disk.account_token = "synthetic-saved-a".into();
-        let before = rig.session.subhash();
-        let mut d = Dispatcher::<AppHost>::new();
-        if phase != Phase::Error { execute_session_command(&mut d, SessionCmd::Retry); }
-        execute_session_command(&mut d, SessionCmd::RestartWait { phase, qr_generation: 0,
-            reply: ReplyTo { instance: 19, correlation: 1 } });
-        // In `Ready`, StartSwitch is no longer silent (#132): it raises the picker's "isn't
-        // available" read-out, and the BACK below returns from it — so the pair round-trips to
-        // the state it started from, which is what the hash equality below still proves, less
-        // the one fact the refusal is meant to leave behind: the dev identity's switch verdict,
-        // which is what stops the account menu offering the same dead end again.
-        execute_session_command(&mut d, SessionCmd::StartSwitch(crate::auth::Picker::ChangeProfile));
-        execute_session_command(&mut d, SessionCmd::SelectProfile { index: 0, pin: None });
-        execute_session_command(&mut d, SessionCmd::BackAtRoot { reply: ReplyTo { instance: 19, correlation: 2 } });
-        execute_session_command(&mut d, SessionCmd::RefreshRoster);
-        execute_session_command(&mut d, SessionCmd::RequestEndpoint { sid: crate::catalog::ServerId::from_raw(0) });
-        execute_session_command(&mut d, SessionCmd::TakeReady);
-        frame(&mut rig, &mut d);
-        let mut after = rig.session.snapshot_init();
-        assert_eq!(after.switch_refused_for.take().is_some(), phase == Phase::Ready);
-        assert_eq!(crate::auth::owner::SessionMachine::from_init(after).subhash(), before);
-        assert!(rig.session.snapshot_init().pending.is_empty());
-        assert_eq!(rig.session_adapter.fixture_resources().disk.account_token, "synthetic-saved-a");
-        assert!(rig.session_adapter.fixture_resources().registry_writes.is_empty());
-    }
-}
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         crate::catalog::reset_servers_for_test();
@@ -297,7 +263,7 @@ fn dev_native_activation_is_ephemeral_and_revoke_ack_precedes_clean_login_work()
             tier: Some(crate::catalog::probe::Location::Remote), ..Default::default() };
         let init = super::super::boot::captured_session_for_boot(saved, Some(primary), vec![extra.clone()]);
         let mut rig = Bridge::for_session_test(init);
-        rig.session_adapter = super::super::adapters::session::SessionAdapter::live_resources_for_test(&mt, false);
+        rig.session_adapter = super::super::adapters::session::SessionAdapter::live_resources_for_test(&mt);
         let mut d = Dispatcher::<AppHost>::new();
         execute_session_command(&mut d, crate::auth::SessionCmd::ActivateDevBootstrap);
         assert_eq!(crate::catalog::server_ids().count(), 0);
@@ -390,7 +356,7 @@ fn clean_login_replacement_checks_disk_identity_and_keeps_best_effort_ack_contra
         let dev = ServerRef { address: "127.0.0.2".into(), port: 32400,
             token: "synthetic-pms-b".into(), ..Default::default() };
         let mut rig = Bridge::for_session_test(super::super::boot::captured_session_for_boot(saved, Some(dev), Vec::new()));
-        rig.session_adapter = super::super::adapters::session::SessionAdapter::live_resources_for_test(&mt, false);
+        rig.session_adapter = super::super::adapters::session::SessionAdapter::live_resources_for_test(&mt);
         let mut d = Dispatcher::<AppHost>::new();
         // StartLogin also works before dev activation: it must still revoke before account work.
         rig.session_adapter.inject_fixture_work(2, |output, _| {

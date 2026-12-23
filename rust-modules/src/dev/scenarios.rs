@@ -70,7 +70,6 @@ pub(crate) struct DevFlags {
     pub(crate) alert_boot: bool,
     pub(crate) account_osc: bool,
     pub(crate) consent_osc: bool,
-    pub(crate) onboard_osc: bool,
     pub(crate) nav_osc: bool,
     pub(crate) nav_osc_rk: String,
     /// `nativejelly-nobudget`: read at boot, applied to the one `Budget` at boot, and kept here so
@@ -85,7 +84,6 @@ pub(crate) struct DevFlags {
 pub(crate) struct Scenarios {
     #[cfg(feature = "devtriggers")]
     pub(crate) poster_gate: poster_gate::Scene,
-    pub(crate) pick_user: Option<usize>,
     pub(crate) home_osc_last: u32,
     pub(crate) hero_osc_last: u32,
     pub(crate) home_fold_osc_last: u32,
@@ -108,8 +106,6 @@ pub(crate) struct Scenarios {
     pub(crate) account_osc_down: bool,
     pub(crate) consent_osc_last: u32,
     pub(crate) consent_osc_down: bool,
-    pub(crate) onboard_osc_last: u32,
-    pub(crate) onboard_osc_right: bool,
     pub(crate) nav_osc_last: u32,
     pub(crate) marker_tried: bool,
     pub(crate) press_tried: bool,
@@ -234,11 +230,6 @@ nj_base::devtrig::latched_flag! {
 nj_base::devtrig::latched_flag! {
     /// RAM-only control leg for cache performance comparisons; absent in shipping builds.
     pub(crate) fn imagecache_bypass_armed = "imagecache-bypass";
-}
-
-/// `/tmp/nativejelly-pickuser=<index>` — force the boot picker and auto-select that roster tile.
-pub(crate) fn pickuser_index() -> Option<usize> {
-    nj_base::devtrig::read("pickuser").and_then(|s| s.parse().ok())
 }
 
 /// `/tmp/nativejelly-stillclock=<ms>` — see [`screenshot::arm_stillclock`].
@@ -452,10 +443,6 @@ pub(crate) fn acctosc_armed() -> bool {
 pub(crate) fn consentosc_armed() -> bool {
     nj_base::devtrig::flag("consentosc")
 }
-/// `/tmp/nativejelly-onboardosc`.
-pub(crate) fn onboardosc_armed() -> bool {
-    nj_base::devtrig::flag("onboardosc")
-}
 /// `/tmp/nativejelly-navosc[=<ratingKey>]`.
 pub(crate) fn navosc_value() -> Option<String> {
     nj_base::devtrig::read("navosc")
@@ -523,10 +510,6 @@ pub(crate) fn framedrop_value() -> Option<String> {
 /// neighbours, instead of every frame. `None` when unarmed.
 pub(crate) fn framering_ms() -> Option<f64> {
     nj_base::devtrig::read("framering").map(|s| s.parse().ok().filter(|v: &f64| *v > 0.0).unwrap_or(17.0))
-}
-/// `/tmp/nativejelly-firstrun`.
-pub(crate) fn firstrun_armed() -> bool {
-    nj_base::devtrig::flag("firstrun")
 }
 /// `/tmp/nativejelly-acct[=<ms>]` — auto-open the profile menu (headless capture of the popover).
 /// `None` when unarmed; `Some(None)` opens it as soon as Home is up; `Some(Some(ms))` waits until
@@ -1950,35 +1933,6 @@ pub(crate) fn controlled_each_frame(app: &mut App, fr: &mut Frame) -> bool {
 // governs production per-page work too (`update_home_chrome`) and is not itself a dev arm.
 // =================================================================================================
 
-/// `/tmp/nativejelly-pickuser=<index>` — auto-select that roster tile once the who's-watching
-/// picker is up. Called from `app::run::update` at the position the arm always occupied.
-pub(crate) fn pickuser_tick(app: &mut App) {
-    if !(matches!(app.route(), AppArg::Profiles)
-        && app.scenarios.pick_user.is_some()
-        && app.bridge.auth_read().0.phase == crate::auth::Phase::Profiles
-        && !app.bridge.auth_read().0.users.is_empty())
-    {
-        return;
-    }
-    let idx = app.scenarios.pick_user.take().unwrap();
-    // **Ask the SAME question `screens::profiles::ProfilesScreen::select` asks before acting**,
-    // because this call site cannot reach that method to ask it FOR us — see the phase-9 report
-    // this arm's comment used to carry for the full account of why a protected roster index
-    // refuses here rather than attempting a PIN-less switch plex.tv would refuse anyway.
-    let protected = app.bridge.auth_read().0.users.get(idx).map(|u| u.protected).unwrap_or(false);
-    if protected {
-        nj_base::eventlog::log(&format!(
-            "pickuser: roster index {idx} is PROTECTED — refusing rather than attempting \
-             a PIN-less switch plex.tv would refuse anyway; this trigger has no door onto \
-             the owned picker's own PIN pad yet"
-        ));
-    } else {
-        nj_base::eventlog::log(&format!("pickuser: auto-selecting roster index {idx}"));
-        crate::app::bridge::execute_session_command(&mut app.pages,
-            crate::auth::SessionCmd::SelectProfile { index: idx, pin: None });
-    }
-}
-
 /// `/tmp/nativejelly-navosc` — bounce the route Home↔Library (or Home↔a named detail page) on a
 /// timer. Called from `app::run::land_results` at the position the arm always occupied.
 pub(crate) fn nav_osc_tick(app: &mut App, now: u32) {
@@ -2570,20 +2524,6 @@ pub(crate) fn consent_osc_tick(app: &mut App, now: u32, dt: f32) {
             app.scenarios.consent_osc_last = now;
             let key = if app.scenarios.consent_osc_down { Key::Down } else { Key::Up };
             app.scenarios.consent_osc_down = !app.scenarios.consent_osc_down;
-            let tick = Tick { ms: now, dt_us: (dt * 1_000_000.0) as u32 };
-            app.inputs.extend(crate::app::bridge::script_key(key, tick));
-        }
-    }
-}
-
-/// `/tmp/nativejelly-onboardosc` — sweep the first-run sources editor's focus.
-pub(crate) fn onboard_osc_tick(app: &mut App, now: u32, dt: f32) {
-    if app.scenarios.dev.onboard_osc && matches!(app.route(), AppArg::Onboard) {
-        nj_machine::idle::invalidate();
-        if now.wrapping_sub(app.scenarios.onboard_osc_last) > 520 {
-            app.scenarios.onboard_osc_last = now;
-            let key = if app.scenarios.onboard_osc_right { Key::Right } else { Key::Left };
-            app.scenarios.onboard_osc_right = !app.scenarios.onboard_osc_right;
             let tick = Tick { ms: now, dt_us: (dt * 1_000_000.0) as u32 };
             app.inputs.extend(crate::app::bridge::script_key(key, tick));
         }

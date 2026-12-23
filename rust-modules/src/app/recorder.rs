@@ -2380,7 +2380,10 @@ mod tests {
         // **Removing the shelf total moves it to this value.** A Home shelf and a hub row no longer
         // carry a member count, in the hubs record or the hubs initial state. The predecessor was
         // 0xdf88_a94f_aaaa_a296.
-        assert_eq!(crate::ui::rec::state_fp(APP_SHAPES), 0x3f00_cf13_0560_dcf4);
+        //
+        // **The retired account flow moves it to the value below** (0x3f00_cf13_0560_dcf4 before):
+        // `SessionInit` lost the fields only that flow wrote.
+        assert_eq!(crate::ui::rec::state_fp(APP_SHAPES), 0x7606_2ef0_3831_94f6);
     }
 
     /// The gate at the REAL hubs landing site, through the recording the driver loads: a result
@@ -2541,7 +2544,7 @@ mod tests {
         let hash = record_session_frame(&base).frames[0].st.unwrap();
         assert_eq!(initial, other.session_subhash());
         assert_eq!(hash, record_session_frame(&other).frames[0].st.unwrap());
-        session_command(&mut other, crate::auth::SessionCmd::DismissPinError);
+        session_command(&mut other, crate::auth::SessionCmd::NoteDeleteLeftovers(0));
         assert_eq!(initial, other.session_subhash(), "no-op Session command retains cached hash");
         assert_eq!(hash, record_session_frame(&other).frames[0].st.unwrap());
         session_command(&mut other, crate::auth::SessionCmd::NoteDeleteLeftovers(1));

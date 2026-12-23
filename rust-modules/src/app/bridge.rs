@@ -97,7 +97,6 @@ fn refresh_chrome(
 
 #[derive(Clone, Copy)]
 pub(crate) struct AppViews<'a> {
-    pub(crate) auth: crate::auth::SessionRead<'a>,
     pub(crate) hubs: crate::catalog_fetch::HubsView<'a>,
     pub(crate) listing: crate::stores::browse::ListingView<'a>,
     pub(crate) directory: crate::stores::browse::DirectoryView<'a>,
@@ -127,7 +126,7 @@ impl Bridge {
     /// [`Self::views`] reading `session` as the playback publication — what a test rig with no
     /// player of its own passes.
     pub(crate) fn views_with<'a>(&'a self, session: &'a crate::route::PlaybackSession) -> AppViews<'a> {
-        AppViews { auth: self.session.read(), hubs: self.hubs.view(), listing: self.listing.view(),
+        AppViews { hubs: self.hubs.view(), listing: self.listing.view(),
             directory: self.directory.view(), section_hubs: self.section_hubs.view(),
             search: self.search.view(), metadata: self.stores.metadata_view(),
             person: self.stores.person_view(), collection: self.stores.collection_view(), session }
@@ -179,10 +178,6 @@ impl crate::screens::registry::CollectionLike for AppHost {
     fn collection<'a>(cx: &Cx<'a, Self>) -> crate::collection::CollectionView<'a> {
         cx.views.collection
     }
-}
-
-impl crate::screens::registry::AuthLike for AppHost {
-    fn auth<'a>(cx: &Cx<'a, Self>) -> crate::auth::SessionRead<'a> { cx.views.auth }
 }
 
 impl crate::auth::owner::SessionHost for AppHost {
@@ -1335,8 +1330,7 @@ impl Rig<AppHost> for Bridge {
     fn split(&mut self) -> Split<'_, AppHost> {
         Split {
             mounter: &mut self.mounter,
-            views: AppViews { auth: self.session.read(),
-                hubs: self.hubs.view(),
+            views: AppViews { hubs: self.hubs.view(),
                 listing: self.listing.view(),
                 directory: self.directory.view(),
                 section_hubs: self.section_hubs.view(), search: self.search.view(), metadata: self.stores.metadata_view(), person: self.stores.person_view(), collection: self.stores.collection_view(), session: &self.playback,
@@ -1365,20 +1359,11 @@ impl Rig<AppHost> for Bridge {
                     if !self.session_adapter.claim_root_press() => return Handled::No,
                 _ => {}
             }
-            // The owner reads its retained publication, not a borrow through its own mutable
-            // field. Every other view still comes from this same Bridge frame boundary.
-            let publication = self.session.publication();
-            let cx = parts.cx::<AppHost>(AppViews { auth: publication.read(),
+            let cx = parts.cx::<AppHost>(AppViews {
                 hubs: self.hubs.view(), listing: self.listing.view(), directory: self.directory.view(),
                 section_hubs: self.section_hubs.view(), search: self.search.view(), metadata: self.stores.metadata_view(), person: self.stores.person_view(), collection: self.stores.collection_view(), session: &self.playback,
             }, &self.measure);
-            let handled = self.session.step(event, &cx, fx);
-            // #132: the owner logs nothing, and the Profiles screen cannot see a read-out that
-            // existed before it mounted — so the one step that ENTERED it is announced here.
-            if let Some(line) = crate::auth::owner::roster_readout_entered(&publication, &self.session.publication()) {
-                nj_base::eventlog::log(&line);
-            }
-            return handled;
+            return self.session.step(event, &cx, fx);
         }
         let store = match msg {
             AppMsg::Store(cmd) => cmd.store(),
@@ -1411,7 +1396,7 @@ impl Rig<AppHost> for Bridge {
                         .apply_discovery(result, &io.preferences);
                     endpoints.merge(outcome.endpoints);
                     // Results are ingested after the frame's ordinary publication capture. Make
-                    // the retained directory visible to Onboard's Tick in this same dispatcher
+                    // the retained directory visible to the Favourites editor's Tick in this same dispatcher
                     // turn instead of leaving the newly discovered rows one frame behind.
                     if outcome.changed {
                         self.stores.browse.borrow_mut().capture_directory(&mut self.directory);
@@ -1705,9 +1690,6 @@ impl Bridge {
             SessionFx::RestartReply { to, accepted } => out.push(Fx::Deliver(
                 MachineId::Instance(InstanceId(to.instance)), Delivery::Screen(ScreenEvent::Async(
                     RequestId(to.correlation), AppMsg::RestartReply { correlation: to.correlation, accepted })))),
-            SessionFx::SelectionReply { to, accepted, flow_epoch } => out.push(Fx::Deliver(
-                MachineId::Instance(InstanceId(to.instance)), Delivery::Screen(ScreenEvent::Async(
-                    RequestId(to.correlation), AppMsg::SelectionReply { correlation: to.correlation, accepted, flow_epoch })))),
             SessionFx::PlaintextAnswer { machine_id, choice, account } => {
                 crate::app::adapters::session::record_plaintext_answer(&account, &machine_id, choice);
             }
@@ -1889,7 +1871,7 @@ fn frame_ingest(
     let _frame_scope = nj_base::task::FrameScope::enter();
     #[cfg(test)]
     nj_base::testlock::assert_held("the store pump behind an app::bridge frame");
-    // Library used to be the only route that pumped Browse. Onboard schedules the roster-only
+    // Library used to be the only route that pumped Browse. The Favourites editor schedules the roster-only
     // owner work from its Tick, but Tick runs after views are captured; land the roster first so
     // a discovery result and the directory publication are observed in one frame. Controlled
     // execution instead recaptures at its addressed result delivery above, preserving recording.
@@ -2625,23 +2607,12 @@ pub(crate) fn follow_auth_landing(pages: &mut Dispatcher<AppHost>, bridge: &mut 
         // and left the CONTAINER's entries — bodies, `ReturnState`s and all — exactly where they
         // were, because `sync_page` only ever moved the top. `reset_for_profile` is the whole tree.
         pages.reset_for_profile();
-        // …and only NOW can the first-run question be asked: `install_pms` registers the granted
-        // roster, which is the stable input to this decision even before asynchronous section
-        // discovery lands. It is asked per PROFILE, which is why it sits after the switch rather
-        // than after the sign-in. The sign-in's question first, before any per-profile step. On a
-        // Plex Home account it was already asked at the picker below and this is a no-op; on a
-        // single-user account this is the earliest authorized moment there is.
+        // On a television where someone signed in before, the sign-in's question was already asked
+        // and this is a no-op; otherwise this is the earliest authorized moment there is.
         super::input::maybe_ask_consent(pages);
         bridge.refresh_browse_directory();
-        if crate::stores::browse::onboard::asks(bridge.browse_directory()) {
-            nj_base::eventlog::log("login: server installed — asking which sources feed Home");
-            // no `enter()`: rooting the stack at the page is what mounts the owned screen
-            // (`boot.rs`), and a ROOT is right because the sweep above has just emptied the tree.
-            nav_root_if_unsettled(pages, AppArg::Onboard);
-        } else {
-            nj_base::eventlog::log("login: server installed — entering Home");
-            nav_root_if_unsettled(pages, AppArg::Home);
-        }
+        nj_base::eventlog::log("login: server installed — entering Home");
+        nav_root_if_unsettled(pages, AppArg::Home);
     } else if matches!(pages.top_arg(), Some(AppArg::Profiles)) && !crate::jf::store::roster().users.is_empty() {
         // The Jellyfin who's-watching screen: its own pick hands credentials over (the arm above),
         // and nothing the plex.tv Session owner says is about it.
@@ -2724,7 +2695,7 @@ pub(crate) fn show_page(d: &mut Dispatcher<AppHost>, want: AppArg) {
     if let Some(id) = existing {
         nav_pop_to(d, id);
     } else if d.nav.top_page().is_none()
-        || matches!(want, AppArg::Login | AppArg::Profiles | AppArg::Onboard | AppArg::Home) {
+        || matches!(want, AppArg::Login | AppArg::Profiles | AppArg::Home) {
         nav_root(d, want);
     } else {
         nav_push(d, want);
@@ -3226,12 +3197,8 @@ pub(crate) fn page_plan(host_replaced: bool, page_owned: bool) -> PagePlan {
 /// since phase 8, was invisible in the heartbeat for two phases. The prefix belongs to the
 /// heartbeat's own format string (`run`'s `route={rn}{ov}`), not to the word.
 ///
-/// **`"onboard"` is worth knowing about**, because it is one screen wearing two hats (§6.2
-/// "Onboard ×2"): `SettingsPage::Favourites` mounts the very same `OnboardScreen` the first-run
-/// ROUTE does, and `RouteSurface::top_word` (`screens/settings.rs`) answers whatever the top INNER
-/// page's own `Screen::name` says without caring which stack put it there. So the same word is an
-/// `overlay=` here and a `route=` there, which `tests/run.py` reads without ambiguity because a
-/// scene declares only the field it needs.
+/// **`"onboard"` is the Favourites editor's** (`SettingsPage::Favourites`): `RouteSurface::top_word`
+/// (`screens/settings.rs`) answers whatever the top INNER page's own `Screen::name` says.
 pub(crate) fn overlay_word(d: &Dispatcher<AppHost>) -> Option<&'static str> {
     d.top_surface_name()
 }
@@ -3398,13 +3365,6 @@ mod plex_session_app_tests;
 mod session_protocol_tests;
 
 #[cfg(test)]
-#[path = "session_profile_regression_tests.rs"]
-mod session_profile_regression_tests;
-
-#[cfg(test)]
-#[path = "session_resource_tests.rs"]
-mod session_resource_tests;
-#[cfg(test)]
 #[path = "recording_erasure_tests.rs"]
 mod recording_erasure_tests;
 #[cfg(test)]
@@ -3417,16 +3377,8 @@ mod session_worker_adapter_tests;
 #[path = "session_erase_retry_tests.rs"]
 mod session_erase_retry_tests;
 #[cfg(test)]
-#[path = "session_roster_art_tests.rs"]
-mod session_roster_art_tests;
-
-#[cfg(test)]
 #[path = "session_controller_regression_tests.rs"]
 mod session_controller_regression_tests;
-
-#[cfg(test)]
-#[path = "session_picker_regression_tests.rs"]
-mod session_picker_regression_tests;
 
 #[cfg(test)]
 #[path = "session_dev_bootstrap_tests.rs"]
@@ -3435,10 +3387,6 @@ mod session_dev_bootstrap_tests;
 #[cfg(test)]
 #[path = "session_endpoint_policy_tests.rs"]
 mod session_endpoint_policy_tests;
-
-#[cfg(test)]
-#[path = "session_stored_home_tests.rs"]
-mod session_stored_home_tests;
 
 #[cfg(test)]
 #[path = "bridge_test_support.rs"]

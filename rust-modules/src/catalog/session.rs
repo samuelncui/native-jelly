@@ -5928,11 +5928,6 @@ pub struct Account {
     /// on an injected token yet still reports the stored account here — deliberately, because the
     /// stored account is exactly what a "Sign out" would clear.
     pub signed_in: bool,
-    /// Profile switching is possible. It needs the **plex.tv account token**: both the Plex Home
-    /// roster and the per-user tokens come from plex.tv, so a server-only session cannot switch
-    /// (`auth::start_switch` refuses one outright). Deliberately NOT gated on the roster length —
-    /// see `home_users`' note on why an empty roster means "unknown", not "there are none".
-    pub can_switch: bool,
     /// Who we may say the user is: the active managed profile, else the account owner off the
     /// persisted roster. `None` = signed in but nameless (no roster has ever landed), which is a
     /// missing name and not a missing user — say "Account", never "Sign in".
@@ -5945,21 +5940,12 @@ impl Session {
     /// picked; the persisted roster's `admin` entry is what names an owner who has no Plex Home
     /// and therefore never got a profile written at all.
     ///
-    /// **`home_users` being empty means "unknown", not "none".** It is only ever filled by a
-    /// sign-in or a "Change profile", and a *failed* fetch at sign-in persists an empty vec
-    /// (`auth.rs`'s `finish_sign_in`, which logs the failure's grade), so "never fetched", "fetch
-    /// failed" and "genuinely empty" are one value. Anything deciding on it must treat empty as
-    /// "ask" — which is why [`Account::can_switch`] keeps the switch row: that row is what
-    /// re-fetches the roster, and hiding it on an empty one would be a one-way door out of a Plex
-    /// Home created later. When the re-fetch fails too, the picker reads out why and BACK leaves
-    /// it (#132); a REFUSAL over nothing cached is then remembered for that identity
-    /// (`auth::owner::SessionSnapshot::switch_refused`), and it is `screens::account_menu`, not
-    /// this, that hides the row on it.
+    /// **`home_users` being empty means "unknown", not "none".**
     pub fn account(&self, active: Option<&UserRef>) -> Account {
         let named = |t: &str| Some(t.to_string()).filter(|t| !t.is_empty());
         // A Jellyfin sign-in keeps nothing in this file; it is the account while it is live.
         if let Some(name) = crate::jf::store::signed_in_name() {
-            return Account { signed_in: true, can_switch: false, name: named(&name) };
+            return Account { signed_in: true, name: named(&name) };
         }
         // the roster hop searches for a NAMED admin, then any named entry — a `find(admin)` whose
         // hit happens to carry an empty title must not swallow the answer sitting behind it, which
@@ -5979,7 +5965,6 @@ impl Session {
             .or_else(roster);
         Account {
             signed_in: !self.account_token.is_empty() || self.can_go_local(),
-            can_switch: !self.account_token.is_empty(),
             name,
         }
     }

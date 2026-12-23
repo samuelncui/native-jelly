@@ -113,13 +113,6 @@ impl TestBrowse {
         self.state.cur_state().map_or(SecFetch::Loading, |state| state.fetch)
     }
 
-    pub(super) fn first_run_asks(&self) -> bool {
-        let session = crate::catalog::session::peek();
-        crate::catalog::pins::asks(
-            self.state.sources.len(),
-            session.pins_for(&crate::catalog::session::current_profile_key()),
-        )
-    }
 }
 pub(super) struct RegisteredCleanup;
 impl Drop for RegisteredCleanup {

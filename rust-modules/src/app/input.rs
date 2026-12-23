@@ -6,7 +6,7 @@
 //! family — Settings root, Legal, first-run/Settings consent, the Home-sources editor — is now
 //! owned `Screen`s mounted through `app::bridge`, and their keys reach them as `InputEvent`s the
 //! loop hands the dispatcher before this ladder is ever consulted; see the deleted-function notes
-//! near `key_onboarding` and `enter_profiles_from_onboard` for what used to live here. What this
+//! near `key_onboarding` for what used to live here. What this
 //! file keeps of consent is only the boot-time GATE deciding *when* to open the screen
 //! (`maybe_ask_consent`), never an arm that reads its keys.
 //!
@@ -1220,19 +1220,6 @@ pub(crate) fn after_cancel(backed_out: bool) -> AfterCancel {
 // question is `Dispatcher::owns_input` (spec §11: this test module dissolves into `input_owner()`).
 // `commit_onboarding` went with them: the first-run screen arms and commits its own press.
 
-/// BACK from Shared Sources returns to the identity step and records no source answer. Starting a
-/// ChangeProfile flow re-seeds the roster from the owner's captured session, so this is a
-/// real usable picker rather than a static screen with no worker behind it.
-///
-/// **No `ui::profiles::enter()`** (phase 6, mirroring first-run Favourites' own removal in 5b):
-/// the picker is an OWNED screen now, and naming the route is the whole of mounting a fresh one —
-/// `AppMounter::mount` constructs a new `ProfilesScreen` the moment the tree follows this route.
-pub(crate) fn enter_profiles_from_onboard(pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>) {
-    super::bridge::execute_session_command(pages,
-        crate::auth::SessionCmd::StartSwitch(crate::auth::Picker::ChangeProfile));
-    super::bridge::nav_root_if_unsettled(pages, AppArg::Profiles);
-}
-
 /// Put the telemetry question on screen, if this boot is one that should see it.
 ///
 /// **Asked as soon as there is an AUTHORIZED ACCOUNT, and before the profile picker.**
@@ -1276,34 +1263,6 @@ pub(crate) fn maybe_ask_consent(pages: &mut crate::ui::dispatch::Dispatcher<supe
     if crate::screens::consent::should_show(&c, crate::dev::any_trigger_present()) {
         super::bridge::open_first_run_consent(pages);
     }
-}
-
-/// Leave the first-run question for Home — `LoopReq::OnboardDone`.
-///
-/// The trail is RESET rather than pushed to: this route is the last of the onboarding gates and
-/// Home is the root behind it, so a BACK from Home must reach the ROOT PRESS exactly as it does on
-/// any other boot — not walk back into a question that has already been answered. (That press is
-/// [`back_at_root`], the television's own Home; what this reset guarantees is that Home is still the
-/// root when it lands, which is what puts the user one BACK from it either way.)
-///
-/// **It has only the first-run half now** (phase 5b). The Settings-hosted editor used to come
-/// through here too, and the branch that served it was the whole reason `SETTINGS_HOME_RETURN`
-/// existed: the editor was a `Route` drawn from outside the Settings modal, so leaving it had to
-/// restore the page the modal was standing on. It is a PAGE of the surface's own stack now — its
-/// Done/Cancel is one `NavOp::Pop` inside the surface and the host route never moved — so there is
-/// no parked route to restore and no second exit to tell apart from this one. The screen's two
-/// exits are therefore two different `LoopReq`s rather than one `Action` with four variants.
-pub(crate) fn enter_home_from_onboard(pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>) {
-    // The consent pair is NOT asked here any more: it is the sign-in's decision, shared by every
-    // profile on the account, and is put before the profile picker, which is upstream of this whole step. See `maybe_ask_consent`.
-    // The selection just recorded is an input to Home's merge (`pms::feeds_home`), and the merge
-    // re-runs off `browse`'s section generation — which `apply_pins` (the editor's one commit
-    // write) has already bumped. Nothing to kick here; Home builds from the answer on its first
-    // frame.
-    //
-    // `Root(Home)` IS the reset: it retires every entry, the onboarding gate included, and mints
-    // Home as the sole survivor.
-    super::bridge::nav_root_if_unsettled(pages, AppArg::Home);
 }
 
 /// What a confirmed **Delete all local data** does next, given how many files could not be

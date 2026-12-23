@@ -148,8 +148,7 @@ ALL_TRIGGERS = [
     "nativejelly-tabglassdim", "nativejelly-flattabs", "nativejelly-groundlog",
     # boot-flow and full-screen route triggers.  The list is documentary (cleanup is glob-based),
     # but keeping the real names here makes a new performance scene grep-discoverable.
-    "nativejelly-heroidx", "nativejelly-pickuser", "nativejelly-firstrun",
-    "nativejelly-onboardosc", "nativejelly-consent", "nativejelly-consentosc",
+    "nativejelly-heroidx", "nativejelly-consent", "nativejelly-consentosc",
     "nativejelly-settings", "nativejelly-settingsosc", "nativejelly-acct", "nativejelly-acctosc",
     # itemmenu snaps into the grid and opens the press-and-hold card context menu
     # (route=home overlay=itemmenu: the menu is a ModalStack surface since UI-restructure phase 10)
@@ -1575,22 +1574,6 @@ def a_offline_roster(lines):
     if failed is not None:
         return False, f"the primary's hub fetch failed offline :: {failed.strip()}"
     return True, f"{roster.strip()} ; {landed.strip()}"
-
-
-def a_offline_pick(lines):
-    """The who's-watching pick was seated from this television's cached credentials — the line
-    `auth::seat_offline` writes — and not through plex.tv, which the `offline` assertion beside
-    this proves was unreachable. A `-> failed` on the same profile is the 2026-09-06 outage."""
-    ok = find(lines, "-> ok (offline, cached credentials)")
-    if ok is not None:
-        return True, ok.strip()
-    failed = find(lines, "auth: switch '")
-    if failed is not None:
-        return False, f"the pick was not seated from the cache :: {failed.strip()}"
-    # Say what the picker DID do: every auth/pick line, so the verdict carries its own evidence.
-    saw = " | ".join(ln.strip() for ln in lines
-                     if any(k in ln for k in ("auth: ", "pickuser", "boot: ")))
-    return False, f"no `auth: switch` line at all: the picker never took the pick :: {saw}"
 
 
 def a_video_bound(lines):
@@ -4570,8 +4553,6 @@ def evaluate(case, lines):
         results.append(("resolve_pin", *a_resolve_pin(lines, exp["resolve_pin"])))
     if exp.get("offline"):
         results.append(("offline", *a_offline_roster(lines)))
-    if exp.get("offline_pick"):
-        results.append(("offline_pick", *a_offline_pick(lines)))
 
     # per-operation assertions
     for op in case["operations"]:
@@ -4645,45 +4626,6 @@ def report_case(passed, results, elapsed, run_secs, stopped_early, settled, verb
         # the true disqualifier — which is NOT always the assertion printed above (see
         # failed_for_good), so losing it would point a reader at a symptom instead of the cause.
         print(f"       stopped early — settled: {redact(settled)}")
-
-
-def prime_online(case, cfg, files):
-    """`prime_online: [tile, ...]` — seat each roster tile ONCE, in order, with the uplink up,
-    and close the app after each. The offline picker seats a profile from the credentials its
-    last ONLINE seating cached (`Session::profiles`), so a case that grades the offline pick has
-    to make the seating happen on this install — otherwise it grades whether somebody happened
-    to use that profile since the last sign-in. Listing a SECOND tile last is what makes the
-    offline pick of the first one go through the cache rather than the same-user shortcut: the
-    active profile needs no network at all, which is a different (older) path.
-
-    Each launch is the case's own trigger set with `pickuser` overridden, so the play trigger
-    rides along exactly as it will offline; runs before `wan: off` cuts the link."""
-    tv = cfg["tv"]
-    tiles = case["prime_online"]
-    if tiles is True:
-        tiles = [int((case.get("triggers") or {}).get("pickuser", 0))]
-    def seated(_case, lines):
-        # Either road seats the profile online: the plex.tv switch, or the same-user shortcut
-        # when the tile was already the active profile (which also writes the record).
-        ok = (find(lines, "-> ok (per-user server token)") is not None
-              or find(lines, "already active — no switch needed") is not None)
-        return ok, [("primed", ok, "seated online")]
-    for tile in tiles:
-        print(f"    prime: seating roster tile {tile} online once, so the cache holds it ...")
-        primed = [(n, c) for n, c in files if n != "nativejelly-pickuser"]
-        primed.append(("nativejelly-pickuser", str(tile)))
-        apply_triggers(tv, primed)
-        lines, _, _, _ = stream_case(case, cfg, 60, early=True, inject=None, evaluator=seated)
-        make(["kill", f"TV={tv}"], timeout=40)
-        ok, _ = seated(case, lines)
-        if not ok:
-            # Say what the launch DID do: the lines that decide this, verbatim (already scrubbed).
-            for ln in lines:
-                if any(k in ln for k in ("auth: ", "pickuser", "boot: ")):
-                    print(f"      prime saw: {ln.strip()}")
-            raise RuntimeError(f"prime_online: roster tile {tile} was not seated online (is the "
-                               "uplink up, and does the stored roster hold that tile?)")
-    print("    prime: done")
 
 
 def run_case(case, cfg, token, verbose, cond=None):
@@ -4801,10 +4743,6 @@ def run_case(case, cfg, token, verbose, cond=None):
     # itself after a TTL whatever happens to this process; the explicit `on` below is the prompt
     # half of that promise, and teardown() repeats it.
     wan_off = case.get("wan") == "off"
-    if case.get("prime_online"):
-        prime_online(case, cfg, files)
-        # the priming launches wrote their own trigger sets; put the case's back
-        apply_triggers(tv, files, extra=extras)
     if wan_off:
         tv_wan("off", ttl_s=run_secs + 120)
     try:

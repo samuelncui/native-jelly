@@ -1,6 +1,7 @@
 //! Shared fixtures and helpers for the `auth` test modules split out below.
 
 use super::*;
+
 pub(super) use crate::catalog::probe::Scheme;
 pub(super) use std::cell::RefCell;
 pub(super) use std::sync::Mutex;
@@ -173,63 +174,6 @@ pub(super) fn a_two_server_account() -> Vec<Resource> {
 /// assert about registration and re-keying runs through `SourceRef::origin`'s fallback.
 // ---- the offline profile seat, decided from the stored session alone ----
 
-pub(crate) fn cached_session(protected_pin: Option<&str>) -> Session {
-    let mut s = Session {
-        client_id: "cid".into(),
-        account_token: "acct".into(),
-        ..Default::default()
-    };
-    s.user = UserRef {
-        uuid: "u-admin".into(),
-        token: "admin-token".into(),
-        ..Default::default()
-    };
-    s.server = ServerRef {
-        machine_id: "ours".into(),
-        address: "10.0.0.1".into(),
-        port: 32400,
-        token: "admin-token".into(),
-        ..Default::default()
-    };
-    s.sources = vec![source("ours", true, "admin-token")];
-    s.remember_profile(ProfileCreds {
-        uuid: "u-admin".into(),
-        user: s.user.clone(),
-        server: s.server.clone(),
-        sources: s.sources.clone(),
-        pin: protected_pin.map(session::PinVerifier::new),
-        extensions: Default::default(),
-    });
-    s.remember_profile(ProfileCreds {
-        uuid: "u-kid".into(),
-        user: UserRef {
-            uuid: "u-kid".into(),
-            token: "kid-token".into(),
-            ..Default::default()
-        },
-        server: ServerRef {
-            machine_id: "ours".into(),
-            address: "10.0.0.1".into(),
-            port: 32400,
-            token: "kid-token".into(),
-            ..Default::default()
-        },
-        sources: vec![source("ours", true, "kid-token")],
-        pin: None,
-        extensions: Default::default(),
-    });
-    s
-}
-
-pub(super) fn tile(uuid: &str, protected: bool) -> UserTile {
-    UserTile {
-        uuid: uuid.into(),
-        title: uuid.into(),
-        protected,
-        ..Default::default()
-    }
-}
-
 pub(super) fn source(machine_id: &str, owned: bool, token: &str) -> SourceRef {
     SourceRef {
         machine_id: machine_id.into(),
@@ -255,44 +199,6 @@ pub(super) fn primary(machine_id: &str, address: &str, port: i64, token: &str) -
         address: address.into(),
         port,
         token: token.into(),
-        ..Default::default()
-    }
-}
-
-/// A signed-in device in the ordinary Plex Home arrangement: the adult profile carries the PIN,
-/// the child's does not, and `uuid` picks which of them the stored session would resume as.
-pub(super) fn signed_in_as(uuid: &str) -> Session {
-    Session {
-        client_id: "cid".into(),
-        account_token: "acct".into(),
-        server: ServerRef {
-            name: "nas".into(),
-            machine_id: "aaaa1111".into(),
-            address: "192.168.0.10".into(),
-            port: 32400,
-            token: "tok-own".into(),
-            ..Default::default()
-        },
-        user: UserRef {
-            uuid: uuid.into(),
-            title: "stored".into(),
-            token: "tok-user".into(),
-            ..Default::default()
-        },
-        home_users: vec![
-            session::HomeUserRef {
-                uuid: "u-adult".into(),
-                title: "Gleb".into(),
-                protected: true,
-                admin: true,
-                ..Default::default()
-            },
-            session::HomeUserRef {
-                uuid: "u-kid".into(),
-                title: "Kid".into(),
-                ..Default::default()
-            },
-        ],
         ..Default::default()
     }
 }
@@ -347,39 +253,3 @@ pub(super) fn extract_fn_body<'a>(src: &'a str, name: &str) -> &'a str {
     panic!("unterminated body for `{needle}`");
 }
 
-/// Does `body`'s raw text call some function whose name starts with `prefix` — an
-/// `identifier(` whose identifier begins with `prefix`, found by a plain byte scan (this crate
-/// carries no regex dependency)?
-///
-/// Used below to catch not one exact bypass spelling but the whole NAMING FAMILY it belongs
-/// to: this file's `Ctl`-writing setters — `set_error`, `set_error_if_live`,
-/// `set_pin_denied_for_test` — all share a `set_` prefix, so a FOURTH one sharing the
-/// convention (a `set_phase`, say) is refused here by the family it belongs to, on the commit
-/// that adds it, rather than only once someone remembers to type its exact name into a list.
-pub(super) fn calls_a_function_prefixed(body: &str, prefix: &str) -> bool {
-    let bytes = body.as_bytes();
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let mut i = 0;
-    while let Some(rel) = body[i..].find(prefix) {
-        let at = i + rel;
-        // The match must START an identifier — the byte before it, if any, is not itself part
-        // of one — so this cannot fire on `unset_error(` or on some longer name that merely
-        // CONTAINS the prefix (`offset_ms(`, say, for a `set_` search).
-        let starts_ident = at == 0 || !is_ident(bytes[at - 1]);
-        if starts_ident {
-            let mut j = at + prefix.len();
-            while j < bytes.len() && is_ident(bytes[j]) {
-                j += 1;
-            }
-            let mut k = j;
-            while k < bytes.len() && (bytes[k] as char).is_whitespace() {
-                k += 1;
-            }
-            if bytes.get(k) == Some(&b'(') {
-                return true;
-            }
-        }
-        i = at + prefix.len();
-    }
-    false
-}

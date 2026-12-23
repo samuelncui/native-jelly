@@ -25,18 +25,6 @@ pub(crate) use crate::browse::view::{
     DirectorySnapshot, DirectoryView, ListingId, ListingSnapshot, ListingView, SectionView,
 };
 
-/// Owner-aware first-run gate shared by boot and login. The retained directory is the granted
-/// Browse publication for this Bridge.
-pub(crate) mod onboard {
-    pub(crate) fn asks(directory: super::DirectoryView<'_>) -> bool {
-        let session = crate::catalog::session::peek();
-        crate::catalog::pins::asks(
-            directory.sources().len(),
-            session.pins_for(&crate::catalog::session::current_profile_key()),
-        )
-    }
-}
-
 /// One frame's retained Browse publication. The directory is captured first because resolving
 /// profile pins may repoint the current section; listing and section hubs are captured only after
 /// that decision, so all three views describe one owner state.

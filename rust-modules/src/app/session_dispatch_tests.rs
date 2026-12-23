@@ -137,31 +137,6 @@ fn production_bridges_do_not_share_browse_state_or_landings() {
 }
 
 #[test]
-fn session_boot_picker_publishes_captured_profile_without_ready_handoff() {
-    let stored = crate::catalog::session::Session {
-        client_id: "synthetic-client".into(), account_token: "synthetic-account".into(),
-        server: crate::catalog::session::ServerRef { machine_id: "synthetic-server".into(),
-            address: "192.0.2.1".into(), port: 32400, token: "synthetic-server-token".into(),
-            ..Default::default() },
-        user: crate::catalog::session::UserRef { uuid: "synthetic-user".into(), title: "A".into(),
-            ..Default::default() },
-        home_users: vec![crate::catalog::session::HomeUserRef { uuid: "synthetic-user".into(),
-            title: "A".into(), protected: true, ..Default::default() }], ..Default::default()
-    };
-    let mut rig = Bridge::for_session_test(crate::auth::SessionInit::captured(stored));
-    let mut d = Dispatcher::<AppHost>::new();
-    execute_session_command(&mut d, crate::auth::SessionCmd::StartSwitch(crate::auth::Picker::Boot));
-    d.frame_with(&mut rig, Tick::default(), Vec::new(), Vec::new(), &mut NoTap, false);
-    assert_eq!(rig.auth_read().0.phase, crate::auth::Phase::Profiles);
-    let profile = rig.session_adapter.fixture_resources().profile.as_ref()
-        .expect("boot profile publication must come from the concrete owner, not prior global seeding");
-    assert_eq!(profile.profile.as_ref().unwrap().uuid, "synthetic-user");
-    assert_eq!(profile.scope.0, 1);
-    assert!(rig.take_session_ready().is_none(), "a protected boot picker has not seated a viewer");
-    assert!(rig.session_adapter.fixture_resources().disk.home_users[0].protected);
-}
-
-#[test]
 fn session_stored_boot_publishes_before_handoff_without_saving_credentials() {
     let stored = crate::catalog::session::Session {
         client_id: "synthetic-client".into(), account_token: "synthetic-account".into(),
@@ -197,7 +172,7 @@ fn session_stored_boot_publishes_before_handoff_without_saving_credentials() {
 #[test]
 fn session_current_negative_commit_reply_unblocks_independent_carried_work() {
     use crate::auth::owner::{AdmissionId, AdmissionState, Command, Identity, Pending,
-        SessionEvent, SessionOp, SessionWorkKey, StreamPhase};
+        SessionEvent, SessionOp, SessionWorkKey};
     use crate::auth::{AuthProgress, LoginProgress, RegistryProgress};
     use nj_machine::machine::RequestId;
     let mut init = crate::auth::SessionInit::captured(crate::catalog::session::Session {
@@ -210,7 +185,7 @@ fn session_current_negative_commit_reply_unblocks_independent_carried_work() {
     let b_key = SessionWorkKey { epoch: 1, op: SessionOp::ServerRoster };
     for (req, key) in [(1, a_key), (2, b_key)] {
         init.pending.insert(req, Pending { key, expected: Identity::of(&init.persisted),
-            lifecycle: None, last_arrival: None, phase: StreamPhase::Running, capture: None,
+            lifecycle: None, last_arrival: None, capture: None,
             admission: AdmissionState::Awaiting(AdmissionId(req)) });
     }
     let expected = crate::auth::SessionIdentity::of(&init.persisted);
@@ -236,7 +211,7 @@ fn session_current_negative_commit_reply_unblocks_independent_carried_work() {
     rig.session_adapter.fixture_resources().disk.client_id = "synthetic-new-disk-identity".into();
     let mut d = Dispatcher::<AppHost>::new();
     for _ in 0..crate::ui::dispatch::MAX_STEPS_PRE + crate::ui::dispatch::MAX_STEPS_POST - 4 {
-        execute_session_command(&mut d, Command::DismissPinError);
+        execute_session_command(&mut d, Command::NoteDeleteLeftovers(0));
     }
     let first = d.frame_with(&mut rig, Tick::default(), Vec::new(), results, &mut NoTap, false);
     assert!(first.carried > 0, "A's negative reply must actually cross the frame boundary");
@@ -260,7 +235,7 @@ fn session_current_negative_commit_reply_unblocks_independent_carried_work() {
 #[test]
 fn session_cancel_preserves_carried_receipts_until_unique_discard() {
     use crate::auth::owner::{AdmissionId, AdmissionState, Command, Identity, Pending, Receipt,
-        SessionEvent, SessionFx, SessionOp, SessionWorkKey, StreamPhase};
+        SessionEvent, SessionFx, SessionOp, SessionWorkKey};
     use crate::auth::{AuthProgress, LoginProgress, RegistryProgress};
     use nj_machine::machine::RequestId;
     let mut init = crate::auth::SessionInit::captured(crate::catalog::session::Session {
@@ -269,7 +244,7 @@ fn session_cancel_preserves_carried_receipts_until_unique_discard() {
     let key = SessionWorkKey { epoch: 1, op: SessionOp::Login };
     init.next_req = 1;
     init.pending.insert(1, Pending { key, expected: Identity::of(&init.persisted),
-        lifecycle: None, last_arrival: None, phase: StreamPhase::Running, capture: None,
+        lifecycle: None, last_arrival: None, capture: None,
         admission: AdmissionState::Awaiting(AdmissionId(1)) });
     let mut rig = Bridge::for_session_test(init);
     rig.session_adapter.launch(RequestId(1), key, true, |job| { job(); true }, |output| {
@@ -285,7 +260,7 @@ fn session_cancel_preserves_carried_receipts_until_unique_discard() {
     let old_ack = Receipt::of(&a);
     let mut d = Dispatcher::<AppHost>::new();
     for _ in 0..crate::ui::dispatch::MAX_STEPS_PRE + crate::ui::dispatch::MAX_STEPS_POST - 2 {
-        execute_session_command(&mut d, Command::DismissPinError);
+        execute_session_command(&mut d, Command::NoteDeleteLeftovers(0));
     }
     d.emit(MachineId::Session, Fx::Deliver(MachineId::Session,
         Delivery::Machine(AppMsg::Session(SessionEvent::Result(a.clone())))));
@@ -380,7 +355,7 @@ fn two_session_bridges_dispatch_without_global_capture_or_a_serial_lock() {
 #[test]
 fn session_registry_then_terminal_waits_for_queued_commit_replies() {
     use crate::auth::owner::{AdmissionId, AdmissionState, Identity, Pending, SessionOp,
-        SessionWorkKey, StreamPhase};
+        SessionWorkKey};
     use crate::auth::{AuthProgress, LoginProgress, RegistryProgress};
     use nj_machine::machine::RequestId;
     for (success, carry) in [(true, false), (false, false), (true, true), (false, true)] {
@@ -392,7 +367,7 @@ fn session_registry_then_terminal_waits_for_queued_commit_replies() {
         init.next_req = 1;
         let key = SessionWorkKey { epoch: init.epoch, op: SessionOp::Login };
         init.pending.insert(1, Pending { key, expected: Identity::of(&init.persisted),
-            lifecycle: None, last_arrival: None, phase: StreamPhase::Running, capture: None,
+            lifecycle: None, last_arrival: None, capture: None,
             admission: AdmissionState::Awaiting(AdmissionId(1)) });
         let mut rig = Bridge::for_session_test(init);
         rig.session_adapter.launch(RequestId(1), key, true, |job| { job(); true }, move |output| {
@@ -423,7 +398,7 @@ fn session_registry_then_terminal_waits_for_queued_commit_replies() {
             for _ in 0..crate::ui::dispatch::MAX_STEPS_PRE + crate::ui::dispatch::MAX_STEPS_POST - 2 {
                 dispatcher.emit(MachineId::Nav, Fx::Deliver(MachineId::Session,
                     Delivery::Machine(AppMsg::Session(crate::auth::owner::SessionEvent::Command(
-                        crate::auth::owner::Command::DismissPinError)))));
+                        crate::auth::owner::Command::NoteDeleteLeftovers(0))))));
             }
         }
         let report = dispatcher.frame_with(&mut rig, Tick::default(), Vec::new(), results, &mut NoTap, false);
@@ -491,18 +466,6 @@ fn session_replies_cross_the_production_queued_drain_with_exact_correlation() {
     assert_eq!(rig.session.read().0.phase, crate::auth::Phase::Idle);
 }
 
-#[test]
-fn session_frame_read_borrows_the_bridge_publication() {
-    use crate::screens::registry::AuthLike;
-    let _guard = nj_base::testlock::serial();
-    let mut rig = Bridge::for_test(|| 0);
-    let retained = rig.session.publication();
-    let parts = CxParts { tick: Tick::default(), press: Default::default(),
-        focus: Default::default(), owner: InputOwner::Entry(EntryId(0)) };
-    let split = rig.split();
-    let cx = parts.cx::<AppHost>(split.views, split.measure);
-    assert!(std::ptr::eq(AppHost::auth(&cx).0, &*retained));
-}
 #[test]
 fn endpoint_outcomes_cross_central_dispatch_machine_bridge_and_boot() {
     let _g = nj_base::testlock::serial();

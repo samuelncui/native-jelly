@@ -258,7 +258,7 @@ mod root_back_tests {
         assert!(matches!(requests.as_slice(),
             [crate::screens::registry::LoopReq::BackAtRoot]));
         for request in requests {
-            assert!(crate::app::run::reduce_navigation_request(request, &mut d).is_ok());
+            assert!(crate::app::run::reduce_navigation_request(request).is_ok());
         }
         assert_eq!(nj_platform::tv::home::home_requests(), before + 1);
         assert_eq!(d.nav.top_page().map(|page| page.id), Some(entry));
@@ -302,35 +302,4 @@ mod root_back_tests {
         nj_platform::tv::home::release_root_press();
     }
 
-    /// First-run BACK starts as a request from the real `OnboardScreen`, then runs the exact
-    /// production request reducer called by `app/run.rs::loop_requests` and mounts real Profiles.
-    /// The emitted enum stays live across the actual match arm; there is no copied route oracle.
-    #[test]
-    fn onboard_back_request_mounts_the_owned_profiles_screen() {
-        let _guard = nj_base::testlock::serial();
-        let mut d = crate::ui::dispatch::Dispatcher::<crate::app::bridge::AppHost>::new();
-        let mut rig = crate::app::bridge::Bridge::for_test(|| 0);
-        crate::app::bridge::nav_root(&mut d, crate::screens::registry::AppArg::Onboard);
-        crate::app::bridge::frame(&mut d, &mut rig, nj_machine::machine::Tick::default(), vec![]);
-        let onboard_entry = d.nav.top_page().expect("Onboard root").id;
-        let onboard_instance = d.nav.instance_of(onboard_entry).expect("owned Onboard body");
-        assert!(matches!(d.top_arg(), Some(crate::screens::registry::AppArg::Onboard)));
-        assert_eq!(d.top_screen().unwrap().name(), "onboard");
-
-        let (_, report) = crate::app::bridge::frame(&mut d, &mut rig,
-            nj_machine::machine::Tick { ms: 16, dt_us: 16_000 }, vec![back_input(16)]);
-        assert!(!report.back_at_root, "Onboard has an in-app destination");
-        let requests = rig.take_reqs();
-        assert!(matches!(requests.as_slice(),
-            [crate::screens::registry::LoopReq::OnboardBack]));
-
-        for request in requests {
-            assert!(crate::app::run::reduce_navigation_request(request, &mut d).is_ok());
-        }
-        crate::app::bridge::frame(&mut d, &mut rig,
-            nj_machine::machine::Tick { ms: 32, dt_us: 16_000 }, vec![]);
-        assert!(matches!(d.top_arg(), Some(crate::screens::registry::AppArg::Profiles)));
-        assert_eq!(d.top_screen().unwrap().name(), "profiles");
-        assert_ne!(d.nav.instance_of(d.nav.top_page().unwrap().id), Some(onboard_instance));
-    }
 }

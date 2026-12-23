@@ -2035,13 +2035,11 @@ pub(super) fn finish_local_erasure(bridge: &super::bridge::Bridge,
 
 /// The request-to-performer boundary for root navigation. The live loop and owned-screen
 /// tests consume the same emitted enum here, without constructing a native App or a route oracle.
-pub(super) fn reduce_navigation_request(request: crate::screens::registry::LoopReq,
-    pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>)
+pub(super) fn reduce_navigation_request(request: crate::screens::registry::LoopReq)
     -> Result<(), crate::screens::registry::LoopReq> {
     match request {
-        // Root BACK belongs to platform Home; first-run Onboard BACK has an in-app destination.
+        // Root BACK belongs to platform Home.
         crate::screens::registry::LoopReq::BackAtRoot => back_at_root(),
-        crate::screens::registry::LoopReq::OnboardBack => enter_profiles_from_onboard(pages),
         other => return Err(other),
     }
     Ok(())
@@ -2049,7 +2047,7 @@ pub(super) fn reduce_navigation_request(request: crate::screens::registry::LoopR
 
 fn loop_requests(app: &mut App) {
     for req in app.bridge.take_reqs() {
-        let req = match reduce_navigation_request(req, &mut app.pages) {
+        let req = match reduce_navigation_request(req) {
             Ok(()) => continue,
             Err(req) => req,
         };
@@ -2057,8 +2055,7 @@ fn loop_requests(app: &mut App) {
             // BACK at a root the platform owns. The FIRST consent stage is the fourth such root
             // and the one the 2026-09-03 rule could not reach until this phase — see the key
             // ladder's dispatcher arm for why a `Popover` could not tell the two BACKs apart.
-            crate::screens::registry::LoopReq::BackAtRoot |
-            crate::screens::registry::LoopReq::OnboardBack => unreachable!("root request reduced above"),
+            crate::screens::registry::LoopReq::BackAtRoot => unreachable!("root request reduced above"),
             // Privacy & data → Delete all local data, confirmed. The sweep signs the account out,
             // so the surface goes with the screen under it: there is no host left for its
             // dismissal fade to run over, which is what `settings::hide()` used to say by hand.
@@ -2091,25 +2088,12 @@ fn loop_requests(app: &mut App) {
             crate::screens::registry::LoopReq::LocalDataErased => {
                 finish_local_erasure(&app.bridge, &mut app.pages);
             }
-            // First-run Favourites finished (Start watching, or the retry that found nothing to
-            // pin): Home, with the trail reset so BACK from it is the root press.
-            crate::screens::registry::LoopReq::OnboardDone => {
-                enter_home_from_onboard(&mut app.pages);
-            }
-            // Phase 10, the profile menu's five rows. The surface has already asked the container
+            // Phase 10, the profile menu's rows. The surface has already asked the container
             // to dismiss it in the same drain — what is left is the part a screen may not do.
             //
-            // No `enter()` on any of the three route flips (phase 6): naming the route is the
-            // whole of mounting the owned screen it lands on — see
-            // `enter_profiles_from_onboard`'s doc.
-            crate::screens::registry::LoopReq::AccountChangeProfile => {
-                super::bridge::execute_session_command(&mut app.pages,
-                    crate::auth::SessionCmd::StartSwitch(crate::auth::Picker::ChangeProfile));
-                // **`switch_profile`, not a bare `Root(Profiles)`.** Every page of the outgoing
-                // profile is dropped with its `ReturnState` and its body — see
-                // `switching_profile_leaves_the_container_holding_nothing_of_the_previous_profile`.
-                super::bridge::switch_profile(&mut app.pages);
-            }
+            // No `enter()` on any of the route flips (phase 6): naming the route is the
+            // whole of mounting the owned screen it lands on.
+            //
             // The sign-in page is Jellyfin's own screen (`screens::jf_login`), which starts no
             // plex.tv flow — naming the route is all a sign-in needs.
             crate::screens::registry::LoopReq::AccountSignIn => {
@@ -2173,8 +2157,6 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         // and whatever per-frame animation the legacy `ui::login`/`ui::profiles` scenes used to
         // step belongs to their `Screen::step`/`prepare` on a `Tick` the dispatcher already
         // delivers every frame through `bridge::frame` — not a second call from this function.
-        // dev: /tmp/nativejelly-pickuser=<index> — `crate::dev::scenarios::pickuser_tick`.
-        crate::dev::scenarios::pickuser_tick(app);
         // **The bare route, for every screen below** — `page_of` stood on each of these three
         // guards while a popover was a ROUTE that had to be resolved onto the page beneath it.
         // Neither menu is a route since phase 10, so a `Route` names exactly one page. Whether
@@ -2233,7 +2215,6 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         crate::dev::scenarios::alert_tick(app, fr.now, fr.dt);
         crate::dev::scenarios::settings_osc_tick(app, fr.now, fr.dt);
         crate::dev::scenarios::consent_osc_tick(app, fr.now, fr.dt);
-        crate::dev::scenarios::onboard_osc_tick(app, fr.now, fr.dt);
         // (`legal::update` / `consent::update` / `settings::update` stood here, self-gated on
         // their own `Popover::visible` because none of them was a route. The surface and its
         // pages are TICKED by the dispatcher — `RouteSurface::tick` steps the push spring and
@@ -2713,20 +2694,6 @@ pub(crate) unsafe fn report(app: &mut App, fr: &mut Frame) {
                         .focus_record()
                         .map_or(-1, |(_, elem, _)| elem as i32),
                 },
-                // The one OWNED page, so its cursor comes from the focus engine rather than
-                // from a module global. A key at or above `registry::BAND` is the action band,
-                // not a row — and the row it retired to is deliberately NOT carried: the engine
-                // has one cursor and it is on the band, which is the honest reading and the one
-                // difference in this line's values across phase 5b (`focusprobe::Screen`).
-                AppArg::Onboard => {
-                    let (list, row) = match app.pages.focus_record() {
-                        Some((_, elem, _)) if elem < crate::screens::registry::BAND => {
-                            (true, elem as i32)
-                        }
-                        _ => (false, -1),
-                    };
-                    crate::focusprobe::Screen::Onboard { list, row }
-                }
                 AppArg::Home => crate::focusprobe::Screen::Home,
                 // (`Route::ItemMenu`'s arm stood here, mapping the popover's `MenuHost` to the
                 // probe's own `Host` mirror and recursing into that screen's fields. The menu is a
@@ -3480,7 +3447,6 @@ mod lifecycle_regression_tests {
             scenarios: crate::dev::scenarios::Scenarios {
             #[cfg(feature = "devtriggers")]
             poster_gate: Default::default(),
-                pick_user: Default::default(),
                 home_osc_last: Default::default(),
                 hero_osc_last: Default::default(),
                 home_fold_osc_last: Default::default(),
@@ -3501,8 +3467,6 @@ mod lifecycle_regression_tests {
                 account_osc_down: Default::default(),
                 consent_osc_last: Default::default(),
                 consent_osc_down: Default::default(),
-                onboard_osc_last: Default::default(),
-                onboard_osc_right: Default::default(),
                 nav_osc_last: Default::default(),
                 marker_tried: Default::default(),
                 press_tried: Default::default(),
@@ -3558,7 +3522,6 @@ mod lifecycle_regression_tests {
                     alert_boot: Default::default(),
                     account_osc: Default::default(),
                     consent_osc: Default::default(),
-                    onboard_osc: Default::default(),
                     nav_osc: Default::default(),
                     nav_osc_rk: Default::default(),
                     nobudget: Default::default(),

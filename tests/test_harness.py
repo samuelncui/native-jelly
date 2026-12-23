@@ -1007,14 +1007,6 @@ class FpsIdentity(unittest.TestCase):
         self.assertEqual(run.parse_fps(lines, "home", "consent"), [60])
         scenes = {s["name"]: s for s in _manifest()["fps_scenes"]}
 
-        sources = scenes["onboard-sources"]
-        self.assertEqual(sources["route"], "onboard")
-        self.assertNotIn("needs_shared_server", sources)
-        self.assertGreaterEqual(sources["loop_floor"], 50)
-        self.assertGreaterEqual(sources["fps_floor"], 50)
-        self.assertTrue(sources["triggers"]["nativejelly-firstrun"])
-        self.assertTrue(sources["triggers"]["nativejelly-onboardosc"])
-
         for name, stage in (("consent-crash", "crash"), ("consent-product", "product")):
             with self.subTest(scene=name):
                 scene = scenes[name]

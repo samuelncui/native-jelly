@@ -117,10 +117,6 @@
     "value": "Account",
     "description": "Settings, account, onboarding or privacy UI: settings.account.title"
   },
-  "settings.account.change_profile": {
-    "value": "Change profile",
-    "description": "Settings, account, onboarding or privacy UI: settings.account.change_profile"
-  },
   "settings.account.sign_in": {
     "value": "Sign in",
     "description": "Settings, account, onboarding or privacy UI: settings.account.sign_in"
@@ -140,14 +136,6 @@
   "settings.profiles.title": {
     "value": "Who's watching?",
     "description": "Settings, account, onboarding or privacy UI: settings.profiles.title"
-  },
-  "settings.onboard.title": {
-    "value": "Which libraries do you want?",
-    "description": "Settings, account, onboarding or privacy UI: settings.onboard.title"
-  },
-  "settings.onboard.start": {
-    "value": "Start watching",
-    "description": "Settings, account, onboarding or privacy UI: settings.onboard.start"
   },
   "settings.done": {
     "value": "Done",

@@ -163,22 +163,6 @@ decisions also publish facts (`keypin::engaged`, `blocked_for(machine)`, `revisi
 asked per machine; a host's fact is its latest strict outcome, cleared by its success, a pin change
 or, for "no key", a later strict failure that is not about the date); the app shows none of them.
 
-**The who's-watching pick is seated from `Session::profiles` when plex.tv does not answer.** The
-first real outage (2026-09-06, `docs/measurements/offline-picker-red-tv-2026-09-06.log`) got past
-the pinned origin and then could seat nobody: every pick is a `POST /api/v2/home/users/{uuid}/switch`,
-and the one no-network shortcut (re-picking the active, PIN-free profile) did not cover a house
-whose active profile is the PIN-protected admin. So every ONLINE seating now writes a
-`ProfileCreds` record — user, primary, roster, and for a protected profile a `PinVerifier`
-(PBKDF2-HMAC-SHA-256 under a random salt, `nj_base::sha256`; never the PIN) — and
-`auth::switch_thread` reads `account::SwitchOutcome`: plex.tv's verdict (`Refused`) ends the
-switch as before, `Unreachable` falls through to `auth::offline_activation`, which seats a cached
-unprotected profile on the pick and a cached protected one on its PIN, and a profile this set has
-never seated online says so: "No internet connection. Pick this profile once while online, and it
-will work offline." (The QR screen carries the same sentence about signing in.) `account::plex_tv_recently_unreachable` (a 45 s
-memo the picker's own roster refresh usually fills) sends the pick to the cache FIRST so an
-outage does not cost a connect timeout per pick. Three simulator runs in `docs/measurements/
-offline-picker-sim-*-2026-09-06.log`, and `tests/run.py`'s `offline_pick_cached` on the set.
-
 **A candidate only becomes the LIVE origin if this build can put a token on it.** The probe race
 used to activate "the first usable answer immediately", and on a LAN the plaintext twin answers
 before the TLS handshake completes — so a store build re-pointed its live server to an origin it
@@ -278,12 +262,9 @@ The whole shared-source feature rests on keeping these apart:
   removing results would invent a false negative for a film the user owns and can play. The
   unscoped list survives as `browse::all_source_rows`, which is the Favorite libraries editor's, and
   is the only way a non-favourite comes back. The rules are `pins.rs` (pure); the store is keyed by
-  the profile's `uuid`; the page that asks once is `AppArg::Onboard` (`Route::Onboard` before
-  restructure phase 12 (D1) retired `enum Route`), first-run *Favorite
-  libraries* — `ui::onboard` through phase 4, `screens::onboard`'s owned `OnboardScreen` since
-  phase 5b (2026-09-07); reached again later from Settings it is a page of that family rather than
-  this same route (`SettingsPage::Favourites` — the enum lives in `screens/family.rs`, not
-  `screens/settings.rs` — hosting the same screen type). Owner's ruling, 2026-08-21 — "it
+  the profile's `uuid`; the page that edits them is `screens::onboard`'s owned `OnboardScreen`, a
+  page of the Settings family (`SettingsPage::Favourites` — the enum lives in `screens/family.rs`, not
+  `screens/settings.rs`). Owner's ruling, 2026-08-21 — "it
   is separate for each profile" — and it hung off the whole `Session` (one per install) before that.
 - **reachable** — a fact about NOW: something answered at one of its addresses, *as the right
   machine*. It changes while nobody touches anything, and it is never a reason to forget the grant

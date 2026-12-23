@@ -670,27 +670,9 @@
     "value": "Couldn't switch profile — check the connection.",
     "description": "browse auth switch_failed"
   },
-  "browse.auth.offline_profile": {
-    "value": "No internet connection. Pick this profile once while online, and it will work offline.",
-    "description": "browse auth offline_profile"
-  },
   "browse.auth.insecure": {
     "value": "Found your Jellyfin server, but couldn't connect to it securely (HTTPS). Check that your server allows secure connections, then try again.",
     "description": "browse auth insecure"
-  },
-  "browse.auth.no_access": {
-    "value": "{profile} has no server access",
-    "args": {
-      "profile": "str"
-    },
-    "description": "browse auth no_access"
-  },
-  "browse.auth.no_source_access": {
-    "value": "{profile} has no access to this server",
-    "args": {
-      "profile": "str"
-    },
-    "description": "browse auth no_source_access"
   },
   "browse.kind.episodes": {
     "value": "Episodes",
@@ -1464,25 +1446,6 @@
     "value": "The Jellyfin server is having trouble right now, so it wasn't checked. Try again in a few minutes.",
     "description": "browse auth plex_unavailable"
   },
-  "browse.auth.profile_signin_refused": {
-    "value": "The server refused {profile}’s sign-in. Try again.",
-    "description": "browse auth profile_signin_refused",
-    "args": {
-      "profile": "str"
-    }
-  },
-  "browse.auth.server_profile_refused": {
-    "value": "{server} refused {profile}. Try again.",
-    "description": "browse auth server_profile_refused",
-    "args": {
-      "profile": "str",
-      "server": "str"
-    }
-  },
-  "browse.auth.switch_invalid": {
-    "value": "Couldn't switch profile — the server sent an invalid response.",
-    "description": "browse auth switch_invalid"
-  },
   "browse.auth.plex_dns_retry": {
     "value": {
       "one": "This TV couldn't find the Jellyfin server, so it wasn't checked. We tried once. Check the TV's internet connection, then try again.",
@@ -1611,14 +1574,6 @@
     "value": "This preference value is not supported.",
     "description": "Account preferences: invalid preference error"
   },
-  "browse.auth.roster_unreachable": {
-    "value": "Couldn’t load profiles — check the connection.",
-    "description": "Read-out on the profile picker when the household's profiles could not be loaded."
-  },
-  "browse.auth.roster_refused": {
-    "value": "Switching profiles isn’t available from this profile.",
-    "description": "Read-out on the profile picker when the server refuses to list profiles for the current profile."
-  },
   "browse.auth.switch_retry": {
     "value": "Couldn't switch profile. Try again.",
     "description": "Profile picker error after a profile switch could not be completed."
@@ -1638,10 +1593,6 @@
   "browse.auth.rediscover_failed": {
     "value": "Couldn't restart server discovery. Try again.",
     "description": "Sign-in error when the search for Jellyfin servers could not be restarted."
-  },
-  "browse.auth.signed_out": {
-    "value": "You're signed out — sign in to use profiles.",
-    "description": "Sign-in read-out when profiles were requested but no account is signed in."
   },
   "browse.extra.behind_the_scenes": {
     "value": "Behind the Scenes",

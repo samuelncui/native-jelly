@@ -53,12 +53,9 @@ fn write_op(w: &mut Canon, op: SessionOp) {
     match op {
         SessionOp::Login => { w.u8(0); }
         SessionOp::Rediscover => { w.u8(1); }
-        SessionOp::HomeRoster => { w.u8(2); }
         SessionOp::ServerRoster => { w.u8(3); }
-        SessionOp::ProfileSwitch => { w.u8(4); }
         SessionOp::Endpoint(sid) => { w.u8(5).u32(u32::from(sid)); }
         SessionOp::Ready => { w.u8(6); }
-        SessionOp::Picker => { w.u8(7); }
         SessionOp::DevBoundary => { w.u8(8); }
     }
 }
@@ -112,10 +109,7 @@ pub(crate) trait ObservationSink {
 pub(crate) enum SessionWork {
     Login { client_id: String },
     Rediscover { client_id: String, account_token: String },
-    HomeRoster { client_id: String, account_token: String, expected: Identity },
     ServerRoster { session: PersistedSession, expected: Identity },
-    ProfileSwitch { session: PersistedSession, expected: Identity, tile: UserTile,
-        pin: Option<String>, recently_unreachable: bool },
     Endpoint { session: PersistedSession, expected: Identity, lifecycle: ServerLifecycle,
         machine_id: String },
 }
@@ -126,9 +120,8 @@ impl SessionWork {
     pub(crate) fn account_token(&self) -> &str {
         match self {
             Self::Login { .. } => "",
-            Self::Rediscover { account_token, .. } | Self::HomeRoster { account_token, .. } => account_token,
-            Self::ServerRoster { session, .. } | Self::ProfileSwitch { session, .. }
-                | Self::Endpoint { session, .. } => &session.account_token,
+            Self::Rediscover { account_token, .. } => account_token,
+            Self::ServerRoster { session, .. } | Self::Endpoint { session, .. } => &session.account_token,
         }
     }
 }
@@ -161,10 +154,6 @@ pub(crate) enum Command {
     StartLogin,
     Retry,
     RestartWait { phase: Phase, qr_generation: u64, reply: ReplyTo },
-    StartSwitch(Picker),
-    SelectProfile { index: usize, pin: Option<String> },
-    SelectProfileWithReply { index: usize, pin: Option<String>, reply: ReplyTo },
-    DismissPinError,
     BackAtRoot { reply: ReplyTo },
     SignOut,
     EraseLocal,
@@ -213,10 +202,10 @@ pub(crate) enum CoordinatorAction {
 }
 
 /// What a [`RegistryPlan::Install`] does to the slots already live. The line that matters is
-/// between the last two: whether the identity asking the servers CHANGED.
+/// whether the identity asking the servers CHANGED.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub(crate) enum RosterCommit {
-    /// Register the roster beside whatever is live — a boot, a picker's cached roster, discovery
+    /// Register the roster beside whatever is live — a boot, discovery
     /// progress. Nothing is retired.
     Merge,
     /// The seated profile's roster re-read from plex.tv (the admin's boot reconcile): install in
@@ -227,17 +216,11 @@ pub(crate) enum RosterCommit {
     /// REPLACE is revoked first (`plex::revoke_before_foreign_retoken`): another account's grant
     /// never inherits what the seated identity claimed.
     Refresh { same_identity: bool },
-    /// A profile switch's `Ready` seat: every live token is revoked before the new identity's
-    /// grants land (`plex::revoke_for_profile_switch`), then the installed set becomes the roster.
-    /// The same request's late `ProfileRoster` is a `Refresh { same_identity: true }` of that seat.
-    Switch,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum RegistryPlan {
     DevInstall { primary: crate::catalog::session::ServerRef, extras: Vec<crate::catalog::session::SourceRef>, client_id: String },
-    /// Boot picker's avatar client, before any profile is permitted to enter Home.
-    Primary { server: crate::catalog::session::ServerRef, token: String },
     /// `same_identity`: the grant speaks for the identity already seated, so it may replace a live
     /// token in place. `false` revokes a DIFFERENT live token first — see [`RosterCommit::Refresh`].
     Activate { source: crate::catalog::session::SourceRef, ipv6: bool, same_identity: bool },
@@ -344,26 +327,11 @@ pub(crate) struct CommitDelta {
     pub clear_error: bool,
     pub activate_profile: bool,
     pub complete_signin: bool,
-    pub profile_seated: bool,
     pub ready: Option<bool>,
-    /// plex.tv answered this identity with a roster (a sign-in's own, or the picker's refresh):
-    /// the question [`SessionInit::switch_refused_for`] recorded a refusal to is answered again,
-    /// so the verdict goes with the commit that carries the answer.
-    #[serde(default)]
-    pub roster_answered: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum DevCommitDelta { Activated, StartAccount { login_req: u32 } }
-
-/// The picker's read-outs when it has no tiles and cannot get any. Neutral wording, drawn as a
-/// failed read-out on the picker itself (`screens/profiles.rs`), never as a sign-in failure.
-pub(crate) fn roster_unreachable() -> &'static str {
-    nj_platform::i18n::msg::browse_auth_roster_unreachable()
-}
-pub(crate) fn roster_refused() -> &'static str {
-    nj_platform::i18n::msg::browse_auth_roster_refused()
-}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum BootstrapAuthority {
@@ -495,21 +463,18 @@ impl CommitPermit<'_> {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum CaptureIntent {
     Login,
-    Profile { tile: UserTile, pin: Option<String> },
     Endpoint { sid: u16 },
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) enum SessionReadRequest {
     LoginClientId,
-    ProfilePolicy,
     Endpoint { sid: u16 },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum SessionReadValue {
     LoginClientId(String),
-    ProfilePolicy { recently_unreachable: bool },
     Endpoint(Option<EndpointCapture>),
 }
 
@@ -566,7 +531,6 @@ pub(crate) enum SessionFx {
     /// Queue one incident report on `lane`. The adapter answers with
     /// [`SessionEvent::IncidentReported`] carrying the same `id`.
     Incident { id: u32, lane: IncidentLane, report: IncidentReport },
-    SelectionReply { to: ReplyTo, accepted: bool, flow_epoch: u64 },
     BackReply { to: ReplyTo, resumed: bool },
     /// Record the person's plaintext answer for one server: this launch's grant authority
     /// (`plex::grant::answer`) and the persisted choice (`Session::plaintext_consent`), under
@@ -622,7 +586,7 @@ pub(crate) struct ServerLifecycle {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum SessionOp { Login, Rediscover, HomeRoster, ServerRoster, ProfileSwitch, Endpoint(u16), Ready, Picker, DevBoundary }
+pub(crate) enum SessionOp { Login, Rediscover, ServerRoster, Endpoint(u16), Ready, DevBoundary }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionWorkKey {
@@ -648,16 +612,12 @@ impl Identity {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum StreamPhase { Running, ProfileSeated }
-
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Pending {
     pub key: SessionWorkKey,
     pub expected: Identity,
     pub lifecycle: Option<ServerLifecycle>,
     pub last_arrival: Option<u64>,
-    pub phase: StreamPhase,
     pub capture: Option<CaptureIntent>,
     pub admission: AdmissionState,
 }
@@ -682,7 +642,6 @@ pub(crate) struct SessionInit {
     pub qr_png: Vec<u8>,
     pub users: Vec<UserTile>,
     pub error: String,
-    pub pin_denied: bool,
     pub authorized_in_flow: bool,
     pub signin_active: bool,
     pub apply_pending: bool,
@@ -755,66 +714,22 @@ pub(crate) struct SessionInit {
     /// cleared by every other ending and by a new attempt; read through [`Self::readout_account`].
     #[serde(skip)]
     pub signin_account: Option<String>,
-    /// The identity plex.tv REFUSED a roster to while nothing was cached to switch from — the
-    /// verdict behind [`roster_refused`]'s read-out, kept so the account menu stops offering
-    /// *Change profile* into that dead end ([`SessionSnapshot::switch_refused`]). Keyed by the
-    /// identity, so a profile switch to anyone else reads it as unrefused. The identity's
-    /// lifecycle retires it outright: `erase` (sign-out; the same account signed back in is the
-    /// same `Identity`), and any commit carrying a roster for it
-    /// ([`CommitDelta::roster_answered`] — a sign-in's own or the picker's refresh). In memory
-    /// only: a relaunch asks plex.tv again.
-    #[serde(default)]
-    pub switch_refused_for: Option<Identity>,
 }
 
 impl SessionInit {
-    /// The picker is showing #132's read-out: nobody to offer, and a reason why.
-    fn roster_readout_up(&self) -> bool {
-        is_roster_readout(self.phase, &self.users, &self.error)
-    }
-
-    /// Is the picker on screen one that has nobody to offer and is no longer waiting to? Then no
-    /// profile boundary can be crossed from it — nobody can be handed the remote — and BACK
-    /// resumes whatever session is behind it rather than stranding the person on Sign out
-    /// (#132). A picker with tiles, or with a roster request still in flight, is not this.
-    fn roster_dead_end(&self) -> bool {
-        self.phase == Phase::Profiles && self.users.is_empty()
-            && !self.pending.values().any(|pending| pending.key.op == SessionOp::HomeRoster)
-    }
-
-    /// Whether BACK from a [dead end](Self::roster_dead_end) resumes a session inside the app:
-    /// the dev session it never left, or a stored one it can reach. Otherwise BACK is the root
-    /// press and the television takes the screen.
-    fn dead_end_resumes(&self) -> bool {
-        matches!(self.authority, BootstrapAuthority::DevPms { .. })
-            || self.committed_credentials.merge_into(&self.persisted).can_go_local()
-    }
-
-    /// [`SessionSnapshot::switch_refused`]: the identity a roster was refused to (with nothing
-    /// cached) is still the one in use.
     /// The account name the failure read-out may print: only on the no-server read-out itself, so
     /// a name left by an earlier failure can never sit under another reason.
     fn readout_account(&self) -> Option<&str> {
         self.signin_account.as_deref().filter(|_| self.phase == Phase::Error
             && self.error == nj_platform::i18n::msg::browse_auth_no_servers())
     }
-    fn switch_refused(&self) -> bool {
-        self.switch_refused_for.as_ref().is_some_and(|id| id.matches(&self.persisted))
-    }
-
-    /// Put up #132's refused read-out and remember the verdict for this identity.
-    fn refuse_switch(&mut self) {
-        self.error = roster_refused().into();
-        self.switch_refused_for = Some(Identity::of(&self.persisted));
-    }
-
     pub fn captured(persisted: PersistedSession) -> Self {
         let committed_credentials = CredentialPatch::of(&persisted);
         let disk_identity = Identity::of(&persisted);
         Self { authority: BootstrapAuthority::Account { extras: Vec::new() }, disk_identity,
             phase: Phase::Idle, picker: Picker::Boot, persisted, committed_credentials,
             pin_code: String::new(), qr_png: Vec::new(), users: Vec::new(), error: String::new(),
-            pin_denied: false, authorized_in_flow: false, signin_active: false, apply_pending: false,
+            authorized_in_flow: false, signin_active: false, apply_pending: false,
             code_replaced: false, qr_gen: 0, next_qr: 0, epoch: 1, next_req: 0,
             pending: BTreeMap::new(), pending_commit: None, persistence_purpose: None,
             commit_phase: CommitPhase { admitted: false, durable: false, proves_saved_login: false }, admitted_persistence: None,
@@ -822,8 +737,7 @@ impl SessionInit {
             unconfirmed_fresh_prior: None, pending_erase: None, inbox: VecDeque::new(), pump_pending: false,
             active_profile: None, profile_scope: ProfileScope(0),
             delete_leftovers: 0, incident: None, incidents_seen: Vec::new(), next_incident: 0,
-            link_trouble: false, discovery_retry: None, plaintext: None, signin_account: None,
-            switch_refused_for: None }
+            link_trouble: false, discovery_retry: None, plaintext: None, signin_account: None }
     }
 
     pub fn captured_boot(saved: PersistedSession, primary: Option<crate::catalog::session::ServerRef>,
@@ -956,7 +870,7 @@ impl LogicalState for SessionInit {
         w.u8(match self.phase { Phase::Idle => 0, Phase::Creating => 1, Phase::Waiting => 2,
             Phase::Discovering => 3, Phase::Profiles => 4, Phase::Switching => 5,
             Phase::Ready => 6, Phase::Error => 7, Phase::Deleted => 8 });
-        w.u8(match self.picker { Picker::Boot => 0, Picker::SignedIn => 1, Picker::ChangeProfile => 2 });
+        w.u8(match self.picker { Picker::Boot => 0, Picker::SignedIn => 1 });
         write_persisted(w, &self.persisted);
         write_persisted(w, &self.committed_credentials.merge_into(&PersistedSession::default()));
         w.str(&self.pin_code).seq(self.qr_png.len());
@@ -966,7 +880,7 @@ impl LogicalState for SessionInit {
             w.u64(user.id as u64).str(&user.uuid).str(&user.title).str(&user.thumb)
                 .bool(user.protected).bool(user.admin);
         }
-        w.str(&self.error).bool(self.pin_denied).bool(self.authorized_in_flow)
+        w.str(&self.error).bool(self.authorized_in_flow)
             .bool(self.signin_active).bool(self.apply_pending).bool(self.code_replaced)
             .u64(self.qr_gen).u64(self.next_qr).u64(self.epoch).u32(self.next_req)
             .u64(self.delete_leftovers as u64).u32(self.profile_scope.0);
@@ -980,7 +894,6 @@ impl LogicalState for SessionInit {
             w.option(pending.lifecycle, |w, life| { w.u32(life.sid as u32)
                 .u32(life.instance_gen).u32(life.token_gen); });
             w.option(pending.last_arrival, |w, arrival| { w.u64(arrival); });
-            w.u8(match pending.phase { StreamPhase::Running => 0, StreamPhase::ProfileSeated => 1 });
             match pending.admission {
                 AdmissionState::NotRequested => { w.u8(0); }
                 AdmissionState::Awaiting(id) => { w.u8(1).u32(id.0); }
@@ -988,11 +901,6 @@ impl LogicalState for SessionInit {
             }
             w.option(pending.capture.as_ref(), |w, capture| match capture {
                 CaptureIntent::Login => { w.u8(0); }
-                CaptureIntent::Profile { tile, pin } => {
-                    w.u8(1).u64(tile.id as u64).str(&tile.uuid).str(&tile.title).str(&tile.thumb)
-                        .bool(tile.protected).bool(tile.admin);
-                    w.option(pin.as_ref(), |w, pin| { w.str(pin); });
-                }
                 CaptureIntent::Endpoint { sid } => { w.u8(2).u32(u32::from(*sid)); }
             });
         }
@@ -1029,7 +937,7 @@ impl LogicalState for SessionInit {
                 Phase::Ready => 6, Phase::Error => 7, Phase::Deleted => 8,
             }); });
             w.option(delta.picker, |w, picker| { w.u8(match picker {
-                Picker::Boot => 0, Picker::SignedIn => 1, Picker::ChangeProfile => 2,
+                Picker::Boot => 0, Picker::SignedIn => 1,
             }); });
             w.option(delta.users.as_ref(), |w, users| {
                 w.seq(users.len());
@@ -1038,8 +946,7 @@ impl LogicalState for SessionInit {
                         .bool(user.protected).bool(user.admin);
                 }
             });
-            w.bool(delta.clear_error).bool(delta.activate_profile).bool(delta.complete_signin)
-                .bool(delta.profile_seated).bool(delta.roster_answered);
+            w.bool(delta.clear_error).bool(delta.activate_profile).bool(delta.complete_signin);
             w.option(delta.ready, |w, ready| { w.bool(ready); });
         });
         w.option(self.pending_erase, |w, (epoch, sign_in)| { w.u64(epoch).bool(sign_in); });
@@ -1049,9 +956,6 @@ impl LogicalState for SessionInit {
         w.seq(self.incidents_seen.len());
         for key in &self.incidents_seen { incident::write_key(w, key); }
         w.u32(self.next_incident).bool(self.link_trouble);
-        w.option(self.switch_refused_for.as_ref(), |w, id| {
-            w.str(&id.client_id).str(&id.account_token).str(&id.profile_uuid);
-        });
         // Appended only when present, so every state without an offer keeps its digest.
         if let Some(verdict) = &self.plaintext {
             write_plaintext_verdict(w, verdict);
@@ -1086,7 +990,6 @@ pub(crate) struct SessionSnapshot {
     pub code_replaced: bool,
     pub users: Arc<[UserTile]>,
     pub error: Arc<str>,
-    pub pin_denied: bool,
     pub profile: Option<ProfileRead>,
     pub scope: ProfileScope,
     pub delete_leftovers: usize,
@@ -1102,16 +1005,6 @@ pub(crate) struct SessionSnapshot {
     /// Who signed in, for the no-server read-out alone — see [`SessionInit::signin_account`]. The
     /// screen composes and measures the sentence; nothing here leaves the device.
     pub account: Option<Arc<str>>,
-    /// **Switching profiles is known to be unavailable for the identity in use** — its roster
-    /// was refused with nothing cached (plex.tv's verdict, or a dev-token session that has no
-    /// account to ask with). The account menu hides *Change profile* on it; no verdict
-    /// (unreachable, never asked) keeps the row, because that row is what asks.
-    pub switch_refused: bool,
-    /// **BACK from the roster read-out resumes a session inside the app** — the one fact the
-    /// read-out needs to offer a *Back* control whose press does what the BACK key does. When
-    /// it is `false` the key hands the screen to the television, and a *Back* pill saying
-    /// otherwise would lie.
-    pub readout_back_resumes: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1124,35 +1017,8 @@ pub(crate) struct ProfileRead {
 #[derive(Clone, Copy)]
 pub(crate) struct SessionRead<'a>(pub &'a SessionSnapshot);
 
-/// [`SessionSnapshot::roster_readout`]'s condition, for a reader that holds the fields rather
-/// than the snapshot (the Profiles screen keeps its own copies between frames).
-pub(crate) fn is_roster_readout(phase: Phase, users: &[UserTile], error: &str) -> bool {
-    phase == Phase::Profiles && users.is_empty() && !error.is_empty()
-}
-
-/// The log line owed when one session step moves the publication INTO the roster read-out
-/// (#132), or `None`. The owner logs nothing itself; the bridge, which runs every session step,
-/// writes this between the publication before and after that step. It is decided HERE — at the
-/// publication boundary — and not by the Profiles screen, because the screen only ever sees the
-/// state it was mounted on: a dev-token Change profile is refused synchronously, so the read-out
-/// already exists at mount and a screen-side "it just changed" gate never fires (TV, PR #212).
-/// A worker's failure line carries the HTTP status; this one carries what the person is told,
-/// and fires on every path in, including the ones that made no request at all.
-pub(crate) fn roster_readout_entered(before: &SessionSnapshot, after: &SessionSnapshot) -> Option<String> {
-    let reason = after.roster_readout()?;
-    if before.roster_readout() == Some(reason) { return None; }
-    Some(format!("profiles: no profiles to offer — {reason} (BACK returns)"))
-}
-
 impl SessionSnapshot {
     pub fn read(&self) -> SessionRead<'_> { SessionRead(self) }
-    /// **#132's read-out**: a picker with nobody to offer and a reason why. The ONE predicate —
-    /// the Profiles screen draws it, stops its spinner on it, and [`roster_readout_entered`]
-    /// announces it; three copies of the condition are how a screen ends up still spinning under
-    /// a read-out it drew.
-    pub fn roster_readout(&self) -> Option<&str> {
-        is_roster_readout(self.phase, &self.users, &self.error).then_some(&*self.error)
-    }
     fn from_state(state: &SessionInit) -> Self {
         Self::from_state_counted(state, None, &mut |_| {})
     }
@@ -1160,16 +1026,13 @@ impl SessionSnapshot {
         self.flow_epoch == state.epoch && self.phase == state.phase && self.qr_generation == state.qr_gen
             && &*self.code == state.pin_code.as_str() && &*self.png == state.qr_png.as_slice()
             && &*self.users == state.users.as_slice() && &*self.error == state.error.as_str()
-            && self.code_replaced == state.code_replaced && self.pin_denied == state.pin_denied
+            && self.code_replaced == state.code_replaced
             && self.scope == state.profile_scope && self.delete_leftovers == state.delete_leftovers
             && self.persistence_warning == state.persistence_warning
             && self.incident == state.incident && self.link_trouble == state.link_trouble
             && self.discovery_retry == state.discovery_retry
             && self.plaintext == state.plaintext
             && self.account.as_deref() == state.readout_account()
-            && self.switch_refused == state.switch_refused()
-            && self.readout_back_resumes == (state.roster_readout_up() && state.roster_dead_end()
-                && state.dead_end_resumes())
             && match (&self.profile, &state.active_profile) {
                 (None, None) => true,
                 (Some(read), Some(profile)) => read.uuid == profile.uuid
@@ -1194,7 +1057,7 @@ impl SessionSnapshot {
             .map(|old| Arc::clone(&old.error)).unwrap_or_else(|| Arc::from(state.error.as_str()));
         Self { flow_epoch: state.epoch, phase: state.phase, qr_generation: state.qr_gen,
             code, png, code_replaced: state.code_replaced, users,
-            error, pin_denied: state.pin_denied,
+            error,
             profile: state.active_profile.as_ref().map(|p| ProfileRead {
                 uuid: p.uuid.clone(), title: p.title.clone(), thumb: p.thumb.clone(),
             }), scope: state.profile_scope, delete_leftovers: state.delete_leftovers,
@@ -1202,9 +1065,7 @@ impl SessionSnapshot {
             link_trouble: state.link_trouble, discovery_retry: state.discovery_retry,
             plaintext: state.plaintext.clone(),
             account: state.readout_account().map(Arc::from),
-            switch_refused: state.switch_refused(),
-            readout_back_resumes: state.roster_readout_up() && state.roster_dead_end()
-                && state.dead_end_resumes() }
+            }
     }
 }
 
@@ -1267,8 +1128,7 @@ impl SessionMachine {
         let Some(pending) = self.state.pending.get(&req) else { return false };
         if pending.key.epoch != epoch || !pending.expected.matches(&self.state.persisted) { return false; }
         match (&pending.capture, request) {
-            (Some(CaptureIntent::Login), SessionReadRequest::LoginClientId)
-            | (Some(CaptureIntent::Profile { .. }), SessionReadRequest::ProfilePolicy) => true,
+            (Some(CaptureIntent::Login), SessionReadRequest::LoginClientId) => true,
             (Some(CaptureIntent::Endpoint { sid: a }), SessionReadRequest::Endpoint { sid: b }) => *a == b,
             _ => false,
         }
@@ -1344,8 +1204,7 @@ impl SessionMachine {
             self.replace_publication();
             return true;
         };
-        let mut next = self.state.persisted.clone();
-        super::remember_unprotected_active(&mut next);
+        let next = self.state.persisted.clone();
         let patch = CredentialPatch::of(&next);
         // Consumed exactly once: a discovery/rediscovery retry only PEEKS this flag
         // (`apply_resource_observation`), so it cannot spend the authority the final write needs.
@@ -1532,12 +1391,12 @@ impl SessionMachine {
             match op {
                 SessionOp::Login | SessionOp::Rediscover => self.fail_login(nj_platform::i18n::msg::browse_auth_finish_failed(),
                     Some(IncidentContext::internal(InternalClass::CommitRefused)), emit),
-                SessionOp::ProfileSwitch | SessionOp::Ready => {
+                SessionOp::Ready => {
                     self.state.phase = Phase::Profiles;
                     self.state.apply_pending = false;
                     self.state.error = nj_platform::i18n::msg::browse_auth_switch_failed().into();
                 }
-                SessionOp::HomeRoster | SessionOp::ServerRoster | SessionOp::Endpoint(_) | SessionOp::Picker => {}
+                SessionOp::ServerRoster | SessionOp::Endpoint(_) => {}
                 SessionOp::DevBoundary => {
                     self.state.phase = Phase::Error;
                     self.state.apply_pending = false;
@@ -1583,18 +1442,8 @@ impl SessionMachine {
         if let Some(phase) = delta.phase { self.state.phase = phase; }
         if let Some(picker) = delta.picker { self.state.picker = picker; }
         if let Some(users) = delta.users { self.state.users = users; }
-        if delta.roster_answered { self.state.switch_refused_for = None; }
         if let Some(ready) = delta.ready { self.state.apply_pending = ready; }
-        if delta.clear_error {
-            self.state.error.clear();
-            self.state.pin_denied = false;
-        }
-        if delta.profile_seated {
-            let pending = self.state.pending.get_mut(&reply.req).unwrap();
-            pending.expected = Identity::of(&self.state.persisted);
-            pending.phase = StreamPhase::ProfileSeated;
-            self.cancel_obsolete_interests(reply.req, emit);
-        }
+        if delta.clear_error { self.state.error.clear(); }
         if delta.complete_signin && std::mem::take(&mut self.state.signin_active) {
             emit(SessionFx::Coordinator(CoordinatorAction::SignInCompleted));
         }
@@ -1610,7 +1459,7 @@ impl SessionMachine {
                 // like a routine one — publish immediately rather than hold a handoff whose
                 // completion (or loss) would otherwise be the only way out.
                 // 0.6.6 parity (`discovery-warning-not-cleared-on-retry-or-fresh-success`): a
-                // ROUTINE `activate_profile` commit (StartSwitch, resume_stored, …) must not free
+                // ROUTINE `activate_profile` commit (resume_stored, …) must not free
                 // a handoff still held behind an unacknowledged warning — that release is
                 // `acknowledge_persistence_warning`'s alone. An unrelated held handoff with NO live
                 // warning (already superseded above, or never one to begin with) is unaffected.
@@ -1703,11 +1552,6 @@ impl SessionMachine {
                     Some(IncidentContext::internal(InternalClass::AdmissionRefused)), emit),
                 SessionOp::Rediscover => self.fail_login(nj_platform::i18n::msg::browse_auth_rediscover_failed(),
                     Some(IncidentContext::internal(InternalClass::AdmissionRefused)), emit),
-                SessionOp::ProfileSwitch => {
-                    self.state.phase = Phase::Profiles;
-                    self.state.error = nj_platform::i18n::msg::browse_auth_switch_retry().into();
-                }
-                SessionOp::HomeRoster => self.fail_empty_home_roster(roster_unreachable()),
                 _ => {}
             }
             self.retire(req, emit);
@@ -1812,109 +1656,11 @@ impl SessionMachine {
         }));
     }
 
-    fn cancel_obsolete_interests(&mut self, retained: u32, emit: &mut impl FnMut(SessionFx)) {
-        let requests: Vec<_> = self.state.pending.iter().filter_map(|(&req, pending)|
-            (req != retained && !pending.expected.matches(&self.state.persisted)).then_some(req)).collect();
-        if requests.is_empty() { return; }
-        for req in &requests { self.state.pending.remove(req); }
-        let mut receipts = Vec::new();
-        self.state.inbox.retain(|record| {
-            if requests.contains(&record.addr.req.0) {
-                receipts.push(Receipt::of(record));
-                false
-            } else { true }
-        });
-        emit(SessionFx::Cancel { requests, epoch: self.state.epoch });
-        if !receipts.is_empty() { emit(SessionFx::Acknowledge(receipts)); }
-    }
-
     fn refresh_roster(&mut self, emit: &mut impl FnMut(SessionFx)) -> bool {
         if self.state.persisted.account_token.is_empty() { return false; }
         let Some(req) = self.allocate(SessionOp::ServerRoster, None) else { return false };
         self.emit_work(req, SessionWork::ServerRoster { session: self.state.persisted.clone(),
             expected: Identity::of(&self.state.persisted) }, emit);
-        true
-    }
-
-    fn start_switch(&mut self, picker: Picker, emit: &mut impl FnMut(SessionFx)) -> bool {
-        if matches!(self.state.authority, BootstrapAuthority::DevPms { .. }) {
-            // A dev-token session has no account behind it to list a roster with. The account
-            // menu still offers *Change profile* (it reads the on-disk sign-in), and the app has
-            // already routed to the picker by the time this runs — so refusing SILENTLY left that
-            // route with nothing behind it: a spinner that never ends and a BACK that could not
-            // leave (#132, TV session 8). Say so on the picker instead; `back` returns.
-            // `picker` is deliberately not recorded: nothing is detached here, so there is no
-            // picker-kind rule for `back` to apply, and BACK restores this session state exactly.
-            if self.state.phase != Phase::Ready || self.state.pending_erase.is_some() { return false; }
-            let _ = picker;
-            self.state.phase = Phase::Profiles;
-            self.state.users.clear();
-            self.state.refuse_switch();
-            self.replace_publication();
-            return true;
-        }
-        if self.state.pending_erase.is_some() { return false; }
-        if self.advance_epoch(emit).is_none() { return false; }
-        if self.state.persisted.account_token.is_empty() {
-            self.fail_login(nj_platform::i18n::msg::browse_auth_signed_out(), None, emit);
-            self.replace_publication();
-            return true;
-        }
-        if super::detaches_active_profile(picker) { self.publish_profile(None, emit); }
-        self.state.error.clear();
-        if self.state.users.is_empty() {
-            self.state.users = self.state.persisted.home_users.iter().map(UserTile::of_ref).collect();
-        }
-        self.state.phase = Phase::Profiles;
-        self.state.picker = picker;
-        if let Some(req) = self.allocate(SessionOp::Picker, None) {
-            let initial_profile = picker == Picker::Boot && self.state.active_profile.is_none()
-                && self.state.persisted.can_go_local();
-            let mut registry = Vec::new();
-            if initial_profile {
-                registry.push(RegistryPlan::Primary { server: self.state.persisted.server.clone(),
-                    token: self.state.persisted.pms_token().into() });
-            }
-            registry.push(RegistryPlan::Install {
-                sources: self.state.persisted.sources.clone(), primary: None, commit: RosterCommit::Merge,
-            });
-            let plan = CommitPlan { registry_client_id: self.state.persisted.client_id.clone(),
-                expected_disk: self.state.disk_identity.clone(),
-                credentials: None, lifecycle: None, registry,
-                purpose: PersistencePurpose::Background, writes_durable: false,
-                authority: crate::catalog::session::SaveAuthority::Routine };
-            self.begin_commit(req, 0, true, plan, CommitDelta {
-                activate_profile: initial_profile, ..Default::default()
-            }, emit);
-        }
-        self.refresh_roster(emit);
-        if let Some(req) = self.allocate(SessionOp::HomeRoster, None) {
-            self.emit_work(req, SessionWork::HomeRoster { client_id: self.state.persisted.client_id.clone(),
-                account_token: self.state.persisted.account_token.clone(),
-                expected: Identity::of(&self.state.persisted) }, emit);
-        }
-        self.replace_publication();
-        true
-    }
-
-    fn select_profile(&mut self, index: usize, pin: Option<String>, emit: &mut impl FnMut(SessionFx)) -> bool {
-        if self.state.pending_erase.is_some() { return false; }
-        let Some(tile) = self.state.users.get(index).cloned() else { return false };
-        if self.state.next_req.checked_add(1).is_none() { return false; }
-        if self.advance_epoch(emit).is_none() { return false; }
-        let same_user = super::may_reuse_seated_profile(&self.state.persisted, &tile, pin.as_deref());
-        if same_user {
-            self.state.error.clear();
-            self.state.phase = Phase::Ready;
-            self.state.apply_pending = true;
-        } else {
-            self.state.phase = Phase::Switching;
-            self.state.pin_denied = false;
-            let req = self.allocate(SessionOp::ProfileSwitch, None).expect("request preflight");
-            self.state.pending.get_mut(&req).unwrap().capture = Some(CaptureIntent::Profile { tile, pin });
-            emit(SessionFx::Capture { req, epoch: self.state.epoch, request: SessionReadRequest::ProfilePolicy });
-        }
-        self.replace_publication();
         true
     }
 
@@ -1942,27 +1688,8 @@ impl SessionMachine {
             emit(SessionFx::BackReply { to: reply, resumed: false });
             return true;
         }
-        let dead_end = self.state.roster_dead_end();
-        if dead_end {
-            if let BootstrapAuthority::DevPms { primary, .. } = &self.state.authority {
-                // Nothing was detached or re-pointed (see `start_switch`): re-announce the dev
-                // session exactly as its activation did.
-                let primary = primary.clone();
-                self.state.phase = Phase::Ready;
-                self.state.error.clear();
-                emit(SessionFx::Ready { epoch: self.state.epoch, scope: self.state.profile_scope,
-                    token: primary.token.clone(), server: primary, install: ReadyInstall::AlreadyInstalled });
-                emit(SessionFx::BackReply { to: reply, resumed: true });
-                self.replace_publication();
-                return true;
-            }
-        }
         let stored = self.state.committed_credentials.merge_into(&self.state.persisted);
-        // A dead-end picker offered nobody, so the picker-kind rule (`may_resume`: the
-        // Change-profile picker is a root, so BACK cannot skip a PIN) has no boundary to guard.
-        // Only "is there a session to go back to" remains — `dead_end_resumes`, the same answer
-        // the read-out publishes so its *Back* control is offered exactly when this resumes.
-        let resumable = if dead_end { self.state.dead_end_resumes() } else { super::resumable(&stored, self.state.picker) };
+        let resumable = super::resumable(&stored, self.state.picker);
         if !resumable || self.state.epoch.checked_add(1).is_none() {
             emit(SessionFx::BackReply { to: reply, resumed: false });
             return true;
@@ -1979,7 +1706,6 @@ impl SessionMachine {
         self.state.qr_gen = 0;
         self.state.users.clear();
         self.state.error.clear();
-        self.state.pin_denied = false;
         self.state.authorized_in_flow = false;
         self.state.persistence_warning = None;
         self.state.held_handoff = None;
@@ -1996,9 +1722,6 @@ impl SessionMachine {
         self.advance_epoch(emit).expect("epoch preflight");
         self.state.persisted = PersistedSession::default();
         self.state.committed_credentials = CredentialPatch::of(&self.state.persisted);
-        // The identity ends here, and its verdicts with it: the same account signed back in is
-        // the same `Identity`, and nothing has refused it anything in that sign-in.
-        self.state.switch_refused_for = None;
         self.state.pending_erase = Some((self.state.epoch, sign_in));
         self.state.authority = BootstrapAuthority::Account { extras: Vec::new() };
         self.state.picker = Picker::Boot;
@@ -2007,7 +1730,6 @@ impl SessionMachine {
         self.state.qr_gen = 0;
         self.state.users.clear();
         self.state.error.clear();
-        self.state.pin_denied = false;
         self.state.authorized_in_flow = false;
         self.state.persistence_warning = None;
         self.state.held_handoff = None;
@@ -2051,9 +1773,6 @@ impl SessionMachine {
                 self.state.pending.get_mut(&req).unwrap().expected = Identity::of(&self.state.persisted);
                 SessionWork::Login { client_id: client_id.clone() }
             }
-            (CaptureIntent::Profile { tile, pin }, SessionReadValue::ProfilePolicy { recently_unreachable }) =>
-                SessionWork::ProfileSwitch { session: self.state.persisted.clone(),
-                    expected: Identity::of(&self.state.persisted), tile, pin, recently_unreachable: *recently_unreachable },
             (CaptureIntent::Endpoint { sid }, SessionReadValue::Endpoint(Some(captured)))
                 if captured.lifecycle.sid == sid && self.state.persisted.sources.iter().any(|source|
                     source.machine_id == captured.machine_id && source.dialable()) => {
@@ -2080,37 +1799,6 @@ impl SessionMachine {
         true
     }
 
-    fn roster_plan(next: &PersistedSession, probes: &[super::SettledProbe], commit: RosterCommit)
-        -> Vec<RegistryPlan> {
-        let primary = next.sources.iter().position(|source| source.machine_id == next.server.machine_id);
-        let mut plans = vec![RegistryPlan::Install { sources: next.sources.clone(), primary, commit }];
-        plans.extend(probes.iter().cloned().map(RegistryPlan::Probe));
-        plans
-    }
-
-    /// A roster request ended without tiles. With cached tiles on screen nothing changes — they
-    /// are still the household, and offline switching reads them. With NONE, the picker says so
-    /// on its own route: `Phase::Profiles` with the reason in `error` and no tiles is the
-    /// read-out `screens/profiles.rs` draws, and [`SessionInit::roster_dead_end`] is what lets BACK leave
-    /// it. It used to be `fail_login`, i.e. `Phase::Error` — which the app routes to the SIGN-IN
-    /// screen ("Couldn't sign in", whose Try again starts a new QR sign-in) for a person who is
-    /// signed in, and whose BACK the Change-profile picker's root rule then refused (#132).
-    fn fail_empty_home_roster(&mut self, reason: &str) {
-        if self.state.users.is_empty() && self.state.phase == Phase::Profiles {
-            self.state.error = reason.to_owned();
-        }
-    }
-
-    /// [`Self::fail_empty_home_roster`] for plex.tv's VERDICT: over nothing cached it is the dead
-    /// end itself, so it is also remembered for this identity and the account menu stops offering
-    /// the way in (`SessionInit::refuse_switch`). Over cached tiles it changes nothing, like any
-    /// other empty answer.
-    fn refuse_empty_home_roster(&mut self) {
-        if self.state.users.is_empty() && self.state.phase == Phase::Profiles {
-            self.state.refuse_switch();
-        }
-    }
-
     fn apply_resource_observation(&mut self, envelope: &SessionEnvelope,
         emit: &mut impl FnMut(SessionFx)) -> bool {
         use super::observation::Observation;
@@ -2119,13 +1807,6 @@ impl SessionMachine {
         let pending = &self.state.pending[&req];
         if !pending.expected.matches(&self.state.persisted) { return false; }
         let SessionArrival::Data(data) = &envelope.outcome else {
-            if pending.key.op == SessionOp::ProfileSwitch && pending.phase == StreamPhase::Running {
-                self.state.phase = Phase::Profiles;
-                self.state.pin_denied = false;
-                self.state.error = nj_platform::i18n::msg::browse_auth_switch_retry().into();
-            } else if pending.key.op == SessionOp::HomeRoster {
-                self.fail_empty_home_roster(roster_unreachable());
-            }
             self.retire(req, emit);
             self.replace_publication();
             return true;
@@ -2137,7 +1818,6 @@ impl SessionMachine {
         // once the picker/Ready decision has been made.
         let purpose = match pending.key.op {
             SessionOp::Login | SessionOp::Rediscover => PersistencePurpose::Discovery,
-            SessionOp::ProfileSwitch => PersistencePurpose::Profile,
             _ => PersistencePurpose::Background,
         };
         // A PEEK, never a consume: a discovery/rediscovery write must not spend the fresh
@@ -2165,7 +1845,6 @@ impl SessionMachine {
                 let patch = CredentialPatch::of(&next);
                 delta.credentials = Some(patch.clone());
                 plan.credentials = Some(patch);
-                delta.roster_answered = !users.is_empty();
                 if users.len() > 1 {
                     delta.phase = Some(Phase::Profiles);
                     delta.picker = Some(Picker::SignedIn);
@@ -2212,33 +1891,6 @@ impl SessionMachine {
                             RegistryPlan::Install { sources: sources.clone(), primary: *primary, commit: RosterCommit::Merge },
                     });
                 }
-            }
-            Observation::HomeRoster(progress) => {
-                // `None`: no verdict (no answer, a 5xx, a body that would not read). `Some([])`:
-                // plex.tv's verdict that this account has no roster to offer — it answered with
-                // nobody, or refused the identity (a managed profile's token gets 401 from
-                // `/api/v2/home/users`; see `auth::grade_roster`). Neither is committed: an empty
-                // answer written over a cached roster would erase what offline switching reads.
-                let users = match &progress.users {
-                    Some(users) if !users.is_empty() => users,
-                    graded => {
-                        if graded.is_none() {
-                            self.fail_empty_home_roster(roster_unreachable());
-                        } else {
-                            self.refuse_empty_home_roster();
-                        }
-                        self.retire(req, emit);
-                        self.replace_publication();
-                        return true;
-                    }
-                };
-                let mut next = self.state.persisted.clone();
-                next.home_users = users.iter().map(super::UserTile::to_ref).collect();
-                let patch = CredentialPatch::of(&next);
-                delta.credentials = Some(patch.clone());
-                delta.users = Some(users.clone());
-                delta.roster_answered = true;
-                plan.credentials = Some(patch);
             }
             Observation::ServerRoster(progress) => match &progress.outcome {
                 super::ServerRosterOutcome::Unreachable => {
@@ -2305,57 +1957,6 @@ impl SessionMachine {
                     }
                 }
             },
-            Observation::ProfileSwitch(progress) => match &progress.outcome {
-                super::ProfileSwitchOutcomeProgress::Failed { error, pin_denied } => {
-                    self.state.error = error.clone();
-                    self.state.pin_denied = *pin_denied;
-                    self.state.phase = Phase::Profiles;
-                    self.retire(req, emit);
-                    self.replace_publication();
-                    return true;
-                }
-                super::ProfileSwitchOutcomeProgress::Ready { delta: profile, probes } => {
-                    let mut next = self.state.persisted.clone();
-                    super::merge_profile_delta(&mut next, profile.clone());
-                    delta.credentials = Some(CredentialPatch::of(&next));
-                    delta.phase = Some(Phase::Ready);
-                    delta.ready = Some(true);
-                    delta.clear_error = true;
-                    delta.profile_seated = true;
-                    plan.registry = Self::roster_plan(&next, probes, RosterCommit::Switch);
-                }
-            },
-            Observation::ProfileRoster(progress) => {
-                let mut next = self.state.persisted.clone();
-                let sources = super::profile_sources(&next.sources, &progress.reached,
-                    &progress.resources, &next.household_ids());
-                let Some(primary) = sources.iter()
-                    .find(|s| s.machine_id == next.server.machine_id && s.dialable())
-                    .or_else(|| sources.iter().find(|s| s.dialable())).cloned() else {
-                    self.retire(req, emit);
-                    return true;
-                };
-                next.sources = sources;
-                next.server = super::server_ref(&primary);
-                next.user.token = primary.token;
-                next.refresh_profile_record();
-                let patch = CredentialPatch::of(&next);
-                delta.credentials = Some(patch.clone());
-                if !self.state.apply_pending { plan.credentials = Some(patch); }
-                // This request's `Ready` already seated this profile and committed its roster as
-                // the `Switch` — the one revoke that change of identity owes. This late roster is
-                // for that SAME seat, and that is proven, not assumed: `matches_request` admits it
-                // only in `ProfileSeated` and only for `progress.expected == pending.expected`;
-                // the `Ready` commit stamped `pending.expected` from the seat it installed; and
-                // `observe` dropped it above unless that identity is still the persisted one. So
-                // it is a same-identity refresh — retoken in place, retire what is no longer
-                // granted — never a second switch that blanks Home's live clients seconds after
-                // they drew (owner trace 2026-09-30, who's-watching picker path).
-                debug_assert!(pending.phase == StreamPhase::ProfileSeated
-                    && pending.expected.matches(&self.state.persisted));
-                let commit = RosterCommit::Refresh { same_identity: true };
-                plan.registry = Self::roster_plan(&next, &progress.probes, commit);
-            }
             Observation::Endpoint(progress) => {
                 let Some(lifecycle) = pending.lifecycle else { return false; };
                 match &progress.fresh {
@@ -2438,7 +2039,6 @@ impl SessionMachine {
             self.state.qr_png.clear();
             self.state.users.clear();
             self.state.error.clear();
-            self.state.pin_denied = false;
             self.state.authorized_in_flow = false;
             self.state.persistence_warning = None;
             self.state.held_handoff = None;
@@ -2678,7 +2278,7 @@ impl SessionMachine {
         self.state.pending.insert(req, Pending {
             key: SessionWorkKey { epoch: self.state.epoch, op },
             expected: Identity::of(&self.state.persisted), lifecycle,
-            last_arrival: None, phase: StreamPhase::Running, capture: None, admission: AdmissionState::NotRequested,
+            last_arrival: None, capture: None, admission: AdmissionState::NotRequested,
         });
         Some(req)
     }
@@ -2741,13 +2341,6 @@ impl<H: SessionHost> nj_machine::machine::Machine<H> for SessionMachine {
                 if handled { self.replace_publication(); }
                 handled
             }
-            SessionEvent::Command(Command::StartSwitch(picker)) => self.start_switch(*picker, &mut emit),
-            SessionEvent::Command(Command::SelectProfile { index, pin }) => self.select_profile(*index, pin.clone(), &mut emit),
-            SessionEvent::Command(Command::SelectProfileWithReply { index, pin, reply }) => {
-                let accepted = self.select_profile(*index, pin.clone(), &mut emit);
-                emit(SessionFx::SelectionReply { to: *reply, accepted, flow_epoch: self.state.epoch });
-                true
-            }
             SessionEvent::Command(Command::BackAtRoot { reply }) => self.back(*reply, &mut emit),
             SessionEvent::Command(Command::SignOut) => self.erase(true, &mut emit),
             SessionEvent::Command(Command::EraseLocal) => self.erase(false, &mut emit),
@@ -2760,11 +2353,6 @@ impl<H: SessionHost> nj_machine::machine::Machine<H> for SessionMachine {
                     && super::restart_permitted(Some((*phase, *qr_generation)),
                     (self.state.phase, self.state.qr_gen)) && self.restart_login(false, &mut emit);
                 emit(SessionFx::RestartReply { to: *reply, accepted });
-                true
-            }
-            SessionEvent::Command(Command::DismissPinError) => {
-                self.state.pin_denied = false;
-                self.replace_publication();
                 true
             }
             SessionEvent::Command(Command::NoteDeleteLeftovers(count)) => {
@@ -2838,7 +2426,7 @@ mod tests {
         init.users = vec![UserTile { title: "Synthetic user".into(), ..Default::default() }];
         init.pending.insert(1, Pending { key: SessionWorkKey { epoch: 1, op: SessionOp::Login },
             expected: Identity::of(&init.persisted), lifecycle: None, last_arrival: None,
-            phase: StreamPhase::Running, capture: None, admission: AdmissionState::Accepted(AdmissionId(1)) });
+            capture: None, admission: AdmissionState::Accepted(AdmissionId(1)) });
         let mut owner = SessionMachine::from_init(init);
         let old = owner.publication();
         step(&mut owner, SessionEvent::Command(Command::NoteDeleteLeftovers(2)));
@@ -2849,7 +2437,7 @@ mod tests {
         assert!(Arc::ptr_eq(&old.users, &owner.publication.users));
         let scalar = owner.publication();
         step(&mut owner, SessionEvent::Command(Command::NoteDeleteLeftovers(2)));
-        step(&mut owner, SessionEvent::Command(Command::DismissPinError));
+        step(&mut owner, SessionEvent::Command(Command::NoteDeleteLeftovers(0)));
         assert_eq!(owner.publication_payload_allocations, [0; 3]);
         assert!(Arc::ptr_eq(&scalar, &owner.publication()));
         let code = qr_event(&owner, 1, 1, super::super::LoginProgress::CodeReady {
@@ -2932,7 +2520,7 @@ mod tests {
         init.pending.insert(req, Pending {
             key: SessionWorkKey { epoch: init.epoch, op: SessionOp::Login },
             expected: Identity::of(&init.persisted), lifecycle: None, last_arrival: None,
-            phase: StreamPhase::Running, capture: None,
+            capture: None,
             admission: AdmissionState::Awaiting(AdmissionId(req)),
         });
         init
@@ -2958,44 +2546,6 @@ mod tests {
             pending.expected = Identity::of(&init.persisted);
         }
         init
-    }
-
-    /// Drives a fresh sign-in all the way to a held Final handoff with an unacknowledged warning
-    /// showing (the discovery write lands durably, the final write does not) — the shared setup
-    /// behind every `discovery-warning-not-cleared-on-retry-or-fresh-success` regression below.
-    fn owner_with_held_final_warning() -> SessionMachine {
-        use crate::catalog::session::async_persistence::{
-            CompletionOutcome, Failure, Operation, PersistOutcome, PersistenceCompletion,
-        };
-        let mut owner = SessionMachine::from_init(reopened_after_authorization());
-        let req = owner.state.next_req;
-        let epoch = owner.state.epoch;
-        let signed_in = qr_event(&owner, req, 1, super::super::LoginProgress::SignedIn {
-            epoch, server: local_server(), sources: Vec::new(),
-            users: vec![UserTile { uuid: "u-1".into(), protected: false,
-                title: "Only user".into(), ..Default::default() }],
-        }, true);
-        step(&mut owner, SessionEvent::Result(signed_in));
-        let discovery_reply = CommitReply { req, epoch, arrival: 1,
-            admission: CommitAdmission::Admitted { revision: 1, purpose: PersistencePurpose::Discovery } };
-        step(&mut owner, SessionEvent::Commit(discovery_reply));
-        let discovery_durable = PersistenceCompletion { req, epoch, arrival: 1, revision: 1,
-            purpose: PersistencePurpose::Discovery,
-            outcome: CompletionOutcome::Durable(Operation::Write {
-                outcome: PersistOutcome::PersistedPlaintext, verified: true, protection: None }) };
-        step(&mut owner, SessionEvent::Persistence(discovery_durable));
-        step(&mut owner, SessionEvent::Command(Command::TakeReady));
-        let final_req = owner.state.next_req;
-        let final_reply = CommitReply { req: final_req, epoch, arrival: 0,
-            admission: CommitAdmission::Admitted { revision: 2, purpose: PersistencePurpose::Final } };
-        step(&mut owner, SessionEvent::Commit(final_reply));
-        let final_failed = PersistenceCompletion { req: final_req, epoch, arrival: 0, revision: 2,
-            purpose: PersistencePurpose::Final,
-            outcome: CompletionOutcome::Failed(Failure::Persistence(PersistOutcome::WriteFailed)) };
-        step(&mut owner, SessionEvent::Persistence(final_failed));
-        assert!(owner.state.held_handoff.is_some(), "rig: the Ready handoff is held");
-        assert!(owner.state.persistence_warning.is_some(), "rig: a Final warning is showing");
-        owner
     }
 
     /// ACCEPTANCE SPEC 1/5. Consuming a commit returns a TYPED admission separating authority
@@ -3797,35 +3347,6 @@ mod tests {
             "MUTATION TARGET: a later durable fresh write must supersede the earlier warning");
     }
 
-    /// Third half of `discovery-warning-not-cleared-on-retry-or-fresh-success`: `StartSwitch` (and
-    /// by the same code path `resume_stored`) issues a ROUTINE `activate_profile` commit, whose
-    /// `apply_commit_reply` arm must not release a handoff still held behind a DIFFERENT,
-    /// unacknowledged warning — that release belongs to `acknowledge_persistence_warning` alone.
-    /// MUTATION TARGET: drop the `self.state.persistence_warning.is_none()` guard this test pins
-    /// in `apply_commit_reply`'s non-fresh `activate_profile` arm (reverting to an unconditional
-    /// `self.release_held_handoff(emit)`).
-    #[test]
-    fn start_switch_does_not_release_a_handoff_held_behind_an_unacknowledged_warning() {
-        let mut owner = owner_with_held_final_warning();
-        let held_before = owner.state.held_handoff;
-        let effects = step(&mut owner, SessionEvent::Command(Command::StartSwitch(Picker::Boot)));
-        let Some((switch_req, switch_epoch)) = effects.iter().find_map(|fx| match fx {
-            SessionFx::Commit { req, epoch, .. } => Some((*req, *epoch)),
-            _ => None,
-        }) else {
-            panic!("rig: StartSwitch(Boot) must begin its own (registry-only) commit");
-        };
-        let switch_reply = CommitReply { req: switch_req, epoch: switch_epoch, arrival: 0,
-            admission: CommitAdmission::RegistryOnly };
-        let effects = step(&mut owner, SessionEvent::Commit(switch_reply));
-        assert!(!effects.iter().any(|fx| matches!(fx, SessionFx::Ready { .. })),
-            "MUTATION TARGET: no Ready may be announced for the unrelated held handoff before \
-             its own warning is acknowledged");
-        assert_eq!(owner.state.held_handoff, held_before,
-            "the handoff held behind the still-showing warning must be untouched");
-        assert!(owner.state.persistence_warning.is_some(), "the warning itself is still unanswered");
-    }
-
     #[test]
     fn disk_comparison_identity_is_not_a_worker_or_back_input() {
         let src = include_str!("owner.rs");
@@ -4045,7 +3566,7 @@ mod tests {
         let mut canon = Canon::new();
         owner.write(&mut canon);
         let before = canon.finish();
-        owner.allocate(SessionOp::HomeRoster, None).unwrap();
+        owner.allocate(SessionOp::ServerRoster, None).unwrap();
         let mut canon = Canon::new();
         owner.write(&mut canon);
         assert_ne!(before, canon.finish());
@@ -4179,7 +3700,7 @@ mod tests {
         init.epoch = u32::MAX as u64 + 7;
         let mut b = SessionMachine::from_init(init);
         assert_eq!(a.allocate(SessionOp::Login, None), Some(1));
-        assert_eq!(b.allocate(SessionOp::HomeRoster, None), Some(1));
+        assert_eq!(b.allocate(SessionOp::ServerRoster, None), Some(1));
         assert_eq!(a.read().0.phase, Phase::Idle);
         assert_eq!(b.read().0.phase, Phase::Profiles);
         assert_eq!(b.state.pending[&1].key.epoch, u32::MAX as u64 + 7);
@@ -4207,86 +3728,6 @@ mod tests {
         let mut probe = String::new();
         b.probe(&mut probe);
         assert!(!probe.contains("synthetic"));
-    }
-
-    #[test]
-    fn queued_running_terminal_is_revalidated_after_ready_ack_seats_new_profile() {
-        let mut init = captured_session();
-        init.phase = Phase::Switching;
-        init.persisted.account_token = "synthetic-account".into();
-        init.persisted.user.uuid = "old-profile".into();
-        let mut owner = SessionMachine::from_init(init);
-        let req = owner.allocate(SessionOp::ProfileSwitch, None).unwrap();
-        owner.state.pending.get_mut(&req).unwrap().admission = AdmissionState::Accepted(AdmissionId(req));
-        let epoch = owner.state.epoch;
-        let expected = super::super::SessionIdentity::of(&owner.state.persisted);
-        let make = |arrival, terminal, outcome| SessionEnvelope {
-            addr: Addr { to: MachineId::Session, req: nj_machine::machine::RequestId(req) },
-            key: SessionWorkKey { epoch, op: SessionOp::ProfileSwitch },
-            admission: AdmissionId(req), arrival, terminal, lifecycle: None,
-            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ProfileSwitch(
-                super::super::ProfileSwitchProgress { epoch, expected: expected.clone(), outcome }))),
-        };
-        let ready = make(1, false, super::super::ProfileSwitchOutcomeProgress::Ready {
-            delta: super::super::ProfileDelta {
-                user: UserRef { uuid: "new-profile".into(), token: "new-token".into(), ..Default::default() },
-                server: Default::default(), sources: Vec::new(), cache: None,
-            }, probes: Vec::new(),
-        });
-        let terminal = make(2, true, super::super::ProfileSwitchOutcomeProgress::Failed {
-            error: "stale-running-failure".into(), pin_denied: true,
-        });
-        assert!(owner.accepts(&terminal), "terminal body genuinely valid in old Running state");
-        let effects = step(&mut owner, SessionEvent::Result(ready.clone()));
-        assert!(effects.iter().any(|fx| matches!(fx, SessionFx::Commit { .. })));
-        assert!(step(&mut owner, SessionEvent::Result(terminal.clone())).is_empty());
-        assert_eq!(owner.state.inbox.len(), 1);
-        let acked = step(&mut owner, SessionEvent::Commit(CommitReply { req, epoch, arrival: 1,
-            admission: CommitAdmission::Admitted { revision: 1, purpose: PersistencePurpose::Final } }));
-        assert_eq!(owner.state.phase, Phase::Ready);
-        assert_eq!(owner.state.persisted.user.uuid, "new-profile");
-        assert!(owner.state.pending[&req].phase == StreamPhase::ProfileSeated);
-        assert!(!owner.accepts(&terminal), "same body is invalid at the changed FIFO head");
-        let seated = owner.publication();
-        let effects = step(&mut owner, SessionEvent::Pump);
-        assert!(owner.state.pending.is_empty());
-        assert!(owner.state.pending_commit.is_none());
-        assert_eq!(owner.state.phase, Phase::Ready);
-        assert_eq!(owner.state.persisted.user.uuid, "new-profile");
-        assert!(!owner.state.pin_denied);
-        assert!(owner.state.error.is_empty());
-        assert!(Arc::ptr_eq(&seated, &owner.publication()));
-        assert!(effects.iter().all(|fx| matches!(fx, SessionFx::Retire { .. } | SessionFx::Acknowledge(_))),
-            "rejected terminal must not emit another commit/profile publication/Ready");
-        let receipts: Vec<_> = acked.iter().chain(&effects).filter_map(|fx| match fx {
-            SessionFx::Acknowledge(receipts) => Some(receipts.as_slice()), _ => None,
-        }).flatten().copied().collect();
-        assert!(receipts == [Receipt::of(&ready), Receipt::of(&terminal)]);
-    }
-
-    #[test]
-    fn rejected_terminal_uses_existing_login_and_profile_drop_policy() {
-        for (op, seated) in [(SessionOp::Login, false), (SessionOp::ProfileSwitch, false),
-            (SessionOp::ProfileSwitch, true)] {
-            let mut init = captured_session();
-            init.phase = if op == SessionOp::Login { Phase::Waiting }
-                else if seated { Phase::Ready } else { Phase::Switching };
-            let mut owner = SessionMachine::from_init(init);
-            let req = owner.allocate(op, None).unwrap();
-            let pending = owner.state.pending.get_mut(&req).unwrap();
-            pending.admission = AdmissionState::Accepted(AdmissionId(req));
-            if seated { pending.phase = StreamPhase::ProfileSeated; }
-            // Wrong inner epoch; the outer header still identifies this admitted terminal.
-            let record = qr_event(&owner, req, 1, super::super::LoginProgress::Failed {
-                epoch: owner.state.epoch + 1, message: "rejected payload text".into(), incident: crate::auth::synthetic_incident(), plaintext: None, account: None
-            }, true);
-            step(&mut owner, SessionEvent::Result(record));
-            assert!(owner.state.pending.is_empty());
-            assert!(owner.state.pending_commit.is_none());
-            assert_eq!(owner.state.phase, if op == SessionOp::Login { Phase::Error }
-                else if seated { Phase::Ready } else { Phase::Profiles });
-            assert_ne!(owner.state.error, "rejected payload text");
-        }
     }
 
     #[test]
@@ -4623,115 +4064,6 @@ mod tests {
     }
 
     #[test]
-    fn same_user_take_ready_keeps_an_unavailable_secondary_live_and_cached() {
-        let _g = nj_base::testlock::serial();
-        let primary = crate::catalog::session::SourceRef {
-            machine_id: "a".into(), name: "Primary A".into(), owned: true,
-            token: "kid-a-token".into(), address: "10.0.0.8".into(), port: 32400,
-            origin_url: "https://10-0-0-8.example.plex.direct:32400".into(),
-            tier: Some(crate::catalog::probe::Location::Local), ..Default::default()
-        };
-        let secondary = crate::catalog::session::SourceRef {
-            machine_id: "b".into(), name: "Secondary B".into(),
-            token: "kid-b-token".into(), address: "10.0.0.9".into(), port: 32400,
-            origin_url: "https://10-0-0-9.example.plex.direct:32400".into(),
-            tier: Some(crate::catalog::probe::Location::Remote), ..Default::default()
-        };
-        let user = UserRef { uuid: "u-kid".into(), title: "Kid".into(),
-            token: primary.token.clone(), ..Default::default() };
-        let mut persisted = PersistedSession {
-            client_id: "synthetic-client".into(), account_token: "account-token".into(),
-            server: super::super::server_ref(&primary), user: UserRef { uuid: "u-admin".into(),
-                token: "admin-token".into(), ..Default::default() },
-            home_users: vec![crate::catalog::session::HomeUserRef { uuid: "u-kid".into(),
-                title: "Kid".into(), admin: false, ..Default::default() }],
-            sources: vec![primary.clone()], ..Default::default()
-        };
-        persisted.remember_profile(crate::catalog::session::ProfileCreds {
-            uuid: user.uuid.clone(), user: user.clone(), server: super::super::server_ref(&primary),
-            sources: vec![primary.clone(), secondary.clone()], pin: None,
-            extensions: Default::default(),
-        });
-        let mut init = SessionInit::captured(persisted);
-        init.phase = Phase::Switching;
-        init.users = vec![UserTile { uuid: "u-kid".into(), title: "Kid".into(), ..Default::default() }];
-        let mut owner = SessionMachine::from_init(init);
-        let req = owner.allocate(SessionOp::ProfileSwitch, None).unwrap();
-        owner.state.pending.get_mut(&req).unwrap().admission = AdmissionState::Accepted(AdmissionId(req));
-        let epoch = owner.state.epoch;
-        let expected = super::super::SessionIdentity::of(&owner.state.persisted);
-        let mut tokenless_secondary = secondary.clone();
-        tokenless_secondary.token.clear();
-        let ready = SessionEnvelope {
-            addr: Addr { to: MachineId::Session, req: nj_machine::machine::RequestId(req) },
-            key: SessionWorkKey { epoch, op: SessionOp::ProfileSwitch }, admission: AdmissionId(req),
-            arrival: 1, terminal: false, lifecycle: None,
-            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ProfileSwitch(
-                super::super::ProfileSwitchProgress { epoch, expected,
-                    outcome: super::super::ProfileSwitchOutcomeProgress::Ready {
-                        delta: super::super::ProfileDelta {
-                            server: super::super::server_ref(&primary),
-                            sources: vec![primary.clone(), tokenless_secondary], user: user.clone(),
-                            cache: Some(crate::catalog::session::ProfileCreds {
-                                uuid: user.uuid.clone(), user: user.clone(),
-                                server: super::super::server_ref(&primary),
-                                sources: vec![primary.clone(), secondary.clone()], pin: None,
-                                extensions: Default::default(),
-                            }),
-                        },
-                        probes: Vec::new(),
-                    },
-                }))),
-        };
-        let effects = step(&mut owner, SessionEvent::Result(ready));
-        let reply = effects.iter().find_map(|effect| match effect {
-            SessionFx::Commit { req, epoch, arrival, .. } => Some(CommitReply {
-                req: *req, epoch: *epoch, arrival: *arrival, admission: CommitAdmission::RegistryOnly,
-            }),
-            _ => None,
-        }).expect("the profile switch must commit");
-        step(&mut owner, SessionEvent::Commit(reply));
-
-        let next_identity = super::super::SessionIdentity::of(&owner.state.persisted);
-        let resources = vec![
-            crate::catalog::account::Resource { name: primary.name.clone(),
-                client_identifier: primary.machine_id.clone(), provides: "server".into(),
-                owned: true, access_token: primary.token.clone(), ..Default::default() },
-            crate::catalog::account::Resource { name: secondary.name.clone(),
-                client_identifier: secondary.machine_id.clone(), provides: "server".into(),
-                access_token: secondary.token.clone(), ..Default::default() },
-        ];
-        let roster = SessionEnvelope {
-            addr: Addr { to: MachineId::Session, req: nj_machine::machine::RequestId(req) },
-            key: SessionWorkKey { epoch, op: SessionOp::ProfileSwitch }, admission: AdmissionId(req),
-            arrival: 2, terminal: true, lifecycle: None,
-            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ProfileRoster(
-                super::super::ProfileRosterProgress { epoch, expected: next_identity,
-                    resources, reached: vec![primary.clone()], probes: Vec::new() }))),
-        };
-        let effects = step(&mut owner, SessionEvent::Result(roster));
-        let reply = effects.iter().find_map(|effect| match effect {
-            SessionFx::Commit { req, epoch, arrival, .. } => Some(CommitReply {
-                req: *req, epoch: *epoch, arrival: *arrival, admission: CommitAdmission::RegistryOnly,
-            }),
-            _ => None,
-        }).expect("the unavailable-secondary roster must commit");
-        step(&mut owner, SessionEvent::Commit(reply));
-
-        step(&mut owner, SessionEvent::Command(Command::SelectProfile { index: 0, pin: None }));
-        let effects = step(&mut owner, SessionEvent::Command(Command::TakeReady));
-        let final_plan = effects.iter().find_map(|effect| match effect {
-            SessionFx::Commit { plan, .. } => Some(plan), _ => None,
-        }).expect("the same-user shortcut must pass through take_ready");
-        let patch = final_plan.credentials.as_ref().expect("take_ready saves the live session");
-        assert_eq!(patch.sources.iter().find(|source| source.machine_id == "b").unwrap().token,
-            "kid-b-token", "B remains live even though its identity probe was unavailable");
-        assert_eq!(patch.profiles.iter().find(|profile| profile.uuid == "u-kid").unwrap()
-            .sources.iter().find(|source| source.machine_id == "b").unwrap().token,
-            "kid-b-token", "take_ready must not overwrite the cached profile with a tokenless B");
-    }
-
-    #[test]
     fn unknown_roster_profile_refresh_keeps_profile_credentials_and_publishes_probes() {
         let _g = nj_base::testlock::serial();
         assert_non_admin_roster_refresh_is_probe_only(roster_refresh_fixture("u-unknown", vec![
@@ -4829,246 +4161,6 @@ mod tests {
         assert!(matches!(install.2, RosterCommit::Refresh { .. }), "an admin refresh is not a profile switch");
     }
 
-    /// The who's-watching picker path: `Ready` seats the picked profile and commits its roster as
-    /// a `Switch` (the one revoke this change of identity owes), Home is drawn, and only then does
-    /// the same request's secondary `ProfileRoster` land — for the profile that is ALREADY seated
-    /// and installed. Returns the owner after the `Ready` commit (its registry executed), the
-    /// request, its epoch and the seated profile's primary source.
-    fn picker_switch_seated() -> (SessionMachine, u32, u64, crate::catalog::session::SourceRef) {
-        let primary = crate::catalog::session::SourceRef {
-            machine_id: "a".into(), name: "Primary A".into(), owned: true,
-            token: "kid-a-token".into(), address: "10.0.0.8".into(), port: 32400,
-            origin_url: "https://10-0-0-8.example.plex.direct:32400".into(),
-            tier: Some(crate::catalog::probe::Location::Local), ..Default::default()
-        };
-        let user = UserRef { uuid: "u-kid".into(), title: "Kid".into(),
-            token: primary.token.clone(), ..Default::default() };
-        let persisted = PersistedSession {
-            client_id: "synthetic-client".into(), account_token: "account-token".into(),
-            server: super::super::server_ref(&primary), user: UserRef { uuid: "u-admin".into(),
-                token: "admin-token".into(), ..Default::default() },
-            home_users: vec![crate::catalog::session::HomeUserRef { uuid: "u-kid".into(),
-                title: "Kid".into(), admin: false, ..Default::default() }],
-            sources: vec![primary.clone()], ..Default::default()
-        };
-        let mut init = SessionInit::captured(persisted);
-        init.phase = Phase::Switching;
-        init.users = vec![UserTile { uuid: "u-kid".into(), title: "Kid".into(), ..Default::default() }];
-        let mut owner = SessionMachine::from_init(init);
-        let req = owner.allocate(SessionOp::ProfileSwitch, None).unwrap();
-        owner.state.pending.get_mut(&req).unwrap().admission = AdmissionState::Accepted(AdmissionId(req));
-        let epoch = owner.state.epoch;
-        let expected = super::super::SessionIdentity::of(&owner.state.persisted);
-        let ready = SessionEnvelope {
-            addr: Addr { to: MachineId::Session, req: nj_machine::machine::RequestId(req) },
-            key: SessionWorkKey { epoch, op: SessionOp::ProfileSwitch }, admission: AdmissionId(req),
-            arrival: 1, terminal: false, lifecycle: None,
-            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ProfileSwitch(
-                super::super::ProfileSwitchProgress { epoch, expected,
-                    outcome: super::super::ProfileSwitchOutcomeProgress::Ready {
-                        delta: super::super::ProfileDelta {
-                            server: super::super::server_ref(&primary),
-                            sources: vec![primary.clone()], user: user.clone(), cache: None,
-                        },
-                        probes: Vec::new(),
-                    },
-                }))),
-        };
-        let effects = step(&mut owner, SessionEvent::Result(ready));
-        let (reply, plan) = effects.iter().find_map(|effect| match effect {
-            SessionFx::Commit { req, epoch, arrival, plan } => Some((CommitReply {
-                req: *req, epoch: *epoch, arrival: *arrival, admission: CommitAdmission::RegistryOnly,
-            }, plan.clone())),
-            _ => None,
-        }).expect("the profile switch must commit");
-        assert!(matches!(&plan.registry[0], RegistryPlan::Install { commit: RosterCommit::Switch, .. }),
-            "seating a different profile is a switch");
-        for p in &plan.registry {
-            assert!(super::super::execute_session_registry(p, "synthetic-client"));
-        }
-        step(&mut owner, SessionEvent::Commit(reply));
-        assert_eq!(owner.state.persisted.user.uuid, "u-kid");
-        (owner, req, epoch, primary)
-    }
-
-    fn late_profile_roster(owner: &mut SessionMachine, req: u32, epoch: u64,
-        primary: &crate::catalog::session::SourceRef, expected: super::super::SessionIdentity) -> CommitPlan {
-        let resources = vec![crate::catalog::account::Resource { name: primary.name.clone(),
-            client_identifier: primary.machine_id.clone(), provides: "server".into(),
-            owned: true, access_token: primary.token.clone(), ..Default::default() }];
-        let roster = SessionEnvelope {
-            addr: Addr { to: MachineId::Session, req: nj_machine::machine::RequestId(req) },
-            key: SessionWorkKey { epoch, op: SessionOp::ProfileSwitch }, admission: AdmissionId(req),
-            arrival: 2, terminal: true, lifecycle: None,
-            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ProfileRoster(
-                super::super::ProfileRosterProgress { epoch, expected,
-                    resources, reached: vec![primary.clone()], probes: Vec::new() }))),
-        };
-        let effects = step(owner, SessionEvent::Result(roster));
-        effects.iter().find_map(|effect| match effect {
-            SessionFx::Commit { plan, .. } => Some(plan.clone()), _ => None,
-        }).expect("the late profile roster must commit")
-    }
-
-    /// The session half of **Blink C** (`a_late_profile_roster_for_the_seated_profile_keeps_resident_art`,
-    /// which lives in `app/session_roster_art_tests.rs` beside the poster it grades): the owner
-    /// seats a picked profile, then takes the switch's own late `ProfileRoster` for that same
-    /// profile. Returns the seated server's slot and the plan that late roster commits. The caller
-    /// holds [`nj_base::testlock::serial`] and has reset the server table and the grants.
-    pub(crate) fn late_roster_of_the_seated_profile() -> (crate::catalog::ServerId, CommitPlan) {
-        let (mut owner, req, epoch, primary) = picker_switch_seated();
-        let sid = crate::catalog::id_of_machine("a").expect("the switch installed the seated server");
-        let seated = super::super::SessionIdentity::of(&owner.state.persisted);
-        let plan = late_profile_roster(&mut owner, req, epoch, &primary, seated);
-        (sid, plan)
-    }
-
-    /// The session half of **Blink B** (`an_admin_boot_refresh_of_the_seated_profile_keeps_resident_art`,
-    /// which lives in `app/session_roster_art_tests.rs` beside the poster it grades): the stored
-    /// session's registry is installed, then discovery reaches the same server and user under
-    /// plex.tv's current `grant`. Returns the stored server's slot and the plan the refresh
-    /// commits. The caller holds [`nj_base::testlock::serial`] and has reset the server table and the
-    /// grants.
-    pub(crate) fn admin_boot_refresh_of_the_seated_profile(grant: &str) -> (crate::catalog::ServerId, CommitPlan) {
-        let users = vec![crate::catalog::session::HomeUserRef { id: 1, uuid: "u-owner".into(),
-            title: "Owner".into(), admin: true, ..Default::default() }];
-        let mut owner = roster_refresh_fixture("u-owner", users);
-        // The stored-session boot: the persisted roster, registered before any discovery.
-        let stored = owner.state.persisted.sources.clone();
-        assert!(super::super::execute_session_registry(&RegistryPlan::Install {
-            sources: stored.clone(), primary: None, commit: RosterCommit::Merge,
-        }, "synthetic-client"));
-        let sid = crate::catalog::id_of_machine("profile-machine").expect("the stored server registered");
-
-        // Discovery reaches the same server, same address, same user — under plex.tv's grant.
-        let mut reached = stored[0].clone();
-        reached.token = grant.into();
-        let req = owner.allocate(SessionOp::ServerRoster, None).unwrap();
-        owner.state.pending.get_mut(&req).unwrap().admission = AdmissionState::Accepted(AdmissionId(req));
-        let epoch = owner.state.epoch;
-        let expected = super::super::SessionIdentity::of(&owner.state.persisted);
-        let resources = vec![crate::catalog::account::Resource { name: reached.name.clone(),
-            client_identifier: reached.machine_id.clone(), provides: "server".into(), owned: true,
-            access_token: reached.token.clone(), ..Default::default() }];
-        let envelope = SessionEnvelope {
-            addr: Addr { to: MachineId::Session, req: nj_machine::machine::RequestId(req) },
-            key: SessionWorkKey { epoch, op: SessionOp::ServerRoster }, admission: AdmissionId(req),
-            arrival: 1, terminal: true, lifecycle: None,
-            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ServerRoster(
-                super::super::ServerRosterProgress { epoch, expected,
-                    outcome: super::super::ServerRosterOutcome::Reconcile {
-                        resources, found: vec![reached.clone()],
-                        admitted_machine_id: reached.machine_id.clone(), household: vec![1],
-                        settled: Vec::new(),
-                    },
-                }))),
-        };
-        let effects = step(&mut owner, SessionEvent::Result(envelope));
-        let plan = effects.iter().find_map(|effect| match effect {
-            SessionFx::Commit { plan, .. } => Some(plan.clone()), _ => None,
-        }).expect("a rotated grant is persisted");
-        (sid, plan)
-    }
-
-    /// The seated profile is the Home ADMIN, but the account signed in on this television is a
-    /// non-managed MEMBER of that Home (their own plex.tv account, switched to the admin's tile).
-    /// The roster refresh lists `/resources` with the member's `account_token`, so every token it
-    /// carries is the MEMBER's grant — the admin's own server comes back `owned: false`. The stored
-    /// registry (the admin's grants) is live; returns the owner, the admin server's slot and the
-    /// member's view of it.
-    fn member_account_on_admin_seat() -> (SessionMachine, crate::catalog::ServerId, crate::catalog::session::SourceRef) {
-        crate::catalog::reset_servers_for_test();
-        crate::catalog::grant::reset_for_test();
-        let users = vec![
-            crate::catalog::session::HomeUserRef { id: 1, uuid: "u-admin".into(), title: "Admin".into(),
-                admin: true, ..Default::default() },
-            crate::catalog::session::HomeUserRef { id: 2, uuid: "u-member".into(), title: "Member".into(),
-                ..Default::default() },
-        ];
-        let owner = roster_refresh_fixture("u-admin", users);
-        assert!(owner.state.persisted.active_profile_is_admin());
-        let stored = owner.state.persisted.sources.clone();
-        assert!(stored[0].owned, "the admin's roster calls the admin's server owned");
-        assert!(super::super::execute_session_registry(&RegistryPlan::Install {
-            sources: stored.clone(), primary: None, commit: RosterCommit::Merge,
-        }, "synthetic-client"));
-        let sid = crate::catalog::id_of_machine("profile-machine").expect("the stored server registered");
-        let mut members_view = stored[0].clone();
-        members_view.token = "member-grant-for-the-admins-server".into();
-        members_view.owned = false;
-        (owner, sid, members_view)
-    }
-
-    /// The session half of the review finding on the Refresh commit
-    /// (`a_refresh_under_another_accounts_token_does_not_keep_the_seated_profiles_art`, which
-    /// lives in `app/session_roster_art_tests.rs` beside the poster it grades): `admin` is not
-    /// "the account holder". The terminal reconcile of [`member_account_on_admin_seat`] installs
-    /// the member's grants over the admin's live tokens. Returns the admin server's slot and the
-    /// plan that reconcile commits. The caller holds [`nj_base::testlock::serial`].
-    pub(crate) fn refresh_under_another_accounts_token() -> (crate::catalog::ServerId, CommitPlan) {
-        let (mut owner, sid, members_view) = member_account_on_admin_seat();
-        let req = owner.allocate(SessionOp::ServerRoster, None).unwrap();
-        owner.state.pending.get_mut(&req).unwrap().admission = AdmissionState::Accepted(AdmissionId(req));
-        let epoch = owner.state.epoch;
-        let expected = super::super::SessionIdentity::of(&owner.state.persisted);
-        let resources = vec![crate::catalog::account::Resource { name: members_view.name.clone(),
-            client_identifier: members_view.machine_id.clone(), provides: "server".into(), owned: false,
-            access_token: members_view.token.clone(), ..Default::default() }];
-        let envelope = SessionEnvelope {
-            addr: Addr { to: MachineId::Session, req: nj_machine::machine::RequestId(req) },
-            key: SessionWorkKey { epoch, op: SessionOp::ServerRoster }, admission: AdmissionId(req),
-            arrival: 1, terminal: true, lifecycle: None,
-            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ServerRoster(
-                super::super::ServerRosterProgress { epoch, expected,
-                    outcome: super::super::ServerRosterOutcome::Reconcile {
-                        resources, found: vec![members_view.clone()],
-                        admitted_machine_id: members_view.machine_id.clone(), household: vec![1, 2],
-                        settled: Vec::new(),
-                    },
-                }))),
-        };
-        let effects = step(&mut owner, SessionEvent::Result(envelope));
-        let plan = effects.iter().find_map(|effect| match effect {
-            SessionFx::Commit { plan, .. } => Some(plan.clone()), _ => None,
-        }).expect("the changed roster commits");
-        (sid, plan)
-    }
-
-    /// The session half of the same gap one observation earlier
-    /// (`an_activation_under_another_accounts_token_does_not_keep_the_seated_profiles_art`, which
-    /// lives in `app/session_roster_art_tests.rs` beside the poster it grades): the roster worker's
-    /// `Activate` progress for the admin's server, carrying the member's grant, re-tokens the
-    /// admin's live slot in place. Returns that slot and the plan the activation commits. The
-    /// caller holds [`nj_base::testlock::serial`].
-    pub(crate) fn activation_under_another_accounts_token() -> (crate::catalog::ServerId, CommitPlan) {
-        let (mut owner, sid, members_view) = member_account_on_admin_seat();
-        let req = owner.allocate(SessionOp::ServerRoster, None).unwrap();
-        owner.state.pending.get_mut(&req).unwrap().admission = AdmissionState::Accepted(AdmissionId(req));
-        let epoch = owner.state.epoch;
-        let expected = super::super::SessionIdentity::of(&owner.state.persisted);
-        let activate = SessionEnvelope {
-            addr: Addr { to: MachineId::Session, req: nj_machine::machine::RequestId(req) },
-            key: SessionWorkKey { epoch, op: SessionOp::ServerRoster },
-            admission: AdmissionId(req), arrival: 1, terminal: false, lifecycle: None,
-            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::Registry(
-                super::super::RegistryProgress::Activate {
-                    epoch, expected: Some(expected),
-                    candidate: super::super::CandidateActivation {
-                        machine_id: members_view.machine_id.clone(), token: members_view.token.clone(),
-                        name: members_view.name.clone(), credit: String::new(), owned: false,
-                        home: true, owner_id: 1, origin: members_view.origin().unwrap(),
-                        address: members_view.address.clone(), location: crate::catalog::probe::Location::Local,
-                        ipv6: false,
-                    },
-                }))),
-        };
-        let effects = step(&mut owner, SessionEvent::Result(activate));
-        let plan = effects.iter().find_map(|effect| match effect {
-            SessionFx::Commit { plan, .. } => Some(plan.clone()), _ => None,
-        }).expect("the activation reaches the commit boundary");
-        (sid, plan)
-    }
-
     #[test]
     fn admin_refresh_keeps_a_granted_cached_secondary_live_when_its_probe_misses() {
         let _g = nj_base::testlock::serial();
@@ -5127,304 +4219,5 @@ mod tests {
         assert_eq!(*install.2, RosterCommit::Refresh { same_identity: true }, "an admin refresh is not a profile switch");
     }
 
-    /// Issue #132's production half: a signed-in account whose cached roster is EMPTY (a failed
-    /// fetch at sign-in persists an empty vec) presses *Change profile*, and the roster fetch fails
-    /// again — plex.tv refusing the token (401, answered as `Some(vec![])`) or never answering
-    /// (`None`). The picker must read out a failure on ITS OWN route (phase stays `Profiles`, with
-    /// the reason in `error`), not flip to `Phase::Error`, which the profiles screen does not draw
-    /// — that left an endless spinner. And BACK must hand back the still-valid session: no picker
-    /// was ever offered, so no profile boundary was crossed.
-    /// PR #212 review (P2, "the last spinner frame stays visible"): the step that lands a failed
-    /// roster must itself request a frame. Once the read-out replaces the spinner nothing on the
-    /// Profiles screen is moving, so if this step did not damage Present the spinner's final
-    /// frame would sit there until the keepalive redraw.
-    #[test]
-    fn landing_a_failed_roster_requests_the_frame_that_draws_the_readout() {
-        use nj_machine::machine::{Cx, Effects, InputOwner, EntryId, Machine, Tick};
-        let _g = nj_base::testlock::serial();
-        for users in [None, Some(Vec::new())] {
-            let mut owner = SessionMachine::from_init(local_session());
-            let effects = step(&mut owner, SessionEvent::Command(Command::StartSwitch(Picker::ChangeProfile)));
-            let (req, key) = effects.iter().find_map(|fx| match fx {
-                SessionFx::Work { req, key, input: SessionWork::HomeRoster { .. }, .. } => Some((*req, *key)),
-                _ => None,
-            }).expect("Change profile fetches the Home roster");
-            settle_picker_commit(&mut owner, &effects);
-            let envelope = roster_envelope(&mut owner, req, key, users);
-
-            let publication = owner.publication();
-            let cx = Cx::<OwnerHost> { views: publication.read(), tick: Tick::default(),
-                measure: &nj_machine::machine::BareMeasure, press: Default::default(),
-                focus: Default::default(), owner: InputOwner::Entry(EntryId(0)) };
-            let mut present = nj_machine::present::Present::new();
-            let _ = present.take(0); // the spinner's last frame has been presented
-            assert!(!present.peek(0), "rig: nothing is owed before the result lands");
-            let mut sink = Vec::new();
-            owner.step(&SessionEvent::Result(envelope), &cx,
-                &mut Effects::new(&mut sink, MachineId::Session, &mut present));
-            assert!(owner.read().0.roster_readout().is_some(), "rig: the read-out is up");
-            assert!(present.peek(0), "the step that raises the read-out must request its frame");
-        }
-    }
-
-    fn empty_roster_change_profile(users: Option<Vec<UserTile>>) -> (SessionMachine, Vec<SessionFx>) {
-        let mut owner = SessionMachine::from_init(local_session());
-        assert!(owner.state.persisted.home_users.is_empty(), "rig: nothing cached to show");
-        let effects = step(&mut owner, SessionEvent::Command(Command::StartSwitch(Picker::ChangeProfile)));
-        let (req, key) = effects.iter().find_map(|fx| match fx {
-            SessionFx::Work { req, key, input: SessionWork::HomeRoster { .. }, .. } => Some((*req, *key)),
-            _ => None,
-        }).expect("Change profile fetches the Home roster");
-        assert_eq!(owner.state.phase, Phase::Profiles);
-        settle_picker_commit(&mut owner, &effects);
-        let envelope = roster_envelope(&mut owner, req, key, users);
-        let effects = step(&mut owner, SessionEvent::Result(envelope));
-        (owner, effects)
-    }
-
-    /// The picker's own registry-only commit is in flight until answered, and a roster result
-    /// arriving behind it is QUEUED rather than applied — settle it the way the adapter would.
-    fn settle_picker_commit(owner: &mut SessionMachine, effects: &[SessionFx]) {
-        let (req, epoch) = effects.iter().find_map(|fx| match fx {
-            SessionFx::Commit { req, epoch, .. } => Some((*req, *epoch)),
-            _ => None,
-        }).expect("rig: the picker commits its registry plan");
-        step(owner, SessionEvent::Commit(CommitReply { req, epoch, arrival: 0,
-            admission: CommitAdmission::RegistryOnly }));
-        assert!(owner.state.pending_commit.is_none(), "rig: nothing is left in flight");
-    }
-
-    fn roster_envelope(owner: &mut SessionMachine, req: u32, key: SessionWorkKey,
-        users: Option<Vec<UserTile>>) -> SessionEnvelope {
-        owner.state.pending.get_mut(&req).unwrap().admission = AdmissionState::Accepted(AdmissionId(req));
-        let expected = super::super::SessionIdentity::of(&owner.state.persisted);
-        SessionEnvelope {
-            addr: Addr { to: MachineId::Session, req: nj_machine::machine::RequestId(req) },
-            key, admission: AdmissionId(req), arrival: 1, terminal: true, lifecycle: None,
-            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::HomeRoster(
-                super::super::HomeRosterProgress { epoch: key.epoch, expected, users }))),
-        }
-    }
-
-    #[test]
-    fn change_profile_with_no_roster_reads_out_the_failure_and_back_resumes_the_session() {
-        let _g = nj_base::testlock::serial();
-        for (users, reason) in [
-            (None, roster_unreachable()),
-            (Some(Vec::new()), roster_refused()),
-        ] {
-            let (mut owner, _) = empty_roster_change_profile(users);
-            assert_eq!(owner.state.phase, Phase::Profiles,
-                "the failure is read out on the picker's own route, not as a sign-in Error");
-            assert!(owner.state.users.is_empty());
-            assert_eq!(owner.state.error, reason);
-            assert!(owner.state.persisted.home_users.is_empty(), "no roster is invented or committed");
-            let reply = ReplyTo { instance: 0, correlation: 7 };
-            let effects = step(&mut owner, SessionEvent::Command(Command::BackAtRoot { reply }));
-            assert!(effects.iter().any(|fx| matches!(fx, SessionFx::BackReply { resumed: true, .. })),
-                "BACK from a picker that never offered a profile resumes the session behind it");
-            assert_eq!(owner.state.phase, Phase::Ready);
-            assert!(owner.state.apply_pending, "the resume goes through the ordinary Ready handoff");
-            assert!(owner.state.error.is_empty());
-        }
-    }
-
-    /// A refused roster must not wipe a CACHED one (it is what offline switching reads), and a
-    /// picker that HAS tiles is still a root: BACK stays refused there.
-    #[test]
-    fn a_refused_roster_keeps_cached_tiles_and_the_picker_stays_a_root() {
-        let _g = nj_base::testlock::serial();
-        let mut init = local_session();
-        init.persisted.home_users = vec![crate::catalog::session::HomeUserRef {
-            uuid: "cached-user".into(), title: "Cached".into(), ..Default::default() }];
-        let mut owner = SessionMachine::from_init(init);
-        let effects = step(&mut owner, SessionEvent::Command(Command::StartSwitch(Picker::ChangeProfile)));
-        let (req, key) = effects.iter().find_map(|fx| match fx {
-            SessionFx::Work { req, key, input: SessionWork::HomeRoster { .. }, .. } => Some((*req, *key)),
-            _ => None,
-        }).unwrap();
-        settle_picker_commit(&mut owner, &effects);
-        let envelope = roster_envelope(&mut owner, req, key, Some(Vec::new()));
-        let effects = step(&mut owner, SessionEvent::Result(envelope));
-        assert!(!effects.iter().any(|fx| matches!(fx, SessionFx::Commit { .. })),
-            "an answer with nobody in it is not committed over the cached roster");
-        assert_eq!(owner.state.users.len(), 1);
-        assert_eq!(owner.state.persisted.home_users.len(), 1);
-        assert!(owner.state.error.is_empty());
-        let reply = ReplyTo { instance: 0, correlation: 7 };
-        let effects = step(&mut owner, SessionEvent::Command(Command::BackAtRoot { reply }));
-        assert!(effects.iter().any(|fx| matches!(fx, SessionFx::BackReply { resumed: false, .. })),
-            "with tiles on screen the Change-profile picker is still the root it always was");
-    }
-
-    /// Issue #132 as TV session 8 actually hit it: a dev-token (`DevPms`) boot, where the account
-    /// menu still offers *Change profile* from the on-disk sign-in. The owner used to refuse the
-    /// switch silently — no roster worker, no log line — while the app routed to the picker
-    /// anyway: an endless spinner with an inert BACK. The refusal is now the same read-out, and
-    /// BACK re-announces the dev session exactly as its activation did.
-    #[test]
-    fn a_dev_session_change_profile_says_it_cannot_switch_and_back_returns() {
-        let _g = nj_base::testlock::serial();
-        let saved = PersistedSession { client_id: "synthetic-client".into(), ..Default::default() };
-        let mut owner = SessionMachine::from_init(SessionInit::captured_boot(saved, Some(local_server()), Vec::new()));
-        let effects = step(&mut owner, SessionEvent::Command(Command::ActivateDevBootstrap));
-        let (req, epoch) = effects.iter().find_map(|fx| match fx {
-            SessionFx::Commit { req, epoch, .. } => Some((*req, *epoch)),
-            _ => None,
-        }).expect("rig: the dev boundary commits");
-        step(&mut owner, SessionEvent::Commit(CommitReply { req, epoch, arrival: 0,
-            admission: CommitAdmission::RegistryOnly }));
-        assert_eq!(owner.state.phase, Phase::Ready, "rig: the dev session is up");
-
-        let before = owner.publication();
-        step(&mut owner, SessionEvent::Command(Command::StartSwitch(Picker::ChangeProfile)));
-        assert_eq!(owner.state.phase, Phase::Profiles,
-            "the picker the app just routed to must have a state behind it");
-        assert_eq!(owner.state.error, roster_refused());
-        assert!(owner.state.users.is_empty());
-        // TV, PR #212: this read-out exists BEFORE the Profiles screen mounts, so only the step
-        // that entered it can announce it — and it must, once.
-        let entered = owner.publication();
-        assert_eq!(roster_readout_entered(&before, &entered).as_deref(),
-            Some(format!("profiles: no profiles to offer — {} (BACK returns)", roster_refused()).as_str()));
-        assert_eq!(roster_readout_entered(&entered, &entered), None, "announced once, not per step");
-
-        let reply = ReplyTo { instance: 0, correlation: 7 };
-        let effects = step(&mut owner, SessionEvent::Command(Command::BackAtRoot { reply }));
-        assert_eq!(roster_readout_entered(&entered, &owner.publication()), None, "leaving is not entering");
-        assert!(effects.iter().any(|fx| matches!(fx, SessionFx::BackReply { resumed: true, .. })));
-        assert!(effects.iter().any(|fx| matches!(fx, SessionFx::Ready {
-            install: ReadyInstall::AlreadyInstalled, .. })), "BACK hands the dev session back");
-        assert_eq!(owner.state.phase, Phase::Ready);
-        assert!(owner.state.error.is_empty());
-        assert!(!before.switch_refused, "nothing has been refused before anybody asked");
-        assert!(owner.publication().switch_refused,
-            "the refusal outlives the read-out, so the menu stops offering it");
-    }
-
-    /// The account menu must not lead into #132's dead end once the app KNOWS it is one: plex.tv
-    /// refused this identity a roster and nothing is cached to switch from. The verdict outlives
-    /// the picker (BACK resumes the same identity), while "no verdict" — plex.tv unreachable —
-    /// publishes none, because the menu row is what asks again.
-    #[test]
-    fn a_refused_roster_with_nothing_cached_is_published_as_the_identitys_switch_verdict() {
-        let _g = nj_base::testlock::serial();
-        for (users, refused) in [(None, false), (Some(Vec::new()), true)] {
-            let (mut owner, _) = empty_roster_change_profile(users);
-            let read = owner.publication();
-            assert_eq!(read.switch_refused, refused, "verdict on the read-out itself");
-            assert!(read.readout_back_resumes,
-                "a stored, dialable session is behind the picker: BACK resumes it");
-            let reply = ReplyTo { instance: 0, correlation: 7 };
-            step(&mut owner, SessionEvent::Command(Command::BackAtRoot { reply }));
-            assert_eq!(owner.state.phase, Phase::Ready, "rig: BACK resumed");
-            assert_eq!(owner.publication().switch_refused, refused,
-                "the same identity is still refused once the picker has gone");
-            owner.state.persisted.user.uuid = "another-profile".into();
-            owner.replace_publication();
-            assert!(!owner.publication().switch_refused,
-                "a different identity has not been refused anything");
-        }
-    }
-
-    /// The verdict belongs to the identity's LIFECYCLE, not to one call site. Signing out ends
-    /// the identity, so it forgets the verdict: signing back into the same account in the same
-    /// process yields the same `Identity`, and a surviving verdict would hide *Change profile*
-    /// until restart even after that login brought a roster.
-    #[test]
-    fn signing_out_forgets_the_switch_verdict() {
-        let _g = nj_base::testlock::serial();
-        let (mut owner, _) = empty_roster_change_profile(Some(Vec::new()));
-        assert!(owner.publication().switch_refused, "rig: the verdict is recorded");
-        let account = owner.state.persisted.clone();
-        step(&mut owner, SessionEvent::Command(Command::SignOut));
-        assert!(owner.state.switch_refused_for.is_none(), "sign-out ends the identity and its verdict");
-        // The same account, signed back in: nothing refused it in this sign-in.
-        owner.state.persisted = account;
-        owner.replace_publication();
-        assert!(!owner.publication().switch_refused);
-    }
-
-    /// Any AUTHORITATIVE roster clears the verdict — a sign-in's own roster as much as the
-    /// picker's refresh — because both answer the question the verdict recorded. A sign-in that
-    /// brought no roster answered nothing, and keeps it.
-    #[test]
-    fn a_sign_in_that_brings_a_roster_clears_the_switch_verdict() {
-        let _g = nj_base::testlock::serial();
-        for (users, cleared) in [
-            (vec![UserTile { uuid: "u-1".into(), title: "Only user".into(), ..Default::default() }], true),
-            (Vec::new(), false),
-        ] {
-            let mut init = reopened_after_authorization();
-            init.switch_refused_for = Some(Identity::of(&init.persisted));
-            let mut owner = SessionMachine::from_init(init);
-            assert!(owner.publication().switch_refused, "rig: the verdict is recorded");
-            let req = owner.state.next_req;
-            let epoch = owner.state.epoch;
-            let signed_in = qr_event(&owner, req, 1, super::super::LoginProgress::SignedIn {
-                epoch, server: local_server(), sources: Vec::new(), users }, true);
-            step(&mut owner, SessionEvent::Result(signed_in));
-            step(&mut owner, SessionEvent::Commit(CommitReply { req, epoch, arrival: 1,
-                admission: CommitAdmission::Admitted { revision: 1, purpose: PersistencePurpose::Discovery } }));
-            assert!(owner.state.pending_commit.is_none(), "rig: the sign-in committed");
-            assert_eq!(owner.publication().switch_refused, !cleared);
-            assert_eq!(owner.state.switch_refused_for.is_none(), cleared);
-        }
-    }
-
-    /// A refusal over a CACHED roster is no dead end — offline switching reads the cache (#132,
-    /// #164) — so it is neither committed over the cache nor published as a verdict.
-    #[test]
-    fn a_refusal_over_a_cached_roster_is_not_a_switch_verdict() {
-        let _g = nj_base::testlock::serial();
-        let mut init = local_session();
-        init.persisted.home_users = vec![crate::catalog::session::HomeUserRef {
-            uuid: "cached-user".into(), title: "Cached".into(), ..Default::default() }];
-        let mut owner = SessionMachine::from_init(init);
-        let effects = step(&mut owner, SessionEvent::Command(Command::StartSwitch(Picker::ChangeProfile)));
-        let (req, key) = effects.iter().find_map(|fx| match fx {
-            SessionFx::Work { req, key, input: SessionWork::HomeRoster { .. }, .. } => Some((*req, *key)),
-            _ => None,
-        }).unwrap();
-        settle_picker_commit(&mut owner, &effects);
-        let envelope = roster_envelope(&mut owner, req, key, Some(Vec::new()));
-        step(&mut owner, SessionEvent::Result(envelope));
-        assert_eq!(owner.state.persisted.home_users.len(), 1, "the cache survives the refusal");
-        assert!(!owner.publication().switch_refused);
-    }
-
-    /// With no dialable session stored, BACK from the read-out hands the screen to the television
-    /// — so the read-out must not offer a *Back* that claims to stay in the app.
-    #[test]
-    fn a_readout_with_no_session_behind_it_says_back_does_not_resume() {
-        let _g = nj_base::testlock::serial();
-        let mut persisted = local_session().persisted;
-        persisted.server = Default::default();
-        let mut owner = SessionMachine::from_init(SessionInit::captured(persisted));
-        let effects = step(&mut owner, SessionEvent::Command(Command::StartSwitch(Picker::ChangeProfile)));
-        let (req, key) = effects.iter().find_map(|fx| match fx {
-            SessionFx::Work { req, key, input: SessionWork::HomeRoster { .. }, .. } => Some((*req, *key)),
-            _ => None,
-        }).expect("rig: an account token is enough to ask for a roster");
-        if effects.iter().any(|fx| matches!(fx, SessionFx::Commit { .. })) {
-            settle_picker_commit(&mut owner, &effects);
-        }
-        let envelope = roster_envelope(&mut owner, req, key, Some(Vec::new()));
-        step(&mut owner, SessionEvent::Result(envelope));
-        let read = owner.publication();
-        assert_eq!(read.roster_readout(), Some(roster_refused()), "rig: the read-out is up");
-        assert!(!read.readout_back_resumes);
-        let reply = ReplyTo { instance: 0, correlation: 7 };
-        let effects = step(&mut owner, SessionEvent::Command(Command::BackAtRoot { reply }));
-        assert!(effects.iter().any(|fx| matches!(fx, SessionFx::BackReply { resumed: false, .. })),
-            "the published fact and BACK's own decision are one answer");
-    }
 }
 
-// The session halves of the roster-art scenarios: the app layer's tests drive these and then grade
-// the poster that sits above this layer (`app/session_roster_art_tests.rs`).
-#[cfg(test)]
-pub(crate) use tests::{
-    activation_under_another_accounts_token, admin_boot_refresh_of_the_seated_profile,
-    late_roster_of_the_seated_profile, refresh_under_another_accounts_token,
-};

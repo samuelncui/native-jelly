@@ -9,7 +9,7 @@
 //!
 //! Stored Home, picker and explicit developer bootstrap use the same owner, with distinct typed
 //! authority. Network/PIN derivation remain worker operations; offline policy is retained below.
-use crate::catalog::account::{AccountClient, CallEvidence, HomeUser, PinPoll, Resource, SwitchOutcome};
+use crate::catalog::account::{AccountClient, CallEvidence, HomeUser, PinPoll, Resource};
 use crate::telemetry::incident::{
     CountBucket, DiscoveryClass, DiscoveryEvidence, DiscoveryTarget, DiscoveryTrigger,
     IncidentContext, IncidentKind, NoServersEvidence,
@@ -18,7 +18,7 @@ use crate::catalog::grant::PlaintextAsk;
 use crate::catalog::probe::{
     self, Candidate, HttpsRoutes, InsecureEvidence, Outcome, PlaintextEligibility, ProbePlan, RouteOutcome,
 };
-use crate::catalog::session::{self, PlaintextChoice, ProfileCreds, ServerRef, Session, SourceRef, UserRef};
+use crate::catalog::session::{self, PlaintextChoice, ServerRef, Session, SourceRef};
 use crate::catalog::{CredentialPolicy, Origin, ServerId};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
@@ -45,15 +45,10 @@ pub(crate) fn run_session_work(key: owner::SessionWorkKey,
         owner::SessionWork::Login { client_id } => login_worker_with_output(epoch, client_id, &ask, output),
         owner::SessionWork::Rediscover { client_id, account_token } =>
             rediscovery_worker_with_output(client_id, account_token, epoch, &ask, output),
-        owner::SessionWork::HomeRoster { client_id, account_token, expected } =>
-            home_roster_worker_with_output(epoch, identity(expected), client_id, account_token, output),
         owner::SessionWork::ServerRoster { session, expected } => {
             let household = session.household_ids();
             server_roster_worker_with_output(session, epoch, identity(expected), household, &ask, output);
         }
-        owner::SessionWork::ProfileSwitch { session, expected, tile, pin, recently_unreachable } =>
-            profile_switch_worker_with_output(epoch, identity(expected), session, tile, pin,
-                recently_unreachable, &ask, output, |ac, uuid, pin| ac.switch_user(uuid, pin)),
         owner::SessionWork::Endpoint { session, expected, lifecycle, machine_id } => {
             endpoint_worker_with_io(epoch, session, expected, lifecycle, machine_id, output,
                 |ac, remaining| ac.resources_with(account_timeouts(remaining)),
@@ -147,23 +142,8 @@ fn retry_kind(phase: Phase, authorized_in_flow: bool) -> RetryKind {
     }
 }
 
-/// **Which who's-watching picker is on screen** — the one fact [`cancel`] cannot work out for
-/// itself, and the difference between an escape hatch and a privilege escalation.
-///
-/// It is ONE screen raised from THREE places, and BACK means something different on each. At BOOT
-/// nobody has identified themselves this run: there is nothing behind the picker but the persisted
-/// session, and reinstating that silently is exactly the thing a PIN is there to stop — so BACK
-/// there resumes only an UNPROTECTED stored profile. The other two resume nothing at all, for two
-/// different reasons. After a QR sign-in the standing person has proved they hold the ACCOUNT, but
-/// an account credential is not a household PIN and no profile has been chosen yet. And *Change
-/// profile* DETACHES what was behind it ([`detaches_active_profile`]), which is what makes its
-/// picker a root — the paragraph that used to sit here said Home is behind it and backing out hands
-/// the user what they were already holding, and that reasoned about the person who PRESSED the
-/// control rather than the one now holding the remote.
-///
-/// Nothing in the state below could tell them apart (all three arrive at [`Phase::Profiles`] with
-/// the same roster), so every raise site names its own kind. Boot/change-profile use the owner's
-/// StartSwitch command; accepted QR completion selects SignedIn after its resource commit ACK.
+/// Which who's-watching state the flow is in: before a sign-in, or after a QR sign-in whose account
+/// has a Home roster.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Picker {
     /// The boot gate's who's-watching, before any profile has been chosen this run.
@@ -175,15 +155,8 @@ pub enum Picker {
     /// fix, and it is what left the dev-only `/tmp/nativejelly-login` boot on the wrong side of it.
     #[default]
     Boot,
-    /// Home's *Change profile*: a profile WAS active, and raising this picker detaches it.
-    ///
-    /// **The strictest of the three, despite being raised from the most authenticated place.** Home
-    /// is no longer behind it, so there is nothing to back out to and BACK restores nothing at all
-    /// — not even an unprotected previous profile. The whole argument is on
-    /// [`detaches_active_profile`] and [`may_resume`].
-    ChangeProfile,
     /// The picker the QR sign-in raises when the account turns out to have a Plex Home roster —
-    /// accepted QR completion, not StartSwitch. Whoever is standing there completed a plex.tv sign-in
+    /// accepted QR completion. Whoever is standing there completed a plex.tv sign-in
     /// seconds ago, but an account credential is not a household PIN and no profile has been chosen
     /// yet, so BACK resumes nothing here either — [`may_resume`].
     SignedIn,
@@ -205,16 +178,6 @@ pub struct UserTile {
 }
 impl UserTile {
     fn of(u: &HomeUser) -> UserTile {
-        UserTile {
-            id: u.id,
-            title: u.title.clone(),
-            thumb: u.thumb.clone(),
-            uuid: u.uuid.clone(),
-            protected: u.protected,
-            admin: u.admin,
-        }
-    }
-    fn of_ref(u: &session::HomeUserRef) -> UserTile {
         UserTile {
             id: u.id,
             title: u.title.clone(),
@@ -292,67 +255,11 @@ fn restart_permitted(expected: Option<(Phase, u64)>, live: (Phase, u64)) -> bool
 /// the host: its caller runs inside the SDL event loop, where no test can reach it.
 fn may_resume(from: Picker, stored_is_protected: bool) -> bool {
     match from {
-        // **Nothing is behind this picker any more** — see [`detaches_active_profile`]. It used to
-        // answer `true` on the reasoning that Home sits behind it and its user is already signed
-        // in as that profile, so BACK hands back exactly what they were holding. That is true of
-        // the person who pressed *Change profile* and false of the next person, which is the whole
-        // point of the control: you press it when you are about to hand the remote over.
-        Picker::ChangeProfile => false,
         // The account was authorized, but nobody selected a household profile. Resuming here uses
         // the owner's server token and bypasses the profile PIN boundary entirely.
         Picker::SignedIn => false,
         // Nobody has identified themselves yet, so resuming a protected profile IS the bypass.
         Picker::Boot => !stored_is_protected,
-    }
-}
-
-/// Does raising this picker DETACH whatever profile was active behind it?
-///
-/// **Only *Change profile*, and it is the whole of the fix for "BACK bypasses the PIN".** The other
-/// two have nothing to detach: at BOOT nobody has been attached this run, and the picker a QR
-/// sign-in raises has authorized an ACCOUNT and never a profile.
-///
-/// Detaching is two things happening together, and neither is sufficient alone. [`may_resume`]
-/// stops BACK reinstating the credentials, and the owner's explicit None profile publication
-/// stops the process still ANSWERING with the profile that was active — the Home chip, the account
-/// menu's rows and `search::recents`' per-profile store all read it, and a picker that has
-/// announced a profile boundary must not be standing over a process that still knows who was
-/// watching. The generation bump is what makes the second half take effect; see `session::current`.
-///
-/// **Two things are deliberately NOT detached, and the honest statement of this rule needs both.**
-///
-/// The SESSION FILE's `user` stays: that is disk state — who this device was last signed in as —
-/// and blanking it would cost `switch_thread`'s offline fast path (picking your own unprotected
-/// tile with no network), which is not a credential boundary, since that path refuses a tile CACHED
-/// as protected and every such PIN still goes to plex.tv.
-///
-/// So a RESTART re-attaches through the BOOT GATE rather than through this one, and what happens
-/// there is that gate's policy, not this one's: with a roster of more than one it raises a picker
-/// unless Automatically Sign In is on and a profile is already seated, and with a roster of one or none
-/// `app.rs` installs the stored profile directly, PIN or no PIN. Two known staleness/policy gaps
-/// sit behind that sentence and are deliberately NOT closed here — the single-user boot restore,
-/// and the fact that `protected` is read from a CACHED roster that plex.tv may have moved on from.
-/// Both are older than this rule, both are one owner decision about what to do with no network,
-/// and the obvious fix for the first (gating boot on [`Session::active_profile_is_protected`]) is
-/// worse than the bug: that predicate answers TRUE for an empty or unknown roster by design, so it
-/// would put a PIN screen in front of every single-account user who has no PIN at all.
-/// Automatically Sign In is the explicit opt-in that extends the single-user restore to a
-/// multi-user roster, PIN included.
-///
-/// The previous profile's per-user PMS token also stays installed in the server registry. It has to
-/// — the roster's own avatars are fetched through it (`ui::profiles`'s `Art::Thumb`), so revoking
-/// here would blank the faces on the screen doing the asking. So "detached" means *no route and no
-/// identity*, not *no credential in the process*: **no picker action routes into catalog content**
-/// — which is the precise claim, since background pumps and those avatar requests do still consume
-/// the retained client — and the only ways off the screen are choosing a tile (which re-points the
-/// registry) and *Sign out* (which revokes). One exception, and it is not a PIN bypass: a picker
-/// with NO tiles whose roster request has ended (`owner`'s `roster_dead_end`) offered nobody to
-/// hand the remote to, so BACK resumes the stored session from it rather than strand the person
-/// on *Sign out* (#132).
-fn detaches_active_profile(from: Picker) -> bool {
-    match from {
-        Picker::ChangeProfile => true,
-        Picker::Boot | Picker::SignedIn => false,
     }
 }
 
@@ -363,127 +270,6 @@ fn detaches_active_profile(from: Picker) -> bool {
 /// and a dead sign-in.
 fn resumable(sess: &Session, from: Picker) -> bool {
     sess.can_go_local() && may_resume(from, sess.active_profile_is_protected())
-}
-
-fn may_reuse_seated_profile(sess: &Session, tile: &UserTile, pin: Option<&str>) -> bool {
-    pin.is_none() && !tile.protected && !sess.user.uuid.is_empty()
-        && tile.uuid == sess.user.uuid && !sess.pms_token().is_empty()
-}
-
-/// Why a resume was refused, for the event log — the file users send us.
-///
-/// **No profile NAME**, deliberately: the line is about the flow, not about who is behind the PIN.
-/// And no SCREEN either, because the strict [`Picker`] default means the sign-in screen's BACK can
-/// land here too. Four causes, because they read as four different bug reports — and the first
-/// exists because the *Change-profile* refusal is not about a PIN at all: the profile behind that
-/// picker is commonly UNPROTECTED, so reporting "the stored profile is PIN-protected" there sends
-/// whoever reads the log looking for a PIN that was never involved.
-#[cfg(test)]
-fn refusal_reason(from: Picker, sess: &Session) -> &'static str {
-    match from {
-        Picker::ChangeProfile => "auth: BACK refused — the Change-profile picker is a root",
-        _ if !sess.can_go_local() => {
-            "auth: BACK refused — there is no stored session to go back to"
-        }
-        _ if sess.user.uuid.is_empty() => {
-            "auth: BACK refused — no profile has been chosen on this device yet"
-        }
-        _ => "auth: BACK refused — the stored profile is PIN-protected",
-    }
-}
-
-/// Every seating of a PIN-free profile also writes its cache record, whichever path seated it —
-/// the switch worker writes protected ones because only it holds a PIN to verify against, but an
-/// unprotected profile's record is the session itself, so a stored sign-in that predates the cache
-/// becomes seatable offline the first time it is used, with no online switch required.
-fn remember_unprotected_active(sess: &mut Session) {
-    // An existing record (protected or not) follows the session; only a MISSING record for an
-    // unprotected profile is created here.
-    sess.refresh_profile_record();
-    if sess.user.uuid.is_empty()
-        || sess.pms_token().is_empty()
-        || sess.active_profile_is_protected()
-        || sess.cached_profile(&sess.user.uuid).is_some()
-    {
-        return;
-    }
-    sess.remember_profile(ProfileCreds {
-        uuid: sess.user.uuid.clone(),
-        user: sess.user.clone(),
-        server: sess.server.clone(),
-        sources: sess.sources.clone(),
-        pin: None,
-        extensions: Default::default(),
-    });
-}
-
-/// A roster answer, graded for the owner and logged with what the request observed.
-///
-/// - `Some(tiles)` — a roster.
-/// - `Some(vec![])` — plex.tv's VERDICT that this identity has no roster to offer: it answered
-///   with nobody, or refused the identity (401/403 — a managed Plex Home profile's token, #132).
-///   The owner never commits it over a cached roster; with none cached, the picker says
-///   switching isn't available from this profile.
-/// - `None` — no verdict: no answer, a 5xx, a body that would not read. The owner keeps whatever
-///   is cached; with none, the picker says to check the connection.
-///
-/// Both failure lines carry the status (`describe_evidence`): a failure that leaves no line is
-/// how #132's first report came to read "nothing in the log".
-fn grade_roster(answer: Result<Vec<HomeUser>, CallEvidence>) -> Option<Vec<UserTile>> {
-    match answer {
-        Ok(users) if !users.is_empty() => {
-            let users: Vec<UserTile> = users.iter().map(UserTile::of).collect();
-            log(&format!("auth: roster refreshed n={}", users.len()));
-            Some(users)
-        }
-        Ok(_) => {
-            log("auth: roster answered with no profiles — keeping cached roster");
-            Some(Vec::new())
-        }
-        Err(evidence) => {
-            // "roster refresh failed — keeping cached roster" is matched verbatim by
-            // `tests/run.py`'s offline check: the evidence goes AFTER it.
-            let refused = crate::catalog::account::refused_identity(&evidence).is_some();
-            log(&format!("auth: roster refresh {} — keeping cached roster ({}){}",
-                if refused { "refused" } else { "failed" },
-                crate::catalog::account::describe_evidence(&evidence),
-                if refused { ": this account cannot list Home profiles" } else { "" }));
-            refused.then(Vec::new)
-        }
-    }
-}
-
-fn home_roster_worker_with_output(epoch: u64, expected: SessionIdentity, cid: String,
-    token: String, output: &dyn owner::ObservationSink) {
-    home_roster_worker_with_io(epoch, expected, cid, token, output,
-        |ac, remaining| ac.home_users_with(account_timeouts(remaining)));
-}
-
-fn home_roster_worker_with_io(epoch: u64, expected: SessionIdentity, cid: String,
-    token: String, output: &dyn owner::ObservationSink,
-    mut home_users: impl FnMut(&AccountClient, Duration) -> Result<Vec<HomeUser>, CallEvidence>) {
-    if !output.live() { return; }
-    let ac = AccountClient::new(&cid, Some(&token));
-    let mut clock = LiveRetryClock { output, started: Instant::now() };
-    let Some(users) = home_roster_with_io_and_clock(&ac, &mut clock, &mut home_users) else { return };
-    output.terminal(AuthProgress::HomeRoster(HomeRosterProgress {
-        epoch,
-        expected,
-        users,
-    }));
-}
-
-fn home_roster_with_io_and_clock(ac: &AccountClient, clock: &mut impl RetryClock,
-    mut home_users: impl FnMut(&AccountClient, Duration) -> Result<Vec<HomeUser>, CallEvidence>)
-    -> Option<Option<Vec<UserTile>>> {
-    let run = retry_account_call(BACKGROUND_ACCOUNT, clock, |_, _, _| {},
-        |remaining| home_users(ac, remaining));
-    let users = match run.result {
-        AccountCallEnd::Answer(users) => grade_roster(Ok(users)),
-        AccountCallEnd::Failed(evidence) => grade_roster(Err(evidence)),
-        AccountCallEnd::Cancelled => return None,
-    };
-    Some(users)
 }
 
 // QR, profile, roster and endpoint workers share the adapter's addressed observation stream.
@@ -558,13 +344,6 @@ pub(crate) enum RegistryProgress {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct HomeRosterProgress {
-    epoch: u64,
-    expected: SessionIdentity,
-    users: Option<Vec<UserTile>>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct ServerRosterProgress {
     epoch: u64,
     expected: SessionIdentity,
@@ -632,17 +411,6 @@ pub(crate) fn execute_session_registry(plan: &owner::RegistryPlan, client_id: &s
             install_captured_registry(&primary.origin(), &primary.address, &primary.token,
                 primary.tier, primary.resolve_pin().as_ref(), extras, Some(client_id));
         }
-        owner::RegistryPlan::Primary { server, token } => {
-            // #95 step 8 / A2: carry the tier + address-derived IP into the same registration
-            // write, rather than restoring them in a later separate call the boot picker's avatar
-            // client used to skip.
-            let connection = crate::catalog::ConnectionFacts::new(
-                server.tier,
-                crate::catalog::IpVersion::of_host(&server.address),
-            );
-            let id = register_observed_origin("", &server.origin(), token, server.resolve_pin().as_ref(), connection, client_id);
-            crate::catalog::set_current(id);
-        }
         owner::RegistryPlan::Activate { source, ipv6, same_identity } => {
             let Some(origin) = source.origin() else { return false };
             let Some(location) = source.tier else { return false };
@@ -668,21 +436,12 @@ pub(crate) fn execute_session_registry(plan: &owner::RegistryPlan, client_id: &s
                     .collect();
                 crate::catalog::grant::roster_replaced(&installing);
             }
-            // Only a switch changes WHO is asking, so only a switch revokes every live token first.
             // A refresh of the seated identity re-tokens in place (`RosterCommit::Refresh`).
-            match commit {
-                RosterCommit::Switch => crate::catalog::revoke_for_profile_switch(),
-                RosterCommit::Refresh { same_identity: false } => for s in sources {
-                    crate::catalog::revoke_before_foreign_retoken(&s.machine_id, &s.token);
-                },
-                RosterCommit::Refresh { same_identity: true } | RosterCommit::Merge => {}
+            if let RosterCommit::Refresh { same_identity: false } = commit {
+                for s in sources { crate::catalog::revoke_before_foreign_retoken(&s.machine_id, &s.token); }
             }
             let installed = install_roster(sources, *primary, client_id);
-            match commit {
-                RosterCommit::Switch => crate::catalog::finish_profile_switch(&installed),
-                RosterCommit::Refresh { .. } => crate::catalog::finish_roster_refresh(&installed),
-                RosterCommit::Merge => {}
-            }
+            if *commit != RosterCommit::Merge { crate::catalog::finish_roster_refresh(&installed); }
             for source in sources {
                 if let Some(origin) = source.origin() { retire_grant_on_https(&source.machine_id, &origin); }
             }
@@ -758,54 +517,14 @@ pub(crate) fn install_captured_registry(origin: &Origin, address: &str, token: &
     }
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProfileDelta {
-    server: ServerRef,
-    sources: Vec<SourceRef>,
-    pub(crate) user: UserRef,
-    cache: Option<ProfileCreds>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) enum ProfileSwitchOutcomeProgress {
-    Failed {
-        error: String,
-        pin_denied: bool,
-    },
-    Ready {
-        delta: ProfileDelta,
-        probes: Vec<SettledProbe>,
-    },
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProfileSwitchProgress {
-    pub(crate) epoch: u64,
-    expected: SessionIdentity,
-    pub(crate) outcome: ProfileSwitchOutcomeProgress,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProfileRosterProgress {
-    epoch: u64,
-    expected: SessionIdentity,
-    #[serde(with = "observation::resources")]
-    resources: Vec<Resource>,
-    reached: Vec<SourceRef>,
-    probes: Vec<SettledProbe>,
-}
-
 /// The one ordered auth stream. `Login` is the already-shipped multi-observation QR protocol;
 /// R2A adds the remaining immutable worker observations beside it without changing its variants or
 /// terminal ordering.
 pub(crate) enum AuthProgress {
     Login(LoginProgress),
     Registry(RegistryProgress),
-    HomeRoster(HomeRosterProgress),
     ServerRoster(ServerRosterProgress),
     Endpoint(EndpointProgress),
-    ProfileSwitch(ProfileSwitchProgress),
-    ProfileRoster(ProfileRosterProgress),
 }
 
 impl From<LoginProgress> for AuthProgress {
@@ -906,17 +625,6 @@ fn apply_candidate_activation(candidate: CandidateActivation, client_id: &str) {
     crate::catalog::describe_server(id, &candidate.name, &candidate.credit, crate::catalog::GrantEvidence {
         owned: candidate.owned, home: candidate.home, owner_id: candidate.owner_id,
     });
-}
-
-fn merge_profile_delta(session: &mut Session, delta: ProfileDelta) {
-    session.server = delta.server;
-    session.sources = delta.sources;
-    session.user = delta.user;
-    if let Some(cache) = delta.cache {
-        session.remember_profile(cache);
-    } else {
-        session.refresh_profile_record();
-    }
 }
 
 // ---- worker threads ----
@@ -1415,9 +1123,6 @@ const INTERACTIVE_ACCOUNT: AccountRetryPolicy = AccountRetryPolicy {
 const BACKGROUND_ACCOUNT: AccountRetryPolicy = AccountRetryPolicy {
     max_attempts: 2, budget: Duration::from_secs(30),
 };
-const PROFILE_SWITCH_ACCOUNT: AccountRetryPolicy = AccountRetryPolicy {
-    max_attempts: 1, budget: Duration::from_secs(30),
-};
 
 #[derive(Debug, PartialEq, Eq)]
 enum AccountCallEnd<T> {
@@ -1772,12 +1477,6 @@ struct PlexTvFailure {
     trigger: DiscoveryTrigger,
 }
 
-/// Copy for [`Discovery::InsecureOnly`], shared by sign-in and rediscovery so the two paths
-/// cannot say two different things about the same verdict (plan §4).
-///
-/// The English catalog preserves the approved wording; translations retain its remedy.
-pub(crate) fn discovery_insecure_only_message() -> &'static str { nj_platform::i18n::msg::browse_auth_insecure() }
-
 /// Which read-out a [`plaintext_copy`] is for: the two differ only in where an answered question
 /// can be changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1803,7 +1502,7 @@ pub(crate) enum ReadoutSurface {
 /// * **eligible, declined or turned off** — the primary is *Try again*; on the sign-in read-out it
 ///   asks again, signed in the reason points at Settings → Unencrypted connections;
 /// * **remote-only plaintext** — never offered; the fix is the server's Remote Access;
-/// * everything else — the owner-approved [`discovery_insecure_only_message`], unchanged for the
+/// * everything else — the owner-approved insecure-only wording, unchanged for the
 ///   household's own server, and a line naming the owner for a shared one.
 ///
 /// A SHARED server is named by its owner ([`PlaintextVerdict::shared_by`]) — on screen only; the
@@ -3803,597 +3502,6 @@ fn registration_order(sources: &[SourceRef]) -> Vec<usize> {
     order
 }
 
-/// Re-key a stored roster to a newly switched profile.
-///
-/// `accessToken` is per **(user, server)**, so switching profile invalidates every stored token at
-/// once, not only the primary's — a share left on the previous profile's token answers 401 to
-/// everything. The switch already fetches `/api/v2/resources` as the new user to find the primary's
-/// token, so this re-keys the whole roster from that same response: no extra round trip.
-///
-/// A source the response no longer names is retained only as TOKENLESS connection metadata. It is
-/// therefore unusable and omitted by every registry/install walk, but a later switch back to a
-/// profile that is granted it can restore the new token without having forgotten the verified
-/// address while it was hidden. A brand new share is not added here: it has no probed address yet,
-/// and inventing one is what discovery is for. An entry with no machine id is dropped entirely: it
-/// cannot be identified, and emptiness must never match another empty id.
-#[cfg(test)]
-fn retoken(sources: &[SourceRef], resources: &[Resource]) -> Vec<SourceRef> {
-    sources
-        .iter()
-        .filter(|s| !s.machine_id.is_empty())
-        .map(|s| {
-            let token = resources
-                .iter()
-                .find(|r| r.is_server() && r.client_identifier == s.machine_id)
-                .map(|r| r.access_token.clone())
-                .unwrap_or_default();
-            SourceRef { token, ..s.clone() }
-        })
-        .collect()
-}
-
-/// Keep the profile's own grants while preferring endpoints verified during this switch.
-/// Authenticated admission chooses the primary; secondary grants remain live on their cached
-/// endpoints while identity probes refresh their reachability and connection facts.
-fn profile_sources(
-    stored: &[SourceRef],
-    reached: &[SourceRef],
-    resources: &[Resource],
-    household: &[i64],
-) -> Vec<SourceRef> {
-    refreshed_sources(stored, reached, resources, household)
-}
-
-fn ordered_profile_grants(resources: &[Resource]) -> Vec<usize> {
-    let mut grants: Vec<usize> = resources
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| {
-            r.is_server() && !r.client_identifier.is_empty() && !r.access_token.is_empty()
-        })
-        .map(|(i, _)| i)
-        .collect();
-    grants.sort_by_key(|&i| (!resources[i].owned, !resources[i].public_address_matches));
-    let mut seen = Vec::<String>::new();
-    grants.retain(|&i| {
-        let mid = &resources[i].client_identifier;
-        if seen.contains(mid) {
-            false
-        } else {
-            seen.push(mid.clone());
-            true
-        }
-    });
-    grants
-}
-
-/// Where a failed `switch_user` is SHOWN — `(roster banner, blame the PIN)`.
-///
-/// Pure, and split out of [`switch_thread`] for the reason [`may_resume`] is: its only caller runs
-/// inside a spawned worker behind a plex.tv round trip, which no host test can reach.
-/// **A PIN-blaming failure leaves the roster's band EMPTY.** The keypad already answered it — the
-/// dots flash red and the entry restarts on the same pad — and `ui::profiles::draw` paints
-/// [`error`] under the AVATAR ROW the moment the pad is closed, so a banner here reappeared under
-/// the faces as soon as BACK dismissed the keypad, blaming a PIN nobody was being asked for any
-/// more. Two surfaces, one of them asking about a PIN; the answer belongs on that one.
-///
-/// Every other failure keeps its banner, and that asymmetry is the point rather than an oversight:
-/// "no access to this server" and "check the connection" close the pad (`ui::profiles::update`)
-/// precisely so the roster can say WHY, and a picker that swallowed the choice with no read-out at
-/// all is the failure the banner was added for.
-fn switch_failure(pin_submitted: bool) -> (String, bool) {
-    if pin_submitted {
-        (String::new(), true)
-    } else {
-        (
-            nj_platform::i18n::msg::browse_auth_switch_failed().into(),
-            false,
-        )
-    }
-}
-
-/// The uuid a seated profile is recorded under: the ROSTER's, which is what every later
-/// comparison uses — the tile the next pick names, [`Session::cached_profile`]'s key, and the
-/// same-user shortcut in [`switch_thread`]. The `/switch` response's own `uuid` is taken only when
-/// it agrees or the roster has none. The first device run of the cache (2026-09-06) wrote NO
-/// record for a primed profile: the response's `uuid` came back empty, `remember_profile` refuses
-/// an empty key, and the pick that followed offline found "no cached credentials".
-fn seated_uuid(u: &crate::catalog::account::SwitchedUser, tile: &UserTile) -> String {
-    if tile.uuid.is_empty() {
-        u.uuid.clone()
-    } else {
-        tile.uuid.clone()
-    }
-}
-
-/// What a profile pick resolves to with plex.tv out of reach — decided from the stored session
-/// alone, so it can be graded on the host.
-pub(crate) enum OfflineSwitch {
-    /// Seat this session: the cached credentials, under the stored account and roster.
-    Seat(Box<Session>),
-    /// A protected profile whose PIN does not match this television's record.
-    PinDenied,
-    /// Nothing cached for this profile — or a protected one cached without a verifier, which
-    /// cannot be checked and is therefore the same as nothing.
-    NoCache,
-}
-
-/// [`OfflineSwitch`] for `tile`, from `stored`'s [`Session::profiles`].
-///
-/// The rule is the online one with the network removed: a PIN-protected profile is seated only
-/// on its PIN, an unprotected one on the pick alone. What changes is who checks the PIN — the
-/// verifier the last online switch wrote — and that a profile this television has never seated
-/// online cannot be seated at all, because there is nothing to seat it with.
-fn offline_activation(stored: &Session, tile: &UserTile, pin: Option<&str>) -> OfflineSwitch {
-    let Some(cached) = stored.cached_profile(&tile.uuid) else {
-        return OfflineSwitch::NoCache;
-    };
-    if tile.protected {
-        let Some(verifier) = &cached.pin else {
-            return OfflineSwitch::NoCache;
-        };
-        let Some(pin) = pin.filter(|p| !p.is_empty()) else {
-            return OfflineSwitch::PinDenied;
-        };
-        if !verifier.verify(pin) {
-            return OfflineSwitch::PinDenied;
-        }
-    }
-    let mut next = stored.clone();
-    next.server = cached.server.clone();
-    next.sources = cached.sources.clone();
-    next.user = cached.user.clone();
-    OfflineSwitch::Seat(Box::new(next))
-}
-
-/// The switch worker's offline arm: verify/derive against captured data and return facts only.
-///
-/// The seat is the online success arm with the probes removed — the same revoke / install /
-/// finish sequence, so the registry ends in the same state a network switch leaves it in. The
-/// cached tokens are the ones that were valid when the profile was last seated online; a server
-/// that has since revoked them answers 401 on Home exactly as it would after a stale boot, and
-/// the next online pick rewrites the record.
-fn offline_switch_outcome(
-    stored: &Session,
-    tile: &UserTile,
-    pin: Option<&str>,
-) -> ProfileSwitchOutcomeProgress {
-    match offline_activation(stored, tile, pin) {
-        OfflineSwitch::Seat(next) => {
-            log(&format!(
-                "auth: switch '{}' -> ok (offline, cached credentials)",
-                tile.title
-            ));
-            ProfileSwitchOutcomeProgress::Ready {
-                delta: ProfileDelta {
-                    server: next.server.clone(),
-                    sources: next.sources.clone(),
-                    user: next.user.clone(),
-                    cache: None,
-                },
-                probes: Vec::new(),
-            }
-        }
-        OfflineSwitch::PinDenied => {
-            log(&format!(
-                "auth: switch '{}' -> offline, the PIN did not match this television's record",
-                tile.title
-            ));
-            ProfileSwitchOutcomeProgress::Failed {
-                error: String::new(),
-                pin_denied: true,
-            }
-        }
-        OfflineSwitch::NoCache => {
-            log(&format!(
-                "auth: switch '{}' -> failed (plex.tv unreachable, and no cached credentials for this profile)",
-                tile.title
-            ));
-            // The banner, never the PIN flash: a PIN that could not be checked was not refused —
-            // and it says what would fix it, because "check the connection" reads as a fault
-            // when the connection is down on purpose (owner, 2026-09-06: state that one online
-            // pick is needed first).
-            ProfileSwitchOutcomeProgress::Failed {
-                error: String::from(
-                    nj_platform::i18n::msg::browse_auth_offline_profile(),
-                ),
-                pin_denied: false,
-            }
-        }
-    }
-}
-
-/// Transport boundary for the profile worker. Implementations supply account/probe observations
-/// and pacing only; cache/PIN/grant/Ready/late-roster decisions stay in the shared worker body.
-pub(crate) trait ProfileWorkIo {
-    fn switch(&mut self, account: &AccountClient, uuid: &str, pin: Option<&str>) -> SwitchOutcome;
-    fn resources(&mut self, account: &AccountClient) -> Result<Vec<Resource>, CallEvidence>;
-    fn probe(&mut self, resource: &Resource, household: &[i64]) -> (Option<SourceRef>, SettledProbe);
-    fn probe_after(&mut self, resource: &Resource, household: &[i64], _: &[String])
-        -> (Option<SourceRef>, SettledProbe) {
-        self.probe(resource, household)
-    }
-    fn probe_cached(&mut self, _: &Resource, _: &SourceRef, _: &[i64], _: &[String])
-        -> Option<(Option<SourceRef>, SettledProbe)> {
-        None
-    }
-    #[cfg(not(test))]
-    fn admit(&mut self, source: &SourceRef, client_id: &str) -> crate::catalog::EndpointAdmission;
-    #[cfg(test)]
-    fn admit(&mut self, _: &SourceRef, _: &str) -> crate::catalog::EndpointAdmission {
-        crate::catalog::EndpointAdmission::Usable
-    }
-    fn admit_until(&mut self, source: &SourceRef, client_id: &str, _: Instant)
-        -> crate::catalog::EndpointAdmission {
-        self.admit(source, client_id)
-    }
-    fn admission_budget(&self) -> Duration { ADMISSION_BUDGET }
-    fn gap(&mut self);
-}
-
-struct LiveProfileWorkIo<S> { switch: Option<S>, ask: PlaintextAsk }
-
-impl<S: FnOnce(&AccountClient, &str, Option<&str>) -> SwitchOutcome> ProfileWorkIo for LiveProfileWorkIo<S> {
-    fn switch(&mut self, account: &AccountClient, uuid: &str, pin: Option<&str>) -> SwitchOutcome {
-        self.switch.take().expect("one switch request per profile worker")(account, uuid, pin)
-    }
-    fn resources(&mut self, account: &AccountClient) -> Result<Vec<Resource>, CallEvidence> { account.resources() }
-    fn probe(&mut self, resource: &Resource, household: &[i64]) -> (Option<SourceRef>, SettledProbe) {
-        probe_profile_resource_live(resource, household, &self.ask)
-    }
-    fn probe_after(&mut self, resource: &Resource, household: &[i64], rejected: &[String])
-        -> (Option<SourceRef>, SettledProbe) {
-        probe_profile_resource_live_after(resource, household, rejected, &self.ask)
-    }
-    fn probe_cached(&mut self, resource: &Resource, cached: &SourceRef, household: &[i64],
-        rejected: &[String]) -> Option<(Option<SourceRef>, SettledProbe)> {
-        let origin = cached.origin()?;
-        if rejected.iter().any(|rejected| rejected == &origin.base()) { return None; }
-        // A cached origin is an address remembered from disk, not an authority: one the build's
-        // policy does not credential is never re-credentialed here, grant or no grant
-        // (`plex::grant::remembered_allowed`). The fresh probe above it already dialled every
-        // granted origin; one it did not reach stays unreached.
-        if !crate::catalog::grant::remembered_allowed(CredentialPolicy::build(), &origin) { return None; }
-        let plan = probe::plan(resource, CredentialPolicy::build());
-        let pin = cached.resolve_pin();
-        let budget = if cached.tier == Some(probe::Location::Local) {
-            PROBE_DEADLINES.local
-        } else {
-            PROBE_DEADLINES.remote
-        };
-        let (outcome, _) = get_identity(&origin, pin.as_ref(), budget)
-            .grade_learning(&plan.machine_id, cached.tier.unwrap_or(probe::Location::Relay));
-        let source = (outcome == Outcome::Reachable).then(|| {
-            let mut fresh = cached.clone();
-            fresh.token = resource.access_token.clone();
-            fresh.name = resource.name.clone();
-            fresh.owned = resource.owned;
-            fresh.shared_by = credit_of(resource, household);
-            fresh.home = resource.home;
-            fresh.owner_id = resource.owner_id;
-            fresh
-        });
-        Some((source, settled_probe(&plan, outcome, cached.tier,
-            (outcome == Outcome::Reachable).then(|| cached.address.clone()))))
-    }
-    fn admit(&mut self, source: &SourceRef, client_id: &str) -> crate::catalog::EndpointAdmission {
-        crate::catalog::admit_source(source, client_id)
-    }
-    fn admit_until(&mut self, source: &SourceRef, client_id: &str, deadline: Instant)
-        -> crate::catalog::EndpointAdmission {
-        crate::catalog::admit_source_until(source, client_id, deadline)
-    }
-    fn gap(&mut self) { std::thread::sleep(SERVER_GAP); }
-}
-
-/// Both the live resource executor and preserved worker-policy tests enter this same body.
-pub(crate) fn profile_switch_worker_with_output(
-    epoch: u64,
-    expected: SessionIdentity,
-    stored: Session,
-    tile: UserTile,
-    pin: Option<String>,
-    recently_unreachable: bool,
-    ask: &PlaintextAsk,
-    output: &dyn owner::ObservationSink,
-    switch: impl FnOnce(&AccountClient, &str, Option<&str>) -> SwitchOutcome,
-) {
-    profile_switch_worker_with_io(epoch, expected, stored, tile, pin, recently_unreachable,
-        output, &mut LiveProfileWorkIo { switch: Some(switch), ask: ask.clone() });
-}
-
-pub(crate) fn profile_switch_worker_with_io(
-    epoch: u64,
-    expected: SessionIdentity,
-    stored: Session,
-    tile: UserTile,
-    pin: Option<String>,
-    recently_unreachable: bool,
-    output: &dyn owner::ObservationSink,
-    io: &mut impl ProfileWorkIo,
-) {
-    if !output.live() { return; }
-    let cid = stored.client_id.clone();
-    let account_token = stored.account_token.clone();
-    let ac = AccountClient::new(&cid, Some(&account_token));
-    let cache_first = stored.cached_profile(&tile.uuid).is_some() && recently_unreachable;
-    let outcome = if cache_first {
-        log("auth: switch — plex.tv was unreachable moments ago, trying the cached credentials first");
-        SwitchOutcome::Unreachable
-    } else {
-        io.switch(&ac, &tile.uuid, pin.as_deref())
-    };
-    let user = match outcome {
-        SwitchOutcome::Switched(user) => user,
-        SwitchOutcome::Refused(status) => {
-            log(&format!(
-                "auth: switch '{}' -> refused (HTTP {status})",
-                tile.title
-            ));
-            let (error, pin_denied) = switch_failure(pin.is_some());
-            output.terminal(AuthProgress::ProfileSwitch(ProfileSwitchProgress {
-                epoch,
-                expected,
-                outcome: ProfileSwitchOutcomeProgress::Failed { error, pin_denied },
-            }));
-            return;
-        }
-        SwitchOutcome::Unreachable => {
-            let outcome = offline_switch_outcome(&stored, &tile, pin.as_deref());
-            output.terminal(AuthProgress::ProfileSwitch(ProfileSwitchProgress {
-                epoch,
-                expected,
-                outcome,
-            }));
-            return;
-        }
-    };
-    if !output.live() { return; }
-    let profile_account = AccountClient::new(&cid, Some(&user.auth_token));
-    let mut clock = LiveRetryClock { output, started: Instant::now() };
-    let run = retry_account_call(PROFILE_SWITCH_ACCOUNT, &mut clock, |_, _, _| {},
-        |_| io.resources(&profile_account));
-    let resources = match run.result {
-        AccountCallEnd::Answer(resources) => resources,
-        AccountCallEnd::Cancelled => return,
-        AccountCallEnd::Failed(evidence) => {
-            log(&format!("auth: profile resources request failed ({})",
-                crate::catalog::account::describe_evidence(&evidence)));
-            // A refusal is an answer, not a dead link: "check the connection" would send the
-            // person to a router that is fine. The PIN was already accepted by this point, so
-            // this is never the PIN flash either.
-            let error = if crate::catalog::account::refused_identity(&evidence).is_some() {
-                nj_platform::i18n::msg::browse_auth_profile_signin_refused(&tile.title)
-            } else {
-                nj_platform::i18n::msg::browse_auth_switch_failed().into()
-            };
-            output.terminal(AuthProgress::ProfileSwitch(ProfileSwitchProgress {
-                epoch,
-                expected,
-                outcome: ProfileSwitchOutcomeProgress::Failed {
-                    error,
-                    pin_denied: false,
-                },
-            }));
-            return;
-        }
-    };
-    let grants = ordered_profile_grants(&resources);
-    if grants.is_empty() {
-        output.terminal(AuthProgress::ProfileSwitch(ProfileSwitchProgress {
-            epoch,
-            expected,
-            outcome: ProfileSwitchOutcomeProgress::Failed {
-                error: nj_platform::i18n::msg::browse_auth_no_access(&tile.title),
-                pin_denied: false,
-            },
-        }));
-        return;
-    }
-
-    let household = stored.household_ids();
-    let mut admission_budget = AdmissionBudget::new(io.admission_budget());
-    let mut order = grants.clone();
-    if let Some(pos) = order
-        .iter()
-        .position(|&i| resources[i].client_identifier == stored.server.machine_id)
-    {
-        order.swap(0, pos);
-    }
-    let mut reached = Vec::new();
-    let mut probes: Vec<SettledProbe> = Vec::new();
-    let mut probed = vec![false; resources.len()];
-    let mut admission_failures = Vec::new();
-    let mut selected_mid = None;
-    for &i in &order {
-        probed[i] = true;
-        let mut rejected_origins = Vec::new();
-        loop {
-            if !output.live() { return; }
-            let (mut winner, mut settled) =
-                io.probe_after(&resources[i], &household, &rejected_origins);
-            if !output.live() { return; }
-            if winner.is_none() {
-                if let Some(cached) = stored.sources.iter()
-                    .find(|source| source.machine_id == resources[i].client_identifier) {
-                    if let Some((cached_winner, cached_settled)) =
-                        io.probe_cached(&resources[i], cached, &household, &rejected_origins) {
-                        winner = cached_winner;
-                        settled = cached_settled;
-                    }
-                }
-            }
-            if !output.live() { return; }
-            if let Some(previous) = probes.iter_mut()
-                .find(|probe| probe.machine_id == resources[i].client_identifier) {
-                if previous.outcome != Outcome::Reachable || settled.outcome == Outcome::Reachable {
-                    *previous = settled;
-                }
-            } else {
-                probes.push(settled);
-            }
-            let Some(winner) = winner else { break };
-            let origin = winner.origin_url.clone();
-            if rejected_origins.contains(&origin) { break; }
-            let admission = admission_budget.attempt(|deadline|
-                io.admit_until(&winner, &cid, deadline));
-            if admission == crate::catalog::EndpointAdmission::Usable {
-                selected_mid = Some(winner.machine_id.clone());
-                reached.push(winner);
-                break;
-            }
-            log(&format!("auth: switch '{}' — {:?} did not admit this profile ({admission:?})",
-                tile.title, resources[i].name));
-            admission_failures.push((resources[i].name.clone(), admission));
-            if admission_budget.exhausted() { break; }
-            rejected_origins.push(origin);
-        }
-        if selected_mid.is_some() {
-            break;
-        }
-    }
-    let cached_sources = profile_sources(&stored.sources, &reached, &resources, &household);
-    let initial = cached_sources.clone();
-    let Some(primary) =
-        selected_mid.and_then(|mid| initial.iter().find(|s| s.machine_id == mid).cloned())
-    else {
-        // S7: a grant that verified but only over plaintext is not the same failure as "you were
-        // never given this server" — it names a fixable cause (HTTPS to the server), and the
-        // ordinary copy sends the user to ask their friend for access they already have.
-        let insecure_only = probes.iter().any(|p| p.outcome == Outcome::InsecureOnly)
-            || admission_failures.iter().any(|(_, evidence)|
-                *evidence == crate::catalog::EndpointAdmission::InsecureOnly);
-        let refusal = admission_failures.iter().find_map(|(name, evidence)| match evidence {
-            crate::catalog::EndpointAdmission::Refused(status) => Some((name, *status)),
-            _ => None,
-        });
-        let malformed = admission_failures.iter().any(|(_, evidence)|
-            *evidence == crate::catalog::EndpointAdmission::Malformed);
-        log(&format!(
-            "auth: switch '{}' -> {}",
-            tile.title,
-            if insecure_only { "verified only over plaintext" }
-            else if refusal.is_some() { "server refused the profile credential" }
-            else if malformed { "server returned a malformed authenticated response" }
-            else { "no server access" },
-        ));
-        output.terminal(AuthProgress::ProfileSwitch(ProfileSwitchProgress {
-            epoch,
-            expected,
-            outcome: ProfileSwitchOutcomeProgress::Failed {
-                error: if insecure_only {
-                    discovery_insecure_only_message().to_owned()
-                } else if let Some((name, _)) = refusal {
-                    nj_platform::i18n::msg::browse_auth_server_profile_refused(&tile.title, &name)
-                } else if malformed {
-                    nj_platform::i18n::msg::browse_auth_switch_invalid().into()
-                } else if !admission_failures.is_empty() {
-                    nj_platform::i18n::msg::browse_auth_switch_failed().into()
-                } else {
-                    nj_platform::i18n::msg::browse_auth_no_source_access(&tile.title)
-                },
-                pin_denied: false,
-            },
-        }));
-        return;
-    };
-
-    log(&format!(
-        "auth: switch '{}' -> ok (per-user server token)",
-        tile.title
-    ));
-    let server = server_ref(&primary);
-    let plex_tv_token = (!user.auth_token.is_empty()).then(|| user.auth_token.clone());
-    let user = UserRef {
-        id: user.id,
-        uuid: seated_uuid(&user, &tile),
-        title: user.title,
-        thumb: tile.thumb,
-        token: primary.token.clone(),
-        plex_tv_token,
-        extensions: Default::default(),
-    };
-    if !output.live() { return; }
-    // Carry forward whatever this uuid's PRIOR seating cached in `extensions` — the serde-flatten
-    // catch-all for fields this build does not model (forward compatibility with a newer build
-    // that wrote this session). `remember_profile` below replaces that uuid's whole cache entry,
-    // so building a fresh one with `Default::default()` here silently erased it (Copilot review on
-    // PR #105, finding 3).
-    let carried_extensions = stored
-        .profiles
-        .iter()
-        .find(|p| p.uuid == user.uuid)
-        .map(|p| p.extensions.clone())
-        .unwrap_or_default();
-    let cache = ProfileCreds {
-        uuid: user.uuid.clone(),
-        user: user.clone(),
-        server: server.clone(),
-        sources: cached_sources,
-        pin: pin
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .map(session::PinVerifier::new),
-        extensions: carried_extensions,
-    };
-    let next_identity = SessionIdentity {
-        client_id: expected.client_id.clone(),
-        account_token: expected.account_token.clone(),
-        profile_uuid: user.uuid.clone(),
-    };
-    if !output.progress(AuthProgress::ProfileSwitch(ProfileSwitchProgress {
-        epoch,
-        expected,
-        outcome: ProfileSwitchOutcomeProgress::Ready {
-            delta: ProfileDelta {
-                server,
-                sources: initial,
-                user,
-                cache: Some(cache),
-            },
-            probes: probes.clone(),
-        },
-    })) { return; }
-
-    for &i in &grants {
-        if probed[i] {
-            continue;
-        }
-        if !output.live() { return; }
-        io.gap();
-        if !output.live() { return; }
-        let (mut winner, mut settled) = io.probe_after(&resources[i], &household, &[]);
-        if !output.live() { return; }
-        if winner.is_none() {
-            if let Some(cached) = stored.sources.iter()
-                .find(|source| source.machine_id == resources[i].client_identifier) {
-                if let Some((cached_winner, cached_settled)) =
-                    io.probe_cached(&resources[i], cached, &household, &[]) {
-                    winner = cached_winner;
-                    settled = cached_settled;
-                }
-            }
-        }
-        if !output.live() { return; }
-        if let Some(previous) = probes.iter_mut()
-            .find(|probe| probe.machine_id == resources[i].client_identifier) {
-            if previous.outcome != Outcome::Reachable || settled.outcome == Outcome::Reachable {
-                *previous = settled;
-            }
-        } else {
-            probes.push(settled);
-        }
-        if let Some(winner) = winner { reached.push(winner); }
-    }
-    output.terminal(AuthProgress::ProfileRoster(ProfileRosterProgress {
-        epoch,
-        expected: next_identity,
-        resources,
-        reached,
-        probes,
-    }));
-}
-
 // ---- helpers ----
 
 #[cfg(test)]
@@ -4410,20 +3518,12 @@ pub(crate) mod test_support;
 mod discovery_tests;
 
 #[cfg(test)]
-#[path = "auth_profile_seat_tests.rs"]
-mod profile_seat_tests;
-
-#[cfg(test)]
 #[path = "auth_registry_tests.rs"]
 mod registry_tests;
 
 #[cfg(test)]
 #[path = "auth_qr_wait_tests.rs"]
 mod qr_wait_tests;
-
-#[cfg(test)]
-#[path = "auth_session_worker_tests.rs"]
-mod session_worker_tests;
 
 #[cfg(test)]
 #[path = "auth_storage_extension_tests.rs"]

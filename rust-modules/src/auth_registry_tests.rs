@@ -2,6 +2,7 @@
 //! re-keying, endpoint recovery, revoked/surviving grants, and primary drift repair.
 
 use super::*;
+use crate::catalog::session::UserRef;
 #[allow(unused_imports)]
 use super::test_support::*;
 
@@ -21,40 +22,6 @@ fn install_stored_source(source: &SourceRef, policy: CredentialPolicy) -> Server
     );
     crate::catalog::describe_server(id, &source.name, &source.shared_by, grant_of(source));
     id
-}
-
-/// Shipping policy must be exercised through the same registry effects the boot owner emits,
-/// not through the explicit-policy fixture above. One legacy plaintext source remains visible as
-/// recovery metadata, but neither the primary activation nor roster install may make it current.
-#[cfg(not(feature = "devtriggers"))]
-#[test]
-fn shipping_cold_boot_degrades_gracefully_with_only_a_plaintext_stored_source() {
-    let _g = nj_base::testlock::serial();
-    crate::catalog::reset_servers_for_test();
-    let mut stored = source("cold-http", true, "stored-token");
-    stored.origin_url = "http://192.0.2.10:32400".into();
-
-    assert!(execute_session_registry(&owner::RegistryPlan::Primary {
-        server: server_ref(&stored),
-        token: stored.token.clone(),
-    }, "registry-test-client"));
-    assert!(execute_session_registry(&owner::RegistryPlan::Install {
-        sources: vec![stored],
-        primary: Some(0),
-        commit: owner::RosterCommit::Merge,
-    }, "registry-test-client"));
-
-    let ids = crate::catalog::server_ids().collect::<Vec<_>>();
-    assert_eq!(ids.len(), 1, "boot retains one recovery record, not duplicate clients");
-    assert!(!crate::catalog::current_server().is_set());
-    assert!(crate::catalog::client_opt().is_none(), "ordinary callers degrade without panicking");
-    let recovery = crate::catalog::client_for(ids[0]).expect("recovery metadata stays addressable");
-    assert!(
-        recovery.image_transcode_path("/thumb", 2, 2, false).ends_with("X-Plex-Token="),
-        "the retained plaintext origin carries no credential"
-    );
-    assert_eq!(crate::catalog::server_probe_result(ids[0]), Some(Outcome::InsecureOnly));
-    crate::catalog::reset_servers_for_test();
 }
 
 /// Endpoint recovery reuses the retained slot. Re-pointing it to verified HTTPS makes the build
@@ -213,106 +180,6 @@ fn our_own_server_leads_the_roster_however_plex_tv_ordered_it() {
     assert_eq!(registration_order(&shares), vec![0, 1]);
 }
 
-/// A profile switch re-keys the WHOLE roster, not just the primary. `accessToken` is per
-/// (user, server), so the other profile's token on a share is a 401 waiting to happen — and a
-/// server this profile has not been granted becomes an inert, tokenless cache entry rather
-/// than lingering with a credential that works or losing the verified address forever.
-#[test]
-fn switching_profile_re_keys_every_source_and_drops_the_ones_not_granted() {
-    let roster = vec![
-        source("ours", true, "old-own"),
-        source("share-1", false, "old-share"),
-        source("gone", false, "old-gone"),
-    ];
-    let rs = vec![
-        resource(
-            r#"{"clientIdentifier":"ours","provides":"server","owned":true,"accessToken":"new-own"}"#,
-        ),
-        resource(
-            r#"{"clientIdentifier":"share-1","provides":"server","owned":false,"accessToken":"new-share"}"#,
-        ),
-    ];
-
-    let next = retoken(&roster, &rs);
-    assert_eq!(
-        next.len(),
-        3,
-        "the un-granted server remains only as address metadata"
-    );
-    assert_eq!(next[0].token, "new-own");
-    assert_eq!(
-        (next[1].machine_id.as_str(), next[1].token.as_str()),
-        ("share-1", "new-share")
-    );
-    assert_eq!(
-        next[1].shared_by, "friend",
-        "everything but the token is carried over"
-    );
-    assert_eq!(
-        next[1].address, "10.0.0.1",
-        "including the address discovery probed"
-    );
-
-    assert_eq!(next[2].machine_id, "gone");
-    assert!(
-        next[2].token.is_empty() && !next[2].dialable(),
-        "the old profile credential is gone"
-    );
-
-    // Switching back can restore that cached machine without rediscovering its address.
-    let restored = retoken(
-        &next,
-        &[resource(
-            r#"{"clientIdentifier":"gone","provides":"server","accessToken":"back"}"#,
-        )],
-    );
-    assert_eq!(restored[2].token, "back");
-    assert!(restored[2].dialable());
-
-    // a resource that came back WITHOUT a token for this profile remains inert
-    let empty = vec![resource(
-        r#"{"clientIdentifier":"ours","provides":"server","accessToken":""}"#,
-    )];
-    let without = retoken(&roster, &empty);
-    assert_eq!(without.len(), 3);
-    assert!(without.iter().all(|s| s.token.is_empty()));
-    // and an entry with no identity cannot be re-keyed, and must never match by emptiness
-    let anon = vec![source("", false, "old")];
-    assert!(retoken(
-        &anon,
-        &[resource(r#"{"provides":"server","accessToken":"x"}"#)]
-    )
-    .is_empty());
-}
-
-/// The incident this change fixes: an owner refresh found the public HTTPS route while the
-/// protected-profile switch was in flight, then the switch re-keyed the old LAN snapshot and
-/// discarded that winner. The selected profile owns both halves of the answer — its grant
-/// token and the endpoint verified with that token — so they must land together.
-#[test]
-fn profile_activation_keeps_a_fresh_wan_winner_instead_of_the_cached_lan_origin() {
-    let mut cached = source("ours", true, "owner-token");
-    cached.address = "192.0.2.10".into();
-    cached.origin_url = "http://192.0.2.10:32400".into();
-
-    let mut wan = source("ours", true, "profile-token");
-    wan.address = "203.0.113.9".into();
-    wan.origin_url = "https://203-0-113-9.example.test:32400".into();
-    wan.tier = Some(probe::Location::Remote);
-
-    let resources = vec![resource(
-        r#"{"name":"ours","clientIdentifier":"ours","provides":"server","owned":true,
-            "accessToken":"profile-token"}"#,
-    )];
-    let next = profile_sources(&[cached], &[wan], &resources, &[]);
-
-    assert_eq!(next.len(), 1);
-    assert_eq!(next[0].token, "profile-token");
-    assert_eq!(next[0].address, "203.0.113.9");
-    assert_eq!(next[0].origin_url, "https://203-0-113-9.example.test:32400");
-    assert_eq!(next[0].tier, Some(probe::Location::Remote));
-}
-
 /// Network recovery may fetch the connection list with the install owner's account token,
 /// even though the active managed profile has its own PMS token. Only route facts may cross
 /// that seam: copying the Resource credential would make the next request run as the owner.
@@ -385,27 +252,6 @@ fn endpoint_recovery_cannot_introduce_a_server_outside_the_profile_roster() {
     assert!(apply_refreshed_endpoint(&mut session, "owner-only-share", &fresh_share).is_none());
     assert_eq!(session.sources.len(), 1);
     assert_eq!(session.sources[0].machine_id, "ours");
-}
-
-#[test]
-fn profile_activation_keeps_a_cached_surviving_share_credential_live() {
-    let stored = vec![
-        source("revoked-primary", true, "old-owner"),
-        source("surviving-share", false, "old-share"),
-    ];
-    let resources = vec![resource(
-        r#"{"name":"club","clientIdentifier":"surviving-share","provides":"server",
-            "owned":false,"sourceTitle":"friend","accessToken":"profile-share"}"#,
-    )];
-
-    let next = profile_sources(&stored, &[], &resources, &[]);
-
-    assert_eq!(next.len(), 1);
-    assert_eq!(next[0].machine_id, "surviving-share");
-    assert_eq!(next[0].token, "profile-share",
-        "the profile's own resource grant remains cached for offline seating");
-    assert!(next[0].dialable(),
-        "authenticated admission selects the primary without disabling secondary grants");
 }
 
 /// **A Plex Home managed user's own household server must not be credited to the admin.**
@@ -912,36 +758,6 @@ fn another_server_at_a_granted_origin_registers_tokenless() {
     crate::catalog::reset_servers_for_test();
 }
 
-/// **A roster commit moves no generation.** A profile switch's (or a roster refresh's) install
-/// keeps what the new roster installs and drops the rest, but the identity is the ACCOUNT's
-/// sign-in: the switch's own late probes of its secondary servers, captured before the commit,
-/// still mint under it, and an offer for a server the commit did not touch stays askable.
-#[test]
-fn a_roster_commit_leaves_in_flight_asks_and_other_offers_live() {
-    use crate::catalog::session::PlaintextChoice;
-    let _g = nj_base::testlock::serial();
-    crate::catalog::reset_servers_for_test();
-    crate::catalog::grant::reset_for_test();
-    let evidence = crate::catalog::grant::eligible_evidence_for_test();
-    let other = Origin::http("192.168.0.20", 32400);
-    let ask = crate::catalog::grant::PlaintextAsk::undecided().with("other-http", PlaintextChoice::Allowed);
-    crate::catalog::grant::offered(crate::catalog::grant::scope(), crate::catalog::grant::PlaintextVerdict {
-        machine_id: "offered-http".into(), name: "Den".into(), shared_by: String::new(),
-        eligibility: crate::catalog::probe::PlaintextEligibility::Eligible, choice: PlaintextChoice::Undecided,
-    });
-    let mut installed = lan_source("kid-token");
-    installed.tier = Some(probe::Location::Local);
-    assert!(execute_session_registry(&owner::RegistryPlan::Install {
-        sources: vec![installed], primary: Some(0), commit: owner::RosterCommit::Switch,
-    }, "registry-test-client"));
-    assert!(crate::catalog::grant::offer("offered-http").is_some(), "the commit cleared another server's offer");
-    assert_eq!(ask.settle("other-http", &other, &evidence), Ok(()),
-        "the switch's own late probe could not mint");
-    assert_eq!(crate::catalog::grant::granted_origin("other-http"), Some(other));
-    crate::catalog::grant::reset_for_test();
-    crate::catalog::reset_servers_for_test();
-}
-
 /// **Revocation takes the credential off every published client at once.** Under a live grant the
 /// slot is credentialed and current; revoking the grant (Settings), a network change or a sign-in
 /// blanks the token in place — every reference already handed out follows — marks the slot
@@ -1054,29 +870,3 @@ fn an_https_install_commit_retires_the_plaintext_grant() {
     crate::catalog::reset_servers_for_test();
 }
 
-/// **A profile switch's COMMIT keeps only what it installs.** The commit keeps a grant only for the
-/// exact (server, plaintext origin) the new profile's roster installs, re-tokened with the new
-/// profile's credential, and every other grant dies with the old roster.
-#[test]
-fn a_profile_switch_commit_keeps_only_the_grants_it_installs() {
-    let _g = nj_base::testlock::serial();
-    crate::catalog::reset_servers_for_test();
-    crate::catalog::grant::reset_for_test();
-    let evidence = crate::catalog::grant::eligible_evidence_for_test();
-    let lan = Origin::http("192.168.0.10", 32400);
-    let other = Origin::http("192.168.0.20", 32400);
-    let before = crate::catalog::grant::scope();
-    crate::catalog::grant::mint(before, "lan-http", &lan, &evidence).unwrap();
-    crate::catalog::grant::mint(before, "other-http", &other, &evidence).unwrap();
-    let mut installed = lan_source("kid-token");
-    installed.tier = Some(probe::Location::Local);
-    assert!(execute_session_registry(&owner::RegistryPlan::Install {
-        sources: vec![installed], primary: Some(0), commit: owner::RosterCommit::Switch,
-    }, "registry-test-client"));
-    assert_eq!(crate::catalog::grant::granted_origin("lan-http"), Some(lan.clone()));
-    assert_eq!(crate::catalog::grant::granted_origin("other-http"), None);
-    let active = crate::catalog::client_opt().expect("the kept grant keeps the slot current");
-    assert!(active.image_transcode_path("/thumb", 2, 2, false).ends_with("X-Plex-Token=kid-token"));
-    crate::catalog::grant::reset_for_test();
-    crate::catalog::reset_servers_for_test();
-}

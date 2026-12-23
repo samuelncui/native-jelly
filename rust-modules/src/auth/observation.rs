@@ -8,11 +8,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum Observation {
     Login(LoginProgress),
     Registry(RegistryProgress),
-    HomeRoster(HomeRosterProgress),
     ServerRoster(ServerRosterProgress),
     Endpoint(EndpointFact),
-    ProfileSwitch(ProfileSwitchProgress),
-    ProfileRoster(ProfileRosterProgress),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -31,7 +28,7 @@ pub(crate) struct EndpointFact {
 
 impl Observation {
     pub(crate) fn write(&self, w: &mut nj_machine::machine::Canon) {
-        use owner::{write_profile, write_server, write_sources, write_tile, write_user};
+        use owner::{write_server, write_sources, write_tile};
         match self {
             Self::Login(progress) => {
                 w.u8(0);
@@ -97,12 +94,6 @@ impl Observation {
                     }
                 }
             }
-            Self::HomeRoster(progress) => {
-                w.u8(2).u64(progress.epoch); write_identity(w, &progress.expected);
-                w.option(progress.users.as_ref(), |w, users| {
-                    w.seq(users.len()); for user in users { write_tile(w, user); }
-                });
-            }
             Self::ServerRoster(progress) => {
                 w.u8(3).u64(progress.epoch); write_identity(w, &progress.expected);
                 match &progress.outcome {
@@ -124,27 +115,11 @@ impl Observation {
                 w.option(progress.fresh.as_ref(), |w, source| write_sources(w, std::slice::from_ref(source)));
                 w.option(progress.probe.as_ref(), write_probe);
             }
-            Self::ProfileSwitch(progress) => {
-                w.u8(5).u64(progress.epoch); write_identity(w, &progress.expected);
-                match &progress.outcome {
-                    ProfileSwitchOutcomeProgress::Failed { error, pin_denied } => { w.u8(0).str(error).bool(*pin_denied); }
-                    ProfileSwitchOutcomeProgress::Ready { delta, probes } => {
-                        w.u8(1); write_server(w, &delta.server); write_sources(w, &delta.sources);
-                        write_user(w, &delta.user); w.option(delta.cache.as_ref(), write_profile);
-                        write_probes(w, probes);
-                    }
-                }
-            }
-            Self::ProfileRoster(progress) => {
-                w.u8(6).u64(progress.epoch); write_identity(w, &progress.expected);
-                write_resources(w, &progress.resources); write_sources(w, &progress.reached);
-                write_probes(w, &progress.probes);
-            }
         }
     }
 
     pub(crate) fn matches_request(&self, pending: &owner::Pending, terminal: bool) -> bool {
-        use owner::{SessionOp, StreamPhase};
+        use owner::SessionOp;
         let (epoch, expected, compatible) = match self {
             Self::Login(p) => {
                 let login = matches!(pending.key.op, SessionOp::Login | SessionOp::Rediscover);
@@ -172,17 +147,10 @@ impl Observation {
                 };
                 (epoch, expected, compatible && !terminal)
             }
-            Self::HomeRoster(p) => (p.epoch, Some(&p.expected),
-                pending.key.op == SessionOp::HomeRoster && terminal),
             Self::ServerRoster(p) => (p.epoch, Some(&p.expected),
                 pending.key.op == SessionOp::ServerRoster && terminal),
             Self::Endpoint(p) => (p.epoch, Some(&p.expected),
                 pending.key.op == SessionOp::Endpoint(p.sid) && terminal),
-            Self::ProfileSwitch(p) => (p.epoch, Some(&p.expected),
-                pending.key.op == SessionOp::ProfileSwitch && pending.phase == StreamPhase::Running
-                    && (terminal || matches!(p.outcome, ProfileSwitchOutcomeProgress::Ready { .. }))),
-            Self::ProfileRoster(p) => (p.epoch, Some(&p.expected),
-                pending.key.op == SessionOp::ProfileSwitch && pending.phase == StreamPhase::ProfileSeated && terminal),
         };
         compatible && epoch == pending.key.epoch && expected.is_none_or(|expected|
             expected.client_id == pending.expected.client_id
@@ -194,10 +162,7 @@ impl Observation {
         let observation = match value {
             AuthProgress::Login(p) => Self::Login(p),
             AuthProgress::Registry(p) => Self::Registry(p),
-            AuthProgress::HomeRoster(p) => Self::HomeRoster(p),
             AuthProgress::ServerRoster(p) => Self::ServerRoster(p),
-            AuthProgress::ProfileSwitch(p) => Self::ProfileSwitch(p),
-            AuthProgress::ProfileRoster(p) => Self::ProfileRoster(p),
             AuthProgress::Endpoint(p) => return (Self::Endpoint(EndpointFact {
                 epoch: p.epoch, expected: p.expected, sid: p.id.raw(),
                 machine_id: p.machine_id, fresh: p.fresh, probe: p.probe,
@@ -220,7 +185,7 @@ mod identity_canon_tests {
         use nj_machine::machine::Canon;
         let identity = SessionIdentity::of(&Session {
             client_id: "synthetic-client".into(), account_token: "synthetic-account".into(),
-            user: UserRef { uuid: "synthetic-profile".into(), ..Default::default() },
+            user: crate::catalog::session::UserRef { uuid: "synthetic-profile".into(), ..Default::default() },
             ..Default::default()
         });
         let mut current = Canon::new();
