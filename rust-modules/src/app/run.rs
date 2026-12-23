@@ -1486,7 +1486,14 @@ fn hold_for_still_watching(app: &mut App, now: u32) -> bool {
     }
     let Some(player) = super::bridge::player_mut(&mut app.pages) else { return false };
     let asked = player.still_watching.asking();
-    if !player.still_watching.hold(crate::route::still_watching(), app.last_input, now) {
+    let setting = crate::route::still_watching();
+    if !asked {
+        // Once per automatic hand-off. Key presses and returns are in the log already, the pointer is not.
+        let (episodes, idle) = player.still_watching.since_input(app.last_input, now);
+        log(&format!("still watching: {setting:?}, {episodes} episodes and {} s since the last {}", idle / 1000,
+            if app.ptr.last_motion == app.last_input { "pointer movement" } else { "key, click or wheel, or start or return of the app" }));
+    }
+    if !player.still_watching.hold(setting, app.last_input, now) {
         return false;
     }
     if !asked {

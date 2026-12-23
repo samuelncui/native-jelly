@@ -47,14 +47,11 @@ impl Unattended {
         if self.asking() {
             return true;
         }
+        let (episodes, idle) = self.since_input(last_input, now);
         if self.input != last_input {
             self.input = last_input;
             self.auto_started = 0;
         }
-        // The episode the last input fell in is the first of the run.
-        let episodes = self.auto_started + 1;
-        // An input stamped later in this same frame is ahead of `now`.
-        let idle = Some(now.wrapping_sub(last_input)).filter(|&ms| ms < 0x8000_0000).unwrap_or(0);
         let due = setting.limit().is_some_and(|(count, minutes)| episodes >= count || idle >= minutes * 60_000);
         if due {
             self.question = Question::Due;
@@ -62,6 +59,14 @@ impl Unattended {
             self.auto_started += 1;
         }
         due
+    }
+
+    /// The episodes, and the milliseconds, since the last input. The episode it fell in is the first.
+    pub(crate) fn since_input(&self, last_input: u32, now: u32) -> (u32, u32) {
+        let episodes = if self.input == last_input { self.auto_started + 1 } else { 1 };
+        // An input stamped later in this same frame is ahead of `now`.
+        let idle = Some(now.wrapping_sub(last_input)).filter(|&ms| ms < 0x8000_0000).unwrap_or(0);
+        (episodes, idle)
     }
 
     /// Is the next episode being held back for the question?
