@@ -23,7 +23,6 @@ use crate::ui::frame::Budget;
 use crate::ui::hero_logo::{self, HeroLogo, LogoRung};
 use crate::ui::icons::Icon;
 use crate::ui::label::{Label, VAlign};
-use crate::ui::linked_heading::{self, LinkedHeading};
 use crate::ui::landing_hero::{
     base_scrim_ramp, stack_top as hero_stack_top, COL_W as HERO_COL_W,
     TEXT_BOTTOM as HERO_TEXT_BOTTOM,
@@ -49,7 +48,7 @@ use crate::ui::{hero_alpha, on_axis, Env, Painter, Rect, Spring, View};
 use super::clock_readout::ClockWatch;
 use super::plaintext_question::{self, AlertStep, Near, OfferWatch, PlaintextAlert};
 use super::registry::{
-    Compaction, RowSeats, RowDiff, tile_facts, AppFx, AppMsg, ContentArg, ContentReq, HomeCmd, HomeGroupKey, HomeHubIdentity, HomeItemIdentity, HomeItemKey, HomeLike,
+    Compaction, RowSeats, RowDiff, tile_facts, AppFx, AppMsg, HomeCmd, HomeGroupKey, HomeHubIdentity, HomeItemIdentity, HomeItemKey, HomeLike,
     HomeMemory, HomeReq, HomeTab, LoopReq, PageMemory,
 };
 
@@ -58,11 +57,6 @@ const FIRST_HUB_GROUP: u32 = 0x100;
 const HERO_PLAY_ELEM: u32 = 0;
 const HERO_INFO_ELEM: u32 = 1;
 const FIRST_ITEM_ELEM: u32 = 0x1000;
-/// A collection shelf's linked heading (`ui::linked_heading`) is keyed off its shelf's group: the
-/// heading's group AND its one element are `HEADING_BASE | shelf group`. Both derive from the
-/// interned hub group, so they survive reorder and page memory without a registry of their own;
-/// item elements and hub groups stay below this bit.
-const HEADING_BASE: u32 = 0x8000_0000;
 const HERO_NBTN: usize = 2;
 /// "Connect without encryption?" over the failure read-out (`screens::plaintext_question`): its
 /// group sits between the hero's and the first hub's, its two answers below the first item key.
@@ -122,10 +116,6 @@ struct HubProjection {
     identity: HomeHubIdentity,
     group: GroupId,
     elems: Vec<u32>,
-    /// Where the row's linked heading leads: the collection a promoted `custom.collection.*` hub
-    /// lists, classified once per publication. Every other row is unlinked and keeps its plain
-    /// heading.
-    link: Option<crate::catalog::collections::CollectionRef>,
     // Keys depend on ordered server/item identities, not changing title/resume metadata.
     // Empty rating keys carry the publication generation and are always rebuilt.
     basis: Vec<(crate::catalog::ServerId, String)>,
@@ -135,23 +125,13 @@ struct HubProjection {
 enum Located {
     Hero(usize),
     Item(usize, usize),
-    /// A collection shelf's linked heading, by row.
-    Heading(usize),
 }
 
 impl Located {
-    /// On the shelves (a card or a linked heading) rather than the hero.
+    /// On the shelves rather than the hero.
     fn on_grid(self) -> bool {
-        matches!(self, Self::Item(..) | Self::Heading(_))
+        matches!(self, Self::Item(..))
     }
-}
-
-fn heading_group(shelf: GroupId) -> GroupId {
-    GroupId(HEADING_BASE | shelf.0)
-}
-
-fn heading_elem(shelf: GroupId) -> u32 {
-    HEADING_BASE | shelf.0
 }
 
 /// What a row index past the grid reads: a shelf at rest, so a stale index never panics.
@@ -570,7 +550,6 @@ impl HomeScreen {
         self.next_group = group
             .checked_add(1)
             .expect("Home group-key space exhausted");
-        assert!(group < HEADING_BASE, "Home groups overlap the linked headings");
         self.push_group(HomeGroupKey {
             identity: identity.clone(),
             group,
@@ -626,7 +605,6 @@ impl HomeScreen {
         self.next_elem = elem
             .checked_add(1)
             .expect("Home element-key space exhausted");
-        assert!(elem < HEADING_BASE, "Home elements overlap the linked headings");
         let identity = match item {
             ItemRef::Item { sid, rk } => HomeItemIdentity::Item { hub: hub.clone(), sid, rk: rk.into() },
             ItemRef::Slot { generation, ordinal } => HomeItemIdentity::Slot { hub: hub.clone(), generation, ordinal },
@@ -673,15 +651,9 @@ impl HomeScreen {
             let Some(hub) = view.hub(row) else { continue };
             let same = hub.identity.is_some() && seats.at(row)
                 .is_some_and(|old: &HubProjection| old.identity.borrowed() == hub.identity);
-            let link = match hub.identity {
-                Some(HubIdentity::Identifier { sid, id, key }) =>
-                    crate::catalog::collections::promoted_collection_link(
-                        sid, id, key, hub.title, hub.items.first().map_or(0, |item| item.sec)),
-                _ => None,
-            };
             let cards = &hub.items[..hub.items.len().min(MAX_ITEMS)];
             if same && !duplicate && !self.projection_stale && seats.at(row).is_some_and(|old|
-                old.link == link && old.basis.len() == cards.len()
+                old.basis.len() == cards.len()
                     && old.basis.iter().zip(cards).all(|((sid, rk), item)|
                         !item.rk.is_empty() && *sid == item.sid && *rk == item.rk)) {
                 rows.push(seats.keep(row));
@@ -698,7 +670,7 @@ impl HomeScreen {
                 self.place_item(at, row as u32, col as u32)
             }).collect();
             seats.rebuilt(from);
-            rows.push(HubProjection { identity, group, elems, link,
+            rows.push(HubProjection { identity, group, elems,
                 basis: cards.iter().map(|item| (item.sid, item.rk.clone())).collect() });
         }
         let RowDiff { same_rows, matched, rebuilt, unclaimed } = seats.finish();
@@ -908,11 +880,6 @@ impl HomeScreen {
             HERO_INFO_ELEM => return Some(Located::Hero(1)),
             _ => {}
         }
-        if elem & HEADING_BASE != 0 {
-            return self.rows.iter().position(|row| {
-                heading_elem(row.group) == elem && row.link.is_some()
-            }).map(Located::Heading);
-        }
         self.elem_at
             .get(&elem)
             .map(|&(row, col)| Located::Item(row as usize, col as usize))
@@ -927,53 +894,17 @@ impl HomeScreen {
     fn focused_grid(&self, focus: Option<FocusKey<u32>>) -> Option<(usize, usize)> {
         match self.focused_loc(focus)? {
             Located::Item(row, col) => Some((row, col)),
-            Located::Hero(_) | Located::Heading(_) => None,
+            Located::Hero(_) => None,
         }
     }
 
-    /// The row a focused linked heading heads.
-    fn focused_heading(&self, focus: Option<FocusKey<u32>>) -> Option<usize> {
-        match self.focused_loc(focus)? {
-            Located::Heading(row) => Some(row),
-            Located::Hero(_) | Located::Item(..) => None,
-        }
-    }
-
-    /// The row whose label band is open (or opening) for `focus` — the focused card's row, `None`
-    /// on a linked heading, and `fallback` (the row a hero→grid door would open) otherwise.
-    fn band_row(&self, focus: Option<FocusKey<u32>>, fallback: usize) -> Option<usize> {
+    /// The row whose label band is open (or opening) for `focus` — the focused card's row, and
+    /// `fallback` (the row a hero→grid door would open) otherwise.
+    fn band_row(&self, focus: Option<FocusKey<u32>>, fallback: usize) -> usize {
         match self.focused_loc(focus) {
-            Some(Located::Item(row, _)) => Some(row),
-            Some(Located::Heading(_)) => None,
-            Some(Located::Hero(_)) | None => Some(fallback),
+            Some(Located::Item(row, _)) => row,
+            Some(Located::Hero(_)) | None => fallback,
         }
-    }
-
-    /// Where a row's linked heading leads, if it has one.
-    fn linked(&self, row: usize) -> Option<&crate::catalog::collections::CollectionRef> {
-        self.rows.get(row)?.link.as_ref()
-    }
-
-    /// The linked heading of `row`: title case, the hub's own title, its collection's member count
-    /// and its source annotation.
-    fn heading_widget<'a>(&self, view: HubsView<'a>, row: usize) -> Option<LinkedHeading<'a>> {
-        self.linked(row)?;
-        let hub = self.hub(view, row)?;
-        Some(LinkedHeading::heading(hub.title, hub.source).total(hub.total))
-    }
-
-    /// The heading's face: its cap top rides the row exactly as an unlinked heading does.
-    fn heading_rect(&self, view: HubsView<'_>, row: usize, measure: &dyn Measure, at: At,
-        focus: Option<FocusKey<u32>>) -> Option<Rect> {
-        let heading = self.heading_widget(view, row)?;
-        let m = heading.measure(measure);
-        let focused = self.focused_heading(focus) == Some(row);
-        let y = match at {
-            At::Drawn => heading_y(self.grid.shelf(row).base_y, self.grid.shelf(row).lift()),
-            At::SpringTarget => GRID_TOP_Y + shelf_top_banded(row, self.band_row(focus, row))
-                - self.grid.scroll_target - TITLE_DY,
-        };
-        Some(heading.face_rect(MARGIN_X, y, f32::from(focused), &m))
     }
 
     fn visible_focus(&self, focus: Option<FocusKey<u32>>) -> Option<FocusKey<u32>> {
@@ -1025,10 +956,8 @@ impl HomeScreen {
             }
             shelf.update(count, col, &RowStyle::HOME, dt);
         }
-        let revealed = focused.map(|(row, _)| (row, Some(row)))
-            .or_else(|| self.focused_heading(cx.focus.current).map(|row| (row, None)));
-        if let Some((row, band_row)) = revealed.filter(|(r, _)| *r < self.rows.len() && !self.free) {
-            let (lo, hi) = row_reveal_band(shelf_top_banded(row, band_row));
+        if let Some((row, _)) = focused.filter(|(r, _)| *r < self.rows.len() && !self.free) {
+            let (lo, hi) = row_reveal_band(shelf_top_settled(row, row));
             self.grid.scroll_target = card_row::reveal(
                 self.grid.scroll_y.pos,
                 lo,
@@ -1382,16 +1311,6 @@ impl HomeScreen {
                 )
             }
             Located::Hero(_) => return,
-            Located::Heading(row) => {
-                // OK on a linked heading opens the collection it names. BACK from that page
-                // returns here: the heading is an ordinary engine key the return state restores.
-                if let Some(link) = self.linked(row) {
-                    fx.push(Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Collection(
-                        link.clone(),
-                    )))));
-                }
-                return;
-            }
             Located::Item(row, col) => {
                 let Some(item) = self.item_at(view, row, col) else {
                     return;
@@ -1459,8 +1378,7 @@ impl HomeScreen {
             });
         }
         crate::ui::profile::phase("hm.grid", || {
-            let heading = self.focused_heading(visible_focus);
-            self.draw_grid(view, &env, p, f.press.scale, grid_focus, heading, f.measure)
+            self.draw_grid(view, &env, p, f.press.scale, grid_focus, f.measure)
         });
         crate::ui::profile::phase("hm.status", || self.draw_status(view, &env, p, focus));
         crate::ui::testpat::underlay(p);
@@ -1589,7 +1507,6 @@ impl HomeScreen {
         p: Painter,
         press_scale: f32,
         focused: Option<(usize, usize)>,
-        heading: Option<usize>,
         measure: &dyn Measure,
     ) {
         for row in 0..self.rows.len() {
@@ -1600,18 +1517,7 @@ impl HomeScreen {
                 continue;
             }
             let row_y = self.grid.shelf(row).base_y;
-            if let Some(linked) = self.heading_widget(view, row).filter(|_| env.sp > 0.02) {
-                let m = linked.measure(measure);
-                let focus_t = f32::from(heading == Some(row) && env.sp > 0.5);
-                linked.draw(
-                    p.alpha(env.sp),
-                    MARGIN_X,
-                    heading_y(row_y, self.grid.shelf(row).lift()),
-                    focus_t,
-                    &m,
-                    measure,
-                );
-            } else if env.sp > 0.02 {
+            if env.sp > 0.02 {
                 card_row::draw_heading(
                     p.alpha(env.sp),
                     hub.title,
@@ -1781,17 +1687,6 @@ impl HomeScreen {
                         },
                     );
                 }
-                // After the row's tiles, so a popped tile's glow never wins the heading's hit.
-                if let (Some(heading), Some(rect)) = (
-                    self.heading_widget(view, row_index),
-                    self.heading_rect(view, row_index, f.measure, At::Drawn, focus),
-                ) {
-                    let visible = rect.y >= crate::ui::widgets::TOP_BAR_BOTTOM
-                        && rect.y + rect.h <= SCR_H;
-                    if visible {
-                        heading.stop(f, rect, FocusKey { entry: self.entry, elem: heading_elem(row.group) });
-                    }
-                }
             }
         }
     }
@@ -1809,7 +1704,6 @@ impl HomeScreen {
         match self.focused_loc(focus)? {
             Located::Hero(_) => self.selected_hero(view).map(|h| h.item),
             Located::Item(row, col) => self.item_at(view, row, col),
-            Located::Heading(_) => None,
         }
     }
 
@@ -1994,30 +1888,11 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
         });
         let band_row = self.band_row(cx.focus.current, 0);
         for (row, projection) in self.rows.iter().enumerate() {
-            let top = GRID_TOP_Y + shelf_top_banded(row, band_row) - self.grid.scroll_target;
-            let linked = self.linked(row).is_some();
-            if linked {
-                if let Some(rect) =
-                    self.heading_rect(view, row, cx.measure, At::SpringTarget, cx.focus.current)
-                {
-                    out.push(linked_heading::group_spec(heading_group(projection.group), rect));
-                }
-            }
+            let top = GRID_TOP_Y + shelf_top_settled(row, band_row) - self.grid.scroll_target;
             out.push(GroupSpec {
                 id: projection.group,
                 kind: GroupKind::Row { wrap: false },
-                // DOWN from the linked heading returns to the card this shelf remembered;
-                // every other door keeps the shelf's nearest-column projection.
-                seat: if linked {
-                    linked_heading::shelf_seat(
-                        &cx.focus,
-                        heading_elem(projection.group),
-                        projection.group,
-                        Seat::Nearest,
-                    )
-                } else {
-                    Seat::Nearest
-                },
+                seat: Seat::Nearest,
                 reachable: AxisMask::BOTH,
                 edge: [
                     EdgeRule::Geometric,
@@ -2044,7 +1919,6 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
         match self.locate(*key)? {
             Located::Hero(index) => (index < hero_group_len(H::hubs(cx))).then_some(HERO_GROUP),
             Located::Item(row, _) => self.rows.get(row).map(|r| r.group),
-            Located::Heading(row) => self.rows.get(row).map(|r| heading_group(r.group)),
         }
     }
 
@@ -2072,8 +1946,7 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                     .copied(),
                 _ => None,
             },
-            // One element, LEFT/RIGHT inert; UP/DOWN are the group's doors.
-            Some(Located::Heading(_)) | None => None,
+            None => None,
         };
         next.map(|elem| {
             Step::Move(FocusKey {
@@ -2115,20 +1988,6 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                     rest_rect: base.scaled(crate::ui::widgets::CTRL_FOCUS_SCALE),
                     clip: Rect::FULL,
                     index: Some(index as u32),
-                })
-            }
-            Located::Heading(row) => {
-                let rect = self.heading_rect(view, row, cx.measure, at, cx.focus.current)?;
-                Some(Placed {
-                    rect,
-                    rest_rect: rect,
-                    clip: Rect::new(
-                        0.0,
-                        crate::ui::widgets::TOP_BAR_BOTTOM,
-                        SCR_W,
-                        SCR_H - crate::ui::widgets::TOP_BAR_BOTTOM,
-                    ),
-                    index: None,
                 })
             }
             Located::Item(row, col) => {
@@ -2189,7 +2048,7 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
         if let Some(located) = self.locate(want.elem) {
             let valid = match located {
                 Located::Hero(index) => index < hero_group_len(H::hubs(cx)),
-                Located::Item(_, _) | Located::Heading(_) => true,
+                Located::Item(_, _) => true,
             };
             if valid {
                 return want;
@@ -2231,12 +2090,6 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
             return FocusKey {
                 entry: self.entry,
                 elem: HERO_PLAY_ELEM,
-            };
-        }
-        if let Some(row) = self.rows.iter().find(|r| heading_group(r.group) == group) {
-            return FocusKey {
-                entry: self.entry,
-                elem: heading_elem(row.group),
             };
         }
         let Some((row_index, row)) = self.rows.iter().enumerate().find(|(_, r)| r.group == group)
@@ -2441,7 +2294,7 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                     self.free = false;
                     match to_loc {
                         Some(Located::Hero(_)) => self.snap_target = 0.0,
-                        Some(Located::Item(_, _) | Located::Heading(_)) => self.snap_target = 1.0,
+                        Some(Located::Item(_, _)) => self.snap_target = 1.0,
                         None => {}
                     }
                     if let Some(Located::Item(row, _)) = to_loc {
@@ -2593,20 +2446,6 @@ impl<H: HomeLike> Screen<H> for HomeScreen {
             dir: Dir::Up,
             to: crate::ui::containers::tabs::STRIP,
         });
-        // A collection shelf's linked heading sits between the shelf above and its own cards:
-        // UP from any card reaches it, DOWN returns to the remembered card, and it is the next
-        // stop DOWN from the shelf above. The engine takes the FIRST matching link, so these
-        // precede the first shelf's UP door to the hero.
-        for (row, projection) in self.rows.iter().enumerate() {
-            if projection.link.is_none() {
-                continue;
-            }
-            let heading = heading_group(projection.group);
-            out.extend(linked_heading::links(heading, projection.group));
-            let above = row.checked_sub(1).map_or(HERO_GROUP, |r| self.rows[r].group);
-            out.push(Link { from: heading, dir: Dir::Up, to: above });
-            out.push(Link { from: above, dir: Dir::Down, to: heading });
-        }
         if let Some(first) = self.rows.first() {
             out.push(Link {
                 from: HERO_GROUP,
@@ -2788,12 +2627,7 @@ fn grid_max_scroll(rows: usize) -> f32 {
     (h - (SCR_H - CONTENT_Y) + 60.0).max(0.0)
 }
 fn shelf_top_settled(row: usize, focus_row: usize) -> f32 {
-    shelf_top_banded(row, Some(focus_row))
-}
-/// [`shelf_top_settled`] with the open label band named explicitly: `None` while a linked heading
-/// holds focus, which opens no row's band.
-fn shelf_top_banded(row: usize, band_row: Option<usize>) -> f32 {
-    card_row::settled_top(row, band_row, card_row::ROW_PITCH_FIXED)
+    card_row::settled_top(row, Some(focus_row), card_row::ROW_PITCH_FIXED)
 }
 
 fn wash_corners(hero: Option<&PmsMovie>, grid: [[f32; 4]; 4], snap: f32) -> [[f32; 4]; 4] {

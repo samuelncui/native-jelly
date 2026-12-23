@@ -206,8 +206,8 @@ pub struct Hub {
     #[serde(default, deserialize_with = "de_i64")]
     pub size: i64,
     /// How many items the hub's listing holds in ALL, when the hub embeds only a page of them
-    /// (`plex-openapi.json`'s `Hub.totalSize`). A collection hub's member count — the "· N" its
-    /// linked heading carries — is this, or [`Self::size`] when the server sent no total.
+    /// (`plex-openapi.json`'s `Hub.totalSize`). A collection hub's member count is this, or
+    /// [`Self::size`] when the server sent no total.
     #[serde(rename = "totalSize", default, deserialize_with = "de_i64")]
     pub total_size: i64,
 }

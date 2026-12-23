@@ -90,15 +90,6 @@ pub(crate) struct Shelf {
     /// rows, which rotate their subject on every call (§3a) — anything remembering a position by
     /// it owes a fallback for an id that is simply not there any more.
     pub(crate) id: String,
-    /// The hub's provider listing `key`, verbatim. A promoted `custom.collection.*` shelf's key is
-    /// `/library/collections/{rk}/children` — the collection its linked heading opens.
-    pub(crate) key: String,
-    /// Where a promoted `custom.collection.*` shelf's linked heading leads, classified once at
-    /// parse ([`crate::catalog::collections::promoted_collection_link`]); `None` for every other hub.
-    pub(crate) link: Option<crate::catalog::collections::CollectionRef>,
-    /// Every item the hub's listing holds (`plex::Hub::total`), which `items` caps — a linked
-    /// collection heading's "· N". 0 when the server named no total.
-    pub(crate) total: usize,
     pub(crate) title: String,
     /// A Continue Watching row scoped to this section. **Not `home.continue`**, which is
     /// `pms`'s whole-server id and does not appear here — see [`shelf_is_continue`].
@@ -415,10 +406,10 @@ impl super::BrowseState {
         let spawned = nj_base::task::spawn_small("libhubs", move || {
             let shelves = catch_unwind(|| {
                 if let Some(j) = client.jf() {
-                    return Some(parse_jf_shelves(&j.library_shelves(key, HUB_FETCH_COUNT)?, sid, key));
+                    return Some(parse_jf_shelves(&j.library_shelves(key, HUB_FETCH_COUNT)?, sid));
                 }
                 let mc = client.library_hubs(key, HUB_FETCH_COUNT)?;
-                Some(parse_hubs(&mc, sid, key))
+                Some(parse_hubs(&mc, sid))
             })
             .unwrap_or(None);
             *worker_adapter.hubs.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(HubResult {
@@ -638,21 +629,6 @@ pub(crate) fn seed_shelves_for_owner_test(
     titles: &[&str],
     per_row: usize,
 ) {
-    let rows: Vec<_> = titles.iter().map(|title| (*title, "", *title)).collect();
-    seed_named_shelves_for_owner_test(state, sec, &rows, per_row);
-}
-
-/// [`seed_shelves_for_owner_test`] with each shelf's `(hubIdentifier, key, title)` named — a
-/// promoted collection shelf needs its identifier and listing key.
-#[cfg(test)]
-pub(crate) fn seed_named_shelves_for_owner_test(
-    state: &mut super::BrowseState,
-    sec: usize,
-    rows: &[(&str, &str, &str)],
-    per_row: usize,
-) {
-    let sid = state.section_sid(sec).unwrap_or(ServerId::UNSET);
-    let section = state.sections().get(sec).map_or(0, |s| s.key);
     let Some(st) = state.state_mut(sec) else {
         return;
     };
@@ -662,20 +638,17 @@ pub(crate) fn seed_named_shelves_for_owner_test(
     };
     st.hubs.armed = true;
     st.hubs.land_ok(
-        rows
+        titles
             .iter()
-            .map(|(id, key, title)| Shelf {
+            .map(|id| Shelf {
                 id: (*id).into(),
-                key: (*key).into(),
-                link: crate::catalog::collections::promoted_collection_link(sid, id, key, title, section),
-                total: per_row,
-                title: (*title).into(),
-                is_continue: shelf_is_continue(id, key),
+                title: (*id).into(),
+                is_continue: shelf_is_continue(id, ""),
                 landscape: false,
                 items: (0..per_row)
                     .map(|index| PmsMovie {
                         rk: format!("{id}-{index}"),
-                        title: format!("{title} {index}"),
+                        title: format!("{id} {index}"),
                         ..Default::default()
                     })
                     .collect(),
@@ -749,7 +722,7 @@ pub(super) struct HubResult {
 /// EMPTY hub is dropped entirely, which §3a measured as the common case (one movie section
 /// answered with 6 hubs of which 5 were empty), so this is required rather than tidy: a client
 /// that draws what it is given draws five headings over nothing.
-pub(crate) fn parse_hubs(mc: &crate::catalog::MediaContainer, sid: ServerId, section: i64) -> Vec<Shelf> {
+pub(crate) fn parse_hubs(mc: &crate::catalog::MediaContainer, sid: ServerId) -> Vec<Shelf> {
     let mut out = Vec::new();
     for hub in &mc.hub {
         if out.len() >= MAX_SHELVES {
@@ -769,14 +742,14 @@ pub(crate) fn parse_hubs(mc: &crate::catalog::MediaContainer, sid: ServerId, sec
         if hub.title.is_empty() {
             continue; // a row with no heading has nothing to say about what is in it
         }
-        out.push(section_shelf(sid, section, &hub.hub_identifier, &hub.key, &hub.title, hub.total(), items));
+        out.push(section_shelf(&hub.hub_identifier, &hub.key, &hub.title, items));
     }
     out
 }
 
 /// [`parse_hubs`] for a Jellyfin library: its Continue Watching, Next Up and Recently Added
 /// shelves, rows built straight from the `BaseItemDto`s under the same filter.
-pub(crate) fn parse_jf_shelves(shelves: &[crate::jf::JfShelf], sid: ServerId, section: i64) -> Vec<Shelf> {
+pub(crate) fn parse_jf_shelves(shelves: &[crate::jf::JfShelf], sid: ServerId) -> Vec<Shelf> {
     let mut out = Vec::new();
     for shelf in shelves {
         if out.len() >= MAX_SHELVES {
@@ -793,21 +766,16 @@ pub(crate) fn parse_jf_shelves(shelves: &[crate::jf::JfShelf], sid: ServerId, se
         if items.is_empty() || shelf.title.is_empty() {
             continue;
         }
-        out.push(section_shelf(sid, section, &shelf.identifier, &shelf.key, &shelf.title, shelf.items.len(), items));
+        out.push(section_shelf(&shelf.identifier, &shelf.key, &shelf.title, items));
     }
     out
 }
 
-fn section_shelf(sid: ServerId, section: i64, id: &str, key: &str, title: &str, total: usize,
-    items: Vec<PmsMovie>) -> Shelf
-{
+fn section_shelf(id: &str, key: &str, title: &str, items: Vec<PmsMovie>) -> Shelf {
     Shelf {
         is_continue: shelf_is_continue(id, key),
         landscape: is_episode_shelf(&items),
         id: id.to_string(),
-        key: key.to_string(),
-        link: crate::catalog::collections::promoted_collection_link(sid, id, key, title, section),
-        total,
         title: crate::catalog::hub_title::localized_hub_title(
             crate::catalog::hub_title::Scope::Section,
             id,
@@ -1022,8 +990,8 @@ mod tests {
        "key":"/hubs/sections/1/recentlyAdded/items","Metadata":[
          {"ratingKey":"2001","type":"show","title":"Beta","thumb":"/t/2001"},
          {"ratingKey":"2002","type":"episode","title":"Gamma","thumb":"/t/2002"}]},
-      {"hubIdentifier":"custom.collection.1.14.14","title":"Toy Story Collection","type":"movie",
-       "size":1,"key":"/library/collections/14/children","Metadata":[
+      {"hubIdentifier":"movie.genre.1.14","title":"Adventure","type":"movie",
+       "size":1,"key":"/library/sections/1/all?genre=14","Metadata":[
          {"ratingKey":"3001","type":"movie","title":"Delta","thumb":"/t/3001"}]}
     ]}}"#;
 
@@ -1037,7 +1005,7 @@ mod tests {
     }
 
     fn parsed() -> Vec<Shelf> {
-        parse_hubs(&container(HUBS_JSON), ServerId::from_raw(0), 1)
+        parse_hubs(&container(HUBS_JSON), ServerId::from_raw(0))
     }
 
     /// The shelves come back in the SERVER OWNER's order — this endpoint quotes their
@@ -1055,7 +1023,7 @@ mod tests {
             vec![
                 "Continue Watching",
                 "Recently Added",
-                "Toy Story Collection"
+                "Adventure"
             ],
             "the empty actor/director hub is not a heading over nothing"
         );
@@ -1103,7 +1071,7 @@ mod tests {
     /// `/hubs/sections/{id}` Recently Added hub (`tv.recentlyadded.1`/`movie.recentlyadded.1`,
     /// PMS's own title is a plain "Recently Added" here — §3a) renders THIS client's `be` catalog
     /// string under a `be` UI, the same unconditional override Home already gets, while a hub
-    /// this catalog does not recognize (a custom collection shelf) keeps drawing PMS's own title
+    /// this catalog does not recognize (a genre shelf) keeps drawing PMS's own title
     /// verbatim in any language — exactly `an_unrecognized_hub_identifier_keeps_the_pms_title_verbatim`'s
     /// rule in `pms_multi_source_merge_tests.rs`, proven here at the OTHER scope. Watched RED
     /// against a plain `hub.title.clone()` before the override was wired in.
@@ -1113,11 +1081,11 @@ mod tests {
         let json = r#"{"MediaContainer":{"Hub":[
           {"hubIdentifier":"tv.recentlyadded.1","title":"Recently Added","type":"mixed",
            "Metadata":[{"ratingKey":"2001","type":"show","title":"Beta","thumb":"/t/2001"}]},
-          {"hubIdentifier":"custom.collection.1.14.14","title":"Toy Story Collection","type":"movie",
-           "key":"/library/collections/14/children","Metadata":[
+          {"hubIdentifier":"movie.genre.1.14","title":"Adventure","type":"movie",
+           "key":"/library/sections/1/all?genre=14","Metadata":[
              {"ratingKey":"3001","type":"movie","title":"Delta","thumb":"/t/3001"}]}
         ]}}"#;
-        let sh = parse_hubs(&container(json), ServerId::from_raw(0), 1);
+        let sh = parse_hubs(&container(json), ServerId::from_raw(0));
         assert_eq!(sh.len(), 2);
         assert_eq!(
             sh[0].title, "Нядаўна дададзенае",
@@ -1125,24 +1093,22 @@ mod tests {
              not PMS's own title — and with no library name, unlike Home's form"
         );
         assert_eq!(
-            sh[1].title, "Toy Story Collection",
+            sh[1].title, "Adventure",
             "an id this catalog does not enumerate keeps drawing PMS's own text verbatim"
         );
     }
 
     #[test]
-    fn collection_metadata_is_dropped_but_collection_shelves_of_movies_survive() {
+    fn collection_rows_are_dropped_but_a_neighbouring_shelf_of_movies_survives() {
         let json = r#"{"MediaContainer":{"Hub":[
           {"hubIdentifier":"movie.recentlyadded.1","title":"Recently Added","type":"mixed",
            "Metadata":[{"ratingKey":"50001","type":"collection","title":"A Collection","thumb":"/c"}]},
-          {"hubIdentifier":"custom.collection.1.50001.50001","title":"A Collection","type":"movie",
-           "key":"/library/collections/50001/children","Metadata":[
+          {"hubIdentifier":"movie.genre.1.14","title":"Adventure","type":"movie",
+           "key":"/library/sections/1/all?genre=14","Metadata":[
              {"ratingKey":"11","type":"movie","title":"A Film","thumb":"/m"}]}]}}"#;
-        let shelves = parse_hubs(&container(json), ServerId::from_raw(0), 1);
+        let shelves = parse_hubs(&container(json), ServerId::from_raw(0));
         assert_eq!(shelves.len(), 1, "a collection row must not become a movie card");
-        assert_eq!(shelves[0].id, "custom.collection.1.50001.50001");
-        assert_eq!(shelves[0].key, "/library/collections/50001/children",
-            "a collection shelf keeps the listing key its linked heading opens");
+        assert_eq!(shelves[0].id, "movie.genre.1.14");
         assert_eq!(shelves[0].items.len(), 1);
         assert_eq!(shelves[0].items[0].rk, "11");
         assert_eq!(shelves[0].items[0].kind, 0);
@@ -1158,7 +1124,7 @@ mod tests {
              {"ratingKey":"1","type":"movie","title":"No Art"},
              {"ratingKey":"2","type":"movie","title":"","thumb":"/t/2"}]}]}}"#;
         assert!(
-            parse_hubs(&container(json), ServerId::from_raw(0), 1).is_empty(),
+            parse_hubs(&container(json), ServerId::from_raw(0)).is_empty(),
             "one row has no art and the other no title: the hub has nothing to draw"
         );
     }
@@ -1186,7 +1152,7 @@ mod tests {
             r#"{{"MediaContainer":{{"Hub":[{}]}}}}"#,
             hubs.trim_end_matches(',')
         );
-        let sh = parse_hubs(&container(&json), ServerId::from_raw(0), 1);
+        let sh = parse_hubs(&container(&json), ServerId::from_raw(0));
         assert_eq!(sh.len(), MAX_SHELVES, "the document is bounded");
         assert!(
             sh.iter().all(|s| s.items.len() == MAX_SHELF_ITEMS),

@@ -641,7 +641,7 @@ pub(crate) fn draw_heading(
 }
 
 /// [`heading_flow`] against a right boundary: the one elision rule every shelf heading shares,
-/// [`draw_heading`]'s and `ui::linked_heading`'s. `run` receives each run already elided and
+/// [`draw_heading`]'s. `run` receives each run already elided and
 /// returns its advance, so the measured and the drawn flow stay one expression.
 ///
 /// **`max_w` is a RIGHT BOUNDARY, and a run that would cross it is elided rather than clipped** —

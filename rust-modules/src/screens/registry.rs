@@ -2340,7 +2340,9 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0x743295c37a10cb10.
 // The Filmography screen's removal retired its shapes, with the table's tall-row flag.
 // Previous pin: 0x2853bc2f91be84b5.
-const SCREEN_SHAPES_PIN: u64 = 0xdedfd8e1404ef63b;
+// The Library's shelves no longer record a linked heading.
+// Previous pin: 0xdedfd8e1404ef63b.
+const SCREEN_SHAPES_PIN: u64 = 0x3973d05f2696b226;
 
 #[cfg(test)]
 mod arg_tests {

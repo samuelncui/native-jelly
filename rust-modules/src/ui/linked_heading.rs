@@ -26,35 +26,17 @@ fn focus_scale(focus_t: f32) -> f32 {
     1.0 + (widgets::CTRL_FOCUS_SCALE - 1.0) * focus_t.clamp(0.0, 1.0)
 }
 
-/// One text run of a BOUNDED heading, already elided: what [`LinkedHeading::draw`] paints
-/// without flowing and eliding the heading a second time.
-#[derive(Clone, Debug)]
-struct Run {
-    text: String,
-    dx: f32,
-    size: std::os::raw::c_int,
-    bold: std::os::raw::c_int,
-    ink: [f32; 4],
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct LinkedMeasure {
     run_w: f32,
     face_w: f32,
-    /// A bounded heading's elided runs, kept so the draw reuses the measure's elision. Empty for
-    /// every other heading, whose flow draws straight from the strings at no elision cost.
-    runs: Vec<Run>,
-    /// The annotation as drawn: its member count, its source, or "N · source".
+    /// The annotation as drawn: its member count, empty when unknown.
     note: String,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LinkedHeading<'a> {
     title: &'a str,
-    count: &'a str,
-    /// The heading's room from its origin, chevron included — `card_row::draw_heading`'s
-    /// `max_w`. `INFINITY` (the default) never elides.
-    max_w: f32,
     /// How many members the linked collection holds — the "· N" the heading carries after its
     /// title (`Collections.dc.html` D1/E1). 0 draws no count.
     total: usize,
@@ -63,61 +45,30 @@ pub(crate) struct LinkedHeading<'a> {
 impl<'a> LinkedHeading<'a> {
     pub(crate) const HEIGHT: f32 = FACE_H;
 
-    pub(crate) const fn heading(title: &'a str, count: &'a str) -> Self {
-        Self {
-            title,
-            count,
-            max_w: f32::INFINITY,
-            total: 0,
-        }
+    pub(crate) const fn heading(title: &'a str) -> Self {
+        Self { title, total: 0 }
     }
 
-    /// Bound the heading to `max_w` from its origin (the Library's rail sits to the right of its
-    /// shelves). The text runs elide through `card_row::bounded_heading_flow`, the same rule an
-    /// unlinked shelf heading follows; the chevron always keeps its room.
-    pub(crate) const fn bounded(mut self, max_w: f32) -> Self {
-        self.max_w = max_w;
-        self
-    }
-
-    /// The linked collection's member count, drawn after the title and before any
-    /// source annotation it was built with.
+    /// The linked collection's member count, drawn after the title.
     pub(crate) const fn total(mut self, total: usize) -> Self {
         self.total = total;
         self
     }
 
-    /// The annotation: the count, the source, or both, count first.
+    /// The annotation: the count, or nothing when it is unknown.
     fn note(&self) -> String {
-        match (self.total, self.count.is_empty()) {
-            (0, _) => self.count.to_owned(),
-            (n, true) => n.to_string(),
-            (n, false) => format!("{n} \u{b7} {}", self.count),
+        match self.total {
+            0 => String::new(),
+            n => n.to_string(),
         }
     }
 
-    fn text_room(&self) -> f32 {
-        self.max_w - (CHEVRON_GAP + CHEVRON_SIZE - CHEVRON_BEARING_L - CHEVRON_BEARING_R)
-    }
-
     pub(crate) fn measure(&self, measure: &dyn Measure) -> LinkedMeasure {
-        let mut runs = Vec::new();
         let note = self.note();
-        let keep = self.max_w.is_finite();
-        let run_w = card_row::bounded_heading_flow(
-            self.title,
-            &note,
-            self.text_room(),
-            measure,
-            |s, dx, size, bold, ink| {
-                if keep {
-                    runs.push(Run { text: s.to_string(), dx, size, bold, ink });
-                }
-                measure.width_str(s, size, bold != 0)
-            },
-        );
+        let run_w = card_row::heading_flow(self.title, &note, |s, _, size, bold, _| {
+            measure.width_str(s, size, bold != 0)
+        });
         LinkedMeasure {
-            runs,
             note,
             run_w,
             face_w: 2.0 * SIDE_PAD + run_w + CHEVRON_GAP + CHEVRON_SIZE
@@ -155,7 +106,6 @@ impl<'a> LinkedHeading<'a> {
         y: f32,
         focus_t: f32,
         m: &LinkedMeasure,
-        measure: &dyn Measure,
     ) {
         let focused = focus_t > 0.0;
         let face = self.face_rect(x, y, focus_t, m);
@@ -170,23 +120,10 @@ impl<'a> LinkedHeading<'a> {
         }
 
         let content_x = self.content_x(face);
-        if !m.runs.is_empty() {
-            let ink = |own: [f32; 4]| if focused { ACCENT_INK } else { own };
-            for r in &m.runs {
-                draw_cap(p, &r.text, content_x + r.dx, y, r.size, r.bold != 0, ink(r.ink));
-            }
-        } else {
-            card_row::bounded_heading_flow(
-                self.title,
-                &m.note,
-                self.text_room(),
-                measure,
-                |s, dx, size, bold, ink| {
-                    draw_cap(p, s, content_x + dx, y, size, bold != 0,
-                        if focused { ACCENT_INK } else { ink })
-                },
-            );
-        }
+        card_row::heading_flow(self.title, &m.note, |s, dx, size, bold, ink| {
+            draw_cap(p, s, content_x + dx, y, size, bold != 0,
+                if focused { ACCENT_INK } else { ink })
+        });
         let mut rx = content_x + m.run_w;
         rx += CHEVRON_GAP - CHEVRON_BEARING_L;
         icons::draw(
@@ -332,7 +269,7 @@ mod tests {
     #[test]
     fn heading_geometry_uses_the_drawn_cap_band_and_keeps_the_title_at_96() {
         let measure = FixtureMeasure;
-        let heading = LinkedHeading::heading("Title", "12");
+        let heading = LinkedHeading::heading("Title").total(12);
         let m = heading.measure(&measure);
         let x = super::super::consts::MARGIN_X;
         let y = 200.0;
@@ -354,7 +291,7 @@ mod tests {
     #[test]
     fn a_focused_heading_scales_its_padding_not_its_empty_face() {
         let measure = FixtureMeasure;
-        let heading = LinkedHeading::heading("Starfall Saga Collection", "12");
+        let heading = LinkedHeading::heading("Starfall Saga Collection").total(12);
         let m = heading.measure(&measure);
         let x = super::super::consts::MARGIN_X;
         let s = widgets::CTRL_FOCUS_SCALE;
@@ -384,7 +321,7 @@ mod tests {
     /// face after the chevron against `SIDE_PAD` before the title).
     #[test]
     fn a_focused_heading_pill_has_equal_air_either_side() {
-        let h = LinkedHeading::heading("Collections", "");
+        let h = LinkedHeading::heading("Collections");
         let (lead, trail) = air(h, 0.0);
         assert!((lead - SIDE_PAD).abs() < 0.01, "resting lead {lead}");
         assert!((trail - SIDE_PAD).abs() < 0.01, "resting trail {trail}");
@@ -398,19 +335,16 @@ mod tests {
         }
     }
 
-    /// D1/E1: "Starfall Saga Collection · 12 ›" — the count rides after the title, ahead of any
-    /// source annotation, and a zero count draws none.
+    /// D1/E1: "Starfall Saga Collection · 12 ›" — the count rides after the title, and a zero count
+    /// draws none.
     #[test]
     fn a_heading_carries_its_collections_count() {
         let measure = FixtureMeasure;
-        let plain = LinkedHeading::heading("Saga", "").measure(&measure);
-        let counted = LinkedHeading::heading("Saga", "").total(12);
+        let plain = LinkedHeading::heading("Saga").measure(&measure);
+        let counted = LinkedHeading::heading("Saga").total(12);
         assert_eq!(counted.measure(&measure).note, "12");
         assert!(counted.measure(&measure).run_w > plain.run_w);
-        assert_eq!(LinkedHeading::heading("Saga", "friend").total(12).measure(&measure).note,
-            "12 \u{b7} friend");
-        assert_eq!(LinkedHeading::heading("Saga", "friend").measure(&measure).note, "friend");
-        assert_eq!(LinkedHeading::heading("Saga", "").total(0).measure(&measure).note, "");
+        assert_eq!(LinkedHeading::heading("Saga").total(0).measure(&measure).note, "");
     }
 
     #[test]

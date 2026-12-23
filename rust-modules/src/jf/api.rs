@@ -961,10 +961,6 @@ impl<'a> Jf<'a> {
         Some(rows)
     }
 
-    pub fn promoted(&self) -> Option<MediaContainer> {
-        Some(MediaContainer::default())
-    }
-
     // ---- search ---------------------------------------------------------------------------
 
     /// Titles matching `query`, grouped Movies / Shows / Episodes / Collections, and the people
