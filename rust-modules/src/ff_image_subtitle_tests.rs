@@ -275,6 +275,7 @@ fn a_refused_p7_stream_frees_its_image_subtitle_decoders() {
         0,
         None,
         None,
+        None,
         SendPtr(&mut *video),
         SendPtr(&mut *audio),
         SendPtr(&mut *hs),
