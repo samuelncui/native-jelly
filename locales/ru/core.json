@@ -11,7 +11,6 @@
   "core.season": "С{season}",
   "core.episode": "Э{episode}",
   "core.episode_ordinal": "С{season}, Э{episode}",
-  "core.shared_by": "Доступ предоставил {handle}",
   "core.preview_fault": "Резервный отчёт о сбое C",
   "core.preview_panic": "Резервный отчёт о панике Rust",
   "core.preview_domains": "Возможные значения ошибок воспроизведения:",

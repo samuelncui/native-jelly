@@ -1,4 +1,4 @@
-//! Migration inventory for the 73 legacy `ui/detail.rs` regressions.
+//! Migration inventory for the 70 remaining legacy `ui/detail.rs` regressions.
 //!
 //! Geometry entries marked `ui/detail_layout.rs` are intentionally owned by Luna's shared-helper
 //! port because Home and diagnostics consume the same contract. Every other entry remains in this
@@ -3061,18 +3061,6 @@ const LEGACY_TEST_MAP: &[(&str, &str)] = &[
         "screens/detail/hero.rs",
     ),
     (
-        "the_source_credit_is_the_last_run_on_the_line_after_the_play_mode_fragment",
-        "screens/detail/hero.rs",
-    ),
-    (
-        "a_credit_with_nothing_in_front_of_it_opens_the_line_bare",
-        "screens/detail/hero.rs",
-    ),
-    (
-        "the_trailing_credit_is_the_first_member_the_row_gives_up",
-        "screens/detail/hero.rs",
-    ),
-    (
         "the_crew_credit_names_the_right_job_for_the_kind_of_item",
         "screens/detail/hero.rs",
     ),
@@ -3323,12 +3311,12 @@ const LEGACY_TEST_MAP: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn legacy_detail_inventory_has_73_unique_source_names() {
-    assert_eq!(LEGACY_TEST_MAP.len(), 73);
+fn legacy_detail_inventory_has_70_unique_source_names() {
+    assert_eq!(LEGACY_TEST_MAP.len(), 70);
     let mut names: Vec<&str> = LEGACY_TEST_MAP.iter().map(|(name, _)| *name).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 73, "every legacy test is mapped exactly once");
+    assert_eq!(names.len(), 70, "every legacy test is mapped exactly once");
     assert!(LEGACY_TEST_MAP
         .iter()
         .all(|(_, destination)| !destination.is_empty()));

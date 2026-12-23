@@ -87,7 +87,6 @@ fn retained_home_publication_survives_commit_and_reset_without_copying_items() {
     assert!(std::ptr::eq(view.hub(0).unwrap().items.first().unwrap(), item));
     assert_eq!(view.hub(0).unwrap().identity, Some(HubIdentity::ContinueWatching));
     assert_eq!(view.hub(0).unwrap().source, "");
-    assert_eq!(view.hero(0).unwrap().source, "");
     reset(&mut o.state, &o.adapter);
     let empty = hubs_snapshot(&o.state);
     assert!(!Arc::ptr_eq(&first.data, &empty.data));

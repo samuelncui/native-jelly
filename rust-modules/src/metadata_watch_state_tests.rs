@@ -1,5 +1,4 @@
-//! Optimistic watch-state flips, the corrected-credit re-ask on a mounted page, the playing-
-//! item cache, and the season-watched rule.
+//! Optimistic watch-state flips, the playing-item cache, and the season-watched rule.
 
 use super::*;
 #[allow(unused_imports)]
@@ -13,52 +12,6 @@ use super::test_support::*;
 /// the tab's tick is derived from `viewedLeafCount` ([`Season::watched`]), so a tick left saying
 /// the opposite of the episode row under it is the same "one item, two answers on one screen"
 /// this page refuses everywhere else.
-/// **A mounted detail page follows a corrected credit** — the sixth surface, and the one where
-/// a stale copy showed the longest, because nothing invalidates a page that is already open.
-///
-/// `Detail::source` was a `String` captured at FETCH time. Two ways that went wrong and neither
-/// had a repair: a roster refresh re-grades the credit under the mounted page, and a detail
-/// fetch dispatched before the correction lands after it carrying the old answer. `sid` is the
-/// server this item came from, so the credit is simply re-asked; this test is the "under a
-/// mounted page" half, and it fails against a stored field on the first assertion.
-#[test]
-fn a_mounted_detail_page_follows_a_corrected_credit() {
-    let _serial = nj_base::testlock::serial();
-    crate::catalog::reset_servers_for_test();
-    let house = crate::catalog::register_for_test("md-house", "127.0.0.1", 1, "t", "cid");
-
-    // what a build without the rule published: the household's own server wearing the account
-    // holder's handle
-    crate::catalog::describe_server(house, "Mac mini", "admin", crate::catalog::GrantEvidence::outside());
-    set_current_for_test(test_state(), Some(Detail {
-        sid: house,
-        rk: "42".into(),
-        ..Default::default()
-    }));
-    assert_eq!(current(test_state()).unwrap().source(), "admin");
-
-    // the roster refresh re-grades it, with nothing touching the mounted page
-    crate::catalog::describe_server(house, "Mac mini", "", crate::catalog::GrantEvidence::outside());
-    assert_eq!(
-        current(test_state()).unwrap().source(),
-        "",
-        "the page re-asks the registry rather than carrying a copy taken at fetch time"
-    );
-
-    // and a share is still credited, so this is not a blanket clear
-    let friend = crate::catalog::register_for_test("md-friend", "127.0.0.1", 2, "t", "cid");
-    crate::catalog::describe_server(friend, "nas-home", "friend", crate::catalog::GrantEvidence::outside());
-    set_current_for_test(test_state(), Some(Detail {
-        sid: friend,
-        rk: "318".into(),
-        ..Default::default()
-    }));
-    assert_eq!(current(test_state()).unwrap().source(), "friend");
-
-    set_current_for_test(test_state(), None);
-    crate::catalog::reset_servers_for_test();
-}
-
 #[test]
 fn an_optimistic_watch_flip_reaches_the_item_its_episodes_and_the_season_tabs_count() {
     let _serial = nj_base::testlock::serial();

@@ -1778,43 +1778,6 @@ impl Detail {
         self.extras.iter().find(|e| e.playable() && e.is_trailer())
     }
 
-    /// **WHOSE copy this is** — the credit for the server this item came from, or empty when there
-    /// is nobody to credit. `plex::servers::owner_credit` decides it, `ServerFacts::handle` holds
-    /// the answer, and `ui::fmt::shared_by` turns it into the words; this is only where the detail
-    /// page asks.
-    ///
-    /// The person, never the machine: the machine's name (`nas-home`) belongs to the Sources list
-    /// and to a failure read-out, and appears nowhere else in the product. Empty is the ABSENCE of
-    /// an attribution, not an empty one — the detail hero draws no separator and no run at all for
-    /// it (`ui::detail`'s facts row), so a single-server library pays nothing for the feature: no
-    /// gap, no dot, no draw call.
-    ///
-    /// **Read from the registry AT USE, and it used to be a `String` captured at FETCH time.** The
-    /// reasoning for storing it was that the page outlives the fetch and the current server can
-    /// move under it — which [`Detail::sid`] answers: with the id in hand the credit can be
-    /// re-asked at any moment, and it has to be. The stored copy could go stale two ways and
-    /// neither had a repair: a roster refresh re-grades the credit under a MOUNTED page (nothing
-    /// invalidates one), and a detail fetch begun before that correction lands after it, carrying
-    /// the old answer past every epoch that would otherwise have caught it.
-    ///
-    /// dev: **`/tmp/nativejelly-shared` WINS WHEN ARMED** — the precedence every trigger in this app
-    /// has (`crate::dev`'s module doc: `nativejelly-token` beats the signed-in session), and the
-    /// phrase to grep for, because the same stand-in is read by the owned Home's hero run and
-    /// the two must agree. (The owned `screens::search::render`'s owner annotation reads the real
-    /// registry unconditionally and does not consult this trigger — a gap the cutover left open,
-    /// not a third agreement point.) A trigger exists to FORCE
-    /// a state, so an armed one outranks the real answer, and an armed EMPTY file forces the
-    /// absence of a handle rather than doing nothing. It stamps one handle onto every item this
-    /// session loads, which is what a fully-borrowed library looks like. Read ONCE (see
-    /// [`dev_source`]) — the trigger surface is boot state, and this is reached from a draw.
-    pub(crate) fn source(&self) -> String {
-        dev_source().map(str::to_owned).unwrap_or_else(|| {
-            crate::catalog::server_facts(self.sid)
-                .map(|f| f.handle.clone())
-                .unwrap_or_default()
-        })
-    }
-
     /// How many tiles the Cast & Crew shelf holds: every actor, then every crew credit.
     pub(crate) fn credits_len(&self) -> usize {
         self.cast.len() + self.crew.len()
@@ -2113,28 +2076,6 @@ pub(crate) fn trailer_now_playing(
 // detail/season workers, and the house rule is that a worker reads no statics (`pms::parse_item`
 // carries the same note). It is also what stamps the row — an item fetched from slot 1 must be
 // recorded as slot 1's whatever `client()` answers with by the time the fetch returns.
-/// The stand-in handle, read ONCE. The trigger surface is boot state, and [`Detail::source`] is
-/// reached from a draw — a `stat` per frame inside one is exactly what `crate::dev`'s doc forbids.
-/// Compiled out with the `devtriggers` feature, like every other trigger, so a release build folds
-/// this to `None` and the whole call to the registry read below it.
-#[cfg(not(test))]
-fn dev_source() -> Option<&'static str> {
-    if crate::stores::tape::active() { return None; }
-    // Function-local, not process-wide mutable state: one dev-trigger stat per process, kept off
-    // the per-frame draw path the doc above forbids. Without `devtriggers`, `nj_base::devtrig::read`
-    // is a `None`-returning stub, so a release build pays one cheap `get_or_init` for a value
-    // that is always `None` — not worth a cfg to avoid.
-    static SEEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    SEEN.get_or_init(|| nj_base::devtrig::read("shared")).as_deref()
-}
-/// The host suite must not depend on what this dev Mac happens to have under `/tmp`: an armed
-/// `nativejelly-shared` would outrank the registry and make every credit assertion here read the
-/// trigger's handle instead. [`alt_dev_stand_in`] states the same rule the same way.
-#[cfg(test)]
-fn dev_source() -> Option<&'static str> {
-    None
-}
-
 fn fetch_detail(sid: crate::catalog::ServerId, rk: &str) -> Option<(Detail, String)> {
     let it = crate::catalog::client_for(sid)?.metadata(rk)?;
     let media0 = it.primary_media();
@@ -4208,11 +4149,6 @@ fn alt_pump_stand_in(state: &mut MetadataState, library: Option<&str>) -> bool {
 /// the control that opens it can be judged on a television before the multi-server data layer
 /// exists.
 ///
-/// **It reuses the trigger the hero's own "Shared by …" run is judged through** rather than adding
-/// a second one for the same deliverable: that trigger already means "pretend this item came from
-/// `<handle>`", and a second copy of the film on `<handle>`'s source is the other half of the same
-/// pretence.
-///
 /// What it stands in for, exactly:
 ///
 /// * **your copy** is the real one — the page's own ratingKey, on the current server, with the
@@ -4229,10 +4165,8 @@ fn alt_pump_stand_in(state: &mut MetadataState, library: Option<&str>) -> bool {
 ///
 /// `None` (and no stand-in) when the trigger is not armed.
 ///
-/// NB this is **not** one of the two "WINS WHEN ARMED" precedence sites ([`fetch_detail`],
-/// `screens::home`'s `dev_source`), which pick between the trigger and a real answer. There is no
-/// real answer here to outrank: an unarmed trigger means no panel content at all, and an
-/// armed-but-EMPTY file means the same, because a copy list has to be attributed to somebody.
+/// An unarmed trigger means no panel content at all, and an armed-but-EMPTY file means the same,
+/// because a copy list has to be attributed to somebody.
 #[cfg(not(test))]
 fn alt_dev_stand_in(d: &Detail, library: Option<&str>) -> Option<Vec<AltCopy>> {
     let handle = nj_base::devtrig::read("shared").filter(|h| !h.is_empty())?;

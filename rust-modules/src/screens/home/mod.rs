@@ -11,7 +11,6 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::ffi::CString;
 use std::sync::Arc;
 
 use crate::catalog_fetch::{HeroRef, HubIdentity, HubRef, HubsView, PmsMovie};
@@ -22,7 +21,6 @@ use crate::ui::consts::*;
 use crate::ui::frame::Budget;
 use crate::ui::hero_logo::{self, HeroLogo, LogoRung};
 use crate::ui::icons::Icon;
-use crate::ui::label::{Label, VAlign};
 use crate::ui::landing_hero::{
     base_scrim_ramp, stack_top as hero_stack_top, COL_W as HERO_COL_W,
     TEXT_BOTTOM as HERO_TEXT_BOTTOM,
@@ -100,9 +98,6 @@ const HERO_PAGER_BEARING: f32 =
     HERO_PAGER_D * crate::ui::icons::ink_x(crate::ui::icons::Icon::Chevron).0;
 const HERO_PAGER_PAD: f32 = HERO_CTRL_GAP - HERO_PAGER_BEARING;
 
-const HERO_META_R: f32 = 0.60 * SCR_W;
-const META_FLOW_W: f32 = HERO_META_R - MARGIN_X;
-const SOURCE_PAD: f32 = theme::space::XS;
 // The same screen-side measurement seam as `screens/detail/hero.rs`. The frame produced here is
 // handed to `Button::draw`, so focus geometry and paint share one capability-derived width. The
 // widget should eventually expose these two private terms through `Button::pill_w_with`.
@@ -802,7 +797,6 @@ impl HomeScreen {
             let hub = view.hub(0)?;
             Some(HeroRef {
                 item: hub.items.first()?,
-                source: hub.source,
             })
         })
     }
@@ -1406,14 +1400,14 @@ impl HomeScreen {
         if let Some((out_x, in_x)) = self.slide_offsets() {
             if let Some(old) = self.outgoing_hero(view) {
                 let po = p.translate(out_x, 0.0);
-                hero_content(old.item, display_source(old.source), po, out_x, measure);
+                hero_content(old.item, po, out_x, measure);
                 self.draw_hero_actions(old.item, env, po, out_x, false, page_alpha, focus, measure, press_scale);
             }
             let pi = p.translate(in_x, 0.0);
-            hero_content(hero.item, display_source(hero.source), pi, in_x, measure);
+            hero_content(hero.item, pi, in_x, measure);
             self.draw_hero_actions(hero.item, env, pi, in_x, true, page_alpha, focus, measure, press_scale);
         } else {
-            hero_content(hero.item, display_source(hero.source), p, 0.0, measure);
+            hero_content(hero.item, p, 0.0, measure);
             self.draw_hero_actions(hero.item, env, p, 0.0, true, page_alpha, focus, measure, press_scale);
         }
         if view.hero_count() > 1 {
@@ -2714,74 +2708,11 @@ fn prefetch_armed(snap: f32, sliding: bool) -> bool {
     neighbours_armed(snap) && !sliding
 }
 
-fn display_source(real: &str) -> &str {
-    static OVERRIDE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    OVERRIDE
-        .get_or_init(|| nj_base::devtrig::read("shared"))
-        .as_deref()
-        .unwrap_or(real)
-}
 
-fn shared_by(source: &str) -> String {
-    crate::ui::fmt::shared_by(source).unwrap_or_default()
-}
-fn meta_source_flow(
-    base_w: f32,
-    source: &str,
-    mut run: impl FnMut(&str, f32, f32, i32, i32, [f32; 4]) -> f32,
-) -> f32 {
-    if source.is_empty() {
-        return base_w;
-    }
-    let mut dx = base_w + SOURCE_PAD;
-    dx += run(
-        "\u{b7}",
-        dx,
-        META_FLOW_W - dx,
-        theme::size::BODY,
-        0,
-        theme::TEXT_SEPARATOR,
-    );
-    dx += SOURCE_PAD;
-    dx += run(
-        &shared_by(source),
-        dx,
-        META_FLOW_W - dx,
-        theme::size::BODY,
-        0,
-        theme::TEXT_TERTIARY,
-    );
-    dx
-}
-fn draw_meta_source(p: Painter, source: &str, x: f32, y: f32, base_w: f32, measure: &dyn Measure) {
-    meta_source_flow(base_w, source, |text, dx, budget, size, bold, ink| {
-        let elided = nj_gfx::text::elide_by(text, budget, false, |t| {
-            measure.width_str(t, size, bold != 0)
-        });
-        let Ok(text) = CString::new(elided) else {
-            return 0.0;
-        };
-        let mut label = Label::new(text.as_ptr(), size, ink).v(VAlign::CapTop);
-        if bold == 1 {
-            label = label.bold();
-        }
-        label.draw(p, Rect::new(x + dx, y, budget, 0.0))
-    });
-}
-fn meta_drawn_w(view: &TextView<'_>, text: &str, width: f32, measure: &dyn Measure) -> f32 {
-    if view.truncates(width) {
-        return width;
-    }
-    measure.width_str(text, theme::size::BODY, false).min(width)
-}
-fn hero_content(hero: &PmsMovie, source: &str, p: Painter, dx: f32, measure: &dyn Measure) {
+fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
     if !on_axis(
         MARGIN_X + dx,
-        if source.is_empty() {
-            HERO_COL_W
-        } else {
-            META_FLOW_W
-        },
+        HERO_COL_W,
         SCR_W,
         0.0,
     ) {
@@ -2825,16 +2756,6 @@ fn hero_content(hero: &PmsMovie, source: &str, p: Painter, dx: f32, measure: &dy
         .draw(p, Rect::new(MARGIN_X, y, HERO_COL_W, title_h), measure);
     y += title_h + theme::space::MD;
     meta_view.draw(p, Rect::new(MARGIN_X, y, HERO_COL_W, 0.0));
-    if !source.is_empty() {
-        draw_meta_source(
-            p,
-            source,
-            MARGIN_X,
-            y,
-            meta_drawn_w(&meta_view, &meta, HERO_COL_W, measure),
-            measure,
-        );
-    }
     y += meta_h;
     if let Some(view) = synopsis {
         view.draw(

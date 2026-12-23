@@ -11,7 +11,6 @@
   "core.season": "T{season}",
   "core.episode": "E{episode}",
   "core.episode_ordinal": "T{season}, E{episode}",
-  "core.shared_by": "Compartilhado por {handle}",
   "core.preview_fault": "Relatório alternativo de falha em C",
   "core.preview_panic": "Relatório alternativo de pânico do Rust",
   "core.preview_domains": "Valores possíveis de erros de reprodução:",

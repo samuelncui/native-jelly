@@ -2342,7 +2342,9 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0x2853bc2f91be84b5.
 // The Library's shelves no longer record a linked heading.
 // Previous pin: 0xdedfd8e1404ef63b.
-const SCREEN_SHAPES_PIN: u64 = 0x3973d05f2696b226;
+// Search no longer records a source annotation beside a shelf heading.
+// Previous pin: 0x3973d05f2696b226.
+const SCREEN_SHAPES_PIN: u64 = 0x4634c5009fe21e42;
 
 #[cfg(test)]
 mod arg_tests {

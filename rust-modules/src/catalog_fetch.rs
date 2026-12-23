@@ -498,7 +498,6 @@ fn stable_hub_identity<'a>(row: &'a HubRow, items: &[PmsMovie]) -> Option<HubIde
 #[derive(Clone, Copy)]
 pub(crate) struct HeroRef<'a> {
     pub(crate) item: &'a PmsMovie,
-    pub(crate) source: &'a str,
 }
 
 impl<'a> HubsView<'a> {
@@ -517,7 +516,7 @@ impl<'a> HubsView<'a> {
     }
     pub(crate) fn hero(self, index: usize) -> Option<HeroRef<'a>> {
         let slot = self.data.heroes.get(index)?;
-        Some(HeroRef { item: self.data.items.get(slot.idx)?, source: &slot.source })
+        Some(HeroRef { item: self.data.items.get(slot.idx)? })
     }
 
     /// Server-scoped catalog lookup by `(sid, rk)`, over the retained publication rather than a

@@ -210,7 +210,7 @@ fn czech_resolves_with_four_plural_forms() {
 fn pseudo_locale_exercises_expansion_without_changing_arguments() {
     let mut cx = LocaleContext::resolve(Preference::En, None, None, None, None);
     cx.language = Language::Pseudo;
-    let text = msg::core_shared_by_in(&cx, "name {literal}");
+    let text = msg::browse_search_no_results_in(&cx, "name {literal}");
     assert!(text.starts_with("[!! "));
     assert!(text.contains("name {literal}"));
     assert!(msg::core_system_default_in(&cx).len() > "System default".len());
