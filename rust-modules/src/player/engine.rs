@@ -980,29 +980,6 @@ fn sink_envelope(
     env
 }
 
-/// The sink envelope for THIS Load, from the route (main thread), with the dev override applied.
-/// **What the two STATIC payloads declare**, as the numbers written into their strings — used on
-/// every arm that sends one (the local-sample feeds and the streamed `/tmp/nativejelly-noaudio`
-/// path), so the `load:` line's `max=` reports what was SENT rather than the streamed builder's
-/// initializer. The test below pins these to the strings themselves.
-fn static_envelope(video: LoadVideo) -> SinkEnvelope {
-    match video {
-        LoadVideo::H264 => SinkEnvelope {
-            w: 1920,
-            h: 1080,
-            fps: 30,
-        },
-        LoadVideo::H265 | LoadVideo::Av1 | LoadVideo::Vp9 => ENVELOPE_UHD60,
-    }
-}
-
-/// The `PAYLOAD_H265` template with its codec renamed: the static Load for an AV1 or VP9 stream on
-/// the no-audio path, which keeps that template's envelope and transport.
-fn renamed_static_payload(video: LoadVideo) -> String {
-    let to = format!(r#""video":"{}""#, video.payload_name());
-    PAYLOAD_H265.replacen(r#""video":"H265""#, &to, 1)
-}
-
 /// The smallest of the broadcast/film rate classes the stream fits under: 24, 25, 30, 50, 60,
 /// else the rate rounded up. A ceiling, never below the stream.
 fn fps_class(fps: f64) -> u32 {
@@ -1014,6 +991,7 @@ fn fps_class(fps: f64) -> u32 {
     fps.ceil() as u32
 }
 
+/// The sink envelope for THIS Load, from the route (main thread), with the dev override applied.
 fn sink_envelope_now(ps: &crate::route::PlaybackSession, video: LoadVideo) -> SinkEnvelope {
     if let Some(spec) = nj_base::devtrig::read("sinkmax") {
         if let Some(env) = parse_sinkmax(&spec) {
@@ -1933,12 +1911,11 @@ fn start_bufferfeed_inner(
 /// diagnostics codes), and the answer the demux thread opens its lanes with. `None` — already
 /// logged, `demux_failed` set — for a stream the Load cannot declare.
 fn stream_load(ps: &crate::route::PlaybackSession, mt: &MainThread) -> Option<(std::ffi::CString, crate::player::load_facts::LaneDecision)> {
-    // dev A/B: /tmp/nativejelly-noaudio feeds video only (needAudio:false + skip es=2); the demux
-    // thread's half was armed at the start (`ff::set_feed_audio`).
-    let no_audio = nj_base::devtrig::flag("noaudio");
+    // A stream without an audio track, or the dev A/B /tmp/nativejelly-noaudio, which feeds video
+    // only (the demux thread's half was armed at the start, `ff::set_feed_audio`).
+    let no_audio = crate::route::stream_acodec(ps).is_empty() || nj_base::devtrig::flag("noaudio");
     let stream_payload;
-    // Every arm below assigns this — the video-only payloads through `static_envelope`, the A/V
-    // one through `sink_envelope_now` — so a new arm that forgets it fails to compile.
+    // Every arm below assigns this, so a new arm that forgets it fails to compile.
     let sink_env: SinkEnvelope;
     // The LG-side audio name the payload ended up carrying, hoisted so the `load:` line below can
     // report it. "-" is the video-only case, where there is no audio ES to name.
@@ -1976,16 +1953,11 @@ fn stream_load(ps: &crate::route::PlaybackSession, mt: &MainThread) -> Option<(s
         SHARED.dg_load_v.store(lv.diag_code(), Ordering::Relaxed);
         if no_audio {
             SHARED.dg_load_a.store(0, Ordering::Relaxed);
-            // A static payload declares its own envelope; say so on the `load:` line.
-            sink_env = static_envelope(lv);
-            match lv {
-                LoadVideo::H264 => PAYLOAD_V,
-                LoadVideo::H265 => PAYLOAD_H265,
-                LoadVideo::Av1 | LoadVideo::Vp9 => {
-                    stream_payload = renamed_static_payload(lv);
-                    stream_payload.as_str()
-                }
-            }
+            // The A/V declaration less its audio, so the picture keeps its own envelope, frame
+            // rate and Dolby Vision node.
+            sink_env = sink_envelope_now(ps, lv);
+            stream_payload = build_av_payload(ps, lv.payload_name(), "", sink_env, &convert);
+            &stream_payload
         } else {
             // LG's pipeline names E-AC3 "AC3 PLUS" (Dolby Digital Plus), NOT "EAC3" — the
             // wrong string leaves the audio ES unconfigured, and with audioSync the video
@@ -2130,10 +2102,10 @@ fn stream_load(ps: &crate::route::PlaybackSession, mt: &MainThread) -> Option<(s
             &stream_payload
         }
     };
-    // The windowId splice happens HERE and in the sample payloads' arm of `start_bufferfeed`,
-    // rather than inside build_av_payload — the video-only variants are static strings that never
-    // see the builder, and a binding that works only for streamed A/V would be the kind of bug
-    // that reproduces on some content and not others.
+    // The windowId splice happens HERE, on whichever payload was chosen above, and in the sample
+    // payloads' arm of `start_bufferfeed`, rather than inside build_av_payload — the samples are
+    // static strings that never see the builder, and a binding that works only for built payloads
+    // would be the kind of bug that reproduces on some content and not others.
     // ...and the appId substitution happens here for the same reason, and BEFORE the splice —
     // `with_window_id`'s anchor is the composed `"appId":"<id>"`, so the placeholder has to be
     // gone by then.
@@ -6724,17 +6696,6 @@ mod sink_envelope_tests {
         assert!(!p.contains(r#""maxFrameRate":30"#), "the template's 30 must be replaced: {p}");
     }
 
-    /// The static payloads' declared envelopes, read out of the strings that are actually sent.
-    #[test]
-    fn the_static_envelopes_are_the_static_payloads_own_numbers() {
-        for (video, payload) in [(LoadVideo::H264, PAYLOAD_V), (LoadVideo::H265, PAYLOAD_H265)] {
-            let e = static_envelope(video);
-            assert!(payload.contains(&format!(r#""maxWidth":{}"#, e.w)), "{video:?}");
-            assert!(payload.contains(&format!(r#""maxHeight":{}"#, e.h)), "{video:?}");
-            assert!(payload.contains(&format!(r#""maxFrameRate":{}"#, e.fps)), "{video:?}");
-        }
-    }
-
     #[test]
     fn the_sinkmax_override_parses_exactly_wxh_at_f() {
         assert_eq!(
@@ -6795,25 +6756,6 @@ mod sink_envelope_tests {
         );
         c.av1_row = (0, 0, 0);
         assert_eq!(sink_envelope(LoadVideo::Av1, (1920, 1080), 23.976, &c, true), ENVELOPE_UHD60);
-    }
-
-    #[test]
-    fn static_envelope_av1_and_vp9_are_uhd60() {
-        assert_eq!(static_envelope(LoadVideo::Av1), ENVELOPE_UHD60);
-        assert_eq!(static_envelope(LoadVideo::Vp9), ENVELOPE_UHD60);
-        assert_eq!(static_envelope(LoadVideo::H265), ENVELOPE_UHD60);
-        assert_eq!(static_envelope(LoadVideo::H264), SinkEnvelope { w: 1920, h: 1080, fps: 30 });
-    }
-
-    #[test]
-    fn the_renamed_static_payloads_declare_their_codec() {
-        assert_eq!(PAYLOAD_H265.matches(r#""video":"H265""#).count(), 1);
-        for (video, name) in [(LoadVideo::Av1, "AV1"), (LoadVideo::Vp9, "VP9")] {
-            let p = renamed_static_payload(video);
-            assert!(p.contains(&format!(r#""video":"{name}""#)), "{p}");
-            assert!(!p.contains("H265"), "{p}");
-            assert!(p.contains(r#""maxWidth":3840"#) && p.contains(r#""maxHeight":2160"#), "{p}");
-        }
     }
 
     #[test]
