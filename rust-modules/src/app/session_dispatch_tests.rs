@@ -42,7 +42,7 @@ fn browse_tab_generation_is_owned_and_chrome_never_replays_a_stale_shape() {
     crate::catalog::reset_servers_for_test();
 }
 
-// Dev-only: this fixture drives a plaintext loopback PMS with a real, token-bearing registered
+// Dev-only: this fixture drives a plaintext loopback Jellyfin with a real, token-bearing registered
 // server, which a store build's `CredentialPolicy::HttpsOnly` refuses before the library GET
 // reaches the wire (see `http::credential_transport_allowed`) — the connection this test waits
 // on then never arrives. The store-build case is covered instead by `auth.rs`'s
@@ -60,31 +60,41 @@ fn production_bridges_do_not_share_browse_state_or_landings() {
     let (accepted_tx, accepted_rx) = std::sync::mpsc::sync_channel(0);
     let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
     let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().expect("page request");
-        let mut request = Vec::new();
-        let mut chunk = [0u8; 1024];
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-            let n = socket.read(&mut chunk).expect("read request");
-            assert!(n > 0, "request closed before headers");
-            request.extend_from_slice(&chunk[..n]);
+        // The library read that types the section, then the page itself.
+        for (path, body) in [
+            ("GET /UserViews?", &br#"{"Items":[{"Id":"0000000000001aaaaaaaaaaaaaaaaaaa","Type":"CollectionFolder","CollectionType":"movies"}]}"#[..]),
+            ("GET /Items?", &br#"{"TotalRecordCount":1,"Items":[{"Id":"0000000000001aaaaaaaaaaaaaaaaaaa","Type":"Movie","Name":"first-owner-only"}]}"#[..]),
+        ] {
+            let (mut socket, _) = listener.accept().expect("page request");
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let n = socket.read(&mut chunk).expect("read request");
+                assert!(n > 0, "request closed before headers");
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let request = String::from_utf8_lossy(&request);
+            assert!(request.starts_with(path), "{request}");
+            if path == "GET /Items?" {
+                assert!(request.contains("StartIndex=0&"), "{request}");
+                assert!(request.contains("Limit=60"), "{request}");
+                accepted_tx.send(()).unwrap();
+                release_rx.recv().expect("release held response");
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len());
+            socket.write_all(head.as_bytes()).unwrap();
+            socket.write_all(body).unwrap();
         }
-        let request = String::from_utf8_lossy(&request);
-        assert!(request.contains("GET /library/sections/1/all?"));
-        assert!(request.contains("X-Plex-Container-Start=0"));
-        assert!(request.contains("X-Plex-Container-Size=60"));
-        accepted_tx.send(()).unwrap();
-        release_rx.recv().expect("release held response");
-        let body = br#"{"MediaContainer":{"totalSize":1,"Metadata":[{"ratingKey":"1","type":"movie","title":"first-owner-only"}]}}"#;
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len());
-        socket.write_all(head.as_bytes()).unwrap();
-        socket.write_all(body).unwrap();
     });
     let own = crate::catalog::register_for_test(
         "bridge-browse-own", "127.0.0.1", 9, "synthetic", "fixture");
     let shared = crate::catalog::register_for_test(
         "bridge-browse-shared", "127.0.0.1", port as i32, "synthetic", "fixture");
+    crate::jf::seat::register_with(crate::catalog::client_for(shared).unwrap().origin(),
+        crate::jf::seat::Seat { user_id: "user-bridge".into(), ..Default::default() });
+    crate::catalog::rendezvous_test_support::guid(1); // the shared library's key
     let mut first = Bridge::for_test(|| 0);
     let mut second = Bridge::for_test(|| 0);
     first.stores.browse.borrow_mut().seed_registered_table_for_test([own, shared]);

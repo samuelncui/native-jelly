@@ -1704,18 +1704,17 @@ mod tests {
         owner.reset();
     }
 
-    /// The shelves are filled from each ROW's `type`, never from the container's `viewGroup` —
-    /// verified live against person 6059, whose response is `viewGroup:"movie"` over five movies
-    /// and one show. Reading the container would have filed that show under Movies.
+    /// The shelves are filled from each ROW's own type: a filmography lists films and shows in
+    /// one answer.
     #[test]
     fn media_rows_are_shelved_by_their_own_type_not_the_containers_view_group() {
-        let mut mc = MediaContainer::default();
-        mc.metadata = vec![
-            row("movie", "1", "A Movie"),
-            row("show", "1975", "A Show"),
-            row("movie", "2", "Another Movie"),
+        use crate::catalog::rendezvous_test_support::listed;
+        let answer = [
+            listed("Movie", 1, "A Movie"),
+            listed("Series", 1975, "A Show"),
+            listed("Movie", 2, "Another Movie"),
         ];
-        let s = split_by_type(&mc, S0);
+        let s = split_jf_by_type(&answer, S0);
         assert_eq!(
             s[0].items.iter().map(|m| m.rk.as_str()).collect::<Vec<_>>(),
             ["1", "2"]
@@ -1735,13 +1734,13 @@ mod tests {
     /// Unknown types (season/episode/clip) are dropped rather than filed under a wrong label.
     #[test]
     fn shelves_are_capped_at_the_shelf_cap_and_drop_unknown_types() {
-        let mut mc = MediaContainer::default();
-        for i in 0..(SHELF_MAX + 5) {
-            mc.metadata.push(row("movie", &i.to_string(), "m"));
-        }
-        mc.metadata.push(row("episode", "e1", "an episode"));
-        mc.metadata.push(row("season", "s1", "a season"));
-        let s = split_by_type(&mc, S0);
+        use crate::catalog::rendezvous_test_support::listed;
+        let mut answer: Vec<_> = (0..(SHELF_MAX + 5))
+            .map(|i| listed("Movie", i as u32 + 1, "m"))
+            .collect();
+        answer.push(listed("Episode", 901, "an episode"));
+        answer.push(listed("Season", 902, "a season"));
+        let s = split_jf_by_type(&answer, S0);
         assert_eq!(s[0].items.len(), SHELF_MAX);
         assert_eq!(
             s[0].total,

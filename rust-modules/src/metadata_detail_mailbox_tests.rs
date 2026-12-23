@@ -5,6 +5,7 @@ use super::*;
 #[allow(unused_imports)]
 use super::test_support::*;
 use std::sync::atomic::Ordering;
+use crate::catalog::rendezvous_test_support::{guid, listed};
 
 /// **The cross-source projection, on the real measured shape.** A `/library/all?guid=…` answer
 /// is the OTHER server's own row: its own `ratingKey`, its own library, and — measured against
@@ -42,33 +43,39 @@ fn a_guid_answer_projects_the_other_servers_own_key_library_and_class() {
     );
 }
 
-/// **The Related shelf's rows carry the watch state that was on the wire all along.**
+/// **The Related shelf's rows carry the watch state the server sent with them.**
 ///
 /// The reported bug — a long press on a Related tile doing nothing — was explained by "a Related
 /// row has no `(ratingKey, watched)` pair to build menu rows from", and that was true of the
 /// old three-field struct while being false of the response. This is the test that keeps the two
-/// from drifting apart again: it feeds `/related`'s REAL shape and asserts the fields the shelf's
+/// from drifting apart again: it feeds a similar-items answer and asserts the fields the shelf's
 /// tick, its resume bar and its context menu are each built from.
 ///
-/// Three details are deliberately in the fixture rather than idealised away:
-/// * `viewOffset`/`duration` arrive as JSON **strings**, which PMS really does (see
-///   `plex/CLAUDE.md` — a non-lenient adapter fails the WHOLE container, not one field);
-/// * `viewCount` is **absent** on an unwatched row rather than `0`;
-/// * the show is **part-watched** (`viewedLeafCount < leafCount`), the state that is neither
-///   watched nor unwatched and the one a `viewCount > 0` shortcut gets wrong.
+/// The show is **part-watched** (fewer episodes played than it has), the state that is neither
+/// watched nor unwatched and the one a play-count shortcut gets wrong.
 #[test]
 fn related_rows_carry_the_watch_state_the_wire_already_had() {
-    let body = r#"{"MediaContainer":{"Hub":[{"title":"Similar Movies","Metadata":[
-        {"ratingKey":"11","type":"movie","title":"finished","duration":"7020000","viewCount":2,
-         "Media":[{"Part":[{"key":"/library/parts/11/file.mkv"}]}]},
-        {"ratingKey":"12","type":"movie","title":"halfway","duration":"7020000","viewOffset":"3510000"},
-        {"ratingKey":"13","type":"movie","title":"never started","duration":7020000},
-        {"ratingKey":"14","type":"show","title":"three in","leafCount":10,"viewedLeafCount":3}
-    ]}]}}"#;
-    let mc = serde_json::from_str::<crate::catalog::Envelope>(body)
-        .expect("parses")
-        .media_container;
-    let rows = related_rows(&mc, SRV_B, "page").related;
+    use crate::jf::models::{BaseItemDto, MediaSourceInfo, UserItemData};
+    let film = |n: u32, name: &str, data: UserItemData| BaseItemDto {
+        run_time_ticks: Some(70_200_000_000),
+        user_data: Some(data),
+        ..listed("Movie", n, name)
+    };
+    let source = MediaSourceInfo { id: guid(11), container: Some("mkv".into()), ..Default::default() };
+    let answer = [
+        BaseItemDto {
+            media_sources: vec![source.clone()],
+            ..film(11, "finished", UserItemData { played: true, play_count: 2, ..Default::default() })
+        },
+        film(12, "halfway", UserItemData { playback_position_ticks: 35_100_000_000, ..Default::default() }),
+        film(13, "never started", UserItemData::default()),
+        BaseItemDto {
+            recursive_item_count: Some(10),
+            user_data: Some(UserItemData { unplayed_item_count: Some(7), ..Default::default() }),
+            ..listed("Series", 14, "three in")
+        },
+    ];
+    let rows = related_rows_jf(&answer, SRV_B, "page").related;
     assert_eq!(rows.len(), 4, "every hub row with a key becomes a tile");
 
     // …and every row is stamped with the server it was FETCHED from. A related item is a key on
@@ -83,11 +90,11 @@ fn related_rows_carry_the_watch_state_the_wire_already_had() {
     assert!(rows[0].watched && !rows[0].unwatched);
     assert_eq!(rows[0].resume_frac(), None);
     assert_eq!(
-        rows[0].part, "/library/parts/11/file.mkv",
+        rows[0].part, crate::jf::convert::part_key(&guid(11), &source),
         "Play from Start needs the part id"
     );
 
-    // halfway: the bar, at the fraction the wire's STRING-encoded numbers give
+    // halfway: the bar
     assert!(
         !rows[1].watched && rows[1].unwatched,
         "a resume point is not a view count"
@@ -95,10 +102,10 @@ fn related_rows_carry_the_watch_state_the_wire_already_had() {
     assert_eq!(
         rows[1].resume_frac(),
         Some(0.5),
-        "the amber bar's fraction, off duration + viewOffset"
+        "the amber bar's fraction, off the run time and the position"
     );
 
-    // never started: neither mark — and `viewCount` was absent, not zero
+    // never started: neither mark
     assert!(!rows[2].watched && rows[2].unwatched);
     assert_eq!(rows[2].resume_frac(), None);
 
@@ -113,12 +120,8 @@ fn related_rows_carry_the_watch_state_the_wire_already_had() {
 
 #[test]
 fn related_rows_do_not_emit_collections_as_movie_cards() {
-    let body = r#"{"MediaContainer":{"Hub":[{"Metadata":[
-        {"ratingKey":"50001","type":"collection","title":"A Collection","thumb":"/c"},
-        {"ratingKey":"11","type":"movie","title":"A Film","thumb":"/m"}
-    ]}]}}"#;
-    let mc = serde_json::from_str::<crate::catalog::Envelope>(body).expect("parses").media_container;
-    let rows = related_rows(&mc, SRV_A, "page").related;
+    let answer = [listed("BoxSet", 50001, "A Collection"), listed("Movie", 11, "A Film")];
+    let rows = related_rows_jf(&answer, SRV_A, "page").related;
     assert_eq!(rows.len(), 1, "the collection row must be filtered out");
     assert_eq!(rows[0].rk, "11");
 }
@@ -207,29 +210,16 @@ fn a_lone_member_gets_no_collection_shelf_and_a_large_one_is_capped() {
 /// The two bounds on the shelf, which are one function's job and were easy to lose in the move
 /// to the shared row mapping.
 ///
-/// **De-duplication is across the whole response, not per hub** — PMS's related hubs overlap
-/// heavily, so the same film is routinely in two of them and a flattened strip would draw it
-/// twice side by side. **The cap counts kept rows**, so a response padded with duplicates cannot
-/// spend the budget on tiles that were never added.
+/// **De-duplication is across the whole answer**, so a film listed twice is one tile. **The cap
+/// counts kept rows**, so a response padded with duplicates cannot spend the budget on tiles
+/// that were never added.
 #[test]
 fn related_rows_dedupe_across_hubs_and_cap_the_shelf() {
-    let hub = |keys: &[i32]| {
-        let rows: Vec<String> = keys
-            .iter()
-            .map(|k| format!(r#"{{"ratingKey":"{k}","type":"movie","title":"t{k}"}}"#))
-            .collect();
-        format!(r#"{{"Metadata":[{}]}}"#, rows.join(","))
+    let films = |keys: &[u32]| -> Vec<crate::jf::models::BaseItemDto> {
+        keys.iter().map(|&k| listed("Movie", k, "t")).collect()
     };
-    // the same three keys in two hubs, plus one the second hub alone has
-    let body = format!(
-        r#"{{"MediaContainer":{{"Hub":[{},{}]}}}}"#,
-        hub(&[1, 2, 3]),
-        hub(&[2, 3, 4])
-    );
-    let mc = serde_json::from_str::<crate::catalog::Envelope>(&body)
-        .expect("parses")
-        .media_container;
-    let rows = related_rows(&mc, SRV_A, "page").related;
+    // three keys listed twice, plus one listed once
+    let rows = related_rows_jf(&films(&[1, 2, 3, 2, 3, 4]), SRV_A, "page").related;
     let keys: Vec<&str> = rows.iter().map(|m| m.rk.as_str()).collect();
     assert_eq!(
         keys,
@@ -237,29 +227,17 @@ fn related_rows_dedupe_across_hubs_and_cap_the_shelf() {
         "one tile per title, in first-seen order"
     );
 
-    // a row PMS sent no key for is not a tile — it addresses nothing
-    let body =
-        r#"{"MediaContainer":{"Hub":[{"Metadata":[{"type":"movie","title":"keyless"}]}]}}"#;
-    let mc = serde_json::from_str::<crate::catalog::Envelope>(body)
-        .expect("parses")
-        .media_container;
-    assert!(related_rows(&mc, SRV_A, "page").related.is_empty(), "no ratingKey, no tile");
+    // a row the server sent no id for is not a tile — it addresses nothing
+    let keyless = crate::jf::models::BaseItemDto { id: String::new(), ..listed("Movie", 1, "keyless") };
+    assert!(related_rows_jf(&[keyless], SRV_A, "page").related.is_empty(), "no ratingKey, no tile");
 
     // the cap, counted in KEPT rows: 30 distinct keys, each repeated twice
-    let many: Vec<i32> = (0..30).collect();
-    let body = format!(
-        r#"{{"MediaContainer":{{"Hub":[{},{}]}}}}"#,
-        hub(&many),
-        hub(&many)
-    );
-    let mc = serde_json::from_str::<crate::catalog::Envelope>(&body)
-        .expect("parses")
-        .media_container;
-    let rows = related_rows(&mc, SRV_A, "page").related;
+    let many: Vec<u32> = (1..=30).chain(1..=30).collect();
+    let rows = related_rows_jf(&films(&many), SRV_A, "page").related;
     assert_eq!(rows.len(), RELATED_MAX, "the shelf is capped");
     assert_eq!(
         rows.last().map(|m| m.rk.as_str()),
-        Some("19"),
+        Some("20"),
         "…at the 20th DISTINCT title"
     );
 }

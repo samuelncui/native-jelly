@@ -95,3 +95,23 @@ fn serve(
     let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
     let _ = write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
 }
+
+/// The GUID whose app key is `n` (a ratingKey or a library key), interned so a request by that key
+/// finds it. Keys are
+/// process-wide, so fixtures that name the same small key spell its GUID the same way.
+pub(crate) fn guid(n: u32) -> String {
+    let guid = format!("{n:013x}aaaaaaaaaaaaaaaaaaa");
+    crate::jf::ids::intern(&guid);
+    guid
+}
+
+/// A listed title as Jellyfin answers it: it has a poster, and `n` is its ratingKey.
+pub(crate) fn listed(kind: &str, n: u32, name: &str) -> crate::jf::models::BaseItemDto {
+    crate::jf::models::BaseItemDto {
+        id: guid(n),
+        kind: kind.into(),
+        name: name.into(),
+        image_tags: [("Primary".to_string(), "p".to_string())].into(),
+        ..Default::default()
+    }
+}

@@ -971,41 +971,31 @@ mod tests {
         assert_eq!(second_hubs.view().shelves().len(), 1);
     }
 
-    /// **The measured shape**, trimmed from a live PMS 1.43.3 answer (`docs/pms-api.md` §3a) and
-    /// held INLINE rather than as a captured fixture file: a real body carries this household's
-    /// library into a public repo, which is the rule `plex/models.rs` states at its own fixtures.
-    ///
-    /// It carries the four things that decide code: a populated Continue Watching hub identified by
-    /// `*.inprogress.*` AND its key, an EMPTY hub (the common case — one section answered 6 hubs of
-    /// which 5 were empty), a `mixed`-typed hub whose items each carry their own type, and a
-    /// collection, which is a hub like any other.
-    const HUBS_JSON: &str = r#"{"MediaContainer":{"size":4,"librarySectionID":1,"Hub":[
-      {"hubIdentifier":"movie.inprogress.1","title":"Continue Watching","type":"movie","size":1,
-       "key":"/hubs/sections/1/continueWatching/items","Metadata":[
-         {"ratingKey":"1001","type":"movie","title":"Alpha","thumb":"/t/1001",
-          "librarySectionID":1,"duration":6124864,"viewOffset":1048421}]},
-      {"hubIdentifier":"movie.by.actor.or.director.1.3932","title":"Top Movies with Somebody",
-       "type":"movie","size":0,"key":"/library/sections/1/all?actor=3932"},
-      {"hubIdentifier":"tv.recentlyadded.1","title":"Recently Added","type":"mixed","size":2,
-       "key":"/hubs/sections/1/recentlyAdded/items","Metadata":[
-         {"ratingKey":"2001","type":"show","title":"Beta","thumb":"/t/2001"},
-         {"ratingKey":"2002","type":"episode","title":"Gamma","thumb":"/t/2002"}]},
-      {"hubIdentifier":"movie.genre.1.14","title":"Adventure","type":"movie",
-       "size":1,"key":"/library/sections/1/all?genre=14","Metadata":[
-         {"ratingKey":"3001","type":"movie","title":"Delta","thumb":"/t/3001"}]}
-    ]}}"#;
+    use crate::catalog::rendezvous_test_support::listed;
 
-    /// The one parse seam these tests need: the wire envelope, exactly as `Client::get_json`
-    /// unwraps it, so the fixtures below are graded through the real deserializer rather than a
-    /// hand-built container that could not have come off a socket.
-    fn container(json: &str) -> crate::catalog::MediaContainer {
-        serde_json::from_slice::<crate::catalog::Envelope>(json.as_bytes())
-            .expect("the fixture parses")
-            .media_container
+    fn shelf(identifier: &str, title: &str, key: &str, items: Vec<crate::jf::models::BaseItemDto>)
+        -> crate::jf::JfShelf
+    {
+        crate::jf::JfShelf {
+            identifier: identifier.into(), title: title.into(), key: key.into(),
+            section: 1, library: String::new(), items,
+        }
     }
 
+    /// The four things that decide code: a populated Continue Watching shelf identified by
+    /// `*.inprogress.*` AND its key, an EMPTY shelf, a shelf mixing a show with an episode, and
+    /// one whose id this client does not enumerate.
     fn parsed() -> Vec<Shelf> {
-        parse_hubs(&container(HUBS_JSON), ServerId::from_raw(0))
+        parse_jf_shelves(&[
+            shelf("movie.inprogress.1", "Continue Watching", "/hubs/sections/1/continueWatching/items",
+                vec![listed("Movie", 1001, "Alpha")]),
+            shelf("movie.by.actor.or.director.1.3932", "Top Movies with Somebody",
+                "/library/sections/1/all?actor=3932", Vec::new()),
+            shelf("tv.recentlyadded.1", "Recently Added", "/hubs/sections/1/recentlyAdded/items",
+                vec![listed("Series", 2001, "Beta"), listed("Episode", 2002, "Gamma")]),
+            shelf("movie.genre.1.14", "Adventure", "/library/sections/1/all?genre=14",
+                vec![listed("Movie", 3001, "Delta")]),
+        ], ServerId::from_raw(0))
     }
 
     /// The shelves come back in the SERVER OWNER's order — this endpoint quotes their
@@ -1078,14 +1068,11 @@ mod tests {
     #[test]
     fn a_be_ui_localizes_the_section_recently_added_hub_and_leaves_an_unknown_one_alone() {
         let _thread_locale = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::Be);
-        let json = r#"{"MediaContainer":{"Hub":[
-          {"hubIdentifier":"tv.recentlyadded.1","title":"Recently Added","type":"mixed",
-           "Metadata":[{"ratingKey":"2001","type":"show","title":"Beta","thumb":"/t/2001"}]},
-          {"hubIdentifier":"movie.genre.1.14","title":"Adventure","type":"movie",
-           "key":"/library/sections/1/all?genre=14","Metadata":[
-             {"ratingKey":"3001","type":"movie","title":"Delta","thumb":"/t/3001"}]}
-        ]}}"#;
-        let sh = parse_hubs(&container(json), ServerId::from_raw(0));
+        let sh = parse_jf_shelves(&[
+            shelf("tv.recentlyadded.1", "Recently Added", "", vec![listed("Series", 2001, "Beta")]),
+            shelf("movie.genre.1.14", "Adventure", "/library/sections/1/all?genre=14",
+                vec![listed("Movie", 3001, "Delta")]),
+        ], ServerId::from_raw(0));
         assert_eq!(sh.len(), 2);
         assert_eq!(
             sh[0].title, "Нядаўна дададзенае",
@@ -1100,13 +1087,12 @@ mod tests {
 
     #[test]
     fn collection_rows_are_dropped_but_a_neighbouring_shelf_of_movies_survives() {
-        let json = r#"{"MediaContainer":{"Hub":[
-          {"hubIdentifier":"movie.recentlyadded.1","title":"Recently Added","type":"mixed",
-           "Metadata":[{"ratingKey":"50001","type":"collection","title":"A Collection","thumb":"/c"}]},
-          {"hubIdentifier":"movie.genre.1.14","title":"Adventure","type":"movie",
-           "key":"/library/sections/1/all?genre=14","Metadata":[
-             {"ratingKey":"11","type":"movie","title":"A Film","thumb":"/m"}]}]}}"#;
-        let shelves = parse_hubs(&container(json), ServerId::from_raw(0));
+        let shelves = parse_jf_shelves(&[
+            shelf("movie.recentlyadded.1", "Recently Added", "",
+                vec![listed("BoxSet", 50001, "A Collection")]),
+            shelf("movie.genre.1.14", "Adventure", "/library/sections/1/all?genre=14",
+                vec![listed("Movie", 11, "A Film")]),
+        ], ServerId::from_raw(0));
         assert_eq!(shelves.len(), 1, "a collection row must not become a movie card");
         assert_eq!(shelves[0].id, "movie.genre.1.14");
         assert_eq!(shelves[0].items.len(), 1);
@@ -1119,12 +1105,13 @@ mod tests {
     /// cannot follow a different rule from the same server's Home shelf.
     #[test]
     fn an_item_with_no_artwork_is_dropped_and_can_empty_its_hub() {
-        let json = r#"{"MediaContainer":{"Hub":[
-          {"hubIdentifier":"movie.recentlyadded.1","title":"Recently Added","size":2,"Metadata":[
-             {"ratingKey":"1","type":"movie","title":"No Art"},
-             {"ratingKey":"2","type":"movie","title":"","thumb":"/t/2"}]}]}}"#;
+        let no_art = crate::jf::models::BaseItemDto {
+            image_tags: Default::default(), ..listed("Movie", 1, "No Art")
+        };
+        let answer = shelf("movie.recentlyadded.1", "Recently Added", "",
+            vec![no_art, listed("Movie", 2, "")]);
         assert!(
-            parse_hubs(&container(json), ServerId::from_raw(0)).is_empty(),
+            parse_jf_shelves(&[answer], ServerId::from_raw(0)).is_empty(),
             "one row has no art and the other no title: the hub has nothing to draw"
         );
     }
@@ -1134,25 +1121,15 @@ mod tests {
     /// DOCUMENT — twelve is already 6,588px above the grid.
     #[test]
     fn both_caps_hold() {
-        let mut hubs = String::new();
-        for h in 0..(MAX_SHELVES + 3) {
-            let items: Vec<String> = (0..(MAX_SHELF_ITEMS + 5))
-                .map(|i| {
-                    format!(
-                        r#"{{"ratingKey":"{h}{i}","type":"movie","title":"T{i}","thumb":"/t/{i}"}}"#
-                    )
-                })
-                .collect();
-            hubs.push_str(&format!(
-                r#"{{"hubIdentifier":"h{h}","title":"Row {h}","Metadata":[{}]}},"#,
-                items.join(",")
-            ));
-        }
-        let json = format!(
-            r#"{{"MediaContainer":{{"Hub":[{}]}}}}"#,
-            hubs.trim_end_matches(',')
-        );
-        let sh = parse_hubs(&container(&json), ServerId::from_raw(0));
+        let answer: Vec<_> = (0..(MAX_SHELVES + 3))
+            .map(|h| {
+                let items = (0..(MAX_SHELF_ITEMS + 5))
+                    .map(|i| listed("Movie", (h * 100 + i + 1) as u32, "T"))
+                    .collect();
+                shelf(&format!("h{h}"), &format!("Row {h}"), "", items)
+            })
+            .collect();
+        let sh = parse_jf_shelves(&answer, ServerId::from_raw(0));
         assert_eq!(sh.len(), MAX_SHELVES, "the document is bounded");
         assert!(
             sh.iter().all(|s| s.items.len() == MAX_SHELF_ITEMS),
