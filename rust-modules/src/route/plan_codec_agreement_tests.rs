@@ -122,3 +122,43 @@ fn both_conversion_profiles_list_what_the_tv_plays_eac3_ac3_aac_first() {
     assert!(lists["dts"].iter().any(|c| c == "dts"));
     assert!(!lists["dts to the server"].iter().any(|c| c == "dts"));
 }
+
+/// **A conversion's lists fit the stream endpoint's query parameters.** Jellyfin copies the
+/// `TranscodingProfiles` lists into the `TranscodingUrl`, and `GET /Videos/{itemId}/stream.{container}`
+/// refuses (HTTP 400) a `container`, `videoCodec` or `audioCodec` outside the pattern
+/// `^[a-zA-Z0-9\-\._,|]{0,40}$` (`docs/jf-api/jellyfin-openapi-12.0.json`). Checked over every set of
+/// audio rows, the converter and every table-gated video codec; a refusal or a row sent to the
+/// server only shortens a list.
+#[test]
+fn every_conversion_profile_list_fits_the_stream_endpoints_query_pattern() {
+    use nj_platform::devcaps::{Caps, DP_AUDIO_CODECS};
+    let rows: Vec<&str> = DP_AUDIO_CODECS.split(',').collect();
+    for audio_bits in 0..1u32 << rows.len() {
+        let audio = rows.iter().enumerate().filter(|(i, _)| audio_bits & (1 << i) != 0).map(|(_, c)| *c)
+            .collect::<Vec<_>>().join(",");
+        for bits in 0..16u8 {
+            let c = Caps {
+                audio: audio.clone(),
+                hevc: bits & 1 != 0,
+                vp9: bits & 2 != 0,
+                av1: bits & 4 != 0,
+                audio_converter: bits & 8 != 0,
+                ..Caps::assumed()
+            };
+            let caps = crate::catalog::capabilities::Capabilities::of(&c, nj_platform::devcaps::dv::DvCapability::Unknown);
+            for (hls, live) in [(None, false), (None, true), (Some(2), false)] {
+                let profile = crate::jf::playback::device_profile(&caps, &crate::jf::playback::ProfileAsk {
+                    direct: true, forced: false, ceiling: None, burn: false, hls, embed_bitmap: true, live,
+                });
+                for name in ["Container", "VideoCodec", "AudioCodec"] {
+                    let list = profile["TranscodingProfiles"][0][name].as_str().expect("a list");
+                    assert!(
+                        list.len() <= 40 && list.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._,|".contains(&b)),
+                        "{name} is {} characters under audio={audio:?} bits={bits:#06b} hls={hls:?} live={live}: {list}",
+                        list.len(),
+                    );
+                }
+            }
+        }
+    }
+}
