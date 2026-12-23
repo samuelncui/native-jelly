@@ -6,6 +6,7 @@ import unittest
 import urllib.error
 import urllib.request
 import zlib
+from urllib.parse import quote
 
 from mock_jf import make_server
 
@@ -141,9 +142,32 @@ class SeededLibrary(unittest.TestCase):
         self.assertTrue(rows)
         self.assertFalse(any(i["UserData"]["Played"] for i in rows))
 
-    def test_provider_id_filters(self):
-        self.assertEqual(self.get(f"{MOVIES}&HasImdbId=true&AnyProviderIdEquals=Imdb.tt0000001")["Items"], [])
-        self.assertEqual(self.get(f"{MOVIES}&HasImdbId=false"), self.get(MOVIES))
+    def test_values_of_one_filter_widen_it_and_filters_narrow_each_other(self):
+        whole = self.get(MOVIES)["Items"]
+        ids = {g["Name"]: g["Id"] for g in self.get("/Items/Filters2?IncludeItemTypes=Movie")["Genres"]}
+        one, two = next(i["Genres"][:2] for i in whole if len(i["Genres"]) > 1)
+        tags = self.get("/Items/Filters")["Tags"][:2]
+
+        def asked(query):
+            return [i["Id"] for i in self.get(f"{MOVIES}&{query}")["Items"]]
+
+        def having(keep):
+            return [i["Id"] for i in whole if keep(i)]
+
+        either = having(lambda i: {one, two} & set(i["Genres"]))
+        self.assertEqual(asked(f"GenreIds={ids[one]},{ids[two]}"), either)
+        self.assertEqual(asked(f"Genres={quote(f'{one}|{two}')}"), either)
+        self.assertEqual(asked(f"GenreIds={ids[one]}&Genres={quote(two)}"),
+                         having(lambda i: {one, two} <= set(i["Genres"])))
+        self.assertEqual(asked(f"Tags={quote('|'.join(tags))}"), having(lambda i: set(tags) & set(i["Tags"])))
+
+    def test_letter_jump_counts_the_names_before_it(self):
+        whole = self.get(MOVIES)["Items"]
+        for name, want in (("s", 0), ("t", len(whole)), (whole[5]["SortName"].upper(), 5)):
+            self.assertEqual(self.get(f"{MOVIES}&Limit=0&NameLessThan={name}")["TotalRecordCount"], want, name)
+
+    def test_it_names_itself_a_jellyfin_server(self):
+        self.assertEqual(self.get("/System/Info/Public")["ProductName"], "Jellyfin Server")
 
     def test_values_it_cannot_answer_are_recorded(self):
         show = self.library(1, "Series")[0]["Id"]
@@ -179,6 +203,14 @@ class SeededLibrary(unittest.TestCase):
                 self.server.raw(path, method)
             self.assertEqual(caught.exception.code, 404)
         self.assertEqual(self.server.httpd.unknown, [f"{m} {p}" for m, p in asks])
+
+
+class FixedAnswers(unittest.TestCase):
+    def test_latest_and_filters_are_not_taken_for_an_item(self):
+        server = Server(None)
+        self.addCleanup(server.close)
+        self.assertEqual([i["Type"] for i in server.get("/Items/Latest")], ["Movie"])
+        self.assertEqual(server.get("/Items/Filters2"), {"Genres": []})
 
 
 if __name__ == "__main__":

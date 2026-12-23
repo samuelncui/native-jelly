@@ -113,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/System/Info/Public":
             return self._send(200, json_bytes({
                 "Id": SERVER_ID, "ServerName": "s00000001", "Version": "10.11.0",
-                "StartupWizardCompleted": True,
+                "ProductName": "Jellyfin Server", "StartupWizardCompleted": True,
             }))
         if path == "/Users/Me":
             return self._send(200, json_bytes({
@@ -133,15 +133,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json_bytes({"Items": rows, "TotalRecordCount": len(rows)}))
         if path.startswith("/Items/") and path.endswith("/SpecialFeatures"):
             return self._send(200, json_bytes([]))
+        if path == "/Items/Latest":
+            return self._send(200, json_bytes([CATALOG[1]]))
+        if path == "/Items/Filters2":
+            return self._send(200, json_bytes({"Genres": []}))
         if path.startswith("/Items/") and "/Images/" not in path:
             iid = path.split("/")[2]
             found = next((x for x in CATALOG if x["Id"] == iid), CATALOG[1])
             return self._send(200, json_bytes(found))
-        if path in ("/UserItems/Resume", "/Shows/NextUp", "/Items/Latest"):
-            return self._send(200, json_bytes({"Items": [CATALOG[1]], "TotalRecordCount": 1}
-                                             if path != "/Items/Latest" else json_bytes([CATALOG[1]])))
-        if path == "/Items/Filters2":
-            return self._send(200, json_bytes({"Genres": []}))
+        if path in ("/UserItems/Resume", "/Shows/NextUp"):
+            return self._send(200, json_bytes({"Items": [CATALOG[1]], "TotalRecordCount": 1}))
         if path == "/QuickConnect/Enabled":
             return self._send(200, b"true")
         if path == "/QuickConnect/Connect":
@@ -401,19 +402,17 @@ class SeededLibrary:
             rows = [r for r in rows if r["Type"] in types]
         if "personids" in q:
             rows = [r for r in rows if any(p["Id"] == q["personids"] for p in r.get("People", []))]
-        if "genreids" in q or "genres" in q:
-            name = self.items.get(q.get("genreids", ""), {}).get("Name", q.get("genres"))
-            rows = [r for r in rows if name in r.get("Genres", [])]
-        if "tags" in q:
-            rows = [r for r in rows if q["tags"] in r.get("Tags", [])]
+        # The values of one parameter are alternatives; each parameter narrows the others.
+        if "genreids" in q:
+            names = {self.items[i]["Name"] for i in q["genreids"].split(",") if i in self.items}
+            rows = [r for r in rows if names & set(r.get("Genres", []))]
+        for param, field in (("genres", "Genres"), ("tags", "Tags")):
+            if param in q:
+                rows = [r for r in rows if set(q[param].split("|")) & set(r.get(field, []))]
         if "namestartswith" in q:
             rows = [r for r in rows if r["SortName"].lower().startswith(q["namestartswith"].lower())]
-        for flag, provider in (("hasimdbid", "Imdb"), ("hastmdbid", "Tmdb"), ("hastvdbid", "Tvdb")):
-            if flag in q:
-                rows = [r for r in rows if (provider in r.get("ProviderIds", {})) == (q[flag] == "true")]
-        if "anyprovideridequals" in q:
-            provider, _, value = q["anyprovideridequals"].partition(".")
-            rows = [r for r in rows if r.get("ProviderIds", {}).get(provider) == value]
+        if "namelessthan" in q:
+            rows = [r for r in rows if r["SortName"].lower() < q["namelessthan"].lower()]
         if "searchterm" in q:
             term = q["searchterm"].lower()
             rows = [r for r in rows if term in r["Name"].lower()]
