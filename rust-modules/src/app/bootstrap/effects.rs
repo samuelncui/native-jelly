@@ -209,7 +209,10 @@ pub(crate) fn app(effect: &AppFx) -> Result<Value, &'static str> {
         AppFx::SessionEffect(effect) => json!({"session_effect":wire(effect)?}),
         AppFx::Preferences(_) => return Err("unsupported controlled preferences effect"),
         AppFx::Playlist { .. } => return Err("unsupported controlled playlist effect"),
-        AppFx::Favourite { .. } | AppFx::FavouriteState { .. } | AppFx::Favourites { .. } =>
+        // A page's read of its Favourite mark. A controlled run records that it asks and never
+        // performs it (`Bridge::app_effect`): the answer would not pass through the recorder.
+        AppFx::FavouriteState { sid, id, .. } => json!({"favourite_state":{"sid":sid.raw(),"id":id}}),
+        AppFx::Favourite { .. } | AppFx::Favourites { .. } =>
             return Err("unsupported controlled favourites effect"),
         AppFx::JfAuth(_) => return Err("unsupported controlled Jellyfin sign-in effect"),
         AppFx::Store(id, command) => json!({"store":id.ord().0,"command":store(command)?}),

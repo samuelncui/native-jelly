@@ -274,6 +274,9 @@ impl ConsentMachine {
 pub(crate) struct Bridge {
     session_cache_generation: u64,
     home_io: Option<super::bootstrap::HomeIo>,
+    /// The reply ends of a controlled run's Favourite reads, held unanswered: recording and replay
+    /// alike, the mark stays unread and the page asks once.
+    unanswered_reads: Vec<std::sync::mpsc::Sender<Option<bool>>>,
     recorded_clients: std::collections::BTreeMap<u32, &'static crate::catalog::Client>,
     initial_subhash: u64,
     session: crate::auth::SessionMachine,
@@ -507,6 +510,7 @@ impl Bridge {
         Self {
             session_cache_generation: crate::catalog::session::visible_generation(),
             home_io: None,
+            unanswered_reads: Vec::new(),
             recorded_clients: std::collections::BTreeMap::new(),
             initial_subhash: 0,
             session: crate::auth::SessionMachine::from_init(init),
@@ -1532,6 +1536,9 @@ impl Bridge {
                     let _ = reply.send((id, on, taken));
                     nj_machine::idle::invalidate();
                 });
+            }
+            AppFx::FavouriteState { reply, .. } if self.home_io.is_some() => {
+                self.unanswered_reads.push(reply);
             }
             AppFx::FavouriteState { sid, id, reply } => {
                 nj_base::task::spawn_small("favourite-state", move || {
@@ -3309,6 +3316,35 @@ mod preference_effect_tests {
         assert_eq!(crate::route::quality(), quality);
         assert_eq!(crate::route::direct_play_mode(), mode);
         assert_eq!(std::fs::read(temp.path()).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod favourite_effect_tests {
+    use super::*;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+
+    #[test]
+    fn a_controlled_run_records_the_favourite_read_and_never_performs_it() {
+        let _serial = nj_base::testlock::serial();
+        let mt = unsafe { nj_base::task::MainThread::assume() };
+        let sid = crate::catalog::ServerId::from_raw(0);
+        for replay in [false, true] {
+            let initial = super::super::bootstrap::Initial::synthetic_home(17, 32517, None).unwrap();
+            let mut bridge = Bridge::controlled_home(|| 0, &initial, &mt, replay);
+            let mut emitted = Vec::new(); let mut present = Present::new();
+            let mut out = Effects::new(&mut emitted, MachineId::Instance(InstanceId(1)), &mut present);
+            let (reply, receipt) = mpsc::channel();
+            let read = AppFx::FavouriteState { sid, id: "1001".into(), reply };
+            assert_eq!(super::super::bootstrap::effects::app(&read),
+                Ok(serde_json::json!({"favourite_state": {"sid": 0, "id": "1001"}})));
+            bridge.app_effect(MachineId::Instance(InstanceId(1)), read, &mut out);
+            // A performed read answers (here with no server to ask); a dropped one disconnects,
+            // and the page would ask again on every frame.
+            assert_eq!(receipt.recv_timeout(std::time::Duration::from_millis(200)),
+                Err(RecvTimeoutError::Timeout), "held: neither performed nor dropped");
+            assert_eq!(bridge.controlled_failure(), None);
+        }
     }
 }
 

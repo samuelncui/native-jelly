@@ -2,6 +2,7 @@
   "_comment": "The CLOSED ALPHABET every string value in a committed replay fixture must belong to (restructure spec §5.6 rule 2). Match literals exactly or patterns with fullmatch. Synthetic construction against tests/mock_jf.py remains required: membership is a vocabulary check, not proof of data provenance, and cannot distinguish private values coincidentally equal to allowed words/numbers. CLI, outbound guard and host tests share this policy. Add new protocol constants by source-backed name, never by harvesting an unchecked recording.",
   "_sources": {
     "jellyfin_home": "rust-modules/src/jf/api.rs home_shelves builds the Recently Added key and heading from the mock's generated library names; the tab strip names the libraries that are neither films nor shows Others (locales/en/browse.json); tests/mock_jf.py seed 1's episode in progress yields the label S1 · E2 · 29 min left.",
+    "jellyfin_detail": "tests/mock_jf.py SeededLibrary: an item's GUID is its key as 13 hex digits (a small one, so zero-filled) then a hash, its name s plus 8 hex digits, its premiere March 14 of a seeded year, its audio stream English AC3; jf/convert.rs spells the guid jellyfin://<GUID>; metadata.rs RatingArt names Tmdb, TomatoFresh, TMDB and ROTTEN TOMATOES, and the title page shows the two scores as percentages; screens/detail labels Add to playlist, the runtimes and English (AC3).",
     "jellyfin_paths": "rust-modules/src/jf/images.rs art_path and person_thumb build the artwork paths, jf/convert.rs part_key the direct-play path; tests/mock_jf.py's seeded GUIDs are 32 hex digits and its image tags 8.",
     "continue_watching_episode": "ui/card_row.rs cw_caption uses fmt::episode_address and fmt::time_left: seed-1 tests/mock_pms.py episode 200622 has season 2, episode 2, duration 2820000ms and resume 940000ms, yielding the exact app-owned progress label S2 · E2 · 32 min left. Only that fixed synthetic output is added.",
     "localization": "ui/table.rs TableView draw elides each section header (uppercased, at CAPTION) through the Measure, so the Settings root's eight headers (Playback, Privacy, Legal, System, About, Information, Reporting, On this TV, from locales/en/settings.json) enter the measurement table in capitals; locales/en/settings.json names the Language destination (Language, its detail line and System default); i18n/mod.rs LocaleContext formats dates as ICU YMD short with a full year, and controlled System resolves to en-US, so tests/mock_pms.py's 2011-03-14 reads 3/14/2011 and 2001-03-14 reads 3/14/2001.",
@@ -27,6 +28,8 @@
     "/Videos/[0-9a-f]{32}/stream\\.mkv\\?static=true&MediaSourceId=[0-9a-f]{32}",
     "/library/metadata/people/[0-9]+/thumb/1",
     "plex://(movie|show)/s[0-9a-f]{8}",
+    "(jellyfin://)?0000000000[0-9a-f]{22}",
+    "s[0-9a-f]{8}\\.mkv",
     "/s[0-9a-f]{8}/s[0-9a-f]{8}\\.mkv",
     "s[0-9a-f]{8}( s[0-9a-f]{8}){3}",
     "s[0-9a-f]{8}",
@@ -297,6 +300,8 @@
     "languages with the addition of",
     "languages with the addition of relevant",
     "languages with the addition of relevant non-dialogue",
-    "non-dialogue information."
+    "non-dialogue information.",
+    "Tmdb", "TomatoFresh", "TMDB", "ROTTEN TOMATOES", "65%", "88%", "97%", "99%",
+    "3/14/2004", "3/14/2023", "1 hr 20 min", "2 hr 3 min", "Add to playlist", "English", "English (AC3)"
   ]
 }

@@ -133,9 +133,11 @@ taken before the collection shelf (#163) went to Play and differs in one focus r
 on the Linux simulator. Their state shape did not move, so `rerecord` does not apply to them; each
 directory was replaced with `tools/nativejelly-rec import` and its anchor flag set again. All three
 used the software pacing above: unpaced, flow 1 ran enough frames to exceed the reader's decoded-data
-budget. `12-person-detail-return` is still the capture taken against `tests/mock_pms.py`, and cannot
-yet be taken again: a title's page on a Jellyfin server reads its Favourite mark, an effect that
-controlled recording refuses (`unsupported controlled favourites effect`).
+budget. `12-person-detail-return` could not be taken again at first: a title's page on a Jellyfin
+server reads its Favourite mark, an effect controlled recording refused. A controlled run now records
+that the page asks and never performs the read, in recording and replay alike, so the page shows no
+Favourite button; writing a Favourite stays refused. The flow was then captured the same way and
+replaced with `import`, anchor flag set again.
 
 **Earlier migration:** Home, Settings, and Flow 12 Filmography anchors are accepted
 controlled-replay coverage. Flow 12 has typed initial state, exact synchronous admissions,
