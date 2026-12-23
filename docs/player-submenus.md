@@ -326,7 +326,7 @@ gate.) Sequence, each device command under the TV lock, the lock released betwee
 and any building or reading:
 
 1. `tools/tv-lock.sh acquire --why 'submenu osc frame-time'`; wake the set.
-2. On the host, mock PMS reachable from the TV: `python3 tests/mock_pms.py --host 0.0.0.0 --port
+2. On the host, the mock server reachable from the TV: `python3 tests/mock_jf.py --host 0.0.0.0 --port
    <port> --media <mockverify dir>` (`tests/fixtures/make_fixtures.py --only mockverify`; an
    embedded subrip track and a sidecar), or `--extra-media <file.mkv>` with two subtitle languages
    to include the Other languages leg. Note the printed `rk=`.

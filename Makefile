@@ -2168,8 +2168,8 @@ sim-macos-shot: sim-macos
 	  $(SIM_MACOS_BIN) $(SIM_PMS) $(SIM_PORT)
 	@echo "wrote $(SIM_SHOT)"
 
-# Copy the owner token out of the gitignored header into this instance's root, so the simulator
-# boots straight to a signed-in Home. Same mechanism `tests/run.py` uses on the TV; the value is
+# Copy the owner token out of the gitignored header into this instance's root, marked as a Jellyfin
+# one, so the simulator boots straight to a signed-in Home. Same mechanism `tests/run.py` uses on the TV; the value is
 # never echoed. It is a SHORTCUT, not the only way in: plex.tv QR sign-in works on the desktop as
 # of 2026-08-16 (net.rs's candidate list gained macOS's libcurl, and `dynlib!` learned to bind a
 # variadic C function correctly) — this line used to say it could not.
@@ -2178,6 +2178,7 @@ sim-macos-token:
 	@mkdir -p $(SIM_DIR)
 	@printf '%s' '$(call cfg_macro,PMS_TOKEN)' > $(SIM_DIR)/nativejelly-token
 	@test -s $(SIM_DIR)/nativejelly-token || { echo "no PMS_TOKEN in src/config.local.h"; rm -f $(SIM_DIR)/nativejelly-token; exit 1; }
+	@touch $(SIM_DIR)/nativejelly-jf
 	@echo "token staged in $(SIM_DIR)"
 
 # `make sim-play` — a REAL playback session on this Mac, with no television and no Plex.

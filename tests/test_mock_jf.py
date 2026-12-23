@@ -1,6 +1,8 @@
 """The seeded Jellyfin mock's contracts, over real HTTP against an in-process server."""
 import json
+import pathlib
 import struct
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -8,15 +10,15 @@ import urllib.request
 import zlib
 from urllib.parse import quote
 
-from mock_jf import REFUSED_KEY, make_server
+from mock_jf import EXTRA_MEDIA_KEY, REFUSED_KEY, V1_KEY, V2_KEY, SeededLibrary as Library, make_server
 
 # The server is on loopback; a proxy from the environment must not be asked for it.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class Server:
-    def __init__(self, seed=1):
-        self.httpd = make_server("127.0.0.1", 0, seed)
+    def __init__(self, seed=1, **media):
+        self.httpd = make_server("127.0.0.1", 0, seed, **media)
         self.httpd.RequestHandlerClass.log_message = lambda *a: None
         threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
@@ -225,6 +227,82 @@ class SeededLibrary(unittest.TestCase):
                 self.server.raw(path, method)
             self.assertEqual(caught.exception.code, 404)
         self.assertEqual(self.server.httpd.unknown, [f"{m} {p}" for m, p in asks])
+
+
+PROBED = {"format": {"duration": "150.0"}, "streams": [
+    {"index": 0, "codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080,
+     "avg_frame_rate": "24/1", "pix_fmt": "yuv420p", "disposition": {"default": 1}},
+    {"index": 1, "codec_type": "audio", "codec_name": "ac3", "channels": 2, "tags": {"language": "eng"}},
+    {"index": 2, "codec_type": "attachment"}]}
+
+
+class PlayableFiles(unittest.TestCase):
+    """ffprobe is stubbed: what is under test is what the mock makes of its answer."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        for name in ("mockverify-v1.mkv", "mockverify-v2.mkv", "clip.mp4"):
+            (self.folder / name).write_bytes(bytes(range(100)))
+        (self.folder / "mockverify-v2.eng.srt").write_text("sidecar")
+        (self.folder / "clip.ass").write_text("styled")
+        real = Library._probe
+        self.addCleanup(setattr, Library, "_probe", real)
+        Library._probe = lambda _, path: PROBED
+        self.server = Server(None, media=self.folder, extra_media=[self.folder / "clip.mp4"])
+        self.addCleanup(self.server.close)
+        self.items = {row["_key"]: row for row in self.server.httpd.library.items.values()}
+
+    def source(self, key):
+        return json.loads(self.server.raw(f"/Items/{self.items[key]['Id']}/PlaybackInfo", "POST", {}))["MediaSources"][0]
+
+    def fetch(self, path, method="GET", asked=None):
+        url = f"http://127.0.0.1:{self.server.httpd.server_address[1]}{path}"
+        request = urllib.request.Request(url, method=method, headers={"Range": asked} if asked else {})
+        try:
+            with OPENER.open(request, timeout=5) as reply:
+                return reply.status, dict(reply.headers), reply.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def test_each_file_is_an_item_with_the_streams_it_holds(self):
+        self.assertEqual(self.items[V1_KEY]["Type"], "Episode")
+        self.assertEqual([s["Type"] for s in self.source(V1_KEY)["MediaStreams"]], ["Video", "Audio"])
+        film = self.source(V2_KEY)
+        self.assertEqual(film["MediaStreams"][-1]["IsExternal"], True)
+        self.assertEqual(film["DefaultSubtitleStreamIndex"], film["MediaStreams"][-1]["Index"])
+        extra = self.source(EXTRA_MEDIA_KEY)
+        self.assertEqual((extra["Container"], extra["MediaStreams"][-1]["Codec"]), ("mp4", "ass"))
+
+    def test_bytes_are_served_whole_and_by_range(self):
+        path = f"/Videos/{self.items[EXTRA_MEDIA_KEY]['Id']}/stream.mp4?static=true"
+        status, headers, body = self.fetch(path)
+        self.assertEqual((status, headers["Content-Type"], body), (200, "video/mp4", bytes(range(100))))
+        for asked, want, span in [("bytes=10-19", bytes(range(10, 20)), "10-19"),
+                                  ("bytes=90-", bytes(range(90, 100)), "90-99"),
+                                  ("bytes=-5", bytes(range(95, 100)), "95-99"),
+                                  ("bytes=98-500", bytes([98, 99]), "98-99")]:
+            status, headers, body = self.fetch(path, asked=asked)
+            self.assertEqual((status, headers["Content-Range"], body), (206, f"bytes {span}/100", want), asked)
+        for asked in ("bytes=100-", "bytes=5-4", "items=0-1", "bytes=-"):
+            status, headers, _ = self.fetch(path, asked=asked)
+            self.assertEqual((status, headers["Content-Range"]), (416, "bytes */100"), asked)
+        status, headers, body = self.fetch(path, "HEAD")
+        self.assertEqual((status, headers["Content-Length"], body), (200, "100", b""))
+
+    def test_a_sidecar_is_served_where_the_client_builds_its_address(self):
+        row = self.items[V2_KEY]
+        index = self.source(V2_KEY)["MediaStreams"][-1]["Index"]
+        path = f"/Videos/{row['Id']}/{row['Id']}/Subtitles/{index}/0/Stream.srt"
+        self.assertEqual(self.fetch(path)[2], b"sidecar")
+        self.assertEqual(self.fetch(path.replace(f"/{index}/0/", "/0/0/"))[0], 404)
+
+    def test_no_media_leaves_the_seeded_library_as_it_was(self):
+        plain = Server()
+        self.addCleanup(plain.close)
+        mine = self.server.httpd.library.items
+        self.assertTrue(all(mine[iid] == row for iid, row in plain.httpd.library.items.items()))
 
 
 class FixedAnswers(unittest.TestCase):

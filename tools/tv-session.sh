@@ -38,7 +38,7 @@
 #   --owner           boot as the household account (the config.local.h owner token). This is
 #                     also what a bare `up` does with neither flag — spelling it out is for a
 #                     script that wants the choice to be visible in its own command line.
-#   --mock            with --guest, use only tests/mock_pms.py at the configured PMS endpoint.
+#   --mock            with --guest, use only tests/mock_jf.py at the configured PMS endpoint.
 #                     Verifies its synthetic identity; never uses an account token or contacts plex.tv.
 #   --dry-run         resolve and print the identity `up` would use (including a real --guest
 #                     token lookup, which touches plex.tv but never the TV) and the shape of the
@@ -396,7 +396,8 @@ push_token() {
   local tok
   tok=$(sed -n 's/.*PMS_TOKEN *"\([^"]*\)".*/\1/p' "$REPO/src/config.local.h" 2>/dev/null | head -1)
   [ -n "$tok" ] || { bad "no PMS_TOKEN in src/config.local.h (gitignored) — boot will hit QR sign-in"; return 1; }
-  printf '%s' "$tok" | tv "cat > $RUNDIR/nativejelly-token" || return 1
+  # the header's token is a Jellyfin one, which the app has to be told
+  printf '%s' "$tok" | tv "cat > $RUNDIR/nativejelly-token && touch $RUNDIR/nativejelly-jf" || return 1
   ok "token injected (value not printed)"
 }
 
@@ -457,7 +458,7 @@ resolve_identity() {
     if resolve_guest_token; then
       push_guest=1
       if [ "${mock:-0}" = 1 ]; then
-        identity_desc="guest — synthetic mock PMS (no Plex account or account token)"
+        identity_desc="guest — synthetic mock Jellyfin (no account or account token)"
       else
       identity_desc="guest — the manifest's managed test user (token via tests/run.py, value not printed)"
       fi
@@ -837,7 +838,9 @@ cmd_up() {
   fi
 
   if [ "$push_guest" = 1 ]; then
-    printf '%s' "$GUEST_TOKEN" | tv "cat > $RUNDIR/nativejelly-token" \
+    # the mock is a Jellyfin server; run.py's managed user is not one
+    local mark=""; [ "$mock" = 1 ] && mark=" && touch $RUNDIR/nativejelly-jf"
+    printf '%s' "$GUEST_TOKEN" | tv "cat > $RUNDIR/nativejelly-token$mark" \
       && ok "guest token injected (value not printed)" \
       || { bad "failed to inject the guest token"; exit 1; }
   elif [ "$push_owner" = 1 ]; then
@@ -1046,7 +1049,7 @@ cmd_selftest() {
     local mock_dry
     mock_dry=$(cmd_up --guest --mock --dry-run 2>&1) || _identity_rc=1
     case "$mock_dry" in
-      *"identity: guest — synthetic mock PMS"*) ;;
+      *"identity: guest — synthetic mock Jellyfin"*) ;;
       *) bad "mock guest dry run did not select a synthetic identity"; _identity_rc=1 ;;
     esac
     if (cmd_up --mock --dry-run) >/dev/null 2>&1; then
@@ -1240,7 +1243,7 @@ cmd_sound() {
 # itself, in two halves because the firmware only has one of the two tools (probed 2026-09-05):
 #   * v4: a netfilter chain on OUTPUT (iptables 1.6, filter table loaded) REJECTS every packet
 #     not bound for the LAN, plus every DNS query anywhere — the router would otherwise still
-#     resolve `plex.direct` through its own uplink, which is the half of "offline" that matters;
+#     resolve a server's name through its own uplink, which is the half of "offline" that matters;
 #   * v6: there is NO ip6tables filter table (`ip6_tables` is not in the kernel's modules), so
 #     the cut is an `unreachable 2000::/3` route — more specific than either default route, so
 #     no metric contest with connman's or the RA's, and less specific than the on-link /64s, so
@@ -1316,7 +1319,7 @@ CUT
       cmd_wan status
       ;;
     status)
-      local chain since pms
+      local chain since host port
       chain=$(tvq "iptables -S OUTPUT 2>/dev/null | grep -c PLXWAN; ip -6 route show 2>/dev/null | grep -c '^unreachable 2000::/3'" | tr '\n' '/')
       since=$(tvq "cat $WAN_MARK 2>/dev/null")
       if [ -n "$since" ]; then
@@ -1324,12 +1327,12 @@ CUT
       else
         info "WAN: open (v4 chain / v6 unreachable route armed: ${chain%/})"
       fi
-      # Measured from the SET, which is the only place the answer is about: the PMS on the Mac
-      # over the LAN, and a public name through the router's resolver. The PMS host comes from
-      # the gitignored config, when this checkout has one; a lane without it skips that line.
-      pms=${PMS_HOST:-$(sed -n 's/.*PMS_HOST *"\([^"]*\)".*/\1/p' "$REPO/src/config.local.h" 2>/dev/null)}
-      [ -n "$pms" ] && info "from the TV: LAN PMS /identity -> $(tvq "wget -q -T 5 -O - http://$pms:32400/identity >/dev/null 2>&1 && echo ok || echo FAIL")"
-      info "from the TV: resolve plex.tv -> $(tvq "nslookup plex.tv >/dev/null 2>&1 && echo ok || echo FAIL")"
+      # Measured from the SET, which is the only place the answer is about: the server over the
+      # LAN. Its address comes from the gitignored config, when this checkout has one; a lane
+      # without it skips the line.
+      host=${PMS_HOST:-$(sed -n 's/.*PMS_HOST *"\([^"]*\)".*/\1/p' "$REPO/src/config.local.h" 2>/dev/null)}
+      port=$(sed -n 's/^#define[[:space:]]*PMS_PORT[[:space:]]*\([0-9]*\).*/\1/p' "$REPO/src/config.local.h" 2>/dev/null)
+      [ -n "$host" ] && info "from the TV: the server's /System/Info/Public -> $(tvq "wget -q -T 5 -O - http://$host:${port:-8096}/System/Info/Public >/dev/null 2>&1 && echo ok || echo FAIL")"
       ;;
   esac
 }

@@ -59,14 +59,14 @@ make                  # -> pkg/nativejelly
 ### With a TV but no Plex account or token
 
 The build needs no private data, and neither does driving the TV: the app can run against the
-synthetic `tests/mock_pms.py`, which accepts any non-empty token.
+synthetic `tests/mock_jf.py`, which accepts any non-empty token.
 
 ```bash
 echo '<tv-host>' > .tv-host      # the TV's address, one line (gitignored)
 echo '<tv-mac>'  > .tv-mac       # optional: only Wake-on-LAN needs it (cached from ARP once the TV is up)
 printf '#define PMS_HOST  "<this-mac-lan-ip>"\n#define PMS_PORT  32499\n' > src/config.local.h   # gitignored; no PMS_TOKEN
 make                             # PMS_HOST/PMS_PORT are compiled in; nothing else is read from config.local.h
-python3 tests/mock_pms.py --host <this-mac-lan-ip> --port 32499   # same address as PMS_HOST; the default binds loopback only
+python3 tests/mock_jf.py --host <this-mac-lan-ip> --port 32499 --seed 1   # same address as PMS_HOST; the default binds loopback only
 tools/tv-session.sh up --guest --mock --screen home       # debug flavor only; deploys and md5-verifies the binary, boots the synthetic identity
 ```
 
@@ -76,8 +76,7 @@ the debug build. `--mock` makes `--guest` use `tools/mock-guest.py`, which refus
 is not the synthetic mock, instead of resolving a managed user through a live Jellyfin server. Take the TV lock
 first (`tv-lock` skill).
 
-The default mock answers 3 Home hubs; `mock_pms.py --home-hubs N` serves N, counting Continue
-Watching (so N-1 shelves plus Continue Watching), for work on Home with many rows. To measure
+Its seeded files are not playable (`--media` and `--extra-media` add ones that are). To measure
 Home, add `--arm framedrop=25` to `up`: the event log then gets `FRAMEDROP` detail lines for
 frames over 25 ms.
 

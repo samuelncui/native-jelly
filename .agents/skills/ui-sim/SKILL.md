@@ -143,7 +143,7 @@ Three things, and notably no webOS NDK and no nightly:
 2. **rustup + stable.** Not nightly. `rust-modules/.cargo/config.toml` carries `[unstable]
    build-std`, which looks like it forces nightly, but that table is gated and stable cargo ignores
    it — it only applies to the ARM cross-build, which passes `cargo +nightly` explicitly.
-3. `src/config.local.h` for the PMS host and token. Gitignored, so a fresh clone has none: pass
+3. `src/config.local.h` for the server host and token. Gitignored, so a fresh clone has none: pass
    `SIM_PMS=<ip>` and write the token into `$SIM_DIR/nativejelly-token` by hand.
 
 ## Boot into a specific screen
