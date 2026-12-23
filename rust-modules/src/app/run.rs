@@ -1472,20 +1472,23 @@ fn playback_may_run(app: &App) -> bool {
 /// anybody is still watching (`appkit::still_watching`). Both automatic hand-offs of
 /// [`playback_tick`], the end of the stream and the Up Next countdown, pass here; nothing a viewer
 /// presses does. Where the sleep timer ends playback here, because its time is up or it was set to
-/// the end of this video, nothing is asked.
+/// the end of this video, nothing is asked and nothing is started.
 ///
 /// The episode that brought the question up has reached its hand-off, so however it is left now it
 /// counts as finished, exactly as [`play_up_next`] would have left it.
 fn hold_for_still_watching(app: &mut App, now: u32) -> bool {
     let ps = &mut app.player.session;
-    // a copy: `sleep_timer_tick` owns the minutes left and acts on them after the hand-off
-    let mut sleep = ps.sleep;
     if ps.cinema.is_some()
         || crate::route::next_episode_mode_for(ps) == crate::route::NextEpisodeMode::Off
-        || sleep.tick(clock::uptime_ms())
         || crate::route::up_next(ps).is_none()
     {
         return false;
+    }
+    // a copy: `sleep_timer_tick`, later in this tick, owns the minutes left and leaves the player
+    let mut sleep = ps.sleep;
+    if sleep.tick(clock::uptime_ms()) {
+        ps.finished = true; // it reached its hand-off, as below
+        return true;
     }
     let Some(player) = super::bridge::player_mut(&mut app.pages) else { return false };
     let asked = player.still_watching.asking();
@@ -5314,6 +5317,15 @@ mod lifecycle_regression_tests {
 
     // The sleep timer beside the Still watching question.
 
+    /// Was the successor's playback asked for?
+    fn next_was_requested(rig: &Rig) -> bool {
+        let next = LIFECYCLE_NEXT.replace('-', "");
+        rig.requests.lock().unwrap().iter().any(|r| {
+            let r = r.replace('-', "");
+            r.contains(&next) && r.contains("PlaybackInfo")
+        })
+    }
+
     /// **The sleep timer comes first**: where it ends playback, an idle hour asks nothing. Its time
     /// runs out on the tick the stream ends, or it was set to the end of the video.
     #[test]
@@ -5340,6 +5352,7 @@ mod lifecycle_regression_tests {
             assert!(!asking(&rig.app), "{choice:?}: nothing is asked");
             settle(&mut rig.app, &mut t);
             assert_left_for(&rig, origin);
+            assert!(!next_was_requested(&rig), "{choice:?}: nothing is started");
         }
     }
 
@@ -5360,9 +5373,18 @@ mod lifecycle_regression_tests {
         let origin = episode_from_its_page(&mut rig, &mut t);
         set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
         an_hour_without_input(&mut rig.app, t);
+        // the question opens seconds before the time is up, well inside its wait for an answer
+        crate::app::clock::set_replay(1_000 + QUARTER_HOUR - 2_000);
         crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
         settle(&mut rig.app, &mut t);
         assert!(asking(&rig.app), "premise: the question is open");
+        crate::player::SHARED.playpos_ns.store(300_000_000_000, std::sync::atomic::Ordering::Relaxed);
+        crate::player::SHARED.duration_ns.store(600_000_000_000, std::sync::atomic::Ordering::Relaxed);
+        // and a healthy one: the rig's engine has no media, and a failed pipeline with a picture
+        // on screen is released before the timer can leave it
+        crate::player::SHARED.pb_state.store(crate::player::PlaybackState::Playing as u8, std::sync::atomic::Ordering::Relaxed);
+        // a picture reached the screen: without one the stop reports nothing
+        crate::player::SHARED.seen_frame.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
         step(&mut rig.app, &mut t, vec![]);
         settle(&mut rig.app, &mut t);
@@ -5370,6 +5392,7 @@ mod lifecycle_regression_tests {
         crate::route::drain_scrobble();
         let stops = rig.requests.lock().unwrap().iter().filter(|r| r.contains("/Sessions/Playing/Stopped")).count();
         assert_eq!(stops, 1, "the stop is reported once");
+        assert!(!next_was_requested(&rig), "nothing is started");
     }
 
     /// **Skipping from the lone Skip pill never brings the transport up.** The press is deferred,
