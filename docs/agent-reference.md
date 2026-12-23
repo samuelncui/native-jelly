@@ -1612,8 +1612,9 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   post-unbind (the failure read-out, teardown) player frames are gated exactly like Home, which is
   why `PlayerScreen::clock_fingerprint` exists: every clock-driven player animator reports motion
   through it once the route no longer gets a free pass.
-- **The app draws its own screensaver** (`app::screensaver`), because webOS runs none over a foreground
-  native app (`app/boot.rs` has the measurement). After the wait chosen in Settings, *Screensaver*
+- **The app draws its own screensaver** (`app::screensaver`), because not every webOS version covers a
+  foreground native app with the TV's: 4.10 does not, 11 does, after the time in the TV's settings and
+  without a lifecycle event (`app/boot.rs` has the measurements). After the wait chosen in Settings, *Screensaver*
   (5 minutes unless changed) the frame is black with the app's name in a new place every 15 s, on every
   screen and over a paused video, never while one plays. The page is not drawn meanwhile and the event
   that ends the screensaver reaches nothing else, so a script's first key after a long quiet stretch is

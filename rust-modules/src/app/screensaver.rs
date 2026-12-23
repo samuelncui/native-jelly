@@ -1,6 +1,8 @@
-//! **The in-app screensaver** (Settings, System, *Screensaver*). webOS runs no screensaver over a
-//! foreground native app (`app::boot::construct` has the measurement), so a page left open would stay
-//! lit for as long as the television is on.
+//! **The in-app screensaver** (Settings, System, *Screensaver*), for televisions whose own does not
+//! cover a foreground native app: there a page left open would stay lit for as long as the television is
+//! on. webOS 4.10 is one; webOS 11 has one that does (`app::boot::construct` has the measurements). This
+//! one does not ask which: where both exist, the shorter wait comes first, and the television's is drawn on
+//! top without the app being told.
 //!
 //! After the chosen wait without a key or pointer event the frame is black with the app's name on it,
 //! dim, for [`STAY_MS`] in each of [`CELLS`] places in turn. It shows nothing of the library, so it is
