@@ -97,33 +97,12 @@ impl ProfilePublisher {
         }
     }
     pub(crate) fn publish(&mut self, user: Option<UserRef>, generation: u32) {
-        #[cfg(test)]
-        self.publish_with(user, generation, |_, _| {});
-        #[cfg(not(test))]
-        self.publish_with(user, generation, |user, generation| {
-            super::account::publish_audio_preferences_profile(user.as_ref(), generation);
-            let Some(user) = user else { return; };
-            let client_id = peek().client_id.clone();
-            let Some(credential) = plex_tv_credential(&user) else { return; };
-            super::account::warm_audio_preferences(client_id, credential, user, generation);
-        });
-    }
-    fn publish_with<W>(&mut self, user: Option<UserRef>, generation: u32, warm: W)
-    where W: FnOnce(Option<UserRef>, u32) {
         if let Some(scoped) = &mut self.scoped {
             *scoped = std::sync::Arc::new(CurrentProfile { user, generation });
             return;
         }
-        {
-            *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(
-                CurrentProfile { user: user.clone(), generation }));
-        }
-        warm(user, generation);
-    }
-    #[cfg(test)]
-    fn publish_with_warmer_for_test<W>(&mut self, user: Option<UserRef>, generation: u32, warm: W)
-    where W: FnOnce(Option<UserRef>, u32) {
-        self.publish_with(user, generation, warm);
+        *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(
+            CurrentProfile { user, generation }));
     }
 }
 
@@ -142,29 +121,6 @@ pub fn current() -> Option<UserRef> {
 /// The generation assigned by the Session owner and published with this profile.
 pub fn current_gen() -> u32 {
     current_snapshot().generation
-}
-
-/// Credential for a plex.tv call made on behalf of one captured active-profile snapshot.
-///
-/// New sessions carry the profile's own account-service token explicitly. The only fallback is
-/// for legacy owner sessions written before that field existed: the stored and captured profile
-/// must be the same identity, and the persisted roster must prove owner scope. A managed or
-/// unknown legacy profile therefore skips the optional call instead of borrowing either the
-/// owner's account token or its own unrelated PMS token.
-pub(crate) fn plex_tv_credential(snapshot_user: &UserRef) -> Option<String> {
-    if let Some(token) = snapshot_user.plex_tv_token.as_ref()
-        .filter(|token| !token.trim().is_empty())
-    {
-        return Some(token.clone());
-    }
-    let stored = peek();
-    let same_profile = if snapshot_user.uuid.is_empty() {
-        stored.user.uuid.is_empty() && snapshot_user.id == stored.user.id
-    } else {
-        snapshot_user.uuid == stored.user.uuid
-    };
-    (same_profile && stored.active_profile_is_admin())
-        .then(|| stored.account_token.clone()).filter(|token| !token.is_empty())
 }
 
 /// Session file locations, best first — see [`nj_base::paths::session_candidates`] for why this is a

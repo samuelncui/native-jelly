@@ -404,7 +404,7 @@ static ON_GRANT: AtomicU32 = AtomicU32::new(0);
 /// event, it invalidates nothing that was asked of that server, and it has its own counter one
 /// definition down.
 static ROSTER_GEN: AtomicU32 = AtomicU32::new(1);
-/// Monotone epoch of the published [`ServerFacts`] — it moves on every [`describe_locked`], and on
+/// Monotone epoch of the published [`ServerFacts`] — it moves on every [`describe`], and on
 /// nothing else. The counter beside it answers "which servers am I working against"; this one
 /// answers "what do I say ABOUT them", and a store that conflated the two paid for it in both
 /// directions.
