@@ -1047,7 +1047,8 @@ impl TrackMenuState {
         self.snapshot_fonts();
         if let Some(page @ (TrackPage::Style | TrackPage::Picker(StyleField::Font))) = self.pages.top() {
             let form = self.page_form(page);
-            self.form.refresh(form);
+            let here = self.form.selected_id().copied();
+            self.form.set(form, here.as_ref());
         }
     }
 
@@ -1107,7 +1108,8 @@ impl TrackMenuState {
         };
         if let Some(page) = self.pages.top() {
             let form = self.page_form(page);
-            self.form.refresh(form);
+            let here = self.form.selected_id().copied();
+            self.form.set(form, here.as_ref());
         }
         TrackOk::Commit { commit, keep_open: true }
     }
@@ -1522,9 +1524,9 @@ impl TrackMenuState {
             let form = self.layout(ps, meta);
             let keep = self.active_sub_id();
             if slide {
-                self.form.set_sliding(form, Some(&keep));
-            } else {
                 self.form.set(form, Some(&keep));
+            } else {
+                self.form.open(form, Some(&keep));
             }
         }
         // an open or a tab switch always lands on a tab's root; the card resizes to it, the
@@ -1584,9 +1586,9 @@ impl TrackMenuState {
             .filter(|t| form.contains(t))
             .unwrap_or(TrackRow::Audio(self.active_audio().max(0) as usize));
         if slide {
-            self.form.set_sliding(form, Some(&keep));
-        } else {
             self.form.set(form, Some(&keep));
+        } else {
+            self.form.open(form, Some(&keep));
         }
     }
 
@@ -1633,7 +1635,7 @@ impl TrackMenuState {
                 || disabled != self.enhance_disabled
                 || subtitle_effect != self.enhance_subtitle_effect
             {
-                self.rebuild_audio(shown, route, disabled, subtitle_effect, meta, false);
+                self.rebuild_audio(shown, route, disabled, subtitle_effect, meta, true);
             }
         } else {
             self.poll_subtitle_state(ps, meta);

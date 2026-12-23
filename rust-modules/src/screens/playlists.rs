@@ -222,7 +222,12 @@ impl PlaylistsScreen {
 
     fn rebuild<H: AppLike>(&mut self, prefer: Option<Action>, fx: &mut Effects<'_, H>) {
         let rows = self.form_rows();
-        self.form.set_or_open(rows, prefer.as_ref());
+        // The row the cursor is already on (a refused add in a long list): the page it was on.
+        if self.form.selected_id() == prefer.as_ref() {
+            self.form.set_or_open(rows, prefer.as_ref());
+        } else {
+            self.form.open(rows, prefer.as_ref());
+        }
         self.form.table.list_focused = true;
         if let Some(key) = self.form.selected_key() {
             fx.push(Fx::Deliver(MachineId::Instance(self.instance), Delivery::Screen(

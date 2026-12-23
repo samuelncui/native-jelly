@@ -306,10 +306,7 @@ impl ConsentPage {
     fn rebuild(&mut self, keep: Option<RowId>) {
         self.form.table.header_ink = theme::TEXT_READING;
         let form = consent_form(self.mode, self.draft);
-        match keep {
-            Some(id) if self.form.table.n_rows() > 0 => self.form.set_sliding(form, Some(&id)),
-            _ => self.form.set(form, None),
-        }
+        self.form.set(form, keep.as_ref());
         self.state.draft = self.draft;
     }
 

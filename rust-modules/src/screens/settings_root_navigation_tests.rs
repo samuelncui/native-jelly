@@ -826,3 +826,30 @@ fn a_rebuild_keeps_the_row_by_id_and_a_vanished_row_falls_to_its_neighbour() {
         page.form.set(root_form(&inputs_for(true)), None);
     }
 }
+
+/// A switch below the first screenful is turned where it stands: the list keeps its scroll, and the
+/// highlight its place, on the press and when the saved session lands.
+#[test]
+fn a_switch_below_the_fold_moves_neither_the_list_nor_the_highlight() {
+    let _g = nj_base::testlock::serial();
+    let _sess = multi_user_session("root-toggle-scroll");
+    let mut root = RootPage::new(EntryId(0), cx(None).views);
+    let row = root_key(RootId::HoldAcceleration);
+    form_focus(&mut root.form, row);
+    for _ in 0..600 {
+        root.form.table.update(1.0 / 60.0, RouteLayout::screen().sectioned_table().h);
+    }
+    let at = |root: &RootPage| (root.form.table.scroll_pos(), root.form.table.highlight_motion());
+    let before = at(&root);
+    assert!(before.0 > 0.0, "the list has scrolled to the switch");
+    let was = root.state.hold_acceleration;
+    let mut out = Vec::new();
+    let mut present = Present::new();
+    let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+    root.activate(row, cx(None).views, &mut fx);
+    assert_eq!(root.state.hold_acceleration, !was);
+    assert_eq!(at(&root), before, "the press");
+    nj_base::storage_worker::drain_for_test();
+    root.rebuild(cx(None).views);
+    assert_eq!(at(&root), before, "the save landing");
+}

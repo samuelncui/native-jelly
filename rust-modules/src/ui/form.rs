@@ -24,10 +24,11 @@
 //! a current-value predicate instead of a hand-set flag; and an item can be
 //! [`FormSection::disabled`] — drawn dim, still focusable (the viewer can land on it and read why),
 //! and never activated by [`FormTable::activate`], so OK and RIGHT cannot act on it and no caller
-//! carries its own guard. A table is (re)installed by one of FOUR operations — [`FormTable::set`]
-//! (Settings' snap), [`FormTable::open`], [`FormTable::refresh`], [`FormTable::restore`] — because
-//! "the page changed", "the same page's data changed" and "a page came back" want different scroll
-//! and pill behaviour. Design record: `docs/player-submenus.md`.
+//! carries its own guard. Rows are installed by what happened to the PAGE: [`FormTable::set`] when the
+//! same page's rows were derived again (nothing moves; [`FormTable::set_or_open`] and
+//! [`FormTable::refresh_with`] differ only in where a vanished row's cursor lands),
+//! [`FormTable::open`] when another page is shown, [`FormTable::restore`] when a page came back.
+//! Design record: `docs/player-submenus.md`.
 //!
 //! Rendering is byte-identical to a hand-built `Vec<Section>`: [`Form`] produces exactly that list
 //! and hands it to the existing [`TableView`] path. Design record: `docs/settings-form.md`.
@@ -415,45 +416,42 @@ impl<Id: PartialEq + Clone, A: Clone, Dest: Clone> FormTable<Id, A, Dest> {
 
     /// Replace the table's sections AND the bindings in one step.
     ///
+    /// This is the SAME page derived again (a switch turned, a save landed), so nothing the viewer
+    /// sees moves: the scroll and the highlight stay where they are, in mid-glide too, and glide on
+    /// only if the row they belong to moved. A page that shows other rows calls [`Self::open`]. The
+    /// first build of an empty table has nothing to keep and opens snapped.
+    ///
     /// Selection: `keep` present in the new form keeps its row. A `keep` that vanished lands on the
     /// nearest surviving selectable row in the OLD order (the next one after it, else the previous).
     /// `keep == None` (or nothing survives) opens on [`TableView::opening_row`], so a menu never
-    /// starts on a destructive row. The pill snaps and the scroll returns to the top; for a page
-    /// that keeps its scroll use [`Self::refresh`], to reinstate a saved one [`Self::restore`].
+    /// starts on a destructive row.
     pub fn set(&mut self, form: Form<Id, A, Dest>, keep: Option<&Id>) {
-        self.install_keeping(form, keep, false, true);
+        self.install_keeping(form, keep, true);
     }
 
     /// [`Self::set`] for an ACTION MENU rebuilt under an open panel: a `keep` that vanished does
     /// NOT slide onto its neighbour (which could be a destructive row — *Sign out* once *Change
     /// profile* is hidden) but opens afresh on [`TableView::opening_row`], exactly as the first build does.
     pub fn set_or_open(&mut self, form: Form<Id, A, Dest>, keep: Option<&Id>) {
-        self.install_keeping(form, keep, false, false);
+        self.install_keeping(form, keep, false);
     }
 
-    /// [`Self::set`] for a rebuild that happens UNDER the cursor and must not move the scroll or
-    /// the highlight pill — a toggled switch on a list that has scrolled: the pill and the scroll
-    /// keep gliding from where they are instead of snapping (`TableView::set_sections`'s `slide`).
-    /// A landing that finds no row to keep still OPENS afresh, snapped.
-    pub fn set_sliding(&mut self, form: Form<Id, A, Dest>, keep: Option<&Id>) {
-        self.install_keeping(form, keep, true, true);
-    }
-
-    /// The shared body of [`Self::set`], [`Self::set_or_open`] and [`Self::set_sliding`]: land on
-    /// `keep` by identity (`neighbour`: else its nearest survivor), snapping unless `slide`.
-    fn install_keeping(&mut self, form: Form<Id, A, Dest>, keep: Option<&Id>, slide: bool, neighbour: bool) {
+    /// The shared body of [`Self::set`] and [`Self::set_or_open`]: land on `keep` by identity
+    /// (`neighbour`: else its nearest survivor).
+    fn install_keeping(&mut self, form: Form<Id, A, Dest>, keep: Option<&Id>, neighbour: bool) {
         let (sections, bindings) = self.check(form);
         let landing = keep.and_then(|k| self.landing_for(k, &bindings, neighbour));
+        let built = self.table.n_rows() > 0;
         self.bindings = bindings;
         match landing {
-            Some(i) => self.table.set_sections(sections, i as i32, slide),
+            Some(i) => self.table.set_sections(sections, i as i32, built),
             None => self.table.open_sections(sections),
         }
         self.reseat_after_install();
     }
 
     /// **Open** a page: snap the pill, scroll to the top and focus `initial` when the form has it,
-    /// else [`TableView::opening_row`] (never a destructive row). Unlike [`Self::set`] there is no
+    /// else [`TableView::opening_row`] (never a destructive row). There is no
     /// old order to fall back through: a page's initial focus is an explicit id the caller chose,
     /// and a missing one is simply "no initial".
     pub fn open(&mut self, form: Form<Id, A, Dest>, initial: Option<&Id>) {
@@ -467,19 +465,12 @@ impl<Id: PartialEq + Clone, A: Clone, Dest: Clone> FormTable<Id, A, Dest> {
         self.reseat_after_install();
     }
 
-    /// **Refresh** the page in place: the same page whose data changed (a live poll added a row).
-    /// The scroll and the pill are kept, the selection is restored by the id it was on (falling
-    /// back through the old order as [`Self::set`] does) and the pill SLIDES to it, so a row
-    /// appearing above the viewer moves the highlight rather than teleporting it.
-    pub fn refresh(&mut self, form: Form<Id, A, Dest>) {
-        self.refresh_with(form, None, None);
-    }
-
-    /// [`Self::refresh`] with two explicit ids, for a page whose focus is not always where the
-    /// viewer left it. Landing order: `prefer` (an id the page banked while its row was away and
-    /// wants back the moment it returns), the id the table was on, `fallback` (the page's own
-    /// "sensible row" when the viewer's row is gone, e.g. the checked track), then the old-order
-    /// neighbour as in [`Self::set`]. Each step applies only when the new form still has that id.
+    /// [`Self::set`] on the row the cursor is on, with two explicit ids for a page whose focus is not
+    /// always where the viewer left it. Landing order: `prefer` (an id the page banked while its row
+    /// was away and wants back the moment it returns), the id the table was on, `fallback` (the
+    /// page's own "sensible row" when the viewer's row is gone, e.g. the checked track), then the
+    /// old-order neighbour as in [`Self::set`]. Each step applies only when the new form still has
+    /// that id.
     pub fn refresh_with(&mut self, form: Form<Id, A, Dest>, prefer: Option<&Id>, fallback: Option<&Id>) {
         let (sections, bindings) = self.check(form);
         let find = |id: &Id| Self::position_of(&bindings, id);

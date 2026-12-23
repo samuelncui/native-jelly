@@ -80,12 +80,13 @@ re-recorded.
 
 ## Code structure
 
-- **Table operations** (`ui/form.rs` `FormTable`, over `TableView`): `open` (snap, scroll 0,
-  explicit initial id), `refresh` (same page, data changed: keep scroll and pill, restore by id, the
-  pill slides), `refresh_with` (the same with a banked `prefer` id and a `fallback` id: prefer, then
-  the id the table was on, then fallback, then the old-order neighbour) and `restore` (a pop: reinstate saved scroll and selection). `set` stays Settings'
-  snap-and-reset. They differ because "the page changed", "its data changed" and "a page came
-  back" want different scroll and pill behaviour.
+- **Table operations** (`ui/form.rs` `FormTable`, over `TableView`) are named for what happened to
+  the page. `set`: the same page derived again, so the scroll and the highlight stay where they are
+  and the cursor keeps its row by id, else the old-order neighbour; `set_or_open` (a menu: a vanished
+  row opens afresh instead) and `refresh_with` (a banked `prefer` id first, a `fallback` id before
+  the neighbour) differ only in that landing. `open`: another page, so the highlight snaps and the
+  scroll starts at the top, on an explicit initial id. `restore`: a pop, which reinstates the saved
+  scroll and selection. Rebuilding is the default and moving is what a page has to ask for.
 - **Page stack** (`TrackMenuState::pages`, `TrackPage`): one `FormTable` serves the active page;
   a push saves the opener's `TrackRow` and the scroll, a pop restores both. To add a page: a
   `TrackPage` variant (with a `title` and a stable `code`), its form in `page_form`, its explicit

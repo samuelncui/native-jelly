@@ -862,9 +862,9 @@ impl LibraryMenu {
         self.stamp = draft.stamp;
         self.form.table.compact = true;
         if kept.is_some() {
-            self.form.set_sliding(form, kept.as_ref());
+            self.form.set(form, kept.as_ref());
         } else {
-            self.form.set(form, draft.selected.as_ref());
+            self.form.open(form, draft.selected.as_ref());
         }
         self.strip.set(draft.strip);
         self.checks = draft.checks;
