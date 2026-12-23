@@ -2,8 +2,8 @@
 //! for it.
 //!
 //! Native Jelly ships no kernel module. When the owner explicitly chooses *Install* on the HBR Plugin
-//! row of Settings → Audio output (shown where liblxa is found; greyed out until Homebrew Channel
-//! reports the TV as rooted) and confirms the question that says what it installs and that it runs
+//! row of Settings → Audio output (shown where liblxa is found; greyed out where Homebrew Channel says
+//! the TV is not rooted) and confirms the question that says what it installs and that it runs
 //! in the TV's kernel, this:
 //!
 //! 1. downloads `earc_route-4.4.ko` and its loader from this repository at the pinned commit
@@ -54,8 +54,8 @@ pub(crate) enum HbrError {
 /// 2 yes ([`refresh_root`]).
 static ROOTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Ask Homebrew Channel, off the calling thread, whether this TV is rooted (where the HBR Plugin
-/// row is offered: at boot, and after an install or removal).
+/// Ask Homebrew Channel, off the calling thread, whether this TV is rooted: once, at boot, where the
+/// HBR Plugin row is offered.
 pub(crate) fn refresh_root() {
     if !offered() {
         return;
@@ -71,9 +71,14 @@ pub(crate) fn refresh_root() {
     }
 }
 
-/// Is this TV rooted, as Homebrew Channel last said? False until it has answered yes.
-pub(crate) fn rooted() -> bool {
-    ROOTED.load(std::sync::atomic::Ordering::Relaxed) == 2
+/// Is this TV rooted, as Homebrew Channel said? `None` when it has not answered: unknown, not
+/// "no", and an install tried then reports [`HbrError::NoRoot`] if there is no root.
+pub(crate) fn root() -> Option<bool> {
+    match ROOTED.load(std::sync::atomic::Ordering::Relaxed) {
+        2 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
 }
 
 /// May this TV show the HBR Plugin row at all? Where LG's liblxa is: the plugin widens the carrier

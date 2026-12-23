@@ -11,8 +11,8 @@ sound works exactly as before. Without this app, Native Jelly still sends DTS an
 plays TrueHD as Dolby Digital.
 
 Native Jelly can also do this itself, on request: on a TV where it finds LG's liblxa, choose
-*Settings → Video & playback → Audio output → HBR Plugin → Install* (greyed out until the Homebrew
-Channel reports the TV as rooted). It downloads
+*Settings → Video & playback → Audio output → HBR Plugin → Install* (greyed out where the Homebrew
+Channel reports that the TV is not rooted). It downloads
 the same files from this repository at a pinned commit, checks their SHA-256 values and runs the same
 installer. Either way installs the same thing, and either can remove it.
 

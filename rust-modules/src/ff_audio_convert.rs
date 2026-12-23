@@ -108,45 +108,84 @@ pub(super) fn interleave_bits(planes: &[Vec<f32>], bits: u32, dither: bool, seed
 /// One PCM chunk for the bypass: 32 ms, as the carrier's.
 const PCM_CHUNK_MS: i32 = 32;
 
+/// The mix for PCM out (the bypass's or the TV's input) at `target` channels, 0 for the layout's own
+/// width: the layouts the outputs take as they are ([`plan_pcm`]), any other placed into them
+/// ([`plan_pad`]), and a downmix where the output takes fewer ([`plan_downmix`], [`plan_mix`]).
+pub(super) fn plan_pcm_out(order: c_int, channels: i32, mask: u64, target: usize) -> Option<Mix> {
+    let mask = pcm_mask(order, channels, mask)?;
+    let natural = plan_pcm(ORDER_NATIVE, channels, mask).or_else(|| plan_pad(ORDER_NATIVE, channels, mask))?;
+    Some(within_full_scale(match target {
+        2 if natural.out_channels > 2 => plan_downmix(ORDER_NATIVE, channels, mask)?,
+        6 if natural.out_channels > 6 => plan_mix(ORDER_NATIVE, channels, mask)?,
+        _ => natural,
+    }))
+}
+
+/// `mix` with every gain divided by the largest sum of gains into one output channel, when that is
+/// over 1, so that full-scale sources cannot clip an integer output: what libswresample does by
+/// default there (FFmpeg 9.0.2, `libswresample/rematrix.c`: `auto_matrix`'s `maxval` of 1.0,
+/// applied at the end of `build_matrix`).
+fn within_full_scale(mut mix: Mix) -> Mix {
+    let mut sums = vec![0.0f32; mix.out_channels];
+    for &(out, gain) in mix.routes.iter().flatten() {
+        sums[out] += gain.abs();
+    }
+    let most = sums.into_iter().fold(0.0, f32::max);
+    if most > 1.0 {
+        for (_, gain) in mix.routes.iter_mut().flatten() {
+            *gain /= most;
+        }
+    }
+    mix
+}
+
+/// The channel mask a PCM source's layout stands for. A track that names no layout (Matroska PCM)
+/// takes FFmpeg's default for its count (`av_channel_layout_default`: 2.1, 4.0, 5.0, 6.1 where the
+/// count is not a layout of its own), logged as the inference it is.
+fn pcm_mask(order: c_int, channels: i32, mask: u64) -> Option<u64> {
+    match order {
+        ORDER_NATIVE if mask.count_ones() as i32 == channels => Some(mask),
+        ORDER_UNSPEC => default_mask(channels).or_else(|| {
+            let m = match channels {
+                3 => FL | FR | LFE,
+                4 => FL | FR | FC | BC,
+                5 => FL | FR | FC | BL | BR,
+                7 => FL | FR | FC | LFE | BC | SL | SR,
+                _ => return None,
+            };
+            crate::player::log(&format!("ff: audio convert: {channels} ch with no layout, taken as {m:#x}"));
+            Some(m)
+        }),
+        _ => None,
+    }
+}
+
 /// The identity route for PCM to the bypass: every source channel to itself, in source order, for
-/// the layouts LG's audiosink takes (stereo, 5.1 and 7.1, as Kodi's xbmc/xbmc#30556 sends them).
+/// the layouts LG's audiosink takes (stereo, 5.1 and 7.1, as Kodi's xbmc/xbmc#30556 sends them). The
+/// sink is told 5.1 or 7.1 by the count, so six or eight channels at other positions (6.0,
+/// 7.1(wide)) are not for here.
 pub(super) fn plan_pcm(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
     let mask = match order {
         ORDER_NATIVE if mask.count_ones() as i32 == channels => mask,
         ORDER_UNSPEC => default_mask(channels)?,
         _ => return None,
     };
-    let out_name = match channels {
-        2 => "stereo",
-        6 => "5.1",
-        8 => "7.1",
+    let out_name = match (channels, mask) {
+        (2, _) => "stereo",
+        (6, OUT_5_1 | BACK_5_1) => "5.1",
+        (8, OUT_7_1) => "7.1",
         _ => return None,
     };
     let routes = (0..channels as usize).map(|c| vec![(c, 1.0)]).collect();
     Some(Mix { out_channels: channels as usize, out_mask: mask, out_name, routes })
 }
 
-/// PCM for the bypass in a layout LG's audiosink does not take (1, 3, 4, 5 or 7 channels), placed
+/// PCM for the bypass in a layout LG's audiosink does not take (1, 3, 4, 5 or 7 channels, or six or
+/// eight at other positions than 5.1's and 7.1's), placed
 /// by position into stereo, 5.1 or 7.1 with the missing channels silent (`route::audio_output::pcm_channels`):
-/// mono on both sides, a back centre on both backs at -3 dB. A track that names no layout
-/// (Matroska PCM) takes FFmpeg's default for its count (`av_channel_layout_default`: 2.1, 4.0,
-/// 5.0, 6.1), logged as the inference it is.
+/// mono on both sides, a back centre on both backs at -3 dB.
 pub(super) fn plan_pad(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
-    let mask = match order {
-        ORDER_NATIVE if mask.count_ones() as i32 == channels => mask,
-        ORDER_UNSPEC => {
-            let m = default_mask(channels).or(match channels {
-                3 => Some(FL | FR | LFE),
-                4 => Some(FL | FR | FC | BC),
-                5 => Some(FL | FR | FC | BL | BR),
-                7 => Some(FL | FR | FC | LFE | BC | SL | SR),
-                _ => None,
-            })?;
-            crate::player::log(&format!("ff: audio convert: {channels} ch with no layout, taken as {m:#x}"));
-            m
-        }
-        _ => return None,
-    };
+    let mask = pcm_mask(order, channels, mask)?;
     if mask & !(FL | FR | FC | LFE | BL | BR | FLC | FRC | BC | SL | SR) != 0 {
         return None;
     }
@@ -156,7 +195,7 @@ pub(super) fn plan_pad(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
     // The channels the declaration names (`route::audio_output::pcm_channels`, the one place that decides):
     // 7.1 for seven channels, whatever pairs they hold; else 5.1, every surround to the one pair.
     let wide = crate::route::audio_output::pcm_channels(channels as u32) == Some(8);
-    let (out_channels, out_mask, out_name) = if wide { (8, OUT_5_1 | BL | BR, "7.1") } else { (6, OUT_5_1, "5.1") };
+    let (out_channels, out_mask, out_name) = if wide { (8, OUT_7_1, "7.1") } else { (6, OUT_5_1, "5.1") };
     const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
     // Native order of the output: FL FR FC LFE, then BL BR SL SR for 7.1, SL SR for 5.1.
     let (sl, sr, bl, br) = if wide { (6, 7, 4, 5) } else { (4, 5, 4, 5) };
@@ -181,7 +220,7 @@ pub(super) fn plan_pad(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
 
 /// A stereo downmix for PCM to a receiver that takes two channels: each front to its side, the
 /// centre and the surrounds into both at -3 dB (a back centre at -6 dB to each), the LFE left out;
-/// the sum is clamped (`mix_into`). Mono goes to both sides as it is.
+/// [`plan_pcm_out`] keeps the sum within full scale. Mono goes to both sides as it is.
 pub(super) fn plan_downmix(order: c_int, channels: i32, mask: u64) -> Option<Mix> {
     let mask = match order {
         ORDER_NATIVE if mask.count_ones() as i32 == channels => mask,
@@ -296,6 +335,9 @@ const SL: u64 = 1 << 9;
 const SR: u64 = 1 << 10;
 /// `AV_CH_LAYOUT_5POINT1` (side surrounds): the AC-3 output's 5.1, in native order FL FR FC LFE SL SR.
 const OUT_5_1: u64 = FL | FR | FC | LFE | SL | SR;
+/// `AV_CH_LAYOUT_5POINT1_BACK` and `AV_CH_LAYOUT_7POINT1`.
+const BACK_5_1: u64 = FL | FR | FC | LFE | BL | BR;
+const OUT_7_1: u64 = OUT_5_1 | BL | BR;
 
 /// `AVChannelOrder`: `AV_CHANNEL_ORDER_UNSPEC` and `AV_CHANNEL_ORDER_NATIVE`.
 const ORDER_UNSPEC: c_int = 0;
@@ -336,7 +378,7 @@ fn default_mask(channels: i32) -> Option<u64> {
         1 => Some(FC),
         2 => Some(FL | FR),
         6 => Some(OUT_5_1),
-        8 => Some(OUT_5_1 | BL | BR),
+        8 => Some(OUT_7_1),
         _ => None,
     }
 }
@@ -646,14 +688,7 @@ impl Converter {
         let layout = &(*cp).ch_layout;
         let target_channels = plan.channels as usize;
         let planned = if pcm {
-            let natural = plan_pcm(layout.order, layout.nb_channels, layout.u_mask)
-                .or_else(|| plan_pad(layout.order, layout.nb_channels, layout.u_mask));
-            match natural {
-                // Fewer channels than the layout fills: the receiver takes no more.
-                Some(m) if target_channels == 2 && m.out_channels > 2 => plan_downmix(layout.order, layout.nb_channels, layout.u_mask),
-                Some(m) if target_channels == 6 && m.out_channels > 6 => plan_mix(layout.order, layout.nb_channels, layout.u_mask),
-                natural => natural,
-            }
+            plan_pcm_out(layout.order, layout.nb_channels, layout.u_mask, target_channels)
         } else {
             plan_mix(layout.order, layout.nb_channels, layout.u_mask)
         };

@@ -270,11 +270,13 @@ impl InfoPanelState {
         // and what the pipeline actually sends (`audio_lines`).
         let audio_rows = if now_fact.is_some() {
             audio_lines(
-                crate::route::source_audio_track(ps).map(|(codec, ch, rate)| (
-                    crate::player::audio_codec_name(&codec, crate::route::stream_track_atmos(ps), crate::route::stream_track_dts_hd(ps)),
-                    ch,
-                    rate,
-                )),
+                crate::route::source_audio_track(ps).map(|(codec, channels, rate)| {
+                    // The source's own profile from the item's track list: what the route knows of
+                    // Atmos is what it feeds, which a transcode does not carry.
+                    let listed = audio.iter().find(|s| s.id != 0 && s.id == crate::route::cur_audio_sid(ps));
+                    let atmos = listed.map_or_else(|| crate::route::stream_track_atmos(ps), |s| s.has_atmos());
+                    SourceAudio { codec, atmos, dts_hd: crate::route::stream_track_dts_hd(ps), channels, rate }
+                }),
                 crate::player::audio_output(),
                 crate::player::audio_format(),
             )
@@ -521,23 +523,43 @@ const STILL_W: f32 = 320.0;
 const AUDIO_LINE_H: f32 = 32.0;
 const AUDIO_BLOCK_H: f32 = theme::space::SM + 3.0 * AUDIO_LINE_H;
 
+/// The playing audio track as the source has it, for the Info card.
+#[derive(Clone, Debug, Default)]
+struct SourceAudio {
+    codec: String,
+    atmos: bool,
+    /// Its profile is a DTS-HD one.
+    dts_hd: bool,
+    channels: u32,
+    rate: u32,
+}
+
 /// The Info card's audio lines while a track plays: *Audio track* (as the source has it), *Audio
 /// output* (the route, by its Settings name) and *Output format* (what the pipeline sends, written
 /// as the track is, so the two show any decode or conversion). `None` with no audio track. An
-/// output not known yet (before the stream opens) reads as a dash.
+/// output not known yet (before the stream opens) reads as a dash. A track of an Audio output row
+/// that no route of the row took (`route` is `None`) came as the server's transcode: what was
+/// opened is the server's format, which has no row.
 fn audio_lines(
-    track: Option<(String, u32, u32)>,
+    track: Option<SourceAudio>,
     route: Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>,
     out: Option<crate::player::AudioFormat>,
 ) -> Option<[(&'static str, String); 3]> {
     use crate::appkit::track_menu::{audio_format_label, audio_output_label};
     use nj_platform::i18n::msg;
-    let (codec, channels, rate) = track?;
-    let out = out.filter(|f| f.channels > 0 || f.rate > 0)
-        .map_or_else(|| "\u{2013}".to_owned(), |f| audio_format_label(&f.codec, f.channels, f.rate));
+    let track = track?;
+    let out = out.filter(|f| f.channels > 0 || f.rate > 0);
+    let row = nj_platform::devcaps::audio_format_named(&track.codec, track.dts_hd).and_then(|f| f.row);
+    let took = match (route, row) {
+        (None, Some(row)) if out.is_some() => audio_output_label(Some((row, nj_platform::devcaps::AudioRoute::ServerTranscode))),
+        (None, Some(_)) => "\u{2013}",
+        _ => audio_output_label(route),
+    };
+    let out = out.map_or_else(|| "\u{2013}".to_owned(), |f| audio_format_label(&f.codec, f.channels, f.rate));
+    let name = crate::player::audio_codec_name(&track.codec, track.atmos, track.dts_hd);
     Some([
-        (msg::widgets_info_audio_track(), audio_format_label(&codec, channels, rate)),
-        (msg::widgets_info_audio_output(), audio_output_label(route).to_owned()),
+        (msg::widgets_info_audio_track(), audio_format_label(&name, track.channels, track.rate)),
+        (msg::widgets_info_audio_output(), took.to_owned()),
         (msg::widgets_info_output_format(), out),
     ])
 }
@@ -917,7 +939,7 @@ mod tests {
     /// with the longest values the card shows.
     #[test]
     fn the_audio_lines_fit_the_text_column_in_every_language() {
-        use super::{audio_label_w, audio_lines, text_column, theme};
+        use super::{audio_label_w, audio_lines, text_column, theme, SourceAudio};
         use crate::player::AudioFormat;
         use nj_base::fontcov::advances::ShippedMeasure;
         use nj_machine::machine::Measure;
@@ -928,7 +950,7 @@ mod tests {
             let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
             let (_, tw) = text_column(&ShippedMeasure);
             let label_w = audio_label_w(&ShippedMeasure);
-            let track = Some(("Dolby TrueHD Atmos".to_owned(), 8, 192_000));
+            let track = Some(SourceAudio { codec: "truehd".into(), atmos: true, dts_hd: false, channels: 8, rate: 192_000 });
             let format = Some(AudioFormat { codec: "Dolby TrueHD Atmos".into(), channels: 8, rate: 192_000 });
             for row in AudioRow::ALL {
                 for route in row.choices() {
@@ -949,19 +971,37 @@ mod tests {
     /// nothing is shown with no audio track, and an output not known yet is a dash.
     #[test]
     fn the_audio_lines_name_the_track_the_route_and_the_output() {
-        use super::audio_lines;
+        use super::{audio_lines, SourceAudio};
         use crate::player::AudioFormat;
         use nj_platform::devcaps::{AudioRoute, AudioRow};
         assert!(audio_lines(None, None, None).is_none());
-        let lines = audio_lines(Some(("Dolby TrueHD Atmos".into(), 8, 48_000)), Some((AudioRow::Truehd, AudioRoute::GstLpcm)),
+        let lines = audio_lines(Some(SourceAudio { codec: "truehd".into(), atmos: true, dts_hd: false, channels: 8, rate: 48_000 }), Some((AudioRow::Truehd, AudioRoute::GstLpcm)),
             Some(AudioFormat { codec: "PCM".into(), channels: 6, rate: 48_000 })).unwrap();
         let ch = |n| nj_platform::i18n::msg::widgets_tracks_channels(n);
         assert_eq!(lines[0].1, format!("Dolby TrueHD Atmos \u{b7} {} \u{b7} 48 kHz", ch(8)));
         assert_eq!(lines[1].1, crate::appkit::track_menu::audio_route_label(AudioRow::Truehd, AudioRoute::GstLpcm));
         assert_eq!(lines[2].1, format!("PCM \u{b7} {} \u{b7} 48 kHz", ch(6)));
-        let waiting = audio_lines(Some(("DTS".into(), 6, 48_000)), None,
+        let waiting = audio_lines(Some(SourceAudio { codec: "dca".into(), channels: 6, rate: 48_000, ..Default::default() }), None,
             Some(AudioFormat { codec: "DTS".into(), channels: 0, rate: 0 })).unwrap();
-        assert_eq!(waiting[2].1, "\u{2013}");
+        assert_eq!((waiting[1].1.as_str(), waiting[2].1.as_str()), ("\u{2013}", "\u{2013}"));
+    }
+
+    /// A track the server transcodes: the card still names the source as it is, and the route its
+    /// row's *Server transcode*. A track no row covers stays the TV's.
+    #[test]
+    fn the_audio_lines_of_a_server_transcode_name_the_source_and_the_server() {
+        use super::{audio_lines, SourceAudio};
+        use nj_platform::i18n::msg;
+        let sent = || Some(crate::player::AudioFormat { codec: "AC-3".into(), channels: 6, rate: 48_000 });
+        for (codec, atmos, dts_hd, name) in [("truehd", true, false, "Dolby TrueHD Atmos"), ("dca", false, true, "DTS-HD"), ("dca", false, false, "DTS"), ("flac", false, false, "FLAC")] {
+            let lines = audio_lines(Some(SourceAudio { codec: codec.into(), atmos, dts_hd, channels: 8, rate: 48_000 }), None, sent()).unwrap();
+            assert!(lines[0].1.starts_with(&format!("{name} \u{b7}")), "{}", lines[0].1);
+            assert_eq!(lines[1].1, msg::settings_audio_route_server_transcode(), "{name}");
+            assert!(lines[2].1.starts_with("AC-3"));
+        }
+        let dolby = audio_lines(Some(SourceAudio { codec: "eac3".into(), atmos: true, channels: 6, rate: 48_000, ..Default::default() }), None, sent()).unwrap();
+        assert!(dolby[0].1.starts_with("E-AC-3 Atmos"));
+        assert_eq!(dolby[1].1, msg::settings_audio_route_system());
     }
 
     use super::{chip_gap, chips_that_fit, playback_now, ChipKind};

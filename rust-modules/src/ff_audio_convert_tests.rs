@@ -310,6 +310,62 @@ fn pcm_the_sink_does_not_take_is_placed_by_position_into_stereo_5_1_or_7_1() {
     assert!(plan_pad(ORDER_UNSPEC, 9, 0).is_none(), "wider than 7.1");
 }
 
+/// The layout inferred for a track that names none is what a downmix works from too.
+#[test]
+fn pcm_with_no_layout_still_mixes_to_an_output_that_takes_fewer_channels() {
+    for channels in [3, 4, 5, 6, 7, 8] {
+        let stereo = plan_pcm_out(ORDER_UNSPEC, channels, 0, 2).unwrap_or_else(|| panic!("{channels} channels to stereo"));
+        assert_eq!((stereo.out_channels, stereo.routes.len()), (2, channels as usize), "{channels}");
+    }
+    for channels in [7, 8] {
+        let five = plan_pcm_out(ORDER_UNSPEC, channels, 0, 6).unwrap_or_else(|| panic!("{channels} channels to 5.1"));
+        assert_eq!((five.out_channels, five.out_mask), (6, OUT_5_1), "{channels}");
+    }
+}
+
+/// The sink is told 5.1 or 7.1 by the count: a layout with other positions is placed by them, not
+/// passed on in its own order.
+#[test]
+fn six_or_eight_channels_at_other_positions_are_placed_by_position() {
+    let six = FL | FR | FC | BC | SL | SR;
+    let wide = FL | FR | FC | LFE | FLC | FRC | SL | SR;
+    assert!(plan_pcm(NATIVE, 6, six).is_none() && plan_pcm(NATIVE, 8, wide).is_none());
+    let outs = |m: &Mix| m.routes.iter().map(|r| r.iter().map(|&(o, _)| o).collect::<Vec<_>>()).collect::<Vec<_>>();
+    // 6.0, native order FL FR FC BC SL SR: the back centre in both surrounds, the LFE silent.
+    let six = plan_pcm_out(NATIVE, 6, six, 0).unwrap();
+    assert_eq!((six.out_mask, outs(&six)), (OUT_5_1, vec![vec![0], vec![1], vec![2], vec![4, 5], vec![4], vec![5]]));
+    // 7.1(wide), FL FR FC LFE FLC FRC SL SR: the front pairs together, the backs silent.
+    let wide = plan_pcm_out(NATIVE, 8, wide, 0).unwrap();
+    assert_eq!((wide.out_channels, outs(&wide)), (8, vec![vec![0], vec![1], vec![2], vec![3], vec![0], vec![1], vec![6], vec![7]]));
+    for mask in [OUT_5_1, BACK_5_1, OUT_7_1] {
+        let m = plan_pcm_out(NATIVE, mask.count_ones() as i32, mask, 0).unwrap();
+        assert!(m.routes.iter().enumerate().all(|(c, r)| *r == [(c, 1.0)]), "{mask:#x} goes out as it is");
+    }
+}
+
+/// Every channel at full scale at once reaches full scale and no more, on every PCM mix; the
+/// balance between the channels stays, and a layout sent as it is keeps its level.
+#[test]
+fn a_pcm_mix_never_exceeds_full_scale() {
+    for (mask, target) in [(OUT_5_1, 2), (BACK_5_1, 2), (OUT_7_1, 2), (OUT_7_1, 6), (FL | FR | FC | BC | SL | SR, 0),
+        (FL | FR | FC | LFE | FLC | FRC | SL | SR, 0), (FL | FR | FC, 2)] {
+        let channels = mask.count_ones() as i32;
+        let mix = plan_pcm_out(NATIVE, channels, mask, target).unwrap();
+        let full = vec![i32::MAX.to_le_bytes().to_vec(); channels as usize];
+        let mut out = vec![Vec::new(); mix.out_channels];
+        let mut sums = vec![0.0f32; mix.out_channels];
+        mix.routes.iter().flatten().for_each(|&(o, g)| sums[o] += g);
+        assert!(sums.iter().all(|s| *s <= 1.0 + 1e-6), "{mask:#x} to {target}: {sums:?}");
+        assert!(sums.iter().any(|s| *s > 1.0 - 1e-6), "no quieter than it has to be: {sums:?}");
+        assert!(mix_into(fmt::S32P, &full.iter().map(Vec::as_slice).collect::<Vec<_>>(), channels as usize, 1, &mix, &mut out));
+    }
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let stereo = plan_pcm_out(NATIVE, 6, OUT_5_1, 2).unwrap();
+    let (front, centre, side) = (stereo.routes[0][0].1, stereo.routes[2][0].1, stereo.routes[4][0].1);
+    assert!((front - 1.0 / (1.0 + 2.0 * h)).abs() < 1e-6, "FFmpeg's matrix for an integer output");
+    assert!((centre / front - h).abs() < 1e-6 && (side / front - h).abs() < 1e-6);
+}
+
 #[test]
 fn pcm_for_the_bypass_is_interleaved_s32le_and_carries_24_bit_exactly() {
     let step = 1.0 / 8_388_608.0; // one 24-bit step
