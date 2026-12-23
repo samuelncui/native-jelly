@@ -1164,8 +1164,7 @@ fn collection_arm(app: &mut App, fr: &mut Frame) -> bool {
 /// one it asked for — by SERVER and key, since two servers in one household both number from 1.
 ///
 /// **The `start` line stays where it always was, at the DISPATCH**, not at the request. The
-/// harness's offline cases key on it (`tests/run.py`'s `resolve_pin`: the IPv6 re-point must
-/// PRECEDE `nativejelly-play: … start`), and moving a line earlier is exactly the kind of change
+/// harness grades ordering against it, and moving a line earlier is exactly the kind of change
 /// that turns an ordering assertion into a coin toss. The request gets its own `… request` line,
 /// which carries no `start` and so cannot be mistaken for one.
 ///

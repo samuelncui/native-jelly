@@ -514,7 +514,7 @@ fn captured_dev_sources(servers: &[crate::dev::DevServer]) -> Vec<crate::catalog
     servers.iter().filter(|s| s.usable()).filter_map(|s| {
         let origin = s.origin()?;
         Some(crate::catalog::session::SourceRef { machine_id: s.machine_id.clone(), name: s.name.clone(),
-            address: s.resolve_pin().map_or_else(|| s.host.clone(), |pin| pin.addr().to_string()),
+            address: s.host.clone(),
             port: s.port, origin_url: origin.server_url(), token: s.token.clone(),
             shared_by: s.handle.clone(), owned: s.handle.is_empty(), tier: s.tier, ..Default::default() })
     }).collect()
@@ -555,11 +555,10 @@ pub(super) fn install_pms_owned(
     address: &str,
     token: &str,
     tier: Option<crate::catalog::probe::Location>,
-    pin: Option<&crate::catalog::ResolvePin>,
     install: &crate::auth::owner::ReadyInstall,
 ) -> crate::stores::EndpointRefreshSet {
     if let crate::auth::owner::ReadyInstall::PrimaryAndExtras(extras) = install {
-        crate::auth::install_captured_registry(origin, address, token, tier, pin, extras, None);
+        crate::auth::install_captured_registry(origin, address, token, tier, extras, None);
     }
     activate_server_owned(bridge)
 }
@@ -1049,7 +1048,7 @@ pub(crate) unsafe fn construct(
                 pages.frame_with(bridge, nj_machine::machine::Tick::default(), Vec::new(), Vec::new(), rec, false);
             } else {
                 let endpoints = install_pms_owned(bridge, &ready.origin, &ready.address,
-                    &ready.token, ready.tier, ready.pin.as_ref(), &ready.install);
+                    &ready.token, ready.tier, &ready.install);
                 super::bridge::execute_endpoint_outcomes(pages, endpoints);
             }
             BootTo::Home

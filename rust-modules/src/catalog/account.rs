@@ -276,14 +276,14 @@ impl AccountClient {
     fn get_evidence_with<T: DeserializeOwned>(&self, url: &str, timeouts: nj_net::net::Timeouts)
         -> Result<T, CallEvidence> {
         let response = nj_net::net::request_evidence(url, &self.headers(), "GET", None,
-            timeouts, false, None, None);
+            timeouts, false, None);
         note_response_contact(url, &response);
         decode_evidence("GET", url, response)
     }
 
     fn get_raw(&self, url: &str) -> Result<nj_net::net::Resp, nj_net::net::RequestFailure> {
         let resp = nj_net::net::request_evidence(url, &self.headers(), "GET", None,
-            nj_net::net::API, false, None, None);
+            nj_net::net::API, false, None);
         note_response_contact(url, &resp);
         resp
     }
@@ -313,7 +313,7 @@ impl AccountClient {
     {
         let url = format!("{}/api/v2/user", plex_tv());
         let response = nj_net::net::request_evidence(&url, &self.headers(), "GET", None,
-            timeouts, false, None, None);
+            timeouts, false, None);
         note_response_contact(&url, &response);
         match response {
             Err(failure) if failure.cause == nj_net::net::RequestError::TimedOut =>
@@ -328,7 +328,7 @@ impl AccountClient {
     /// Complete responses or safe incomplete-response evidence. No body ceiling is enabled here.
     fn post_raw(&self, url: &str) -> Result<nj_net::net::Resp, nj_net::net::RequestFailure> {
         let resp = nj_net::net::request_evidence(url, &self.headers(), "POST", Some(b""),
-            nj_net::net::API, false, None, None);
+            nj_net::net::API, false, None);
         note_response_contact(url, &resp);
         resp
     }
@@ -346,7 +346,7 @@ impl AccountClient {
     pub(crate) fn create_pin_with(&self, timeouts: nj_net::net::Timeouts) -> Result<Pin, CallEvidence> {
         let url = format!("{}/api/v2/pins?strong=false", plex_tv());
         let response = nj_net::net::request_evidence(&url, &self.headers(), "POST", Some(b""),
-            timeouts, false, None, None);
+            timeouts, false, None);
         note_response_contact(&url, &response);
         decode_evidence("POST", &url, response)
     }
@@ -361,7 +361,7 @@ impl AccountClient {
         let url = format!("{}/api/v2/pins/{id}", plex_tv());
         // Polling did not update the reachability memo; preserve that policy.
         let response = nj_net::net::request_evidence(&url, &self.headers(), "GET", None,
-            nj_net::net::API, false, None, None);
+            nj_net::net::API, false, None);
         poll_response(&url, response)
             .expect("uncapped account request cannot report a local body limit")
     }
@@ -629,7 +629,7 @@ mod evidence_tests {
             nj_net::net::with_test_response(reply.into_bytes(), false, |url| {
                 let client = AccountClient::new("synthetic-client", None);
                 let response = if let Some(limit) = limit {
-                    nj_net::net::request_evidence(url, &client.headers(), "POST", Some(b""), nj_net::net::API, false, Some(limit), None)
+                    nj_net::net::request_evidence(url, &client.headers(), "POST", Some(b""), nj_net::net::API, false, Some(limit))
                 } else { client.post_raw(url) };
                 assert_eq!(response_status(&response), Some(status));
                 set_unreachable_for_test(true);
@@ -707,7 +707,7 @@ mod evidence_tests {
             let mut reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
             reply.extend(body);
             nj_net::net::with_test_response(reply, false, |url| {
-                let response = nj_net::net::request_evidence(url, &[], "GET", None, nj_net::net::API, false, Some(prefix.len()), None);
+                let response = nj_net::net::request_evidence(url, &[], "GET", None, nj_net::net::API, false, Some(prefix.len()));
                 let failure = switch_response(SWITCH, response).err().expect("prefix cannot authorize");
                 assert_eq!(failure.status, Some(200));
                 assert_eq!(failure.body_limit, Some(prefix.len()));

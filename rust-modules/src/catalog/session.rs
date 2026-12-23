@@ -1838,10 +1838,7 @@ pub struct ServerRef {
     pub name: String,
     pub machine_id: String,
     /// The dotted quad (or v6 literal, or hostname) discovery recorded. The LEGACY fallback for a
-    /// file with no `origin` — see [`ServerRef::origin`] — and, since 2026-09-05, **the DNS
-    /// answer for a `plex.direct` origin**: [`ServerRef::resolve_pin`] dials the name at this
-    /// address when the name encodes it, which is what lets a stored session reach the household's
-    /// own server with the internet down.
+    /// file with no `origin` — see [`ServerRef::origin`].
     pub address: String,
     pub port: i64,
     pub token: String,
@@ -1884,14 +1881,6 @@ impl ServerRef {
     pub fn origin(&self) -> Origin {
         Origin::parse_server(&self.origin_url)
             .unwrap_or_else(|| Origin::http(&self.address, self.port as i32))
-    }
-
-    /// The DNS answer this file already holds for its origin: `address` beside a `plex.direct`
-    /// name that encodes it. `None` for a legacy plaintext record or any origin whose address the
-    /// name does not vouch for — see [`super::origin::ResolvePin`]. It is what lets a stored
-    /// session boot against the household's own server with no resolver at all.
-    pub fn resolve_pin(&self) -> Option<super::origin::ResolvePin> {
-        super::origin::ResolvePin::for_origin(&self.origin(), &self.address)
     }
 }
 
@@ -1951,11 +1940,9 @@ pub struct SourceRef {
     /// one advertised. An unmatched share's advertised local address may be this only through its
     /// TLS URI, after certificate and machine-identity verification; its plaintext form is gated.
     ///
-    /// **What [`SourceRef::describe`] prints, the LEGACY fallback, and the resolve pin's address.**
+    /// **What [`SourceRef::describe`] prints, and the LEGACY fallback.**
     /// A connection is built from [`SourceRef::origin`], and for an https server the two genuinely
-    /// differ (`origin.rs`) — but when the origin's `plex.direct` name encodes this very address,
-    /// [`SourceRef::resolve_pin`] hands it to the transport as the name's resolution, so the
-    /// origin is dialled with no resolver at all (the offline case).
+    /// differ (`origin.rs`).
     pub address: String,
     pub port: i64,
     /// This identity's per-(user, server) `accessToken` for THIS server. A secret — never logged.
@@ -2037,15 +2024,6 @@ impl SourceRef {
             return None;
         }
         super::probe::dial_port(self.port).map(|p| Origin::http(&self.address, p))
-    }
-
-    /// [`ServerRef::resolve_pin`] for a roster entry: the answer plex.tv gave beside this
-    /// origin, when the origin's name encodes it. A share on the internet gets none in practice
-    /// (its name is not a LAN literal's); a second household server on the LAN gets the same
-    /// treatment as the primary.
-    pub fn resolve_pin(&self) -> Option<super::origin::ResolvePin> {
-        let origin = self.origin()?;
-        super::origin::ResolvePin::for_origin(&origin, &self.address)
     }
 }
 
@@ -3856,7 +3834,7 @@ mod cache_timing_tests {
         let _session = test_support::TempSession::new("register-frame-no-load");
         let _frame = nj_base::task::FrameScope::enter();
         crate::catalog::register_origin("frame-client", &crate::catalog::Origin::http("127.0.0.1", 32400),
-            "", None, crate::catalog::ConnectionFacts::default());
+            "", crate::catalog::ConnectionFacts::default());
     }
 
     #[test]

@@ -35,10 +35,10 @@ token gets a **401** from it, and its section key `1` is a different library fro
 `client()` and `client_opt()` still mean what they always did, they just mean **the CURRENT
 credential-eligible server** now — which is why nothing outside `plex/` changed when the
 `OnceLock<Client>` singleton became a table. `client_for(id)` is the multi-server addition;
-`register_origin(machine_id, &Origin, token, Option<&ResolvePin>, ConnectionFacts)` puts a server
-in the table. **`install(&Origin, token, Option<&ResolvePin>, ConnectionFacts)` is the SESSION
+`register_origin(machine_id, &Origin, token, ConnectionFacts)` puts a server
+in the table. **`install(&Origin, token, ConnectionFacts)` is the SESSION
 path** (boot, QR login, profile switch) and retargets when the origin may carry a credential — it
-grew the fourth parameter in #95 step 8: `ConnectionFacts{tier, ip}` is
+grew the `ConnectionFacts` parameter in #95 step 8: `ConnectionFacts{tier, ip}` is
 applied to the published `Client` INSIDE the same registration write that creates or re-points its
 slot, never as a separate post-hoc `set_link`/`set_connection` call a caller could forget or a
 re-point could race. `None` in either field means **leave unchanged**, not "set unknown" — a
@@ -73,33 +73,13 @@ for plaintext or `curlio.rs` for HTTPS. One dev-only caller also still throws an
 to `register_origin`. (It was `ui/alt_sources.rs`'s until restructure phase 10 moved the *Also
 available* store to the data layer beside the resolve that fills it.)
 
-**A `plex.direct` origin is dialled at the address plex.tv advertised beside it, with no DNS.**
-`origin::ResolvePin` (2026-09-05) is the offline-mode fix: the persisted origin for the household's
-own server is normally `https://192-168-0-10.<hash>.plex.direct:32400`, a name only Plex's public
-zone resolves, so a LAN whose uplink was down could not reach a server one hop away — and the
-plaintext twin `probe::candidates` documents as "the offline fallback" cannot carry a token in a
-store build (`http::credential_transport_allowed`; a consented `grant` needs a fresh plex.tv
-resource list, which an offline boot does not have). A pin is built ONLY when the dashed label
-encodes the stored `address` (v4 or the eight-group v6 spelling), so it is a pure function of the
-hostname; `register_origin`/`install` take it, the `Client` carries it for the control plane, and
-`net::resolve` holds an append-only table the media plane (`curlio`) consults by host and port.
-TLS validation is untouched: the name stays in the URL and in SNI (a pin
-changes where an address comes from and nothing about what is trusted). `/tmp/nativejelly-nowan` makes
-every unpinned name fail as a dead resolver would, which is how the case is reproduced on a desk.
-**Since issue #95 the DISCOVERY PROBE is pinned too, not only the winning `Client`.**
-`auth::race_batch` builds a `ResolvePin` for each `https://…plex.direct` candidate from the same
-`Candidate::address` this module already carries, and hands it down through `auth::get_identity` to
-`http::request_probe`'s TLS arm — the identical mechanism `register_origin`/`install` use, run one
-step earlier, at the DIAL that decides a winner rather than only after one is already decided. That
-is what turns a router's DNS-rebind protection (which answers every `*.plex.direct` name with
-NXDOMAIN, so the probe's own resolver never reaches the LAN candidate) from a permanent relay
-detour into an ordinary pinned LAN HTTPS winner; the plaintext twin's own probe is unaffected — a
-pin belongs to a TLS name, never to a literal — and a candidate whose dashed label does not encode
-its `address` simply gets no pin and resolves through DNS exactly as before.
+**A `*.plex.direct` origin is an ordinary hostname here**: it is resolved through DNS like any
+other. `/tmp/nativejelly-nowan` makes every name fail as a dead resolver would, which is how a LAN
+with its uplink down is reproduced on a desk.
 
 **The who's-watching pick is seated from `Session::profiles` when plex.tv does not answer.** The
 first real outage (2026-09-06, `docs/measurements/offline-picker-red-tv-2026-09-06.log`) got past
-the pinned origin and then could seat nobody: every pick is a `POST /api/v2/home/users/{uuid}/switch`,
+the server's origin and then could seat nobody: every pick is a `POST /api/v2/home/users/{uuid}/switch`,
 and the one no-network shortcut (re-picking the active, PIN-free profile) did not cover a house
 whose active profile is the PIN-protected admin. So every ONLINE seating now writes a
 `ProfileCreds` record — user, primary, roster, and for a protected profile a `PinVerifier`
@@ -156,7 +136,7 @@ registration retires the grant (`auth::retire_grant_on_https`).
 **Online primary selection also proves the token after it proves the machine.** `/identity` is
 deliberately unauthenticated, so a fresh identity winner is only a known endpoint. Before sign-in,
 rediscovery or a profile switch may select it as primary, auth sends `GET /library/sections`
-through that source's exact origin, resolve pin, transport policy and per-machine token. A valid
+through that source's exact origin, transport policy and per-machine token. A valid
 empty sections container is success; 401/403, timeout, transport refusal and malformed JSON remain
 distinct evidence, and primary selection continues with the next eligible endpoint/server.
 Secondary servers keep the profile-specific grants plex.tv returned live and cached; their identity

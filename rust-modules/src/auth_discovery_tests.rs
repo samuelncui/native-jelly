@@ -197,7 +197,7 @@ fn a_stalled_discovery_retries_discovery_rather_than_minting_a_new_qr() {
 #[test]
 fn a_worse_candidate_finishing_last_never_downgrades_the_winner() {
     let plan = race_plan();
-    let dial: ProbeDial = status_dial(|origin, _, _| {
+    let dial: ProbeDial = status_dial(|origin, _| {
         if origin.host().starts_with("203-") {
             std::thread::sleep(Duration::from_millis(30));
         }
@@ -228,7 +228,7 @@ fn a_worse_candidate_finishing_last_never_downgrades_the_winner() {
 fn a_better_candidate_finishing_last_causes_exactly_one_final_repoint() {
     let mut plan = race_plan();
     plan.candidates.swap(0, 1); // remote launches first; local remains the better score
-    let dial: ProbeDial = status_dial(|origin, _, _| {
+    let dial: ProbeDial = status_dial(|origin, _| {
         if origin.host().starts_with("192-") {
             std::thread::sleep(Duration::from_millis(30));
         }
@@ -255,7 +255,7 @@ fn a_better_candidate_finishing_last_causes_exactly_one_final_repoint() {
 #[test]
 fn one_refused_spawn_still_settles_on_the_worker_that_exists() {
     let plan = race_plan();
-    let dial: ProbeDial = status_dial(|_, _, _| (200, identity_json("race-machine")));
+    let dial: ProbeDial = status_dial(|_, _| (200, identity_json("race-machine")));
     let spawn = |index: usize, job: ProbeJob| {
         if index == 0 {
             false
@@ -275,7 +275,7 @@ fn one_refused_spawn_still_settles_on_the_worker_that_exists() {
 #[test]
 fn all_refused_spawns_terminate_as_failure() {
     let plan = race_plan();
-    let dial: ProbeDial = status_dial(|_, _, _| panic!("a refused job must never run"));
+    let dial: ProbeDial = status_dial(|_, _| panic!("a refused job must never run"));
     let mut activations = 0;
     let reach =
         probe_server_racing(&plan, dial, &|_, _| false, test_policy(), &mut |_, _, _| {
@@ -302,7 +302,7 @@ fn relay_is_dialled_only_after_every_nonrelay_candidate_settles() {
     });
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_by_dial = Arc::clone(&seen);
-    let dial: ProbeDial = status_dial(move |origin, _, _| {
+    let dial: ProbeDial = status_dial(move |origin, _| {
         seen_by_dial.lock().unwrap().push(origin.host().to_string());
         if origin.host() == "relay.example.test" {
             (200, identity_json("race-machine"))
@@ -341,7 +341,7 @@ fn relay_only_server_gets_a_fresh_probe_budget_after_direct_timeouts_and_is_admi
     };
     let relay_budgets = Arc::new(Mutex::new(Vec::new()));
     let relay_budgets_at_dial = Arc::clone(&relay_budgets);
-    let dial: ProbeDial = status_dial(move |origin, _, budget| {
+    let dial: ProbeDial = status_dial(move |origin, budget| {
         if origin.host() == "relay.example.test" {
             relay_budgets_at_dial.lock().unwrap().push(budget);
             if budget == policy.remote {
@@ -388,7 +388,7 @@ fn a_reachable_relay_beats_a_direct_proxy_401() {
         ipv6: false,
         credential_eligible: true,
     });
-    let dial: ProbeDial = status_dial(|origin, _, _| {
+    let dial: ProbeDial = status_dial(|origin, _| {
         if origin.host() == "relay.example.test" {
             (200, identity_json("race-machine"))
         } else {
@@ -453,7 +453,7 @@ fn a_direct_401_remains_the_reason_when_relay_is_silent() {
         ipv6: false,
         credential_eligible: true,
     });
-    let dial: ProbeDial = status_dial(|origin, _, _| {
+    let dial: ProbeDial = status_dial(|origin, _| {
         if origin.host() == "relay.example.test" {
             (0, Vec::new())
         } else {
@@ -476,7 +476,7 @@ fn a_direct_401_remains_the_reason_when_relay_is_silent() {
 fn an_on_time_result_queued_before_the_deadline_survives_coordinator_delay() {
     let mut plan = race_plan();
     plan.candidates.truncate(1);
-    let dial: ProbeDial = status_dial(|_, _, _| (200, identity_json("race-machine")));
+    let dial: ProbeDial = status_dial(|_, _| (200, identity_json("race-machine")));
     let spawn = |_: usize, job: ProbeJob| {
         job();
         std::thread::sleep(Duration::from_millis(20));
@@ -493,7 +493,7 @@ fn an_on_time_result_queued_before_the_deadline_survives_coordinator_delay() {
 #[test]
 fn a_late_local_result_is_ignored_while_a_remote_deadline_remains_live() {
     let plan = race_plan();
-    let dial: ProbeDial = status_dial(|origin, _, _| {
+    let dial: ProbeDial = status_dial(|origin, _| {
         if origin.host().starts_with("192-") {
             std::thread::sleep(Duration::from_millis(25));
         } else {
@@ -518,7 +518,7 @@ fn a_late_local_result_is_ignored_while_a_remote_deadline_remains_live() {
 #[test]
 fn a_verified_reachable_candidate_wins_over_a_parallel_401() {
     let plan = race_plan();
-    let dial: ProbeDial = status_dial(|origin, _, _| {
+    let dial: ProbeDial = status_dial(|origin, _| {
         if origin.host().starts_with("192-") {
             (401, Vec::new())
         } else {
@@ -563,7 +563,7 @@ fn under_allow_plaintext_the_lan_twin_wins_and_relay_is_never_dialled() {
     });
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_by_dial = Arc::clone(&seen);
-    let dial: ProbeDial = status_dial(move |origin, _, _| {
+    let dial: ProbeDial = status_dial(move |origin, _| {
         seen_by_dial.lock().unwrap().push(origin.host().to_string());
         if origin.host() == "192.0.2.10" {
             (200, identity_json("race-machine"))
@@ -604,7 +604,7 @@ fn insecure_only_outranks_a_refusal() {
         ipv6: false,
         credential_eligible: false,
     };
-    let dial: ProbeDial = status_dial(|origin, _, _| {
+    let dial: ProbeDial = status_dial(|origin, _| {
         if origin.host() == "192.0.2.10" {
             (200, identity_json("race-machine")) // verified, but ineligible
         } else {
@@ -640,7 +640,7 @@ fn a_late_eligible_answer_after_an_early_plaintext_one_becomes_first_and_activat
         ipv6: false,
         credential_eligible: false,
     };
-    let dial: ProbeDial = status_dial(|origin, _, _| {
+    let dial: ProbeDial = status_dial(|origin, _| {
         if origin.host() == "192.0.2.10" {
             (200, identity_json("race-machine")) // instant, but ineligible
         } else {
@@ -700,7 +700,7 @@ fn under_https_only_every_activation_and_every_reach_at_origin_is_tls() {
 
     assert_case(
         &race_plan(),
-        status_dial(|origin, _, _| {
+        status_dial(|origin, _| {
             if origin.host().starts_with("192-") {
                 (200, identity_json("race-machine"))
             } else {
@@ -772,13 +772,8 @@ fn issue_95_account(with_relay: bool) -> Resource {
 /// because the remote custom connection's plaintext twin shares its HOST with its HTTPS
 /// candidate — only the scheme tells them apart — while the LAN connection's twin has a
 /// DIFFERENT host from its `plex.direct` name, exactly as a real advertised uri does.
-/// Ignores `_pin` on purpose: this fixture keeps testing the UNPINNED path (the plaintext
-/// candidate answers by its literal address already, and no `.plex.direct` host appears here),
-/// so a pin — present or not — must not change what it returns. `issue_95_dial_pinned` below is
-/// the pinning-specific fixture.
 fn issue_95_dial(
     origin: &Origin,
-    _pin: Option<&crate::catalog::ResolvePin>,
     _budget: Duration,
 ) -> (i32, Vec<u8>) {
     match (origin.host(), origin.is_tls()) {
@@ -807,9 +802,9 @@ fn issue_95_a_plaintext_only_winner_must_not_be_reach_at_and_must_not_starve_the
     let plan = probe::plan(&issue_95_account(true), CredentialPolicy::HttpsOnly);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_by_dial = Arc::clone(&seen);
-    let dial: ProbeDial = status_dial(move |origin, pin, budget| {
+    let dial: ProbeDial = status_dial(move |origin, budget| {
         seen_by_dial.lock().unwrap().push(origin.log_form());
-        issue_95_dial(origin, pin, budget)
+        issue_95_dial(origin, budget)
     });
     let mut activated = Vec::new();
     let reach = probe_server_racing(
@@ -966,47 +961,27 @@ fn insecure_only_copy_is_one_shared_const_naming_the_fixable_cause() {
     assert!(discovery_insecure_only_message().contains("HTTPS"));
 }
 
-// ---- issue #95, step 4: probe pinning ----
-//
-// A router with DNS-rebind protection answers every `*.plex.direct` name with NXDOMAIN, so the
-// TLS LAN candidate above never even reached a socket — only its ineligible plaintext twin did,
-// which is what left the account stuck on relay. `race_batch` now pins that candidate exactly
-// as `apply_candidate_activation` pins the winner it persists (`ResolvePin::for_origin`, keyed
-// on `Candidate::address`), so the fixture below answers the SAME topology as
-// `issue_95_account`, except the LAN TLS candidate now verifies too — but only when it is
-// dialled with the pin `192.168.1.50` decodes to, standing in for "no resolver reached this
-// name, but the pinned address did."
+// ---- issue #95, step 4: the LAN candidate that answers ----
 
-/// Identical to [`issue_95_dial`] except the LAN `plex.direct` TLS candidate now answers, and
-/// only when dialled with the pin its own label decodes to — standing in for the DNS-rebind
-/// router, which would otherwise make this exact candidate NXDOMAIN.
-fn issue_95_dial_pinned(
-    origin: &Origin,
-    pin: Option<&crate::catalog::ResolvePin>,
-    budget: Duration,
-) -> (i32, Vec<u8>) {
+/// Identical to [`issue_95_dial`] except the LAN `plex.direct` TLS candidate now answers.
+fn issue_95_dial_lan_https(origin: &Origin, budget: Duration) -> (i32, Vec<u8>) {
     if origin.host() == "192-168-1-50.h.plex.direct" && origin.is_tls() {
-        return if pin.is_some_and(|p| p.addr() == "192.168.1.50".parse::<std::net::IpAddr>().unwrap()) {
-            (200, identity_json("issue95mid"))
-        } else {
-            (0, Vec::new()) // no resolver reaches this name on the reporter's LAN
-        };
+        return (200, identity_json("issue95mid"));
     }
-    issue_95_dial(origin, pin, budget)
+    issue_95_dial(origin, budget)
 }
 
-/// **A pinned LAN `plex.direct` candidate wins outright, and the relay is never dialled.**
-/// This is the fix for #95 itself: with the pin, the TLS candidate a DNS-rebind-protected
-/// router used to make unreachable now verifies first — `credential_eligible`, `local` tier —
-/// so `probe_server_racing`'s `first.is_none() && !relay.is_empty()` gate never opens.
+/// **A LAN `plex.direct` candidate that answers wins outright, and the relay is never dialled.**
+/// It is `credential_eligible` and `local` tier, so `probe_server_racing`'s
+/// `first.is_none() && !relay.is_empty()` gate never opens.
 #[test]
-fn a_pinned_lan_https_candidate_wins_and_the_relay_is_never_dialled() {
+fn a_lan_https_candidate_wins_and_the_relay_is_never_dialled() {
     let plan = probe::plan(&issue_95_account(true), CredentialPolicy::HttpsOnly);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_by_dial = Arc::clone(&seen);
-    let dial: ProbeDial = status_dial(move |origin, pin, budget| {
+    let dial: ProbeDial = status_dial(move |origin, budget| {
         seen_by_dial.lock().unwrap().push(origin.log_form());
-        issue_95_dial_pinned(origin, pin, budget)
+        issue_95_dial_lan_https(origin, budget)
     });
     let reach = probe_server_racing(
         &plan,
@@ -1018,7 +993,7 @@ fn a_pinned_lan_https_candidate_wins_and_the_relay_is_never_dialled() {
 
     let Reach::At(candidate, origin) = reach else {
         panic!(
-            "the pinned LAN candidate verifies and must be reached: {:?}",
+            "the LAN candidate verifies and must be reached: {:?}",
             seen.lock().unwrap()
         )
     };
@@ -1030,52 +1005,15 @@ fn a_pinned_lan_https_candidate_wins_and_the_relay_is_never_dialled() {
             .unwrap()
             .iter()
             .any(|s| s.contains("relay.example.net")),
-        "the pinned LAN candidate verified; relay must not have been dialled: {:?}",
+        "the LAN candidate verified; relay must not have been dialled: {:?}",
         seen.lock().unwrap()
     );
 }
 
-/// **The same fixture through the whole-roster path**: what a boot actually persists is
-/// `SourceRef::origin_url`, and a pinned winner must persist as the `plex.direct` NAME — never
-/// the bare address the pin dialled it at — so a later boot or data call re-derives the same
-/// pin from the same stored address (`session.rs` re-installs through `register_origin`/
-/// `install`, both of which take a fresh `ResolvePin::for_origin` computed the identical way).
-#[test]
-fn a_pinned_winner_is_recorded_as_the_plex_direct_origin_not_the_dialled_address() {
-    let resources = vec![issue_95_account(true)];
-    let dial: ProbeDial = status_dial(issue_95_dial_pinned);
-    let mut probe_one = |plan: &ProbePlan| {
-        probe_server_racing(
-            plan,
-            Arc::clone(&dial),
-            &threaded_spawn,
-            test_policy(),
-            &mut |_, _, _| {},
-        )
-    };
-    let resolved =
-        resolve_roster_using(
-            &resources,
-            &[],
-            CredentialPolicy::HttpsOnly,
-            &mut probe_one,
-            &mut || {},
-            &mut |_, _, _, _| {},
-        );
-    let Resolved::Reached(roster) = resolved else {
-        panic!("the pinned LAN candidate verifies and must be recorded as reached");
-    };
-    assert_eq!(roster.len(), 1);
-    assert_eq!(roster[0].origin_url, "https://192-168-1-50.h.plex.direct:32400");
-    assert_eq!(roster[0].address, "192.168.1.50");
-    assert_eq!(roster[0].tier, Some(probe::Location::Local));
-}
-
-/// A `Resource` fixture for the issue #95 E2E race: one LAN `plex.direct` HTTPS candidate at
-/// `lan_port`, a dead gateway at `dead_port` (same address, a port nothing answers — pinned
-/// exactly like the real candidate, so it proves a pin alone is not enough to win), and,
-/// when `relay_port` is `Some`, a relay candidate over a bare-IP HTTPS uri (no pin needed:
-/// `ResolvePin::for_origin` only fires for a `plex.direct` name).
+/// A `Resource` fixture for the issue #95 E2E race: one LAN HTTPS candidate at `lan_port`, a dead
+/// gateway at `dead_port` (same address, a port nothing answers), and, when `relay_port` is
+/// `Some`, a relay candidate. Every HTTPS uri is a bare loopback address, so the real transport
+/// dials it with no name to resolve.
 fn e2e95_resource(lan_port: u16, dead_port: u16, relay_port: Option<u16>) -> Resource {
     let relay = match relay_port {
         Some(p) => format!(
@@ -1089,14 +1027,14 @@ fn e2e95_resource(lan_port: u16, dead_port: u16, relay_port: Option<u16>) -> Res
             "sourceTitle":null,"publicAddressMatches":true,"httpsRequired":false,
             "accessToken":"tok-e2e95","connections":[
               {{"protocol":"https","address":"127.0.0.1","port":{lan_port},
-               "uri":"https://127-0-0-1.e2e95.plex.direct:{lan_port}","local":true,"relay":false,"IPv6":false}},
+               "uri":"https://127.0.0.1:{lan_port}","local":true,"relay":false,"IPv6":false}},
               {{"protocol":"https","address":"127.0.0.1","port":{dead_port},
-               "uri":"https://127-0-0-1.e2e95dead.plex.direct:{dead_port}","local":true,"relay":false,"IPv6":false}}{relay}
+               "uri":"https://127.0.0.1:{dead_port}","local":true,"relay":false,"IPv6":false}}{relay}
             ]}}"#
     ))
 }
 
-/// **The real curl/TLS stack reaches the pinned HTTPS LAN candidate and never activates its
+/// **The real curl/TLS stack reaches the HTTPS LAN candidate and never activates its
 /// plaintext twin.** Issue #95's shape, driven through the PRODUCTION dial
 /// (`get_identity` → `crate::http::request_probe` → `nj_net::net::request_result_evidence`) rather
 /// than a fake [`ProbeDial`] closure: a loopback double
@@ -1105,20 +1043,17 @@ fn e2e95_resource(lan_port: u16, dead_port: u16, relay_port: Option<u16>) -> Res
 /// `net::test_ca_bundle`, the same seam `request_tls_evidence` reads `CURLOPT_CAINFO` from)
 /// and plaintext HTTP, on one port — exactly what `probe::candidates` assumes when it
 /// synthesizes a plaintext twin at a connection's own address and port. A relay candidate (a
-/// second loopback double, reached over a bare `127.0.0.1` uri covered by the same cert's IP
-/// SAN) and a dead gateway round out the fixture. Under `CredentialPolicy::HttpsOnly` the
-/// pinned LAN candidate must win outright, and no plaintext origin may ever be activated.
+/// second loopback double, covered by the same cert's IP SAN) and a dead gateway round out the
+/// fixture. Under `CredentialPolicy::HttpsOnly` the
+/// LAN candidate must win outright, and no plaintext origin may ever be activated.
 #[test]
-fn e2e_real_curl_race_reaches_the_pinned_https_lan_candidate_over_a_real_tls_handshake() {
+fn e2e_real_curl_race_reaches_the_https_lan_candidate_over_a_real_tls_handshake() {
     let _serial = nj_base::testlock::serial();
     if !(nj_net::net::global_init() && nj_net::net::available()) {
         eprintln!("curl unavailable on this host; skipping");
         return;
     }
-    let cert = std::sync::Arc::new(nj_net::net::mint_cert(&[
-        "127-0-0-1.e2e95.plex.direct",
-        "127.0.0.1",
-    ]));
+    let cert = std::sync::Arc::new(nj_net::net::mint_cert(&["127.0.0.1"]));
     let _ca = TestCaGuard::install(&cert.pem, "lan-race");
 
     let body = identity_json("e2e95mid");
@@ -1140,9 +1075,9 @@ fn e2e_real_curl_race_reaches_the_pinned_https_lan_candidate_over_a_real_tls_han
     );
 
     let Reach::At(candidate, origin) = reach else {
-        panic!("the pinned LAN candidate answers a real identity over real TLS and must be reached");
+        panic!("the LAN candidate answers a real identity over real TLS and must be reached");
     };
-    assert_eq!(origin.host(), "127-0-0-1.e2e95.plex.direct");
+    assert_eq!((origin.host(), origin.port()), ("127.0.0.1", i32::from(lan_port)));
     assert!(origin.is_tls());
     assert_eq!(candidate.location, probe::Location::Local);
     for activated_origin in &activated {
@@ -1154,21 +1089,18 @@ fn e2e_real_curl_race_reaches_the_pinned_https_lan_candidate_over_a_real_tls_han
     }
 }
 
-/// **The whole-roster path persists the pinned `plex.direct` origin, never the plaintext
-/// twin, over the real dial.** Same fixture as the test above, through
+/// **The whole-roster path persists the HTTPS origin, never the plaintext twin, over the real
+/// dial.** Same fixture as the test above, through
 /// `resolve_roster_using` — what a boot actually stores is `SourceRef::origin_url`.
 #[test]
-fn e2e_real_curl_resolve_roster_only_ever_records_the_pinned_https_origin() {
+fn e2e_real_curl_resolve_roster_only_ever_records_the_https_origin() {
     let _serial = nj_base::testlock::serial();
     if !(nj_net::net::global_init() && nj_net::net::available()) {
         eprintln!("curl unavailable on this host; skipping");
         return;
     }
     let _session = crate::catalog::session::TempSession::new("lan-roster");
-    let cert = std::sync::Arc::new(nj_net::net::mint_cert(&[
-        "127-0-0-1.e2e95.plex.direct",
-        "127.0.0.1",
-    ]));
+    let cert = std::sync::Arc::new(nj_net::net::mint_cert(&["127.0.0.1"]));
     let _ca = TestCaGuard::install(&cert.pem, "lan-roster");
 
     let body = identity_json("e2e95mid");
@@ -1195,10 +1127,10 @@ fn e2e_real_curl_resolve_roster_only_ever_records_the_pinned_https_origin() {
         &mut |_, _, _, _| {},
     );
     let Resolved::Reached(roster) = resolved else {
-        panic!("the pinned LAN candidate verifies over real TLS and must be reached");
+        panic!("the LAN candidate verifies over real TLS and must be reached");
     };
     assert_eq!(roster.len(), 1);
-    assert_eq!(roster[0].origin_url, format!("https://127-0-0-1.e2e95.plex.direct:{lan_port}"));
+    assert_eq!(roster[0].origin_url, format!("https://127.0.0.1:{lan_port}"));
     assert_eq!(roster[0].address, "127.0.0.1");
     assert_eq!(roster[0].tier, Some(probe::Location::Local));
 }
@@ -1269,52 +1201,6 @@ fn e2e_real_curl_tls_failure_with_a_verified_plaintext_answer_yields_insecure_on
         resolved_without_roster(resolved, DiscoveryTrigger::Login),
         Err(Discovery::InsecureOnly(Some(_)))
     ));
-}
-
-/// **A candidate whose dashed label does not encode the address stored beside it gets no
-/// pin.** A stale plex.tv cache, a re-point, or any fixture where the two simply disagree must
-/// not make `race_batch` guess — `ResolvePin::for_origin` already refuses this, and this test
-/// is the boundary that would notice `race_batch` computing the pin from the wrong field.
-#[test]
-fn a_candidate_whose_label_does_not_encode_its_own_address_gets_no_pin() {
-    let mismatched = Candidate {
-        url: "https://192-0-2-10.h.plex.direct:32400".into(),
-        scheme: Scheme::Https,
-        location: probe::Location::Local,
-        // What plex.tv advertised beside this connection does NOT decode from the label.
-        address: "192.0.2.99".into(),
-        port: 32400,
-        ipv6: false,
-        credential_eligible: true,
-    };
-    let plan = ProbePlan {
-        machine_id: "mismatch-machine".into(),
-        token: "tok".into(),
-        owned: true,
-        name: "mismatch-server".into(),
-        source_title: None,
-        candidates: vec![mismatched],
-        policy: CredentialPolicy::HttpsOnly,
-    };
-    let seen_pin: Arc<Mutex<Option<Option<crate::catalog::ResolvePin>>>> = Arc::new(Mutex::new(None));
-    let seen_pin_by_dial = Arc::clone(&seen_pin);
-    let dial: ProbeDial = status_dial(move |_origin, pin, _budget| {
-        *seen_pin_by_dial.lock().unwrap() = Some(pin.cloned());
-        (200, identity_json("mismatch-machine"))
-    });
-    let reach = probe_server_racing(
-        &plan,
-        dial,
-        &threaded_spawn,
-        test_policy(),
-        &mut |_, _, _| {},
-    );
-    assert!(matches!(reach, Reach::At(_, _)));
-    assert_eq!(
-        seen_pin.lock().unwrap().clone(),
-        Some(None),
-        "a mismatched label must reach the dial with no pin at all"
-    );
 }
 
 #[test]
@@ -2253,7 +2139,7 @@ fn every_route_server(relay: bool) -> Resource {
 }
 
 /// **(a) A real failed TLS handshake is named as TLS, not folded into silence.** The same real
-/// curl fixture as the `Reach::At`-refusal test above: the LAN `plex.direct` name points at a
+/// curl fixture as the `Reach::At`-refusal test above: the LAN HTTPS uri points at a
 /// plaintext-only double, so curl's ClientHello fails (a TLS `CURLcode`), while the plaintext
 /// twin on that port verifies the machine. The evidence must say which route failed and how,
 /// and carry the plaintext answer's closed facts — a loopback literal on a `local` connection.
@@ -2268,9 +2154,9 @@ fn e2e_insecure_only_evidence_names_the_failed_tls_handshake() {
     let dead = nj_net::net::dead_port();
     let d = insecure_verdict(e2e95_resource(plain_port, dead, None), Arc::new(get_identity));
     let e = insecure_evidence_of(&d);
-    assert_eq!(e.https.lan_plex_direct, probe::RouteOutcome::Tls, "{e:?}");
+    assert_eq!(e.https.custom_https, probe::RouteOutcome::Tls, "{e:?}");
+    assert_eq!(e.https.lan_plex_direct, probe::RouteOutcome::Absent);
     assert_eq!(e.https.public_plex_direct, probe::RouteOutcome::Absent);
-    assert_eq!(e.https.custom_https, probe::RouteOutcome::Absent);
     assert_eq!(e.https.relay, probe::RouteOutcome::Absent);
     assert!(e.plaintext_local && e.owned && e.public_address_matches && !e.https_required, "{e:?}");
     assert_eq!(e.plaintext_scope, probe::AddressScope::Loopback);
@@ -2282,7 +2168,7 @@ fn e2e_insecure_only_evidence_names_the_failed_tls_handshake() {
 /// them — times out. The plaintext facts are the ones a same-network decision would need.
 #[test]
 fn insecure_only_evidence_records_a_timeout_on_every_https_route() {
-    let dial: ProbeDial = Arc::new(|origin, _, _| {
+    let dial: ProbeDial = Arc::new(|origin, _| {
         if origin.is_tls() {
             ProbeReply::Failed(Some(timed_out()))
         } else if origin.host() == "192.168.0.10" {
@@ -2311,7 +2197,7 @@ fn insecure_only_evidence_records_a_timeout_on_every_https_route() {
 /// public one, DNS on the custom name); only the relay row differs.
 #[test]
 fn insecure_only_evidence_tells_an_absent_relay_from_a_failed_one() {
-    let dial: ProbeDial = Arc::new(|origin, _, _| {
+    let dial: ProbeDial = Arc::new(|origin, _| {
         let host = origin.host();
         if !origin.is_tls() {
             return if host == "192.168.0.10" {
@@ -2465,7 +2351,7 @@ fn the_account_name_is_fetched_only_for_a_no_servers_verdict() {
 /// host (the hostname variant below re-addresses it): every plaintext candidate but the remote
 /// custom one answers `/identity` for the machine, every HTTPS route is dead. `relay` switches
 /// the relay back on and lets it verify.
-fn plx10_dial(origin: &Origin, _pin: Option<&crate::catalog::ResolvePin>, _budget: Duration) -> (i32, Vec<u8>) {
+fn plx10_dial(origin: &Origin, _budget: Duration) -> (i32, Vec<u8>) {
     match (origin.host(), origin.is_tls()) {
         ("custom.example.net", false) => (400, Vec::new()),
         ("relay.example.net", true) => (200, identity_json("issue95mid")),
@@ -2490,7 +2376,7 @@ fn plx10_discover(resource: Resource, ask: &PlaintextAsk) -> (Resolution, Vec<(S
 fn plx10_discover_with(
     resource: Resource,
     ask: &PlaintextAsk,
-    dial: fn(&Origin, Option<&crate::catalog::ResolvePin>, Duration) -> (i32, Vec<u8>),
+    dial: fn(&Origin, Duration) -> (i32, Vec<u8>),
     answer: impl Fn(&SourceRef) -> crate::catalog::EndpointAdmission,
 ) -> (Resolution, Vec<(String, String)>, Vec<SettledProbe>) {
     let dial: ProbeDial = status_dial(dial);
@@ -2619,7 +2505,7 @@ fn plx10_an_https_origin_refused_at_admission_is_not_a_reason_to_go_plaintext() 
     let _g = nj_base::testlock::serial();
     crate::catalog::reset_servers_for_test();
     crate::catalog::grant::reset_for_test();
-    fn dial(origin: &Origin, _pin: Option<&crate::catalog::ResolvePin>, _budget: Duration) -> (i32, Vec<u8>) {
+    fn dial(origin: &Origin, _budget: Duration) -> (i32, Vec<u8>) {
         match (origin.host(), origin.is_tls()) {
             ("192-168-1-50.h.plex.direct", true) => (200, identity_json("issue95mid")),
             ("192.168.1.50", false) => (200, identity_json("issue95mid")),
@@ -2648,11 +2534,11 @@ fn plx10_an_https_origin_refused_at_admission_is_not_a_reason_to_go_plaintext() 
 fn plx10_a_fresh_verdict_that_does_not_reach_the_granted_origin_revokes_the_grant() {
     let _g = nj_base::testlock::serial();
     let allowed = PlaintextAsk::undecided().with("issue95mid", PlaintextChoice::Allowed);
-    let silent = |_: &Origin, _: Option<&crate::catalog::ResolvePin>, _: Duration| (0, Vec::new());
+    let silent = |_: &Origin, _: Duration| (0, Vec::new());
     for (label, resource, dial) in [
         ("no longer eligible", {
             let mut r = issue_95_account(false); r.public_address_matches = false; r
-        }, plx10_dial as fn(&Origin, Option<&crate::catalog::ResolvePin>, Duration) -> (i32, Vec<u8>)),
+        }, plx10_dial as fn(&Origin, Duration) -> (i32, Vec<u8>)),
         ("no longer answers", issue_95_account(false), silent),
     ] {
         crate::catalog::reset_servers_for_test();
@@ -2716,7 +2602,6 @@ fn a_post_body_arrives_once_and_intact_over_tls() {
         Some(&payload),
         nj_net::net::API,
         false,
-        None,
         None,
     )
     .expect("the POST is answered");
