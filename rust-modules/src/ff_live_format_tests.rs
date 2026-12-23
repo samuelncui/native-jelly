@@ -511,8 +511,8 @@ fn a_files_ac3_layout_change_is_fed_on_without_a_reload() {
     assert_eq!(fed, frames, "not every audio frame of the file was fed: {seen:?}");
 }
 
-/// A live AAC 2.0 channel joined at a damaged frame: the first audio frame has lost its ADTS
-/// header, so the parser hands it on as a leading fragment.
+/// A live AAC 2.0 channel joined at a damaged frame: the first audio frame is lost, header and
+/// all, so the parser hands its bytes on as a leading fragment.
 #[test]
 #[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI — see the module doc"]
 fn a_leading_adts_fragment_at_the_open_is_no_format_change() {
@@ -529,7 +529,7 @@ fn a_leading_adts_fragment_at_the_open_is_no_format_change() {
     let first = Audio("aac", 2);
     let path = segment(&scratch.0, "a.ts", first, AUDIO_PID, 0, 0, FIRST_SECS);
     let mut body = std::fs::read(&path).expect("read a.ts");
-    break_first_adts_header(&mut body);
+    blank_first_adts_frame(&mut body);
     let server = LiveServer::start(body);
     let mut run = Run::start(server.port, first);
     let mut seen = Seen::default();
@@ -549,16 +549,32 @@ fn a_leading_adts_fragment_at_the_open_is_no_format_change() {
     assert!(seen.formats.get(&first.label()).is_some_and(|n| *n > 100), "the channel was not fed: {seen:?}");
 }
 
-/// Zero the sync word of the first ADTS frame on [`AUDIO_PID`]: it starts the payload of that
-/// PID's first PES packet.
-fn break_first_adts_header(ts: &mut [u8]) {
-    let packet = ts
-        .chunks_mut(188)
-        .find(|p| (u32::from(p[1] & 0x1f) << 8 | u32::from(p[2])) == AUDIO_PID && p[1] & 0x40 != 0)
-        .expect("a PES start on the audio PID");
-    // The TS header, its adaptation field if any, then the PES header.
-    let pes = 4 + if packet[3] & 0x20 != 0 { 1 + usize::from(packet[4]) } else { 0 };
-    let frame = pes + 9 + usize::from(packet[pes + 8]);
-    assert_eq!(packet[frame], 0xff, "the PES does not start with an ADTS frame");
-    packet[frame..frame + 2].fill(0);
+/// Zero the first ADTS frame on [`AUDIO_PID`], which starts the payload of that PID's first PES
+/// packet and ends within its first TS packets. All of it: a sync word left anywhere in those bytes
+/// would be read as a header.
+fn blank_first_adts_frame(ts: &mut [u8]) {
+    let mut left = None;
+    let mut started = false;
+    for packet in ts.chunks_mut(188) {
+        if u32::from(packet[1] & 0x1f) << 8 | u32::from(packet[2]) != AUDIO_PID {
+            continue;
+        }
+        // The TS header and its adaptation field if any, then on the first packet the PES header.
+        let mut at = 4 + if packet[3] & 0x20 != 0 { 1 + usize::from(packet[4]) } else { 0 };
+        if !started {
+            assert!(packet[1] & 0x40 != 0, "the audio PID does not begin with a PES packet");
+            at += 9 + usize::from(packet[at + 8]);
+            assert_eq!(packet[at], 0xff, "the PES does not start with an ADTS frame");
+            let header = &packet[at..at + 7];
+            left = Some(usize::from(header[3] & 0x03) << 11 | usize::from(header[4]) << 3 | usize::from(header[5] >> 5));
+            started = true;
+        }
+        let n = left.unwrap_or(0).min(188 - at);
+        packet[at..at + n].fill(0);
+        left = left.map(|l| l - n);
+        if left == Some(0) {
+            return;
+        }
+    }
+    panic!("the first audio frame does not end");
 }
