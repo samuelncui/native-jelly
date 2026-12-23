@@ -386,7 +386,10 @@ impl CollectionScreen {
             .and_then(|key| self.item_index(collection, key.elem)) {
             self.scroll_target = crate::ui::poster_grid::snap_row(self.scroll.pos,
                 index / crate::ui::poster_grid::COLS, collection.items.len(), GRID_TOP, CONTENT_TOP);
-        } else { self.scroll_target = 0.0; }
+        } else if !cx.focus.current.is_some_and(|key| key.entry == self.entry
+            && collection.status != CollectionStatus::Failed && self.awaiting_restore(collection, key.elem)) {
+            self.scroll_target = 0.0;
+        } // else the member this page returns to is being read again: wait for it where the page stands
         // A focus the reader did not move (a restore, a landing) adopts its band settled; a D-pad
         // move opens it with motion from `FocusMoved`, as the Library grid does.
         self.bands.focus(self.focused_row(collection, cx), false);
@@ -962,6 +965,31 @@ mod tests {
         assert!((rows[0] - CONTENT_TOP).abs() < 0.5, "first drawn row at {}", rows[0]);
         assert_eq!(head_alpha(scroll), 0.0, "no remnant of the header");
         assert_eq!(head_alpha(0.0), 1.0);
+    }
+
+    /// The member this page returns to is still being read: the page waits for it where it stands.
+    #[test]
+    fn a_page_waiting_for_its_member_keeps_its_scroll() {
+        let (mut store, mut screen) = seeded();
+        let many: Vec<PmsMovie> = (0..30).map(|i| item(&format!("m{i}"))).collect();
+        store.edit_for_test(|c| c.items = many.clone());
+        screen.sync(store.view().current().unwrap(), &FixtureMeasure);
+        let focus = screen.key_at(store.view().current().unwrap(), 25);
+        let tick = || ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 });
+        for _ in 0..300 { let _ = step(&mut screen, tick(), &cx(store.view(), Some(focus))); }
+        let at = screen.scroll.pos;
+        assert!(at > 0.0, "rig: the page has scrolled");
+        screen.return_pending = true;
+        store.edit_for_test(|c| { c.items.clear(); c.more = true; c.status = CollectionStatus::Loading; });
+        for _ in 0..60 { let _ = step(&mut screen, tick(), &cx(store.view(), Some(focus))); }
+        assert!((screen.scroll.pos - at).abs() < 0.5, "{at} to {}", screen.scroll.pos);
+        store.edit_for_test(|c| { c.items = many; c.more = false; c.status = CollectionStatus::Ready; });
+        for _ in 0..300 { let _ = step(&mut screen, tick(), &cx(store.view(), Some(focus))); }
+        assert!((screen.scroll.pos - at).abs() < 0.5);
+        // A failed read ends the wait: the page shows its title over the error.
+        store.edit_for_test(|c| { c.items.clear(); c.status = CollectionStatus::Failed; });
+        for _ in 0..300 { let _ = step(&mut screen, tick(), &cx(store.view(), Some(focus))); }
+        assert!(screen.scroll.pos < 0.5, "{}", screen.scroll.pos);
     }
 
     /// Down from above a short last row lands on its last member (the Library grid's rule)

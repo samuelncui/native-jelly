@@ -933,7 +933,10 @@ impl PersonScreen {
 
         let live = self.live_flow(p, cur);
         let settled = self.settled_flow(p, cur);
-        let want = scroll_target(&self.scroll, &live, &settled);
+        // The card this page returns to has no answer yet: the page waits for it where it stands.
+        let awaited = self.return_pending && focus_child.is_none() && cx.focus.current
+            .is_some_and(|key| key.entry == self.entry && self.card_for_elem(key.elem).is_some());
+        let want = if awaited { self.scroll.scroll.pos } else { scroll_target(&self.scroll, &live, &settled) };
         self.scroll.scroll.step(want, K_SCROLL, dt);
 
         let settling =
@@ -2617,6 +2620,28 @@ mod tests {
             old_focus
         );
         (store, returned, old_focus, origin, share)
+    }
+
+    /// The card this page returns to has not been answered for yet: the page waits for it where it
+    /// stands instead of going to its top and coming back.
+    #[test]
+    fn a_page_waiting_for_its_return_card_keeps_its_scroll() {
+        let _serial = nj_base::testlock::serial();
+        let measure = FixtureMeasure;
+        let (mut store, mut returned, old_focus, _origin, _share) = pending_share_return(&measure);
+        returned.scroll.scroll.jump(420.0);
+        let mut present = nj_machine::present::Present::new();
+        let mut out = Vec::new();
+        for frame in 0..60 {
+            let mut fx = Effects::new(&mut out,
+                nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)), &mut present);
+            Machine::<PersonHost>::step(&mut returned, &ScreenEvent::Tick(Tick { ms: frame * 16, dt_us: 16_000 }),
+                &cx_at(&measure, store.view(), old_focus), &mut fx);
+        }
+        assert!(returned.return_pending, "rig: still waiting");
+        assert!((returned.scroll.scroll.pos - 420.0).abs() < 0.5, "{}", returned.scroll.scroll.pos);
+        store.run(PersonCmd::Close);
+        crate::catalog::reset_servers_for_test();
     }
 
     #[test]
