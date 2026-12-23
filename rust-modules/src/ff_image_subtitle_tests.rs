@@ -263,21 +263,21 @@ fn a_refused_p7_stream_frees_its_image_subtitle_decoders() {
     let mut hs = nj_net::stream::http_stream_boxed();
     let opened = SUB_DECODERS_OPENED.load(Ordering::Relaxed);
     let freed = SUB_DECODERS_FREED.load(Ordering::Relaxed);
+    SHARED.load_handoff.decide_in_advance(crate::player::load_facts::LaneDecision {
+        acodec: "aac".into(),
+        expected_p7: true,
+        ..Default::default()
+    });
     demux(
         crate::catalog::Origin::http("127.0.0.1", server.port as i32),
         "/library/parts/1/file.mkv".into(),
         "aac".into(),
-        0,
-        0,
-        true, // expected_p7
         0,
         None,
         None,
         SendPtr(&mut *video),
         SendPtr(&mut *audio),
         SendPtr(&mut *hs),
-        false,
-        audio_convert::ConvertPlan::default(),
     );
     assert_eq!(SUB_DECODERS_OPENED.load(Ordering::Relaxed) - opened, 1, "the PGS track's decoder");
     assert_eq!(SUB_DECODERS_FREED.load(Ordering::Relaxed) - freed, 1, "freed on the refused exit");
