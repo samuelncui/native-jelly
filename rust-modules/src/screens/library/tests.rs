@@ -1769,3 +1769,41 @@ fn a_long_filter_value_gives_way_so_the_clear_control_stays_on_the_screen() {
     assert!(clear.x + clear.w <= layout::GRID_RIGHT + 0.5, "{clear:?}");
     assert!(page.toolbar_chip(FILTER, &cx).value.to_str().unwrap().ends_with('\u{2026}'));
 }
+
+/// The Filter menu's lists are asked for once the first page is on screen: not while the page or its
+/// grid is fading, not for a type that value filters do not apply to, and not when they are here.
+#[test]
+fn value_lists_are_preloaded_once_the_grid_has_settled() {
+    let _guard = nj_base::testlock::serial();
+    let asks = |page: &mut LibraryScreen, fixture: &Fixture| {
+        let mut out = Vec::new();
+        page.step(&ScreenEvent::Tick(Tick { ms: 20, dt_us: 20_000 }), &fixture.cx(None),
+            &mut Effects::new(&mut out, MachineId::Instance(InstanceId(19)), &mut nj_machine::present::Present::new()));
+        out.iter().any(|effect| matches!(&effect.fx, Fx::App(AppFx::Store(StoreId::Browse,
+            StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::PreloadValues, .. })))))
+    };
+    let mut fixture = Fixture::new();
+    let loaded = fixture.listing.clone();
+    fixture.listing = loaded.clone().with_fetch(SecFetch::Loading, -1);
+    let mut page = fixture.screen();
+    page.page_fade.mount();
+    assert!((0..10).all(|_| !asks(&mut page, &fixture)), "no first page yet");
+    fixture.listing = loaded.clone();
+    for _ in 0..100 {
+        let asked = asks(&mut page, &fixture);
+        assert_eq!(asked, !page.page_fade.is_swapping());
+        if asked { break; }
+    }
+    assert!(!page.page_fade.is_swapping(), "the page settled");
+    assert!(asks(&mut page, &fixture), "asked until the lists are here: the store sends one request");
+    page.grid_fade.reload();
+    assert!(!asks(&mut page, &fixture), "a new query comes first");
+
+    let mut page = fixture.screen();
+    fixture.listing = crate::browse::FilterDim::ALL.into_iter()
+        .fold(loaded.clone(), |listing, dim| listing.with_values(dim, Vec::new()));
+    assert!((0..3).all(|_| !asks(&mut page, &fixture)), "an empty list is an answer");
+    fixture.listing = loaded.with_library_type(crate::browse::LibraryType::Collections);
+    let mut page = fixture.screen();
+    assert!((0..60).all(|_| !asks(&mut page, &fixture)), "collections have no value filters");
+}

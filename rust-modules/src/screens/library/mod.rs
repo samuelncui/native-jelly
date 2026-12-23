@@ -1167,6 +1167,16 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 if let Some(target) = self.address(cx).filter(|_| self.wanted_kind.is_none()) {
                     let (lo, hi) = self.layout.visible_rows(self.scroll.pos);
                     self.store(target, LibraryWork::Want { lo: lo.saturating_sub(1) * self.layout.cols(), hi: (hi + 1) * self.layout.cols() }, fx);
+                    // The Filter menu's lists, once the reader has arrived: the first page is on
+                    // screen and nothing is fading, so a run through the libraries asks for none. A list
+                    // from before the library changed waits until no menu is open over the page.
+                    let listing = H::listing(cx);
+                    if self.readout == Readout::Grid && !self.page_fade.is_swapping() && !self.grid_fade.is_swapping()
+                        && listing.library_type() == crate::browse::LibraryType::Primary
+                        && crate::browse::FilterDim::ALL.iter().any(|&dim| listing.values_fetch(dim) == SecFetch::Loading
+                            || self.live && listing.values_stale(dim)) {
+                        self.store(target, LibraryWork::PreloadValues, fx);
+                    }
                     let at_head = self.scroll.pos.abs() < 1.0 && self.scroll.vel.abs() < 1.0 && self.scroll_target.abs() < 0.5;
                     fx.push(Fx::App(AppFx::Library(LibraryReq::PublishShelves {
                         target, at_head, hidden_page: self.page_fade.is_swapping() && self.page_fade.alpha() <= 0.01,

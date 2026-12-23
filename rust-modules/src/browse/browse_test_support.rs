@@ -184,7 +184,7 @@ pub(super) fn registered_directory_source(
         id: "new".into(),
         title: "New Genre".into(),
     }]);
-    state.dims[FilterDim::Genre].done = false;
+    state.dims[FilterDim::Genre].fetch = SecFetch::Loading;
     (cleanup, browse, sid, client)
 }
 pub(super) fn queue_success_from(
@@ -232,17 +232,17 @@ pub(super) fn queue_directories_from(
         sec: 0,
         client,
         token_gen,
-        list: vec![GenreEntry {
+        list: Some(vec![GenreEntry {
             id: "stale".into(),
             title: "Stale Genre".into(),
-        }],
+        }]),
         runs: Vec::new(),
     });
     browse.adapter.values_fetching[FilterDim::Genre].store(true, Ordering::SeqCst);
     browse.state.land_directory_owned(
         &browse.adapter.values_fetching[FilterDim::Genre], &browse.adapter.values_result[FilterDim::Genre], |st, list| {
-        st.dims[FilterDim::Genre].done = true;
-        st.dims[FilterDim::Genre].values = Arc::new(list);
+        st.dims[FilterDim::Genre].fetch = SecFetch::Ready;
+        st.dims[FilterDim::Genre].values = Arc::new(list.unwrap());
     });
 }
 pub(super) fn assert_new_directories_survive(browse: &TestBrowse) {
@@ -250,7 +250,7 @@ pub(super) fn assert_new_directories_survive(browse: &TestBrowse) {
     assert_eq!(state.dims[FilterDim::Genre].values.len(), 1);
     assert_eq!(state.dims[FilterDim::Genre].values[0].id, "new");
     assert_eq!(state.dims[FilterDim::Genre].values[0].title, "New Genre");
-    assert!(!state.dims[FilterDim::Genre].done);
+    assert_eq!(state.dims[FilterDim::Genre].fetch, SecFetch::Loading);
 }
 // ---- the three-state fetch machine ---------------------------------------------------------
 //

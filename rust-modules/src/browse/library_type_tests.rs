@@ -197,7 +197,7 @@ mod tests {
         }]);
         current.sort_desc = true;
         current.dims[FilterDim::Genre].chosen = vec![Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() })];
-        current.dims[FilterDim::Genre].done = true;
+        current.dims[FilterDim::Genre].fetch = SecFetch::Ready;
         current.cursor = Some(Arc::new(Cursor { at: CursorAt::SlotIndex(0), scroll: 12.0 }));
         current.unwatched = true;
 
@@ -216,7 +216,7 @@ mod tests {
         assert!(listing.view().genre().is_none());
         assert!(listing.view().cursor().is_none());
         assert!(listing.view().unwatched());
-        assert!(!state.states[1].dims[FilterDim::Genre].done);
+        assert_eq!(state.states[1].dims[FilterDim::Genre].fetch, SecFetch::Loading);
         assert!(!state.set_pick_by_id(FilterDim::Genre, Some("7")));
         assert_eq!(state.states[1].query_filters(SecKind::Show),
             vec![("type".into(), "4".into()), ("unwatched".into(), "1".into())]);
@@ -289,16 +289,16 @@ mod tests {
         assert!(browse.state.set_library_type(LibraryType::Episodes));
         let mail = Mutex::new(Some(DirectoryResult {
             epoch: browse.state.table_epoch(), sec: 0, client, token_gen: client.token_gen(),
-            library_type: captured_type, list: vec![FilterEntry { id: "7".into(), title: "Drama".into() }],
+            library_type: captured_type, list: Some(vec![FilterEntry { id: "7".into(), title: "Drama".into() }]),
             runs: Vec::new(),
         }));
         let fetching = AtomicBool::new(true);
         assert!(!browse.state.land_directory_owned(&fetching, &mail, |state, list| {
-            state.land_values(FilterDim::Genre, list, Vec::new());
+            state.land_values_answer(FilterDim::Genre, list, Vec::new());
         }));
         assert!(!fetching.load(Ordering::SeqCst));
         assert!(browse.state.states[0].dims[FilterDim::Genre].values.is_empty());
-        assert!(!browse.state.states[0].dims[FilterDim::Genre].done);
+        assert_eq!(browse.state.states[0].dims[FilterDim::Genre].fetch, SecFetch::Loading);
     }
 
     #[cfg(feature = "devtriggers")]
@@ -441,7 +441,7 @@ mod tests {
         state.states[0].land_values(FilterDim::Genre, vec![FilterEntry { id: "7".into(), title: "Drama".into() }], Vec::new());
         let tags: Vec<_> = state.listing_snapshot().view().values(FilterDim::Tag).iter().map(|t| t.id.clone()).collect();
         assert_eq!(tags, ["4K", "Marvel"], "a tag with a `|` cannot be sent, so it is not offered");
-        assert!(state.states[0].dims[FilterDim::Tag].done);
+        assert_eq!(state.states[0].dims[FilterDim::Tag].fetch, SecFetch::Ready);
 
         assert!(!state.set_pick_by_id(FilterDim::Tag, Some("a|b")));
         assert!(state.set_pick_by_id(FilterDim::Genre, Some("7")));
@@ -463,7 +463,7 @@ mod tests {
         assert_eq!(state.states[0].query_filters(SecKind::Movie), vec![("type".into(), "18".into())]);
         let listing = state.listing_snapshot();
         assert!(listing.view().chosen(FilterDim::Tag).is_none() && listing.view().values(FilterDim::Tag).is_empty());
-        assert!(!state.states[0].dims[FilterDim::Tag].done, "the next type fetches its own tags");
+        assert_eq!(state.states[0].dims[FilterDim::Tag].fetch, SecFetch::Loading, "the next type fetches its own tags");
         assert!(!state.set_pick_by_id(FilterDim::Tag, Some("Marvel")), "tags are the primary listing's");
     }
 }

@@ -679,3 +679,50 @@ fn a_settled_genre_menu_drafts_nothing_until_its_inputs_change() {
     assert_eq!(menu.form.builds(), 3, "a changed list re-drafts");
     assert_eq!(menu.form.selected_key(), Some(RowKey(focused)), "the focused row keeps its key");
 }
+
+/// The value list opened before its values were here: the panel stands where it will stand with
+/// them, whether they are few or many, and a list opened with its values hugs them.
+#[test]
+fn values_landing_in_an_open_menu_do_not_move_its_panel() {
+    let _guard = nj_base::testlock::serial();
+    for n in [2, 300] {
+        let mut fixture = Fixture::new();
+        let stores = crate::stores::Stores::default();
+        stores.browse.borrow_mut().seed_two_source_table_for_test();
+        stores.browse_run(BrowseCmd::SetCur(0));
+        fixture.listing = stores.capture_browse(&mut fixture.directory).listing;
+        let id = fixture.listing.view().id().unwrap();
+        let arg = LibraryMenuArg {
+            host: InstanceId(19),
+            kind: LibraryMenuKind::Genre,
+            target: SectionAddress { epoch: id.epoch, sid: id.sid, section: id.section },
+            anchor: [100.0f32, 400.0, 220.0, 60.0].map(f32::to_bits),
+        };
+        let mut present = nj_machine::present::Present::new();
+        let mut frame = |menu: &mut LibraryMenu, fixture: &Fixture| {
+            let cx = fixture.cx(None);
+            menu.step(
+                &ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }),
+                &cx,
+                &mut Effects::new(&mut Vec::new(), MachineId::Instance(InstanceId(99)), &mut present),
+            );
+            let rect = menu.frame(cx.measure);
+            [rect.x, rect.y, rect.w, rect.h]
+        };
+        let mut early = LibraryMenu::new(EntryId(99), arg.clone());
+        let waiting = frame(&mut early, &fixture);
+        assert_eq!(early.form.table.n_rows(), 2, "All genres, and that they are loading");
+
+        let genres = (0..n).map(|i| crate::stores::browse::GenreEntry {
+            id: format!("g{i}"), title: format!("Genre {i:03}") }).collect();
+        stores.browse.borrow_mut().seed_query_choices_for_test(Vec::new(), genres);
+        fixture.listing = stores.capture_browse(&mut fixture.directory).listing;
+        assert_eq!(frame(&mut early, &fixture), waiting, "{n} values");
+        assert_eq!(early.form.table.n_rows(), n + 1);
+
+        let mut late = LibraryMenu::new(EntryId(98), arg);
+        let hugged = frame(&mut late, &fixture);
+        assert_eq!(hugged[3] == waiting[3], n == 300, "{n} values: {hugged:?}");
+        assert!(hugged[2] < waiting[2], "no letters, no band");
+    }
+}

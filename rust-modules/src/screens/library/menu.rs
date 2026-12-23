@@ -1,5 +1,5 @@
 //! A registered Library menu surface. Navigation owns its lifetime, phase, and input scope.
-use crate::browse::{FilterDim, FilterEntry, LibraryType, SecKind, SortEntry, SrcGroup, SrcRow};
+use crate::browse::{FilterDim, FilterEntry, LibraryType, SecFetch, SecKind, SortEntry, SrcGroup, SrcRow};
 #[cfg(test)]
 use crate::browse::GenreEntry;
 use std::sync::Arc;
@@ -78,6 +78,8 @@ struct MenuDraft {
     strip: Vec<(char, usize)>,
     /// A value list's marks, which change without a new draft.
     checks: Option<Checks>,
+    /// The values are still to come.
+    waiting: bool,
 }
 
 /// The marks of the value list on screen. A list can hold thousands of values, so checking one
@@ -176,6 +178,7 @@ enum MenuInputs {
         /// the listed library: (table epoch, server, section)
         library: Option<(u32, crate::catalog::ServerId, i64)>,
         values: Identity<Vec<FilterEntry>>,
+        fetch: SecFetch,
         pinned: Vec<String>,
     },
     /// The source list's own content stamp (see [`LibraryMenu::redraft`]).
@@ -347,6 +350,7 @@ fn source_draft(
         selected,
         strip: Vec::new(),
         checks: None,
+        waiting: false,
     }
 }
 
@@ -398,6 +402,7 @@ fn sort_draft(sorts: &[SortEntry], sort_index: usize, sort_desc: bool) -> MenuDr
         selected,
         strip: Vec::new(),
         checks: None,
+        waiting: false,
     }
 }
 
@@ -431,7 +436,7 @@ fn type_draft((section_kind, assorted): (SecKind, bool), current: LibraryType) -
     stamp.tag(section_kind.index() as u8);
     stamp.tag(u8::from(assorted));
     stamp.u32(current.code());
-    MenuDraft { stamp: stamp.finish(), form: MenuForm::new().section(section), selected, strip: Vec::new(), checks: None }
+    MenuDraft { stamp: stamp.finish(), form: MenuForm::new().section(section), selected, strip: Vec::new(), checks: None, waiting: false }
 }
 
 /// A value filter's row label and submenu title.
@@ -531,6 +536,7 @@ fn filter_form(unwatched: bool, dims: &[DimRow<'_>], match_all: Option<bool>) ->
         selected: None,
         strip: Vec::new(),
         checks: None,
+        waiting: false,
     }
 }
 
@@ -643,6 +649,26 @@ fn dim_draft(
         selected: Some(selected),
         strip,
         checks: Some(Checks { dim, chosen, stamped_at }),
+        waiting: false,
+    }
+}
+
+/// A value filter's submenu before its values are here: its "All" row over `note`.
+fn waiting_draft(dim: FilterDim, note: &str) -> MenuDraft {
+    let all = all_identity(dim);
+    let row = Row::new(dim_label_all(dim)).checked(true);
+    let section = choice(MenuSection::new(dim_label(dim)), all.clone(), Action::All(dim), row).note(note);
+    let mut stamp = Stamp::default();
+    stamp.tag(15);
+    stamp.tag(dim.code());
+    stamp.str(note);
+    MenuDraft {
+        stamp: stamp.finish(),
+        form: MenuForm::new().section(section),
+        selected: Some(all),
+        strip: Vec::new(),
+        checks: None,
+        waiting: true,
     }
 }
 
@@ -664,6 +690,12 @@ pub(crate) struct LibraryMenu {
     pinned: Option<Vec<String>>,
     strip: ValueStrip,
     checks: Option<Checks>,
+    /// The value list on screen opened before its values were here. Until it closes, the panel then
+    /// keeps its full height and the letters' band, so that it stays in place when they land,
+    /// however many there are; only a name wider than the panel still widens it.
+    held: bool,
+    /// When the value list on screen was opened, until its values have been drafted.
+    #[cfg(feature = "devtriggers")] opened_ms: Option<u32>,
     #[cfg(test)] draft_rebuilds: usize,
 }
 
@@ -682,6 +714,8 @@ impl LibraryMenu {
             pinned: None,
             strip: ValueStrip::new(),
             checks: None,
+            held: false,
+            #[cfg(feature = "devtriggers")] opened_ms: None,
             #[cfg(test)] draft_rebuilds: 0,
         }
     }
@@ -689,9 +723,10 @@ impl LibraryMenu {
     /// anchor's left edge and pulled back so the right edge stays inside the keep-out.
     fn frame(&self, measure: &dyn nj_machine::machine::Measure) -> Rect {
         let [x, y, _, h] = self.arg.anchor.map(f32::from_bits);
-        let height = self.form.table.measured_height().clamp(120.0, PANEL_MAX_H);
-        let strip = if self.strip_shown() { STRIP_BAND } else { 0.0 };
-        let width = self.form.table.menu_panel_width(measure) + strip;
+        let height = if self.held { PANEL_MAX_H } else {
+            self.form.table.measured_height().clamp(120.0, PANEL_MAX_H)
+        };
+        let width = self.form.table.menu_panel_width(measure) + self.strip_width();
         Rect::new(
             x.clamp(96.0, (1920.0 - 96.0 - width).max(96.0)),
             (y + h + 16.0).clamp(96.0, 984.0 - height),
@@ -703,10 +738,14 @@ impl LibraryMenu {
     fn strip_shown(&self) -> bool {
         !self.strip.letters.is_empty() && self.form.table.measured_height() > PANEL_MAX_H
     }
+    /// The letters' share of the panel's width.
+    fn strip_width(&self) -> f32 {
+        if self.held || self.strip_shown() { STRIP_BAND } else { 0.0 }
+    }
     /// The rows' share of the panel.
     fn table_frame(&self, measure: &dyn nj_machine::machine::Measure) -> Rect {
         let mut frame = self.frame(measure);
-        if self.strip_shown() { frame.w -= STRIP_BAND; }
+        frame.w -= self.strip_width();
         frame
     }
     /// The letters' band, centred in the panel's height.
@@ -760,6 +799,9 @@ impl LibraryMenu {
     /// [`MenuInputs`]); `true` when they were. Called on every Tick, so the comparison is all a
     /// settled menu pays.
     fn redraft<H: LibraryLike>(&mut self, cx: &Cx<'_, H>) -> bool {
+        nj_base::diag::spans::span("menudraft", || self.redraft_rows(cx))
+    }
+    fn redraft_rows<H: LibraryLike>(&mut self, cx: &Cx<'_, H>) -> bool {
         let listing = H::listing(cx);
         let directory = H::directory(cx);
         if self.desired_unwatched == Some(listing.unwatched()) {
@@ -780,6 +822,8 @@ impl LibraryMenu {
         match kind_dim(kind) {
             Some(dim) if self.pinned.is_none() => {
                 self.pinned = Some(chosen[dim.code() as usize].clone());
+                #[cfg(feature = "devtriggers")]
+                { self.opened_ms = Some(cx.tick.ms); }
             }
             Some(_) => {}
             None => self.pinned = None,
@@ -796,6 +840,7 @@ impl LibraryMenu {
                 dim,
                 library: listing.id().map(|id| (id.epoch, id.sid, id.section)),
                 values: Identity(listing.values_shared(dim)),
+                fetch: listing.values_fetch(dim),
                 pinned: pinned.clone(),
             };
             self.form.sync(inputs, || Self::draft(kind, desired, match_all, &chosen, &pinned, listing, directory))
@@ -815,12 +860,20 @@ impl LibraryMenu {
             };
             self.form.sync(inputs, || Self::draft(kind, desired, match_all, &chosen, &pinned, listing, directory))
         };
-        match (draft, kind_dim(kind)) {
-            (Some(draft), _) => self.apply_draft(draft),
-            (None, Some(dim)) => return self.recheck(&chosen[dim.code() as usize]),
-            (None, None) => return false,
+        let changed = match (draft, kind_dim(kind)) {
+            (Some(draft), _) => { self.apply_draft(draft); true }
+            (None, Some(dim)) => self.recheck(&chosen[dim.code() as usize]),
+            (None, None) => false,
+        };
+        #[cfg(feature = "devtriggers")]
+        if let Some(dim) = kind_dim(kind).filter(|&dim| changed && listing.values_fetch(dim) == SecFetch::Ready) {
+            let what = match self.opened_ms.take() {
+                Some(at) => format!("listed {} ms after opening", cx.tick.ms.wrapping_sub(at)),
+                None => "changed".into(),
+            };
+            nj_base::eventlog::log(&format!("libvalues: {} {what}, n={}", dim.term(), listing.values(dim).len()));
         }
-        true
+        changed
     }
 
     /// Mark exactly `chosen` in the value list on screen: the rows whose mark changes, and "All".
@@ -868,6 +921,7 @@ impl LibraryMenu {
         }
         self.strip.set(draft.strip);
         self.checks = draft.checks;
+        self.held |= draft.waiting;
     }
 
     fn draft(
@@ -895,23 +949,28 @@ impl LibraryMenu {
             }
             LibraryMenuKind::Filter => {
                 // Value filters apply to the primary listing only; a tag row waits for its
-                // values, so a library without tags never offers one. A failed tag fetch lands as
-                // an empty list (as a failed genre fetch does) and is not retried for this type:
-                // the row can return after the listed type changes or the browse state resets.
+                // values, so a library without tags never offers one. A chosen value may have left a
+                // list that was fetched again; it is still what the listing is filtered by.
                 let primary = listing.library_type() == LibraryType::Primary;
                 let rows = FilterDim::ALL.map(|dim| DimRow {
                     dim,
                     chosen: chosen[dim.code() as usize].first()
-                        .and_then(|id| listing.values(dim).iter().find(|entry| &entry.id == id)),
+                        .and_then(|id| listing.values(dim).iter().chain(listing.picks(dim).iter().map(|entry| &**entry))
+                            .find(|entry| &entry.id == id)),
                     count: chosen[dim.code() as usize].len(),
-                    shown: primary && (dim == FilterDim::Genre || !listing.values(dim).is_empty()),
+                    shown: primary && (dim == FilterDim::Genre || !listing.values(dim).is_empty()
+                        || !chosen[dim.code() as usize].is_empty()),
                 });
                 return filter_form(desired_unwatched.unwrap_or(listing.unwatched()), &rows, primary.then_some(match_all));
             }
             LibraryMenuKind::Genre | LibraryMenuKind::Tag => {
                 let dim = kind_dim(kind).expect("a value-filter menu");
-                return dim_draft(dim, listing.values_shared(dim).unwrap_or_default(),
-                    listing.value_runs(dim), &chosen[dim.code() as usize], pinned);
+                return match listing.values_fetch(dim) {
+                    SecFetch::Ready => dim_draft(dim, listing.values_shared(dim).unwrap_or_default(),
+                        listing.value_runs(dim), &chosen[dim.code() as usize], pinned),
+                    SecFetch::Loading => waiting_draft(dim, nj_platform::i18n::msg::browse_library_loading()),
+                    SecFetch::Failed => waiting_draft(dim, nj_platform::i18n::msg::browse_home_failed()),
+                };
             }
             LibraryMenuKind::Sources => {
                 if let Some(current) = directory.current() {
@@ -946,6 +1005,7 @@ impl LibraryMenu {
             selected: None,
             strip: Vec::new(),
             checks: None,
+            waiting: false,
         }
     }
     fn activate<H: LibraryLike>(&mut self, elem: u32, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
@@ -964,6 +1024,7 @@ impl LibraryMenu {
         match action {
             Action::Values(dim) => {
                 self.kind = dim_kind(dim);
+                self.held = false;
                 self.stamp.clear();
                 self.redraft(cx);
             }
@@ -1107,6 +1168,7 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                         self.leave_strip(fx);
                     } else if kind_dim(self.kind).is_some() {
                         self.kind = LibraryMenuKind::Filter;
+                        self.held = false;
                         self.stamp.clear();
                         self.redraft(cx);
                     } else {
@@ -2138,6 +2200,8 @@ mod tests {
                 ("filter tag one", lay(filter(Some(&drama), Some(&tags[0])))),
                 ("tag all", lay(dim_draft(FilterDim::Tag, tags.clone().into(), &[], &[], &[]))),
                 ("tag one", lay(dim_draft(FilterDim::Tag, tags.clone().into(), &[], &[tags[0].id.clone()], &["4K".into()]))),
+                ("tags on their way", lay(waiting_draft(FilterDim::Tag, nj_platform::i18n::msg::browse_library_loading()))),
+                ("genres failed", lay(waiting_draft(FilterDim::Genre, nj_platform::i18n::msg::browse_home_failed()))),
             ];
             for (name, draft) in drafts {
                 let mut table = TableView::new();

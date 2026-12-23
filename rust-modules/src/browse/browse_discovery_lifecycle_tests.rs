@@ -470,7 +470,7 @@ fn directory_landings_for_the_current_lifecycle_commit_both_menus() {
     queue_directories_from(&mut browse, client, client.token_gen());
     let state = browse.state.states().first().unwrap();
     assert_eq!(state.dims[FilterDim::Genre].values[0].id, "stale");
-    assert!(state.dims[FilterDim::Genre].done);
+    assert_eq!(state.dims[FilterDim::Genre].fetch, SecFetch::Ready);
 }
 #[test]
 fn blocking_section_discovery_discards_a_same_slot_repoint_during_the_request() {
