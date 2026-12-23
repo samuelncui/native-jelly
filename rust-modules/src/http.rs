@@ -403,12 +403,12 @@ pub(crate) fn credential_transport_allowed_by_policy(
     headers: &[&str],
     policy: CredentialPolicy,
 ) -> bool {
-    !carries_credential(origin.relative(path), headers) || crate::catalog::grant::allowed_under(policy, origin)
+    !carries_credential(origin.relative(path), headers) || crate::catalog::grant::request_allowed_under(policy, origin, path)
 }
 
 /// The shared control/media credential boundary: a request that carries a credential reaches the
 /// wire only when THE authority (`plex::grant`) says its origin may carry one — TLS, a developer
-/// build, or a live consented grant for exactly this plaintext origin. Asked per request, so a
+/// build, or a live consented grant for the plaintext server this request goes to. Asked per request, so a
 /// revoked grant stops the next request, whoever queued it and whenever. The log names neither
 /// URL nor token.
 pub(crate) fn credential_transport_allowed(origin: &Origin, path: &str, headers: &[&str]) -> bool {

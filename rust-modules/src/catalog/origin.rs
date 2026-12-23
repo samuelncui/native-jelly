@@ -53,9 +53,33 @@ nj_base::devtrig::latched_flag!(
     /// what the suite grades.
     fn store_policy_forced = "storepolicy";
 );
-#[cfg(not(all(feature = "devtriggers", not(test))))]
+#[cfg(not(any(feature = "devtriggers", test)))]
 fn store_policy_forced() -> bool {
     false
+}
+
+#[cfg(test)]
+thread_local!(static STORE_POLICY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+#[cfg(test)]
+fn store_policy_forced() -> bool {
+    STORE_POLICY.get()
+}
+
+/// While it lives, this thread runs under the store's [`CredentialPolicy::HttpsOnly`].
+#[cfg(test)]
+pub(crate) struct StorePolicyForTest;
+#[cfg(test)]
+impl StorePolicyForTest {
+    pub(crate) fn new() -> Self {
+        STORE_POLICY.set(true);
+        StorePolicyForTest
+    }
+}
+#[cfg(test)]
+impl Drop for StorePolicyForTest {
+    fn drop(&mut self) {
+        STORE_POLICY.set(false);
+    }
 }
 
 impl CredentialPolicy {

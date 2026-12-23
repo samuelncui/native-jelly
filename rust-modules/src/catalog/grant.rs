@@ -2,9 +2,9 @@
 //!
 //! Every layer that puts a Plex token on a request asks [`credential_allowed`] (or, in a pure
 //! function that receives the build's policy as a parameter, [`allowed_under`]): the registry
-//! when it admits an origin, endpoint admission, the control-plane transport (`crate::http`), the
-//! media plane (`crate::curlio`, `crate::stream_redirect`'s plaintext hops, the player's stream
-//! start). Nothing else re-derives the rule, and nothing asks `Origin::is_tls` for a credential
+//! when it admits an origin, endpoint admission. The control-plane transport (`crate::http`) and
+//! the media plane (`crate::curlio`, `crate::stream_redirect`'s plaintext hops, the player's stream
+//! start) hold a request and ask [`request_allowed_under`]. Nothing else re-derives the rule, and nothing asks `Origin::is_tls` for a credential
 //! decision on its own.
 //!
 //! ## The rule
@@ -234,9 +234,8 @@ pub(crate) fn scope() -> GrantScope {
 }
 
 /// **May a credential go to `origin` — the live answer**, under the build's own policy, for a
-/// request that holds a URL rather than a server: the transport (`crate::http`, `crate::curlio`,
-/// `crate::stream_redirect`). The token on such a request was put there by a registration that
-/// asked [`allowed_for`], so here a grant admits its origin whichever server it was minted for.
+/// caller that holds a URL rather than a server. A grant admits its origin whichever server it was
+/// minted for.
 pub fn credential_allowed(origin: &Origin) -> bool {
     allowed_under(CredentialPolicy::build(), origin)
 }
@@ -245,6 +244,27 @@ pub fn credential_allowed(origin: &Origin) -> bool {
 /// build's policy as a parameter, and their tests. The grant half is always the live table.
 pub(crate) fn allowed_under(policy: CredentialPolicy, origin: &Origin) -> bool {
     policy.may_carry_credential(origin) || (!origin.is_tls() && granted(None, origin))
+}
+
+/// [`allowed_under`] for one request, asked by the transport. A media URL's origin is the bare address ([`Origin::root`])
+/// and the path its server lives under is part of the request's own path, so a grant for a server
+/// under a path also admits the requests below that path. Below it only: another server at the same
+/// address, under another path, was not allowed anything. A path that whoever answers could read as
+/// leading elsewhere (`/jellyfin/../other`) is not below it.
+pub(crate) fn request_allowed_under(policy: CredentialPolicy, origin: &Origin, path: &str) -> bool {
+    if allowed_under(policy, origin) {
+        return true;
+    }
+    if origin.is_tls() || !origin.mount().is_empty() || COUNT.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let bare = path.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    if ["..", "//", "\\", "%2e", "%2f", "%5c"].iter().any(|odd| bare.contains(odd)) {
+        return false;
+    }
+    let now = scope();
+    let grants = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
+    grants.iter().any(|g| g.scope == now && g.origin.root() == *origin && g.origin.relative(path).len() < path.len())
 }
 
 /// **May `machine_id`'s credential go to `origin`** — the question for whoever is about to put a
@@ -1036,6 +1056,41 @@ mod tests {
         assert!(!granted_now("", &jf), "the network moved");
         assert!(take_stranded().is_empty(), "nothing queued for plex.tv rediscovery");
         assert_eq!(mint_jellyfin(stale, "abc", &jf), Err(MintRefusal::Stale), "proved before the move");
+        reset_for_test();
+    }
+
+    /// A server behind a reverse proxy lives under a path. Its API requests name the server's whole
+    /// URL; its media URLs name the address and carry the path in the request. One grant covers
+    /// both, and nothing of another server at the same address.
+    #[test]
+    fn a_grant_for_a_server_under_a_path_covers_its_media_and_no_neighbour() {
+        let _g = nj_base::testlock::serial();
+        reset_for_test();
+        let at = |url: &str| Origin::parse_server(url).unwrap();
+        let (server, neighbour) = (at("http://192.0.2.10:8096/jellyfin"), at("http://192.0.2.10:8096/other"));
+        let allowed = |origin: &Origin, path: &str| crate::http::credential_transport_allowed_by_policy(
+            origin, path, &["Authorization: MediaBrowser Token=tok"], CredentialPolicy::HttpsOnly);
+        let media = "/jellyfin/Videos/1/stream?static=true&ApiKey=tok";
+        assert!(!allowed(&server.root(), media), "nothing is granted yet");
+        mint_jellyfin(scope(), "abc", &server).unwrap();
+        assert!(allowed(&server, "/jellyfin/Items"), "the server's API");
+        assert!(allowed(&server.root(), media), "its media");
+
+        assert!(!allowed(&neighbour, "/other/Sessions/Logout"), "a neighbour's API");
+        assert!(!allowed(&neighbour, "/jellyfin/Items"), "whatever the path, the neighbour is asking");
+        assert!(!allowed(&neighbour.root(), "/other/Videos/1/stream?ApiKey=tok"), "a neighbour's media");
+        assert!(!allowed(&server.root(), "/jellyfin2/Videos/1/stream?ApiKey=tok"), "a path that only begins alike");
+        assert!(!allowed(&server.root(), "/Videos/1/stream?ApiKey=tok"), "a server at the root");
+        for odd in ["/jellyfin/../other/Sessions/Logout", "/jellyfin/%2e%2e/other/Sessions/Logout", "/jellyfin/.%2E/other/Items",
+            "/jellyfin//../other/Items", "/jellyfin//other/Items", "/jellyfin/..%2fother/Items", "/jellyfin\\..\\other/Items",
+            "/jellyfin/..%5Cother/Items", "/jellyfin/a%2Fb", "/jellyfin/a%5cb", "/jellyfin/a\\b"] {
+            assert!(!allowed(&server.root(), odd), "{odd} may lead to a neighbour");
+        }
+        assert!(allowed(&server.root(), "/jellyfin/Videos/1/stream?tag=a%2Fb..c&ApiKey=tok"), "a query leads nowhere");
+        assert!(!allowed(&Origin::http("192.0.2.10", 8097), media), "another port");
+        assert!(!allowed(&Origin::http("192.0.2.11", 8096), media), "another host");
+        network_changed();
+        assert!(!allowed(&server.root(), media), "the network moved");
         reset_for_test();
     }
 

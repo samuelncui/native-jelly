@@ -184,6 +184,116 @@ mod tests {
         assert!(on_internet(&Origin::parse("http://name.invalid:8096").unwrap()), "a name that resolves to nothing gets the stronger warning");
     }
 
+    /// A Jellyfin server on this machine that lives under `/jellyfin`, over plain http. Answers a
+    /// sign-in, the libraries and a video, and keeps every request it was sent.
+    fn server_under_a_path() -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { return };
+                let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let (mut request, mut chunk) = (Vec::new(), [0u8; 4096]);
+                // The whole request, body included: closing on unread bytes resets the connection.
+                loop {
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")
+                            .and_then(|n| n.trim().parse::<usize>().ok())).unwrap_or(0);
+                        if body.len() >= length { break; }
+                    }
+                    match conn.read(&mut chunk) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&chunk[..n]),
+                        _ => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or("").to_owned();
+                let user = "1".repeat(32);
+                let id = "a".repeat(32);
+                let body = match path.split('?').next().unwrap_or("") {
+                    "/jellyfin/System/Info/Public" => format!(r#"{{"Id":"{id}","ServerName":"Home","Version":"10.11.0","ProductName":"Jellyfin Server","StartupWizardCompleted":true}}"#),
+                    "/jellyfin/Users/AuthenticateByName" => format!(r#"{{"AccessToken":"tok-home","ServerId":"{id}","User":{{"Id":"{user}","Name":"Alex"}}}}"#),
+                    "/jellyfin/UserViews" => format!(r#"{{"Items":[{{"Id":"{}","Name":"Films","Type":"CollectionFolder","CollectionType":"movies"}}],"TotalRecordCount":1}}"#, "c".repeat(32)),
+                    p if p.starts_with("/jellyfin/Videos/") => "video".into(),
+                    _ => String::new(),
+                };
+                // A video the server sends on to its neighbour, with the token that came in.
+                let moved = path.starts_with("/jellyfin/Videos/moved");
+                let status = if moved { "302 Found\r\nLocation: /other/Videos/1/stream?ApiKey=tok-home" }
+                    else if body.is_empty() { "404 Not Found" } else { "200 OK" };
+                log.lock().unwrap().push(request);
+                let _ = write!(conn, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        (port, seen)
+    }
+
+    /// **A store build, an allowed plain-http server under a path, from the sign-in to the video.**
+    /// The requests are really sent. The neighbour at the same address was never allowed: nothing
+    /// of its user's token reaches the wire, not even from the sign-out, which holds the token
+    /// itself and relies on the transport to refuse it.
+    #[test]
+    fn a_store_build_signs_in_browses_and_plays_on_an_allowed_server_under_a_path() {
+        use nj_net::stream::redirect::{open_following, FollowError, Opened, Request};
+        let _g = nj_base::testlock::serial();
+        let _store = crate::catalog::origin::StorePolicyForTest::new();
+        let _session = crate::catalog::session::TempSession::new("jf-path-plain");
+        crate::catalog::reset_servers_for_test();
+        crate::catalog::grant::reset_for_test();
+        super::super::seat::reset_for_test();
+        super::super::store::forget_everything();
+        PROVED.lock().unwrap().clear();
+        let (port, seen) = server_under_a_path();
+        let server = Origin::parse_server(&format!("http://127.0.0.1:{port}/jellyfin")).unwrap();
+        let id = "a".repeat(32);
+        let sign_in = || super::super::auth::sign_in_with_password(&server, "cid", "Alex", "pw");
+        assert_eq!(sign_in().err(), Some(AuthError::NeedsConsent), "not allowed yet");
+        assert!(seen.lock().unwrap().is_empty(), "and nothing was sent");
+
+        super::super::store::set_plaintext(&id, "Home", &server, true);
+        admit(&server, &id).expect("the server answers as itself");
+        let who = sign_in().expect("the sign-in goes through");
+        super::super::seat::register_with(&server, who.seat());
+        let slot = crate::catalog::register_captured_origin_with_connection("", &server, &who.token, None, "cid",
+            crate::catalog::ConnectionFacts::default());
+        let client = crate::catalog::client_for(slot).expect("the server is registered with its token");
+        let jf = client.jf().expect("a Jellyfin server");
+        assert_eq!(jf.sections().expect("the libraries").directory.len(), 1);
+
+        // The player gets the URL as text and takes it apart again.
+        let play = |part: &str| {
+            let url = crate::catalog::StreamUrl::parse(&jf.direct_play_url(part, "").to_url());
+            let mut stream = nj_net::stream::http_stream_boxed();
+            let opened = open_following(&mut *stream, &Request { origin: &url.origin, path: &url.path, credentials: None,
+                range_from: None, deadline: None, same_origin_only: false,
+                credential_gate: crate::http::credential_transport_allowed }, &mut nj_base::checkpoint::NoCheckpoint);
+            nj_net::stream::http_close(&mut *stream);
+            opened
+        };
+        let last = || seen.lock().unwrap().last().unwrap().clone();
+        assert!(matches!(play("/Videos/1/stream.mkv?static=true"), Ok(Opened::Socket(_))), "the video opens");
+        assert!(last().starts_with("GET /jellyfin/Videos/1/") && last().contains("tok-home"), "{}", last());
+
+        // A redirect is asked about again, at the address and path it leads to.
+        assert_eq!(play("/Videos/moved/stream.mkv?static=true").err(), Some(FollowError::Refused));
+        assert!(last().starts_with("GET /jellyfin/Videos/moved/"), "nothing followed the redirect: {}", last());
+
+        let neighbour = Origin::parse_server(&format!("http://127.0.0.1:{port}/other")).unwrap();
+        let before = seen.lock().unwrap().len();
+        assert!(!super::super::auth::sign_out_detached(&neighbour, "cid", "tok-other", "sam"));
+        assert_eq!(seen.lock().unwrap().len(), before, "nothing was sent for the neighbour");
+
+        super::super::store::forget_everything();
+        crate::catalog::reset_servers_for_test();
+        crate::catalog::grant::reset_for_test();
+        super::super::seat::reset_for_test();
+        PROVED.lock().unwrap().clear();
+    }
+
     /// The re-mint after a sign-out or a switch needs the person's answer AND a proof on this same
     /// network generation; it never proves anything itself.
     #[test]
