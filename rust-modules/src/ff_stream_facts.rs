@@ -151,10 +151,11 @@ fn declared_fps(fps: f64) -> f64 {
     crate::player::engine::fps_rational(fps).map_or(0.0, |(num, den)| num as f64 / den as f64)
 }
 
-/// Read packets until the first one of stream `ai`, keeping every packet read in `ahead` for the
-/// read loop to take before it reads on, and return that packet's bytes. `None` past
-/// [`READ_AHEAD_BYTES`] or when a read fails — the read loop then meets the same end of stream,
-/// teardown or I/O failure itself.
+/// Read packets until the first frame of stream `ai`, keeping every packet read in `ahead` for the
+/// read loop to take before it reads on, and return that frame's bytes. A packet the per-packet check
+/// reads no layout from ([`packet_layout`]: an ADTS-framed track's leading fragment after TS packet
+/// loss) is not a frame to declare from. `None` past [`READ_AHEAD_BYTES`] or when a read fails — the
+/// read loop then meets the same end of stream, teardown or I/O failure itself.
 pub(super) unsafe fn read_ahead_to_audio(
     fmt: *mut AVFormatContext,
     ai: c_int,
@@ -173,12 +174,10 @@ pub(super) unsafe fn read_ahead_to_audio(
         bytes += (*pkt).size.max(0) as usize;
         ahead.push_back(pkt);
         if (*pkt).stream_index == ai {
-            let data = if (*pkt).data.is_null() {
-                Vec::new()
-            } else {
-                std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize).to_vec()
-            };
-            return Some(data);
+            let data = packet_bytes(pkt);
+            if packet_layout(stream_codecpar(stream_at(fmt, ai)), data).is_some() {
+                return Some(data.to_vec());
+            }
         }
     }
     None
