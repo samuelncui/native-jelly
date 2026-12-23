@@ -535,7 +535,8 @@ fn playing_source_audio(ps: &crate::route::PlaybackSession, audio: &[metadata::S
     crate::route::source_audio_track(ps).map(|(codec, channels, rate)| {
         let listed = audio.iter().find(|s| s.id != 0 && s.id == crate::route::cur_audio_sid(ps));
         let atmos = listed.map_or_else(|| crate::route::stream_track_atmos(ps), |s| s.has_atmos());
-        SourceAudio { codec, atmos, dts_hd: crate::route::stream_track_dts_hd(ps), channels, rate }
+        let dts_hd = listed.map_or_else(|| crate::route::stream_track_dts_hd(ps), |s| s.is_dts_hd());
+        SourceAudio { codec, atmos, dts_hd, channels, rate }
     })
 }
 
