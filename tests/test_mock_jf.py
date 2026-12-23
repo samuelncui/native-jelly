@@ -8,7 +8,7 @@ import urllib.request
 import zlib
 from urllib.parse import quote
 
-from mock_jf import make_server
+from mock_jf import REFUSED_KEY, make_server
 
 # The server is on loopback; a proxy from the environment must not be asked for it.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -142,6 +142,12 @@ class SeededLibrary(unittest.TestCase):
         self.assertEqual(self.get("/UserItems/Resume?Limit=1")["Items"][0]["Id"], movie)
         info = json.loads(self.server.raw(f"/Items/{movie}/PlaybackInfo", "POST", {}))
         self.assertEqual(info["MediaSources"][0]["Id"], movie)
+
+    def test_one_film_is_refused_playback_and_the_rest_play(self):
+        answers = {key(m): self.server.raw(f"/Items/{m['Id']}/PlaybackInfo", "POST", {})
+                   for m in self.get(MOVIES)["Items"] if key(m) in (1001, REFUSED_KEY)}
+        self.assertEqual(json.loads(answers[REFUSED_KEY]), {"MediaSources": [], "ErrorCode": "NoCompatibleStream"})
+        self.assertTrue(json.loads(answers[1001])["MediaSources"])
 
     def test_latest_hides_played_items(self):
         rows = self.get(f"/Items/Latest?ParentId={self.views[0]['Id']}&Limit=200")

@@ -55,10 +55,14 @@ so that a recording of the UI can be COMMITTED to this public repository:
   determinism (two servers, one seed, byte-identical answers) with no app. Boot the simulator
   against it with `make sim-shot SIM_PMS=127.0.0.1 SIM_PORT=32499` and any non-empty
   `$SIM_DIR/nativejelly-token`.
+- **`tests/mock_jf.py`** is the synthetic Jellyfin server; `--seed` generates such a library in
+  the same alphabet. It refuses to play one film (`REFUSED_KEY`), which is how a flow reaches the
+  player's failure read-out.
 - **`tests/focusfp.sh`** drives eleven focus flows (boot → grid, grid → detail → BACK, the
   Library, Search with a seeded query, detail ↔ person, the Settings family, first-run consent,
   press-and-hold, the player read-out, pointer clicks; flow 10 — root BACK — is a television flow
-  and is SKIPPED here) on the simulator against that server, and writes one `.fp` file per flow:
+  and is SKIPPED here) on the simulator against the Jellyfin mock (`--server pms` for the PMS
+  one), and writes one `.fp` file per flow:
   every `focus …` fingerprint (`crate::focusprobe`, `nativejelly-focus`) and every heartbeat route
   transition. In phase 0 it is a live-sim SMOKE (the app must survive and fingerprint); from
   phase 2 the flows replay from a committed recording, and from 3b `--resolve` grades the focus

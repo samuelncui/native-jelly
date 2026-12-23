@@ -1,7 +1,7 @@
 # Replay fixtures
 
 A directory here is one RECORDING (restructure spec §5.3): `manifest.json` (the header) and
-`rec-NNNN.jsonl` segments, taken on the simulator against `tests/mock_pms.py` by arming
+`rec-NNNN.jsonl` segments, taken on the simulator against the synthetic servers (`tests/mock_jf.py`, see the migrations below) by arming
 `nativejelly-rec`. They are regression assertions pinned to the build lineage that recorded them
 (§5.5): `tools/nativejelly-rec diff` compares two, `tools/nativejelly-rec check` verifies one against
 `ALPHABET.json`, and `tests/test_harness.py` checks their schema and closed vocabulary on every
@@ -127,6 +127,15 @@ Favourites page left the recorded state (`state_fp` `6228953114585231676` to `25
 all three anchors were captured afresh in the same way. Flow 12 also holds the focus that a title's page
 now restores: Back from the person page lands on the cast member it was opened from, where a recording
 taken before the collection shelf (#163) went to Play and differs in one focus resolution.
+
+**Server migration (24 December 2026):** the typed synthetic input of `1-boot-home-chip-grid` and
+`6-settings-family` now declares a Jellyfin server, and both were captured against `tests/mock_jf.py`
+on the Linux simulator. Their state shape did not move, so `rerecord` does not apply to them; each
+directory was replaced with `tools/nativejelly-rec import` and its anchor flag set again. All three
+used the software pacing above: unpaced, flow 1 ran enough frames to exceed the reader's decoded-data
+budget. `12-person-detail-return` is still the capture taken against `tests/mock_pms.py`, and cannot
+yet be taken again: a title's page on a Jellyfin server reads its Favourite mark, an effect that
+controlled recording refuses (`unsupported controlled favourites effect`).
 
 **Earlier migration:** Home, Settings, and Flow 12 Filmography anchors are accepted
 controlled-replay coverage. Flow 12 has typed initial state, exact synchronous admissions,

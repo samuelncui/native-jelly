@@ -7,7 +7,7 @@ so committed fixtures remain scrub-free. Serve until Ctrl-C:
     python3 tests/mock_jf.py --port 8096
 
 `--seed N` serves a generated library instead (movie, show, mixed and home video libraries), the
-same for the same seed, for the simulator's focus flows (`tests/focusfp.sh --server jf`).
+same for the same seed, for the simulator's focus flows (`tests/focusfp.sh`).
 """
 from __future__ import annotations
 
@@ -224,6 +224,8 @@ class Handler(BaseHTTPRequestHandler):
 # (rust-modules/src/jf/ids.rs), so the focus flows' 1001 (first movie) and 2001 (first show) hold.
 SEEDED_LIBRARIES = ((1, "movies"), (2, "tvshows"), (3, None), (4, "homevideos"))
 SEEDED_EPOCH = 1_690_000_000
+# The film whose playback the server refuses, for the player's failure read-out (focus flow 9).
+REFUSED_KEY = 1130
 TICKS_PER_SECOND = 10_000_000
 
 
@@ -694,6 +696,8 @@ class SeededHandler(Handler):
                 return self._unknown()
             return self._send(204, b"")
         if row and len(parts) == 3 and parts[0] == "Items" and parts[2] == "PlaybackInfo":
+            if row["_key"] == REFUSED_KEY:
+                return self._json({"MediaSources": [], "ErrorCode": "NoCompatibleStream"})
             return self._json({"MediaSources": row.get("MediaSources", []), "PlaySessionId": "play1"})
         return self._mark(True)
 

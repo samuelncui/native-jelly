@@ -54,7 +54,7 @@
 //! Arming is at boot only (`Writer::open` refuses any other frame). The directory is the runtime
 //! root's `nativejelly-recordings/latest` (not `nativejelly-rec/`, which is the trigger FILE's own
 //! name) — private, gitignored, refused by the outbound guard; a
-//! committed fixture uses the full synthetic initializer and `tests/mock_pms.py`, then passes
+//! committed fixture uses the full synthetic initializer and `tests/mock_jf.py`, then passes
 //! `tools/nativejelly-rec`'s closed alphabet and the actual replay gate. This is not all-domain or
 //! cross-target AppInit acceptance.
 #![allow(clippy::too_many_arguments)]

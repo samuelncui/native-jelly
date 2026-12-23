@@ -934,8 +934,18 @@ pub(crate) unsafe fn construct(
     } else { (!forced_login && !dev_token.is_empty()).then(|| {
         let origin = crate::dev::scenarios::pms_origin()
             .unwrap_or_else(|| crate::catalog::Origin::http(&host_s, pms_port));
-        if crate::dev::scenarios::jf_armed() {
-            crate::jf::seat::register(&origin);
+        // A controlled boot takes this from its initial inputs, never from `/tmp` again, and
+        // seats the server those name: a replay's command line names none.
+        let jellyfin = match &initial {
+            Some(initial) => {
+                let crate::auth::owner::BootstrapAuthority::DevPms { primary, .. } = &initial.session.authority
+                    else { unreachable!("preflight validated authority") };
+                nj_base::devtrig::listed(&initial.triggers, "jf").then(|| primary.origin())
+            }
+            None => crate::dev::scenarios::jf_armed().then(|| origin.clone()),
+        };
+        if let Some(server) = jellyfin {
+            crate::jf::seat::register(&server);
             nj_base::eventlog::log("jf: the injected primary is a Jellyfin server");
         }
         crate::catalog::session::ServerRef {

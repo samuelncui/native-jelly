@@ -145,13 +145,14 @@ def main():
             check.bind(('127.0.0.1', args.port))
         publish({'out': str(out), 'sim': binary})
         with (out / 'mock.log').open('wb') as log:
-            mock = subprocess.Popen(['python3', str(REPO / 'tests/mock_pms.py'), '--port', str(args.port), '--seed', '1'],
+            mock = subprocess.Popen(['python3', str(REPO / 'tests/mock_jf.py'), '--port', str(args.port), '--seed', '1'],
                                     cwd=REPO, stdout=log, stderr=subprocess.STDOUT)
         owned.append(mock)
         wait_marker(mock, out / 'mock.log', 'serving', 10)
         normal = out / 'normal-live'
         normal.mkdir()
         (normal / 'nativejelly-token').write_text('synthetic-token')
+        (normal / 'nativejelly-jf').touch()
         process = launch(normal)
         wait_marker(process, normal / 'nativejelly-events.log', 'hubs: landed')
         assert (normal / 'auth.json').is_file(), 'normal boot still mints/persists its own identity'
@@ -165,6 +166,7 @@ def main():
             (root / 'nativejelly-rec').touch()
             if name != 'unsupported-natural':
                 (root / 'nativejelly-token').write_text('synthetic-token')
+                (root / 'nativejelly-jf').touch()
             if name == 'plaintext-natural':
                 (root / 'auth.json').write_text(json.dumps({'client_id': 's00000031'}))
             if name == 'recorder-open-failure':

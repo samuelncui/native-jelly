@@ -1,6 +1,8 @@
 {
-  "_comment": "The CLOSED ALPHABET every string value in a committed replay fixture must belong to (restructure spec §5.6 rule 2). Match literals exactly or patterns with fullmatch. Synthetic construction against tests/mock_pms.py remains required: membership is a vocabulary check, not proof of data provenance, and cannot distinguish private values coincidentally equal to allowed words/numbers. CLI, outbound guard and host tests share this policy. Add new protocol constants by source-backed name, never by harvesting an unchecked recording.",
+  "_comment": "The CLOSED ALPHABET every string value in a committed replay fixture must belong to (restructure spec §5.6 rule 2). Match literals exactly or patterns with fullmatch. Synthetic construction against tests/mock_jf.py remains required: membership is a vocabulary check, not proof of data provenance, and cannot distinguish private values coincidentally equal to allowed words/numbers. CLI, outbound guard and host tests share this policy. Add new protocol constants by source-backed name, never by harvesting an unchecked recording.",
   "_sources": {
+    "jellyfin_home": "rust-modules/src/jf/api.rs home_shelves builds the Recently Added key and heading from the mock's generated library names; the tab strip names the libraries that are neither films nor shows Others (locales/en/browse.json); tests/mock_jf.py seed 1's episode in progress yields the label S1 · E2 · 29 min left.",
+    "jellyfin_paths": "rust-modules/src/jf/images.rs art_path and person_thumb build the artwork paths, jf/convert.rs part_key the direct-play path; tests/mock_jf.py's seeded GUIDs are 32 hex digits and its image tags 8.",
     "continue_watching_episode": "ui/card_row.rs cw_caption uses fmt::episode_address and fmt::time_left: seed-1 tests/mock_pms.py episode 200622 has season 2, episode 2, duration 2820000ms and resume 940000ms, yielding the exact app-owned progress label S2 · E2 · 32 min left. Only that fixed synthetic output is added.",
     "localization": "ui/table.rs TableView draw elides each section header (uppercased, at CAPTION) through the Measure, so the Settings root's eight headers (Playback, Privacy, Legal, System, About, Information, Reporting, On this TV, from locales/en/settings.json) enter the measurement table in capitals; locales/en/settings.json names the Language destination (Language, its detail line and System default); i18n/mod.rs LocaleContext formats dates as ICU YMD short with a full year, and controlled System resolves to en-US, so tests/mock_pms.py's 2011-03-14 reads 3/14/2011 and 2001-03-14 reads 3/14/2001.",
     "playback_settings": "plex/session.rs DirectPlayMode serializes auto/forced/disabled. screens/settings.rs supplies the added Playback destinations, detail lines and root copy.",
@@ -18,6 +20,11 @@
     "session_persistence": "rust-modules/src/plex/session.rs: SaveAuthority::Routine (also PublicOnly, FreshReauthentication — already covered/unused in controlled recordings); rust-modules/src/plex/session/async_persistence.rs: PersistencePurpose::Background; rust-modules/src/auth/owner.rs: CommitAdmission::RegistryOnly. These serialize into every controlled session commit/plan once a store owns its own persistence (cleanup/ownership), so a synthetic recording now always carries them."
   },
   "patterns": [
+    "/hubs/home/recentlyAdded\\?type=[12]&sectionID=[0-9]+",
+    "Recently Added in s[0-9a-f]{8}",
+    "/library/metadata/[0-9]+/(thumb|art)/[0-9a-f]{32}-[0-9a-f]{8}",
+    "/library/metadata/[0-9]+/thumb/[0-9a-f]{8}",
+    "/Videos/[0-9a-f]{32}/stream\\.mkv\\?static=true&MediaSourceId=[0-9a-f]{32}",
     "/library/metadata/people/[0-9]+/thumb/1",
     "plex://(movie|show)/s[0-9a-f]{8}",
     "/s[0-9a-f]{8}/s[0-9a-f]{8}\\.mkv",
@@ -36,7 +43,7 @@
     "inst:[0-9]+",
     "store:[0-9]+",
     "seed=[0-9]+",
-    "nativejelly-(rec|focus|noidle|nowan|token|settings|detail|detailsec|detailok|app-init)",
+    "nativejelly-(rec|focus|noidle|nowan|token|settings|detail|detailsec|detailok|app-init|jf)",
     "http://127\\.0\\.0\\.1:[0-9]{1,5}",
     "route=(home|library|detail|person|search|player|login|profiles|onboard)( overlay=(account|itemmenu|settings|legal|privacy|consent|info|chapters|menu|more|none))?",
     "Landing\\((Instance\\(InstanceId\\([0-9]+\\)\\)|Store\\(StoreOrd\\([0-9]+\\)\\)|Session|Consent|Input|Present|Nav|Player|Cache)\\)",
@@ -51,6 +58,8 @@
     "press phase=(idle|down|up) live=[01] active=[01] long=[01]"
   ],
   "literals": [
+    "Others",
+    "S1 · E2 · 29 min left",
     "S2 · E2 · 32 min left",
     "auto",
     "forced",
