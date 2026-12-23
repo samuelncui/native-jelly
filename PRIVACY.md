@@ -128,7 +128,7 @@ Product analytics is a separate choice and is off until you choose to share it. 
 Native Jelly sends typed screen and feature events and broad playback outcome classes to
 PostHog in Germany. Reports carry a random Analytics ID created when you turn product analytics on
 and may include the app version, webOS version, television model and SoC, and whether the selected
-server is local, remote or relayed. Turning product analytics off, or Delete all local data,
+server is local or remote. Turning product analytics off, or Delete all local data,
 deletes the local identifier; enabling it later creates a new one.
 
 The Settings screen shows field-by-field example payloads produced through the same serializers
@@ -145,7 +145,7 @@ Every product analytics event also carries this bounded compatibility and connec
 | `device_model` | the LG model/platform class reported by nyx |
 | `soc` | the SoC/board class reported by nyx |
 | `hardware_revision` | the hardware revision class reported by nyx |
-| `server_connection` | `local` / `remote` / `relay` / `unknown` — omitted entirely on an event with no one server, such as `app.launch` or `route.entered` |
+| `server_connection` | `local` / `remote` / `unknown` — omitted entirely on an event with no one server, such as `app.launch` or `route.entered` |
 | `ip_version` | `v4` / `v6` / `unknown` — omitted entirely on an event with no one server, same as `server_connection` |
 | `rtkmem` | `ok` / `missing` / `n/a` — the k5lp/k3lp `/dev/rtkmem` jail pre-flight |
 | `install` | `devmode` / `homebrew` / `unknown` — never the install path |

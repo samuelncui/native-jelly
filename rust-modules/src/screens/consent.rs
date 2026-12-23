@@ -1361,7 +1361,7 @@ fn placeholder(token: &str) -> Option<&'static str> {
         // Placeholders that list the field's possible wire values: the codes are the payload.
         "ok / missing / n/a" => "ok / missing / n/a",
         "devmode / homebrew / unknown" => "devmode / homebrew / unknown",
-        "local / remote / relay / unknown" => "local / remote / relay / unknown",
+        "local / remote / unknown" => "local / remote / unknown",
         "v4 / v6 / unknown" => "v4 / v6 / unknown",
         _ => return None,
     })

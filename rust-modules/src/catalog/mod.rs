@@ -160,10 +160,9 @@ pub use timeline::{queue_index_of, QueueRow};
 // table, and re-exported here — normal routing and its profile read the same codec and channel
 // limits.
 // `DP_SUBTITLE_CODECS` / `is_dp_subtitle` are the subtitle twin: the formats the client renders.
-// `is_dp_audio_track` checks normal codec/channel eligibility, while `link_policy` constrains
-// the connection. The negotiation types are Jellyfin's PlaybackInfo outcome (`jf::playback`).
+// `is_dp_audio_track` checks normal codec/channel eligibility. The negotiation types are Jellyfin's PlaybackInfo outcome (`jf::playback`).
 #[allow(unused_imports)]
 pub use transcoder::{
     DP_AUDIO_CODECS, DP_SUBTITLE_CODECS, Lane, LanguagePrefs, LinkPolicy, Negotiated, Negotiation, NoAnswer, PlayMethod, PlaybackAsk,
-    Refusal, SubtitleDelivery, is_dp_audio, is_dp_audio_track, is_dp_subtitle, link_policy,
+    Refusal, SubtitleDelivery, is_dp_audio, is_dp_audio_track, is_dp_subtitle,
 };

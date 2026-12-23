@@ -191,7 +191,6 @@
   "browse.diagnostics.unknown_os": "webOS desconhecido: não foi possível ler os_info.json",
   "browse.diagnostics.standalone": "independente · sem servidor",
   "browse.diagnostics.remote": "remoto",
-  "browse.diagnostics.relay": "retransmissão",
   "browse.diagnostics.unknown_link": "conexão desconhecida",
   "browse.diagnostics.progressive": "progressivo",
   "browse.diagnostics.direct_play": "reprodução direta",

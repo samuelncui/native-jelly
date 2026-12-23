@@ -21,7 +21,6 @@
   "widgets.action.play_start": "从头播放",
   "widgets.action.play_trailer": "播放预告片",
   "widgets.source.remote": "远程",
-  "widgets.source.relay": "中继",
   "widgets.source.needs_library": "应用至少需要一个媒体库",
   "widgets.source.new_shares": "检查共享媒体库",
   "widgets.source.unauthorized": "未授权",

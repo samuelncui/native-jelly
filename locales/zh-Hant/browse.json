@@ -166,7 +166,6 @@
   "browse.diagnostics.unknown_os": "webOS 未知 — 無法讀取 os_info.json",
   "browse.diagnostics.standalone": "獨立模式 · 無伺服器",
   "browse.diagnostics.remote": "遠端",
-  "browse.diagnostics.relay": "中繼",
   "browse.diagnostics.unknown_link": "鏈路未知",
   "browse.diagnostics.progressive": "漸進式",
   "browse.diagnostics.direct_play": "直接播放",

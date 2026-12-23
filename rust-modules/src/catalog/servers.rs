@@ -9,7 +9,7 @@
 //! introduced this file.
 //!
 //! **Keyed by `machineIdentifier`.** The server's own permanent id is the only identity that
-//! survives it changing address (LAN ↔ remote, DHCP, a relay), so the table keys on it and an
+//! survives it changing address (LAN ↔ remote, DHCP), so the table keys on it and an
 //! address is just where that key currently answers. [`install`] doesn't know the id — its callers
 //! (`app.rs`, `auth.rs`) have only a stored session origin — so it registers with an EMPTY id and
 //! matches on the origin; a later [`register_origin`] that does know the id adopts that slot
@@ -1516,8 +1516,8 @@ mod tests {
         let _g = fresh();
         let o1 = Origin::http("10.0.0.5", 32400);
         let id = register_pinned_with_client_id("m1", &o1, "tok", None, "cid",
-            ConnectionFacts::new(Some(Location::Relay), Some(IpVersion::V4)));
-        assert_eq!(client_for(id).unwrap().link(), Some(Location::Relay));
+            ConnectionFacts::new(Some(Location::Remote), Some(IpVersion::V4)));
+        assert_eq!(client_for(id).unwrap().link(), Some(Location::Remote));
         // DHCP moved the server: a different origin for the same machine id re-points the slot.
         let o2 = Origin::http("10.0.0.9", 32400);
         let connection = ConnectionFacts::new(Some(Location::Local), Some(IpVersion::V6));

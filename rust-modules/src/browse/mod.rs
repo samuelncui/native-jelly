@@ -175,7 +175,7 @@ pub(crate) struct BrowseSource {
     /// discovery result through the server registry; ordinary browse requests write their coarser
     /// answer through [`BrowseSource::set_reachable`].
     pub(crate) state: SourceState,
-    /// Which tier of connection actually won — local, remote, or Plex's relay tunnel. Restored
+    /// Which tier of connection actually won — local or remote. Restored
     /// from the persisted winner at boot and replaced by auth when a new race settles. The Sources
     /// list only renders it beside [`SourceState::Reachable`], so an offline source retains the
     /// route metadata needed for retry/playback policy without claiming that route works now.
@@ -3205,8 +3205,7 @@ pub(crate) struct SrcGroup {
     /// [`SrcGroup::reachable`]; widening what it can be told is what lets that renderer grow a
     /// third and fourth word without this projection changing again.
     pub(crate) state: SourceState,
-    /// Which tier won — local, remote or relay. The Sources list is the surface that should say it:
-    /// "relay" explains a 2 Mbit/s ceiling that otherwise reads as a broken server.
+    /// Which tier won — local or remote. The Sources list is the surface that should say it.
     pub(crate) tier: Option<crate::catalog::probe::Location>,
 }
 

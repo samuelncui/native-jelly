@@ -200,7 +200,6 @@
   "browse.diagnostics.unknown_os": "webOS неизвестна — os_info.json нечитаем",
   "browse.diagnostics.standalone": "автономно · без сервера",
   "browse.diagnostics.remote": "удалённо",
-  "browse.diagnostics.relay": "ретрансляция",
   "browse.diagnostics.unknown_link": "канал неизвестен",
   "browse.diagnostics.progressive": "прогрессивная",
   "browse.diagnostics.direct_play": "прямое воспроизведение",

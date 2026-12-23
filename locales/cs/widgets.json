@@ -21,7 +21,6 @@
   "widgets.action.play_start": "Přehrát od začátku",
   "widgets.action.play_trailer": "Přehrát trailer",
   "widgets.source.remote": "Vzdálený",
-  "widgets.source.relay": "Přes prostředníka",
   "widgets.source.needs_library": "Aplikace potřebuje jednu knihovnu",
   "widgets.source.new_shares": "Vyhledat sdílené knihovny",
   "widgets.source.unauthorized": "Bez oprávnění",

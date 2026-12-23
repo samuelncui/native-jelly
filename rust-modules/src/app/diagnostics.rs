@@ -846,7 +846,6 @@ fn connection_line(ps: &crate::route::PlaybackSession) -> String {
     let tier = match client.link() {
         Some(crate::catalog::probe::Location::Local) => "LAN",
         Some(crate::catalog::probe::Location::Remote) => nj_platform::i18n::msg::browse_diagnostics_remote(),
-        Some(crate::catalog::probe::Location::Relay) => nj_platform::i18n::msg::browse_diagnostics_relay(),
         None => nj_platform::i18n::msg::browse_diagnostics_unknown_link(),
     };
     format!(

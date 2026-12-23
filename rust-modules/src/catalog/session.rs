@@ -1815,7 +1815,7 @@ impl ServerRef {
 #[serde(default)]
 pub struct SourceRef {
     /// `machineIdentifier` — the ONLY stable identity, and the registry key. An address moves
-    /// (LAN ↔ remote, DHCP, relay); this does not.
+    /// (LAN ↔ remote, DHCP); this does not.
     pub machine_id: String,
     /// The machine name ("nas-home"). Settings surfaces only — a person is named by `shared_by`.
     pub name: String,

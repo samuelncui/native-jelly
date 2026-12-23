@@ -160,19 +160,14 @@ impl EncodeContract {
 /// `transcoder::transcode_query`; the [`remux`](EncodeContract::remux) branch deliberately sends
 /// no cap at all, because a resolution or bitrate cap is precisely what makes PMS re-encode instead
 /// of copy. And on the third path — direct play, this client's default and its whole point — a cap
-/// means nothing, since no encoder is running to obey it. So a link with a ceiling (Plex's 2 Mbit/s
-/// relay) is answered by denying direct play and denying the remux, leaving the one branch that
-/// can pick a rate: `transcoder::link_policy` is that decision, with the reasoning and the
-/// honesty note.
+/// means nothing, since no encoder is running to obey it. So a ceiling is answered by denying direct
+/// play and denying the remux, leaving the one branch that can pick a rate.
 ///
 /// **[`ceiling`](EncodeContract::ceiling) does not contradict that paragraph — it is its second
-/// half, and it arrives only after the first half has run.** This field said "there is no bitrate field
-/// here" until 2026-08-23, and the sentence was right about a LINK ceiling and wrong as a general
-/// rule, because a link is not the only thing that can impose one. A **user-chosen** ceiling
-/// (`route::Quality` — the picker behind the player's `…` menu, for LG checklist #43 CASE1) is a
-/// different input with the identical mechanism: `route::quality_policy` returns the same
-/// [`LinkPolicy`](super::LinkPolicy) two flags `link_policy` does, `build_stream` composes the two
-/// by AND so the stricter always wins, and only once direct play and the remux have BOTH been
+/// half, and it arrives only after the first half has run.** For the **user-chosen** ceiling
+/// (`route::Quality` — the picker behind the player's `…` menu, for LG checklist #43 CASE1)
+/// `route::quality_policy` returns the two [`LinkPolicy`](super::LinkPolicy) flags, and only once
+/// direct play and the remux have BOTH been
 /// denied does a number reach the wire here. Adding the field without that gate is the change that
 /// looks like it works and does nothing: the file that most needs the cap — a 30 Mbit/s source on
 /// a 4 Mbit/s link — is exactly the one that direct-plays, where no encoder ever reads it.

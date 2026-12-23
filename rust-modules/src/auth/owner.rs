@@ -187,7 +187,7 @@ fn write_server(w: &mut Canon, server: &crate::catalog::session::ServerRef) {
 fn write_tier(w: &mut Canon, tier: Option<crate::catalog::probe::Location>) {
     use crate::catalog::probe::Location;
     w.u8(match tier { None => 0, Some(Location::Local) => 1,
-        Some(Location::Remote) => 2, Some(Location::Relay) => 3 });
+        Some(Location::Remote) => 2 });
 }
 
 fn write_sources(w: &mut Canon, sources: &[crate::catalog::session::SourceRef]) {

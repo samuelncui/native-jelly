@@ -931,12 +931,7 @@ where
 /// Lenient bool: a JSON bool, the `1`/`0` (or `"1"`/`"0"`) forms Plex also uses, or null → false.
 ///
 /// The PMS DTOs above keep their 0/1 flags as `i64` and test `!= 0`, because those fields are read
-/// once, near the wire. This adapter exists for the plex.tv **connection-policy** flags
-/// (`account.rs`'s `httpsRequired`/`publicAddressMatches`/`local`/`relay`/`IPv6`), which are read in
-/// boolean position by `probe.rs` on every candidate: folding the encodings here once beats
-/// spelling `!= 0` at every branch of a policy that has to stay readable to be trusted. Leniency
-/// itself is not optional — plex.tv sends these as real JSON bools today, and a strict `bool` that
-/// meets a `"1"` fails the WHOLE resources parse, which is a silent sign-in failure.
+/// once, near the wire. A strict `bool` that meets a `"1"` fails the whole parse.
 pub(super) fn de_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]

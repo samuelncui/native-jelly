@@ -5530,7 +5530,7 @@ use nj_base::cbuf::set as set_c; // shared fixed-C-buffer write (the session's H
 /// whatsoever. `plex::params`' own doc argued this out for a LINK ceiling long before there was a
 /// user-chosen one, and the argument transfers unchanged.
 ///
-/// So a rung is spent the way [`crate::catalog::link_policy`] spends the relay tier: **deny the two
+/// So a rung **denies the two
 /// flavors that ship the file at its own rate, leaving the one flavor whose whole point is that
 /// the server picks the rate** ([`quality_policy`]). Only then does the rung's number reach the
 /// wire, as [`crate::catalog::Ceiling`] on the re-encode query.
@@ -6341,14 +6341,9 @@ fn playback_preview_with_capability(
     // promise "Direct Play" for a source the rung is about to send to an encoder, which is the
     // exact mismatch this preview's doc says it exists to avoid. `d.bitrate`/`width`/`height` are
     // `Media[0]`'s, i.e. the same numbers `ResolveEnv` hands the resolve.
-    let location = crate::catalog::client_for(d.sid).and_then(|client| client.link());
     // A detail page has not downloaded the file yet, so it reports what can preserve the source,
-    // not a fictitious failed bandwidth result. Remote Auto is measured at Play. Relay remains a
-    // conversion because its independent link policy refuses both original-rate flavors.
-    let policy = direct_play_policy(mode, flavors_allowed(
-        crate::catalog::link_policy(location),
-        quality_policy(quality(), true, d.bitrate, d.width, d.height),
-    ));
+    // not a fictitious failed bandwidth result. Remote Auto is measured at Play.
+    let policy = direct_play_policy(mode, quality_policy(quality(), true, d.bitrate, d.width, d.height));
     Some(match p {
         Preview::DirectPlay if !policy.direct_play && policy.remux && mode == DirectPlayMode::Disabled => Preview::Remux,
         Preview::DirectPlay if !policy.direct_play => Preview::Converts,

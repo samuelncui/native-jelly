@@ -135,7 +135,7 @@ pub(crate) fn version_of(id: ServerId) -> String {
 /// answer `Yes`. That is visibility, not routing — `Unknown` and `No` both hide it, so a stale or
 /// missing answer degrades to exactly the app without the feature, never to a different flavour,
 /// and once the viewer has opted in the request still goes through the ordinary flavour machinery
-/// (`route::flavors_allowed`) and falls back if the server refuses. It never picks the flavour or
+/// (`route::quality_policy`) and falls back if the server refuses. It never picks the flavour or
 /// the profile for anything that is not that opt-in.
 pub(crate) fn subscription() -> Subscription {
     subscription_of(super::current_server())

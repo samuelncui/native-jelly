@@ -1490,7 +1490,7 @@ fn a_refused_retry_keeps_its_position_and_full_request_for_the_next_quality() {
 
 // ---- the QUALITY ceiling as a ROUTING policy --------------------------------------------
 //
-// These grade `flavors_allowed(link_policy(link), quality_policy(q, auto_original, …))`, which is
+// These grade `quality_policy(q, auto_original, …)`, which is
 // the expression `build_stream` itself evaluates — not a re-derivation of it. `build_stream`
 // is unreachable from the host (it needs a `Client` and a PMS), and the composition is the
 // half that can silently go wrong, so it is the half that is factored out and pinned.

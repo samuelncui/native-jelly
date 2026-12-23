@@ -33,7 +33,7 @@
 //! each folded away half the answer: the first two returned `Option<Vec<u8>>`, collapsing every
 //! non-2xx into the same `None` a refused connection produces, and the third returned the status
 //! with the body dropped. That collapse is precisely the bug [`crate::catalog::probe::Outcome`] exists
-//! to prevent: a final `401` after the parallel direct and relay candidates settle is a TOKEN or
+//! to prevent: a final `401` is a TOKEN or
 //! access-policy problem, while a refusal is a REACHABILITY problem, and reporting the first as
 //! the second sends a user to look at their friend's router. `auth::get_identity` had already had
 //! to hand-roll its own
@@ -292,21 +292,12 @@ pub(crate) fn request_until_outcome(
     )
 }
 
-/// A bounded discovery probe. The caller chooses 5 s for a local candidate and 10 s for a remote
-/// or relay candidate; this façade carries that policy into either transport without either arm
-/// trying to infer locality from an address.
-///
-/// **Pinned.** `auth::race_batch` builds a [`ResolvePin`] for each `https://…plex.direct`
-/// candidate from the address plex.tv advertised beside it (`ResolvePin::for_origin`) and hands it
-/// down here — exactly the mechanism data calls already use (the `tls` arm below), now run at the
-/// DIAL that decides a winner rather than only after one is already decided. The plaintext arm
-/// ignores it: a pin belongs to a TLS name, never to a literal. A candidate whose dashed label does
-/// not encode the address it was persisted with gets no pin, and resolves through DNS exactly as
-/// before.
+/// A bounded probe. The caller chooses the bound; this façade carries it into either transport
+/// without either arm trying to infer locality from an address. The plaintext arm ignores `pin`: a
+/// pin belongs to a TLS name, never to a literal.
 ///
 /// `Err` is a transport failure, carrying libcurl's [`nj_net::net::RequestFailure`] when the TLS
-/// arm produced one — the evidence a discovery verdict names per route
-/// (`plex::probe::RouteOutcome::of_failure`). `None` from the plaintext arm, which has no code.
+/// arm produced one — the evidence a verdict is read from. `None` from the plaintext arm, which has no code.
 pub(crate) fn request_probe(
     origin: &Origin,
     path: &str,

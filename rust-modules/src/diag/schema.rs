@@ -241,7 +241,7 @@ pub(crate) struct UsageEnvelope {
 /// Compatibility dimensions shared by every usage event in one process.
 ///
 /// These values come from the app build, nyx's platform-owned inventory files, and the coarse
-/// classification of the winning Plex connection. They are intentionally the fields needed to
+/// classification of the server connection. They are intentionally the fields needed to
 /// correlate playback failures with a shipped webOS/API/SoC class and connection path. There is no
 /// serial, MAC-derived LGUDID, network address, account value or Plex identity.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -253,8 +253,8 @@ pub(crate) struct UsageContext {
     pub device_model: String,
     pub soc: String,
     pub hardware_revision: String,
-    /// `local` / `remote` / `relay` / `unknown`. **Absent, not `unknown`, on an event with no one
-    /// server** — `app.launch`, `route.entered`, `signin.*` — since an account with N servers has
+    /// `local` / `remote` / `unknown`. **Absent, not `unknown`, on an event with no one
+    /// server** — `app.launch`, `route.entered` — since an account with N servers has
     /// no single connection to report for those. Present (possibly `unknown`, when the winning
     /// client hasn't classified its link yet) on every event captured through
     /// [`UsageEnvelope::capture_for_snapshot`]. `#[serde(default)]` keeps an older spooled envelope,
@@ -334,7 +334,6 @@ impl UsageContext {
             let connection = match link {
                 Some(crate::catalog::probe::Location::Local) => "local",
                 Some(crate::catalog::probe::Location::Remote) => "remote",
-                Some(crate::catalog::probe::Location::Relay) => "relay",
                 None => "unknown",
             };
             let ip = match ip {
@@ -369,7 +368,7 @@ impl UsageContext {
             device_model: "<device model class>".into(),
             soc: "<SoC/platform class>".into(),
             hardware_revision: "<hardware revision class>".into(),
-            server_connection: Some("<local / remote / relay / unknown>".into()),
+            server_connection: Some("<local / remote / unknown>".into()),
             ip_version: Some("<v4 / v6 / unknown>".into()),
             rtkmem: "<ok / missing / n/a>".into(),
             install: "<devmode / homebrew / unknown>".into(),
@@ -705,8 +704,8 @@ pub(crate) const CONTEXT_SPECS: &[F] = &[
     },
     F {
         key: "server_connection",
-        domain: "`local` / `remote` / `relay` / `unknown` — omitted entirely on an event with no \
-                  one server, such as `app.launch`, `route.entered` or a `signin.*` event",
+        domain: "`local` / `remote` / `unknown` — omitted entirely on an event with no \
+                  one server, such as `app.launch` or `route.entered`",
     },
     F {
         key: "ip_version",

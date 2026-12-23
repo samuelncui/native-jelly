@@ -21,7 +21,6 @@
   "widgets.action.play_start": "從頭播放",
   "widgets.action.play_trailer": "播放預告片",
   "widgets.source.remote": "遠端",
-  "widgets.source.relay": "中繼",
   "widgets.source.needs_library": "應用程式至少需要一個媒體庫",
   "widgets.source.new_shares": "檢查共用媒體庫",
   "widgets.source.unauthorized": "未授權",

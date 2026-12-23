@@ -108,7 +108,9 @@ fn a_stored_tier_round_trips_and_unknown_tiers_degrade_to_unknown() {
     let json = r#"{"client_id":"c","server":{"address":"192.0.2.10","port":32400,
                   "token":"t","tier":"future-tier"},
                 "sources":[{"machine_id":"m","address":"192.0.2.10","port":32400,
-                  "token":"t","tier":"relay"}]}"#;
+                  "token":"t","tier":"relay"},
+                {"machine_id":"n","address":"192.0.2.11","port":32400,
+                  "token":"t","tier":"remote"}]}"#;
     let s: Session =
         serde_json::from_str(json).expect("an unknown primary tier is soft metadata");
     assert!(
@@ -116,10 +118,9 @@ fn a_stored_tier_round_trips_and_unknown_tiers_degrade_to_unknown() {
         "unknown tier metadata cannot silently sign the device out"
     );
     assert_eq!(s.server.tier, None);
-    assert_eq!(
-        s.sources[0].tier,
-        Some(super::super::probe::Location::Relay)
-    );
+    // `relay` is what an earlier build stored for a tier this one no longer has: the entry stays
+    assert_eq!((s.sources.len(), s.sources[0].tier), (2, None));
+    assert_eq!(s.sources[1].tier, Some(super::super::probe::Location::Remote));
 
     let encoded = serde_json::to_value(ServerRef {
         tier: Some(super::super::probe::Location::Remote),

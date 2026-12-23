@@ -401,21 +401,18 @@ pub(super) fn supported_quality(q: Quality) -> Quality {
 }
 
 
-/// **What the user's chosen ceiling allows a plan to ask for** — the same two flags
-/// [`crate::catalog::link_policy`] returns, deliberately, so [`build_stream`] can compose the two by
-/// AND and the stricter always wins. A relay link cannot be loosened by picking a high rung, and a
-/// low rung is not rescued by a fast link.
+/// **What the user's chosen ceiling allows a plan to ask for.** A low rung is not rescued by a fast
+/// link.
 ///
 /// PURE, and the whole routing half of this feature is here:
 ///
 /// * **Original restricts nothing** — the migration regression gate.
 /// * **Auto includes Original as its top state.** `auto_original` is true immediately on a
-///   verified LAN and only after a bounded file-throughput measurement on a direct Remote. A
-///   relay, an unknown link, or an inconclusive/slow Remote measurement selects encoded HLS.
+///   verified LAN and only after a bounded file-throughput measurement on a direct Remote. An
+///   unknown link, or an inconclusive/slow Remote measurement selects encoded HLS.
 /// * A source MEASURED under the rung keeps both fast paths. Picking "1080p · 8 Mbps" must not
 ///   send a 3 Mbit/s 720p episode to an encoder; there is nothing there to fix.
-/// * Anything else loses BOTH — direct play *and* the remux, for the one reason `link_policy`
-///   already states twice: they ship the same bytes at the same rate, one container apart, and
+/// * Anything else loses BOTH — direct play *and* the remux: they ship the same bytes at the same rate, one container apart, and
 ///   neither carries a cap the server could come in under. What survives is the re-encode, which
 ///   is the only flavor that can honour the ask at all.
 ///
@@ -456,23 +453,6 @@ pub(super) fn auto_uses_hls(q: Quality, auto_original: bool) -> bool {
     q == Quality::Auto && !auto_original
 }
 
-
-/// **Two ceilings mean the stricter one**, per flavor, and this is the only place the two are put
-/// together. A ceiling can only ever REMOVE a flavor: a fast link cannot restore what a low rung
-/// denied, and a high rung cannot restore what a relay denied.
-///
-/// A named function rather than two `&&`s inline at the decision site, so the composition the
-/// tests grade is literally the composition [`build_stream`] runs — a re-implementation in a test
-/// would agree with itself forever while the shipped path drifted.
-pub(super) fn flavors_allowed(
-    link: crate::catalog::LinkPolicy,
-    quality: crate::catalog::LinkPolicy,
-) -> crate::catalog::LinkPolicy {
-    crate::catalog::LinkPolicy {
-        direct_play: link.direct_play && quality.direct_play,
-        remux: link.remux && quality.remux,
-    }
-}
 
 /// The family of route a caller is BUILDING (or, mid-play, is on) — the only shape question the
 /// Plex Pass audio enhancement (issue #266) asks. `Direct` = the raw Part; `Remux` = the
@@ -1278,11 +1258,8 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         _ => None,
     };
     let audio_id = audio_sel.as_ref().map(|(_, _, id)| *id).unwrap_or(0);
-    // What the connection allows (`link_policy` — a relay forbids the two flavours that ship the
-    // file's own bytes) and what the direct-play mode setting allows, composed so the stricter
-    // wins.
     let location = client.link();
-    let allowed = direct_play_policy(env.direct_play_mode, crate::catalog::link_policy(location));
+    let allowed = direct_play_policy(env.direct_play_mode, crate::catalog::LinkPolicy::UNRESTRICTED);
     if forced {
         let failure = if part.is_empty() { Some(ForcedFailure::NoOriginal) }
             else if !streamable { Some(ForcedFailure::Container) }
@@ -1926,7 +1903,7 @@ pub(super) struct Unproven<'a> {
 /// True when every gate that could decide passed and the one that failed failed on a BLANK codec:
 /// the video names none, or no audio track names one. A server that converts nothing
 /// (`jf::playback::Ask::direct_unproven`) then plays the file rather than refusing. Any real
-/// decline keeps it false: the user's Disabled setting, a relay, an explicit rung the source
+/// decline keeps it false: the user's Disabled setting, an explicit rung the source
 /// exceeds, a container the pipeline cannot stream, a KNOWN codec the panel cannot decode (VC-1,
 /// MPEG-2, TrueHD), or a Dolby Vision refusal. Audio is all-or-nothing: one track with a known,
 /// refused codec beside blank ones is a decline, not a gap — the server's default could be it.

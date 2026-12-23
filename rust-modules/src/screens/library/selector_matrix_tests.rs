@@ -31,7 +31,7 @@ fn every_connection_tier_and_source_state_draws_the_same_selector() {
     let _guard = nj_base::testlock::serial();
     use crate::browse::SourceState;
     use crate::catalog::probe::Location;
-    let tiers = [None, Some(Location::Local), Some(Location::Remote), Some(Location::Relay)];
+    let tiers = [None, Some(Location::Local), Some(Location::Remote)];
     let states = [SourceState::NotProbed, SourceState::Reachable, SourceState::Unauthorized,
         SourceState::Unreachable, SourceState::InsecureOnly];
     let sid_a = sid(0);

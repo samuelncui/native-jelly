@@ -12,8 +12,6 @@ pub enum Location {
     Local,
     /// Reached over the internet, directly to the owner's address.
     Remote,
-    /// A relay tunnel. Nothing reports this tier any more; it is read back from older records.
-    Relay,
 }
 
 /// How the last probe of a server ended.
@@ -46,8 +44,6 @@ pub use nj_net::net::origin::dial_port;
 /// wrong: it left [`Client::link`](super::client::Client::link) unknown, so `abr::bootstrap` never
 /// ran and **Auto could not choose Original on a gigabit LAN** — on the exact boot path the device
 /// harness and `tools/tv-session.sh` use, i.e. every automated run.
-///
-/// `Relay` is unreachable by construction: nobody hand-configures a relay tunnel.
 ///
 /// **Address shape is weaker evidence than a probe, and deliberately so.** A private literal
 /// reached through a VPN is not on this LAN, and this will call it `Local` anyway. That is

@@ -200,7 +200,6 @@
   "browse.diagnostics.unknown_os": "webOS neznámý — os_info.json nelze přečíst",
   "browse.diagnostics.standalone": "samostatně · bez serveru",
   "browse.diagnostics.remote": "vzdálené",
-  "browse.diagnostics.relay": "přes prostředníka",
   "browse.diagnostics.unknown_link": "neznámé spojení",
   "browse.diagnostics.progressive": "progresivní",
   "browse.diagnostics.direct_play": "přímé přehrávání",

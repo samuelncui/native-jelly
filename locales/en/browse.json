@@ -746,10 +746,6 @@
     "value": "remote",
     "description": "Diagnostics panel: remote"
   },
-  "browse.diagnostics.relay": {
-    "value": "relay",
-    "description": "Diagnostics panel: relay"
-  },
   "browse.diagnostics.unknown_link": {
     "value": "link unknown",
     "description": "Diagnostics panel: unknown link"

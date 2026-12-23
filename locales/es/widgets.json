@@ -21,7 +21,6 @@
   "widgets.action.play_start": "Reproducir desde el principio",
   "widgets.action.play_trailer": "Ver tráiler",
   "widgets.source.remote": "Remoto",
-  "widgets.source.relay": "Retransmisión",
   "widgets.source.needs_library": "La app necesita una biblioteca",
   "widgets.source.new_shares": "Buscar bibliotecas compartidas",
   "widgets.source.unauthorized": "Sin autorización",
