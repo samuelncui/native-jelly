@@ -1,14 +1,21 @@
 //! The index letter a name is filed under, and the order that keeps one letter's names together:
 //! what an A-Z strip beside a whole list needs.
 //!
-//! A Latin name goes under its first letter, accents aside. A Chinese name goes under its pinyin
-//! initial, whatever the interface language: the television's ICU collator for `zh@collation=pinyin`
-//! places the first character among [`PINYIN`]'s boundary characters. Everything else, and Chinese
-//! where no such collator opens, goes under `#`, which sorts first. A character with several
-//! readings files under the collator's one.
+//! A name goes under the first letter of its romanized form, in every script and whatever the
+//! interface language: the television's ICU romanizes it by the rule the
+//! server applies to sort names ([`super::romanize`]). Leading punctuation and symbols are passed
+//! over. A name that begins with a number, or that ICU has no
+//! letters for, goes under `#`, which sorts first. A Chinese character
+//! gets the reading ICU gives it: names in kanji file under the Chinese one, and a character with
+//! several readings may file under another than the one meant.
+//!
+//! [`latin`] and [`PINYIN`] answer where ICU does not: the first for a television without ICU, the
+//! second for one whose ICU collates Chinese but was shipped without the transliteration rules.
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 
 use super::collate::Collation;
+use super::romanize::Romanizer;
 
 /// For each initial that begins a Chinese syllable, its earliest common character in pinyin order
 /// (same-syllable characters run by stroke count, so it is not the letter's best-known one). A
@@ -23,7 +30,14 @@ const PINYIN: [(char, &str); 23] = [
 /// The letter of everything that fits none.
 pub const OTHER: char = '#';
 
+/// How much of a name is romanized: enough for the first letter, and for the words by which ICU
+/// tells some readings of a Chinese character apart. ICU's time grows with it.
+const HEAD: usize = 4;
+
 pub struct Initials {
+    /// Opened by the first name that needs it: its rules take megabytes, and a list in plain
+    /// Latin letters needs none.
+    romanizer: OnceCell<Option<Romanizer>>,
     pinyin: Option<Collation>,
 }
 
@@ -40,31 +54,52 @@ impl Initials {
         // radical: its boundaries would file names under wrong letters.
         let tailored = collator.is_system()
             && PINYIN.windows(2).all(|w| collator.compare(w[0].1, w[1].1) == Ordering::Less);
-        Self { pinyin: tailored.then_some(collator) }
+        Self { romanizer: OnceCell::new(), pinyin: tailored.then_some(collator) }
     }
 
     /// As on a television where no ICU opens.
     #[cfg(any(test, feature = "test-support"))]
     pub fn without_icu() -> Self {
-        Self { pinyin: None }
+        Self { romanizer: OnceCell::from(None), pinyin: None }
     }
 
-    /// Whether Chinese names get letters.
+    /// Whether Chinese names sort by pinyin.
     pub fn has_pinyin(&self) -> bool {
         self.pinyin.is_some()
     }
 
     /// `#` or `A`..`Z`.
     pub fn of(&self, name: &str) -> char {
-        let Some(first) = name.trim_start().chars().next() else { return OTHER };
-        if is_han(first) {
-            let Some(collator) = &self.pinyin else { return OTHER };
-            let mut buffer = [0; 4];
-            let first = first.encode_utf8(&mut buffer);
-            let below = PINYIN.partition_point(|(_, bound)| collator.compare(bound, first) != Ordering::Greater);
-            return below.checked_sub(1).map_or(OTHER, |i| PINYIN[i].0);
+        let name = significant(name);
+        let Some(first) = name.chars().next() else { return OTHER };
+        if first.is_ascii_alphabetic() {
+            return first.to_ascii_uppercase();
         }
-        latin(first).unwrap_or(OTHER)
+        if first.is_numeric() {
+            return OTHER;
+        }
+        self.romanized(name).or_else(|| self.tabled(first)).unwrap_or(OTHER)
+    }
+
+    fn romanized(&self, name: &str) -> Option<char> {
+        let head = name.char_indices().nth(HEAD).map_or(name, |(end, _)| &name[..end]);
+        let latin = self.romanizer.get_or_init(Romanizer::new).as_ref()?.romanize(head)?;
+        // Only the first letter counts: one ICU has no rule for stays as it was, and a Latin word
+        // after it must not answer in its place. Signs such as the ayin's `ʿ` are no letters here.
+        latin.chars().find(|c| c.is_alphabetic() && !matches!(c, '\u{2B0}'..='\u{2FF}'))
+            .filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_uppercase())
+    }
+
+    /// The letter without ICU's transliteration rules.
+    fn tabled(&self, first: char) -> Option<char> {
+        if !is_han(first) {
+            return latin(first);
+        }
+        let collator = self.pinyin.as_ref()?;
+        let mut buffer = [0; 4];
+        let first = first.encode_utf8(&mut buffer);
+        let below = PINYIN.partition_point(|(_, bound)| collator.compare(bound, first) != Ordering::Greater);
+        below.checked_sub(1).map(|i| PINYIN[i].0)
     }
 
     /// Order a whole list by letter, then by name, and answer each letter present with the index
@@ -72,7 +107,7 @@ impl Initials {
     /// language's order, then the Chinese names, in pinyin order under every interface language.
     pub fn order<T>(&self, items: &mut Vec<T>, name: impl Fn(&T) -> &str) -> Vec<(char, usize)> {
         let ui = super::current();
-        let han = |item: &T| name(item).trim_start().chars().next().is_some_and(is_han);
+        let han = |item: &T| significant(name(item)).chars().next().is_some_and(is_han);
         let mut lettered: Vec<(char, bool, T)> = items.drain(..)
             .map(|item| (self.of(name(&item)), han(&item), item)).collect();
         lettered.sort_by(|a, b| {
@@ -90,6 +125,11 @@ impl Initials {
         }
         runs
     }
+}
+
+/// `name` from its first letter or digit on.
+fn significant(name: &str) -> &str {
+    name.trim_start_matches(|c: char| !c.is_alphanumeric())
 }
 
 /// The CJK ideograph blocks (and the ideographic zero).
@@ -135,38 +175,91 @@ fn latin(c: char) -> Option<char> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn latin_names_file_under_their_letter_accents_aside_and_the_rest_under_hash() {
-        for initials in [Initials::new(), Initials::without_icu()] {
-            for (name, letter) in [("Drama", 'D'), ("anime", 'A'), ("Élite", 'E'), ("ürün", 'U'),
-                ("Łódź", 'L'), ("  Western", 'W'), ("4K", '#'), ("(Cult)", '#'), ("Драма", '#'),
-                ("アニメ", '#'), ("", '#')] {
-                assert_eq!(initials.of(name), letter, "{name}");
-            }
-        }
+    /// Says so past the test runner's capture: a passing test's own output is not shown.
+    fn skipped(why: &str) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "SKIPPED (i18n::initials): {why}");
     }
 
-    #[test]
-    fn chinese_names_file_under_their_pinyin_initial_where_icu_has_it() {
-        let initials = Initials::new();
-        if !initials.has_pinyin() {
-            eprintln!("no pinyin collator on this host; pinyin letters are not checked");
-            return;
+    /// The initials to test with, or None where this host's ICU cannot romanize for want of data.
+    /// Opening [`Romanizer`] must not fail for another reason: `Lower` needs no data.
+    fn romanizing() -> Option<Initials> {
+        let lower = Romanizer::open("Lower").and_then(|lower| lower.romanize("DRAMA"));
+        assert_eq!(lower.as_deref(), Some("drama"), "the transliterator does not work on this host");
+        if Romanizer::open("Latin-ASCII").is_some() {
+            assert!(Romanizer::new().is_some(), "the romanizing rule does not open");
         }
-        for (name, letter) in [("阿凡达", 'A'), ("悬疑", 'X'), ("动作", 'D'), ("剧情", 'J'),
-            ("喜剧", 'X'), ("恐怖", 'K'), ("爱情", 'A'), ("战争", 'Z'), ("纪录片", 'J'),
-            ("动画", 'D'), ("科幻", 'K'), ("奇幻", 'Q'), ("冒险", 'M'), ("匝", 'Z'), ("阿", 'A'),
-            // characters that sort early within their letter: same syllable, fewer strokes
-            ("八点档", 'B'), ("俄罗斯", 'E'), ("咖啡", 'K'), ("七", 'Q'), ("他", 'T'), ("西部", 'X'),
-            ("吸血鬼", 'X'), ("丫", 'Y')] {
+        let initials = Initials::new();
+        // One script from each family of rules: a trimmed ICU opens and leaves the text alone.
+        let complete = ["动", "ア", "한", "Д", "Ε", "د"].iter().all(|name| initials.romanized(name).is_some());
+        if !complete {
+            skipped("this host's ICU has no complete transliteration data");
+        }
+        complete.then_some(initials)
+    }
+
+    fn assert_letters(initials: &Initials, cases: &[(&str, char)]) {
+        for &(name, letter) in cases {
             assert_eq!(initials.of(name), letter, "{name}");
         }
     }
 
+    const CHINESE: [(&str, char); 24] = [("阿凡达", 'A'), ("悬疑", 'X'), ("动作", 'D'), ("剧情", 'J'),
+        ("喜剧", 'X'), ("恐怖", 'K'), ("爱情", 'A'), ("战争", 'Z'), ("纪录片", 'J'),
+        ("动画", 'D'), ("科幻", 'K'), ("奇幻", 'Q'), ("冒险", 'M'), ("匝", 'Z'), ("阿", 'A'),
+        // characters that sort early within their letter: same syllable, fewer strokes
+        ("八点档", 'B'), ("俄罗斯", 'E'), ("咖啡", 'K'), ("七", 'Q'), ("他", 'T'), ("西部", 'X'),
+        ("吸血鬼", 'X'), ("丫", 'Y'), ("「动作」", 'D')];
+
+    #[test]
+    fn latin_names_file_under_their_letter_with_or_without_icu() {
+        for initials in [Initials::new(), Initials::without_icu()] {
+            assert_letters(&initials, &[("Drama", 'D'), ("anime", 'A'), ("Élite", 'E'), ("ürün", 'U'),
+                ("Łódź", 'L'), ("Ｄｒａｍａ", 'D'), ("  Western", 'W'), ("(Cult)", 'C'), ("¡Olé!", 'O')]);
+        }
+    }
+
+    #[test]
+    fn numbers_punctuation_and_empty_names_file_under_hash() {
+        for initials in [Initials::new(), Initials::without_icu()] {
+            assert_letters(&initials, &[("4K", '#'), ("４Ｋ", '#'), ("(1990s)", '#'), ("٣", '#'), ("½", '#'),
+                ("...", '#'), ("「」", '#'), ("★", '#'), ("   ", '#'), ("", '#')]);
+        }
+    }
+
+    #[test]
+    fn every_script_files_under_its_romanized_initial() {
+        let Some(initials) = romanizing() else { return };
+        assert_letters(&initials, &CHINESE);
+        assert_letters(&initials, &[("動作", 'D'), ("アニメ", 'A'), ("ドラマ", 'D'), ("恋愛", 'L'),
+            ("「懐かしい」", 'H'), ("한국 영화", 'H'), ("Драма", 'D'), ("Ελλάδα", 'E'), ("دراما", 'D'),
+            ("דרמה", 'D'), ("ละคร", 'L'), ("नाटक", 'N'), ("عائلي", 'A')]);
+    }
+
+    #[test]
+    fn a_latin_word_after_a_letter_without_a_rule_does_not_answer_for_it() {
+        // `Lower` alone stands for an ICU whose data has no rule for these scripts.
+        let trimmed = Initials { romanizer: OnceCell::from(Romanizer::open("Lower")), ..Initials::new() };
+        assert_letters(&trimmed, &[("Да TV", '#'), ("Élite", 'E')]);
+        if trimmed.has_pinyin() {
+            assert_letters(&trimmed, &[("动作 Action", 'D')]);
+        }
+    }
+
+    #[test]
+    fn without_transliteration_chinese_files_by_pinyin_order_and_other_scripts_under_hash() {
+        let initials = Initials { romanizer: OnceCell::from(None), ..Initials::new() };
+        assert_letters(&initials, &[("Élite", 'E'), ("Драма", '#'), ("アニメ", '#'), ("한국", '#')]);
+        if !initials.has_pinyin() {
+            skipped("no pinyin collator on this host");
+            return;
+        }
+        assert_letters(&initials, &CHINESE);
+    }
+
     #[test]
     fn without_icu_chinese_files_under_hash() {
-        let initials = Initials::without_icu();
-        assert_eq!(initials.of("动作"), '#');
+        assert_letters(&Initials::without_icu(), &[("动作", '#'), ("Драма", '#')]);
     }
 
     #[test]
@@ -179,22 +272,32 @@ mod tests {
         for &(letter, start) in &runs {
             assert_eq!(letters.iter().position(|&l| l == letter), Some(start));
         }
-        // without pinyin the two Chinese names join `4K` under `#`
+        // without ICU the two Chinese names join `4K` under `#`
         assert_eq!(runs.iter().map(|r| r.0).collect::<Vec<_>>(), ['#', 'A', 'D']);
     }
 
-    /// The size of one real library's tag list; `--nocapture` prints what ordering it costs.
+    #[test]
+    fn one_letter_holds_every_script_with_chinese_last() {
+        let Some(initials) = romanizing() else { return };
+        let mut names = vec!["动作", "Драма", "Drama", "ドラマ", "4K"];
+        assert_eq!(initials.order(&mut names, |n| n), [('#', 0), ('D', 1)]);
+        assert_eq!((names[0], names[4]), ("4K", "动作"));
+    }
+
+    /// The size of a large tag list; `--nocapture` prints what ordering it costs: without
+    /// the transliterator, with it, and with its rules already loaded.
     #[test]
     fn a_list_of_5500_names_orders_completely() {
-        let initials = Initials::new();
-        let han = ['阿', '动', '剧', '科', '喜', '战', '悬', '爱', '恐', '奇', '冒', '纪'];
-        let mut names: Vec<String> = (0..5500usize)
-            .map(|i| if i % 2 == 0 { format!("{}类 {i}", han[i % 12]) } else { format!("{}tag {i}", char::from(b'a' + (i % 26) as u8)) })
-            .collect();
-        let started = std::time::Instant::now();
-        let runs = initials.order(&mut names, |n| n);
-        eprintln!("ordered {} names (pinyin: {}) in {:?}", names.len(), initials.has_pinyin(), started.elapsed());
-        assert_eq!(names.len(), 5500);
-        assert!(runs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
+        let words = ["动作", "アニメ", "剧情", "한국 영화", "科幻", "Драма", "喜剧", "Ελλάδα", "战争", "دراما", "悬疑", "ละคร"];
+        for initials in [Initials { romanizer: OnceCell::from(None), ..Initials::new() }, Initials::new(), Initials::new()] {
+            let mut names: Vec<String> = (0..5500usize)
+                .map(|i| if i % 2 == 0 { format!("{} {i}", words[i / 2 % 12]) } else { format!("{}tag {i}", char::from(b'a' + (i % 26) as u8)) })
+                .collect();
+            let started = std::time::Instant::now();
+            let runs = initials.order(&mut names, |n| n);
+            eprintln!("ordered {} names (romanized: {}) in {:?}", names.len(), initials.romanizer.get().is_some_and(Option::is_some), started.elapsed());
+            assert_eq!(names.len(), 5500);
+            assert!(runs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
+        }
     }
 }

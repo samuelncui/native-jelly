@@ -327,8 +327,10 @@ the app tries again by itself.
 The lists open with the chosen values at the top, focused, then *All*, then the other values ordered
 by index letter; a value checked later joins the top the next time the list opens. A list long enough to scroll has the **A–Z strip** at its right
 edge: RIGHT enters it, moving along it jumps the list to that letter's first value, and LEFT, OK or
-BACK returns to the list. Chinese names file under their pinyin initial in every interface language;
-a name no letter fits, and Chinese on a television without ICU's pinyin collation, files under `#`.
+BACK returns to the list. A name in any script files under the first letter of its romanized form, in
+every interface language: "Драма" and "动作" are both under D. Names that begin with a number, or
+have no letter, file under `#`. A television whose ICU lacks the transliteration data gives letters
+only to Latin names and, if it can collate by pinyin, Chinese ones.
 
 ### 5.5 Search
 

@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 mod collate;
 pub mod initials;
+mod romanize;
 
 pub const CONTRIBUTE_URL: &str =
     "https://github.com/sostk/native-jelly/blob/main/docs/localization.md";
