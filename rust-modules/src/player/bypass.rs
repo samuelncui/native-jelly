@@ -19,11 +19,13 @@
 //! audio service from GStreamer's streaming thread right before its first buffer reaches the sink
 //! ([`nj_bypass_connect`], as LG's own player does it) and unregistered after [`stop`].
 //!
-//! **Chosen, it is followed as chosen.** A row of Settings → Audio output set to *GStreamer* or
+//! **Armed by the owner's choice.** A row of Settings → Audio output set to *GStreamer* or
 //! *PCM via GStreamer* arms the bypass for that format on a set that passes the audio check
-//! (`devcaps::readiness`; elsewhere the route is greyed out): no sound-output check and no
-//! fallback. A receiver that cannot take it plays silence, the event log says where it stopped
-//! (`bypass:` lines), and the owner picks another route (`docs/audio-bypass.md`).
+//! (`devcaps::readiness`; elsewhere the route is greyed out). A bitstream that cannot go out on the
+//! output read at the start goes as PCM instead (`route::audio_output::gst_passthrough`); the
+//! receiver's formats are not checked. A receiver that cannot take one plays silence, the event log
+//! says where it stopped (`bypass:` lines), and the owner picks another route
+//! (`docs/audio-bypass.md`).
 //!
 //! The eARC output is left as the audio service sets it: Kodi writes the ALSA control `Sndout EARC
 //! Outputtype` back to mixed PCM around each pipeline, and this app writes no ALSA control. It stays

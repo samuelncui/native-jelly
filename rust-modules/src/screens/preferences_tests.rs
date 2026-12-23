@@ -331,9 +331,11 @@ fn the_gstreamer_bitstream_option_names_the_tvs_digital_sound_output() {
     use nj_platform::i18n::msg;
     for (field, row) in [(PickerKind::AudioTruehd, AudioRow::Truehd), (PickerKind::AudioDts, AudioRow::Dts), (PickerKind::AudioDtshd, AudioRow::Dtshd)] {
         let panel = option_panel(field, "GStreamer", &Value::AudioRoute(row, AudioRoute::GstPassthrough));
-        assert_eq!(panel.body, format!("{} {}", msg::settings_audio_panel_gstreamer(), msg::settings_audio_panel_passthrough()), "{field:?}");
+        assert_eq!(panel.body, format!("{} {} {}", msg::settings_audio_panel_gstreamer(), msg::settings_audio_panel_passthrough(),
+            msg::settings_audio_panel_bitstream_pcm()), "{field:?}");
         let pcm = option_panel(field, "PCM via GStreamer", &Value::AudioRoute(row, AudioRoute::GstLpcm));
         assert!(!pcm.body.contains(msg::settings_audio_panel_passthrough()), "{field:?}");
+        assert!(!pcm.body.contains(msg::settings_audio_panel_bitstream_pcm()), "{field:?}");
     }
 }
 

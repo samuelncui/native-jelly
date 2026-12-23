@@ -44,7 +44,7 @@ television as `audio_output`: `truehd`, `dts`, `dtshd`, `lpcm`, each one of `gst
 `liblxa_hbr`, `liblxa`, `decode_on_tv`, `passthrough`, `gst_lpcm`, `tv_pcm`, `convert_eac3`,
 `convert_ac3`, `server_transcode`; `eac3_rate` (`high` or `standard`); `earc_rates` (the rates in
 Hz; unset is 48, 96 and 192 kHz). There is no automatic choice: a chosen route is followed as
-chosen.
+chosen, except where *GStreamer*'s bitstream goes as PCM (below).
 
 | Row | Routes, in order (label on that row) | Default |
 |---|---|---|
@@ -132,6 +132,11 @@ server's transcode (`devcaps::playable_route`). What another setting decides (th
 Digital Sound Output, the receiver's formats, WOW Orchestra) never greys a route; the panel names
 it as a condition.
 
+**GStreamer's bitstream as PCM.** *GStreamer* on the TrueHD, DTS and DTS-HD rows plays as *PCM via
+GStreamer* where the bitstream cannot go out: on the TV's own mix, or at a sample rate its carrier
+does not fit ([audio-bypass.md](audio-bypass.md#when-a-bitstream-goes-as-pcm)). The server is told the
+same either way (`devcaps::attempt_caps`): the app handles both routes itself.
+
 **dts_restore_plus on newer TVs (issue #50, unverified).** On the webOS 25/26 sets it targets,
 [dts_restore_plus](https://github.com/josippapez/dts_restore_plus) adds its own DTS decoder to LG's
 GStreamer pipeline and binds its own `/etc/gst/gstcool.conf`, which names its decoder switch
@@ -155,25 +160,26 @@ speakers, the receiver's PCM channels on an eARC or ARC receiver, stereo elsewhe
 48 kHz, at most 5.1, at the E-AC-3 bitrate: 2 Mb/s (three-block frames) or 1 Mb/s (the standard
 six-block frames every decoder takes). The app resamples with the bundled libswresample (64-tap
 filter, phase shift 14, cutoff 0.95) and dithers only a 16-bit output whose samples it changed.
-PCM's fit reads, at the start, the sound output and the receiver's descriptors, both from a round
-of readings asked for then (waiting up to 1.2 s for it). Each round reads the receiver first
-(`getSystemSettings`, `getARCState`) and the output last, so the output's answer stands for the
-pair; the cost is that the output's answer waits for the two receiver calls, tens of milliseconds
-as a rule, and at worst a start takes the output as unknown. The eARC state is not read for the
-fit. An unknown output counts as neither the speakers nor a receiver: *PCM via System* goes in
-stereo and *PCM via GStreamer* as the track is, padded. A receiver with no descriptors read, or
-none for PCM, takes stereo at 32, 44.1 and 48 kHz. A set whose sound output cannot be read (no bus
-registration, or `getSoundOutput` refused) answers every later request at once as unknown, and so
-does the host simulator.
+PCM's fit, and *GStreamer*'s choice between the bitstream and PCM, read, at the start, the sound
+output and the receiver's descriptors, both from a round of readings asked for then (waiting up to
+1.2 s for it). Each round reads the receiver first (`getSystemSettings`, `getARCState`) and the
+output last, so the output's answer stands for the pair; the cost is that the output's answer waits
+for the two receiver calls, tens of milliseconds as a rule, and at worst a start takes the output as
+unknown. Only the bitstream's choice uses the eARC state. An unknown output counts as neither the
+speakers nor a receiver: *PCM via System* goes in stereo and *PCM via GStreamer* as the track is,
+padded. A receiver with no descriptors read, or none for PCM, takes stereo at 32, 44.1 and 48 kHz. A
+set whose sound output cannot be read (no bus registration, or `getSoundOutput` refused) answers
+every later request at once as unknown, and so does the host simulator.
 
 **eARC multichannel rates** (the row reads *eARC rates*; a multi-select of 32, 44.1, 48, 88.2, 96,
 176.4 and 192 kHz: OK ticks or unticks a rate and stays, Back saves; the row lists up to three
-ticked rates and more as the lowest to the highest with how many, "32–192 kHz (7)") says which
-rates audio with more than two channels goes over eARC at. A TV's eARC output can play fewer rates
-than the receiver declares, and nothing on the TV says which: a rate it lacks is silent, while one
-left unticked only costs a resample to the next. Hence the default, the 48 kHz family; an owner whose
-TV plays more can tick them. Stereo, plain ARC, WOW Orchestra, the TV's speakers and the encoders are
-not affected.
+ticked rates and more as the lowest to the highest with how many, "32–192 kHz (7)") says which rates
+audio with more than two channels goes over eARC at. A TV's eARC output can play fewer rates than
+the receiver declares, and nothing on the TV says which: a rate it lacks is silent, while one left
+unticked only costs a resample to the next. They also decide which DTS cores *GStreamer* sends as
+they are ([audio-bypass.md](audio-bypass.md#when-a-bitstream-goes-as-pcm)). Hence the default, the
+48 kHz family; an owner whose TV plays more can tick them. Stereo PCM, plain ARC, WOW Orchestra,
+the TV's speakers and the encoders are not affected.
 
 **Migration.** The rows replaced *DTS to receiver* and *Dolby TrueHD to receiver*
 (`dts_passthrough`, `truehd_passthrough`). At the first boot each row the owner has not set is

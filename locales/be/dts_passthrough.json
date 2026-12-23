@@ -79,6 +79,7 @@
   "settings.audio.panel_older": "Для старых ТБ на webOS. Root не патрэбны.",
   "settings.audio.panel_dts_decoder": "ТБ павінен падтрымліваць дэкадаванне DTS.",
   "settings.audio.panel_passthrough": "Усталюйце лічбавы выхад гуку ТБ у «Скразны канал».",
+  "settings.audio.panel_bitstream_pcm": "Калі частату дыскрэтызацыі дарожкі нельга перадаць або гук ідзе праз дынамікі ТБ (уключна з WOW Orchestra), праграма дэкадуе яе ў PCM.",
   "settings.audio.panel_newer": "Для новых ТБ на webOS. Root не патрэбны.",
   "settings.audio.panel_tv_pcm": "Колькасць каналаў залежыць ад бягучага выхаду. Дэкодар ТБ прымае PCM да 48 кГц; больш высокія частоты праграма пералічвае ў 48 кГц.",
   "settings.audio.panel_convert_eac3": "Да 5.1 каналаў, з бітрэйтам з «Бітрэйт E-AC-3». Вынік прайграе дэкодар ТБ.",

@@ -1184,18 +1184,18 @@ fn output_facts_read(channels: i64, rate: i64, read: impl FnOnce() -> nj_platfor
 
 /// The route `row`'s track takes this start, with the channels and rate it goes out at. PCM (to
 /// GStreamer or to the TV's decoder) is fitted to the output read now; a GStreamer PCM the output
-/// gives no fit goes as it is, padded to 2, 6 or 8 channels. Every other route sends the track's.
-fn route_pick(chosen: nj_platform::devcaps::AudioRoute, channels: i64, rate: i64) -> crate::route::audio_output::Pick {
-    use crate::route::audio_output::Pick;
+/// gives no fit goes as it is, padded to 2, 6 or 8 channels. A bitstream for GStreamer that cannot
+/// go out there goes as PCM (`route::audio_output::gst_passthrough`). Every other route sends the
+/// track's.
+fn route_pick(row: nj_platform::devcaps::AudioRow, chosen: nj_platform::devcaps::AudioRoute, channels: i64, rate: i64,
+    facts: impl FnOnce(i64, i64) -> crate::route::audio_output::OutputFacts) -> crate::route::audio_output::Pick {
+    use crate::route::audio_output::{gst_lpcm_pick, gst_passthrough, tv_pcm, Pick};
     use nj_platform::devcaps::AudioRoute;
-    let track = Pick { route: chosen, channels: u32::try_from(channels).unwrap_or(0), rate: u32::try_from(rate).unwrap_or(0) };
     match chosen {
-        AudioRoute::TvPcm => crate::route::audio_output::tv_pcm(&output_facts(channels, rate)),
-        AudioRoute::GstLpcm => crate::route::audio_output::gst_lpcm(&output_facts(channels, rate)).unwrap_or(Pick {
-            channels: crate::route::audio_output::pcm_channels(track.channels).unwrap_or(track.channels),
-            ..track
-        }),
-        _ => track,
+        AudioRoute::TvPcm => tv_pcm(&facts(channels, rate)),
+        AudioRoute::GstLpcm => gst_lpcm_pick(&facts(channels, rate)),
+        AudioRoute::GstPassthrough => gst_passthrough(row, &facts(channels, rate)),
+        _ => Pick { route: chosen, channels: u32::try_from(channels).unwrap_or(0), rate: u32::try_from(rate).unwrap_or(0) },
     }
 }
 
@@ -1784,7 +1784,7 @@ fn start_bufferfeed_inner(
                 return Err(crate::route::RouteStartResult::StartFailed);
             };
             // Settings → Audio output: the route of this track's row (TrueHD, DTS, DTS-HD by the
-            // track's profile, PCM / FLAC / ALAC), followed as chosen. One this TV cannot take came
+            // track's profile, PCM / FLAC / ALAC), as `route_pick` fits it. One this TV cannot take came
             // through `devcaps::effective_caps` as the server's transcode.
             use nj_platform::devcaps::{AudioRoute, AudioRow};
             let caps = crate::route::attempt_caps(ps);
@@ -1793,8 +1793,8 @@ fn start_bufferfeed_inner(
             // A stored route this TV cannot take (`devcaps::unmet`) sends the track to the server, as
             // the app has always done with a format it cannot play.
             let tv = crate::catalog::capabilities::tv_abilities();
-            let pick = row.map(|r| route_pick(nj_platform::devcaps::playable_route(r, caps.audio_routes[r.index()], &tv),
-                crate::route::stream_achannels(ps), crate::route::stream_arate(ps)));
+            let pick = row.map(|r| route_pick(r, nj_platform::devcaps::playable_route(r, caps.audio_routes[r.index()], &tv),
+                crate::route::stream_achannels(ps), crate::route::stream_arate(ps), output_facts));
             let route = pick.map(|p| p.route);
             if let (Some(r), Some(p)) = (row, pick) {
                 log(&format!("start_bufferfeed: audio route {r:?} = {:?} {} ch {} Hz (set to {:?})", p.route, p.channels, p.rate, nj_platform::devcaps::audio_route(r)));
@@ -6434,6 +6434,24 @@ mod sink_envelope_tests {
         let facts = output_facts_read(6, 44_100, || SoundOutput::named("external_arc"));
         assert!(facts.output.is_receiver(), "the reading made now, not the speakers read before");
         sound_output::publish(SoundOutput::default());
+    }
+
+    /// GStreamer's bitstream and both PCM routes are decided from the output read at the start; the
+    /// others play as chosen, with nothing read.
+    #[test]
+    fn a_start_reads_the_output_only_for_the_routes_that_depend_on_it() {
+        use crate::route::audio_output::Pick;
+        use nj_platform::devcaps::{sound_output::SoundOutput, AudioRoute, AudioRow};
+        let _serial = nj_base::testlock::serial();
+        let speakers = |channels, rate| output_facts_read(channels, rate, || SoundOutput::named("tv_speaker"));
+        for (chosen, plays) in [(AudioRoute::GstPassthrough, AudioRoute::GstLpcm), (AudioRoute::GstLpcm, AudioRoute::GstLpcm),
+            (AudioRoute::TvPcm, AudioRoute::TvPcm)] {
+            assert_eq!(route_pick(AudioRow::Dts, chosen, 6, 48_000, speakers), Pick { route: plays, channels: 6, rate: 48_000 }, "{chosen:?}");
+        }
+        for chosen in [AudioRoute::ConvertAc3, AudioRoute::LiblxaHbr, AudioRoute::DecodeOnTv] {
+            let pick = route_pick(AudioRow::Dtshd, chosen, 8, 44_100, |_, _| panic!("{chosen:?} read the output"));
+            assert_eq!(pick, Pick { route: chosen, channels: 8, rate: 44_100 });
+        }
     }
 
     #[test]
