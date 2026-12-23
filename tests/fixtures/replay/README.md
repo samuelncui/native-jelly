@@ -379,3 +379,14 @@ were captured afresh on the Linux simulator against the seed-1 mock server with 
 `tools/nativejelly-rec check`, and were replaced with `tools/nativejelly-rec rerecord` (anchor
 preserved). The Home, Settings and Filmography flows contain 661, 1391 and 628 frames. Nothing was
 hand-edited.
+
+**Several filter values (23 December 2026):** on top of the letter strip and Clear filters, the
+Library's pending grid action carries a set of ids and can be the match mode, its menu records the
+choices the listing does not show yet, and its layout keeps a band below the last row while a listing
+is still being read (`SCREEN_SHAPES_PIN`).
+The anchors recorded against `6385658447527794155` cannot be loaded on this shape,
+`6441281704065769728`. All three were captured afresh against the seed-1 mock server in the Linux
+simulator (Xvfb, software GL; Settings and Flow 12 with `WSL_DISTRO_NAME=synthetic-recording`
+`SDL_VIDEODRIVER=x11`) and replaced with `tools/nativejelly-rec rerecord`, anchors preserved. The Home,
+Settings and Filmography flows contain 692, 1383 and 891 frames. All three replayed SAME in Targets and
+Resolve, every difference counter zero. Nothing was hand-edited.
