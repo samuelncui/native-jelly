@@ -232,7 +232,7 @@
       "run_secs": 20,
       "warmup_s": 6,
       "item": "collection_member_movie",
-      "comment": "Detail page of a movie that belongs to a collection with at least two members, so /related carries a collection.related hub and the page draws the collection shelf under its linked heading above Related. detailsec=3 walks focus from the hero to that shelf (hero, cast, the shelf's heading, the shelf: the item needs cast and NO extras, which would add a stop before the heading), which scrolls the page and lifts the heading label with the shelf's focus. On the simulator, mock_pms movie 1041 (a member of collection 50001) has that shape. MEASURED on the dev set 2026-09-28 (main c468aaf8, panel off): loop/s robust_min 60-61, median 61; fps robust_max 1, median 0 once the page settles.",
+      "comment": "Needs the collection shelf, which another change connects for a Jellyfin server; until then the page draws none. Detail page of a movie that belongs to a collection with at least two members, so /related carries a collection.related hub and the page draws the collection shelf under its linked heading above Related. detailsec=3 walks focus from the hero to that shelf (hero, cast, the shelf's heading, the shelf: the item needs cast and NO extras, which would add a stop before the heading), which scrolls the page and lifts the heading label with the shelf's focus. MEASURED on the dev set 2026-09-28 (main c468aaf8, panel off): loop/s robust_min 60-61, median 61; fps robust_max 1, median 0 once the page settles.",
       "triggers": {
         "nativejelly-detail": "$rk",
         "nativejelly-detailsec": 3

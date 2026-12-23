@@ -1,17 +1,20 @@
 """The seeded Jellyfin mock's contracts, over real HTTP against an in-process server."""
 import json
+import os
 import pathlib
 import struct
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 import zlib
 from urllib.parse import quote
 
+import mock_jf
 from mock_jf import (EXTRA_MEDIA_KEY, REFUSED_KEY, V1_KEY, V2_KEY, CatalogLibrary, SeededLibrary as Library,
-                     blurhash, make_server)
+                     blurhash, json_bytes, make_server)
 
 # The server is on loopback; a proxy from the environment must not be asked for it.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -342,6 +345,7 @@ class DemoLibrary(unittest.TestCase):
                                   (CatalogLibrary, "_blur_of", staticmethod(lambda path: "000000"))):
             cls.addClassCleanup(setattr, owner, name, owner.__dict__[name])
             setattr(owner, name, stub)
+        cls.cache, cls.catalog = cache, catalog
         cls.lib = CatalogLibrary(CATALOG, cache)
         cls.rows = {row["_key"]: row for row in cls.lib.items.values()}
 
@@ -363,6 +367,46 @@ class DemoLibrary(unittest.TestCase):
         box = next(r for r in self.lib.of("BoxSet") if r["Name"] == "Blender Open Movies")
         self.assertEqual(self.names(self.lib.get("/Items", {"parentid": box["Id"]}))[:3],
                          ["Singularity", "Charge", "Wing It!"])
+
+    def deck(self, lib):
+        return self.names(lib.get("/UserItems/Resume", {"parentid": lib.views[0]["Id"]}))
+
+    def test_hero_heads_continue_watching_and_the_rest_keep_their_order(self):
+        for film in self.catalog["hero_alternatives"]:
+            with self.subTest(hero=film):
+                lib = CatalogLibrary(CATALOG, self.cache, hero=film)
+                name = lib.by_slug[film]["Name"]
+                self.assertEqual(self.deck(lib), [name] + [n for n in self.deck(self.lib) if n != name])
+
+    def test_an_unknown_hero_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "no-such-film"):
+            CatalogLibrary(CATALOG, self.cache, hero="no-such-film")
+
+    def test_derived_artwork_is_served_and_a_missing_picture_is_a_404(self):
+        with unittest.mock.patch.dict(os.environ, {"NJ_DEMO_CACHE": str(self.cache)}):
+            server = Server(None, catalog=CATALOG)
+        self.addCleanup(server.close)
+        film = self.lib.by_slug[self.catalog["hero"]]["Id"]
+        bare = next(row["Id"] for row in self.lib.of("Movie") if "Logo" not in row["ImageTags"])
+        scaled = []
+        with unittest.mock.patch.object(mock_jf.subprocess, "check_output",
+                                        lambda argv: scaled.append(argv) or b"a picture"):
+            self.assertEqual(server.raw(f"/Items/{film}/Images/Primary?maxWidth=300&maxHeight=450"), b"a picture")
+            for path in (f"/Items/{bare}/Images/Logo?maxWidth=600", f"/Items/{'9' * 32}/Images/Primary"):
+                with self.subTest(path), self.assertRaisesRegex(urllib.error.HTTPError, "404"):
+                    server.raw(path)
+        self.assertEqual(len(scaled), 1)
+        self.assertIn("poster.jpg", " ".join(scaled[0]))
+
+    def test_two_runs_answer_the_same_bytes(self):
+        other = CatalogLibrary(CATALOG, self.cache)
+        for lib_path in (("/UserItems/Resume", {}), ("/Items/Latest", {}),
+                         ("/Items", {"recursive": "true", "includeitemtypes": "Movie,Series,BoxSet"})):
+            with self.subTest(lib_path[0]):
+                answers = [json_bytes(lib.get(lib_path[0], {"parentid": lib.views[0]["Id"], **lib_path[1]}))
+                           for lib in (self.lib, other)]
+                self.assertEqual(*answers)
+        self.assertEqual(json_bytes(list(self.lib.items)), json_bytes(list(other.items)))
 
 
 class BlurHash(unittest.TestCase):

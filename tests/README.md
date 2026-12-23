@@ -47,14 +47,6 @@ default alone.**
 Two more host-side pieces landed with phase 0 of the UI restructure (2026-09-06), and both exist
 so that a recording of the UI can be COMMITTED to this public repository:
 
-- **`tests/mock_pms.py`** is a synthetic Plex Media Server — the endpoints `plex/*.rs` actually
-  request, answered with the fields `plex/models.rs` reads, from a library GENERATED from `--seed`
-  in which every title, name, summary and tag is one word of a closed alphabet (`s` + eight hex
-  digits). No household byte can enter a fixture recorded against it, so no scrub pass is needed
-  — and `scrub.rs` cannot recognise a title anyway. `--selftest` proves the shapes and the
-  determinism (two servers, one seed, byte-identical answers) with no app. Boot the simulator
-  against it with `make sim-shot SIM_PMS=127.0.0.1 SIM_PORT=32499` and any non-empty
-  `$SIM_DIR/nativejelly-token`.
 - **`tests/mock_jf.py`** is the synthetic Jellyfin server; `--seed` generates such a library in
   the same alphabet. It refuses to play one film (`REFUSED_KEY`), which is how a flow reaches the
   player's failure read-out.

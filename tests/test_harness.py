@@ -72,7 +72,7 @@ def _item(n):
 
 def _overlay(items):
     """A minimal, syntactically complete overlay carrying `items` and nothing optional."""
-    return {"pms": {"host": "10.0.0.2", "port": 32400}, "tv": "10.0.0.3", "items": items}
+    return {"pms": {"host": "10.0.0.2", "port": 8096}, "tv": "10.0.0.3", "items": items}
 
 
 class VideoPlaneBindingTests(unittest.TestCase):
@@ -871,14 +871,16 @@ class ReplayFixtures(unittest.TestCase):
         lits, pats = self._alphabet()
         accepts = lambda value: value in lits or any(p.fullmatch(value) for p in pats)
         for value in ("", "hubs", "PG-13", "TV-14", "ac3", "h264", "home.movies.recent",
-                      "home.television.recent", "/library/sections/1/recentlyAdded",
-                      "/library/sections/2/recentlyAdded", "/library/metadata/1001/thumb/1",
-                      "/library/metadata/2001/art/1", "/library/parts/2/1700000002/file.mkv",
+                      "home.television.recent", "/hubs/home/recentlyAdded?type=1&sectionID=1",
+                      "/hubs/home/recentlyAdded?type=2&sectionID=2",
+                      "/library/metadata/1001/thumb/00000000003e90000000000000000000-0a1b2c3d",
+                      "/library/metadata/2001/art/00000000007d10000000000000000000-0a1b2c3d",
+                      "/Videos/00000000003e90000000000000000000/stream.mkv?static=true&MediaSourceId=00000000003e90000000000000000000",
                       "2024-03-14", " ".join(["s01234567"] * 24)):
             self.assertTrue(accepts(value), value)
         for value in ("A household summary", "s01234567 household", "/library/metadata/My Film/thumb/1",
-                      "/library/metadata/1001/thumb/1?X-Plex-Token=secret",
-                      "/library/parts/2/1700000002/household.mkv", "http://nas.local/library/metadata/1001",
+                      "/library/metadata/1001/thumb/00000000003e90000000000000000000-0a1b2c3d?ApiKey=secret",
+                      "/Videos/00000000003e90000000000000000000/household.mkv", "http://nas.local/library/metadata/1001",
                       "s01234567\nThe Godfather", " ".join(["s01234567"] * 23 + ["household"])):
             self.assertFalse(accepts(value), value)
 
@@ -892,7 +894,7 @@ class ReplayFixtures(unittest.TestCase):
             self.assertTrue(accepts(value), "source protocol constant")
         for value in ("UnlistedHouseholdName", "UnlistedUppercaseWord", "nativejelly-app-init=secret",
                       "http://192.0.2.1:32517", "https://127.0.0.1:32517", "http://127.0.0.1:325170",
-                      "http://127.0.0.1:32517?X-Plex-Token=secret", "http://127.0.0.1:32517@private",
+                      "http://127.0.0.1:32517?ApiKey=secret", "http://127.0.0.1:32517@private",
                       "01234567-89ab-4cde-8fab-0123456789ab"):
             self.assertFalse(accepts(value), "unlisted or private-shaped input")
 
@@ -1815,18 +1817,18 @@ class PipelineTier(unittest.TestCase):
         case. Everything else would still pass; the opened path is what tells them apart."""
         good = ["stream: host=192.0.2.10 port=8020 path=/pipe_h264_ac3_1080p.mkv"]
         self.assertTrue(run.a_stream_path(good, "pipe_h264_ac3_1080p.mkv")[0])
-        bad = ["stream: host=192.0.2.10 port=32400 path=/library/parts/12/file.mkv?X-Plex-Token=x"]
+        bad = [f"stream: host=192.0.2.10 port=8096 path=/Videos/{'a' * 32}/stream.mkv?static=true&ApiKey=x"]
         self.assertFalse(run.a_stream_path(bad, "pipe_h264_ac3_1080p.mkv")[0])
         self.assertFalse(run.a_stream_path([], "pipe_h264_ac3_1080p.mkv")[0])
 
         # A case that starts in HLS never opens the clip it names — the ABR playlist is the
         # first thing opened — so the fixture filename is the wrong comparison. What must still
         # hold is that the stream came from THIS case's fixture root.
-        hls = ["stream: 10.0.0.2:53923 path=/__abr/720/master.m3u8?X-Plex-Token=x"]
+        hls = ["stream: 10.0.0.2:53923 path=/__abr/720/master.m3u8?ApiKey=x"]
         self.assertFalse(run.a_stream_path(hls, "pipe_h264_aac_mp4.mp4")[0],
                          "without the flag a playlist is not the named fixture, and says so")
         self.assertTrue(run.a_stream_path(hls, "pipe_h264_aac_mp4.mp4", hls_entry=True)[0])
-        stale = ["stream: 10.0.0.2:53923 path=/library/parts/9/1/file.mkv?X-Plex-Token=x"]
+        stale = [f"stream: 10.0.0.2:53923 path=/Videos/{'a' * 32}/stream.mkv?static=true&ApiKey=x"]
         self.assertFalse(run.a_stream_path(stale, "pipe_h264_aac_mp4.mp4", hls_entry=True)[0],
                          "a stale nativejelly-play library item is what this assertion is FOR")
 
@@ -2892,7 +2894,7 @@ class NetcondRate(unittest.TestCase):
         with open(self.ctl, "w") as f:
             f.write(raw)
 
-    def _pull(self, path="/library/parts/1/file.mkv"):
+    def _pull(self, path="/Videos/1/stream.mkv"):
         netcond.BUCKET.reset()
         c = socket.create_connection(("127.0.0.1", self.port), timeout=30)
         try:
@@ -2973,8 +2975,8 @@ class NetcondRate(unittest.TestCase):
         """The half that was broken until 2026-08-23: `relay` took `Mode.split`, which discards the
         scope, so a scoped mode really applied to every open connection. Scoping is the whole
         reason a #43 leg can throttle the media stream while the control calls stay fast."""
-        self._set(f"rate:{self.KBPS:g}@/library/parts")
-        slow_s, slow = self._pull("/library/parts/1/file.mkv")
+        self._set(f"rate:{self.KBPS:g}@/Videos")
+        slow_s, slow = self._pull("/Videos/1/stream.mkv")
         fast_s, fast = self._pull("/:/timeline?x=1")
         self.assertEqual(len(slow), self.N)
         self.assertEqual(len(fast), self.N)
@@ -6002,7 +6004,7 @@ class JellyfinLogGrading(unittest.TestCase):
 
     def test_a_subtitle_or_fixture_stream_decides_nothing(self):
         for path in (f"/Videos/{self.GUID}/{self.GUID}/Subtitles/3/0/Stream.srt", "/clip.mkv",
-                     "/library/parts/9/1/file.mkv"):
+                     "/fixtures/file.mkv"):
             ok, why = run.a_decision(self.stream(path), "directplay")
             self.assertFalse(ok, why)
 

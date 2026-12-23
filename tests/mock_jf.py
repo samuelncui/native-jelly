@@ -240,7 +240,7 @@ SEEDED_LIBRARIES = ((1, "movies"), (2, "tvshows"), (3, None), (4, "homevideos"))
 SEEDED_EPOCH = 1_690_000_000
 # The film whose playback the server refuses, for the player's failure read-out (focus flow 9).
 REFUSED_KEY = 1130
-# The opt-in playable items' keys, the ones mock_pms.py gave them.
+# The opt-in playable items' keys.
 VERIFY_SHOW_KEY, VERIFY_SEASON_KEY, V1_KEY, V2_KEY = 900001, 900002, 900003, 900004
 EXTRA_MEDIA_KEY = 990001
 CONTENT_TYPES = {"mkv": "video/x-matroska", "mp4": "video/mp4"}

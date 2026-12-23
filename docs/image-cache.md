@@ -57,85 +57,10 @@ and `nativejelly-phcount` are diagnostics and do not change the boot route; ship
 not read them. Native Jelly TV latency, placeholder reduction and memory stability still need
 measurement.
 
-Arm `nativejelly-phcount` alongside the fixture stress triggers below. Its once-per-second line
-reports presented frames with placeholders (`ph_frames`) and placeholder tile draws (`ph`). The
-stress report includes complete interval totals and a placeholder-draw percentage; missing or
-idle instrumentation has no percentage. Compare identical traversal and cache conditions, retain
-the raw logs, and inspect boundary screenshots. Counts span the recorded intervals, including
-startup; they are separate from the pacing summary's startup exclusion. Do not arm `phcount`
-with the poster-gate scenes, which own and reset the same counters.
-
-## Reproducible television stress test
-
-`tools/image-cache-stress.py` serves a synthetic Plex library with 1,200 movies. Each has its own
-rating key, thumbnail path and image-cache key. The approximately 33 KB JPEG fixture shares its
-raster artwork between tiles; an ordinal JPEG comment also makes each response's bytes distinct.
-This tests 1,200 independent cached objects, rather than drawing one cached poster 1,200 times.
-The fixture needs only Python's standard library and contains no credentials or private media.
-
-The server and report commands are host-only and do not operate the television:
-
-```sh
-python3 tools/image-cache-stress.py serve --access-log /tmp/image-cache-access.jsonl
-python3 tools/image-cache-stress.py control --phase warm --images off
-python3 tools/image-cache-stress.py report \
-  --access-log /tmp/image-cache-access.jsonl \
-  --cold-events /tmp/image-cache-cold.log \
-  --warm-events /tmp/image-cache-warm.log \
-  --cold-memory /tmp/image-cache-cold-memory.jsonl \
-  --warm-memory /tmp/image-cache-warm-memory.jsonl
-```
-
-Use a new access-log path for every run; the server refuses to overwrite existing evidence.
-`--count` can raise the library size to 10,000. `--port` defaults to 8027. The loopback-only control
-endpoint changes the phase label and enables or refuses image responses without affecting metadata.
-`GET /__stress/stats` reports both phases' request and distinct-key counts. Neither endpoint logs
-Plex query tokens.
-
-The device-owning lane follows [tv-lock](../.agents/skills/tv-lock/SKILL.md) and
-[tv-session](../.agents/skills/tv-session/SKILL.md), using the debug installation. Read its runtime
-root and event-log path with `make -s print-rundir FLAVOR=debug` and
-`make -s print-eventlog FLAVOR=debug`. `tv-session.sh up` clears triggers, so custom fixture triggers
-must be installed for a subsequent close-first `make FLAVOR=debug run` launch under the same lease.
-
-1. Build and deploy the current debug binary. Confirm its deployed hash, then close the app. Set
-   aside its image-cache directory for a cold run, preserving any pre-existing cache to restore
-   afterwards. Do not touch the stable installation or sign out to clear the cache.
-2. In the debug runtime root, arm `nativejelly-pms-origin` with `http://<HOST_LAN_IP>:8027`,
-   `nativejelly-token` with a synthetic value such as `image-cache-fixture`, and empty
-   `nativejelly-library`, `nativejelly-libosc`, `nativejelly-framedrop` and `nativejelly-imagecache-stats`
-   files. Remove the GPU/CPU profiler and recorder triggers for quotable frame rates.
-3. Launch the app and verify the `route=library` heartbeat and 1,200-item grid. The existing
-   oscillator traverses the real grid at one row per 350 ms and reverses at the document ends.
-   At six columns, allow **at least 160 seconds** per leg for a full down-and-up traversal, including
-   startup. Longer legs may be needed if discovery or the host firewall delays requests. Finish
-   based on the distinct-image and disk-hit evidence, not the elapsed time alone.
-4. While running, sample the selected binary's PID (use its executable inode, not a bare
-   `pidof nativejelly`) and `/proc/<pid>/status`. Save JSONL memory rows shaped as
-   `{"at_s":0,"rss_kib":123456,"hwm_kib":123456}`. Capture and inspect the grid near both ends;
-   take screenshots outside the pacing interval. Keep the complete cold event log and PID.
-5. Close the process, retaining the disk cache, then run the control command above. Relaunch
-   the same binary with the same triggers; confirm a **new process** and repeat the traversal,
-   memory sampling and captures. The fixture still answers metadata, but any image request now
-   returns HTTP 503 and is counted as a failed warm request. Preserve the warm event log and PID.
-6. Run the report. It requires over 1,000 distinct fetched images in the cold leg, over 1,000
-   listing items paged and disk-cache hits in the warm leg, zero warm network image requests and
-   fetches, populated cache entries/bytes, and at least 90 Library heartbeat samples per leg.
-   Simulator, recorder and profiler logs are refused as pacing evidence. At least 1,000 actual
-   frame intervals must also be recorded. The report includes frame/loop-rate distributions,
-   exact counts above 16.7/33.3/50/100 ms, longest presentation gap, worst per-second p95/p99,
-   slow CPU-frame phase attribution, and RSS distributions when supplied. The first five Library
-   heartbeat samples and the unfinished last window are excluded from timing summaries. It does not claim
-   that the two PIDs differ or grade visual completeness: keep that evidence alongside it.
-7. Stop the fixture, close the automated app, restore any cache set aside for the test, clear the
-   fixture triggers, restore the interactive app through `tv-session.sh down`, and release the TV.
-
-The workload's encoded working set is approximately 40 MB. A larger real library or cache-capacity
-test must separately exceed the configured cache limit; this cold/warm experiment establishes
-persistence across process restarts and the cost of traversing more than 1,000 unique image keys.
-The ordinary 18-second `fps:library-scroll` scene is too short to establish that coverage.
-
-Host checks for the fixture and its evidence gates are `python3 tests/test_image_cache_stress.py`.
+Arm `nativejelly-phcount` to count them. Its once-per-second line reports presented frames with
+placeholders (`ph_frames`) and placeholder tile draws (`ph`). Compare identical traversal and cache
+conditions, retain the raw logs, and inspect boundary screenshots. Do not arm `phcount` with the
+poster-gate scenes, which own and reset the same counters.
 
 ## Large-grid snapshot cost
 
@@ -153,15 +78,14 @@ heartbeat now measures consecutive Swap-to-Swap intervals as well as CPU work. I
 gaps are excluded. `frame_gt16`, `frame_gt33`, `frame_gt50` and `frame_gt100` count intervals
 strictly longer than 1/60, 1/30, 1/20 and 1/10 second. The fixed-memory histogram reports rounded-up
 millisecond percentile bounds per heartbeat, with an overflow percentile bounded by the observed
-maximum. The report labels the worst per-window percentiles rather than presenting them as
-percentiles of the entire run. `FRAMEDROP` lines separately explain slow CPU work by phase and
+maximum. Those are percentiles of one
+window, never of the entire run. `FRAMEDROP` lines separately explain slow CPU work by phase and
 upload count. The existing `dropped=` field counts undeliverable UI messages and is **not** a
 frame-drop counter.
 
-For an A/B control on the same binary, arm the diagnostic `nativejelly-imagecache-bypass`, label the
-fixture phase `baseline` with images on, restart, and repeat the same traversal. This bypasses
-only disk reads/writes; the bounded RAM/GPU tiers and frame budget stay the same. Remove the
-trigger before cold/warm legs. Pass `--baseline-events` and optionally `--baseline-memory` to
-the report to compare actual gap frequencies and longest stalls. Capture screenshots outside
-the measured intervals. A cache hit saving network bytes does not establish a frame-pacing
+For an A/B control on the same binary, arm the diagnostic `nativejelly-imagecache-bypass`,
+restart, and repeat the same traversal. This bypasses only disk reads/writes; the bounded RAM/GPU
+tiers and frame budget stay the same. Remove the trigger
+afterwards. Capture screenshots
+outside the measured intervals. A cache hit saving network bytes does not establish a frame-pacing
 improvement; compare the distributions before making that claim.
