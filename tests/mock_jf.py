@@ -413,6 +413,8 @@ class SeededLibrary:
             rows = [r for r in rows if r["SortName"].lower().startswith(q["namestartswith"].lower())]
         if "namelessthan" in q:
             rows = [r for r in rows if r["SortName"].lower() < q["namelessthan"].lower()]
+        if q.keys() & {"anyprovideridequals", "hasimdbid", "hastmdbid", "hastvdbid"}:
+            raise ValueError("provider ids")  # no seeded item has one
         if "searchterm" in q:
             term = q["searchterm"].lower()
             rows = [r for r in rows if term in r["Name"].lower()]
@@ -577,8 +579,10 @@ class SeededLibrary:
         return self.user_data(row)
 
     def report(self, path: str, body: dict) -> None:
-        row = self.items.get(body.get("ItemId", ""))
-        if row is None or path == "/Sessions/Playing" or body.get("Failed"):
+        if not isinstance(body, dict) or body.get("ItemId") not in self.items:
+            raise ValueError("ItemId")
+        row = self.items[body["ItemId"]]
+        if path == "/Sessions/Playing" or body.get("Failed"):
             return
         position = body.get("PositionTicks", 0)
         runtime = row.get("RunTimeTicks", 0)
@@ -641,7 +645,10 @@ class SeededHandler(Handler):
         if path in self.FIXED_POST:
             return super().do_POST()
         length = int(self.headers.get("Content-Length", "0") or 0)
-        body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+        except ValueError:
+            return self._unknown()
         library = self.server.library
         parts = path.strip("/").split("/")
         row = library.items.get(parts[1]) if len(parts) > 1 else None
@@ -651,8 +658,11 @@ class SeededHandler(Handler):
         if path in ("/Sessions/Logout", "/LiveStreams/Close"):
             return self._send(204, b"")
         if path in ("/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"):
-            with self.server.lock:
-                library.report(path, body)
+            try:
+                with self.server.lock:
+                    library.report(path, body)
+            except ValueError:
+                return self._unknown()
             return self._send(204, b"")
         if row and len(parts) == 3 and parts[0] == "Items" and parts[2] == "PlaybackInfo":
             return self._json({"MediaSources": row.get("MediaSources", []), "PlaySessionId": "play1"})

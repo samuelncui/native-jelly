@@ -174,12 +174,22 @@ class SeededLibrary(unittest.TestCase):
         movie = self.library(0)[0]["Id"]
         asks = [f"{MOVIES}Nope", f"{MOVIES}&Filters=IsNope", f"{MOVIES}&Limit=many",
                 f"{MOVIES}&StartIndex=x", f"/Shows/{show}/Episodes?AdjacentTo={movie}",
-                f"/Shows/{show}/Episodes?SortBy=Nope", f"/Items/{movie}/Images/Primary?maxWidth=wide"]
+                f"/Shows/{show}/Episodes?SortBy=Nope", f"/Items/{movie}/Images/Primary?maxWidth=wide",
+                f"{MOVIES}&HasImdbId=true", f"{MOVIES}&AnyProviderIdEquals=Imdb.tt0000001"]
         for path in asks:
             with self.assertRaises(urllib.error.HTTPError) as caught:
                 self.server.raw(path)
             self.assertEqual(caught.exception.code, 404, path)
         self.assertEqual(self.server.httpd.unknown, [f"GET {p}" for p in asks])
+
+    def test_playback_reports_it_cannot_place_are_recorded(self):
+        path = "/Sessions/Playing/Progress"
+        url = f"http://127.0.0.1:{self.server.httpd.server_address[1]}{path}"
+        for body in (b"{", b"[]", b"{}", json.dumps({"ItemId": "0" * 32, "PositionTicks": 1}).encode()):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                OPENER.open(urllib.request.Request(url, data=body, method="POST"), timeout=5)
+            self.assertEqual(caught.exception.code, 404, body)
+        self.assertEqual(self.server.httpd.unknown, [f"POST {path}"] * 4)
 
     def test_images_decode_inside_the_asked_box(self):
         movie = self.library(0)[0]["Id"]
