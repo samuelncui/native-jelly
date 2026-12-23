@@ -102,6 +102,8 @@ pub(crate) struct Cinema {
 
 pub(crate) struct PlaybackSession {
     pub(crate) cinema: Option<Cinema>,
+    /// The viewer's sleep timer. It outlives the item: only leaving the player puts it back to off.
+    pub(crate) sleep: super::SleepTimer,
     /// Frozen for one logical playback, including its retries and track changes.
     direct_play_mode: DirectPlayMode,
     /// This playback was refused by the cached device sandbox preflight. No Engine exists.
@@ -449,6 +451,7 @@ impl PlaybackSession {
     /// born as. Every String empty, every id 0 or `UNSET`, both HUD buffers NUL.
     pub(crate) const IDLE: PlaybackSession = PlaybackSession {
         cinema: None,
+        sleep: super::SleepTimer::OFF,
         direct_play_mode: DirectPlayMode::Auto,
         jail_load_blocked: false,
         native_start_refused: None,
@@ -546,6 +549,7 @@ impl PlaybackSession {
     pub(crate) fn publication(&self) -> PlaybackSession {
         let PlaybackSession {
             cinema,
+            sleep,
             direct_play_mode,
             jail_load_blocked,
             native_start_refused,
@@ -607,6 +611,7 @@ impl PlaybackSession {
         } = self;
         PlaybackSession {
             cinema: cinema.clone(),
+            sleep: *sleep,
             direct_play_mode: *direct_play_mode,
             jail_load_blocked: *jail_load_blocked,
             native_start_refused: *native_start_refused,
@@ -5657,12 +5662,24 @@ pub(crate) fn set_direct_play_mode(mode: DirectPlayMode) -> bool {
 }
 
 /// What the player does at an episode's credits when a successor is queued — install-wide, like
-/// [`DIRECT_PLAY_MODE`]. Read by `appkit::player_hud::slot` every frame and by `finish_playback` at
+/// [`DIRECT_PLAY_MODE`]. Read through
+/// [`next_episode_mode_for`] by `appkit::player_hud::slot` every frame and by `finish_playback` at
 /// the end of the stream.
 static NEXT_EPISODE_MODE: AtomicU8 = AtomicU8::new(0); // NextEpisodeMode::Countdown's index
 
 pub(crate) fn next_episode_mode() -> NextEpisodeMode {
     NextEpisodeMode::from_index(NEXT_EPISODE_MODE.load(Ordering::Relaxed))
+}
+
+/// What the end of the item `ps` plays does: the preference, or `Off` while the sleep timer is set
+/// to the end of the video.
+pub(crate) fn next_episode_mode_for(ps: &PlaybackSession) -> NextEpisodeMode {
+    if ps.sleep.choice() == super::SleepChoice::EndOfEpisode { NextEpisodeMode::Off } else { next_episode_mode() }
+}
+
+/// Would "End of current video" stop anything? Only when the end of this item would start another one.
+pub(crate) fn sleep_at_episode_end_offered(ps: &PlaybackSession) -> bool {
+    !is_live(ps) && up_next(ps).is_some() && next_episode_mode() != NextEpisodeMode::Off
 }
 
 pub(crate) fn restore_next_episode_mode(mode: NextEpisodeMode) {
@@ -7334,6 +7351,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
         let preview = request.as_ref().is_some_and(|r| r.preview);
         *s = PlaybackSession {
             cinema: s.cinema.take(),
+            sleep: s.sleep,
             direct_play_mode: plan.direct_play_mode,
             jail_load_blocked: false,
             native_start_refused: None,

@@ -1882,7 +1882,8 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   changes playback behaviour), `/tmp/nativejelly-marker[=intro|credits]` (once playing, seek to 5s before that
   server marker — the only practical way to reach the Skip Intro / Skip Credits pill, and, via a
   `final` credits marker, the whole finish → Up Next → auto-advance chain, without playing 50
-  minutes of episode first),
+  minutes of episode first), `/tmp/nativejelly-sleepminute=<ms>` (how long one minute of the player's
+  sleep timer lasts, so a timed choice from the More menu runs out in seconds),
   **`/tmp/nativejelly-nowan[=slow]`** (the OFFLINE reproduction: every name that would have gone
   to a resolver — plex.tv, discover, an UNPINNED `plex.direct` origin — fails as it does on a LAN
   whose uplink is down, while a literal or a pinned name is untouched; `slow` first spends the

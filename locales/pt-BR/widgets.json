@@ -4,6 +4,8 @@
   "widgets.diagnostics.failed": "Falha ao enviar os diagnósticos",
   "widgets.menu.options": "Opções",
   "widgets.menu.quality": "Qualidade",
+  "widgets.menu.sleep_timer": "Timer para dormir",
+  "widgets.menu.sleep_timer.episode": "Fim do vídeo atual",
   "widgets.menu.stats": "Estatísticas",
   "widgets.menu.diagnostics": "Enviar diagnósticos",
   "widgets.badge.forced": "FORÇADAS",

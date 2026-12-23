@@ -514,6 +514,11 @@ fn parse_bench_n(v: &str) -> u32 {
         v.parse().ok().filter(|n: &u32| *n > 0).unwrap_or(bench::DEFAULT_BENCH_N)
     }
 }
+/// `/tmp/nativejelly-sleepminute=<ms>` — how long one minute of the player's sleep timer lasts, so
+/// a timed choice can be watched running out. A real minute when unarmed or not a positive number.
+pub(crate) fn sleep_minute_ms() -> u64 {
+    nj_base::devtrig::read("sleepminute").and_then(|v| v.trim().parse().ok()).filter(|ms| *ms > 0).unwrap_or(60_000)
+}
 /// `/tmp/nativejelly-framedrop[=<ms>]`.
 pub(crate) fn framedrop_value() -> Option<String> {
     nj_base::devtrig::read("framedrop")

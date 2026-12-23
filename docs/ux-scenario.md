@@ -695,10 +695,17 @@ full-screen sheet. All three are modal while open: they take every key, and BACK
   closes. Subtitles offers the item's subtitle tracks plus *Off*; both text and image (PGS/VobSub)
   subtitles render. Audio offers the item's audio tracks. Switching is a **server-side** selection,
   so it persists as the item's preference rather than lasting only this session.
-- **More** opens a popover led by the **Quality** ladder — Auto plus the fixed rungs — with an
-  *Options* section beneath it: **Stats for nerds**, an On/Off toggle that overlays live playback
-  statistics, plus **Send diagnostics** when that row is enabled. LEFT/RIGHT are deliberately
-  swallowed here: it is one column.
+- **More** opens a popover led by **Quality** and **Sleep timer**, two rows that each read out the
+  current setting and open a page of choices, with an *Options* section beneath them: **Stats for
+  nerds**, an On/Off toggle that overlays live playback statistics, plus **Send diagnostics** when
+  that row is enabled. It is one column: RIGHT opens a row's page and LEFT goes back.
+  - **Quality** is the ladder: Auto plus the fixed rungs.
+  - **Sleep timer** stops playback after 15, 30, 45, 60 or 90 minutes, or at the end of the video
+    playing (*End of current video*, listed only when another one would start by itself). When the
+    time is up the player closes as it does for Stop: the position is saved, the page playback
+    started from comes back and no next episode starts. The time runs on while paused, across
+    episodes and channels, and while the television is in another app or in standby. Picking a time
+    again starts it over; leaving the player turns it off, and it is never saved.
 
 The app exposes **no subtitle appearance settings**, and its client-rendered subtitles do not read
 the television's own subtitle settings — stated here because that is what makes the second half of
@@ -731,8 +738,8 @@ is held up, so the countdown is never invisible.
 
 Only a credits marker that runs to the end of the item qualifies (a mid-item credits marker keeps
 the Skip Credits pill), and only under the default *Next episode* setting, *Up Next countdown*:
-under *After credits* and *Off* the discs stay through the credits, with no tile, countdown or HUD
-raise.
+under *After credits* and *Off*, and with the sleep timer at *End of current video*, the discs stay
+through the credits, with no tile, countdown or HUD raise.
 
 Up Next deliberately outranks Skip Credits: with somewhere to go, "next episode" is the better
 offer.
@@ -744,8 +751,8 @@ raises Up Next and can never raise a Skip pill: a movie's tail must not grow a *
 pointing nowhere. The practical consequence for a bench test is that on a Pass-less server **Skip
 Credits is unreachable**, and only *Skip Intro* and *Up Next* can be exercised.
 
-At the end of an item with nothing queued — or with *Next episode* set to *Off* — the player simply
-exits to the page it came from. **There
+At the end of an item with nothing queued — or with *Next episode* set to *Off* or the sleep
+timer at *End of current video* — the player simply exits to the page it came from. **There
 is no full-screen post-play interstitial** — one was built and is deliberately not shipped.
 
 ### 6.8 Info and Chapters

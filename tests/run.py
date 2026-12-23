@@ -134,7 +134,7 @@ ALL_TRIGGERS = [
     "nativejelly-collection",
     # the Library's listing type (TYPE menu value), for scenes such as library-collections
     "nativejelly-libtype",
-    "nativejelly-autoseek", "nativejelly-menupick", "nativejelly-menu", "nativejelly-submenuosc", "nativejelly-more", "nativejelly-moreosc", "nativejelly-subtiming", "nativejelly-noaudio",
+    "nativejelly-autoseek", "nativejelly-menupick", "nativejelly-menu", "nativejelly-submenuosc", "nativejelly-more", "nativejelly-moreosc", "nativejelly-sleepminute", "nativejelly-subtiming", "nativejelly-noaudio",
     "nativejelly-grid", "nativejelly-autoplay", "nativejelly-h265", "nativejelly-playidx", "nativejelly-url",
     "nativejelly-play", "nativejelly-server", "nativejelly-ffprobe", "nativejelly-token", "nativejelly-servers",
     # UI/FPS scenes (both profiler triggers MUST be cleared; either invalidates production pacing)

@@ -19,6 +19,14 @@
     "value": "Quality",
     "description": "Option or section label in the player overflow menu."
   },
+  "widgets.menu.sleep_timer": {
+    "value": "Sleep timer",
+    "description": "Row and page title in the player overflow menu. The page picks when playback stops by itself."
+  },
+  "widgets.menu.sleep_timer.episode": {
+    "value": "End of current video",
+    "description": "Sleep timer choice: playback stops when the video playing ends. Also the trailing value beside Sleep timer."
+  },
   "widgets.menu.stats": {
     "value": "Stats for nerds",
     "description": "Option or section label in the player overflow menu."

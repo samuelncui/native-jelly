@@ -898,6 +898,8 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             restore_window(app.win);
             nj_machine::idle::invalidate();
             app.library_poll.foregrounded(fr.now);
+            // Before the parked session reloads: a timer that ran out in standby must not restart it.
+            sleep_timer_tick(app);
             let activation = drive_foreground(
                 &mut app.player.lifecycle,
                 &mut app.player.session,
@@ -1469,14 +1471,18 @@ fn playback_may_run(app: &App) -> bool {
 /// The next episode is about to start by itself: hold it back while the player asks whether
 /// anybody is still watching (`appkit::still_watching`). Both automatic hand-offs of
 /// [`playback_tick`], the end of the stream and the Up Next countdown, pass here; nothing a viewer
-/// presses does.
+/// presses does. Where the sleep timer ends playback here, because its time is up or it was set to
+/// the end of this video, nothing is asked.
 ///
 /// The episode that brought the question up has reached its hand-off, so however it is left now it
 /// counts as finished, exactly as [`play_up_next`] would have left it.
 fn hold_for_still_watching(app: &mut App, now: u32) -> bool {
     let ps = &mut app.player.session;
+    // a copy: `sleep_timer_tick` owns the minutes left and acts on them after the hand-off
+    let mut sleep = ps.sleep;
     if ps.cinema.is_some()
-        || crate::route::next_episode_mode() == crate::route::NextEpisodeMode::Off
+        || crate::route::next_episode_mode_for(ps) == crate::route::NextEpisodeMode::Off
+        || sleep.tick(clock::uptime_ms())
         || crate::route::up_next(ps).is_none()
     {
         return false;
@@ -1509,6 +1515,32 @@ fn hold_for_still_watching(app: &mut App, now: u32) -> bool {
 /// own), and the bar has stops only while it is drawn.
 fn pointer_on_bar(app: &App, x: f32, y: f32) -> bool {
     app.pages.input.hit.top_at(x, y).is_some_and(|stop| stop.key.elem >= crate::ui::dispatch::STRIP_BASE)
+}
+
+/// Leave the player once the sleep timer is due, exactly as Stop does. Not gated on
+/// [`playback_may_run`]: a session parked by an app switch ends too, instead of reloading at the
+/// next foreground.
+fn sleep_timer_tick(app: &mut App) {
+    if app.player.session.sleep == crate::route::SleepTimer::OFF {
+        return;
+    }
+    let Some(player) = super::bridge::player_mut(&mut app.pages) else {
+        // left without `exit_player`: a sign-out or a profile switch
+        app.player.session.sleep = crate::route::SleepTimer::OFF;
+        return;
+    };
+    if !app.player.session.sleep.tick(clock::uptime_ms()) {
+        return;
+    }
+    log("sleep timer: due, leaving the player");
+    player.up_next.cancel();
+    // A parked session has no Engine to report its stop. Zero is no position to save: the server
+    // keeps its own.
+    if let Some(ns) = app.player.lifecycle.parked_at().filter(|ns| *ns > 0) {
+        crate::player::report_stop_without_engine(&mut app.player.session, ns);
+    }
+    app.player.lifecycle.replace_with_new_playback(); // nothing is left to reload
+    exit_player(&mut app.player.session, &mut app.adapters.player, &mut app.refresh_hubs_at, &mut app.pages);
 }
 
 pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
@@ -1559,7 +1591,7 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // so the steady-state cost is one atomic load.
         crate::player::report::tick(&mut app.player.session);
         // end-of-stream: the pipeline drained at the credits → hand off to Up Next when the
-        // show has another episode queued and the Next episode preference is not Off, else leave
+        // show has another episode queued and `route::next_episode_mode_for` is not Off, else leave
         // the player (back to the detail page or home, whichever is behind), instead of freezing
         // on the last frame.
         let failed_intro = app.player.session.cinema.is_some()
@@ -1608,6 +1640,8 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 }
             }
         }
+        // After the auto-advance chain, so a next episode requested on this very tick is cancelled too.
+        sleep_timer_tick(app);
         // Post-playback refreshes. Both read the server's user data for what was just played, so
         // both wait until the stop's own report has been attempted (`timeline_stops_settled`):
         // asked earlier, the answer predates the position that report carries.
@@ -4040,8 +4074,9 @@ mod lifecycle_regression_tests {
                             length = n.trim().parse().unwrap();
                         }
                     }
-                    reader.read_exact(&mut vec![0; length]).unwrap();
-                    log.lock().unwrap().push(request.clone());
+                    let mut sent = vec![0; length];
+                    reader.read_exact(&mut sent).unwrap();
+                    log.lock().unwrap().push(format!("{request}{}", String::from_utf8_lossy(&sent)));
                     if first {
                         first = false;
                         arrived.send(()).unwrap();
@@ -5049,6 +5084,292 @@ mod lifecycle_regression_tests {
         crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
         step(&mut rig.app, &mut t, vec![]);
         assert!(crate::route::play_pending() && !asking(&rig.app));
+    }
+
+    /// The timer's clock is the replay tick; put back when the test ends.
+    struct SleepClock;
+    impl SleepClock {
+        fn at(ms: u32) -> Self {
+            crate::app::clock::set_replay(ms);
+            Self
+        }
+    }
+    impl Drop for SleepClock {
+        fn drop(&mut self) {
+            crate::app::clock::set_replay(0);
+        }
+    }
+
+    const QUARTER_HOUR: u32 = 15 * 60_000;
+
+    fn set_sleep(rig: &mut Rig, choice: crate::route::SleepChoice) {
+        apply_more_action(&mut rig.app.player.session, &mut rig.app.adapters.player, &mut rig.app.bridge,
+            crate::appkit::more_menu::Action::SetSleep(choice));
+    }
+
+    /// Playing an episode with a successor, launched from its detail page.
+    fn episode_from_its_page(rig: &mut Rig, t: &mut u32) -> nj_machine::machine::EntryId {
+        *t = product_transition(&mut rig.app);
+        settle(&mut rig.app, t);
+        super::super::bridge::open_detail(&mut rig.app.pages, &mut rig.app.bridge, rig.sid, "1", None, None);
+        settle(&mut rig.app, t);
+        let origin = play_with_a_landing_inside_the_dip(rig, t);
+        assert!(crate::route::up_next(&rig.app.player.session).is_some(), "premise: a successor is queued");
+        origin
+    }
+
+    fn assert_left_for(rig: &Rig, origin: nj_machine::machine::EntryId) {
+        assert!(!crate::route::play_pending(), "no next episode was requested");
+        assert!(!rig.app.adapters.player.is_live());
+        assert!(!crate::route::has_url(&rig.app.player.session));
+        assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+        assert_eq!(rig.app.player.session.sleep, crate::route::SleepTimer::OFF);
+    }
+
+    /// A timed choice leaves the player for the page it was launched from at its minute and not a
+    /// tick before, paused or not, and starts nothing after it.
+    #[test]
+    fn a_due_sleep_timer_returns_to_the_page_playback_started_from() {
+        let _serial = nj_base::testlock::serial();
+        for pause in [false, true] {
+            let Some(mut rig) = Rig::new() else {
+                eprintln!("SKIPPED a_due_sleep_timer_returns_to_the_page_playback_started_from: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let _clock = SleepClock::at(1_000);
+            let mut t = 0;
+            let origin = episode_from_its_page(&mut rig, &mut t);
+            set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
+            set_paused(pause);
+            crate::app::clock::set_replay(1_000 + QUARTER_HOUR - 1);
+            settle(&mut rig.app, &mut t);
+            assert!(rig.app.adapters.player.is_live(), "still playing just before the time");
+            crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
+            settle(&mut rig.app, &mut t);
+            set_paused(false);
+            assert_left_for(&rig, origin);
+        }
+    }
+
+    /// Off again, or gone with the player: the time passes and nothing happens.
+    #[test]
+    fn a_cancelled_or_left_behind_sleep_timer_never_fires() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED a_cancelled_or_left_behind_sleep_timer_never_fires: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _clock = SleepClock::at(1_000);
+        let mut t = 0;
+        let origin = episode_from_its_page(&mut rig, &mut t);
+        set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
+        set_sleep(&mut rig, crate::route::SleepChoice::Off);
+        crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
+        settle(&mut rig.app, &mut t);
+        assert!(rig.app.adapters.player.is_live(), "the timer was turned off");
+
+        set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
+        let back = back_key(t + 16);
+        step(&mut rig.app, &mut t, vec![back]);
+        settle(&mut rig.app, &mut t);
+        assert_left_for(&rig, origin);
+    }
+
+    /// The time covers an automatic next episode, and ends that one.
+    #[test]
+    fn a_sleep_timer_carries_over_to_the_next_episode() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED a_sleep_timer_carries_over_to_the_next_episode: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::AfterCredits);
+        let _clock = SleepClock::at(1_000);
+        let mut t = 0;
+        let origin = episode_from_its_page(&mut rig, &mut t);
+        set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
+        crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        step(&mut rig.app, &mut t, vec![]);
+        assert!(crate::route::play_pending(), "the next episode is requested as ever");
+        poll_until("the next episode never started", || {
+            step(&mut rig.app, &mut t, vec![]);
+            rig.app.adapters.player.is_live()
+        });
+        assert_eq!(crate::route::cur_rk(&rig.app.player.session), "2");
+        assert_eq!(rig.app.player.session.sleep.left_min(), 15, "the timer runs on over the new plan");
+        crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
+        settle(&mut rig.app, &mut t);
+        assert_left_for(&rig, origin);
+    }
+
+    /// Time running out on the very tick the Up Next countdown does: the player is left and the next
+    /// episode does not start.
+    #[test]
+    fn a_due_sleep_timer_beats_the_countdown_of_the_same_tick() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED a_due_sleep_timer_beats_the_countdown_of_the_same_tick: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let mut fr = rig.due_up_next();
+        let _clock = SleepClock::at(1_000);
+        set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
+        crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
+        unsafe { playback_tick(&mut rig.app, &mut fr); }
+        assert!(!crate::route::play_pending());
+        assert!(!super::super::bridge::player(&rig.app.pages).unwrap().up_next.armed());
+        frame(&mut rig.app, 48);
+        assert!(super::super::bridge::player(&rig.app.pages).is_none());
+    }
+
+    /// "End of current video": the credits offer no Up Next, and the end of the stream leaves the player
+    /// although a successor is queued and the preference would start it.
+    #[test]
+    fn end_of_episode_stops_at_the_end_of_the_stream() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED end_of_episode_stops_at_the_end_of_the_stream: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::Countdown);
+        let mut t = 0;
+        let origin = episode_from_its_page(&mut rig, &mut t);
+        assert!(crate::route::sleep_at_episode_end_offered(&rig.app.player.session));
+        set_sleep(&mut rig, crate::route::SleepChoice::EndOfEpisode);
+        assert_eq!(crate::route::next_episode_mode_for(&rig.app.player.session), crate::route::NextEpisodeMode::Off);
+        crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        settle(&mut rig.app, &mut t);
+        assert_left_for(&rig, origin);
+    }
+
+    /// "End of current video" picked inside the credits takes the Up Next tile and its countdown away.
+    #[test]
+    fn end_of_episode_takes_up_next_off_the_credits() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED end_of_episode_takes_up_next_off_the_credits: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::Countdown);
+        let _clock = SleepClock::at(1_000);
+        let mut t = playing_inside_final_credits(&mut rig);
+        assert!(super::super::bridge::player(&rig.app.pages).unwrap().up_next.armed(), "premise");
+        set_sleep(&mut rig, crate::route::SleepChoice::EndOfEpisode);
+        assert!(Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view()).ctrl.is_discs());
+        step(&mut rig.app, &mut t, vec![]);
+        step(&mut rig.app, &mut t, vec![]);
+        t += crate::appkit::up_next::COUNTDOWN_MS;
+        step(&mut rig.app, &mut t, vec![]);
+        assert!(!crate::route::play_pending(), "the countdown went with the tile");
+        crate::route::restore_next_episode_mode(crate::route::NextEpisodeMode::Off);
+        assert!(!crate::route::sleep_at_episode_end_offered(&rig.app.player.session), "nothing follows under Off");
+    }
+
+    /// The time runs out while the app is in the background. The parked session ends there, or at
+    /// the foreground edge itself when the process was frozen until then; either way nothing reloads.
+    #[test]
+    fn a_sleep_timer_that_ran_out_in_the_background_does_not_resume() {
+        let _serial = nj_base::testlock::serial();
+        for frozen in [false, true] {
+            let Some(mut rig) = Rig::new() else {
+                eprintln!("SKIPPED a_sleep_timer_that_ran_out_in_the_background_does_not_resume: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let _clock = SleepClock::at(1_000);
+            let mut t = 0;
+            let origin = episode_from_its_page(&mut rig, &mut t);
+            set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
+            crate::player::SHARED.playpos_ns.store(300_000_000_000, std::sync::atomic::Ordering::Relaxed);
+            crate::player::SHARED.duration_ns.store(600_000_000_000, std::sync::atomic::Ordering::Relaxed);
+            let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+            event(&mut rig.app, &mut fr, 0x104);
+            assert!(rig.app.player.lifecycle.awaiting_load());
+            let stops = |rig: &Rig| -> Vec<String> {
+                rig.requests.lock().unwrap().iter().filter(|r| r.contains("/Sessions/Playing/Stopped")).cloned().collect()
+            };
+            assert!(stops(&rig).is_empty(), "an app switch is not a stop");
+            crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
+            if !frozen {
+                unsafe { playback_tick(&mut rig.app, &mut fr); }
+            }
+            rig.app.ev[..4].copy_from_slice(&0x106u32.to_ne_bytes());
+            unsafe { ingest_sdl_event_with_window(&mut rig.app, &mut fr, |_| {}); }
+            assert!(!rig.app.player.lifecycle.awaiting_load());
+            assert!(!rig.app.adapters.player.is_live(), "the foreground reloaded an ended session");
+            settle(&mut rig.app, &mut t);
+            crate::route::drain_scrobble();
+            let stops = stops(&rig);
+            assert_eq!(stops.len(), 1, "the server is told once that the playback is over: {stops:?}");
+            assert!(stops[0].contains("\"PositionTicks\":3000000000"), "at the five minutes it was left at: {stops:?}");
+            assert_left_for(&rig, origin);
+        }
+    }
+
+    // The sleep timer beside the Still watching question.
+
+    /// **The sleep timer comes first**: where it ends playback, an idle hour asks nothing. Its time
+    /// runs out on the tick the stream ends, or it was set to the end of the video.
+    #[test]
+    fn a_sleep_timer_that_ends_playback_asks_nothing() {
+        let _serial = nj_base::testlock::serial();
+        for choice in [crate::route::SleepChoice::Minutes(15), crate::route::SleepChoice::EndOfEpisode] {
+            let Some(mut rig) = Rig::new() else {
+                eprintln!("SKIPPED a_sleep_timer_that_ends_playback_asks_nothing: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::AfterCredits);
+            let _still = StillWatchingGuard::set(crate::route::StillWatching::Episodes2);
+            let _clock = SleepClock::at(1_000);
+            let mut t = 0;
+            let origin = episode_from_its_page(&mut rig, &mut t);
+            set_sleep(&mut rig, choice);
+            an_hour_without_input(&mut rig.app, t);
+            if choice != crate::route::SleepChoice::EndOfEpisode {
+                crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
+            }
+            crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+            step(&mut rig.app, &mut t, vec![]);
+            assert!(!asking(&rig.app), "{choice:?}: nothing is asked");
+            settle(&mut rig.app, &mut t);
+            assert_left_for(&rig, origin);
+        }
+    }
+
+    /// Time running out over the open question leaves the player at once, and the server is told
+    /// where playback stood.
+    #[test]
+    fn a_sleep_timer_due_over_the_question_leaves_and_reports_the_stop() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED a_sleep_timer_due_over_the_question_leaves_and_reports_the_stop: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::AfterCredits);
+        let _still = StillWatchingGuard::set(crate::route::StillWatching::Episodes2);
+        let _clock = SleepClock::at(1_000);
+        let mut t = 0;
+        let origin = episode_from_its_page(&mut rig, &mut t);
+        set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
+        an_hour_without_input(&mut rig.app, t);
+        crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        settle(&mut rig.app, &mut t);
+        assert!(asking(&rig.app), "premise: the question is open");
+        crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
+        step(&mut rig.app, &mut t, vec![]);
+        settle(&mut rig.app, &mut t);
+        assert_left_for(&rig, origin);
+        crate::route::drain_scrobble();
+        let stops = rig.requests.lock().unwrap().iter().filter(|r| r.contains("/Sessions/Playing/Stopped")).count();
+        assert_eq!(stops, 1, "the stop is reported once");
     }
 
     /// **Skipping from the lone Skip pill never brings the transport up.** The press is deferred,
