@@ -9,8 +9,8 @@
 //! gets the reading ICU gives it: names in kanji file under the Chinese one, and a character with
 //! several readings may file under another than the one meant.
 //!
-//! [`latin`] and [`PINYIN`] answer where ICU does not: the first for a television without ICU, the
-//! second for one whose ICU collates Chinese but was shipped without the transliteration rules.
+//! [`latin`] answers for the common Latin letters without ICU. [`PINYIN`] stands in on a television
+//! whose ICU collates Chinese but was shipped without the transliteration rules.
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 
@@ -35,8 +35,8 @@ pub const OTHER: char = '#';
 const HEAD: usize = 4;
 
 pub struct Initials {
-    /// Opened by the first name that needs it: its rules take megabytes, and a list in plain
-    /// Latin letters needs none.
+    /// Opened by the first name that needs it: its rules take megabytes, and a list in
+    /// common Latin letters needs none.
     romanizer: OnceCell<Option<Romanizer>>,
     pinyin: Option<Collation>,
 }
@@ -72,13 +72,10 @@ impl Initials {
     pub fn of(&self, name: &str) -> char {
         let name = significant(name);
         let Some(first) = name.chars().next() else { return OTHER };
-        if first.is_ascii_alphabetic() {
-            return first.to_ascii_uppercase();
-        }
         if first.is_numeric() {
             return OTHER;
         }
-        self.romanized(name).or_else(|| self.tabled(first)).unwrap_or(OTHER)
+        latin(first).or_else(|| self.romanized(name)).or_else(|| self.by_pinyin(first)).unwrap_or(OTHER)
     }
 
     fn romanized(&self, name: &str) -> Option<char> {
@@ -90,12 +87,9 @@ impl Initials {
             .filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_uppercase())
     }
 
-    /// The letter without ICU's transliteration rules.
-    fn tabled(&self, first: char) -> Option<char> {
-        if !is_han(first) {
-            return latin(first);
-        }
-        let collator = self.pinyin.as_ref()?;
+    /// A Chinese character's letter, by its place among [`PINYIN`]'s boundary characters.
+    fn by_pinyin(&self, first: char) -> Option<char> {
+        let collator = self.pinyin.as_ref().filter(|_| is_han(first))?;
         let mut buffer = [0; 4];
         let first = first.encode_utf8(&mut buffer);
         let below = PINYIN.partition_point(|(_, bound)| collator.compare(bound, first) != Ordering::Greater);
@@ -282,6 +276,34 @@ mod tests {
         let mut names = vec!["动作", "Драма", "Drama", "ドラマ", "4K"];
         assert_eq!(initials.order(&mut names, |n| n), [('#', 0), ('D', 1)]);
         assert_eq!((names[0], names[4]), ("4K", "动作"));
+    }
+
+    #[test]
+    fn names_in_latin_letters_do_not_open_the_transliterator() {
+        let initials = Initials::new();
+        assert_letters(&initials, &[("Élite", 'E'), ("Łódź", 'L'), ("Drama", 'D'), ("4K", '#')]);
+        assert!(initials.romanizer.get().is_none());
+    }
+
+    /// Value lists are ordered on a [`nj_base::task::spawn_small`] worker, and ICU parses its rules
+    /// on that stack the first time a process uses them: hence a process of its own. An overflow
+    /// kills it.
+    #[test]
+    fn the_first_use_fits_a_small_workers_stack() {
+        const CHILD: &str = "NJ_TEST_INITIALS_FIRST_USE";
+        if std::env::var_os(CHILD).is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "i18n::initials::tests::the_first_use_fits_a_small_workers_stack"])
+                .env(CHILD, "1").output().unwrap();
+            assert!(run.status.success(), "{run:?}");
+            assert!(String::from_utf8_lossy(&run.stdout).contains("1 passed"), "{run:?}");
+            return;
+        }
+        let worker = nj_base::task::spawn_small_keeping("initials-test", || {
+            let mut names = vec!["动作", "アニメ", "한국 영화", "Драма", "Ελλάδα", "دراما", "ละคร", "नाटक"];
+            Initials::new().order(&mut names, |n| n);
+        });
+        worker.unwrap().join().unwrap();
     }
 
     /// The size of a large tag list; `--nocapture` prints what ordering it costs: without
