@@ -55,15 +55,6 @@ pub(crate) enum DiagEvent {
     RouteEntered {
         screen: &'static str,
     },
-    /// plex.tv sign-in finished and the app reached Home or the profile picker. A user-initiated
-    /// flow is bracketed by `started` and exactly one completed/failed/cancelled event; failures
-    /// carry only the fixed coarse stage, never server text or an account value.
-    SignInCompleted,
-    SignInStarted,
-    SignInFailed {
-        kind: SignInFailure,
-    },
-    SignInCancelled,
     FeatureUsed {
         feature: Feature,
     },
@@ -179,26 +170,6 @@ pub(crate) enum Feature {
     /// five lengths. The length is the whole payload: a closed set of five codes, fired once per
     /// durable change, never per press and never with anything about what was playing.
     SkipInterval(crate::catalog::session::SkipInterval),
-}
-
-#[allow(dead_code)] // no producer is left; it goes with the sign-in events
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SignInFailure {
-    PinCreate,
-    Authorization,
-    Discovery,
-    Other,
-}
-
-impl SignInFailure {
-    fn code(self) -> &'static str {
-        match self {
-            Self::PinCreate => "pin_create",
-            Self::Authorization => "authorization",
-            Self::Discovery => "discovery",
-            Self::Other => "other",
-        }
-    }
 }
 
 impl Feature {
@@ -528,12 +499,6 @@ pub(crate) fn serialize(e: DiagEvent) -> (&'static str, Vec<(&'static str, Value
         DiagEvent::RouteEntered { screen } => {
             ("route.entered", vec![("screen", Value::Str(screen))])
         }
-        DiagEvent::SignInCompleted => ("signin.completed", Vec::new()),
-        DiagEvent::SignInStarted => ("signin.started", Vec::new()),
-        DiagEvent::SignInFailed { kind } => {
-            ("signin.failed", vec![("kind", Value::Str(kind.code()))])
-        }
-        DiagEvent::SignInCancelled => ("signin.cancelled", Vec::new()),
         DiagEvent::FeatureUsed { feature } => (
             "feature.used",
             vec![("feature", Value::Str(feature.code()))],
@@ -651,10 +616,6 @@ pub(crate) const EVENT_SPECS: &[EventSpec] = &[
         name: "route.entered",
         fields: &[F { key: "screen", domain: "one of a fixed list of screen names" }],
     },
-    EventSpec { name: "signin.completed", fields: &[] },
-    EventSpec { name: "signin.started", fields: &[] },
-    EventSpec { name: "signin.failed", fields: &[F { key: "kind", domain: "`pin_create` / `authorization` / `discovery` / `other`" }] },
-    EventSpec { name: "signin.cancelled", fields: &[] },
     EventSpec { name: "feature.used", fields: &[F { key: "feature", domain: "one of a fixed list of feature names" }] },
     EventSpec {
         name: "enhancement.refused",
@@ -823,12 +784,6 @@ mod tests {
         let all = vec![
             DiagEvent::AppLaunch,
             DiagEvent::RouteEntered { screen: "home" },
-            DiagEvent::SignInCompleted,
-            DiagEvent::SignInStarted,
-            DiagEvent::SignInFailed {
-                kind: SignInFailure::Authorization,
-            },
-            DiagEvent::SignInCancelled,
             DiagEvent::FeatureUsed {
                 feature: Feature::Pause,
             },
@@ -874,10 +829,6 @@ mod tests {
             match e {
                 DiagEvent::AppLaunch => {}
                 DiagEvent::RouteEntered { .. } => {}
-                DiagEvent::SignInCompleted => {}
-                DiagEvent::SignInStarted => {}
-                DiagEvent::SignInFailed { .. } => {}
-                DiagEvent::SignInCancelled => {}
                 DiagEvent::FeatureUsed { .. } => {}
                 DiagEvent::EnhancementRefused { .. } => {}
                 DiagEvent::PlaybackRequested { .. } => {}

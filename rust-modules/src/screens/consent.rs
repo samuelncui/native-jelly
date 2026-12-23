@@ -1192,13 +1192,6 @@ pub(crate) fn preview_crash() -> String {
         .and_then(|v| serde_json::to_string_pretty(&v).ok())
         .unwrap_or_else(|| String::from_utf8_lossy(&handled).into_owned());
     out.push_str(&handled_text);
-    out.push_str(nj_platform::i18n::msg::settings_consent_preview_incident());
-    let incident = crate::telemetry::incident::preview_event();
-    let incident_text = serde_json::from_slice::<serde_json::Value>(&incident)
-        .ok()
-        .and_then(|v| serde_json::to_string_pretty(&v).ok())
-        .unwrap_or_else(|| String::from_utf8_lossy(&incident).into_owned());
-    out.push_str(&incident_text);
     out.push_str("\n\n");
     out.push_str(&crate::telemetry::playback::preview_domains());
     out
@@ -1218,12 +1211,6 @@ pub(crate) fn preview_usage() -> String {
     for e in [
         DiagEvent::AppLaunch,
         DiagEvent::RouteEntered { screen: "home" },
-        DiagEvent::SignInCompleted,
-        DiagEvent::SignInStarted,
-        DiagEvent::SignInFailed {
-            kind: crate::diag::schema::SignInFailure::Authorization,
-        },
-        DiagEvent::SignInCancelled,
         DiagEvent::FeatureUsed {
             feature: crate::diag::schema::Feature::Seek,
         },
