@@ -1557,17 +1557,18 @@ impl Painter {
     /// in). `Painter` otherwise has no clip/scissor; a scrolling list uses this so a partial row is
     /// cut cleanly at its frame edge instead of poking over the video / control buttons. ALWAYS pair
     /// with [`clip_clear`](Self::clip_clear) before the frame ends — scissor is global GL state.
+    ///
+    /// It narrows the [`screen::ClipScope`] it is drawn in, and `clip_clear` goes back to that
+    /// scope: a card that clips its own progress bar or title does not know which list it is in, and
+    /// must not free the rest of that list from the list's edge.
     pub fn clip(self, r: Rect) {
-        if frame::backdrop::discovering() { frame::backdrop::clip(Some(self.place(r))); return; }
-        if self.records() { return; }
-        let m = self.place(r);
-        nj_gfx::gfx::clip_set(m.x, m.y, m.w, m.h);
+        if !frame::backdrop::discovering() && self.records() { return; }
+        screen::ClipScope::narrow(self.place(r));
     }
-    /// Release the clip set by [`clip`](Self::clip).
+    /// Release the clip set by [`clip`](Self::clip), back to the enclosing scope's.
     pub fn clip_clear(self) {
-        if frame::backdrop::discovering() { frame::backdrop::clip(None); return; }
-        if self.records() { return; }
-        nj_gfx::gfx::clip_clear();
+        if !frame::backdrop::discovering() && self.records() { return; }
+        screen::ClipScope::reapply();
     }
 }
 

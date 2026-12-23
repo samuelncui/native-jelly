@@ -2747,14 +2747,11 @@ impl CircleButton {
     /// unfurl outright, glyph included — see [`cap_label_w`](Self::cap_label_w) — so a row that
     /// refused this control its room can keep passing `e` without drawing anything wrong.
     ///
-    /// Three preconditions, none of which the builder can enforce:
+    /// Two preconditions, neither of which the builder can enforce:
     /// * **It needs [`icon`](Self::icon).** The label is drawn beside the vector glyph; the
     ///   text-glyph form has no run to sit next to, and silently ignores this.
     /// * **The label is drawn at [`theme::size::BODY`]**, the one control-label rung — measure with
     ///   the same size when sizing the frame, or the capsule and its word disagree.
-    /// * **It clips, and the clip has no stack** (`gfx::clip_clear` is a bare `glDisable`). Drawing
-    ///   an unfurled control INSIDE another scissor releases that outer clip for the rest of the
-    ///   frame. Every caller today is unclipped; a scrolling list that adopts this is not.
     pub fn label(mut self, text: *const c_char, e: f32) -> Self {
         self.label = Some((text, e));
         self

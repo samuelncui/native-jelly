@@ -445,7 +445,8 @@ information.
   today. The legacy one is `Painter::clip(rect)` / `clip_clear()` (backed by `gfx::clip_set`/
   `clip_clear`) — **global GL state**, so you MUST pair set/clear inside the same frame (the panels,
   the document reader, the glass cut in `home`/`library`, the card underline are its
-  users). A screen drawing through a `DrawFrame` uses `f.clip(p, rect)` instead: an RAII scope that
+  users). It narrows the scope it is called in, and `clip_clear` returns to that scope's clip. A
+  screen drawing through a `DrawFrame` uses `f.clip(p, rect)` instead: an RAII scope that
   restores the previous scissor when dropped AND narrows the painter's `clip` cascade value, so a
   `stop` registered inside it is intersected with the visible part (spec §7.6). Do NOT reach for either in
   the big scroll flow: `ScrollColumn`/the shelves deliberately **cull** off-frame children by index
