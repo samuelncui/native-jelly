@@ -239,3 +239,32 @@ fn only_a_yes_restarts_and_a_no_keeps_the_change_for_the_next_start() {
     assert!(page.pending());
     assert!(restart_requested(&answer(&mut page, true)));
 }
+
+/// The receipt can land after the person has moved on. With the guide pushed on top, the page still
+/// asks and hears the answer; once BACK has left the page, there is nobody to hear it and it does not
+/// ask, although it is still sliding out.
+#[test]
+fn a_receipt_asks_from_under_another_page_but_not_from_a_page_that_is_leaving() {
+    let _guard = nj_base::testlock::serial();
+    let _session = scratch_session("language-late-receipt");
+    let _saved = SavedLanguage::new(nj_platform::i18n::current().preference());
+    for left in [false, true] {
+        let mut surface = RouteSurface::new(EntryId(0), InstanceId(0), Family::Settings, SettingsPage::Root, crate::catalog_fetch::HubsSnapshot::empty_for_test().view());
+        step(&mut surface, ScreenEvent::Mount, None);
+        step(&mut surface, ScreenEvent::Activate(root_key(RootId::Language)), None);
+        settle(&mut surface);
+        let target = another_language(nj_platform::i18n::current().preference());
+        let (_, reply) = save_request(step(&mut surface, ScreenEvent::Activate(lang(target)), None));
+        if left {
+            step(&mut surface, back_key(), None);
+            assert!(surface.push.leaving.is_some());
+        } else {
+            step(&mut surface, ScreenEvent::Activate(contribute()), None);
+        }
+        reply.send(true).unwrap();
+        let landed = step(&mut surface, ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }), None);
+        assert_eq!(asks_to_restart(&landed), !left);
+        let answered = AppMsg::Answered { question: Question::Restart, yes: true };
+        assert_eq!(restart_requested(&step(&mut surface, ScreenEvent::App(answered), None)), !left);
+    }
+}

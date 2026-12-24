@@ -470,7 +470,7 @@ fn a_question_over_settings_keeps_the_list_behind_it_still_and_returns_to_the_ro
     use crate::ui::screen::{Activate, Hover, Stop};
     use crate::ui::Rect;
     let _g = nj_base::testlock::serial();
-    for yes in [false, true] {
+    for (last, yes) in [(Key::Ok, false), (Key::Back, false), (Key::Ok, true)] {
         let mut d = Dispatcher::<AppHost>::new();
         let mut rig = Bridge::for_test(|| 0);
         frame(&mut d, &mut rig, AppArg::Home, tick(0), vec![]);
@@ -523,7 +523,7 @@ fn a_question_over_settings_keeps_the_list_behind_it_still_and_returns_to_the_ro
         if yes {
             run(&mut d, &mut rig, press(Key::Right), 2);
         }
-        run(&mut d, &mut rig, press(Key::Ok), 60);
+        run(&mut d, &mut rig, press(last), 60);
         assert_eq!(rig.take_reqs(), if yes { vec![LoopReq::DeleteAllLocalData] } else { vec![] });
         if yes {
             assert_eq!(overlay_word(&d), Some("question"), "it says that the deletion runs");
@@ -546,8 +546,10 @@ fn a_question_is_not_asked_under_another_one() {
     frame(&mut d, &mut rig, AppArg::Home, tick(1), vec![]);
     let settings = d.nav.instance_of(d.nav.modals.top().unwrap().entry.id).unwrap();
     let mut t = 2;
-    for question in [Question::Restart, Question::DeleteLocalData] {
-        d.emit(MachineId::Instance(settings), Fx::App(AppFx::Ask(question)));
+    for questions in [[Question::Restart, Question::DeleteLocalData], [Question::InstallHbr, Question::ForceDirectPlay]] {
+        for question in questions {
+            d.emit(MachineId::Instance(settings), Fx::App(AppFx::Ask(question)));
+        }
         for _ in 0..2 {
             frame(&mut d, &mut rig, AppArg::Home, tick(t), vec![]);
             t += 1;

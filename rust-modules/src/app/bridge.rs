@@ -647,9 +647,9 @@ impl Bridge {
         std::mem::take(&mut self.player_reqs)
     }
 
-    /// Present each question a screen asked this frame (`AppFx::Ask`) over the surface that asked,
-    /// as long as that one still has the input: a question about something the person has left, or
-    /// under another question, is not asked.
+    /// Present the question a screen asked this frame (`AppFx::Ask`) over the surface that asked, as
+    /// long as that one still has the input: one question at a time, and none about something the
+    /// person has left.
     fn present_questions(&mut self, d: &mut Dispatcher<AppHost>) {
         for (from, question) in std::mem::take(&mut self.questions) {
             let MachineId::Instance(host) = from else { continue };
@@ -660,6 +660,7 @@ impl Bridge {
             d.nav.next_style = Style::Alert;
             d.request(MachineId::Nav, NavOp::Present(AppArg::Question(
                 crate::screens::registry::QuestionArg { host, question })));
+            break;
         }
     }
 

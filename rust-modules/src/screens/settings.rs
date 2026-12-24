@@ -312,6 +312,14 @@ impl RouteSurface {
                     MachineId::Instance(self.id),
                     Delivery::Keyboard { up },
                 )),
+                // A page that is sliding out would never hear the answer, so it no longer asks.
+                Fx::App(AppFx::Ask(question)) => {
+                    if self.inner.entries.iter().filter_map(|e| e.inst.as_ref())
+                        .any(|i| s.from == MachineId::Instance(i.id))
+                    {
+                        fx.push(Fx::App(AppFx::Ask(question)));
+                    }
+                }
                 Fx::App(a) => fx.push(Fx::App(a)),
                 Fx::Log(l) => fx.push(Fx::Log(l)),
                 Fx::Press(arm) => fx.push(Fx::Press(arm)),
