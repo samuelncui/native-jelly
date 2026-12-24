@@ -75,16 +75,15 @@ keep their control-specific alignment; centering the panel does not center its p
 | The top bar and the first row under it | `MD` 24 | the bar and the controls of Live TV |
 | A heading and the cards or list it belongs to, a row of controls and a list that does not grow | `MD` 24 | "Recently Added" and its posters; the controls of Live TV and its list |
 | Title, facts, description, action: the blocks of one header | `MD` 24 | the head of a collection's page |
-| The caption of the focused card and the row after it | `MD` 24 | the library's wall |
 | The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text |
-| Two cards, side by side or one above the other on a wall | `MD` 24 | Home's shelves; the library's wall |
+| Two cards side by side in a row | `MD` 24 | Home's shelves |
 | A row and the next one, a page's header and its first section | `LG` 40 | two shelves; a collection's art and its items |
 | A thing that stays where it is and the cards beside it, from the edge of the popped card | `MD` 24 | the library's filter row and its wall; the seasons and their episodes; the alphabet rail |
 | Two regions: columns side by side, the hero of a title's page and what is under it | `XL` 64 | a portrait and the text beside it |
 
 A row that goes on past the edge shows a part of its next card. Four landscape stills of 414 with 24 between them fill the width between the margins, and 72 of the fifth show.
 
-A wall divides the width it has evenly among its columns, so its gap follows from them and is never under 24.
+A wall divides the width it has evenly among its columns, so its gap follows from them and is never under 24. Its rows stand as far apart as its columns: 46 between six posters, 30 beside the alphabet rail, and 24 between four stills. The caption of the focused card keeps that from the row after it too.
 
 **The edge of the screen is not a step.** Content keeps `MARGIN_X` 96 and `MARGIN_Y` 54 (5% of each side). A page without the top bar, or with the bar out of the way, starts at 54.
 

@@ -149,9 +149,10 @@ impl CardPops {
     pub(crate) fn releasing(&self) -> usize { self.released.len() }
 }
 
-/// From the top of one row to the top of the next while nothing between them is popped.
+/// From the top of one row to the top of the next while nothing between them is popped. The rows stand
+/// as far apart as the columns do.
 pub(crate) const fn row_pitch(sty: &RowStyle) -> f32 {
-    sty.h + crate::ui::consts::GAP
+    sty.h + sty.gap()
 }
 
 /// The top of row `row` below the resting top of the first one. `open` are the rows that are
@@ -362,7 +363,7 @@ mod tests {
                     assert!((b.x - a.x - a.w - STYLE.gap()).abs() < 0.01, "beside {i} with the focus on {focus}");
                 }
                 let below = wall.at(i + COLS).rect();
-                assert!(below.y - a.y - a.h >= GAP - 0.01, "under {i} with the focus on {focus}: {}", below.y - a.y - a.h);
+                assert!(below.y - a.y - a.h >= STYLE.gap() - 0.01, "under {i} with the focus on {focus}: {}", below.y - a.y - a.h);
             }
         }
     }
@@ -376,8 +377,25 @@ mod tests {
             let card = wall.at(1).rect();
             wall.at(1 + COLS).rect().y - card.y - card.h
         };
-        assert!((under(STYLE) - STYLE.text_h - GAP).abs() < 0.01);
-        assert!((under(RowStyle { text_h: 0.0, ..STYLE }) - GAP).abs() < 0.01);
+        assert!((under(STYLE) - STYLE.text_h - STYLE.gap()).abs() < 0.01);
+        assert!((under(RowStyle { text_h: 0.0, ..STYLE }) - STYLE.gap()).abs() < 0.01);
+    }
+
+    /// A focused card has the same distance to the card above it as to the ones beside it.
+    #[test]
+    fn a_card_stands_as_far_from_the_one_above_as_from_the_ones_beside_it() {
+        for (sty, cols) in [(STYLE, COLS), (EPISODES, 4)] {
+            let i = cols + 1;
+            let mut pops = CardPops::new();
+            pops.tick(Some((i as u32, i)), cols, &sty, DT);
+            for focus in [None, Some(i)] {
+                let rest = CardPops::new();
+                let wall = Wall { sty, cols, ..wall(if focus.is_some() { &pops } else { &rest }, focus) };
+                let (card, above, left) = (wall.at(i).rect(), wall.at(i - cols).rect(), wall.at(i - 1).rect());
+                let (up, side) = (card.y - above.y - above.h, card.x - left.x - left.w);
+                assert!((up - side).abs() < 0.01, "{up} above and {side} beside, focus {focus:?}");
+            }
+        }
     }
 
     /// From the key until everything has settled: the last frames are where the card that was left is set to

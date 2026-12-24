@@ -20,8 +20,6 @@ pub(super) const LIBRARY_ROW_H: f32 = LIBRARY_ROW_Y + crate::ui::widgets::Status
     + theme::space::MD + crate::ui::consts::POSTER_POP + crate::ui::consts::TITLE_DY - CONTENT_TOP;
 /// How far the page scrolls past the grid's heading for the toolbar under it to reach [`PIN_Y`].
 const TOOLBAR_DROP: f32 = CONTENT_TOP + crate::ui::consts::CARD_DY - PIN_Y;
-#[cfg(test)]
-pub(super) const GRID_PITCH: f32 = crate::ui::consts::CARD_H + GAP;
 pub(super) const RAIL_TRACK_W: f32 = 44.0;
 pub(super) const RAIL_PITCH: f32 = 34.0;
 pub(super) const RAIL_CAP_PAD: f32 = 10.0;
@@ -328,7 +326,7 @@ mod tests {
         for episodes in [false, true] {
             let resting = Layout::new(true, &[(false, 0.0)], 40, true).with_episodes(episodes);
             let (before, after) = resting.style().room(1.0);
-            assert!((resting.row_y(1, 0.0) - resting.row_y(0, 0.0) - resting.card_h() - GAP).abs() < 0.002);
+            assert!((resting.row_y(1, 0.0) - resting.row_y(0, 0.0) - resting.card_h() - resting.style().gap()).abs() < 0.002);
             for focused in [0, 3, 39] {
                 let layout = resting.with_grid_focus(Some(focused));
                 assert!((layout.doc_h() - resting.doc_h() - after).abs() < 0.002);
@@ -423,8 +421,8 @@ mod tests {
         );
         // …and one pitch further down, both have moved by exactly one row
         assert_eq!(
-            deep.visible_rows(deep.grid_top() + GRID_PITCH).0,
-            flat.visible_rows(flat.grid_top() + GRID_PITCH).0
+            deep.visible_rows(deep.grid_top() + deep.grid_pitch()).0,
+            flat.visible_rows(flat.grid_top() + flat.grid_pitch()).0
         );
         // the window never runs past the catalog
         assert!(deep.visible_rows(1.0e9).1 <= rows);
@@ -524,7 +522,7 @@ mod tests {
         assert_eq!(lay.card_w(), RowStyle::EPISODE.w);
         assert!(lay.cell_x(lay.cols() - 1) + lay.card_w() <= SCR_W - MARGIN_X);
         assert!((lay.card_w() / lay.card_h() - RowStyle::EPISODE.w / RowStyle::EPISODE.h).abs() < 0.001);
-        assert!(lay.grid_pitch() < GRID_PITCH);
+        assert!(lay.grid_pitch() < posters(true, 2, 40, true).grid_pitch());
         assert!((lay.row_y(8, lay.row_reveal(8)) - lay.row_rest_y()).abs() < 0.001);
         let last = lay.row_reveal(39);
         assert!(lay.row_y(39, last) + lay.grid_pitch() <= SCR_H - MARGIN_Y + 0.01);
@@ -571,7 +569,7 @@ mod tests {
     fn last_row_caption_settles_inside_overscan() {
         let lay = Layout::new(false, &[], 17, true);
         let scroll = lay.row_reveal(16);
-        let bottom = lay.row_y(16, scroll) + GRID_PITCH;
+        let bottom = lay.row_y(16, scroll) + lay.grid_pitch();
         assert!(bottom <= SCR_H - MARGIN_Y + 0.01, "{bottom}");
     }
 
