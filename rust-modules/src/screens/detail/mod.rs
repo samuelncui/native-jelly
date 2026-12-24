@@ -775,11 +775,10 @@ impl DetailScreen {
         c
     }
 
-    /// The SETTLED height of a section — every shelf's label band COLLAPSED, which is the flow as
-    /// it stands when focus is anywhere else. The live expansion is deliberately not in here:
-    /// it is a spring, and folding it into [`LayoutStamp`] would rebuild the whole flow — episode
-    /// text measurement included — on every frame of every focus move. [`DetailScreen::band_open`]
-    /// is what the cached number is lifted by at read time.
+    /// The height of a section at rest. What a focused card takes is not in here: it comes from a
+    /// spring, and folding it into [`LayoutStamp`] would rebuild the whole flow — episode text
+    /// measurement included — on every frame of every focus move. [`DetailScreen::aside`] moves the
+    /// cached tops at read time.
     fn section_block_h(
         section: i32,
         d: &Detail,
@@ -929,10 +928,9 @@ impl DetailScreen {
         self.section_top_settled(section, d, measure) + self.aside(d, section)
     }
 
-    /// Where a section comes to REST, with every band collapsed behind it. A scroll target must be
-    /// measured against this and never against the live column: the band and the scroll are two
-    /// springs at one rate, so a target taken from the live flow moves every frame while the column
-    /// chases it and the row arrives and then drifts (`card_row::settled_top` is the same rule).
+    /// Where a section stands at rest, which is also where it stands with the focus in it. A scroll
+    /// target must be measured against this and never against the live column, which moves on every
+    /// frame of a focus change: the row would arrive and then drift.
     fn section_top_settled(
         &self,
         section: i32,

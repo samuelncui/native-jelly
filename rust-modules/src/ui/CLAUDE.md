@@ -430,11 +430,9 @@ information.
 - **`detail.rs` below-hero layout is a computed flow, not magic constants.** The below-hero sections
   are the children of a shared `ScrollColumn` (`impl Column for DetailView`): the container's
   `child_top(i)` stacks the *present* blocks' `block_h()` heights (via `Column::height`) from
-  `CONTENT_TOP` with one of TWO gaps, and which one is `section_gap`'s whole job: `SECTION_GAP`
-  between ordinary sections, the season tabs and their episodes included, and
-  `consts::UNDER_LABEL_AIR` after a SHELF section (Related, Cast, Extras), which already carries its
-  own label band — stacking a region gap on top of that band is the double-count that made every gap
-  below the hero read as a hole. To resize/space
+  `CONTENT_TOP`, with `consts::ROW_GAP` between them; the episodes stand nearer to their season's tabs
+  (`section_gap`). What a focused card takes is not part of a block: the sections around it move by
+  `DetailScreen::aside`, which is `card_row::give_way`. To resize/space
   a section, change its `block_h` (content-derived — e.g. Related tracks `REL_H`=`CARD_H`) or the gap —
   never reintroduce a hard-coded per-section Y. `ScrollColumn::draw` culls off-screen sections with
   `on_axis` and pre-translates each child painter to its origin, so each `draw_*` draws from local
@@ -465,10 +463,9 @@ information.
 Three signals, in ascending cost. **`make check`** first — the host unit suite (`cargo test --lib`,
 ~28 s for 3,639 tests, measured 2026-09-17; do not re-quote that number, `time` it) includes the UI
 geometry and focus tests: `screens/home/tests.rs`'s destination round trips,
-row stepping staying inside the shelf array, and the pointer hit column matching the drawn card at
-every snap phase; and
-`card_row.rs`'s heading-clearance behaviour driven frame by frame (the regression that the heading
-must hold still while focus walks the slots beneath it). If you touch focus navigation, hit-testing,
+and row stepping staying inside the shelf array; and `card_row.rs`'s `shelf_tests`, which drive a focus
+change frame by frame: no distance around a popped card gets smaller, a move along a row moves nothing
+but its two cards, and a resting pointer never sends the focus back and forth. If you touch focus navigation, hit-testing,
 or shelf motion, **add a test here** — that math is host-testable and these caught real bugs.
 Note the asymmetry, because it tells you where to put a new test: `card_row.rs` drives a **local**
 `CardRow`, so its tests are ordinary and parallel; an owned screen's tests hold no focus of their
