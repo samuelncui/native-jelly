@@ -576,7 +576,7 @@ impl LibraryScreen {
         self.relayout(Some(key));
         // A hover moves focus, never the page: the pointer scrolls by the screen's edges (and a
         // click by what it clicked, the `Input` arm).
-        let want = if by == By::Pointer {
+        let want = if by == By::Pointer || cx.focus.page_held {
             None
         } else if let Some(index) = self.pair.detail.index_of(key.elem) {
             Some(self.target_layout.row_reveal(index / self.layout.cols()))
@@ -1230,8 +1230,8 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     return Handled::Yes;
                 }
                 if let InputKind::Wheel { dy } = input.kind {
-                    self.scroll_target = (self.scroll_target - dy * self.layout.grid_pitch())
-                        .clamp(0.0, self.target_layout.max_scroll());
+                    self.scroll_target = crate::ui::card_row::wheel(self.scroll_target, dy,
+                        self.target_layout.max_scroll());
                     fx.invalidate(Provenance::Input);
                     return Handled::Yes;
                 }

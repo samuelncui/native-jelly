@@ -171,7 +171,9 @@ pub trait Screen<H: Host>: Machine<H, Ev = ScreenEvent<H>> + Focusable<H> {
     /// **Does the page scroll itself by a wheel?** A page that answers `true` moves its own
     /// scroll on `InputKind::Wheel` (fractional `dy` included, focus staying where it is), so the
     /// application's pointer EDGE GLIDE (`app::input::EdgeScroll`) is offered to it. A page that
-    /// answers `false` is never glided and keeps the pointer's hover at its edges.
+    /// answers `false` is never glided, keeps the pointer's hover at its edges, and gets a notch of the
+    /// wheel as an arrow key. Whether the page then follows its focus again is
+    /// [`FocusRead::page_held`](nj_machine::machine::FocusRead::page_held)'s to say.
     fn glides(&self) -> bool {
         false
     }

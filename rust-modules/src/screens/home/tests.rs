@@ -79,7 +79,19 @@ fn step(
     focus: Option<FocusKey<u32>>,
     event: &ScreenEvent<TestHost>,
 ) -> (Handled, Vec<Stamped<TestHost>>, bool) {
-    let context = cx(view, focus);
+    step_in(s, &cx(view, focus), event)
+}
+
+/// [`step`] on a page the pointer holds (`FocusRead::page_held`), as the dispatcher hands it out.
+fn step_held(s: &mut HomeScreen, view: HubsView<'_>, focus: Option<FocusKey<u32>>, event: &ScreenEvent<TestHost>)
+    -> (Handled, Vec<Stamped<TestHost>>, bool) {
+    let mut context = cx(view, focus);
+    context.focus.page_held = true;
+    step_in(s, &context, event)
+}
+
+fn step_in(s: &mut HomeScreen, context: &Cx<'_, TestHost>, event: &ScreenEvent<TestHost>)
+    -> (Handled, Vec<Stamped<TestHost>>, bool) {
     let mut out = Vec::new();
     let mut present = nj_machine::present::Present::new();
     let handled = {
@@ -88,7 +100,7 @@ fn step(
             nj_machine::machine::MachineId::Instance(InstanceId(9)),
             &mut present,
         );
-        Machine::<TestHost>::step(s, event, &context, &mut fx)
+        Machine::<TestHost>::step(s, event, context, &mut fx)
     };
     (handled, out, present.peek(0))
 }
@@ -2744,16 +2756,19 @@ fn the_edge_glide_moves_home_a_hover_does_not_and_a_click_rests_its_card() {
     let tick = |s: &mut HomeScreen, focus: FocusKey<u32>| {
         for _ in 0..3 { step(s, view, Some(focus), &ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_667 })); }
     };
+    let tick_held = |s: &mut HomeScreen, focus: FocusKey<u32>| {
+        for _ in 0..3 { step_held(s, view, Some(focus), &ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_667 })); }
+    };
     let input = |kind| ScreenEvent::Input(InputEvent { at: Tick::default(), source: Source::Script, kind });
     step(&mut s, view, Some(hero), &input(InputKind::Wheel { dy: -0.05 }));
     assert_eq!(s.snap_target, 1.0, "down from the hero goes to the shelves");
     for _ in 0..60 { step(&mut s, view, Some(hero), &input(InputKind::Wheel { dy: -0.05 })); }
-    tick(&mut s, hero);
+    tick_held(&mut s, hero);
     let glided = s.grid.scroll_target;
     assert!(glided > 100.0, "the shelves glide by the wheel: {glided}");
     let near = card(&s, 6);
     step(&mut s, view, Some(near), &ScreenEvent::FocusMoved { from: Some(hero), to: near, by: By::Pointer });
-    tick(&mut s, near);
+    tick_held(&mut s, near);
     assert_eq!(s.grid.scroll_target, glided, "a hover moves focus, not the page");
     step(&mut s, view, Some(near), &input(InputKind::Click { x: 0.0, y: 0.0, hit: Some(near.elem) }));
     tick(&mut s, near);

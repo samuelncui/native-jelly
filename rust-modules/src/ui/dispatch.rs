@@ -1951,6 +1951,9 @@ where
                         ..
                     })
                 );
+                if let Some(entry) = self.nav.entry_of_instance(id) {
+                    if let Some(held) = pointer_holds_page(&ev) { self.input.engine.hold_page(entry, held); }
+                }
                 let mut addressed = parts.clone();
                 if let Some(entry) = self.nav.entry_of_instance(id) {
                     // Focus still belongs to the underlying entry while the keyboard owns
@@ -2123,7 +2126,15 @@ where
                         return; // re-delivered under EdgeRule::Screen and still unhandled: dropped
                     }
                     let mut links = Vec::new();
+                    // The pointer may have rolled the page away from the focus. The first direction
+                    // then enters the page where it stands, next to the pointer, instead of taking it
+                    // back to a card that is off screen (Enact's Spotlight, `spotNextFromPoint`).
+                    let near = if self.input.engine.page_held(entry) { self.input.hit.nearest_to_pointer(entry) }
+                        else { Vec::new() };
                     let outcome = self.focus_resolution(rig, parts, entry, 1, tap, |engine, view, cx| {
+                        if let Some((key, group)) = engine.enter_shown(owner, view, &near, cx) {
+                            return engine.set(owner, key, Some(group), super::screen::By::Dir);
+                        }
                         view.page.links(&mut links);
                         engine.move_dir(owner, view, &links, dir, cx)
                     });
@@ -2704,6 +2715,28 @@ mod product_resolution_contract_tests {
             d.frame_with(&mut rig,Tick::default(),vec![],vec![],&mut tap,false);
             assert_eq!(d.focus(),None,"recorded None clears the previous target");
         }
+    }
+}
+
+#[cfg(test)]
+mod page_hold_tests {
+    use super::*;
+    use super::super::screen::By;
+    use crate::ui::fixture::FixtureHost;
+
+    /// Who moves a page: the pointer by a wheel, the edge glide (a wheel too) and a hover; the user's
+    /// keys, a restore and a click take it back; what a page does by itself changes nothing.
+    #[test]
+    fn a_page_goes_to_the_pointer_and_back_by_what_the_user_does() {
+        let key = FocusKey { entry: EntryId(1), elem: 0 };
+        let moved = |by| pointer_holds_page::<FixtureHost>(&ScreenEvent::FocusMoved { from: None, to: key, by });
+        let input = |kind| pointer_holds_page::<FixtureHost>(&ScreenEvent::Input(InputEvent {
+            at: Tick::default(), source: nj_machine::machine::Source::Script, kind }));
+        assert_eq!([By::Pointer, By::Dir, By::Restore, By::Reconcile].map(moved), [Some(true), Some(false), Some(false), None]);
+        assert_eq!(input(InputKind::Wheel { dy: -0.4 }), Some(true));
+        assert_eq!(input(InputKind::Click { x: 0.0, y: 0.0, hit: Some(0) }), Some(false));
+        assert_eq!(input(InputKind::Click { x: 0.0, y: 0.0, hit: None }), None);
+        assert_eq!(input(InputKind::Pan { dx: 9.0, x: 0.0, y: 0.0 }), None);
     }
 }
 
@@ -3318,6 +3351,21 @@ mod edge_back_tests {
         assert!(r.back_at_root, "the root refused it");
         assert_eq!(rig.roots, 1, "…and the application heard it once");
         assert_eq!(d.nav.tabs.stack.depth(), 1, "the stack never moved");
+    }
+}
+
+/// Does `ev` give its page to the pointer (`Some(true)`) or take it back (`Some(false)`)? See
+/// [`nj_machine::machine::FocusRead::page_held`], the one place pages read it from.
+fn pointer_holds_page<H: Host>(ev: &ScreenEvent<H>) -> Option<bool> {
+    use super::screen::By;
+    match ev {
+        // The focused element left and another took its place: the page's own doing, not the user's.
+        ScreenEvent::FocusMoved { by: By::Reconcile, .. } => None,
+        ScreenEvent::FocusMoved { by, .. } => Some(*by == By::Pointer),
+        ScreenEvent::Input(InputEvent { kind: InputKind::Wheel { .. }, .. }) => Some(true),
+        // a click brings the page to what it clicked
+        ScreenEvent::Input(InputEvent { kind: InputKind::Click { hit: Some(_), .. }, .. }) => Some(false),
+        _ => None,
     }
 }
 

@@ -1384,60 +1384,47 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         app.ptr.button_down = false;
     } else if et == SDL_MOUSEWHEEL {
         app.last_input = clock::now();
-        if app.last_input.wrapping_sub(app.ptr.last_wheel) > 250 {
+        // **The host reads a DIFFERENT offset, and this one is not the LG-fork
+        // shift `decode_key` documents — it is macOS `libSDL2` again being
+        // sdl2-compat forwarding into SDL3.** `SDL_MouseWheelEvent` on real SDL2
+        // (what the television runs) carries a plain `Sint32 y` at +20, which is
+        // what production code always read. Measured 2026-09-02 by dumping the
+        // polled bytes of an injected -40 tick on this host: `+20` came back 0, and
+        // -40.0 arrived instead as the FLOAT `preciseY` field at `+32` — SDL2's own
+        // struct gained that field in 2.0.18 for fractional trackpad scroll, and
+        // sdl2-compat's round trip apparently only forwards it, leaving the legacy
+        // integer field zeroed for both a genuine trackpad tick and anything
+        // `SDL_PushEvent`d in this shape (item 13's `wheel:<dy>` FIFO token hit
+        // this the first time anything synthesized a wheel event at all — nothing
+        // needed one before). `cfg!`, not `#[cfg]`, so both arms keep compiling.
+        let dy = if cfg!(feature = "hostsim") {
+            rd_f32(&app.ev, 32).round() as i32
+        } else {
+            rd_i32(&app.ev, 20)
+        };
+        app.rec.input(super::recorder::enc_pointer("wheel", 0, dy));
+        if dy == 0 {
+            // a fractional trackpad tick that rounded to nothing (hostsim), or a
+            // `wheel:0` token — not a step in either direction
+            return;
+        }
+        let at = nj_machine::machine::Tick { ms: app.last_input, dt_us: 0 };
+        if super::bridge::page_glides(&app.pages) {
+            // Every page that scrolls takes the wheel as what it is, notch by notch.
+            app.inputs.push(nj_machine::machine::InputEvent {
+                at,
+                source: nj_machine::machine::Source::Sdl,
+                kind: nj_machine::machine::InputKind::Wheel { dy: super::input::wheel_rows(dy) },
+            });
+        } else if super::bridge::owns_input(&app.pages)
+            && app.last_input.wrapping_sub(app.ptr.last_wheel) > 250
+        {
+            // On a list or a panel a tick becomes the DIRECTION KEY it stands for
+            // (`bridge::wheel_input`): one tick is one row, so its rate is held down. The hold
+            // pacing (`KeyHold`) is deliberately NOT applied — a wheel gesture's ticks are the
+            // user's own cadence, and a tick is a press, not a repeat.
             app.ptr.last_wheel = app.last_input;
-            // **The host reads a DIFFERENT offset, and this one is not the LG-fork
-            // shift `decode_key` documents — it is macOS `libSDL2` again being
-            // sdl2-compat forwarding into SDL3.** `SDL_MouseWheelEvent` on real SDL2
-            // (what the television runs) carries a plain `Sint32 y` at +20, which is
-            // what production code always read. Measured 2026-09-02 by dumping the
-            // polled bytes of an injected -40 tick on this host: `+20` came back 0, and
-            // -40.0 arrived instead as the FLOAT `preciseY` field at `+32` — SDL2's own
-            // struct gained that field in 2.0.18 for fractional trackpad scroll, and
-            // sdl2-compat's round trip apparently only forwards it, leaving the legacy
-            // integer field zeroed for both a genuine trackpad tick and anything
-            // `SDL_PushEvent`d in this shape (item 13's `wheel:<dy>` FIFO token hit
-            // this the first time anything synthesized a wheel event at all — nothing
-            // needed one before). `cfg!`, not `#[cfg]`, so both arms keep compiling.
-            let dy = if cfg!(feature = "hostsim") {
-                rd_f32(&app.ev, 32).round() as i32
-            } else {
-                rd_i32(&app.ev, 20)
-            };
-            app.rec.input(super::recorder::enc_pointer("wheel", 0, dy));
-            // the wheel scrolls VERTICALLY only, and only on routes with a vertical
-            // flow (it used to drive home's focus behind every other screen)
-            //
-            // Item 13: an owned surface takes the wheel BEFORE the route dispatch below
-            // ever sees it — otherwise a wheel tick over Settings/Privacy/Legal fell
-            // through to whatever route sat behind it (Home's own hero/grid dive, a
-            // Detail scroll, …), which is the same ownership question the key ladder
-            // answers for a fresh press, asked here for the wheel instead. It is the
-            // same `owns_input` the other three arms ask, so the four cannot drift.
-            if dy == 0 {
-                // a fractional trackpad tick that rounded to nothing (hostsim), or a
-                // `wheel:0` token — not a step in either direction
-                return;
-            }
-            if super::bridge::search_owns_input(&app.pages) {
-                app.inputs.push(nj_machine::machine::InputEvent {
-                    at: nj_machine::machine::Tick { ms: app.last_input, dt_us: 0 },
-                    source: nj_machine::machine::Source::Sdl,
-                    kind: nj_machine::machine::InputKind::Wheel { dy: dy as f32 },
-                });
-            } else if super::bridge::owns_input(&app.pages) {
-                // A tick becomes the DIRECTION KEY it stands for (`bridge::wheel_input`),
-                // rather than a `Wheel` the family's tables would each have to interpret:
-                // one tick is one row, which is what `on_updown(±1)` meant. The hold pacing
-                // (`KeyHold`) is deliberately NOT applied — a wheel gesture's ticks are the
-                // user's own cadence, and a tick is a press, not a repeat.
-                app.inputs.extend(super::bridge::wheel_input(
-                    dy,
-                    nj_machine::machine::Tick { ms: app.last_input, dt_us: 0 },
-                ));
-            }
-            // `Route::Search` is deliberately absent here: `search_owns_input()` above
-            // already took every wheel tick on this route and returned.
+            app.inputs.extend(super::bridge::wheel_input(dy, at));
         }
     } else if et == SDL_TEXTINPUT {
         // The television's own keyboard committing text. Route-UNCONDITIONAL, and
