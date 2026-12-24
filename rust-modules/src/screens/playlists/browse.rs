@@ -5,6 +5,7 @@ use std::ffi::CStr;
 use super::*;
 use crate::ui::card_row::{Face, RowStyle, TileLabel};
 use crate::ui::consts::{CARD_H, GAP, MARGIN_X, MARGIN_Y, POSTER_POP, SCR_H, SCR_W};
+use crate::ui::control_line::{ControlLine, Edge as LineEdge, Way};
 use crate::ui::fmt::{self, RatingScale};
 use crate::ui::icons::Icon;
 use crate::ui::label::{HAlign, Label, VAlign};
@@ -146,8 +147,6 @@ impl Preview {
     }
 }
 
-fn press_scale(scale: f32) -> f32 { if scale > 0.0 { scale } else { 1.0 } }
-
 impl PlaylistsScreen {
     pub(super) fn browsing(&self) -> bool {
         self.item.is_none() && matches!(self.page, Page::Lists | Page::Entries)
@@ -208,9 +207,12 @@ impl PlaylistsScreen {
         if elem == CREATE { msg::jellyfin_playlist_new_c() } else { msg::jellyfin_playlist_edit_c() }
     }
 
-    fn control_rect(&self, elem: u32, measure: &dyn Measure) -> Rect {
-        let width = Button::pill_w_measured(self.control_label(elem), size::BODY, elem == CREATE, false, measure);
-        Rect::new(SCR_W - MARGIN_X - width, HEADER, width, 64.0)
+    /// The toolbar: New or Edit, as a line that ends at the page's right margin.
+    pub(super) fn toolbar(&self, press: f32, measure: &dyn Measure) -> ControlLine<1> {
+        let primary = self.primary();
+        let w = Button::pill_w_measured(self.control_label(primary), size::BODY, primary == CREATE, false, measure);
+        ControlLine { way: Way::Row, x: LineEdge::End(SCR_W - MARGIN_X), y: LineEdge::Start(HEADER), gap: widgets::CTRL_GAP,
+            sizes: [(w, 64.0)], n: 1, pops: self.ctl_pop.pops(press) }
     }
 
     /// The page has nothing to show because its read failed or was refused.
@@ -265,7 +267,7 @@ impl PlaylistsScreen {
 
     pub(super) fn grid_groups(&self, measure: &dyn Measure, out: &mut Vec<GroupSpec>) {
         out.push(GroupSpec { id: TOOLS, kind: GroupKind::Row { wrap: false }, seat: Seat::First,
-            reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4], extent: self.control_rect(self.primary(), measure),
+            reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4], extent: self.toolbar(0.0, measure).reach(),
             len: 1, elem: ElemKind::Control });
         if let Some(extent) = self.retry_rect(measure) {
             out.push(GroupSpec { id: READ_OUT, kind: GroupKind::Free, seat: Seat::First,
@@ -341,6 +343,7 @@ impl PlaylistsScreen {
         if (self.scroll.pos - target).abs() > 0.25 || self.scroll.vel.abs() > 0.5 {
             fx.note(PresentEvent::Motion);
         }
+        self.ctl_pop.step(focus.and_then(|elem| self.tools().iter().position(|&e| e == elem)), dt);
         self.follow_cards();
         self.pops.tick(focus.and_then(|elem| self.index(elem).map(|index| (elem, index))), COLS, &STYLE, dt);
     }
@@ -376,8 +379,7 @@ impl PlaylistsScreen {
             let scroll = if at == At::Drawn { self.scroll.pos } else { self.scroll_for(focus) };
             Some(self.wall(focus, scroll, cx.press.scale).placed(index, at, GRID_CLIP))
         } else if self.grid_group(elem) == Some(TOOLS) {
-            let rect = self.control_rect(elem, cx.measure);
-            Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
+            Some(self.toolbar(cx.press.scale, cx.measure).placed(0, at, Rect::FULL))
         } else if elem == RETRY {
             let rect = self.retry_rect(cx.measure)?;
             Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
@@ -415,19 +417,16 @@ impl PlaylistsScreen {
         let crumb = if self.page == Page::Lists { msg::jellyfin_playlist_title() }
             else { self.list.as_ref().map_or(msg::jellyfin_playlist_title(), |p| p.name.as_str()) };
         let primary = self.primary();
-        let rect = self.control_rect(primary, f.measure);
-        let text_w = rect.x - MARGIN_X - space::LG;
+        let line = self.toolbar(f.press.scale, f.measure);
+        let text_w = line.reach().x - MARGIN_X - space::LG;
         let heading = f.measure.fit_line(crumb, text_w, size::LABEL, true);
         Label::new(heading.as_ptr(), size::LABEL, theme::TEXT_SECONDARY).bold().v(VAlign::CapTop)
             .draw(p, Rect::new(MARGIN_X, HEADER, text_w, 0.0));
-        let on = focused == Some(primary);
-        let scale = if on { widgets::CTRL_FOCUS_SCALE * press_scale(f.press.scale) } else { 1.0 };
-        let mut button = Button::new(self.control_label(primary).as_ptr(), size::BODY, rect)
-            .palette(self.ground.palette()).focused(on).scale(scale);
+        let mut button = line.button(0, self.control_label(primary))
+            .palette(self.ground.palette()).focused(focused == Some(primary));
         if primary == CREATE { button = button.icon(Icon::Plus); }
         button.draw(&Env::inert(), p);
-        if f.records_stops() { f.stop(p, Stop { key: self.key(primary), rect: rect.scaled(scale), rest_rect: rect,
-            clip: Rect::FULL, hover: Hover::Focus, activate: Activate::Press }); }
+        if f.records_stops() { f.stop(p, line.stop(0, self.key(primary), Activate::Press, Rect::FULL)); }
 
         if let (Some(card), Some(info)) = (self.card(index), &self.preview) {
             // The title stands beside the controls, not under them.

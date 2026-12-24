@@ -83,6 +83,8 @@ pub(crate) struct PlaylistsScreen {
     /// The cards' focus pop, as every wall's. Presentation, not logical state.
     pops: crate::ui::poster_grid::CardPops,
     wait: crate::ui::widgets::PageWait,
+    /// The toolbar button's focus pop. Presentation, not logical state.
+    ctl_pop: crate::ui::widgets::CtlPop<1>,
     preview: Option<browse::Preview>,
     /// The grid's stable element keys: each playlist's and entry's id, interned in the order it
     /// first appeared, so focus follows the item rather than its position.
@@ -114,7 +116,8 @@ impl PlaylistsScreen {
             entries: Vec::new(), selected: None, draft: TextBuffer::new(String::new(), 0),
             editing: false, notice: Notice::None, pending: None,
             form: FormTable::new(BAND), built: None, edit_scroll: 0.0, ground: RouteGround::new(), ground_ready: false,
-            scroll: crate::ui::Spring::at(0.0), pops: crate::ui::poster_grid::CardPops::new(), wait: Default::default(), preview: None, keys: browse::GridKeys::default() }
+            scroll: crate::ui::Spring::at(0.0), pops: crate::ui::poster_grid::CardPops::new(), wait: Default::default(),
+            ctl_pop: crate::ui::widgets::CtlPop::new(), preview: None, keys: browse::GridKeys::default() }
     }
 
     /// An item's element key; [`Self::form_rows`] interned every item before building the rows.
@@ -1315,5 +1318,27 @@ mod tests {
         run(&mut s, ScreenEvent::Tick(frame), b);
         assert!(s.card_scale(2, b) > 1.0, "the entry that lets go is last now");
         assert_eq!(s.card_scale(0, b), 1.0, "and the one in its old place is at rest");
+    }
+
+    #[test]
+    fn a_toolbar_button_places_where_its_line_shows_it() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        install(&mut s, Page::Entries);
+        s.notice = Notice::Failed;
+        s.ctl_pop.step(Some(1), 0.1);
+        let cx = Cx {
+            views: crate::stores::browse::DirectoryView::empty_for_test(),
+            tick: Default::default(),
+            measure: &crate::ui::fixture::FixtureMeasure,
+            press: Default::default(),
+            focus: Default::default(),
+            owner: nj_machine::machine::InputOwner::Entry(EntryId(3)),
+        };
+        let line = s.toolbar(0.0, cx.measure);
+        for (i, elem) in s.tools().iter().enumerate() {
+            let placed = Focusable::<InnerHost>::place(&s, elem, &cx, At::Drawn).unwrap();
+            assert_eq!(placed.rect, line.face(i));
+        }
     }
 }
