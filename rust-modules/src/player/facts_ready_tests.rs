@@ -28,7 +28,8 @@ fn a_streamed_load_waits_for_the_stream_and_then_for_the_output() {
     crate::route::set_stream_acodec(&mut ps, "aac");
     sound_output::publish(SoundOutput::named("external_arc"));
     assert!(facts_ready(&mut ps, &mut eng), "both are in");
-    assert_eq!(crate::route::stream_acodec(&ps), "dts", "the Load is for the stream that is open");
+    let codec = crate::route::stream_acodec(&ps);
+    assert_eq!(nj_platform::devcaps::audio_codec_id(&codec), "dts", "the Load is for the stream that is open");
 
     SHARED.load_handoff.close();
     assert_eq!(demux.join().unwrap(), None);
