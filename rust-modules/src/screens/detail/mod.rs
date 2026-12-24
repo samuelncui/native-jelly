@@ -1355,7 +1355,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             Located::Episode(i, row) => {
                 let d = d?;
                 let top = self.section_top_at(2, d, measure, at) - vertical;
-                let still = self.cards(2, d, top, Some(located), 1.0).at(i);
+                let shelf = self.cards(2, d, top, Some(located), 1.0);
+                let still = if at == At::Drawn { shelf.at(i) } else { shelf.settled(i) };
                 let base = match row {
                     episodes::Row::Still => still.rest,
                     episodes::Row::Text => episodes::meta_rect(d.episodes.get(i)?, still.stands(), measure),
@@ -1373,7 +1374,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                     // distances are measured against a stable size, not one mid-animation.
                     lifted(base, TOP_CENTRE, TEXT_LIFT_SCALE)
                 };
-                (drawn, rest, Some(i as u32))
+                (if at == At::Drawn { drawn } else { rest }, rest, Some(i as u32))
             }
             Located::Related(i) | Located::Extras(i) | Located::Collection(i) | Located::Cast(i) => {
                 let (section, d) = (located.section(), d?);

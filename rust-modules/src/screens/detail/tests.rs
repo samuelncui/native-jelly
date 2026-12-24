@@ -296,6 +296,21 @@ fn the_episodes_beside_a_lifted_text_give_way() {
     }
     let d = screen.detail(test_store().view()).unwrap();
     assert!((screen.cards(2, d, 0.0, None, 1.0).at(1).aside).abs() < 0.05, "the episode with the focus stands still");
+
+    // Where an episode will rest does not depend on how far the move before it has come.
+    let measure = crate::ui::fixture::FixtureMeasure;
+    for row in [episodes::Row::Still, episodes::Row::Text] {
+        let target = |screen: &DetailScreen, i: usize| {
+            let elem = screen.engine_key(episodes::elem(i, row).unwrap()).unwrap();
+            Focusable::<TestHost>::place(screen, &elem, &cx(&measure, None), At::SpringTarget).unwrap().rect
+        };
+        let settled = target(&screen, 2);
+        for _ in 0..3 {
+            ms += 16;
+            step(&mut screen, &ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }), episodes::elem(2, row));
+            assert_eq!(target(&screen, 2), settled, "{row:?} half way");
+        }
+    }
     clear();
 }
 

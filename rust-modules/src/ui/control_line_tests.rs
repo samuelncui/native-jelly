@@ -70,6 +70,20 @@ fn no_control_comes_closer_to_what_cannot_move() {
     });
 }
 
+/// Every page with a line of controls draws it by [`CtlPop`]: it asks for frames as long as a control grows or
+/// shrinks, and for none once they stand.
+#[test]
+fn a_pop_asks_for_frames_while_it_moves_and_for_none_at_rest() {
+    let mut pop = CtlPop::<3>::new();
+    for focus in [Some(0), Some(2), None] {
+        let (_, moving) = nj_machine::idle::scoped_motion(|| pop.step(focus, DT));
+        assert!(moving, "a pop that starts must not freeze on its first frame");
+        for _ in 0..180 { pop.step(focus, DT); }
+        let (_, moving) = nj_machine::idle::scoped_motion(|| pop.step(focus, DT));
+        assert!(!moving, "a settled pop must let the page rest, {focus:?}");
+    }
+}
+
 /// The pointer goes to another control and rests on any point of it: the focus moves there once, although
 /// the control moves back to its place for it.
 #[test]

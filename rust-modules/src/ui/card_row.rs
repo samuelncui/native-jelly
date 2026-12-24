@@ -276,7 +276,8 @@ pub(crate) struct CardRow {
     scroll_x: Spring,
     /// The rate the scroll keeps from a hold until it comes to rest, 0 otherwise. The gentle rate of
     /// a single press could not stop a scroll at a hold's speed: it would run past the focused card
-    /// after the release.
+    /// after the release. It follows from the recorded keys; a screen that records its rows
+    /// ([`write_motion`](Self::write_motion)) has what it decides, `scroll_x`, with its speed.
     hold_rate: f32,
     open: Open,
     pub base_y: f32,
