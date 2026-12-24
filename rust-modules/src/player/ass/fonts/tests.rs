@@ -333,10 +333,10 @@ fn every_language_has_exactly_one_bucket_and_the_claim_holds() {
     }
 }
 
-/// The interface language's own face is used whatever the track is tagged as; only under an
-/// interface language without one does the track's tag choose, and then the default is Korean.
+/// The face the interface settled on is used whatever the track is tagged as; only when the language
+/// settings name none does the track's tag choose, and without a usable tag the default is Korean.
 #[test]
-fn the_interface_language_chooses_the_han_forms_before_the_track_does() {
+fn the_language_settings_choose_the_han_forms_before_the_track_does() {
     use CjkFace::*;
     let tracks = [
         (Some(SimplifiedChinese), ["zh-Hans", "zh-hans", "zh-CN", "zh_SG", "zh", "zho", "chi", "cmn", "chs", "zh-Hans-HK", "yue-Hans"].as_slice()),
@@ -349,9 +349,9 @@ fn the_interface_language_chooses_the_han_forms_before_the_track_does() {
     for (own, tags) in tracks {
         for tag in tags {
             assert_eq!(CjkFace::of_language(tag), own, "{tag:?}");
-            assert_eq!(han_face(None, tag), own.unwrap_or(Korean), "{tag:?} without a face of the interface");
-            for ui in [SimplifiedChinese, TraditionalChineseTaiwan, TraditionalChineseHongKong] {
-                assert_eq!(han_face(Some(ui), tag), ui, "{tag:?} under an interface with its own face");
+            assert_eq!(han_face(None, tag), own.unwrap_or(Korean), "{tag:?} without a face from the settings");
+            for ui in [SimplifiedChinese, TraditionalChineseTaiwan, TraditionalChineseHongKong, Japanese, Korean] {
+                assert_eq!(han_face(Some(ui), tag), ui, "{tag:?} beside a face from the settings");
             }
         }
     }

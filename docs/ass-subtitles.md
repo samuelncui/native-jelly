@@ -42,9 +42,9 @@ traditional Mongolian (`mn`, whose Cyrillic form is Inter's). U+2060 is not carr
 libass skips the default-ignorables (U+200B-200F, U+2060-206F) before it looks a glyph up.
 
 Han characters have regional forms behind one codepoint. A character that neither the script's own
-font nor Inter carries is drawn in the forms of the interface language when that language has a
-regional face (`text.rs`'s `ui_cjk_face`), else in those of the track's language tag, else in the
-interface's default (`han_face` in `ass/fonts.rs`). libass offers no choice of face for its default
+font nor Inter carries is drawn in the forms the interface took from the language settings
+(`docs/localization.md`), else in those of the track's language tag, else in the interface's
+default (`han_face` in `ass/fonts.rs`). libass offers no choice of face for its default
 font: it opens a path at face 0. So the chosen face gets a second family name, "Inter", in memory
 when the renderer is created, and libass finds it by coverage like the per-script faces.
 

@@ -73,9 +73,10 @@ pub(super) fn bundled(asset_dir: &Path) -> Result<Vec<PathBuf>, Fault> {
     Ok(files)
 }
 
-/// The regional face that draws the Han characters of a subtitle track. The face the interface
-/// language names (`ui`) decides whatever the track says; under an interface language that names
-/// none, the track's own `language` does, and without a usable one the interface's default stays.
+/// The regional face that draws the Han characters of a subtitle track. The face the interface's
+/// language settings name (`ui`, `app::boot::cjk_face`) decides whatever the track says; when they
+/// name none, the track's own `language` does, and without a usable one the interface's default
+/// stays.
 pub(crate) fn han_face(ui: Option<CjkFace>, language: &str) -> CjkFace {
     ui.or_else(|| CjkFace::of_language(language)).unwrap_or_default()
 }

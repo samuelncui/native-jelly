@@ -782,7 +782,7 @@ enum Link {
     /// bold companion. 2853 codepoints.
     Base = 0,
     /// The bundled `appfont-cjk.ttc` (Noto Sans CJK, five regional faces, `tools/cut-noto-cjk.py`),
-    /// opened at the [`CjkFace`] the UI language chose. 44810 codepoints in every face: all of
+    /// opened at the [`CjkFace`] the language settings chose. 44810 codepoints in every face: all of
     /// Hangul, Kana, Han and CJK punctuation. Shipped rather than borrowed because a submission is
     /// graded on whichever firmware the reviewer has.
     Cjk = 1,
@@ -809,10 +809,9 @@ const CJK_FONT: &str = "appfont-cjk.ttc";
 ///
 /// SDL2_ttf has no shaper, so OpenType `locl` cannot choose a form; the face does, through its
 /// `cmap` (Korean and Simplified Chinese differ at 9015 codepoints). The face follows the UI
-/// language and is set once at boot, before any text is drawn ([`set_cjk_face`], `app::boot`'s
-/// `cjk_face`): Simplified Chinese takes SC, Traditional Chinese takes TC, or HK on a set whose UI
-/// region is Hong Kong or Macau. Korean is the default for every other language — upstream's
-/// choice for an LG submission, kept as is.
+/// language, or else the television's own menu language, and is set once at boot, before any text
+/// is drawn ([`set_cjk_face`], `app::boot`'s `cjk_face`). Korean is the default when neither is
+/// written with Han characters — upstream's choice for an LG submission, kept as is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum CjkFace {
     #[default]
@@ -855,14 +854,14 @@ impl CjkFace {
 
 static CJK_FACE: std::sync::OnceLock<Option<CjkFace>> = std::sync::OnceLock::new();
 
-/// Choose the CJK link's face, `None` for a UI language without one. Boot calls this once, after
-/// the UI language resolves and before the first frame; a face already opened at some size keeps
-/// its form, so a later call would mix forms and is ignored.
+/// Choose the CJK link's face, `None` when the language settings name none. Boot calls this once,
+/// after the UI language resolves and before the first frame; a face already opened at some size
+/// keeps its form, so a later call would mix forms and is ignored.
 pub fn set_cjk_face(face: Option<CjkFace>) {
     let _ = CJK_FACE.set(face);
 }
 
-/// The face the UI language itself names, `None` when it names none and the interface draws the
+/// The face the language settings name, `None` when they name none and the interface draws the
 /// default forms. Subtitles follow it too (`player::ass::han_face`).
 pub fn ui_cjk_face() -> Option<CjkFace> {
     CJK_FACE.get().copied().flatten()
