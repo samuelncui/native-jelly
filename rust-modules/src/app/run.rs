@@ -3189,12 +3189,9 @@ fn hold_tick(app: &mut App, now: u32) {
         GRID_SHOWN.store(2, std::sync::atomic::Ordering::Relaxed);
         return;
     }
-    // On a poster grid, a step waits until the grid can take it (`ui::focus::grid_step_ready`).
+    // On a wall or a shelf, a step waits until the scroll can take it (`ui::focus::card_step_ready`).
     let screen = crate::ui::Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
-    let grid = match app.hold.dir() {
-        Some(dir) if hold_on_grid(app) => Some(app.pages.held_grid_step_ready(&mut app.bridge, dir, screen)),
-        _ => None,
-    };
+    let grid = app.hold.dir().and_then(|dir| app.pages.held_card_step(&mut app.bridge, dir, screen));
     // A dev build armed for focus logging (`nativejelly-focus`) logs whether a held grid's focused
     // card is on screen, when that changes.
     #[cfg(feature = "devtriggers")]
@@ -3220,13 +3217,6 @@ fn hold_tick(app: &mut App, now: u32) {
             }
         }
     }
-}
-
-/// Focus is on a poster grid (Home's or the Library's) with nothing over it: a hold there keeps at
-/// most `ui::hold::GRID_MAX_PENDING` steps waiting for the grid's scroll.
-fn hold_on_grid(app: &App) -> bool {
-    !app.pages.surface_up()
-        && (app.bridge.home_grid_focused(&app.pages) || super::bridge::Bridge::library_card_focused(&app.pages))
 }
 
 #[cfg(all(test, feature = "hostsim"))]

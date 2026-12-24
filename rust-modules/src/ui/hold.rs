@@ -1,5 +1,5 @@
 //! **Hold to accelerate** — the one model every held direction moves by: list and menu focus, the
-//! poster grids (Home and the Library), the player's and the trailer's scrubbers, and the subtitle
+//! poster walls and shelves, the player's and the trailer's scrubbers, and the subtitle
 //! Timing capsule. Each caller supplies only what ONE STEP is (a row, a poster, a Skip interval of
 //! scrub travel, a subtitle-offset increment); how many steps a hold has earned is decided here.
 //!
@@ -9,7 +9,7 @@
 //! repeat would move at whatever rate the remote happened to send. A hold of a given length is
 //! OWED a number of steps ([`owed`]); each frame the loop takes whatever is owed and not yet taken
 //! ([`Pacer::due`]). The multiplier raises how OFTEN a step comes, never its size: a list never
-//! skips a row, and only above the frame rate does one frame carry several steps. A poster grid
+//! skips a row, and only above the frame rate does one frame carry several steps. A wall or a shelf
 //! also holds back the steps its scroll has not caught up with ([`GridPending`]).
 //!
 //! **A number below that has a source names it**, written beside it. The base rate and the
@@ -54,7 +54,7 @@ pub(crate) const MAX_REPEAT_GAP_MS: u32 = 400;
 /// 10 × 8 steps/s × 0.2 s = 16 steps.
 pub(crate) const MAX_TICK_MS: u32 = 200;
 
-/// The most steps a poster grid keeps waiting for its scroll. Source: AndroidX Leanback
+/// The most steps a wall or a shelf keeps waiting for its scroll. Source: AndroidX Leanback
 /// `leanback-grid` `GridLayoutManager.java`, `DEFAULT_MAX_PENDING_MOVES = 10` — the D-pad moves a
 /// grid keeps queued (clamped to ±10) while its smooth scroll has not caught up; more are dropped.
 pub(crate) const GRID_MAX_PENDING: u32 = 10;
@@ -113,9 +113,9 @@ impl Pacer {
     }
 }
 
-/// A poster grid's steps waiting for its scroll (Leanback's pending moves): earned steps are
+/// A wall's or a shelf's steps waiting for its scroll (Leanback's pending moves): earned steps are
 /// added up to [`GRID_MAX_PENDING`], the rest dropped, and one is spent each frame the grid is
-/// ready for it (`ui::focus::grid_step_ready`). A released key drops what is still waiting.
+/// ready for it (`ui::focus::card_step_ready`). A released key drops what is still waiting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GridPending {
     pending: u32,

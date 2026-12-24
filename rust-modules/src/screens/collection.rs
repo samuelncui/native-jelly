@@ -799,6 +799,52 @@ mod tests {
             owner: InputOwner::Entry(EntryId(9)) }
     }
 
+    /// **A held DOWN never runs ahead of the wall.** Five seconds of a real hold over 240 titles, its
+    /// steps taken the way the loop takes them (`Dispatcher::held_card_step`). Every frame, the
+    /// focused card or the one above it is on screen. This page answers `At::SpringTarget` with its
+    /// live scroll, so a check that asked it whether the scroll was at rest let every step through.
+    #[test]
+    fn a_held_down_never_runs_ahead_of_the_wall() {
+        use crate::ui::focus::{card_step_ready, scrolls_cards, shown, FocusEngine};
+        use crate::ui::hold::{GridPending, Pacer};
+        let _guard = nj_base::testlock::serial();
+        let (mut store, mut screen) = seeded();
+        store.edit_for_test(|c| c.items = (0..240).map(|i| item(&format!("m{i}"))).collect());
+        screen.sync(store.view().current().unwrap(), &FixtureMeasure);
+        let owner = InputOwner::Entry(EntryId(9));
+        let view = Rect::new(0.0, 0.0, SCR_W, crate::ui::consts::SCR_H);
+        let first = screen.key_at(store.view().current().unwrap(), 0);
+        let mut groups = Vec::new();
+        Focusable::<CollectionHost>::groups(&screen, &cx(store.view(), Some(first)), &mut groups);
+        assert!(groups.iter().any(|g| g.id == GRID_GROUP && scrolls_cards(g)), "the wall is held to its scroll");
+        let mut engine = FocusEngine::new();
+        engine.set(owner, first, Some(GRID_GROUP), By::Restore);
+        let mut links = Vec::new();
+        Screen::<CollectionHost>::links(&screen, &mut links);
+        let (mut pacer, mut pending, mut stood) = (Pacer::IDLE, GridPending::IDLE, None);
+        pacer.press();
+        for f in 0..313u32 {
+            let focus = engine.current(owner).unwrap();
+            let at = cx(store.view(), Some(focus));
+            let place = |key: &nj_machine::machine::FocusKey<u32>| Focusable::<CollectionHost>::place(&screen, &key.elem, &at, At::Drawn);
+            let drawn = place(&focus);
+            let stands = drawn.as_ref().map(|p| (focus, p.rest_rect));
+            let still = stands.is_some() && std::mem::replace(&mut stood, stands) == stands;
+            let to = engine.probe_dir(owner, &screen, &links, Dir::Down, &at).map(|key| place(&key));
+            let above = engine.probe_dir(owner, &screen, &links, Dir::Up, &at).and_then(|key| place(&key));
+            assert!(drawn.as_ref().is_some_and(|p| shown(p, view)) || above.is_some_and(|p| shown(&p, view)),
+                "frame {f}: the focused card and the one above it are both off screen");
+            pending.add(pacer.due(true, 16 * f));
+            if pending.take(card_step_ready(still, drawn, to, view)) {
+                let _ = engine.move_dir(owner, &screen, &links, Dir::Down, &at);
+            }
+            let focus = engine.current(owner);
+            let _ = step(&mut screen, ScreenEvent::Tick(Tick { ms: 16 * f, dt_us: 16_000 }), &cx(store.view(), focus));
+        }
+        let reached = screen.item_index(store.view().current().unwrap(), engine.current(owner).unwrap().elem).unwrap();
+        assert!(reached >= 60, "the hold walked down the wall: title {reached}");
+    }
+
     #[test]
     fn season_and_episode_projection_uses_persistent_labels_and_show_address_caption() {
         let season = PmsMovie { kind: 2, season_index: 3, title: "Season 3".into(), ..Default::default() };

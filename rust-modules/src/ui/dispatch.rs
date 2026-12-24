@@ -366,6 +366,8 @@ pub struct Dispatcher<H: Host> {
     render_breach_logged: bool,
     /// The input owner answered `Handled::No` to a BACK: resolve it over its stack at commit.
     pending_back: bool,
+    /// The focused card and its place when [`Self::held_card_step`] was last asked.
+    held_at: Option<(FocusKey<H::Elem>, Rect)>,
     /// The tick of the last `frame_with`, for a `draw` the caller runs later in its own frame.
     last_tick: Tick,
     /// This frame's prepare pass ran (a `draw` after a non-presenting frame runs it itself).
@@ -416,6 +418,7 @@ where
             cold: Default::default(),
             render_breach_logged: false,
             pending_back: false,
+            held_at: None,
             last_tick: Tick::default(),
             prepared: false,
             page_quiescent: false,
@@ -486,13 +489,15 @@ where
         }
     }
 
-    /// **May a held direction take its next step on the owner's grid now?**
-    /// ([`super::focus::grid_step_ready`], Leanback's pending-move rule.) The move is resolved on a
-    /// scratch engine ([`super::focus::FocusEngine::probe_dir`]), so nothing is committed; the
-    /// destination and the current focus are placed as drawn. `view` is the visible frame.
-    pub fn held_grid_step_ready(&self, rig: &mut dyn Rig<H>, dir: Dir, view: Rect) -> bool {
-        let Some(entry) = self.owner_entry() else { return true };
-        let Some(page) = Self::owner_view(&self.nav, entry) else { return true };
+    /// **May a held direction take its next step now?** `None` unless focus is on a wall or a shelf
+    /// ([`super::focus::scrolls_cards`]), whichever page or panel that is on. There the step waits for
+    /// the scroll ([`super::focus::card_step_ready`], Leanback's pending-move rule). The move is
+    /// resolved on a scratch engine ([`super::focus::FocusEngine::probe_dir`]), so nothing is
+    /// committed. `view` is the visible frame. Asked once a frame: whether the scroll has come to rest
+    /// is read from where the focused card stood when it was last asked, so no page has to tell.
+    pub fn held_card_step(&mut self, rig: &mut dyn Rig<H>, dir: Dir, view: Rect) -> Option<bool> {
+        let entry = self.owner_entry()?;
+        let page = Self::owner_view(&self.nav, entry)?;
         let owner = InputOwner::Entry(entry);
         let parts = CxParts {
             tick: Tick::default(),
@@ -502,14 +507,23 @@ where
         };
         let Split { views, measure, .. } = rig.split();
         let cx = parts.cx::<H>(views, measure);
+        let cur = self.input.engine.current(owner)?;
+        let group = page.group_of(&cur.elem, &cx)?;
+        let mut groups = Vec::new();
+        page.groups(&cx, &mut groups);
+        if !groups.iter().any(|spec| spec.id == group && super::focus::scrolls_cards(spec)) { return None; }
         let mut links = Vec::new();
         page.page.links(&mut links);
-        let cur = self.input.engine.current(owner);
-        let drawn = cur.and_then(|k| page.place(&k.elem, &cx, At::Drawn));
-        let target = cur.and_then(|k| page.place(&k.elem, &cx, At::SpringTarget));
+        let drawn = page.place(&cur.elem, &cx, At::Drawn);
         let to = self.input.engine.probe_dir(owner, &page, &links, dir, &cx)
             .map(|k| page.place(&k.elem, &cx, At::Drawn));
-        super::focus::grid_step_ready(drawn, target, to, view)
+        let stands = drawn.as_ref().map(|p| (cur, p.rest_rect));
+        let still = match (self.held_at, stands) {
+            (Some((was, a)), Some((now, b))) => was == now && (a.x - b.x).abs() < 0.25 && (a.y - b.y).abs() < 0.25,
+            _ => false,
+        };
+        self.held_at = stands;
+        Some(super::focus::card_step_ready(still, drawn, to, view))
     }
 
     /// Is the owner's focused element drawn on screen? For the dev build's hold log only
@@ -2610,6 +2624,25 @@ mod cold_open_tests {
     use super::*;
     use crate::ui::fixture::{tick, FixtureArg, FixtureHost, FixtureRig};
     use nj_machine::machine::MachineId;
+
+    /// **A hold waits for the scroll by what is focused, not by which page it is on**: a shelf of cards
+    /// does, one of cells that are opened at once too, a row of controls does not. The scroll is at
+    /// rest once the focused card has stood still between two frames.
+    #[test]
+    fn a_hold_waits_on_any_shelf_and_not_on_a_row_of_controls() {
+        let _g = nj_base::testlock::serial();
+        let far = super::super::Rect::new(-9000.0, -9000.0, 10.0, 10.0);     // a frame that shows no cell
+        for (page, waits) in [(700, true), (500, true), (600, false)] {
+            let mut d: Dispatcher<FixtureHost> = Dispatcher::new();
+            let mut rig = FixtureRig::new();
+            d.request(MachineId::Nav, NavOp::Root(FixtureArg::Page(page)));
+            d.frame(&mut rig, tick(0), vec![], vec![], &mut NoTap);
+            d.frame(&mut rig, tick(16), vec![], vec![], &mut NoTap);
+            assert!(d.focus().is_some(), "premise: page {page} has focus");
+            let asked = [(); 2].map(|()| d.held_card_step(&mut rig, Dir::Right, far));
+            assert_eq!(asked, if waits { [Some(false), Some(true)] } else { [None, None] }, "page {page}");
+        }
+    }
 
     #[test]
     fn one_mount_produces_exactly_one_cold_open_line_naming_that_screen() {

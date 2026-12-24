@@ -2046,11 +2046,9 @@ mod tests {
         }
     }
 
-    /// **What a held key's readiness check reads is pure arithmetic on the index.** The check
-    /// (hold-acceleration's `grid_step_ready`) places the focused cell drawn and at its spring
-    /// target, and a cell one step ahead that may not be drawn yet. A cell's scale depends on nothing
-    /// but the pool, so a cell far off screen answers its rest scale, and a settled focused cell is
-    /// within a pixel of the focus scale its spring target is placed at — past the 24th cell too.
+    /// **A cell's scale is pure arithmetic on its index.** It depends on nothing but the pool, so a
+    /// cell far off screen answers its rest scale, and a settled focused cell is within a pixel of the
+    /// focus scale its spring target is placed at, past the 24th cell too.
     #[test]
     fn a_settled_pop_is_within_a_pixel_of_its_spring_target_at_any_index() {
         for (sty, n) in [(RowStyle::HOME, 24usize), (RowStyle::CAST, 60)] {

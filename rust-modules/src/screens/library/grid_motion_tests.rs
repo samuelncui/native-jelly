@@ -198,12 +198,12 @@ fn a_section_switch_restores_its_bookmark_against_the_settled_document() {
 
 /// **A held direction down the All grid never runs ahead of its scroll.** The real Library layout
 /// and scroll spring, a 120-title grid held DOWN at 80 steps a second, the steps taken the way the
-/// loop takes them (`ui::hold::GridPending`, one only when `ui::focus::grid_step_ready` allows it,
+/// loop takes them (`ui::hold::GridPending`, one only when `ui::focus::card_step_ready` allows it,
 /// judged from the engine's own probe of the move). A single press already moves focus onto a row
 /// below the screen and lets the scroll glide it up, so the hold is held to the same bound: every
 /// frame, the focused tile or the tile one row above it is on screen. Written before the fix and
-/// observed failing: the at-rest test compared two placements of the live scroll, so the hold ran
-/// row after row below the screen.
+/// observed failing: whether the scroll was at rest was asked of the page, which answered with its
+/// live scroll twice, so the hold ran row after row below the screen.
 #[test]
 fn a_held_grid_never_runs_ahead_of_its_scroll() {
     use crate::ui::hold::{GridPending, Pacer};
@@ -222,16 +222,17 @@ fn a_held_grid_never_runs_ahead_of_its_scroll() {
     pacer.press();
     let mut links = Vec::new();
     <LibraryScreen as Screen<HostFixture>>::links(&page, &mut links);
-    let mut reached = 0;
+    let (mut reached, mut stood) = (0, None);
     for f in 0..300u32 {
         let now = 4_000 + 16 * f;
         let focus = engine.current(OWNER);
         let cx = fixture.cx(focus);
         let drawn = focus.and_then(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::Drawn));
-        let target = focus.and_then(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::SpringTarget));
+        let stands = focus.zip(drawn.as_ref().map(|p| p.rest_rect));
+        let still = stands.is_some() && std::mem::replace(&mut stood, stands) == stands;
         let to = engine.probe_dir(OWNER, &page, &links, Dir::Down, &cx)
             .map(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::Drawn));
-        let ready = crate::ui::focus::grid_step_ready(drawn, target, to, screen_rect);
+        let ready = crate::ui::focus::card_step_ready(still, drawn, to, screen_rect);
         grid.add(pacer.due(true, 10_000 + 16 * f));
         if grid.take(ready) {
             direction(&mut page, &mut engine, &fixture, Dir::Down);
@@ -275,7 +276,7 @@ fn a_held_up_climbs_at_the_holds_own_pace() {
     <LibraryScreen as Screen<HostFixture>>::links(&page, &mut links);
     let mut row = last / page.layout.cols();
     let on_screen = |p: &Placed| crate::ui::focus::shown(p, view);
-    let mut took = 0;
+    let (mut took, mut stood) = (0, None);
     for f in 0..900u32 {
         let focus = engine.current(OWNER);
         let Some(index) = focus.and_then(|k| page.pair.detail.index_of(k.elem)) else { row = 0; break };
@@ -283,9 +284,11 @@ fn a_held_up_climbs_at_the_holds_own_pace() {
         if row == 0 { break; }
         let cx = fixture.cx(focus);
         let place = |k: &FocusKey<u32>, at| Focusable::<HostFixture>::place(&page, &k.elem, &cx, at);
-        let (drawn, target) = (focus.and_then(|k| place(&k, At::Drawn)), focus.and_then(|k| place(&k, At::SpringTarget)));
+        let drawn = focus.and_then(|k| place(&k, At::Drawn));
+        let stands = focus.zip(drawn.as_ref().map(|p| p.rest_rect));
+        let still = stands.is_some() && std::mem::replace(&mut stood, stands) == stands;
         let to = engine.probe_dir(OWNER, &page, &links, Dir::Up, &cx).map(|k| place(&k, At::Drawn));
-        let ready = crate::ui::focus::grid_step_ready(drawn, target, to, view);
+        let ready = crate::ui::focus::card_step_ready(still, drawn, to, view);
         grid.add(pacer.due(true, 16 * f));
         if grid.take(ready) { direction(&mut page, &mut engine, &fixture, Dir::Up); }
         frame(&mut page, &mut engine, &fixture, 4_000 + 16 * f);

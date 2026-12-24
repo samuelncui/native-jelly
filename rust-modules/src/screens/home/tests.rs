@@ -2821,7 +2821,7 @@ fn move_from(
 /// **A held direction along a long shelf keeps its focus on screen at the top rate.** The real
 /// Home layout and springs: a 40-card shelf held RIGHT at 80 steps a second (the top tier), with
 /// the steps taken the way the loop takes them (`ui::hold::GridPending`, a step only when
-/// `ui::focus::grid_step_ready` says the grid can take it, judged from the engine's own probe of
+/// `ui::focus::card_step_ready` says the grid can take it, judged from the engine's own probe of
 /// the move). Every frame, the focused card is drawn inside the screen.
 #[test]
 fn a_held_shelf_keeps_its_focus_on_screen_at_the_top_rate() {
@@ -2850,17 +2850,18 @@ fn a_held_shelf_keeps_its_focus_on_screen_at_the_top_rate() {
     pacer.press();
     let mut links = Vec::new();
     <HomeScreen as Screen<TestHost>>::links(&s, &mut links);
-    let mut moved = 0;
+    let (mut moved, mut stood) = (0, None);
     // Start the hold already at the top tier: 10 s in, 80 steps a second.
     for frame in 0..400u32 {
         let now = 16 * frame;
         let focus = engine.current(owner);
         let context = cx(view, focus);
         let drawn = focus.and_then(|k| Focusable::<TestHost>::place(&s, &k.elem, &context, At::Drawn));
-        let target = focus.and_then(|k| Focusable::<TestHost>::place(&s, &k.elem, &context, At::SpringTarget));
+        let stands = focus.zip(drawn.as_ref().map(|p| p.rest_rect));
+        let still = stands.is_some() && std::mem::replace(&mut stood, stands) == stands;
         let to = engine.probe_dir(owner, &s, &links, Dir::Right, &context)
             .map(|k| Focusable::<TestHost>::place(&s, &k.elem, &context, At::Drawn));
-        let ready = crate::ui::focus::grid_step_ready(drawn, target, to, screen_rect);
+        let ready = crate::ui::focus::card_step_ready(still, drawn, to, screen_rect);
         grid.add(pacer.due(true, 10_000 + now));
         if grid.take(ready) {
             if let Outcome::Moved { from, to, by } = move_from(&s, view, &mut engine, Dir::Right) {
