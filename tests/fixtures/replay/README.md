@@ -142,7 +142,8 @@ replaced with `import`, anchor flag set again.
 **Trigger migration (24 December 2026):** an injected token is now always a Jellyfin one, so the
 `nativejelly-jf` trigger is gone from the app and from the typed synthetic input, and a recording
 that lists it is refused. All three flows were captured again the same way and replaced with
-`import`, anchor flags set again.
+`import`, anchor flags set again. Flow 12 was taken once more on top of the collection shelf (#163),
+for the focus described under the sign-in shape migration.
 
 **Earlier migration:** Home, Settings, and Flow 12 Filmography anchors are accepted
 controlled-replay coverage. Flow 12 has typed initial state, exact synchronous admissions,
