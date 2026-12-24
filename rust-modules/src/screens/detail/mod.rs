@@ -720,9 +720,9 @@ impl DetailScreen {
         self.selected.as_ref()
     }
 
-    /// What the page says in place of a title it knows nothing about: one opened from its id alone,
-    /// before its first answer. A title opened from a card has that card's words and picture, and
-    /// is asked for again behind them.
+    /// What the page says in place of a title it knows nothing about, before its first answer. Only a
+    /// title that Home holds has words and a picture by then ([`Self::selected`]); it is asked for
+    /// again behind them.
     fn readout(&self, meta: crate::metadata::MetadataView<'_>) -> Option<StatusOverlay<'static>> {
         if self.detail(meta).is_some() || self.selected().is_some() { return None; }
         if !meta.detail_unread(self.sid, &self.rk) {
@@ -3239,7 +3239,8 @@ impl DetailScreen {
             || self.episode_scroll.vel.abs() > 0.01
             || self.tab_scroll.vel.abs() > 0.01
             || self.disc_unfurl.iter().any(|s| s.vel.abs() > 0.01);
-        if self.open_at.is_some() && meta.detail_request_status(self.sid, &self.rk) == Some(false) {
+        // A title that could not be read is still to be shown there.
+        if self.open_at.is_some() && self.detail(meta).is_some() && meta.detail_request_status(self.sid, &self.rk) == Some(false) {
             let sought = self.sought_episode(meta);
             if sought.is_none() || cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem) == sought {
                 self.open_at = None;

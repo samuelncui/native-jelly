@@ -655,6 +655,9 @@ fn a_title_that_could_not_be_read_says_so_and_is_asked_for_again() {
     assert_eq!(groups.iter().map(|g| (g.id, g.len)).collect::<Vec<_>>(), [(hero::HERO_GROUP, 1)]);
     let retry = screen.place(&hero::ELEM_PLAY, &cx(&measure, play), At::Drawn).unwrap().rect;
     assert_eq!(retry.cx(), Rect::FULL.cx(), "Play's place in the focus is Try again");
+    screen.open_at = Some(OpenAt { season: Some(2), episode: Some("e".into()) });
+    step(screen, &ScreenEvent::Tick(Default::default()), play);
+    assert!(screen.open_at.is_some(), "where it was to be shown is kept for the next answer");
     let failed_at = generation();
     let (_, pressed) = step(screen, &ScreenEvent::Activate(hero::ELEM_PLAY), play);
     apply_metadata_effects(&pressed);
