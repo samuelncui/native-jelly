@@ -39,7 +39,7 @@ mod tests {
             while state.states[0].total < 0 || state.jump_to_ask().is_some()
                 || adapter.fetching.load(Ordering::SeqCst) || adapter.jump_fetching.load(Ordering::SeqCst)
                 || adapter.jump_result.lock().unwrap().is_some() {
-                let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate());
+                let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate(), nj_machine::machine::Tick::default());
                 assert!(std::time::Instant::now() < deadline, "the store never settled");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -66,7 +66,7 @@ mod tests {
 
         // A new filter: the old place is not this listing's, nor is an answer still on the way.
         press(&mut state, 'N');
-        let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate());
+        let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate(), nj_machine::machine::Tick::default());
         state.set_unwatched(false);
         assert_eq!(state.listing_snapshot().view().jump(), None);
         settle(&mut state);

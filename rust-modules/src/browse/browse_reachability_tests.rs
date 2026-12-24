@@ -35,8 +35,8 @@ fn a_page_fetch_is_what_keeps_reachability_honest_after_discovery() {
     browse.state.source_mut(1).unwrap().set_reachable(true); // …and it comes back
     assert!(browse.state.sources()[1].reachable());
     assert_eq!(
-        browse.state.sources()[1].retry_cd,
-        0,
+        browse.state.sources()[1].retry,
+        Retry::READY,
         "a server that answered is worth re-asking at once"
     );
 
@@ -233,9 +233,9 @@ fn a_refused_discovery_spawn_backs_off_instead_of_flooding_the_log() {
         "the single flight must be released"
     );
     assert_eq!(
-        browse.state.sources()[1].retry_cd,
-        SRC_RETRY_CD,
-        "…and the next attempt is ~10s out, not 1 frame"
+        browse.state.sources()[1].retry,
+        Retry::after(1),
+        "…and the next attempt waits, it is not 1 frame out"
     );
     assert!(
         browse.state.sources()[1].reachable(),
@@ -245,21 +245,51 @@ fn a_refused_discovery_spawn_backs_off_instead_of_flooding_the_log() {
         !browse.state.sources()[1].sections_done,
         "…and it is still a source waiting to be discovered"
     );
-    assert_eq!(browse.state.sources()[0].retry_cd, 0, "the other source is untouched");
+    assert_eq!(browse.state.sources()[0].retry, Retry::READY, "the other source is untouched");
 
     // one second of frames: the picker must not come back to it
-    browse.state.source_mut(0).unwrap().retry_cd = SRC_RETRY_CD; // so nothing in this table is dialable
-    for _ in 0..60 {
-        browse.state.maybe_discover_owned(&browse.adapter, &mut execute_discovery);
+    browse.state.source_mut(0).unwrap().retry = Retry::after(1); // so nothing in this table is dialable
+    for frame in 0..60 {
+        let tick = Tick { ms: frame * 16, dt_us: 16_000 };
+        browse.state.maybe_discover_owned(&browse.adapter, tick, &mut execute_discovery);
     }
     assert!(
         !browse.adapter.src_fetching.load(Ordering::SeqCst),
         "no attempt was made in a whole second"
     );
     assert!(
-        browse.state.sources()[1].retry_cd > 0,
-        "…and the backoff still has most of its cooldown left"
+        browse.state.sources()[1].retry.waiting(),
+        "…and the wait is not over"
     );
+}
+/// The library's page runs the discovery and then the full pump in one frame. A source's wait counts
+/// that frame once, and the listing's wait, which only the full pump counts, does not miss it.
+#[test]
+fn two_pumps_in_one_frame_count_its_time_once_for_every_wait() {
+    let _g = nj_base::testlock::serial();
+    let mut browse = TestBrowse::default();
+    browse.seed_sources(vec![a_source("mac-mini", "", true)]);
+    browse.state.source_mut(0).unwrap().retry = Retry::after(2);
+    browse.state.retry = Retry::after(1);
+    let (gate, tick) = (nj_machine::landgate::fixture_gate(), Tick { ms: 1, dt_us: 2_500_000 });
+    let _ = browse.state.discover_pump_owned_with_gate(&browse.adapter, gate, tick);
+    let _ = browse.state.pump_owned_with_gate(&browse.adapter, gate, tick);
+    assert!(browse.state.sources()[0].retry.waiting(), "2.5 of its 4 s are over");
+    assert!(!browse.state.retry.waiting(), "its 2 s are over");
+}
+/// The wait of a listing grows to half a minute, so it must not outlive the outage: a server that is
+/// back, or that the user asks to check again, is asked at once.
+#[test]
+fn a_source_that_is_back_ends_the_listings_wait() {
+    let _g = nj_base::testlock::serial();
+    let (_cleanup, mut browse, _, client) = registered_source();
+    browse.state.source_mut(0).unwrap().set_reachable(false);
+    browse.state.retry = Retry::after(5);
+    assert!(browse.state.apply_source_outcome(0, client, crate::catalog::probe::Outcome::Reachable));
+    assert_eq!(browse.state.retry, Retry::READY);
+    browse.state.retry = Retry::after(5);
+    browse.state.recheck_shares();
+    assert_eq!(browse.state.retry, Retry::READY);
 }
 /// An EMPTY count landing is a failure, not an answer: the worker pushes one entry per request
 /// that succeeded. Latching `counts_done` on it would leave those rows reading their type word

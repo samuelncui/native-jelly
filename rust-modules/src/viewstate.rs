@@ -36,7 +36,7 @@
 //!   empties, so ticking four episodes watched in a row costs four writes and one refresh.
 //! * **A refused spawn is a retry, never a panic and never a fallback to blocking.**
 //!   `task::spawn_small` returning false means the OS is out of threads; the queue keeps its head
-//!   and [`pump`] tries again after [`RETRY_FRAMES`], the same degradation `search.rs` and
+//!   and [`pump`] tries again after [`Retry`]'s wait, the same degradation `search.rs` and
 //!   `browse.rs` apply to a refused fetch.
 //!
 //! ## Watch state follows the TITLE, not the server
@@ -101,6 +101,7 @@
 //! worker, and its notice. Reset rotates the adapter, and request IDs fence malformed or stale
 //! completions even within one adapter. There is no process-global ViewState transport or state.
 
+use crate::catalog::retry::Retry;
 use crate::catalog::ServerId;
 use std::panic::catch_unwind;
 use std::sync::{Arc, Mutex};
@@ -207,7 +208,7 @@ pub(crate) struct ViewStateAdapter {
 pub(crate) struct ViewStateState {
     queue: Vec<Req>,
     sent: Option<Req>,
-    retry_cd: u32,
+    retry: Retry,
     want_hubs: bool,
     want_detail: Option<crate::stores::viewstate::DetailRefresh>,
     next_request_id: u64,
@@ -218,17 +219,13 @@ impl Default for ViewStateState {
         Self {
             queue: Vec::new(),
             sent: None,
-            retry_cd: 0,
+            retry: Retry::READY,
             want_hubs: false,
             want_detail: None,
             next_request_id: 1,
         }
     }
 }
-
-/// ~2 s at 60 fps — the same wait `search.rs` gives a refused spawn. Without it, a process at the
-/// thread ceiling would re-attempt (and log a refusal) every single frame.
-const RETRY_FRAMES: u32 = 120;
 
 impl ViewStateState {
     fn mint_request_id(&mut self) -> RequestId {
@@ -406,19 +403,9 @@ impl ViewStateState {
     self.queue.retain(|r| !(crate::catalog::same_item((r.sid, &r.rk), (sid, rk)) && r.w.family() == fam));
     }
 
-/// Spend one frame of the refused-spawn ladder; true when the next attempt is due. Split out so the
-/// ladder is gradeable without a registry or a socket — `pms::retry_due`'s twin.
-    fn retry_tick(&mut self) -> bool {
-        let cd = self.retry_cd;
-        if cd > 0 {
-            self.retry_cd = cd - 1;
-        }
-        cd <= 1
-    }
-
 /// Start the next queued write if nothing is out. MAIN THREAD.
     fn kick(&mut self, adapter: &Arc<ViewStateAdapter>) {
-        if self.sent.is_some() || self.retry_cd > 0 {
+        if self.sent.is_some() || self.retry.waiting() {
             return;
         }
     while !self.queue.is_empty() {
@@ -464,9 +451,10 @@ impl ViewStateState {
             // silently lose a press the user has already seen take effect on screen — and wait out
             // the ladder before trying again, exactly as `search.rs`/`browse.rs` do.
             self.queue.insert(0, req);
-            self.retry_cd = RETRY_FRAMES;
+            self.retry.failed();
             return;
         }
+        self.retry.answered();
         nj_base::eventlog::log(&format!(
             "viewstate: rk={} {} → server {} (off-thread)",
             req.rk,
@@ -485,6 +473,7 @@ pub(crate) fn pump_with_gate(
     &mut self,
     adapter: &Arc<ViewStateAdapter>,
     gate: &nj_machine::landgate::Gate,
+    dt_us: u32,
     browse: &mut dyn FnMut(crate::stores::browse::BrowseCmd) -> bool,
     hubs: &mut dyn FnMut(crate::stores::hubs::HubsCmd) -> crate::stores::StoreOutcome,
     person: &mut dyn FnMut(crate::stores::person::PersonCmd) -> bool,
@@ -493,9 +482,9 @@ pub(crate) fn pump_with_gate(
     metadata: &mut dyn FnMut(crate::stores::metadata::MetadataCmd) -> bool,
 ) -> crate::stores::EndpointRefreshSet {
     let mut endpoints = crate::stores::EndpointRefreshSet::default();
-    let due = self.retry_tick();
+    self.retry.tick(dt_us);
     // the landing GATE (§3.3 step 3, `nj_machine::landgate`): under a replay the server's answer is taken
-    // on the frame the recording took it on. The retry tick and `kick` below stay outside it.
+    // on the frame the recording took it on. The retry's tick and `kick` below stay outside it.
     let landed = crate::stores::take_landing(gate, crate::stores::StoreId::ViewState, || {
         adapter.mail.lock().unwrap_or_else(|e| e.into_inner()).take()
     });
@@ -535,9 +524,7 @@ pub(crate) fn pump_with_gate(
             ));
         }
     }
-    if due {
-        self.kick(adapter);
-    }
+    self.kick(adapter);
     if self.is_busy() {
         return endpoints; // a burst still has writes to send — one refresh at the end of it, not per write
     }
@@ -563,7 +550,7 @@ pub(crate) fn pump(
     search: &mut dyn FnMut(crate::stores::search::SearchCmd) -> bool,
     metadata: &mut dyn FnMut(crate::stores::metadata::MetadataCmd) -> bool,
 ) -> crate::stores::EndpointRefreshSet {
-    self.pump_with_gate(adapter, nj_machine::landgate::fixture_gate(), browse, hubs, person, collection,
+    self.pump_with_gate(adapter, nj_machine::landgate::fixture_gate(), crate::catalog::retry::FRAME_US, browse, hubs, person, collection,
         search, metadata)
 }
 
@@ -597,7 +584,7 @@ pub(crate) fn take_detail_refresh(&mut self) -> Option<crate::stores::viewstate:
 pub(crate) struct OwnershipFixture {
     pub(crate) queue: Vec<String>,
     pub(crate) sent: Option<String>,
-    pub(crate) retry_cd: u32,
+    pub(crate) retry: Retry,
     pub(crate) want_hubs: bool,
     pub(crate) want_detail: Option<crate::stores::viewstate::DetailRefresh>,
     pub(crate) mail: bool,
@@ -624,7 +611,7 @@ impl ViewStateState {
         let id = flight.id;
         self.queue.push(queued);
         self.sent = Some(flight);
-        self.retry_cd = 9;
+        self.retry = Retry::after(1);
         self.want_hubs = true;
         self.want_detail = Some(crate::stores::viewstate::DetailRefresh {
             sid: ServerId::UNSET,
@@ -639,7 +626,7 @@ impl ViewStateState {
         OwnershipFixture {
             queue: self.queue.iter().map(|r| r.rk.clone()).collect(),
             sent: self.sent.as_ref().map(|r| r.rk.clone()),
-            retry_cd: self.retry_cd,
+            retry: self.retry,
             want_hubs: self.want_hubs,
             want_detail: self.want_detail.clone(),
             mail: adapter.mail.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
@@ -809,7 +796,7 @@ impl ViewStateState {
 fn reset(&mut self) {
     self.queue.clear();
     self.sent = None;
-    self.retry_cd = 0;
+    self.retry = Retry::READY;
     self.want_hubs = false;
     self.want_detail = None;
 }
@@ -977,9 +964,9 @@ mod tests {
         stores.viewstate.borrow_mut().owe_hubs_refresh_for_test();
         let directory = crate::stores::browse::DirectorySnapshot::default();
         let endpoints = crate::catalog_fetch::with_refused_fetches_for_test(||
-            stores.viewstate_pump(directory.view()));
+            stores.viewstate_pump(directory.view(), crate::catalog::retry::FRAME_US));
         assert_eq!(endpoints.iter().map(|r| r.sid).collect::<Vec<_>>(), [sid]);
-        assert_eq!(stores.viewstate_pump(directory.view()).iter().count(), 0,
+        assert_eq!(stores.viewstate_pump(directory.view(), crate::catalog::retry::FRAME_US).iter().count(), 0,
             "refetch is consumed once");
                 crate::catalog::reset_servers_for_test();
     }
@@ -989,7 +976,7 @@ mod tests {
     // ViewState queue, latches and adapter below are ordinary local values and need no lock by
     // themselves; fan-out's pure identity cases need none at all.
     //
-    // None of these calls `kick`. A host test has no registry, so a kicked write resolves no client
+    // Only the refused spawn's test calls `kick`. A host test has no registry, so a kicked write resolves no client
     // and is dropped with a log line — which is correct behaviour and useless as a subject. What is
     // worth grading is the bookkeeping around it, which is what these drive directly.
 
@@ -1140,7 +1127,7 @@ mod tests {
         enqueue(&mut state, "5", Write::Watched, None);
         let head = state.queue.remove(0);
         state.queue.insert(0, head);
-        state.retry_cd = RETRY_FRAMES;
+        state.retry.failed();
 
         assert_eq!(
             queued(&state),
@@ -1152,18 +1139,14 @@ mod tests {
             "and nothing is recorded as in flight"
         );
 
-        for i in 1..RETRY_FRAMES {
-            assert!(!state.retry_tick(), "frame {i} of the wait is not the due one");
-        }
-        assert!(
-            state.retry_tick(),
-            "the ladder is spent after RETRY_FRAMES frames"
-        );
-        assert_eq!(state.retry_cd, 0);
-        assert!(
-            state.retry_tick(),
-            "…and stays due until a fresh refusal re-arms it"
-        );
+        // No server is registered: a write that is taken off the queue goes nowhere, so an empty
+        // queue means that `kick` tried again.
+        let adapter = Arc::new(ViewStateAdapter::default());
+        state.kick(&adapter);
+        assert_eq!(queued(&state).len(), 1, "not while the wait runs");
+        state.retry.tick(u32::MAX);
+        state.kick(&adapter);
+        assert!(queued(&state).is_empty(), "the wait is over");
     }
 
     /// `reset` is what an identity change leans on: nothing of the previous account's may be left
@@ -1178,7 +1161,7 @@ mod tests {
         state.sent = Some(sent);
         state.want_hubs = true;
         state.want_detail = Some(detail("3"));
-        state.retry_cd = 9;
+        state.retry = Retry::after(1);
         *adapter.mail.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(Completion { id: sent_id, done: Done::default() });
 
@@ -1187,7 +1170,7 @@ mod tests {
         assert!(!state.is_busy());
         assert!(!state.want_hubs);
         assert!(state.want_detail.is_none());
-        assert_eq!(state.retry_cd, 0);
+        assert_eq!(state.retry, Retry::READY);
         assert!(adapter.mail.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
             "state reset does not mutate an adapter; the owning store retires it wholesale");
     }

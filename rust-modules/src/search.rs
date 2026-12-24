@@ -87,6 +87,7 @@
 //! a worker spawned before the reset can only ever complete into the retired mailbox it captured.
 #![allow(dead_code)]
 
+use crate::catalog::retry::Retry;
 use crate::catalog::ServerId;
 use crate::catalog_fetch::{parse_item, PmsMovie};
 use std::panic::catch_unwind;
@@ -475,10 +476,6 @@ impl Default for SearchAdapter {
     }
 }
 
-/// ~2 s at 60 fps — the same backoff `person.rs`/`browse.rs` use for a failed fetch. Counted down in
-/// [`Source::retry_cd`].
-const RETRY_FRAMES: u32 = 120;
-
 /// What the current generation's attempt at source `i` has come to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Status {
@@ -487,7 +484,7 @@ enum Status {
     /// answered — possibly with nothing, which is an ANSWER. A source in this state is not asked
     /// again for this generation, which is why it can never regress to [`Status::Failed`].
     Answered,
-    /// the attempt failed; [`Source::retry_cd`] is counting down to the next one
+    /// the attempt failed; [`Source::retry`] holds the next one back
     Failed,
 }
 
@@ -495,10 +492,9 @@ enum Status {
 /// full.**
 struct Source {
     status: Status,
-    /// Frames left before this source may be asked again after a FAILED attempt (`pump`
-    /// decrements, `record` arms it at [`RETRY_FRAMES`]). PER SOURCE on purpose: a friend's server
-    /// that is off must not hold our own library's results off for two seconds a go.
-    retry_cd: u32,
+    /// The wait before this source is asked again after a FAILED attempt. PER SOURCE on purpose: a
+    /// friend's server that is off must not hold our own library's results off.
+    retry: Retry,
     /// The last successful answer for the CURRENT generation. Meaningful only while `status` is
     /// [`Status::Answered`], which is what [`merge`] filters on.
     items: Projection,
@@ -507,7 +503,7 @@ struct Source {
 impl Source {
     const EMPTY: Source = Source {
         status: Status::Pending,
-        retry_cd: 0,
+        retry: Retry::READY,
         items: [const { Vec::new() }; NKIND],
     };
 }
@@ -833,7 +829,7 @@ fn land(adapter: &SearchAdapter, i: usize, gen: u32, what: Option<Projection>) {
         // …but at the SAME generation an ANSWER beats a failure. The in-flight claim bounds spawns
         // and is not a hard interlock, so two workers can be out for one source at one generation;
         // with the loser's `None` arriving first, the real response was dropped and the source then
-        // sat out a ~2 s backoff holding a good answer. `record` already encodes this preference on
+        // sat out the wait holding a good answer. `record` already encodes this preference on
         // the other side of the pump — "a late failure cannot unsay an answer" — and `land` is what
         // decides which mail survives to be read at all.
         m => m.what.is_none() && fresh,
@@ -958,12 +954,12 @@ fn pump_with_optional_directory(
             }
         }
     }
+    // Realistic per-frame deltas (tens of milliseconds) round-trip through `f32` exactly,
+    // so converting once here and accumulating the whole-microsecond integer is exact —
+    // see `SearchState::settle_us`'s doc for why that, and not a summed `f32`, is what this
+    // reads.
+    let dt_us = (dt * 1_000_000.0).round() as u32;
     if state.armed {
-        // Realistic per-frame deltas (tens of milliseconds) round-trip through `f32` exactly,
-        // so converting once here and accumulating the whole-microsecond integer is exact —
-        // see `SearchState::settle_us`'s doc for why that, and not a summed `f32`, is what this
-        // reads.
-        let dt_us = (dt * 1_000_000.0).round() as u32;
         state.settle_us = state.settle_us.saturating_add(dt_us);
         if state.settle_us >= SETTLE_US_TARGET {
             state.armed = false;
@@ -978,9 +974,7 @@ fn pump_with_optional_directory(
     }
     let mut landed = false;
     for i in live.iter().copied() {
-        if state.src[i].retry_cd > 0 {
-            state.src[i].retry_cd -= 1;
-        }
+        state.src[i].retry.tick(dt_us);
         // the landing GATE (§3.3 step 3, `nj_machine::landgate`): under a replay a source's answer is
         // taken on the frame the recording took it on. The debounce above and `maybe_spawn` below
         // are outside it, so the query still goes out when it went out.
@@ -996,7 +990,7 @@ fn pump_with_optional_directory(
             }
             // else superseded: this is news about a query that is no longer on screen. The FAILURE
             // arm is skipped with it on purpose — a stale failure that armed the backoff would
-            // delay the current query's first answer by ~2 s for an error that was never about it.
+            // delay the current query's first answer for an error that was never about it.
         }
         maybe_spawn(state, adapter, i);
     }
@@ -1038,7 +1032,7 @@ fn record(state: &mut SearchState, i: usize, what: Option<Projection>) {
         // duplicate-spawn race `Fetch` documents is what makes this reachable: two workers can
         // briefly be out for one source at one generation, and if the loser's `None` arrived after
         // the winner's answer, `Status::Answered` would regress to `Failed` — dropping that
-        // source's already-drawn results out of the merge for a two-second backoff, over an error
+        // source's already-drawn results out of the merge for a whole wait, over an error
         // about a request whose answer we are holding.
         None if state.src[i].status == Status::Answered => {
             nj_base::eventlog::log(&format!(
@@ -1048,8 +1042,8 @@ fn record(state: &mut SearchState, i: usize, what: Option<Projection>) {
         None => {
             let s = &mut state.src[i];
             s.status = Status::Failed;
-            s.retry_cd = RETRY_FRAMES;
-            nj_base::eventlog::log(&format!("search: q[{qlen}ch] sid={i} FAILED, retry in {RETRY_FRAMES}f"));
+            s.retry.failed();
+            nj_base::eventlog::log(&format!("search: q[{qlen}ch] sid={i} FAILED ({} in a row)", s.retry.fails()));
         }
         Some(items) => {
             let counts: Vec<String> = KINDS
@@ -1058,7 +1052,7 @@ fn record(state: &mut SearchState, i: usize, what: Option<Projection>) {
                 .map(|(k, kind)| format!("{}={}", kind.hubs()[0], items[k].len()))
                 .collect();
             nj_base::eventlog::log(&format!("search: q[{qlen}ch] sid={i} hubs {}", counts.join(" ")));
-            // The two fields an answer decides, and `retry_cd` is deliberately not one of them: a
+            // The two fields an answer decides, and `retry` is deliberately not one of them: a
             // source that has answered is refused by `maybe_spawn` on `status` alone, and the next
             // query resets the whole record through `Source::EMPTY`.
             let s = &mut state.src[i];
@@ -1215,7 +1209,7 @@ fn maybe_spawn(state: &mut SearchState, adapter: &Arc<SearchAdapter>, i: usize) 
         return; // still settling — the keystroke burst is not over
     }
     let src = &state.src[i];
-    if adapter.fetch[i].busy() || src.retry_cd > 0 {
+    if adapter.fetch[i].busy() || src.retry.waiting() {
         return;
     }
     if src.status == Status::Answered {

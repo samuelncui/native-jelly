@@ -53,7 +53,7 @@ fn separate_bridges_do_not_share_any_viewstate_owner_state_or_notice() {
 
     first.stores.viewstate.borrow_mut().seed_ownership_fixture_for_test();
     let before_pump = first.stores.viewstate.borrow().ownership_fixture_for_test();
-    let _ = second.viewstate_pump();
+    let _ = second.viewstate_pump(crate::catalog::retry::FRAME_US);
     let after_pump = first.stores.viewstate.borrow().ownership_fixture_for_test();
 
     let second_notices = second.stores.take_notices();
@@ -80,7 +80,7 @@ fn reset_fences_a_late_old_viewstate_worker_from_the_post_reset_request() {
     assert!(!std::sync::Arc::ptr_eq(&old_adapter, &new_adapter),
         "reset must rotate the ViewState worker adapter");
     finish_old_worker();
-    let _ = bridge.viewstate_pump();
+    let _ = bridge.viewstate_pump(crate::catalog::retry::FRAME_US);
 
     assert_eq!(bridge.stores.viewstate.borrow().ownership_fixture_for_test().sent.as_deref(), Some("post-reset"),
         "a completion from the retired adapter must not satisfy the replacement request");
@@ -131,7 +131,7 @@ fn separate_bridges_do_not_share_any_person_owner_state_or_notice() {
 
     first.stores.person.seed_ownership_fixture_for_test();
     let before_pump = first.stores.person.ownership_fixture_for_test();
-    let _ = second.person_pump();
+    let _ = second.person_pump(crate::catalog::retry::FRAME_US);
     let after_pump = first.stores.person.ownership_fixture_for_test();
 
     assert_eq!((after_reset, after_pump), (before_reset, before_pump),
@@ -161,7 +161,7 @@ fn person_reset_rotates_the_adapter_and_fences_a_late_old_worker() {
     assert!(!std::sync::Arc::ptr_eq(&old_adapter, &new_adapter),
         "reset must rotate the Person worker adapter");
     finish_old_worker();
-    let _ = bridge.person_pump();
+    let _ = bridge.person_pump(crate::catalog::retry::FRAME_US);
 
     let person = bridge.person_view().current().expect("post-reset person remains open");
     assert_eq!(person.name, "post-reset-person");

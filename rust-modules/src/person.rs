@@ -48,8 +48,8 @@
 //!   Jellyfin server; a person of any other has no profile, settled at [`open`].
 //!
 //! Every fetch's plumbing is indexed by ONE flat key ([`fx`]/[`un_fx`]): its mailbox and its
-//! single-flight claim as one [`Fetch`] ([`FETCH`]), its retry countdown beside them ([`RETRY_CD`],
-//! whose doc says why that one cannot join the struct). The key is the registry **slot** rather
+//! single-flight claim as one [`Fetch`] ([`FETCH`]), its retry wait beside them
+//! ([`PersonState::retry`]). The key is the registry **slot** rather
 //! than a position in [`Person::srcs`]: a slot is stable for the life of the process, so a landing
 //! can never be applied to a different server because the source list moved under it.
 //!
@@ -65,6 +65,7 @@
 //! addresses `/media` **on `Person::sid` only**; [`Src::local`] is the same thing for every other
 //! source, resolved rather than given; [`Person::guid`] is the `tagKey` (on Jellyfin, the person
 //! item's id) and is what the profile is asked by. Keep all three; do not collapse them.
+use crate::catalog::retry::Retry;
 use crate::catalog::{ServerId, Tag};
 use crate::catalog_fetch::{parse_item, PmsMovie};
 use std::panic::catch_unwind;
@@ -279,7 +280,11 @@ impl<'a> PersonView<'a> {
 pub(crate) struct PersonState {
     current: Option<Person>,
     generation: u32,
-    retry_cd: [u32; NFETCH],
+    /// The wait of each fetch after a FAILED attempt. PER FETCH AND PER SOURCE on purpose, which is the
+    /// third of `pms.rs`'s three multi-source lessons: a biography request that keeps failing must not
+    /// hold the shelves off, and a share that takes eight seconds to time out must not put the server
+    /// that IS answering on its ladder.
+    retry: [Retry; NFETCH],
 }
 
 impl Default for PersonState {
@@ -287,7 +292,7 @@ impl Default for PersonState {
         Self {
             current: None,
             generation: 0,
-            retry_cd: [0; NFETCH],
+            retry: [Retry::READY; NFETCH],
         }
     }
 }
@@ -368,24 +373,6 @@ fn un_fx(i: usize) -> Option<(ServerId, usize)> {
     (i < F_PROFILE).then(|| (ServerId::from_raw((i / NKIND) as u16), i % NKIND))
 }
 
-/// Frames left before fetch `i` may spawn again after a FAILED attempt (main-thread; [`PersonState::pump`]
-/// decrements). Stops a fast-failing network from spawning a worker every frame. PER FETCH AND PER
-/// SOURCE on purpose, which is the third of `pms.rs`'s three multi-source lessons: a biography
-/// request that keeps failing must not hold the shelves off for two seconds a go, and a share that
-/// takes eight seconds to time out must not put the server that IS answering on its ladder.
-///
-/// **The one piece of a fetch that stays its own array, and both halves of that are deliberate.**
-/// It is written by the main thread alone, which a static the workers share cannot express — a
-/// `Cell` is not `Sync`, and a `static mut` [`FETCH`] would put these writes inside an object
-/// worker threads hold references into. And unlike `search.rs`'s `Source::retry_cd`, which its doc
-/// records as never moving independently of the `status` beside it, this countdown genuinely moves
-/// on its own: [`PersonState::pump`] ticks it every frame whether or not the fetch is claimed,
-/// [`apply_landing`] arms it
-/// for a landing whose claim the take has already released, and [`maybe_spawn`] arms it for a
-/// source with no client — a fetch it never claimed at all.
-/// ~2s at 60fps — the same backoff `browse.rs` uses for a failed page.
-const RETRY_FRAMES: u32 = 120;
-
 /// What a finished fetch delivers. Every arm carries an `Option`, and in ALL of them the `None`
 /// means the same thing: the fetch FAILED (transport, parse, or a panicking worker) and must be
 /// retried. It has to stay distinguishable from a successful answer that happens to be empty —
@@ -445,8 +432,8 @@ pub(crate) fn validate_record(slot: u32, value: &serde_json::Value) -> Result<()
 }
 
 /// The single-flight mailbox the Person, Search and Collection stores share; see
-/// [`crate::stores::Fetch`] for the claim/take/clear rules. The retry countdown is NOT a third
-/// field there; [`RETRY_CD`] documents why it cannot be.
+/// [`crate::stores::Fetch`] for the claim/take/clear rules. The retry wait is NOT a third
+/// field there: only the main thread writes it, and it runs whether or not the fetch is claimed.
 type Fetch = crate::stores::Fetch<Mail>;
 
 /// Cross-thread transport for one physical owner. Every worker captures this exact `Arc`; reset
@@ -486,7 +473,7 @@ impl PersonState {
         for fetch in &adapter.fetch {
             fetch.clear();
         }
-        self.retry_cd.fill(0);
+        self.retry.fill(Retry::READY);
     }
 }
 
@@ -809,12 +796,10 @@ pub(crate) fn media_resolving(p: &Person, sid: ServerId) -> bool {
 /// Returns true when the store just changed — the screen re-clamps its focus and rebuilds its
 /// cached header strings on it.
 impl PersonState {
-    pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<PersonAdapter>, gate: &nj_machine::landgate::Gate) -> bool {
+    pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<PersonAdapter>, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
         let mut changed = sync_roster(self, adapter);
         for i in 0..NFETCH {
-            if self.retry_cd[i] > 0 {
-                self.retry_cd[i] -= 1;
-            }
+            self.retry[i].tick(dt_us);
             // The take releases the single-flight claim with the mail, whatever the landing turns
             // out to be. Under replay it happens on the recorded frame; spawning remains outside
             // that gate so the request still leaves on time.
@@ -838,7 +823,7 @@ impl PersonState {
 
     #[cfg(test)]
     pub(crate) fn pump(&mut self, adapter: &Arc<PersonAdapter>) -> bool {
-        self.pump_with_gate(adapter, nj_machine::landgate::fixture_gate())
+        self.pump_with_gate(adapter, nj_machine::landgate::fixture_gate(), crate::catalog::retry::FRAME_US)
     }
 }
 
@@ -889,7 +874,7 @@ fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
         | Landing::Media(None)
         | Landing::Profile(None)
         | Landing::Roles(None) => {
-            state.retry_cd[i] = RETRY_FRAMES;
+            state.retry[i].failed();
             // The retry still stands; what ends here is the PLACEHOLDER's licence to keep sweeping.
             // See [`facts_pending`] — a wait nothing can end is not a wait, it is a repaint loop.
             // The first failure ends the wait, so the header is laid out again without it.
@@ -1037,7 +1022,7 @@ fn address(i: usize, p: &Person) -> Option<Vec<String>> {
 /// (the device's thread ceiling) or a transient network error simply retries after the backoff
 /// instead of latching the page on a spinner forever.
 fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) {
-    if adapter.fetch[i].busy() || state.retry_cd[i] > 0 {
+    if adapter.fetch[i].busy() || state.retry[i].waiting() {
         return;
     }
     let Some(p) = state.current() else { return };
@@ -1052,7 +1037,7 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
             None
         } else {
             let Some(c) = crate::catalog::client_for(p.sid) else {
-                state.retry_cd[i] = RETRY_FRAMES;
+                state.retry[i].failed();
                 // The server has left the registry: nothing to wait for ([`facts_pending`]).
                 if let Some(p) = state.current.as_mut() { p.profile_tried = true; }
                 return;
@@ -1083,7 +1068,7 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
     let Some(c) = crate::catalog::client_for(sid) else {
         // a source whose slot holds no client has nothing to contribute right now — back off rather
         // than re-asking every frame; `pump` retries by itself
-        state.retry_cd[i] = RETRY_FRAMES;
+        state.retry[i].failed();
         return;
     };
     // …and the SOURCE's own local id, for the roles worker's credit filter. The origin's `key` is
@@ -1277,7 +1262,7 @@ pub(crate) fn install_profile_for_test(&mut self, profile: crate::jf::PersonProf
 }
 
 pub(crate) fn seed_ownership_fixture_for_test(&mut self, adapter: &Arc<PersonAdapter>) {
-    self.retry_cd[0] = 17;
+    self.retry[0] = Retry::after(1);
     adapter.fetch[1].claim();
     adapter.land(1, self.generation.max(1), Landing::Media(None));
 }
@@ -1286,7 +1271,7 @@ pub(crate) fn ownership_fixture_for_test(&self, adapter: &Arc<PersonAdapter>) ->
     OwnershipFixture {
         name: self.current().map(|person| person.name.clone()),
         generation: self.generation,
-        retry_cd: self.retry_cd,
+        retry: self.retry,
         flights: std::array::from_fn(|i| adapter.fetch[i].busy()),
         mail: std::array::from_fn(|i| adapter.fetch[i].has_mail()),
     }
@@ -1312,7 +1297,7 @@ pub(crate) fn late_completion_for_test(
 pub(crate) struct OwnershipFixture {
     name: Option<String>,
     generation: u32,
-    retry_cd: [u32; NFETCH],
+    retry: [Retry; NFETCH],
     flights: [bool; NFETCH],
     mail: [bool; NFETCH],
 }
@@ -1384,7 +1369,7 @@ mod tests {
         /// suite spawns NO worker: one would reach for a PMS client that isn't installed, and a
         /// stray background thread also perturbs the process-wide fd count `stream.rs`'s tests
         /// assert on. Call it before every `owner.pump()` of a page with something left to ask.
-        fn hold_off(&mut self) { self.state.retry_cd = [RETRY_FRAMES; NFETCH]; }
+        fn hold_off(&mut self) { self.state.retry = [Retry::after(1); NFETCH]; }
         fn supersede(&mut self) { self.state.supersede(&self.adapter); }
     }
 
@@ -1494,7 +1479,7 @@ mod tests {
             let mut owner = Owner::default();
             owner.open(server.sid, PERSON_GUID, PERSON_GUID, "Ada", "");
             pump_until(&mut owner, "the profile and the shelves", |p| p.profiled && p.landed);
-            for _ in 0..2 * RETRY_FRAMES {
+            for _ in 0..300 {
                 owner.pump();
             }
             let p = owner.current().unwrap();
@@ -1519,7 +1504,7 @@ mod tests {
         pump_until(&mut owner, "the failure", |p| p.profile_tried);
         let p = owner.current().unwrap();
         assert!(!p.profiled && !facts_pending(p), "one failed attempt ends the wait");
-        assert!(owner.state.retry_cd[F_PROFILE] > 0, "a failure backs off");
+        assert!(owner.state.retry[F_PROFILE].waiting(), "a failure backs off");
         pump_until(&mut owner, "the retry", |p| p.profiled && p.landed);
         assert_eq!(owner.current().unwrap().bio, "Later.");
         assert_eq!(server.profile_requests().len(), 2);
@@ -2082,8 +2067,8 @@ mod tests {
             "the failure wiped a populated shelf"
         );
         assert_eq!(
-            owner.state.retry_cd[at(S0, K_MEDIA)],
-            RETRY_FRAMES,
+            owner.state.retry[at(S0, K_MEDIA)],
+            Retry::after(2),
             "a failure must back off before retrying"
         );
         owner.close();
@@ -2100,7 +2085,7 @@ mod tests {
         owner.open(S0, "161", "5d776", "Idina Menzel", "");
         for i in 0..NFETCH {
             owner.adapter.fetch[i].claim();
-            owner.state.retry_cd[i] = RETRY_FRAMES;
+            owner.state.retry[i] = Retry::after(1);
         }
 
         owner.reset();
@@ -2110,7 +2095,7 @@ mod tests {
                 !owner.adapter.fetch[i].busy(),
                 "fetch {i} stayed latched — the page wedges"
             );
-            assert_eq!(owner.state.retry_cd[i], 0);
+            assert_eq!(owner.state.retry[i], Retry::READY);
         }
         assert!(owner.current().is_none());
     }
@@ -2196,7 +2181,7 @@ mod tests {
             "nothing may be invented for an unknown person"
         );
         assert!(
-            owner.state.retry_cd[F_PROFILE] < RETRY_FRAMES,
+            owner.state.retry[F_PROFILE].fails() < 2,
             "an ANSWER must not arm the failure backoff"
         );
 
@@ -2204,8 +2189,8 @@ mod tests {
         owner.hold_off();
         assert!(!owner.pump());
         assert_eq!(
-            owner.state.retry_cd[F_PROFILE],
-            RETRY_FRAMES,
+            owner.state.retry[F_PROFILE],
+            Retry::after(2),
             "a failure must back off before retrying"
         );
         owner.close();
@@ -2284,15 +2269,13 @@ mod tests {
 
         // a landing addressed to keys the store no longer holds must be REFUSED — and without the
         // failure backoff: it is stale, not broken, and the re-ask must be free to go at once. The
-        // sentinel countdown still parks the spawn (see `hold_off`), but is small enough that a
-        // wrongly-armed RETRY_FRAMES would overwrite it visibly.
+        // wait `hold_off` arms still parks the spawn, and a wrongly counted failure would lengthen it.
         let stale = RolesLanding {
             keys: vec!["9999".to_string()],
             pairs: vec![("9999".to_string(), "Nobody".to_string())],
         };
         owner.land(fr, gen, Landing::Roles(Some(stale)));
         owner.hold_off();
-        owner.state.retry_cd[fr] = 5;
         assert!(!owner.pump(), "a mis-addressed caption landing published");
         assert_eq!(
             owner.current().unwrap().role(0, 0),
@@ -2300,9 +2283,9 @@ mod tests {
             "a stale landing captioned the CURRENT list"
         );
         assert_eq!(
-            owner.state.retry_cd[fr],
-            4,
-            "staleness is not a failure — no backoff armed (the sentinel just ticked)"
+            owner.state.retry[fr].fails(),
+            1,
+            "staleness is not a failure: only the one `hold_off` counted"
         );
 
         // pairs arrive REVERSED relative to the shelves — the match is by rk, so it must not matter
@@ -2461,8 +2444,8 @@ mod tests {
             "an empty answer must not settle a page still fetching"
         );
         assert_eq!(
-            owner.state.retry_cd[at(friend, K_RESOLVE)],
-            RETRY_FRAMES - 1,
+            owner.state.retry[at(friend, K_RESOLVE)].fails(),
+            1,
             "an ANSWER is not a failure"
         );
         assert!(

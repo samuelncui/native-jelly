@@ -55,6 +55,7 @@
 //! dormancy at all — and the screen that draws the shelves is what woke it.
 #![allow(dead_code)] // the accessors are Landing 3's; see the Dormant note above
 
+use crate::catalog::retry::Retry;
 use crate::catalog::ServerId;
 use crate::catalog_fetch::{listable, parse_item, PmsMovie, MAX_SHELF_ITEMS};
 use std::panic::catch_unwind;
@@ -70,18 +71,9 @@ const HUB_FETCH_COUNT: i64 = 12;
 /// a design: twelve shelves is already 6,588px of document above the grid.
 const MAX_SHELVES: usize = 12;
 
-/// Frames the page waits for the FIRST answer before committing zero shelves and becoming usable
-/// — ~4 s at 60 fps. Deliberately not derived from the retry ladder (module doc), and counted in
-/// FRAMES because [`super::pump`] is a per-frame call with no `dt`, exactly as its own `RETRY_CD`
-/// is. The one conversion in this module is [`backoff_frames`].
-const FIRST_PAINT_FRAMES: u32 = 240;
-
-/// [`crate::catalog_fetch::backoff_secs`]' 2/4/8/16/30s ladder in this module's unit. The ladder is shared —
-/// hoisted as a PURE function only, deliberately: `pms`'s `landed_ok`/`landed_fail` beside it carry
-/// Home-specific logging, stale-build retention and endpoint-refresh policy that mean nothing here.
-fn backoff_frames(fails: u32) -> u32 {
-    (crate::catalog_fetch::backoff_secs(fails) * 60.0) as u32
-}
+/// How long the page waits for the FIRST answer before committing zero shelves and becoming usable.
+/// Deliberately not derived from the retry ladder (module doc).
+const FIRST_PAINT_US: u32 = 4_000_000;
 
 /// One published shelf: the owner's own row, with its items already filtered and capped.
 #[derive(Clone, Default)]
@@ -195,8 +187,8 @@ pub(crate) struct SecHubs {
     published: bool,
     /// A landing held back because publishing it would move a grid the user is looking at.
     staged: Option<Arc<Vec<Shelf>>>,
-    /// Frames left in the first-paint window. Only counts down while nothing is published.
-    first_paint_left: u32,
+    /// What is left of the first-paint window. Only counts down while nothing is published.
+    first_paint_left_us: u32,
     /// Has [`kick`] ever been called for this section? Nothing here ticks or fetches until it has.
     armed: bool,
     /// **A fetch is WANTED and has not been claimed yet.** The per-section half of the
@@ -208,14 +200,12 @@ pub(crate) struct SecHubs {
     /// the flag, and nothing recorded that this section still wanted one — after which [`kick`]
     /// also returns early, since the section IS published and has no failures. The comment
     /// promising "kick retries by itself" was true only of the spawn-refused path and only because
-    /// `fails` happened to be non-zero there.
+    /// there happened to be failures there.
     ///
     /// It is cleared when a worker is successfully CLAIMED, never when one is merely attempted.
     owed: bool,
-    /// Consecutive failures, for [`crate::catalog_fetch::backoff_secs`]' ladder.
-    fails: u32,
-    /// Frames left before another attempt may spawn.
-    retry_left: u32,
+    /// The wait before another attempt may spawn.
+    retry: Retry,
 }
 
 pub(super) struct HubAdapter {
@@ -231,8 +221,7 @@ impl Default for HubAdapter {
 
 impl SecHubs {
     pub(super) fn needs_tick(&self) -> bool {
-        self.armed && (self.retry_left > 0 || (!self.published && self.first_paint_left > 0)
-            || (self.owed && self.retry_left == 0))
+        self.armed && (self.retry.waiting() || self.owed || (!self.published && self.first_paint_left_us > 0))
     }
     fn revised(&mut self) {
         self.revision = self
@@ -259,18 +248,18 @@ impl SecHubs {
         }
     }
 
-    /// Advance both axes by one frame. Returns whether anything a screen can see changed — today
+    /// Advance both axes by one frame's time. Returns whether anything a screen can see changed — today
     /// only the first-paint window expiring, which publishes zero shelves.
-    fn tick(&mut self) -> bool {
+    fn tick(&mut self, dt_us: u32) -> bool {
         if !self.armed {
             return false;
         }
-        self.retry_left = self.retry_left.saturating_sub(1);
+        self.retry.tick(dt_us);
         if self.published {
             return false;
         }
-        self.first_paint_left = self.first_paint_left.saturating_sub(1);
-        if self.first_paint_left > 0 {
+        self.first_paint_left_us = self.first_paint_left_us.saturating_sub(dt_us);
+        if self.first_paint_left_us > 0 {
             return false;
         }
         if self.staged.is_some() {
@@ -302,8 +291,7 @@ impl SecHubs {
     /// almost always is — `BrowseStore::pump` lands and the screen commits in the SAME frame, so
     /// nothing waits.
     fn land_ok(&mut self, shelves: Vec<Shelf>) {
-        self.fails = 0;
-        self.retry_left = 0;
+        self.retry = Retry::READY;
         self.staged = Some(Arc::new(shelves));
     }
 
@@ -329,8 +317,7 @@ impl SecHubs {
     /// transient failure must never be able to subtract shelves, which is `pms::Src::last`'s rule
     /// at the same join. It arms the backoff and nothing else.
     fn land_fail(&mut self) {
-        self.fails = self.fails.saturating_add(1);
-        self.retry_left = backoff_frames(self.fails);
+        self.retry.failed();
     }
 
     /// Publish a staged set. `may_move` is the caller's answer to "can the user see the ground
@@ -363,12 +350,12 @@ impl super::BrowseState {
         };
         if !st.hubs.armed {
             st.hubs.armed = true;
-            st.hubs.first_paint_left = FIRST_PAINT_FRAMES;
+            st.hubs.first_paint_left_us = FIRST_PAINT_US;
             st.hubs.owed = true;
         }
         // Failing sections keep asking; a published, healthy one is owed nothing until something
         // invalidates it.
-        if st.hubs.fails > 0 && !st.hubs.published {
+        if st.hubs.retry.fails() > 0 && !st.hubs.published {
             st.hubs.owed = true;
         }
         self.hubs_pump_spawns(adapter);
@@ -381,7 +368,7 @@ impl super::BrowseState {
         let want = self
             .states()
             .iter()
-            .position(|st| st.hubs.armed && st.hubs.owed && st.hubs.retry_left == 0);
+            .position(|st| st.hubs.armed && st.hubs.owed && !st.hubs.retry.waiting());
         if let Some(sec) = want {
             self.hubs_spawn(sec, adapter);
         }
@@ -470,7 +457,7 @@ impl super::BrowseState {
                 nj_base::eventlog::log(&format!(
                     "libhubs: section {} failed ({} in a row)",
                     result.sec,
-                    state.hubs.fails + 1
+                    state.hubs.retry.fails() + 1
                 ));
                 state.hubs.land_fail();
                 state.hubs.owed = true;
@@ -483,18 +470,17 @@ impl super::BrowseState {
     fn hubs_invalidate(&mut self, sec: usize, adapter: &Arc<super::BrowseAdapter>) {
         if let Some(st) = self.state_mut(sec) {
             if st.hubs.armed {
-                st.hubs.fails = 0;
-                st.hubs.retry_left = 0;
+                st.hubs.retry = Retry::READY;
                 st.hubs.owed = true;
             }
         }
         self.hubs_pump_spawns(adapter);
     }
 
-    pub(crate) fn hubs_tick_all(&mut self, adapter: &Arc<super::BrowseAdapter>) -> bool {
+    pub(crate) fn hubs_tick_all(&mut self, adapter: &Arc<super::BrowseAdapter>, dt_us: u32) -> bool {
         let mut moved = false;
         for st in self.states_mut() {
-            moved |= st.hubs.tick();
+            moved |= st.hubs.tick(dt_us);
         }
         self.hubs_pump_spawns(adapter);
         moved
@@ -839,6 +825,7 @@ pub(crate) fn shelf_is_continue(id: &str, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::retry::FRAME_US;
 
     #[test]
     fn two_browse_state_values_share_no_core_state() {
@@ -874,7 +861,7 @@ mod tests {
             off: Vec::new(),
             extensions: Default::default(),
         });
-        first.retry_cd = 120;
+        first.retry = Retry::after(1);
         first.states[1].hubs.armed = true;
         first.states[1].hubs.land_ok(vec![Shelf {
             id: "movie.recent.8".into(),
@@ -921,7 +908,7 @@ mod tests {
         assert_eq!(first.pinned_count(), 2);
         assert_eq!(first.remembered.len(), 1);
         assert!(first.recorded.is_some());
-        assert_eq!(first.retry_cd, 120);
+        assert_eq!(first.retry, Retry::after(1));
         assert_eq!(first.states[1].hubs.publication(), Publication::Committed);
         assert_eq!(first.states[1].hubs.shelves().len(), 1);
 
@@ -938,7 +925,7 @@ mod tests {
         assert_eq!(second.pinned_count(), 1);
         assert!(second.remembered.is_empty());
         assert!(second.recorded.is_none());
-        assert_eq!(second.retry_cd, 0);
+        assert_eq!(second.retry, Retry::READY);
 
         first.reset();
         assert_eq!(first.query_gen(), 3);
@@ -1198,7 +1185,7 @@ mod tests {
     fn armed() -> SecHubs {
         SecHubs {
             armed: true,
-            first_paint_left: FIRST_PAINT_FRAMES,
+            first_paint_left_us: FIRST_PAINT_US,
             ..Default::default()
         }
     }
@@ -1302,11 +1289,11 @@ mod tests {
     fn publication_revision_marks_empty_first_paint_once_and_survives_retry_only_changes() {
         let mut hubs = armed();
         let initial = hubs.revision;
-        hubs.first_paint_left = 1;
-        assert!(hubs.tick());
+        hubs.first_paint_left_us = 1;
+        assert!(hubs.tick(FRAME_US));
         assert_ne!(hubs.revision, initial);
         let committed = hubs.revision;
-        assert!(!hubs.tick());
+        assert!(!hubs.tick(FRAME_US));
         hubs.land_fail();
         hubs.landing_was_not_ours();
         assert_eq!(hubs.revision, committed);
@@ -1458,14 +1445,15 @@ mod tests {
     fn the_first_paint_window_commits_nothing_and_makes_the_page_usable() {
         let mut h = armed();
         assert_eq!(h.publication(), Publication::Fetching);
-        for _ in 0..FIRST_PAINT_FRAMES - 1 {
-            assert!(!h.tick(), "still inside the window");
+        // The same four seconds whether the page draws sixty frames a second or twenty-five.
+        for _ in 0..99 {
+            assert!(!h.tick(40_000), "still inside the window");
         }
-        assert!(h.tick(), "the window closed, and that is a repaint");
+        assert!(h.tick(40_000), "the window closed, and that is a repaint");
         assert_eq!(h.publication(), Publication::Committed);
         assert!(h.shelves().is_empty(), "committed to nothing, deliberately");
         assert!(
-            !h.tick(),
+            !h.tick(FRAME_US),
             "…and it settles rather than reporting every frame"
         );
     }
@@ -1498,9 +1486,9 @@ mod tests {
     fn the_window_expiring_over_a_staged_first_landing_publishes_nothing() {
         let mut h = armed();
         h.land_ok(vec![row("A")]);
-        for _ in 0..FIRST_PAINT_FRAMES + 5 {
+        for _ in 0..FIRST_PAINT_US / FRAME_US + 5 {
             assert!(
-                !h.tick(),
+                !h.tick(FRAME_US),
                 "the window has nothing to say about a held answer"
             );
         }
@@ -1516,9 +1504,7 @@ mod tests {
     #[test]
     fn a_late_success_is_staged_and_commits_only_when_the_ground_may_move() {
         let mut h = armed();
-        for _ in 0..FIRST_PAINT_FRAMES {
-            h.tick();
-        }
+        h.tick(FIRST_PAINT_US);
         h.land_ok(vec![row("A")]);
         assert_eq!(h.publication(), Publication::Staged);
         assert!(h.shelves().is_empty(), "the document has not moved");
@@ -1564,7 +1550,7 @@ mod tests {
         h.land_fail();
         assert_eq!(h.shelves()[0].title, "committed", "nothing was subtracted");
         assert_eq!(h.publication(), Publication::Staged);
-        assert!(h.retry_left > 0, "…and the ladder is armed");
+        assert!(h.retry.waiting(), "…and the ladder is armed");
         h.commit_staged(true);
         assert_eq!(h.shelves()[0].title, "staged");
     }
@@ -1655,7 +1641,7 @@ mod tests {
 
         // the state a successful CLAIM leaves behind: armed, nothing outstanding
         h.owed = false;
-        assert_eq!(h.fails, 0);
+        assert_eq!(h.retry.fails(), 0);
         assert_eq!(h.publication(), Publication::Fetching);
 
         h.landing_was_not_ours();
@@ -1664,34 +1650,13 @@ mod tests {
             h.owed,
             "the section is still owed its shelves — nothing else will ever re-arm it"
         );
-        assert_eq!(h.fails, 0, "a lifecycle rejection is not a failure");
-        assert_eq!(h.retry_left, 0, "…so the ladder is not armed either");
+        assert_eq!(h.retry, Retry::READY, "a lifecycle rejection is not a failure");
         assert!(h.committed.is_empty(), "and nothing was published");
 
         // …and a section nobody has asked for shelves yet is not made to want them
         let mut cold = SecHubs::default();
         cold.landing_was_not_ours();
         assert!(!cold.owed, "an unarmed section stays dormant");
-    }
-
-    /// The ladder is the shared 2/4/8/16/30s one and it CLIMBS, then holds. A hoist of the pure
-    /// function only: `pms`'s `landed_ok`/`landed_fail` beside it carry Home-specific policy.
-    #[test]
-    fn the_retry_ladder_climbs_and_then_holds() {
-        let mut h = armed();
-        h.land_fail();
-        let a = h.retry_left;
-        h.land_fail();
-        let b = h.retry_left;
-        assert!(b > a, "2s then 4s");
-        for _ in 0..8 {
-            h.land_fail();
-        }
-        assert_eq!(
-            h.retry_left,
-            backoff_frames(99),
-            "…and holds at the ceiling forever, which is why the first-paint window exists"
-        );
     }
 
     /// **A refresh blocked behind another section's fetch is not LOST.** The single flight is one
@@ -1710,13 +1675,12 @@ mod tests {
         assert_eq!(h.publication(), Publication::Committed);
 
         // playback ends: this section's deck is stale
-        h.fails = 0;
-        h.retry_left = 0;
+        h.retry = Retry::READY;
         h.owed = true;
 
         // …another section holds the flight for a while. Nothing here may clear the bit.
         for _ in 0..600 {
-            h.tick();
+            h.tick(FRAME_US);
         }
         assert!(
             h.owed,
@@ -1739,7 +1703,7 @@ mod tests {
         h.land_fail();
         // `land()` sets the bit beside this call; the ladder is what holds it off
         h.owed = true;
-        assert!(h.retry_left > 0, "the backoff is armed");
+        assert!(h.retry.waiting(), "the backoff is armed");
         assert!(h.owed, "…and the request is still outstanding");
     }
 
@@ -1749,8 +1713,8 @@ mod tests {
     #[test]
     fn an_unarmed_section_is_inert() {
         let mut h = SecHubs::default();
-        for _ in 0..FIRST_PAINT_FRAMES * 2 {
-            assert!(!h.tick());
+        for _ in 0..FIRST_PAINT_US / FRAME_US * 2 {
+            assert!(!h.tick(FRAME_US));
         }
         assert_eq!(h.publication(), Publication::Fetching);
         assert!(h.shelves().is_empty());

@@ -192,7 +192,7 @@ mod tests {
         adapter.query.store(state.query_gen(), Ordering::SeqCst); // as the store's command does
         pump_until(&mut state, &adapter, |s| s.states[0].total >= 0);
         assert_eq!(state.states[0].total, 60);
-        assert_eq!((state.states[0].fetch, state.retry_cd), (SecFetch::Ready, 0));
+        assert_eq!((state.states[0].fetch, state.retry), (SecFetch::Ready, Retry::READY));
         let old = listing_requests(&server).iter().filter(|p| param(p, "Tags") != Some("few")).count();
         assert!(old <= 3, "at most the wave that was out: {old}");
     }

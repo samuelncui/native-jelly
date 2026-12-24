@@ -10,17 +10,17 @@ fn addressed_discovery_retry_rejects_retired_tables_and_other_sources() {
     let _guard = nj_base::testlock::serial();
     let mut browse = TestBrowse::default();
     seed_sources_for_owner_test(&mut browse.state, 2, false);
-    browse.state.source_mut(0).unwrap().retry_cd = 9;
-    browse.state.source_mut(1).unwrap().retry_cd = 13;
+    browse.state.source_mut(0).unwrap().retry = Retry::after(1);
+    browse.state.source_mut(1).unwrap().retry = Retry::after(2);
     let sid = browse.state.sources()[1].sid;
     let epoch = browse.state.table_epoch();
     assert!(browse.state.retry_source(epoch, sid));
-    assert_eq!(browse.state.sources()[0].retry_cd, 9);
-    assert_eq!(browse.state.sources()[1].retry_cd, 0);
-    browse.state.source_mut(1).unwrap().retry_cd = 17;
+    assert_eq!(browse.state.sources()[0].retry, Retry::after(1));
+    assert_eq!(browse.state.sources()[1].retry, Retry::READY);
+    browse.state.source_mut(1).unwrap().retry = Retry::after(3);
     assert!(!browse.state.retry_source(epoch.wrapping_add(1), sid));
     assert!(!browse.state.retry_source(epoch, ServerId::from_raw(99)));
-    assert_eq!(browse.state.sources()[1].retry_cd, 17);
+    assert_eq!(browse.state.sources()[1].retry, Retry::after(3));
 }
 #[test]
 fn a_settled_query_change_with_unknown_total_is_still_page_work() {
@@ -570,7 +570,7 @@ fn reset_clears_the_single_flight_flags_with_the_mailboxes() {
     );
 }
 /// `reset()` must also drop the retry backoff, or a profile switch inherits the previous
-/// user's cooldown and stalls the first page fetch for up to ~2s.
+/// user's wait and stalls the first page fetch.
 #[test]
 fn reset_clears_the_retry_backoff() {
     // Takes the crate lock for the same reason the fetch-machine tests below do — see the note
@@ -578,9 +578,9 @@ fn reset_clears_the_retry_backoff() {
     // without the lock is not testing concurrently, it is CORRUPTING whoever is.
     let _g = nj_base::testlock::serial();
     let mut browse = TestBrowse::default();
-    browse.state.retry_cd = 120;
+    browse.state.retry = Retry::after(1);
     browse.reset();
-    assert_eq!(browse.state.retry_cd, 0);
+    assert_eq!(browse.state.retry, Retry::READY);
 }
 
 /// **The household verdict reaches the source table, and raw `owned` stays raw.**

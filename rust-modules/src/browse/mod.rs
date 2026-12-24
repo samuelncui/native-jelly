@@ -48,8 +48,10 @@
 //! the old synchronous discovery's early-return was the only thing preventing that; appending is the property
 //! that replaces it, and it holds for every source that lands later rather than only for the
 //! second call.
+use crate::catalog::retry::Retry;
 use crate::catalog::{SectionQuery, ServerId};
 use crate::catalog_fetch::{parse_item, PmsMovie};
+use nj_machine::machine::Tick;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -58,13 +60,6 @@ use std::sync::{Arc, Mutex};
 /// Page size for section listings. Two grid screens' worth (10 rows × 6) — big enough that a
 /// full-screen scroll rarely waits, small enough that a page parse stays invisible on-frame.
 const PAGE: usize = 60;
-
-/// Frames between attempts to reach a source whose discovery failed. Far longer than the page
-/// retry (`RETRY_CD`, ~2 s): a page retry is racing a user looking at a spinner, while an
-/// unreachable SHARE is a state the Sources list states in words and nobody is waiting on. Each
-/// attempt can also park a worker in `connect(2)` for its full timeout, so a short backoff would
-/// keep one thread permanently occupied for a server that is simply switched off.
-const SRC_RETRY_CD: u32 = 600; // ~10 s at 60 fps
 
 // ---- the granted roster: the SOURCE dimension of the table ----------------------------------
 
@@ -184,8 +179,10 @@ pub(crate) struct BrowseSource {
     sections_done: bool,
     /// its per-library item counts have landed (the row sub-line's "185 films")
     counts_done: bool,
-    /// frames before the next discovery attempt after a failure (main-thread; [`pump`] counts down)
-    retry_cd: u32,
+    /// the wait before the next discovery attempt after a failure. It grows, because each attempt can
+    /// park a worker in `connect(2)` for its full timeout: a server that is simply switched off must
+    /// not keep one thread permanently occupied.
+    retry: Retry,
 }
 
 impl BrowseSource {
@@ -547,14 +544,14 @@ pub(crate) enum SecFetch {
     /// no page fetch for this section's current query has produced an ANSWER yet.
     ///
     /// Not "a fetch is in flight": once a query has failed the state stays `Failed` while
-    /// `RETRY_CD` counts down AND while the retry itself is out, so the user reads one steady
-    /// "couldn't load this" rather than a spinner blinking back every two seconds. `Loading` is
+    /// the retry waits AND while the retry itself is out, so the user reads one steady
+    /// "couldn't load this" rather than a spinner blinking back at every attempt. `Loading` is
     /// therefore the FIRST attempt only, and a query returns to it exactly once — at `requery`.
     Loading,
     /// the server answered — the store is whatever it says, possibly legitimately empty
     Ready,
     /// the fetch failed (network/parse/panic); whatever was already in the store is untouched
-    /// and [`maybe_spawn`] is counting `RETRY_CD` down to the next automatic attempt
+    /// and [`maybe_spawn`] holds the next automatic attempt back ([`BrowseState::retry`])
     Failed,
 }
 
@@ -853,6 +850,9 @@ struct Jump {
 pub(crate) struct BrowseState {
     session_generation: u64,
     sources: Vec<BrowseSource>,
+    /// The frame that the sources' waits have counted: on the library's page the discovery and the
+    /// full pump both run in every frame, and its time passes once.
+    sources_ticked: Option<u32>,
     sections: Vec<BrowseSection>,
     states: Vec<SecState>,
     cur: usize,
@@ -866,7 +866,9 @@ pub(crate) struct BrowseState {
     src_facts_gen: u32,
     tabs_gen: u32,
     tab_shape: u32,
-    retry_cd: u32,
+    /// The wait before the next listing page after a failed one. Another library, order or filter
+    /// asks at once ([`Self::bump_gen`]), and so does a server that is back.
+    retry: Retry,
     remembered: Vec<(SecKind, String, i64)>,
     /// This profile's remembered library sorts ([`crate::catalog::session::Session::library_sorts`]),
     /// loaded beside [`remembered`](Self::remembered) and cleared with it on a reset, so a
@@ -981,6 +983,7 @@ impl Default for BrowseState {
     fn default() -> Self {
         Self {
             sources: Vec::new(),
+            sources_ticked: None,
             sections: Vec::new(),
             states: Vec::new(),
             cur: 0,
@@ -992,7 +995,7 @@ impl Default for BrowseState {
             src_facts_gen: 0,
             tabs_gen: 1,
             tab_shape: u32::MAX,
-            retry_cd: 0,
+            retry: Retry::READY,
             remembered: Vec::new(),
             sort_memory: Default::default(),
             recorded: None,
@@ -1043,7 +1046,7 @@ impl BrowseState {
                     return true;
                 }
             }
-            if source.machine_id.is_empty() || source.retry_cd > 0 {
+            if source.machine_id.is_empty() || source.retry.waiting() {
                 return true;
             }
         }
@@ -1053,7 +1056,7 @@ impl BrowseState {
 
     pub(crate) fn pump_needs_work(&self, adapter: &BrowseAdapter) -> bool {
         if self.discovery_needs_pump(adapter)
-            || self.retry_cd > 0
+            || self.retry.waiting()
             || adapter.page_result.lock().unwrap_or_else(|e| e.into_inner()).is_some()
             || FilterDim::ALL.iter().any(|&dim| {
                 adapter.values_result[dim].lock().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -1123,6 +1126,7 @@ impl BrowseState {
     }
     fn bump_gen(&mut self) -> u32 {
         self.gen = self.gen.wrapping_add(1);
+        self.retry = Retry::READY;
         self.gen
     }
     /// See [`BrowseCmd::ListingsChanged`]. True when a section let go of anything.
@@ -1421,10 +1425,10 @@ impl BrowseState {
             .filter(|&index| index < self.sources.len())
     }
     fn retry_cur_source(&mut self) {
-        self.retry_cd = 0;
+        self.retry = Retry::READY;
         if let Some(index) = self.cur_source_idx() {
             if let Some(source) = self.sources.get_mut(index) {
-                source.retry_cd = 0;
+                source.retry = Retry::READY;
             }
         }
     }
@@ -1436,9 +1440,9 @@ impl BrowseState {
             return false;
         };
         if self.cur_source_idx() == Some(index) {
-            self.retry_cd = 0;
+            self.retry = Retry::READY;
         }
-        self.sources[index].retry_cd = 0;
+        self.sources[index].retry = Retry::READY;
         true
     }
     fn apply_source_outcome(
@@ -1463,7 +1467,8 @@ impl BrowseState {
         }
         source.set_probe_outcome(outcome);
         if outcome == crate::catalog::probe::Outcome::Reachable {
-            source.retry_cd = 0;
+            source.retry = Retry::READY;
+            self.retry = Retry::READY;
         }
         self.bump_source_facts_gen();
         nj_machine::idle::invalidate();
@@ -1674,11 +1679,11 @@ impl BrowseState {
         adapter.src_fetching.store(false, Ordering::SeqCst);
     }
     #[cfg(test)]
-    pub(crate) fn discovery_policy_for_test(&self, adapter: &BrowseAdapter) -> (bool, u32, bool) {
+    pub(crate) fn discovery_policy_for_test(&self, adapter: &BrowseAdapter) -> (bool, Retry, bool) {
         let source = self.sources.first().expect("a replay source");
         (
             adapter.src_fetching.load(Ordering::SeqCst),
-            source.retry_cd,
+            source.retry,
             source.sections_done,
         )
     }
@@ -2057,7 +2062,7 @@ impl BrowseState {
     fn retry_discovery(&mut self) {
         for source in &mut self.sources {
             if !source.sections_done {
-                source.retry_cd = 0;
+                source.retry = Retry::READY;
             }
         }
         nj_machine::idle::invalidate();
@@ -2099,7 +2104,7 @@ impl BrowseState {
                             source_index, list.unwrap_or_default(), preferences);
                         if let Some(source) = self.source_mut(source_index) {
                             source.sections_done = answered;
-                            source.retry_cd = if answered { 0 } else { SRC_RETRY_CD };
+                            if answered { source.retry = Retry::READY; } else { source.retry.failed(); }
                         }
                         if !answered {
                             let who = self.sources.get(source_index)
@@ -2123,7 +2128,7 @@ impl BrowseState {
                         }
                         if let Some(source) = self.source_mut(source_index) {
                             source.counts_done = answered;
-                            source.retry_cd = if answered { 0 } else { SRC_RETRY_CD };
+                            if answered { source.retry = Retry::READY; } else { source.retry.failed(); }
                         }
                     }
                 }
@@ -2174,7 +2179,7 @@ impl BrowseState {
         self.sort_memory = Default::default();
         self.tab_shape = u32::MAX;
         self.cur = 0;
-        self.retry_cd = 0;
+        self.retry = Retry::READY;
         self.refresh_tab_shape();
     }
     fn reset_owned(&mut self, adapter: &BrowseAdapter) {
@@ -2212,7 +2217,8 @@ impl BrowseState {
                         source.token_gen = token_gen;
                         source.sections_done = false;
                         source.counts_done = false;
-                        source.retry_cd = 0;
+                        source.retry = Retry::READY;
+                        self.retry = Retry::READY;
                         changes += 1;
                     }
                     if let Some((state, tier)) = source_snapshot(sid) {
@@ -2280,7 +2286,7 @@ impl BrowseState {
                             &household,
                         ),
                         name, handle, state, tier,
-                        sections_done: false, counts_done: false, retry_cd: 0,
+                        sections_done: false, counts_done: false, retry: Retry::READY,
                     });
                     self.bump_source_facts_gen();
                     changed = true;
@@ -2313,8 +2319,9 @@ impl BrowseState {
         RosterSync { changed, retire_adapter }
     }
     fn recheck_shares(&mut self) {
+        self.retry = Retry::READY;
         for source in &mut self.sources {
-            source.retry_cd = 0;
+            source.retry = Retry::READY;
             source.sections_done = false;
             source.counts_done = false;
         }
@@ -2374,15 +2381,18 @@ impl BrowseState {
     fn maybe_discover_owned(
         &mut self,
         adapter: &Arc<BrowseAdapter>,
+        tick: Tick,
         launch: &mut dyn FnMut(DiscoveryRequest) -> bool,
     ) {
-        for source in &mut self.sources {
-            source.retry_cd = source.retry_cd.saturating_sub(1);
+        if self.sources_ticked.replace(tick.ms) != Some(tick.ms) {
+            for source in &mut self.sources {
+                source.retry.tick(tick.dt_us);
+            }
         }
         if adapter.src_fetching.load(Ordering::SeqCst) {
             return;
         }
-        let ready = |source: &BrowseSource| source.retry_cd == 0;
+        let ready = |source: &BrowseSource| !source.retry.waiting();
         let mut pick = self.sources.iter().enumerate().find_map(|(index, source)| {
             (ready(source) && !source.sections_done).then(|| {
                 (index, source.sid, SrcJob::Sections, source.name.is_empty())
@@ -2418,7 +2428,7 @@ impl BrowseState {
     fn discovery_spawn_refused_owned(&mut self, adapter: &BrowseAdapter, source: usize) {
         adapter.src_fetching.store(false, Ordering::SeqCst);
         if let Some(source) = self.source_mut(source) {
-            source.retry_cd = SRC_RETRY_CD;
+            source.retry.failed();
         }
     }
     fn land_discovery_owned_with_gate(
@@ -2473,7 +2483,7 @@ impl BrowseState {
         self.land_directory_owned_with_gate(nj_machine::landgate::fixture_gate(), flag, mail, |state, list, _| apply(state, list))
     }
     fn maybe_spawn_owned(&mut self, adapter: &Arc<BrowseAdapter>) {
-        if adapter.fetching.load(Ordering::SeqCst) || self.retry_cd > 0 {
+        if adapter.fetching.load(Ordering::SeqCst) || self.retry.waiting() {
             return;
         }
         let current = self.cur();
@@ -2530,37 +2540,41 @@ impl BrowseState {
     pub(crate) fn controlled_discover_owned(
         &mut self,
         adapter: &Arc<BrowseAdapter>,
+        tick: Tick,
         launch: &mut dyn FnMut(DiscoveryRequest) -> bool,
     ) {
-        self.maybe_discover_owned(adapter, launch);
+        self.maybe_discover_owned(adapter, tick, launch);
     }
     pub(crate) fn discover_pump_owned_with_gate(
         &mut self,
         adapter: &Arc<BrowseAdapter>,
         gate: &nj_machine::landgate::Gate,
+        tick: Tick,
     ) -> crate::stores::StoreOutcome {
         let outcome = self.land_discovery_owned_with_gate(adapter, gate);
-        self.maybe_discover_owned(adapter, &mut execute_discovery);
+        self.maybe_discover_owned(adapter, tick, &mut execute_discovery);
         outcome
     }
     #[cfg(test)]
     pub(crate) fn discover_pump_owned(&mut self, adapter: &Arc<BrowseAdapter>)
         -> crate::stores::StoreOutcome {
-        self.discover_pump_owned_with_gate(adapter, nj_machine::landgate::fixture_gate())
+        let ms = self.sources_ticked.map_or(0, |ms| ms.wrapping_add(16));
+        self.discover_pump_owned_with_gate(adapter, nj_machine::landgate::fixture_gate(), Tick { ms, dt_us: crate::catalog::retry::FRAME_US })
     }
     pub(crate) fn pump_owned_with_gate(
         &mut self,
         adapter: &Arc<BrowseAdapter>,
         gate: &nj_machine::landgate::Gate,
+        tick: Tick,
     ) -> crate::stores::StoreOutcome {
         let mut changed = false;
-        self.retry_cd = self.retry_cd.saturating_sub(1);
+        self.retry.tick(tick.dt_us);
         let discovery = self.land_discovery_owned_with_gate(adapter, gate);
         changed |= discovery.changed;
         let endpoints = discovery.endpoints;
-        self.maybe_discover_owned(adapter, &mut execute_discovery);
+        self.maybe_discover_owned(adapter, tick, &mut execute_discovery);
         changed |= self.hubs_land(adapter, gate);
-        changed |= self.hubs_tick_all(adapter);
+        changed |= self.hubs_tick_all(adapter, tick.dt_us);
         for dim in FilterDim::ALL {
             changed |= self.land_directory_owned_with_gate(
                 gate,
@@ -2590,7 +2604,7 @@ impl BrowseState {
                             return false;
                         }
                         if result.total < 0 {
-                            self.retry_cd = 120;
+                            self.retry.failed();
                             if result.gen == self.query_gen() {
                                 if let Some(state) = self.state_mut(result.sec) {
                                     if state.fetch != SecFetch::Failed {
@@ -2600,6 +2614,7 @@ impl BrowseState {
                                 }
                             }
                         } else if result.gen == self.query_gen() {
+                            self.retry.answered();
                             let kind = self.section_kind(result.sec);
                             if let Some(state) = self.state_mut(result.sec) {
                                 state.fetch = SecFetch::Ready;
@@ -2649,7 +2664,8 @@ impl BrowseState {
     #[cfg(test)]
     pub(crate) fn pump_owned(&mut self, adapter: &Arc<BrowseAdapter>)
         -> crate::stores::StoreOutcome {
-        self.pump_owned_with_gate(adapter, nj_machine::landgate::fixture_gate())
+        let ms = self.sources_ticked.map_or(0, |ms| ms.wrapping_add(16));
+        self.pump_owned_with_gate(adapter, nj_machine::landgate::fixture_gate(), Tick { ms, dt_us: crate::catalog::retry::FRAME_US })
     }
 }
 
@@ -2823,8 +2839,6 @@ fn fetch_listing_page(
 /// Landings blamed on a section INDEX gate on this rather than on the section-shape generation: an APPEND from
 /// one source must not discard a landing in flight for another, and it cannot invalidate one
 /// either, because appending never moves an existing index.
-/// Frames left before another page fetch may spawn after a FAILED one (main-thread; pump
-/// decrements). Stops a fast-failing network from spawning a worker per frame.
 
 /// (query generation, pressed letter, titles before it; `None`: the count failed).
 type JumpAnswer = (u32, char, Option<i64>);
@@ -2930,7 +2944,7 @@ fn ensure_sections_with(
             if let Some(s) = state.source_mut(si) {
                 s.sections_done = ok;
                 s.set_probe_outcome(outcome);
-                s.retry_cd = if ok { 0 } else { SRC_RETRY_CD };
+                if ok { s.retry = Retry::READY; } else { s.retry.failed(); }
             }
             true
         },
@@ -3267,7 +3281,7 @@ fn count_line(count: i64, kind: SecKind, assorted: bool) -> String {
 /// It cannot ask plex.tv for shares the app was never granted — that fetch belongs to whoever
 /// owns the roster ingest, and this is where it hooks in. What it does today is the half that is
 /// ours: a friend who has switched their server back on stops being unreachable on the next pump
-/// instead of after the ten-second backoff.
+/// instead of after the wait.
 // ---- source discovery, off the main thread ---------------------------------------------------
 
 /// What a discovery worker is being asked for. Two phases per source, one worker at a time within
@@ -3494,7 +3508,7 @@ pub(crate) fn seed_sources_for_owner_test(
             tier: None,
             sections_done: reachable,
             counts_done: true,
-            retry_cd: 0,
+            retry: Retry::READY,
         })
         .collect();
 }
@@ -3518,7 +3532,7 @@ pub(crate) fn seed_pins_for_owner_test(state: &mut BrowseState, pinned: &[bool])
         tier: None,
         sections_done: true,
         counts_done: true,
-        retry_cd: 0,
+        retry: Retry::READY,
     }];
     state.sections = pinned
         .iter()

@@ -47,8 +47,8 @@ impl CollectionStore {
         if changed { self.bump(); }
         changed
     }
-    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate) -> bool {
-        let changed = self.state.pump_with_gate(&self.adapter, gate);
+    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
+        let changed = self.state.pump_with_gate(&self.adapter, gate, dt_us);
         if changed { self.bump(); }
         changed
     }
@@ -80,7 +80,7 @@ impl<H: Host> Machine<H> for CollectionStore {
     fn step(&mut self, ev: &Self::Ev, _cx: &Cx<'_, H>, _fx: &mut Effects<'_, H>) -> Handled {
         match ev {
             StoreEv::Cmd(cmd) => { self.run(cmd.clone()); }
-            StoreEv::Pump { .. } => { self.pump(&nj_machine::landgate::Gate::default()); }
+            StoreEv::Pump { dt_us } => { self.pump(&nj_machine::landgate::Gate::default(), *dt_us); }
         }
         Handled::Yes
     }

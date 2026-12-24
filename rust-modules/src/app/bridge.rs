@@ -1084,8 +1084,8 @@ impl Bridge {
         self.stores.person_run(cmd)
     }
 
-    pub(crate) fn person_pump(&mut self) -> bool {
-        self.stores.person_pump()
+    pub(crate) fn person_pump(&mut self, dt_us: u32) -> bool {
+        self.stores.person_pump(dt_us)
     }
 
     pub(crate) fn person_view(&self) -> crate::person::PersonView<'_> {
@@ -1096,7 +1096,7 @@ impl Bridge {
         self.stores.collection_run(cmd)
     }
 
-    pub(crate) fn collection_pump(&mut self) -> bool { self.stores.collection_pump() }
+    pub(crate) fn collection_pump(&mut self, dt_us: u32) -> bool { self.stores.collection_pump(dt_us) }
 
     pub(crate) fn metadata_mut(&mut self) -> &mut crate::stores::metadata::MetadataStore {
         &mut self.stores.metadata
@@ -1125,8 +1125,8 @@ impl Bridge {
         self.stores.viewstate_run(cmd, self.directory.view())
     }
 
-    pub(crate) fn viewstate_pump(&mut self) -> crate::stores::EndpointRefreshSet {
-        self.stores.viewstate_pump(self.directory.view())
+    pub(crate) fn viewstate_pump(&mut self, dt_us: u32) -> crate::stores::EndpointRefreshSet {
+        self.stores.viewstate_pump(self.directory.view(), dt_us)
     }
 
     pub(crate) fn take_detail_refresh(&self) -> Option<crate::stores::viewstate::DetailRefresh> {
@@ -1426,7 +1426,7 @@ impl Rig<AppHost> for Bridge {
                     return Handled::Yes;
                 }
                 AppMsg::StoreWork(crate::stores::StoreWork::BrowseDiscovery) => {
-                    io.discovery_owned(&self.stores);
+                    io.discovery_owned(&self.stores, parts.tick);
                     return Handled::Yes;
                 }
                 _ => {}
@@ -1480,11 +1480,11 @@ impl Rig<AppHost> for Bridge {
                 Handled::Yes
             }
             AppMsg::StoreWork(crate::stores::StoreWork::BrowseDiscovery) => {
-                self.stores.browse.borrow_mut().discover_pump_with_gate(&self.stores.landgate).endpoints.emit(fx);
+                self.stores.browse.borrow_mut().discover_pump_with_gate(&self.stores.landgate, parts.tick).endpoints.emit(fx);
                 Handled::Yes
             }
             AppMsg::StoreWork(crate::stores::StoreWork::Browse) => {
-                self.stores.browse.borrow_mut().pump_with_gate(&self.stores.landgate).endpoints.emit(fx);
+                self.stores.browse.borrow_mut().pump_with_gate(&self.stores.landgate, parts.tick).endpoints.emit(fx);
                 Handled::Yes
             }
             AppMsg::StoreWork(crate::stores::StoreWork::Search { dt_us }) => {

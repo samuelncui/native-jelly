@@ -87,6 +87,7 @@ impl ViewStateStore {
     pub(crate) fn pump_with_gate(
         &mut self,
         gate: &nj_machine::landgate::Gate,
+        dt_us: u32,
         browse: &mut dyn FnMut(crate::stores::browse::BrowseCmd) -> bool,
         hubs: &mut dyn FnMut(crate::stores::hubs::HubsCmd) -> super::StoreOutcome,
         person: &mut dyn FnMut(crate::stores::person::PersonCmd) -> bool,
@@ -95,7 +96,7 @@ impl ViewStateStore {
         metadata: &mut dyn FnMut(crate::stores::metadata::MetadataCmd) -> bool,
     ) -> super::EndpointRefreshSet {
         let busy = self.state.is_busy();
-        let endpoints = self.state.pump_with_gate(&self.adapter, gate,
+        let endpoints = self.state.pump_with_gate(&self.adapter, gate, dt_us,
             browse, hubs, person, collection, search, metadata);
         if busy != self.state.is_busy() {
             self.bump();
@@ -113,7 +114,7 @@ impl ViewStateStore {
         search: &mut dyn FnMut(crate::stores::search::SearchCmd) -> bool,
         metadata: &mut dyn FnMut(crate::stores::metadata::MetadataCmd) -> bool,
     ) -> super::EndpointRefreshSet {
-        self.pump_with_gate(nj_machine::landgate::fixture_gate(), browse, hubs, person, collection, search,
+        self.pump_with_gate(nj_machine::landgate::fixture_gate(), crate::catalog::retry::FRAME_US, browse, hubs, person, collection, search,
             metadata)
     }
 

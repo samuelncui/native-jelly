@@ -92,8 +92,9 @@ impl Stores {
         self.browse.borrow_mut().run(cmd)
     }
 
+    /// Discovery outside a frame, right after a reset: no time passes in it.
     pub(crate) fn browse_discover_pump(&self) -> StoreOutcome {
-        self.browse.borrow_mut().discover_pump_with_gate(&self.landgate)
+        self.browse.borrow_mut().discover_pump_with_gate(&self.landgate, nj_machine::machine::Tick::default())
     }
 
     pub(crate) fn person_run(&mut self, cmd: person::PersonCmd) -> bool {
@@ -104,14 +105,14 @@ impl Stores {
         self.collection.run(cmd)
     }
 
-    pub(crate) fn collection_pump(&mut self) -> bool { self.collection.pump(&self.landgate) }
+    pub(crate) fn collection_pump(&mut self, dt_us: u32) -> bool { self.collection.pump(&self.landgate, dt_us) }
 
     pub(crate) fn collection_view(&self) -> crate::collection::CollectionView<'_> {
         self.collection.view()
     }
 
-    pub(crate) fn person_pump(&mut self) -> bool {
-        self.person.pump(&self.landgate)
+    pub(crate) fn person_pump(&mut self, dt_us: u32) -> bool {
+        self.person.pump(&self.landgate, dt_us)
     }
 
     pub(crate) fn person_view(&self) -> crate::person::PersonView<'_> {
@@ -149,9 +150,10 @@ impl Stores {
     /// Controlled discovery against this aggregate's Browse owner.
     pub(crate) fn browse_controlled_discover(
         &self,
+        tick: nj_machine::machine::Tick,
         launch: &mut dyn FnMut(crate::browse::DiscoveryRequest) -> bool,
     ) {
-        self.browse.borrow_mut().controlled_discover(launch);
+        self.browse.borrow_mut().controlled_discover(tick, launch);
     }
 
     /// ViewState's synchronous command path, with every Browse side effect addressed back to this
@@ -183,6 +185,7 @@ impl Stores {
     pub(crate) fn viewstate_pump(
         &mut self,
         directory: browse::DirectoryView<'_>,
+        dt_us: u32,
     ) -> EndpointRefreshSet {
         let browse = std::rc::Rc::clone(&self.browse);
         let hubs = &mut self.hubs;
@@ -192,6 +195,7 @@ impl Stores {
         let metadata = &mut self.metadata;
         self.viewstate.borrow_mut().pump_with_gate(
             &self.landgate,
+            dt_us,
             &mut |cmd| browse.borrow_mut().run(cmd),
             &mut |hubcmd| hubs.run_with_directory(hubcmd, directory),
             &mut |cmd| person.run(cmd),
@@ -354,11 +358,11 @@ impl StoreCmd {
 #[derive(Clone)]
 pub(crate) enum StoreEv<C> {
     Cmd(C),
-    /// The store's once-a-frame landing pass: land whatever arrived. `dt` is for pumps that
-    /// debounce on it. Browse reaches this through `app/bridge.rs`'s `StoreWork` delivery; the
+    /// The store's once-a-frame landing pass: land whatever arrived. The frame's time is for pumps
+    /// that wait before they ask again. Browse reaches this through `app/bridge.rs`'s `StoreWork` delivery; the
     /// remaining stores retain their legacy pump callers until their ownership slices land.
     #[allow(dead_code)]
-    Pump { dt: f32 },
+    Pump { dt_us: u32 },
 }
 
 // ---------------------------------------------------------------------------------------------

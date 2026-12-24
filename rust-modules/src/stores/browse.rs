@@ -4,7 +4,7 @@
 //! implementation.
 
 use crate::catalog::ServerId;
-use nj_machine::machine::{Cx, Effects, Handled, Machine};
+use nj_machine::machine::{Cx, Effects, Handled, Machine, Tick};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -150,13 +150,13 @@ impl BrowseStore {
         changed
     }
 
-    pub(crate) fn pump_with_gate(&mut self, gate: &nj_machine::landgate::Gate) -> super::StoreOutcome {
+    pub(crate) fn pump_with_gate(&mut self, gate: &nj_machine::landgate::Gate, tick: Tick) -> super::StoreOutcome {
         if !self.state.pump_needs_work(&self.adapter) {
             return Default::default();
         }
         let roster_changed = self.sync_roster();
         let source_gen = self.state.source_list_gen();
-        let mut outcome = self.state.pump_owned_with_gate(&self.adapter, gate);
+        let mut outcome = self.state.pump_owned_with_gate(&self.adapter, gate, tick);
         outcome.changed |= roster_changed || source_gen != self.state.source_list_gen();
         if outcome.changed {
             self.bump();
@@ -165,23 +165,23 @@ impl BrowseStore {
     }
     #[cfg(test)]
     pub(crate) fn pump(&mut self) -> super::StoreOutcome {
-        self.pump_with_gate(nj_machine::landgate::fixture_gate())
+        self.pump_with_gate(nj_machine::landgate::fixture_gate(), Tick::default())
     }
 
-    pub(crate) fn discover_pump_with_gate(&mut self, gate: &nj_machine::landgate::Gate) -> super::StoreOutcome {
+    pub(crate) fn discover_pump_with_gate(&mut self, gate: &nj_machine::landgate::Gate, tick: Tick) -> super::StoreOutcome {
         if !self.state.discovery_needs_pump(&self.adapter) {
             return Default::default();
         }
         let roster_changed = self.sync_roster();
         let source_gen = self.state.source_list_gen();
-        let mut outcome = self.state.discover_pump_owned_with_gate(&self.adapter, gate);
+        let mut outcome = self.state.discover_pump_owned_with_gate(&self.adapter, gate, tick);
         outcome.changed |= roster_changed || source_gen != self.state.source_list_gen();
         if outcome.changed { self.bump(); }
         outcome
     }
     #[cfg(test)]
     pub(crate) fn discover_pump(&mut self) -> super::StoreOutcome {
-        self.discover_pump_with_gate(nj_machine::landgate::fixture_gate())
+        self.discover_pump_with_gate(nj_machine::landgate::fixture_gate(), Tick::default())
     }
 
     pub(crate) fn listing_snapshot(&mut self) -> ListingSnapshot {
@@ -210,10 +210,11 @@ impl BrowseStore {
 
     pub(crate) fn controlled_discover(
         &mut self,
+        tick: Tick,
         launch: &mut dyn FnMut(crate::browse::DiscoveryRequest) -> bool,
     ) {
         let changed = self.sync_roster();
-        self.state.controlled_discover_owned(&self.adapter, launch);
+        self.state.controlled_discover_owned(&self.adapter, tick, launch);
         if changed {
             self.bump();
         }
@@ -352,7 +353,7 @@ impl BrowseStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn discovery_policy_for_test(&self) -> (bool, u32, bool) {
+    pub(crate) fn discovery_policy_for_test(&self) -> (bool, crate::catalog::retry::Retry, bool) {
         self.state.discovery_policy_for_test(&self.adapter)
     }
 
@@ -454,13 +455,13 @@ pub(crate) enum LibraryWork {
 
 impl<H: super::StoreEffectHost> Machine<H> for BrowseStore {
     type Ev = StoreEv<BrowseCmd>;
-    fn step(&mut self, ev: &Self::Ev, _cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
+    fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
         match ev {
             StoreEv::Cmd(c) => {
                 self.run(c.clone());
             }
             StoreEv::Pump { .. } => {
-                self.pump_with_gate(&nj_machine::landgate::Gate::default()).endpoints.emit(fx);
+                self.pump_with_gate(&nj_machine::landgate::Gate::default(), cx.tick).endpoints.emit(fx);
             }
         }
         Handled::Yes
@@ -740,7 +741,7 @@ mod contract_tests {
         crate::catalog::register_for_test(
             "", "127.0.0.1", 9, "synthetic", "fixture");
         let mut launches = 0;
-        stores.browse_controlled_discover(&mut |_| {
+        stores.browse_controlled_discover(Tick::default(), &mut |_| {
             launches += 1;
             false
         });
@@ -755,7 +756,7 @@ mod contract_tests {
         let settled_notice = stores.browse.borrow().gen();
         let settled_sources = stores.browse.borrow().source_list_gen_for_test();
         let mut second_launches = 0;
-        stores.browse_controlled_discover(&mut |_| {
+        stores.browse_controlled_discover(Tick::default(), &mut |_| {
             second_launches += 1;
             false
         });
@@ -765,6 +766,14 @@ mod contract_tests {
         assert!(stores.take_notices().is_empty());
         assert_eq!(nj_machine::idle::take_local_damage(), 0,
             "an empty-to-empty machine identity must not invalidate the settled frame");
+
+        // The first wait is two seconds: twice in one long frame is still one such frame.
+        let launches_at = |ms| {
+            let mut launches = 0;
+            stores.browse_controlled_discover(Tick { ms, dt_us: 1_500_000 }, &mut |_| { launches += 1; false });
+            launches
+        };
+        assert_eq!([launches_at(1_500), launches_at(1_500), launches_at(3_000)], [0, 0, 1]);
 
         crate::catalog::reset_servers_for_test();
     }
@@ -781,7 +790,7 @@ mod contract_tests {
             "", "127.0.0.1", 9, "synthetic", "fixture");
 
         let mut launches = 0;
-        selected.browse_controlled_discover(&mut |_| {
+        selected.browse_controlled_discover(Tick::default(), &mut |_| {
             launches += 1;
             false
         });

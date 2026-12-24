@@ -4,13 +4,13 @@
 //! finish. All network work runs off the frame thread; landings are applied by [`CollectionState::pump_with_gate`].
 
 use crate::catalog::collections::{resolve_tag, CollectionOutcome, CollectionRef};
+use crate::catalog::retry::Retry;
 use crate::catalog::ServerId;
 use crate::catalog_fetch::{parse_item, PmsMovie};
 use std::panic::catch_unwind;
 use std::sync::Arc;
 
 pub(crate) const PAGE_SIZE: usize = 60;
-const RETRY_FRAMES: u32 = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CollectionTarget {
@@ -96,11 +96,11 @@ impl<'a> CollectionView<'a> {
 pub(crate) struct CollectionState {
     current: Option<Collection>,
     generation: u32,
-    retry_cd: u32,
+    retry: Retry,
 }
 
 impl Default for CollectionState {
-    fn default() -> Self { Self { current: None, generation: 0, retry_cd: 0 } }
+    fn default() -> Self { Self { current: None, generation: 0, retry: Retry::READY } }
 }
 
 impl CollectionState {
@@ -109,7 +109,7 @@ impl CollectionState {
     fn supersede(&mut self, adapter: &CollectionAdapter) {
         self.generation = self.generation.checked_add(1).expect("collection generation exhausted");
         adapter.fetch.clear();
-        self.retry_cd = 0;
+        self.retry = Retry::READY;
     }
 
     pub(crate) fn run(&mut self, adapter: &Arc<CollectionAdapter>, cmd: crate::stores::collection::CollectionCmd) -> bool {
@@ -122,7 +122,7 @@ impl CollectionState {
                     let retry = current.status == CollectionStatus::Failed;
                     if retry {
                         current.status = CollectionStatus::Loading;
-                        self.retry_cd = 0;
+                        self.retry = Retry::READY;
                     }
                     return current.want != old || retry;
                 }
@@ -161,9 +161,9 @@ impl CollectionState {
         true
     }
 
-    pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<CollectionAdapter>, gate: &nj_machine::landgate::Gate) -> bool {
+    pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<CollectionAdapter>, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
         let mut changed = self.refresh_if_client_changed(adapter);
-        if self.retry_cd > 0 { self.retry_cd -= 1; }
+        self.retry.tick(dt_us);
         let reply = crate::stores::tape::take_store_landing(
             gate, crate::stores::StoreId::Collection, "collection", 0, &adapter.fetch);
         if let Some(reply) = reply {
@@ -190,11 +190,11 @@ impl CollectionState {
     }
 
     fn maybe_spawn(&mut self, adapter: &Arc<CollectionAdapter>) {
-        if adapter.fetch.busy() || self.retry_cd > 0 { return; }
+        if adapter.fetch.busy() || self.retry.waiting() { return; }
         let Some(job) = self.job() else { return };
         let Some(c) = self.current.as_ref() else { return };
         let Some(client) = crate::catalog::client_for(c.id.sid) else {
-            self.retry_cd = RETRY_FRAMES;
+            self.retry.failed();
             if c.items.is_empty() { self.current.as_mut().unwrap().status = CollectionStatus::Failed; }
             return;
         };
@@ -213,6 +213,7 @@ impl CollectionState {
 
     fn apply(&mut self, landing: Landing) -> bool {
         let Some(c) = self.current.as_mut() else { return false };
+        if !matches!(landing, Landing::Transport) { self.retry.answered(); }
         match landing {
             Landing::Header { rk, head } => {
                 // A tag route's resolution arrives with the row it was resolved from, which IS the
@@ -246,7 +247,7 @@ impl CollectionState {
                 true
             }
             Landing::Transport => {
-                self.retry_cd = RETRY_FRAMES;
+                self.retry.failed();
                 if c.items.is_empty() { c.status = CollectionStatus::Failed; }
                 true
             }

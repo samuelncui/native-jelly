@@ -76,8 +76,8 @@ impl PersonStore {
     }
 
     /// Route-unconditional landing/spawn pass for this owner's adapter.
-    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate) -> bool {
-        let changed = self.state.pump_with_gate(&self.adapter, gate);
+    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
+        let changed = self.state.pump_with_gate(&self.adapter, gate, dt_us);
         if changed {
             self.bump();
         }
@@ -140,8 +140,8 @@ impl<H: Host> Machine<H> for PersonStore {
             StoreEv::Cmd(command) => {
                 self.run(command.clone());
             }
-            StoreEv::Pump { .. } => {
-                self.pump(&nj_machine::landgate::Gate::default());
+            StoreEv::Pump { dt_us } => {
+                self.pump(&nj_machine::landgate::Gate::default(), *dt_us);
             }
         }
         Handled::Yes

@@ -2401,7 +2401,8 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         // unconditional for the same reason as the two pumps around it — the user can walk off
         // Home or off the detail page between pressing and the server answering, and the refresh
         // is owed either way. Invalidates from inside, per landing.
-        let endpoints = app.bridge.viewstate_pump();
+        let dt_us = (fr.dt * 1_000_000.0) as u32;
+        let endpoints = app.bridge.viewstate_pump(dt_us);
         super::bridge::execute_endpoint_outcomes(&mut app.pages, endpoints);
         // A server on a plaintext grant keeps trying HTTPS (`plex::grant::UpgradeRetry`): its
         // endpoint re-discovery races every HTTPS route first and retires the grant when one
@@ -2411,8 +2412,8 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         // …and a Jellyfin server reached without encryption is proved again whenever its grant
         // has ended (`jf::plaintext`).
         super::jf_login::step_plaintext(fr.now);
-        app.bridge.person_pump();
-        app.bridge.collection_pump();
+        app.bridge.person_pump(dt_us);
+        app.bridge.collection_pump(dt_us);
         if let Some(target) = app.bridge.take_detail_refresh() {
             refresh_content(&mut app.pages, &mut app.bridge, target);
         }
