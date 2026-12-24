@@ -378,18 +378,22 @@ pub(super) fn results<H: SearchLike>(screen: &SearchScreen, row: usize, alone: b
     let shelf = screen.cards(row, At::Drawn, f.cx.focus.current.map(|key| key.elem), f.press.scale);
     let face = |i: usize| {
         let item = found.items.get(i)?;
-        let (sid, resume) = match item {
-            Item::Media(media) => (media.sid, media.resume_frac().filter(|_| model.kind != Kind::Episode)),
-            Item::Tag(tag) => (tag.sid, None),
-            Item::Collection(hit) => (hit.item.sid, None),
+        let resume = match item {
+            Item::Media(media) if model.kind != Kind::Episode => media.resume_frac(),
+            _ => None,
+        };
+        Some(Face { art: tile_art(model.kind, item), resume })
+    };
+    let label = |i: usize| {
+        let item = &found.items[i];
+        let sid = match item {
+            Item::Media(media) => media.sid,
+            Item::Tag(tag) => tag.sid,
+            Item::Collection(hit) => hit.item.sid,
         };
         let handle = view.scope().sources().iter().find(|source| source.sid == sid && !source.household)
             .map_or("", |source| source.handle.as_str());
-        Some(Face {
-            art: tile_art(model.kind, item),
-            resume,
-            label: TileLabel::titled(item.title(), &subtitle(model.kind, item, handle)),
-        })
+        TileLabel::titled(item.title(), &subtitle(model.kind, item, handle))
     };
     let over = |p, i: usize, at: &CardAt, _| {
         if let (Kind::Episode, Item::Media(media)) = (model.kind, &found.items[i]) {
@@ -397,8 +401,8 @@ pub(super) fn results<H: SearchLike>(screen: &SearchScreen, row: usize, alone: b
             crate::ui::widgets::still_overlay(p, &tile_facts::of(media), at.rect(), radius, false, f.measure);
         }
     };
-    if alone { return shelf.draw_focused(p, f.measure, face, over); }
-    shelf.draw(p, f.measure, face, over);
+    if alone { return shelf.draw_focused(p, f.measure, face, label, over); }
+    shelf.draw(p, f.measure, face, label, over);
     let kind = if matches!(model.kind, Kind::Movie | Kind::Show | Kind::Episode) { ElemKind::Card } else { ElemKind::Bare };
     for i in shelf.on_screen().filter(|&i| Some(i) != shelf.focus).chain(shelf.focus) {
         stop(screen, model.elems[i], kind, f, p);

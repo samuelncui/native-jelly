@@ -3,7 +3,7 @@
 use crate::metadata::Detail;
 use crate::catalog_fetch::PmsMovie;
 use crate::screens::registry::tile_facts;
-use crate::ui::card_row::{Face, TileLabel};
+use crate::ui::card_row::{Face};
 use nj_machine::machine::GroupId;
 use crate::ui::widgets::Art;
 
@@ -46,7 +46,6 @@ pub(crate) fn face(item: &PmsMovie) -> Face<'_> {
     Face {
         art: Art::Poster(Some(tile_facts::of(item))),
         resume: item.resume_frac(),
-        label: TileLabel::title(&item.title),
     }
 }
 

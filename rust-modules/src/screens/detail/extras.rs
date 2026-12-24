@@ -3,7 +3,7 @@
 //! OK plays a playable extra only. A missing thumb draws the card placeholder. The hero Trailer
 //! disc is a separate control and stays until a preview path replaces it.
 
-use crate::metadata::{extra_play_context, Detail};
+use crate::metadata::{extra_play_context, Detail, Extra};
 use crate::screens::registry::PlayIntent;
 use crate::ui::card_row::{Face, RowStyle, TileLabel};
 use nj_machine::machine::GroupId;
@@ -46,18 +46,20 @@ pub(crate) fn play(d: &Detail, key: u32) -> Option<PlayIntent> {
 
 pub(crate) fn face(d: &Detail, i: usize) -> Option<Face<'_>> {
     let extra = d.extras.get(i)?;
-    let title = if extra.title.is_empty() { extra.caption() } else { extra.title.as_str() };
     Some(Face {
         art: Art::Thumb { sid: d.sid.raw(), key: extra.thumb.as_str(), res: (STYLE.w as i32, STYLE.h as i32) },
         resume: None,
-        label: TileLabel::titled(title, extra.caption()),
     })
+}
+
+pub(crate) fn label(extra: &Extra) -> TileLabel {
+    let title = if extra.title.is_empty() { extra.caption() } else { extra.title.as_str() };
+    TileLabel::titled(title, extra.caption())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::Extra;
 
     #[test]
     fn the_extras_range_abuts_about_and_stays_below_published_keys() {

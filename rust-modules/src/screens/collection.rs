@@ -494,9 +494,9 @@ impl CollectionScreen {
             let focused = focus == Some(index);
             if !focused && Self::above_edge(wall.at(index).rest) { return None; }
             let item = collection.items.get(index)?;
-            Some(Face { art: Art::Poster(Some(tile_facts::of(item))), resume: item.resume_frac(),
-                label: if focused { member_caption(item) } else { TileLabel::default() } })
+            Some(Face { art: Art::Poster(Some(tile_facts::of(item))), resume: item.resume_frac() })
         };
+        let label = |index: usize| member_caption(&collection.items[index]);
         let over = |p, index, at: &card_row::CardAt, _| {
             let item: &PmsMovie = &collection.items[index];
             let persistent = self.label_at(collection, index, item);
@@ -506,7 +506,7 @@ impl CollectionScreen {
             if let Some(frac) = item.resume_frac() { card_row::resume_bar(p, rect, frac, radius); }
         };
         let p = f.painter.alpha(f.page_alpha);
-        if alone { wall.draw_focused(p, f.measure, face, over); } else { wall.draw(p, f.measure, face, over); }
+        if alone { wall.draw_focused(p, f.measure, face, label, over); } else { wall.draw(p, f.measure, face, label, over); }
     }
 
     fn draw_grid<H: ContentLike + CollectionLike>(&self, f: &mut DrawFrame<'_, '_, H>, collection: &Collection) {

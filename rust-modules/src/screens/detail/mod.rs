@@ -671,7 +671,7 @@ impl DetailScreen {
             Some(at) if at.is_card() => {
                 let section = at.section();
                 self.cards(section, d, self.section_top(section, d, measure) - self.scroll.pos, Some(at), f.press.scale)
-                    .draw_focused(f.painter, f.measure, |i| face(section, d, i), |_, _, _, _| {});
+                    .draw_focused(f.painter, f.measure, |i| face(section, d, i), |i| label(section, d, i), |_, _, _, _| {});
             }
             _ => {}
         }
@@ -1917,7 +1917,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                         self.season_pop.scale(0),
                     ),
                     2 => {
-                        let shelf = self.cards(2, d, top, focus, 1.0);
+                        let shelf = self.cards(2, d, top, focus, crate::ui::press::scale());
                         episodes::draw(below_hero, d, &shelf, &self.episode_lifts, f.measure, meta);
                         if meta.season_loading(self.sid, &self.rk) {
                             crate::ui::widgets::Spinner::new(
@@ -1947,7 +1947,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                             h.draw(below_hero, crate::ui::consts::MARGIN_X, heading_y,
                                 f32::from(focus == Some(Located::CollectionHeading)), &h.measure(f.measure));
                         }
-                        shelf.draw(below_hero, f.measure, |i| face(section, d, i), |p, i, at, focused| {
+                        shelf.draw(below_hero, f.measure, |i| face(section, d, i), |i| label(section, d, i), |p, i, at, focused| {
                             if section == 4 { cast::caption(p, d, i, at, focused, f.measure); }
                         });
                     }
@@ -2727,6 +2727,15 @@ enum Located {
     About(usize),
     Collection(usize),
     CollectionHeading,
+}
+
+fn label(section: i32, d: &Detail, i: usize) -> card_row::TileLabel {
+    match section {
+        4 => card_row::TileLabel::default(),
+        6 => extras::label(&d.extras[i]),
+        7 => card_row::TileLabel::title(&collection::members(d)[i].title),
+        _ => card_row::TileLabel::title(&d.related[i].title),
+    }
 }
 
 /// What stands on card `i` of a section's row.

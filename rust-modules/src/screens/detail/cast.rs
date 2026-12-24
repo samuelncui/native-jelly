@@ -4,7 +4,7 @@ use std::ffi::CString;
 
 use crate::metadata::Detail;
 use crate::catalog::ServerId;
-use crate::ui::card_row::{CardAt, Face, RowStyle, TileLabel};
+use crate::ui::card_row::{CardAt, Face, RowStyle};
 use crate::ui::label::{HAlign, Label, VAlign};
 use nj_machine::machine::{GroupId, Measure};
 use crate::ui::text_view::TextView;
@@ -72,7 +72,7 @@ pub(crate) fn block_h() -> f32 {
 pub(crate) fn face(d: &Detail, i: usize) -> Option<Face<'_>> {
     let c = d.credit(i)?;
     let art = Art::Person { sid: d.sid.raw(), key: c.thumb.as_str(), res: (300, 300) };
-    Some(Face { art, resume: None, label: TileLabel::default() })
+    Some(Face { art, resume: None })
 }
 
 /// The name and the job under a headshot, which every credit shows and not the focused one alone.

@@ -6,7 +6,7 @@
 //! (`card_row::give_way`), so the room for a focused card opens and closes with the card. The free
 //! functions are what a page scrolls by, and the D-pad's [`neighbour`].
 
-use crate::ui::card_row::{self, CardAt, Face, RowStyle};
+use crate::ui::card_row::{self, CardAt, Face, RowStyle, TileLabel};
 use crate::ui::consts::{MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::screen::{At, Placed};
 use crate::ui::widgets::{pop_factor, CARD_FOCUS_SCALE};
@@ -239,29 +239,30 @@ impl Wall<'_> {
     }
 
     pub(crate) fn draw<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
-        face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
+        face: impl Fn(usize) -> Option<Face<'f>>, label: impl Fn(usize) -> TileLabel,
+        over: impl Fn(Painter, usize, &CardAt, bool)) {
         for i in self.each() {
-            self.card(p, i, measure, &face, &over);
+            self.card(p, i, measure, &face, &label, &over);
         }
     }
 
     /// The focused card alone, for a page that draws it over something else.
     pub(crate) fn draw_focused<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
-        face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
+        face: impl Fn(usize) -> Option<Face<'f>>, label: impl Fn(usize) -> TileLabel,
+        over: impl Fn(Painter, usize, &CardAt, bool)) {
         if let Some((_, i)) = self.focus {
-            self.card(p, i, measure, &face, &over);
+            self.card(p, i, measure, &face, &label, &over);
         }
     }
 
     fn card<'f>(&self, p: Painter, i: usize, measure: &dyn nj_machine::machine::Measure,
-        face: &impl Fn(usize) -> Option<Face<'f>>, over: &impl Fn(Painter, usize, &CardAt, bool)) {
+        face: &impl Fn(usize) -> Option<Face<'f>>, label: &impl Fn(usize) -> TileLabel,
+        over: &impl Fn(Painter, usize, &CardAt, bool)) {
         let (at, focused) = (self.at(i), self.focus.is_some_and(|(_, focus)| focus == i));
         if !card_row::paint_visible(p, at.rect(), at.scale, focused) { return; }
-        let Some(mut face) = face(i) else { return };
-        if focused {
-            face.label = face.label.revealed(card_row::label_reveal(self.row_pop(i / self.cols)));
-        }
-        at.draw(p, face, focused, &self.sty, measure);
+        let Some(face) = face(i) else { return };
+        let label = focused.then(|| label(i).revealed(card_row::label_reveal(self.row_pop(i / self.cols))));
+        at.draw(p, face, label, &self.sty, measure);
         over(p, i, &at, focused);
     }
 }

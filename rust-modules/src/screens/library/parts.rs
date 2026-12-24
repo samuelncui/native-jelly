@@ -411,19 +411,18 @@ impl GridPart {
     pub(super) fn draw_cards<H: LibraryLike>(&self, f: &crate::ui::screen::DrawFrame<'_, '_, H>, focus: Option<FocusKey<u32>>, alone: bool) {
         let view = H::listing(f.cx);
         let wall = self.wall(focus, f.press.scale);
-        let focus = wall.focus.map(|(_, index)| index);
         let face = |index| {
             let item = view.item(index)?;
-            Some(card_row::Face { art: grid_art(item), resume: if item.kind == 3 { None } else { item.resume_frac() },
-                label: if focus == Some(index) { grid_label(item) } else { card_row::TileLabel::default() } })
+            Some(card_row::Face { art: grid_art(item), resume: if item.kind == 3 { None } else { item.resume_frac() } })
         };
+        let label = |index| view.item(index).map_or_else(card_row::TileLabel::default, grid_label);
         let over = |p, index, at: &card_row::CardAt, _| {
             let Some(item) = view.item(index).filter(|item| item.kind == 3) else { return };
             crate::ui::widgets::still_overlay(p, &tile_facts::of(item), at.rect(),
                 wall.sty.tile_radius(at.rect(), at.scale), false, f.measure);
         };
         let p = f.painter.alpha(f.page_alpha);
-        if alone { wall.draw_focused(p, f.measure, face, over); } else { wall.draw(p, f.measure, face, over); }
+        if alone { wall.draw_focused(p, f.measure, face, label, over); } else { wall.draw(p, f.measure, face, label, over); }
     }
 }
 

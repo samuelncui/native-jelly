@@ -271,13 +271,14 @@ impl LibraryScreen {
             let facts = tile_facts::of(item);
             let (art, resume) = if shelf.landscape { (Art::Still(Some(facts)), None) }
                 else { (Art::Poster(Some(facts)), item.resume_frac()) };
-            Some(card_row::Face { art, resume, label: shelf_label(shelf, i) })
+            Some(card_row::Face { art, resume })
         };
         let over = |p, i: usize, at: &card_row::CardAt, _| if shelf.landscape {
             let radius = cards.sty.tile_radius(at.rect(), at.scale);
             crate::ui::widgets::still_overlay(p, &tile_facts::of(&shelf.items[i]), at.rect(), radius, shelf.is_continue, f.measure);
         };
-        if alone { cards.draw_focused(p, f.measure, face, over); } else { cards.draw(p, f.measure, face, over); }
+        let label = |i| shelf_label(shelf, i);
+        if alone { cards.draw_focused(p, f.measure, face, label, over); } else { cards.draw(p, f.measure, face, label, over); }
     }
 
     pub(crate) fn redraw_focused<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>, focus: Option<FocusKey<u32>>) {

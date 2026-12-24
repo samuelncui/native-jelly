@@ -17,7 +17,7 @@ use crate::person::{Person, NSHELF};
 use crate::catalog::ServerId;
 use crate::catalog_fetch::PmsMovie;
 use crate::stores::person::PersonCmd;
-use crate::ui::card_row::{self, CardRow, Face, RowStyle, Shelf};
+use crate::ui::card_row::{self, CardRow, Face, RowStyle, Shelf, TileLabel};
 use crate::ui::consts::*;
 use crate::ui::label::{Label, VAlign};
 use crate::ui::linked_heading::LinkedHeading;
@@ -313,8 +313,11 @@ fn face(person: &Person, kind: usize, i: usize) -> Option<Face<'_>> {
     Some(Face {
         art: Art::Poster(Some(tile_facts::of(item))),
         resume: item.resume_frac(),
-        label: card_row::TileLabel::titled(&item.title, person.role(kind, i)),
     })
+}
+
+fn label(person: &Person, kind: usize, i: usize) -> TileLabel {
+    TileLabel::titled(&person.shelf(kind)[i].title, person.role(kind, i))
 }
 
 fn shelf_clip(shelf: &Shelf<'_>) -> Rect {
@@ -634,7 +637,7 @@ impl PersonScreen {
     fn header_rect(&self) -> Rect {
         Rect::new(
             MARGIN_X,
-            HEADER_TOP,
+            HEADER_TOP + self.header_aside(),
             SCR_W - 2.0 * MARGIN_X,
             self.header.exp_h.max(1.0),
         )
@@ -698,7 +701,7 @@ impl PersonScreen {
 
     fn favourite_rect(&self, measure: &dyn Measure) -> Option<Rect> {
         let ey = self.header.action_y.filter(|_| self.favourite_offered())?;
-        Some(self.favourite_frame(HEADER_TOP + ey - self.scroll.scroll.pos, measure))
+        Some(self.favourite_frame(HEADER_TOP + ey - self.scroll.scroll.pos + self.header_aside(), measure))
     }
 
     fn activate_favourite<H: ContentLike + PersonLike>(&mut self, fx: &mut Effects<'_, H>) {
@@ -715,6 +718,11 @@ impl PersonScreen {
     fn shelf_row_y(&self, p: &Person, pos: usize) -> f32 {
         self.scroll.child_top(&self.flow(p, None), pos + 1) - self.scroll.scroll.pos
             + self.aside(p, pos + 1) + HEADING_H
+    }
+
+    /// How far the header gives way to the shelf that holds focus: [`aside`](Self::aside) of child 0.
+    fn header_aside(&self) -> f32 {
+        card_row::give_way(0, self.shelves.iter().map(|row| (1, SHELF_STYLE.room(row.open()).0, 0.0)))
     }
 
     /// How far flow child `i` gives way to the shelf that holds focus.
@@ -871,7 +879,7 @@ impl PersonScreen {
         let Some(shelf) = self.cards(person, kind, focus, f.press.scale) else {
             return;
         };
-        shelf.draw_focused(f.painter.alpha(f.page_alpha), f.measure, |i| face(person, kind, i), |_, _, _, _| {});
+        shelf.draw_focused(f.painter.alpha(f.page_alpha), f.measure, |i| face(person, kind, i), |i| label(person, kind, i), |_, _, _, _| {});
     }
 
     // ---- draw ----
@@ -1017,7 +1025,7 @@ impl PersonScreen {
         }
         let focus = if focused { usize::try_from(row.focus()).ok() } else { None };
         Shelf::new(row, SHELF_STYLE, items.len(), HEADING_H, focus, crate::ui::press::scale())
-            .draw(p, measure, |i| face(person, kind, i), |_, _, _, _| {});
+            .draw(p, measure, |i| face(person, kind, i), |i| label(person, kind, i), |_, _, _, _| {});
     }
 
     fn draw_shelf_state(&self, p: Painter, env: &Env, person: &Person, focus_elem: Option<u32>, measure: &dyn Measure) {

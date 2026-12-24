@@ -116,9 +116,9 @@ impl ChaptersState {
             .translate(0.0, crate::ui::popover::Popover::RISE * (1.0 - appear));
         let sid = crate::route::item_sid(crate::route::cur_sid(ps)).raw();
         let face = |i: usize| chs.get(i).map(|ch| Face {
-            art: Art::Thumb { sid, key: &ch.thumb, res: (480, 270) }, resume: None, label: TileLabel::default(),
+            art: Art::Thumb { sid, key: &ch.thumb, res: (480, 270) }, resume: None,
         });
-        self.cards(chs.len(), press).draw(p, measure, face, |p, i, at, focused| caption(p, &chs[i], at, focused, measure));
+        self.cards(chs.len(), press).draw(p, measure, face, |_| TileLabel::default(), |p, i, at, focused| caption(p, &chs[i], at, focused, measure));
     }
 }
 

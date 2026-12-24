@@ -1460,7 +1460,7 @@ impl HomeScreen {
                 );
             }
             self.cards(row, hub.items.len(), focused.filter(|_| env.sp > 0.5), press_scale)
-                .draw_others(p, measure, |i| self.face(&hub, row, i), |_, _, _, _| {});
+                .draw_others(p, measure, |i| hub.items.get(i).map(face), |_, _, _, _| {});
         }
         self.draw_focused_cell(view, env, p, press_scale, focused, measure);
     }
@@ -1481,7 +1481,7 @@ impl HomeScreen {
             return;
         };
         self.cards(row, hub.items.len(), Some((row, col)), press_scale)
-            .draw_focused(p, measure, |i| self.face(&hub, row, i), |_, _, _, _| {});
+            .draw_focused(p, measure, |i| hub.items.get(i).map(face), |i| self.label(&hub.items[i], row), |_, _, _, _| {});
     }
 
     /// The cards of shelf `row` as this frame draws them, unrolled as far as the shelves are open.
@@ -1494,13 +1494,11 @@ impl HomeScreen {
         }
     }
 
-    fn face<'a>(&self, hub: &HubRef<'a>, row: usize, i: usize) -> Option<Face<'a>> {
-        let item = hub.items.get(i)?;
-        let facts = tile_facts::of(item);
+    fn label(&self, item: &PmsMovie, row: usize) -> TileLabel {
         let cw = self.rows[row].identity == HomeHubIdentity::ContinueWatching;
         let mut label = if cw { TileLabel::played(&item.title) } else { TileLabel::title(&item.title) };
-        label.caption = card_row::focused_caption(&facts, cw);
-        Some(Face { art: Art::Poster(Some(facts)), resume: item.resume_frac(), label })
+        label.caption = card_row::focused_caption(&tile_facts::of(item), cw);
+        label
     }
 
     fn draw_status(&self, view: HubsView<'_>, env: &Env, p: Painter, focus: Option<Located>) {
@@ -2429,6 +2427,9 @@ fn hero_pill_w(measure: &dyn Measure, label: &std::ffi::CStr) -> f32 {
         + crate::ui::widgets::BTN_PILL_AIR
 }
 
+fn face(item: &PmsMovie) -> Face<'_> {
+    Face { art: Art::Poster(Some(tile_facts::of(item))), resume: item.resume_frac() }
+}
 fn heading_y(row_y: f32, lift: f32) -> f32 {
     row_y - TITLE_DY - lift
 }

@@ -39,6 +39,8 @@ const CONTENT_TOP: f32 = crate::ui::consts::GRID_TOP_Y - TITLE_DY;
 /// The *Try again* control of a page that could not be read, and its group.
 const RETRY_ELEM: u32 = 1;
 const STATUS_GROUP: GroupId = GroupId(0x4641_5610);
+/// Where a card can be pressed: under the bar.
+const CLIP: Rect = Rect::new(0.0, widgets::TOP_BAR_BOTTOM, SCR_W, SCR_H - widgets::TOP_BAR_BOTTOM);
 /// The first card's element; the tab strip's namespace starts far above.
 const FIRST_ELEM: u32 = 32;
 
@@ -327,12 +329,11 @@ impl FavouritesScreen {
                 let facts = tile_facts::of(m);
                 let (art, resume) = if model.kind == Kind::Episode { (Art::Still(Some(facts)), None) }
                     else { (Art::Poster(Some(facts)), m.resume_frac()) };
-                Face { art, resume, label: card_row::poster_label(&facts) }
+                Face { art, resume }
             }
             Card::Person(person) => Face {
                 art: Art::Person { sid: self.sid.raw(), key: &person.thumb, res: (300, 300) },
                 resume: None,
-                label: TileLabel::title(&person.name),
             },
         })
     }
@@ -340,16 +341,21 @@ impl FavouritesScreen {
     fn draw_row<H: AppLike>(&self, row: usize, focus: Option<(usize, usize)>, f: &mut DrawFrame<'_, '_, H>, p: Painter) {
         let model = &self.rows[row];
         let shelf = self.cards(row, At::Drawn, focus, f.press.scale);
-        shelf.draw(p, f.measure, |col| self.face(row, col), |p, col, at, _| {
+        let label = |col: usize| match &model.cards[col] {
+            Card::Media(m) => card_row::poster_label(&tile_facts::of(m)),
+            Card::Person(person) => TileLabel::title(&person.name),
+        };
+        shelf.draw(p, f.measure, |col| self.face(row, col), label, |p, col, at, _| {
             if let (Kind::Episode, Card::Media(m)) = (model.kind, &model.cards[col]) {
                 widgets::still_overlay(p, &tile_facts::of(m), at.rect(), shelf.sty.tile_radius(at.rect(), at.scale), false,
                     f.measure);
             }
         });
         if !f.records_stops() { return; }
+        let targets = Shelf { press: 1.0, ..shelf };
         for col in (0..shelf.n).filter(|&col| Some(col) != shelf.focus).chain(shelf.focus) {
             let elem = model.elems[col];
-            let Some(placed) = <Self as Focusable<H>>::place(self, &elem, f.cx, At::Drawn) else { continue };
+            let placed = targets.placed(col, At::Drawn, CLIP);
             f.stop(p, Stop { key: self.key(elem), rect: placed.rect, rest_rect: placed.rest_rect, clip: placed.clip,
                 hover: Hover::Focus,
                 activate: if model.kind.elem_kind() == ElemKind::Bare { Activate::Immediate } else { Activate::Press } });
@@ -424,8 +430,7 @@ impl<H: AppLike> Focusable<H> for FavouritesScreen {
         }
         let (row, col) = self.locate(*key)?;
         let focus = cx.focus.current.filter(|key| key.entry == self.entry).and_then(|key| self.locate(key.elem));
-        let floor = widgets::TOP_BAR_BOTTOM;
-        Some(self.cards(row, at, focus, 1.0).placed(col, at, Rect::new(0.0, floor, SCR_W, SCR_H - floor)))
+        Some(self.cards(row, at, focus, 1.0).placed(col, at, CLIP))
     }
     fn reconcile(&self, want: FocusKey<u32>, _: &Cx<'_, H>) -> FocusKey<u32> {
         if want.entry == self.entry && self.locate(want.elem).is_some() { return want; }

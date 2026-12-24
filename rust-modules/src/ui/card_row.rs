@@ -698,7 +698,7 @@ pub(crate) fn draw_tile(
 /// It is a type rather than three parameters because the block's height is a fact the SCREEN needs:
 /// every shelf must reserve room for it in its own flow, and `reveal`/`scroll_into_view` only keep
 /// air under the block a screen *declares*. Before this, five call sites hand-authored that number
-/// from constants they could not see — [`TileLabel::height`] is the answer they were restating.
+/// from constants they could not see — [`RowStyle::room`] is the answer they were restating.
 pub(crate) struct TileLabel {
     pub title: Option<std::ffi::CString>,
     pub caption: Option<std::ffi::CString>,
@@ -816,12 +816,11 @@ pub(crate) fn draw_focused(
     draw_label_block(p, rect, sty, label, ty, measure);
 }
 
-/// What a page shows on one card: the picture, how far it was watched, and the block under it while
-/// it holds focus.
+/// What a page shows on one card: the picture and how far it was watched. The text under the focused one is
+/// asked for on its own, so a row builds one and not one for each card.
 pub(crate) struct Face<'a> {
     pub art: Art<'a>,
     pub resume: Option<f32>,
-    pub label: TileLabel,
 }
 
 /// **How far the `i`-th thing of a line stands from its place, to give way to the popped ones.** A popped
@@ -883,11 +882,11 @@ impl CardAt {
         Placed { rect: self.rect(), rest_rect: self.rest, clip, index: Some(index as u32) }
     }
 
-    pub(crate) fn draw(&self, p: Painter, face: Face<'_>, focused: bool, sty: &RowStyle, measure: &dyn nj_machine::machine::Measure) {
-        if focused {
-            draw_focused(p, face.art, self.rect(), self.scale, sty, face.resume, &face.label, measure);
-        } else {
-            draw_tile(p, face.art, self.rect(), self.scale, sty, face.resume);
+    /// The card, and its `label` if it is the focused one.
+    pub(crate) fn draw(&self, p: Painter, face: Face<'_>, label: Option<TileLabel>, sty: &RowStyle, measure: &dyn nj_machine::machine::Measure) {
+        match label {
+            Some(label) => draw_focused(p, face.art, self.rect(), self.scale, sty, face.resume, &label, measure),
+            None => draw_tile(p, face.art, self.rect(), self.scale, sty, face.resume),
         }
     }
 }
@@ -967,36 +966,39 @@ impl<'a> Shelf<'a> {
     }
 
     pub(crate) fn draw<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
-        face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
+        face: impl Fn(usize) -> Option<Face<'f>>, label: impl Fn(usize) -> TileLabel,
+        over: impl Fn(Painter, usize, &CardAt, bool)) {
         self.draw_others(p, measure, &face, &over);
-        self.draw_focused(p, measure, face, over);
+        self.draw_focused(p, measure, face, label, over);
     }
 
     /// Every card but the focused one, for a page that draws that one over its other rows.
     pub(crate) fn draw_others<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
         face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
         for i in self.on_screen().filter(|&i| Some(i) != self.focus) {
-            self.card(p, i, false, measure, &face, &over);
+            self.card(p, i, None, measure, &face, &over);
         }
     }
 
     /// The focused card alone, for a page that draws it over something else.
     pub(crate) fn draw_focused<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
-        face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
+        face: impl Fn(usize) -> Option<Face<'f>>, label: impl Fn(usize) -> TileLabel,
+        over: impl Fn(Painter, usize, &CardAt, bool)) {
         if let Some(i) = self.focus {
-            self.card(p, i, true, measure, &face, &over);
+            self.card(p, i, Some(&label), measure, &face, &over);
         }
     }
 
-    fn card<'f>(&self, p: Painter, i: usize, focused: bool, measure: &dyn nj_machine::machine::Measure,
+    /// Card `i`; the focused one comes with the label to put under it.
+    fn card<'f>(&self, p: Painter, i: usize, label: Option<&dyn Fn(usize) -> TileLabel>,
+        measure: &dyn nj_machine::machine::Measure,
         face: &impl Fn(usize) -> Option<Face<'f>>, over: &impl Fn(Painter, usize, &CardAt, bool)) {
-        let at = self.at(i);
+        let (at, focused) = (self.at(i), label.is_some());
         if !paint_visible(p, at.rect(), at.scale, focused) { return; }
-        let Some(mut face) = face(i) else { return };
-        if focused {
-            face.label = face.label.revealed(label_reveal(self.row.open())).settling(self.scroll - self.row.scroll_target(i, self.n, &self.sty) - at.aside);
-        }
-        at.draw(p, face, focused, &self.sty, measure);
+        let Some(face) = face(i) else { return };
+        let label = label.map(|label| label(i).revealed(label_reveal(self.row.open()))
+            .settling(self.scroll - self.row.scroll_target(i, self.n, &self.sty) - at.aside));
+        at.draw(p, face, label, &self.sty, measure);
         over(p, i, &at, focused);
     }
 }

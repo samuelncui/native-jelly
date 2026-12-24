@@ -388,7 +388,8 @@ impl PlaylistsScreen {
         let wall = self.wall(focus, self.scroll.pos, f.press.scale);
         let facts = |i| self.card(i).map(|card| card.facts(self.sid));
         wall.draw(p, f.measure,
-            |i| Some(Face { art: Art::Poster(Some(facts(i)?)), resume: None, label: TileLabel::default() }),
+            |i| Some(Face { art: Art::Poster(Some(facts(i)?)), resume: None }),
+            |_| TileLabel::default(),
             |p, i, at, _| {
                 // The neutral collection widget draws its own multiline name when artwork is absent.
                 let Some(facts) = facts(i).filter(|t| t.kind != TileKind::Collection || !t.thumb.is_empty()) else { return };
