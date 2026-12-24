@@ -153,7 +153,7 @@ impl PlaylistsScreen {
         self.len()
     }
 
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         if self.page == Page::Lists { self.lists.len() } else { self.entries.len() }
     }
 
