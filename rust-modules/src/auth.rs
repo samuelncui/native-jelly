@@ -44,10 +44,6 @@ pub struct ReadyCreds {
     /// How far away the server is, restored only after the main thread installs/re-points the
     /// client because a fresh client deliberately starts with an unknown link.
     pub tier: Option<probe::Location>,
-    /// The origin's resolve pin, read off the same stored record ([`ServerRef::resolve_pin`](crate::catalog::session::ServerRef::resolve_pin))
-    /// so the install this hands off dials the LAN name with no resolver, exactly as the boot
-    /// gate does.
-    pub pin: Option<crate::catalog::ResolvePin>,
 }
 
 /// Native registry effects executed only by the Session resource adapter, after its borrowed
@@ -55,7 +51,7 @@ pub struct ReadyCreds {
 pub(crate) fn execute_session_registry(plan: &owner::RegistryPlan) {
     let owner::RegistryPlan::DevInstall { primary, extras, client_id } = plan;
     install_captured_registry(&primary.origin(), &primary.address, &primary.token,
-        primary.tier, primary.resolve_pin().as_ref(), extras, Some(client_id));
+        primary.tier, extras, Some(client_id));
 }
 
 /// Shared resource installer. Dev boot supplies its captured device identity so registration
@@ -66,25 +62,25 @@ pub(crate) fn execute_session_registry(plan: &owner::RegistryPlan) {
 /// the IP family from it silently produced `None` on every real boot. The stored/advertised
 /// address is the one value that is actually a literal.
 pub(crate) fn install_captured_registry(origin: &Origin, address: &str, token: &str,
-    tier: Option<probe::Location>, pin: Option<&crate::catalog::ResolvePin>, extras: &[SourceRef],
+    tier: Option<probe::Location>, extras: &[SourceRef],
     client_id: Option<&str>) {
     // Applies `connection` atomically, inside the same registration write, on whichever branch
     // runs (#95 step 8) — the primary and every extra used to register first and set the
     // connection facts in a SEPARATE call afterward, which is exactly the gap `ConnectionFacts`
     // exists to close.
     let register = |machine: &str, origin: &Origin, token: &str,
-        pin: Option<&crate::catalog::ResolvePin>, connection: crate::catalog::ConnectionFacts| {
+        connection: crate::catalog::ConnectionFacts| {
         if let Some(cid) = client_id {
-            crate::catalog::register_captured_origin_with_connection(machine, origin, token, pin, cid,
+            crate::catalog::register_captured_origin_with_connection(machine, origin, token, cid,
                 connection)
         } else {
-            crate::catalog::register_captured_origin_with_connection(machine, origin, token, pin,
+            crate::catalog::register_captured_origin_with_connection(machine, origin, token,
                 &session::peek().client_id, connection)
         }
     };
     let primary_connection =
         crate::catalog::ConnectionFacts::new(tier, crate::catalog::IpVersion::of_host(address));
-    let id = register("", origin, token, pin, primary_connection);
+    let id = register("", origin, token, primary_connection);
     crate::catalog::set_current(id);
     for source in extras {
         let Some(origin) = source.origin() else { continue };
@@ -93,8 +89,7 @@ pub(crate) fn install_captured_registry(origin: &Origin, address: &str, token: &
             source.tier,
             crate::catalog::IpVersion::of_host(&source.address),
         );
-        let id = register(&source.machine_id, &origin, &source.token,
-            source.resolve_pin().as_ref(), connection);
+        let id = register(&source.machine_id, &origin, &source.token, connection);
         crate::catalog::describe_server(id, &source.name, &source.shared_by, grant_of(source));
     }
 }

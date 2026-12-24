@@ -170,7 +170,6 @@ fn dev_native_activation_is_ephemeral() {
         let shared = crate::catalog::client_for(ids[1]).unwrap();
         assert_eq!(shared.machine_id(), extra.machine_id);
         assert_eq!(shared.origin().base(), extra.origin_url);
-        assert_eq!(shared.resolve_pin(), extra.resolve_pin().as_ref());
         assert_eq!(shared.link(), extra.tier);
         let facts = crate::catalog::server_facts(ids[1]).unwrap();
         assert_eq!(facts.name, extra.name);

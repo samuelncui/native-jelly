@@ -514,7 +514,7 @@ fn captured_dev_sources(servers: &[crate::dev::DevServer]) -> Vec<crate::catalog
     servers.iter().filter(|s| s.usable()).filter_map(|s| {
         let origin = s.origin()?;
         Some(crate::catalog::session::SourceRef { machine_id: s.machine_id.clone(), name: s.name.clone(),
-            address: s.resolve_pin().map_or_else(|| s.host.clone(), |pin| pin.addr().to_string()),
+            address: s.host.clone(),
             port: s.port, origin_url: origin.server_url(), token: s.token.clone(),
             shared_by: s.handle.clone(), owned: s.handle.is_empty(), tier: s.tier, ..Default::default() })
     }).collect()
@@ -554,11 +554,10 @@ pub(super) fn install_pms_owned(
     address: &str,
     token: &str,
     tier: Option<crate::catalog::probe::Location>,
-    pin: Option<&crate::catalog::ResolvePin>,
     install: &crate::auth::owner::ReadyInstall,
 ) {
     if let crate::auth::owner::ReadyInstall::PrimaryAndExtras(extras) = install {
-        crate::auth::install_captured_registry(origin, address, token, tier, pin, extras, None);
+        crate::auth::install_captured_registry(origin, address, token, tier, extras, None);
     }
     activate_server_owned(bridge)
 }
@@ -884,9 +883,6 @@ pub(crate) unsafe fn construct(
         Some(initial) => initial.session.persisted.clone(),
         None => crate::catalog::session::load(),
     };
-    // The remembered server keys of the session this boot runs on, handed over before any request
-    // can leave: a captured session was never READ through the cache that projects them.
-    crate::catalog::session::project_server_keys(&session, false);
     // dev: /tmp/nativejelly-toast=<text> — asks the TV's notification service for a system toast,
     // once plain and once as the app, and logs each full outcome (`toast-probe …`).
     #[cfg(feature = "devtriggers")]
@@ -1030,7 +1026,7 @@ pub(crate) unsafe fn construct(
                 pages.frame_with(bridge, nj_machine::machine::Tick::default(), Vec::new(), Vec::new(), rec, false);
             } else {
                 install_pms_owned(bridge, &ready.origin, &ready.address,
-                    &ready.token, ready.tier, ready.pin.as_ref(), &ready.install);
+                    &ready.token, ready.tier, &ready.install);
             }
             BootTo::Home
         } else { BootTo::Login }

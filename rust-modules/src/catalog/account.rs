@@ -84,7 +84,7 @@ impl AccountClient {
 
     fn get_raw(&self, url: &str) -> Result<nj_net::net::Resp, nj_net::net::RequestFailure> {
         nj_net::net::request_evidence(url, &self.headers(), "GET", None,
-            nj_net::net::API, false, None, None)
+            nj_net::net::API, false, None)
     }
 
 }

@@ -35,10 +35,10 @@ token gets a **401** from it, and its section key `1` is a different library fro
 `client()` and `client_opt()` still mean what they always did, they just mean **the CURRENT
 credential-eligible server** now — which is why nothing outside `plex/` changed when the
 `OnceLock<Client>` singleton became a table. `client_for(id)` is the multi-server addition;
-`register_origin(machine_id, &Origin, token, Option<&ResolvePin>, ConnectionFacts)` puts a server
-in the table. **`install(&Origin, token, Option<&ResolvePin>, ConnectionFacts)` is the SESSION
+`register_origin(machine_id, &Origin, token, ConnectionFacts)` puts a server
+in the table. **`install(&Origin, token, ConnectionFacts)` is the SESSION
 path** (boot, sign-in, switching user) and retargets when the origin may carry a credential — it
-grew the fourth parameter in #95 step 8: `ConnectionFacts{tier, ip}` is
+grew the `ConnectionFacts` parameter in #95 step 8: `ConnectionFacts{tier, ip}` is
 applied to the published `Client` INSIDE the same registration write that creates or re-points its
 slot, never as a separate post-hoc `set_link`/`set_connection` call a caller could forget or a
 re-point could race. `None` in either field means **leave unchanged**, not "set unknown" — a
@@ -71,68 +71,8 @@ for plaintext or `curlio.rs` for HTTPS. One dev-only caller also still throws an
 to `register_origin`. (It was `ui/alt_sources.rs`'s until restructure phase 10 moved the *Also
 available* store to the data layer beside the resolve that fills it.)
 
-**A `plex.direct` origin is dialled at the address plex.tv advertised beside it, with no DNS.**
-`origin::ResolvePin` (2026-09-05) is the offline-mode fix: the persisted origin for the household's
-own server is normally `https://192-168-0-10.<hash>.plex.direct:32400`, a name only Plex's public
-zone resolves, so a LAN whose uplink was down could not reach a server one hop away. A pin is built ONLY when the dashed label
-encodes the stored `address` (v4 or the eight-group v6 spelling), so it is a pure function of the
-hostname; `register_origin`/`install` take it, the `Client` carries it for the control plane, and
-`net::resolve` holds an append-only table the media plane (`curlio`) consults by host and port.
-TLS validation is untouched here: the name stays in the URL and in SNI. (The only relaxation of CA
-verification on the ordinary request path, issue #378's key mode below, is a separate and narrower rule about a wrong clock; a pin
-changes where an address comes from and nothing about what is trusted.) `/tmp/nativejelly-nowan` makes
-every unpinned name fail as a dead resolver would, which is how the case is reproduced on a desk.
-
-**A stored server's leaf public key is still read, and nothing learns a new one.** The Plex identity
-probe learned it (issue #380) and is gone; `Session::server_key_pins` keeps what an earlier build
-stored, one entry per `machineIdentifier`, soft-parsed and skipped while empty.
-**It is in the PUBLIC preferences, so sign-out forgets it by an explicit rule, not with the
-credentials:** `Mutation::ClearTenure` retains `public.preferences` whole except the keys in
-`storage::state::ACCOUNT_BOUND_PREFERENCES` (`server_key_pins`), so sign-out — and "Delete all
-local data", which runs it first — leaves the stored record with no learned key, and the next account to sign in opens with none
-(`migration_tests::helper_signout_forgets_the_learned_server_keys_and_the_next_account_inherits_none`).
-`Session::server_key_pin(machine_id)` is the accessor.
-
-**Key mode (issue #378): the remembered key stands in for the chain-and-date check.** The television
-has no battery clock, so a valid `*.plex.direct` certificate can read as expired (or not yet valid)
-before NTP has run, and the strict handshake then fails with rc 60 and `CURLINFO_SSL_VERIFYRESULT`
-10 (expired) or 9 (not yet valid). When that is the failure libcurl reported, and `net::keypin` holds
-a remembered key for that exact `host:port`, the request is repeated once with
-`CURLOPT_PINNEDPUBLICKEY` set to it, `CURLOPT_SSL_VERIFYPEER` 0 and `CURLOPT_SSL_VERIFYHOST` still 2.
-What is relaxed is the chain-and-date check; what still holds is that the leaf's name matches the
-host dialled and that its public key hashes to the remembered one (a different key is rc 90, never
-served). **The security of key mode rests on the key pin plus the name check, and on nothing the date
-check used to imply.** Three facts follow, and none of them is hidden: (1) verify result 9/10 does
-NOT prove the date was the only problem, because OpenSSL stops at the first error it meets walking
-the chain, so an untrusted issuer behind an expired leaf also reads as 10; (2) key mode engages for a
-genuinely expired certificate on a CORRECT clock too, since the trigger is the verify result and
-never a judgement about the clock; (3) the remembered key has no expiry of its own, it lasts as long
-as the session that holds it. A different verify result (untrusted issuer reported first, wrong name,
-revoked, a valid leaf) never enters key mode, and neither does plex.tv, a host with no remembered key,
-or a plaintext URL. `net::keypin::apply` sets the pin FIRST and checks it: `VERIFYPEER` goes to 0
-only after libcurl accepted the pin, so a libcurl that refuses the option leaves the request strict
-and failed, and `confirm` then compares the presented leaf's key itself (via `CERTINFO`) in case a TLS
-backend accepts the option and never enforces it. Every key-mode handle also sets
-`CURLOPT_FRESH_CONNECT` and `CURLOPT_FORBID_REUSE`, so it always does its own handshake (a reused
-keep-alive connection has no certificate to confirm) at the price of one handshake per key-mode
-request. A key-mode answer is never learned from (`peer_pin` is never read), so key mode cannot
-rewrite what it is checking against.
-**One table, filled once:** `net::keypin` is process-wide, keyed by lowercase `host:port`, with
-replace semantics. `session::replace_cache` is the single choke point that projects the session
-into it (`session::project_server_keys`: each machine's key bound to the hosts of the stored
-`session.server` and `session.sources` that carry a `ResolvePin`); `servers::register_lazy` binds a
-machine registered at runtime; a key `session::learn_server_key` learns reaches the table only when its
-queued write is applied and projected (the projection is the only production source of a key; `register_lazy` only binds hosts);
-sign-out empties it (revoked/missing/cleared sessions project nothing). Both stacks share
-the decision and the option code: the control plane in `net::request_tls_evidence`, the media plane
-in `curlio::CurlSource::start_range_until`, which every open, reopen and seek goes through. After a
-key-mode success the host is LATCHED for 10 minutes on the monotonic clock (later requests skip the
-doomed strict handshake; the timer does not slide; a strict success or a changed pin clears it; rc 90
-in key mode clears it and is the failure). The log carries one line when a host first engages, with
-the year the device believes it is, and one for rc 90, and never a pin or a host:port. The same
-decisions also publish facts (`keypin::engaged`, `blocked_for(machine)`, `revision`; per host and
-asked per machine; a host's fact is its latest strict outcome, cleared by its success, a pin change
-or, for "no key", a later strict failure that is not about the date); the app shows none of them.
+A server's name is resolved through DNS like any other. `/tmp/nativejelly-nowan` makes every name
+fail as a dead resolver would, which is how a LAN with its uplink down is reproduced on a desk.
 
 **"May a credential go to this origin" has ONE answer: `grant::credential_allowed`** (or
 `grant::allowed_under` where a pure function receives the policy). It is the build's
