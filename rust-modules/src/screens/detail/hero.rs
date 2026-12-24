@@ -1868,7 +1868,7 @@ mod tests {
                     for e in [0.0, 0.3, 0.6, 1.0] {
                         let mut unfurl = [0.0; DISC_SLOTS];
                         // the one left closes more slowly than the next one opens
-                        if let Some(s) = slot(from) { unfurl[s] = (1.2 - e).min(1.0); }
+                        if let Some(s) = slot(from) { unfurl[s] = (1.2_f32 - e).min(1.0); }
                         if let Some(s) = slot(to) { unfurl[s] = e; }
                         let widths = compact_widths(&measure, set, unfurl, true, true);
                         let last = hero_btn_rect_at(set, n - 1, 0.0, widths);
