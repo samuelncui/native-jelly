@@ -398,15 +398,18 @@ impl<K: Copy + Eq + Hash> FocusEngine<K> {
         }
     }
 
-    /// Where a direction enters a page that was rolled away from its focus: the first of `near` that is
-    /// the page's own (not the top bar's). `None` while the focus still shows, or with no such stop.
+    /// Whether the focus, on the page or on the top bar over it, is on something that does not show.
+    pub(crate) fn out_of_sight<H: Host<Elem = K>>(&self, owner: InputOwner, f: &dyn Focusable<H>, cx: &Cx<'_, H>) -> bool {
+        let screen = Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
+        self.current(owner).is_some_and(|key| !f.place(&key.elem, cx, At::Drawn).is_some_and(|placed| shown(&placed, screen)))
+    }
+
+    /// Where the focus enters a page that was rolled away from it: the first of `near` that is the
+    /// page's own (not the top bar's). `None` while the focus still shows, or with no such stop.
     pub(crate) fn enter_shown<H: Host<Elem = K>>(&self, owner: InputOwner, f: &dyn Focusable<H>, near: &[FocusKey<K>],
         cx: &Cx<'_, H>) -> Option<(FocusKey<K>, GroupId)> {
+        if !self.out_of_sight(owner, f, cx) { return None; }
         let own = |key: &FocusKey<K>| f.group_of(&key.elem, cx).filter(|g| *g != crate::ui::containers::tabs::STRIP);
-        let screen = Rect::new(0.0, 0.0, crate::ui::consts::SCR_W, crate::ui::consts::SCR_H);
-        let current = self.current(owner)?;
-        own(&current)?;
-        if f.place(&current.elem, cx, At::Drawn).is_some_and(|placed| shown(&placed, screen)) { return None; }
         near.iter().find_map(|key| own(key).map(|group| (*key, group)))
     }
 
