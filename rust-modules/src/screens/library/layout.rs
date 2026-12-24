@@ -206,6 +206,26 @@ impl Layout {
         if self.grid_head { PIN_Y + CHIP_H + theme::space::XS } else { CONTENT_TOP }
     }
 
+    /// The strip the wall blurs in: from the main bar's lower edge, where it is all ground, to just
+    /// under the toolbar, so posters are already going soft when they reach the controls and never
+    /// where a focused one rests.
+    pub(super) fn header_strip(&self) -> Rect {
+        const TOP: f32 = crate::ui::widgets::TOP_BAR_BOTTOM;
+        Rect::new(0.0, TOP, SCR_W, self.grid_clip_top() + 4.0 - TOP)
+    }
+
+    /// How much of the header's blur there is: it comes with the toolbar, over the last stretch of
+    /// the toolbar's way to the top, when the shelves above it have already passed the strip.
+    pub(super) fn header_blur(&self, scroll: f32) -> f32 {
+        if self.grid_head { ((scroll - self.toolbar_rest()) / 32.0 + 1.0).clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// How tall the wall's fade is at its cut edge ([`crate::ui::poster_grid::header_fade`]).
+    pub(super) fn header_fade(&self, scroll: f32) -> f32 {
+        let (lo, hi) = self.visible_rows(scroll);
+        crate::ui::poster_grid::header_fade(self.grid_clip_top(), lo..hi, &self.style(), |row| self.row_y(row, scroll))
+    }
+
     fn row_rest_y(&self) -> f32 {
         if self.grid_head { PIN_Y + CHIP_H + crate::ui::consts::CARD_DY } else { CONTENT_TOP }
     }

@@ -2,6 +2,7 @@
 use super::*;
 use crate::screens::registry::tile_facts;
 use crate::ui::card_row;
+use crate::ui::poster_grid;
 use crate::ui::screen::{Activate, Hover, Stop};
 use crate::ui::theme;
 use crate::ui::widgets::Art;
@@ -91,6 +92,8 @@ mod layer_tests {
 }
 
 impl LibraryScreen {
+    fn header_blurs(&self) -> bool { self.layout.grid_head && crate::screens::header_blur_on() }
+
     pub(super) fn draw_page<H: LibraryLike>(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         // **The Library's own phase names**, in the `hm.*`/`st.*` family — `/tmp/nativejelly-cpuprof`
         // times each on the render thread (inclusive wall, no `glFinish`, every phase at once) and
@@ -110,11 +113,15 @@ impl LibraryScreen {
         crate::ui::profile::phase("lb.ground", || {
             self.ground.draw(f.painter.alpha(f.page_alpha), Rect::FULL);
         });
+        if crate::screens::header_blur_on() { nj_gfx::gfx::prepare_header_blur(); }
         let layout = self.pair.layout();
         let alpha = self.page_fade.alpha() * self.grid_fade.alpha();
         layers(|layer| match layer {
             Layer::Grid => crate::ui::profile::phase("lb.grid", || {
-                draw_faded_part_at(&mut self.pair.detail, f, layout.detail, alpha)
+                self.pair.detail.wall_top = if self.header_blurs() && self.layout.header_blur(self.scroll.pos) > 0.0 {
+                    poster_grid::blurred_wall_top(self.layout.header_strip(), self.layout.header_blur(self.scroll.pos) >= 1.0)
+                } else { self.layout.grid_clip_top() };
+                draw_faded_part_at(&mut self.pair.detail, f, layout.detail, alpha);
             }),
             Layer::Document => crate::ui::profile::phase("lb.document", || self.draw_document(f)),
             Layer::Rail => crate::ui::profile::phase("lb.rail", || {
@@ -138,6 +145,7 @@ impl LibraryScreen {
             self.draw_blocks_above_the_toolbar(f);
             f.page_alpha = parent;
         }
+        self.draw_header_pass(f);
         self.draw_toolbar(f);
         self.draw_more(f);
         // A whole page on its way in is dark, and a changed order or filter keeps the wall's place at
@@ -188,6 +196,24 @@ impl LibraryScreen {
             .filter(|&y| document_band_visible(p, y, crate::ui::consts::TITLE_DY, 1.0)) {
             card_row::draw_heading(p, nj_platform::i18n::msg::browse_library_all(), "", MARGIN_X,
                 y, layout::GRID_RIGHT - MARGIN_X, f.measure);
+        }
+    }
+
+    /// The wall and the blocks above it as they pass under the page's header.
+    fn draw_header_pass<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
+        let p = f.painter.alpha(f.page_alpha);
+        // What the page's ground looks like while the page is still fading in over the clear colour.
+        let clear = [theme::CLEAR_RGB.0, theme::CLEAR_RGB.1, theme::CLEAR_RGB.2];
+        let shown = f.page_alpha;
+        let ground = |x: f32, y: f32| {
+            let full = self.ground.sample(x, y);
+            std::array::from_fn(|i| clear[i] + (full[i] - clear[i]) * shown)
+        };
+        if self.header_blurs() {
+            let alpha = self.layout.header_blur(self.scroll.pos);
+            if alpha > 0.0 { poster_grid::draw_header_blur(p, self.layout.header_strip(), alpha, ground); }
+        } else {
+            poster_grid::draw_header_fade(p, self.layout.grid_clip_top(), self.layout.header_fade(self.scroll.pos), ground);
         }
     }
 

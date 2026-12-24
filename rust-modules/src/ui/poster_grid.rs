@@ -264,6 +264,62 @@ pub(crate) fn neighbour(index: usize, len: usize, cols: usize, dir: crate::ui::s
     .filter(|&i| i < len)
 }
 
+/// The tallest a wall's fade under its header gets.
+const HEADER_FADE: f32 = 96.0;
+
+/// How tall the fade under a header is, at the edge `edge` where the wall is cut. `row_top` is where
+/// row `n` is drawn now and `rows` how many there are; `style` is their cards'.
+///
+/// The row the edge runs through carries the fade: it grows as that row slides under the header, and
+/// ends above the lifted card of the next one. So nothing fades while a row rests under the header,
+/// a focused one a few pixels from it included, and a page at rest looks as it does without the fade
+/// unless it rests in the middle of a row.
+pub(crate) fn header_fade(edge: f32, rows: std::ops::Range<usize>, style: &RowStyle, row_top: impl Fn(usize) -> f32) -> f32 {
+    let lift = style.h * (style.focus_scale - 1.0) * 0.5;
+    let Some(under) = rows.clone().rev().find(|&row| row_top(row) <= edge) else { return 0.0 };
+    let next = if under + 1 < rows.end { row_top(under + 1) - lift - edge } else { f32::INFINITY };
+    (edge - row_top(under)).min(next).clamp(0.0, HEADER_FADE)
+}
+
+/// **Blur a wall as it passes under its header.** `strip` ends at the bottom a little below the
+/// header's own controls; from there up the picture blurs more and more and melts into the page's
+/// ground, which is all there is at the strip's top. `alpha` is the whole effect's. One quad of its
+/// own shader ([`crate::ui::Painter::header_blur`]). Draw it after everything that passes under the
+/// header and before the header's controls. On a frame whose blur could not be made, the wall fades
+/// out over its cut ([`blurred_wall_top`]) instead.
+pub(crate) fn draw_header_blur(p: crate::ui::Painter, strip: Rect, alpha: f32, ground: impl Fn(f32, f32) -> [f32; 3]) {
+    let look = nj_gfx::gfx::HeaderLook { onset: HEADER_ONSET, reach: 18.0, alpha,
+        ground: [ground(strip.x, strip.y), ground(strip.x + strip.w, strip.y)] };
+    if !p.header_blur(strip, look) {
+        draw_header_fade(p, blurred_wall_top(strip, alpha >= 1.0), HEADER_ONSET, ground);
+    }
+}
+
+/// How far above its bottom edge a blurred strip has taken over from the sharp wall.
+const HEADER_ONSET: f32 = 30.0;
+
+/// Where a wall blurred in `strip` is cut. For the picture the blur is made from, one of its pixels
+/// below the strip's top: its scissor rounds outwards, and a line of posters left above the strip
+/// would shine in the glass over it. For the visible picture, once the blur is all there (`whole`),
+/// where it has taken over: the posters above that line would be drawn and covered.
+pub(crate) fn blurred_wall_top(strip: Rect, whole: bool) -> f32 {
+    let source = nj_gfx::gfx::blur_source_pass() || crate::ui::frame::backdrop::discovering();
+    if whole && !source { strip.y + strip.h - HEADER_ONSET } else { strip.y + nj_gfx::gfx::BLUR_DIRECT_SCALE as f32 }
+}
+
+/// **Fade a wall out under its header**: over the cut at `edge`, `height` tall, lay the page's own
+/// ground (`ground(x, y)`, its colour at a point) from opaque down to nothing. A ground is a
+/// four-corner gradient, and so is this strip of it, so the two are the same colour at every point,
+/// while the ground is dissolving to another item's colours too. Draw it after the wall and before
+/// the header's controls: one quad, whatever the wall holds.
+pub(crate) fn draw_header_fade(p: crate::ui::Painter, edge: f32, height: f32, ground: impl Fn(f32, f32) -> [f32; 3]) {
+    if height <= 0.0 { return; }
+    let r = Rect::new(0.0, edge, SCR_W, height);
+    let corner = |x: f32, y: f32, a: f32| { let c = ground(x, y); [c[0], c[1], c[2], a] };
+    p.grad4(r, [corner(r.x, r.y, 1.0), corner(r.x + r.w, r.y, 1.0),
+        corner(r.x + r.w, r.y + r.h, 0.0), corner(r.x, r.y + r.h, 0.0)]);
+}
+
 /// The members that can touch the screen at `scroll` — one row wider on each side than the
 /// collapsed pitch alone says, so an open band shifting rows down never culls a visible one.
 pub(crate) fn visible(len: usize, top: f32, scroll: f32) -> std::ops::Range<usize> {
@@ -276,6 +332,44 @@ pub(crate) fn visible(len: usize, top: f32, scroll: f32) -> std::ops::Range<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rolled past the edge a pixel at a time, the fade never jumps, never reaches the next row's
+    /// lifted card, and is gone whenever a row rests at or just under the edge.
+    #[test]
+    fn the_header_fade_follows_the_row_that_leaves() {
+        let edge = 200.0;
+        let lift = STYLE.h * (STYLE.focus_scale - 1.0) * 0.5;
+        let height = |scroll: f32| header_fade(edge, 0..4, &STYLE, |row| edge + 26.0 + row as f32 * ROW_PITCH - scroll);
+        let (mut last, mut full) = (height(0.0), false);
+        assert_eq!(last, 0.0, "the first row rests under the header");
+        for scroll in 0..(3.0 * ROW_PITCH) as usize {
+            let now = height(scroll as f32);
+            assert!((now - last).abs() <= 1.001, "{last} to {now} at {scroll}");
+            for row in 0..4 {
+                let top = 26.0 + row as f32 * ROW_PITCH - scroll as f32;
+                assert!(top < 0.0 || now <= (top - lift).max(0.0) + 0.001, "row {row} at {top} is veiled by {now}");
+            }
+            full |= now == HEADER_FADE;
+            last = now;
+        }
+        assert!(full, "a row in mid-passage gets the whole fade");
+        assert!(height(ROW_PITCH) <= 26.0 - lift + 0.001, "a row at rest a little below the edge");
+        assert_eq!(header_fade(edge, 0..0, &STYLE, |_| 0.0), 0.0);
+        assert_eq!(header_fade(edge, 0..1, &STYLE, |_| 0.0), HEADER_FADE, "the last row has none after it");
+    }
+
+    /// Rounded out to the pixels of the picture the blur is made from, the wall stays in the strip.
+    #[test]
+    fn no_poster_is_left_above_the_blurred_strip() {
+        use crate::ui::frame::backdrop;
+        let px = nj_gfx::gfx::BLUR_DIRECT_SCALE as f32;
+        let _walk = backdrop::discover(Default::default());
+        for y in 0..8 {
+            let strip = Rect::new(0.0, y as f32, SCR_W, 104.0);
+            let top = blurred_wall_top(strip, true);
+            assert!((top / px).floor() * px >= strip.y, "strip at {y}, wall from {top}");
+        }
+    }
 
     #[test]
     fn six_portraits_keep_existing_card_size_and_share_one_pitch() {

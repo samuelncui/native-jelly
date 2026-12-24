@@ -457,6 +457,10 @@ impl PlaylistsScreen {
             if current != Some(i) { self.draw_card(f, clipped, i, false); }
         }
         if let Some(i) = current { self.draw_card(f, clipped, i, true); }
+        // The header here is text on the page's own ground, with no room under it for a blur.
+        let height = poster_grid::header_fade(GRID_CLIP.y, 0..poster_grid::rows(self.len()), &STYLE,
+            |row| poster_grid::row_top(row, GRID_TOP, &[]) - self.scroll.pos);
+        poster_grid::draw_header_fade(p, GRID_CLIP.y, height, |x, y| self.ground.sample(x, y));
     }
 }
 

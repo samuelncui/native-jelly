@@ -793,12 +793,15 @@ same dial in the same launch.
 
 ## 11. The scroll band as glass — built, measured, refused (2026-08-21)
 
+> **A lighter strip exists since 2026-12-24, as a setting: see "The header blur" at the end of this
+> section.** The refusal below is about the glass band, and its numbers are why the setting starts off
+> on this GPU generation.
+
 > **The element this section is about no longer exists, and cannot be re-armed.** `nav_scrim`, the
 > `nav_glass_*` family and the `/tmp/nativejelly-navglass` trigger were all DELETED on 2026-09-05,
 > when Search became one scrolling document and left the band with no caller at all (the Library had
 > stopped drawing one the same day). `git log -S nav_scrim` and the retirement note in
-> `rust-modules/src/ui/widgets.rs` are the recipe; reproducing any of this needs the band REBUILT on
-> a screen with fixed top chrome, and no route has one today. **What survives is the verdict and its
+> `rust-modules/src/ui/widgets.rs` are the recipe; reproducing any of this needs the band REBUILT. **What survives is the verdict and its
 > numbers, which is the durable half — read on for those, and read every "arm the trigger"
 > instruction below as history.**
 
@@ -934,7 +937,7 @@ can is the one above: continuous presents, and the frame-time distribution rathe
   Photographed on the panel: the Library band frosts real posters, and the Search band is flat grey
   with a veiled shelf heading at its bottom edge. Search would be paying the full bill for a blur of
   the app's own ground.
-* **A blur cannot ramp, so it needs an edge somebody drew.** The grey treatment fades out over 28 px
+* **A glass surface cannot ramp its blur, so it needs an edge somebody drew.** The grey treatment fades out over 28 px
   (Library) or 40 (Search); the material cannot, because the surface has one blur radius and the
   scrim over it is the only thing that can gradate. The prototype ends the blur at `content_top`
   with `GlassRim::Standing`'s chamfer and lens. It reads acceptably, but it is a hard line across the
@@ -953,8 +956,7 @@ deleted with `nav_scrim` on 2026-09-05: the Library's one-scroll rewrite took th
 toolbar and the band with it, Search followed the same day, and an element with no caller was
 retired rather than kept warm. Arming the trigger today does nothing, which reads as a broken
 trigger and is not one — there is no trigger. The measurement above stands on its own; only its
-reproduction is gone, and getting it back means rebuilding the band on a screen with fixed top
-chrome.
+reproduction is gone, and getting it back means rebuilding the band.
 
 It was: `nativejelly-noidle` + `nativejelly-search=<a query the library matches>` +
 `nativejelly-searchosc` (+ `nativejelly-navglass`), `make run RUN_SECS=30`, and separately
@@ -978,8 +980,29 @@ perfect 60 with no frame over 20.6 ms, and it spends that.
 By the end of 2026-09-05 it had none — the Library became a single document with no fixed bar, then
 Search did — so the element and its trigger were deleted, and the photograph of it frosting real
 posters belongs to a screen nobody can boot. The verdict is unchanged and Search's half of it was
-already the decisive one: it paid the full bill for a blur of the app's own flat ground. If a route
-ever grows fixed top chrome again, this section is the reason to price the band before drawing it.)
+already the decisive one: it paid the full bill for a blur of the app's own flat ground.)
+
+### The header blur (2026-12-24)
+
+The Library's toolbar rests at the top again while posters scroll under it, so the question came back.
+`poster_grid::draw_header_blur` answers it with a strip that is not a glass surface, behind Settings'
+*Header blur*. Off, the posters fade into the page's ground under the toolbar: one gradient quad, no
+blur. A playlist's page always fades, because its header is text on the ground itself.
+
+| the refusal's reason | the header blur |
+|---|---|
+| the composite is four fifths of the added work, 410,880 px of `fs_glass` | the strip is 1,920 x 104 = 199,680 px of `fs_header`: four taps and two mixes, no lens, rim or frost |
+| the direct source chain adds `region x 7/16` | the same chain, over 1,920 x 280: about 235,000 px |
+| a surface whose blur reaches the band has to copy the screen | the strip can be replayed into another source (`backdrop::replayable_surface`), so the tab bar's glass keeps its direct source |
+| one blur radius, so a hard line across the moving grid | the shader widens its taps with height and starts from no coverage at the bottom edge, so there is no line |
+| Search paid for a blur of flat ground | only the Library has it, over its wall of posters, and only while its toolbar is at the top |
+
+**It is lighter, not free.** On the GPU this document measures, even half the band may cost
+frames, so the switch starts off on the Mali generations before Bifrost
+(`gfx::affords_header_blur`) and on elsewhere; the viewer's own choice wins on both. A page at rest
+draws nothing again. The pixel counts are arithmetic over the code. **The strip has not been timed on
+the 49SM9000PLA**: measure it as above, `fps=` minimum and the count of frames past 20 ms with the
+switch on and off, before changing that default.
 
 ---
 
