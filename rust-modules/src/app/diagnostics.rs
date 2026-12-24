@@ -740,7 +740,7 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
             },
         ),
     ));
-    v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_av_sync(), bypass_lane(d, skew(d))).fault(skew_bad(d)));
+    v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_av_sync(), skew(d)).fault(skew_bad(d)));
 
     let (plane, plane_bad) = plane_line(d);
     v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_video_plane(), plane).fault(plane_bad));
@@ -780,8 +780,7 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
             format!(
                 "{} · {}",
                 if d.pushed_any {
-                    // The rates end with the audio lane's; the feeder state after them is the video's.
-                    bypass_lane(d, fed_rate(d, prev, now))
+                    fed_rate(d, prev, now)
                 } else {
                     nj_platform::i18n::msg::browse_diagnostics_nothing_demuxed().to_string()
                 },
@@ -793,7 +792,7 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     let (cv, ca) = crate::player::aq_caps();
     v.push(Field::new(
         nj_platform::i18n::msg::browse_diagnostics_field_queues(),
-        bypass_lane(d, nj_platform::i18n::msg::browse_diagnostics_queues(&decimal(mb_f(d.aq_audio), 2), &decimal(mb_f(ca), 1), &decimal(mb_f(d.aq_video), 1), &decimal(mb_f(cv), 1))),
+        nj_platform::i18n::msg::browse_diagnostics_queues(&decimal(mb_f(d.aq_audio), 2), &decimal(mb_f(ca), 1), &decimal(mb_f(d.aq_video), 1), &decimal(mb_f(cv), 1)),
     ));
     v.push(
         Field::new(nj_platform::i18n::msg::browse_diagnostics_field_frames(), frames_str(d, now))
@@ -1458,13 +1457,21 @@ fn fed_rates(d: &crate::player::Diag, prev: (i64, i64, u32), now: u32) -> Option
     ))
 }
 
-/// How far the audio lane trails the video lane, in whole seconds of stream time.
+/// Which lane has been FED further into the stream, and by how much. It shows a lane that has
+/// stopped; it is not how far the sound is out of step with the picture. Each lane is played after a
+/// buffer of its own on one clock, so a steady lead only says how much the two buffers hold, and the
+/// value names feeding so that it is not read as a sync error.
 fn skew(d: &crate::player::Diag) -> String {
     if d.fed_v_pts == 0 && d.fed_a_pts == 0 {
         return "—".to_string();
     }
     let ms = (d.fed_v_pts - d.fed_a_pts) / 1_000_000;
-    nj_platform::i18n::msg::core_seconds(&crate::ui::fmt::signed_decimal(ms as f64 / 1000.0, 1))
+    let lead = nj_platform::i18n::msg::core_seconds(&decimal(ms.abs() as f64 / 1000.0, 1));
+    if ms >= 0 {
+        nj_platform::i18n::msg::browse_diagnostics_video_ahead(&lead)
+    } else {
+        nj_platform::i18n::msg::browse_diagnostics_audio_ahead(&lead)
+    }
 }
 
 /// A lane trailing by more than this is starving rather than merely interleaved. Real containers
@@ -1505,13 +1512,6 @@ fn bypass_output() -> String {
 /// bypass sends it either (an armed bypass that never attached sends nothing).
 fn no_audio_sent(d: &crate::player::Diag) -> bool {
     d.load_a == 0 && d.load_v != 0 && !(d.audio_bypass && d.bypass_attached)
-}
-
-/// A value whose last part is the audio lane's (A/V sync, the Queues row, Feed's rates): under the
-/// audio bypass that lane is handed to the app's own GStreamer pipeline rather than fed to Starfish,
-/// and the value says so right after it.
-fn bypass_lane(d: &crate::player::Diag, value: String) -> String {
-    if d.audio_bypass { format!("{value} · GStreamer") } else { value }
 }
 
 /// The codec's whole journey on one line: **what the file is → what the server sends → what we
@@ -2320,12 +2320,8 @@ mod tests {
     fn every_composed_row_fits_one_line() {
         let ps = crate::route::PlaybackSession::IDLE;
         // The widest realistic values: a three-stage codec chain, a 4K raster with a position and
-        // a skew, and the full model line with every optional part present; with and without the
-        // audio bypass, which names GStreamer on the audio-lane rows.
-        for audio_bypass in [false, true] {
+        // a skew, and the full model line with every optional part present.
         let d = crate::player::Diag {
-            audio_bypass,
-            bypass_attached: audio_bypass,
             vp_mode: crate::player::VP_EXPORTED,
             abr_mode: crate::player::ABR_MODE_HLS,
             video_w: 3_840,
@@ -2374,7 +2370,6 @@ mod tests {
                 f.key,
                 lines.len()
             );
-        }
         }
     }
 
@@ -2610,10 +2605,9 @@ mod tests {
     }
 
     /// Under the audio bypass the Load declares no audio by design: once the bypass has attached,
-    /// the Audio row says what the app sends instead of a red "no audio", and the audio-lane parts
-    /// of A/V sync, Queues and Feed say the lane goes to the app's GStreamer pipeline. An armed
-    /// bypass that never attached sends nothing, and reads as the fault it is, as does a Load with
-    /// no audio and no bypass.
+    /// the Audio row says what the app sends instead of a red "no audio". It alone names the route;
+    /// A/V sync, Feed and Queues read as on every other route. An armed bypass that never attached
+    /// sends nothing, and reads as the fault it is, as does a Load with no audio and no bypass.
     #[test]
     fn the_audio_bypass_is_not_read_as_missing_audio() {
         let ps = crate::route::PlaybackSession::IDLE;
@@ -2636,13 +2630,10 @@ mod tests {
         assert_eq!(audio_payload(&bypass, || "DTS · 6 ch · 48 kHz · GStreamer".into()), "DTS · 6 ch · 48 kHz · GStreamer",
             "what the Info card reads");
         assert_eq!(audio_payload(&diag(false, false, 4), || unreachable!()), "DTS");
-        for key in [nj_platform::i18n::msg::browse_diagnostics_field_av_sync(), nj_platform::i18n::msg::browse_diagnostics_field_queues()] {
-            assert!(row(&bypass, key).1.ends_with(" · GStreamer"), "{key}: right after its audio part, which is last");
-            assert!(!row(&base, key).1.contains("GStreamer"), "{key} without the bypass");
+        for key in ["A/V sync", "Feed", "Queues"] {
+            assert_eq!(row(&bypass, key), row(&base, key), "{key} does not depend on the audio route");
         }
-        let feed = row(&bypass, nj_platform::i18n::msg::browse_diagnostics_field_feed()).1;
-        assert!(feed.contains("/s · GStreamer · "), "Feed: after the audio rate, before the video feeder's state: {feed}");
-        assert!(!row(&base, nj_platform::i18n::msg::browse_diagnostics_field_feed()).1.contains("GStreamer"), "Feed without the bypass");
+        assert_eq!(row(&bypass, "A/V sync").1, "video fed 0.1 s ahead");
     }
 
     /// The widest Audio row the bypass writes fits one line in every shipped language.
@@ -3029,7 +3020,7 @@ mod tests {
             .find(|f| f.key == "A/V sync")
             .expect("A/V sync row");
         let sv = sync.val.as_deref().unwrap_or_default();
-        assert_eq!(sv, "+30.0 s");
+        assert_eq!(sv, "video fed 30.0 s ahead");
         assert_eq!(
             sync.tone,
             crate::ui::widgets::Tone::Fault,
@@ -3201,7 +3192,30 @@ mod tests {
             ..Default::default()
         };
         assert!(!skew_bad(&d), "0.4 s apart is normal interleave");
-        assert_eq!(skew(&d), "+0.4 s");
+        assert_eq!(skew(&d), "video fed 0.4 s ahead");
+    }
+
+    /// The number is how far one lane is FED ahead of the other, not how far the sound is out of
+    /// step with the picture, so the row says which lane and that it is about feeding, on one line
+    /// in every shipped language.
+    #[test]
+    fn the_sync_row_names_the_lane_that_is_fed_ahead() {
+        let _serial = nj_base::testlock::serial();
+        let d = |v: i64, a: i64| crate::player::Diag {
+            fed_v_pts: v * 1_000_000,
+            fed_a_pts: a * 1_000_000,
+            ..Default::default()
+        };
+        assert_eq!(skew(&d(10_700, 10_000)), "video fed 0.7 s ahead");
+        assert_eq!(skew(&d(10_000, 11_300)), "audio fed 1.3 s ahead");
+        for language in nj_platform::i18n::SHIPPED {
+            let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
+            let (video, audio) = (skew(&d(7_200_000, 0)), skew(&d(0, 7_200_000)));
+            assert_ne!(video, audio, "{}", language.tag());
+            for val in [video, audio] {
+                assert_eq!(crate::ui::widgets::value_lines(&val, FIELD_COL_W).len(), 1, "{}: {val} wraps", language.tag());
+            }
+        }
     }
 
     /// Before playback there is nothing to compare — the row must say so rather than print a
