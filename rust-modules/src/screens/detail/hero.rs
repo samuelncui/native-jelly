@@ -519,11 +519,17 @@ pub(crate) fn hero_btn_rect_at(set: HeroSet, i: usize, y: f32, cw: HeroWidths) -
     hero_line(set, y, cw, Pops::REST).rest(i)
 }
 
+/// How far to the right the row reaches with the focus on any of its controls.
+fn row_end(set: HeroSet, cw: HeroWidths) -> f32 {
+    let row = hero_line(set, 0.0, cw, Pops::REST).reach();
+    row.x + row.w
+}
+
 /// Every disc's drawn width right now, given the row's set, both pills' widths, each disc's
 /// unfurl `e` (0..1) and each verb's measured width.
 ///
-/// The widest verb must fit wholly before the People column as a single extra, and the last
-/// control of the trial layout must still sit at or before [`FACTS_R`] — otherwise every disc
+/// The widest verb must fit wholly before the People column as a single extra, and the row of
+/// the trial layout must still end at or before [`FACTS_R`] ([`row_end`]) — otherwise every disc
 /// remains a circle. Every disc can unfurl at once (on a resumable series: Restart + Shuffle +
 /// Watch), so a pair-wide budget is not enough: extras that each fit alone can still push the last
 /// control across the People column.
@@ -533,20 +539,12 @@ fn disc_caps(
     unfurl: [f32; DISC_SLOTS],
     label_w: [f32; DISC_SLOTS],
 ) -> [f32; DISC_SLOTS] {
-    let (_, n) = hero_ctls(set);
-    let last = hero_btn_rect_at(set, n - 1, 0.0, closed);
-    let budget = CircleButton::label_budget(CD, FACTS_R - (last.x + last.w));
+    let budget = CircleButton::label_budget(CD, FACTS_R - row_end(set, closed));
     if label_w.iter().copied().fold(0.0f32, f32::max) > budget {
         return [CD; DISC_SLOTS];
     }
     let open: [f32; DISC_SLOTS] = std::array::from_fn(|i| CircleButton::cap_w(CD, unfurl[i], label_w[i]));
-    let last_open = hero_btn_rect_at(
-        set,
-        n.saturating_sub(1),
-        0.0,
-        HeroWidths { disc: open, ..closed },
-    );
-    if last_open.x + last_open.w > FACTS_R + 0.01 {
+    if row_end(set, HeroWidths { disc: open, ..closed }) > FACTS_R + 0.01 {
         return [CD; DISC_SLOTS];
     }
     open
@@ -595,17 +593,17 @@ pub(crate) fn hero_widths(
     if set.playlist {
         let label = nj_platform::i18n::msg::jellyfin_playlist_add_c();
         let full = pill_w(measure, label, theme::size::BODY, true, false);
-        let last = hero_btn_rect_at(set, n - 1, 0.0, widths);
-        if last.x + last.w + full - CD <= FACTS_R {
-            widths.playlist = full;
+        let wide = HeroWidths { playlist: full, ..widths };
+        if row_end(set, wide) <= FACTS_R {
+            widths = wide;
         }
     }
     if set.show {
         // Wide while the row has room, a disc once it has not — as the playlist pill does.
         let full = pill_w(measure, show_label(), theme::size::BODY, true, false);
-        let last = hero_btn_rect_at(set, n - 1, 0.0, widths);
-        if last.x + last.w + full - CD <= FACTS_R {
-            widths.show = full;
+        let wide = HeroWidths { show: full, ..widths };
+        if row_end(set, wide) <= FACTS_R {
+            widths = wide;
         }
     }
     let mut labels = [0.0; DISC_SLOTS];
