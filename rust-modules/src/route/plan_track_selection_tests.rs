@@ -11,7 +11,7 @@ fn lang(l: &'static str) -> AudioLangPrefs<'static> {
 }
 
 fn subs_mode(mode: SubtitleMode, language: Option<&'static str>) -> SubtitleLangPrefs<'static> {
-    SubtitleLangPrefs { language, mode }
+    SubtitleLangPrefs { language, mode, prefer_external: false }
 }
 
 fn forced(mut s: crate::metadata::Stream) -> crate::metadata::Stream {
@@ -293,6 +293,58 @@ fn automatic_subtitles_skip_unrenderable_tracks_without_enabling_a_burn() {
 /// A text sidecar the client can draw: an external stream with a delivery key.
 fn sidecar(id: i64, index: i64, lang: &str) -> crate::metadata::Stream {
     crate::metadata::Stream { key: format!("/Videos/x/Subtitles/{index}/Stream.srt"), ..sub(id, index, lang, true) }
+}
+
+/// **"Prefer external subtitles" on** (the last column) against off, for the same file and mode: a
+/// file in the preferred language or without one comes before every embedded track, a file in
+/// another language does not come before an embedded track in the preferred one, and nothing starts
+/// where the mode leaves subtitles off.
+#[test]
+fn preferring_external_subtitles_moves_only_the_files_a_viewer_can_mean() {
+    use SubtitleMode::{Always, Default, None as Off, OnlyForced, Smart};
+    let chi = Some("chi");
+    let untagged = [flagged_default(embedded(2, "eng")), embedded(3, "chi"), sidecar(4, 4, "")];
+    let two_files = [embedded(3, "chi"), sidecar(4, 4, ""), sidecar(5, 5, "chi")];
+    let foreign = [flagged_default(embedded(3, "chi")), sidecar(4, 4, "eng")];
+    let foreign_unflagged = [embedded(3, "chi"), sidecar(4, 4, "eng")];
+    let foreign_alone = [flagged_default(embedded(3, "fre")), sidecar(4, 4, "eng")];
+    let foreign_beside_forced = [forced(embedded(3, "chi")), sidecar(4, 4, "eng")];
+    let foreign_beside_flagged_forced = [flagged_default(forced(embedded(3, "chi"))), sidecar(4, 4, "eng")];
+    let forced_file = [embedded(3, "chi"), forced(sidecar(4, 4, "chi"))];
+    let no_file = [flagged_default(embedded(2, "eng")), forced(embedded(3, "chi"))];
+    let cases: &[(&str, &[crate::metadata::Stream], SubtitleMode, Option<&'static str>, &str, Option<i64>, Option<i64>)] = &[
+        ("a file without a language", &untagged, Default, chi, "eng", Some(4), Some(4)),
+        ("a file without a language", &untagged, Smart, chi, "eng", Some(3), Some(4)),
+        ("a file without a language", &untagged, Always, chi, "eng", Some(3), Some(4)),
+        ("a file without a language", &untagged[2..], Always, chi, "eng", None, Some(4)),
+        ("the mode leaves subtitles off", &untagged, Off, chi, "eng", None, None),
+        ("the mode leaves subtitles off", &untagged, OnlyForced, chi, "eng", None, None),
+        ("the mode leaves subtitles off", &untagged, Smart, chi, "zho", None, None),
+        ("the tagged file of two", &two_files, Smart, chi, "eng", Some(5), Some(5)),
+        ("the tagged file of two", &two_files, Default, chi, "eng", Some(5), Some(5)),
+        ("a file in another language", &foreign, Default, chi, "eng", Some(4), Some(3)),
+        ("a file in another language", &foreign, Smart, chi, "eng", Some(3), Some(3)),
+        ("a file in another language", &foreign, Always, chi, "eng", Some(3), Some(3)),
+        ("a forced track is not full subtitles", &foreign_beside_forced, Default, chi, "eng", Some(4), Some(4)),
+        ("a forced track is not full subtitles", &foreign_beside_flagged_forced, Default, chi, "eng", Some(4), Some(4)),
+        ("Default never starts an unflagged track", &foreign_unflagged, Default, chi, "eng", Some(4), Some(4)),
+        ("no track in the preferred language", &foreign_alone, Default, chi, "eng", Some(4), Some(4)),
+        ("no track in the preferred language", &foreign_alone, Always, chi, "eng", None, None),
+        ("no preferred language: any file", &foreign, Default, None, "eng", Some(4), Some(4)),
+        ("no preferred language: any file", &foreign, Smart, None, "eng", Some(4), Some(4)),
+        ("no preferred language: any file", &foreign, Always, None, "eng", Some(4), Some(4)),
+        ("a forced file is not full subtitles", &forced_file, Always, chi, "eng", Some(3), Some(3)),
+        ("a forced file is the forced track", &forced_file, OnlyForced, chi, "eng", Some(4), Some(4)),
+        ("no file", &no_file, Default, chi, "eng", Some(2), Some(2)),
+        ("no file", &no_file, Always, chi, "eng", Some(3), Some(3)),
+    ];
+    for (why, subs, mode, language, audio, off, on) in cases {
+        for (prefer_external, want) in [(false, off), (true, on)] {
+            let prefs = SubtitleLangPrefs { prefer_external, ..subs_mode(*mode, *language) };
+            assert_eq!(started(pick_auto_subtitle(subs, prefs, audio)), *want,
+                "{why}: {mode:?}, preferred {language:?}, audio {audio}, setting {prefer_external}");
+        }
+    }
 }
 
 /// An external file is started by the sidecar path, an embedded track by the renderer's ordinal.
