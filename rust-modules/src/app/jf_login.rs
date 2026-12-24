@@ -87,10 +87,7 @@ pub(super) fn execute(bridge: &mut super::bridge::Bridge, command: JfAuthCmd) {
 fn adopt(bridge: &mut super::bridge::Bridge, origin: crate::catalog::Origin, signed_in: crate::jf::auth::SignedIn) {
     // Whoever was signed in leaves first, as in `pick_user`: a person added from ANOTHER server
     // would otherwise browse the previous one's server too, under the previous one's token.
-    // Revoking also ends the grant this very sign-in was allowed; its server was proved on this
-    // network a moment ago, so it is minted again before the install asks for it.
     crate::catalog::revoke_for_user_switch();
-    crate::jf::plaintext::remint();
     crate::jf::seat::register_with(&origin, signed_in.seat());
     let stored = Stored::new(&origin, &signed_in);
     crate::jf::store::set_live(Some(stored));
@@ -136,11 +133,8 @@ pub(super) fn pick_user(pages: &mut crate::ui::dispatch::Dispatcher<super::bridg
     let roster = crate::jf::store::roster();
     let _ = nj_base::storage_worker::submit_retained(move || crate::jf::store::persist(&roster));
     // The previous user's clients go; the server is installed again under this user's token and
-    // their own DeviceId, exactly as after a sign-in. Revoking ends every unencrypted-connection
-    // grant with the identity; the server was proved on this network already, so it is minted
-    // again before the install asks for it.
+    // their own DeviceId, exactly as after a sign-in.
     crate::catalog::revoke_for_user_switch();
-    crate::jf::plaintext::remint();
     crate::jf::seat::register_with(&origin, user.seat());
     log(&format!("jf: switching user at {} — installing the server", origin.log_form()));
     bridge.hand_off_jf(ready_creds(&origin, user.token));
@@ -194,10 +188,6 @@ pub(super) fn sign_out() -> SignedOut {
     let left = if roster.users.is_empty() { SignedOut::Nobody } else { SignedOut::OthersRemain };
     let _ = nj_base::storage_worker::submit_retained(move || crate::jf::store::persist(&roster));
     crate::catalog::revoke_all();
-    // Revoking ends every unencrypted-connection grant with the identity. The server was proved on
-    // this network already: mint again, so the sign-out below reaches it, and whoever is still
-    // kept picks themselves next over the same connection.
-    crate::jf::plaintext::remint();
     revoke(live);
     left
 }
@@ -208,7 +198,6 @@ pub(super) fn sign_out() -> SignedOut {
 /// write of the kept users that lands meanwhile must not empty the stored record.
 pub(super) fn sign_everyone_out() {
     crate::catalog::revoke_all();
-    crate::jf::plaintext::remint();
     for user in crate::jf::store::roster().users {
         revoke(user);
     }
@@ -231,6 +220,7 @@ pub(super) fn everyone_signed_out() -> bool {
 /// that delete would bring it back.
 pub(super) fn forget_everything() {
     crate::jf::store::forget_everything();
+    crate::jf::plaintext::withdraw_all();
     let _ = nj_base::storage_worker::submit_retained(crate::jf::store::erase);
 }
 
@@ -250,8 +240,8 @@ fn revoke(stored: Stored) {
 
 /// [`revoke`]'s request. `true` when the server has revoked the token.
 fn tell_server(stored: &Stored, origin: &crate::catalog::Origin, client_id: &str) -> bool {
-    // Only the active user's server is kept admitted without encryption; another kept user's is
-    // proved here. The transport refuses the token to a server that is not admitted.
+    // Only the active user's server is proved again after the network changed; another kept user's
+    // is proved here. The transport refuses the token to a server that is not admitted.
     if !crate::jf::plaintext::granted(origin) {
         let _ = crate::jf::plaintext::admit(origin, &crate::jf::ids::normalize(&stored.server_id));
     }
@@ -691,7 +681,7 @@ mod adopt_tests {
     }
 
     /// Dropping the previous person must not cost the new one the unencrypted connection they were
-    /// just allowed: their server keeps its grant, and the previous server loses its own.
+    /// just allowed: their server keeps its grant.
     #[test]
     fn a_user_added_on_an_unencrypted_server_keeps_its_permission() {
         let _g = nj_base::testlock::serial();
