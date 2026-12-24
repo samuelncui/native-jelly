@@ -38,7 +38,7 @@ use crate::screens::registry::{
 };
 use crate::stores::{StoreCmd, StoreId, StoreWork};
 use crate::stores::browse::{BrowseCmd, LibraryWork, SectionAddress};
-use crate::ui::card_row::{CardRow, RowStyle};
+use crate::ui::card_row::{CardRow, RowStyle, Shelf as CardShelf};
 use crate::ui::consts::{MARGIN_X, SCR_W, SCR_H, K_SCROLL, CARD_DY};
 use crate::ui::frame::Budget;
 use nj_machine::machine::{
@@ -1312,8 +1312,13 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
             self.library_rect(index, cx)
         } else if let Some((row, col)) = self.shelves.iter().enumerate().find_map(|(row, shelf)|
             shelf.elems.iter().position(|key| key == elem).map(|col| (row, col))) {
-            if at == At::Drawn { rest_rect = Some(self.shelf_rect(row, col)); }
-            self.shelf_rect_at(row, col, cx, at)
+            let shelf = self.shelf_cards(row, cx.focus.current.filter(|key| key.entry == self.entry).map(|key| key.elem), cx.press.scale);
+            if at == At::Drawn {
+                rest_rect = Some(CardShelf { press: 1.0, ..shelf }.at(col).rect());
+                shelf.at(col).rect()
+            } else {
+                shelf.arrived(self.target_layout.shelf_y(row, self.scroll_target) + CARD_DY).settled(col).rect()
+            }
         } else if self.toolbar_elems().contains(elem) && self.toolbar_shown() { self.toolbar_chip_rect(*elem, cx, at) }
         else if self.status_elem() == Some(*elem) { self.status_rect(cx)? }
         else { return None };
@@ -1381,27 +1386,11 @@ impl LibraryScreen {
             None => Vec::new(),
         }
     }
-    fn shelf_rect(&self, index: usize, col: usize) -> Rect {
+    fn shelf_cards(&self, index: usize, focus: Option<u32>, press: f32) -> CardShelf<'_> {
         let row = &self.shelves[index];
-        let style = row_style(row);
-        crate::ui::card_row::tile_rect(col, MARGIN_X, style.w + style.gap, row.motion.scroll_x(),
-            self.layout.shelf_y(index, self.scroll.pos) + CARD_DY, (style.w, style.h)).scaled(row.motion.scale(col))
-    }
-    fn shelf_rect_at<H: LibraryLike>(&self, index: usize, col: usize, cx: &Cx<'_, H>, at: At) -> Rect {
-        if at == At::Drawn {
-            let rect = self.shelf_rect(index, col);
-            return if cx.focus.current.is_some_and(|key| key.entry == self.entry && key.elem == self.shelves[index].elems[col])
-                && cx.press.scale > 0.0 { rect.scaled(cx.press.scale) } else { rect };
-        }
-        let row = &self.shelves[index];
-        let style = row_style(row);
-        let focused = cx.focus.current.filter(|key| key.entry == self.entry)
-            .and_then(|key| row.elems.iter().position(|elem| *elem == key.elem));
-        let x = focused.map(|col| crate::ui::card_row::scroll_into_view(row.motion.scroll_x(), col,
-            row.elems.len(), style.w, style.gap, SCR_W - 2.0 * MARGIN_X)).unwrap_or(row.motion.scroll_x());
-        crate::ui::card_row::tile_rect(col, MARGIN_X, style.w + style.gap, x,
-            self.target_layout.shelf_y(index, self.scroll_target) + CARD_DY, (style.w, style.h))
-            .scaled(if focused == Some(col) { style.focus_scale } else { 1.0 })
+        let focus = focus.and_then(|key| row.elems.iter().position(|elem| *elem == key));
+        CardShelf::new(&row.motion, row_style(row), row.elems.len(), self.layout.shelf_y(index, self.scroll.pos) + CARD_DY,
+            focus, press)
     }
     fn library_rect<H: LibraryLike>(&self, index: usize, cx: &Cx<'_, H>) -> Rect {
         let y = layout::LIBRARY_ROW_Y - self.scroll.pos - self.shelves.first().map_or(0.0, |row| row.motion.lift());
@@ -1412,7 +1401,7 @@ impl LibraryScreen {
             .unwrap_or(Rect::new(MARGIN_X, y, 0.0, 0.0))
     }
 }
-fn row_style(row: &Shelf) -> &'static RowStyle { if row.landscape { &RowStyle::EPISODE } else { &RowStyle::HOME } }
+fn row_style(row: &Shelf) -> RowStyle { if row.landscape { RowStyle::EPISODE } else { RowStyle::HOME } }
 fn row_group(id: GroupId, len: usize, extent: Rect, elem: ElemKind) -> GroupSpec {
     GroupSpec { id, kind: GroupKind::Row { wrap: false }, seat: Seat::Remembered,
         reachable: AxisMask::VERTICAL, edge: [EdgeRule::Geometric, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop], extent, len, elem }

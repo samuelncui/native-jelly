@@ -174,14 +174,8 @@ impl LibraryScreen {
                 let heading_y = origin - crate::ui::consts::TITLE_DY - row.motion.lift();
                 card_row::draw_heading(p, &shelf.title, "", MARGIN_X,
                     heading_y, layout::GRID_RIGHT - MARGIN_X, f.measure);
-                let focused = f.focus.current.and_then(|key| row.elems.iter().position(|elem| *elem == key.elem));
-                for col in 0..row.elems.len() {
-                    if focused == Some(col) { continue; }
-                    self.draw_shelf_tile(index, col, false, f);
-                }
-                if let Some(col) = focused {
-                    self.draw_shelf_tile(index, col, true, f);
-                }
+                let focused = f.focus.current.map(|key| key.elem);
+                self.draw_shelf(index, focused, false, f);
             }
         });
         if let Some(y) = self.layout.grid_heading_y(self.scroll.pos)
@@ -267,28 +261,23 @@ impl LibraryScreen {
         });
     }
 
-    fn draw_shelf_tile<H: LibraryLike>(&self, row: usize, col: usize, focused: bool, f: &DrawFrame<'_, '_, H>) {
+    /// The cards of shelf `row`, or its focused card `alone`.
+    fn draw_shelf<H: LibraryLike>(&self, row: usize, focus: Option<u32>, alone: bool, f: &DrawFrame<'_, '_, H>) {
         let Some(shelf) = H::section_hubs(f.cx).shelves().get(row) else { return };
-        let Some(item) = shelf.items.get(col) else { return };
-        let model = &self.shelves[row];
-        let style = row_style(model);
-        let mut rect = self.shelf_rect(row, col);
-        let scale = model.motion.scale(col) * if focused && f.press.scale > 0.0 { f.press.scale } else { 1.0 };
-        if focused && f.press.scale > 0.0 { rect = rect.scaled(f.press.scale); }
-        if !on_axis(rect.x, rect.w, SCR_W, 32.0) { return; }
         let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
-        let art = if shelf.landscape { Art::Still(Some(tile_facts::of(item))) } else { Art::Poster(Some(tile_facts::of(item))) };
-        let resume = if shelf.landscape { None } else { item.resume_frac() };
-        if focused {
-            card_row::draw_focused(p, art, rect, scale, style, resume,
-                &shelf_label(shelf, col).revealed(model.motion.band_reveal())
-                    .settling(model.motion.settle_lag(model.elems.len(), col, style)), f.measure);
-        } else {
-            card_row::draw_tile(p, art, rect, scale, style, resume);
-        }
-        if shelf.landscape {
-            crate::ui::widgets::still_overlay(p, &tile_facts::of(item), rect, style.tile_radius(rect, scale), shelf.is_continue, f.measure);
-        }
+        let cards = self.shelf_cards(row, focus, f.press.scale);
+        let face = |i: usize| {
+            let item = shelf.items.get(i)?;
+            let facts = tile_facts::of(item);
+            let (art, resume) = if shelf.landscape { (Art::Still(Some(facts)), None) }
+                else { (Art::Poster(Some(facts)), item.resume_frac()) };
+            Some(card_row::Face { art, resume, label: shelf_label(shelf, i) })
+        };
+        let over = |p, i: usize, at: &card_row::CardAt, _| if shelf.landscape {
+            let radius = cards.sty.tile_radius(at.rect(), at.scale);
+            crate::ui::widgets::still_overlay(p, &tile_facts::of(&shelf.items[i]), at.rect(), radius, shelf.is_continue, f.measure);
+        };
+        if alone { cards.draw_focused(p, f.measure, face, over); } else { cards.draw(p, f.measure, face, over); }
     }
 
     pub(crate) fn redraw_focused<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>, focus: Option<FocusKey<u32>>) {
@@ -302,9 +291,8 @@ impl LibraryScreen {
             f.page_alpha = parent;
             return;
         }
-        if let Some((row, col)) = self.shelves.iter().enumerate().find_map(|(row, shelf)|
-            shelf.elems.iter().position(|elem| *elem == key.elem).map(|col| (row, col))) {
-            self.draw_shelf_tile(row, col, true, f);
+        if let Some(row) = self.shelves.iter().position(|shelf| shelf.elems.contains(&key.elem)) {
+            self.draw_shelf(row, Some(key.elem), true, f);
         }
     }
 }
