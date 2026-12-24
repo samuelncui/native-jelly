@@ -5,10 +5,10 @@ fn the_webos_release_line_reads_unknown_rather_than_inventing_a_release() {
     assert_eq!(webos_release_line(&known), "webOS 4.10.2");
     assert_eq!(webos_release_line(&crate::tv::device::Info::default()), msg::browse_diagnostics_unknown_os());
 }
-/// The interface language writes the dates and numbers. The television's format region counts while
-/// it names that language.
+/// A chosen interface language writes the dates and numbers. The television's format region counts
+/// while it names that language.
 #[test]
-fn formats_follow_the_interface_language() {
+fn formats_follow_the_chosen_interface_language() {
     let resolve = |chosen, fmt| LocaleContext::resolve(chosen, Some("en-GB"), Some(fmt), None, None);
     for (chosen, fmt, format_locale, date, number) in [
         (Preference::ZhHans, "en-GB", "zh-CN", "1921/2/1", "12,345"),
@@ -22,12 +22,28 @@ fn formats_follow_the_interface_language() {
         // The region of the interface language stays.
         (Preference::Es, "es-MX", "es-MX", "01/02/1921", "12,345"),
         (Preference::En, "en-GB", "en-GB", "01/02/1921", "12,345"),
-        (Preference::System, "en-US", "en-US", "2/1/1921", "12,345"),
-        (Preference::System, "fr-FR", "en-GB", "01/02/1921", "12,345"),
     ] {
         let cx = resolve(chosen, fmt);
         assert_eq!((cx.format_locale(), cx.date(1921, 2, 1).as_deref(), cx.number(12_345).as_str()),
             (format_locale, Some(date), number), "{} on a set with {fmt}", chosen.tag());
+    }
+}
+/// "System" leaves the choice to the television, so its formats stay as they are: beside English when
+/// the app has no catalog for its language, and beside any language when it is set up that way.
+#[test]
+fn under_system_the_televisions_formats_stay() {
+    for (ui, fmt, language, format_locale, date) in [
+        ("fr-FR", Some("fr-FR"), Language::En, "fr-FR", "01/02/1921"),
+        ("fr-FR", Some("en-GB"), Language::En, "en-GB", "01/02/1921"),
+        ("zh-CN", Some("en-GB"), Language::ZhHans, "en-GB", "01/02/1921"),
+        ("en-GB", Some("en-US"), Language::En, "en-US", "2/1/1921"),
+        // No format locale: the region of the UI language, or the default of the one shown instead.
+        ("en-GB", None, Language::En, "en-GB", "01/02/1921"),
+        ("fr-FR", None, Language::En, "en-US", "2/1/1921"),
+    ] {
+        let cx = LocaleContext::resolve(Preference::System, Some(ui), fmt, None, None);
+        assert_eq!((cx.language(), cx.format_locale(), cx.date(1921, 2, 1).as_deref()),
+            (language, format_locale, Some(date)), "a {ui} set with {fmt:?}");
     }
 }
 /// The television's clock setting decides, and "locale" leaves it to the region of the formats.
@@ -42,6 +58,11 @@ fn the_clock_setting_decides_between_12_and_24_hours() {
         (Preference::ZhHans, "en-US", false),
         (Preference::ZhHant, "zh-TW", true),
         (Preference::Ru, "en-US", false),
+        (Preference::System, "fr-FR", false),
+        (Preference::System, "en-US", true),
+        // Digits of its own: 24 hours in Iran, 12 in Egypt.
+        (Preference::System, "fa-IR", false),
+        (Preference::System, "ar-EG", true),
     ] {
         let twelve = |clock| LocaleContext::resolve(preference, None, Some(fmt), clock, None).twelve_hour();
         assert_eq!([twelve(Some("12")), twelve(Some("24")), twelve(Some("locale")), twelve(None)],
@@ -326,7 +347,12 @@ fn languages_are_named_in_the_ui_language() {
         (Preference::Cs, "Němčina", "Portugalština (Brazílie)"),
     ] {
         let cx = LocaleContext::resolve(preference, None, None, None, None);
-        assert_eq!((cx.language_name("de", "German"), cx.language_name("pt-br", "Portuguese (Brazil)")),
+        // In Simplified Chinese ICU 50 calls a language 文, as Traditional Chinese does; 67 calls it 语.
+        let named = |tag, english| {
+            let name = cx.language_name(tag, english);
+            if preference == Preference::ZhHans { name.replace('文', "语") } else { name }
+        };
+        assert_eq!((named("de", "German"), named("pt-br", "Portuguese (Brazil)")),
             (german.into(), brazilian.into()), "{}", preference.tag());
         // Unknown to ICU, or no language at all.
         assert_eq!((cx.language_name("ze", "Chinese (Bilingual)"), cx.language_name("", "")),

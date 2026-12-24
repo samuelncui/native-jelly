@@ -230,15 +230,17 @@ impl LocaleContext {
             tag.parse::<Locale>().ok().and_then(|l| l.id.region.map(|r| r.as_str().to_string()))
         };
         let ui_region = region_of(&selected).or_else(|| ui.and_then(normalize).and_then(|t| region_of(&t)));
-        // The interface language writes the dates and numbers: the television's format region, or else
-        // the region of its UI locale, counts while it names that language.
+        // "System" leaves the choice to the television, its formats included. A language chosen here
+        // writes the dates and numbers itself, and takes the television's format region only while that
+        // names the language. Without one, the region of the tag the language came from decides, or
+        // the language's default.
         let region_of_ui_language = |tag: &String| {
             tag.parse::<Locale>().is_ok_and(|l| l.id.language.as_str() == language.language_subtag() && l.id.region.is_some())
         };
-        let format_locale = [fmt.and_then(normalize), Some(selected)]
-            .into_iter()
-            .flatten()
-            .find(region_of_ui_language)
+        let format_locale = fmt
+            .and_then(normalize)
+            .filter(|tag| preference == Preference::System || region_of_ui_language(tag))
+            .or_else(|| Some(selected).filter(region_of_ui_language))
             .unwrap_or_else(|| language.regional().into());
         let locale = format_locale.parse::<Locale>().expect("validated locale");
         let decimal = DecimalFormatter::try_new(locale.clone().into(), Default::default())
@@ -251,14 +253,19 @@ impl LocaleContext {
             Some("24") => Clock::H24,
             _ => Clock::Locale,
         };
-        // By locale, the format locale's own pattern tells: it writes ten at night as 22 or as 10.
         let twelve_hour = match clock {
             Clock::H12 => true,
             Clock::H24 => false,
+            // The format locale's own pattern tells: does it write ten at night as on the 24-hour clock?
             Clock::Locale => {
-                let ten_at_night = icu_datetime::input::Time::try_new(22, 0, 0, 0).expect("a time of day");
-                icu_datetime::NoCalendarFormatter::try_new((&locale).into(), icu_datetime::fieldsets::T::hm())
-                    .is_ok_and(|time| !time.format(&ten_at_night).to_string().contains("22"))
+                let ten_at_night = |hour_cycle| {
+                    let mut prefs = icu_datetime::DateTimeFormatterPreferences::from(&locale);
+                    prefs.hour_cycle = hour_cycle;
+                    let time = icu_datetime::input::Time::try_new(22, 0, 0, 0).expect("a time of day");
+                    icu_datetime::NoCalendarFormatter::try_new(prefs, icu_datetime::fieldsets::T::hm())
+                        .ok().map(|formatter| formatter.format(&time).to_string())
+                };
+                ten_at_night(None) != ten_at_night(Some(icu_datetime::preferences::HourCycle::H23))
             }
         };
         let date = icu_datetime::FixedCalendarDateTimeFormatter::try_new(

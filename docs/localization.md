@@ -122,13 +122,16 @@ UI resolution is saved override, TV UI language, process locale, then English. U
 languages use English. Chinese resolves by script: `Hans` is Simplified and `Hant` Traditional; `zh`
 without a script is Traditional in TW, HK and MO and Simplified elsewhere.
 
-Numeric Gregorian dates and numbers are part of the text around them, so the UI language decides their
-format too. The television's formatting region (`locales.FMT`) counts while it names that language: a
-Spanish interface on a set with Mexican formats writes them as Mexico does. A region of another
-language does not: British formats under a Chinese interface would put 「生于2/1/1921」 on a page that
-reads its dates from the year down, and leave the viewer to guess which number is the month. Then the
-region of the UI locale itself counts, if it has one, or else the language's own default
-(`Language::regional`). Playback clocks remain durations.
+With *System*, the viewer leaves the choice to the television, so numeric Gregorian dates and numbers
+use its formatting region (`locales.FMT`) as it is, also when its language has no catalog and the UI
+falls back to English. A language chosen here decides their format too, because they are part of the
+text around them: the television's region counts while it names that language, so a Spanish UI on a set
+with Mexican formats writes them as Mexico does. A region of another language does not: British formats
+under a chosen Chinese UI would put 「生于2/1/1921」 on a page that reads its dates from the year down,
+and leave the viewer to guess which number is the month. The language's own default
+(`Language::regional`) applies there. It applies as well on a set that reports no formatting region,
+unless *System* chose the language and the television's UI locale names a region of it. Playback clocks
+remain durations.
 
 A time of day (the clock, "Ends at", Live TV) follows the television's clock setting: 12 hours, 24
 hours, or by locale, which leaves it to that same format locale. The day period is the catalog's

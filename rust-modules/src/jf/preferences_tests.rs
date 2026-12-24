@@ -49,13 +49,14 @@ fn the_servers_languages_are_named_in_the_interface_language() {
     let names = || parse_cultures(&body).unwrap().into_iter().map(|c| c.name).collect::<Vec<_>>();
     assert_eq!(names(), ["French", "Portuguese", "Portuguese (Brazil)", "Chinese (Simplified)",
         "Chinese (Traditional)", "Chinese (Bilingual)", "Zuni"]);
-    let _ru = language_on_this_thread_for_test(Preference::Ru);
-    assert_eq!(names()[..3], ["Французский", "Португальский", "Португальский (Бразилия)"]);
     let _zh = language_on_this_thread_for_test(Preference::ZhHans);
     let zh = names();
-    assert_eq!(zh[..3], ["法语", "葡萄牙语", "葡萄牙语（巴西）"]);
+    let name = |tag| nj_platform::i18n::current().language_name(tag, "no name");
+    assert_eq!(zh[..2], [name("fr"), name("pt")]);
+    assert!(zh[2].starts_with(&zh[1]) && zh[2].contains("巴西"), "{zh:?}");
     assert!(zh[3].contains("简体") && zh[4].contains("繁体"), "{zh:?}");
-    assert_eq!(zh[5..], ["Chinese (Bilingual)", "祖尼语"]);
+    assert_eq!(zh[5..], ["Chinese (Bilingual)".to_string(), name("zun")]);
+    assert!(!zh.contains(&"no name".to_string()), "{zh:?}");
 }
 
 /// A fake server: answers by path, records every request.

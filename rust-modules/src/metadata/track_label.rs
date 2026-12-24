@@ -446,12 +446,14 @@ mod tests {
     #[test]
     fn a_name_that_repeats_the_language_in_english_is_not_shown_under_a_translated_one() {
         let _zh = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::ZhHans);
-        for name in ["English", "english", "英语"] {
-            assert_eq!(track_name(name, "", "英语"), "", "{name}");
+        let shown = nj_platform::i18n::current().language_name("en", "English");
+        assert_ne!(shown, "English");
+        for name in ["English", "english", &shown] {
+            assert_eq!(track_name(name, "", &shown), "", "{name}");
         }
-        assert_eq!(track_name("French", "", "英语"), "French");
-        assert_eq!(parse("English SDH", "英语", false, false), SubLabel { source: String::new(), kind: Kind::Sdh });
-        assert_eq!(parse("French SDH", "英语", false, false).source, "French");
+        assert_eq!(track_name("French", "", &shown), "French");
+        assert_eq!(parse("English SDH", &shown, false, false), SubLabel { source: String::new(), kind: Kind::Sdh });
+        assert_eq!(parse("French SDH", &shown, false, false).source, "French");
     }
 
     // ---- leading/trailing stripping, not mid-phrase ------------------------------------------

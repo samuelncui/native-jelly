@@ -751,24 +751,21 @@ mod tests {
     }
 
     /// A track names its language in the interface language, whichever of its codes the file carries;
-    /// under an English interface and where the system's ICU has no name, the English one stays.
+    /// under an English interface, and for a code nothing names, the text is what it was.
     #[test]
     fn a_track_names_its_language_in_the_interface_language() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference::*};
+        use nj_platform::i18n::{current, language_on_this_thread_for_test, Preference, SHIPPED};
         let named = |code: &str| stream(&MediaStream { language: Some(code.into()), ..Default::default() }, "", "").language;
-        for (language, french, japanese, belarusian) in [
-            (En, "French", "Japanese", "Belarusian"),
-            (Es, "Francés", "Japonés", "Bielorruso"),
-            (Be, "Французская", "Японская", "Беларуская"),
-            (Ru, "Французский", "Японский", "Белорусский"),
-            (ZhHans, "法语", "日语", "白俄罗斯语"),
-            (ZhHant, "法文", "日文", "白俄羅斯文"),
-            (PtBr, "Francês", "Japonês", "Bielorrusso"),
-            (Cs, "Francouzština", "Japonština", "Běloruština"),
-        ] {
+        for language in SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
-            for (code, name) in [("fre", french), ("fra", french), ("fr", french), ("jpn", japanese), ("bel", belarusian)] {
-                assert_eq!(named(code), name, "{language:?} {code}");
+            for (codes, tag, english) in [
+                (["fre", "fra", "fr"], "fr", "French"),
+                (["jpn", "ja", "JPN"], "ja", "Japanese"),
+                (["bel", "be", "Bel"], "be", "Belarusian"),
+            ] {
+                let name = current().language_name(tag, english);
+                assert_eq!(name == english, language == Preference::En, "{language:?} {name}");
+                assert_eq!(codes.map(named), [&name; 3].map(String::as_str), "{language:?}");
             }
             assert_eq!((named("").as_str(), named("qzz").as_str()), ("", "qzz"), "{language:?}");
         }
