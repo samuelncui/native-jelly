@@ -413,8 +413,30 @@ fn an_empty_result_set_is_not_a_card() {
     let mut groups = Vec::new();
     <SearchScreen as Focusable<HostFixture>>::groups(&screen, &cx, &mut groups);
     assert_eq!(groups.iter().find(|g| g.id == screen.rows[0].group).map(|g| g.elem), Some(ElemKind::Card));
-    assert_eq!(groups.iter().find(|g| g.id == screen.rows[1].group).map(|g| g.elem), Some(ElemKind::Bare),
-        "a person is not a press-and-hold card either");
+    assert_eq!(groups.iter().find(|g| g.id == screen.rows[1].group).map(|g| g.elem), Some(ElemKind::Card),
+        "a person dips under a press like every card");
+}
+
+/// A person has no item menu, so a hold is left to end as a press, which opens
+/// the page.
+#[test]
+fn a_hold_on_a_person_stays_a_press() {
+    let _serial = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("people");
+    let person = crate::search::Item::Tag(crate::search::TagHit {
+            name: "A Person".into(),
+            count: 9,
+            ..Default::default()
+        });
+    fixture.shelves(vec![Shelf { kind: Kind::Person, items: vec![person] }]);
+    let mut screen = fixture.screen();
+    let person = Some(screen.key(screen.rows[0].elems[0]));
+    let press = nj_machine::machine::PressId(1);
+    let (handled, _, _) = deliver(&mut screen, &fixture, person, ScreenEvent::PressHold(press));
+    assert_eq!(handled, Handled::No, "the press goes on");
+    let (handled, _, _) = deliver(&mut screen, &fixture, person, ScreenEvent::PressCommit(press));
+    assert_eq!(handled, Handled::Yes);
 }
 
 /// Legacy `the_recents_cursor_stops_on_the_clear_control`: ▼ walks the terms that are DRAWN and

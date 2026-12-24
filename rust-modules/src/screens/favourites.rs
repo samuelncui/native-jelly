@@ -68,10 +68,6 @@ impl Kind {
             _ => RowStyle::HOME,
         }
     }
-    /// A person has no poster to press into: their page opens at once, as on Search.
-    fn elem_kind(self) -> ElemKind {
-        if self == Kind::Person { ElemKind::Bare } else { ElemKind::Card }
-    }
 }
 
 #[derive(Clone)]
@@ -361,7 +357,7 @@ impl FavouritesScreen {
             let placed = targets.placed(col, At::Drawn, CLIP);
             f.stop(p, Stop { key: self.key(elem), rect: placed.rect, rest_rect: placed.rest_rect, clip: placed.clip,
                 hover: Hover::Focus,
-                activate: if model.kind.elem_kind() == ElemKind::Bare { Activate::Immediate } else { Activate::Press } });
+                activate: Activate::Press });
         }
     }
 }
@@ -410,7 +406,7 @@ impl<H: AppLike> Focusable<H> for FavouritesScreen {
             out.push(GroupSpec { id: row.kind.group(), kind: GroupKind::Row { wrap: false }, seat: Seat::Projected,
                 reachable: AxisMask::BOTH,
                 edge: [EdgeRule::Geometric, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop],
-                extent: self.cards(i, At::SpringTarget, None, 1.0).settled(0).rect(), len: row.elems.len(), elem: row.kind.elem_kind() });
+                extent: self.cards(i, At::SpringTarget, None, 1.0).settled(0).rect(), len: row.elems.len(), elem: ElemKind::Card });
         }
     }
     fn group_of(&self, key: &u32, _: &Cx<'_, H>) -> Option<GroupId> {

@@ -288,7 +288,9 @@ impl SearchScreen {
                     fx.push(Fx::App(AppFx::Search(SearchReq::Collection {
                         sid: hit.item.sid, rk: hit.item.rk.clone(), tag: hit.tag })));
                 }
-                Item::Tag(tag) if row.kind == Kind::Person && !held => {
+                // A person has no item menu, so a hold stays a press and opens the page when it ends.
+                Item::Tag(_) if held => return Handled::No,
+                Item::Tag(tag) if row.kind == Kind::Person => {
                     let key = if tag.id.is_empty() || tag.id == "0" { &tag.tag_key } else { &tag.id };
                     if !key.is_empty() {
                         self.remember(fx);
@@ -584,8 +586,7 @@ impl<H: SearchLike> Focusable<H> for SearchScreen {
             out.push(group(RETRY_GROUP, GroupKind::Row { wrap: false }, 1, extent, ElemKind::Bare, Seat::First));
         }
         for (i, row) in self.rows.iter().enumerate() {
-            let elem = if matches!(row.kind, Kind::Movie | Kind::Show | Kind::Episode) { ElemKind::Card } else { ElemKind::Bare };
-            out.push(group(row.group, GroupKind::Row { wrap: false }, row.elems.len(), self.cards(i, At::SpringTarget, None, 1.0).settled(0).rect(), elem, Seat::Projected));
+            out.push(group(row.group, GroupKind::Row { wrap: false }, row.elems.len(), self.cards(i, At::SpringTarget, None, 1.0).settled(0).rect(), ElemKind::Card, Seat::Projected));
         }
     }
     fn group_of(&self, elem: &u32, _: &Cx<'_, H>) -> Option<GroupId> { self.index(*elem).map(|p| p.0) }

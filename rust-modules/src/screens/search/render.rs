@@ -408,9 +408,8 @@ pub(super) fn results<H: SearchLike>(screen: &SearchScreen, row: usize, alone: b
     };
     if alone { return shelf.draw_focused(p, f.measure, face, label, over); }
     shelf.draw(p, f.measure, face, label, over);
-    let kind = if matches!(model.kind, Kind::Movie | Kind::Show | Kind::Episode) { ElemKind::Card } else { ElemKind::Bare };
     for i in shelf.on_screen().filter(|&i| Some(i) != shelf.focus).chain(shelf.focus) {
-        stop(screen, model.elems[i], kind, f, p);
+        stop(screen, model.elems[i], ElemKind::Card, f, p);
     }
 }
 
