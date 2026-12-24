@@ -2428,9 +2428,9 @@ mod native_seek_pump_tests {
         restore_picture_zoom(PictureZoom::Fit);
         let mut rig = Rig::new(None);
         let pipeline_reports = |w: i32, h: i32| {
-            let raster = crate::player::video_geometry::Aspect::from_raster(w, h).unwrap().pack();
-            SHARED.sink_raster.store(raster, Release);
-            SHARED.video_aspect.store(raster, Release);
+            let info = format!(r#"{{"video":{{"width":{w},"height":{h}}}}}"#);
+            let video = crate::player::video_geometry::source_video(info.as_bytes()).unwrap();
+            SHARED.source_video.store(video.pack(), Release);
         };
         SHARED.publish_video_raster(1440, 1080);
         pipeline_reports(1440, 1080);
