@@ -64,7 +64,7 @@ pub(super) struct Layout {
     pub more: bool,
     episodes: bool,
     pitches: [f32; MAX_SHELVES],
-    grid_bands: [GridBand; MAX_GRID_BANDS],
+    pub grid_bands: [GridBand; MAX_GRID_BANDS],
 }
 
 impl Layout {
@@ -116,6 +116,7 @@ impl Layout {
         self
     }
 
+    #[cfg(test)]
     pub(super) fn row_expansion(&self, row: usize) -> f32 {
         self.grid_bands.iter().find(|band| band.row == row).map_or(0.0, |band| band.expansion)
     }
@@ -141,6 +142,7 @@ impl Layout {
         style.with_right_reserve(SCR_W - self.right())
     }
 
+    #[cfg(test)]
     pub(super) fn card_w(&self) -> f32 { self.style().w }
 
     pub(super) fn card_h(&self) -> f32 { self.style().h }
@@ -154,6 +156,7 @@ impl Layout {
         self.card_h() + crate::ui::card_row::LABEL_BAND_COLLAPSED + crate::ui::consts::UNDER_LABEL_AIR
     }
 
+    #[cfg(test)]
     pub(super) fn cell_x(&self, col: usize) -> f32 {
         let style = self.style();
         MARGIN_X + col as f32 * (style.w + style.gap)

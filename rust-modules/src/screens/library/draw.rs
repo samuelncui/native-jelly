@@ -287,7 +287,7 @@ impl LibraryScreen {
         if self.pair.detail.index_of(key.elem).is_some() {
             let parent = f.page_alpha;
             f.page_alpha *= self.page_fade.alpha() * self.grid_fade.alpha();
-            self.pair.detail.draw_focused(f, Some(key));
+            self.pair.detail.draw_cards(f, Some(key), true);
             f.page_alpha = parent;
             return;
         }
