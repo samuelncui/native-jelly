@@ -999,59 +999,21 @@ pub(crate) fn join_canonical(
         }
         _ => return Err(()),
     };
-    let preferences = serde_json::from_value::<CanonicalSessionPreferences>(
-        public.preferences.clone(),
-    )
-    .unwrap_or_default();
-    let home_pins = serde_json::from_value(public.pins.clone()).unwrap_or_default();
-    let recent_searches = serde_json::from_value(public.recents.clone()).unwrap_or_default();
     Ok(Session {
-        client_id: public.client_id.clone().unwrap_or_default(),
         account_token: auth.account_token,
         server: auth.server,
         user: auth.user,
         home_users: auth.home_users,
         sources: auth.sources,
-        home_pins,
-        recent_searches,
-        language: preferences.language,
-        playback_quality: preferences.playback_quality,
-        direct_play_mode: preferences.direct_play_mode,
-        auto_sign_in: preferences.auto_sign_in,
-        last_library: preferences.last_library,
-        library_sorts: preferences.library_sorts,
-        subtitle_offsets: preferences.subtitle_offsets,
-        last_hero_blur: preferences.last_hero_blur,
-        trailer_autoplay: preferences.trailer_autoplay,
-        cinema_mode: preferences.cinema_mode,
-        show_clock: preferences.show_clock,
-        compress_library_data: preferences.compress_library_data,
-        subtitle_tone: preferences.subtitle_tone,
-        subtitle_size: preferences.subtitle_size,
-        subtitle_position: preferences.subtitle_position,
-        picture_zoom: preferences.picture_zoom,
-        subtitle_font: preferences.subtitle_font,
-        player_logo: preferences.player_logo,
-        next_episode_mode: preferences.next_episode_mode,
-        still_watching: preferences.still_watching,
-        skip_interval: preferences.skip_interval,
-        root_back: preferences.root_back,
-        instant_dpad_seeking: preferences.instant_dpad_seeking,
-        back_hides_controls: preferences.back_hides_controls,
-        hold_acceleration: preferences.hold_acceleration,
-        dts_passthrough: preferences.dts_passthrough,
-        truehd_passthrough: preferences.truehd_passthrough,
-        episode_navigation: preferences.episode_navigation,
-        plaintext_consent: preferences.plaintext_consent,
-        server_key_pins: preferences.server_key_pins,
-        audio_enhancements: preferences.audio_enhancements,
-        native_audio_refused: preferences.native_audio_refused,
         profiles,
         extensions: auth.extensions,
+        ..public_session(public)
     })
 }
 
 /// Public snapshot for a locked protected bundle. It deliberately contains no offline credentials.
+/// [`join_canonical`] adds those, so this is the one list from the stored preferences to a session. It
+/// names every field: with `..Default` a new preference would be dropped here without a word.
 fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Session {
     let preferences = serde_json::from_value::<CanonicalSessionPreferences>(
         public.preferences.clone(),
@@ -1094,7 +1056,8 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         audio_enhancements: preferences.audio_enhancements,
         native_audio_refused: preferences.native_audio_refused,
         home_pins, recent_searches,
-        ..Default::default()
+        account_token: String::new(), server: Default::default(), user: Default::default(),
+        home_users: Vec::new(), sources: Vec::new(), profiles: Vec::new(), extensions: Default::default(),
     }
 }
 
