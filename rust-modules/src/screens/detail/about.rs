@@ -265,7 +265,9 @@ impl Rows {
 
         self.draw_information(p, x, top + COL_Y, measure);
         self.draw_languages(p, top + COL_Y, tracks, lang_lift, measure);
-        self.draw_accessibility(p, 1360.0, top + COL_Y, measure);
+        // The column beside the languages gives way to their plate.
+        let grown = self.languages_rect(top, measure).w * (lang_lift.scale() - 1.0) * 0.5;
+        self.draw_accessibility(p, 1360.0 + grown, top + COL_Y, measure);
     }
 
     fn draw_information(&self, p: Painter, x: f32, y: f32, measure: &dyn Measure) {

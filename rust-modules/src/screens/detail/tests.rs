@@ -265,6 +265,40 @@ fn a_movie_details_playlist_button_presents_the_picker_for_that_movie() {
     crate::catalog::reset_servers_for_test();
 }
 
+/// The text under an episode grows when it takes the focus, and the episodes beside it give way with their
+/// stills, also on the way from one text to the next and from a still to its text.
+#[test]
+fn the_episodes_beside_a_lifted_text_give_way() {
+    use nj_machine::machine::Tick;
+    let sid = ServerId::UNSET;
+    let mut show = detail(sid, "show");
+    show.episodes = (1..=4).map(|i| episode(&format!("e{i}"), i)).collect();
+    let _guard = install(show);
+    let mut screen = bare(&_guard, sid, "show");
+    let mut ms = 0;
+    for (i, row) in [(1, episodes::Row::Text), (2, episodes::Row::Text), (2, episodes::Row::Still), (1, episodes::Row::Text)] {
+        for _ in 0..40 {
+            ms += 16;
+            step(&mut screen, &ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }), episodes::elem(i, row));
+            let d = screen.detail(test_store().view()).unwrap();
+            let shelf = screen.cards(2, d, 0.0, None, 1.0);
+            let texts: Vec<Rect> = (0..4).map(|i| {
+                let still = shelf.at(i).stands();
+                lifted(Rect { w: episodes::W, ..still }, TOP_CENTRE, screen.episode_lifts.lift(i).scale())
+            }).collect();
+            let stills: Vec<Rect> = (0..4).map(|i| shelf.at(i).rect()).collect();
+            for line in [&texts, &stills] {
+                for pair in line.windows(2) {
+                    assert!(pair[1].x - pair[0].x - pair[0].w >= GAP - 0.05, "{:?} and {:?} on episode {i}", pair[0], pair[1]);
+                }
+            }
+        }
+    }
+    let d = screen.detail(test_store().view()).unwrap();
+    assert!((screen.cards(2, d, 0.0, None, 1.0).at(1).aside).abs() < 0.05, "the episode with the focus stands still");
+    clear();
+}
+
 /// **A season is as long as the server says.** Every episode of 300 can be reached along both rows of
 /// the strip, the ones looked at stand on screen with their focus fully drawn, and the last answers
 /// OK. The strip had one spring for each of the first 40 episodes, so from the 41st on nothing showed

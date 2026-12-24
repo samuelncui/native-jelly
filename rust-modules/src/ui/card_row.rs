@@ -431,6 +431,13 @@ impl RowLifts {
     pub(crate) fn lift(&self, i: usize) -> crate::ui::text_lift::TextLift {
         crate::ui::text_lift::TextLift::at(self.0.at(i))
     }
+    /// How far cell `i` stands aside for the labels that are lifted: a cell gives way as a whole.
+    fn aside(&self, i: usize, sty: &RowStyle) -> f32 {
+        give_way(i, self.0.live().map(|(at, lift)| {
+            let grown = sty.w * (crate::ui::text_lift::TEXT_LIFT_SCALE - 1.0) * 0.5 * lift;
+            (at, grown, grown)
+        }))
+    }
 }
 
 /// **The tile in a row whose drawn centre is nearest a screen x** — the shared rule for VERTICAL
@@ -929,11 +936,13 @@ pub(crate) struct Shelf<'a> {
     pub focus: Option<usize>,
     /// The live press on the focused card; 0 or 1 for none.
     pub press: f32,
+    /// The lifts of the labels, in a row whose labels take the focus too.
+    pub lifts: Option<&'a RowLifts>,
 }
 
 impl<'a> Shelf<'a> {
     pub(crate) fn new(row: &'a CardRow, sty: RowStyle, n: usize, y: f32, focus: Option<usize>, press: f32) -> Self {
-        Self { row, sty, n, y, scroll: row.scroll_x(), focus: focus.filter(|&i| i < n), press }
+        Self { row, sty, n, y, scroll: row.scroll_x(), focus: focus.filter(|&i| i < n), press, lifts: None }
     }
 
     fn start(&self) -> (f32, f32) {
@@ -942,7 +951,8 @@ impl<'a> Shelf<'a> {
 
     /// Card `i` as this frame draws it.
     pub(crate) fn at(&self, i: usize) -> CardAt {
-        let at = CardAt::in_line(i, self.start(), &self.sty, self.row.pops.live());
+        let mut at = CardAt::in_line(i, self.start(), &self.sty, self.row.pops.live());
+        at.aside += self.lifts.map_or(0.0, |lifts| lifts.aside(i, &self.sty));
         if self.focus == Some(i) { at.pressed(self.press) } else { at }
     }
 

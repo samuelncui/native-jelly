@@ -93,12 +93,14 @@ A wall divides the width it has evenly among its columns, so its gap follows fro
 
 **A header that describes the focused item** never moves what is below it. Its room is set once for the page, by the most lines it can have there, and the distance to what follows is measured from the last of those lines. Text that many items do not have at all does not belong in it. (The caption under a focused card is different: its row makes room for it.)
 
-**Room for the focus.** A focused card grows by 1.09, whatever kind of card it is, and what is around it gives way by what it grows. So no distance gets smaller, on any frame of a move. One rule does that, `card_row::give_way`: what comes before a popped card in its line moves back by what the card takes on that side, what comes after it moves on by what it takes on the other, and the card itself stays. It places the cards of a row sideways and the rows of a page or a wall up and down.
+**Room for the focus.** Whatever grows when it takes the focus, what is around it gives way by what it grows. A card grows by 1.09, whatever kind of card it is, a control by 1.07 and a block of text by 1.05. So no distance gets smaller, on any frame of a move. One rule does that, `card_row::give_way`: what comes before a popped card in its line moves back by what the card takes on that side, what comes after it moves on by what it takes on the other, and the card itself stays. It places the cards of a row sideways and the rows of a page or a wall up and down.
 
 - To the left, to the right and upwards a card takes half of what its width or height grows by. Downwards it takes that and the height of the text under it, which is one number for a kind of card however many lines a title has.
 - Where a name is always under the card, the rows keep their distance from the names. The card grows into the distance to its name, so nothing below it moves.
 - A heading belongs to the row under it and moves up with it.
 - A heading that can be pressed, such as the one over a title's collection, gets a face on focus that is taller than its text. The rows give way to the face as they do to a card, by `linked_heading::room`, until it stands 24 from the row above and from its own cards. The face grows out of the text as fast as they move.
+- The buttons of a row or a column keep their 16 the same way. A page says how large they are and where the line stands, and `control_line::ControlLine` answers where each one is, for the drawing and the pointer. If the line stands against something that cannot move, such as the edge of a panel, it leaves the room to grow while it rests.
+- A block of text that is nearly as wide as the page, beside a picture, does not grow, because there is nowhere to go: a person's biography and the summary of a collection show their plate only.
 - A control or a rail stays where it is, so the cards beside it start 24 from it and what a popped card takes on that side.
 - Text that is always under a card may be wider than the card, as a name is under a portrait. Then the next card keeps the 24 from the text. That width is part of the kind of card (`RowStyle::cell_w`). The name of the focused card moves when it does not fit; the others are cut short.
 - The text under a card has one place, its capitals 24 from the edge of the popped card. Under an episode on a title's page they stand 32 from it, because a plate is between them: what is next to the still is the plate, 16 from it, and the text is 16 inside the plate. It does not move when the card pops, and neither does the text that is always there, under an episode or a portrait.
@@ -156,6 +158,10 @@ cards and the height the row starts at. The kind of card is a named `RowStyle`:
 - `CAST` 190 circles
 
 One kind of card has one size on every page, and every kind pops by `widgets::CARD_FOCUS_SCALE`.
+
+A row or a column of buttons is `ui::control_line::ControlLine`, a value a page builds for each frame from the
+sizes, the distance and the `CtlPop` of its buttons. Drawing, `place` and the pointer stops take their places
+from it, so a page has no arithmetic of its own for them.
 
 Tile text is `TileLabel::title(t)` or `TileLabel::titled(t, caption)`; the row shows it once it has made
 room (`label_reveal`). Row headings are `theme::size::HEADLINE`, `consts::HEADING_H` above their cards on

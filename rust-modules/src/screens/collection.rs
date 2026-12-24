@@ -462,8 +462,7 @@ impl CollectionScreen {
         let h = view.measure_h(TEXT_W);
         let plate = Rect::new(COL_X - theme::space::SM, summary_y - theme::space::SM,
             TEXT_W + 2.0 * theme::space::SM, h + 2.0 * theme::space::SM);
-        crate::ui::text_lift::draw_focused(p, plate, widgets::TEXT_BLOCK_HL_RAD, &self.summary_lift,
-            crate::ui::text_lift::CENTRE, |p| {
+        crate::ui::text_lift::draw_in_place(p, plate, widgets::TEXT_BLOCK_HL_RAD, &self.summary_lift, |p| {
                 view.draw(p, Rect::new(COL_X, summary_y, TEXT_W, h));
                 if self.summary_more {
                     view.draw_more(p, COL_X, summary_y, TEXT_W, h, self.summary_marked(focused));

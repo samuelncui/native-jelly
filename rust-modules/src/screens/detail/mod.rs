@@ -693,7 +693,8 @@ impl DetailScreen {
         };
         let focus = focus.filter(|at| at.is_card() && at.section() == section).map(Located::index);
         let heading = if section == 2 { 0.0 } else { HEADING_H };
-        Shelf::new(row, sty, n, top + heading, focus, press)
+        let lifts = (section == 2).then_some(&self.episode_lifts);
+        Shelf { lifts, ..Shelf::new(row, sty, n, top + heading, focus, press) }
     }
 
     fn detail<'a>(&self, meta: crate::metadata::MetadataView<'a>) -> Option<&'a Detail> {

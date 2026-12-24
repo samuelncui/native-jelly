@@ -926,14 +926,7 @@ impl PersonScreen {
                     BIO_W + 2.0 * HL_PAD_X,
                     ink + 2.0 * HL_PAD_Y,
                 );
-                crate::ui::text_lift::draw_focused(
-                    p,
-                    plate,
-                    crate::ui::widgets::TEXT_BLOCK_HL_RAD,
-                    &self.bio_lift,
-                    crate::ui::text_lift::CENTRE,
-                    draw_bio,
-                );
+                crate::ui::text_lift::draw_in_place(p, plate, crate::ui::widgets::TEXT_BLOCK_HL_RAD, &self.bio_lift, draw_bio);
             } else {
                 draw_bio(p);
             }
