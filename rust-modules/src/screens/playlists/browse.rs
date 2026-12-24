@@ -191,7 +191,7 @@ impl PlaylistsScreen {
         self.elem(self.keys.last_index(elem)?.min(self.len() - 1))
     }
 
-    fn key(&self, elem: u32) -> FocusKey<u32> { FocusKey { entry: self.entry, elem } }
+    pub(super) fn key(&self, elem: u32) -> FocusKey<u32> { FocusKey { entry: self.entry, elem } }
 
     fn primary(&self) -> u32 { if self.page == Page::Lists { CREATE } else { EDIT } }
 
@@ -274,6 +274,25 @@ impl PlaylistsScreen {
         if (self.scroll.pos - target).abs() > 0.25 || self.scroll.vel.abs() > 0.5 {
             fx.note(PresentEvent::Motion);
         }
+        self.follow_cards();
+        self.pops.tick(focus.and_then(|elem| self.index(elem).map(|index| (elem, index))), &STYLE, dt);
+    }
+
+    /// The user moved focus to `elem`: if it is a card, it grows from rest.
+    pub(super) fn lift_card(&mut self, elem: u32) {
+        let Some(index) = self.index(elem) else { return };
+        self.follow_cards();
+        self.pops.lift(elem, index);
+    }
+
+    pub(super) fn card_scale(&self, index: usize, focused: bool, press: f32) -> f32 {
+        self.pops.scale(self.elem(index), index, focused, press, &STYLE)
+    }
+
+    fn follow_cards(&mut self) {
+        let mut pops = std::mem::replace(&mut self.pops, poster_grid::CardPops::new());
+        pops.follow(|index| self.elem(index), |elem| self.index(elem));
+        self.pops = pops;
     }
 
     pub(super) fn grid_place<H: AppLike>(&self, elem: u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
@@ -292,7 +311,7 @@ impl PlaylistsScreen {
         let Some(card) = self.card(index) else { return };
         let facts = card.facts(self.sid);
         let cell = poster_grid::cell(index, GRID_TOP, self.scroll.pos, &[]);
-        let scale = if focused { STYLE.focus_scale * press_scale(f.press.scale) } else { 1.0 };
+        let scale = self.card_scale(index, focused, f.press.scale);
         let rect = cell.scaled(scale);
         if !card_row::paint_visible(p, rect, scale, focused) { return; }
         let art = Art::Poster(Some(facts));

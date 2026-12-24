@@ -15,13 +15,13 @@ use crate::ui::screen::{
     Placed, Seat, Step, Stop,
 };
 use crate::ui::widgets::Art;
-use crate::ui::{Rect, Spring};
+use crate::ui::Rect;
 
 use super::identity::KeyRegistry;
 use super::layout::{
     GridBand, Layout, GRID_RIGHT, MAX_GRID_BANDS,
 };
-use crate::ui::poster_grid::GridBands;
+use crate::ui::poster_grid::{CardPops, GridBands};
 
 pub(super) const GRID_GROUP: GroupId = GroupId(0x4c49_4201);
 pub(super) const RAIL_GROUP: GroupId = GroupId(0x4c49_4202);
@@ -112,12 +112,6 @@ struct PublicationOps {
     known_probes: usize,
 }
 
-struct LetGo {
-    elem: u32,
-    index: usize,
-    spring: Spring,
-}
-
 pub(super) struct GridPart {
     entry: EntryId,
     group: GroupId,
@@ -128,16 +122,10 @@ pub(super) struct GridPart {
     scroll: f32,
     target_layout: Layout,
     scroll_target: f32,
-    /// The focused cell's pop — the spring that carries a tile toward `RowStyle::HOME.focus_scale`,
-    /// the legacy grid's `FOCUS_S` — and the cell it belongs to. It only starts from REST when a
-    /// deliberate MOVE arms it ([`pop_from_rest`](Self::pop_from_rest), from the `FocusMoved` arm
-    /// for `By::Dir` / `By::Pointer`); every other way a cell becomes focused — a restore, a
-    /// reconcile, a command seating the cursor — is adopted at full scale by [`tick`](Self::tick),
-    /// because a page coming back from a Detail push must land exactly as it was left.
-    pop: (Option<(u32, usize)>, Spring),
-    /// Every released card keeps its own spring until exact rest. Identity follows publications;
-    /// the cell is resolved once after a landing, never by hashing every card during draw.
-    let_gos: Vec<LetGo>,
+    /// The cards' focus pop, which every wall shares. It only grows a card from REST when a
+    /// deliberate MOVE does ([`lift`](Self::lift), from the `FocusMoved` arm for `By::Dir` /
+    /// `By::Pointer`); a page coming back from a Detail push lands exactly as it was left.
+    pops: CardPops,
     bands: GridBands,
     snapshot: Option<crate::stores::browse::ListingSnapshot>,
     indexes: GridIndexes,
@@ -152,8 +140,7 @@ impl GridPart {
         self.indexes.elems.clear();
         self.identity = None;
         self.snapshot = None;
-        self.pop = (None, Spring::at(1.0));
-        self.let_gos.clear();
+        self.pops = CardPops::new();
     }
 
     pub(super) const SHAPE: &'static str = "LibraryGrid{group:u32,elems:[u32],known:[(elem:u32,index:u32)],identity:Option<(epoch:u32,sid:u32,section:u64,query:u32)>,layout:LibraryLayout,scroll:f32,target_layout:LibraryLayout,scroll_target:f32,pop:(card:Option<(elem:u32,index:u32)>,sp:Spring{pos:f32,vel:f32}),let_gos:[(elem:u32,index:u32,sp:Spring{pos:f32,vel:f32})],bands:{focus:Option<u32>,slots:[(row:u32,sp:Spring{pos:f32,vel:f32})]}}";
@@ -162,7 +149,7 @@ impl GridPart {
         // The retained snapshot is a read-publication cache, not another cursor. Its placement
         // projection and identity are traversed below; its Arc address never enters logical state.
         let Self { entry: _, group, elems, known, identity, layout, scroll, target_layout,
-            scroll_target, pop, let_gos, bands, snapshot: _, indexes: _, rest: _, #[cfg(test)] test_ops: _ } = self;
+            scroll_target, pops, bands, snapshot: _, indexes: _, rest: _, #[cfg(test)] test_ops: _ } = self;
         c.u32(group.0).seq(elems.len());
         for elem in elems { c.u32(*elem); }
         c.seq(known.len());
@@ -172,15 +159,7 @@ impl GridPart {
         });
         layout.write(c); c.f32(*scroll);
         target_layout.write(c); c.f32(*scroll_target);
-        // canonical animation state, as `PageGround::write_motion`: a spring mid-flight decides
-        // the next frames even when two grids draw the same rects
-        c.option(pop.0, |c, (elem, index)| { c.u32(elem).u32(index as u32); });
-        c.f32(pop.1.pos).f32(pop.1.vel);
-        c.seq(let_gos.len());
-        for released in let_gos {
-            c.u32(released.elem).u32(released.index as u32)
-                .f32(released.spring.pos).f32(released.spring.vel);
-        }
+        pops.write(c);
         bands.write(c);
     }
 
@@ -194,8 +173,7 @@ impl GridPart {
             scroll: 0.0,
             target_layout: Layout::new(false, &[], 0, false),
             scroll_target: 0.0,
-            pop: (None, Spring::at(1.0)),
-            let_gos: Vec::new(),
+            pops: CardPops::new(),
             bands: GridBands::new(),
             snapshot: None,
             indexes: GridIndexes::default(),
@@ -204,62 +182,27 @@ impl GridPart {
         }
     }
 
-    /// Arm the pop from REST: the cell at `index` starts at 1.0 and grows over the frames that
-    /// follow, while whatever held the pop before keeps its own release spring — one tile
-    /// growing as its neighbours let go, the treatment every shelf gets from `RowMotion` and the
-    /// one the poster wall had as the legacy grid's `FOCUS_S`/`PREV_S` pair before phase 8 applied
-    /// the scale as a step. Called from the `FocusMoved` arm for `By::Dir` / `By::Pointer` and
-    /// from nowhere else: a deliberate move is the only focus change the eye should see travel.
-    pub(super) fn pop_from_rest(&mut self, index: usize) {
+    /// A deliberate move put focus on the cell at `index`: its card grows from rest while the one
+    /// before it lets go. Called from the `FocusMoved` arm for `By::Dir` / `By::Pointer` and from
+    /// nowhere else: that is the only focus change the eye should see travel.
+    pub(super) fn lift(&mut self, index: usize) {
         self.follow_motion();
-        let Some(elem) = self.elem_at(index) else { return };
-        if self.pop.0.is_some_and(|(old, _)| old == elem) { return; }
-        self.release();
-        let spring = self.let_gos.iter().position(|l| l.elem == elem)
-            .map(|at| self.let_gos.remove(at).spring).unwrap_or(Spring::at(1.0));
-        self.pop = (Some((elem, index)), spring);
+        if let Some(elem) = self.elem_at(index) { self.pops.lift(elem, index); }
     }
 
-    fn release(&mut self) {
-        if let Some((elem, index)) = self.pop.0 {
-            self.let_gos.retain(|l| l.elem != elem);
-            if self.pop.1.pos != 1.0 || self.pop.1.vel != 0.0 {
-                self.let_gos.push(LetGo { elem, index, spring: self.pop.1 });
-            }
-        }
-    }
-
-    /// The full retained key index already resolves a moved card without a bounded source scan.
+    /// The full retained key index resolves a moved card without a scan of the list.
     fn follow_motion(&mut self) {
-        let locate = |elem, index| if self.elems.get(index) == Some(&elem) { Some(index) }
-            else { self.indexes.index_of(elem) };
-        self.let_gos.retain_mut(|l| match locate(l.elem, l.index) {
-            Some(index) => { l.index = index; true }
-            None => false,
-        });
-        if let Some((elem, index)) = self.pop.0 {
-            self.pop.0 = locate(elem, index).map(|index| (elem, index));
-        }
+        let (elems, indexes) = (&self.elems, &self.indexes);
+        self.pops.follow(|index| elems.get(index).copied(), |elem| indexes.index_of(elem));
     }
 
-    /// Deliberate moves start from rest; restores/reconciliation adopt full scale. Every card
-    /// released by a held key continues on its own spring, and exact rest removes its entry.
     pub(super) fn tick(&mut self, focused: Option<usize>, dt: f32) {
         self.follow_motion();
         let style = self.layout.style();
         self.focus_row(focused.map(|index| index / self.layout.cols()), false);
         self.bands.tick(style.k_scroll, dt);
         let card = focused.and_then(|index| self.elem_at(index).map(|elem| (elem, index)));
-        if card != self.pop.0 {
-            self.release();
-            if let Some((elem, _)) = card { self.let_gos.retain(|l| l.elem != elem); }
-            self.pop = (card, Spring::at(if card.is_some() { style.focus_scale } else { 1.0 }));
-        }
-        self.pop.1.step(if card.is_some() { style.focus_scale } else { 1.0 }, style.k_scale, dt);
-        self.let_gos.retain_mut(|l| {
-            l.spring.step(1.0, style.k_scale, dt);
-            !l.spring.land(1.0, dt)
-        });
+        self.pops.tick(card, &style, dt);
     }
 
     pub(super) fn focus_row(&mut self, row: Option<usize>, animate: bool) {
@@ -409,49 +352,10 @@ impl GridPart {
             self.layout.card_w(), self.layout.card_h()).scaled(scale)
     }
 
-    /// **The one scale a cell draws at — for its RECT and for its TREATMENT, always together.**
-    /// Live pop×press while focused ([`treatment_scale`](Self::treatment_scale)), live shrink for
-    /// the cell that just lost focus, rest for everybody else.
-    ///
-    /// This exists because `Part::draw`'s unfocused tile used to keep its own inline copy of this
-    /// same branch for the RECT while handing [`card_row::draw_tile`]'s renderer a hardcoded `1.0`
-    /// for the TREATMENT — exactly the disagreement [`treatment_scale`](Self::treatment_scale)'s
-    /// own doc already warns about for the focused cell, just uncaught on the unfocused one.
-    /// `draw_tile` derives the corner radius and the card-shadow ramp from its `s` argument
-    /// (`ui/card_row.rs`'s `tile_radius`/the shadow `f`), so a tile mid-shrink was drawn with its
-    /// radius and shadow already AT REST while its rectangle was still gliding down under the live
-    /// shrink spring — the "abrupt" unfocus the owner reported in the All grid, unlike a Home
-    /// shelf, whose own `draw_tile` call has always taken `RowMotion`'s live scale for both. One
-    /// function, called from both the rect and the renderer, is what makes that impossible again.
+    /// The one scale cell `index` draws at, for its rect and for its treatment
+    /// ([`CardPops::scale`]).
     fn tile_scale(&self, index: usize, focused: bool, press: f32) -> f32 {
-        if focused {
-            self.treatment_scale(index, press)
-        } else {
-            self.let_gos.iter().find(|l| l.index == index).map_or(1.0, |l| l.spring.pos)
-        }
-    }
-
-    /// The focused cell's LIVE scale: the pop spring's position while the pop belongs to this
-    /// cell, and FULL scale when it does not. That second case is a focus this part has not been
-    /// told about yet — a restore, a reconcile, or a seat that landed after this frame's
-    /// [`tick`](Self::tick) — and those land finished rather than animating, so drawing them at
-    /// rest would be a one-frame collapse of the very card being returned to.
-    fn pop_scale(&self, index: usize) -> f32 {
-        if self.pop.0.is_some_and(|(elem, _)| self.elem_at(index) == Some(elem)) { self.pop.1.pos } else { self.layout.style().focus_scale }
-    }
-
-    /// The scale the focused cell's TREATMENT is drawn at — what
-    /// [`card_row::draw_focused`](crate::ui::card_row::draw_focused) is handed as its `s`, and
-    /// therefore THE scale [`rect_at`](Self::rect_at) built that cell's rect from: the live pop
-    /// times the live press. `draw_focused` divides by it twice (the shadow/sheen ramp and the
-    /// label's anchor at the unscaled card bottom), so handing it anything else is not a
-    /// refinement of the treatment but a rect and a treatment that disagree —
-    /// `a_pressed_grid_tile_hands_the_card_renderer_the_scale_its_rect_was_built_from` is the
-    /// account. [`tile_scale`](Self::tile_scale) is this same rule generalised past the focused
-    /// cell: it calls here when `focused`, and answers the shrink/rest cases the same invariant
-    /// covers for every other cell.
-    pub(super) fn treatment_scale(&self, index: usize, press: f32) -> f32 {
-        self.pop_scale(index) * if press > 0.0 { press } else { 1.0 }
+        self.pops.scale(self.elem_at(index), index, focused, press, &self.layout.style())
     }
 
     /// The contiguous artwork run actually painted, excluding buffered metadata rows.
@@ -505,7 +409,7 @@ impl GridPart {
         let p = f.painter.alpha(f.page_alpha);
         let rect = self.rect_at(index, true, f.press.scale);
         let style = self.layout.style();
-        let scale = self.treatment_scale(index, f.press.scale);
+        let scale = self.tile_scale(index, true, f.press.scale);
         if !card_row::paint_visible(p, rect, scale, true) {
             return;
         }
@@ -689,7 +593,7 @@ mod pop_tests {
     /// (`RowMotion`'s per-tile springs); the owned grid applied `focus_scale` as a step. Watched
     /// red against that: one frame after a focus move the tile was already at full scale.
     ///
-    /// The D-pad path is `pop_from_rest` (the `FocusMoved` arm, `By::Dir`/`By::Pointer`) followed
+    /// The D-pad path is `lift` (the `FocusMoved` arm, `By::Dir`/`By::Pointer`) followed
     /// by the frame's ticks, which is the order the loop runs them in.
     #[test]
     fn a_newly_focused_grid_tile_grows_over_frames_and_the_old_one_lets_go() {
@@ -697,7 +601,7 @@ mod pop_tests {
         g.elems = (1..=12).collect();
         let full = CARD_W * RowStyle::HOME.focus_scale;
         let dt = 1.0 / 60.0;
-        g.pop_from_rest(3);
+        g.lift(3);
         g.tick(Some(3), dt);
         let first = g.rect_at(3, true, 1.0).w;
         assert!(
@@ -706,7 +610,7 @@ mod pop_tests {
         );
         for _ in 0..120 { g.tick(Some(3), dt); }
         assert!((g.rect_at(3, true, 1.0).w - full).abs() < 0.5, "…and settles at full scale");
-        g.pop_from_rest(4);
+        g.lift(4);
         g.tick(Some(4), dt);
         let old = g.rect_at(3, false, 1.0).w;
         let new = g.rect_at(4, true, 1.0).w;
@@ -735,7 +639,7 @@ mod pop_tests {
         let dt = 1.0 / 60.0;
         g.tick(Some(3), dt); // adopted at full scale: 3 is the resting focused tile
         for _ in 0..60 { g.tick(Some(3), dt); }
-        g.pop_from_rest(4); // focus leaves 3 for 4: 3 now shrinks back toward rest
+        g.lift(4); // focus leaves 3 for 4: 3 now shrinks back toward rest
         g.tick(Some(4), dt);
         let scale = g.tile_scale(3, false, 1.0);
         assert!(scale > 1.0 && scale < RowStyle::HOME.focus_scale,
@@ -753,7 +657,7 @@ mod pop_tests {
 
     /// The other half of the same design, and — unlike the test above — written AFTER it rather
     /// than watched red against the shipped bug: a cell that becomes focused without a
-    /// `pop_from_rest` is a restore, a reconcile or a command seating the cursor, and it must draw
+    /// `lift` is a restore, a reconcile or a command seating the cursor, and it must draw
     /// at FULL scale on its first frame, before and after the tick that adopts it. The red that
     /// motivated it was real but was the bridge's, not this module's —
     /// `library_detail_return_restores_engine_card_and_viewport_after_stack_eviction` failed at
@@ -788,7 +692,7 @@ mod pop_tests {
     /// press::scale()`, passed to BOTH), as do Home, the Library's own shelves, Search, Detail and
     /// Person. The grid was the one outlier.
     ///
-    /// Watched red against the shipped grid: `treatment_scale` answered 1.09 while the rect it was
+    /// Watched red against the shipped grid: the treatment's scale stayed at 1.09 while the rect it was
     /// drawn beside had already dipped to `1.09 * DIP`, and the derived label anchor was 11 px
     /// above the resting card bottom.
     #[test]
@@ -800,14 +704,14 @@ mod pop_tests {
         // `ui::press::DIP` is private; this is a press mid-dip, which is all the draw sees.
         for press in [1.0_f32, 0.96, 0.918] {
             let rect = g.rect_at(3, true, press);
-            let s = g.treatment_scale(3, press);
+            let s = g.tile_scale(3, true, press);
             assert!((rect.w - CARD_W * s).abs() < 0.001,
                 "the treatment scale is the one the rect was built from: rect.w={} s={s}", rect.w);
             // the label block's anchor (`card_row::draw_focused`): the UNSCALED card bottom
             assert!((rect.h / s - CARD_H).abs() < 0.01,
                 "a press never moves the label: rect.h/s={} (rest {CARD_H})", rect.h / s);
         }
-        let ring = |press: f32| (g.treatment_scale(3, press) - 1.0) / (RowStyle::HOME.focus_scale - 1.0);
+        let ring = |press: f32| (g.tile_scale(3, true, press) - 1.0) / (RowStyle::HOME.focus_scale - 1.0);
         assert!(ring(1.0) > 0.99, "a resting focused tile wears the whole shadow and sheen");
         assert!(ring(0.918) < 0.1,
             "…and lets go of them under a full press, as Home's does: {}", ring(0.918));
@@ -832,15 +736,15 @@ mod held_focus_regressions {
         publish(&mut grid, &[1, 2, 3, 4]);
         let dt = 1.0 / 60.0;
         grid.tick(Some(0), dt);
-        grid.pop_from_rest(1);
+        grid.lift(1);
         for _ in 0..6 { grid.tick(Some(1), dt); }
         let before = grid.tile_scale(0, false, 1.0);
-        grid.pop_from_rest(0);
-        assert_eq!(grid.pop.1.pos, before, "returning must not restart at rest");
-        grid.pop_from_rest(2);
-        assert_eq!(grid.let_gos.len(), 2);
+        grid.lift(0);
+        assert_eq!(grid.tile_scale(0, true, 1.0), before, "returning must not restart at rest");
+        grid.lift(2);
+        assert_eq!(grid.pops.releasing(), 2);
         for _ in 0..180 { grid.tick(Some(2), dt); }
-        assert!(grid.let_gos.is_empty());
+        assert_eq!(grid.pops.releasing(), 0);
         assert_eq!(grid.tile_scale(0, false, 1.0), 1.0);
         assert_eq!(grid.tile_scale(1, false, 1.0), 1.0);
         use nj_machine::idle::{frame_begin, note_present, reset_for_test, should_present};
@@ -855,19 +759,19 @@ mod held_focus_regressions {
         publish(&mut grid, &[10, 20, 30]);
         let dt = 1.0 / 60.0;
         grid.tick(Some(0), dt);
-        grid.pop_from_rest(1); grid.tick(Some(1), dt);
+        grid.lift(1); grid.tick(Some(1), dt);
         let released = grid.tile_scale(0, false, 1.0);
-        let focused = grid.pop.1.pos;
+        let focused = grid.tile_scale(1, true, 1.0);
         publish(&mut grid, &[30, 20, 40, 10]);
         assert_eq!(grid.tile_scale(3, false, 1.0), released);
         assert_eq!(grid.tile_scale(0, false, 1.0), 1.0);
-        grid.pop_from_rest(1);
-        assert_eq!(grid.pop.1.pos, focused, "a repeated focus event must not repop the same card");
+        grid.lift(1);
+        assert_eq!(grid.tile_scale(1, true, 1.0), focused, "a repeated focus event must not repop the same card");
         publish(&mut grid, &[30, 40]);
-        assert!(grid.pop.0.is_none());
-        assert!(grid.let_gos.is_empty());
-        grid.pop_from_rest(1);
-        assert_eq!(grid.pop.1.pos, 1.0, "replacement art must not inherit a removed card's scale");
+        assert_eq!(grid.pops.releasing(), 0);
+        grid.lift(1);
+        assert_eq!(grid.tile_scale(1, true, 1.0), 1.0, "replacement art must not inherit a removed card's scale");
+        assert_eq!(grid.pops.releasing(), 0, "the removed focused card was forgotten, not released");
     }
     #[test]
     fn a_second_press_preserves_the_first_cards_running_release() {
@@ -875,11 +779,11 @@ mod held_focus_regressions {
         grid.elems = (1..=36).collect();
         let dt = 1.0 / 60.0;
         grid.tick(Some(3), dt);
-        grid.pop_from_rest(4);
+        grid.lift(4);
         for _ in 0..6 { grid.tick(Some(4), dt); }
         let before = grid.tile_scale(3, false, 1.0);
         assert!(before > 1.003, "the first release is still visibly moving");
-        grid.pop_from_rest(5);
+        grid.lift(5);
         assert_eq!(grid.tile_scale(3, false, 1.0), before,
             "another press must not throw away a card still shrinking");
     }

@@ -1010,7 +1010,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     // at full scale so a page returning from a Detail push lands as it was left.
                     if let Some(index) = Some(*to).filter(|key| key.entry == self.entry)
                         .and_then(|key| self.pair.detail.index_of(key.elem)) {
-                        self.pair.detail.pop_from_rest(index);
+                        self.pair.detail.lift(index);
                     }
                 }
                 let from_group = from.and_then(|key| <Self as Focusable<H>>::group_of(self, &key.elem, cx));

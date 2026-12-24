@@ -165,6 +165,8 @@ pub(crate) struct CollectionScreen {
     /// motion (`ui::poster_grid::GridBands`), so a focused member's caption opens room under its
     /// row rather than drawing over the posters below. Presentation, not logical state.
     bands: crate::ui::poster_grid::GridBands,
+    /// The members' focus pop, as every wall's. Presentation, not logical state.
+    pops: crate::ui::poster_grid::CardPops,
     /// The header summary's focus lift ([`Self::summary_marked`]). Presentation, not logical state.
     summary_lift: crate::ui::text_lift::TextLift,
 }
@@ -192,7 +194,7 @@ impl CollectionScreen {
             elems: Vec::new(), labels: Vec::new(), meta: ((0, true), CString::default()), return_pending: false, teardown_closed: false,
             scroll: Spring::default(), scroll_target: 0.0, ground: PageGround::new(),
             ground_seeded: false, summary_more: false, links_c: Vec::new(), synced: None,
-            bands: crate::ui::poster_grid::GridBands::new(),
+            bands: crate::ui::poster_grid::GridBands::new(), pops: crate::ui::poster_grid::CardPops::new(),
             summary_lift: crate::ui::text_lift::TextLift::new() }
     }
 
@@ -289,9 +291,12 @@ impl CollectionScreen {
             elem: self.elem_at(collection, index).unwrap_or(HEADER_ELEM) }
     }
 
+    fn card_scale(&self, index: usize, focused: bool, press: f32) -> f32 {
+        self.pops.scale(self.elems.get(index).copied(), index, focused, press, &crate::ui::poster_grid::STYLE)
+    }
+
     fn card_rect(&self, index: usize, focused: bool, press: f32) -> Rect {
-        let scale = if focused { crate::ui::poster_grid::STYLE.focus_scale * if press > 0.0 { press } else { 1.0 } } else { 1.0 };
-        self.cell(index).scaled(scale)
+        self.cell(index).scaled(self.card_scale(index, focused, press))
     }
 
     /// Member `index`'s resting cell at the live scroll and live caption bands — the ONE rect
@@ -369,6 +374,11 @@ impl CollectionScreen {
         }
     }
 
+    fn follow_cards(&mut self) {
+        let elems = &self.elems;
+        self.pops.follow(|index| elems.get(index).copied(), |elem| elems.iter().position(|&e| e == elem));
+    }
+
     fn maybe_page<H: ContentLike + CollectionLike>(&mut self, collection: &Collection, index: usize, fx: &mut Effects<'_, H>) {
         if collection.more && index.saturating_add(LOAD_AHEAD) >= collection.items.len() {
             self.request_store(collection.items.len().saturating_add(PAGE_SIZE), fx);
@@ -387,10 +397,14 @@ impl CollectionScreen {
             self.scroll_target = crate::ui::poster_grid::snap_row(self.scroll.pos,
                 index / crate::ui::poster_grid::COLS, collection.items.len(), GRID_TOP, CONTENT_TOP);
         } else { self.scroll_target = 0.0; }
-        // A focus the reader did not move (a restore, a landing) adopts its band settled; a D-pad
-        // move opens it with motion from `FocusMoved`, as the Library grid does.
+        // A focus the reader did not move (a restore, a landing) adopts its band and its card's size
+        // settled; a D-pad move starts both from `FocusMoved`, as the Library grid does.
         self.bands.focus(self.focused_row(collection, cx), false);
         self.bands.tick(crate::ui::poster_grid::STYLE.k_scroll, t.dt());
+        let card = cx.focus.current.filter(|key| key.entry == self.entry)
+            .and_then(|key| self.item_index(collection, key.elem).map(|index| (key.elem, index)));
+        self.follow_cards();
+        self.pops.tick(card, &crate::ui::poster_grid::STYLE, t.dt());
         self.scroll.step(self.scroll_target, K_SCROLL, t.dt());
         let header_focused = cx.focus.current
             .is_some_and(|key| key.entry == self.entry && key.elem == HEADER_ELEM);
@@ -502,7 +516,7 @@ impl CollectionScreen {
     fn draw_card(&self, p: Painter, item: &PmsMovie, persistent: &str, index: usize, focused: bool,
         press: f32, measure: &dyn nj_machine::machine::Measure) {
         let rect = self.card_rect(index, focused, press);
-        let scale = rect.w / CARD_W;
+        let scale = self.card_scale(index, focused, press);
         if !card_row::paint_visible(p, rect, scale, focused) { return; }
         let resume = item.resume_frac();
         if focused {
@@ -656,9 +670,13 @@ impl<H: ContentLike + CollectionLike> Machine<H> for CollectionScreen {
             ScreenEvent::FocusMoved { to, by, .. } => {
                 if matches!(by, By::Dir | By::Pointer) { self.return_pending = false; }
                 if let Some(collection) = self.collection(cx) {
-                    let row = self.item_index(collection, to.elem).map(|index| index / crate::ui::poster_grid::COLS);
-                    self.bands.focus(row, matches!(by, By::Dir | By::Pointer));
-                    if let Some(index) = self.item_index(collection, to.elem) { self.maybe_page(collection, index, fx); }
+                    let index = self.item_index(collection, to.elem);
+                    let moved = matches!(by, By::Dir | By::Pointer);
+                    self.bands.focus(index.map(|index| index / crate::ui::poster_grid::COLS), moved);
+                    if let Some(index) = index {
+                        if moved { self.follow_cards(); self.pops.lift(to.elem, index); }
+                        self.maybe_page(collection, index, fx);
+                    }
                     if to.elem == HEADER_ELEM && matches!(by, By::Dir | By::Pointer) { self.header_marked = true; }
                 }
                 fx.invalidate(Provenance::Input); Handled::Yes
@@ -861,6 +879,35 @@ mod tests {
             &cx(store.view(), Some(key)));
         assert!(!out.iter().any(|e| matches!(e.fx, nj_machine::machine::Fx::App(AppFx::Store(..)))),
             "a fully loaded collection asks for nothing");
+    }
+
+    /// A member the user moves to grows over the following frames while the one before it shrinks, as
+    /// on every wall; a member focus is put back on is drawn at its full size at once.
+    #[test]
+    fn a_focused_member_grows_and_a_restored_one_is_whole() {
+        let (store, mut screen) = seeded();
+        let full = crate::ui::poster_grid::STYLE.focus_scale;
+        let key = |index| screen_key(&screen, &store, index);
+        let (a, b) = (key(0), key(1));
+        let frame = Tick { ms: 0, dt_us: 16_667 };
+        step(&mut screen, ScreenEvent::FocusMoved { from: None, to: a, by: By::Restore }, &cx(store.view(), Some(a)));
+        assert_eq!(screen.card_rect(0, true, 1.0).w, CARD_W * full, "before its first frame");
+        step(&mut screen, ScreenEvent::Tick(frame), &cx(store.view(), Some(a)));
+        assert_eq!(screen.card_rect(0, true, 1.0).w, CARD_W * full, "and after it");
+
+        step(&mut screen, ScreenEvent::FocusMoved { from: Some(a), to: b, by: By::Dir }, &cx(store.view(), Some(b)));
+        step(&mut screen, ScreenEvent::Tick(frame), &cx(store.view(), Some(b)));
+        let (old, new) = (screen.card_scale(0, false, 1.0), screen.card_scale(1, true, 1.0));
+        assert!(old > 1.0 && old < full, "the old member lets go: {old}");
+        assert!(new > 1.0 && new < full, "the new one grows: {new}");
+        for _ in 0..180 { step(&mut screen, ScreenEvent::Tick(frame), &cx(store.view(), Some(b))); }
+        assert_eq!(screen.card_scale(0, false, 1.0), 1.0);
+        assert!((screen.card_scale(1, true, 1.0) - full).abs() < 0.001);
+    }
+
+    fn screen_key(screen: &CollectionScreen, store: &crate::stores::collection::CollectionStore, index: usize)
+        -> nj_machine::machine::FocusKey<u32> {
+        screen.key_at(store.view().current().unwrap(), index)
     }
 
     #[test]

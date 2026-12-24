@@ -523,7 +523,7 @@ pub enum FocusTarget<K> {
     /// be; reporting `By::Restore` for it read as "the page is being restored to where it was",
     /// which is false the first time a tab is ever visited, and it silently disabled every
     /// screen's own "deliberate move" arrival animation (`library::LibraryScreen`'s
-    /// `pop_from_rest`, gated on `By::Dir | By::Pointer`) for that one path only — the reason a
+    /// `CardPops::lift`, gated on `By::Dir | By::Pointer`) for that one path only — the reason a
     /// fresh Home/Search → TV Shows mint SNAPPED to the first tile while a Movies → TV Shows
     /// peer switch (which never leaves the strip's already-focused pill, and never re-enters
     /// through here at all) animated normally. `stack.rs`'s `SelectTab` "cover-and-mint" arm is

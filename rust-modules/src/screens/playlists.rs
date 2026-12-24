@@ -12,7 +12,7 @@ use crate::screens::registry::{AppFx, AppLike, ContentArg, ContentReq, HomeTab, 
 use crate::ui::form::{Form, FormSection, FormTable, RowKey, RowKind};
 use crate::ui::frame::Budget;
 use crate::ui::route_screen::{RouteGround, RouteLayout};
-use crate::ui::screen::{At, Dir, DrawFrame, Enter, FocusTarget, Focusable, GroupSpec, Link, Part,
+use crate::ui::screen::{At, By, Dir, DrawFrame, Enter, FocusTarget, Focusable, GroupSpec, Link, Part,
     Placed, RenderStrategy, Screen, ScreenEvent, Step};
 use crate::ui::table::{Row, Section};
 use crate::ui::table_screen::{Header, TableScreen};
@@ -78,6 +78,8 @@ pub(crate) struct PlaylistsScreen {
     ground: RouteGround,
     ground_ready: bool,
     scroll: crate::ui::Spring,
+    /// The cards' focus pop, as every wall's. Presentation, not logical state.
+    pops: crate::ui::poster_grid::CardPops,
     preview: Option<browse::Preview>,
     /// The grid's stable element keys: each playlist's and entry's id, interned in the order it
     /// first appeared, so focus follows the item rather than its position.
@@ -97,7 +99,7 @@ impl PlaylistsScreen {
             entries: Vec::new(), selected: None, draft: TextBuffer::new(String::new(), 0),
             editing: false, notice: Notice::None, pending: None,
             form: FormTable::new(BAND), ground: RouteGround::new(), ground_ready: false,
-            scroll: crate::ui::Spring::at(0.0), preview: None, keys: browse::GridKeys::default() }
+            scroll: crate::ui::Spring::at(0.0), pops: crate::ui::poster_grid::CardPops::new(), preview: None, keys: browse::GridKeys::default() }
     }
 
     /// An item's element key; [`Self::form_rows`] interned every item before building the rows.
@@ -546,8 +548,9 @@ impl PlaylistsScreen {
                     self.activate(key.elem, fx);
                 }
             }
-            ScreenEvent::FocusMoved { to, .. } => {
+            ScreenEvent::FocusMoved { to, by, .. } => {
                 super::family::form_focus(&mut self.form, to.elem);
+                if matches!(by, By::Dir | By::Pointer) && self.browsing() { self.lift_card(to.elem); }
                 fx.invalidate(Provenance::Input);
             }
             ScreenEvent::WillLeave(_) | ScreenEvent::Cover | ScreenEvent::Suspend | ScreenEvent::Unmount if self.editing => {
@@ -1049,5 +1052,42 @@ mod tests {
                 crate::ui::table::assert_no_fit_failures(&issues);
             }
         }
+    }
+
+    /// A card the user moves to grows over the following frames while the one before it shrinks, as
+    /// on every wall, and the motion stays with the entry when the list is read again in another order.
+    #[test]
+    fn a_focused_card_grows_and_its_motion_follows_the_entry() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        install(&mut s, Page::Entries);
+        let full = crate::ui::poster_grid::STYLE.focus_scale;
+        let (a, b) = (s.elem(0).unwrap(), s.elem(1).unwrap());
+        let run = |s: &mut PlaylistsScreen, ev: ScreenEvent<InnerHost>, on: u32| {
+            let cx = Cx {
+                views: crate::stores::browse::DirectoryView::empty_for_test(),
+                tick: Default::default(),
+                measure: &crate::ui::fixture::FixtureMeasure,
+                press: Default::default(),
+                focus: nj_machine::machine::FocusRead { current: Some(s.key(on)), ..Default::default() },
+                owner: nj_machine::machine::InputOwner::Entry(EntryId(3)),
+            };
+            effects(s, |s, fx| { s.step(&ev, &cx, fx); });
+        };
+        let frame = nj_machine::machine::Tick { ms: 0, dt_us: 16_667 };
+        run(&mut s, ScreenEvent::Tick(frame), a);
+        assert_eq!(s.card_scale(0, true, 1.0), full, "a focus nobody moved is whole at once");
+
+        let to = s.key(b);
+        run(&mut s, ScreenEvent::FocusMoved { from: None, to, by: By::Dir }, b);
+        run(&mut s, ScreenEvent::Tick(frame), b);
+        let (old, new) = (s.card_scale(0, false, 1.0), s.card_scale(1, true, 1.0));
+        assert!(old > 1.0 && old < full, "the old card lets go: {old}");
+        assert!(new > 1.0 && new < full, "the new one grows: {new}");
+
+        s.entries.reverse();
+        run(&mut s, ScreenEvent::Tick(frame), b);
+        assert!(s.card_scale(2, false, 1.0) > 1.0, "the entry that lets go is last now");
+        assert_eq!(s.card_scale(0, false, 1.0), 1.0, "and the one in its old place is at rest");
     }
 }
