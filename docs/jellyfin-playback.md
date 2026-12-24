@@ -140,6 +140,15 @@ jf: capabilities video=h264,hevc audio=aac,ac3,eac3 channels=- containers=mkv,mp
 
 ## Subtitles
 
+Which one starts: the track the viewer picked before playing, else the one the server's own rule
+gives (`MediaStreamSelector.GetDefaultSubtitleStreamIndex`, which `route::plan::choose_subtitle`
+follows; read on `master` 2026-12-25). Servers 10.11 and 12.0 have the same rule, except that the
+order between the spellings of one language (`GetLanguageRank`) is on `master` only. In
+`SubtitleMode` `Default` that is an external file, else a track flagged default, else a forced one;
+the preferred language only decides between equals. `Smart` and `Always` take the preferred
+language, and with no preferred language any track. The function's comment lists where this client
+differs.
+
 Direct play draws the file's own track: the embedded renderer, or the sidecar file for an
 external one. A conversion asks for the same pick in `SubtitleStreamIndex` — else the sidecar the
 server has selected, else a retry's track — and never forces a burn
@@ -307,6 +316,9 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | Audio by language / PlayDefaultAudioTrack | `plan_tests::the_users_audio_language_preference_picks_the_track` |
 | Smart direct play sibling track | `plan_tests::smart_direct_play_asks_for_the_ac3_sibling_of_a_truehd_default` |
 | SubtitleMode Always | `plan_tests::subtitle_mode_always_turns_on_the_preferred_language` |
+| Every SubtitleMode starts the track the server would | `track_selection_tests::every_subtitle_mode_starts_the_track_the_server_would` |
+| Smart is judged by the audio that will play, also on a conversion | `plan_tests::smart_subtitles_are_judged_by_the_audio_a_conversion_carries` |
+| An external file that starts by itself, on a direct play and on a conversion | `plan_tests::an_external_file_that_starts_by_itself_is_asked_for_on_every_path` |
 | Conversion carries the preferred text subtitle as the server's file, video copied | `plan_tests::a_conversion_carries_the_preferred_subtitle_as_the_servers_external_file` |
 | Muxed subtitle drawn at the output's ordinal 0 | `plan_tests::an_embedded_subtitle_is_drawn_from_the_converted_streams_own_ordering` |
 | `Encode` is the server's burn; nothing drawn | `plan_tests::an_encoded_subtitle_is_the_servers_burn_and_the_client_draws_nothing` |
@@ -347,6 +359,9 @@ the server's resume point; next episode; a user without transcoding permission (
 
 ## Limitations
 
+* The subtitle the server remembers for an item (`RememberSubtitleSelections`) is not used. The
+  server answers it as the source's `DefaultSubtitleStreamIndex`, which this client does not read,
+  so every playback applies the rule under "Subtitles" again.
 * HDR10 support and the volume read are verified from the platform's own tools and replies, not
   yet from the jailed app on a set. Whether the app may call `com.webos.service.audio/getVolume` is
   unmeasured; if it may not, the fields stay omitted.

@@ -116,7 +116,7 @@ LG soundbar on eARC.
 | Row | Field | Options |
 |---|---|---|
 | Preferred audio language | `AudioLanguagePreference` | No preference, or one of the server's languages |
-| Subtitles | `SubtitleMode` | As the file marks them (`Default`), When audio isn't in the subtitle language (`Smart`), Always, Only forced subtitles (`OnlyForced`), Off (`None`) |
+| Subtitles | `SubtitleMode` | External files and marked tracks (`Default`), When audio isn't in the subtitle language (`Smart`), Always, Only forced subtitles (`OnlyForced`), Off (`None`) |
 | Subtitle language | `SubtitleLanguagePreference` | No preference, or one of the server's languages |
 | Default audio track | `PlayDefaultAudioTrack` | Play the file's default track, or Prefer my audio language |
 
