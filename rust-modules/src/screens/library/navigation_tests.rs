@@ -391,6 +391,34 @@ fn a_listing_under_shelves_is_read_out_in_its_own_place() {
     }
 }
 
+/// *Try again* that brought the listing hands the focus to its first poster, and the page stays where
+/// it is. An answer with nothing in it hands the focus to the toolbar.
+#[test]
+fn try_again_hands_the_focus_to_the_wall_it_brought() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new(1, 12, 2);
+    for items in [12, 0] {
+        fixture.publish(0, 0);
+        fixture.listing = fixture.listing.clone().with_fetch(SecFetch::Failed, -1);
+        let mut page = fixture.screen();
+        page.initial = false;
+        let mut engine = FocusEngine::new();
+        let seat = page.key(RETRY);
+        fixture.step(&mut page, &mut engine, ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(seat) }));
+        let scroll = page.scroll_target;
+        assert!(scroll > 0.0, "rig: the listing is below the shelves");
+        fixture.publish(0, items);
+        fixture.step(&mut page, &mut engine, ScreenEvent::StoreChanged(StoreId::Browse.ord(), 1));
+        if let Outcome::Moved { from, to, by } = engine.reconcile(OWNER, &page, &fixture.cx(&engine)) {
+            fixture.step(&mut page, &mut engine, ScreenEvent::FocusMoved { from, to, by });
+        }
+        let focus = engine.current(OWNER).unwrap().elem;
+        if items == 0 { assert_eq!(focus, TYPE); continue; }
+        assert_eq!(page.pair.detail.index_of(focus), Some(0));
+        assert_eq!(page.scroll_target, scroll, "the page does not move");
+    }
+}
+
 #[test]
 fn source_controls_and_document_groups_match_bare_shelves_full_and_failed_content() {
     let _guard = nj_base::testlock::serial();

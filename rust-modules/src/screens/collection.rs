@@ -874,6 +874,22 @@ mod tests {
             "an empty collection is a quiet answer, not a failure");
     }
 
+    /// *Try again* that brought the members hands the focus to the first one, and the page stays.
+    #[test]
+    fn try_again_hands_the_focus_to_the_members_it_brought() {
+        let (mut store, mut screen) = seeded();
+        store.edit_for_test(|c| { c.items.clear(); c.status = CollectionStatus::Failed; });
+        screen.sync(store.view().current().unwrap(), &FixtureMeasure);
+        let retry = nj_machine::machine::FocusKey { entry: EntryId(9), elem: RETRY_ELEM };
+        assert_eq!(Focusable::<CollectionHost>::reconcile(&screen, retry, &cx(store.view(), Some(retry))), retry);
+        store.install_for_test(vec![item("a"), item("b")], CollectionStatus::Ready);
+        screen.sync(store.view().current().unwrap(), &FixtureMeasure);
+        let first = Focusable::<CollectionHost>::reconcile(&screen, retry, &cx(store.view(), Some(retry)));
+        assert_eq!(first, screen.key_at(store.view().current().unwrap(), 0));
+        step(&mut screen, ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }), &cx(store.view(), Some(first)));
+        assert_eq!(screen.scroll_target, 0.0, "the page does not move");
+    }
+
     /// C4a: an empty collection keeps its header — the kind alone on the meta line, not
     /// "0 items" — and says so in the grid's region, centred where the mock centres it.
     #[test]

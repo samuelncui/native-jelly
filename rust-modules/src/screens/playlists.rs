@@ -1210,6 +1210,32 @@ mod tests {
         assert_eq!(seated(&out), None, "a second failure moves no focus");
     }
 
+    /// *Try again* that brought a playlist's entries hands the focus to the first one, whose poster
+    /// stands where the read-out's first frame did.
+    #[test]
+    fn try_again_hands_the_focus_to_the_entries_it_brought() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        let entries = std::mem::take(&mut s.entries);
+        s.selected = None;
+        install(&mut s, Page::Entries);
+        let mut sent = effects(&mut s, |s, fx| s.load_entries(fx));
+        for answer in [Err(Error::Failed), Ok(Reply::Entries(entries))] {
+            let reply = sent.into_iter().find_map(|fx| match fx {
+                Fx::App(AppFx::Playlist { reply, .. }) => Some(reply), _ => None,
+            }).unwrap();
+            reply.send(answer).unwrap();
+            let out = effects(&mut s, |s, fx| s.poll(false, fx));
+            if !s.unread() {
+                assert_eq!(s.form.selected_id(), Some(&Action::Entry("a".into())));
+                assert!(out.iter().any(|fx| matches!(fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(_))))));
+                return;
+            }
+            sent = effects(&mut s, |s, fx| s.activate(browse::RETRY, fx));
+        }
+        panic!("the entries never arrived");
+    }
+
     #[test]
     fn a_failed_refresh_leaves_a_page_with_items_as_it_is() {
         let _lock = nj_base::testlock::serial();

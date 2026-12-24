@@ -1315,6 +1315,12 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
         if matches!(want.elem, CLEAR | CLEAR_EMPTY) && self.place(&FILTER, cx, At::SpringTarget).is_some() {
             return self.key(FILTER);
         }
+        // *Try again* hands the focus to what it brought: the wall, or the way out of an empty answer.
+        if want.elem == RETRY && !self.shelves.is_empty() {
+            let brought = self.pair.detail.elem_at(0).or_else(|| self.status_elem())
+                .or_else(|| self.toolbar_shown().then(|| self.toolbar_elems()[0]));
+            if let Some(elem) = brought { return self.key(elem); }
+        }
         if let Some((group, index)) = self.keys.last_place(want.elem) {
             let elems = self.row_elems(Some(group));
             if let Some(elem) = elems.get(index.min(elems.len().saturating_sub(1))) { return self.key(*elem); }

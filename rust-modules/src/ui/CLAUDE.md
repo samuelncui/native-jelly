@@ -290,7 +290,8 @@ presentation in a design pass.
      page's own `PageWait`.
    - *One part of a page has nothing*: `StatusOverlay::block`, where that part's tiles will be. The
      same empty frames while it loads and after it failed, so the page never moves. It does not take
-     the focus from the page.
+     the focus from the page. When *Try again* brings the part, the focus goes to its first item and the
+     page stays where it is.
    - *Content is there and only its refresh failed*: say nothing and keep the content.
 
 5. **Read the DS contract before inventing a control state.** Focus, hover and selected treatments

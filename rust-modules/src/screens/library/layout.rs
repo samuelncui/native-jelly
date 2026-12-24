@@ -217,8 +217,11 @@ impl Layout {
         (self.empty && self.grid_head && self.rows == 0).then(|| (self.grid_top(), self.grid_pitch()))
     }
 
+    /// The page scrolls to its end. A listing that could not be read is shorter than one that is there:
+    /// the page still goes as far as the listing's heading, so that it stays when the listing arrives.
     pub(super) fn max_scroll(&self) -> f32 {
-        (self.doc_h() - (SCR_H - CONTENT_TOP) + MARGIN_Y).max(0.0)
+        let head = if self.status && self.grid_head { self.grid_block_top() } else { 0.0 };
+        (self.doc_h() - (SCR_H - CONTENT_TOP) + MARGIN_Y).max(head)
     }
 
     pub(super) fn row_reveal(&self, row: usize) -> f32 {

@@ -264,7 +264,7 @@ fn a_query_below_the_stores_own_threshold_keeps_the_remembered_terms() {
 }
 
 /// A failed search has one control under the field: ▼ reaches it, ▲ returns, one press asks again,
-/// and results that arrive hand the focus back to the field.
+/// and results that arrive take the focus from it without moving the page.
 #[test]
 fn a_failed_search_offers_try_again_under_the_field() {
     let _serial = nj_base::testlock::serial();
@@ -286,8 +286,11 @@ fn a_failed_search_offers_try_again_under_the_field() {
 
     fixture.shelves(vec![shelf(Kind::Movie, "back", 2)]);
     deliver(&mut screen, &fixture, Some(retry), ScreenEvent::StoreChanged(StoreId::Search.ord(), 0));
-    let cx = fixture.cx(Some(retry));
-    assert_eq!(<SearchScreen as Focusable<HostFixture>>::reconcile(&screen, retry, &cx), screen.key(FIELD));
+    let scroll = screen.scroll_target;
+    let to = <SearchScreen as Focusable<HostFixture>>::reconcile(&screen, retry, &fixture.cx(Some(retry)));
+    assert_eq!(to, screen.key(screen.rows[0].elems[0]));
+    deliver(&mut screen, &fixture, Some(to), ScreenEvent::FocusMoved { from: Some(retry), to, by: By::Reconcile });
+    assert_eq!(screen.scroll_target, scroll, "the page does not move");
 }
 
 // ---- the shelves: visual column, ragged rows, and a set that empties -------------------------

@@ -624,6 +624,10 @@ impl<H: SearchLike> Focusable<H> for SearchScreen {
             };
             if let Some(elem) = self.elem_at(old.group, old.slot.min(len.saturating_sub(1))) { return self.key(elem); }
         }
+        // *Try again* hands the focus to the results it brought.
+        if want.elem == RETRY {
+            if let Some(elem) = self.first_content().and_then(|group| self.elem_at(group, 0)) { return self.key(elem); }
+        }
         self.key(FIELD)
     }
     fn seat(&self, group: GroupId, from: Placed, cx: &Cx<'_, H>) -> FocusKey<u32> {

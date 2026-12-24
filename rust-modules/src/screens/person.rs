@@ -2066,8 +2066,10 @@ mod tests {
         assert_eq!(Focusable::<PersonHost>::reconcile(&s, at(HEADER_ELEM), &cx(&measure, store.view())), at(HEADER_ELEM));
         assert!(s.links_c.iter().any(|l| l.from == FAV_GROUP && l.dir == Dir::Down && l.to == STATUS_GROUP));
 
+        let place = s.shelf_row_y(store.view().current().unwrap(), 0);
         store.install_for_test(vec![item("m0")], Vec::new());
         s.refresh_store_cache(&cx(&measure, store.view()));
+        assert_eq!(s.shelf_row_y(store.view().current().unwrap(), 0), place, "the shelf comes where the read-out was");
         assert!(s.retry_rect(store.view().current().unwrap(), &measure).is_none());
         assert_eq!(Focusable::<PersonHost>::reconcile(&s, at(RETRY_ELEM), &cx(&measure, store.view())),
             focus_of(&s, &store, 0, 0));
