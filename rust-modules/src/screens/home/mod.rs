@@ -1893,7 +1893,8 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                 Some(Placed {
                     rect: base.scaled(scale),
                     rest_rect: base.scaled(crate::ui::widgets::CTRL_FOCUS_SCALE),
-                    clip: Rect::FULL,
+                    // under the shelves the hero is not drawn (`record_stops`)
+                    clip: if matches!(at, At::Drawn) && self.snap.pos >= 0.5 { Rect::new(0.0, 0.0, 0.0, 0.0) } else { Rect::FULL },
                     index: Some(index as u32),
                 })
             }

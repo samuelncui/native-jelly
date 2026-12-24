@@ -1624,6 +1624,9 @@ fn only_holdable_media_and_season_cards_request_the_item_menu() {
         let mut screen = bare(&_guard, sid, "show");
         let (handled, effects) = step(&mut screen, &event, Some(elem));
         assert_eq!(handled == Handled::Yes, expected.is_some(), "elem={elem}");
+        let key = screen.engine_key(elem).unwrap_or(elem);
+        assert_eq!(Screen::<TestHost>::focus_acts(&screen, &key), elem == season::elem(0).unwrap(),
+            "the focus alone changes the season on its tab, and nothing anywhere else: elem={elem}");
         let menus: Vec<_> = effects.iter().filter_map(|effect| match &effect.fx {
             Fx::App(AppFx::Content(ContentReq::ItemMenu(arg))) => Some((arg.rk.as_str(), arg.focus.map(|key| key.elem), arg.loaded_episode)),
             _ => None,

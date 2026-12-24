@@ -1942,6 +1942,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
         DetailScreen::redraw_focused::<H>(self, f, focus)
     }
     fn glides(&self) -> bool { true }
+    fn focus_acts(&self, elem: &u32) -> bool { self.local_by_key.get(elem).is_some_and(|local| season::locate(*local).is_some()) }
     fn name(&self) -> &'static str {
         "detail"
     }

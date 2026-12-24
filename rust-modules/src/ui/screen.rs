@@ -177,6 +177,11 @@ pub trait Screen<H: Host>: Machine<H, Ev = ScreenEvent<H>> + Focusable<H> {
     fn glides(&self) -> bool {
         false
     }
+    /// Does the focus alone make `elem` act, as on a letter that moves the wall or a season's tab? Then
+    /// the focus never goes there by itself, only when the user moves it there.
+    fn focus_acts(&self, _elem: &H::Elem) -> bool {
+        false
+    }
     /// The page's declared `Link`s (§7.3 step 3) — the strip→hero door among them.
     fn links(&self, _out: &mut Vec<Link>) {}
     fn focus_source(&self) -> FocusSource {

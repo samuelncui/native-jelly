@@ -484,6 +484,22 @@ fn status_action_geometry_does_not_inherit_the_previous_hero_pop_or_slide() {
         (base.x, base.y, base.w, base.h));
 }
 
+/// Under the shelves the hero is not drawn, so a focus the wheel left on its Play is out of sight.
+#[test]
+fn the_heros_buttons_do_not_show_once_the_shelves_cover_it() {
+    let _guard = nj_base::testlock::serial();
+    let mut state = crate::catalog_fetch::PmsState::default();
+    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
+    crate::catalog_fetch::seed_for_test(&mut state, &adapter, 3, crate::catalog_fetch::HubState::Ready);
+    let snapshot = crate::catalog_fetch::hubs_snapshot(&state);
+    let mut s = screen(snapshot.view());
+    for (snap, shows) in [(0.0, true), (1.0, false)] {
+        s.snap.jump(snap);
+        let placed = Focusable::<TestHost>::place(&s, &HERO_PLAY_ELEM, &cx(snapshot.view(), None), At::Drawn).unwrap();
+        assert_eq!(crate::ui::focus::shown(&placed, Rect::FULL), shows, "{snap}");
+    }
+}
+
 #[test]
 fn drawn_card_geometry_includes_press_but_its_rest_anchor_does_not() {
     let _guard = nj_base::testlock::serial();
