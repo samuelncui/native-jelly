@@ -165,13 +165,15 @@ about to establish. That fact is what decides §3 below.
    item in the library, allocated in the drain. The store is chunked by PAGE now (`SecItems`): the
    outer vector is one slot per page, a page is allocated when its items land, and the
    missing-page scan is over pages rather than items.
-7. **A content page's data lives as long as the page.** The Metadata, Person and Collection stores hold
-   one item for each title, person or collection that is open, and a page reads its own by its
-   identity (`MetadataView::of`, `PersonView::of`, `CollectionView::of`). The navigation stack is the
-   owner of what stays: `app::bridge::keep_open_pages` asks it every frame and the stores let the
-   rest go, so no page sends a command when it is left, and Back shows a page as it was. A detail page
-   that comes back is read again behind what it shows; a person and a collection only go on with what
-   they had not got yet. `current()` is the item asked for last. What the player asks for itself
+7. **A content page's data lives as long as the page.** The Metadata, Person and Collection stores
+   hold one item for each title, person or collection that is open, and a page reads its own by its
+   identity (`MetadataView::of`, `PersonView::of`, `CollectionView::of`). The navigation stack is
+   the owner of what stays: `app::bridge::keep_open_pages` asks it every frame and the stores let
+   the rest go, so no page sends a command when it is left, and Back shows a page as it was. The one
+   exception is a title that is open twice: both pages read one item, so the lower one shows the
+   season, version or tracks chosen on the upper one. A detail page that comes back is read again
+   behind what it shows; a person and a collection only go on with what they had not got yet.
+   `current()` is the item asked for last. What the player asks for itself
    (`MetadataCmd::RequestPlaying`) is one item beside the pages, and goes when the player closes.
 
 ## 3. The decision the spec's §14 sentence hides: explicit owner calls apply NOW
