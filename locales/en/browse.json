@@ -1423,6 +1423,22 @@
     "value": "Plays",
     "description": "Library sort by play count"
   },
+  "browse.library.sort_added": {
+    "value": "Date Added",
+    "description": "Library sort by the day a title was added; shown in the Sort menu and after \"Sort ·\""
+  },
+  "browse.library.sort_released": {
+    "value": "Release Date",
+    "description": "Library sort by release date"
+  },
+  "browse.library.sort_rating": {
+    "value": "Rating",
+    "description": "Library sort by the viewers' score, not by the age rating"
+  },
+  "browse.library.sort_last_played": {
+    "value": "Last Played",
+    "description": "Library sort by when the viewer last played a title"
+  },
   "browse.library.no_seasons": {
     "value": "No seasons in {library}",
     "description": "Empty season listing in the selected library",
