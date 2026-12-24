@@ -143,11 +143,14 @@ jf: capabilities video=h264,hevc audio=aac,ac3,eac3 channels=- containers=mkv,mp
 Which one starts: the track the viewer picked before playing, else the one the server's own rule
 gives (`MediaStreamSelector.GetDefaultSubtitleStreamIndex`, which `route::plan::choose_subtitle`
 follows; read on `master` 2026-12-25). Servers 10.11 and 12.0 have the same rule, except that the
-order between the spellings of one language (`GetLanguageRank`) is on `master` only. In
-`SubtitleMode` `Default` that is an external file, else a track flagged default, else a forced one;
-the preferred language only decides between equals. `Smart` and `Always` take the preferred
-language, and with no preferred language any track. The function's comment lists where this client
-differs, and what *Prefer external subtitles* changes (`docs/playback-settings.md`).
+order between the spellings of one language (`GetLanguageRank`) is on `master` only. Servers 10.10
+have an older one, so there a title can start with another track here than in the web client: a
+forced track comes before one flagged default and counts in any language, and `Smart` and `Always`
+start what `Default` would when no track is in the preferred language or none is set. In
+`SubtitleMode` `Default` the rule gives an external file, else a track flagged default, else a
+forced one; the preferred language only decides between equals. `Smart` and `Always` take the
+preferred language, and with no preferred language any track. The function's comment lists where
+this client differs, and what *Prefer external subtitles* changes (`docs/playback-settings.md`).
 
 Direct play draws the file's own track: the embedded renderer, or the sidecar file for an
 external one. A conversion asks for the same pick in `SubtitleStreamIndex` — else the sidecar the

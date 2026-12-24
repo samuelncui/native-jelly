@@ -232,6 +232,7 @@ fn an_on_off_row_flips_in_place_and_falls_back_when_the_write_fails() {
     for stored in [false, true] {
         let emitted = drive(&mut page, ScreenEvent::Activate(key), key);
         assert!(pushed(&emitted).is_empty(), "no page of its own");
+        assert_eq!(preference_commands(&emitted), 1, "one write");
         assert_eq!(shown(&page), on, "shown at once");
         assert_eq!(page.form.selected_id(), Some(&id), "the cursor stays on the row");
         let Some(Fx::App(AppFx::Preferences(PreferenceCmd::Switch { save, on: true, reply }))) = emitted.into_iter().map(|e| e.fx)

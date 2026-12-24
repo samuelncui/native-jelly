@@ -308,6 +308,7 @@ fn preferring_external_subtitles_moves_only_the_files_a_viewer_can_mean() {
     let foreign = [flagged_default(embedded(3, "chi")), sidecar(4, 4, "eng")];
     let foreign_unflagged = [embedded(3, "chi"), sidecar(4, 4, "eng")];
     let foreign_alone = [flagged_default(embedded(3, "fre")), sidecar(4, 4, "eng")];
+    let foreign_forced = [flagged_default(embedded(3, "chi")), forced(sidecar(4, 4, "eng"))];
     let foreign_beside_forced = [forced(embedded(3, "chi")), sidecar(4, 4, "eng")];
     let foreign_beside_flagged_forced = [flagged_default(forced(embedded(3, "chi"))), sidecar(4, 4, "eng")];
     let forced_file = [embedded(3, "chi"), forced(sidecar(4, 4, "chi"))];
@@ -325,6 +326,7 @@ fn preferring_external_subtitles_moves_only_the_files_a_viewer_can_mean() {
         ("a file in another language", &foreign, Default, chi, "eng", Some(4), Some(3)),
         ("a file in another language", &foreign, Smart, chi, "eng", Some(3), Some(3)),
         ("a file in another language", &foreign, Always, chi, "eng", Some(3), Some(3)),
+        ("a forced file in another language gives way like any other", &foreign_forced, Default, chi, "eng", Some(4), Some(3)),
         ("a forced track is not full subtitles", &foreign_beside_forced, Default, chi, "eng", Some(4), Some(4)),
         ("a forced track is not full subtitles", &foreign_beside_flagged_forced, Default, chi, "eng", Some(4), Some(4)),
         ("Default never starts an unflagged track", &foreign_unflagged, Default, chi, "eng", Some(4), Some(4)),

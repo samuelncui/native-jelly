@@ -206,7 +206,7 @@
   "settings.audio.subtitles": "Subtítulos",
   "settings.audio.subtitle_language": "Idioma de los subtítulos",
   "settings.audio.prefer_external": "Preferir subtítulos externos",
-  "settings.audio.prefer_external.detail": "En esta TV, primero archivos en tu idioma o sin él.",
+  "settings.audio.prefer_external.detail": "Esta TV: primero archivos en tu idioma o sin idioma.",
   "settings.audio.default_track": "Default audio track",
   "settings.playback.force_body": "Omite las comprobaciones de compatibilidad de reproducción y usa siempre la calidad original. La reproducción puede quedarse sin sonido, mostrar una imagen incorrecta, bloquearse o provocar el cierre de la app. Native Jelly no cambiará automáticamente a una reproducción compatible y puede que no se recupere correctamente.\n\nActívalo solo si entiendes estos riesgos y sabes reiniciar la app y volver a poner Reproducción directa en Automático.",
   "settings.playback.force_note": "Opción avanzada. La reproducción puede fallar o cerrarse; el cambio automático a un modo compatible está desactivado. Vuelve a Automático si surgen problemas.",

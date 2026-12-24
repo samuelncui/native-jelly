@@ -1875,8 +1875,8 @@ pub(super) fn pick_auto_subtitle(
 /// by itself, a file in the preferred language or without one starts before every embedded track.
 /// A file in another language gives way to a full embedded track in the preferred one, also in
 /// `Default`, where the server puts any file first (and which starts only a flagged track). Forced
-/// subtitles hold only a few lines of the film, so the setting neither moves a forced file nor
-/// gives a forced track the place of a full file.
+/// subtitles hold only a few lines of the film, so the setting never moves a forced file up, and no
+/// file gives way to a forced track; a forced file in another language gives way like any other.
 fn choose_subtitle(subs: &[crate::metadata::Stream], prefs: SubtitleLangPrefs<'_>, audio_lang: &str) -> Option<usize> {
     use crate::metadata::Stream;
     let lang = prefs.language.map(str::trim).filter(|l| !l.is_empty());
