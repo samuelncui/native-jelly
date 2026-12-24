@@ -359,9 +359,6 @@ impl CardRow {
             }
         }
     }
-    pub(crate) fn settle_lag(&self, n: usize, focused: usize, sty: &RowStyle) -> f32 {
-        if n == 0 { 0.0 } else { self.scroll_x.pos - self.scroll_target(focused, n, sty) }
-    }
     fn scroll_target(&self, focused: usize, n: usize, sty: &RowStyle) -> f32 {
         let vw = SCR_W - 2.0 * sty.margin_x;
         scroll_into_view(self.scroll_x.pos, focused, n, sty.w, sty.gap, vw)

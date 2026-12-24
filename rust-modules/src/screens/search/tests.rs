@@ -471,7 +471,7 @@ fn a_tile_scrolled_under_the_chrome_is_not_a_pointer_target() {
     let mut screen = fixture.screen();
     let elem = screen.rows[0].elems[0];
     let floor = crate::ui::widgets::TOP_BAR_BOTTOM;
-    let rest = screen.row_rect(0, 0, At::Drawn);
+    let rest = screen.cards(0, At::Drawn, None, 1.0).at(0).rest;
 
     // Fully on screen: hit anywhere inside it.
     assert_eq!(hit(&screen, &fixture, &[elem], rest.cx(), rest.cy()), Some(elem));
