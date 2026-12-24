@@ -933,7 +933,8 @@ impl PersonScreen {
 
         let live = self.live_flow(p, cur);
         let settled = self.settled_flow(p, cur);
-        // The card this page returns to has no answer yet: the page waits for it where it stands.
+        // The card this page returns to has no answer yet: the page waits for it where it stands,
+        // until a key is pressed if its titles keep failing to load.
         let awaited = self.return_pending && focus_child.is_none() && cx.focus.current
             .is_some_and(|key| key.entry == self.entry && self.card_for_elem(key.elem).is_some());
         let want = if awaited { self.scroll.scroll.pos } else { scroll_target(&self.scroll, &live, &settled) };

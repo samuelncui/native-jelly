@@ -348,7 +348,9 @@ impl PlaylistsScreen {
             }
             (request @ (Request::Move { .. } | Request::Remove { .. }), Ok(Reply::Saved)) => {
                 // The saved change shows at once, on the entries already here. The server's order is
-                // read again behind it, including changes made from another client.
+                // read again behind it, including changes made from another client. If that read fails,
+                // copies of one video that share an id refuse further edits until the playlist is
+                // opened again: their ids name the order before the change.
                 if matches!(request, Request::Remove { .. }) {
                     self.selected = self.member().and_then(|(i, _)| self.entries.get(i + 1)
                         .or_else(|| self.entries.get(i.checked_sub(1)?))).map(|e| e.id.clone());
