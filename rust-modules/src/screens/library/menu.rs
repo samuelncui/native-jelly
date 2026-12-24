@@ -587,6 +587,7 @@ fn dim_draft(
     let is_chosen = |entry: &FilterEntry| chosen.contains(&entry.id);
     let identity = |entry: &FilterEntry| value_identity(dim, &entry.id);
     let action = |entry: &FilterEntry| Action::Toggle(dim, entry.id.clone());
+    // A chosen value that has left the server's list has no row here: in this list only "All" clears it.
     let mut above: Vec<usize> = pinned.iter()
         .filter_map(|id| values.iter().position(|entry| &entry.id == id))
         .collect();
