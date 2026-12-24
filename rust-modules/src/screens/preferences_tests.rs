@@ -251,8 +251,30 @@ fn an_on_off_row_flips_in_place_and_falls_back_when_the_write_fails() {
     assert_eq!(shown(&page), off);
 }
 
+/// The Playback page's On/Off settings are switches: OK opens no page, and the write it asks for
+/// stores the state the player reads.
+#[test]
+fn the_playback_on_off_settings_are_switches_that_store_their_state() {
+    let _serial = nj_base::testlock::serial();
+    let _session = crate::catalog::session::TempSession::new("pref-playback-switches");
+    let mut page = PreferencesPage::new(EntryId(0), Kind::Playback);
+    for switch in [&INSTANT_DPAD_SEEKING, &BACK_HIDES_CONTROLS, &EPISODE_NAVIGATION] {
+        let (before, key) = ((switch.stored)(), RowId::Switch(switch).key().0);
+        for want in [!before, before] {
+            let emitted = drive(&mut page, ScreenEvent::Activate(key), key);
+            assert!(pushed(&emitted).is_empty(), "key {key}: no page of its own");
+            let Some(Fx::App(AppFx::Preferences(PreferenceCmd::Switch { save, on, reply }))) = emitted.into_iter().map(|e| e.fx)
+                .find(|f| matches!(f, Fx::App(AppFx::Preferences(_)))) else { panic!("OK asks for the write") };
+            assert_eq!(on, want);
+            reply.send(save(on)).unwrap();
+            drive(&mut page, tick(), key);
+            assert_eq!((switch.stored)(), want, "key {key}");
+        }
+    }
+}
+
 /// Every field belongs to exactly the page whose list shows it: the Audio & Subtitles page lists
-/// its four account fields and one switch, the Playback page the six local ones, so a picker's
+/// its four account fields and one switch, the Playback page its local ones, so a picker's
 /// `kind()` (its crumb, its copy, whether it loads the Jellyfin user preferences) can never disagree with the
 /// list that opened it.
 #[test]
