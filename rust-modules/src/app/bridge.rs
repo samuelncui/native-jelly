@@ -372,6 +372,8 @@ pub(crate) struct Bridge {
     /// …and what the item context menu asked, drained by `content::content_requests` — which holds
     /// the route, the trail and the playback session's `&mut` that its dispatch needs.
     item_menu_reqs: Vec<crate::screens::registry::ItemMenuReq>,
+    /// The questions screens asked this frame, presented at its end ([`Self::present_questions`]).
+    questions: Vec<(MachineId, crate::screens::registry::Question)>,
     #[cfg(test)]
     keyboard_calls: Vec<bool>,
     #[cfg(test)]
@@ -579,6 +581,7 @@ impl Bridge {
             search_reqs: Vec::new(),
             player_reqs: Vec::new(),
             item_menu_reqs: Vec::new(),
+            questions: Vec::new(),
             #[cfg(test)]
             keyboard_calls: Vec::new(),
             #[cfg(test)]
@@ -642,6 +645,22 @@ impl Bridge {
 
     pub(crate) fn take_player_reqs(&mut self) -> Vec<crate::screens::registry::PlayerReq> {
         std::mem::take(&mut self.player_reqs)
+    }
+
+    /// Present each question a screen asked this frame (`AppFx::Ask`) over the surface that asked,
+    /// as long as that one still has the input: a question about something the person has left, or
+    /// under another question, is not asked.
+    fn present_questions(&mut self, d: &mut Dispatcher<AppHost>) {
+        for (from, question) in std::mem::take(&mut self.questions) {
+            let MachineId::Instance(host) = from else { continue };
+            let asker = d.nav.entry_of_instance(host).map(InputOwner::Entry);
+            if asker.is_none() || asker != d.nav.input_owner() {
+                continue;
+            }
+            d.nav.next_style = Style::Alert;
+            d.request(MachineId::Nav, NavOp::Present(AppArg::Question(
+                crate::screens::registry::QuestionArg { host, question })));
+        }
     }
 
     pub(crate) fn take_item_menu_reqs(&mut self) -> Vec<crate::screens::registry::ItemMenuReq> {
@@ -1584,6 +1603,7 @@ impl Bridge {
             AppFx::Search(req) => self.search_reqs.push((from, req, self.effect_return.clone())),
             AppFx::Player(req) => self.player_reqs.push(req),
             AppFx::ItemMenu(req) => self.item_menu_reqs.push(req),
+            AppFx::Ask(question) => self.questions.push((from, question)),
             AppFx::JfAuth(command) => super::jf_login::execute(self, command),
             AppFx::RemoteSubtitle(command) => self.metadata_mut().remote_subtitle(command),
         }
@@ -1914,6 +1934,7 @@ fn frame_ingest(
         .expect("Session ingest requires an exactly addressed, admitted transfer batch");
     let report = nj_base::diag::spans::span("dframe", || d.frame_with(rig, tick, inputs, results, tap, false));
     d.prune(&report.unmounted);
+    rig.present_questions(d);
     keep_open_pages(d, rig);
     nj_base::diag::spans::span("dsync", || rig.sync_host(d));
     // On the simulator, a frame the video plane alone presented is not reported as damage: the

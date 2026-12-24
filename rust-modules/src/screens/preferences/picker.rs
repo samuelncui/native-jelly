@@ -17,12 +17,10 @@
 //! page, shows the status and — for the account fields — a Retry row. BACK is held while an account
 //! write is in flight, so the receipt always lands on a page that can publish it to its parent.
 use super::*;
-use crate::ui::decision_prompt::{DecisionPrompt, PromptStep};
 use crate::ui::form::Binding;
 use crate::ui::lazy::RowSource;
 use crate::ui::screen::{At, Dir, Focusable, GroupSpec, Placed, Step};
-use super::super::family::ALERT_GROUP;
-use super::super::registry::ALERT;
+use super::super::registry::{AppMsg, Question};
 
 /// The Retry row's focus key: above any option position (the language list is a few hundred rows).
 const RETRY_KEY: u32 = 1 << 20;
@@ -35,20 +33,19 @@ enum PickAction { Pick(Value), Retry }
 struct PickerState {
     field: PickerKind, selected: u32, io: Io, quality: Quality, direct_play: DirectPlayMode,
     /// Position of the checked option (`u32::MAX` while none is).
-    checked: u32, confirming: bool, affirmative: bool, alert_scroll: u32,
+    checked: u32,
 }
 impl LogicalState for PickerState {
     fn write(&self, c: &mut Canon) {
         c.u8(self.field as u8).u32(self.selected).bool(self.io.busy).str(&self.io.status)
-            .u8(self.quality as u8).u8(self.direct_play as u8).u32(self.checked)
-            .bool(self.confirming).bool(self.affirmative).u32(self.alert_scroll);
+            .u8(self.quality as u8).u8(self.direct_play as u8).u32(self.checked);
     }
     fn probe(&self, out: &mut String) {
-        out.push_str(&format!("picker {:?} sel={} busy={} confirm={}", self.field, self.selected, self.io.busy, self.confirming));
+        out.push_str(&format!("picker {:?} sel={} busy={}", self.field, self.selected, self.io.busy));
     }
 }
 
-pub(crate) const SHAPE: &str = "PickerV1{field:u8,selection:u32,busy:bool,status:str,quality:u8,direct_play:u8,checked:u32,confirm:bool,affirm:bool,alert_scroll:u32}";
+pub(crate) const SHAPE: &str = "PickerV2{field:u8,selection:u32,busy:bool,status:str,quality:u8,direct_play:u8,checked:u32}";
 
 pub(crate) struct PickerPage {
     entry: EntryId,
@@ -56,9 +53,6 @@ pub(crate) struct PickerPage {
     state: PickerState,
     copy: String,
     txn: Txn,
-    alert: DecisionPrompt,
-    /// The pick the open alert is asking about; committed only on its affirmative answer.
-    awaiting: Option<Value>,
     /// The font-list generation the rows were last built from.
     fonts_seen: u32,
 }
@@ -147,9 +141,9 @@ impl PickerPage {
         let mut s = Self { entry, form: FormTable::new(BAND),
             state: PickerState { field, selected: 0, io: Io { busy: false, status: String::new() },
                 quality: crate::route::quality(), direct_play: crate::route::direct_play_mode(),
-                checked: u32::MAX, confirming: false, affirmative: false, alert_scroll: 0 },
+                checked: u32::MAX },
             copy: String::new(), txn: Txn::new(true),
-            alert: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, nj_platform::i18n::msg::settings_cancel_c(), nj_platform::i18n::msg::settings_playback_enable_force_c()), awaiting: None, fonts_seen: 0 };
+            fonts_seen: 0 };
         s.rebuild(true);
         s
     }
@@ -175,10 +169,9 @@ impl PickerPage {
         TableScreen::new(Header::new(RouteLayout::screen(), Some(self.state.field.kind().title()),
             self.state.field.title(), &self.copy), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
     }
-    fn focus(&self, fx: &mut Effects<'_, InnerHost>, group: GroupId) {
-        fx.seat(if group == GroupId(0) {
-            FocusTarget::Elem(FocusKey { entry: self.entry, elem: self.state.selected })
-        } else { FocusTarget::ContainerGroup(group) });
+    /// Seat the engine on the selected option.
+    fn focus(&self, fx: &mut Effects<'_, InnerHost>) {
+        fx.seat(FocusTarget::Elem(FocusKey { entry: self.entry, elem: self.state.selected }));
     }
     fn account(&self) -> bool { self.state.field.kind() == Kind::AudioSubtitles }
     fn start_initial_load(&mut self, fx: &mut Effects<'_, InnerHost>) -> bool {
@@ -206,8 +199,6 @@ impl PickerPage {
             return false;
         }
         self.copy = copy_text(Subject::Picker(self.state.field), &self.state.io.status, self.state.direct_play).into_owned();
-        self.state.confirming = self.alert.is_open(); self.state.affirmative = self.alert.choice();
-        self.state.alert_scroll = self.alert.scroll_target_bits();
         self.fonts_seen = crate::player::sub_font::list_generation();
         let busy = self.state.io.busy;
         let show_retry = self.account() && !busy && !self.state.io.status.is_empty();
@@ -247,22 +238,14 @@ impl PickerPage {
     fn pick(&mut self, value: Value, fx: &mut Effects<'_, InnerHost>) {
         // OK on the checked row is not a change, and writes nothing to the server.
         if self.current() == value && self.durable(&value) { self.pop(fx); return; }
-        if value == Value::DirectPlay(DirectPlayMode::Forced) && self.state.direct_play != DirectPlayMode::Forced {
-            self.alert.open_affirming(nj_platform::i18n::msg::settings_playback_force_question_c(), nj_platform::i18n::msg::settings_playback_force_body(),
-                nj_platform::i18n::msg::settings_playback_enable_force_c());
-            self.awaiting = Some(value);
-            self.state.confirming = true; self.state.affirmative = false;
-            self.state.alert_scroll = self.alert.scroll_target_bits(); self.focus(fx, ALERT_GROUP);
-            fx.invalidate(nj_machine::present::Provenance::Input);
-            return;
-        }
-        // Installing HBR downloads a kernel module and loads it as root: never without a yes.
-        if value == Value::HbrSupport(true) {
-            self.alert.open_affirming(nj_platform::i18n::msg::settings_playback_hbr_support_question_c(),
-                nj_platform::i18n::msg::settings_playback_hbr_support_body(), nj_platform::i18n::msg::settings_playback_hbr_support_confirm_c());
-            self.awaiting = Some(value);
-            self.state.confirming = true; self.state.affirmative = false;
-            self.state.alert_scroll = self.alert.scroll_target_bits(); self.focus(fx, ALERT_GROUP);
+        let question = match value {
+            Value::DirectPlay(DirectPlayMode::Forced) => Some(Question::ForceDirectPlay),
+            // Installing HBR downloads a kernel module and loads it as root: never without a yes.
+            Value::HbrSupport(true) => Some(Question::InstallHbr),
+            _ => None,
+        };
+        if let Some(question) = question {
+            fx.push(Fx::App(AppFx::Ask(question)));
             fx.invalidate(nj_machine::present::Provenance::Input);
             return;
         }
@@ -296,31 +279,12 @@ impl PickerPage {
 impl Machine<InnerHost> for PickerPage {
     type Ev = ScreenEvent<InnerHost>;
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, InnerHost>, fx: &mut Effects<'_, InnerHost>) -> Handled {
-        match self.alert.step(ev, cx) {
-            PromptStep::Pass => (),
-            PromptStep::Done(handled) => {
-                self.state.affirmative = self.alert.choice();
-                self.state.alert_scroll = self.alert.scroll_target_bits();
-                return handled;
-            }
-            PromptStep::Answer(yes) => {
-                self.state.confirming = false;
-                let awaiting = self.awaiting.take();
-                if let (true, Some(value)) = (yes, awaiting) {
-                    self.txn.save_local(&mut self.state.io, value, fx);
-                    self.rebuild(false);
-                }
-                self.focus(fx, GroupId(0));
-                fx.invalidate(nj_machine::present::Provenance::Input); return Handled::Yes;
-            }
-        }
         match ev {
             ScreenEvent::Enter(_) => {
                 if self.start_initial_load(fx) { self.rebuild(true); fx.invalidate(nj_machine::present::Provenance::Input); }
                 Handled::No
             }
             ScreenEvent::Tick(t) => {
-                self.alert.update(t.dt());
                 let started = self.start_initial_load(fx);
                 if self.txn.stale() {
                     // The profile changed under the list: nothing here can be saved any more. Leave;
@@ -345,8 +309,8 @@ impl Machine<InnerHost> for PickerPage {
                         if failed && self.form.index_of_key(RowKey(RETRY_KEY)).is_some() {
                             self.form.table.sel = self.form.index_of_key(RowKey(RETRY_KEY)).unwrap_or(0) as i32;
                             self.state.selected = RETRY_KEY;
-                            self.focus(fx, GroupId(0));
-                        } else if !had_rows && cx.focus.current.is_none() { self.focus(fx, GroupId(0)); }
+                            self.focus(fx);
+                        } else if !had_rows && cx.focus.current.is_none() { self.focus(fx); }
                         fx.invalidate(nj_machine::present::Provenance::Landing(MachineId::Session));
                     }
                     // an optimistic Size/Position pick published its value: move the checkmark now
@@ -366,6 +330,19 @@ impl Machine<InnerHost> for PickerPage {
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => { self.activate(*key, fx); Handled::Yes }
+            ScreenEvent::App(AppMsg::Answered { question, yes }) => {
+                let value = match question {
+                    Question::ForceDirectPlay => Value::DirectPlay(DirectPlayMode::Forced),
+                    Question::InstallHbr => Value::HbrSupport(true),
+                    _ => return Handled::No,
+                };
+                if *yes {
+                    self.commit(value, fx);
+                    self.rebuild(false);
+                    fx.invalidate(nj_machine::present::Provenance::Input);
+                }
+                Handled::Yes
+            }
             ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Back, edge: Edge::Down, .. }, .. }) if self.writing_account() => Handled::Yes,
             _ => Handled::No,
         }
@@ -374,47 +351,28 @@ impl Machine<InnerHost> for PickerPage {
 
 impl Focusable<InnerHost> for PickerPage {
     fn groups(&self, cx: &Cx<'_, InnerHost>, out: &mut Vec<GroupSpec>) {
-        if !self.alert.groups(out, cx.measure) {
-            Focusable::<InnerHost>::groups(&self.view(), cx, out)
-        }
+        Focusable::<InnerHost>::groups(&self.view(), cx, out)
     }
     fn group_of(&self, key: &u32, cx: &Cx<'_, InnerHost>) -> Option<GroupId> {
-        match self.alert.group_of(*key) {
-            Some(answer) => answer,
-            None => Focusable::<InnerHost>::group_of(&self.view(), key, cx),
-        }
+        Focusable::<InnerHost>::group_of(&self.view(), key, cx)
     }
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, InnerHost>) -> Step<u32> {
-        match self.alert.neighbour(key, dir) {
-            Some(step) => step,
-            None => Focusable::<InnerHost>::neighbour(&self.view(), key, dir, cx),
-        }
+        Focusable::<InnerHost>::neighbour(&self.view(), key, dir, cx)
     }
     fn place(&self, key: &u32, cx: &Cx<'_, InnerHost>, at: At) -> Option<Placed> {
-        match self.alert.place(*key, cx.measure) {
-            Some(placed) => placed,
-            None => Focusable::<InnerHost>::place(&self.view(), key, cx, at),
-        }
+        Focusable::<InnerHost>::place(&self.view(), key, cx, at)
     }
     fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
-        if let Some(key) = self.alert.reconcile(want) {
-            return key;
-        }
-        if self.alert.owns(want.elem) {
-            return FocusKey { entry: self.entry, elem: self.state.selected };
-        }
         Focusable::<InnerHost>::reconcile(&self.view(), want, cx)
     }
     fn seat(&self, g: GroupId, from: Placed, cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
-        match self.alert.seat(g, self.entry) {
-            Some(key) => key,
-            // A list is entered on its CHECKED option (the cursor the page opened on), wherever the
-            // entry comes from — the push's `FirstInGroup` included, which a page's own seat
-            // cannot outrun (the surface queues its own after the page's mount effects).
-            None if g == GroupId(0) && self.form.table.n_rows() > 0 =>
-                FocusKey { entry: self.entry, elem: self.state.selected },
-            None => Focusable::<InnerHost>::seat(&self.view(), g, from, cx),
+        // A list is entered on its CHECKED option (the cursor the page opened on), wherever the
+        // entry comes from — the push's `FirstInGroup` included, which a page's own seat
+        // cannot outrun (the surface queues its own after the page's mount effects).
+        if g == GroupId(0) && self.form.table.n_rows() > 0 {
+            return FocusKey { entry: self.entry, elem: self.state.selected };
         }
+        Focusable::<InnerHost>::seat(&self.view(), g, from, cx)
     }
 }
 
@@ -427,7 +385,6 @@ impl Screen<InnerHost> for PickerPage {
     fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, InnerHost>) {}
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, InnerHost>) {
         crate::ui::screen::Part::<InnerHost>::draw(&mut self.view(), f, Rect::FULL);
-        self.alert.draw(f, self.entry);
     }
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }
     fn focus_source(&self) -> FocusSource { FocusSource::Engine }
