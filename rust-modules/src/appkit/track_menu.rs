@@ -1968,7 +1968,15 @@ pub(crate) fn audio_format_label(codec: &str, channels: u32, rate: u32) -> Strin
 /// A sample rate's number in kilohertz: "48", "44.1".
 pub(crate) fn khz_number(rate: u32) -> String {
     let k = f64::from(rate) / 1000.0;
-    if k.fract() == 0.0 { format!("{}", k as u32) } else { format!("{k:.1}") }
+    crate::ui::fmt::decimal(k, if k.fract() == 0.0 { 0 } else { 1 })
+}
+
+/// Sample rates' numbers in a row, "48, 96, 192": with the interface's list separator, or with a
+/// semicolon where the decimal sign is itself a comma ("44,1; 88,2").
+fn khz_numbers(rates: &[u32]) -> String {
+    let decimal_comma = crate::ui::fmt::decimal(0.5, 1).contains(',');
+    let separator = if decimal_comma { "; " } else { nj_platform::i18n::msg::core_list_separator() };
+    rates.iter().map(|r| khz_number(*r)).collect::<Vec<_>>().join(separator)
 }
 
 /// Sample rates in kilohertz, "48, 96, 192 kHz", or *None* for none: Settings → eARC
@@ -1977,8 +1985,7 @@ pub(crate) fn khz_label(rates: &[u32]) -> String {
     if rates.is_empty() {
         return nj_platform::i18n::msg::settings_playback_earc_rates_none().into();
     }
-    let khz: Vec<String> = rates.iter().map(|r| khz_number(*r)).collect();
-    nj_platform::i18n::msg::settings_playback_earc_rates_khz(&khz.join(", "))
+    nj_platform::i18n::msg::settings_playback_earc_rates_khz(&khz_numbers(rates))
 }
 
 /// Settings → Audio output's eARC rates row read-out: up to three rates listed ([`khz_label`]),
@@ -2249,6 +2256,27 @@ mod tests {
         assert_eq!(earc_rates_readout(&[32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000]), "32\u{2013}192 kHz (7)");
         assert_eq!(earc_rates_readout(&[44_100, 48_000, 96_000, 176_400]), "44.1\u{2013}176.4 kHz (4)");
         assert_eq!(earc_rates_readout(&[]), nj_platform::i18n::msg::settings_playback_earc_rates_none());
+    }
+
+    /// Rates are written with the locale's decimal sign, and a row of them with a separator that
+    /// cannot be read as one.
+    #[test]
+    fn sample_rates_follow_the_locales_decimal_sign_and_list_separator() {
+        use nj_platform::i18n::{language_on_this_thread_for_test, Preference::*};
+        for (language, listed, span) in [
+            (En, "44.1, 88.2, 176.4 kHz", "44.1\u{2013}192 kHz (4)"),
+            (Es, "44,1; 88,2; 176,4 kHz", "44,1\u{2013}192 kHz (4)"),
+            (Be, "44,1; 88,2; 176,4 кГц", "44,1\u{2013}192 кГц (4)"),
+            (Ru, "44,1; 88,2; 176,4 кГц", "44,1\u{2013}192 кГц (4)"),
+            (ZhHans, "44.1、88.2、176.4 kHz", "44.1\u{2013}192 kHz（4）"),
+            (ZhHant, "44.1、88.2、176.4 kHz", "44.1\u{2013}192 kHz（4）"),
+            (PtBr, "44,1; 88,2; 176,4 kHz", "44,1\u{2013}192 kHz (4)"),
+            (Cs, "44,1; 88,2; 176,4 kHz", "44,1\u{2013}192 kHz (4)"),
+        ] {
+            let _guard = language_on_this_thread_for_test(language);
+            assert_eq!(earc_rates_readout(&[44_100, 88_200, 176_400]), listed, "{language:?}");
+            assert_eq!(earc_rates_readout(&[44_100, 48_000, 96_000, 192_000]), span, "{language:?}");
+        }
     }
 
     /// The focus element of the `i`-th Audio row — a test names a row by its identity, never by

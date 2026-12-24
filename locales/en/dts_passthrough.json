@@ -230,11 +230,11 @@
     "description": "Under the E-AC-3 bitrate title: which routes it applies to."
   },
   "settings.audio.eac3_rate_high": {
-    "value": "2 Mb/s",
+    "value": "2 Mbps",
     "description": "E-AC-3 bitrate option (the default)."
   },
   "settings.audio.eac3_rate_standard": {
-    "value": "1 Mb/s",
+    "value": "1 Mbps",
     "description": "E-AC-3 bitrate option."
   },
   "settings.audio.advanced": {
@@ -273,6 +273,10 @@
       "rates": "str"
     }
   },
+  "settings.audio.earc_receiver_unknown": {
+    "value": "The receiver did not report which PCM it supports",
+    "description": "Panel of eARC multichannel rates: an eARC receiver is connected, and its answer names no PCM format"
+  },
   "settings.audio.earc_plain_arc": {
     "value": "The receiver connects through ARC; this setting has no effect",
     "description": "Left panel of eARC multichannel sample rates on plain ARC."
@@ -305,12 +309,12 @@
     "description": "Under a rate when no rate is ticked."
   },
   "settings.audio.eac3_panel_high": {
-    "value": "Convert to E-AC-3 encodes at 2 Mb/s",
-    "description": "Left panel of the 2 Mb/s option."
+    "value": "Convert to E-AC-3 encodes at 2 Mbps",
+    "description": "Left panel of the 2 Mbps option."
   },
   "settings.audio.eac3_panel_standard": {
-    "value": "Convert to E-AC-3 encodes at 1 Mb/s",
-    "description": "Left panel of the 1 Mb/s option."
+    "value": "Convert to E-AC-3 encodes at 1 Mbps",
+    "description": "Left panel of the 1 Mbps option."
   },
   "settings.audio.panel_system_dolby": {
     "value": "The app does not decode or convert the audio. The TV decodes it or passes it through, as set in its sound settings.",
@@ -349,7 +353,7 @@
     "description": "Left panel of Convert to E-AC-3."
   },
   "settings.audio.panel_convert_ac3": {
-    "value": "Up to 5.1 channels, at 640 kb/s. The TV's decoder plays the result.",
+    "value": "Up to 5.1 channels, at 640 kbps. The TV's decoder plays the result.",
     "description": "Left panel of Convert to AC-3."
   },
   "settings.audio.panel_server": {

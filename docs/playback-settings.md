@@ -151,8 +151,8 @@ declare for that many and, past stereo, to the ticked eARC multichannel rates; w
 folds to stereo (`route::audio_output::gst_lpcm`). *PCM via System* goes with the track's channels on the TV's
 speakers, the receiver's PCM channels on an eARC or ARC receiver, stereo elsewhere, at 32, 44.1 or
 48 kHz (`route::audio_output::tv_pcm`; higher rates to 48). *Convert to AC-3* takes the track's rate fitted to
-32, 44.1 or 48 kHz (`route::audio_output::ac3_rate`), at most 5.1, 640 kb/s. *Convert to E-AC-3* always goes at
-48 kHz, at most 5.1, at the E-AC-3 bitrate: 2 Mb/s (three-block frames) or 1 Mb/s (the standard
+32, 44.1 or 48 kHz (`route::audio_output::ac3_rate`), at most 5.1, 640 kbps. *Convert to E-AC-3* always goes at
+48 kHz, at most 5.1, at the E-AC-3 bitrate: 2 Mbps (three-block frames) or 1 Mbps (the standard
 six-block frames every decoder takes). The app resamples with the bundled libswresample (64-tap
 filter, phase shift 14, cutoff 0.95) and dithers only a 16-bit output whose samples it changed.
 PCM's fit reads, at the start, the sound output and the receiver's descriptors, both from a round

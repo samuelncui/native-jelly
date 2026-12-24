@@ -1001,6 +1001,8 @@ pub(crate) struct CursorPanel {
     /// row also covers, what a setting is used by). Empty for none.
     pub lead: String,
     pub heading: String,
+    /// One paragraph per line: sentences from separate texts stand under each other, because what
+    /// goes between two sentences on one line depends on the language.
     pub body: String,
     /// The group's title and its items: (met, statement). Absent when the focused row has none.
     pub group: Option<(String, Vec<(bool, String)>)>,
@@ -1080,8 +1082,9 @@ impl RouteLayout {
         }
         let heading = TextView::new(&panel.heading, theme::size::LABEL, theme::TEXT_HEADING).bold().max_lines(2).with_measure(measure);
         y += place(&mut pieces, heading, x, y, w, 0.0, bottom - y, None) + theme::space::XS;
-        if !panel.body.is_empty() {
-            let body = TextView::new(&panel.body, theme::size::LABEL, theme::TEXT_READING)
+        for (i, paragraph) in panel.body.lines().enumerate() {
+            if i > 0 { y += theme::space::XS; }
+            let body = TextView::new(paragraph, theme::size::LABEL, theme::TEXT_READING)
                 .leading(theme::size::LABEL as f32 + theme::space::XS)
                 .max_lines(6)
                 .with_measure(measure);

@@ -685,7 +685,7 @@ fn receiver_pcm_text(receiver: bool, link: &nj_platform::devcaps::sound_output::
     let span = match (rates.first(), rates.last()) {
         (Some(lo), Some(hi)) if lo != hi => format!("{}–{}", khz(*lo), khz(*hi)),
         (Some(one), _) => khz(*one),
-        _ => "32–48".into(),
+        _ => return Some(msg::settings_audio_earc_receiver_unknown().into()),
     };
     Some(msg::settings_audio_earc_receiver(i64::from(channels), &span))
 }
@@ -736,7 +736,7 @@ fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::rou
         // which its Digital Sound Output decides: the setting the user must make comes after
         // what the route needs (design 4.4, rule 3: the description holds the prerequisites).
         Value::AudioRoute(_, AudioRoute::GstPassthrough) => (
-            format!("{} {}", route_panel_text(AudioRoute::GstPassthrough), msg::settings_audio_panel_passthrough()),
+            format!("{}\n{}", route_panel_text(AudioRoute::GstPassthrough), msg::settings_audio_panel_passthrough()),
             conditions_of(AudioRoute::GstPassthrough),
         ),
         Value::AudioRoute(_, route) => (route_panel_text(*route).into(), conditions_of(*route)),

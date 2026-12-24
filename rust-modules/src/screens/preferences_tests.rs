@@ -293,6 +293,19 @@ fn an_unknown_sound_output_is_not_read_as_no_receiver() {
     assert_eq!(receiver_pcm_text(true, &plain).as_deref(), Some(arc));
 }
 
+/// An eARC receiver whose answer names no PCM format: the panel says so, and no rates.
+#[test]
+fn a_receiver_that_names_no_pcm_format_is_not_given_one() {
+    use nj_platform::devcaps::sound_output::{Link, Sad};
+    use nj_platform::i18n::msg;
+    let link = |sads| Link { earc: Some(true), sads, ..Default::default() };
+    let sad = |format: &str, channels, rates| Sad { format: format.into(), channels, rates };
+    for sads in [vec![], vec![sad("DTS", 6, 0x04)]] {
+        assert_eq!(receiver_pcm_text(true, &link(sads)).as_deref(), Some(msg::settings_audio_earc_receiver_unknown()));
+    }
+    assert_eq!(receiver_pcm_text(true, &link(vec![sad("PCM", 2, 0x04)])), Some(msg::settings_audio_earc_receiver(2, "48")));
+}
+
 /// The key hints are the panel's own line, not appended to its text.
 #[test]
 fn the_key_hints_are_their_own_line() {
@@ -332,7 +345,7 @@ fn the_gstreamer_bitstream_option_names_the_tvs_digital_sound_output() {
     use nj_platform::i18n::msg;
     for (field, row) in [(PickerKind::AudioTruehd, AudioRow::Truehd), (PickerKind::AudioDts, AudioRow::Dts), (PickerKind::AudioDtshd, AudioRow::Dtshd)] {
         let panel = option_panel(field, "GStreamer", &Value::AudioRoute(row, AudioRoute::GstPassthrough));
-        assert_eq!(panel.body, format!("{} {}", msg::settings_audio_panel_gstreamer(), msg::settings_audio_panel_passthrough()), "{field:?}");
+        assert_eq!(panel.body, format!("{}\n{}", msg::settings_audio_panel_gstreamer(), msg::settings_audio_panel_passthrough()), "{field:?}: a paragraph each");
         let pcm = option_panel(field, "PCM via GStreamer", &Value::AudioRoute(row, AudioRoute::GstLpcm));
         assert!(!pcm.body.contains(msg::settings_audio_panel_passthrough()), "{field:?}");
     }

@@ -64,6 +64,7 @@
   "settings.audio.earc_use": "Platí pro vícekanálové PCM, které GStreamer posílá přes eARC",
   "settings.audio.hbr_use": "Používá volba „liblxa + HBR Plugin“ pro TrueHD a DTS-HD.",
   "settings.audio.earc_receiver": "Receiver podporuje PCM, počet kanálů: {count}, {rates} kHz",
+  "settings.audio.earc_receiver_unknown": "Receiver neoznámil, jaké PCM podporuje",
   "settings.audio.earc_plain_arc": "Receiver je připojen přes ARC, toto nastavení nemá vliv",
   "settings.audio.earc_no_receiver": "Není připojen žádný receiver, toto nastavení nemá vliv",
   "settings.audio.earc_key_tick": "OK: zaškrtnout nebo zrušit",

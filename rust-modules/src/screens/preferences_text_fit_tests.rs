@@ -404,7 +404,7 @@ fn every_advanced_audio_panel_reads_whole_in_every_language() {
         let _guard = language_on_this_thread_for_test(language);
         let tag = language.tag();
         let receiver = [msg::settings_audio_earc_no_receiver().to_owned(), msg::settings_audio_earc_plain_arc().to_owned(),
-            msg::settings_audio_earc_receiver(8, "32\u{2013}192")];
+            msg::settings_audio_earc_receiver(8, "32\u{2013}192"), msg::settings_audio_earc_receiver_unknown().to_owned()];
         let mut panels: Vec<(String, &str, CursorPanel)> = Vec::new();
         for field in fields {
             panels.push((format!("{field:?} row"), Kind::AdvancedAudio.title(), field_panel(field)));
