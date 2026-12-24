@@ -29,6 +29,7 @@ use crate::catalog::ServerId;
 use crate::stores::metadata::MetadataCmd;
 use crate::stores::viewstate::ViewStateCmd;
 use crate::stores::{StoreCmd, StoreId};
+use crate::ui::control_line::ControlLine;
 use crate::ui::card_row::{self, CardRow, Open, RowLifts, RowStyle, Shelf};
 use crate::ui::consts::{HEADING_H, ROW_GAP};
 use crate::ui::frame::Budget;
@@ -1074,10 +1075,9 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
         let meta = H::metadata(cx);
         let measure = cx.measure;
         let set = self.hero_set(meta);
-        let widths = self.row_widths(set, cx.measure, meta);
         let (_, hero_n) = hero::visible_ctls(set, self.full_trailer());
         let hero_y = self.hero_chain(measure, meta).btn_y;
-        let hero_last = hero::hero_btn_rect_at(set, hero_n.saturating_sub(1), hero_y, widths);
+        let hero_last = self.hero_row(set, hero_y, measure, meta).rest(hero_n.saturating_sub(1));
         if let Some(extent) = self.retry_rect(meta, measure) {
             out.push(GroupSpec { id: hero::HERO_GROUP, kind: GroupKind::Free, seat: Seat::First, reachable: AxisMask::BOTH,
                 edge: [EdgeRule::Stop; 4], extent, len: 1, elem: ElemKind::Control });
@@ -1331,14 +1331,9 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             Located::Hero(ctl) => {
                 let set = self.hero_set(meta);
                 let i = hero::index_of(set, ctl)?;
-                let widths = self.row_widths(set, cx.measure, meta);
-                let base =
-                    hero::hero_btn_rect_at(set, i, self.hero_chain(measure, meta).btn_y - vertical, widths);
-                (
-                    base.scaled(self.ctl_pop.scale(i)),
-                    base.scaled(crate::ui::widgets::CTRL_FOCUS_SCALE),
-                    Some(i as u32),
-                )
+                let y = self.hero_chain(measure, meta).btn_y - vertical;
+                let placed = self.hero_row(set, y, measure, meta).placed(i, at, Rect::FULL);
+                (placed.rect, placed.rest_rect, placed.index)
             }
             Located::Season(i) => {
                 let base = self.season_metrics.rect(
@@ -2338,10 +2333,16 @@ impl DetailScreen {
         }
     }
 
+    /// The hero's row on this frame, its top at `y`.
+    fn hero_row(&self, set: hero::HeroSet, y: f32, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) -> ControlLine<{ hero::MAX_CONTROLS }> {
+        hero::hero_line(set, y, self.row_widths(set, measure, meta), self.ctl_pop.pops(crate::ui::press::scale()))
+    }
+
     fn draw_buttons<H: ContentLike + crate::screens::registry::MetadataLike>(&self, p: Painter, cx: &Cx<'_, H>, y: f32, nav_page_alpha: f32) {
         let meta = H::metadata(cx);
         let set = self.hero_set(meta);
         let widths = self.row_widths(set, cx.measure, meta);
+        let line = hero::hero_line(set, y, widths, self.ctl_pop.pops(crate::ui::press::scale()));
         let current = cx.focus.current.map(|k| k.elem);
         // Deliberately `hero_ctls`, not `hero::visible_ctls`: the row's FOCUSABLE extent narrows
         // to Play the instant `full_trailer()` flips (that gate lives in `valid`/`focusable` and
@@ -2349,7 +2350,7 @@ impl DetailScreen {
         // fades every button through `chrome`'s `preview_chrome` alpha (`draw_hero`), and cutting
         // four of the five pills here a frame early defeats that fade before it can be seen.
         let (controls, n) = hero::hero_ctls(set);
-        let last = hero::hero_btn_rect_at(set, n.saturating_sub(1), y, widths);
+        let last = line.rest(n.saturating_sub(1));
         let row = [
             crate::ui::consts::MARGIN_X,
             y - self.scroll.pos,
@@ -2375,9 +2376,9 @@ impl DetailScreen {
             ControlGround::Keyed
         };
         for (i, ctl) in controls[..n].iter().copied().enumerate() {
-            let rect = hero::hero_btn_rect_at(set, i, y, widths);
+            let rect = line.stands(i);
             let focused = current == Some(ctl.elem());
-            let scale = self.ctl_pop.scale(i);
+            let scale = line.scale(i);
             match ctl {
                 hero::HeroCtl::Play => Button::new(
                     hero::hero_pill_label(set.restart).as_ptr(),
@@ -3648,8 +3649,7 @@ impl DetailScreen {
             hero::HeroCtl::Alt | hero::HeroCtl::Version | hero::HeroCtl::Tracks => {
                 let set = self.hero_set(meta);
                 if let Some(i) = hero::index_of(set, ctl) {
-                    let widths = self.row_widths(set, cx.measure, meta);
-                    let mut rect = hero::hero_btn_rect_at(set, i, self.hero_chain(measure, meta).btn_y, widths);
+                    let mut rect = self.hero_row(set, self.hero_chain(measure, meta).btn_y, measure, meta).rest(i);
                     rect.y -= self.scroll.pos;
                     // The ANCHOR travels on the argument, bit for bit, so the surface places
                     // itself off the pill without the page or a static holding a `Rect` for it.

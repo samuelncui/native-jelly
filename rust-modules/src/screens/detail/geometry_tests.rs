@@ -541,3 +541,24 @@ fn detail_focus_up_from_filmstrip_lands_on_the_selected_season_not_the_nearest_t
         clear();
     }
 }
+
+#[test]
+fn the_hero_buttons_are_placed_and_pointed_at_through_their_line() {
+    let sid = ServerId::UNSET;
+    let _serial = install(fixture(sid));
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let mut screen = bare(sid, "show");
+    for _ in 0..80 { screen.ctl_pop.step(Some(0), 1.0 / 60.0); }
+    let context = cx(&measure, None);
+    let meta = test_store().view();
+    let set = screen.hero_set(meta);
+    let line = screen.hero_row(set, screen.hero_chain(&measure, meta).btn_y, &measure, meta);
+    let mut frame = DrawFrame::new(&context, Painter::root());
+    screen.record_stops(&mut frame);
+    let stops = frame.into_stops();
+    for (i, control) in hero::hero_ctls(set).0[..line.n].iter().enumerate() {
+        let placed = Focusable::<TestHost>::place(&screen, &control.elem(), &context, At::Drawn).unwrap();
+        assert_eq!(placed.rect, line.face(i));
+        assert!(stops.iter().any(|stop| stop.key.elem == control.elem() && stop.rect == line.face(i)));
+    }
+}

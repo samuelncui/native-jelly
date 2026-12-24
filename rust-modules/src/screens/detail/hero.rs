@@ -28,7 +28,8 @@ use crate::metadata::{Detail, Episode, Extra};
 use crate::ui::label::HAlign;
 use nj_machine::machine::{GroupId, Measure};
 use crate::ui::text_view::TextView;
-use crate::ui::widgets::{CircleButton, PosterMark};
+use crate::ui::control_line::{ControlLine, Edge, Way};
+use crate::ui::widgets::{CircleButton, Pops, PosterMark};
 use crate::ui::{theme, Painter, Rect};
 
 /// The hero's whole `u32` elem namespace. A later Detail package's own range must start here.
@@ -494,32 +495,28 @@ pub(crate) struct HeroWidths {
     pub(crate) open: [f32; DISC_SLOTS],
 }
 
-/// The accumulation itself, PURE: the drawn frame of control `i` in `set`, given both pills'
-/// measured widths. Ported verbatim from `ui/detail.rs::hero_btn_rect_at`.
-pub(crate) fn hero_btn_rect_at(set: HeroSet, i: usize, y: f32, cw: HeroWidths) -> Rect {
+/// The row of controls in `set`, its top at `y`, at the measured widths.
+pub(crate) fn hero_line(set: HeroSet, y: f32, cw: HeroWidths, pops: Pops<MAX_CONTROLS>) -> ControlLine<MAX_CONTROLS> {
     let (v, n) = hero_ctls(set);
-    let mut x = crate::ui::consts::MARGIN_X;
-    let mut w = cw.pill;
-    for (k, c) in v[..n].iter().enumerate() {
-        w = match c {
-            HeroCtl::Play => cw.pill,
-            HeroCtl::Version => cw.version,
-            HeroCtl::Tracks => cw.tracks,
-            HeroCtl::AddToPlaylist => cw.playlist,
-            HeroCtl::GoToShow => cw.show,
-            HeroCtl::Alt => cw.alt,
-            HeroCtl::Restart => cw.disc[0],
-            HeroCtl::Trailer => cw.disc[1],
-            HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => cw.disc[2],
-            HeroCtl::Favourite => cw.disc[SLOT_FAVOURITE],
-            HeroCtl::Shuffle => cw.disc[3],
-        };
-        if k >= i {
-            break;
-        }
-        x += w + CGAP;
-    }
-    Rect::new(x, y, w, CD)
+    let sizes = v.map(|c| (match c {
+        HeroCtl::Play => cw.pill,
+        HeroCtl::Version => cw.version,
+        HeroCtl::Tracks => cw.tracks,
+        HeroCtl::AddToPlaylist => cw.playlist,
+        HeroCtl::GoToShow => cw.show,
+        HeroCtl::Alt => cw.alt,
+        HeroCtl::Restart => cw.disc[0],
+        HeroCtl::Trailer => cw.disc[1],
+        HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => cw.disc[2],
+        HeroCtl::Favourite => cw.disc[SLOT_FAVOURITE],
+        HeroCtl::Shuffle => cw.disc[3],
+    }, CD));
+    ControlLine { way: Way::Row, x: Edge::Start(crate::ui::consts::MARGIN_X), y: Edge::Start(y), gap: CGAP, sizes, n, pops }
+}
+
+/// Where control `i` of [`hero_line`] rests.
+pub(crate) fn hero_btn_rect_at(set: HeroSet, i: usize, y: f32, cw: HeroWidths) -> Rect {
+    hero_line(set, y, cw, Pops::REST).rest(i)
 }
 
 /// Every disc's drawn width right now, given the row's set, both pills' widths, each disc's
