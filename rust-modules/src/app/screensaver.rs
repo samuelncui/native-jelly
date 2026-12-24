@@ -43,8 +43,9 @@ pub(super) struct Screensaver {
 enum Waking {
     /// Until it comes up, its `(sym, wcode)` pair.
     Key((u32, u32)),
-    /// Until it rests; `since` is when it ended the screensaver.
-    Pointer { since: u32 },
+    /// Until it rests. `click` is when it ended the screensaver, until the button has come up: one click is
+    /// part of it.
+    Pointer { click: Option<u32> },
 }
 
 impl Screensaver {
@@ -99,8 +100,12 @@ impl Screensaver {
                 (Waking::Pointer { .. }, Input::Move) if same => { self.waking = Some((waking, now)); return true; }
                 // Pressing the button shakes the remote, so the click that was meant to end the
                 // screensaver comes just after a move did. Too early to be aimed at the page.
-                (Waking::Pointer { since }, Input::Click) if now.wrapping_sub(since) <= GESTURE_GAP_MS => return true,
-                (Waking::Pointer { .. }, Input::Release) => return true,
+                (Waking::Pointer { click: Some(at) }, Input::Click) if now.wrapping_sub(at) <= GESTURE_GAP_MS => return true,
+                // The next click is the page's; letting go shakes the pointer once more.
+                (Waking::Pointer { .. }, Input::Release) => {
+                    self.waking = Some((Waking::Pointer { click: None }, now));
+                    return true;
+                }
                 // …and a key's press shakes it too: that moves nothing, and the key is still down.
                 (Waking::Key(_), Input::Move) if same => return true,
                 (_, Input::Key { key: (_, WCODE_POINTER_HIDDEN), .. }) => {}
@@ -118,7 +123,7 @@ impl Screensaver {
             // The end of something that began before the screensaver did; the loop still clears it.
             Input::Key { down: false, .. } | Input::Release => return false,
             Input::Key { key, .. } => Some((Waking::Key(key), now)),
-            Input::Move | Input::Click => Some((Waking::Pointer { since: now }, now)),
+            Input::Move | Input::Click => Some((Waking::Pointer { click: Some(now) }, now)),
             Input::Text => None,
         };
         self.waking = waking;
@@ -368,6 +373,21 @@ mod tests {
             assert!(s.takes(Input::Move, WAIT + i * 16));
         }
         assert!(!s.takes(Input::Click, WAIT + 1_600), "aimed at something since");
+    }
+
+    /// A second click right after the one that ended it, to play a paused film on: the page gets it. The
+    /// pointer's shaking in between is spent, whether the click or a move before it ended the screensaver.
+    #[test]
+    fn after_the_button_came_up_the_next_click_is_the_pages() {
+        for moved_first in [false, true] {
+            let mut s = shown_at(WAIT);
+            if moved_first { assert!(s.takes(Input::Move, WAIT)); }
+            assert!(s.takes(Input::Click, WAIT + 20));
+            assert!(s.takes(Input::Release, WAIT + 100));
+            assert!(s.takes(Input::Move, WAIT + 120), "the shaking of letting go");
+            assert!(!s.takes(Input::Click, WAIT + 300), "moved_first={moved_first}");
+            assert!(!s.takes(Input::Release, WAIT + 380));
+        }
     }
 
     #[test]

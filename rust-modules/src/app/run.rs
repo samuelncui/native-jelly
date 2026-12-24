@@ -2526,7 +2526,7 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
             let (vx, vy, vw, vh) = nj_base::surface::viewport();
             glViewport(vx, vy, vw, vh);
             if app.screensaver.shown() {
-                super::screensaver::draw(app);
+                crate::ui::guard(|| super::screensaver::draw(app));
                 return (vx, vy, vw, vh);
             }
             // EVERY screen draws inside ONE panic barrier. `nj_run` is `extern "C"` (main.c calls
