@@ -1378,6 +1378,13 @@ mod tests {
         let server = crate::catalog::rendezvous_test_support::Rendezvous::start(&[], answer);
         let client = crate::catalog::client_for(server.sid).unwrap();
         let jf = client.jf().expect("a Jellyfin seat");
+        // The guide is read by the kept sign-in, and only for the current server.
+        let url = client.origin().server_url();
+        let _signed_in = crate::jf::preferences::LiveSignInForTest::new(&url, "user-rendezvous");
+        let kept = crate::jf::store::current().unwrap();
+        crate::jf::store::set_live(Some(crate::jf::store::Stored { token: client.current_token(), ..kept }));
+        let before = crate::catalog::current_server();
+        assert!(crate::catalog::set_current(server.sid));
         let section = ids::intern(VIEW);
         let fail = |parts: &[&'static str]| *FAILING.lock().unwrap() = parts.to_vec();
         let states = |shelves: Vec<JfShelf>| shelves.into_iter()
@@ -1413,5 +1420,6 @@ mod tests {
         assert!(jf.library_shelves(section, 12).is_none());
         assert_eq!(grid(), None);
         fail(&[]);
+        crate::catalog::set_current(before);
     }
 }
