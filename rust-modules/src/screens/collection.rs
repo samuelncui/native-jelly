@@ -160,6 +160,7 @@ pub(crate) struct CollectionScreen {
     /// `(items, summary bytes)` the last [`Self::sync`] saw — derived, not logical state. The
     /// frame tick re-syncs only when either moved; `StoreChanged` always re-syncs.
     synced: Option<(usize, usize)>,
+    /// The members' focus pop, as every wall's. Presentation, not logical state.
     pops: crate::ui::poster_grid::CardPops,
     /// The header summary's focus lift ([`Self::summary_marked`]). Presentation, not logical state.
     summary_lift: crate::ui::text_lift::TextLift,
@@ -981,7 +982,7 @@ mod tests {
         let wall = screen.wall(store.view().current().unwrap(), Some(focus), 1.0);
         let rows: Vec<f32> = (0..30).step_by(COLS).map(|i| wall.at(i).rest)
             .filter(|&rest| !CollectionScreen::above_edge(rest)).map(|rest| rest.y).collect();
-        assert!((rows[0] - CONTENT_TOP).abs() < 0.5, "first drawn row at {}", rows[0]);
+        assert!((rows[0] - (CONTENT_TOP - POSTER_POP)).abs() < 0.5, "first drawn row at {}", rows[0]);
         assert_eq!(head_alpha(scroll), 0.0, "no remnant of the header");
         assert_eq!(head_alpha(0.0), 1.0);
     }

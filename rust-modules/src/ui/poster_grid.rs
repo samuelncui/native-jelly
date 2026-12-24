@@ -33,9 +33,10 @@ struct Released {
 /// (`FocusHighlightHelper.FocusAnimator`: one animator per card, started from its current level, with
 /// an `immediate` switch for a card that comes up already in its state).
 ///
-/// Only a move by the user is animated, and the page says so with [`lift`](Self::lift). Any other
-/// focus (a page that comes back, a list that changed under it) is taken over at full size by
-/// [`tick`](Self::tick), so a page returns as it was left.
+/// A move from one card to another is always animated. When no card had the focus, the page says with
+/// [`lift`](Self::lift) that the user came to the wall; any other focus (a page that comes back, a card
+/// whose own left the list) is taken over at full size by [`tick`](Self::tick), so a page returns as it
+/// was left.
 ///
 /// A card is known by its element key, so its motion follows it when the list is published again;
 /// `index` is where it was last, resolved once per publication and never by a search during draw.
@@ -83,11 +84,13 @@ impl CardPops {
     /// One frame. `focused` is the key and place of the card that holds focus.
     pub(crate) fn tick(&mut self, focused: Option<(u32, usize)>, sty: &RowStyle, dt: f32) {
         let target = if focused.is_some() { CARD_FOCUS_SCALE } else { 1.0 };
-        if focused != self.focus {
+        if let (Some((elem, index)), Some(_)) = (focused, self.focus) {
+            self.lift(elem, index);
+        } else if focused != self.focus {
             if focused.is_some() { self.released.clear(); } else { self.release(); }
-            self.focus = focused;
             self.spring = Spring::at(target);
         }
+        self.focus = focused;
         self.spring.step(target, sty.k_scale, dt);
         self.released.retain_mut(|card| {
             card.spring.step(1.0, sty.k_scale, dt);
@@ -99,14 +102,13 @@ impl CardPops {
     /// radius, the shadow and the label of a card all follow the one scale, and so does the room its
     /// neighbours leave it.
     ///
-    /// A focus this motion has not heard of yet stands alone at full size, as the next
-    /// [`tick`](Self::tick) takes it over; and a card that has only just lost the focus keeps its size
-    /// until that tick lets it go.
+    /// This is what the next [`tick`](Self::tick) goes on from: a card that has only just lost the focus
+    /// keeps its size until then, and a focus that is taken over stands alone at full size already.
     fn live(&self, focus: Option<(u32, usize)>) -> impl Iterator<Item = (usize, f32)> + Clone + '_ {
-        let unheard = focus.filter(|(elem, _)| self.focus.is_none_or(|(held, _)| held != *elem));
+        let taken = focus.filter(|_| self.focus.is_none());
         let held = self.focus.map(|(_, at)| (at, self.spring.pos));
         self.released.iter().map(|card| (card.index, card.spring.pos)).chain(held)
-            .filter(move |_| unheard.is_none()).chain(unheard.map(|(_, at)| (at, CARD_FOCUS_SCALE)))
+            .filter(move |_| taken.is_none()).chain(taken.map(|(_, at)| (at, CARD_FOCUS_SCALE)))
     }
 
     /// Canonical animation state: a spring mid-flight decides the next frames even when two walls
@@ -269,16 +271,17 @@ impl Wall<'_> {
 
 /// The scroll that shows row `row` focused on a page whose rows SNAP to a content edge (the
 /// Collection page, `Collections.dc.html` C2): the least that shows the focused card and its label,
-/// rounded UP to the scroll that puts some row's top exactly at `edge`, so the page never rests with a
-/// row cut by the edge. Row 0 reveals the document's head (scroll 0), as the Library's `row_reveal(0)`
+/// rounded UP to the scroll that puts some row's resting top exactly at `edge`, so the page never rests
+/// with a row cut by the edge. It goes by the resting tops, so moving up onto that row leaves the scroll
+/// alone and only the row itself moves. Row 0 reveals the document's head (scroll 0), as the Library's `row_reveal(0)`
 /// does; no rounding passes `row` itself, so the focused row always shows.
 pub(crate) fn snap_row(current: f32, row: usize, sty: &RowStyle, top: f32, edge: f32) -> f32 {
     if row == 0 { return 0.0; }
-    let at = |k| top + row_top(k, sty, std::iter::once((row, 1.0)));
+    let at = |k| top + k as f32 * row_pitch(sty);
     let min = card_row::reveal(current, at(row) + sty.h + sty.room(1.0).1 - (SCR_H - MARGIN_Y),
         at(row) - edge, f32::INFINITY);
     if min <= 0.0 { return 0.0; }
-    (0..=row).map(|k| at(k) - edge).find(|&at| at >= min - 0.5).unwrap_or(at(row) - edge)
+    (0..=row).map(|k: usize| at(k) - edge).find(|&at| at >= min - 0.5).unwrap_or(at(row) - edge)
 }
 
 /// The D-pad neighbour of card `index` in a `len`-card grid of `cols` columns. Down from above a
@@ -390,6 +393,20 @@ mod tests {
         assert!(leaving < focused && leaving > wall(&CardPops::new(), None).at(COLS).rect().y);
     }
 
+    /// The wheel and the page keys move the focus without a word to the wall.
+    #[test]
+    fn a_focus_that_goes_to_another_card_unannounced_moves_there_over_frames() {
+        let mut pops = walked(1, &[], 0);
+        let before = wall(&pops, Some(1)).row_top(3);
+        assert_eq!(wall(&pops, Some(13)).at(13).scale, 1.0, "nothing jumps before the first frame");
+        for _ in 0..8 {
+            pops.tick(Some((13, 13)), &STYLE, DT);
+            let wall = wall(&pops, Some(13));
+            assert!(wall.at(1).scale > 1.0 && wall.at(13).scale < CARD_FOCUS_SCALE);
+            assert!((wall.row_top(3) - before).abs() < 0.25, "the rows under both stay");
+        }
+    }
+
     #[test]
     fn a_settled_wall_stops_requesting_frames() {
         let mut pops = walked(1, &[7], 2);
@@ -413,7 +430,11 @@ mod tests {
             scroll = snap_row(scroll, row, &STYLE, top, edge);
             let pops = walked(row * COLS, &[], 0);
             let wall = Wall { y: top - scroll, ..wall(&pops, Some(row * COLS)) };
-            assert!((0..=row).any(|k| (wall.row_top(k) - edge).abs() < 0.01), "row {row}: a row rests on the edge");
+            let shown = (0..=row).find(|&k| wall.row_top(k) >= MARGIN_Y - 0.5).unwrap();
+            assert!((wall.y + shown as f32 * row_pitch(&STYLE) - edge).abs() < 0.01, "row {row}: a row rests on the edge");
+            if shown > 0 {
+                assert_eq!(snap_row(scroll, shown, &STYLE, top, edge), scroll, "up onto the row on the edge scrolls nothing");
+            }
             let card = wall.at(row * COLS).rect();
             assert!(card.y >= MARGIN_Y - 0.5, "row {row} at {}", card.y);
             assert!(card.y + card.h + STYLE.text_h <= SCR_H - MARGIN_Y + 0.5, "row {row}: the text shows whole");

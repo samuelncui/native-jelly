@@ -1011,10 +1011,9 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 if matches!(by, By::Dir | By::Pointer) {
                     self.initial = false;
                     self.provisional = None;
-                    // A deliberate move is the only focus change the poster wall animates: the
-                    // tile grows from rest over the frames after this, as a shelf's does. A
-                    // restore or a reconcile is left to `GridPart::tick`, which adopts its cell
-                    // at full scale so a page returning from a Detail push lands as it was left.
+                    // A card the user comes to grows from rest over the frames after this, as a
+                    // shelf's does. A restore is left to `GridPart::tick`, which takes it over at
+                    // full scale, so a page returning from a Detail push lands as it was left.
                     if let Some(index) = Some(*to).filter(|key| key.entry == self.entry)
                         .and_then(|key| self.pair.detail.index_of(key.elem)) {
                         self.pair.detail.lift(index);

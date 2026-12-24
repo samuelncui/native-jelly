@@ -120,9 +120,8 @@ pub(super) struct GridPart {
     scroll: f32,
     target_layout: Layout,
     scroll_target: f32,
-    /// The cards' focus pop, which every wall shares. It only grows a card from REST when a
-    /// deliberate MOVE does ([`lift`](Self::lift), from the `FocusMoved` arm for `By::Dir` /
-    /// `By::Pointer`); a page coming back from a Detail push lands exactly as it was left.
+    /// The cards' focus pop, which every wall shares. [`lift`](Self::lift) tells it that the user came
+    /// to the wall; a page coming back from a Detail push lands exactly as it was left.
     pops: CardPops,
     snapshot: Option<crate::stores::browse::ListingSnapshot>,
     indexes: GridIndexes,
@@ -177,9 +176,8 @@ impl GridPart {
         }
     }
 
-    /// A deliberate move put focus on the cell at `index`: its card grows from rest while the one
-    /// before it lets go. Called from the `FocusMoved` arm for `By::Dir` / `By::Pointer` and from
-    /// nowhere else: that is the only focus change the eye should see travel.
+    /// The user moved the focus to the cell at `index`, perhaps from outside the wall: its card grows
+    /// from rest.
     pub(super) fn lift(&mut self, index: usize) {
         self.follow_motion();
         if let Some(elem) = self.elem_at(index) { self.pops.lift(elem, index); }

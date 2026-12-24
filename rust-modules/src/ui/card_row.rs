@@ -780,7 +780,7 @@ impl TileLabel {
 /// on every click, against the design's "a pop/press never moves it". Every caller in the app
 /// passes the press-inclusive scale (Home, the Library's shelves AND its grid, Search, Detail's
 /// Related, Person, the profile picker); the grid was the one exception, for the length of
-/// phase 8, and the grids' `poster_grid::CardPops::scale` is one scale for both since.
+/// phase 8, and [`CardAt`] holds one scale for both since.
 pub(crate) fn draw_focused(
     p: Painter,
     art: Art,
