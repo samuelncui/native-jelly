@@ -106,7 +106,8 @@ converted to AC-3 in the app.
 
 The app packs each DTS core frame into an IEC 61937 burst (as FFmpeg's `spdif` muxer does) and
 declares the stream `PCM` with `pcmInfo` S16LE stereo at the core's own rate: 32, 44.1 or 48 kHz,
-from the track's sample rate, or 48 kHz when the track's rate is unknown or another. LG allocates a
+from the track's sample rate (`route::audio_output::dts_core_rate`: a 96 or 88.2 kHz track has a core
+at half its rate), or 48 kHz when the track's rate is unknown or another. LG allocates a
 PCM decoder, and a receiver set to pass-through sees DTS. Only the 5.1 core is sent, so the receiver
 shows DTS, not DTS-HD MA.
 
