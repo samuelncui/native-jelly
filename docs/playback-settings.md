@@ -130,8 +130,8 @@ A route that lacks an ability stays listed, greyed out, and OK does nothing on i
 the list says what the focused route does and lists its conditions, each ticked or crossed. A row
 already set to a greyed-out route keeps it, its value greyed, and plays that format through the
 server's transcode (`devcaps::playable_route`). What another setting decides (the sound output,
-Digital Sound Output, the receiver's formats, WOW Orchestra) never greys a route; *GStreamer*'s panel
-names what the owner has to see to.
+Digital Sound Output, the receiver's formats, WOW Orchestra) never greys a route; the panel says
+where the TV's Digital Sound Output must be on Pass Through.
 
 **GStreamer's bitstream as PCM.** *GStreamer* on the TrueHD, DTS and DTS-HD rows plays as *PCM via
 GStreamer* where the bitstream cannot go out: on the TV's own mix, or at a sample rate its carrier

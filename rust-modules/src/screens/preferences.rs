@@ -741,6 +741,11 @@ fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::rou
                 msg::settings_audio_panel_bitstream_pcm()),
             conditions_of(AudioRoute::GstPassthrough),
         ),
+        // LG passes the Dolby Digital Plus that carries these through under the same setting.
+        Value::AudioRoute(_, route @ (AudioRoute::Liblxa | AudioRoute::LiblxaHbr)) => (
+            format!("{} {}", route_panel_text(*route), msg::settings_audio_panel_passthrough()),
+            conditions_of(*route),
+        ),
         Value::AudioRoute(_, route) => (route_panel_text(*route).into(), conditions_of(*route)),
         Value::DolbyNote => (msg::settings_audio_panel_system_dolby().into(), None),
         Value::Eac3Rate(nj_platform::devcaps::Eac3Rate::High) => (msg::settings_audio_eac3_panel_high().into(), None),
