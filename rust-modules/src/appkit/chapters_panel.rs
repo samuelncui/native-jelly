@@ -248,7 +248,7 @@ fn clamp_index<K: IndexElem>(entry: EntryId, want: FocusKey<K>, n: usize) -> Foc
 /// **The Engine-shaped view of this strip** (restructure phase 12): one horizontal `Row` focus
 /// group over the chapter cards, built fresh by `screens::player::overlay::PlayerOverlayScreen`
 /// each frame from a `&ChaptersState` — the same borrowed-view shape `ui::table_screen::TablePart`
-/// and `ui::geom::Shelf` use for every other list-shaped component, so the strip answers the same
+/// uses for a table, so the strip answers the same
 /// [`Focusable`]/[`Part`] query protocol every other screen does.
 ///
 /// **`state` is a SHARED reference** — every [`Focusable`] method here is a pure read (`&self`),

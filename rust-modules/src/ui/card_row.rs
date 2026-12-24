@@ -6,12 +6,12 @@
 //! literally the same component — [`RowStyle::HOME`] is the single source of the shelf's motion and
 //! geometry that both screens read.
 //!
-//! What stays per-caller is only the x/`base_y` positioning loop, because home threads `env.sp` and
-//! splits the loop across the `Grid`'s two-pass **cross-row** focused-last z-order (invariant #3 in
-//! `ui/CLAUDE.md`) — which a lone detail row doesn't have. So `CardRow` deliberately owns spring
-//! state + the leaf tile draws, and NEVER draws a whole row or applies an in-row focused-last pass
-//! on a caller's behalf. It's decoupled from any focus globals / catalog: focus is a plain
-//! `Option<usize>`, the item art is a [`Art`] the caller supplies.
+//! [`Shelf`] is that row as one frame sees it: it places the cards, draws them with the focused one
+//! last, and answers the pointer and the cursor from the same places. A page says what is on a card
+//! ([`Face`]) and where the row starts, and no page works out a card's place itself. Home draws the
+//! focused card after all its rows, which is why [`Shelf::draw_others`] and [`Shelf::draw_focused`]
+//! are also separate. The focus is a plain `Option<usize>` and the art an [`Art`] the caller
+//! supplies, so none of it knows the catalog or who owns the focus.
 use crate::ui::consts::*;
 use crate::ui::theme;
 use crate::ui::screen::{At, Placed};
@@ -524,14 +524,6 @@ pub(crate) fn tile_centre_x(i: usize, origin: f32, adv: f32, w: f32, scroll: f32
     origin + i as f32 * adv - scroll + w * 0.5
 }
 
-/// The SETTLED rect of tile `i` — the one formula [`strip`] draws by and `ui::geom::Shelf::place`
-/// answers with (spec §7.1: draw calls place). The focus pop is applied on top by the caller
-/// (`Rect::scaled` by the cell's spring), never here.
-#[inline]
-pub(crate) fn tile_rect(i: usize, origin: f32, pitch: f32, scroll: f32, row_y: f32, size: (f32, f32)) -> Rect {
-    Rect::new(origin + i as f32 * pitch - scroll, row_y, size.0, size.1)
-}
-
 /// THE clamp-into-view core every scroller shares — uniform slots ([`scroll_into_view`]),
 /// variable-width season tabs, and the home grid's vertical spring: the nearest scroll in
 /// `[0, max]` at which the target band is fully revealed. `lo`/`hi` are the scrolls where the
@@ -797,8 +789,7 @@ pub(crate) struct TileLabel {
     /// 1 for every caller whose band does not animate (the Library grid, the profile picker, the
     /// detail Related shelf), which is why `Default` gives it that.
     pub reveal: f32,
-    /// **How far the tile's row still has to scroll before this tile rests** (see
-    /// [`CardRow::settle_lag`]); `0` for a tile that is not mid-glide. [`place_label`] judges the
+    /// **How far the tile's row still has to scroll before this tile rests**; `0` for a tile that is not mid-glide. [`place_label`] judges the
     /// block's alignment and width at the tile's SETTLED screen position, so a glide does not
     /// re-decide them on every frame.
     pub settle_lag: f32,
@@ -827,7 +818,7 @@ impl TileLabel {
         self.reveal = a;
         self
     }
-    /// Chain this off a shelf's [`CardRow::settle_lag`]: the label is placed for where the tile
+    /// [`Shelf`] fills this in: the label is placed for where the tile
     /// will REST, and only translates with it on the way there.
     pub(crate) fn settling(mut self, lag: f32) -> Self {
         self.settle_lag = lag;
@@ -1457,12 +1448,12 @@ const EDGE_PAD: f32 = 16.0;
 /// allows beyond the card, up to `w`. It is never shifted toward a screen edge: that pulled the
 /// label of a right-hand card under its neighbour, away from the card it names.
 ///
-/// **The panel test is a screen fact and `rect` usually is not.** [`strip`] draws a shelf through
-/// `translate(-scroll_x, 0)`, so every rect below it is a CONTENT coordinate; `p.dx()` converts,
+/// **The panel test is a screen fact and `rect` usually is not.** A page may draw its rows through a
+/// translated painter, so every rect below it is a CONTENT coordinate; `p.dx()` converts,
 /// so the comparison happens in screen space and the answer comes back in the painter's. An
 /// untranslated caller (`home`, `library`, `profiles`) has `dx == 0`.
 ///
-/// **Where the tile is going, not where it is.** `lag` is [`CardRow::settle_lag`]: the centred /
+/// **Where the tile is going, not where it is.** `lag` is [`TileLabel::settle_lag`]: the centred /
 /// leading-edge choice and the block's width are decided at the tile's SETTLED screen position,
 /// while `x` still follows the live card. A tile that glides in from the right used to cross the
 /// panel-edge threshold part-way through, so the block flipped alignment and re-sized (re-eliding
@@ -2175,7 +2166,7 @@ mod tests {
         use crate::ui::{focus, hold, screen::Placed};
         let screen = Rect::new(0.0, 0.0, SCR_W, SCR_H);
         let placed = |i: usize, row: &CardRow| {
-            let rect = tile_rect(i, sty.margin_x, sty.w + sty.gap, row.scroll_x(), 400.0, (sty.w, sty.h));
+            let rect = CardAt::in_line(i, (sty.margin_x - row.scroll_x(), 400.0), sty, std::iter::empty()).rest;
             Placed { rect, rest_rect: rect, clip: screen, index: Some(i as u32) }
         };
         let mut row = CardRow::new();
@@ -2567,6 +2558,58 @@ mod exact_rest_regressions {
             assert!(row.scale(3) > 1.0);
             for _ in 0..120 { row.update(12, Some(4), &style, dt); }
             assert_eq!(row.scale(3), 1.0, "a released cell must leave the focus shader exactly");
+        }
+    }
+}
+#[cfg(test)]
+mod shelf_tests {
+    use super::*;
+    const DT: f32 = 1.0 / 60.0;
+    const STYLES: [RowStyle; 3] = [RowStyle::HOME, RowStyle::EPISODE, RowStyle::CAST];
+
+    fn shelf(row: &CardRow, sty: RowStyle, n: usize, focus: Option<usize>) -> Shelf<'_> {
+        Shelf::new(row, sty, n, 300.0, focus, 1.0)
+    }
+
+    fn rested(sty: &RowStyle, n: usize, focus: Option<usize>) -> CardRow {
+        let mut row = CardRow::new();
+        for _ in 0..300 { row.update(n, focus, sty, DT); }
+        row
+    }
+
+    /// Every card that can paint a pixel is in the range, and the range stays a screen long however
+    /// long the row is.
+    #[test]
+    fn the_cards_on_screen_are_those_a_scan_finds() {
+        for sty in STYLES {
+            for n in [0usize, 1, 3, 12, 300] {
+                for k in 0..200 {
+                    let row = CardRow::new();
+                    let shelf = Shelf { scroll: k as f32 * 193.0, ..shelf(&row, sty, n, None) };
+                    let range = shelf.on_screen();
+                    for i in (0..n).filter(|&i| paint_visible(Painter::root(), shelf.at(i).rect(), 1.0, false)) {
+                        assert!(range.contains(&i), "card {i} of {n} at {} is not in {range:?}", shelf.scroll);
+                    }
+                    assert!(range.len() <= max_visible_cells(&sty) + 1, "{range:?} of {n}");
+                }
+            }
+        }
+    }
+
+    /// The first and the last card included.
+    #[test]
+    fn a_moving_row_keeps_every_card_where_the_pointer_and_the_draw_agree() {
+        for sty in STYLES {
+            for focus in [0, 5, 11] {
+                let row = rested(&sty, 12, Some(focus));
+                let shelf = shelf(&row, sty, 12, Some(focus));
+                let mut drawn = Vec::new();
+                shelf.each(|i, at, focused| drawn.push((i, at, focused)));
+                assert_eq!(drawn.last().map(|d| (d.0, d.2)), Some((focus, true)), "the focused card is drawn last");
+                for (i, at, _) in drawn {
+                    assert_eq!(shelf.placed(i, At::Drawn, Rect::FULL).rect, at.rect());
+                }
+            }
         }
     }
 }

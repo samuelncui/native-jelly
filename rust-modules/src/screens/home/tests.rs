@@ -458,7 +458,7 @@ fn status_action_geometry_does_not_inherit_the_previous_hero_pop_or_slide() {
 }
 
 #[test]
-fn drawn_card_geometry_includes_press_but_its_rest_anchor_does_not() {
+fn a_drawn_card_includes_the_press_but_its_rest_anchor_does_not() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
