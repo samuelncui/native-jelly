@@ -44,7 +44,8 @@ television as `audio_output`: `truehd`, `dts`, `dtshd`, `lpcm`, each one of `gst
 `liblxa_hbr`, `liblxa`, `decode_on_tv`, `passthrough`, `gst_lpcm`, `tv_pcm`, `convert_eac3`,
 `convert_ac3`, `server_transcode`; `eac3_rate` (`high` or `standard`); `earc_rates` (the rates in
 Hz; unset is 48, 96 and 192 kHz). There is no automatic choice: a chosen route is followed as
-chosen, except where *GStreamer*'s bitstream goes as PCM (below).
+chosen, except where *GStreamer*'s bitstream goes as PCM or a liblxa
+route does without liblxa (both below).
 
 | Row | Routes, in order (label on that row) | Default |
 |---|---|---|
@@ -129,13 +130,18 @@ A route that lacks an ability stays listed, greyed out, and OK does nothing on i
 the list says what the focused route does and lists its conditions, each ticked or crossed. A row
 already set to a greyed-out route keeps it, its value greyed, and plays that format through the
 server's transcode (`devcaps::playable_route`). What another setting decides (the sound output,
-Digital Sound Output, the receiver's formats, WOW Orchestra) never greys a route; the panel names
-it as a condition.
+Digital Sound Output, the receiver's formats, WOW Orchestra) never greys a route; *GStreamer*'s panel
+names what the owner has to see to.
 
 **GStreamer's bitstream as PCM.** *GStreamer* on the TrueHD, DTS and DTS-HD rows plays as *PCM via
 GStreamer* where the bitstream cannot go out: on the TV's own mix, or at a sample rate its carrier
 does not fit ([audio-bypass.md](audio-bypass.md#when-a-bitstream-goes-as-pcm)). The server is told the
 same either way (`devcaps::attempt_caps`): the app handles both routes itself.
+
+**A liblxa route without liblxa.** The liblxa routes play the DTS rows as *Passthrough* and TrueHD as
+*Convert to AC-3* where the output or the receiver is known not to take LG's Dolby Digital Plus
+pass-through, judged anew at every start
+([starfish-audio-routes.md](starfish-audio-routes.md#when-the-dd-carrier-is-used)).
 
 **dts_restore_plus on newer TVs (issue #50, unverified).** On the webOS 25/26 sets it targets,
 [dts_restore_plus](https://github.com/josippapez/dts_restore_plus) adds its own DTS decoder to LG's
@@ -160,16 +166,17 @@ speakers, the receiver's PCM channels on an eARC or ARC receiver, stereo elsewhe
 48 kHz, at most 5.1, at the E-AC-3 bitrate: 2 Mb/s (three-block frames) or 1 Mb/s (the standard
 six-block frames every decoder takes). The app resamples with the bundled libswresample (64-tap
 filter, phase shift 14, cutoff 0.95) and dithers only a 16-bit output whose samples it changed.
-PCM's fit, and *GStreamer*'s choice between the bitstream and PCM, read, at the start, the sound
-output and the receiver's descriptors, both from a round of readings asked for then (waiting up to
-1.2 s for it). Each round reads the receiver first (`getSystemSettings`, `getARCState`) and the
-output last, so the output's answer stands for the pair; the cost is that the output's answer waits
-for the two receiver calls, tens of milliseconds as a rule, and at worst a start takes the output as
-unknown. Only the bitstream's choice uses the eARC state. An unknown output counts as neither the
-speakers nor a receiver: *PCM via System* goes in stereo and *PCM via GStreamer* as the track is,
-padded. A receiver with no descriptors read, or none for PCM, takes stereo at 32, 44.1 and 48 kHz. A
-set whose sound output cannot be read (no bus registration, or `getSoundOutput` refused) answers
-every later request at once as unknown, and so does the host simulator.
+PCM's fit, *GStreamer*'s choice between the bitstream and PCM, and the liblxa routes' check read, at
+the start, the sound output and the receiver's descriptors, both from a round of readings asked for
+then (waiting up to 1.2 s for it). Each round reads the receiver first (`getSystemSettings`,
+`getARCState`) and the output last, so the output's answer stands for the pair; the cost is that the
+output's answer waits for the two receiver calls, tens of milliseconds as a rule, and at worst a
+start takes the output as unknown. Only the two bitstream checks use the eARC state. An unknown
+output counts as neither the speakers nor a receiver: *PCM via System* goes in stereo and *PCM via
+GStreamer* as the track is, padded. A receiver with no descriptors read, or none for PCM, takes
+stereo at 32, 44.1 and 48 kHz. A set whose sound output cannot be read (no bus registration, or
+`getSoundOutput` refused) answers every later request at once as unknown, and so does the host
+simulator.
 
 **eARC multichannel rates** (the row reads *eARC rates*; a multi-select of 32, 44.1, 48, 88.2, 96,
 176.4 and 192 kHz: OK ticks or unticks a rate and stays, Back saves; the row lists up to three
