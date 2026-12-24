@@ -1302,18 +1302,18 @@ mod tests {
         };
         let frame = nj_machine::machine::Tick { ms: 0, dt_us: 16_667 };
         run(&mut s, ScreenEvent::Tick(frame), a);
-        assert_eq!(s.card_scale(0, true, 1.0), full, "a focus nobody moved is whole at once");
+        assert_eq!(s.card_scale(0, a), full, "a focus nobody moved is whole at once");
 
         let to = s.key(b);
         run(&mut s, ScreenEvent::FocusMoved { from: None, to, by: By::Dir }, b);
         run(&mut s, ScreenEvent::Tick(frame), b);
-        let (old, new) = (s.card_scale(0, false, 1.0), s.card_scale(1, true, 1.0));
+        let (old, new) = (s.card_scale(0, b), s.card_scale(1, b));
         assert!(old > 1.0 && old < full, "the old card lets go: {old}");
         assert!(new > 1.0 && new < full, "the new one grows: {new}");
 
         s.entries.reverse();
         run(&mut s, ScreenEvent::Tick(frame), b);
-        assert!(s.card_scale(2, false, 1.0) > 1.0, "the entry that lets go is last now");
-        assert_eq!(s.card_scale(0, false, 1.0), 1.0, "and the one in its old place is at rest");
+        assert!(s.card_scale(2, b) > 1.0, "the entry that lets go is last now");
+        assert_eq!(s.card_scale(0, b), 1.0, "and the one in its old place is at rest");
     }
 }

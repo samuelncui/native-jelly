@@ -3,12 +3,12 @@
 use std::ffi::CStr;
 
 use super::*;
-use crate::ui::card_row::{self, TileLabel};
+use crate::ui::card_row::{Face, TileLabel};
 use crate::ui::consts::{CARD_H, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::fmt::{self, RatingScale};
 use crate::ui::icons::Icon;
 use crate::ui::label::{HAlign, Label, VAlign};
-use crate::ui::poster_grid::{self, COLS, STYLE};
+use crate::ui::poster_grid::{self, GridBand, Wall, COLS, MAX_GRID_BANDS, STYLE};
 use crate::ui::screen::{Activate, AxisMask, EdgeRule, ElemKind, GroupKind, Hover, Seat, Stop};
 use crate::ui::text_view::TextView;
 use crate::ui::theme::{self, size, space};
@@ -349,8 +349,16 @@ impl PlaylistsScreen {
         self.pops.lift(elem, index);
     }
 
-    pub(super) fn card_scale(&self, index: usize, focused: bool, press: f32) -> f32 {
-        self.pops.scale(self.elem(index), index, focused, press, &STYLE)
+    /// The wall at `scroll` while `focus` holds focus.
+    fn wall(&self, focus: Option<u32>, scroll: f32, press: f32) -> Wall<'_> {
+        let focus = focus.and_then(|elem| self.index(elem).map(|index| (elem, index)));
+        Wall { sty: STYLE, cols: COLS, n: self.len(), y: GRID_TOP - scroll,
+            bands: [GridBand::CLOSED; MAX_GRID_BANDS], pops: &self.pops, focus, press }
+    }
+
+    #[cfg(test)]
+    pub(super) fn card_scale(&self, index: usize, focus: u32) -> f32 {
+        self.wall(Some(focus), self.scroll.pos, 1.0).at(index).scale
     }
 
     fn follow_cards(&mut self) {
@@ -361,10 +369,9 @@ impl PlaylistsScreen {
 
     pub(super) fn grid_place<H: AppLike>(&self, elem: u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
         if let Some(index) = self.index(elem) {
-            let scroll = if at == At::Drawn { self.scroll.pos }
-                else { self.scroll_for(cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem)) };
-            let cell = poster_grid::cell(index, GRID_TOP, scroll, &[]);
-            Some(Placed { rect: cell.scaled(crate::ui::widgets::CARD_FOCUS_SCALE), rest_rect: cell, clip: GRID_CLIP, index: Some(index as u32) })
+            let focus = cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
+            let scroll = if at == At::Drawn { self.scroll.pos } else { self.scroll_for(focus) };
+            Some(self.wall(focus, scroll, cx.press.scale).placed(index, at, GRID_CLIP))
         } else if self.grid_group(elem) == Some(TOOLS) {
             let rect = self.control_rect(elem, cx.measure);
             Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
@@ -374,26 +381,21 @@ impl PlaylistsScreen {
         } else { None }
     }
 
-    fn draw_card<H: AppLike>(&self, f: &mut DrawFrame<'_, '_, H>, p: Painter, index: usize, focused: bool) {
-        let Some(card) = self.card(index) else { return };
-        let facts = card.facts(self.sid);
-        let cell = poster_grid::cell(index, GRID_TOP, self.scroll.pos, &[]);
-        let scale = self.card_scale(index, focused, f.press.scale);
-        let rect = cell.scaled(scale);
-        if !card_row::paint_visible(p, rect, scale, focused) { return; }
-        let art = Art::Poster(Some(facts));
-        if focused {
-            card_row::draw_focused(p, art, rect, scale, &STYLE, None, &TileLabel::default(), f.measure);
-        } else { card_row::draw_tile(p, art, rect, scale, &STYLE, None); }
-        // The neutral collection widget draws its own multiline name when artwork is absent.
-        if facts.kind != TileKind::Collection || !facts.thumb.is_empty() {
-            widgets::poster_label(p, rect, STYLE.tile_radius(rect, scale), facts.title, f.measure);
-        }
-        if f.records_stops() {
-            if let Some(elem) = self.elem(index) {
-                f.stop(p, Stop { key: self.key(elem), rect, rest_rect: cell, clip: GRID_CLIP,
-                    hover: Hover::Focus, activate: Activate::Press });
-            }
+    fn draw_wall<H: AppLike>(&self, f: &mut DrawFrame<'_, '_, H>, p: Painter, focus: Option<u32>) {
+        let wall = self.wall(focus, self.scroll.pos, f.press.scale);
+        let facts = |i| self.card(i).map(|card| card.facts(self.sid));
+        wall.draw(p, f.measure,
+            |i| Some(Face { art: Art::Poster(Some(facts(i)?)), resume: None, label: TileLabel::default() }),
+            |p, i, at, _| {
+                // The neutral collection widget draws its own multiline name when artwork is absent.
+                let Some(facts) = facts(i).filter(|t| t.kind != TileKind::Collection || !t.thumb.is_empty()) else { return };
+                widgets::poster_label(p, at.rect(), STYLE.tile_radius(at.rect(), at.scale), facts.title, f.measure);
+            });
+        if !f.records_stops() { return; }
+        for i in wall.each() {
+            let Some(elem) = self.elem(i) else { continue };
+            let Placed { rect, rest_rect, clip, .. } = wall.placed(i, At::Drawn, GRID_CLIP);
+            f.stop(p, Stop { key: self.key(elem), rect, rest_rect, clip, hover: Hover::Focus, activate: Activate::Press });
         }
     }
 
@@ -456,10 +458,7 @@ impl PlaylistsScreen {
 
         let _scope = f.clip(p, GRID_CLIP);
         let clipped = p.clipped(GRID_CLIP);
-        for i in poster_grid::visible(self.len(), GRID_TOP, self.scroll.pos) {
-            if current != Some(i) { self.draw_card(f, clipped, i, false); }
-        }
-        if let Some(i) = current { self.draw_card(f, clipped, i, true); }
+        self.draw_wall(f, clipped, focused);
     }
 }
 
@@ -512,7 +511,7 @@ mod tests {
         assert_eq!(s.wheel_destination(Some(last - 1), -1.0), Some(s.key(last)));
         assert_eq!(s.wheel_destination(Some(last), -1.0), None);
         assert_eq!(s.wheel_destination(Some(FIRST), 1.0), Some(s.key(CREATE)));
-        let cell = poster_grid::cell(COLS, GRID_TOP, s.scroll_for(Some(last)), &[]);
+        let cell = s.wall(Some(last), s.scroll_for(Some(last)), 1.0).at(COLS).rest;
         assert_eq!(cell.y, GRID_TOP);
         assert!(cell.scaled(crate::ui::widgets::CARD_FOCUS_SCALE).y >= GRID_CLIP.y);
         assert!(cell.y + CARD_H < SCR_H - crate::ui::consts::MARGIN_Y);

@@ -1,18 +1,17 @@
 //! Uniform portrait-grid geometry, caption motion and focus motion, shared by the grids of the
 //! application.
 //!
-//! [`GridBands`] is the collapsing caption band every grid row uses (lifted from the Library's
-//! All grid, which still owns its own rail-aware layout and reads the bands through
-//! [`GridBand`]): only the focused row reserves `card_row::UNDER_LABEL_H` under its posters, and
-//! rows below it move down by what that row grows. [`CardPops`] is the focus pop of the cards of
-//! every wall. The free functions are the six-column grid of a page without an alphabet rail (the
-//! Collection page and the playlists) — row pitch, band-aware cell placement, culling window and reveal arithmetic, so draw, focus placement, scrolling and
-//! paging all describe the same cells. [`neighbour`], [`settled`] and [`growth_before`] are
-//! column-count agnostic, and the Library's rail-aware layout uses them too.
+//! [`Wall`] is the one component every wall of cards is drawn, pointed at and focused through: the
+//! Library, a collection and the playlists. [`GridBands`] is its collapsing caption band: only the
+//! focused row reserves `card_row::UNDER_LABEL_H` under its posters, and rows below it move down by
+//! what that row grows. [`CardPops`] is the focus pop of its cards. The free functions are what a page
+//! scrolls by: the document's row tops, the reveal arithmetic of the six-column walls without an
+//! alphabet rail, and the D-pad's [`neighbour`].
 
-use crate::ui::card_row::{self, RowStyle, LABEL_BAND_COLLAPSED, UNDER_LABEL_H};
+use crate::ui::card_row::{self, CardAt, Face, RowStyle, LABEL_BAND_COLLAPSED, UNDER_LABEL_H};
 use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W, UNDER_LABEL_AIR};
-use crate::ui::{Rect, Spring};
+use crate::ui::screen::{At, Placed};
+use crate::ui::{Painter, Rect, Spring};
 
 pub(crate) const COLS: usize = 6;
 pub(crate) const GAP: f32 = (SCR_W - 2.0 * MARGIN_X - COLS as f32 * CARD_W) / (COLS as f32 - 1.0);
@@ -177,6 +176,14 @@ impl CardPops {
         pop * if press > 0.0 { press } else { 1.0 }
     }
 
+    /// The cards off their resting scale while `focus` holds focus, by place: [`scale`](Self::scale)'s
+    /// rule for a focus this motion has not heard of yet, and every card still shrinking.
+    fn live(&self, focus: Option<(u32, usize)>, sty: &RowStyle) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let focused = focus.map(|(elem, at)| (at, self.scale(Some(elem), at, true, 0.0, sty)));
+        self.released.iter().filter(move |card| focus.is_none_or(|(_, at)| card.index != at))
+            .map(|card| (card.index, card.spring.pos)).chain(focused)
+    }
+
     /// Canonical animation state: a spring mid-flight decides the next frames even when two walls
     /// draw the same rectangles.
     pub(crate) fn write(&self, c: &mut nj_machine::machine::Canon) {
@@ -197,6 +204,120 @@ impl CardPops {
 /// argument).
 pub(crate) fn settled(row: Option<usize>) -> [GridBand; 1] {
     [row.map_or(GridBand::CLOSED, |row| GridBand { row, expansion: 1.0 })]
+}
+
+/// **A wall of cards as a frame sees it**: the kind of card, the columns, how many cards there are and
+/// the top edge of the first row. It owns the distance between cards and between rows, the room under
+/// the focused row, the pop, which cards are on screen and which is drawn last; the page says what is
+/// on a card and where the wall starts.
+#[derive(Clone, Copy)]
+pub(crate) struct Wall<'a> {
+    pub sty: RowStyle,
+    pub cols: usize,
+    pub n: usize,
+    pub y: f32,
+    pub bands: [GridBand; MAX_GRID_BANDS],
+    pub pops: &'a CardPops,
+    /// The key and place of the focused card.
+    pub focus: Option<(u32, usize)>,
+    /// The live press on the focused card; 0 or 1 for none.
+    pub press: f32,
+}
+
+impl Wall<'_> {
+    pub(crate) fn row_top(&self, row: usize) -> f32 {
+        self.y + row as f32 * row_pitch(&self.sty) + growth_before(row, &self.bands)
+    }
+
+    /// Card `i` as this frame draws it.
+    pub(crate) fn at(&self, i: usize) -> CardAt {
+        self.line(i, self.pops.live(self.focus, &self.sty), self.press)
+    }
+
+    /// Card `i` once the pop has settled.
+    pub(crate) fn settled(&self, i: usize) -> CardAt {
+        self.line(i, self.focus.map(|(_, at)| (at, self.sty.focus_scale)).into_iter(), 1.0)
+    }
+
+    pub(crate) fn placed(&self, i: usize, at: At, clip: Rect) -> Placed {
+        match at {
+            At::Drawn => self.at(i),
+            At::SpringTarget => self.settled(i),
+        }
+        .placed(i, clip)
+    }
+
+    /// The card a move from `from` into this wall lands on: the nearest column of the nearest row, once
+    /// everything has settled.
+    pub(crate) fn nearest(&self, from: &Placed) -> usize {
+        let (last, x, y) = (self.n.saturating_sub(1), from.rect.cx(), from.rect.cy());
+        let nearest = |all: std::ops::Range<usize>, away: &dyn Fn(usize) -> f32| all
+            .min_by(|&a, &b| away(a).total_cmp(&away(b))).unwrap_or(0);
+        let col = nearest(0..self.cols, &|col| (self.settled(col).rest.cx() - x).abs());
+        // An open band moves a row by less than a pitch, so the nearest row is next to the estimate.
+        let row = ((y - self.settled(0).rest.cy()) / row_pitch(&self.sty)).round().max(0.0) as usize;
+        let row = row.min(last / self.cols);
+        let rows = row.saturating_sub(1)..(row + 1).min(last / self.cols) + 1;
+        let row = nearest(rows, &|row| (self.settled(row * self.cols).rest.cy() - y).abs());
+        (row * self.cols + col).min(last)
+    }
+
+    fn line(&self, i: usize, pops: impl Iterator<Item = (usize, f32)>, press: f32) -> CardAt {
+        let (row, cols) = (i / self.cols, self.cols);
+        let pops = pops.filter(|(at, _)| at / cols == row).map(|(at, s)| (at % cols, s));
+        let at = CardAt::in_line(i % cols, (self.sty.margin_x, self.row_top(row)), &self.sty, pops);
+        if self.focus.is_some_and(|(_, focus)| focus == i) { at.pressed(press) } else { at }
+    }
+
+    /// The cards that can touch the screen: one row wider on each side than the collapsed pitch alone
+    /// says, so an open band shifting rows down never culls a visible one.
+    pub(crate) fn on_screen(&self) -> std::ops::Range<usize> {
+        let pitch = row_pitch(&self.sty);
+        let first = ((-self.y - self.sty.h - UNDER_LABEL_H) / pitch).floor().max(0.0) as usize;
+        let end = ((SCR_H - self.y) / pitch).ceil().max(0.0) as usize + 1;
+        let end = end.saturating_mul(self.cols).min(self.n);
+        first.saturating_mul(self.cols).min(end)..end
+    }
+
+    /// The places of the cards on screen, the focused one last so that it stands over its neighbours.
+    pub(crate) fn each(&self) -> impl Iterator<Item = usize> + '_ {
+        let focus = self.focus.map(|(_, i)| i);
+        self.on_screen().filter(move |&i| Some(i) != focus).chain(focus)
+    }
+
+    pub(crate) fn draw<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
+        face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
+        for i in self.each() {
+            self.card(p, i, measure, &face, &over);
+        }
+    }
+
+    /// The focused card alone, for a page that draws it over something else.
+    pub(crate) fn draw_focused<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
+        face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
+        if let Some((_, i)) = self.focus {
+            self.card(p, i, measure, &face, &over);
+        }
+    }
+
+    fn card<'f>(&self, p: Painter, i: usize, measure: &dyn nj_machine::machine::Measure,
+        face: &impl Fn(usize) -> Option<Face<'f>>, over: &impl Fn(Painter, usize, &CardAt, bool)) {
+        let (at, focused) = (self.at(i), self.focus.is_some_and(|(_, focus)| focus == i));
+        if !card_row::paint_visible(p, at.rect(), at.scale, focused) { return; }
+        let Some(mut face) = face(i) else { return };
+        if focused {
+            let row = i / self.cols;
+            let open = self.bands.iter().find(|band| band.row == row).map_or(0.0, |band| band.expansion);
+            face.label = face.label.revealed(card_row::band_reveal(open));
+        }
+        at.draw(p, face, focused, &self.sty, measure);
+        over(p, i, &at, focused);
+    }
+}
+
+/// A COLLAPSED row's pitch; a row whose band is open adds its share of `card_row::BAND_OPEN`.
+pub(crate) const fn row_pitch(sty: &RowStyle) -> f32 {
+    sty.h + LABEL_BAND_COLLAPSED + UNDER_LABEL_AIR
 }
 
 pub(crate) fn rows(len: usize) -> usize { len.div_ceil(COLS) }
@@ -277,6 +398,13 @@ pub(crate) fn visible(len: usize, top: f32, scroll: f32) -> std::ops::Range<usiz
 mod tests {
     use super::*;
 
+    fn cell(index: usize, top: f32, scroll: f32, bands: &[GridBand]) -> Rect {
+        let mut all = [GridBand::CLOSED; MAX_GRID_BANDS];
+        all[..bands.len()].copy_from_slice(bands);
+        Wall { sty: STYLE, cols: COLS, n: 60, y: top - scroll, bands: all, pops: &CardPops::new(), focus: None, press: 1.0 }
+            .at(index).rest
+    }
+
     #[test]
     fn six_portraits_keep_existing_card_size_and_share_one_pitch() {
         let a = cell(0, 400.0, 0.0, &[]);
@@ -318,6 +446,46 @@ mod tests {
             assert!(r.y + CARD_H + UNDER_LABEL_H <= SCR_H - MARGIN_Y + 0.01, "row {row} caption clipped");
             assert!(r.y >= MARGIN_Y - 0.01, "row {row} pushed off the top");
         }
+    }
+
+    /// The draw, the pointer target and the focus ask the wall for one place, and it holds one scale:
+    /// the shadow and the label follow the rectangle through a press and through the shrink of a card
+    /// that lost focus.
+    #[test]
+    fn a_wall_presses_only_the_focused_card_and_gives_it_out_last() {
+        let mut pops = CardPops::new();
+        pops.tick(Some((10, 0)), &STYLE, 1.0 / 60.0);
+        pops.lift(11, 1);
+        pops.tick(Some((11, 1)), &STYLE, 1.0 / 60.0);
+        let wall = Wall { sty: STYLE, cols: COLS, n: 60, y: 200.0, bands: [GridBand::CLOSED; MAX_GRID_BANDS],
+            pops: &pops, focus: Some((11, 1)), press: 0.96 };
+        let (leaving, grown) = (wall.at(0), wall.at(1));
+        assert!(leaving.scale > 1.0 && leaving.scale < STYLE.focus_scale, "{}", leaving.scale);
+        assert_eq!(leaving, Wall { press: 1.0, ..wall }.at(0), "a press leaves the others alone");
+        assert!((grown.scale - 0.96 * Wall { press: 1.0, ..wall }.at(1).scale).abs() < 1.0e-6);
+        for i in 0..COLS * 2 {
+            let at = wall.at(i);
+            assert!((at.rect().w - STYLE.w * at.scale).abs() < 0.001);
+            assert_eq!(wall.placed(i, At::Drawn, Rect::FULL).rect.x, at.rect().x);
+        }
+        assert_eq!(wall.settled(1).scale, STYLE.focus_scale);
+        assert_eq!(wall.settled(0).scale, 1.0);
+        let order: Vec<_> = wall.each().collect();
+        assert_eq!(order.last(), Some(&1));
+        assert_eq!(order.len(), wall.on_screen().len(), "each card once");
+    }
+
+    #[test]
+    fn a_move_into_a_wall_lands_on_the_nearest_card() {
+        let pops = CardPops::new();
+        let mut bands = [GridBand::CLOSED; MAX_GRID_BANDS];
+        bands[..1].copy_from_slice(&settled(Some(1)));
+        let wall = Wall { sty: STYLE, cols: COLS, n: 20, y: 200.0, bands, pops: &pops, focus: None, press: 1.0 };
+        for i in 0..20 { assert_eq!(wall.nearest(&wall.placed(i, At::Drawn, Rect::FULL)), i); }
+        let above = Placed { rect: Rect::new(0.0, 0.0, 10.0, 10.0), ..wall.placed(0, At::Drawn, Rect::FULL) };
+        assert_eq!(wall.nearest(&above), 0);
+        let below = Placed { rect: Rect::new(SCR_W, 5000.0, 10.0, 10.0), ..above };
+        assert_eq!(wall.nearest(&below), 19, "a short last row gives its last card");
     }
 
     #[test]
