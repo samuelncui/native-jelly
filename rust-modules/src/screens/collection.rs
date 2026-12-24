@@ -19,7 +19,7 @@ use crate::ui::screen::{Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, El
     RenderStrategy, Screen, ScreenEvent, Seat, Step, Stop};
 use crate::ui::text_view::TextView;
 use crate::ui::theme;
-use crate::ui::widgets::{self, Art, PageGround, StatusKind, StatusOverlay};
+use crate::ui::widgets::{self, Art, PageGround, StatusKind, StatusOverlay, StatusTiles};
 use crate::ui::{Env, Painter, Rect, Spring};
 
 use super::registry::{tile_facts, AppFx, CardKeys, CardPageMemory, CollectionLike, ContentArg,
@@ -223,9 +223,12 @@ impl CollectionScreen {
         self.meta = (meta_key(collection), meta_line(collection));
         self.summary_more = !collection.summary.is_empty() && summary_view(&collection.summary, measure).truncates(TEXT_W);
         self.links_c.clear();
-        if self.summary_more && !collection.items.is_empty() {
-            self.links_c.push(Link { from: HEADER_GROUP, dir: Dir::Down, to: GRID_GROUP });
-            self.links_c.push(Link { from: GRID_GROUP, dir: Dir::Up, to: HEADER_GROUP });
+        let below = if !collection.items.is_empty() { Some(GRID_GROUP) }
+            else if collection.status == CollectionStatus::Failed { Some(STATUS_GROUP) }
+            else { None };
+        if let Some(below) = below.filter(|_| self.summary_more) {
+            self.links_c.push(Link { from: HEADER_GROUP, dir: Dir::Down, to: below });
+            self.links_c.push(Link { from: below, dir: Dir::Up, to: HEADER_GROUP });
         }
     }
 
@@ -310,15 +313,29 @@ impl CollectionScreen {
         summary_y + summary_view(&collection.summary, measure).measure_h(TEXT_W)
     }
 
-    /// The page's read-out, one per non-Ready status. Loading and Empty are quiet answers centred
+    /// The members are one part of the page once its head is known: on their way, or not read.
+    fn members_missing(collection: &Collection) -> bool {
+        collection.header_ready() && matches!(collection.status, CollectionStatus::Loading | CollectionStatus::Failed)
+    }
+
+    /// The page's read-out, one per non-Ready status. Under a head that is known, loading and a
+    /// failure stand in the place of the first row of members. Empty is a quiet answer centred
     /// in the grid's region (C4a); an unavailable collection (refused, not shared with this
-    /// profile, or gone) fills the page with the shared `Failed` verdict and its reason at the 540
-    /// anchor and no header (C4b) — BACK is the way out, so it offers no action; a transport
+    /// profile, or gone) fills the page with the shared `Failed` verdict and its reason
+    /// and no header (C4b) — BACK is the way out, so it offers no action; a transport
     /// failure is the page-placed `Failed` read-out every page shares (`StatusOverlay::page`,
     /// `ui/CLAUDE.md` rule 4) — Home's and the Library's untyped "can't reach" verdict, so their
     /// glyph too — with its glyph shrunk under the live header rather than drawn over it.
     fn status_overlay<'a>(collection: Option<&Collection>, tick: u32,
         measure: &dyn nj_machine::machine::Measure) -> StatusOverlay<'a> {
+        if let Some(c) = collection.filter(|c| Self::members_missing(c)) {
+            let cell = crate::ui::poster_grid::cell(0, GRID_TOP, 0.0, &[]);
+            let tiles = StatusTiles::row(cell, crate::ui::poster_grid::GAP, crate::ui::poster_grid::COLS);
+            let kind = if c.status == CollectionStatus::Failed { StatusKind::Failed } else { StatusKind::Working };
+            let overlay = StatusOverlay::new(Self::status_frame(), nj_platform::i18n::msg::browse_home_failed_c(), kind)
+                .block(crate::appkit::unread::GLYPH, tiles).phase(tick);
+            return if kind == StatusKind::Failed { overlay.action(nj_platform::i18n::msg::browse_action_retry_c()) } else { overlay };
+        }
         match collection.map(|c| c.status).unwrap_or(CollectionStatus::Loading) {
             CollectionStatus::Loading => StatusOverlay::new(Self::status_frame(), nj_platform::i18n::msg::browse_collection_loading_c(), StatusKind::Working).phase(tick),
             CollectionStatus::Empty => StatusOverlay::new(Self::status_frame(), nj_platform::i18n::msg::browse_collection_empty_c(), StatusKind::Empty),
@@ -326,12 +343,13 @@ impl CollectionScreen {
                 .page(crate::ui::icons::Icon::PersonBadgeXmark)
                 .reason(nj_platform::i18n::msg::browse_collection_unavailable_reason_c()),
             CollectionStatus::Failed => {
-                let overlay = StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
-                    .page(crate::ui::icons::Icon::ServerBadgeMinus).action(nj_platform::i18n::msg::browse_action_retry_c());
-                match collection {
-                    Some(c) => overlay.glyph_ceiling(Self::header_text_bottom(c, measure)),
-                    None => overlay,
+                let mut overlay = StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
+                    .page(crate::appkit::unread::GLYPH).action(nj_platform::i18n::msg::browse_action_retry_c());
+                if let Some(c) = collection {
+                    overlay = overlay.glyph_ceiling(Self::header_text_bottom(c, measure));
+                    if let Some(check) = crate::appkit::unread::check(c.id.sid) { overlay = overlay.reason(check); }
                 }
+                overlay
             }
             CollectionStatus::Ready => StatusOverlay::new(Self::status_frame(), c"", StatusKind::Empty),
         }
@@ -438,7 +456,7 @@ impl CollectionScreen {
                 Art::Thumb { sid: collection.id.sid.raw(), key: &collection.thumb, res: ART_RES },
                 theme::CARD_RING_RAD, false, 1.0, 0.0);
         }
-        if collection.status == CollectionStatus::Ready {
+        if collection.status == CollectionStatus::Ready || Self::members_missing(collection) {
             card_row::draw_heading(p, nj_platform::i18n::msg::browse_collection_items(), order_note(collection),
                 MARGIN_X, ITEMS_HEADING_Y + dy, SCR_W - 2.0 * MARGIN_X, measure);
         }
@@ -557,7 +575,8 @@ impl<H: ContentLike + CollectionLike> Focusable<H> for CollectionScreen {
             let rect = Self::status_overlay(Some(collection), cx.tick.ms, cx.measure).action_frame_measured(cx.measure)
                 .unwrap_or(Self::status_frame());
             out.push(GroupSpec { id: STATUS_GROUP, kind: GroupKind::Free, seat: Seat::First,
-                reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4], extent: rect, len: 1, elem: ElemKind::Bare });
+                reachable: AxisMask::BOTH, edge: [EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Stop],
+                extent: rect, len: 1, elem: ElemKind::Bare });
         }
     }
 
@@ -828,28 +847,24 @@ mod tests {
             ContentReq::Push(ContentArg::Detail { rk, .. }))) if rk == "b")));
     }
 
-    /// The failed page's read-out is the shared page read-out (#268): page-placed, the untyped
-    /// "can't reach" glyph Home and the Library carry, and never drawn over the live header —
-    /// with a three-line summary the glyph shrinks or drops, without one it keeps its full size.
+    /// Under its head a collection is one part of the page: the members' first row holds its place
+    /// while they load and when they could not be read, clear of the summary however long it is.
     /// The quiet Empty answer stays in the grid's region and carries no glyph.
     #[test]
-    fn a_failed_page_reads_out_with_the_shared_glyph_below_the_header() {
-        let (mut store, _) = seeded();
-        store.edit_for_test(|c| { c.items.clear(); c.summary.clear(); c.status = CollectionStatus::Failed; });
+    fn members_that_were_not_read_are_said_in_their_own_place() {
+        let (mut store, screen) = seeded();
+        store.edit_for_test(|c| { c.items.clear(); c.status = CollectionStatus::Loading; c.summary = "A long collection summary that runs on. ".repeat(40); });
         let c = store.view().current().unwrap();
-        let overlay = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
-        assert_eq!(overlay.glyph, Some(crate::ui::icons::Icon::ServerBadgeMinus));
-        let glyph = overlay.glyph_frame().expect("a bare header leaves room for the full glyph");
-        assert_eq!(glyph.h, StatusOverlay::GLYPH_SIZE);
-        assert!(glyph.y >= CollectionScreen::header_text_bottom(c, &FixtureMeasure));
+        let loading = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
+        assert_eq!((loading.kind, loading.tiles.map(|t| t.first.y)), (StatusKind::Working, Some(screen.cell(0).y)));
 
-        store.edit_for_test(|c| c.summary = "A long collection summary that runs on. ".repeat(40));
+        store.edit_for_test(|c| c.status = CollectionStatus::Failed);
         let c = store.view().current().unwrap();
-        let bottom = CollectionScreen::header_text_bottom(c, &FixtureMeasure);
-        let overlay = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
-        if let Some(glyph) = overlay.glyph_frame() {
-            assert!(glyph.y >= bottom, "glyph top {} is above the summary's bottom {bottom}", glyph.y);
-        }
+        let failed = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
+        assert_eq!((failed.kind, failed.tiles), (StatusKind::Failed, loading.tiles), "nothing moves");
+        let glyph = failed.glyph_frame().expect("a failure has its glyph");
+        assert!(glyph.y >= CollectionScreen::header_text_bottom(c, &FixtureMeasure));
+        assert!(failed.action_frame_measured(&FixtureMeasure).is_some() && failed.reason.is_none());
 
         store.edit_for_test(|c| c.status = CollectionStatus::Empty);
         let overlay = CollectionScreen::status_overlay(store.view().current(), 0, &FixtureMeasure);

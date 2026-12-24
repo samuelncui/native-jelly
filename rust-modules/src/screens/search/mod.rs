@@ -30,9 +30,12 @@ use draft::Draft;
 
 const FIELD: u32 = 1;
 const CLEAR: u32 = 2;
+/// *Try again*, on a search that failed.
+const RETRY: u32 = 3;
 const FIELD_GROUP: GroupId = GroupId(0x5345_4100);
 const RECENTS_GROUP: GroupId = GroupId(0x5345_4101);
 const CLEAR_GROUP: GroupId = GroupId(0x5345_4102);
+const RETRY_GROUP: GroupId = GroupId(0x5345_4103);
 const STRIP: GroupId = crate::ui::containers::tabs::STRIP;
 const BLINK_MS: u32 = 530;
 const BLINK_US: u32 = BLINK_MS * 1000;
@@ -248,6 +251,11 @@ impl SearchScreen {
             self.reseat(FocusTarget::Elem(self.key(FIELD)), fx);
             return Handled::Yes;
         }
+        if elem == RETRY && self.retry_shown() {
+            self.store(SearchCmd::Retry, fx);
+            fx.invalidate(Provenance::Input);
+            return Handled::Yes;
+        }
         if self.recents.contains(&elem) {
             let term = self.keys.iter().find_map(|key| match &key.identity {
                 Identity::Recent(term) if key.elem == elem => Some(term.clone()), _ => None,
@@ -437,6 +445,7 @@ impl SearchScreen {
         match elem {
             Some(FIELD) => ("Field", -1, -1, -1, false),
             Some(CLEAR) => ("Clear", -1, -1, -1, false),
+            Some(RETRY) => ("Retry", -1, -1, -1, false),
             Some(elem) if self.recents.contains(&elem) => {
                 let index = self.recents.iter().position(|e| *e == elem).unwrap_or(0);
                 ("Recents", -1, -1, index as i64, false)
@@ -469,12 +478,23 @@ impl SearchScreen {
     /// `.min` is needed to reproduce the number.
     pub(crate) fn recents_shown(&self) -> usize { self.recents.len() }
 
+    /// Whether the results region says the search failed, with its *Try again*.
+    fn retry_shown(&self) -> bool {
+        !self.draft.pending() && self.rows.is_empty()
+            && self.publication.as_ref().is_some_and(|p| p.view().state() == crate::search::State::Failed)
+    }
+    fn retry_rect(&self, measure: &dyn nj_machine::machine::Measure) -> Option<Rect> {
+        self.retry_shown().then(|| render::failed_read_out(self).action_frame_measured(measure)).flatten()
+    }
     fn first_content(&self) -> Option<GroupId> {
-        if !self.recents.is_empty() { Some(RECENTS_GROUP) } else { self.rows.first().map(|row| row.group) }
+        if !self.recents.is_empty() { return Some(RECENTS_GROUP); }
+        if self.retry_shown() { return Some(RETRY_GROUP); }
+        self.rows.first().map(|row| row.group)
     }
     fn elem_at(&self, group: GroupId, index: usize) -> Option<u32> {
         if group == FIELD_GROUP { return (index == 0).then_some(FIELD); }
         if group == CLEAR_GROUP { return (!self.recents.is_empty() && index == 0).then_some(CLEAR); }
+        if group == RETRY_GROUP { return (self.retry_shown() && index == 0).then_some(RETRY); }
         if group == RECENTS_GROUP {
             return self.recents.get(index).copied();
         }
@@ -483,6 +503,7 @@ impl SearchScreen {
     fn index(&self, elem: u32) -> Option<(GroupId, usize)> {
         if elem == FIELD { return Some((FIELD_GROUP, 0)); }
         if elem == CLEAR && !self.recents.is_empty() { return Some((CLEAR_GROUP, 0)); }
+        if elem == RETRY && self.retry_shown() { return Some((RETRY_GROUP, 0)); }
         if let Some(i) = self.recents.iter().position(|key| *key == elem) { return Some((RECENTS_GROUP, i)); }
         self.rows.iter().find_map(|row| row.elems.iter().position(|key| *key == elem).map(|i| (row.group, i)))
     }
@@ -561,6 +582,9 @@ impl<H: SearchLike> Focusable<H> for SearchScreen {
             clear.edge[1] = EdgeRule::Stop;
             out.push(clear);
         }
+        if let Some(extent) = self.retry_rect(cx.measure) {
+            out.push(group(RETRY_GROUP, GroupKind::Row { wrap: false }, 1, extent, ElemKind::Bare, Seat::First));
+        }
         for (i, row) in self.rows.iter().enumerate() {
             let elem = if matches!(row.kind, Kind::Movie | Kind::Show | Kind::Episode) { ElemKind::Card } else { ElemKind::Bare };
             out.push(group(row.group, GroupKind::Row { wrap: false }, row.elems.len(), self.row_rect(i, 0, At::SpringTarget), elem, Seat::Projected));
@@ -582,6 +606,7 @@ impl<H: SearchLike> Focusable<H> for SearchScreen {
         let rect = if group == FIELD_GROUP { Rect::new(layout::FIELD.x, layout::FIELD.y - scroll, layout::FIELD.w, layout::FIELD.h) }
         else if group == CLEAR_GROUP { layout::clear(self.recents.len(), scroll, cx.measure) }
         else if group == RECENTS_GROUP { layout::recent(index, scroll) }
+        else if group == RETRY_GROUP { self.retry_rect(cx.measure)? }
         else { self.row_rect(self.rows.iter().position(|row| row.group == group)?, index, at) };
         let painted = if at == At::Drawn {
             self.rows.iter().find(|row| row.group == group).map_or(rect, |row| rect.scaled(row.motion.scale(index)))

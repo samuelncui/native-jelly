@@ -297,10 +297,14 @@ impl FavouritesScreen {
         if !self.landed && !self.failed {
             StatusOverlay::new(band, msg::jellyfin_favourites_loading_c(), StatusKind::Working).phase(ms)
         } else if self.failed {
-            StatusOverlay::new(band, msg::jellyfin_favourites_failed_c(), StatusKind::Failed)
-                .page(crate::ui::icons::Icon::ServerBadgeMinus).action(msg::browse_action_retry_c())
+            let overlay = StatusOverlay::new(band, msg::jellyfin_favourites_failed_c(), StatusKind::Failed)
+                .page(crate::appkit::unread::GLYPH).action(msg::browse_action_retry_c())
                 // Reading again: the control stays, with the wait under it.
-                .note(self.receipt.is_some().then(msg::jellyfin_favourites_loading_c)).note_busy(true).phase(ms)
+                .note(self.receipt.is_some().then(msg::jellyfin_favourites_loading_c)).note_busy(true).phase(ms);
+            match crate::appkit::unread::check(self.sid) {
+                Some(check) => overlay.reason(check),
+                None => overlay,
+            }
         } else {
             StatusOverlay::new(band, msg::jellyfin_favourites_empty_c(), StatusKind::Empty)
                 .reason(msg::jellyfin_favourites_empty_detail_c())

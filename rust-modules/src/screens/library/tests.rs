@@ -456,7 +456,7 @@ fn retry_stop_matches_the_shared_measured_status_action_with_and_without_reason(
 /// from `StatusOverlay::FULL_ANCHOR_TOP` exactly where Home's failed hub read-out puts its own
 /// (`screens/home`'s `status_overlay`: the full frame, `.page()`, *Try again*, no reason); its own
 /// server's read-out carries no reason, so its *Try again* is Home's too, word for word, while a
-/// borrowed source's reason stacks the row lower by the reason slot and the read-out's drop, on the same column.
+/// borrowed source's reason stacks the row lower by the reason slot, on the same column.
 #[test]
 fn a_failed_library_section_and_a_failed_home_share_the_verdict_and_the_row() {
     use crate::ui::widgets::{StatusKind, StatusOverlay};
@@ -1410,13 +1410,13 @@ fn shelf_publication_request_distinguishes_page_fade_from_grid_fade_and_head_foc
 /// **The page glyph and the Library's own live tab strip never overlap.** They used to (measured
 /// 254-216 = 38px, `status.rs`'s own comment: "the Library keeps its chrome live ABOVE the
 /// read-out" while the glyph box sat fixed at 216..328, anchor 372) whenever a failed section's
-/// page still carried other, populated tabs; with the anchor at 540 the natural box starts at 384,
+/// page still carried other, populated tabs; the natural box now starts
 /// clear of the strip with room to spare. `status_overlay` still passes `glyph_ceiling` at the tab strip's
 /// bottom (`CONTENT_TOP..CONTENT_TOP+CTRL_H` = library/layout's `CONTENT_TOP` =
 /// `ui::consts::GRID_TOP_Y` = 194, height `StatusOverlay::CTRL_H` = 60, so screen y 194..254)
 /// whenever `self.libraries` — the tabs — is non-empty, and `StatusOverlay::glyph_rect` would shrink
 /// the glyph box to clear it rather than let the two overlap. At this anchor it never has to: with
-/// or without a live strip the glyph draws at its natural, unshrunk 384..496 box.
+/// or without a live strip the glyph draws at its natural, unshrunk box.
 #[test]
 fn the_page_glyph_and_the_librarys_live_tab_strip_never_overlap() {
     use crate::ui::widgets::StatusOverlay;

@@ -1131,8 +1131,8 @@ impl Bridge {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn metadata_pump(&mut self) -> bool {
-        self.stores.metadata_pump()
+    pub(crate) fn metadata_pump(&mut self, dt_us: u32) -> bool {
+        self.stores.metadata_pump(dt_us)
     }
 
     pub(crate) fn viewstate_run(&mut self, cmd: crate::stores::viewstate::ViewStateCmd) -> bool {
@@ -1180,8 +1180,8 @@ impl Bridge {
     pub(crate) fn landgate(&self) -> &nj_machine::landgate::Gate { &self.stores.landgate }
 
     /// The `MetadataStore`'s own async detail landing — `app/run.rs`'s route-unconditional pump.
-    pub(crate) fn metadata_pump_detail(&mut self) -> bool {
-        self.stores.metadata.pump_detail_with_gate(&self.stores.landgate)
+    pub(crate) fn metadata_pump_detail(&mut self, dt_us: u32) -> bool {
+        self.stores.metadata.pump_detail_with_gate(&self.stores.landgate, dt_us)
     }
 
     /// The `MetadataStore`'s own async season landing — `app/run.rs`'s route-unconditional pump.

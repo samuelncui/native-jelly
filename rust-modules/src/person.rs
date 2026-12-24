@@ -220,6 +220,9 @@ pub(crate) struct Person {
     /// has_content`] — an episodes-only credit lands exactly like that), must neither of them draw
     /// "nothing in your libraries" over a fetch still out on the server that does have them.
     pub(crate) landed: bool,
+    /// The shelves could not be read: nothing has landed, and every source still owed an answer has
+    /// failed at least once ([`judge_unread`]). It stays through the retries until something lands.
+    pub(crate) unread: bool,
     /// the profile fetch has ANSWERED at least once — including "the server has nothing", which
     /// arrives as an all-empty profile. Its only job is to stop the retry; the page never renders a
     /// "loading" state for the header, because a header that is complete without a biography must
@@ -641,6 +644,22 @@ fn merge_shelves(srcs: &[Src]) -> [Shelf; NSHELF] {
 fn resettle(p: &mut Person) {
     p.shelves = merge_shelves(&p.srcs);
     p.landed = p.srcs.iter().any(Src::has_content) || p.srcs.iter().all(Src::settled);
+    p.unread &= !p.landed;
+}
+
+/// Set [`Person::unread`] on the open page. Returns whether it has just become true.
+fn judge_unread(state: &mut PersonState) -> bool {
+    let Some(p) = state.pages.last_mut() else {
+        return false;
+    };
+    if p.landed || p.unread {
+        return false;
+    }
+    p.unread = p.srcs.iter().filter(|s| !s.settled()).all(|s| {
+        let owed = if s.resolved { K_MEDIA } else { K_RESOLVE };
+        fx(s.sid, owed).is_some_and(|i| state.retry[i].fails() > 0)
+    });
+    p.unread
 }
 
 /// Flip `(sid, rk)`'s watched state on this person's shelves — the optimistic half of a view-state
@@ -731,6 +750,7 @@ fn open(
         shelves: Default::default(),
         srcs,
         landed: false,
+        unread: false,
         // Nothing to ask is an answer: no profile, settled now.
         profiled: !ask_profile,
         profile_tried: !ask_profile,
@@ -781,6 +801,11 @@ impl PersonState {
             PersonCmd::SetWatchedLocal { sid, rk, on } => {
                 set_watched_local(self, sid, &rk, on)
             }
+            // The waits are the open person's alone ([`Self::supersede`]).
+            PersonCmd::Retry => {
+                self.retry.fill(Retry::READY);
+                true
+            }
         }
     }
 }
@@ -791,6 +816,9 @@ impl PersonState {
 impl PersonState {
     pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<PersonAdapter>, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
         let mut changed = sync_roster(self, adapter);
+        // A shelf fetch that answered, failed or could not start may settle that the page is unread.
+        let failures = self.shelf_failures();
+        let mut heard = false;
         for i in 0..NFETCH {
             self.retry[i].tick(dt_us);
             // The take releases the single-flight claim with the mail, whatever the landing turns
@@ -804,6 +832,7 @@ impl PersonState {
                 // wait for the next keypress to become visible.
                 nj_machine::idle::invalidate();
                 if reply.gen == self.generation {
+                    heard |= i != F_PROFILE;
                     changed |= apply_landing(self, i, reply.what);
                 }
                 // A superseded landing is news about neither person. In particular, its failure
@@ -811,7 +840,16 @@ impl PersonState {
             }
             maybe_spawn(self, adapter, i);
         }
+        if (heard || self.shelf_failures() > failures) && judge_unread(self) {
+            nj_machine::idle::invalidate();
+            changed = true;
+        }
         changed
+    }
+
+    /// Failures in a row, over every per-source fetch.
+    fn shelf_failures(&self) -> u32 {
+        self.retry[..F_PROFILE].iter().map(Retry::fails).sum()
     }
 
     #[cfg(test)]
@@ -840,6 +878,7 @@ fn sync_roster(state: &mut PersonState, adapter: &PersonAdapter) -> bool {
     p.srcs = srcs;
     p.shelves = Default::default();
     p.landed = false;
+    p.unread = false; // the new sources have not been asked
     p.roster_gen = gen;
     resettle(p);
     nj_machine::idle::invalidate();
@@ -2461,6 +2500,53 @@ mod tests {
             "every source has answered — the page is finished, not still loading"
         );
         assert!(owner.current().unwrap().shelf(0).is_empty());
+        owner.close();
+    }
+
+    /// Nothing on the page and nobody left to hear from for the first time is a page that could not
+    /// be read. Try again cuts the waits short and keeps the verdict until something lands.
+    #[test]
+    fn a_page_whose_shelves_fail_is_unread_until_something_lands_and_retry_asks_at_once() {
+        let mut owner = Owner::default();
+        let _isolated = mailbox_fixture();
+        owner.open(S0, "161", "5d776", "Idina Menzel", "");
+        let gen = owner.gen();
+        owner.hold_off();
+        owner.land(at(S0, K_MEDIA), gen, Landing::Media(None));
+        assert!(owner.pump(), "the screen must hear of the failure");
+        assert!(owner.current().unwrap().unread);
+
+        assert!(owner.state.run(&owner.adapter, crate::stores::person::PersonCmd::Retry));
+        assert_eq!(owner.state.retry, [Retry::READY; NFETCH]);
+        assert!(owner.current().unwrap().unread, "the verdict stands while it tries");
+
+        owner.land(at(S0, K_MEDIA), gen, media(vec![PmsMovie::default()], Vec::new()));
+        owner.hold_off();
+        assert!(owner.pump());
+        assert!(!owner.current().unwrap().unread);
+        owner.close();
+    }
+
+    #[test]
+    fn a_page_with_a_shelf_says_nothing_about_a_source_that_failed() {
+        let mut owner = Owner::default();
+        let _g = fresh_registry();
+        let own =
+            crate::catalog::register_for_test("mach-own", "10.0.0.1", 32400, "tok", "cid-person-test");
+        let friend = crate::catalog::register_for_test(
+            "mach-friend",
+            "10.0.0.2",
+            32400,
+            "tok",
+            "cid-person-test",
+        );
+        owner.open(own, "161", "5d77682a", "Idina Menzel", "");
+        let gen = owner.gen();
+        owner.hold_off();
+        owner.land(at(own, K_MEDIA), gen, media(vec![movie_on(own, "1")], Vec::new()));
+        owner.land(at(friend, K_RESOLVE), gen, Landing::Resolve(None));
+        assert!(owner.pump());
+        assert!(!owner.current().unwrap().unread);
         owner.close();
     }
 

@@ -62,6 +62,10 @@ impl<'a> MetadataView<'a> {
     pub(crate) fn season_loading(&self, sid: crate::catalog::ServerId, rk: &str) -> bool {
         self.state.page(sid, rk).is_some_and(|page| page.season != 0)
     }
+    /// Has `(sid, rk)` never been read, although it was tried? So it stays while it is tried again.
+    pub(crate) fn detail_unread(&self, sid: crate::catalog::ServerId, rk: &str) -> bool {
+        self.state.page(sid, rk).is_some_and(|page| page.detail.is_none() && page.retry.fails() > 0)
+    }
     pub(crate) fn detail_request_status(&self, sid: crate::catalog::ServerId, rk: &str) -> Option<bool> {
         detail_request_status(self.state, sid, rk)
     }
@@ -138,6 +142,8 @@ struct Page {
     done: u32,
     /// The request whose rows have all landed or failed: nothing more arrives for it.
     rows_done: u32,
+    /// The wait before a title whose first read failed is asked for again.
+    retry: crate::catalog::retry::Retry,
     /// The season that was open when that request went out.
     asked_season: Option<String>,
     /// The season fetch that is out, 0 for none.
@@ -3903,6 +3909,7 @@ fn begin_detail_request(state: &mut MetadataState, adapter: &MetadataAdapter, si
         // Rejected admission owns no queued terminal: settle this new generation synchronously.
         let page = state.bring_forward(sid, rk);
         (page.done, page.rows_done) = (gen, gen);
+        if page.detail.is_none() { page.retry.failed(); }
         nj_base::eventlog::log(&format!("detail: request rk={rk} REFUSED — {} in flight", adapter.detail_landing_ref().inflight(addr.to)));
     }
     (gen, addr, admission)
@@ -4063,7 +4070,7 @@ pub(crate) fn run(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAd
 /// a landed fetch into its page, the item first and its rows after it, and returns true when anything
 /// was published. A landing whose title is no longer open, or was asked for again since, is dropped.
 pub(crate) fn pump_detail_with_gate(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>,
-    gate: &nj_machine::landgate::Gate) -> bool {
+    gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
     use nj_machine::landing::Lane;
     let pages = &state.pages;
     let want = |key: &DetailKey| pages.iter().any(|page| page.sid == key.0 && page.rk == key.1);
@@ -4099,15 +4106,33 @@ pub(crate) fn pump_detail_with_gate(state: &mut MetadataState, adapter: &std::sy
             // nothing arrived and nothing will: the spinner is settled, the page keeps its item
             Lane::Dropped(_) | Lane::Refused(_) => None,
         };
+        if !rows && d.is_none() && page.detail.is_none() {
+            page.retry.failed();
+            nj_machine::idle::invalidate();
+        }
         fresh |= if rows { install_landed_rows(state, d) } else { install_landed_detail(state, adapter, d) };
     }
+    retry_unread(state, adapter, dt_us);
     fresh
+}
+
+/// Ask again for the title on top when its first read failed. A title that was read once keeps what
+/// it has, and the player asks for its own itself.
+fn retry_unread(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, dt_us: u32) {
+    let Some(page) = state.pages.last_mut() else { return };
+    page.retry.tick(dt_us);
+    let due = page.detail.is_none() && page.playing.is_none() && page.gen == page.rows_done
+        && page.retry.fails() > 0 && !page.retry.waiting();
+    if due {
+        let (sid, rk) = (page.sid, page.rk.clone());
+        request_detail(state, adapter, sid, &rk, None);
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn pump_detail(state: &mut MetadataState,
     adapter: &std::sync::Arc<MetadataAdapter>) -> bool {
-    pump_detail_with_gate(state, adapter, nj_machine::landgate::fixture_gate())
+    pump_detail_with_gate(state, adapter, nj_machine::landgate::fixture_gate(), crate::catalog::retry::FRAME_US)
 }
 
 /// Install the rows that arrived after their item. Only rows the page is still waiting for are

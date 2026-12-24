@@ -627,6 +627,49 @@ fn tracks_availability_is_detail_state_not_surface_state() {
     test_store().run(MetadataCmd::Clear);
 }
 
+/// A title opened from its id alone, on a server that does not answer: the page says so in place of
+/// everything else, asks again by itself and at once on a press, and the focus never moves.
+#[test]
+fn a_title_that_could_not_be_read_says_so_and_is_asked_for_again() {
+    let guard = nj_base::testlock::serial();
+    let sid = ServerId::UNSET;
+    test_store().run(MetadataCmd::Clear);
+    let screen = &mut bare(&guard, sid, "9");
+    let generation = || crate::metadata::detail_generation_for_test(test_store().adapter_ref());
+    let fail = || {
+        let gen = generation();
+        let (state, adapter) = test_store().split_for_test();
+        crate::metadata::land_detail_for_test(state, adapter, sid, "9", gen, None);
+    };
+    test_store().run(MetadataCmd::Open { sid, rk: "9".into(), season: None });
+    let kind = |screen: &DetailScreen| screen.readout(test_store().view()).map(|readout| readout.kind);
+    assert_eq!(kind(screen), Some(StatusKind::Working));
+    let play = Some(hero::ELEM_PLAY);
+    let measure = crate::ui::fixture::FixtureMeasure;
+    assert!(screen.place(&hero::ELEM_PLAY, &cx(&measure, play), At::Drawn).is_some(), "the focus is on Play from the start");
+
+    fail();
+    assert_eq!(kind(screen), Some(StatusKind::Failed));
+    let mut groups = Vec::new();
+    screen.groups(&cx(&measure, play), &mut groups);
+    assert_eq!(groups.iter().map(|g| (g.id, g.len)).collect::<Vec<_>>(), [(hero::HERO_GROUP, 1)]);
+    let retry = screen.place(&hero::ELEM_PLAY, &cx(&measure, play), At::Drawn).unwrap().rect;
+    assert_eq!(retry.cx(), Rect::FULL.cx(), "Play's place in the focus is Try again");
+    let failed_at = generation();
+    let (_, pressed) = step(screen, &ScreenEvent::Activate(hero::ELEM_PLAY), play);
+    apply_metadata_effects(&pressed);
+    assert_eq!(generation(), failed_at + 1, "a press asks at once");
+    assert_eq!(kind(screen), Some(StatusKind::Failed), "and the page stays as it is meanwhile");
+
+    fail();
+    let before = generation();
+    for _ in 0..300 { test_store().pump_detail(); }
+    assert_eq!(generation(), before + 1, "it asks again by itself, and once");
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(detail(sid, "9")));
+    assert_eq!(kind(screen), None);
+    test_store().run(MetadataCmd::Clear);
+}
+
 #[test]
 fn opening_a_catalog_row_mounts_on_it_without_blocking_on_the_fetch() {
     let _guard = nj_base::testlock::serial();

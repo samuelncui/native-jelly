@@ -652,7 +652,7 @@ fn metadata_reset_rotates_the_adapter_and_fences_a_late_old_worker() {
 
     // The live, post-reset store never touches the retired adapter, so its own pump has nothing
     // to land, and the completion above must not reach it.
-    assert!(!bridge.metadata_pump(), "an idle rotated adapter has nothing to land");
+    assert!(!bridge.metadata_pump(crate::catalog::retry::FRAME_US), "an idle rotated adapter has nothing to land");
     assert!(bridge.metadata_view().current().is_none(),
         "a completion from a worker started before reset must not land in the post-reset store");
 }

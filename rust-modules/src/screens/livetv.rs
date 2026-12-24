@@ -45,7 +45,7 @@ use crate::ui::screen::{Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKi
 use crate::ui::text_view::TextView;
 use crate::ui::theme::{self, size, space};
 use crate::ui::icons::Icon;
-use crate::ui::widgets::{self, Art, Button};
+use crate::ui::widgets::{self, Art, Button, StatusKind, StatusOverlay};
 use crate::ui::{Env, Painter, Rect, View};
 use nj_machine::machine::{Canon, Cx, Edge, Effects, EntryId, FocusKey, FocusRead, Fx, GroupId, Handled,
     InputKind, Key, LogicalState, Machine, Measure};
@@ -61,7 +61,9 @@ pub(crate) const REFRESH_MS: u32 = 5 * 60 * 1000;
 const TOOLS: GroupId = GroupId(1);
 const GUIDE: GroupId = GroupId(2);
 const LIST: GroupId = GroupId(3);
+/// The *Try again* control of a page without channels, and its group.
 const RETRY: u32 = 12;
+const STATUS_GROUP: GroupId = GroupId(4);
 /// The toolbar's two view switches.
 const SHOW_CHANNELS: u32 = 13;
 const SHOW_GUIDE: u32 = 14;
@@ -529,9 +531,9 @@ impl LiveTvScreen {
         (now, ch.programmes.iter().filter(move |p| p.start_ms > age))
     }
 
-    /// The toolbar: the two view switches over channels, or Retry while there are none to show.
+    /// The toolbar: the view switches, while there are channels to show.
     fn tools(&self) -> &'static [u32] {
-        if self.has_retry() { &[RETRY] } else if self.rows.is_empty() { &[] }
+        if self.rows.is_empty() { &[] }
         else if self.favourites_only || self.lineup.iter().any(|row| row.channel.favourite) {
             &[SHOW_CHANNELS, SHOW_GUIDE, SHOW_FAVOURITES]
         } else { &[SHOW_CHANNELS, SHOW_GUIDE] }
@@ -541,8 +543,7 @@ impl LiveTvScreen {
         match elem {
             SHOW_CHANNELS => msg::jellyfin_livetv_channels_c(),
             SHOW_GUIDE => msg::jellyfin_livetv_guide_c(),
-            SHOW_FAVOURITES => msg::jellyfin_livetv_favourites_c(),
-            _ => msg::settings_retry_c(),
+            _ => msg::jellyfin_livetv_favourites_c(),
         }
     }
 
@@ -702,17 +703,34 @@ impl LiveTvScreen {
         fx.invalidate(Provenance::Input);
     }
 
-    fn status(&self) -> &'static str {
-        if self.receipt.is_some() && self.rows.is_empty() { msg::jellyfin_livetv_loading() }
-        else if self.failed { msg::jellyfin_livetv_failed() }
-        else if self.rows.is_empty() && self.landed.is_some() { msg::jellyfin_livetv_none() }
-        else { "" }
+    /// The read-out in place of the channels, its spinner turning on the frame clock `ms`.
+    fn status_overlay(&self, ms: u32) -> StatusOverlay<'static> {
+        let top = HEADER + TOOLS_H;
+        let band = Rect::new(0.0, top, SCR_W, SCR_H - top - MARGIN_Y);
+        if self.landed.is_none() {
+            return StatusOverlay::new(band, msg::jellyfin_livetv_loading_c(), StatusKind::Working).phase(ms);
+        }
+        let answer = if self.failed {
+            let failed = StatusOverlay::new(band, msg::jellyfin_livetv_failed_c(), StatusKind::Failed)
+                .page(crate::appkit::unread::GLYPH);
+            match crate::appkit::unread::check(self.sid) { Some(line) => failed.reason(line), None => failed }
+        } else {
+            StatusOverlay::new(band, msg::jellyfin_livetv_none_c(), StatusKind::Empty)
+        };
+        // Reading again: the control stays, with the wait under it.
+        answer.action(msg::browse_action_retry_c())
+            .note(self.receipt.is_some().then(msg::jellyfin_livetv_loading_c)).note_busy(true).phase(ms)
     }
 
-    /// The Retry control stands in for the guide while there are no channels to show.
+    /// The read-out offers *Try again* once a read has answered with no channels.
     fn has_retry(&self) -> bool { self.rows.is_empty() && self.landed.is_some() }
 
+    fn retry_rect(&self, measure: &dyn Measure) -> Option<Rect> {
+        self.has_retry().then(|| self.status_overlay(0).action_frame_measured(measure)).flatten()
+    }
+
     fn group(&self, elem: u32) -> Option<GroupId> {
+        if elem == RETRY { return self.has_retry().then_some(STATUS_GROUP); }
         if self.tools().contains(&elem) { return Some(TOOLS); }
         match self.view {
             Show::Channels => self.row_of(elem).map(|_| LIST),
@@ -1093,8 +1111,12 @@ impl LiveTvScreen {
                 clip: Rect::FULL, hover: Hover::Focus, activate: Activate::Press }); }
         }
         if self.rows.is_empty() {
-            TextView::new(self.status(), size::BODY, theme::TEXT_READING).with_measure(f.measure)
-                .max_lines(3).draw(p, Rect::new(MARGIN_X, TITLE + space::MD, width, 160.0));
+            self.status_overlay(f.cx.tick.ms).focused(focus_elem == Some(RETRY))
+                .draw_measured(&Env::inert(), p, f.measure);
+            if let Some(rect) = self.retry_rect(f.measure) {
+                if f.records_stops() { f.stop(p, Stop { key: self.key(RETRY), rect, rest_rect: rect,
+                    clip: Rect::FULL, hover: Hover::Focus, activate: Activate::Direct }); }
+            }
             return;
         }
         match self.view {
@@ -1248,7 +1270,10 @@ impl<H: AppLike> Focusable<H> for LiveTvScreen {
                 reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4],
                 extent: Rect::new(MARGIN_X, LIST_TOP, LIST_W, LIST_ROWS as f32 * LIST_PITCH),
                 len: self.rows.len(), elem: ElemKind::Card }),
-            None => {}
+            None => if let Some(extent) = self.retry_rect(cx.measure) {
+                out.push(GroupSpec { id: STATUS_GROUP, kind: GroupKind::Free, seat: Seat::First,
+                    reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4], extent, len: 1, elem: ElemKind::Bare });
+            },
         }
     }
     fn group_of(&self, key: &u32, _: &Cx<'_, H>) -> Option<GroupId> { self.group(*key) }
@@ -1302,6 +1327,9 @@ impl<H: AppLike> Focusable<H> for LiveTvScreen {
             let rect = self.tool_rect(*key, cx.measure);
             let index = self.tools().iter().position(|e| e == key).map(|i| i as u32);
             Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index })
+        } else if self.group(*key) == Some(STATUS_GROUP) {
+            let rect = self.retry_rect(cx.measure)?;
+            Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
         } else { None }
     }
     fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, H>) -> FocusKey<u32> {
@@ -1328,16 +1356,19 @@ impl<H: AppLike> Screen<H> for LiveTvScreen {
     fn links(&self, out: &mut Vec<Link>) {
         use crate::ui::containers::tabs::STRIP;
         // Down from the strip goes straight to the channels; Up from the channels' top reaches the
-        // toolbar, and Up again the strip.
+        // toolbar, and Up again the strip. Without channels the read-out's control is under the strip.
         match self.content() {
             Some(content) => {
                 out.push(Link { from: STRIP, dir: Dir::Down, to: content });
                 out.push(Link { from: content, dir: Dir::Up, to: TOOLS });
                 out.push(Link { from: TOOLS, dir: Dir::Down, to: content });
+                out.push(Link { from: TOOLS, dir: Dir::Up, to: STRIP });
             }
-            None => out.push(Link { from: STRIP, dir: Dir::Down, to: TOOLS }),
+            None => {
+                out.push(Link { from: STRIP, dir: Dir::Down, to: STATUS_GROUP });
+                out.push(Link { from: STATUS_GROUP, dir: Dir::Up, to: STRIP });
+            }
         }
-        out.push(Link { from: TOOLS, dir: Dir::Up, to: STRIP });
     }
     fn state(&self) -> &dyn LogicalState { self }
     fn crumb(&self, _: &Cx<'_, H>) -> Option<Cow<'_, str>> { None }
@@ -1584,9 +1615,29 @@ mod tests {
         assert_eq!(guide_view.group(guide_view.elem(cell)), Some(GUIDE));
         assert_eq!(guide_view.group(LiveTvScreen::row_elem(1)), None);
         assert!(guide_view.tool_checked(SHOW_GUIDE));
-        // No channels: the toolbar is Retry alone.
+        // No channels: no switches, and the read-out's Try again.
         let none = guide(1_765_092_600, vec![]);
-        assert_eq!(none.tools(), &[RETRY]);
+        assert!(none.tools().is_empty());
+        assert_eq!(none.group(RETRY), Some(STATUS_GROUP));
+    }
+
+    #[test]
+    fn a_failed_page_offers_try_again_and_asks_once() {
+        let _lock = nj_base::testlock::serial();
+        let mut screen = guide(1_765_092_600, vec![]);
+        screen.failed = true;
+        assert_eq!(screen.group(RETRY), Some(STATUS_GROUP));
+        let mut out = Vec::new();
+        let mut present = nj_machine::present::Present::new();
+        {
+            let mut fx: Effects<'_, TestHost> =
+                Effects::new(&mut out, nj_machine::machine::MachineId::Session, &mut present);
+            let focus = FocusRead::default();
+            screen.activate(RETRY, &focus, &mut fx);
+            screen.activate(RETRY, &focus, &mut fx);
+        }
+        assert_eq!(out.iter().filter(|e| matches!(e.fx, Fx::App(AppFx::LiveGuide { .. }))).count(), 1);
+        assert_eq!(screen.group(RETRY), Some(STATUS_GROUP), "the control stays while the page is read again");
     }
 
     /// A channel number typed while the channels have focus selects that channel: at once when no

@@ -45,7 +45,8 @@ use crate::ui::screen::{
     Step, Stop,
 };
 use crate::ui::widgets::{
-    AmbientWash, Button, CircleButton, ControlGround, ControlPalette, CtlPop, PosterMark, TabStrip,
+    AmbientWash, Button, CircleButton, ControlGround, ControlPalette, CtlPop, PosterMark, StatusKind,
+    StatusOverlay, TabStrip,
 };
 use crate::ui::{hero_alpha, theme, Env, Painter, Rect, Spring, View};
 use std::borrow::Cow;
@@ -719,6 +720,29 @@ impl DetailScreen {
         self.selected.as_ref()
     }
 
+    /// What the page says in place of a title it knows nothing about: one opened from its id alone,
+    /// before its first answer. A title opened from a card has that card's words and picture, and
+    /// is asked for again behind them.
+    fn readout(&self, meta: crate::metadata::MetadataView<'_>) -> Option<StatusOverlay<'static>> {
+        if self.detail(meta).is_some() || self.selected().is_some() { return None; }
+        if !meta.detail_unread(self.sid, &self.rk) {
+            return Some(StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_library_loading_c(), StatusKind::Working)
+                .phase(self.spin_ms as u32));
+        }
+        let overlay = StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
+            .page(crate::appkit::unread::GLYPH).action(nj_platform::i18n::msg::browse_action_retry_c());
+        Some(match crate::appkit::unread::check(self.sid) {
+            Some(check) => overlay.reason(check),
+            None => overlay,
+        })
+    }
+
+    /// The *Try again* of a title that could not be read. It is the Play control's place in the focus:
+    /// the page has nothing else, and the focus is on Play when the title arrives.
+    fn retry_rect(&self, meta: crate::metadata::MetadataView<'_>, measure: &dyn nj_machine::machine::Measure) -> Option<Rect> {
+        self.readout(meta)?.action_frame_measured(measure)
+    }
+
     fn hero_chain(&self, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) -> crate::ui::detail_layout::HeroChain {
         if let Some(d) = self.detail(meta) {
             return self.ensure_layout(d, measure).chain;
@@ -1057,6 +1081,11 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
         let (_, hero_n) = hero::visible_ctls(set, self.full_trailer());
         let hero_y = self.hero_chain(measure, meta).btn_y;
         let hero_last = hero::hero_btn_rect_at(set, hero_n.saturating_sub(1), hero_y, widths);
+        if let Some(extent) = self.retry_rect(meta, measure) {
+            out.push(GroupSpec { id: hero::HERO_GROUP, kind: GroupKind::Free, seat: Seat::First, reachable: AxisMask::BOTH,
+                edge: [EdgeRule::Stop; 4], extent, len: 1, elem: ElemKind::Control });
+            return;
+        }
         out.push(GroupSpec {
             id: hero::HERO_GROUP,
             kind: GroupKind::Row { wrap: false },
@@ -1227,6 +1256,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             return Step::Edge;
         };
         let moved = match located {
+            Located::Hero(_) if self.readout(meta).is_some() => None,
             Located::Hero(ctl) => {
                 let set = self.hero_set(meta);
                 let Some(i) = hero::index_of(set, ctl) else {
@@ -1291,6 +1321,9 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
         let meta = H::metadata(cx);
         let measure = cx.measure;
         let located = self.locate(*key, meta).filter(|l| self.valid(*l, meta))?;
+        if let Some(rect) = self.retry_rect(meta, measure) {
+            return (located == Located::Hero(hero::HeroCtl::Play)).then_some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) });
+        }
         let d = self.detail(meta);
         let vertical = if at == At::Drawn {
             self.scroll.pos
@@ -1966,7 +1999,12 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
         let d = self.detail(meta);
         self.draw_backdrop(p, d, f.measure, preview, meta);
         let hero_vis = hero_alpha(self.scroll.pos, HERO_FADE);
-        if hero_vis > 0.01 {
+        let readout = self.readout(meta);
+        let bare = readout.is_some();
+        if let Some(readout) = readout {
+            let play = FocusKey { entry: self.entry, elem: hero::ELEM_PLAY };
+            readout.focused(f.focus.current == Some(play)).draw_measured(&Env::inert(), p, f.measure);
+        } else if hero_vis > 0.01 {
             self.draw_hero(p.translate(0.0, -self.scroll.pos).alpha(hero_vis), f, d, nav_page_alpha);
         }
         if let Some(d) = d {
@@ -2085,7 +2123,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                     _ => {}
                 }
             }
-        } else if meta.detail_request_status(self.sid, &self.rk) == Some(true) {
+        } else if !bare && meta.detail_request_status(self.sid, &self.rk) == Some(true) {
             crate::ui::widgets::Spinner::new(
                 crate::ui::consts::SCR_W * 0.5,
                 (self.content_top(measure, meta) + crate::ui::consts::SCR_H) * 0.5 - self.scroll.pos,
@@ -2265,7 +2303,7 @@ impl DetailScreen {
         let title = d
             .map(|d| d.title.as_str())
             .or_else(|| self.selected().map(|m| m.title.as_str()))
-            .unwrap_or(nj_platform::i18n::msg::browse_library_loading());
+            .unwrap_or_default();
         let chrome = p.alpha(self.preview_chrome);
         // NOT `self.preview_chrome * self.preview_synopsis`: synopsis_target already tracks
         // chrome_target exactly (both states — background autoplay, full-trailer — target the
@@ -2609,8 +2647,9 @@ impl DetailScreen {
         // Stop is a hit-testable rect, so registering Play's here would let a magic-remote click
         // land on a pill nobody can see and start the FEATURE from a screen showing only a
         // trailer. Skip the whole hero group rather than filtering by `valid()`/`focusable`, so
-        // hover and click both go away together.
-        if !self.full_trailer() {
+        // hover and click both go away together. A title that is only on its way has no pill either.
+        let loading = self.readout(meta).is_some_and(|readout| readout.kind == StatusKind::Working);
+        if !self.full_trailer() && !loading {
             let (controls, n) = hero::hero_ctls(set);
             elems.extend(controls[..n].iter().map(|c| (c.elem(), Activate::Press)));
         }
@@ -3669,6 +3708,10 @@ impl DetailScreen {
     ) {
         let measure = cx.measure;
         match ctl {
+            hero::HeroCtl::Play if self.retry_rect(meta, measure).is_some() => {
+                fx.push(Fx::App(AppFx::Store(StoreId::Metadata, StoreCmd::Metadata(MetadataCmd::Open {
+                    sid: self.sid, rk: self.rk.clone(), season: self.open_at.as_ref().and_then(|at| at.season) }))));
+            }
             hero::HeroCtl::Play => {
                 self.play_hero(false, fx, meta);
             }

@@ -123,8 +123,8 @@ impl Stores {
         self.metadata.run(cmd)
     }
 
-    pub(crate) fn metadata_pump(&mut self) -> bool {
-        self.metadata.pump(&self.landgate)
+    pub(crate) fn metadata_pump(&mut self, dt_us: u32) -> bool {
+        self.metadata.pump(&self.landgate, dt_us)
     }
 
     pub(crate) fn metadata_view(&self) -> crate::metadata::MetadataView<'_> {

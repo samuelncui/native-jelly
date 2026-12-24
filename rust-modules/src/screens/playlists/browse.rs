@@ -4,33 +4,37 @@ use std::ffi::CStr;
 
 use super::*;
 use crate::ui::card_row::{self, TileLabel};
-use crate::ui::consts::{CARD_H, MARGIN_X, SCR_H, SCR_W};
+use crate::ui::consts::{CARD_H, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::fmt::{self, RatingScale};
 use crate::ui::icons::Icon;
-use crate::ui::label::{Label, VAlign};
+use crate::ui::label::{HAlign, Label, VAlign};
 use crate::ui::poster_grid::{self, COLS, STYLE};
 use crate::ui::screen::{Activate, AxisMask, EdgeRule, ElemKind, GroupKind, Hover, Seat, Stop};
 use crate::ui::text_view::TextView;
 use crate::ui::theme::{self, size, space};
 use crate::ui::tile::{TileFacts, TileKind};
-use crate::ui::widgets::{self, Art, Button, RatingCell};
+use crate::ui::widgets::{self, Art, Button, RatingCell, StatusKind, StatusOverlay, StatusTiles};
 use crate::ui::{Env, Painter, View};
 use nj_machine::machine::Measure;
 use nj_machine::present::PresentEvent;
 
 const TOOLS: GroupId = GroupId(1);
 pub(super) const GRID: GroupId = GroupId(2);
+/// The group of the *Try again* of a page that could not be read.
+const READ_OUT: GroupId = GroupId(3);
 pub(super) const EDIT: u32 = 13;
 /// The first grid element key; the toolbar's controls sit below it.
 const FIRST: u32 = 32;
 const CREATE: u32 = 1;
-const RETRY: u32 = 12;
+pub(super) const RETRY: u32 = 12;
 pub(super) const HEADER: f32 = widgets::TOP_BAR_BOTTOM + space::LG;
 const TITLE: f32 = HEADER + 62.0;
 const META: f32 = TITLE + 80.0;
 const SUMMARY: f32 = META + space::LG;
 const GRID_TOP: f32 = SUMMARY + 131.0;
 const GRID_CLIP: Rect = Rect::new(0.0, GRID_TOP - space::MD, SCR_W, SCR_H - GRID_TOP + space::MD);
+/// Where the grid stands, for what is said in its place.
+const GRID_REGION: Rect = Rect::new(0.0, GRID_TOP, SCR_W, SCR_H - GRID_TOP - MARGIN_Y);
 
 /// **The grid's stable element keys.** A playlist (on the Lists page) or an entry (on a playlist's
 /// page) keeps one key for the screen's life, interned from its id the first time it appears, so the
@@ -196,26 +200,72 @@ impl PlaylistsScreen {
     fn primary(&self) -> u32 { if self.page == Page::Lists { CREATE } else { EDIT } }
 
     fn control_label(&self, elem: u32) -> &'static CStr {
-        match elem { CREATE => msg::jellyfin_playlist_new_c(), RETRY => msg::settings_retry_c(),
-            _ => msg::jellyfin_playlist_edit_c() }
+        if elem == CREATE { msg::jellyfin_playlist_new_c() } else { msg::jellyfin_playlist_edit_c() }
     }
 
     fn control_rect(&self, elem: u32, measure: &dyn Measure) -> Rect {
-        let width = |key| Button::pill_w_measured(self.control_label(key), size::BODY, key == CREATE, false, measure);
-        let end = if elem == RETRY { SCR_W - MARGIN_X - width(self.primary()) - widgets::CONTROL_GAP }
-            else { SCR_W - MARGIN_X };
-        Rect::new(end - width(elem), HEADER, width(elem), 64.0)
+        let width = Button::pill_w_measured(self.control_label(elem), size::BODY, elem == CREATE, false, measure);
+        Rect::new(SCR_W - MARGIN_X - width, HEADER, width, 64.0)
+    }
+
+    /// The page has nothing to show because its read failed or was refused.
+    pub(super) fn unread(&self) -> bool {
+        self.browsing() && self.len() == 0 && self.notice != Notice::None
+    }
+
+    /// What stands where the grid would while the page has nothing, its spinner turning on the
+    /// frame clock `ms`. `None` with items on the page, and for an empty playlist, whose sentence
+    /// is too long for the read-out's one line.
+    pub(super) fn read_out(&self, ms: u32) -> Option<StatusOverlay<'static>> {
+        if self.len() > 0 { return None; }
+        let lists = self.page == Page::Lists;
+        let loading = if lists { msg::jellyfin_playlist_loading_c() } else { msg::jellyfin_playlist_loading_entries_c() };
+        let (caption, kind) = if self.unread() {
+            let verdict = if self.notice == Notice::Forbidden { msg::jellyfin_playlist_denied_c() }
+                else { msg::jellyfin_playlist_failed_c() };
+            (verdict, StatusKind::Failed)
+        } else if self.pending.is_some() {
+            (loading, StatusKind::Working)
+        } else if lists {
+            return Some(StatusOverlay::new(GRID_REGION, msg::jellyfin_playlist_none_c(), StatusKind::Empty));
+        } else {
+            return None;
+        };
+        let mut read_out = StatusOverlay::new(GRID_REGION, caption, kind).phase(ms);
+        read_out = if lists { read_out.page(crate::appkit::unread::GLYPH) } else {
+            // The playlist's header stays on the page: only the grid's part of it failed.
+            let first = poster_grid::cell(0, GRID_TOP, 0.0, &[]);
+            read_out.block(crate::appkit::unread::GLYPH, StatusTiles::row(first, STYLE.gap, COLS))
+        };
+        if kind != StatusKind::Failed { return Some(read_out); }
+        if lists && self.notice == Notice::Failed {
+            if let Some(line) = crate::appkit::unread::check(self.sid) { read_out = read_out.reason(line); }
+        }
+        // Reading again: the control stays, with the wait under it.
+        Some(read_out.action(msg::browse_action_retry_c())
+            .note(self.pending.is_some().then_some(loading)).note_busy(true))
+    }
+
+    /// The *Try again* control, while the page offers it.
+    fn retry_rect(&self, measure: &dyn Measure) -> Option<Rect> {
+        if !self.unread() { return None; }
+        self.read_out(0).and_then(|read_out| read_out.action_frame_measured(measure))
     }
 
     pub(super) fn grid_group(&self, elem: u32) -> Option<GroupId> {
-        if elem == self.primary() || (elem == RETRY && self.notice != Notice::None) { return Some(TOOLS); }
+        if elem == self.primary() { return Some(TOOLS); }
+        if elem == RETRY { return self.unread().then_some(READ_OUT); }
         self.index(elem).map(|_| GRID)
     }
 
     pub(super) fn grid_groups(&self, measure: &dyn Measure, out: &mut Vec<GroupSpec>) {
         out.push(GroupSpec { id: TOOLS, kind: GroupKind::Row { wrap: false }, seat: Seat::First,
             reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4], extent: self.control_rect(self.primary(), measure),
-            len: if self.notice == Notice::None { 1 } else { 2 }, elem: ElemKind::Control });
+            len: 1, elem: ElemKind::Control });
+        if let Some(extent) = self.retry_rect(measure) {
+            out.push(GroupSpec { id: READ_OUT, kind: GroupKind::Free, seat: Seat::First,
+                reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4], extent, len: 1, elem: ElemKind::Bare });
+        }
         if self.len() > 0 {
             out.push(GroupSpec { id: GRID, kind: GroupKind::Grid { cols: COLS, holes: &[] },
                 seat: Seat::Remembered, reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4],
@@ -232,14 +282,16 @@ impl PlaylistsScreen {
             out.push(Link { from: TOOLS, dir: Dir::Down, to: GRID });
             out.push(Link { from: GRID, dir: Dir::Up, to: TOOLS });
         }
+        if self.unread() {
+            out.push(Link { from: TOOLS, dir: Dir::Down, to: READ_OUT });
+            out.push(Link { from: READ_OUT, dir: Dir::Up, to: TOOLS });
+        }
     }
 
     pub(super) fn grid_neighbour(&self, elem: u32, dir: Dir) -> Step<u32> {
-        let next = if let Some(i) = self.index(elem) {
-            poster_grid::neighbour(i, self.len(), COLS, dir).and_then(|n| self.elem(n))
-        } else if self.notice != Notice::None && elem == self.primary() && dir == Dir::Left { Some(RETRY) }
-        else if elem == RETRY && dir == Dir::Right { Some(self.primary()) }
-        else { None };
+        let next = self.index(elem)
+            .and_then(|i| poster_grid::neighbour(i, self.len(), COLS, dir))
+            .and_then(|n| self.elem(n));
         next.map_or(Step::Edge, |e| Step::Move(self.key(e)))
     }
 
@@ -247,6 +299,8 @@ impl PlaylistsScreen {
         if group == GRID && self.len() > 0 {
             let remembered = cx.focus.remembered(GRID).and_then(|e| if self.index(e).is_some() { Some(e) } else { self.fallback(e) });
             self.key(remembered.or_else(|| self.elem(0)).unwrap_or(self.primary()))
+        } else if group == READ_OUT || (group == GRID && self.page == Page::Lists && self.unread()) {
+            self.key(RETRY)
         } else { self.key(self.primary()) }
     }
 
@@ -293,6 +347,9 @@ impl PlaylistsScreen {
         } else if self.grid_group(elem) == Some(TOOLS) {
             let rect = self.control_rect(elem, cx.measure);
             Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
+        } else if elem == RETRY {
+            let rect = self.retry_rect(cx.measure)?;
+            Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
         } else { None }
     }
 
@@ -330,23 +387,20 @@ impl PlaylistsScreen {
         let p = f.painter.alpha(f.page_alpha);
         let crumb = if self.page == Page::Lists { msg::jellyfin_playlist_title() }
             else { self.list.as_ref().map_or(msg::jellyfin_playlist_title(), |p| p.name.as_str()) };
-        let first = if self.notice == Notice::None { self.primary() } else { RETRY };
-        let text_w = self.control_rect(first, f.measure).x - MARGIN_X - space::LG;
+        let primary = self.primary();
+        let rect = self.control_rect(primary, f.measure);
+        let text_w = rect.x - MARGIN_X - space::LG;
         let heading = f.measure.fit_line(crumb, text_w, size::LABEL, true);
         Label::new(heading.as_ptr(), size::LABEL, theme::TEXT_SECONDARY).bold()
             .draw(p, Rect::new(MARGIN_X, HEADER, text_w, 64.0));
-        for elem in [self.primary(), RETRY] {
-            if self.grid_group(elem) != Some(TOOLS) { continue; }
-            let rect = self.control_rect(elem, f.measure);
-            let on = focused == Some(elem);
-            let scale = if on { widgets::CTRL_FOCUS_SCALE * press_scale(f.press.scale) } else { 1.0 };
-            let mut button = Button::new(self.control_label(elem).as_ptr(), size::BODY, rect)
-                .palette(self.ground.palette()).focused(on).scale(scale);
-            if elem == CREATE { button = button.icon(Icon::Plus); }
-            button.draw(&Env::inert(), p);
-            if f.records_stops() { f.stop(p, Stop { key: self.key(elem), rect: rect.scaled(scale), rest_rect: rect,
-                clip: Rect::FULL, hover: Hover::Focus, activate: Activate::Press }); }
-        }
+        let on = focused == Some(primary);
+        let scale = if on { widgets::CTRL_FOCUS_SCALE * press_scale(f.press.scale) } else { 1.0 };
+        let mut button = Button::new(self.control_label(primary).as_ptr(), size::BODY, rect)
+            .palette(self.ground.palette()).focused(on).scale(scale);
+        if primary == CREATE { button = button.icon(Icon::Plus); }
+        button.draw(&Env::inert(), p);
+        if f.records_stops() { f.stop(p, Stop { key: self.key(primary), rect: rect.scaled(scale), rest_rect: rect,
+            clip: Rect::FULL, hover: Hover::Focus, activate: Activate::Press }); }
 
         let width = SCR_W - 2.0 * MARGIN_X;
         if let (Some(card), Some(info)) = (self.card(index), &self.preview) {
@@ -363,12 +417,19 @@ impl PlaylistsScreen {
             let line = f.measure.fit_line(&info.line, meta_w, size::LABEL, false);
             Label::new(line.as_ptr(), size::LABEL, theme::TEXT_SECONDARY)
                 .draw(p, Rect::new(x, META, meta_w, 0.0));
-            let summary = if self.notice == Notice::None { card.overview() } else { self.status() };
-            TextView::new(summary, size::BODY, theme::TEXT_READING).with_measure(f.measure)
+            TextView::new(card.overview(), size::BODY, theme::TEXT_READING).with_measure(f.measure)
                 .leading(39.0).max_lines(2).draw(p, Rect::new(MARGIN_X, SUMMARY, width, 88.0));
+        } else if let Some(read_out) = self.read_out(f.cx.tick.ms) {
+            read_out.focused(focused == Some(RETRY)).draw_measured(&Env::inert(), p, f.measure);
+            if let Some(rect) = self.retry_rect(f.measure) {
+                if f.records_stops() { f.stop(p, Stop { key: self.key(RETRY), rect, rest_rect: rect,
+                    clip: Rect::FULL, hover: Hover::Focus, activate: Activate::Direct }); }
+            }
         } else {
-            TextView::new(self.status(), size::BODY, theme::TEXT_READING).with_measure(f.measure)
-                .max_lines(3).draw(p, Rect::new(MARGIN_X, TITLE + space::MD, width, 160.0));
+            let empty = TextView::new(msg::jellyfin_playlist_empty(), size::BODY, theme::TEXT_READING)
+                .with_measure(f.measure).h(HAlign::Center).max_lines(3);
+            let h = empty.measure_h(width);
+            empty.draw(p, Rect::new(MARGIN_X, GRID_REGION.cy() - h * 0.5, width, h));
         }
 
         let _scope = f.clip(p, GRID_CLIP);

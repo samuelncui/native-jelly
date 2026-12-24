@@ -263,6 +263,33 @@ fn a_query_below_the_stores_own_threshold_keeps_the_remembered_terms() {
     drop(session);
 }
 
+/// A failed search has one control under the field: ▼ reaches it, ▲ returns, one press asks again,
+/// and results that arrive hand the focus back to the field.
+#[test]
+fn a_failed_search_offers_try_again_under_the_field() {
+    let _serial = nj_base::testlock::serial();
+    // A roster with nobody to ask is a search that failed.
+    crate::catalog::reset_servers_for_test();
+    let mut fixture = Fixture::new();
+    fixture.query("wallace");
+    fixture.store.pump(0.0);
+    fixture.capture();
+    let mut screen = fixture.screen();
+    let mut engine = seated(&screen, &fixture);
+    let retry = screen.key(RETRY);
+    assert_eq!(step_dir(&mut screen, &fixture, &mut engine, Dir::Down), Some(retry));
+    assert_eq!(step_dir(&mut screen, &fixture, &mut engine, Dir::Up), Some(screen.key(FIELD)));
+
+    let (_, out, _) = deliver(&mut screen, &fixture, Some(retry), ScreenEvent::Activate(RETRY));
+    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::App(AppFx::Store(StoreId::Search,
+        StoreCmd::Search(SearchCmd::Retry))))));
+
+    fixture.shelves(vec![shelf(Kind::Movie, "back", 2)]);
+    deliver(&mut screen, &fixture, Some(retry), ScreenEvent::StoreChanged(StoreId::Search.ord(), 0));
+    let cx = fixture.cx(Some(retry));
+    assert_eq!(<SearchScreen as Focusable<HostFixture>>::reconcile(&screen, retry, &cx), screen.key(FIELD));
+}
+
 // ---- the shelves: visual column, ragged rows, and a set that empties -------------------------
 
 /// Legacy `a_vertical_step_between_shelves_keeps_the_visual_column`: two shelves at different

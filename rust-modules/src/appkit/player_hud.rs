@@ -1195,7 +1195,7 @@ pub(crate) fn draw_readout(
 // **The shared page read-out, not a layout of its own.** A failed playback is a page that failed,
 // exactly as Home's, a Library section's and the sign-in read-out are, so it is the same
 // component at the same placement: `StatusOverlay::page` hangs the verdict from
-// `FULL_ANCHOR_TOP` (540) with its 112 px glyph 44 px above it, the reason in the reserved
+// `FULL_ANCHOR_TOP` with its glyph above it, the reason in the reserved
 // two-line slot, and a row of real controls stacked directly under it. Until 2026-09-28 this was
 // a bespoke composition (a 96 px glyph, a primary-ink verdict, three centred prose lines and key
 // caps drawn into the sentences, a support line at the same weight as the reason); the owner's

@@ -144,12 +144,10 @@ impl CollectionState {
                     let current = self.pages.last_mut().expect("just found");
                     let old = current.want;
                     current.want = current.want.max(target.want);
-                    let retry = current.status == CollectionStatus::Failed;
-                    if retry {
-                        current.status = CollectionStatus::Loading;
-                        self.retry = Retry::READY;
-                    }
-                    return current.want != old || retry || covered;
+                    // Asked for again: at once. The page keeps saying that it could not be read until an
+                    // answer changes that.
+                    if current.status == CollectionStatus::Failed { self.retry = Retry::READY; }
+                    return current.want != old || covered;
                 }
                 self.supersede(adapter);
                 let client_key = crate::catalog::client_for(target.id.sid).map(|c| (c.instance_gen(), c.token_gen()));

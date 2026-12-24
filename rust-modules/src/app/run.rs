@@ -2364,7 +2364,8 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         // Async detail load: install the worker's item into its page. Route-unconditional for
         // the same reason as pump_play — play_item_now requests a detail from Home and flips
         // straight to the player, so a Detail-gated pump would never land it.
-        if app.bridge.metadata_pump_detail() {
+        let dt_us = (fr.dt * 1_000_000.0) as u32;
+        if app.bridge.metadata_pump_detail(dt_us) {
             nj_machine::idle::invalidate(); // a detail landing rewrites the page under us
         }
         // Async season load: install the worker's episode list into its page. Route-unconditional
@@ -2401,7 +2402,6 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         // unconditional for the same reason as the two pumps around it — the user can walk off
         // Home or off the detail page between pressing and the server answering, and the refresh
         // is owed either way. Invalidates from inside, per landing.
-        let dt_us = (fr.dt * 1_000_000.0) as u32;
         let endpoints = app.bridge.viewstate_pump(dt_us);
         super::bridge::execute_endpoint_outcomes(&mut app.pages, endpoints);
         // A server on a plaintext grant keeps trying HTTPS (`plex::grant::UpgradeRetry`): its

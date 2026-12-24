@@ -319,8 +319,8 @@ impl MetadataStore {
 
     /// Route-unconditional landing/spawn pass across detail, season and alt-sources — the same
     /// three pumps `Machine::step`'s `StoreEv::Pump` arm already drives.
-    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate) -> bool {
-        let detail = self.pump_detail_with_gate(gate);
+    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
+        let detail = self.pump_detail_with_gate(gate, dt_us);
         let season = self.pump_season_with_gate(gate);
         let alt = crate::metadata::pump_alt_sources_with_gate(&mut self.state, &self.adapter, gate);
         if alt { self.bump(); }
@@ -328,8 +328,8 @@ impl MetadataStore {
     }
 
     /// The async detail landing alone — `app/run.rs`'s own call site, pumped before season.
-    pub(crate) fn pump_detail_with_gate(&mut self, gate: &nj_machine::landgate::Gate) -> bool {
-        let detail = crate::metadata::pump_detail_with_gate(&mut self.state, &self.adapter, gate);
+    pub(crate) fn pump_detail_with_gate(&mut self, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
+        let detail = crate::metadata::pump_detail_with_gate(&mut self.state, &self.adapter, gate, dt_us);
         let changed = crate::metadata::subtitle_download::pump(&mut self.subtitle_updates, &mut self.state) || detail;
         if changed { self.bump(); }
         changed
@@ -337,7 +337,7 @@ impl MetadataStore {
 
     #[cfg(test)]
     pub(crate) fn pump_detail(&mut self) -> bool {
-        self.pump_detail_with_gate(nj_machine::landgate::fixture_gate())
+        self.pump_detail_with_gate(nj_machine::landgate::fixture_gate(), crate::catalog::retry::FRAME_US)
     }
 
     /// The async season landing alone — `app/run.rs`'s own call site, pumped after detail.
@@ -372,8 +372,8 @@ impl<H: Host> Machine<H> for MetadataStore {
             StoreEv::Cmd(c) => {
                 self.run(c.clone());
             }
-            StoreEv::Pump { .. } => {
-                self.pump(&nj_machine::landgate::Gate::default());
+            StoreEv::Pump { dt_us } => {
+                self.pump(&nj_machine::landgate::Gate::default(), *dt_us);
             }
         }
         Handled::Yes
@@ -408,7 +408,7 @@ mod pump_wiring_tests {
         // crate-global dispatcher to a per-`Bridge` owner in Stage B, and `run.rs`'s call site
         // moved with it. The pin exists to catch exactly that kind of silent drop, so it must
         // track the real call shape rather than the pre-ownership one.
-        const DETAIL_STMT: &str = "        if app.bridge.metadata_pump_detail() {";
+        const DETAIL_STMT: &str = "        if app.bridge.metadata_pump_detail(dt_us) {";
         const SEASON_STMT: &str = "        if app.bridge.metadata_pump_season() {";
         let line_index = |needle: &str| {
             src.lines().position(|line| line == needle)

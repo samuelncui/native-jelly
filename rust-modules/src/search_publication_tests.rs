@@ -111,6 +111,27 @@ fn a_failed_source_backs_off_alone_and_the_others_still_answer() {
     crate::catalog::reset_servers_for_test();
 }
 
+#[test]
+fn try_again_cuts_only_the_failed_sources_wait_short_and_keeps_the_verdict() {
+    let _g = fresh();
+    let mut owner = Owner::default();
+    register(&mut owner, 2);
+    owner.set_query("wallace");
+    let gen = owner.state.gen;
+    owner.land(0, gen, None);
+    owner.land(1, gen, None);
+    hold_off(&mut owner);
+    assert!(owner.pump(0.0));
+    assert_eq!(owner.state.state(), State::Failed);
+    owner.state.src[1].status = Status::Answered;
+
+    owner.state.run(&owner.adapter, crate::stores::search::SearchCmd::Retry);
+    assert_eq!(owner.state.src[0].retry, Retry::READY, "asked at once");
+    assert!(owner.state.src[1].retry.waiting(), "a source that did not fail is left alone");
+    assert_eq!(owner.state.src[0].status, Status::Failed);
+    assert_eq!(owner.state.state(), State::Failed);
+}
+
 /// The duplicate-spawn race [`IN_FLIGHT`] admits to can leave two workers out for one source at
 /// one generation. If the loser's failure arrived after the winner's answer, a plain
 /// `Status::Failed` would drop that source's already-drawn results out of the merge and back off

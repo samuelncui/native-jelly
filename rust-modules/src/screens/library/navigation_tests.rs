@@ -365,6 +365,32 @@ fn an_external_sources_selection_reseats_the_library_row_once_not_on_metadata_re
     );
 }
 
+/// With shelves above it the listing is one part of the page. Its place under its heading is the
+/// same while it loads, when it could not be read and once it is there, and none of it is on a shelf.
+#[test]
+fn a_listing_under_shelves_is_read_out_in_its_own_place() {
+    use crate::ui::widgets::StatusKind;
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new(1, 12, 2);
+    let there = fixture.screen();
+    let first = there.layout.row_y(0, 0.0);
+    for (fetch, kind) in [(SecFetch::Loading, StatusKind::Working), (SecFetch::Failed, StatusKind::Failed)] {
+        fixture.publish(0, 0);
+        fixture.listing = fixture.listing.clone().with_fetch(fetch, -1);
+        let page = fixture.screen();
+        let engine = FocusEngine::new();
+        let cx = fixture.cx(&engine);
+        let (caption, reason) = page.status_text(&cx);
+        let overlay = page.status_overlay(&cx, &caption, reason.as_deref());
+        assert_eq!((overlay.kind, overlay.tiles.map(|tiles| tiles.first.y)), (kind, Some(first)));
+        assert!(!page.toolbar_shown(), "there is nothing to order or filter");
+        assert_eq!(page.first_group(), page.shelves[0].group, "the focus stays with the shelves");
+        let retry = page.place(&RETRY, &cx, At::SpringTarget);
+        assert_eq!(retry.is_some(), kind == StatusKind::Failed);
+        assert!(retry.is_none_or(|retry| retry.rect.y > first));
+    }
+}
+
 #[test]
 fn source_controls_and_document_groups_match_bare_shelves_full_and_failed_content() {
     let _guard = nj_base::testlock::serial();

@@ -1806,16 +1806,6 @@ pub(crate) fn skeleton_bar(p: Painter, r: Rect, phase: f32) {
     skeleton_sheen(p, r, rad, phase);
 }
 
-/// **Artwork that has not arrived** — the structural top→bottom sheet [`Art`] already draws for a
-/// missing poster, plus the sweep. Same geometry and same resting card edge as the real tile, which
-/// is the whole point: the placeholder is the card, without the picture.
-pub(crate) fn skeleton_sheet(p: Painter, r: Rect, rad: f32, phase: f32) {
-    p.rect(r, rad, theme::SKELETON_TOP, theme::SKELETON_BOT, 0.0);
-    skeleton_sheen(p, r, rad, phase);
-    // the resting card edge, so the placeholder holds its own boundary exactly as the real tile does
-    p.rring(r, rad, theme::CARD_SHEEN_W, theme::CARD_SHEEN);
-}
-
 // ---- Tracked caps: a kicker drawn letter by letter -----------------------------------------------
 
 /// Draw a letter-tracked kicker. The text backend has no letter-spacing, so tracking is always a
@@ -3567,7 +3557,7 @@ impl PageGround {
 //
 // The `frame` is THE AREA THE WAIT IS ABOUT, and the read-out centres on it — pass the region whose
 // content is missing, not a region carved out to dodge other chrome. Home's catalog is the whole
-// screen (`Rect::FULL`); the person page's shelves are one band, so it passes the band; the player's
+// screen (`Rect::FULL`); a part of a page that has other content is a [`StatusOverlay::block`]; the player's
 // picture is the whole panel, so it passes `Rect::FULL` too. Carving the frame down to "avoid"
 // nearby chrome pushes the read-out OFF the optical centre, which is exactly what the player's
 // deleted `OVERLAY_BOTTOM` did — it centred the block at y=370 on a 1080 panel. A `Failed`
@@ -3588,7 +3578,7 @@ pub enum StatusKind {
     Working,
     /// terminal failure — no spinner, and **no warning colour**: the design system's
     /// `StatusOverlay` contract ("the app does not scold") draws a failed verdict bold at
-    /// `size::TITLE` in `TEXT_SECONDARY`, the reason regular at `size::BODY` in `TEXT_SECONDARY`.
+    /// `size::TITLE` in `TEXT_PRIMARY`, the reason regular at `size::BODY` in `TEXT_SECONDARY`.
     /// See [`StatusOverlay::verdict_face`].
     Failed,
     /// nothing to show, and that is the server's honest ANSWER rather than a fault — no spinner,
@@ -3769,7 +3759,7 @@ impl<'a> StatusOverlay<'a> {
     /// control row stacked under it, rather than centring in `frame`. The sign-in failure, Home's
     /// hub failure and a Library section's source failure all say so, which is what puts them on
     /// one verdict line (and one row line whenever their copy is the same shape); a read-out bounded by a panel or a list region (the
-    /// onboarding list, Search's results, the person page's shelves) does not, and keeps its
+    /// onboarding list, Search's results) does not, and keeps its
     /// container's centred layout. `Working` and `Empty` are unaffected: a spinner and a quiet
     /// answer stay centred in the region they are about.
     ///
@@ -3817,7 +3807,7 @@ impl<'a> StatusOverlay<'a> {
     /// `TEXT_PRIMARY` ("the app does not scold": a failure is never tinted a warning colour);
     /// `Working` is `size::BODY` secondary and `Empty` `size::BODY` tertiary, as they always were.
     /// Every `Failed` read-out uses this face, the player's full-screen failure included: it is a
-    /// page-placed read-out (`page`, spec "1A") like Home's and sign-in's, with the same 112px
+    /// page-placed read-out (`page`, spec "1A") like Home's and sign-in's, with the same
     /// `TEXT_SECONDARY` glyph drawn by this widget.
     pub(crate) fn verdict_face(kind: StatusKind) -> (c_int, bool, [f32; 4]) {
         match kind {
@@ -3892,7 +3882,7 @@ impl<'a> StatusOverlay<'a> {
     }
     /// **The ONE place a page-placed `Failed` read-out's glyph box is computed** — square,
     /// centred horizontally on `frame`, its bottom edge above [`Self::FULL_ANCHOR_TOP`] by a gap,
-    /// with no `ceiling`: [`Self::GLYPH_SIZE`] and [`Self::GLYPH_GAP`] exactly (384 on the shared
+    /// with no `ceiling`: [`Self::GLYPH_SIZE`] and [`Self::GLYPH_GAP`] exactly (368 on the shared
     /// 1920×1080 screen space `frame` is `Rect::FULL` for every page-placed read-out).
     ///
     /// With a `ceiling` (`glyph_ceiling`'s y), the size and the gap shrink TOGETHER by whatever
@@ -4021,7 +4011,7 @@ impl<'a> StatusOverlay<'a> {
     /// the exact position it has always had (`Working` straddles the frame centre with the spinner
     /// above it; a terminal state owns the centre alone) — and the optional blocks stack BELOW it on
     /// `theme::space` rungs. That ordering is deliberate: adding a reason or an action cannot move
-    /// the read-outs that carry neither, so the player's and the person page's are untouched. A
+    /// the read-outs that carry neither, so the player's are untouched. A
     /// [page-placed](Self::page) `Failed` read-out is the exception: its verdict hangs from
     /// [`Self::FULL_ANCHOR_TOP`] in screen space, and the rest stacks under it as usual.
     fn bands(&self) -> StatusBands {

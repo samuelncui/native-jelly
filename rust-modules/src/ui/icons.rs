@@ -360,7 +360,7 @@ static mut CACHE: Vec<Entry> = Vec::new();
 // (Bump SS to supersample + box-downsample here if a size ever looks jaggy.)
 const SS: i32 = 1;
 
-/// The largest square any icon is ever rasterized at — the page read-out's 112px glyph
+/// The largest square any icon is ever rasterized at — above the page read-out's glyph
 /// (`ui::widgets::StatusOverlay::GLYPH_SIZE`), the largest consumer today. `icon_raster_px`
 /// clamps to this so a runaway caller cannot blow the texture cache open-ended — `tex_for` keys
 /// `CACHE` on the CLAMPED size, not the caller's raw `px` (each distinct `(Icon, clamped px)`
@@ -585,9 +585,9 @@ mod ink_tests {
     }
 
     /// **Every size a `glyph_ceiling` shrink (the Collection header's) can actually land the page glyph at
-    /// rasterizes 1:1 too**, not just the natural 112px — `StatusOverlay::glyph_rect` scales
-    /// continuously between `GLYPH_MIN_SIZE` (56, below which it draws nothing) and `GLYPH_SIZE`
-    /// (112), and every value in that range must clear `MAX_ICON_PX` unclamped or a shrunk glyph
+    /// rasterizes 1:1 too**, not just the natural size — `StatusOverlay::glyph_rect` scales
+    /// continuously between `GLYPH_MIN_SIZE` (56, below which it draws nothing) and `GLYPH_SIZE`,
+    /// and every value in that range must clear `MAX_ICON_PX` unclamped or a shrunk glyph
     /// goes soft exactly where the ceiling put it. One representative mark (rasterizing all
     /// twelve at every size would be redundant with the test above, which already grades all
     /// twelve at 112) is enough to catch a clamp regression at the sizes that matter.

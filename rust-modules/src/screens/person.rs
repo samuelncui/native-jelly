@@ -36,19 +36,22 @@ use crate::ui::screen::Enter;
 use crate::ui::text_view::TextView;
 use crate::ui::theme;
 use crate::ui::icons::Icon;
-use crate::ui::widgets::{Art, PageGround, StatusKind, StatusOverlay};
+use crate::ui::widgets::{Art, PageGround, StatusKind, StatusOverlay, StatusTiles};
 use crate::ui::{Column, Env, Painter, Rect, ScrollColumn, View};
 
 use super::registry::{
     tile_facts, AppFx, CardIdentity, CardKeys, CardPageMemory, ContentArg, ContentLike, ContentReq, PageMemory,
     PersonLike,
 };
+use crate::appkit::unread::GLYPH;
 
 // -------------------------------------------------------------------------------------------
 // element-key + group-id namespace (module doc: "Element-key namespace")
 // -------------------------------------------------------------------------------------------
 
 const HEADER_ELEM: u32 = 0;
+/// *Try again*, while the shelves could not be read.
+const RETRY_ELEM: u32 = 1;
 /// The Favourite action, on a Jellyfin person.
 const FAV_ELEM: u32 = 2;
 const FIRST_CARD_ELEM: u32 = 0x1000;
@@ -56,6 +59,7 @@ const FIRST_CARD_ELEM: u32 = 0x1000;
 const HEADER_GROUP: GroupId = GroupId(1);
 const SHELF_GROUP: [GroupId; NSHELF] = [GroupId(2), GroupId(3)];
 const FAV_GROUP: GroupId = GroupId(4);
+const STATUS_GROUP: GroupId = GroupId(5);
 
 /// Where an element key falls in this screen's own row model — the one place the `u32` namespace
 /// is decoded, so `on_header`/`focus_pos`'s legacy jobs (deriving "which row" from a struct field)
@@ -64,6 +68,7 @@ const FAV_GROUP: GroupId = GroupId(4);
 enum Located {
     Header,
     Favourite,
+    Retry,
     Shelf(usize, usize),
 }
 
@@ -245,7 +250,8 @@ fn reveal_block(cur: f32, top: f32, h: f32, content: f32) -> f32 {
 // is the engine's rather than a `Scene` field (module doc)
 // -------------------------------------------------------------------------------------------
 
-/// Flow child 0 = the band (header + action line); 1.. = the present shelves — mirrors
+/// Flow child 0 = the band (header + action line); 1.. = the present shelves, or with none the
+/// place of the first one ([`PersonScreen::shelf_state`]) — mirrors
 /// `ui/person.rs`'s `impl Column for Scene`, with the live-vs-destination band split retained as
 /// the `settled` flag (`Settled` there, folded into one type here since the only thing that ever
 /// differed between them was which `under_band` a shelf reports).
@@ -266,7 +272,7 @@ struct Flow<'a> {
 
 impl Column for Flow<'_> {
     fn len(&self) -> usize {
-        1 + nshelves(self.person)
+        1 + nshelves(self.person).max(1)
     }
     fn height(&self, i: usize) -> f32 {
         if i == 0 {
@@ -603,7 +609,10 @@ impl PersonScreen {
         let Some(person) = self.person(cx) else { return };
         self.covered_ready_c = !H::person(cx).loading(self.sid, &self.key);
         let (kinds, n) = present(person);
-        let first = kinds[..n].first().map(|&kind| SHELF_GROUP[kind]);
+        let first = kinds[..n]
+            .first()
+            .map(|&kind| SHELF_GROUP[kind])
+            .or(person.unread.then_some(STATUS_GROUP));
         // The action line: the Favourite, between the header and the shelves.
         let action = self.favourite_offered().then_some(FAV_GROUP);
         let mut pair = |a: GroupId, b: GroupId, down: Dir, up: Dir| {
@@ -647,6 +656,9 @@ impl PersonScreen {
         }
         if elem == FAV_ELEM {
             return Some(Located::Favourite);
+        }
+        if elem == RETRY_ELEM {
+            return p.unread.then_some(Located::Retry);
         }
         let id = self.cards.get(elem)?;
         for kind in 0..NSHELF {
@@ -718,6 +730,7 @@ impl PersonScreen {
     fn flow_child(&self, p: &Person, elem: Option<u32>) -> Option<usize> {
         match elem.and_then(|e| self.locate(p, e))? {
             Located::Header | Located::Favourite => Some(0),
+            Located::Retry => Some(1),
             Located::Shelf(kind, _) => {
                 let (kinds, n) = present(p);
                 kinds[..n]
@@ -759,6 +772,39 @@ impl PersonScreen {
             SCR_W - 2.0 * MARGIN_X,
             self.header.exp_h.max(1.0),
         )
+    }
+
+    /// The first shelf's place while the page has no shelf: empty frames while it loads and after it
+    /// failed, so the page does not move, and the words of a failure or an empty answer.
+    fn shelf_state(&self, p: &Person, ms: u32) -> StatusOverlay<'static> {
+        let first = Rect::new(SHELF_STYLE.margin_x, self.shelf_row_y(p, 0), SHELF_STYLE.w, SHELF_STYLE.h);
+        let tiles = StatusTiles::row(first, SHELF_STYLE.gap, (SCR_W / SHELF_STYLE.w).ceil() as usize);
+        let read_out = if p.unread {
+            StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
+                .action(nj_platform::i18n::msg::browse_action_retry_c())
+        } else if !p.landed {
+            StatusOverlay::new(Rect::FULL, c"", StatusKind::Working).phase(ms)
+        } else {
+            StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_person_empty_c(), StatusKind::Empty)
+        };
+        read_out.block(GLYPH, tiles)
+    }
+
+    /// The *Try again* control, while the page offers it.
+    fn retry_rect(&self, p: &Person, measure: &dyn Measure) -> Option<Rect> {
+        p.unread.then(|| self.shelf_state(p, 0).action_frame_measured(measure)).flatten()
+    }
+
+    /// Whether the header is somewhere focus can be. Beside *Try again* it has to show something for
+    /// that: the Favourite, or a biography to open. Otherwise *Try again* is the page's one control.
+    fn header_focusable(&self, p: &Person) -> bool {
+        !p.unread || self.favourite_offered() || self.header.bio_truncated
+    }
+
+    /// Where focus rests when what it named is not there.
+    fn home_key(&self, p: &Person) -> nj_machine::machine::FocusKey<u32> {
+        let elem = if self.header_focusable(p) { HEADER_ELEM } else { RETRY_ELEM };
+        nj_machine::machine::FocusKey { entry: self.entry, elem }
     }
 
     /// Whether the Favourite action is offered: the person's mark has been read, which happens
@@ -891,7 +937,8 @@ impl PersonScreen {
 
         let settling =
             (self.scroll.scroll.pos - want).abs() > 0.25 || self.scroll.scroll.vel.abs() > 0.5;
-        if crate::person::facts_pending(p) || H::person(cx).loading(self.sid, &self.key) {
+        // A failed page is still loading in the store's sense, and has nothing that moves.
+        if crate::person::facts_pending(p) || (H::person(cx).loading(self.sid, &self.key) && !p.unread) {
             self.spin_ms = self.spin_phase.advance(t, &mut fx.present());
         }
         if settling {
@@ -1177,37 +1224,23 @@ impl PersonScreen {
         );
     }
 
-    fn draw_shelf_state(&self, p: Painter, env: &Env, person: &Person) {
+    fn draw_shelf_state(&self, p: Painter, env: &Env, person: &Person, focus_elem: Option<u32>, measure: &dyn Measure) {
         if present(person).1 > 0 {
             return;
         }
-        let y = self.scroll.child_top(&self.live_flow(person, None), 1) - self.scroll.scroll.pos;
-        let band = Rect::new(0.0, y, SCR_W, CARD_H);
-        if !person.landed {
-            let phase = crate::ui::widgets::skeleton_phase(self.spin_ms as u32);
+        let ms = self.spin_ms as u32;
+        if !person.landed && !person.unread {
+            // The heading that has not arrived either.
+            let y = self.shelf_row_y(person, 0) - SHELF_LABEL_H;
             crate::ui::widgets::skeleton_bar(
                 p,
                 Rect::new(MARGIN_X, y + TITLE_DY - 32.0, 214.0, 32.0),
-                phase,
+                crate::ui::widgets::skeleton_phase(ms),
             );
-            let cy = y + TITLE_DY + CARD_DY;
-            for i in 0..5 {
-                let cx_ = MARGIN_X + i as f32 * (CARD_W + GAP);
-                crate::ui::widgets::skeleton_sheet(
-                    p,
-                    Rect::new(cx_, cy, CARD_W, CARD_H),
-                    theme::CARD_RING_RAD,
-                    phase,
-                );
-            }
-            return;
         }
-        StatusOverlay::new(
-            band,
-            nj_platform::i18n::msg::browse_person_empty_c(),
-            StatusKind::Empty,
-        )
-        .draw(env, p);
+        self.shelf_state(person, ms)
+            .focused(focus_elem == Some(RETRY_ELEM))
+            .draw_measured(env, p, measure);
     }
 
 }
@@ -1224,23 +1257,25 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
         let Some(p) = self.person(cx) else {
             return;
         };
-        out.push(GroupSpec {
-            id: HEADER_GROUP,
-            kind: GroupKind::Free,
-            seat: Seat::First,
-            reachable: AxisMask::VERTICAL,
-            edge: [
-                EdgeRule::Stop,
-                EdgeRule::Geometric,
-                EdgeRule::Stop,
-                EdgeRule::Stop,
-            ],
-            extent: self.header_anchor(),
-            len: 1,
-            elem: ElemKind::Bare,
-        });
+        if self.header_focusable(p) {
+            out.push(GroupSpec {
+                id: HEADER_GROUP,
+                kind: GroupKind::Free,
+                seat: Seat::First,
+                reachable: AxisMask::VERTICAL,
+                edge: [
+                    EdgeRule::Stop,
+                    EdgeRule::Geometric,
+                    EdgeRule::Stop,
+                    EdgeRule::Stop,
+                ],
+                extent: self.header_anchor(),
+                len: 1,
+                elem: ElemKind::Bare,
+            });
+        }
         if let Some(rect) = self.favourite_rect(cx.measure) {
-            let down = if nshelves(p) > 0 { EdgeRule::Geometric } else { EdgeRule::Stop };
+            let down = if nshelves(p) > 0 || p.unread { EdgeRule::Geometric } else { EdgeRule::Stop };
             out.push(GroupSpec {
                 id: FAV_GROUP,
                 kind: GroupKind::Free,
@@ -1248,6 +1283,18 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 reachable: AxisMask::BOTH,
                 edge: [EdgeRule::Geometric, down, EdgeRule::Stop, EdgeRule::Stop],
                 extent: rect,
+                len: 1,
+                elem: ElemKind::Bare,
+            });
+        }
+        if let Some(extent) = self.retry_rect(p, cx.measure) {
+            out.push(GroupSpec {
+                id: STATUS_GROUP,
+                kind: GroupKind::Free,
+                seat: Seat::First,
+                reachable: AxisMask::BOTH,
+                edge: [EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Stop],
+                extent,
                 len: 1,
                 elem: ElemKind::Bare,
             });
@@ -1262,7 +1309,8 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
     fn group_of(&self, key: &u32, cx: &Cx<'_, H>) -> Option<GroupId> {
         let p = self.person(cx)?;
         match self.locate(p, *key)? {
-            Located::Header => Some(HEADER_GROUP),
+            Located::Header => self.header_focusable(p).then_some(HEADER_GROUP),
+            Located::Retry => Some(STATUS_GROUP),
             Located::Favourite => self.favourite_offered().then_some(FAV_GROUP),
             Located::Shelf(kind, _) => self
                 .offset_shelf(p, kind)
@@ -1304,6 +1352,10 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 let r = self.favourite_rect(cx.measure)?;
                 Some(Placed { rect: r, rest_rect: r, clip: Rect::FULL, index: Some(0) })
             }
+            Located::Retry => {
+                let r = self.retry_rect(p, cx.measure)?;
+                Some(Placed { rect: r, rest_rect: r, clip: Rect::FULL, index: Some(0) })
+            }
             Located::Shelf(kind, _) => self
                 .offset_shelf(p, kind)
                 .and_then(|s| Focusable::<H>::place(&s, key, cx, at)),
@@ -1326,9 +1378,10 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
             return header_key;
         };
         match self.locate(p, want.elem) {
-            Some(Located::Header) => nj_machine::machine::FocusKey {
+            Some(Located::Header) => self.home_key(p),
+            Some(Located::Retry) => nj_machine::machine::FocusKey {
                 entry: self.entry,
-                elem: HEADER_ELEM,
+                elem: RETRY_ELEM,
             },
             Some(Located::Favourite) if self.favourite_offered() => nj_machine::machine::FocusKey {
                 entry: self.entry,
@@ -1339,8 +1392,9 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 entry: self.entry,
                 elem: want.elem,
             },
-            None if self.card_for_elem(want.elem).is_some() => self.fallback(p),
-            None => header_key,
+            // A *Try again* that something landed on gives way to what landed, like a gone card.
+            None if want.elem == RETRY_ELEM || self.card_for_elem(want.elem).is_some() => self.fallback(p),
+            None => self.home_key(p),
         }
     }
 
@@ -1359,6 +1413,9 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
         }
         if g == FAV_GROUP {
             return nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM };
+        }
+        if g == STATUS_GROUP {
+            return nj_machine::machine::FocusKey { entry: self.entry, elem: RETRY_ELEM };
         }
         for kind in 0..NSHELF {
             if SHELF_GROUP[kind] == g {
@@ -1379,8 +1436,8 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
 }
 
 impl PersonScreen {
-    /// The control-gone-under-focus fallback: the first PRESENT shelf's own head, else the
-    /// header. Mirrors `clamp_focus`'s observed behaviour exactly — legacy's own comment claimed
+    /// The control-gone-under-focus fallback: the first PRESENT shelf's own head, else
+    /// [`Self::home_key`]. Mirrors `clamp_focus`'s observed behaviour exactly — legacy's own comment claimed
     /// "the last shelf", which the code it sat above never actually did; this states what the code
     /// does, not what the comment said it did.
     fn fallback(&self, p: &Person) -> nj_machine::machine::FocusKey<u32> {
@@ -1389,10 +1446,7 @@ impl PersonScreen {
                 return self.shelf_key(p, kind, 0);
             }
         }
-        nj_machine::machine::FocusKey {
-            entry: self.entry,
-            elem: HEADER_ELEM,
-        }
+        self.home_key(p)
     }
 }
 
@@ -1439,6 +1493,13 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                 match self.person(cx).and_then(|p| self.locate(p, *e)) {
                     Some(Located::Header) => self.activate_header(cx, fx),
                     Some(Located::Favourite) => self.activate_favourite(fx),
+                    Some(Located::Retry) => {
+                        fx.push(nj_machine::machine::Fx::App(AppFx::Store(
+                            crate::stores::StoreId::Person,
+                            crate::stores::StoreCmd::Person(PersonCmd::Retry),
+                        )));
+                        fx.invalidate(Provenance::Input);
+                    }
                     _ => {}
                 }
                 Handled::Yes
@@ -1514,7 +1575,7 @@ impl<H: ContentLike + PersonLike> Screen<H> for PersonScreen {
         let col = self.scroll;
         let live = self.live_flow(person, cur);
         col.draw(&live, &env, p, f.measure);
-        self.draw_shelf_state(p, &env, person);
+        self.draw_shelf_state(p, &env, person, cur, f.measure);
 
         self.record_stops(f, person, cur);
     }
@@ -1557,20 +1618,22 @@ impl PersonScreen {
     ) {
         if !f.records_stops() { return; }
         let hp = f.painter;
-        f.stop(
-            hp,
-            Stop {
-                key: nj_machine::machine::FocusKey {
-                    entry: self.entry,
-                    elem: HEADER_ELEM,
+        if self.header_focusable(person) {
+            f.stop(
+                hp,
+                Stop {
+                    key: nj_machine::machine::FocusKey {
+                        entry: self.entry,
+                        elem: HEADER_ELEM,
+                    },
+                    rect: self.header_rect(),
+                    rest_rect: self.header_rect(),
+                    clip: Rect::FULL,
+                    hover: Hover::Focus,
+                    activate: Activate::Direct,
                 },
-                rect: self.header_rect(),
-                rest_rect: self.header_rect(),
-                clip: Rect::FULL,
-                hover: Hover::Focus,
-                activate: Activate::Direct,
-            },
-        );
+            );
+        }
         for kind in 0..NSHELF {
             let Some(shelf) = self.offset_shelf(person, kind) else {
                 continue;
@@ -1599,6 +1662,16 @@ impl PersonScreen {
             let hp = f.painter;
             f.stop(hp, Stop {
                 key: nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM },
+                rect: r,
+                rest_rect: r,
+                clip: Rect::FULL,
+                hover: Hover::Focus,
+                activate: Activate::Direct,
+            });
+        }
+        if let Some(r) = self.retry_rect(person, f.measure).filter(|r| crate::ui::on_axis(r.y, r.h, SCR_H, 0.0)) {
+            f.stop(hp, Stop {
+                key: nj_machine::machine::FocusKey { entry: self.entry, elem: RETRY_ELEM },
                 rect: r,
                 rest_rect: r,
                 clip: Rect::FULL,
@@ -1945,6 +2018,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Shelves that cannot be read: the read-out stands where the tiles would, its *Try again* is
+    /// the page's focus when the header offers nothing, one press asks again, and what lands takes
+    /// the control's place.
+    #[test]
+    fn a_person_whose_shelves_fail_offers_try_again_in_the_tiles_place() {
+        let _serial = nj_base::testlock::serial();
+        crate::catalog::reset_servers_for_test();
+        // A slot with no server behind it: its fetch fails as soon as it is pumped.
+        let sid = ServerId::from_raw(0);
+        let mut store = crate::stores::person::PersonStore::default();
+        store.run(PersonCmd::Open { sid, key: "161".into(), guid: String::new(), name: "Ada".into(),
+            thumb: String::new() });
+        let mut s = PersonScreen::new(EntryId(0), sid, "161".into(), String::new(), "Ada".into(), String::new());
+        store.pump(&nj_machine::landgate::Gate::default(), 0);
+        let measure = FixtureMeasure;
+        s.refresh_store_cache(&cx(&measure, store.view()));
+        let person = store.view().current().unwrap();
+        assert!(person.unread);
+        s.remeasure_header(person, &measure);
+
+        let at = |elem| nj_machine::machine::FocusKey { entry: EntryId(0), elem };
+        let tiles_y = s.shelf_row_y(person, 0);
+        let action = s.retry_rect(person, &measure).expect("Try again");
+        assert!(action.y > tiles_y && action.y + action.h < tiles_y + CARD_H);
+        let mut groups = Vec::new();
+        Focusable::<PersonHost>::groups(&s, &cx(&measure, store.view()), &mut groups);
+        assert_eq!(groups.iter().map(|g| g.id).collect::<Vec<_>>(), [STATUS_GROUP]);
+        assert_eq!(Focusable::<PersonHost>::reconcile(&s, at(HEADER_ELEM), &cx(&measure, store.view())), at(RETRY_ELEM));
+
+        let mut present = nj_machine::present::Present::new();
+        let mut out = Vec::new();
+        {
+            let context = cx(&measure, store.view());
+            let mut fx = Effects::new(&mut out, nj_machine::machine::MachineId::Instance(
+                nj_machine::machine::InstanceId(0)), &mut present);
+            Machine::<PersonHost>::step(&mut s, &ScreenEvent::Activate(RETRY_ELEM), &context, &mut fx);
+        }
+        assert!(out.iter().any(|st| matches!(&st.fx, nj_machine::machine::Fx::App(AppFx::Store(
+            crate::stores::StoreId::Person, crate::stores::StoreCmd::Person(PersonCmd::Retry))))));
+
+        // With a Favourite the header keeps the focus, and Down walks to Try again.
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
+        s.refresh_store_cache(&cx(&measure, store.view()));
+        assert_eq!(Focusable::<PersonHost>::reconcile(&s, at(HEADER_ELEM), &cx(&measure, store.view())), at(HEADER_ELEM));
+        assert!(s.links_c.iter().any(|l| l.from == FAV_GROUP && l.dir == Dir::Down && l.to == STATUS_GROUP));
+
+        store.install_for_test(vec![item("m0")], Vec::new());
+        s.refresh_store_cache(&cx(&measure, store.view()));
+        assert!(s.retry_rect(store.view().current().unwrap(), &measure).is_none());
+        assert_eq!(Focusable::<PersonHost>::reconcile(&s, at(RETRY_ELEM), &cx(&measure, store.view())),
+            focus_of(&s, &store, 0, 0));
+        store.run(PersonCmd::Reset);
     }
 
     /// A Jellyfin person's action line is the Favourite, and Down from the header lands on it.

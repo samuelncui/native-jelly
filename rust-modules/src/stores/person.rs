@@ -20,6 +20,8 @@ pub(crate) enum PersonCmd {
     },
     /// The profile/account switch.
     Reset,
+    /// *Try again* on a page whose shelves could not be read: ask at once.
+    Retry,
     /// The optimistic half of a view-state write, on the person's shelves.
     SetWatchedLocal { sid: ServerId, rk: String, on: bool },
 }

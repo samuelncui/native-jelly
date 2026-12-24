@@ -2477,7 +2477,10 @@ fn status_overlay<'a>(view: HubsView<'_>) -> Option<StatusOverlay<'a>> {
     // Home's hub failure carries no typed cause of its own — it is the same untyped "can't reach
     // the server" verdict as the Library's own, so the two share the glyph rather than one
     // inventing a cause the other doesn't have.
-    let overlay = StatusOverlay::new(Rect::FULL, caption, kind).page(crate::ui::icons::Icon::ServerBadgeMinus);
+    let mut overlay = StatusOverlay::new(Rect::FULL, caption, kind).page(crate::appkit::unread::GLYPH);
+    if let Some(check) = crate::appkit::unread::check(crate::catalog::current_server()).filter(|_| kind == StatusKind::Failed) {
+        overlay = overlay.reason(check);
+    }
     Some(match action {
         Some(label) => overlay.action(label),
         None => overlay,

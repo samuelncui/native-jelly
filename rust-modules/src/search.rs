@@ -1448,6 +1448,13 @@ fn run_with_optional_directory(
         SearchCmd::ClearRecents { profile_generation } => {
             crate::search::recents::clear(profile_generation)
         }
+        // The status stays, so the verdict stands until an answer changes it.
+        SearchCmd::Retry => {
+            for source in state.src.iter_mut().filter(|s| s.status == Status::Failed) {
+                source.retry = Retry::READY;
+            }
+            true
+        }
         SearchCmd::Reset => {
             reset(state, adapter);
             true
