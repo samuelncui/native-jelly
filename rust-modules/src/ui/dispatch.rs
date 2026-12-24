@@ -59,8 +59,7 @@ where
     /// Where an arrival that names a group seats focus. A page opened from the strip may not have that
     /// group: its content is still being read, or its groups have other ids. The strip would then take
     /// the focus as the first group there is, and a seat with no place to come from lands on its head,
-    /// the account chip: focus stays on `pressed`, the pill that opened the page, instead. It had the
-    /// focus before, so the seat is an element's, which nothing animates.
+    /// the account chip: focus stays on `pressed`, the pill that opened the page, instead.
     fn arrival(&self, target: FocusTarget<H::Elem>, pressed: Option<H::Elem>, cx: &Cx<'_, H>) -> FocusTarget<H::Elem> {
         let (Some((_, members)), Some(pill)) = (&self.strip, pressed) else { return target };
         let named = match target {
