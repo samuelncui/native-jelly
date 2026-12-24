@@ -147,6 +147,15 @@ impl FavouritesScreen {
             rows: Vec::new(), scroll: Spring::at(0.0), scroll_target: 0.0, ground: PageGround::new() }
     }
 
+    /// The page with one shelf of `count` films already read.
+    #[cfg(test)]
+    pub(crate) fn with_films_for_test(entry: EntryId, sid: ServerId, count: u32) -> Self {
+        let mut screen = Self::new(entry, sid);
+        screen.land(Favourites { movies: Some((0..count).map(|n| crate::jf::models::BaseItemDto {
+            id: format!("{n:032x}"), kind: "Movie".into(), name: format!("Film {n}"), ..Default::default() }).collect()), ..Default::default() });
+        screen
+    }
+
     fn key(&self, elem: u32) -> FocusKey<u32> { FocusKey { entry: self.entry, elem } }
 
     /// Read the favourites, unless a read is already on its way.

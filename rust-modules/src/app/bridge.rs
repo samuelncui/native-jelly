@@ -855,8 +855,10 @@ impl Bridge {
             } else { self.chrome.position(tab).unwrap_or(0) as u32 };
             let selected = self.navigation_presentation().view_tab.unwrap_or(self.chrome_selection) as i32;
             self.chrome.members(selected, Self::home_focus(d), self.strip.scroll_pos(), &mut d.nav.tabs.strip);
+            d.nav.tabs.selected = Some(self.chrome.destination(selected as usize).strip_elem());
         } else {
             d.nav.tabs.strip.clear();
+            d.nav.tabs.selected = None;
             d.nav.tabs.strip_fallback = None;
         }
     }
@@ -3410,6 +3412,10 @@ mod library_deferred_tests;
 #[cfg(test)]
 #[path = "library_navigation_tests.rs"]
 mod library_navigation_tests;
+
+#[cfg(test)]
+#[path = "top_bar_entry_tests.rs"]
+mod top_bar_entry_tests;
 
 #[cfg(test)]
 #[path = "library_host_freeze_tests.rs"]

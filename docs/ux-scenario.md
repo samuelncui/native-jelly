@@ -190,11 +190,12 @@ dots under the row show the position.
 The strip is uncapped and scrolls once it outgrows the bar, so every discovered section is
 focusable. At the left margin, outside the group, sits the **profile chip** (§5.7).
 
-**UP from the hero reaches the bar**, landing on the profile chip; LEFT and RIGHT then walk the
-whole band — **chip → Home → Movies → TV Shows → … → Search**. DOWN leaves the bar: back to the
-hero action row from the chip, or into the shelves from a pill. The bar is worn by Home, the Library
-and Search and by nothing else — the detail, person, player and onboarding screens have none, which
-is why moving to or from them fades the whole screen rather than just the page.
+**UP from the hero reaches the bar**, on the pill of the page on show: Home here, and likewise on every
+other page that wears the bar, wherever on the page the press comes from. LEFT and RIGHT then walk the
+whole band — **chip → Home → Movies → TV Shows → … → Search**. DOWN leaves the bar: on Home back to
+the hero action row, on the Library and Favourites back to the element the viewer left. The bar is worn
+by the pages it leads to and by nothing else — the detail, person, player and onboarding screens have
+none, which is why moving to or from them fades the whole screen rather than just the page.
 
 **Below the hero**, the shelves.
 
@@ -347,8 +348,8 @@ as ordinary keys, so every button on it does something.
 
 Results arrive as you type and are grouped into one shelf per kind (*Movies*, *TV Shows*, …) with a
 result count beside each heading. UP/DOWN moves between the zones and between shelves, LEFT/RIGHT
-walks a shelf, OK opens the item's detail page. ▲ from the field reaches the top strip; ◀ off the
-first pill reaches the profile chip. **BACK returns to Home** — Search is a peer, not a page (§2.2).
+walks a shelf, OK opens the item's detail page. ▲ from the field reaches the magnifier in the top
+strip; ◀ off the first pill reaches the profile chip. **BACK returns to Home** — Search is a peer, not a page (§2.2).
 
 The line beside the field names the **scope** — which server or servers are being searched. Search
 covers the user's own servers and any shared with the account; Plex Discover / Watchlist catalog
