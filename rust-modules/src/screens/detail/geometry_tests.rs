@@ -102,10 +102,8 @@ fn bare(sid: ServerId, rk: &str) -> DetailScreen {
         refresh_gen: 0,
         scroll: Spring::at(0.0),
         scroll_target: 0.0,
-        free: false, episode_scroll: Spring::at(0.0), episode_free: false,
+        free: false, episodes: CardRow::new(), episode_lifts: RowLifts::new(), strip_h: std::cell::Cell::new(None),
         tab_scroll: Spring::at(0.0),
-        episode_scale: [Spring::at(1.0); EP_SCALE_MAX],
-        episode_text_lift: [crate::ui::text_lift::TextLift::new(); EP_SCALE_MAX],
         about_card_lift: crate::ui::text_lift::TextLift::new(),
         about_lang_lift: crate::ui::text_lift::TextLift::new(),
         related: CardRow::new(),
@@ -426,7 +424,7 @@ fn detail_focus_places_and_hit_map_agree_for_all_three_scrolled_strips() {
     let cast_elems: Vec<_> = (0..12).map(|i| cast::elem(i).unwrap()).collect();
 
     for scroll in [0.0, 137.0, 1024.0] {
-        screen.episode_scroll.jump(scroll);
+        screen.episodes.restore_scroll(scroll, 12, &episodes::STYLE);
         scroll_to(&mut screen, 2);
         assert_strip_hit_geometry(&screen, &episode_elems, &measure);
     }

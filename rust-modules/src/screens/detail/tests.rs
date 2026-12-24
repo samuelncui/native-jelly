@@ -114,10 +114,8 @@ fn bare(_guard: &nj_base::testlock::Serial, sid: ServerId, rk: &str) -> DetailSc
         teardown_cleared: false,
         scroll: Spring::at(0.0),
         scroll_target: 0.0,
-        free: false, episode_scroll: Spring::at(0.0), episode_free: false,
+        free: false, episodes: CardRow::new(), episode_lifts: RowLifts::new(), strip_h: std::cell::Cell::new(None),
         tab_scroll: Spring::at(0.0),
-        episode_scale: [Spring::at(1.0); EP_SCALE_MAX],
-        episode_text_lift: [crate::ui::text_lift::TextLift::new(); EP_SCALE_MAX],
         about_card_lift: crate::ui::text_lift::TextLift::new(),
         about_lang_lift: crate::ui::text_lift::TextLift::new(),
         related: CardRow::new(),
@@ -267,20 +265,153 @@ fn a_movie_details_playlist_button_presents_the_picker_for_that_movie() {
     crate::catalog::reset_servers_for_test();
 }
 
+/// **A season is as long as the server says.** Every episode of 300 can be reached along both rows of
+/// the strip, the ones looked at stand on screen with their focus fully drawn, and the last answers
+/// OK. The strip had one spring for each of the first 40 episodes, so from the 41st on nothing showed
+/// the focus, and no place for an episode after the 256th.
+#[test]
+fn every_episode_of_a_season_of_300_is_reached_shows_its_focus_and_answers_ok() {
+    const EPISODES: usize = 300;
+    let sid = ServerId::UNSET;
+    let mut show = detail(sid, "show");
+    show.episodes = (1..=EPISODES as i64).map(|i| episode(&format!("e{i}"), i)).collect();
+    let _guard = install(show);
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let owner = nj_machine::machine::InputOwner::Entry(EntryId(7));
+    let mut ms = 0;
+    for row in [episodes::Row::Still, episodes::Row::Text] {
+        let mut screen = bare(&_guard, sid, "show");
+        screen.sync_keys(test_store().view());
+        let mut engine = crate::ui::focus::FocusEngine::new();
+        let first = screen.engine_key(episodes::elem(0, row).unwrap()).unwrap();
+        engine.set(owner, FocusKey { entry: EntryId(7), elem: first }, Some(episodes::EPISODES_GROUP), By::Restore);
+        for i in 0..EPISODES {
+            let elem = engine.current(owner).unwrap().elem;
+            assert!(screen.locate(elem, test_store().view()) == Some(Located::Episode(i, row)),
+                "{row:?}: RIGHT reached episode {} of {EPISODES}", i + 1);
+            // the walk goes at one episode a frame, a held key's fastest, and rests at these
+            let looked_at = [0, 1, 39, 40, 41, 100, 254, 255, 256, 257, EPISODES - 1].contains(&i);
+            let frames = if looked_at { 60 } else { 1 };
+            for _ in 0..frames {
+                ms += 16;
+                step(&mut screen, &ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }), Some(elem));
+            }
+            if i + 1 < EPISODES {
+                moved_to(collection_move(&screen, &mut engine, Dir::Right), "RIGHT along the season");
+            }
+            if !looked_at { continue; }
+            let placed = Focusable::<TestHost>::place(&screen, &elem, &cx(&measure, Some(elem)), At::Drawn).unwrap();
+            assert!((placed.rect.w - placed.rest_rect.w).abs() < 1.0,
+                "{row:?}: episode {} shows its focus ({} wide, {} when focused)", i + 1, placed.rect.w, placed.rest_rect.w);
+            assert!(placed.rect.x >= 0.0 && placed.rect.x + placed.rect.w <= crate::ui::consts::SCR_W,
+                "{row:?}: episode {} is on screen", i + 1);
+        }
+        let last = engine.current(owner).unwrap().elem;
+        let effects = match row {
+            episodes::Row::Still => step(&mut screen, &ScreenEvent::Activate(last), Some(last)).1,
+            episodes::Row::Text => step(&mut screen, &ScreenEvent::Input(InputEvent {
+                at: Default::default(), source: nj_machine::machine::Source::Script,
+                kind: InputKind::Key { key: Key::Ok, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
+            }), Some(last)).1,
+        };
+        assert!(effects.iter().any(|e| match (&e.fx, row) {
+            (Fx::App(AppFx::Content(ContentReq::Play { play: PlayIntent::Item { rk, .. }, .. })), episodes::Row::Still) => rk == "e300",
+            (Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Detail { rk, .. }))), episodes::Row::Text) => rk == "e300",
+            _ => false,
+        }), "{row:?}: OK answers for the last episode");
+    }
+    clear();
+}
+
+/// **A frame of a long season costs what a frame of a short one does.** The strip shows the same few
+/// episodes either way. Each frame measured the whole season's labels, for the strip's height and
+/// for a pointer target under every episode; past some 250 episodes their titles and synopses no
+/// longer fit the text wrap memo (512 entries), and every one was wrapped again on every frame.
+#[test]
+fn a_frame_of_a_long_season_measures_no_more_text_than_one_of_a_short_season() {
+    struct CountingLive(Cell<u32>);
+    impl nj_machine::machine::Measure for CountingLive {
+        fn width(&self, s: &std::ffi::CStr, sz: i32, _: bool) -> f32 {
+            self.0.set(self.0.get() + 1);
+            s.to_bytes().len() as f32 * sz as f32 * 0.5
+        }
+        fn cap_h(&self, sz: i32) -> f32 { sz as f32 * 0.7 }
+        fn line_h(&self, sz: i32) -> f32 { sz as f32 * 1.2 }
+        fn live_font(&self) -> bool { true }
+    }
+    let sid = ServerId::UNSET;
+    let settled_frame = |episodes: i64| {
+        let mut show = detail(sid, "show");
+        show.episodes = (1..=episodes).map(|i| crate::metadata::Episode {
+            summary: format!("zq-long-season {episodes}/{i} a synopsis that wraps onto a few lines of the strip"),
+            aired: "2024-03-14".into(),
+            ..episode(&format!("e{i}"), i)
+        }).collect();
+        let _guard = install(show);
+        let mut screen = bare(&_guard, sid, "show");
+        screen.sync_keys(test_store().view());
+        let font = CountingLive(Cell::new(0));
+        let mut frame = |ms: u32| {
+            let before = font.0.get();
+            let context = cx(&font, None);
+            let (mut effects, mut present) = (Vec::new(), nj_machine::present::Present::new());
+            let mut sink = Effects::new(&mut effects,
+                nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(1)), &mut present);
+            Machine::<TestHost>::step(&mut screen, &ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }), &context, &mut sink);
+            let mut f = DrawFrame::new(&context, crate::ui::Painter::recording());
+            nj_gfx::gfx::without_frame_clear(|| Screen::<TestHost>::draw(&mut screen, &mut f));
+            let mut f = DrawFrame::new(&context, crate::ui::Painter::root());
+            screen.record_stops(&mut f);
+            font.0.get() - before
+        };
+        for i in 1..=3 { frame(i * 16); }
+        let calls = frame(64);
+        clear();
+        calls
+    };
+    let (short, long) = (settled_frame(12), settled_frame(300));
+    assert!(long <= short, "a settled frame measured {long} runs for 300 episodes, {short} for 12");
+}
+
+/// A season shorter than the place the strip was left at comes in with its last episodes in view, not
+/// scrolled past them.
+#[test]
+fn a_shorter_season_is_not_left_scrolled_past_its_end() {
+    let sid = ServerId::UNSET;
+    let season_of = |n: i64| {
+        let mut show = detail(sid, "show");
+        show.episodes = (1..=n).map(|i| episode(&format!("s{n}e{i}"), i)).collect();
+        show
+    };
+    let _guard = install(season_of(30));
+    let mut screen = bare(&_guard, sid, "show");
+    let ticks = |screen: &mut DetailScreen, elem: u32| for i in 1..=120 {
+        step(screen, &ScreenEvent::Tick(Tick { ms: i * 16, dt_us: 16_667 }), Some(elem));
+    };
+    ticks(&mut screen, episodes::elem(29, episodes::Row::Still).unwrap());
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(season_of(3)));
+    ticks(&mut screen, season::elem(1).unwrap());
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let first = screen.engine_key(episodes::elem(0, episodes::Row::Still).unwrap()).unwrap();
+    let placed = Focusable::<TestHost>::place(&screen, &first, &cx(&measure, None), At::Drawn).unwrap();
+    assert_eq!(placed.rect.x, crate::ui::consts::MARGIN_X, "three episodes fit, so the strip stands at its start");
+    clear();
+}
+
 #[test]
 fn released_episode_cards_land_at_exact_rest() {
     let guard = install(detail(ServerId::UNSET, "show"));
     let mut screen = bare(&guard, ServerId::UNSET, "show");
-    screen.episode_scale[0] = Spring::at(crate::ui::theme::EP_CARD_FOCUS_SCALE);
-    screen.episode_scale[1] = Spring::at(crate::ui::theme::EP_CARD_FOCUS_SCALE);
+    for i in [0, 1] {
+        for _ in 0..180 { screen.episodes.update(2, Some(i), &episodes::STYLE, 1.0 / 60.0); }
+    }
+    assert!(screen.episodes.scale(1) > 1.0);
     for frame in 1..=180 {
         step(&mut screen, &ScreenEvent::Tick(nj_machine::machine::Tick {
             ms: frame * 17, dt_us: 16_667,
         }), None);
     }
-    for spring in &screen.episode_scale {
-        assert_eq!((spring.pos, spring.vel), (1.0, 0.0));
-    }
+    assert_eq!((screen.episodes.scale(0), screen.episodes.scale(1)), (1.0, 1.0));
     clear();
 }
 
@@ -3608,7 +3739,8 @@ fn a_show_walk_derives_the_layout_identity_once_not_once_per_stop() {
     let bare_walk = stamped(&mut || {
         let mut f = DrawFrame::new(&context, crate::ui::Painter::root());
         screen.record_stops(&mut f);
-        assert!(f.stops().len() >= 2 * EPISODES, "the fixture must register a stop per episode row");
+        assert!(f.stops().len() >= 2 * episodes::on_screen(EPISODES, 0.0).len(),
+            "the fixture must register a stop per row of each episode on screen");
     });
     assert!(bare_walk <= EPISODES, "record_stops hashed {bare_walk} episodes for a {EPISODES}-episode season");
 
@@ -3644,7 +3776,8 @@ fn record_stops_places_nothing_outside_the_visible_walk() {
         (f.stops().len(), STAMPED_EPISODES.with(|n| n.get()))
     };
     let (visible, _) = walk(crate::ui::Painter::root());
-    assert!(visible >= 2 * EPISODES, "the visible walk registers every episode row ({visible})");
+    assert!(visible >= 2 * episodes::on_screen(EPISODES, 0.0).len(),
+        "the visible walk registers both rows of every episode on screen ({visible})");
     let sources = std::rc::Rc::new(std::cell::RefCell::new(backdrop::Sources::default()));
     {
         let _discovery = backdrop::discover(sources.clone());
@@ -3917,18 +4050,18 @@ fn the_sideways_glide_moves_the_related_shelf_and_the_episode_strip() {
     let y = row_y(&screen, section::SectionId::Related);
     for _ in 0..10 { step(&mut screen, &pan(y), None); }
     assert_eq!(screen.related.scroll_x(), 200.0, "the Related shelf glides");
-    assert_eq!(screen.episode_scroll.pos, 0.0, "the episode strip stays");
+    assert_eq!(screen.episodes.scroll_x(), 0.0, "the episode strip stays");
     let y = row_y(&screen, section::SectionId::Episode);
     let ep = screen.engine_key(episodes::elem(0, episodes::Row::Still).unwrap()).unwrap();
     for _ in 0..10 { step(&mut screen, &pan(y), Some(ep)); }
-    assert_eq!(screen.episode_scroll.pos, 200.0, "the episode strip glides");
+    assert_eq!(screen.episodes.scroll_x(), 200.0, "the episode strip glides");
     for i in 1..=60 { step(&mut screen, &ScreenEvent::Tick(Tick { ms: i * 16, dt_us: 16_667 }), Some(ep)); }
-    assert_eq!(screen.episode_scroll.pos, 200.0, "its focused episode does not pull it back");
+    assert_eq!(screen.episodes.scroll_x(), 200.0, "its focused episode does not pull it back");
     let entry = screen.entry;
     // a key's move to the first episode (off screen to the left now) brings the strip back to it
     step(&mut screen, &ScreenEvent::FocusMoved { from: Some(FocusKey { entry, elem: ep }),
         to: FocusKey { entry, elem: ep }, by: By::Dir }, Some(ep));
     for i in 61..=200 { step(&mut screen, &ScreenEvent::Tick(Tick { ms: i * 16, dt_us: 16_667 }), Some(ep)); }
-    assert!(screen.episode_scroll.pos < 1.0, "a key's move brings the strip back to its focus: {}", screen.episode_scroll.pos);
+    assert!(screen.episodes.scroll_x() < 1.0, "a key's move brings the strip back to its focus: {}", screen.episodes.scroll_x());
     clear();
 }

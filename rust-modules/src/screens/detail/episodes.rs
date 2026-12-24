@@ -8,20 +8,25 @@ use std::ffi::CString;
 
 use crate::metadata::{Detail, Episode};
 use nj_machine::machine::GroupId;
+use crate::ui::card_row::{tile_rect, CardRow, RowLifts, RowStyle};
 use crate::ui::text_lift::{TextLift, TOP_CENTRE};
 use crate::ui::text_view::TextView;
 use crate::ui::widgets::{self, PosterMark};
 use crate::ui::{on_axis, theme, Painter, Rect};
 
-pub(crate) const EPISODES_ELEM_RANGE_START: u32 = 128;
-pub(crate) const EPISODES_ELEM_RANGE_END: u32 = 640;
+/// The strip's places are the last range and have no end: a season is as long as the server says.
+/// A place is not what the engine holds (that is the episode's identity, `DetailScreen::sync_keys`).
+pub(crate) const EPISODES_ELEM_RANGE_START: u32 = 1 << 16;
 pub(crate) const EPISODES_GROUP: GroupId = GroupId(2);
 
-pub(crate) const MAX_ITEMS: usize =
-    ((EPISODES_ELEM_RANGE_END - EPISODES_ELEM_RANGE_START) / 2) as usize;
-pub(crate) const W: f32 = 420.0;
-pub(crate) const H: f32 = 236.0;
-pub(crate) const GAP: f32 = 28.0;
+/// The shared shelf of stills, with the smaller pop that leaves the label block below it still.
+pub(crate) const STYLE: RowStyle = RowStyle {
+    focus_scale: theme::EP_CARD_FOCUS_SCALE,
+    ..RowStyle::EPISODE
+};
+pub(crate) const W: f32 = STYLE.w;
+pub(crate) const H: f32 = STYLE.h;
+pub(crate) const GAP: f32 = STYLE.gap;
 pub(crate) const META_TOP: f32 = 30.0;
 const TITLE_DY: f32 = 46.0;
 const TITLE_LEAD: f32 = 34.0;
@@ -46,15 +51,12 @@ pub(crate) enum Row {
 }
 
 pub(crate) fn elem(index: usize, row: Row) -> Option<u32> {
-    (index < MAX_ITEMS)
-        .then_some(EPISODES_ELEM_RANGE_START + index as u32 * 2 + u32::from(row == Row::Text))
+    let place = u32::try_from(index).ok()?.checked_mul(2)? + u32::from(row == Row::Text);
+    EPISODES_ELEM_RANGE_START.checked_add(place)
 }
 
 pub(crate) fn locate(key: u32) -> Option<(usize, Row)> {
-    if !(EPISODES_ELEM_RANGE_START..EPISODES_ELEM_RANGE_END).contains(&key) {
-        return None;
-    }
-    let raw = key - EPISODES_ELEM_RANGE_START;
+    let raw = key.checked_sub(EPISODES_ELEM_RANGE_START)?;
     Some((
         (raw / 2) as usize,
         if raw & 1 == 0 { Row::Still } else { Row::Text },
@@ -84,12 +86,21 @@ pub(crate) fn action(d: &Detail, key: u32, loading: bool) -> Action {
     }
 }
 
-pub(crate) fn strip_x(i: usize) -> f32 {
-    crate::ui::consts::MARGIN_X + i as f32 * (W + GAP)
+fn strip_x(i: usize) -> f32 {
+    still_rect(i, 0.0, 0.0).x
 }
 
 pub(crate) fn still_rect(i: usize, top: f32, scroll: f32) -> Rect {
-    Rect::new(strip_x(i) - scroll, top, W, H)
+    tile_rect(i, STYLE.margin_x, W + GAP, scroll, top, (W, H))
+}
+
+/// The episodes of `n` whose still is on screen at `scroll`: the ones a frame draws and gives pointer
+/// targets, so that it measures the same few labels in a season of any length.
+pub(crate) fn on_screen(n: usize, scroll: f32) -> std::ops::Range<usize> {
+    let first = ((scroll - STYLE.margin_x) / (W + GAP)).floor().max(0.0) as usize;
+    let shown = |i: &usize| on_axis(strip_x(*i) - scroll, W, crate::ui::consts::SCR_W, 0.0);
+    let start = (first..n).find(|i| shown(i)).unwrap_or(n);
+    start..(start..n).find(|i| !shown(i)).unwrap_or(n)
 }
 
 pub(crate) fn meta_layout(ep: &Episode, measure: &dyn nj_machine::machine::Measure) -> (f32, f32, f32) {
@@ -202,10 +213,9 @@ pub(crate) fn draw(
     p: Painter,
     d: &Detail,
     top: f32,
-    scroll: f32,
+    row: &CardRow,
+    lifts: &RowLifts,
     focused: Option<(usize, Row)>,
-    scale: impl Fn(usize) -> f32,
-    lift: impl Fn(usize) -> TextLift,
     measure: &dyn nj_machine::machine::Measure,
     meta: crate::metadata::MetadataView<'_>,
 ) {
@@ -214,14 +224,10 @@ pub(crate) fn draw(
     } else {
         1.0
     };
-    let p = p.alpha(stale).translate(-scroll, top);
+    let p = p.alpha(stale).translate(-row.scroll_x(), top);
     let cap_top = kicker_cap_top();
-    for (i, ep) in d.episodes.iter().take(MAX_ITEMS).enumerate() {
-        let x = strip_x(i);
-        if !on_axis(x - scroll, W, crate::ui::consts::SCR_W, 0.0) {
-            continue;
-        }
-        draw_cell(p, d, i, ep, focused, scale(i), &lift(i), cap_top, measure);
+    for i in on_screen(d.episodes.len(), row.scroll_x()) {
+        draw_cell(p, d, i, &d.episodes[i], focused, row.scale(i), &lifts.lift(i), cap_top, measure);
     }
 }
 
@@ -390,7 +396,7 @@ mod tests {
 
     #[test]
     fn still_and_text_have_distinct_stable_keys() {
-        for i in 0..MAX_ITEMS {
+        for i in (0..600).chain([100_000]) {
             let still = elem(i, Row::Still).unwrap();
             let text = elem(i, Row::Text).unwrap();
             assert_ne!(still, text);
@@ -537,21 +543,16 @@ mod tests {
         assert_eq!(cell_census(1.0, &lift), rest);
     }
 
+    /// The range is the cells a scan of the whole season finds, at every scroll and at its ends.
     #[test]
-    fn strip_x_matches_the_shared_shelf_formula() {
-        for i in 0..20 {
-            assert_eq!(
-                strip_x(i),
-                crate::ui::card_row::tile_rect(
-                    i,
-                    crate::ui::consts::MARGIN_X,
-                    W + GAP,
-                    0.0,
-                    0.0,
-                    (W, H),
-                )
-                .x
-            );
+    fn the_episodes_on_screen_are_those_a_scan_finds() {
+        for n in [0usize, 1, 3, 12, 300] {
+            for k in 0..700 {
+                let scroll = k as f32 * 193.0;
+                let scan: Vec<usize> = (0..n)
+                    .filter(|&i| on_axis(strip_x(i) - scroll, W, crate::ui::consts::SCR_W, 0.0)).collect();
+                assert_eq!(on_screen(n, scroll).collect::<Vec<_>>(), scan, "{n} episodes at {scroll}");
+            }
         }
     }
 }

@@ -40,6 +40,11 @@ impl TextLift {
         Self(Spring::at(0.0))
     }
 
+    /// A block at focus factor `factor`, whose spring a row's pool holds (`card_row::RowLifts`).
+    pub(crate) const fn at(factor: f32) -> Self {
+        Self(Spring::at(factor))
+    }
+
     /// Advance toward `focused`'s target for this frame.
     pub(crate) fn step(&mut self, focused: bool, dt: f32) {
         let target = if focused { 1.0 } else { 0.0 };
@@ -49,11 +54,6 @@ impl TextLift {
             // is presented.
             self.0.jump(target);
         }
-    }
-
-    /// Drop straight to rest with no motion in between.
-    pub(crate) fn reset(&mut self) {
-        self.0.jump(0.0);
     }
 
     /// This frame's scale: exactly 1.0 at rest, [`TEXT_LIFT_SCALE`] at full focus.
@@ -149,16 +149,6 @@ mod tests {
 
         settle(&mut lift, false);
         assert_eq!((lift.scale(), lift.factor()), (1.0, 0.0), "a settled spring snaps to exact rest");
-    }
-
-    #[test]
-    fn reset_jumps_with_no_motion_in_between() {
-        let _g = testlock::serial();
-        let mut lift = TextLift::new();
-        lift.step(true, DT);
-        assert!(lift.scale() > 1.0);
-        lift.reset();
-        assert_eq!((lift.scale(), lift.factor()), (1.0, 0.0));
     }
 
     /// The census of one block draw: its plate, its shadow, and one text run inside.

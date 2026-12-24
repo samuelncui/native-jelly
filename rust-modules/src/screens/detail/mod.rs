@@ -29,7 +29,7 @@ use crate::catalog::ServerId;
 use crate::stores::metadata::MetadataCmd;
 use crate::stores::viewstate::ViewStateCmd;
 use crate::stores::{StoreCmd, StoreId};
-use crate::ui::card_row::{self, CardRow, RowStyle};
+use crate::ui::card_row::{self, CardRow, RowLifts, RowStyle};
 use crate::ui::frame::Budget;
 use crate::ui::hero_logo::{HeroLogo, LogoRung};
 use crate::ui::label::HAlign;
@@ -76,20 +76,19 @@ const HERO_FADE: f32 = 400.0;
 /// travel. Half the hero's own fade: the title is chrome the page has already handed over, so it
 /// should be gone by the time the block above it is properly on its way.
 const COMPACT_TITLE_FADE: f32 = 200.0;
-const EP_SCALE_MAX: usize = 40;
 const K_SCROLL: f32 = crate::ui::consts::K_SCROLL;
-const K_STRIP_SCROLL: f32 = 240.0;
+const K_TAB_SCROLL: f32 = 240.0;
 
 pub(crate) const SHAPE: &str = "DetailScreen{return_pending:bool,next_elem:u32,keys:[DetailKey{identity:DetailIdentity,elem:u32}],sid:u32,rk:str,pending_season:opt<u32>,season_settle:f32,refresh:u32,restore:opt<RestoreIntent{spot:Spot{section:u32,col:u32,ep_text:bool,saved_col:[u32;8],season:opt<u64>},episode:opt<str>,season_requested:bool}>}";
 
 const _: () = assert!(hero::HERO_ELEM_RANGE_END == season::SEASON_ELEM_RANGE_START);
-const _: () = assert!(season::SEASON_ELEM_RANGE_END == episodes::EPISODES_ELEM_RANGE_START);
-const _: () = assert!(episodes::EPISODES_ELEM_RANGE_END == related::RELATED_ELEM_RANGE_START);
+const _: () = assert!(season::SEASON_ELEM_RANGE_END <= related::RELATED_ELEM_RANGE_START);
 const _: () = assert!(related::RELATED_ELEM_RANGE_END == cast::CAST_ELEM_RANGE_START);
 const _: () = assert!(cast::CAST_ELEM_RANGE_END == about::ABOUT_ELEM_RANGE_START);
 const _: () = assert!(about::ABOUT_ELEM_RANGE_END == extras::EXTRAS_ELEM_RANGE_START);
 const _: () = assert!(extras::EXTRAS_ELEM_RANGE_END == collection::COLLECTION_ELEM_RANGE_START);
 const _: () = assert!(collection::COLLECTION_ELEM_RANGE_END <= FIRST_ITEM_ELEM);
+const _: () = assert!(collection::COLLECTION_ELEM_RANGE_END <= episodes::EPISODES_ELEM_RANGE_START);
 
 #[derive(Clone)]
 struct RestoreIntent {
@@ -199,16 +198,13 @@ pub(crate) struct DetailScreen {
     /// shelves land AS the glide reaches them, and each landing would snap the page back. Not in
     /// the canon: what it decides is `scroll_target`, which is.
     free: bool,
-    episode_scroll: Spring,
-    /// The episode strip is where the pointer's sideways glide put it (`InputKind::Pan`): the tick
-    /// stops steering it to the focused episode until a key's move or a click. Like `free`, not in
-    /// the canon.
-    episode_free: bool,
+    episodes: CardRow,
+    /// The episodes' label blocks, earned by the TEXT stop alone (the plate also shows for the
+    /// still's pop — see `episodes::draw_cell`).
+    episode_lifts: RowLifts,
+    /// [`Self::strip_block_h`]'s last answer and the season text it is for.
+    strip_h: Cell<Option<(u64, f32)>>,
     tab_scroll: Spring,
-    episode_scale: [Spring; EP_SCALE_MAX],
-    /// Each episode label block's focus lift, earned by the TEXT stop alone (the plate also shows
-    /// for the still's pop — see `episodes::draw_cell`). Slots past the episode count stay at rest.
-    episode_text_lift: [TextLift; EP_SCALE_MAX],
     /// The About card's and the Languages column's focus lifts (`Located::About(0)` / `(1)`).
     about_card_lift: TextLift,
     about_lang_lift: TextLift,
@@ -430,11 +426,10 @@ impl DetailScreen {
             scroll: Spring::at(0.0),
             scroll_target: 0.0,
             free: false,
-            episode_scroll: Spring::at(0.0),
-            episode_free: false,
+            episodes: CardRow::new(),
+            episode_lifts: RowLifts::new(),
+            strip_h: Cell::new(None),
             tab_scroll: Spring::at(0.0),
-            episode_scale: [Spring::at(1.0); EP_SCALE_MAX],
-            episode_text_lift: [TextLift::new(); EP_SCALE_MAX],
             about_card_lift: TextLift::new(),
             about_lang_lift: TextLift::new(),
             related: CardRow::new(),
@@ -488,11 +483,6 @@ impl DetailScreen {
         self.sync_keys(meta);
     }
 
-    /// Episode `i`'s label-block lift; at rest for a slot with no state.
-    fn episode_lift(&self, i: usize) -> TextLift {
-        self.episode_text_lift.get(i).copied().unwrap_or_default()
-    }
-
     fn engine_key(&self, local: u32) -> Option<u32> {
         if local < season::SEASON_ELEM_RANGE_START
             || local >= about::ABOUT_ELEM_RANGE_START && local < about::ABOUT_ELEM_RANGE_END
@@ -509,7 +499,7 @@ impl DetailScreen {
     /// strip, which fall to the page's own fallback.
     fn episode_recovery(&self, elem: u32, meta: crate::metadata::MetadataView<'_>) -> Option<u32> {
         let (index, row) = episodes::locate(*self.gone_episodes.get(&elem)?)?;
-        let last = self.detail(meta)?.episodes.len().min(episodes::MAX_ITEMS).checked_sub(1)?;
+        let last = self.detail(meta)?.episodes.len().checked_sub(1)?;
         self.engine_key(episodes::elem(index.min(last), row)?)
     }
 
@@ -710,9 +700,9 @@ impl DetailScreen {
                 i,
                 row,
                 self.section_top(2, d, measure) - self.scroll.pos,
-                self.episode_scroll.pos,
-                self.episode_scale.get(i).map(|s| s.pos).unwrap_or(1.0) * f.press.scale,
-                &self.episode_lift(i),
+                self.episodes.scroll_x(),
+                self.episodes.scale(i) * f.press.scale,
+                &self.episode_lifts.lift(i),
                 f.measure,
                 meta,
             ),
@@ -876,6 +866,22 @@ impl DetailScreen {
         }
     }
 
+    /// The strip's block for the season whose text `content` names ([`LayoutStamp::content_hash`]):
+    /// its tallest label block, so every episode's label is wrapped for it. Kept past the tick that
+    /// drops [`Self::layout`], because a long season's labels do not fit the wrap memo and would be
+    /// wrapped again on every frame. Only for the live font, on that memo's own terms.
+    fn strip_block_h(&self, d: &Detail, measure: &dyn nj_machine::machine::Measure, content: u64) -> f32 {
+        if !measure.live_font() {
+            return episodes::block_h(d, measure);
+        }
+        if let Some((_, h)) = self.strip_h.get().filter(|(of, _)| *of == content) {
+            return h;
+        }
+        let h = episodes::block_h(d, measure);
+        self.strip_h.set(Some((content, h)));
+        h
+    }
+
     fn build_layout(
         &self,
         d: &Detail,
@@ -896,7 +902,10 @@ impl DetailScreen {
                 top[si] = y;
                 seen |= 1 << si;
             }
-            let h = Self::section_block_h(sec, d, measure);
+            let h = match sec {
+                2 => self.strip_block_h(d, measure, stamp.content_hash),
+                _ => Self::section_block_h(sec, d, measure),
+            };
             if si < section::SLOTS {
                 block[si] = h;
             }
@@ -1194,7 +1203,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 2 => out.push(GroupSpec {
                     id: episodes::EPISODES_GROUP,
                     kind: GroupKind::Grid {
-                        cols: d.episodes.len().min(episodes::MAX_ITEMS).max(1),
+                        cols: d.episodes.len().max(1),
                         holes: &[],
                     },
                     seat: Seat::Nearest,
@@ -1206,7 +1215,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                         crate::ui::consts::SCR_W - 2.0 * crate::ui::consts::MARGIN_X,
                         self.block_h(2, d, measure),
                     ),
-                    len: d.episodes.len().min(episodes::MAX_ITEMS) * 2,
+                    len: d.episodes.len() * 2,
                     elem: ElemKind::Card,
                 }),
                 6 => out.push(GroupSpec {
@@ -1436,16 +1445,16 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 let d = d?;
                 let top = self.section_top_at(2, d, measure, at) - vertical;
                 let base = match row {
-                    episodes::Row::Still => episodes::still_rect(i, top, self.episode_scroll.pos),
+                    episodes::Row::Still => episodes::still_rect(i, top, self.episodes.scroll_x()),
                     episodes::Row::Text => {
-                        episodes::meta_rect(d.episodes.get(i)?, i, top, self.episode_scroll.pos, measure)
+                        episodes::meta_rect(d.episodes.get(i)?, i, top, self.episodes.scroll_x(), measure)
                     }
                 };
                 let drawn = if row == episodes::Row::Still {
-                    base.scaled(self.episode_scale.get(i).map(|s| s.pos).unwrap_or(1.0))
+                    base.scaled(self.episodes.scale(i))
                 } else {
                     // Grows from its top edge, like `episodes::draw_cell`'s block.
-                    lifted(base, TOP_CENTRE, self.episode_lift(i).scale())
+                    lifted(base, TOP_CENTRE, self.episode_lifts.lift(i).scale())
                 };
                 let rest = if row == episodes::Row::Still {
                     base.scaled(crate::ui::theme::EP_CARD_FOCUS_SCALE)
@@ -1599,16 +1608,13 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             let i = d.map(|d| d.cur_season.min(n.saturating_sub(1)));
             i.and_then(season::elem).unwrap_or(season::SEASON_ELEM_RANGE_START)
         } else if group == episodes::EPISODES_GROUP {
-            let n = d
-                .map(|d| d.episodes.len())
-                .unwrap_or(0)
-                .min(episodes::MAX_ITEMS);
+            let n = d.map_or(0, |d| d.episodes.len());
             let i = card_row::column_near_x(
                 from.rect.cx(),
                 crate::ui::consts::MARGIN_X,
                 episodes::W + episodes::GAP,
                 episodes::W,
-                self.episode_scroll.pos,
+                self.episodes.scroll_x(),
                 n,
                 from_i,
             );
@@ -1693,9 +1699,7 @@ impl DetailScreen {
                 hero::focusable(c, self.full_trailer()) && hero::index_of(self.hero_set(meta), c).is_some()
             }
             Located::Season(i) => d.is_some_and(|d| i < d.seasons.len().min(64)),
-            Located::Episode(i, _) => {
-                d.is_some_and(|d| i < d.episodes.len().min(episodes::MAX_ITEMS))
-            }
+            Located::Episode(i, _) => d.is_some_and(|d| i < d.episodes.len()),
             Located::Related(i) => d.is_some_and(|d| i < d.related.len().min(512)),
             Located::Extras(i) => d.is_some_and(|d| i < extras::len(d)),
             Located::Collection(i) => d.is_some_and(|d| i < collection::len(d)),
@@ -2221,13 +2225,12 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                             below_hero,
                             d,
                             top,
-                            self.episode_scroll.pos,
+                            &self.episodes,
+                            &self.episode_lifts,
                             match focus {
                                 Some(Located::Episode(i, row)) => Some((i, row)),
                                 _ => None,
                             },
-                            |i| self.episode_scale.get(i).map(|s| s.pos).unwrap_or(1.0),
-                            |i| self.episode_lift(i),
                             f.measure,
                             meta,
                         );
@@ -2829,7 +2832,7 @@ impl DetailScreen {
     fn record_stops<H: ContentLike + crate::screens::registry::MetadataLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
         if !f.records_stops() { return; }
         let meta = H::metadata(f.cx);
-        // Two placements per episode, each reading the section flow: one validation for all.
+        // Two placements per episode on screen, each reading the section flow: one validation for all.
         let _layout = self.pin_layout(meta, f.cx.measure);
         let mut elems = Vec::new();
         let set = self.hero_set(meta);
@@ -2849,7 +2852,7 @@ impl DetailScreen {
                 (0..d.seasons.len().min(64))
                     .filter_map(|i| season::elem(i).map(|e| (e, Activate::Press))),
             );
-            for i in 0..d.episodes.len().min(episodes::MAX_ITEMS) {
+            for i in episodes::on_screen(d.episodes.len(), self.episodes.scroll_x()) {
                 if let Some(e) = episodes::elem(i, episodes::Row::Still) {
                     elems.push((e, Activate::Press));
                 }
@@ -3217,8 +3220,7 @@ impl DetailScreen {
     /// A key's move or a click takes the page and its rows back from the pointer.
     fn release_glides(&mut self) {
         self.free = false;
-        self.episode_free = false;
-        for row in [&mut self.related, &mut self.collection, &mut self.extras, &mut self.cast] {
+        for row in [&mut self.episodes, &mut self.related, &mut self.collection, &mut self.extras, &mut self.cast] {
             row.unfree();
         }
     }
@@ -3243,10 +3245,7 @@ impl DetailScreen {
         } else if sec == SectionId::Cast.raw() {
             self.cast.glide(dx, d.credits_len(), &RowStyle::CAST);
         } else if sec == SectionId::Episode.raw() {
-            let viewport = crate::ui::consts::SCR_W - 2.0 * crate::ui::consts::MARGIN_X;
-            let span = d.episodes.len() as f32 * (episodes::W + episodes::GAP) - episodes::GAP;
-            self.episode_scroll.jump((self.episode_scroll.pos + dx).clamp(0.0, (span - viewport).max(0.0)));
-            self.episode_free = true;
+            self.episodes.glide(dx, d.episodes.len(), &episodes::STYLE);
         }
     }
 
@@ -3421,34 +3420,6 @@ impl DetailScreen {
             );
         }
 
-        let episode_focus = match focused {
-            Some(Located::Episode(i, episodes::Row::Still)) => Some(i),
-            _ => None,
-        };
-        for (i, spring) in self.episode_scale.iter_mut().enumerate() {
-            spring.step(
-                if episode_focus == Some(i) {
-                    crate::ui::theme::EP_CARD_FOCUS_SCALE
-                } else {
-                    1.0
-                },
-                300.0,
-                dt,
-            );
-            if episode_focus != Some(i) { spring.land(1.0, dt); }
-        }
-        let text_focus = match focused {
-            Some(Located::Episode(i, episodes::Row::Text)) => Some(i),
-            _ => None,
-        };
-        let n_episodes = d.map_or(0, |d| d.episodes.len());
-        for (i, lift) in self.episode_text_lift.iter_mut().enumerate() {
-            if i < n_episodes {
-                lift.step(text_focus == Some(i), dt);
-            } else {
-                lift.reset(); // a slot with no episode holds no lift over from a longer season
-            }
-        }
         self.about_card_lift.step(focused == Some(Located::About(0)), dt);
         self.about_lang_lift.step(focused == Some(Located::About(1)), dt);
 
@@ -3478,27 +3449,23 @@ impl DetailScreen {
             self.cast
                 .update(d.credits_len(), cast_focus, &RowStyle::CAST, dt);
 
-            if let Some(i) = match focused {
-                Some(Located::Episode(i, _)) => Some(i),
-                _ => None,
-            }.filter(|_| !self.episode_free) {
-                let target = card_row::scroll_into_view(
-                    self.episode_scroll.pos,
-                    i,
-                    d.episodes.len(),
-                    episodes::W,
-                    episodes::GAP,
-                    crate::ui::consts::SCR_W - 2.0 * crate::ui::consts::MARGIN_X,
-                );
-                self.episode_scroll.step(target, K_STRIP_SCROLL, dt);
+            let (still, label) = match focused {
+                Some(Located::Episode(i, episodes::Row::Still)) => (Some(i), None),
+                Some(Located::Episode(i, episodes::Row::Text)) => (None, Some(i)),
+                _ => (None, None),
+            };
+            self.episodes.update(d.episodes.len(), still, &episodes::STYLE, dt);
+            if let Some(i) = label {
+                self.episodes.follow(d.episodes.len(), i, &episodes::STYLE, dt);
             }
+            self.episode_lifts.update(&self.episodes, label, &episodes::STYLE, dt);
             let tab_focus = match focused {
                 Some(Located::Season(i)) => Some(i),
                 _ => None,
             };
             if let Some(i) = tab_focus {
                 let target = self.season_metrics.scroll_target(self.tab_scroll.pos, i);
-                self.tab_scroll.step(target, K_STRIP_SCROLL, dt);
+                self.tab_scroll.step(target, K_TAB_SCROLL, dt);
             }
             season::update_tabs(
                 &mut self.tabs,
@@ -3546,7 +3513,7 @@ impl DetailScreen {
         }
 
         let moving = self.scroll.vel.abs() > 0.01
-            || self.episode_scroll.vel.abs() > 0.01
+            || self.episodes.scroll_velocity().abs() > 0.01
             || self.tab_scroll.vel.abs() > 0.01
             || self.disc_unfurl.iter().any(|s| s.vel.abs() > 0.01);
         if !meta.detail_loading()
