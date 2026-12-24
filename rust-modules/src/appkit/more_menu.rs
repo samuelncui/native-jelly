@@ -125,7 +125,7 @@ impl MorePage {
     fn code(self) -> u32 {
         match self {
             Self::Quality => 1,
-            Self::Sleep => 2,
+            Self::Sleep => 3,
         }
     }
 }
@@ -203,8 +203,8 @@ impl FormId for Action {
             Action::SetQuality(Quality::P720) => 14,
             Action::SetQuality(Quality::P720Low) => 15,
             Action::SetQuality(Quality::P480) => 16,
-            Action::SetSleep(SleepChoice::Off) => 20,
-            Action::SetSleep(SleepChoice::EndOfEpisode) => 21,
+            Action::SetSleep(SleepChoice::Off) => 23,
+            Action::SetSleep(SleepChoice::EndOfEpisode) => 24,
             Action::SetSleep(SleepChoice::Minutes(m)) => 100 + m,
         })
     }
@@ -213,9 +213,9 @@ impl FormId for Action {
 impl FormId for MoreRow {
     fn key(&self) -> RowKey {
         match self {
-            // free in `Action`'s key space (0..=2, 10..=16, 20..=21 and 100 up)
+            // free in `Action`'s key space (0..=2, 10..=16, 23..=24 and 100 up)
             MoreRow::OpenQuality => RowKey(3),
-            MoreRow::OpenSleep => RowKey(4),
+            MoreRow::OpenSleep => RowKey(5),
             MoreRow::Act(a) => a.key(),
         }
     }
@@ -1230,6 +1230,9 @@ mod tests {
     fn every_key_is_distinct_and_below_the_band() {
         let mut all: Vec<MoreRow> = crate::route::QUALITY_LADDER.iter().map(|q| MoreRow::Act(Action::SetQuality(*q))).collect();
         all.extend([MoreRow::OpenQuality, MoreRow::Act(Action::ToggleStats), MoreRow::Act(Action::SendDiagnostics)]);
+        all.extend([SleepChoice::Off, SleepChoice::EndOfEpisode].into_iter().chain(SLEEP_MINUTES.map(SleepChoice::Minutes))
+            .map(|c| MoreRow::Act(Action::SetSleep(c))));
+        all.push(MoreRow::OpenSleep);
         let mut keys: Vec<u32> = all.iter().map(|a| a.key().0).collect();
         keys.sort_unstable();
         keys.dedup();
