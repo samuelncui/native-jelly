@@ -1000,9 +1000,23 @@ blur. A playlist's page always fades, because its header is text on the ground i
 **It is lighter, not free.** On the GPU this document measures, even half the band may cost
 frames, so the switch starts off on the Mali generations before Bifrost
 (`gfx::affords_header_blur`) and on elsewhere; the viewer's own choice wins on both. A page at rest
-draws nothing again. The pixel counts are arithmetic over the code. **The strip has not been timed on
-the 49SM9000PLA**: measure it as above, `fps=` minimum and the count of frames past 20 ms with the
-switch on and off, before changing that default.
+draws nothing again. The pixel counts are arithmetic over the code.
+
+Measured on 2026-12-24 on an LG OLED G6 (webOS 11.2, Mali-G510), a debug build, a library of 240
+series scrolled for about 4 s a leg. No frame was dropped in any of them, and 95% of the frames took
+18 ms or less:
+
+| leg | fps min, blur on | fps min, off | longest frame, on | longest frame, off |
+|---|---|---|---|---|
+| key held, down | 60 | 60 | 22 ms | 19 ms |
+| key held, up | 60 | 60 | 20 ms | 20 ms |
+| quick single presses | 60 | 60 | 19 ms | 19 ms |
+
+A first pass with the blur on, while the posters were still loading, held 60 too, its longest frame
+22 ms. These legs are capped by the panel's rate, so they say that the strip fits on that GPU and not
+how much room is left. **The strip has not been timed on the 49SM9000PLA**: measure it as above,
+`fps=` minimum and the count of frames past 20 ms with the switch on and off, before changing the
+default there.
 
 ---
 
