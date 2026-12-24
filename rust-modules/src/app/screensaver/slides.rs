@@ -1,11 +1,12 @@
 //! **What the screensaver shows**: full-screen artwork of the viewer's films and series, one at a time,
 //! slowly growing, with the title in the lower left and lower right corner in turn. The app's name stands
-//! in where there is no artwork: on a page before a viewer is chosen, with an empty library, or when the
-//! server does not answer.
+//! in where there is no artwork: on a page before a viewer is chosen, until the libraries on Home are
+//! known, with an empty library, or when the server does not answer.
 //!
 //! [`Slides`] decides, on the frame's clock; [`Library`] is what it needs of the app: a batch of titles,
 //! and their pictures through the image store every page uses. It holds the picture on screen and the one
-//! after it, and lets go of each once it has faded out, so what the page underneath had loaded stays.
+//! after it, and lets go of each once it has faded out, so the pictures of the page underneath stay loaded
+//! as far as the store's limit allows.
 
 use crate::catalog::ServerId;
 use crate::ui::consts::{MARGIN_X, SCR_H, SCR_W};
@@ -117,6 +118,8 @@ pub(super) struct Titles {
 }
 
 pub(super) trait Library {
+    /// Whether it is known which libraries may be drawn from. Until then nothing is asked for.
+    fn known(&self) -> bool;
     /// Ask for titles in random order, off this thread; `None` when the ask could not start.
     fn ask(&mut self) -> Option<Receiver<Titles>>;
     /// Want this slide's pictures: starts their download the first time, keeps them loaded after that.
@@ -249,7 +252,7 @@ impl Slides {
             return;
         }
         if self.next >= self.titles.slides.len() {
-            if !self.titles.all && self.asked.is_none_or(|at| now.wrapping_sub(at) >= ASK_MS) {
+            if !self.titles.all && lib.known() && self.asked.is_none_or(|at| now.wrapping_sub(at) >= ASK_MS) {
                 self.asked = Some(now);
                 self.answer = lib.ask();
                 if self.answer.is_none() { self.nothing(); }
@@ -393,8 +396,11 @@ fn app_name(p: Painter, at: &Look) {
     p.text(name.as_ptr(), at.x, y, theme::size::DISPLAY, theme::TEXT_TERTIARY, 1, 1);
 }
 
-/// The signed-in viewer's own library. `sections` are the libraries to draw from; `None` for all of them.
-pub(super) struct Viewer { sections: Option<Vec<i64>> }
+/// The signed-in viewer's own library.
+pub(super) struct Viewer {
+    /// One entry per request: a library, or `None` for all of them in one. No list: not known yet.
+    sections: Option<Vec<Option<i64>>>,
+}
 
 impl Viewer {
     /// The libraries the viewer keeps on Home: one taken off it does not come back here.
@@ -403,13 +409,16 @@ impl Viewer {
     }
 }
 
-/// `None` when nothing is off Home, a server whose libraries are not known yet included.
-fn home_sections(server: ServerId, favorites: &[(ServerId, i64, bool)]) -> Option<Vec<i64>> {
-    let ours = || favorites.iter().filter(|(sid, ..)| *sid == server);
-    if ours().all(|(.., on)| *on) {
+/// [`Viewer::sections`]. A server that has named no library yet may have one that is off Home.
+fn home_sections(server: ServerId, favorites: &[(ServerId, i64, bool)]) -> Option<Vec<Option<i64>>> {
+    let ours: Vec<_> = favorites.iter().filter(|(sid, ..)| *sid == server).collect();
+    if ours.is_empty() {
         return None;
     }
-    Some(ours().filter(|(.., on)| *on).map(|(_, section, _)| *section).collect())
+    if ours.iter().all(|(.., on)| *on) {
+        return Some(vec![None]);
+    }
+    Some(ours.iter().filter(|(.., on)| *on).map(|(_, section, _)| Some(*section)).collect())
 }
 
 /// One answer from the libraries' own, a title from each in turn, so a small one shows up beside a large
@@ -427,14 +436,11 @@ fn merge(libraries: Vec<Option<Vec<Option<Slide>>>>, each: usize) -> Titles {
 }
 
 impl Library for Viewer {
+    fn known(&self) -> bool { self.sections.is_some() }
     fn ask(&mut self) -> Option<Receiver<Titles>> {
         let client = crate::catalog::client_opt()?;
         let sid = crate::catalog::current_server();
-        let sections: Vec<Option<i64>> = match &self.sections {
-            None => vec![None],
-            Some(sections) if sections.is_empty() => return None,
-            Some(sections) => sections.iter().copied().map(Some).collect(),
-        };
+        let sections = self.sections.clone().filter(|s| !s.is_empty())?;
         let (reply, answer) = std::sync::mpsc::channel();
         let each = BATCH.div_ceil(sections.len());
         nj_base::task::spawn_small("screensaver titles", move || {

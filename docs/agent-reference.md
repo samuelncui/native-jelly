@@ -1616,7 +1616,8 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   foreground native app with the TV's: 4.10 does not, 11 does, after the time in the TV's settings and
   without a lifecycle event (`app/boot.rs` has the measurements). After the wait chosen in Settings,
   *Screensaver* (5 minutes unless changed) every screen, and a paused video, gives way to backdrops from the
-  libraries on Home, a new one every 15 s, or to the app's name where there are none (`app/screensaver/slides.rs`).
+  libraries on Home, a new one every 15 s, or to the app's name where there are none or those
+  libraries are not known yet (`app/screensaver/slides.rs`).
   It never starts while a video plays. The page is not drawn meanwhile and the event that ends the
   screensaver reaches nothing else, so a script's first key after a long quiet stretch is spent on that.
   Recordings and replays never show it. `/tmp/nativejelly-screensaver=<seconds>`, read at boot, replaces the

@@ -7,6 +7,8 @@ struct Fake {
     /// The answers of the asks to come: `None` is a server that did not answer.
     answers: VecDeque<Option<Vec<Slide>>>,
     asks: usize,
+    /// The libraries on Home are not known yet.
+    unknown: bool,
     /// A short answer is not all there is.
     part: bool,
     /// The image store is busy with something else and starts no picture.
@@ -21,6 +23,7 @@ struct Fake {
 }
 
 impl Library for Fake {
+    fn known(&self) -> bool { !self.unknown }
     fn ask(&mut self) -> Option<Receiver<Titles>> {
         self.asks += 1;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -104,6 +107,20 @@ fn with_nothing_to_show_it_is_the_name_at_once_and_one_ask_in_two_minutes() {
         assert!(seen.iter().all(|(_, art, _)| art.is_none()));
         assert!((29..=31).contains(&lib.asks), "{} asks in an hour", lib.asks);
     }
+}
+
+/// Until it is known which libraries are on Home nothing is asked for; pictures begin as soon as it is.
+#[test]
+fn it_is_the_name_until_the_libraries_on_home_are_known() {
+    let mut lib = Fake { answers: [Some(titles(0..BATCH))].into(), unknown: true, ..Default::default() };
+    let mut s = Slides::new(0);
+    for (now, art, name) in run(&mut s, &mut lib, 0, 6_000) {
+        assert_eq!((art, name), (None, now > NAME_AFTER_MS), "at {now}");
+    }
+    assert_eq!(lib.asks, 0);
+    lib.unknown = false;
+    run(&mut s, &mut lib, 6_100, 6_600);
+    assert_eq!((lib.asks, on(&s)), (1, Some(("art0", false))));
 }
 
 #[test]
@@ -354,9 +371,9 @@ fn the_name_never_stays_and_visits_every_place_equally() {
 #[test]
 fn it_draws_from_the_libraries_on_home_and_from_each_in_turn() {
     let (here, there) = (ServerId::from_raw(1), ServerId::from_raw(2));
-    assert_eq!(home_sections(here, &[]), None);
-    assert_eq!(home_sections(here, &[(here, 7, true), (here, 8, true), (there, 9, false)]), None);
-    assert_eq!(home_sections(here, &[(here, 7, true), (here, 8, false), (here, 9, true), (there, 1, true)]), Some(vec![7, 9]));
+    assert_eq!(home_sections(here, &[(there, 9, true)]), None, "not known is not all");
+    assert_eq!(home_sections(here, &[(here, 7, true), (here, 8, true), (there, 9, false)]), Some(vec![None]));
+    assert_eq!(home_sections(here, &[(here, 7, true), (here, 8, false), (here, 9, true), (there, 1, true)]), Some(vec![Some(7), Some(9)]));
     assert_eq!(home_sections(here, &[(here, 7, false), (there, 1, true)]), Some(vec![]), "none is not all");
     assert!(Viewer { sections: Some(vec![]) }.ask().is_none());
 

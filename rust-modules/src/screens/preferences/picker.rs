@@ -283,10 +283,10 @@ impl PickerPage {
             }
         }
     }
-    /// An account write, or an HBR install/removal, is in flight: leaving now would orphan its
-    /// receipt (and, for HBR, the reason a failure gives).
-    fn writing_account(&self) -> bool {
-        self.txn.saving && matches!(self.txn.pending, Some(Pending::Account(_) | Pending::Hbr(_)))
+    /// A write is in flight: leaving now would orphan its receipt and the reason a failure gives, and
+    /// a success, which pops this page, would pop the one underneath too.
+    fn writing(&self) -> bool {
+        self.txn.saving && self.txn.pending.is_some()
     }
 }
 
@@ -363,7 +363,7 @@ impl Machine<InnerHost> for PickerPage {
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => { self.activate(*key, fx); Handled::Yes }
-            ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Back, edge: Edge::Down, .. }, .. }) if self.writing_account() => Handled::Yes,
+            ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Back, edge: Edge::Down, .. }, .. }) if self.writing() => Handled::Yes,
             _ => Handled::No,
         }
     }
