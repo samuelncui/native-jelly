@@ -472,7 +472,7 @@ void nj_bypass_format(int pcm, unsigned rate, unsigned channels) {
 static struct {
     void *starfish;  /* Starfish's pipeline (ref) */
     void *video_pad; /* its video sink's sink pad (ref), whose segment times our buffers */
-    int pad_lookups;
+    int looked;      /* find_video_pad has run: its first run logs what it finds */
     void *pipeline, *source, *sink;
     int target;          /* the state last asked of our pipeline */
     int played;          /* our pipeline has been PLAYING this session */
@@ -550,7 +550,9 @@ unsigned nj_bypass_pipelines(void) {
     return g_libpf_pipelines;
 }
 
-/* The sink pad of Starfish's video sink: a sink element whose klass names Video. */
+/* The sink pad of Starfish's video sink: a sink element whose klass names Video. The first look logs
+ * the elements, and says so when there is no such sink: without one the sound has no timing, and
+ * every push waits. */
 static void *find_video_pad(void *bin) {
     void *it = gst.bin_iterate_recurse(bin);
     if (!it)
@@ -558,14 +560,15 @@ static void *find_video_pad(void *bin) {
     void *pad = NULL;
     struct gvalue item;
     memset(&item, 0, sizeof item);
-    int logged = B.pad_lookups++ == 0;
+    int first = !B.looked;
+    B.looked = 1;
     for (int done = 0; !done && !pad;) {
         switch (gst.iterator_next(it, &item)) {
         case ITERATOR_OK: {
             void *element = gst.value_get_object(&item);
             void *factory = element ? gst.element_get_factory(element) : NULL;
             const char *klass = factory ? gst.factory_get_metadata(factory, "klass") : NULL;
-            if (logged) {
+            if (first) {
                 char *name = gst.object_get_name(element);
                 LOG("starfish element %s (%s)", name ? name : "?", klass ? klass : "?");
                 gst.g_free(name);
@@ -584,6 +587,8 @@ static void *find_video_pad(void *bin) {
     }
     gst.value_unset(&item);
     gst.iterator_free(it);
+    if (first && !pad)
+        LOG("no video sink in Starfish's pipeline yet; no sound until there is one");
     return pad;
 }
 
@@ -593,7 +598,7 @@ int nj_bypass_attach(void) {
         return 0;
     B.starfish = gst.ref(p);
     B.video_pad = NULL;
-    B.pad_lookups = 0;
+    B.looked = 0;
     B.played = 0;
     B.stale_seqnum_valid = 0;
     B.sf_state = B.sf_pending = -1;
@@ -787,7 +792,7 @@ char nj_bypass_push(const uint8_t *data, unsigned size, int64_t pts) {
 void nj_bypass_tick(void) {
     if (!B.starfish)
         return;
-    if (!B.video_pad && B.pad_lookups < 600) {
+    if (!B.video_pad) {
         B.video_pad = find_video_pad(B.starfish);
         if (B.video_pad)
             LOG("timed by Starfish's video sink pad %p", B.video_pad);
