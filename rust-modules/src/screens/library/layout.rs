@@ -186,20 +186,20 @@ impl Layout {
     }
 
     pub(super) fn grid_heading_y(&self, scroll: f32) -> Option<f32> {
-        let y = CONTENT_TOP + self.grid_block_top() - scroll;
-        (self.grid_head && y >= crate::ui::widgets::TOP_BAR_BOTTOM).then_some(y)
+        self.grid_head.then(|| CONTENT_TOP + self.grid_block_top() - scroll)
     }
 
     pub(super) fn toolbar_y(&self, scroll: f32) -> f32 {
         (CONTENT_TOP + self.grid_top() - crate::ui::consts::CARD_DY - CHIP_H - scroll).max(PIN_Y)
     }
 
-    /// Where the blocks above the toolbar are cut at the top: nowhere while the page is on them, and
-    /// down to the main bar's edge by the time the toolbar rests under it, so that nothing of the
-    /// last one is left showing over the bar. It comes down with the scroll, over the bar's height.
-    pub(super) fn head_clip_top(&self, scroll: f32) -> f32 {
-        const BAR: f32 = crate::ui::widgets::TOP_BAR_BOTTOM;
-        if self.grid_head { (BAR + scroll - self.toolbar_rest()).clamp(0.0, BAR) } else { 0.0 }
+    /// How much of the blocks above the toolbar still shows, the grid's own heading included: all of
+    /// it while the page is on them, and nothing by the time the toolbar rests under the main bar.
+    /// They melt away over the last stretch of the toolbar's way, so nothing is cut off at a line and
+    /// nothing is left showing over the bar.
+    pub(super) fn head_alpha(&self, scroll: f32) -> f32 {
+        const MELT: f32 = 64.0;
+        if self.grid_head { ((self.toolbar_y(scroll) - PIN_Y) / MELT).min(1.0) } else { 1.0 }
     }
 
     pub(super) fn grid_clip_top(&self) -> f32 {
@@ -341,16 +341,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_heading_leaves_before_it_overlaps_the_main_bar() {
-        let layout = Layout::new(false, &[], 3000, true);
-        let last = CONTENT_TOP + layout.grid_block_top() - crate::ui::widgets::TOP_BAR_BOTTOM;
-        assert_eq!(layout.grid_heading_y(last), Some(crate::ui::widgets::TOP_BAR_BOTTOM));
-        assert_eq!(layout.grid_heading_y(last + 1.0), None);
-        assert_eq!(layout.grid_heading_y(layout.max_scroll()), None);
-        assert_eq!(Layout::new(false, &[], 0, false).grid_heading_y(0.0), None);
-    }
-
-    #[test]
     fn all_rows_without_focus_use_the_shared_collapsed_band() {
         for episodes in [false, true] {
             let layout = Layout::new(false, &[], 10_000, true).with_episodes(episodes);
@@ -393,7 +383,7 @@ mod tests {
         let bare = posters(false, 0, 40, true);
         assert_eq!(bare.toolbar_rest(), 0.0, "no chip, no shelves: the toolbar heads the page");
         assert_eq!(bare.toolbar_y(0.0), PIN_Y);
-        assert_eq!(bare.grid_heading_y(0.0), None, "with nothing above it the grid needs no heading");
+        assert_eq!(bare.head_alpha(0.0), 0.0, "with nothing above it the grid needs no heading");
 
         let chipped = posters(true, 0, 40, true);
         assert_eq!(chipped.grid_block_top(), LIBRARY_ROW_H, "the chip's block leads");
@@ -467,20 +457,22 @@ mod tests {
         }
     }
 
-    /// With the toolbar at rest nothing of the blocks above it is left on screen, and on the way
-    /// back up to them the cut is gone before the page reaches the last one.
+    /// The shelves and the *All* heading leave with the toolbar's last stretch, a little a pixel, and
+    /// none of them shows once it rests. A page resting on any of them shows them whole.
     #[test]
-    fn the_blocks_above_a_resting_toolbar_are_out_of_sight() {
+    fn the_blocks_above_the_toolbar_melt_away_as_it_comes_to_rest() {
         for (libraries, shelves) in [(true, 0), (false, 1), (true, 3)] {
             let lay = posters(libraries, shelves, 40, true);
             let rest = lay.toolbar_rest();
-            let bottom = |scroll: f32| if shelves > 0 { lay.shelf_y(shelves - 1, scroll) + crate::ui::consts::CARD_DY + CARD_H }
-                else { CONTENT_TOP - scroll + crate::ui::widgets::StatusOverlay::CTRL_H };
-            for past in [0.0, 1.0, 500.0] {
-                assert!(bottom(rest + past) <= lay.head_clip_top(rest + past), "{libraries} {shelves} +{past}");
+            assert_eq!(lay.head_alpha(0.0), 1.0);
+            if shelves > 0 { assert_eq!(lay.head_alpha(lay.shelf_reveal(shelves - 1)), 1.0); }
+            let mut last = 1.0;
+            for scroll in 0..=(rest + 300.0) as usize {
+                let now = lay.head_alpha(scroll as f32);
+                assert!(now <= last && last - now < 0.02, "{last} to {now} at {scroll}");
+                last = now;
             }
-            if shelves > 0 { assert_eq!(lay.head_clip_top(lay.shelf_reveal(shelves - 1)), 0.0); }
-            assert_eq!(lay.head_clip_top(0.0), 0.0);
+            for past in [0.0, 1.0, 500.0] { assert_eq!(lay.head_alpha(rest + past), 0.0); }
         }
     }
 
