@@ -38,7 +38,7 @@ pub(super) fn group(kind: Kind) -> GroupId {
 }
 pub(super) fn style(kind: Kind) -> RowStyle {
     let (w, h, circular) = match kind {
-        Kind::Episode => (420.0, 236.0, false),
+        Kind::Episode => return RowStyle::EPISODE,
         Kind::Person => (250.0, 250.0, true),
         _ => (CARD_W, CARD_H, false),
     };

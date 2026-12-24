@@ -165,10 +165,14 @@ impl RowStyle {
     /// 16:9 size would be the kind of near-miss nobody notices until they are side by side.
     ///
     /// The pop is HOME's 1.09 rather than a landscape-specific number.
+    ///
+    /// The gap is a step smaller than between posters. Four stills with that gap would fill the screen
+    /// to its edge; with this one the next still shows, and with it that the row goes on. A popped
+    /// still grows 19px to each side, which the gap holds.
     pub(crate) const EPISODE: RowStyle = RowStyle {
         w: 420.0,
         h: 236.0,
-        gap: GAP,
+        gap: theme::space::MD,
         margin_x: MARGIN_X,
         radius: theme::CARD_RING_RAD,
         focus_scale: 1.09,

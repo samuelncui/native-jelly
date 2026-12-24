@@ -63,7 +63,7 @@ impl Kind {
     /// Search's typed shelves: posters, 16:9 stills for episodes, round headshots for people.
     fn style(self) -> RowStyle {
         let (w, h, circular) = match self {
-            Kind::Episode => (420.0, 236.0, false),
+            Kind::Episode => return RowStyle::EPISODE,
             Kind::Person => (250.0, 250.0, true),
             _ => (CARD_W, CARD_H, false),
         };

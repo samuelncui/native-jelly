@@ -78,8 +78,11 @@ keep their control-specific alignment; centering the panel does not center its p
 | The caption of the focused card and the row after it | `MD` 24 | the library's wall |
 | The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text |
 | Cards side by side | `LG` 40 | Home's shelves |
+| Landscape stills side by side, the one exception to the row above | `MD` 24 | the episodes of a season |
 | A row and the next one, a page's header and its first section | `LG` 40 | two shelves; a collection's art and its items |
 | Two regions: columns side by side, the hero of a title's page and what is under it | `XL` 64 | a portrait and the text beside it |
+
+Four stills with 40 between them fill the screen to its edge, and nothing shows that the row goes on. With 24 the next still shows. A focused still grows 19 px to each side, so 24 holds it.
 
 A wall divides the content width evenly among its columns, so its gap follows from them: 46 between six posters, or 35 beside the alphabet rail.
 
