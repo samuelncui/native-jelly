@@ -1540,6 +1540,7 @@ where
                     set.bytes += inst.screen.render_report().bytes;
                     if Z::CHROME < ceiling && top_entry == Some(e.id) && e.arg.chrome() == nj_machine::machine::Chrome::TabBar
                         && inst.screen.focus_source() == FocusSource::Engine {
+                        let navigation = super::screen::NavPresentation { bar_lift: inst.screen.bar_lift(), ..navigation };
                         let mut chrome_parts = parts.clone();
                         chrome_parts.owner = InputOwner::Entry(e.id);
                         chrome_parts.focus = input.engine.read(chrome_parts.owner);

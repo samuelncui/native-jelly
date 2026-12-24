@@ -52,7 +52,7 @@ impl RailPart {
     }
 
     /// `fits`: the whole listing is on one screen, so there is nowhere to jump.
-    pub(super) fn refresh<H: LibraryLike>(&mut self, cx: &Cx<'_, H>, keys: &mut KeyRegistry, fits: bool) {
+    pub(super) fn refresh<H: LibraryLike>(&mut self, cx: &Cx<'_, H>, keys: &mut KeyRegistry, fits: bool, top: f32) {
         let view = H::listing(cx);
         let Some(id) = view.id() else { self.clear_projection(); return };
         self.elems.clear(); self.labels.clear();
@@ -63,7 +63,13 @@ impl RailPart {
             self.elems.push(keys.register(LibraryIdentity::Rail { section: section.clone(), label: label.clone() }, self.group, index));
             self.labels.push(CString::new(label).unwrap_or_default());
         }
-        self.rect = rail_geom(self.elems.len());
+        self.stand(top);
+    }
+
+    /// Put the band under the toolbar, which moves as the main bar goes.
+    pub(super) fn stand(&mut self, top: f32) {
+        if self.elems.is_empty() { return; }
+        self.rect = rail_geom(self.elems.len(), top);
         self.scroll_target = self.scroll_target.clamp(0.0, strip::max_scroll(self.rect, self.elems.len()));
     }
 

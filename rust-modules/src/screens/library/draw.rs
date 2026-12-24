@@ -2,7 +2,6 @@
 use super::*;
 use crate::screens::registry::tile_facts;
 use crate::ui::card_row;
-use crate::ui::poster_grid;
 use crate::ui::screen::{Activate, Hover, Stop};
 use crate::ui::theme;
 use crate::ui::widgets::Art;
@@ -94,7 +93,7 @@ mod layer_tests {
 impl LibraryScreen {
     /// Where the page's content is cut under the header, the shelves as much as the wall.
     fn header_cut(&self) -> f32 {
-        poster_grid::header_cut(self.layout.header_strip(self.scroll.pos), crate::screens::registry::header_blur_on())
+        self.layout.header(self.scroll.pos).cut(crate::screens::registry::header_blur_on())
     }
 
     pub(super) fn draw_page<H: LibraryLike>(&mut self, f: &mut DrawFrame<'_, '_, H>) {
@@ -139,8 +138,8 @@ impl LibraryScreen {
 
     fn draw_document<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
         let env = Env::inert();
-        let cut = self.header_cut();
-        {
+        if !matches!(self.layout.header(self.scroll.pos), crate::ui::poster_grid::Header::Wall { .. }) {
+            let cut = self.header_cut();
             let _under = f.clip(f.painter, Rect::new(0.0, cut, SCR_W, SCR_H - cut));
             self.draw_blocks_above_the_toolbar(f);
         }
@@ -200,16 +199,8 @@ impl LibraryScreen {
 
     /// Everything that scrolls, as it passes under the page's header.
     fn draw_header_pass<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
-        let p = f.painter.alpha(f.page_alpha);
-        // What the page's ground looks like while the page is still fading in over the clear colour.
-        let clear = [theme::CLEAR_RGB.0, theme::CLEAR_RGB.1, theme::CLEAR_RGB.2];
-        let shown = f.page_alpha;
-        let ground = |x: f32, y: f32| {
-            let full = self.ground.sample(x, y);
-            std::array::from_fn(|i| clear[i] + (full[i] - clear[i]) * shown)
-        };
-        poster_grid::draw_header_strip(p, self.layout.header_strip(self.scroll.pos), layout::HEADER_SPAN,
-            crate::screens::registry::header_blur_on(), ground);
+        self.layout.header(self.scroll.pos).draw(f.painter, f.page_alpha, crate::screens::registry::header_blur_on(),
+            |x, y| self.ground.sample(x, y));
     }
 
     fn draw_more<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {

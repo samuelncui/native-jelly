@@ -395,6 +395,25 @@ impl PlaylistsScreen {
         }
     }
 
+    /// The posters, and what the page's header does to those that pass under it.
+    fn draw_wall<H: AppLike>(&self, f: &mut DrawFrame<'_, '_, H>, current: Option<usize>) {
+        let p = f.painter.alpha(f.page_alpha);
+        let blur = crate::screens::registry::header_blur_on();
+        if blur { nj_gfx::gfx::prepare_header_blur(); }
+        let header = poster_grid::Header::Wall { bottom: GRID_CLIP.y };
+        {
+            let cut = header.cut(blur);
+            let shown = Rect::new(0.0, cut, SCR_W, SCR_H - cut);
+            let _scope = f.clip(p, shown);
+            let clipped = p.clipped(shown);
+            for i in poster_grid::visible(self.len(), GRID_TOP, self.scroll.pos) {
+                if current != Some(i) { self.draw_card(f, clipped, i, false); }
+            }
+            if let Some(i) = current { self.draw_card(f, clipped, i, true); }
+        }
+        header.draw(f.painter, f.page_alpha, blur, |x, y| self.ground.sample(x, y));
+    }
+
     pub(super) fn draw_grid<H: AppLike>(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         let focused = f.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
         let current = focused.and_then(|e| self.index(e));
@@ -404,6 +423,7 @@ impl PlaylistsScreen {
             self.preview = self.card(index).map(|card| Preview::new(key, card));
         }
         let p = f.painter.alpha(f.page_alpha);
+        self.draw_wall(f, current);
         let crumb = if self.page == Page::Lists { msg::jellyfin_playlist_title() }
             else { self.list.as_ref().map_or(msg::jellyfin_playlist_title(), |p| p.name.as_str()) };
         let primary = self.primary();
@@ -450,17 +470,6 @@ impl PlaylistsScreen {
             let h = empty.measure_h(width);
             empty.draw(p, Rect::new(MARGIN_X, GRID_REGION.cy() - h * 0.5, width, h));
         }
-
-        let _scope = f.clip(p, GRID_CLIP);
-        let clipped = p.clipped(GRID_CLIP);
-        for i in poster_grid::visible(self.len(), GRID_TOP, self.scroll.pos) {
-            if current != Some(i) { self.draw_card(f, clipped, i, false); }
-        }
-        if let Some(i) = current { self.draw_card(f, clipped, i, true); }
-        // The header here is text on the page's own ground, with no room under it for a blur.
-        let height = poster_grid::header_fade(GRID_CLIP.y, 0..poster_grid::rows(self.len()), &STYLE,
-            |row| poster_grid::row_top(row, GRID_TOP, &[]) - self.scroll.pos);
-        poster_grid::draw_header_fade(p, GRID_CLIP.y, height, |x, y| self.ground.sample(x, y));
     }
 }
 

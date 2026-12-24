@@ -855,6 +855,7 @@ impl Bridge {
             } else { self.chrome.position(tab).unwrap_or(0) as u32 };
             let selected = self.navigation_presentation().view_tab.unwrap_or(self.chrome_selection) as i32;
             self.chrome.members(selected, Self::home_focus(d), self.strip.scroll_pos(), &mut d.nav.tabs.strip);
+            Self::lift_bar(d);
         } else {
             d.nav.tabs.strip.clear();
             d.nav.tabs.strip_fallback = None;
@@ -899,6 +900,16 @@ impl Bridge {
         self.strip.update(labels, selected, chrome_focus, dt);
         glass.step_tab_band(dt);
         self.chrome.members(selected, focus, self.strip.scroll_pos(), &mut d.nav.tabs.strip);
+        Self::lift_bar(d);
+    }
+
+    /// The bar's controls are pointed at where the page has moved the bar.
+    fn lift_bar(d: &mut Dispatcher<AppHost>) {
+        let lift = d.nav.top_page().and_then(|page| page.inst.as_ref()).map_or(0.0, |inst| inst.screen.bar_lift());
+        if lift == 0.0 { return; }
+        for member in &mut d.nav.tabs.strip {
+            for rect in [&mut member.drawn, &mut member.target] { rect.y -= lift; }
+        }
     }
 
     #[cfg(test)]
@@ -1276,7 +1287,7 @@ impl Rig<AppHost> for Bridge {
         glass: Option<&mut crate::ui::frame::glass::GlassPlan>) {
         if !Self::draws_chrome_for(arg) { return; }
         let Some(glass) = glass else { return };
-        let p = crate::ui::Painter::root().alpha(nav.chrome_alpha);
+        let p = crate::ui::Painter::root().alpha(nav.chrome_alpha).translate(0.0, -nav.bar_lift);
         let chrome = self.chrome.read(self.strip.chip_expand_pos());
         self.strip.draw(chrome.labels, p, glass.tab_band_mut());
         crate::ui::widgets::profile_chip_with(
@@ -1300,6 +1311,7 @@ impl Rig<AppHost> for Bridge {
             chrome_alpha: crate::ui::nav::chrome_alpha(),
             view_tab: u32::try_from(crate::ui::nav::view_tab(-1)).ok(),
             blur_amount: crate::ui::nav::blur_amount(),
+            ..Default::default()
         }
     }
     fn surface_scope(&mut self) -> Option<crate::ui::popover::host::Live> {

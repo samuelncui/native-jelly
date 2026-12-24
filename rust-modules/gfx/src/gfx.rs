@@ -230,6 +230,7 @@ extern "C" {
     fn glUniform3f(loc: c_int, x: f32, y: f32, z: f32);
     fn glUniform1f(loc: c_int, x: f32);
     fn glUniform4fv(loc: c_int, count: c_int, value: *const f32);
+    fn glUniform3fv(loc: c_int, count: c_int, value: *const f32);
     fn glUniform1i(loc: c_int, x: c_int);
     fn glGenBuffers(n: c_int, buffers: *mut c_uint);
     fn glBindBuffer(target: c_uint, buffer: c_uint);
@@ -5907,11 +5908,11 @@ struct HeaderProgram {
     rect: c_int,
     uvrect: c_int,
     cover: c_int,
-    rise: c_int,
+    soft: c_int,
     reach: c_int,
     across: c_int,
-    ground_l: c_int,
-    ground_r: c_int,
+    ground: c_int,
+    veil: c_int,
     alpha: c_int,
     source_alpha: c_int,
     source_ground: c_int,
@@ -5934,8 +5935,8 @@ unsafe fn header_program() -> Option<&'static HeaderProgram> {
         glUniform2f(at(c"u_tscreen"), SCR_W, SCR_H);
         glUniform1i(at(c"u_tex"), 0);
         Some(HeaderProgram {
-            prog, dither, rect: at(c"u_trect"), uvrect: at(c"u_uvrect"), cover: at(c"u_cover"), rise: at(c"u_rise"),
-            reach: at(c"u_reach"), across: at(c"u_across"), ground_l: at(c"u_ground_l"), ground_r: at(c"u_ground_r"),
+            prog, dither, rect: at(c"u_trect"), uvrect: at(c"u_uvrect"), cover: at(c"u_cover"), soft: at(c"u_soft"),
+            reach: at(c"u_reach"), across: at(c"u_across"), ground: at(c"u_ground"), veil: at(c"u_veil"),
             alpha: at(c"u_alpha"), source_alpha: at(c"u_source_alpha"), source_ground: at(c"u_source_ground"),
         })
     }).as_ref()
@@ -5985,12 +5986,16 @@ fn renderer_is_pre_bifrost(renderer: &str) -> bool {
 /// How content looks under a page's header (`fs_header.frag`).
 #[derive(Clone, Copy, Debug)]
 pub struct HeaderLook {
-    /// How far up from the bottom edge the blur takes to replace the sharp content, px.
-    pub onset: f32,
-    /// The blur's extra reach at the top edge, px.
+    /// How much of the sharp content the blur has replaced, at the bottom edge and what each px up adds.
+    pub cover: [f32; 2],
+    /// How far the content has softened, 0 to 1, given the same way.
+    pub soft: [f32; 2],
+    /// The blur's extra reach where it is softest, px.
     pub reach: f32,
-    /// The page's ground at the strip's left and right ends: all there is at the top.
-    pub ground: [[f32; 3]; 2],
+    /// The ground's share there.
+    pub veil: f32,
+    /// The page's ground at the corners: top left and right, bottom left and right.
+    pub ground: [[f32; 3]; 4],
     /// The whole effect's opacity.
     pub alpha: f32,
 }
@@ -6113,12 +6118,13 @@ fn draw_backdrop(
             use_prog(l.prog);
             glUniform4f(l.rect, x, y, w, h);
             glUniform4f(l.uvrect, uv[0], uv[1], uv[2], uv[3]);
-            glUniform2f(l.cover, h * 0.5 / look.onset, -1.0 / look.onset);
-            glUniform2f(l.rise, 0.5, -1.0 / h);
+            let from_centre = |[at_bottom, per_px]: [f32; 2]| (at_bottom + per_px * h * 0.5, -per_px);
+            { let (at, slope) = from_centre(look.cover); glUniform2f(l.cover, at, slope); }
+            { let (at, slope) = from_centre(look.soft); glUniform2f(l.soft, at, slope); }
             glUniform2f(l.reach, look.reach * span[0] / c.reg[2], look.reach * span[1] / c.reg[3]);
-            glUniform1f(l.across, 1.0 / w);
-            { let g = look.ground[0]; glUniform3f(l.ground_l, g[0], g[1], g[2]); }
-            { let g = look.ground[1]; glUniform3f(l.ground_r, g[0], g[1], g[2]); }
+            glUniform2f(l.across, 1.0 / w, 1.0 / h);
+            glUniform3fv(l.ground, 4, look.ground.as_ptr().cast());
+            glUniform1f(l.veil, look.veil);
             glUniform1f(l.alpha, look.alpha);
             glUniform1f(l.source_alpha, source_alpha);
             glUniform3f(l.source_ground, ground.0, ground.1, ground.2);

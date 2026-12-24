@@ -1052,7 +1052,7 @@ impl Painter {
             frame::backdrop::replayable_surface(self.place(span));
             self.declare(r, frame::backdrop::GLASS_COMMAND, |data| {
                 use frame::backdrop::Value;
-                [look.onset, look.reach, look.alpha].record(data);
+                [look.cover[0], look.cover[1], look.soft[0], look.soft[1], look.reach, look.veil, look.alpha].record(data);
                 look.ground.record(data);
             });
             return true;

@@ -264,86 +264,95 @@ pub(crate) fn neighbour(index: usize, len: usize, cols: usize, dir: crate::ui::s
     .filter(|&i| i < len)
 }
 
-/// The tallest a wall's fade under its header gets.
-const HEADER_FADE: f32 = 96.0;
-
-/// How tall the fade under a header is, at the edge `edge` where the wall is cut. `row_top` is where
-/// row `n` is drawn now and `rows` how many there are; `style` is their cards'.
-///
-/// The row the edge runs through carries the fade: it grows as that row slides under the header, and
-/// ends above the lifted card of the next one. So nothing fades while a row rests under the header,
-/// a focused one a few pixels from it included, and a page at rest looks as it does without the fade
-/// unless it rests in the middle of a row.
-pub(crate) fn header_fade(edge: f32, rows: std::ops::Range<usize>, style: &RowStyle, row_top: impl Fn(usize) -> f32) -> f32 {
-    let lift = style.h * (style.focus_scale - 1.0) * 0.5;
-    let Some(under) = rows.clone().rev().find(|&row| row_top(row) <= edge) else { return 0.0 };
-    let next = if under + 1 < rows.end { row_top(under + 1) - lift - edge } else { f32::INFINITY };
-    (edge - row_top(under)).min(next).clamp(0.0, HEADER_FADE)
+/// What a page does to its content above the lower edge of its header.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Header {
+    /// Nothing: shelves pass behind the main bar as they are, as on Home.
+    Open,
+    /// The blocks that stand above a wall go while the wall comes: all of the page above `bottom` is
+    /// `gone`, 0 to 1. `tallest` is the lowest `bottom` can be on this page.
+    Leaving { bottom: f32, tallest: f32, gone: f32 },
+    /// A wall passes under it, up to the top of the screen, softer and fainter on the way.
+    Wall { bottom: f32 },
 }
 
-/// How tall the strip is in which a page's content melts away under its header.
-pub(crate) const HEADER_STRIP: f32 = 104.0;
+/// How far above a header's lower edge the blur has taken over from a wall's sharp cards.
+const HEADER_ONSET: f32 = 40.0;
+/// How far up a wall gets softer and fainter; from there to the top of the screen it stays as it is.
+const HEADER_RAMP: f32 = 200.0;
+/// The ground's share up there: enough for the header's text, and the cards' colours still show.
+/// Without the blur their edges and titles would show too, so it is more.
+const VEIL_BLURRED: f32 = 0.55;
+const VEIL_PLAIN: f32 = 0.82;
+const HEADER_REACH: f32 = 44.0;
 
-/// How far above its bottom edge a blurred strip has taken over from the sharp content.
-const HEADER_ONSET: f32 = 30.0;
+/// `fs_header.frag` has the same curve.
+fn ease(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
-/// The ground's share of the picture `up` px above the strip's bottom edge: a third where a row at
-/// rest ends, two thirds behind the middle of the header's controls, nearly all from their upper edge
-/// up. `fs_header.frag` draws the same curve.
-pub(crate) fn header_veil(up: f32) -> f32 {
-    let rise = (up / HEADER_STRIP).clamp(0.0, 1.0);
-    let veil = rise * (2.0 - rise);
-    veil * veil * (3.0 - 2.0 * veil) * (up / HEADER_ONSET).clamp(0.0, 1.0)
-}
-
-/// **Let a page's content melt away as it passes under the header.** From the bottom of `strip` up
-/// the picture turns into the page's ground (`ground(x, y)`, its colour at a point), which is all
-/// there is at the top; with `blur` it also gets softer and softer on the way
-/// ([`crate::ui::Painter::header_blur`]). `span` is everywhere the page's strip can be. Draw it after
-/// everything that passes under the header, cut at [`header_cut`], and before the header's controls.
-pub(crate) fn draw_header_strip(p: crate::ui::Painter, strip: Rect, span: Rect, blur: bool, ground: impl Fn(f32, f32) -> [f32; 3]) {
-    let ends = |y: f32| [ground(strip.x, y), ground(strip.x + strip.w, y)];
-    let look = nj_gfx::gfx::HeaderLook { onset: HEADER_ONSET, reach: 18.0, ground: ends(strip.y), alpha: 1.0 };
-    if blur {
-        // On a frame whose blur could not be made, the content still ends at its cut: fade it there.
-        if !p.header_blur(strip, span, look) { draw_header_fade(p, header_shown_from(strip), HEADER_ONSET, ground); }
-        return;
+impl Header {
+    /// Where the page's content is cut for this pass of the frame. Under a blur that has taken over
+    /// the sharp cards would be drawn and covered; the small picture the blur is made from has them.
+    pub(crate) fn cut(self, blur: bool) -> f32 {
+        if !blur || nj_gfx::gfx::blur_source_pass() || crate::ui::frame::backdrop::discovering() { return 0.0; }
+        match self {
+            Self::Wall { bottom } => bottom - HEADER_ONSET,
+            Self::Leaving { bottom, gone, .. } if leaving_cover(gone) >= 1.0 => bottom,
+            _ => 0.0,
+        }
     }
-    // The curve in straight pieces, one quad each.
-    const STOPS: [f32; 7] = [HEADER_STRIP, 64.0, 52.0, 38.0, 26.0, 13.0, 0.0];
-    let bottom = strip.y + strip.h;
-    let edge = |up: f32| ends(bottom - up).map(|[r, g, b]| [r, g, b, header_veil(up)]);
-    for (hi, lo) in STOPS.iter().zip(&STOPS[1..]) {
-        let ([tl, tr], [bl, br]) = (edge(*hi), edge(*lo));
-        p.grad4(Rect::new(strip.x, bottom - hi, strip.w, hi - lo), [tl, tr, br, bl]);
+
+    /// Draw it after everything that passes under the header, cut at [`Self::cut`], and before the
+    /// header's own controls. `ground(x, y)` is the colour of the page's ground at a point: a
+    /// four-corner gradient, so a quad of it is the ground itself. `page_alpha` is how far the page
+    /// has faded in over the clear colour.
+    pub(crate) fn draw(self, p: crate::ui::Painter, page_alpha: f32, blur: bool, ground: impl Fn(f32, f32) -> [f32; 3]) {
+        if self == Self::Open { return; }
+        let p = p.alpha(page_alpha);
+        let (r, g, b) = crate::ui::theme::CLEAR_RGB;
+        let clear = [r, g, b];
+        let ground = |x: f32, y: f32| -> [f32; 3] {
+            let full = ground(x, y);
+            std::array::from_fn(|i| clear[i] + (full[i] - clear[i]) * page_alpha)
+        };
+        let corners = |top: f32, bottom: f32| [ground(0.0, top), ground(SCR_W, top), ground(0.0, bottom), ground(SCR_W, bottom)];
+        let veil = |top: f32, bottom: f32, over: f32, under: f32| {
+            let [tl, tr, bl, br] = corners(top, bottom);
+            let at = |c: [f32; 3], a: f32| [c[0], c[1], c[2], a];
+            p.grad4(Rect::new(0.0, top, SCR_W, bottom - top), [at(tl, over), at(tr, over), at(br, under), at(bl, under)]);
+        };
+        let blurred = |bottom: f32, span: f32, cover: [f32; 2], soft: [f32; 2], share: f32| {
+            let look = nj_gfx::gfx::HeaderLook { cover, soft, reach: HEADER_REACH, veil: share, ground: corners(0.0, bottom), alpha: 1.0 };
+            p.header_blur(Rect::new(0.0, 0.0, SCR_W, bottom), Rect::new(0.0, 0.0, SCR_W, span), look)
+        };
+        match self {
+            Self::Open => {}
+            Self::Leaving { bottom, tallest, gone } => {
+                if blur && blurred(bottom, tallest, [leaving_cover(gone), 0.0], [gone, 0.0], 1.0) { return; }
+                veil(0.0, bottom, ease(gone), ease(gone));
+            }
+            Self::Wall { bottom } => {
+                let ramp = HEADER_RAMP.min(bottom);
+                if blur {
+                    // On a frame whose blur could not be made the cards still end at their cut.
+                    if !blurred(bottom, bottom, [0.0, 1.0 / HEADER_ONSET], [0.0, 1.0 / ramp], VEIL_BLURRED) {
+                        veil(bottom - HEADER_ONSET, bottom, 1.0, 0.0);
+                    }
+                    return;
+                }
+                // The curve in straight pieces, one quad each.
+                const STOPS: [f32; 7] = [0.0, 0.15, 0.3, 0.5, 0.7, 0.85, 1.0];
+                let share = |t: f32| VEIL_PLAIN * ease(t);
+                for (lo, hi) in STOPS.iter().zip(&STOPS[1..]) {
+                    veil(bottom - hi * ramp, bottom - lo * ramp, share(*hi), share(*lo));
+                }
+                if bottom > ramp { veil(0.0, bottom - ramp, VEIL_PLAIN, VEIL_PLAIN); }
+            }
+        }
     }
 }
 
-/// From where down the sharp content of a blurred `strip` shows through at all.
-pub(crate) fn header_shown_from(strip: Rect) -> f32 { strip.y + strip.h - HEADER_ONSET }
-
-/// Where content that melts away in `strip` is cut: a little under the strip's top, where the ground
-/// covers it. Little is one pixel of the small picture that glass over the strip and the blur itself
-/// are made from: a scissor there rounds outwards, and a line of posters left above the strip would
-/// shine in that glass. In the visible picture a blurred strip is all there from
-/// [`HEADER_ONSET`] up, and the posters above that would be drawn and covered.
-pub(crate) fn header_cut(strip: Rect, blur: bool) -> f32 {
-    let source = nj_gfx::gfx::blur_source_pass() || crate::ui::frame::backdrop::discovering();
-    if blur && !source { header_shown_from(strip) } else { strip.y + nj_gfx::gfx::BLUR_DIRECT_SCALE as f32 }
-}
-
-/// **Fade a wall out under its header**: over the cut at `edge`, `height` tall, lay the page's own
-/// ground (`ground(x, y)`, its colour at a point) from opaque down to nothing. A ground is a
-/// four-corner gradient, and so is this strip of it, so the two are the same colour at every point,
-/// while the ground is dissolving to another item's colours too. Draw it after the wall and before
-/// the header's controls: one quad, whatever the wall holds.
-pub(crate) fn draw_header_fade(p: crate::ui::Painter, edge: f32, height: f32, ground: impl Fn(f32, f32) -> [f32; 3]) {
-    if height <= 0.0 { return; }
-    let r = Rect::new(0.0, edge, SCR_W, height);
-    let corner = |x: f32, y: f32, a: f32| { let c = ground(x, y); [c[0], c[1], c[2], a] };
-    p.grad4(r, [corner(r.x, r.y, 1.0), corner(r.x + r.w, r.y, 1.0),
-        corner(r.x + r.w, r.y + r.h, 0.0), corner(r.x, r.y + r.h, 0.0)]);
-}
+/// The blur has a radius of its own from the start, so it comes in over the first part of the way.
+fn leaving_cover(gone: f32) -> f32 { ease(gone / 0.25) }
 
 /// The members that can touch the screen at `scroll` — one row wider on each side than the
 /// collapsed pitch alone says, so an open band shifting rows down never culls a visible one.
@@ -358,44 +367,20 @@ pub(crate) fn visible(len: usize, top: f32, scroll: f32) -> std::ops::Range<usiz
 mod tests {
     use super::*;
 
-    /// Rolled past the edge a pixel at a time, the fade never jumps, never reaches the next row's
-    /// lifted card, and is gone whenever a row rests at or just under the edge.
+    /// Whatever covers the place where the sharp cards are cut covers it whole.
     #[test]
-    fn the_header_fade_follows_the_row_that_leaves() {
-        let edge = 200.0;
-        let lift = STYLE.h * (STYLE.focus_scale - 1.0) * 0.5;
-        let height = |scroll: f32| header_fade(edge, 0..4, &STYLE, |row| edge + 26.0 + row as f32 * ROW_PITCH - scroll);
-        let (mut last, mut full) = (height(0.0), false);
-        assert_eq!(last, 0.0, "the first row rests under the header");
-        for scroll in 0..(3.0 * ROW_PITCH) as usize {
-            let now = height(scroll as f32);
-            assert!((now - last).abs() <= 1.001, "{last} to {now} at {scroll}");
-            for row in 0..4 {
-                let top = 26.0 + row as f32 * ROW_PITCH - scroll as f32;
-                assert!(top < 0.0 || now <= (top - lift).max(0.0) + 0.001, "row {row} at {top} is veiled by {now}");
-            }
-            full |= now == HEADER_FADE;
-            last = now;
+    fn a_header_never_shows_where_its_content_is_cut() {
+        let _guard = nj_base::testlock::serial();
+        let wall = Header::Wall { bottom: 218.0 };
+        assert_eq!(wall.cut(true), 218.0 - HEADER_ONSET);
+        for gone in [0.01, 0.1, 0.24] {
+            assert_eq!(Header::Leaving { bottom: 700.0, tallest: 800.0, gone }.cut(true), 0.0, "sharp content still shows at {gone}");
         }
-        assert!(full, "a row in mid-passage gets the whole fade");
-        assert!(height(ROW_PITCH) <= 26.0 - lift + 0.001, "a row at rest a little below the edge");
-        assert_eq!(header_fade(edge, 0..0, &STYLE, |_| 0.0), 0.0);
-        assert_eq!(header_fade(edge, 0..1, &STYLE, |_| 0.0), HEADER_FADE, "the last row has none after it");
-    }
-
-    /// Rounded out to the pixels of the small picture that glass is made from, the wall stays in the strip.
-    #[test]
-    fn no_poster_is_left_above_the_header_strip() {
-        use crate::ui::frame::backdrop;
-        let px = nj_gfx::gfx::BLUR_DIRECT_SCALE as f32;
-        let _walk = backdrop::discover(Default::default());
-        for y in 0..8 {
-            let strip = Rect::new(0.0, y as f32, SCR_W, 104.0);
-            for blur in [true, false] {
-                let top = header_cut(strip, blur);
-                assert!((top / px).floor() * px >= strip.y, "strip at {y}, wall from {top}");
-                assert!(header_veil(strip.y + strip.h - top) > 0.99, "and the ground covers its edge");
-            }
+        assert_eq!(Header::Leaving { bottom: 700.0, tallest: 800.0, gone: 0.25 }.cut(true), 700.0);
+        for header in [Header::Open, wall, Header::Leaving { bottom: 700.0, tallest: 800.0, gone: 0.9 }] {
+            assert_eq!(header.cut(false), 0.0, "without the blur the content itself is seen up to the top");
+            let _walk = crate::ui::frame::backdrop::discover(Default::default());
+            assert_eq!(header.cut(true), 0.0, "and the blur is made from all of it");
         }
     }
 
