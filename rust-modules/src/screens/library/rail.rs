@@ -190,7 +190,7 @@ mod tests {
     fn model() -> RailPart {
         let mut rail = RailPart::new(EntryId(1), GroupId(2));
         rail.elems = (0..30).collect();
-        rail.rect = rail_geom(30);
+        rail.rect = rail_geom(30, super::super::layout::RAIL_TOP);
         rail
     }
 

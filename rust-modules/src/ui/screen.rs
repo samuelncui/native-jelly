@@ -1105,7 +1105,7 @@ mod draw_frame_tests {
             page_alpha: 0.42,
             chrome_alpha: 1.0,
             view_tab: None,
-            blur_amount: 0.0,
+            blur_amount: 0.0, bar_lift: 0.0
         };
         let mut f = DrawFrame::with_navigation(&cx, Painter::root(), navigation);
         assert_eq!(f.nav_page_alpha, 0.42);

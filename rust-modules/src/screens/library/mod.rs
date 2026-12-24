@@ -204,9 +204,6 @@ pub(crate) struct LibraryScreen {
     target_layout: Layout,
     scroll: Spring,
     scroll_target: f32,
-    /// The toolbar's pin on its way, and where it goes ([`Self::pin_for`]).
-    pin: Spring,
-    pin_target: f32,
     restore_scroll: Option<f32>,
     viewports: Vec<LibraryViewport>,
     pending: PendingTransactions,
@@ -249,7 +246,7 @@ impl LibraryScreen {
             toolbar: TOOLBAR_GROUP,
             libraries: Vec::new(), shelves: Vec::new(), section: None, epoch: None, query: None, grid_reset_pending: false,
             jump: None, shelf_publication: None, layout, target_layout: layout,
-            scroll: Spring::at(0.0), scroll_target: 0.0, pin: Spring::at(layout::PIN_ALONE), pin_target: layout::PIN_ALONE, restore_scroll: None,
+            scroll: Spring::at(0.0), scroll_target: 0.0, restore_scroll: None,
             viewports: Vec::new(),
             pending: PendingTransactions::default(), page_fade: Xfade::new(), grid_fade: Xfade::new(),
             readout: Readout::Loading, wait: Default::default(), live: true, initial: true, provisional: None, placed: Vec::new(), sweep_down: true,
@@ -505,9 +502,9 @@ impl LibraryScreen {
         self.layout = if failed && !part {
             Layout::failed(!self.libraries.is_empty(), &pitches)
         } else { Layout::new(!self.libraries.is_empty(), &pitches, rows, grid_head) }.with_episodes(episodes)
-            .with_grid_bands(self.pair.detail.band_geometry()).with_pin(self.pin.pos);
+            .with_grid_bands(self.pair.detail.band_geometry());
         self.target_layout = Layout::new(!self.libraries.is_empty(), &targets, rows, grid_head).with_episodes(episodes)
-            .with_grid_focus(grid_focus.map(|index| index / self.layout.cols())).with_pin(self.pin_target);
+            .with_grid_focus(grid_focus.map(|index| index / self.layout.cols()));
         if self.grid_reset_pending {
             // Rows further down are gone, dark by now; a page that had not come this far (the
             // pointer picked from where the toolbar stood) stays where it is.
@@ -558,31 +555,12 @@ impl LibraryScreen {
             self.viewports.iter().find(|view| Some(view.epoch) == self.epoch && Some(&view.section) == self.section.as_ref())
                 .map(|view| view.shelves.clone()).unwrap_or_default()
         };
-        Some(LibraryViewport { epoch: self.epoch?, section: self.section.clone()?, scroll: self.resting_scroll(),
+        Some(LibraryViewport { epoch: self.epoch?, section: self.section.clone()?, scroll: self.scroll.pos,
             shelves })
     }
 
-    /// The scroll as it is without the main bar over the wall, which a page that is opened again does
-    /// not have.
-    fn resting_scroll(&self) -> f32 {
-        if self.scroll.pos > self.layout.toolbar_rest() + 0.5 { self.scroll.pos + self.pin.pos - layout::PIN_ALONE } else { self.scroll.pos }
-    }
-
-    /// The main bar went up out of the page's way in the wall. While focus is on it, it stands over the
-    /// wall again: the toolbar gives way, and the wall comes down with it.
-    fn pin_for(&mut self, to: FocusKey<u32>, by: By) {
-        if by == By::Pointer { return; }
-        let pin = if to.elem >= crate::ui::dispatch::STRIP_BASE { layout::PIN_UNDER_BAR } else { layout::PIN_ALONE };
-        if pin == self.pin_target { return; }
-        let (from, to) = (self.target_layout.toolbar_rest(), self.target_layout.with_pin(pin).toolbar_rest());
-        // Above that place the toolbar is not at its pin, and the page has nothing to give.
-        if self.scroll_target > from + 0.5 || (self.scroll_target >= from - 0.5 && to < from) { self.scroll_target += to - from; }
-        else { self.scroll_target = self.scroll_target.min(to.max(0.0)); }
-        self.pin_target = pin;
-    }
-
     fn page_memory(&self) -> LibraryMemory {
-        let mut memory = self.keys.remember(self.section.clone(), self.resting_scroll(),
+        let mut memory = self.keys.remember(self.section.clone(), self.scroll.pos,
             self.shelves.iter().map(|row| (row.id.clone(), row.motion.scroll_x())).collect());
         memory.epoch = self.epoch;
         memory.query = self.query;
@@ -611,6 +589,9 @@ impl LibraryScreen {
         } else if key.elem == RETRY && self.listing_is_a_part() {
             Some(self.target_layout.row_reveal(0))
         } else if self.libraries.iter().any(|(elem, _)| *elem == key.elem) || key.elem == RETRY {
+            Some(0.0)
+        } else if key.elem >= crate::ui::dispatch::STRIP_BASE && self.target_layout.bar_lift(self.scroll_target) > 0.0 {
+            // The main bar is at the head of the page.
             Some(0.0)
         } else { None };
         if let Some(want) = want {
@@ -1028,7 +1009,6 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 }
             }
             ScreenEvent::FocusMoved { from, to, by } => {
-                self.pin_for(*to, *by);
                 let grid_focus = Some(*to).filter(|key| key.entry == self.entry)
                     .and_then(|key| self.pair.detail.index_of(key.elem));
                 self.pair.detail.focus_row(grid_focus.map(|index| index / self.layout.cols()), matches!(by, By::Dir | By::Pointer));
@@ -1139,7 +1119,6 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                         row.motion.update(row.elems.len(), col, if row.landscape { &RowStyle::EPISODE } else { &RowStyle::HOME }, dt);
                     }
                     self.scroll.step(self.scroll_target, K_SCROLL, dt);
-                    self.pin.step(self.pin_target, K_SCROLL, dt);
                     let grid_focus = focused.filter(|key| key.entry == self.entry)
                         .and_then(|key| self.pair.detail.index_of(key.elem));
                     self.pair.detail.tick(grid_focus, dt);
@@ -1324,8 +1303,8 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
         if matches!(region_of_elem(key.elem), Some(KeyRegion::Grid | KeyRegion::Rail)) {
             return self.pair.neighbour(key, dir, cx);
         }
-        // The toolbar stands at the top of the page: what is above it is the main bar, which comes back.
-        if dir == Dir::Up && self.toolbar_elems().contains(&key.elem) {
+        // With nothing above the toolbar but the main bar, UP goes to the tab the page is of.
+        if dir == Dir::Up && self.first_group() == self.toolbar && self.toolbar_elems().contains(&key.elem) {
             return Step::Move(self.key(HomeTab::library(self.kind).strip_elem()));
         }
         let elems = self.row_elems(self.group_of(&key.elem, cx));
@@ -1471,9 +1450,7 @@ impl<H: LibraryLike> Screen<H> for LibraryScreen {
         PageMemory::Library(self.page_memory())
     }
     fn links(&self, out: &mut Vec<Link>) {
-        // The bar is over the wall when it was asked for from there: DOWN goes back to the toolbar.
-        let in_wall = self.layout.grid_head && self.scroll_target >= self.target_layout.toolbar_rest() - 0.5;
-        out.push(Link { from: STRIP, dir: Dir::Down, to: if in_wall { self.toolbar } else { self.first_group() } });
+        out.push(Link { from: STRIP, dir: Dir::Down, to: self.first_group() });
         out.push(Link { from: self.first_group(), dir: Dir::Up, to: STRIP });
         // A continuous document has adjacent blocks even while its offscreen geometry
         // passes the floating strip. Geometric ranking must not skip an intervening block.
@@ -1485,8 +1462,7 @@ impl<H: LibraryLike> Screen<H> for LibraryScreen {
         if !self.pair.detail.elems.is_empty() { document.push(self.pair.groups_config().detail); }
         for pair in document.windows(2) {
             out.push(Link { from: pair[0], dir: Dir::Down, to: pair[1] });
-            // UP from the toolbar is the main bar's (`neighbour`).
-            if pair[1] != self.toolbar { out.push(Link { from: pair[1], dir: Dir::Up, to: pair[0] }); }
+            out.push(Link { from: pair[1], dir: Dir::Up, to: pair[0] });
         }
         self.pair.links(out);
         if self.toolbar_shown() { out.push(Link { from: self.pair.groups_config().detail, dir: Dir::Left, to: self.toolbar }); }

@@ -31,6 +31,8 @@ pub(super) const HEADER: f32 = widgets::TOP_BAR_BOTTOM + space::LG;
 const TITLE: f32 = HEADER + 62.0;
 const META: f32 = TITLE + 80.0;
 const SUMMARY: f32 = META + space::LG;
+/// Where the header's text ends.
+const TEXT_END: f32 = SUMMARY + 88.0;
 const GRID_TOP: f32 = SUMMARY + 131.0;
 const GRID_CLIP: Rect = Rect::new(0.0, GRID_TOP - space::MD, SCR_W, SCR_H - GRID_TOP + space::MD);
 /// Where the grid stands, for what is said in its place.
@@ -400,7 +402,7 @@ impl PlaylistsScreen {
         let p = f.painter.alpha(f.page_alpha);
         let blur = crate::screens::registry::header_blur_on();
         if blur { nj_gfx::gfx::prepare_header_blur(); }
-        let header = poster_grid::Header::Wall { bottom: GRID_CLIP.y };
+        let header = poster_grid::Header::Wall { bottom: GRID_CLIP.y, text: Some(TEXT_END) };
         {
             let cut = header.cut(blur);
             let shown = Rect::new(0.0, cut, SCR_W, SCR_H - cut);

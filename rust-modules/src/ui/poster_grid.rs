@@ -272,8 +272,9 @@ pub(crate) enum Header {
     /// The blocks that stand above a wall go while the wall comes: all of the page above `bottom` is
     /// `gone`, 0 to 1. `tallest` is the lowest `bottom` can be on this page.
     Leaving { bottom: f32, tallest: f32, gone: f32 },
-    /// A wall passes under it, up to the top of the screen, softer and fainter on the way.
-    Wall { bottom: f32 },
+    /// A wall passes under it, up to the top of the screen, softer and fainter on the way. `text` is
+    /// where the header's text ends when that stands on the wall itself, without a plate as a chip has.
+    Wall { bottom: f32, text: Option<f32> },
 }
 
 /// How far above a header's lower edge the blur has taken over from a wall's sharp cards.
@@ -284,6 +285,11 @@ const HEADER_RAMP: f32 = 200.0;
 /// Without the blur their edges and titles would show too, so it is more.
 const VEIL_BLURRED: f32 = 0.55;
 const VEIL_PLAIN: f32 = 0.82;
+/// The same under text without a plate: little more than the ground is left behind it, from its lowest line up.
+const TEXT_VEIL_BLURRED: f32 = 0.88;
+const TEXT_VEIL_PLAIN: f32 = 0.95;
+/// The shortest way from the sharp wall to that.
+const TEXT_RAMP_MIN: f32 = 48.0;
 const HEADER_REACH: f32 = 44.0;
 
 /// `fs_header.frag` has the same curve.
@@ -295,7 +301,7 @@ impl Header {
     pub(crate) fn cut(self, blur: bool) -> f32 {
         if !blur || nj_gfx::gfx::blur_source_pass() || crate::ui::frame::backdrop::discovering() { return 0.0; }
         match self {
-            Self::Wall { bottom } => bottom - HEADER_ONSET,
+            Self::Wall { bottom, .. } => bottom - HEADER_ONSET,
             Self::Leaving { bottom, gone, .. } if leaving_cover(gone) >= 1.0 => bottom,
             _ => 0.0,
         }
@@ -330,22 +336,23 @@ impl Header {
                 if blur && blurred(bottom, tallest, [leaving_cover(gone), 0.0], [gone, 0.0], 1.0) { return; }
                 veil(0.0, bottom, ease(gone), ease(gone));
             }
-            Self::Wall { bottom } => {
-                let ramp = HEADER_RAMP.min(bottom);
+            Self::Wall { bottom, text } => {
+                let ramp = text.map_or(HEADER_RAMP, |text| (bottom - text).clamp(TEXT_RAMP_MIN, HEADER_RAMP)).min(bottom);
+                let (blurred_veil, plain_veil) = if text.is_some() { (TEXT_VEIL_BLURRED, TEXT_VEIL_PLAIN) } else { (VEIL_BLURRED, VEIL_PLAIN) };
                 if blur {
                     // On a frame whose blur could not be made the cards still end at their cut.
-                    if !blurred(bottom, bottom, [0.0, 1.0 / HEADER_ONSET], [0.0, 1.0 / ramp], VEIL_BLURRED) {
+                    if !blurred(bottom, bottom, [0.0, 1.0 / HEADER_ONSET], [0.0, 1.0 / ramp], blurred_veil) {
                         veil(bottom - HEADER_ONSET, bottom, 1.0, 0.0);
                     }
                     return;
                 }
                 // The curve in straight pieces, one quad each.
                 const STOPS: [f32; 7] = [0.0, 0.15, 0.3, 0.5, 0.7, 0.85, 1.0];
-                let share = |t: f32| VEIL_PLAIN * ease(t);
+                let share = |t: f32| plain_veil * ease(t);
                 for (lo, hi) in STOPS.iter().zip(&STOPS[1..]) {
                     veil(bottom - hi * ramp, bottom - lo * ramp, share(*hi), share(*lo));
                 }
-                if bottom > ramp { veil(0.0, bottom - ramp, VEIL_PLAIN, VEIL_PLAIN); }
+                if bottom > ramp { veil(0.0, bottom - ramp, plain_veil, plain_veil); }
             }
         }
     }
@@ -371,7 +378,7 @@ mod tests {
     #[test]
     fn a_header_never_shows_where_its_content_is_cut() {
         let _guard = nj_base::testlock::serial();
-        let wall = Header::Wall { bottom: 218.0 };
+        let wall = Header::Wall { bottom: 218.0, text: None };
         assert_eq!(wall.cut(true), 218.0 - HEADER_ONSET);
         for gone in [0.01, 0.1, 0.24] {
             assert_eq!(Header::Leaving { bottom: 700.0, tallest: 800.0, gone }.cut(true), 0.0, "sharp content still shows at {gone}");

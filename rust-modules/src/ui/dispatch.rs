@@ -3070,6 +3070,22 @@ mod edge_back_tests {
         assert_eq!(press(&mut d, &mut rig, 0, ScreenEvent::Activate(second), EMPTY.start + 2, 240), Some((true, second)), "a click, focus on the page");
     }
 
+    /// Nothing is above the strip: what a scrolled page has there is out of sight.
+    #[test]
+    fn up_on_the_strip_stays_there_whatever_a_scrolled_page_has_above() {
+        use crate::ui::containers::tabs::StripMember;
+        let _guard = nj_base::testlock::serial();
+        let (mut d, mut rig) = booted();
+        let pill = STRIP_BASE + 7;
+        // the page's group stands at the top of the screen, so a strip further down has it above
+        d.nav.tabs.strip = vec![StripMember::new(pill, Rect::new(0.0, 900.0, 180.0, 60.0))];
+        let entry = d.nav.top_page().unwrap().id;
+        d.input.engine.set(InputOwner::Entry(entry), FocusKey { entry, elem: pill }, None, crate::ui::screen::By::Dir);
+        d.frame(&mut rig, tick(16), vec![InputEvent { at: tick(16), source: nj_machine::machine::Source::Script,
+            kind: InputKind::Key { key: Key::Up, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 } }], vec![], &mut NoTap);
+        assert_eq!(d.focus().map(|key| key.elem), Some(pill));
+    }
+
     #[test]
     fn receiving_entries_keep_their_own_focus_read_through_cover_and_retirement() {
         let _guard = nj_base::testlock::serial();

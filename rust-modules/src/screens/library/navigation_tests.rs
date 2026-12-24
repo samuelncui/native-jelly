@@ -199,7 +199,7 @@ fn pinned_filters_keep_the_browsed_row_when_entered_and_left() {
     page.relayout(Some(card));
     let chip = page.place(&FILTER, &fixture.cx(&engine), At::Drawn).unwrap().rect;
     let poster = page.place(&card.elem, &fixture.cx(&engine), At::Drawn).unwrap();
-    assert!(chip.y >= crate::ui::widgets::TOP_BAR_BOTTOM);
+    assert_eq!(chip.y, crate::ui::consts::MARGIN_Y, "the main bar has gone up");
     assert!(chip.y + chip.h <= poster.clip.y && poster.rect.y >= chip.y + chip.h);
     fixture.direction(&mut page, &mut engine, Dir::Left);
     assert_eq!(engine.current(OWNER), Some(page.key(FILTER)));

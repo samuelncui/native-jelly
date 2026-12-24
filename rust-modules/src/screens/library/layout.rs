@@ -13,10 +13,10 @@ pub(super) const MAX_SHELVES: usize = 12;
 pub(super) use crate::ui::poster_grid::{GridBand, MAX_GRID_BANDS};
 pub(super) const CONTENT_TOP: f32 = crate::ui::consts::GRID_TOP_Y;
 pub(super) const CHIP_H: f32 = 52.0;
-/// Where the toolbar stops on its way up: at the edge of the safe area, where the main bar was, or
-/// under the main bar while that is asked for from down in the wall ([`Layout::pin`]).
-pub(super) const PIN_ALONE: f32 = MARGIN_Y;
-pub(super) const PIN_UNDER_BAR: f32 = crate::ui::widgets::TOP_BAR_BOTTOM + theme::space::MD;
+/// Where the toolbar stops on its way up: at the edge of the safe area, where the main bar was.
+const PIN_Y: f32 = MARGIN_Y;
+/// Where it is while the main bar stands right over it.
+const UNDER_BAR: f32 = crate::ui::widgets::TOP_BAR_BOTTOM + theme::space::MD;
 /// How far up the main bar is out of sight, its shadow included.
 const BAR_AWAY: f32 = 146.0;
 pub(super) const LIBRARY_ROW_H: f32 = crate::ui::widgets::StatusOverlay::CTRL_H + crate::ui::consts::CARD_DY + crate::ui::consts::TITLE_DY;
@@ -24,8 +24,8 @@ pub(super) const GRID_HEAD_H: f32 = crate::ui::consts::TITLE_DY
     + crate::ui::consts::CARD_DY
     + CHIP_H
     + crate::ui::consts::CARD_DY;
-/// How far the page scrolls past the grid's heading for the toolbar under it to reach `pin`.
-const fn toolbar_drop(pin: f32) -> f32 { CONTENT_TOP + GRID_HEAD_H - crate::ui::consts::CARD_DY - CHIP_H - pin }
+/// How far the page scrolls past the grid's heading for the toolbar under it to reach `y`.
+const fn toolbar_drop(y: f32) -> f32 { CONTENT_TOP + GRID_HEAD_H - crate::ui::consts::CARD_DY - CHIP_H - y }
 /// The header's lower edge under the toolbar's top: above a lifted poster of the row at rest there.
 const HEADER_END: f32 = CHIP_H + theme::space::XS + 4.0;
 #[cfg(test)]
@@ -62,8 +62,6 @@ pub(super) struct Layout {
     /// An empty answer under the heading row: the document keeps one grid pitch below the
     /// heading for its read-out, so the read-out scrolls with the page and never lands on a shelf.
     pub empty: bool,
-    /// Where the toolbar stops: from [`PIN_ALONE`] to [`PIN_UNDER_BAR`].
-    pub pin: f32,
     /// The listing goes on after the last row: the document keeps [`Layout::more_band`] below it.
     pub more: bool,
     episodes: bool,
@@ -72,11 +70,11 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) const SHAPE: &'static str = "LibraryLayout{libraries:bool,shelves:u32,rows:u32,grid_head:bool,status:bool,empty:bool,more:bool,episodes:bool,pin:f32,pitches:[f32;12],grid_bands:[(row:u32,expansion:f32)]}";
+    pub(super) const SHAPE: &'static str = "LibraryLayout{libraries:bool,shelves:u32,rows:u32,grid_head:bool,status:bool,empty:bool,more:bool,episodes:bool,pitches:[f32;12],grid_bands:[(row:u32,expansion:f32)]}";
 
     pub(super) fn write(&self, c: &mut nj_machine::machine::Canon) {
-        let Self { libraries, shelves, rows, grid_head, status, empty, more, episodes, pitches, grid_bands, pin } = self;
-        c.bool(*libraries).u32(*shelves as u32).u32(*rows as u32).bool(*grid_head).bool(*status).bool(*empty).bool(*more).bool(*episodes).f32(*pin);
+        let Self { libraries, shelves, rows, grid_head, status, empty, more, episodes, pitches, grid_bands } = self;
+        c.bool(*libraries).u32(*shelves as u32).u32(*rows as u32).bool(*grid_head).bool(*status).bool(*empty).bool(*more).bool(*episodes);
         for pitch in pitches { c.f32(*pitch); }
         c.seq(grid_bands.iter().filter(|band| band.row != usize::MAX).count());
         for band in grid_bands.iter().filter(|band| band.row != usize::MAX) {
@@ -96,7 +94,6 @@ impl Layout {
             grid_head,
             status: false,
             empty: false,
-            pin: PIN_ALONE,
             more: false,
             episodes: false,
             pitches,
@@ -107,8 +104,6 @@ impl Layout {
     pub(super) fn failed(libraries: bool, shelf_pitches: &[f32]) -> Self {
         Self { status: true, ..Self::new(libraries, shelf_pitches, 0, false) }
     }
-
-    pub(super) fn with_pin(self, pin: f32) -> Self { Self { pin, ..self } }
 
     pub(super) fn with_episodes(self, episodes: bool) -> Self { Self { episodes, ..self } }
 
@@ -188,12 +183,12 @@ impl Layout {
     /// Where the grid's heading starts. With nothing above it the page opens with the toolbar right
     /// under the main bar, its heading already behind that.
     pub(super) fn grid_block_top(&self) -> f32 {
-        if self.bare() { return -toolbar_drop(PIN_UNDER_BAR); }
+        if self.bare() { return -toolbar_drop(UNDER_BAR); }
         self.library_h() + self.pitches[..self.shelves].iter().sum::<f32>()
     }
 
     /// The scroll that brings the toolbar to its pin. Every row below keeps it there.
-    pub(super) fn toolbar_rest(&self) -> f32 { self.grid_block_top() + toolbar_drop(self.pin) }
+    pub(super) fn toolbar_rest(&self) -> f32 { self.grid_block_top() + toolbar_drop(PIN_Y) }
 
     /// The one place the page rests while focus is on the toolbar or the first row: the toolbar at
     /// its pin, so that it does not move once focus is on it or under it; or, with nothing above the
@@ -206,7 +201,7 @@ impl Layout {
     /// How far the main bar has gone up: the toolbar takes its place and pushes it out.
     pub(super) fn bar_lift(&self, scroll: f32) -> f32 {
         if !self.grid_head { return 0.0; }
-        let way = (PIN_UNDER_BAR - self.toolbar_y(scroll)) / (PIN_UNDER_BAR - PIN_ALONE);
+        let way = (UNDER_BAR - self.toolbar_y(scroll)) / (UNDER_BAR - PIN_Y);
         way.clamp(0.0, 1.0) * BAR_AWAY
     }
 
@@ -219,11 +214,11 @@ impl Layout {
     }
 
     pub(super) fn toolbar_y(&self, scroll: f32) -> f32 {
-        (CONTENT_TOP + self.grid_top() - crate::ui::consts::CARD_DY - CHIP_H - scroll).max(self.pin)
+        (CONTENT_TOP + self.grid_top() - crate::ui::consts::CARD_DY - CHIP_H - scroll).max(PIN_Y)
     }
 
     pub(super) fn grid_clip_top(&self) -> f32 {
-        if self.grid_head { self.pin + CHIP_H + theme::space::XS } else { CONTENT_TOP }
+        if self.grid_head { PIN_Y + CHIP_H + theme::space::XS } else { CONTENT_TOP }
     }
 
     /// How far the wall has come: 0 while the page rests on the shelves above it, 1 with the toolbar
@@ -242,7 +237,7 @@ impl Layout {
     /// heading go as the toolbar rises to its place; then the wall passes under it.
     pub(super) fn header(&self, scroll: f32) -> Header {
         if !self.grid_head { return Header::Open; }
-        let wall = Header::Wall { bottom: self.toolbar_y(scroll) + HEADER_END };
+        let wall = Header::Wall { bottom: self.toolbar_y(scroll) + HEADER_END, text: None };
         if self.bare() { return wall; }
         let above = |scroll: f32| (self.toolbar_y(scroll) - theme::space::XS).min(SCR_H);
         match self.arrived(scroll) {
@@ -257,13 +252,13 @@ impl Layout {
     pub(super) fn blocks_shown_from(&self, scroll: f32) -> f32 {
         match self.header(scroll) {
             Header::Leaving { bottom, gone, .. } if gone >= 0.5 => bottom,
-            Header::Wall { bottom } => bottom,
+            Header::Wall { bottom, .. } => bottom,
             _ => 0.0,
         }
     }
 
     fn row_rest_y(&self) -> f32 {
-        if self.grid_head { self.pin + CHIP_H + crate::ui::consts::CARD_DY } else { CONTENT_TOP }
+        if self.grid_head { PIN_Y + CHIP_H + crate::ui::consts::CARD_DY } else { CONTENT_TOP }
     }
 
     pub(super) fn row_y(&self, row: usize, scroll: f32) -> f32 {
@@ -295,8 +290,10 @@ impl Layout {
     /// however few titles an answer has, and while one is being read, the room below stays empty
     /// rather than the page dropping back onto its shelves.
     pub(super) fn max_scroll(&self) -> f32 {
-        let head = if self.grid_head { self.grid_rest() } else { 0.0 };
-        (self.doc_h() - (SCR_H - CONTENT_TOP) + MARGIN_Y).max(head)
+        let end = self.doc_h() - (SCR_H - CONTENT_TOP) + MARGIN_Y;
+        // A page that scrolls at all goes far enough for the toolbar to take the main bar's place whole.
+        let head = if !self.grid_head || self.bare() && end <= 0.0 { 0.0 } else { self.toolbar_rest() };
+        end.max(head)
     }
 
     /// The scroll that rests row `row` under the toolbar; row 0's is [`Self::grid_rest`].
@@ -361,7 +358,7 @@ impl Layout {
 /// How far under the toolbar's top the rail starts, a little under the row at rest there.
 const RAIL_DROP: f32 = CHIP_H + crate::ui::consts::CARD_DY + theme::space::XS;
 /// The lowest the rail starts: with the toolbar under the main bar.
-pub(super) const RAIL_TOP: f32 = PIN_UNDER_BAR + RAIL_DROP;
+pub(super) const RAIL_TOP: f32 = UNDER_BAR + RAIL_DROP;
 
 /// The rail's band from `top` to the edge of the safe area ([`Layout::rail_top`]).
 pub(super) fn rail_geom(n: usize, top: f32) -> Rect {
@@ -443,8 +440,8 @@ mod tests {
     fn the_document_stacks_chip_then_shelves_then_the_grid() {
         let bare = posters(false, 0, 40, true);
         assert_eq!(bare.grid_rest(), 0.0, "no chip, no shelves: the toolbar heads the page");
-        assert_eq!((bare.toolbar_y(0.0), bare.bar_lift(0.0)), (PIN_UNDER_BAR, 0.0), "under the main bar");
-        assert_eq!(bare.header(0.0), Header::Wall { bottom: PIN_UNDER_BAR + HEADER_END }, "with nothing above it the header is whole from the start");
+        assert_eq!((bare.toolbar_y(0.0), bare.bar_lift(0.0)), (UNDER_BAR, 0.0), "under the main bar");
+        assert_eq!(bare.header(0.0), Header::Wall { bottom: UNDER_BAR + HEADER_END, text: None }, "with nothing above it the header is whole from the start");
 
         let chipped = posters(true, 0, 40, true);
         assert_eq!(chipped.grid_block_top(), LIBRARY_ROW_H, "the chip's block leads");
@@ -541,11 +538,11 @@ mod tests {
                 last = gone;
             }
             for past in [0.0, 1.0, 500.0] {
-                assert_eq!(lay.header(rest + past), Header::Wall { bottom: PIN_ALONE + HEADER_END });
+                assert_eq!(lay.header(rest + past), Header::Wall { bottom: PIN_Y + HEADER_END, text: None });
                 assert_eq!(lay.bar_lift(rest + past), BAR_AWAY);
             }
             const LIFT: f32 = 14.0;     // half of what a focused poster grows
-            assert!(lay.row_y(0, rest) - LIFT >= PIN_ALONE + HEADER_END);
+            assert!(lay.row_y(0, rest) - LIFT >= PIN_Y + HEADER_END);
         }
         assert_eq!(posters(true, 2, 0, false).header(900.0), Header::Open, "no wall, no header");
     }
@@ -564,21 +561,36 @@ mod tests {
     /// the toolbar, the first row and every row below.
     #[test]
     fn the_toolbar_has_one_resting_place_whatever_the_answer() {
-        for (libraries, shelves) in [(false, 0), (true, 0), (false, 3), (true, 12)] {
+        for (libraries, shelves) in [(true, 0), (false, 3), (true, 12)] {
             for rows in [0usize, 1, 2, 40] {
                 for empty in [false, true] {
                     let mut lay = posters(libraries, shelves, rows, true);
                     lay.empty = empty && rows == 0;
                     let rest = lay.toolbar_rest();
                     assert!(rest <= lay.max_scroll(), "{libraries} {shelves} {rows}");
-                    assert_eq!(lay.toolbar_y(rest), PIN_ALONE);
+                    assert_eq!(lay.toolbar_y(rest), PIN_Y);
                     assert_eq!(lay.row_reveal(0), rest);
                     for row in 0..rows.max(1) {
                         let at = lay.row_reveal(row);
                         assert!(at >= rest, "row {row} of {rows}");
-                        assert_eq!(lay.toolbar_y(at), PIN_ALONE);
+                        assert_eq!(lay.toolbar_y(at), PIN_Y);
                     }
                 }
+            }
+        }
+    }
+
+    /// With nothing above the grid the first row rests under the main bar, at the head of the page. Every
+    /// other row has the page to itself, or the page does not scroll: the bar is never cut in half.
+    #[test]
+    fn a_bare_library_rests_with_the_main_bar_whole_or_gone() {
+        for rows in [0usize, 1, 2, 3, 40] {
+            let lay = posters(false, 0, rows, true);
+            assert_eq!((lay.row_reveal(0), lay.bar_lift(0.0)), (0.0, 0.0));
+            for row in 1..rows {
+                let at = lay.row_reveal(row);
+                assert!(at == 0.0 || lay.bar_lift(at) == BAR_AWAY, "row {row} of {rows} at {at}");
+                assert!(lay.row_y(row, at) >= lay.toolbar_y(at) + CHIP_H);
             }
         }
     }

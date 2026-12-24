@@ -61,7 +61,7 @@ const ITEMS_HEADING_Y: f32 = 447.0;
 /// The first row's poster top (`.tl { top:520px }`).
 const GRID_TOP: f32 = 520.0;
 /// This page has no bar over it: its header is the room above a row at rest, clear of the row's focused poster.
-const HEADER: crate::ui::poster_grid::Header = crate::ui::poster_grid::Header::Wall { bottom: CONTENT_TOP - theme::space::MD };
+const HEADER: crate::ui::poster_grid::Header = crate::ui::poster_grid::Header::Wall { bottom: CONTENT_TOP - theme::space::MD, text: None };
 /// C4a: the quiet read-outs' region, where the grid would be (`left:96; right:96; top:460;
 /// height:475`), its copy centred in it.
 const STATUS_FRAME: Rect = Rect { x: MARGIN_X, y: 460.0, w: SCR_W - 2.0 * MARGIN_X, h: 475.0 };
@@ -1030,9 +1030,10 @@ mod tests {
         let scroll = crate::ui::poster_grid::snap_row(0.0, 2, 30, GRID_TOP, CONTENT_TOP);
         assert!(scroll > 0.0);
         screen.scroll.pos = scroll;
-        let row = screen.card_rect(2 * cols, true, 1.0);
-        assert!((screen.cell(2 * cols).y - CONTENT_TOP).abs() < 0.5, "the row at {}", screen.cell(2 * cols).y);
-        assert!(matches!(HEADER, crate::ui::poster_grid::Header::Wall { bottom } if bottom <= row.y));
+        let first = (0..30).step_by(cols).find(|&i| screen.cell(i).y >= CONTENT_TOP - 0.5).unwrap();
+        assert!((screen.cell(first).y - CONTENT_TOP).abs() < 0.5, "the first whole row at {}", screen.cell(first).y);
+        let row = screen.card_rect(first, true, 1.0);
+        assert!(matches!(HEADER, crate::ui::poster_grid::Header::Wall { bottom, .. } if bottom <= row.y));
         assert_eq!(head_alpha(scroll), 0.0, "no remnant of the header");
         assert_eq!(head_alpha(0.0), 1.0);
     }
