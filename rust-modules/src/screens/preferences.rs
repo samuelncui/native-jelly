@@ -5,8 +5,8 @@
 //! activating it pushes `SettingsPage::Picker(field)` through [`form_activate`], the family's one
 //! activation path, so the surface's stack executor and its one push spring (`RouteSurface`'s
 //! `Push`) carry a picker exactly as they carry Legal or Privacy. This page owns no submenu, no
-//! second table and no `RoutePush`. A setting that is only On or Off has no picker: it is a
-//! [`Switch`], flipped in its row.
+//! second table and no `RoutePush`. A setting with two states has no picker: OK flips it in its
+//! row, a [`Switch`] for On/Off and the Default audio track between its two names.
 //!
 //! **The picker owns its transaction.** [`PickerPage`] (a child module, so it shares this file's
 //! private `Value`/option/readout helpers without a screen naming a sibling) loads or adopts the
@@ -56,9 +56,9 @@ impl PickerKind {
         Self::HbrSupport => nj_platform::i18n::msg::settings_playback_hbr_support(),
         Self::SkipInterval => nj_platform::i18n::msg::settings_playback_skip_interval(),
         Self::AudioLanguage => nj_platform::i18n::msg::settings_audio_language(), Self::SubtitleMode => nj_platform::i18n::msg::settings_audio_subtitles(),
-        Self::SubtitleLanguage => nj_platform::i18n::msg::settings_audio_subtitle_language(), Self::DefaultAudioTrack => nj_platform::i18n::msg::settings_audio_default_track(),
+        Self::SubtitleLanguage => nj_platform::i18n::msg::settings_audio_subtitle_language(),
     }}
-    /// What this field's picker says about it under its title. The four account fields share the
+    /// What this field's picker says about it under its title. The three account fields share the
     /// account note (it is about where those values are saved); each local one has its own.
     fn copy(self) -> &'static str { match self {
         Self::Quality => nj_platform::i18n::msg::settings_playback_quality_copy(),
@@ -73,13 +73,13 @@ impl PickerKind {
         Self::TruehdPassthrough => nj_platform::i18n::msg::settings_playback_truehd_passthrough_copy(),
         Self::HbrSupport => nj_platform::i18n::msg::settings_playback_hbr_support_copy(),
         Self::SkipInterval => nj_platform::i18n::msg::settings_playback_skip_interval_copy(),
-        Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::DefaultAudioTrack => nj_platform::i18n::msg::settings_audio_account_note(),
+        Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage => nj_platform::i18n::msg::settings_audio_account_note(),
     }}
     /// The field-list page this field belongs to.
     fn kind(self) -> Kind {
         match self {
             Self::Quality | Self::DirectPlay | Self::SubtitleSize | Self::SubtitlePosition | Self::NextEpisode | Self::StillWatching | Self::SkipInterval | Self::DtsPassthrough | Self::TruehdPassthrough | Self::HbrSupport | Self::SubtitleFont | Self::PlayerTitle => Kind::Playback,
-            Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::DefaultAudioTrack => Kind::AudioSubtitles,
+            Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage => Kind::AudioSubtitles,
         }
     }
 }
@@ -94,7 +94,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(String), PlayerTitle(PlayerTitle), NextEpisode(NextEpisodeMode), StillWatching(StillWatching), SkipInterval(SkipInterval), DtsPassthrough(DtsPassthrough), TruehdPassthrough(DtsPassthrough), HbrSupport(bool), Language(String), Mode(SubtitleMode), DefaultTrack(bool) }
+enum Value { Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(String), PlayerTitle(PlayerTitle), NextEpisode(NextEpisodeMode), StillWatching(StillWatching), SkipInterval(SkipInterval), DtsPassthrough(DtsPassthrough), TruehdPassthrough(DtsPassthrough), HbrSupport(bool), Language(String), Mode(SubtitleMode) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -224,6 +224,19 @@ impl Txn {
         txn
     }
     fn prefs(&self) -> Option<&AudioPreferences> { self.snapshot.as_ref().map(|s| &s.preferences) }
+    /// The confirmed preferences, with a Default audio track that is being saved already in place:
+    /// its row shows the new state at once, and the confirmed one again if the write fails.
+    fn shown_prefs(&self) -> Option<AudioPreferences> {
+        let mut prefs = self.prefs()?.clone();
+        let saving = self.pending.as_ref().and(self.retry.as_ref()).and_then(|u| u.play_default_audio_track);
+        if let Some(on) = saving { prefs.play_default_audio_track = on; }
+        Some(prefs)
+    }
+    /// An account write, or an HBR install/removal, is in flight: leaving now would orphan its
+    /// receipt (and, for HBR, the reason a failure gives).
+    fn writing_account(&self) -> bool {
+        self.saving && matches!(self.pending, Some(Pending::Account(_) | Pending::Hbr(_)))
+    }
     fn stale(&self) -> bool { self.request.as_ref().is_some_and(|r| !r.is_current()) }
     /// Publish the confirmed snapshot for the other page of the pair.
     fn publish(&mut self) {
@@ -358,7 +371,7 @@ impl Txn {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowId { Field(PickerKind), Switch(&'static Switch), Retry }
+enum RowId { Field(PickerKind), Switch(&'static Switch), DefaultTrack, Retry }
 impl FormId for RowId {
     /// Hand-assigned, per page: each field's position in ITS page's list (what its table index was
     /// before the page moved onto a form, so a recorded focus on a field row is unchanged), Retry
@@ -368,7 +381,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::Quality | PickerKind::AudioLanguage) => 0,
             Self::Field(PickerKind::DirectPlay | PickerKind::SubtitleMode) => 1,
             Self::Field(PickerKind::SubtitleSize | PickerKind::SubtitleLanguage) => 2,
-            Self::Field(PickerKind::SubtitlePosition | PickerKind::DefaultAudioTrack) => 3,
+            Self::Field(PickerKind::SubtitlePosition) | Self::DefaultTrack => 3,
             Self::Field(PickerKind::NextEpisode) => 4,
             Self::Field(PickerKind::SubtitleFont) => 12,
             Self::Field(PickerKind::PlayerTitle) => 13,
@@ -383,7 +396,7 @@ impl FormId for RowId {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action { Open, Flip(&'static Switch), Retry }
+enum Action { Open, Flip(&'static Switch), FlipDefaultTrack, Retry }
 
 struct State {
     kind: Kind, selected: u32, io: Io,
@@ -471,9 +484,10 @@ impl PreferencesPage {
         self.hbr = crate::player::es_carrier::hbr_available();
         self.skip_interval = crate::route::skip_interval();
         self.copy = copy_text(Subject::Page(self.state.kind), &self.state.io.status, self.state.direct_play).into_owned();
+        let prefs = self.txn.shown_prefs();
         let inputs = FieldListInputs {
             kind: self.state.kind, quality: self.state.quality, direct_play: self.state.direct_play,
-            prefs: self.txn.prefs(), flips: &self.flips, busy: self.state.io.busy, show_retry: !self.state.io.status.is_empty(),
+            prefs: prefs.as_ref(), flips: &self.flips, busy: self.state.io.busy, show_retry: !self.state.io.status.is_empty(),
             hbr_row: (self.dts_passthrough.is_on() || self.truehd_passthrough.is_on()) && crate::player::hbr_support::offered(),
         };
         self.switches = rows_of(&inputs).iter()
@@ -482,6 +496,7 @@ impl PreferencesPage {
             RowId::Field(field) => field_readout(*field, inputs.quality, inputs.direct_play, inputs.prefs),
             RowId::Switch(switch) if switch.on(inputs.flips) => nj_platform::i18n::msg::widgets_toggle_on().into(),
             RowId::Switch(_) => nj_platform::i18n::msg::widgets_toggle_off().into(),
+            RowId::DefaultTrack => default_track_readout(inputs.prefs).into(),
             RowId::Retry => String::new(),
         }).collect();
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
@@ -510,6 +525,13 @@ impl PreferencesPage {
                 self.rebuild_keeping();
                 fx.invalidate(nj_machine::present::Provenance::Input);
             }
+            Some(Action::FlipDefaultTrack) => {
+                let Some(on) = self.txn.prefs().map(|p| p.play_default_audio_track) else { return; };
+                let update = PreferenceUpdate { play_default_audio_track: Some(!on), ..Default::default() };
+                self.txn.start_account(&mut self.state.io, Some(update), fx);
+                self.rebuild_keeping();
+                fx.invalidate(nj_machine::present::Provenance::Input);
+            }
             Some(Action::Open) | None => {}
         }
     }
@@ -521,7 +543,7 @@ fn rows_of(inputs: &FieldListInputs<'_>) -> &'static [RowId] {
     match inputs.kind {
         Kind::Playback if inputs.hbr_row => &[Field(PickerKind::Quality), Field(PickerKind::DirectPlay), Field(PickerKind::SubtitleSize), Field(PickerKind::SubtitlePosition), Field(PickerKind::SubtitleFont), Field(PickerKind::PlayerTitle), Field(PickerKind::NextEpisode), Field(PickerKind::StillWatching), Field(PickerKind::SkipInterval), Switch(&INSTANT_DPAD_SEEKING), Switch(&BACK_HIDES_CONTROLS), Switch(&EPISODE_NAVIGATION), Field(PickerKind::DtsPassthrough), Field(PickerKind::TruehdPassthrough), Field(PickerKind::HbrSupport)],
         Kind::Playback => &[Field(PickerKind::Quality), Field(PickerKind::DirectPlay), Field(PickerKind::SubtitleSize), Field(PickerKind::SubtitlePosition), Field(PickerKind::SubtitleFont), Field(PickerKind::PlayerTitle), Field(PickerKind::NextEpisode), Field(PickerKind::StillWatching), Field(PickerKind::SkipInterval), Switch(&INSTANT_DPAD_SEEKING), Switch(&BACK_HIDES_CONTROLS), Switch(&EPISODE_NAVIGATION), Field(PickerKind::DtsPassthrough), Field(PickerKind::TruehdPassthrough)],
-        Kind::AudioSubtitles if inputs.prefs.is_some() => &[Field(PickerKind::AudioLanguage), Field(PickerKind::SubtitleMode), Field(PickerKind::SubtitleLanguage), Switch(&PREFER_EXTERNAL_SUBTITLES), Field(PickerKind::DefaultAudioTrack)],
+        Kind::AudioSubtitles if inputs.prefs.is_some() => &[Field(PickerKind::AudioLanguage), Field(PickerKind::SubtitleMode), Field(PickerKind::SubtitleLanguage), Switch(&PREFER_EXTERNAL_SUBTITLES), RowId::DefaultTrack],
         _ => &[],
     }
 }
@@ -544,8 +566,6 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::AudioLanguage => Value::Language(prefs.and_then(|p| p.audio_language.clone()).unwrap_or_default()),
         PickerKind::SubtitleLanguage => Value::Language(prefs.and_then(|p| p.subtitle_language.clone()).unwrap_or_default()),
         PickerKind::SubtitleMode => Value::Mode(prefs.map_or(SubtitleMode::Default, |p| p.subtitle_mode)),
-        // The server's own default for a user who never set it.
-        PickerKind::DefaultAudioTrack => Value::DefaultTrack(prefs.is_none_or(|p| p.play_default_audio_track)),
     }
 }
 /// `PickerKind`'s picker options.
@@ -591,8 +611,6 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::HbrSupport => hbr_options(crate::player::es_carrier::hbr_available()),
         PickerKind::SubtitleMode => SubtitleMode::ALL.into_iter()
             .map(|mode| (subtitle_mode_label(mode).into(), Value::Mode(mode))).collect(),
-        PickerKind::DefaultAudioTrack => [true, false].into_iter()
-            .map(|on| (default_track_label(on).into(), Value::DefaultTrack(on))).collect(),
         // The server's languages (`jf::preferences`), keyed by the code it stores, in the UI
         // language's name order after "No preference".
         PickerKind::AudioLanguage | PickerKind::SubtitleLanguage => {
@@ -609,14 +627,12 @@ fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         }
     }
 }
-/// The trailing read-out `PickerKind`'s row shows for its current value. Direct Play, Default audio
-/// track and three of the Subtitles modes show a short form of the picker's label
-/// ([`direct_play_readout`], [`default_track_readout`], [`subtitle_mode_readout`]); every other
-/// field shows the picker's own label.
+/// The trailing read-out `PickerKind`'s row shows for its current value. Direct Play and three of
+/// the Subtitles modes show a short form of the picker's label ([`direct_play_readout`],
+/// [`subtitle_mode_readout`]); every other field shows the picker's own label.
 fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>) -> String {
     match field {
         PickerKind::DirectPlay => direct_play_readout(direct_play).into(),
-        PickerKind::DefaultAudioTrack => default_track_readout(prefs.is_none_or(|p| p.play_default_audio_track)).into(),
         PickerKind::SubtitleMode => subtitle_mode_readout(prefs.map_or(SubtitleMode::Default, |p| p.subtitle_mode)).into(),
         PickerKind::SubtitleSize => subtitle_size_label(crate::route::subtitle_size()).into(),
         PickerKind::SubtitlePosition => subtitle_position_label(crate::route::subtitle_position()).into(),
@@ -668,7 +684,8 @@ struct FieldListInputs<'a> {
     hbr_row: bool,
 }
 /// The page's list as a [`Form`]: each field a `Nav` item onto its picker page, each [`Switch`] a
-/// toggle, plus the Audio & subtitle languages Retry button, built from [`FieldListInputs`] alone.
+/// toggle, plus the Audio & subtitle languages
+/// Default audio track and Retry button, built from [`FieldListInputs`] alone.
 fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage> {
     let mut section = FormSection::new("");
     for &row in rows_of(inputs) {
@@ -677,6 +694,12 @@ fn field_form(inputs: &FieldListInputs<'_>) -> Form<RowId, Action, SettingsPage>
             RowId::Switch(switch) => {
                 section = section.item(row, RowKind::Toggle, Action::Flip(switch),
                     Row::new((switch.title)()).detail((switch.detail)()).toggle(switch.on(inputs.flips)).dim(inputs.busy));
+                continue;
+            }
+            RowId::DefaultTrack => {
+                section = section.item(row, RowKind::Toggle, Action::FlipDefaultTrack,
+                    Row::new(nj_platform::i18n::msg::settings_audio_default_track())
+                        .value(default_track_readout(inputs.prefs)).dim(inputs.busy));
                 continue;
             }
             RowId::Retry => continue,
@@ -745,13 +768,11 @@ fn subtitle_mode_readout(mode: SubtitleMode) -> &'static str {
         mode => subtitle_mode_label(mode),
     }
 }
-/// A Default audio track option (Jellyfin's `PlayDefaultAudioTrack`).
-fn default_track_label(on: bool) -> &'static str {
-    if on { nj_platform::i18n::msg::settings_audio_default_track_on() } else { nj_platform::i18n::msg::settings_audio_default_track_off() }
-}
-/// The Default audio track row's trailing read-out.
-fn default_track_readout(on: bool) -> &'static str {
-    if on { nj_platform::i18n::msg::settings_audio_default_track_on_short() } else { nj_platform::i18n::msg::settings_audio_default_track_off_short() }
+/// The Default audio track row's read-out, the name of its state (Jellyfin's `PlayDefaultAudioTrack`).
+fn default_track_readout(prefs: Option<&AudioPreferences>) -> &'static str {
+    // The server's own default for a user who never set it.
+    if prefs.is_none_or(|p| p.play_default_audio_track) { nj_platform::i18n::msg::settings_audio_default_track_on_short() }
+    else { nj_platform::i18n::msg::settings_audio_default_track_off_short() }
 }
 impl Machine<InnerHost> for PreferencesPage {
     type Ev = ScreenEvent<InnerHost>;
@@ -805,6 +826,7 @@ impl Machine<InnerHost> for PreferencesPage {
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => { self.activate(*key, fx); Handled::Yes }
+            ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Back, edge: Edge::Down, .. }, .. }) if self.txn.writing_account() => Handled::Yes,
             ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Right, at_edge: true, .. }, .. }) => {
                 if let Some(key) = cx.focus.current.and_then(|k| form_right_target(&self.form, k.elem)) {
                     self.activate(key, fx);

@@ -119,7 +119,7 @@ LG soundbar on eARC.
 | Preferred audio language | `AudioLanguagePreference` | No preference, or one of the server's languages |
 | Subtitles | `SubtitleMode` | External files and marked tracks (`Default`), When audio isn't in the subtitle language (`Smart`), Always, Only forced subtitles (`OnlyForced`), Off (`None`) |
 | Subtitle language | `SubtitleLanguagePreference` | No preference, or one of the server's languages |
-| Default audio track | `PlayDefaultAudioTrack` | Play the file's default track, or Prefer my audio language |
+| Default audio track | `PlayDefaultAudioTrack` | File's default (play the track the file marks as default), or My language (prefer the audio language); OK switches between them in the row |
 
 These four values live on the server, per user, so every Jellyfin client of that user shares them,
 and none of them is stored on the television. Playback reads them from `/Users/Me` at each start

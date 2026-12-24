@@ -910,21 +910,13 @@
     "value": "External files and marked tracks",
     "description": "Settings, Audio & subtitle languages: trailing value beside the 'Subtitles' row for the 'External files and marked tracks' option; short enough to stand beside the row's label"
   },
-  "settings.audio.default_track.on": {
-    "value": "Play the file's default track",
-    "description": "Default audio track picker option: the track the file marks as default plays, whatever its language"
-  },
   "settings.audio.default_track.on.short": {
     "value": "File's default",
-    "description": "Settings, Audio & subtitle languages: SHORT trailing value beside the 'Default audio track' row when it is on"
-  },
-  "settings.audio.default_track.off": {
-    "value": "Prefer my audio language",
-    "description": "Default audio track picker option: the preferred audio language wins over the file's default track"
+    "description": "Settings, Audio & subtitle languages: the value of the 'Default audio track' row when it is on: the track the file marks as default plays, whatever its language"
   },
   "settings.audio.default_track.off.short": {
     "value": "My language",
-    "description": "Settings, Audio & subtitle languages: SHORT trailing value beside the 'Default audio track' row when it is off"
+    "description": "Settings, Audio & subtitle languages: the value of the 'Default audio track' row when it is off: the preferred audio language wins over the file's default track"
   },
   "settings.audio.only_forced": {
     "value": "Only forced subtitles",

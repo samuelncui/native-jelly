@@ -138,7 +138,7 @@ fn every_field_row_pushes_its_picker_and_nothing_else() {
     let mut audio = loaded_audio_page(&account);
     for (page, fields) in [
         (&mut playback, vec![PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleFont, PickerKind::PlayerTitle, PickerKind::NextEpisode, PickerKind::StillWatching, PickerKind::SkipInterval]),
-        (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack]),
+        (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage]),
     ] {
         for field in fields {
             let key = RowId::Field(field).key().0;
@@ -249,6 +249,12 @@ fn an_on_off_row_flips_in_place_and_falls_back_when_the_write_fails() {
     assert!(crate::route::set_prefer_external_subtitles(false));
     drive(&mut page, tick(), key);
     assert_eq!(shown(&page), off);
+    assert!(crate::route::set_prefer_external_subtitles(true));
+    drive(&mut page, tick(), key);
+    assert_eq!(shown(&page), on);
+    let emitted = drive(&mut page, ScreenEvent::Activate(key), key);
+    assert!(emitted.iter().any(|e| matches!(&e.fx, Fx::App(AppFx::Preferences(PreferenceCmd::Switch { on: false, .. })))));
+    assert_eq!(shown(&page), off);
 }
 
 /// The Playback page's On/Off settings are switches: OK opens no page, and the write it asks for
@@ -273,8 +279,42 @@ fn the_playback_on_off_settings_are_switches_that_store_their_state() {
     }
 }
 
+/// *Default audio track* is flipped in its row between its two names, saved to the Jellyfin user: OK
+/// shows the other one at once, takes no second write and holds BACK until the first is answered, and
+/// a refused write puts the confirmed state back.
+#[test]
+fn the_default_audio_track_flips_in_its_row_and_falls_back_when_the_save_fails() {
+    let _serial = nj_base::testlock::serial();
+    let _session = crate::catalog::session::TempSession::new("pref-default-track");
+    let stored = AudioPreferences { play_default_audio_track: true, ..Default::default() };
+    let account = Account::new("pref-default-track", 14, stored);
+    let mut page = loaded_audio_page(&account);
+    let key = RowId::DefaultTrack.key().0;
+    let row = page.form.index_of(&RowId::DefaultTrack).unwrap();
+    let (file, mine) = (nj_platform::i18n::msg::settings_audio_default_track_on_short(),
+        nj_platform::i18n::msg::settings_audio_default_track_off_short());
+    assert_eq!(page.state.values[row], file);
+    let back = ScreenEvent::Input(InputEvent { at: Tick::default(), source: nj_machine::machine::Source::RemoteFifo,
+        kind: InputKind::Key { key: Key::Back, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 } });
+    for saved in [false, true] {
+        let emitted = drive(&mut page, ScreenEvent::Activate(key), key);
+        assert!(pushed(&emitted).is_empty(), "no page of its own");
+        assert_eq!(page.state.values[row], mine, "shown at once");
+        assert_eq!(preference_commands(&drive(&mut page, ScreenEvent::Activate(key), key)), 0, "a second write");
+        assert!(matches!(page.step(&back, &context(key), &mut Effects::new(&mut Vec::new(), MachineId::Instance(InstanceId(0)), &mut Present::new())), Handled::Yes));
+        let Some(Fx::App(AppFx::Preferences(PreferenceCmd::Save { update, reply, .. }))) = emitted.into_iter().map(|e| e.fx)
+            .find(|f| matches!(f, Fx::App(AppFx::Preferences(_)))) else { panic!("OK saves to the account") };
+        assert_eq!(update.play_default_audio_track, Some(false));
+        let mut answer = account.reply(AudioPreferences::default());
+        if !saved { answer.outcome = Err(PreferenceError::Unavailable); }
+        reply.send(answer).unwrap();
+        drive(&mut page, tick(), key);
+        assert_eq!(page.state.values[row], if saved { mine } else { file }, "saved: {saved}");
+    }
+}
+
 /// Every field belongs to exactly the page whose list shows it: the Audio & Subtitles page lists
-/// its four account fields and one switch, the Playback page its local ones, so a picker's
+/// its three account fields and two rows flipped in place, the Playback page its local ones, so a picker's
 /// `kind()` (its crumb, its copy, whether it loads the Jellyfin user preferences) can never disagree with the
 /// list that opened it.
 #[test]
@@ -290,7 +330,7 @@ fn every_field_reports_the_page_whose_list_shows_it() {
     let audio = FieldListInputs { kind: Kind::AudioSubtitles, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
         prefs: Some(&prefs), flips: &[], busy: false, show_retry: false, hbr_row: true };
     assert_eq!(rows_of(&audio), &[RowId::Field(PickerKind::AudioLanguage), RowId::Field(PickerKind::SubtitleMode), RowId::Field(PickerKind::SubtitleLanguage),
-        RowId::Switch(&PREFER_EXTERNAL_SUBTITLES), RowId::Field(PickerKind::DefaultAudioTrack)]);
+        RowId::Switch(&PREFER_EXTERNAL_SUBTITLES), RowId::DefaultTrack]);
 }
 
 /// The HBR row is offered only while DTS or TrueHD to receiver is on, on the firmware its module is built for
