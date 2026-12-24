@@ -35,10 +35,11 @@ use crate::ui::screen::{
     GroupKind, GroupSpec, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step,
     Stop,
 };
+use crate::ui::control_line::{ControlLine, Edge as LineEdge, Way};
 use crate::ui::text_view::TextView;
 use crate::ui::theme;
 use crate::ui::widgets::{
-    AmbientWash, Art, Button, CircleButton, ControlPalette, CtlPop, PageDots, PageGround,
+    AmbientWash, Art, CircleButton, ControlPalette, CtlPop, PageDots, PageGround, Pops,
     StatusKind, StatusOverlay,
 };
 use crate::ui::{hero_alpha, on_axis, Env, Painter, Rect, Spring, View};
@@ -89,7 +90,6 @@ const HERO_CTRL_GAP: f32 = crate::ui::widgets::CTRL_GAP;
 const HERO_PAGER_D: f32 = HERO_CTRL_D * crate::ui::widgets::DISC_ICON_RATIO;
 const HERO_PAGER_BEARING: f32 =
     HERO_PAGER_D * crate::ui::icons::ink_x(crate::ui::icons::Icon::Chevron).0;
-const HERO_PAGER_PAD: f32 = HERO_CTRL_GAP - HERO_PAGER_BEARING;
 
 // The same screen-side measurement seam as `screens/detail/hero.rs`. The frame produced here is
 // handed to `Button::draw`, so focus geometry and paint share one capability-derived width. The
@@ -1366,35 +1366,13 @@ impl HomeScreen {
         measure: &dyn Measure,
         press_scale: f32,
     ) {
-        let resumes = crate::metadata::resume_ns(hero.resume_ms, hero.dur_ns / 1_000_000) > 0;
-        let label = if resumes { nj_platform::i18n::msg::browse_home_continue_c() } else { nj_platform::i18n::msg::browse_detail_play_c() };
-        let pill = Rect::new(
-            MARGIN_X,
-            HERO_ROW_Y,
-            hero_pill_w(measure, label),
-            HERO_CTRL_D,
-        );
-        let info = Rect::new(
-            pill.x + pill.w + HERO_CTRL_GAP,
-            HERO_ROW_Y,
-            HERO_CTRL_D,
-            HERO_CTRL_D,
-        );
-        let mark_d = HERO_PAGER_D.round();
-        let mark = Rect::new(
-            info.x + info.w + HERO_PAGER_PAD,
-            HERO_ROW_Y + (HERO_CTRL_D - mark_d) * 0.5,
-            mark_d,
-            mark_d,
-        );
-        if !on_axis(
-            MARGIN_X + dx,
-            mark.x + mark.w + HERO_PAGER_PAD - MARGIN_X,
-            SCR_W,
-            0.0,
-        ) {
+        let label = hero_play_label(hero);
+        let mut row = self.hero_line(hero, measure, press_scale);
+        if !live { row.pops = Pops::REST; }
+        if !on_axis(MARGIN_X + dx, row.reach().w, SCR_W, 0.0) {
             return;
         }
+        let (pill, info) = (row.rest(0), row.rest(1));
         let may_read = live && dx.abs() < 0.5 && page_alpha >= 0.999;
         let palette = nj_gfx::gfx::sample_control_ground(
             [pill.x + dx, pill.y, info.x + info.w - pill.x, pill.h],
@@ -1402,20 +1380,21 @@ impl HomeScreen {
         )
         .map(ControlPalette::ambient)
         .unwrap_or_default();
-        let pop = |i| if live { self.hero_pop.scale_with(i, press_scale) } else { 1.0 };
-        Button::new(label.as_ptr(), theme::size::BODY, pill)
+        row.button(0, label)
             .icon(Icon::Play)
             .focused(focus == Some(Located::Hero(0)))
             .palette(palette)
-            .scale(pop(0))
             .draw(env, p);
+        let disc = row.stands(1);
         CircleButton::new(c"".as_ptr())
             .icon(Icon::Info)
-            .at(info.x, info.y)
+            .at(disc.x, disc.y)
             .focused(focus == Some(Located::Hero(1)))
             .palette(palette)
-            .scale(pop(1))
+            .scale(row.scale(1))
             .draw(env, p);
+        let mark_d = HERO_PAGER_D.round();
+        let mark = Rect::new(row.stands(2).x - HERO_PAGER_BEARING, HERO_ROW_Y + (HERO_CTRL_D - mark_d) * 0.5, mark_d, mark_d);
         crate::ui::icons::draw(p, Icon::Chevron, mark, theme::TEXT_SECONDARY);
     }
 
@@ -1843,31 +1822,16 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
         let view = H::hubs(cx);
         match self.locate(*key)? {
             Located::Hero(index) => {
-                let mut base = self.hero_button_rect(view, index, cx.measure)?;
                 if status_read(view).is_some() {
                     // StatusOverlay's lone action has no focus pop or press scale by design.
-                    return Some(Placed { rect: base, rest_rect: base, clip: Rect::FULL,
-                        index: Some(index as u32) });
+                    let rect = self.hero_button_rect(view, index, cx.measure)?;
+                    return Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(index as u32) });
                 }
+                let mut row = self.hero_line(self.selected_hero(view)?.item, cx.measure, cx.press.scale);
                 if matches!(at, At::Drawn) {
-                    base.x += self.slide_offsets().map_or(0.0, |(_, incoming)| incoming);
+                    row.x = LineEdge::Start(MARGIN_X + self.slide_offsets().map_or(0.0, |(_, incoming)| incoming));
                 }
-                let scale = match at {
-                    At::Drawn => self.hero_pop.scale_with(index, cx.press.scale),
-                    At::SpringTarget => {
-                        if self.focused_loc(cx.focus.current) == Some(Located::Hero(index)) {
-                            crate::ui::widgets::CTRL_FOCUS_SCALE
-                        } else {
-                            1.0
-                        }
-                    }
-                };
-                Some(Placed {
-                    rect: base.scaled(scale),
-                    rest_rect: base.scaled(crate::ui::widgets::CTRL_FOCUS_SCALE),
-                    clip: Rect::FULL,
-                    index: Some(index as u32),
-                })
+                Some(row.placed(index, at, Rect::FULL))
             }
             Located::Item(row, col) => {
                 let focused = self.focused_grid(cx.focus.current);
@@ -1985,24 +1949,25 @@ impl HomeScreen {
             return status_overlay(view)?.action_frame_measured(measure);
         }
         let hero = self.selected_hero(view)?.item;
-        let resumes = crate::metadata::resume_ns(hero.resume_ms, hero.dur_ns / 1_000_000) > 0;
-        let label = if resumes { nj_platform::i18n::msg::browse_home_continue_c() } else { nj_platform::i18n::msg::browse_detail_play_c() };
-        let pill = Rect::new(
-            MARGIN_X,
-            HERO_ROW_Y,
-            hero_pill_w(measure, label),
-            HERO_CTRL_D,
-        );
-        match index {
-            0 => Some(pill),
-            1 => Some(Rect::new(
-                pill.x + pill.w + HERO_CTRL_GAP,
-                HERO_ROW_Y,
-                HERO_CTRL_D,
-                HERO_CTRL_D,
-            )),
-            _ => None,
-        }
+        (index < HERO_NBTN).then(|| self.hero_line(hero, measure, 0.0).rest(index))
+    }
+
+    /// The hero's row: Play, the Info disc, and the pager's chevron, which stands by its ink and never
+    /// takes the focus.
+    fn hero_line(&self, hero: &PmsMovie, measure: &dyn Measure, press_scale: f32) -> ControlLine<3> {
+        let pill = hero_pill_w(measure, hero_play_label(hero));
+        let chevron = HERO_PAGER_D - 2.0 * HERO_PAGER_BEARING;
+        ControlLine { way: Way::Row, x: LineEdge::Start(MARGIN_X), y: LineEdge::Start(HERO_ROW_Y), gap: HERO_CTRL_GAP,
+            sizes: [(pill, HERO_CTRL_D), (HERO_CTRL_D, HERO_CTRL_D), (chevron, HERO_CTRL_D)], n: 3,
+            pops: self.hero_pop.pops(press_scale) }
+    }
+}
+
+fn hero_play_label(hero: &PmsMovie) -> &'static std::ffi::CStr {
+    if crate::metadata::resume_ns(hero.resume_ms, hero.dur_ns / 1_000_000) > 0 {
+        nj_platform::i18n::msg::browse_home_continue_c()
+    } else {
+        nj_platform::i18n::msg::browse_detail_play_c()
     }
 }
 

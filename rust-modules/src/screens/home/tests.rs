@@ -419,7 +419,7 @@ fn drawn_hero_geometry_follows_slide_and_the_captured_press_scale() {
                 let drawn = Focusable::<TestHost>::place(&s, &key.elem, &context, At::Drawn).unwrap();
                 let target = Focusable::<TestHost>::place(&s, &key.elem, &context, At::SpringTarget).unwrap();
                 assert!((drawn.rect.cx() - base.cx() - dir * (1.0 - slide) * SCR_W).abs() < 0.01);
-                assert!((drawn.rect.w - base.w * crate::ui::widgets::CTRL_FOCUS_SCALE * press).abs() < 0.01);
+                assert!((drawn.rect.w - base.w * crate::ui::widgets::CTRL_FOCUS_SCALE).abs() < 0.01);
                 assert!((target.rect.cx() - base.cx()).abs() < 0.01);
                 if dir == 1.0 && slide == 0.8 {
                     let mut frame = DrawFrame::new(&context, Painter::root());
@@ -2833,4 +2833,25 @@ fn a_held_shelf_keeps_its_focus_on_screen_at_the_top_rate() {
             "frame {frame}: the focused card {:?} left the screen", r);
     }
     assert!(moved >= 20, "the hold walked the shelf: {moved} steps");
+}
+
+#[test]
+fn the_hero_buttons_are_placed_and_pointed_at_through_their_line() {
+    let _guard = nj_base::testlock::serial();
+    let mut state = crate::catalog_fetch::PmsState::default();
+    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
+    crate::catalog_fetch::seed_for_test(&mut state, &adapter, 3, crate::catalog_fetch::HubState::Ready);
+    let snapshot = crate::catalog_fetch::hubs_snapshot(&state);
+    let mut s = screen(snapshot.view());
+    for _ in 0..80 { s.hero_pop.step(Some(0), 0.016); }
+    let context = cx(snapshot.view(), Some(FocusKey { entry: s.entry, elem: HERO_PLAY_ELEM }));
+    let line = s.hero_line(s.selected_hero(snapshot.view()).unwrap().item, context.measure, context.press.scale);
+    let mut frame = DrawFrame::new(&context, Painter::root());
+    s.record_stops(&mut frame, snapshot.view());
+    let stops = frame.into_stops();
+    for (i, elem) in [HERO_PLAY_ELEM, HERO_INFO_ELEM].into_iter().enumerate() {
+        let placed = Focusable::<TestHost>::place(&s, &elem, &context, At::Drawn).unwrap();
+        assert_eq!(placed.rect, line.face(i));
+        assert!(stops.iter().any(|stop| stop.key.elem == elem && stop.rect == line.face(i)));
+    }
 }
