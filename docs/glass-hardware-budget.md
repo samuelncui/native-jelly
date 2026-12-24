@@ -793,7 +793,7 @@ same dial in the same launch.
 
 ## 11. The scroll band as glass — built, measured, refused (2026-08-21)
 
-> **A lighter strip exists since 2026-12-24, as a setting: see "The header blur" at the end of this
+> **A lighter blur exists since 2026-12-24, as a setting: see "The header blur" at the end of this
 > section.** The refusal below is about the glass band, and its numbers are why the setting starts off
 > on this GPU generation.
 
@@ -985,24 +985,31 @@ already the decisive one: it paid the full bill for a blur of the app's own flat
 ### The header blur (2026-12-24)
 
 The Library's toolbar rests at the top again while the page scrolls under it, so the question came back.
-`poster_grid::draw_header_strip` answers it with a strip that is not a glass surface. Everything that
-scrolls passes through it, the shelves and the headings as much as the wall: the strip ends a little
-under the main bar, and comes down with the toolbar as that comes to rest. It is behind Settings'
-*Header blur*. Off, the same strip only fades, in six gradient quads over the same area. A playlist's
-page always fades, because its header is text on the ground itself.
+`poster_grid::Header` answers it with a quad that is not a glass surface, for the Library's wall and the
+walls of a playlist and a collection. A wall passes under the header up to the top of the screen, softer
+and fainter on the way. In the Library the shelves are left as they are; they and the *All* heading blur
+and fade as a whole while the page scrolls from the last shelf to the wall, and the toolbar pushes the
+main bar out, so there the wall's header is the toolbar alone. It is behind Settings' *Header blur*. Off,
+the page's ground is laid over the same area in at most seven gradient quads.
 
 | the refusal's reason | the header blur |
 |---|---|
-| the composite is four fifths of the added work, 410,880 px of `fs_glass` | the strip is 1,920 x 104 = 199,680 px of `fs_header`: four taps and two mixes, no lens, rim or frost |
-| the direct source chain adds `region x 7/16` | the same chain, over 1,920 x 322, everywhere the strip can be: about 270,000 px |
-| a surface whose blur reaches the band has to copy the screen | the strip can be replayed into another source (`backdrop::replayable_surface`), so the tab bar's glass keeps its direct source |
-| one blur radius, so a hard line across the moving grid | the shader widens its taps with height and starts from no coverage at the bottom edge, so there is no line |
-| Search paid for a blur of flat ground | only the Library has it, over its shelves and its wall of posters |
+| the composite is four fifths of the added work, 410,880 px of `fs_glass` | one quad of `fs_header`, twelve taps and two mixes, no lens, rim or frost: 1,920 x 118 = 227,000 px in the Library's wall, 138,000 on a collection, 881,000 on a playlist. On the way from a shelf of posters to the wall it starts at 1,920 x 828 = 1.6 million and shrinks with the scroll to that of the wall |
+| the direct source chain adds `region x 7/16` | the same chain over the header and the blur's own margin under it: about 173,000, 134,000 and 459,000 px, and 769,000 on the way to the wall |
+| a surface whose blur reaches the band has to copy the screen | the quad can be replayed into another source (`backdrop::replayable_surface`), so the tab bar's glass keeps its direct source |
+| one blur radius, so a hard line across the moving grid | over a wall the shader widens its taps with height and starts from no coverage at the bottom edge, so there is no line; on the way there its lower edge lies in the empty room over the toolbar |
+| Search paid for a blur of flat ground | only a page with a wall has it, and not where it rests on shelves |
+
+Where the blur covers it whole, the sharp content is not drawn. The way to the wall is the dear part, and lasts
+as long as one scroll; a playlist is the dearest wall, because its header is the tallest.
 
 **It is lighter, not free.** On the GPU this document measures, even half the band may cost
 frames, so the switch starts off on the Mali generations before Bifrost
 (`gfx::affords_header_blur`) and on elsewhere; the viewer's own choice wins on both. A page at rest
 draws nothing again. The pixel counts are arithmetic over the code.
+
+**The figures below are of an earlier form**: a strip of 1,920 x 104 with four taps, there over the shelves
+too. The present one has to be measured again.
 
 Measured on 2026-12-24 on an LG OLED G6 (webOS 11.2, Mali-G510), debug builds, a library of 240
 series on one server, the same scroll for about 5 s a leg. "Cut" is the build before the strip: the
@@ -1024,7 +1031,7 @@ frame of the shelves and 1.7 ms to one of the wall, and the fade alone 0.3 ms at
 time of the whole frame, CPU work included, and not a GPU time: the timer queries cannot see what is
 drawn to the screen (`docs/backdrop-blur-profiling.md`), and this set gives no GPU load.
 
-**The strip has not been timed on the 49SM9000PLA**: measure it as above, `fps=` minimum and the count
+**The header blur has not been timed on the 49SM9000PLA**: measure it as above, `fps=` minimum and the count
 of frames past 20 ms with the switch on and off, before changing the default there.
 
 ---

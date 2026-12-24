@@ -34,6 +34,8 @@ const SUMMARY: f32 = META + space::LG;
 /// Where the header's text ends.
 const TEXT_END: f32 = SUMMARY + 88.0;
 const GRID_TOP: f32 = SUMMARY + 131.0;
+/// Where the header ends: above the focused poster of a row at rest.
+const HEADER_END: f32 = GRID_TOP - STYLE.h * (STYLE.focus_scale - 1.0) * 0.5;
 const GRID_CLIP: Rect = Rect::new(0.0, GRID_TOP - space::MD, SCR_W, SCR_H - GRID_TOP + space::MD);
 /// Where the grid stands, for what is said in its place.
 const GRID_REGION: Rect = Rect::new(0.0, GRID_TOP, SCR_W, SCR_H - GRID_TOP - MARGIN_Y);
@@ -402,7 +404,7 @@ impl PlaylistsScreen {
         let p = f.painter.alpha(f.page_alpha);
         let blur = crate::screens::registry::header_blur_on();
         if blur { nj_gfx::gfx::prepare_header_blur(); }
-        let header = poster_grid::Header::Wall { bottom: GRID_CLIP.y, text: Some(TEXT_END) };
+        let header = poster_grid::Header::Wall { bottom: HEADER_END, text: Some(TEXT_END) };
         {
             let cut = header.cut(blur);
             let shown = Rect::new(0.0, cut, SCR_W, SCR_H - cut);
@@ -478,6 +480,14 @@ impl PlaylistsScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The header's text stands on the wall itself: behind its last line the wall is as faint as it gets.
+    #[test]
+    fn the_headers_text_ends_where_the_wall_is_faint() {
+        assert!(HEADER_END - TEXT_END >= poster_grid::TEXT_RAMP_MIN, "{HEADER_END} {TEXT_END}");
+        let focused = poster_grid::cell(0, GRID_TOP, 0.0, &[]).scaled(STYLE.focus_scale);
+        assert!(HEADER_END <= focused.y, "and the row at rest is clear of it: {}", focused.y);
+    }
 
     #[test]
     fn poster_sources_and_visible_names_survive_missing_images() {

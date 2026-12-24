@@ -1042,9 +1042,9 @@ impl Painter {
             deep,
         )
     }
-    /// The page's strip `r` blurred and faded towards its top ([`nj_gfx::gfx::draw_header_backdrop`]),
-    /// from a picture of `span`, under [`Self::backdrop_blur`]'s order rule: after everything that passes under the header,
-    /// before the header's own controls.
+    /// The part `r` of the page blurred and faded ([`nj_gfx::gfx::draw_header_backdrop`]), from a picture
+    /// of `span`, under [`Self::backdrop_blur`]'s order rule: after everything that passes under the
+    /// header, before the header's own controls.
     #[must_use]
     pub fn header_blur(self, r: Rect, span: Rect, look: nj_gfx::gfx::HeaderLook) -> bool {
         if self.records() && !frame::backdrop::discovering() { return false; }

@@ -226,7 +226,7 @@ impl Layout {
     fn arrived(&self, scroll: f32) -> f32 {
         let (from, rest) = (self.last_shelf_rest(), self.toolbar_rest());
         // half a pixel: a spring comes to rest beside its target
-        if scroll >= rest - 0.5 { 1.0 } else { ((scroll - from) / (rest - from)).clamp(0.0, 1.0) }
+        if scroll >= rest - 0.5 { 1.0 } else if scroll <= from + 0.5 { 0.0 } else { ((scroll - from) / (rest - from)).clamp(0.0, 1.0) }
     }
 
     fn last_shelf_rest(&self) -> f32 {
@@ -523,7 +523,10 @@ mod tests {
         for (libraries, shelves) in [(false, 0), (true, 0), (false, 1), (true, 3)] {
             let lay = posters(libraries, shelves, 40, true);
             let rest = lay.toolbar_rest();
-            for shelf in 0..shelves { assert_eq!(lay.header(lay.shelf_reveal(shelf)), Header::Open, "{libraries} {shelves}: {shelf}"); }
+            for shelf in 0..shelves {
+                // a scroll that comes from below settles a hair past its target
+                for past in [0.0, 0.001] { assert_eq!(lay.header(lay.shelf_reveal(shelf) + past), Header::Open, "{libraries} {shelves}: {shelf}"); }
+            }
             let mut last = if lay.bare() { 1.0 } else { 0.0 };
             for scroll in 0..rest as usize {
                 let gone = match lay.header(scroll as f32) {

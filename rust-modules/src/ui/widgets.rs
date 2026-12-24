@@ -2337,7 +2337,7 @@ pub(crate) fn profile_chip_at(mx: f32, my: f32) -> bool {
 // continuous document on 2026-09-05 and Search followed it the same day, and a screen whose head
 // scrolls with its content has nothing for a veil to stand on. `git log -S nav_scrim` is the recipe.
 // The Library's toolbar rests at the top again: what scrolls under it melts away in
-// `poster_grid::draw_header_strip`.
+// `poster_grid::Header`.
 //
 // It took `/tmp/nativejelly-navglass` with it — the frosted-material prototype of the same band. The
 // idea (content should FROST under the top chrome rather than dissolve into flat grey) keeps coming
@@ -2463,6 +2463,8 @@ pub(crate) struct ChromeRead<'a> {
     pub(crate) profile: ProfileChipRead<'a>,
     pub(crate) labels: TabLabels<'a>,
     pub(crate) chip_expand: f32,
+    /// How far up the page has moved the bar ([`crate::ui::screen::Screen::bar_lift`]).
+    pub(crate) lift: f32,
 }
 
 /// Measure and own the chip's two glyph runs when the application's captured profile changes.
@@ -2601,7 +2603,7 @@ pub(crate) fn profile_chip_with(p: Painter, data: ProfileChipRead<'_>, chip_expa
 pub(crate) fn redraw_profile_chip(read: crate::ui::screen::ScrimLiftRead<'_>) {
     let Some(chrome) = read.chrome else { return };
     crate::ui::guard(|| profile_chip_with(
-        Painter::root().alpha(crate::ui::nav::chrome_alpha()),
+        Painter::root().alpha(crate::ui::nav::chrome_alpha()).translate(0.0, -chrome.lift),
         chrome.profile,
         chrome.chip_expand,
         read.bar_material,

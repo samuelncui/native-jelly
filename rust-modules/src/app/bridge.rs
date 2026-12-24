@@ -357,6 +357,8 @@ pub(crate) struct Bridge {
     /// bar's one reachable owner: the only `Rig::draw_chrome` implementation, and the only place
     /// `update_home_chrome` is called from.
     strip: crate::ui::widgets::StripRender,
+    /// Where the bar was last drawn, for the lift that draws its chip again over a scrim.
+    bar_lift: f32,
     home_commands: std::collections::VecDeque<HomeCmd>,
     library_commands: std::collections::VecDeque<crate::screens::registry::LibraryCmd>,
     consent: ConsentMachine,
@@ -569,6 +571,7 @@ impl Bridge {
             chrome: super::chrome::ChromeSnapshot::default(),
             chrome_selection: 0,
             strip: crate::ui::widgets::StripRender::new(),
+            bar_lift: 0.0,
             home_commands: std::collections::VecDeque::new(),
             library_commands: std::collections::VecDeque::new(),
             consent: ConsentMachine::from_initial(consent),
@@ -1287,6 +1290,7 @@ impl Rig<AppHost> for Bridge {
         glass: Option<&mut crate::ui::frame::glass::GlassPlan>) {
         if !Self::draws_chrome_for(arg) { return; }
         let Some(glass) = glass else { return };
+        self.bar_lift = nav.bar_lift;
         let p = crate::ui::Painter::root().alpha(nav.chrome_alpha).translate(0.0, -nav.bar_lift);
         let chrome = self.chrome.read(self.strip.chip_expand_pos());
         self.strip.draw(chrome.labels, p, glass.tab_band_mut());
@@ -1302,7 +1306,7 @@ impl Rig<AppHost> for Bridge {
     /// the SAME captured profile, labels and unfurl [`Bridge::draw_chrome`] used. The dispatcher
     /// adds this frame's material from `GlassPlan`; neither value crosses through a static.
     fn scrim_chrome_read(&self) -> Option<crate::ui::widgets::ChromeRead<'_>> {
-        Some(self.chrome.read(self.strip.chip_expand_pos()))
+        Some(crate::ui::widgets::ChromeRead { lift: self.bar_lift, ..self.chrome.read(self.strip.chip_expand_pos()) })
     }
     fn page_alpha(&self) -> f32 { crate::ui::nav::page_alpha() }
     fn navigation_presentation(&self) -> crate::ui::screen::NavPresentation {

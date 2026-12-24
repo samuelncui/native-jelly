@@ -6000,10 +6000,11 @@ pub struct HeaderLook {
     pub alpha: f32,
 }
 
-/// The strip `r` of the page, blurred and faded towards its top. The source is a backdrop like a glass
+/// The part `r` of the page, blurred and faded towards its top. The source is a backdrop like a glass
 /// surface's: declared in the discovery walk, drawn at a quarter of the resolution, and drawn again
-/// only when something in it changed. It is made for the whole of `span`, everywhere the strip can be. The composite is one quad of a small shader, not
-/// [`draw_blur_backdrop`]'s. `false`: there is no blur to draw with, and the caller fades instead.
+/// only when something in it changed. It is made for
+/// the whole of `span`, the tallest `r` gets, so that it keeps its size while `r` moves. The composite is one
+/// quad of a small shader, not [`draw_blur_backdrop`]'s. `false`: there is no blur to draw with, and the caller fades instead.
 pub fn draw_header_backdrop(r: Rect, span: Rect, look: HeaderLook) -> bool {
     draw_backdrop(r.x, r.y, r.w, r.h, [span.x, span.y, span.w, span.h], 0.0, CAP_TINT.as_ptr(), GlassRim::Standing, GlassFace::NONE, 0.0, Some(look))
 }

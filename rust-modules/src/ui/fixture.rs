@@ -1072,6 +1072,7 @@ impl Rig<FixtureHost> for FixtureRig {
             },
             labels: super::widgets::TabLabels { generation: 1, labels: &self.scrim_labels },
             chip_expand: self.scrim_expand,
+            lift: 0.0,
         })
     }
     fn split(&mut self) -> Split<'_, FixtureHost> {

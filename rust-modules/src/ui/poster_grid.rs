@@ -289,19 +289,28 @@ const VEIL_PLAIN: f32 = 0.82;
 const TEXT_VEIL_BLURRED: f32 = 0.88;
 const TEXT_VEIL_PLAIN: f32 = 0.95;
 /// The shortest way from the sharp wall to that.
-const TEXT_RAMP_MIN: f32 = 48.0;
+pub(crate) const TEXT_RAMP_MIN: f32 = 24.0;
 const HEADER_REACH: f32 = 44.0;
 
 /// `fs_header.frag` has the same curve.
 fn ease(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
 impl Header {
+    /// How far up a wall takes to get as soft and faint as it gets: with text on it, up to that.
+    fn ramp(self) -> f32 {
+        let Self::Wall { bottom, text } = self else { return HEADER_RAMP };
+        text.map_or(HEADER_RAMP, |text| (bottom - text).clamp(TEXT_RAMP_MIN, HEADER_RAMP)).min(bottom)
+    }
+
+    /// How far up the blur has taken over from the sharp cards.
+    fn onset(self) -> f32 { HEADER_ONSET.min(self.ramp()) }
+
     /// Where the page's content is cut for this pass of the frame. Under a blur that has taken over
     /// the sharp cards would be drawn and covered; the small picture the blur is made from has them.
     pub(crate) fn cut(self, blur: bool) -> f32 {
         if !blur || nj_gfx::gfx::blur_source_pass() || crate::ui::frame::backdrop::discovering() { return 0.0; }
         match self {
-            Self::Wall { bottom, .. } => bottom - HEADER_ONSET,
+            Self::Wall { bottom, .. } => bottom - self.onset(),
             Self::Leaving { bottom, gone, .. } if leaving_cover(gone) >= 1.0 => bottom,
             _ => 0.0,
         }
@@ -337,12 +346,12 @@ impl Header {
                 veil(0.0, bottom, ease(gone), ease(gone));
             }
             Self::Wall { bottom, text } => {
-                let ramp = text.map_or(HEADER_RAMP, |text| (bottom - text).clamp(TEXT_RAMP_MIN, HEADER_RAMP)).min(bottom);
+                let (ramp, onset) = (self.ramp(), self.onset());
                 let (blurred_veil, plain_veil) = if text.is_some() { (TEXT_VEIL_BLURRED, TEXT_VEIL_PLAIN) } else { (VEIL_BLURRED, VEIL_PLAIN) };
                 if blur {
                     // On a frame whose blur could not be made the cards still end at their cut.
-                    if !blurred(bottom, bottom, [0.0, 1.0 / HEADER_ONSET], [0.0, 1.0 / ramp], blurred_veil) {
-                        veil(bottom - HEADER_ONSET, bottom, 1.0, 0.0);
+                    if !blurred(bottom, bottom, [0.0, 1.0 / onset], [0.0, 1.0 / ramp], blurred_veil) {
+                        veil(bottom - onset, bottom, 1.0, 0.0);
                     }
                     return;
                 }
