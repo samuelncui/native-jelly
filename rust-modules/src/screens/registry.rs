@@ -816,11 +816,6 @@ impl CardKeys {
         self.keys.iter().find(|k| k.elem == elem)
     }
 
-    /// Where `elem` was interned — the card's order of first sight.
-    pub(crate) fn position(&self, elem: u32) -> Option<usize> {
-        self.keys.iter().position(|k| k.elem == elem)
-    }
-
     pub(crate) fn len(&self) -> usize { self.keys.len() }
 
     /// This registry's canonical bytes after the page's `next` — `len` then `(sid, rk, elem)` per
@@ -1285,15 +1280,6 @@ pub(crate) trait AuthLike: AppLike + Sized {
     fn auth<'a>(cx: &Cx<'a, Self>) -> crate::auth::SessionRead<'a>;
 }
 
-/// An item's server reconciliation obligation. Detail owns this independently of its cancellable
-/// focus/episode restore intent; visibility retries a superseded Requested obligation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DetailRefreshPhase {
-    None,
-    Deferred,
-    Requested,
-}
-
 /// The application's messages (spec §3.1).
 pub(crate) enum AppMsg {
     Session(crate::auth::owner::SessionEvent),
@@ -1308,13 +1294,8 @@ pub(crate) enum AppMsg {
     Library(LibraryCmd),
     LibraryEdit { target: crate::stores::browse::SectionAddress, edit: crate::stores::browse::QueryEdit },
     LibrarySelect(crate::stores::browse::SectionAddress),
-    DetailRestore {
-        spot: crate::metadata::Spot,
-        episode: Option<String>,
-        /// Deferred retains the obligation while covered; Requested tells the visible Detail to
-        /// synchronously start the request before publishing that phase as logical state.
-        refresh: DetailRefreshPhase,
-    },
+    /// Playback ended on this episode of the page's series: show its season with the focus on it.
+    DetailReveal { season: i64, episode: String },
     /// The *Also available* surface committed a row: open that copy's own page. The SURFACE names
     /// the destination and the PAGE navigates, which is `LibraryMenu`'s shape (`LibrarySelect`) and
     /// what keeps "what a press means on the Detail page" in one place instead of two.
@@ -1926,8 +1907,8 @@ where
                 let mut page = crate::screens::detail::DetailScreen::new(entry, *sid, rk.clone(), H::hubs(cx));
                 // No `RequestDetail` push here: `DetailScreen`'s own `Enter(Fresh)` handler (fired
                 // this same frame, right after mount) already decides whether the freshly mounted
-                // page needs a fetch (`refresh == None && request_status != Some(true)` — a fresh
-                // open always refetches unless one is already in flight) — a mount-time push here
+                // page needs a fetch (every way onto the page reads it again, unless a read is
+                // still out) — a mount-time push here
                 // raced that decision every time, because the admission it queued had not yet been
                 // drained when Enter read `detail_request_status`, so Enter always saw no fetch in
                 // flight and queued a second one. Mount and Enter now have exactly one owner of the
@@ -1935,7 +1916,7 @@ where
                 if let PageMemory::Detail(spot) = &ret.memory {
                     page.restore_memory(spot, H::metadata(cx));
                 } else if let Some(seed) = self.seed.take() {
-                    if seed.sid == *sid && seed.rk == *rk { page.restore(&seed.spot, H::metadata(cx)); }
+                    if seed.sid == *sid && seed.rk == *rk { page.open_at_season(seed.spot.season); }
                 }
                 Box::new(page)
             }
@@ -2349,7 +2330,11 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0xdedfd8e1404ef63b.
 // Search no longer records a source annotation beside a shelf heading.
 // Previous pin: 0x3973d05f2696b226.
-const SCREEN_SHAPES_PIN: u64 = 0x4634c5009fe21e42;
+// A content page no longer waits for its data on the way back, so it records neither that wait nor
+// what it was to restore; the detail page records the season and episode it is to be opened at, and
+// whether another page was on top.
+// Previous pin: 0x4634c5009fe21e42.
+const SCREEN_SHAPES_PIN: u64 = 0x50c61dd10460e53d;
 
 #[cfg(test)]
 mod arg_tests {

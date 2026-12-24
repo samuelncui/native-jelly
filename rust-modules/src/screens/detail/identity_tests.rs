@@ -56,7 +56,7 @@ fn body(entry: EntryId, rk: &str) -> DetailScreen {
     DetailScreen {
         entry, sid: ServerId::UNSET, rk: rk.into(), pending_season: None,
         keys: vec![], next_elem: FIRST_ITEM_ELEM, key_by_local: Default::default(),
-        local_by_key: Default::default(), gone_episodes: Default::default(), return_pending: false,
+        local_by_key: Default::default(), gone_episodes: Default::default(),
         season_settle: 0.0,
         preview_dwell: 0.0,
         preview_promoted: false,
@@ -72,9 +72,7 @@ fn body(entry: EntryId, rk: &str) -> DetailScreen {
         preview_had_picture: false,
         trailer_ctl: super::trailer::Transport::IDLE,
         drawn_flow: std::cell::Cell::new(None),
-        restore_intent: None, teardown_cleared: false, scroll: Spring::at(0.0),
-        refresh: DetailRefreshPhase::None,
-        refresh_gen: 0,
+        open_at: None, away: true, scroll: Spring::at(0.0),
         scroll_target: 0.0, free: false, episode_scroll: Spring::at(0.0), episode_free: false, tab_scroll: Spring::at(0.0),
         episode_scale: [Spring::at(1.0); EP_SCALE_MAX],
         episode_text_lift: [crate::ui::text_lift::TextLift::new(); EP_SCALE_MAX],
@@ -118,21 +116,6 @@ impl Rig<TestHost> for TestRig {
     fn opaque_route(&mut self, _: bool) {}
     fn clear_opaque_region(&mut self) {}
     fn now_us(&self) -> u64 { 0 }
-}
-struct Recording(Vec<&'static str>);
-impl crate::ui::dispatch::Tap<TestHost> for Recording {
-    fn resolution_active(&self) -> bool { true }
-    fn resolution_error(&mut self, reason: &'static str) { self.0.push(reason); }
-}
-/// One key down in a recorded frame; what the recorder refused.
-fn recorded_press(d: &mut Dispatcher<TestHost>, rig: &mut TestRig, key: Key, ms: u32) -> Vec<&'static str> {
-    let mut recorder = Recording(Vec::new());
-    let report = d.frame_with(rig, tick(ms), vec![nj_machine::machine::InputEvent {
-        at: Default::default(), source: nj_machine::machine::Source::Script,
-        kind: InputKind::Key { key, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
-    }], vec![], &mut recorder, false);
-    d.prune(&report.unmounted);
-    recorder.0
 }
 fn frame(d: &mut Dispatcher<TestHost>, rig: &mut TestRig, ms: u32) {
     let report = d.frame_with(rig, tick(ms), vec![], vec![], &mut NoTap, false);
@@ -219,184 +202,6 @@ fn a_removed_detail_item_is_not_reinterpreted_as_its_slot_replacement() {
 }
 
 #[test]
-fn retained_detail_back_keeps_the_engine_key_until_its_own_landing() {
-    let _guard = nj_base::testlock::serial();
-    let (mut d, mut rig) = boot();
-    let key = first(&d, related::RELATED_GROUP);
-    let instance = d.nav.top_page().unwrap().inst.as_ref().unwrap().id;
-    d.set_focus_in(Some(key), Some(related::RELATED_GROUP));
-    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
-    frame(&mut d, &mut rig, 32);
-    assert_eq!(d.nav.top_page().unwrap().arg.0, "b");
-    crate::metadata::set_current_for_test(test_store().state_mut(), None);
-    let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
-    d.request(MachineId::Nav, NavOp::Pop);
-    frame(&mut d, &mut rig, 48);
-    assert_eq!(d.nav.top_page().unwrap().inst.as_ref().unwrap().id, instance);
-    assert_eq!(d.focus(), Some(key), "unresolved return must not fall back to Hero");
-    assert!(!{ let (__s, __a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(__s, __a, ServerId::UNSET, "wrong", request, Some(item("wrong", false))) });
-    d.store_changed(StoreId::Metadata.ord(), 64);
-    frame(&mut d, &mut rig, 64);
-    assert_eq!(d.focus(), Some(key), "another item's notice cannot complete restoration");
-    assert_eq!(test_store().view().detail_request_status(ServerId::UNSET, "a"), Some(true));
-    // The wrong-key completion was discarded; retry under a fresh admitted address.
-    let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
-    assert!({ let (__s, __a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(__s, __a, ServerId::UNSET, "a", request, Some(item("a", true))) });
-    d.store_changed(StoreId::Metadata.ord(), 80);
-    frame(&mut d, &mut rig, 80);
-    assert_eq!(d.focus(), Some(key));
-    assert_eq!(screen(&d).locate(key.elem, test_store().view()).unwrap().index(), 1);
-    assert!(screen(&d).scroll_target > 0.0, "matching landing must reveal the restored row even when its key never changed");
-    crate::metadata::set_current_for_test(test_store().state_mut(), None);
-}
-
-/// Back to a Related card: the item is there before its similar titles are, and the focus waits for
-/// the card rather than falling to Play. When that request fails there is no card to wait for.
-#[test]
-fn a_return_to_a_row_waits_for_that_row_and_not_past_its_failure() {
-    let _guard = nj_base::testlock::serial();
-    for answered in [true, false] {
-        let (mut d, mut rig) = boot();
-        let key = first(&d, related::RELATED_GROUP);
-        d.set_focus_in(Some(key), Some(related::RELATED_GROUP));
-        d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
-        crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
-        frame(&mut d, &mut rig, 32);
-        crate::metadata::set_current_for_test(test_store().state_mut(), None);
-        let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
-        d.request(MachineId::Nav, NavOp::Pop);
-        frame(&mut d, &mut rig, 48);
-        let mut so_far = item("a", false);
-        so_far.related.clear();
-        so_far.pending.related = true;
-        assert!({ let (s, a) = test_store().split_for_test(); crate::metadata::land_detail_so_far_for_test(s, a, request, so_far.clone()) });
-        d.store_changed(StoreId::Metadata.ord(), 64);
-        frame(&mut d, &mut rig, 64);
-        assert_eq!(d.focus(), Some(key), "the item alone must not end the return");
-        let last = if answered { item("a", false) } else {
-            so_far.pending.related = false;
-            so_far.refused.related = true;
-            so_far
-        };
-        assert!({ let (s, a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(s, a, ServerId::UNSET, "a", request, Some(last)) });
-        d.store_changed(StoreId::Metadata.ord(), 80);
-        frame(&mut d, &mut rig, 80);
-        if answered {
-            assert_eq!(d.focus(), Some(key));
-            assert!(screen(&d).scroll_target > 0.0);
-        } else {
-            assert_eq!(d.focus().unwrap().elem, hero::ELEM_PLAY);
-        }
-        test_store().run(MetadataCmd::Clear);
-    }
-}
-
-/// Back from another item's page finds this one's detail gone, and the read that replaces it is
-/// queued behind the return: for a frame the store knows of no request.
-#[test]
-fn retained_detail_back_keeps_the_engine_key_before_its_read_is_admitted() {
-    let _guard = nj_base::testlock::serial();
-    test_store().run(MetadataCmd::Clear);
-    let (mut d, mut rig) = boot();
-    let key = first(&d, related::RELATED_GROUP);
-    d.set_focus_in(Some(key), Some(related::RELATED_GROUP));
-    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
-    frame(&mut d, &mut rig, 32);
-    test_store().run(MetadataCmd::Clear);
-    d.request(MachineId::Nav, NavOp::Pop);
-    // The recorder grades each frame's focus, so the held key has to be a legitimate one.
-    let mut recorder = Recording(Vec::new());
-    let report = d.frame_with(&mut rig, tick(48), vec![], vec![], &mut recorder, false);
-    d.prune(&report.unmounted);
-    assert_eq!(recorder.0, Vec::<&str>::new());
-    assert_eq!(test_store().view().detail_request_status(ServerId::UNSET, "a"), None);
-    assert_eq!(d.focus(), Some(key), "the return waits for its own read");
-    {
-        let measure = FixtureMeasure;
-        let context = Cx {
-            views: (), tick: Tick::default(), measure: &measure,
-            press: Default::default(), focus: Default::default(), owner: InputOwner::Entry(key.entry),
-        };
-        let page = screen(&d);
-        assert_eq!(Focusable::<TestHost>::group_of(page, &key.elem, &context), Some(related::RELATED_GROUP));
-        let mut groups = Vec::new();
-        Focusable::<TestHost>::groups(page, &context, &mut groups);
-        assert!(groups.iter().all(|g| g.id != related::RELATED_GROUP),
-            "no direction and no OK acts on a card that is not there");
-        let stranger = key.elem + 1000;
-        assert!(Focusable::<TestHost>::place(page, &stranger, &context, At::Drawn).is_none());
-    }
-    assert_eq!(recorded_press(&mut d, &mut rig, Key::Ok, 56), Vec::<&str>::new());
-    assert!(rig.opened.is_empty() && d.focus() == Some(key));
-    let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
-    frame(&mut d, &mut rig, 64);
-    assert!({ let (__s, __a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(__s, __a, ServerId::UNSET, "a", request, Some(item("a", false))) });
-    d.store_changed(StoreId::Metadata.ord(), 80);
-    frame(&mut d, &mut rig, 80);
-    assert_eq!(d.focus(), Some(key));
-    crate::metadata::set_current_for_test(test_store().state_mut(), None);
-}
-
-/// A direction during that wait ends it: the card is not on the page, so the focus goes to Play.
-#[test]
-fn a_direction_while_the_page_waits_for_its_read_seats_the_focus_on_play() {
-    let _guard = nj_base::testlock::serial();
-    test_store().run(MetadataCmd::Clear);
-    let (mut d, mut rig) = boot();
-    let key = first(&d, related::RELATED_GROUP);
-    d.set_focus_in(Some(key), Some(related::RELATED_GROUP));
-    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
-    frame(&mut d, &mut rig, 32);
-    test_store().run(MetadataCmd::Clear);
-    d.request(MachineId::Nav, NavOp::Pop);
-    frame(&mut d, &mut rig, 48);
-    assert_eq!(d.focus(), Some(key));
-    assert_eq!(recorded_press(&mut d, &mut rig, Key::Right, 64), Vec::<&str>::new());
-    assert_eq!(d.focus().map(|k| k.elem), Some(hero::ELEM_PLAY));
-}
-
-/// The collection's heading waits for its row the same way, and OK does nothing before it is there.
-#[test]
-fn a_return_to_the_collections_heading_waits_for_the_collection() {
-    let _guard = nj_base::testlock::serial();
-    let film = || {
-        let mut film = item("a", false);
-        film.collection = Some(crate::metadata::CollectionShelf {
-            title: "set".into(), rk: "c1".into(), section: 0, tag: 0, count: 2,
-            members: ["m1", "m2"].map(|rk| crate::catalog_fetch::PmsMovie { rk: rk.into(), ..Default::default() }).into(),
-        });
-        film
-    };
-    let (mut d, mut rig) = boot_with(film());
-    let key = FocusKey { elem: collection::HEADING_ELEM, ..first(&d, related::RELATED_GROUP) };
-    d.set_focus_in(Some(key), Some(collection::HEADING_GROUP));
-    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
-    frame(&mut d, &mut rig, 32);
-    crate::metadata::set_current_for_test(test_store().state_mut(), None);
-    let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
-    d.request(MachineId::Nav, NavOp::Pop);
-    frame(&mut d, &mut rig, 48);
-    let mut so_far = film();
-    so_far.collection = None;
-    so_far.pending.collection = true;
-    assert!({ let (s, a) = test_store().split_for_test(); crate::metadata::land_detail_so_far_for_test(s, a, request, so_far) });
-    d.store_changed(StoreId::Metadata.ord(), 64);
-    frame(&mut d, &mut rig, 64);
-    assert_eq!(d.focus(), Some(key), "the item alone must not end the return");
-    assert_eq!(recorded_press(&mut d, &mut rig, Key::Ok, 72), Vec::<&str>::new());
-    assert!(rig.opened.is_empty() && d.focus() == Some(key));
-    assert!({ let (s, a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(s, a, ServerId::UNSET, "a", request, Some(film())) });
-    d.store_changed(StoreId::Metadata.ord(), 80);
-    frame(&mut d, &mut rig, 80);
-    assert_eq!(d.focus(), Some(key));
-    test_store().run(MetadataCmd::Clear);
-}
-
-#[test]
 fn an_evicted_detail_reuses_its_item_registry_after_a_reordered_landing() {
     let _guard = nj_base::testlock::serial();
     let (mut d, mut rig) = boot();
@@ -424,38 +229,6 @@ fn an_evicted_detail_reuses_its_item_registry_after_a_reordered_landing() {
 }
 
 #[test]
-fn retained_detail_back_hydrates_saved_season_before_episode_focus() {
-    let _guard = nj_base::testlock::serial();
-    let (mut d, mut rig) = boot();
-    let mut second = item("a", false);
-    second.cur_season = 1;
-    for ep in &mut second.episodes { ep.season = 2; }
-    land(&mut d, &mut rig, second, 32);
-    let key = first(&d, episodes::EPISODES_GROUP);
-    d.set_focus_in(Some(key), Some(episodes::EPISODES_GROUP));
-    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
-    frame(&mut d, &mut rig, 48);
-    assert_eq!(d.nav.top_page().unwrap().arg.0, "b");
-    crate::metadata::set_current_for_test(test_store().state_mut(), None);
-    let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
-    d.request(MachineId::Nav, NavOp::Pop);
-    frame(&mut d, &mut rig, 64);
-    assert_eq!(screen(&d).restore_intent.as_ref().map(|intent| intent.spot.season),
-        Some(Some(2)), "live return must hydrate its request-time season, not merely its focus");
-    assert_eq!(d.focus(), Some(key));
-    let mut landed = item("a", true);
-    landed.cur_season = 0; // reversed seasons: season 2 is now at index zero
-    for ep in &mut landed.episodes { ep.season = 2; }
-    assert!({ let (__s, __a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(__s, __a, ServerId::UNSET, "a", request, Some(landed)) });
-    d.store_changed(StoreId::Metadata.ord(), 80);
-    frame(&mut d, &mut rig, 80);
-    assert_eq!(d.focus(), Some(key));
-    assert_eq!(screen(&d).locate(key.elem, test_store().view()).unwrap().index(), 1);
-    crate::metadata::set_current_for_test(test_store().state_mut(), None);
-}
-
-#[test]
 fn reordered_detail_keys_activate_the_same_related_cast_and_episode_text_targets() {
     let _guard = nj_base::testlock::serial();
     for (located, expected) in [
@@ -474,31 +247,6 @@ fn reordered_detail_keys_activate_the_same_related_cast_and_episode_text_targets
         assert_eq!(rig.opened.len(), 1);
         assert!(rig.opened[0] == expected, "activation follows identity, never the stale local slot");
     }
-    test_store().run(MetadataCmd::Clear);
-}
-
-#[test]
-fn a_failed_addressed_return_retires_the_intent_and_falls_back() {
-    let _guard = nj_base::testlock::serial();
-    let (mut d, mut rig) = boot();
-    let key = first(&d, related::RELATED_GROUP);
-    d.set_focus_in(Some(key), Some(related::RELATED_GROUP));
-    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
-    frame(&mut d, &mut rig, 32);
-    crate::metadata::set_current_for_test(test_store().state_mut(), None);
-    let request = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "a");
-    d.request(MachineId::Nav, NavOp::Pop);
-    frame(&mut d, &mut rig, 48);
-    assert_eq!(d.focus(), Some(key));
-    assert_eq!(test_store().view().detail_request_status(ServerId::UNSET, "a"), Some(true));
-    assert_eq!(test_store().view().detail_request_status(ServerId::UNSET, "b"), None);
-    assert!(!{ let (__s, __a) = test_store().split_for_test(); crate::metadata::land_detail_for_test(__s, __a, ServerId::UNSET, "a", request, None) });
-    assert_eq!(test_store().view().detail_request_status(ServerId::UNSET, "a"), Some(false));
-    d.store_changed(StoreId::Metadata.ord(), 64);
-    frame(&mut d, &mut rig, 64);
-    assert_eq!(d.focus().unwrap().elem, hero::ELEM_PLAY);
-    assert!(!screen(&d).return_pending && screen(&d).restore_intent.is_none());
     test_store().run(MetadataCmd::Clear);
 }
 

@@ -295,7 +295,7 @@ fn detail_watch_activation_dispatches_the_addressed_store_effect_in_the_press_fr
                     assert_eq!((*sid, rk.as_str(), *write, detail.as_ref(), guid.as_str()),
                         (self.sid, "movie", crate::viewstate::Write::Watched,
                             Some(&crate::stores::viewstate::DetailRefresh {
-                                sid: self.sid, rk: "movie".into(), keep: None,
+                                sid: self.sid, rk: "movie".into(),
                             }), "plex://movie"));
                     self.app_effects += 1;
                 }
@@ -307,7 +307,7 @@ fn detail_watch_activation_dispatches_the_addressed_store_effect_in_the_press_fr
                     assert_eq!((*sid, rk.as_str(), *write, detail.as_ref(), guid.as_str()),
                         (self.sid, "movie", crate::viewstate::Write::Watched,
                             Some(&crate::stores::viewstate::DetailRefresh {
-                                sid: self.sid, rk: "movie".into(), keep: None,
+                                sid: self.sid, rk: "movie".into(),
                             }), "plex://movie"));
                     self.store_deliveries += 1;
                 }
@@ -621,7 +621,10 @@ fn metadata_reset_rotates_the_adapter_and_fences_a_late_old_worker() {
     assert!(bridge.metadata_view().playing().is_some());
 
     let old_adapter = bridge.stores.metadata.adapter_for_test();
-    let gen = crate::metadata::begin_detail_for_test(&old_adapter, sid, "late-rk");
+    bridge.stores.metadata.begin_detail_for_test(sid, "late-rk");
+    // A second owner on the same adapter: what lands for it proves that the adapter still delivers.
+    let mut witness = crate::metadata::MetadataState::default();
+    let gen = crate::metadata::begin_detail_for_test(&mut witness, &old_adapter, sid, "late-rk");
 
     assert!(bridge.metadata_run(crate::stores::metadata::MetadataCmd::Reset));
 
@@ -643,7 +646,6 @@ fn metadata_reset_rotates_the_adapter_and_fences_a_late_old_worker() {
     // one. Land its completion straight into the retired adapter, at the generation it reserved —
     // a witness state proves the completion is real and deliverable, not silently dropped for some
     // unrelated reason.
-    let mut witness = crate::metadata::MetadataState::default();
     assert!(crate::metadata::land_detail_for_test(&mut witness, &old_adapter, sid, "late-rk", gen,
         Some(crate::metadata::Detail { sid, rk: "late-rk".into(), title: "Late Title".into(), ..Default::default() })),
         "the pre-reset worker really completes onto the adapter it captured");

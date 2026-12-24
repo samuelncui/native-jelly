@@ -209,7 +209,7 @@ pub(crate) fn draw(
     measure: &dyn nj_machine::machine::Measure,
     meta: crate::metadata::MetadataView<'_>,
 ) {
-    let stale = if meta.season_loading() {
+    let stale = if meta.season_loading(d.sid, &d.rk) {
         STALE_ALPHA
     } else {
         1.0
@@ -241,7 +241,7 @@ pub(crate) fn draw_focused(
     let Some(episode) = d.episodes.get(index) else {
         return;
     };
-    let stale = if meta.season_loading() {
+    let stale = if meta.season_loading(d.sid, &d.rk) {
         STALE_ALPHA
     } else {
         1.0

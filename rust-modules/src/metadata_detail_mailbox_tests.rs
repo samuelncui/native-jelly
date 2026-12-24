@@ -279,12 +279,10 @@ fn a_server_without_the_film_contributes_no_row() {
 }
 
 /// **The cross-source resolve carries its SERVER through the mailbox, and the pump hands both
-/// halves to the panel.** The generation guard beside it cannot stand in for this: `test_adapter().alt_gen`
-/// only moves when a DETAIL lands, so a page opened while a resolve is out — the whole reason
-/// this is asynchronous, since one dead share costs a `connect(2)` timeout — is a page whose
-/// own detail is still in flight, and the landing sails through the generation test. The rk
-/// then matched too, because both servers number their items from 1: the panel listed the
-/// other machine's copies and OK on one opened a different film.
+/// halves to the panel.** A page can be opened while another one's resolve is out — the whole reason
+/// this is asynchronous, since one dead share costs a `connect(2)` timeout — and both servers number
+/// their items from 1, so the rk alone would match: the panel listed the other machine's copies and
+/// OK on one opened a different film.
 ///
 /// Drives the real `pump_alt_sources` (the mailbox is filled directly, as the detail test does
 /// for its failure case — there is no `land_alt` for a test to reach) and grades the GATE the
@@ -297,7 +295,7 @@ fn a_server_without_the_film_contributes_no_row() {
 #[test]
 fn an_alt_sources_landing_for_another_servers_copy_with_the_same_key_is_refused() {
     let _serial = nj_base::testlock::serial();
-    alt_clear(test_state());
+    clear(test_state(), test_adapter());
     // two copies on two sources — enough for the gate, which counts distinct SOURCES
     let copies = || {
         vec![
@@ -315,7 +313,7 @@ fn an_alt_sources_landing_for_another_servers_copy_with_the_same_key_is_refused(
     };
     let land = |gen: u32, sid: crate::catalog::ServerId, rk: &str| {
         test_adapter().alt_roster_gen.store(crate::catalog::server_roster_gen(), Ordering::SeqCst);
-        *test_adapter().alt_slot.lock().unwrap() = Some(AltResult {
+        test_adapter().alt_results.lock().unwrap().push(AltResult {
             gen,
             roster_gen: crate::catalog::server_roster_gen(),
             sid,
@@ -324,9 +322,12 @@ fn an_alt_sources_landing_for_another_servers_copy_with_the_same_key_is_refused(
         });
     };
 
-    // our film 4 is the mounted page and its resolve is out…
+    // our film 4 is open and its resolve is out…
     let gen = test_adapter().alt_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    // …and while it is out the user lands on the SHARE's film 4
+    test_state().bring_forward(SRV_A, "4").alt_asked = gen;
+    // …and while it is out the user lands on the SHARE's film 4, which asks for its own
+    let theirs = test_adapter().alt_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    test_state().bring_forward(SRV_B, "4").alt_asked = theirs;
     land(gen, SRV_A, "4");
     pump_alt_sources(test_state(), test_adapter());
     assert!(
@@ -338,9 +339,9 @@ fn an_alt_sources_landing_for_another_servers_copy_with_the_same_key_is_refused(
     assert!(alt_available(test_state(), SRV_A, "4"), "the awaited landing installs");
 
     // …and a SUPERSEDED landing is dropped one layer earlier, by the generation
-    alt_clear(test_state());
+    clear(test_state(), test_adapter());
     let stale = test_adapter().alt_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    test_adapter().alt_gen.fetch_add(1, Ordering::SeqCst);
+    test_state().bring_forward(SRV_A, "4").alt_asked = stale + 1;
     land(stale, SRV_A, "4");
     pump_alt_sources(test_state(), test_adapter());
     assert!(
@@ -348,7 +349,7 @@ fn an_alt_sources_landing_for_another_servers_copy_with_the_same_key_is_refused(
         "a landing from a superseded resolve is dropped"
     );
 
-    alt_clear(test_state());
+    clear(test_state(), test_adapter());
 }
 
 #[test]
@@ -369,14 +370,15 @@ fn an_alt_source_from_a_revoked_slot_is_pruned_and_its_inflight_result_is_discar
             ..Default::default()
         },
     ];
-    alt_clear(test_state());
+    clear(test_state(), test_adapter());
+    let gen = test_adapter().alt_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    test_state().bring_forward(a, "4").alt_asked = gen;
     alt_install(test_state(), a, "4", copies.clone());
     assert!(alt_available(test_state(), a, "4"));
 
     let old_roster = crate::catalog::server_roster_gen();
     test_adapter().alt_roster_gen.store(old_roster, Ordering::SeqCst);
-    let gen = test_adapter().alt_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    *test_adapter().alt_slot.lock().unwrap() = Some(AltResult {
+    test_adapter().alt_results.lock().unwrap().push(AltResult {
         gen,
         roster_gen: old_roster,
         sid: a,
@@ -392,7 +394,7 @@ fn an_alt_source_from_a_revoked_slot_is_pruned_and_its_inflight_result_is_discar
         "the removed source neither stays cached nor re-lands"
     );
 
-    alt_clear(test_state());
+    clear(test_state(), test_adapter());
     crate::catalog::reset_servers_for_test();
 }
 
@@ -403,50 +405,50 @@ fn a_detail_landing_only_installs_while_it_is_still_the_one_being_awaited() {
     let _serial = nj_base::testlock::serial();
     // Other serialized tests may leave a request pending; serialization is not a reset.
     // Reproduce that predecessor deterministically rather than depend on suite ordering.
-    let previous = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, "previous-test-request");
+    let previous = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, "previous-test-request");
     clear(test_state(), test_adapter());
     // This synthetic worker is now finished; cancellation alone cannot release it.
     land_detail(test_adapter(), crate::catalog::ServerId::UNSET, "previous-test-request", previous, None);
     // idle: nothing requested, nothing loading, nothing to pump
-    assert!(!detail_loading(test_adapter()), "the isolated fixture is not loading anything");
+    assert!(!detail_loading(test_state()), "the isolated fixture is not loading anything");
     assert!(!pump_detail(test_state(), test_adapter()), "an empty mailbox pumps nothing");
 
     // a request is in flight until its landing is pumped
-    let gen = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, "movie-1");
+    let gen = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, "movie-1");
     assert!(
-        detail_loading(test_adapter()),
+        detail_loading(test_state()),
         "a bumped generation with DONE behind it reads as in flight"
     );
     landing(gen, "movie-1");
     assert!(pump_detail(test_state(), test_adapter()), "the awaited landing installs");
     assert_eq!(cur_rk().as_deref(), Some("movie-1"));
-    assert!(!detail_loading(test_adapter()), "pumping the landing settles the spinner");
+    assert!(!detail_loading(test_state()), "pumping the landing settles the spinner");
 
-    // SUPERSEDED: a second request means the first one's landing is stale and must be dropped
-    let old = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, "stale-show");
-    let new = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, "fresh-show");
-    landing(old, "stale-show");
+    // SUPERSEDED: a second request for the title means the first one's landing is stale
+    let old = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, "fresh-show");
+    let new = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, "fresh-show");
+    landing(old, "fresh-show");
     assert!(
         !pump_detail(test_state(), test_adapter()),
         "a landing from a superseded generation is discarded"
     );
     assert_eq!(
-        cur_rk().as_deref(),
-        Some("movie-1"),
-        "and it must not touch CURRENT"
+        cur_rk(),
+        None,
+        "and it must not be shown"
     );
-    assert!(detail_loading(test_adapter()), "the NEWER request is still in flight");
+    assert!(detail_loading(test_state()), "the NEWER request is still in flight");
 
     // MONOTONE mailbox: with the newer result already sitting unconsumed, the OLDER fetch
     // finally returns — it must not overwrite it. (This is the case that wedged the season
     // mailbox before its guard existed: losing the newest result stalled the spinner on.)
     landing(new, "fresh-show");
-    landing(old, "stale-show");
+    landing(old, "fresh-show");
     assert!(pump_detail(test_state(), test_adapter()), "the late older landing is refused by its generation");
     assert_eq!(cur_rk().as_deref(), Some("fresh-show"));
 
     // a FAILED fetch (None) settles the spinner but keeps the previously loaded item
-    let g = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, "fresh-show");
+    let g = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, "fresh-show");
     land_detail(test_adapter(), crate::catalog::ServerId::UNSET, "fresh-show", g, None);
     assert!(!pump_detail(test_state(), test_adapter()), "a failed fetch reports no fresh item");
     assert_eq!(
@@ -454,13 +456,13 @@ fn a_detail_landing_only_installs_while_it_is_still_the_one_being_awaited() {
         Some("fresh-show"),
         "and leaves the page as it was"
     );
-    assert!(!detail_loading(test_adapter()), "but it does settle the spinner");
+    assert!(!detail_loading(test_state()), "but it does settle the spinner");
 
     // CLOSING THE PAGE supersedes: a load requested on the way in must not repopulate
     // CURRENT behind whatever screen is mounted now.
-    let inflight = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, "arrived-after-close");
+    let inflight = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, "arrived-after-close");
     clear(test_state(), test_adapter());
-    assert!(!detail_loading(test_adapter()), "clear(test_state(), test_adapter()) settles the in-flight fetch");
+    assert!(!detail_loading(test_state()), "clear(test_state(), test_adapter()) settles the in-flight fetch");
     landing(inflight, "arrived-after-close");
     assert!(!pump_detail(test_state(), test_adapter()), "a landing after close is dropped");
     assert_eq!(cur_rk(), None, "the page stays closed");
@@ -476,9 +478,9 @@ fn a_detail_landing_for_another_servers_item_of_the_same_key_is_skipped() {
     clear(test_state(), test_adapter());
     let a = crate::catalog::ServerId::from_raw(0);
     let b = crate::catalog::ServerId::from_raw(1);
-    let gen = begin_detail_for_test(test_adapter(), a, "7");
+    let gen = begin_detail_for_test(test_state(), test_adapter(), a, "7");
     let addr = detail_addr(gen);
-    assert!(detail_loading(test_adapter()));
+    assert!(detail_loading(test_state()));
     let before = test_adapter().detail_landing.dropped_for(addr.to);
     land_detail(test_adapter(), 
         b,
@@ -492,15 +494,16 @@ fn a_detail_landing_for_another_servers_item_of_the_same_key_is_skipped() {
     );
     assert!(!pump_detail(test_state(), test_adapter()), "the other server's copy is not the awaited item");
     assert_eq!(cur_rk(), None);
-    assert!(detail_loading(test_adapter()), "…and the page is still waiting for its own");
+    assert!(detail_loading(test_state()), "…and the page is still waiting for its own");
     assert_eq!(test_adapter().detail_landing.dropped_for(addr.to), before + 1, "counted");
     assert_eq!(test_adapter().detail_landing.inflight(addr.to), 0, "wrong key is a discarded terminal");
-    let gen = begin_detail_for_test(test_adapter(), a, "7");
+    let gen = begin_detail_for_test(test_state(), test_adapter(), a, "7");
     land_detail(test_adapter(), 
         a,
         "7",
         gen,
         Some(Detail {
+            sid: a,
             rk: "7".into(),
             title: "ours".into(),
             ..Default::default()
@@ -508,7 +511,7 @@ fn a_detail_landing_for_another_servers_item_of_the_same_key_is_skipped() {
     );
     assert!(pump_detail(test_state(), test_adapter()));
     assert_eq!(current(test_state()).map(|d| d.title.clone()).as_deref(), Some("ours"));
-    assert!(!detail_loading(test_adapter()));
+    assert!(!detail_loading(test_state()));
     clear(test_state(), test_adapter());
 }
 
@@ -520,12 +523,12 @@ fn a_refused_detail_spawn_settles_the_spinner_through_the_landing() {
     let _serial = nj_base::testlock::serial();
     clear(test_state(), test_adapter());
     let a = crate::catalog::ServerId::from_raw(0);
-    request_detail_with_spawn(test_adapter(), a, "9", |_| false);
+    request_detail_with_spawn(test_state(), test_adapter(), a, "9", |_| false);
     let addr = detail_addr(test_adapter().detail_gen.load(Ordering::SeqCst));
-    assert!(detail_loading(test_adapter()));
+    assert!(detail_loading(test_state()));
     assert_eq!(test_adapter().detail_landing.inflight(addr.to), 1, "OS refusal reserves its queued terminal");
     assert!(!pump_detail(test_state(), test_adapter()), "no item arrived");
-    assert!(!detail_loading(test_adapter()), "but the refusal settled the wait");
+    assert!(!detail_loading(test_state()), "but the refusal settled the wait");
     assert_eq!(test_adapter().detail_landing.inflight(addr.to), 0);
     clear(test_state(), test_adapter());
 }
@@ -537,29 +540,30 @@ fn rapid_detail_supersedes_bound_spawns_and_settle_capacity_refusal() {
     let sid = crate::catalog::ServerId::UNSET;
     let mut workers = Vec::new();
     for _ in 0..DETAIL_INFLIGHT {
-        request_detail_with_spawn(test_adapter(), sid, "old", |gen| { workers.push(gen); true });
-        assert!(detail_loading(test_adapter()));
+        request_detail_with_spawn(test_state(), test_adapter(), sid, "old", |gen| { workers.push(gen); true });
+        assert!(detail_loading(test_state()));
     }
     assert_eq!(workers.len(), DETAIL_INFLIGHT as usize);
-    request_detail_with_spawn(test_adapter(), sid, "latest-refused", |_| panic!("refused admission must not spawn"));
-    assert!(!detail_loading(test_adapter()), "capacity refusal settles synchronously");
-    assert_eq!(detail_request_status(test_adapter(), sid, "latest-refused"), Some(false));
+    request_detail_with_spawn(test_state(), test_adapter(), sid, "latest-refused", |_| panic!("refused admission must not spawn"));
+    assert!(!detail_loading(test_state()), "capacity refusal settles synchronously");
+    assert_eq!(detail_request_status(test_state(), sid, "latest-refused"), Some(false));
     assert_eq!(test_adapter().detail_landing.inflight(detail_addr(0).to), DETAIL_INFLIGHT);
     assert!(test_adapter().detail_landing.is_empty(), "no queued capacity refusal");
+    let newest = *workers.last().unwrap();
     for gen in workers {
         landing(gen, "old");
-        assert!(!pump_detail(test_state(), test_adapter()));
-        assert!(current(test_state()).is_none(), "old completion must not install");
-        assert!(!detail_loading(test_adapter()));
+        assert_eq!(pump_detail(test_state(), test_adapter()), gen == newest, "only the newest read of a title lands");
+        assert!(current(test_state()).is_none(), "and it lands on its own page, not on the current one");
+        assert!(!detail_loading(test_state()));
     }
     assert_eq!(test_adapter().detail_landing.inflight(detail_addr(0).to), 0);
     let mut next = None;
-    request_detail_with_spawn(test_adapter(), sid, "fresh", |gen| { next = Some(gen); true });
-    assert!(detail_loading(test_adapter()));
+    request_detail_with_spawn(test_state(), test_adapter(), sid, "fresh", |gen| { next = Some(gen); true });
+    assert!(detail_loading(test_state()));
     landing(next.unwrap(), "fresh");
     assert!(pump_detail(test_state(), test_adapter()));
     assert_eq!(cur_rk().as_deref(), Some("fresh"));
-    assert!(!detail_loading(test_adapter()));
+    assert!(!detail_loading(test_state()));
     clear(test_state(), test_adapter());
 }
 
@@ -568,13 +572,13 @@ fn a_panicking_detail_fetch_acknowledges_and_settles_its_request() {
     let _serial = nj_base::testlock::serial();
     clear(test_state(), test_adapter());
     let sid = crate::catalog::ServerId::UNSET;
-    request_detail_with_spawn(test_adapter(), sid, "panic", |gen| {
+    request_detail_with_spawn(test_state(), test_adapter(), sid, "panic", |gen| {
         finish_detail_fetch(test_adapter(), sid, "panic", gen, |_| panic!("synthetic fetch panic"));
         true
     });
-    assert!(detail_loading(test_adapter()), "terminal waits for pump");
+    assert!(detail_loading(test_state()), "terminal waits for pump");
     assert!(!pump_detail(test_state(), test_adapter()));
-    assert!(!detail_loading(test_adapter()));
+    assert!(!detail_loading(test_state()));
     assert_eq!(test_adapter().detail_landing.inflight(detail_addr(0).to), 0);
     clear(test_state(), test_adapter());
 }
@@ -590,13 +594,12 @@ fn controlled_cancelled_detail_ack_is_recorded_and_recovers_capacity() {
     // for some earlier test to have left armed).
     crate::metadata::record::reset_tracker_for_test(test_adapter(), true);
     test_adapter().detail_gen.store(0, Ordering::SeqCst);
-    test_adapter().detail_done.store(0, Ordering::SeqCst);
     clear(test_state(), test_adapter());
 
     let mut recorded = Vec::new();
     for n in 0..6 {
         crate::stores::tape::begin(Default::default(), Default::default());
-        let gen = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, &format!("old-{n}"));
+        let gen = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, &format!("old-{n}"));
         clear(test_state(), test_adapter());
         land_detail(test_adapter(), crate::catalog::ServerId::UNSET, &format!("old-{n}"), gen, None);
         assert!(!pump_detail(test_state(), test_adapter()));
@@ -612,7 +615,7 @@ fn controlled_cancelled_detail_ack_is_recorded_and_recovers_capacity() {
     }
 
     crate::stores::tape::begin(Default::default(), Default::default());
-    let wrong = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::from_raw(0), "same-key");
+    let wrong = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::from_raw(0), "same-key");
     land_detail(test_adapter(), crate::catalog::ServerId::from_raw(1), "same-key", wrong, None);
     assert!(!pump_detail(test_state(), test_adapter()), "a wrong-server answer stays filtered");
     let wrong_result = crate::stores::tape::take_results().pop().unwrap();
@@ -622,7 +625,7 @@ fn controlled_cancelled_detail_ack_is_recorded_and_recovers_capacity() {
     assert_eq!(crate::stores::tape::finish().1, None);
 
     crate::stores::tape::begin(Default::default(), Default::default());
-    let fresh = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, "fresh-after-cancel");
+    let fresh = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, "fresh-after-cancel");
     land_detail(test_adapter(), crate::catalog::ServerId::UNSET, "fresh-after-cancel", fresh,
         Some(Detail { sid:crate::catalog::ServerId::UNSET, rk:"fresh-after-cancel".into(),
             ..Default::default() }));
@@ -646,11 +649,10 @@ fn controlled_cancelled_detail_ack_is_recorded_and_recovers_capacity() {
     // reply sequence", and `take_results()` answers `[]`.
     crate::metadata::record::reset_tracker_for_test(test_adapter(), true);
     test_adapter().detail_gen.store(0, Ordering::SeqCst);
-    test_adapter().detail_done.store(0, Ordering::SeqCst);
     clear(test_state(), test_adapter());
     for (n, result) in recorded.into_iter().enumerate() {
         crate::stores::tape::begin(Default::default(), [result.clone()].into());
-        let gen = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, &format!("old-{n}"));
+        let gen = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, &format!("old-{n}"));
         clear(test_state(), test_adapter());
         assert!(!pump_detail(test_state(), test_adapter()));
         assert_eq!(crate::stores::tape::take_results(), vec![result],
@@ -660,13 +662,13 @@ fn controlled_cancelled_detail_ack_is_recorded_and_recovers_capacity() {
             "the replayed cancelled ACK retires its reservation");
     }
     crate::stores::tape::begin(Default::default(), [wrong_result.clone()].into());
-    let wrong = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::from_raw(0), "same-key");
+    let wrong = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::from_raw(0), "same-key");
     assert!(!pump_detail(test_state(), test_adapter()), "replay preserves the wrong-server filter");
     assert_eq!(crate::stores::tape::take_results(), vec![wrong_result]);
     assert_eq!(test_adapter().detail_landing.inflight(detail_addr(wrong).to), 0);
     assert_eq!(crate::stores::tape::finish().1, None);
     crate::stores::tape::begin(Default::default(), [fresh_result].into());
-    let fresh = begin_detail_for_test(test_adapter(), crate::catalog::ServerId::UNSET, "fresh-after-cancel");
+    let fresh = begin_detail_for_test(test_state(), test_adapter(), crate::catalog::ServerId::UNSET, "fresh-after-cancel");
     assert!(pump_detail(test_state(), test_adapter()), "replay also admits beyond the recovered four-slot cap");
     assert_eq!(test_adapter().detail_landing.inflight(detail_addr(fresh).to), 0);
     assert_eq!(crate::stores::tape::finish().1, None);
@@ -691,17 +693,17 @@ fn rows_land_after_their_item_and_leave_the_rest_of_it_alone() {
     let _serial = nj_base::testlock::serial();
     clear(test_state(), test_adapter());
     let sid = crate::catalog::ServerId::UNSET;
-    let loading = |row| MetadataView { state: test_state(), adapter: test_adapter() }.detail_row_loading(sid, "a", row);
-    let gen = begin_detail_for_test(test_adapter(), sid, "a");
+    let loading = || MetadataView { state: test_state() }.detail_rows_loading(sid, "a");
+    let gen = begin_detail_for_test(test_state(), test_adapter(), sid, "a");
     assert!(land_detail_so_far_for_test(test_state(), test_adapter(), gen, waiting("a", BOTH)));
-    assert!(!detail_loading(test_adapter()), "the page stands");
-    assert!(loading(DetailRow::Related) && loading(DetailRow::Extras));
+    assert!(!detail_loading(test_state()), "the page stands");
+    assert!(loading());
 
-    test_state().current.as_mut().unwrap().cur_season = 1;
+    test_state().current_mut().unwrap().cur_season = 1;
     let mut more = waiting("a", Parts { related: true, ..Default::default() });
     more.extras = vec![Extra { rk: "x".into(), ..Default::default() }];
     assert!(land_detail_so_far_for_test(test_state(), test_adapter(), gen, more.clone()));
-    assert!(!loading(DetailRow::Extras) && loading(DetailRow::Related));
+    assert!(loading());
 
     more.pending.related = false;
     more.related = vec![related("r")];
@@ -709,7 +711,7 @@ fn rows_land_after_their_item_and_leave_the_rest_of_it_alone() {
     assert!(pump_detail(test_state(), test_adapter()));
     let d = current(test_state()).unwrap();
     assert_eq!((d.extras.len(), d.related.len(), d.cur_season), (1, 1, 1));
-    assert!(!loading(DetailRow::Related));
+    assert!(!loading());
     assert_eq!(test_adapter().detail_landing.inflight(detail_addr(gen).to), 0);
     clear(test_state(), test_adapter());
 }
@@ -728,7 +730,7 @@ fn a_refresh_keeps_the_rows_on_screen_until_their_own_answers() {
         ..Default::default()
     };
     set_current_for_test(test_state(), Some(shown));
-    let gen = begin_detail_for_test(test_adapter(), sid, "a");
+    let gen = begin_detail_for_test(test_state(), test_adapter(), sid, "a");
     assert!(land_detail_so_far_for_test(test_state(), test_adapter(), gen, waiting("a", BOTH)));
     let rows = || current(test_state()).map(|d| (d.related[0].rk.clone(), d.extras.len())).unwrap();
     assert_eq!(rows(), ("old".to_string(), 1), "the rows stay while theirs are out");
@@ -741,27 +743,111 @@ fn a_refresh_keeps_the_rows_on_screen_until_their_own_answers() {
     clear(test_state(), test_adapter());
 }
 
-/// Leaving the page, or opening another, ends the wait for its rows: what arrives late goes nowhere.
+/// Another title on top does not stop a page's rows; leaving the page does.
 #[test]
-fn rows_of_a_page_that_was_left_land_nowhere() {
+fn rows_land_on_their_own_page_while_there_is_one() {
     let _serial = nj_base::testlock::serial();
     clear(test_state(), test_adapter());
     let sid = crate::catalog::ServerId::UNSET;
-    let old = begin_detail_for_test(test_adapter(), sid, "a");
-    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), old, waiting("a", BOTH)));
-    let new = begin_detail_for_test(test_adapter(), sid, "b");
-    assert!(!land_detail_so_far_for_test(test_state(), test_adapter(), old, waiting("a", BOTH)));
-    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), new, waiting("b", BOTH)));
+    let a = begin_detail_for_test(test_state(), test_adapter(), sid, "a");
+    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), a, waiting("a", BOTH)));
+    let b = begin_detail_for_test(test_state(), test_adapter(), sid, "b");
+    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), b, waiting("b", BOTH)));
     let mut late = waiting("a", Parts::default());
     late.related = vec![related("r")];
-    land_detail(test_adapter(), sid, "a", old, Some(late));
-    assert!(!pump_detail(test_state(), test_adapter()));
+    land_detail(test_adapter(), sid, "a", a, Some(late));
+    assert!(pump_detail(test_state(), test_adapter()));
     assert_eq!(cur_rk().as_deref(), Some("b"));
-    assert!(current(test_state()).unwrap().related.is_empty());
-    clear(test_state(), test_adapter());
-    assert!(!land_detail_so_far_for_test(test_state(), test_adapter(), new, waiting("b", BOTH)));
-    assert_eq!(cur_rk(), None);
-    land_detail(test_adapter(), sid, "b", new, None);
+    let related_on = |rk| test_state().page(sid, rk).map(|page| page.detail.as_ref().unwrap().related.len());
+    assert_eq!((related_on("a"), related_on("b")), (Some(1), Some(0)));
+    keep_pages(test_state(), |_, rk| rk == "a", false);
+    land_detail(test_adapter(), sid, "b", b, Some(waiting("b", Parts::default())));
     assert!(!pump_detail(test_state(), test_adapter()));
-    assert_eq!(test_adapter().detail_landing.inflight(detail_addr(new).to), 0);
+    assert_eq!((related_on("a"), related_on("b")), (Some(1), None));
+    assert_eq!(test_adapter().detail_landing.inflight(detail_addr(b).to), 0);
+    clear(test_state(), test_adapter());
+}
+
+/// The item the player asks for itself is kept beside the open pages, one at a time, until the
+/// player has closed. A page that comes to show it takes it over.
+#[test]
+fn the_players_own_item_goes_with_the_player() {
+    use crate::stores::metadata::MetadataCmd::{RequestDetail, RequestPlaying};
+    let _serial = nj_base::testlock::serial();
+    clear(test_state(), test_adapter());
+    let sid = crate::catalog::ServerId::UNSET;
+    let open = || test_state().pages.iter().map(|page| page.rk.clone()).collect::<Vec<_>>();
+    let keep = |player| keep_pages(test_state(), |_, rk| rk == "show", player);
+    let play = |rk: &str| run(test_state(), test_adapter(), RequestPlaying { sid, rk: rk.into() });
+    run(test_state(), test_adapter(), RequestDetail { sid, rk: "show".into(), season: None });
+    play("e1");
+    keep(false);
+    assert_eq!(open(), ["show", "e1"], "the player is about to open");
+    keep(true);
+    play("e2");
+    keep(true);
+    assert_eq!(open(), ["show", "e2"], "the next episode takes the place of the last");
+    keep(false);
+    assert_eq!(open(), ["show"], "the player has closed");
+    play("show");
+    keep(true);
+    keep(false);
+    assert_eq!(open(), ["show"], "playing the page's own title does not take it from the page");
+    play("e3");
+    run(test_state(), test_adapter(), RequestDetail { sid, rk: "e3".into(), season: None });
+    keep(false);
+    assert_eq!(open(), ["show"], "a page asked for it: only the stack keeps it now");
+    test_adapter().run_held_detail_fetches_for_test();
+    pump_detail(test_state(), test_adapter());
+    clear(test_state(), test_adapter());
+}
+
+/// The page that comes on top is the current item at once. It is read again, but not while a read of
+/// it, its rows included, is still out.
+#[test]
+fn the_page_on_top_is_current_and_is_read_once_at_a_time() {
+    use crate::stores::metadata::MetadataCmd::Open;
+    let _serial = nj_base::testlock::serial();
+    clear(test_state(), test_adapter());
+    let sid = crate::catalog::ServerId::UNSET;
+    let open = |rk: &str| {
+        run(test_state(), test_adapter(), Open { sid, rk: rk.into(), season: None });
+        assert_eq!(test_state().pages.last().map(|page| page.rk.as_str()), Some(rk));
+        test_state().page(sid, rk).unwrap().gen
+    };
+    let b = open("b");
+    let mut so_far = Detail { rk: "b".into(), ..Default::default() };
+    so_far.pending.related = true;
+    assert!(land_detail_so_far_for_test(test_state(), test_adapter(), b, so_far));
+    open("a");
+    assert_eq!(open("b"), b, "its rows are still on their way");
+    run(test_state(), test_adapter(), Open { sid, rk: "a".into(), season: None });
+    let a = test_state().page(sid, "a").unwrap().gen;
+    run(test_state(), test_adapter(), Open { sid, rk: "a".into(), season: Some(2) });
+    assert_ne!(test_state().page(sid, "a").unwrap().gen, a, "a season that is named is asked for at once");
+    open("b");
+    assert_eq!(cur_rk().as_deref(), Some("b"));
+    landing(b, "b");
+    assert!(pump_detail(test_state(), test_adapter()));
+    assert_ne!(open("b"), b, "everything of the last read is here");
+    clear(test_state(), test_adapter());
+}
+
+/// Marked as watched on one page: the title's own page and its tile on a covered one say so too.
+#[test]
+fn a_watched_mark_reaches_every_open_page() {
+    let _serial = nj_base::testlock::serial();
+    clear(test_state(), test_adapter());
+    let sid = crate::catalog::ServerId::UNSET;
+    set_current_for_test(test_state(), Some(Detail { rk: "a".into(), related: vec![related("b")], ..Default::default() }));
+    set_current_for_test(test_state(), Some(Detail { rk: "b".into(), related: vec![related("a")], ..Default::default() }));
+    let marks = || {
+        let of = |rk| test_state().page(sid, rk).unwrap().detail.as_ref().unwrap();
+        (of("a").watched, of("a").related[0].watched, of("b").watched, of("b").related[0].watched)
+    };
+    assert!(set_watched_local(test_state(), sid, "b", true));
+    assert_eq!(marks(), (false, true, true, false));
+    assert!(set_watched_local(test_state(), sid, "a", true));
+    assert_eq!(marks(), (true, true, true, true));
+    clear(test_state(), test_adapter());
 }

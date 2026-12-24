@@ -203,6 +203,20 @@ pub(crate) fn execute_session_command(d: &mut Dispatcher<AppHost>, command: crat
         Delivery::Machine(AppMsg::Session(crate::auth::owner::SessionEvent::Command(command)))));
 }
 
+/// Tell the stores of content pages which pages there are. The stack is the one owner of a page's
+/// data: whatever takes a page off it (Back, a tab, a sign-out, a deletion, the player closing), its
+/// data goes in the same frame, and no page has to ask for that itself.
+pub(crate) fn keep_open_pages(d: &Dispatcher<AppHost>, rig: &mut Bridge) {
+    use crate::screens::registry::ContentArg;
+    let entries = &d.nav.tabs.stack.entries;
+    let any = |shows: &dyn Fn(&ContentArg) -> bool| entries.iter()
+        .any(|entry| matches!(&entry.arg, AppArg::Content(arg) if shows(arg)));
+    let player = entries.iter().any(|entry| matches!(entry.arg, AppArg::Player));
+    rig.stores.metadata.keep(|sid, rk| any(&|arg| matches!(arg, ContentArg::Detail { sid: s, rk: r } if *s == sid && r == rk)), player);
+    rig.stores.person.keep(|sid, key| any(&|arg| matches!(arg, ContentArg::Person { sid: s, key: k, .. } if *s == sid && k == key)));
+    rig.stores.collection.keep(|id| any(&|arg| matches!(arg, ContentArg::Collection(c) if c.same_collection(id))));
+}
+
 pub(crate) fn execute_endpoint_outcomes(d: &mut Dispatcher<AppHost>, endpoints: crate::stores::EndpointRefreshSet) {
     execute_endpoint_outcomes_with(endpoints, |command| execute_session_command(d, command));
 }
@@ -1941,6 +1955,7 @@ fn frame_ingest(
         .expect("Session ingest requires an exactly addressed, admitted transfer batch");
     let report = nj_base::diag::spans::span("dframe", || d.frame_with(rig, tick, inputs, results, tap, false));
     d.prune(&report.unmounted);
+    keep_open_pages(d, rig);
     nj_base::diag::spans::span("dsync", || rig.sync_host(d));
     // On the simulator, a frame the video plane alone presented is not reported as damage: the
     // loop's gate presents it on its own video-plane term anyway, and the report would keep the

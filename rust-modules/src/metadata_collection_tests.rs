@@ -209,11 +209,11 @@ fn a_late_collection_lands_on_the_page_and_similar_titles_leave_its_members_out(
     let server = serve(&[("/Collections", "/Similar")], answer);
     let adapter = std::sync::Arc::new(MetadataAdapter::default());
     let mut state = MetadataState::default();
-    request_detail(&state, &adapter, server.sid, &key('1'), None);
-    assert!(!pump_detail(&mut state, &adapter) && state.current.is_none());
+    request_detail(&mut state, &adapter, server.sid, &key('1'), None);
+    assert!(!pump_detail(&mut state, &adapter) && current(&state).is_none());
     adapter.run_held_detail_fetches_for_test();
     assert!(pump_detail(&mut state, &adapter));
-    let d = state.current.as_ref().expect("the page");
+    let d = current(&state).expect("the page");
     assert_eq!(d.collection.as_ref().expect("the shelf").members.len(), 2);
     assert_eq!(keys(&d.related), [key('7')]);
     assert!(!pump_detail(&mut state, &adapter), "nothing follows");
@@ -257,10 +257,10 @@ fn a_kept_shelf_still_keeps_its_members_out_of_the_similar_titles() {
     let (mut state, adapter) = (MetadataState::default(), std::sync::Arc::new(MetadataAdapter::default()));
     for refused in [false, true] {
         REFUSED.store(refused, std::sync::atomic::Ordering::SeqCst);
-        request_detail(&state, &adapter, server.sid, &key('1'), None);
+        request_detail(&mut state, &adapter, server.sid, &key('1'), None);
         adapter.run_held_detail_fetches_for_test();
         assert!(pump_detail(&mut state, &adapter));
-        let d = state.current.as_ref().expect("the page");
+        let d = current(&state).expect("the page");
         assert_eq!(d.collection.as_ref().expect("the shelf").members.len(), 2, "refused: {refused}");
         assert_eq!(keys(&d.related), [key('7')], "refused: {refused}");
     }

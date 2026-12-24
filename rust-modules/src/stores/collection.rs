@@ -11,7 +11,6 @@ use super::StoreEv;
 #[derive(Clone, Debug)]
 pub(crate) enum CollectionCmd {
     Open { target: CollectionTarget },
-    Close,
     Reset,
     /// Optimistic watched-state edit from the view-state fan-out (see `viewstate::fan_out`).
     SetWatchedLocal { sid: ServerId, rk: String, on: bool },
@@ -51,6 +50,11 @@ impl CollectionStore {
         let changed = self.state.pump_with_gate(&self.adapter, gate);
         if changed { self.bump(); }
         changed
+    }
+
+    /// Let go of every collection no page shows ([`CollectionState::keep`]).
+    pub(crate) fn keep(&mut self, shown: impl Fn(&crate::catalog::collections::CollectionRef) -> bool) {
+        self.state.keep(&self.adapter, shown);
     }
 
     #[cfg(test)]

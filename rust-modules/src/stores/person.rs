@@ -18,7 +18,6 @@ pub(crate) enum PersonCmd {
         name: String,
         thumb: String,
     },
-    Close,
     /// The profile/account switch.
     Reset,
     /// The optimistic half of a view-state write, on the person's shelves.
@@ -84,6 +83,11 @@ impl PersonStore {
         changed
     }
 
+    /// Let go of every person no page shows ([`crate::person::PersonState::keep`]).
+    pub(crate) fn keep(&mut self, shown: impl Fn(ServerId, &str) -> bool) {
+        self.state.keep(&self.adapter, shown);
+    }
+
     #[cfg(test)]
     pub(crate) fn install_for_test(
         &mut self,
@@ -91,17 +95,6 @@ impl PersonStore {
         shows: Vec<crate::catalog_fetch::PmsMovie>,
     ) {
         self.state.install_for_test(movies, shows);
-        self.bump();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn install_source_for_test(
-        &mut self,
-        sid: ServerId,
-        movies: Vec<crate::catalog_fetch::PmsMovie>,
-        shows: Vec<crate::catalog_fetch::PmsMovie>,
-    ) {
-        self.state.install_source_for_test(sid, movies, shows);
         self.bump();
     }
 

@@ -258,7 +258,7 @@ fn controlled_home_arms_the_detail_tracker_when_content_initial_is_present() {
     let mut bridge = super::super::bridge::Bridge::controlled_home(||0,&initial,&mt,false);
     let sid = crate::catalog::ServerId::UNSET;
     crate::stores::tape::begin(Default::default(), Default::default());
-    let gen = crate::metadata::begin_detail_for_test(bridge.metadata_mut().adapter_ref(), sid, "show");
+    let gen = bridge.metadata_mut().begin_detail_for_test(sid, "show");
     {
         let store = bridge.metadata_mut();
         let (state, adapter) = store.split_for_test();

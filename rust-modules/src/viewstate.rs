@@ -168,7 +168,7 @@ struct Req {
     rk: String,
     w: Write,
     /// Re-read the originating Detail page when this lands, by its exact `(sid, rk)` address.
-    /// `keep` retains a filmstrip episode; `None` here means the press came from another screen.
+    /// `None` means the press came from another screen.
     detail: Option<crate::stores::viewstate::DetailRefresh>,
     /// The item's PORTABLE identity (`plex://movie/…`) **as it is on `sid` for `rk`**, or empty when
     /// the press had none in hand — [`fan_out`] then resolves it from the pair, on the worker.
@@ -629,7 +629,6 @@ impl ViewStateState {
         self.want_detail = Some(crate::stores::viewstate::DetailRefresh {
             sid: ServerId::UNSET,
             rk: "detail".into(),
-            keep: Some("episode".into()),
         });
         *adapter.mail.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(Completion { id, done: Done::default() });
@@ -1001,11 +1000,10 @@ mod tests {
     const SRV_B: ServerId = ServerId::from_raw(1);
     const SRV_C: ServerId = ServerId::from_raw(2);
 
-    fn detail(episode: &str) -> crate::stores::viewstate::DetailRefresh {
+    fn detail(rk: &str) -> crate::stores::viewstate::DetailRefresh {
         crate::stores::viewstate::DetailRefresh {
             sid: SRV_A,
-            rk: "show".into(),
-            keep: Some(episode.into()),
+            rk: rk.into(),
         }
     }
 
@@ -1123,9 +1121,9 @@ mod tests {
         let detail = state.want_detail.take();
         assert!(hubs, "exactly one hub refetch is owed for the burst");
         assert_eq!(
-            detail.as_ref().and_then(|target| target.keep.as_deref()),
+            detail.as_ref().map(|target| target.rk.as_str()),
             Some("2"),
-            "…and the LAST write's episode is the one kept"
+            "…and the LAST write's page is the one read again"
         );
     }
 
@@ -1404,7 +1402,6 @@ mod tests {
         let target = crate::stores::viewstate::DetailRefresh {
             sid: SRV_B,
             rk: "origin-show".into(),
-            keep: Some("episode-7".into()),
         };
         let mut state = ViewStateState::default();
         let adapter = Arc::new(ViewStateAdapter::default());

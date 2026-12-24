@@ -1188,72 +1188,6 @@ mod library_publication_tests {
         pages.prune(&report.unmounted);
     }
 
-    fn seed_detail_return(
-        pages: &mut crate::ui::dispatch::Dispatcher<bridge::AppHost>,
-        entry: EntryId,
-        sid: crate::catalog::ServerId,
-        episode: &str,
-    ) -> (crate::metadata::Spot, nj_machine::machine::FocusKey<u32>) {
-        let spot = crate::metadata::Spot {
-            section: 2,
-            col: 3,
-            ep_text: true,
-            saved_col: [0, 1, 3, 0, 0, 0, 0, 0],
-            season: Some(2),
-        };
-        let focus = nj_machine::machine::FocusKey { entry, elem: 3003 };
-        let retained = pages.nav.entry_mut(entry).expect("Detail A remains on the stack");
-        retained.ret.focus = Some(focus);
-        retained.ret.memory = PageMemory::Detail(crate::screens::registry::DetailMemory {
-            spot: spot.clone(),
-            keys: vec![crate::screens::registry::DetailKey {
-                identity: crate::screens::registry::DetailIdentity::Episode {
-                    sid,
-                    rk: episode.into(),
-                    text: true,
-                },
-                elem: focus.elem,
-            }],
-            next_elem: focus.elem + 1,
-        });
-        (spot, focus)
-    }
-
-    fn detail_restore_target(
-        pages: &crate::ui::dispatch::Dispatcher<bridge::AppHost>,
-        entry: EntryId,
-    ) -> Option<(
-        crate::metadata::Spot,
-        Option<String>,
-        crate::screens::registry::DetailRefreshPhase,
-    )> {
-        pages.nav.entry(entry).and_then(|entry| entry.inst.as_ref())
-            .and_then(|instance| instance.screen.as_any())
-            .and_then(|screen| screen.downcast_ref::<crate::screens::detail::DetailScreen>())
-            .and_then(|screen| screen.restore_target_for_test()
-                .map(|(spot, episode)| (spot, episode, screen.refresh_for_test())))
-    }
-
-    fn detail_refresh_phase(
-        pages: &crate::ui::dispatch::Dispatcher<bridge::AppHost>,
-        entry: EntryId,
-    ) -> crate::screens::registry::DetailRefreshPhase {
-        pages.nav.entry(entry).and_then(|entry| entry.inst.as_ref())
-            .and_then(|instance| instance.screen.as_any())
-            .and_then(|screen| screen.downcast_ref::<crate::screens::detail::DetailScreen>())
-            .expect("retained Detail instance").refresh_for_test()
-    }
-
-    fn detail_return_waiting(
-        pages: &crate::ui::dispatch::Dispatcher<bridge::AppHost>,
-        entry: EntryId,
-    ) -> Option<bool> {
-        pages.nav.entry(entry).and_then(|entry| entry.inst.as_ref())
-            .and_then(|instance| instance.screen.as_any())
-            .and_then(|screen| screen.downcast_ref::<crate::screens::detail::DetailScreen>())
-            .map(crate::screens::detail::DetailScreen::return_waiting_for_test)
-    }
-
     // This module drives a REAL `bridge::Bridge` (`rig`) through the production frame driver, so
     // every metadata read/write here must land in `rig`'s own `MetadataStore` — never the
     // thread-confined `test_store()` the sibling `held_feature_tests` module uses for its
@@ -1274,44 +1208,6 @@ mod library_publication_tests {
     fn drain_detail_workers(rig: &mut bridge::Bridge) {
         rig.metadata_mut().adapter_ref().run_held_detail_fetches_for_test();
         rig.metadata_mut().pump_detail();
-    }
-
-    struct SettleDetailBeforeRestoredEnter {
-        sid: crate::catalog::ServerId,
-        generation: u32,
-        detail: Option<crate::metadata::Detail>,
-        expected_fresh: bool,
-        landed: bool,
-        // Captured from `rig.metadata_mut()` just before the `frame_with_tap` call that invokes
-        // this effect. `Tap::effect` has no `rig` parameter (the trait is host-agnostic and the
-        // dispatcher already holds `rig` mutably for the whole call), so this raw pointer is the
-        // only way to reach the SAME store the mounted `DetailScreen` reads — the disconnected
-        // `test_store()` thread-local this used to call was the original bug.
-        store: *mut crate::stores::metadata::MetadataStore,
-    }
-
-    impl crate::ui::dispatch::Tap<bridge::AppHost> for SettleDetailBeforeRestoredEnter {
-        fn effect(&mut self, _frame: u64, stamped: &nj_machine::machine::Stamped<bridge::AppHost>) {
-            if self.landed || !matches!(&stamped.fx,
-                Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(
-                    crate::ui::screen::Enter::Restored)))) { return; }
-            self.landed = true;
-            // SAFETY: `store` was captured from `rig.metadata_mut()` immediately before this same
-            // `frame_with_tap` call, which holds `rig` exclusively for its duration; nothing else
-            // touches the metadata store while the dispatcher is mid-frame delivering this effect.
-            let store = unsafe { &mut *self.store };
-            let (state, adapter) = store.split_for_test();
-            let fresh = crate::metadata::land_detail_for_test(
-                state,
-                adapter,
-                self.sid,
-                "detail-a",
-                self.generation,
-                self.detail.take(),
-            );
-            assert_eq!(fresh, self.expected_fresh);
-            assert_eq!(store.view().detail_request_status(self.sid, "detail-a"), Some(false));
-        }
     }
 
     fn detail_with_episode(
@@ -1392,7 +1288,6 @@ mod library_publication_tests {
         let target = crate::stores::viewstate::DetailRefresh {
             sid,
             rk: "origin".into(),
-            keep: Some("episode".into()),
         };
         let origin = AppArg::Content(ContentArg::Detail { sid, rk: "origin".into() });
         let later = AppArg::Content(ContentArg::Detail { sid, rk: "later".into() });
@@ -1435,729 +1330,175 @@ mod library_publication_tests {
         crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), None);
     }
 
-    /// Regression for the fix the double-fetch fix introduced: `DetailScreen`'s own teardown
-    /// (`WillLeave(Leave::ForGood)`/`Unmount`) only clears the store's `current()` — and supersedes
-    /// whatever fetch is still in flight — when `self.detail(meta)` ALREADY sees loaded content for
-    /// this identity at that instant (detail/mod.rs's `WillLeave`/`Unmount` arm). A Back pressed
-    /// before the page's own fetch has landed sees nothing loaded yet, skips that clear, and leaves
-    /// the in-flight fetch unsupervised — so it lands into `current()` after the page is gone, with
-    /// nobody left to supersede it. The pre-fix `Enter(Fresh)` condition
-    /// (`self.detail(meta).is_none()`) read that orphaned landing as "already loaded" and skipped
-    /// the refetch outright, so reopening the SAME item showed whatever the orphaned fetch happened
-    /// to land — stale watched state, stale progress — instead of a fresh fetch. A fresh open must
-    /// always refetch, exactly once, no matter what the store still remembers about this item; only
-    /// a fetch already in flight for it suppresses that.
-    #[test]
-    fn reopening_the_same_detail_after_back_refetches_once() {
-        let _guard = nj_base::testlock::serial();
+    /// Reading `(sid, rk)` of each open page: what its title says, or nothing.
+    fn titles(rig: &mut bridge::Bridge, rks: &[&str]) -> Vec<Option<String>> {
         let sid = crate::catalog::ServerId::UNSET;
-        let a = AppArg::Content(ContentArg::Detail { sid, rk: "detail-a".into() });
-        let mut pages = crate::ui::dispatch::Dispatcher::<bridge::AppHost>::new();
-        let mut rig = bridge::Bridge::for_test(|| 0);
-        let mut frame_no = 0;
+        rks.iter().map(|rk| rig.metadata_mut().view().of(sid, rk).map(|d| d.title.clone())).collect()
+    }
 
-        // Home never touches the metadata store's detail slot, so it is the underlying page A's
-        // orphaned landing survives Back under — a second Detail underneath would overwrite
-        // `current()` with its own landing and mask the bug this test is for.
+    fn generation(rig: &mut bridge::Bridge) -> u32 {
+        crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref())
+    }
+
+    fn detail_arg(rk: &str) -> AppArg {
+        AppArg::Content(ContentArg::Detail { sid: crate::catalog::ServerId::UNSET, rk: rk.into() })
+    }
+
+    /// Home with a detail page on it for every key, each one's item landed, and the frame counter.
+    fn opened(rks: &[&str]) -> (crate::ui::dispatch::Dispatcher<bridge::AppHost>, bridge::Bridge, u32) {
+        let mut pages = crate::ui::dispatch::Dispatcher::<bridge::AppHost>::new();
+        pages.nav.tabs.stack.transition = Box::new(crate::ui::containers::transition::Immediate);
+        let (mut rig, mut frame_no) = (bridge::Bridge::for_test(|| 0), 0);
         bridge::show_page(&mut pages, AppArg::Home);
         frame(&mut pages, &mut rig, &mut frame_no);
-
-        let before_open = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        bridge::nav_push(&mut pages, a.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.arg == a), "Detail A mounted");
-        let gen_a = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        assert_eq!(gen_a - before_open, 1, "the fresh open issues exactly one fetch");
-
-        // Back BEFORE A's own fetch has landed: `self.detail(meta)` sees nothing loaded yet, so
-        // teardown's conditional `Clear` (detail/mod.rs's `WillLeave`/`Unmount` arm) does not fire,
-        // and the still in-flight fetch is not superseded.
-        let ret = pages.return_state();
-        bridge::nav_pop_with_return(&mut pages, ret);
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.arg == AppArg::Home),
-            "Back lands on Home");
-        assert!(rig.metadata_mut().view().current().is_none(),
-            "nothing had loaded for A yet, so teardown had nothing to clear");
-
-        // The orphaned fetch lands now, with nobody left to supersede it.
-        assert!(land_detail_for_test(&mut rig, sid, "detail-a", gen_a, Some(crate::metadata::Detail {
-            sid,
-            rk: "detail-a".into(),
-            title: "Detail A".into(),
-            watched: true,
-            ..Default::default()
-        })), "the orphaned fetch's landing is not superseded");
-        assert_eq!(rig.metadata_mut().view().current().map(|d| d.rk.as_str()), Some("detail-a"),
-            "the orphaned landing repopulates current() after the page that asked for it is gone");
-
-        let before_reopen = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        bridge::nav_push(&mut pages, a.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        let after_reopen = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-
-        assert_eq!(after_reopen - before_reopen, 1,
-            "reopening the same Detail page after Back must refetch exactly once, not reuse the \
-             store's orphaned leftover for this item");
-
-        drain_detail_workers(&mut rig);
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), None);
-    }
-
-    #[test]
-    fn a_covered_detail_refresh_waits_until_its_page_owns_metadata_again() {
-        let _guard = nj_base::testlock::serial();
-        let sid = crate::catalog::ServerId::UNSET;
-        let a = AppArg::Content(ContentArg::Detail { sid, rk: "detail-a".into() });
-        let b = AppArg::Content(ContentArg::Detail { sid, rk: "detail-b".into() });
-        let mut pages = crate::ui::dispatch::Dispatcher::<bridge::AppHost>::new();
-        let mut rig = bridge::Bridge::for_test(|| 0);
-        let mut frame_no = 0;
-
-        bridge::show_page(&mut pages, a.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        let a_entry = pages.nav.top_page().expect("Detail A mounted").id;
-        bridge::nav_push(&mut pages, b.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.arg == b));
-        let (spot, focus) = seed_detail_return(&mut pages, a_entry, sid, "episode-a");
-
-        // Retire the constructors' real worker requests, then hold B in the same global metadata
-        // slot the product uses while A's ViewState completion arrives.
-        drain_detail_workers(&mut rig);
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), Some(crate::metadata::Detail {
-            sid,
-            rk: "detail-b".into(),
-            title: "Visible B".into(),
-            ..Default::default()
-        }));
-        let b_request = crate::metadata::begin_detail_for_test(rig.metadata_mut().adapter_ref(), sid, "detail-b");
-
-        refresh_content(&mut pages, &mut rig, crate::stores::viewstate::DetailRefresh {
-            sid,
-            rk: "detail-a".into(),
-            keep: Some("episode-a".into()),
-        });
-        frame(&mut pages, &mut rig, &mut frame_no);
-
-        assert_eq!(rig.metadata_mut().view().current().map(|detail| detail.rk.as_str()), Some("detail-b"),
-            "the visible Detail keeps its loaded metadata");
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-b"), Some(true),
-            "covered A must not supersede B's in-flight request");
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), None,
-            "A's fetch stays deferred while B owns the shared slot");
-        assert_eq!(detail_restore_target(&pages, a_entry),
-            Some((spot.clone(), Some("episode-a".into()),
-                crate::screens::registry::DetailRefreshPhase::Deferred)),
-            "covered A retains the addressed episode and focus spot");
-
-        assert!(land_detail_for_test(&mut rig, sid, "detail-b", b_request,
-            Some(crate::metadata::Detail {
-                sid,
-                rk: "detail-b".into(),
-                title: "Visible B".into(),
-                ..Default::default()
-            })));
-        let generation = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        let ret = pages.return_state();
-        bridge::nav_pop_with_return(&mut pages, ret);
-        frame(&mut pages, &mut rig, &mut frame_no);
-
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.id == a_entry && entry.arg == a));
-        assert!(rig.metadata_mut().view().detail_request_status(sid, "detail-a").is_some(),
-            "A starts its deferred metadata refresh only after Back uncovers it");
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), generation + 2,
-            "B closes its request and A starts exactly one replacement request");
-        assert_eq!(detail_restore_target(&pages, a_entry),
-            Some((spot, Some("episode-a".into()),
-                crate::screens::registry::DetailRefreshPhase::Requested)),
-            "RestoreMemory must not overwrite the addressed episode/focus intent");
-        // EVIDENCE, so nobody re-derives it: this assertion is NOT stale. It fails on unmodified
-        // Stage C1 too — it was simply never reached there, because the `detail_generation_for_test`
-        // assertion above panicked first (9 vs 8, the double teardown `Clear`). Fix that alone and this
-        // one reports `elem: 0` against `elem: 3003`. The cause is measured, not inferred: in the
-        // pop frame the deliveries run `teardown detail-b WillLeave` -> `teardown detail-b
-        // Unmount` -> `Enter(Restored) detail-a` -> `reconcile want=3003 known=true status=None`,
-        // i.e. the engine reconciles the restored key in the same `execute_deliver` as the Enter
-        // that started A's reconciliation, before the drain has reached the queued `RequestDetail`.
-        // Pre-migration (`d067a796`) the Enter arm started that request synchronously through the
-        // process-wide Metadata shim, so `detail_request_status` already answered `Some(true)` and
-        // the key survived. See `DetailScreen::reconcile` for how it survives now.
-        assert_eq!(pages.focus(), Some(focus),
-            "the restored engine focus remains on the addressed episode row");
-        let generation = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), generation,
-            "the deferred refresh is consumed once");
-
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), None);
-        drain_detail_workers(&mut rig);
-    }
-
-    #[test]
-    fn a_detail_covered_by_person_refreshes_even_when_its_metadata_is_still_loaded() {
-        let _guard = nj_base::testlock::serial();
-        let sid = crate::catalog::ServerId::UNSET;
-        let a = AppArg::Content(ContentArg::Detail { sid, rk: "detail-a".into() });
-        let person = AppArg::Content(ContentArg::Person {
-            sid,
-            key: "person".into(),
-            guid: "person-guid".into(),
-            name: "Person".into(),
-            thumb: String::new(),
-        });
-        let mut pages = crate::ui::dispatch::Dispatcher::<bridge::AppHost>::new();
-        let mut rig = bridge::Bridge::for_test(|| 0);
-        let mut frame_no = 0;
-
-        bridge::show_page(&mut pages, a.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        let a_entry = pages.nav.top_page().expect("Detail A mounted").id;
-        bridge::nav_push(&mut pages, person.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.arg == person));
-        let (spot, focus) = seed_detail_return(&mut pages, a_entry, sid, "episode-a");
-
-        drain_detail_workers(&mut rig);
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), Some(crate::metadata::Detail {
-            sid,
-            rk: "detail-a".into(),
-            title: "Covered A".into(),
-            watched: true,
-            ..Default::default()
-        }));
-        let stale_request = crate::metadata::begin_detail_for_test(rig.metadata_mut().adapter_ref(), sid, "detail-a");
-        let generation = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        assert_eq!(generation, stale_request);
-
-        refresh_content(&mut pages, &mut rig, crate::stores::viewstate::DetailRefresh {
-            sid,
-            rk: "detail-a".into(),
-            keep: Some("episode-a".into()),
-        });
-        frame(&mut pages, &mut rig, &mut frame_no);
-
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.arg == person));
-        assert_eq!(rig.metadata_mut().view().current().map(|detail| detail.rk.as_str()), Some("detail-a"),
-            "the covered Detail's stale-but-visible slot is not displaced under Person");
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), generation,
-            "A must not refresh while Person owns the visible page");
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), Some(true),
-            "the pre-write A fetch remains in flight while its page is covered");
-        assert_eq!(detail_restore_target(&pages, a_entry),
-            Some((spot.clone(), Some("episode-a".into()),
-                crate::screens::registry::DetailRefreshPhase::Deferred)));
-
-        let ret = pages.return_state();
-        bridge::nav_pop_with_return(&mut pages, ret);
-        frame(&mut pages, &mut rig, &mut frame_no);
-
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.id == a_entry && entry.arg == a));
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), generation + 1,
-            "uncovered A supersedes the pre-write fetch with exactly one reconciliation");
-        let reconciliation = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        assert!(!land_detail_for_test(&mut rig, sid, "detail-a", stale_request,
-            Some(crate::metadata::Detail {
-                sid,
-                rk: "detail-a".into(),
-                title: "Stale pre-write A".into(),
-                watched: false,
-                ..Default::default()
-            })), "the superseded pre-write landing must be rejected");
-        assert!(rig.metadata_mut().view().current().is_some_and(|detail|
-            detail.rk == "detail-a" && detail.watched),
-            "the stale landing cannot undo A's optimistic watched state");
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), reconciliation,
-            "rejecting the stale landing cannot replace the reconciliation generation");
-        assert_eq!(detail_restore_target(&pages, a_entry),
-            Some((spot, Some("episode-a".into()),
-                crate::screens::registry::DetailRefreshPhase::Requested)),
-            "RestoreMemory preserves the ViewState episode/focus intent");
-        assert_eq!(pages.focus(), Some(focus));
-        let generation = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), generation,
-            "the explicit pending refresh is consumed after one request");
-
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), None);
-        drain_detail_workers(&mut rig);
-    }
-
-    #[test]
-    fn a_requested_detail_refresh_retries_after_a_child_supersedes_its_request() {
-        requested_refresh_after_child(false, false);
-    }
-
-    #[test]
-    fn directional_related_navigation_preserves_the_refresh_obligation_after_back() {
-        requested_refresh_after_child(true, false);
-    }
-
-    /// **The T2 pin for this layer.** Its red was historical, not simulated: Stage C1 moved the
-    /// visible reconciliation start onto the deferred `AppFx::Store` queue, so `Requested` became
-    /// observable two queue hops before the owning store admitted the request, and the `Tick` and
-    /// `StoreChanged` this test queues behind the restore could read the PREVIOUS reconciliation's
-    /// terminal `Some(false)` — which `pump_restore` answers by dropping the obligation outright.
-    /// `refresh_content` now runs `RequestDetail` through `Bridge::metadata_run` in the same
-    /// synchronous step that emits the restore, which is what the tap below observes.
-    #[test]
-    fn visible_refresh_starts_before_queued_tick_or_store_change_can_consume_it() {
-        requested_refresh_after_child(true, true);
-    }
-
-    fn requested_refresh_after_child(navigate: bool, settled_before_refresh: bool) {
-        let _guard = nj_base::testlock::serial();
-        let sid = crate::catalog::ServerId::UNSET;
-        let a = AppArg::Content(ContentArg::Detail { sid, rk: "detail-a".into() });
-        let b = AppArg::Content(ContentArg::Detail { sid, rk: "detail-b".into() });
-        let mut pages = crate::ui::dispatch::Dispatcher::<bridge::AppHost>::new();
-        let mut rig = bridge::Bridge::for_test(|| 0);
-        let mut frame_no = 0;
-
-        bridge::show_page(&mut pages, a.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        let a_entry = pages.nav.top_page().expect("Detail A mounted").id;
-
-        drain_detail_workers(&mut rig);
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        let mut detail = detail_with_episode(sid, "detail-a", "Old A", true);
-        detail.related.push(crate::catalog_fetch::PmsMovie {
-            sid, rk: "detail-b".into(), title: "Related B".into(), ..Default::default()
-        });
-        detail.related.push(crate::catalog_fetch::PmsMovie {
-            sid, rk: "detail-c".into(), title: "Related C".into(), ..Default::default()
-        });
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), Some(detail));
-        pages.store_changed(crate::stores::StoreId::Metadata.ord(), 1);
-        frame(&mut pages, &mut rig, &mut frame_no);
-
-        let PageMemory::Detail(memory) = pages.return_state().memory else {
-            panic!("Detail A publishes Detail memory");
-        };
-        let focus = nj_machine::machine::FocusKey {
-            entry: a_entry,
-            elem: memory.keys.iter().find_map(|key| matches!(&key.identity,
-                crate::screens::registry::DetailIdentity::Episode { rk, text: true, .. }
-                if rk == "episode-a").then_some(key.elem))
-                .expect("the loaded episode text row has a stable key"),
-        };
-        pages.set_focus(Some(focus));
-        let PageMemory::Detail(memory) = pages.return_state().memory else { unreachable!() };
-        let spot = memory.spot;
-        assert_eq!((spot.section, spot.col, spot.ep_text, spot.season), (2, 0, true, Some(2)));
-
-        let pre_refresh = crate::metadata::begin_detail_for_test(rig.metadata_mut().adapter_ref(), sid, "detail-a");
-        if settled_before_refresh {
-            let mut settled = detail_with_episode(sid, "detail-a", "Old A", true);
-            settled.related.push(crate::catalog_fetch::PmsMovie {
-                sid, rk: "detail-b".into(), title: "Related B".into(), ..Default::default()
-            });
-            settled.related.push(crate::catalog_fetch::PmsMovie {
-                sid, rk: "detail-c".into(), title: "Related C".into(), ..Default::default()
-            });
-            assert!(land_detail_for_test(&mut rig, 
-                sid, "detail-a", pre_refresh, Some(settled)));
-            assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), Some(false),
-                "the reviewer race begins from a normally settled page");
-            crate::stores::tape::init(true);
-            crate::stores::tape::begin([
-                serde_json::json!({
-                    "content_resource": true,
-                    "request": {
-                        "store": "metadata", "sid": sid.raw(), "rk": "detail-a",
-                        "gen": pre_refresh + 1, "client": null,
-                    },
-                    "admitted": true,
-                }),
-            ].into(), Default::default());
-        }
-        refresh_content(&mut pages, &mut rig, crate::stores::viewstate::DetailRefresh {
-            sid,
-            rk: "detail-a".into(),
-            keep: Some("episode-a".into()),
-        });
-        if settled_before_refresh {
-            struct AtomicStart {
-                sid: crate::catalog::ServerId,
-                saw_restore: bool,
-                checked_after_restore: bool,
-                // See `SettleDetailBeforeRestoredEnter::store` — same reason, same shape.
-                store: *mut crate::stores::metadata::MetadataStore,
-            }
-            impl crate::ui::dispatch::Tap<bridge::AppHost> for AtomicStart {
-                fn effect(&mut self, _: u64, stamped: &nj_machine::machine::Stamped<bridge::AppHost>) {
-                    if self.saw_restore && !self.checked_after_restore {
-                        self.checked_after_restore = true;
-                        // SAFETY: see `SettleDetailBeforeRestoredEnter::effect`.
-                        let store = unsafe { &*self.store };
-                        assert_eq!(store.view().detail_request_status(self.sid, "detail-a"), Some(true),
-                            "Requested must not be visible before its reconciliation request exists");
-                    }
-                    if matches!(&stamped.fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::App(
-                        AppMsg::DetailRestore { refresh: crate::screens::registry::DetailRefreshPhase::Requested, .. })))) {
-                        self.saw_restore = true;
-                    }
-                }
-            }
-            // These deliveries are already queued when DetailRestore executes. The assertion at
-            // the next effect boundary observes the state before either can consume a stale status.
-            pages.emit(MachineId::Nav, Fx::Deliver(MachineId::Instance(
-                pages.nav.top_page().unwrap().inst.as_ref().unwrap().id),
-                Delivery::Screen(ScreenEvent::Tick(nj_machine::machine::Tick {
-                    ms: frame_no * 16, dt_us: 16_000,
-                }))));
-            pages.store_changed(crate::stores::StoreId::Metadata.ord(), pre_refresh);
-            let mut tap = AtomicStart {
-                sid, saw_restore: false, checked_after_restore: false,
-                store: rig.metadata_mut() as *mut _,
-            };
-            let (_, report) = bridge::frame_with_tap(&mut pages, &mut rig,
-                nj_machine::machine::Tick { ms: frame_no * 16, dt_us: 16_000 }, Vec::new(), &mut tap);
-            frame_no += 1;
-            pages.prune(&report.unmounted);
-            assert!(tap.saw_restore && tap.checked_after_restore);
-            let (requests, failure) = crate::stores::tape::finish();
-            assert_eq!(failure, None);
-            assert_eq!(requests.len(), 1,
-                "the synchronous start remains one recorder-visible resource admission");
-            crate::stores::tape::reset_for_test();
-        } else {
+        for rk in rks {
+            push(&mut pages, &mut rig, &mut frame_no, rk);
+            let gen = generation(&mut rig);
+            assert!(land_detail_for_test(&mut rig, crate::catalog::ServerId::UNSET, rk, gen,
+                Some(detail_with_episode(crate::catalog::ServerId::UNSET, rk, rk, false))));
+            pages.store_changed(crate::stores::StoreId::Metadata.ord(), gen);
             frame(&mut pages, &mut rig, &mut frame_no);
         }
-        let stale_a = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), Some(true));
-        assert_eq!(detail_restore_target(&pages, a_entry),
-            Some((spot.clone(), Some("episode-a".into()),
-                crate::screens::registry::DetailRefreshPhase::Requested)));
-
-        let mut return_focus = focus;
-        if navigate {
-            detail_key(&mut pages, &mut rig, &mut frame_no, nj_machine::machine::Key::Down,
-                nj_machine::machine::Edge::Down);
-            let PageMemory::Detail(memory) = pages.return_state().memory else { unreachable!() };
-            let related = memory.keys.iter().find(|key| matches!(&key.identity,
-                crate::screens::registry::DetailIdentity::Related { rk, .. } if rk == "detail-b"))
-                .expect("Related B is a real focus stop");
-            return_focus.elem = related.elem;
-            assert_eq!(pages.focus(), Some(return_focus), "DOWN walks from episode text to Related B");
-            assert_eq!(detail_restore_target(&pages, a_entry), None,
-                "directional input cancels the episode/focus restore intent");
-            assert_eq!(detail_refresh_phase(&pages, a_entry),
-                crate::screens::registry::DetailRefreshPhase::Requested,
-                "directional input leaves the server obligation outstanding");
-            detail_key(&mut pages, &mut rig, &mut frame_no, nj_machine::machine::Key::Ok,
-                nj_machine::machine::Edge::Down);
-            detail_key(&mut pages, &mut rig, &mut frame_no, nj_machine::machine::Key::Ok,
-                nj_machine::machine::Edge::Up);
-            for _ in 0..20 { frame(&mut pages, &mut rig, &mut frame_no); }
-            let requests = rig.take_content_reqs();
-            assert_eq!(requests.len(), 1, "the Related press emits exactly one activation");
-            let (_, request, ret) = requests.into_iter().next().unwrap();
-            let ContentReq::Push(arg) = request else { panic!("Related activation must push Detail B") };
-            assert!(AppArg::Content(arg.clone()) == b);
-            bridge::nav_push_with_return(&mut pages, AppArg::Content(arg), ret);
-        } else {
-            bridge::nav_push(&mut pages, b.clone());
-        }
-        frame(&mut pages, &mut rig, &mut frame_no);
-        let stale_b = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.arg == b));
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), None,
-            "opening B supersedes A's requested reconciliation");
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-b"), Some(true));
-
-        if navigate {
-            detail_key(&mut pages, &mut rig, &mut frame_no, nj_machine::machine::Key::Back,
-                nj_machine::machine::Edge::Down);
-            let requests = rig.take_content_reqs();
-            assert_eq!(requests.len(), 1);
-            let (_, request, ret) = requests.into_iter().next().unwrap();
-            assert!(matches!(request, ContentReq::Back));
-            bridge::nav_pop_with_return(&mut pages, ret);
-        } else {
-            let ret = pages.return_state();
-            bridge::nav_pop_with_return(&mut pages, ret);
-        }
-        frame(&mut pages, &mut rig, &mut frame_no);
-
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.id == a_entry && entry.arg == a));
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), stale_b + 1,
-            "Back starts one replacement for the requested reconciliation B superseded");
-        let reconciliation = crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref());
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), Some(true));
-        if !navigate {
-            assert_eq!(detail_restore_target(&pages, a_entry),
-                Some((spot.clone(), Some("episode-a".into()),
-                    crate::screens::registry::DetailRefreshPhase::Requested)),
-                "the retry preserves the episode and focus intent");
-        }
-        assert_eq!(pages.focus(), Some(return_focus));
-        assert_eq!(detail_refresh_phase(&pages, a_entry),
-            crate::screens::registry::DetailRefreshPhase::Requested);
-
-        if navigate {
-            // BACK may restore its own navigation snapshot. Cancel that too, while the retry
-            // is outstanding, so its eventual landing must complete without ANY restore intent.
-            detail_key(&mut pages, &mut rig, &mut frame_no, nj_machine::machine::Key::Right,
-                nj_machine::machine::Edge::Down);
-            let PageMemory::Detail(memory) = pages.return_state().memory else { unreachable!() };
-            return_focus.elem = memory.keys.iter().find_map(|key| matches!(&key.identity,
-                crate::screens::registry::DetailIdentity::Related { rk, .. } if rk == "detail-c")
-                .then_some(key.elem)).expect("Related C exists");
-            assert_eq!(pages.focus(), Some(return_focus));
-            assert_eq!(detail_restore_target(&pages, a_entry), None);
-        }
-
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), reconciliation,
-            "the outstanding requested reconciliation is not duplicated");
-
-        assert!(!land_detail_for_test(&mut rig, sid, "detail-a", stale_a,
-            Some(detail_with_episode(sid, "detail-a", "Stale A", false))),
-            "A's superseded reconciliation cannot land");
-        assert!(!land_detail_for_test(&mut rig, sid, "detail-a", pre_refresh, None),
-            "the pre-refresh request was superseded before its completion");
-        assert!(!land_detail_for_test(&mut rig, sid, "detail-b", stale_b,
-            Some(crate::metadata::Detail {
-                sid,
-                rk: "detail-b".into(),
-                title: "Stale B".into(),
-                ..Default::default()
-            })), "B's stale landing cannot replace restored A");
-        assert!(rig.metadata_mut().view().current().is_some_and(|detail|
-            detail.rk == "detail-a" && detail.title == "Old A" && detail.watched));
-
-        drain_detail_workers(&mut rig);
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), Some(false));
-        pages.store_changed(crate::stores::StoreId::Metadata.ord(), reconciliation);
-        frame(&mut pages, &mut rig, &mut frame_no);
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert_eq!(pages.focus(), Some(return_focus), "completion cannot yank focus back to the episode");
-        assert_eq!(detail_restore_target(&pages, a_entry), None,
-            "the settled reconciliation releases restoration");
-        assert_eq!(detail_refresh_phase(&pages, a_entry),
-            crate::screens::registry::DetailRefreshPhase::None,
-            "reconciliation terminates independently of focus restoration");
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), reconciliation,
-            "settling restoration cannot start a duplicate request");
-
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), None);
-        drain_detail_workers(&mut rig);
+        (pages, rig, frame_no)
     }
 
-    fn detail_key(
-        pages: &mut crate::ui::dispatch::Dispatcher<bridge::AppHost>,
-        rig: &mut bridge::Bridge,
-        frame_no: &mut u32,
-        key: nj_machine::machine::Key,
-        edge: nj_machine::machine::Edge,
-    ) {
-        let at = nj_machine::machine::Tick { ms: *frame_no * 16, dt_us: 16_000 };
-        let (_, report) = bridge::frame(pages, rig, at, vec![nj_machine::machine::InputEvent {
-            at, source: nj_machine::machine::Source::Script,
-            kind: nj_machine::machine::InputKind::Key { key, edge, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
-        }]);
-        *frame_no += 1;
-        pages.prune(&report.unmounted);
+    fn push(pages: &mut crate::ui::dispatch::Dispatcher<bridge::AppHost>, rig: &mut bridge::Bridge, frame_no: &mut u32, rk: &str) {
+        bridge::nav_push(pages, detail_arg(rk));
+        frame(pages, rig, frame_no);
+        assert!(pages.nav.top_page().is_some_and(|top| top.arg == detail_arg(rk)), "{rk} is open");
     }
 
+    fn back(pages: &mut crate::ui::dispatch::Dispatcher<bridge::AppHost>, rig: &mut bridge::Bridge, frame_no: &mut u32) {
+        let ret = pages.return_state();
+        bridge::nav_pop_with_return(pages, ret);
+        frame(pages, rig, frame_no);
+    }
+
+    /// The engine's key of an episode's still on the top page.
+    fn episode_key(pages: &crate::ui::dispatch::Dispatcher<bridge::AppHost>, episode: &str) -> nj_machine::machine::FocusKey<u32> {
+        let PageMemory::Detail(memory) = pages.return_state().memory else { panic!("a detail page") };
+        nj_machine::machine::FocusKey {
+            entry: pages.nav.top_page().unwrap().id,
+            elem: memory.keys.iter().find_map(|key| matches!(&key.identity,
+                crate::screens::registry::DetailIdentity::Episode { text: false, rk, .. } if rk == episode).then_some(key.elem)).expect("an episode"),
+        }
+    }
+
+    /// Five titles deep and out again. In the frame of each Back the page below is there with its
+    /// item and its focus, the one left is gone from the store, and one read goes out behind it.
     #[test]
-    fn a_requested_detail_refresh_that_settled_while_covered_is_not_retried() {
+    fn every_page_on_the_way_back_is_as_it_was_left() {
+        let _guard = nj_base::testlock::serial();
+        let rks = ["a", "b", "c", "d", "e"];
+        let (mut pages, mut rig, mut frame_no) = opened(&[]);
+        let mut keys = Vec::new();
+        for rk in rks {
+            push(&mut pages, &mut rig, &mut frame_no, rk);
+            let gen = generation(&mut rig);
+            assert!(land_detail_for_test(&mut rig, crate::catalog::ServerId::UNSET, rk, gen,
+                Some(detail_with_episode(crate::catalog::ServerId::UNSET, rk, rk, false))));
+            pages.store_changed(crate::stores::StoreId::Metadata.ord(), gen);
+            frame(&mut pages, &mut rig, &mut frame_no);
+            let key = episode_key(&pages, "episode-a");
+            pages.set_focus(Some(key));
+            keys.push(key);
+        }
+        assert_eq!(titles(&mut rig, &rks), rks.map(|rk| Some(rk.to_string())), "covered pages keep theirs");
+        for below in (0..rks.len() - 1).rev() {
+            let before = generation(&mut rig);
+            back(&mut pages, &mut rig, &mut frame_no);
+            let there: Vec<_> = rks.iter().enumerate().map(|(i, rk)| (i <= below).then(|| rk.to_string())).collect();
+            assert_eq!(titles(&mut rig, &rks), there, "back to {}", rks[below]);
+            assert_eq!(rig.metadata_mut().view().current().map(|d| d.rk.as_str()), Some(rks[below]));
+            assert_eq!(pages.focus(), Some(keys[below]), "back to {}", rks[below]);
+            assert_eq!(generation(&mut rig), before + 1, "it is read again behind what it shows");
+        }
+        // That read fails: nothing changes. A write that covered pages heard of is on them.
+        let gen = generation(&mut rig);
+        assert!(!land_detail_for_test(&mut rig, crate::catalog::ServerId::UNSET, "a", gen, None));
+        assert_eq!(titles(&mut rig, &["a"]), [Some("a".to_string())]);
+        drain_detail_workers(&mut rig);
+    }
+
+    /// Back before the second title has answered: its answer belongs to a page that is gone.
+    #[test]
+    fn the_answer_of_a_page_that_was_left_reaches_no_other_page() {
+        let _guard = nj_base::testlock::serial();
+        let (mut pages, mut rig, mut frame_no) = opened(&["a"]);
+        push(&mut pages, &mut rig, &mut frame_no, "b");
+        let b = generation(&mut rig);
+        back(&mut pages, &mut rig, &mut frame_no);
+        assert!(!land_detail_for_test(&mut rig, crate::catalog::ServerId::UNSET, "b", b,
+            Some(detail_with_episode(crate::catalog::ServerId::UNSET, "b", "b", false))));
+        assert_eq!(titles(&mut rig, &["a", "b"]), [Some("a".to_string()), None]);
+        assert_eq!(rig.metadata_mut().view().current().map(|d| d.rk.as_str()), Some("a"));
+        // Opened once more it is read once more.
+        push(&mut pages, &mut rig, &mut frame_no, "b");
+        assert_eq!(generation(&mut rig), b + 2, "one read for the return to a, one for b");
+        drain_detail_workers(&mut rig);
+    }
+
+    /// A page covered before it had anything to show gets its own answer where it is.
+    #[test]
+    fn a_covered_page_gets_its_own_answer() {
+        let _guard = nj_base::testlock::serial();
+        let (mut pages, mut rig, mut frame_no) = opened(&[]);
+        push(&mut pages, &mut rig, &mut frame_no, "a");
+        let a = generation(&mut rig);
+        push(&mut pages, &mut rig, &mut frame_no, "b");
+        assert!(land_detail_for_test(&mut rig, crate::catalog::ServerId::UNSET, "a", a,
+            Some(detail_with_episode(crate::catalog::ServerId::UNSET, "a", "a", false))));
+        assert_eq!(titles(&mut rig, &["a", "b"]), [Some("a".to_string()), None]);
+        assert!(rig.metadata_mut().view().detail_loading(), "the page on top still waits for its own");
+        drain_detail_workers(&mut rig);
+    }
+
+    /// The same title open twice: leaving the upper page leaves the lower one its data. Leaving both
+    /// for Home, by whatever way, leaves the store empty.
+    #[test]
+    fn the_stack_decides_what_the_stores_keep() {
+        let _guard = nj_base::testlock::serial();
+        let (mut pages, mut rig, mut frame_no) = opened(&["a", "b", "a"]);
+        back(&mut pages, &mut rig, &mut frame_no);
+        assert_eq!(titles(&mut rig, &["a", "b"]), ["a", "b"].map(|rk| Some(rk.to_string())));
+        back(&mut pages, &mut rig, &mut frame_no);
+        assert_eq!(titles(&mut rig, &["a", "b"]), [Some("a".to_string()), None]);
+        push(&mut pages, &mut rig, &mut frame_no, "c");
+        bridge::show_page(&mut pages, AppArg::Home);
+        frame(&mut pages, &mut rig, &mut frame_no);
+        frame(&mut pages, &mut rig, &mut frame_no);
+        assert!(pages.nav.top_page().is_some_and(|top| top.arg == AppArg::Home));
+        assert_eq!(titles(&mut rig, &["a", "b", "c"]), [None, None, None]);
+        assert!(rig.metadata_mut().view().current().is_none());
+        drain_detail_workers(&mut rig);
+    }
+
+    /// Playback ended on an episode of another season: the page opens it there, with the focus on it.
+    #[test]
+    fn the_page_shows_the_episode_playback_ended_on() {
         let _guard = nj_base::testlock::serial();
         let sid = crate::catalog::ServerId::UNSET;
-        let a = AppArg::Content(ContentArg::Detail { sid, rk: "detail-a".into() });
-        let person = AppArg::Content(ContentArg::Person {
-            sid,
-            key: "person".into(),
-            guid: "person-guid".into(),
-            name: "Person".into(),
-            thumb: String::new(),
-        });
-        let mut pages = crate::ui::dispatch::Dispatcher::<bridge::AppHost>::new();
-        let mut rig = bridge::Bridge::for_test(|| 0);
-        let mut frame_no = 0;
-
-        bridge::show_page(&mut pages, a.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        let a_entry = pages.nav.top_page().expect("Detail A mounted").id;
-
-        drain_detail_workers(&mut rig);
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), Some(detail_with_episode(
-            sid, "detail-a", "Old A", true,
-        )));
-        pages.store_changed(crate::stores::StoreId::Metadata.ord(), 1);
-        frame(&mut pages, &mut rig, &mut frame_no);
-
-        let PageMemory::Detail(memory) = pages.return_state().memory else {
-            panic!("Detail A publishes Detail memory");
+        let (mut pages, mut rig, mut frame_no) = opened(&["a"]);
+        let show = |cur: usize| {
+            let mut d = detail_with_episode(sid, "a", "a", false);
+            d.seasons.push(crate::metadata::Season { rk: "season-3".into(), index: 3, title: "Season 3".into(),
+                leaf_count: 1, viewed_leaf_count: 0 });
+            d.cur_season = cur;
+            if cur == 1 { d.episodes = vec![crate::metadata::Episode { rk: "episode-b".into(), index: 1, season: 3, ..Default::default() }]; }
+            d
         };
-        let focus = nj_machine::machine::FocusKey {
-            entry: a_entry,
-            elem: memory.keys.iter().find_map(|key| matches!(&key.identity,
-                crate::screens::registry::DetailIdentity::Episode { rk, text: true, .. }
-                if rk == "episode-a").then_some(key.elem))
-                .expect("the loaded episode text row has a stable key"),
-        };
-        pages.set_focus(Some(focus));
-        let PageMemory::Detail(memory) = pages.return_state().memory else { unreachable!() };
-        let spot = memory.spot;
-
-        let pre_refresh = crate::metadata::begin_detail_for_test(rig.metadata_mut().adapter_ref(), sid, "detail-a");
-        refresh_content(&mut pages, &mut rig, crate::stores::viewstate::DetailRefresh {
-            sid,
-            rk: "detail-a".into(),
-            keep: Some("episode-a".into()),
-        });
+        let gen = rig.metadata_mut().begin_detail_for_test(sid, "a");
+        assert!(land_detail_for_test(&mut rig, sid, "a", gen, Some(show(0))));
         frame(&mut pages, &mut rig, &mut frame_no);
-        assert!(!land_detail_for_test(&mut rig, sid, "detail-a", pre_refresh, None));
-        let reconciliation = crate::metadata::begin_detail_for_test(rig.metadata_mut().adapter_ref(), sid, "detail-a");
-        assert_eq!(detail_restore_target(&pages, a_entry),
-            Some((spot, Some("episode-a".into()),
-                crate::screens::registry::DetailRefreshPhase::Requested)));
-
-        bridge::nav_push(&mut pages, person.clone());
+        refresh_content(&mut pages, &mut rig, crate::stores::viewstate::DetailRefresh { sid, rk: "a".into() },
+            Some((3, "episode-b".into())));
         frame(&mut pages, &mut rig, &mut frame_no);
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.arg == person));
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), Some(true));
-
-        pages.nav.tabs.stack.transition =
-            Box::new(crate::ui::containers::transition::Immediate);
-        let mut settle = SettleDetailBeforeRestoredEnter {
-            sid,
-            generation: reconciliation,
-            detail: Some(detail_with_episode(sid, "detail-a", "Refreshed A", true)),
-            expected_fresh: true,
-            landed: false,
-            store: rig.metadata_mut() as *mut _,
-        };
-        let ret = pages.return_state();
-        bridge::nav_pop_with_return(&mut pages, ret);
-        let (_, report) = bridge::frame_with_tap(&mut pages, &mut rig,
-            nj_machine::machine::Tick { ms: frame_no * 16, dt_us: 16_000 }, Vec::new(), &mut settle);
-        frame_no += 1;
-        pages.prune(&report.unmounted);
-
-        assert!(settle.landed, "the reconciliation settles at the restored Enter boundary");
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.id == a_entry && entry.arg == a));
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), reconciliation,
-            "Enter must not duplicate the reconciliation that already settled");
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), Some(false));
+        let gen = generation(&mut rig);
+        assert!(land_detail_for_test(&mut rig, sid, "a", gen, Some(show(1))));
+        pages.store_changed(crate::stores::StoreId::Metadata.ord(), gen);
         frame(&mut pages, &mut rig, &mut frame_no);
-        assert_eq!(pages.focus(), Some(focus), "the addressed episode focus still restores");
-        assert_eq!(detail_restore_target(&pages, a_entry), None,
-            "the terminal reconciliation consumes the episode restore intent");
-        assert_eq!(detail_return_waiting(&pages, a_entry), Some(false),
-            "the return cannot remain waiting after the terminal reconciliation");
-
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), None);
-        drain_detail_workers(&mut rig);
-    }
-
-    #[test]
-    fn a_failed_requested_refresh_with_no_cached_detail_is_not_retried_on_restore() {
-        let _guard = nj_base::testlock::serial();
-        let sid = crate::catalog::ServerId::UNSET;
-        let a = AppArg::Content(ContentArg::Detail { sid, rk: "detail-a".into() });
-        let person = AppArg::Content(ContentArg::Person {
-            sid,
-            key: "person".into(),
-            guid: "person-guid".into(),
-            name: "Person".into(),
-            thumb: String::new(),
-        });
-        let mut pages = crate::ui::dispatch::Dispatcher::<bridge::AppHost>::new();
-        let mut rig = bridge::Bridge::for_test(|| 0);
-        let mut frame_no = 0;
-
-        bridge::show_page(&mut pages, a.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        let a_entry = pages.nav.top_page().expect("Detail A mounted").id;
-
-        drain_detail_workers(&mut rig);
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), Some(detail_with_episode(
-            sid, "detail-a", "Old A", true,
-        )));
-        pages.store_changed(crate::stores::StoreId::Metadata.ord(), 1);
-        frame(&mut pages, &mut rig, &mut frame_no);
-
-        let PageMemory::Detail(memory) = pages.return_state().memory else {
-            panic!("Detail A publishes Detail memory");
-        };
-        let focus = nj_machine::machine::FocusKey {
-            entry: a_entry,
-            elem: memory.keys.iter().find_map(|key| matches!(&key.identity,
-                crate::screens::registry::DetailIdentity::Episode { rk, text: true, .. }
-                if rk == "episode-a").then_some(key.elem))
-                .expect("the loaded episode text row has a stable key"),
-        };
-        pages.set_focus(Some(focus));
-        let PageMemory::Detail(memory) = pages.return_state().memory else { unreachable!() };
-        let spot = memory.spot;
-
-        let pre_refresh = crate::metadata::begin_detail_for_test(rig.metadata_mut().adapter_ref(), sid, "detail-a");
-        refresh_content(&mut pages, &mut rig, crate::stores::viewstate::DetailRefresh {
-            sid,
-            rk: "detail-a".into(),
-            keep: Some("episode-a".into()),
-        });
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert!(!land_detail_for_test(&mut rig, sid, "detail-a", pre_refresh, None));
-        let reconciliation = crate::metadata::begin_detail_for_test(rig.metadata_mut().adapter_ref(), sid, "detail-a");
-        assert_eq!(detail_restore_target(&pages, a_entry),
-            Some((spot, Some("episode-a".into()),
-                crate::screens::registry::DetailRefreshPhase::Requested)));
-
-        bridge::nav_push(&mut pages, person.clone());
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.arg == person));
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), Some(true));
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), None);
-        assert!(rig.metadata_mut().view().current().is_none(),
-            "the unsuccessful reconciliation has no cached Detail to fall back to");
-
-        pages.nav.tabs.stack.transition =
-            Box::new(crate::ui::containers::transition::Immediate);
-        let mut settle = SettleDetailBeforeRestoredEnter {
-            sid,
-            generation: reconciliation,
-            detail: None,
-            expected_fresh: false,
-            landed: false,
-            store: rig.metadata_mut() as *mut _,
-        };
-        let ret = pages.return_state();
-        bridge::nav_pop_with_return(&mut pages, ret);
-        let (_, report) = bridge::frame_with_tap(&mut pages, &mut rig,
-            nj_machine::machine::Tick { ms: frame_no * 16, dt_us: 16_000 }, Vec::new(), &mut settle);
-        frame_no += 1;
-        pages.prune(&report.unmounted);
-
-        assert!(settle.landed, "the failed reconciliation settles at restored Enter");
-        assert!(pages.nav.top_page().is_some_and(|entry| entry.id == a_entry && entry.arg == a));
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), reconciliation,
-            "terminal failure must not be retried through the ordinary cold-body branch");
-        assert_eq!(rig.metadata_mut().view().detail_request_status(sid, "detail-a"), Some(false));
-
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert_eq!(detail_restore_target(&pages, a_entry), None,
-            "terminal failure retires the restore intent without a cached Detail");
-        assert_eq!(detail_return_waiting(&pages, a_entry), Some(false),
-            "failed restoration cannot remain permanently waiting");
-        frame(&mut pages, &mut rig, &mut frame_no);
-        assert_eq!(crate::metadata::detail_generation_for_test(rig.metadata_mut().adapter_ref()), reconciliation,
-            "settled failure cannot start a delayed duplicate request");
-
-        rig.metadata_mut().run(crate::stores::metadata::MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(rig.metadata_mut().state_mut(), None);
+        assert_eq!(rig.metadata_mut().view().of(sid, "a").map(|d| d.cur_season), Some(1));
+        assert_eq!(pages.focus(), Some(episode_key(&pages, "episode-b")));
         drain_detail_workers(&mut rig);
     }
 }
@@ -2220,71 +1561,39 @@ pub(crate) fn restore_played_entry(app: &mut App, next_held: bool) {
     // `run::playback_tick` does, once the stop's report has reached the server, so the answer
     // carries the position it reported. Field report: a film stopped at 38 min started again
     // from 0 on the same page's Play.
-    app.refresh_detail_after_playback = Some(crate::stores::viewstate::DetailRefresh {
-        sid: *sid,
-        rk: rk.clone(),
-        keep: reveal.as_ref().map(|(_, rk)| rk.clone()),
-    });
+    app.refresh_detail_after_playback = Some((
+        crate::stores::viewstate::DetailRefresh { sid: *sid, rk: rk.clone() }, reveal.clone()));
     let Some(instance) = entry.inst.as_ref().map(|i| i.id) else { return };
-    let PageMemory::Detail(memory) = &entry.ret.memory else { return };
-    let mut spot = memory.spot.clone();
-    let episode = reveal.map(|(season, rk)| { spot.season = Some(season); rk });
-    if episode.is_some() {
-        app.pages.emit(MachineId::Nav, Fx::Deliver(MachineId::Instance(instance),
-            Delivery::Screen(ScreenEvent::App(AppMsg::DetailRestore {
-                spot,
-                episode,
-                refresh: crate::screens::registry::DetailRefreshPhase::None,
-            }))));
+    if let Some((season, episode)) = reveal {
+        emit_reveal(&mut app.pages, instance, season, episode);
     }
 }
 
+fn emit_reveal(pages: &mut crate::ui::dispatch::Dispatcher<bridge::AppHost>, page: nj_machine::machine::InstanceId,
+    season: i64, episode: String) {
+    pages.emit(MachineId::Nav, Fx::Deliver(MachineId::Instance(page),
+        Delivery::Screen(ScreenEvent::App(AppMsg::DetailReveal { season, episode }))));
+}
+
+/// Read the item of the page a write or a playback changed again, and show the episode playback
+/// ended on (its season and key) once it is listed. Only the page on top is read: every other one
+/// reads itself when it is gone back to.
 pub(crate) fn refresh_content(
     pages: &mut crate::ui::dispatch::Dispatcher<bridge::AppHost>,
     bridge: &mut bridge::Bridge,
     target: crate::stores::viewstate::DetailRefresh,
+    reveal: Option<(i64, String)>,
 ) {
-    // A write may finish after another Detail has covered its origin. The covered instance must
-    // retain the addressed restore intent, but the ONE Metadata slot belongs to the top page: an
-    // eager fetch here would supersede that visible Detail's load. So a covered entry is armed
-    // with `Deferred` and starts nothing.
-    //
-    // A VISIBLE entry starts here, synchronously, through Metadata's same-turn boundary
-    // (`Bridge::metadata_run`, the sibling of `browse_run`/`person_run`/`viewstate_run` —
-    // `stores/mod.rs`'s "same-turn application boundaries call a method on the `Stores` value
-    // they already hold"). This is trap T2 and the reason this function takes the Bridge at all:
-    // `Requested` must not be observable before the owning store has admitted the request, or a
-    // Tick or `StoreChanged` already queued behind this effect reads the PREVIOUS reconciliation's
-    // terminal `Some(false)` and `pump_restore` silently drops the obligation. Queuing the command
-    // as an `AppFx::Store` instead puts two queue hops between the phase and its admission, which
-    // is exactly that window.
-    let Some(entry) = pages.nav.tabs.stack.entries.iter().rev()
-        .find(|e| detail_refresh_matches(&e.arg, &target)) else { return };
-    let AppArg::Content(ContentArg::Detail { .. }) = &entry.arg else { return };
-    let Some(instance) = entry.inst.as_ref().map(|i| i.id) else { return };
-    let owns_metadata = pages.nav.top_page().is_some_and(|top| top.id == entry.id);
-    let memory = if owns_metadata {
-        pages.return_state().memory
-    } else { entry.ret.memory.clone() };
-    let PageMemory::Detail(spot) = memory else { return };
-    let spot = spot.spot;
-    if owns_metadata {
-        bridge.metadata_run(crate::stores::metadata::MetadataCmd::RequestDetail {
-            sid: target.sid,
-            rk: target.rk.clone(),
-            season: spot.season,
-        });
+    let Some(top) = pages.nav.top_page().filter(|top| detail_refresh_matches(&top.arg, &target)) else { return };
+    let instance = top.inst.as_ref().map(|i| i.id);
+    bridge.metadata_run(crate::stores::metadata::MetadataCmd::RequestDetail {
+        sid: target.sid,
+        rk: target.rk,
+        season: reveal.as_ref().map(|(season, _)| *season),
+    });
+    if let (Some(instance), Some((season, episode))) = (instance, reveal) {
+        emit_reveal(pages, instance, season, episode);
     }
-    pages.emit(MachineId::Nav, Fx::Deliver(MachineId::Instance(instance),
-        Delivery::Screen(ScreenEvent::App(AppMsg::DetailRestore {
-            spot,
-            episode: target.keep,
-            refresh: if owns_metadata {
-                crate::screens::registry::DetailRefreshPhase::Requested
-            } else {
-                crate::screens::registry::DetailRefreshPhase::Deferred
-            },
-        }))));
 }
 
 fn detail_refresh_matches(arg: &AppArg, target: &crate::stores::viewstate::DetailRefresh) -> bool {

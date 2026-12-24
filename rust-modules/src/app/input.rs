@@ -249,7 +249,7 @@ impl EdgeScroll {
 /// D7: this used to be `MetadataCmd::LoadDetailNow` — a BLOCKING fetch run on the press frame —
 /// followed immediately by a read of `crate::metadata::current()`, which only worked BECAUSE the
 /// load had already finished by the next statement (`load_detail_now`'s own doc: "every remaining
-/// call of this is a deliberate freeze"). `activate_card` now fires `MetadataCmd::RequestDetail`
+/// call of this is a deliberate freeze"). `activate_card` now fires `MetadataCmd::RequestPlaying`
 /// (non-blocking) and arms one of these; [`menu_play_tick`] is the continuation, run every frame
 /// from the same site `app/run.rs` already pumps the detail landing from, never on the press frame
 /// itself.
@@ -333,7 +333,7 @@ pub(crate) unsafe fn activate_card(
                 };
                 // a show/season row's parent lives on the SAME server as the row itself
                 let sid = mm.sid;
-                bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: expect.clone(), season: None });
+                bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk: expect.clone() });
                 *menu_play_await = Some(MenuPlayAwait {
                     sid,
                     expect,
@@ -457,7 +457,7 @@ mod activate_card_tests {
     use super::*;
 
     /// A show/season Play must not decide play-vs-open on the press frame: it fires an ASYNC
-    /// `RequestDetail` and arms [`MenuPlayAwait`], leaving `metadata::detail_loading()` `true`
+    /// `RequestPlaying` and arms [`MenuPlayAwait`], leaving `metadata::detail_loading()` `true`
     /// until [`menu_play_tick`] is driven by a subsequent frame's landing (or its settled
     /// failure, or the ceiling) — see this function's own doc for the pre-fix run that motivated
     /// it.
@@ -491,7 +491,7 @@ mod activate_card_tests {
         }
 
         assert!(
-            crate::metadata::detail_loading(bridge.metadata_mut().adapter_ref()),
+            bridge.metadata_view().detail_loading(),
             "the parent detail must still be IN FLIGHT right after the press — the play/open \
              decision must wait for menu_play_tick, not run on this call"
         );
@@ -536,7 +536,7 @@ mod activate_card_tests {
             crate::screens::registry::ContentArg::Collection(id)
                 if id.rk == "50001" && id.sec == 0 && id.tag == 0 && id.name.is_empty()));
         assert!(menu_play_await.is_none(), "a collection must not arm playback");
-        assert!(!crate::metadata::detail_loading(bridge.metadata_mut().adapter_ref()),
+        assert!(!bridge.metadata_view().detail_loading(),
             "a collection must not request movie metadata");
     }
 }
@@ -664,7 +664,6 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
                 Some(crate::stores::viewstate::DetailRefresh {
                     sid: *sid,
                     rk: detail_rk.clone(),
-                    keep: Some(rk.clone()),
                 })
             });
             // NO GUID from here, and deliberately: a catalog row carries none, and the guid the

@@ -260,24 +260,31 @@ impl Person {
 /// step/draw. It carries no selector and cannot outlive the owner borrow that produced it.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PersonView<'a> {
-    current: Option<&'a Person>,
+    pages: &'a [Person],
 }
 
 impl<'a> PersonView<'a> {
+    /// The top page's person.
     pub(crate) fn current(self) -> Option<&'a Person> {
-        self.current
+        self.pages.last()
+    }
+    /// The person of the page that shows `(sid, key)`, whether that page is on top or covered.
+    pub(crate) fn of(self, sid: ServerId, key: &str) -> Option<&'a Person> {
+        self.pages.iter().find(|p| crate::catalog::same_item((p.sid, &p.key), (sid, key)))
     }
 
-    pub(crate) fn loading(self) -> bool {
+    pub(crate) fn loading(self, sid: ServerId, key: &str) -> bool {
         // A failed fetch remains pending because the owner retries it after the backoff.
-        self.current.is_some_and(|person| !person.landed)
+        self.of(sid, key).is_some_and(|person| !person.landed)
     }
 }
 
 /// Main-thread logical state for one Person owner. Generation and retry ladders move with the
 /// model instead of selecting process state.
 pub(crate) struct PersonState {
-    current: Option<Person>,
+    /// One for each open page, the top one at the end. A person is here as long as the navigation
+    /// stack has a page for them ([`Self::keep`]); only the top one asks the server for anything.
+    pages: Vec<Person>,
     generation: u32,
     retry_cd: [u32; NFETCH],
 }
@@ -285,7 +292,7 @@ pub(crate) struct PersonState {
 impl Default for PersonState {
     fn default() -> Self {
         Self {
-            current: None,
+            pages: Vec::new(),
             generation: 0,
             retry_cd: [0; NFETCH],
         }
@@ -294,11 +301,20 @@ impl Default for PersonState {
 
 impl PersonState {
     pub(crate) fn view(&self) -> PersonView<'_> {
-        PersonView { current: self.current.as_ref() }
+        PersonView { pages: &self.pages }
     }
 
     fn current(&self) -> Option<&Person> {
-        self.current.as_ref()
+        self.pages.last()
+    }
+
+    /// Let go of every person no page shows. The navigation stack is asked every frame, so there is
+    /// no way off a page that forgets to say so.
+    pub(crate) fn keep(&mut self, adapter: &PersonAdapter, shown: impl Fn(ServerId, &str) -> bool) {
+        if self.current().is_some_and(|p| !shown(p.sid, &p.key)) {
+            self.supersede(adapter);
+        }
+        self.pages.retain(|p| shown(p.sid, &p.key));
     }
 }
 
@@ -331,7 +347,7 @@ pub(crate) fn facts_pending(p: &Person) -> bool {
 
 // ---- fetch plumbing (generation + single-flight + mailbox + retry backoff) -------------------
 
-/// Bumped by every [`open`]/[`close`]/[`reset`]: a landing whose generation no longer matches is
+/// Bumped by every [`open`] of another person, by [`PersonState::keep`] and by [`reset`]: a landing whose generation no longer matches is
 /// discarded by [`PersonState::pump`], so a slow fetch for the actor you just left can never repopulate the
 /// one you are looking at now.
 /// The three requests this page makes OF ONE SERVER. Adding one is a constant, one arm in
@@ -651,9 +667,10 @@ fn resettle(p: &mut Person) {
 ///
 /// Returns whether anything matched. **MAIN THREAD.**
 fn set_watched_local(state: &mut PersonState, sid: ServerId, rk: &str, on: bool) -> bool {
-    let Some(p) = state.current.as_mut() else {
-        return false;
-    };
+    state.pages.iter_mut().fold(false, |hit, p| set_watched_on(p, sid, rk, on) || hit)
+}
+
+fn set_watched_on(p: &mut Person, sid: ServerId, rk: &str, on: bool) -> bool {
     let mut hit = false;
     for m in p
         .srcs
@@ -684,11 +701,9 @@ fn set_watched_local(state: &mut PersonState, sid: ServerId, rk: &str, on: bool)
 /// takes the whole roster, and every other entry resolves its own id from `guid` first.
 ///
 /// **Idempotent on the identity already held** (review round 1, P1): a redundant `Open` for the
-/// `(sid, key)` the store already holds is a no-op — no generation bump, no fetch-claim clear, no
-/// rebuilt `Person`. This is what lets `screens::person`'s `Enter(_) | Uncover` arm call
-/// `request_store` unconditionally rather than only when its own `person(cx)` read is `None`: the
-/// two-phase `AppFx::Store` queue can deliver a same-identity `Close` (an evicted covered/stacked
-/// body's `Unmount`) ahead of a fresh page's `Open` in the same drain, and the guard below is what
+/// `(sid, key)` already on top is a no-op — no generation bump, no fetch-claim clear, no rebuilt
+/// `Person`. This is what lets `screens::person`'s `Enter(_) | Uncover` arm call `request_store`
+/// unconditionally: the guard below is what
 /// keeps a *genuinely* redundant Open — the store already correctly settled on this identity —
 /// from refetching or dropping in-flight work for a page that never actually lost it.
 fn open(
@@ -700,19 +715,23 @@ fn open(
     name: &str,
     thumb: &str,
 ) {
-    if state
-        .current
-        .as_ref()
-        .is_some_and(|p| crate::catalog::same_item((p.sid, p.key.as_str()), (sid, key)))
-    {
-        return;
+    match state.pages.iter().position(|p| crate::catalog::same_item((p.sid, p.key.as_str()), (sid, key))) {
+        Some(i) if i + 1 == state.pages.len() => return,
+        // Back to a page that was covered by another person's: it is as it was, and the next pump
+        // asks for whatever it had not got yet.
+        Some(i) => {
+            state.supersede(adapter);
+            let p = state.pages.remove(i);
+            state.pages.push(p);
+            return;
+        }
+        None => state.supersede(adapter),
     }
-    state.supersede(adapter);
     let srcs = sources(sid, key, name);
     // Only a Jellyfin server has a person record to read.
     let ask_profile = !guid.is_empty()
         && crate::catalog::client_for(sid).is_some_and(|c| c.jf().is_some());
-    state.current = Some(Person {
+    state.pages.push(Person {
         sid,
         key: key.to_string(),
         guid: guid.to_string(),
@@ -732,17 +751,9 @@ fn open(
     });
     // A page with NO source at all has already answered — see `resettle`'s fold. Deriving it
     // here rather than hardcoding `landed: false` is what keeps that rule in one place.
-    if let Some(p) = state.current.as_mut() {
+    if let Some(p) = state.pages.last_mut() {
         resettle(p);
     }
-}
-
-/// Drop the open person and supersede any fetch for it — on leaving the page. Without the
-/// supersede, a landing arriving after the page closed would repopulate the owner's model behind whatever
-/// screen is now mounted (the bug `metadata::clear` carries the same guard for).
-fn close(state: &mut PersonState, adapter: &PersonAdapter) {
-    state.supersede(adapter);
-    state.current = None;
 }
 
 /// Wipe the store on a profile/account switch — the browse/pms twin of `install_pms`'s reset. A
@@ -750,7 +761,8 @@ fn close(state: &mut PersonState, adapter: &PersonAdapter) {
 /// It is also what makes [`sources`]' read-once safe: the roster only changes on the paths that
 /// call this.
 fn reset(state: &mut PersonState, adapter: &PersonAdapter) {
-    close(state, adapter);
+    state.supersede(adapter);
+    state.pages.clear();
 }
 
 /// `stores::person`'s one door onto every [`PersonCmd`](crate::stores::person::PersonCmd) (D3):
@@ -775,10 +787,6 @@ impl PersonState {
                 open(self, adapter, sid, &key, &guid, &name, &thumb);
                 true
             }
-            PersonCmd::Close => {
-                close(self, adapter);
-                true
-            }
             PersonCmd::Reset => {
                 reset(self, adapter);
                 true
@@ -788,21 +796,6 @@ impl PersonState {
             }
         }
     }
-}
-
-/// Whether one server's contribution to this person's shelves is still unresolved.
-///
-/// This is deliberately narrower than [`PersonView::loading`]: the page may stop its global spinner as soon
-/// as any source contributes content, while a saved card from another source still needs its own
-/// `/media` answer before the screen may decide that identity is gone. A failed resolve or media
-/// request remains pending here because [`maybe_spawn`] retries it after backoff. An absent source
-/// is not pending (the roster no longer offers a way for that card to return), and a successful
-/// empty media answer or resolved "no record" is settled through [`Src::settled`].
-pub(crate) fn media_resolving(p: &Person, sid: ServerId) -> bool {
-    p.srcs
-        .iter()
-        .find(|source| source.sid == sid)
-        .is_some_and(|source| !source.settled())
 }
 
 /// MAIN THREAD, once a frame while the page is up: apply every landed fetch and schedule the next.
@@ -856,7 +849,7 @@ fn sync_roster(state: &mut PersonState, adapter: &PersonAdapter) -> bool {
     }
     state.supersede(adapter);
     let srcs = sources(sid, &key, &name);
-    let Some(p) = state.current.as_mut() else {
+    let Some(p) = state.pages.last_mut() else {
         return false;
     };
     p.srcs = srcs;
@@ -878,7 +871,7 @@ fn src_of(p: &Person, i: usize) -> Option<(ServerId, usize)> {
 
 /// Install ONE landing on the open person. Returns whether anything actually changed.
 fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
-    let Some(p) = state.current.as_mut() else {
+    let Some(p) = state.pages.last_mut() else {
         return false;
     };
     match what {
@@ -1054,7 +1047,7 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
             let Some(c) = crate::catalog::client_for(p.sid) else {
                 state.retry_cd[i] = RETRY_FRAMES;
                 // The server has left the registry: nothing to wait for ([`facts_pending`]).
-                if let Some(p) = state.current.as_mut() { p.profile_tried = true; }
+                if let Some(p) = state.pages.last_mut() { p.profile_tried = true; }
                 return;
             };
             Some(c)
@@ -1228,7 +1221,7 @@ impl PersonState {
 /// `ui::person`'s tests open in) and then re-derives the merge, so what the screen reads came
 /// through the same projection a real landing does.
 pub(crate) fn install_for_test(&mut self, movies: Vec<PmsMovie>, shows: Vec<PmsMovie>) {
-    let Some(p) = self.current.as_mut() else {
+    let Some(p) = self.pages.last_mut() else {
         return;
     };
     if p.srcs.is_empty() {
@@ -1248,26 +1241,6 @@ pub(crate) fn install_for_test(&mut self, movies: Vec<PmsMovie>, shows: Vec<PmsM
     });
     p.srcs[0].landed = true;
     p.srcs[0].roled = false;
-    resettle(p);
-}
-
-/// TEST ONLY: land one named source's shelves through the same per-source ownership and merge
-/// projection as [`apply_landing`]'s successful media arm. It touches no other source and therefore
-/// supports multi-source pending-return tests.
-pub(crate) fn install_source_for_test(&mut self, sid: ServerId, movies: Vec<PmsMovie>, shows: Vec<PmsMovie>) {
-    let Some(p) = self.current.as_mut() else {
-        return;
-    };
-    let Some(source) = p.srcs.iter_mut().find(|source| source.sid == sid) else {
-        return;
-    };
-    source.shelves = [movies, shows].map(|items| Shelf {
-        total: items.len(),
-        items,
-        roles: Vec::new(),
-    });
-    source.landed = true;
-    source.roled = false;
     resettle(p);
 }
 
@@ -1365,7 +1338,8 @@ mod tests {
         fn open(&mut self, sid: ServerId, key: &str, guid: &str, name: &str, thumb: &str) {
             open(&mut self.state, &self.adapter, sid, key, guid, name, thumb);
         }
-        fn close(&mut self) { close(&mut self.state, &self.adapter); }
+        /// Every page is gone from the stack.
+        fn close(&mut self) { self.state.keep(&self.adapter, |_, _| false); }
         fn reset(&mut self) {
             self.adapter = Arc::new(Default::default());
             reset(&mut self.state, &self.adapter);
@@ -1378,7 +1352,7 @@ mod tests {
         }
         fn pump(&mut self) -> bool { self.state.pump(&self.adapter) }
         fn sync_roster(&mut self) -> bool { sync_roster(&mut self.state, &self.adapter) }
-        fn loading(&self) -> bool { self.state.view().loading() }
+        fn loading(&self) -> bool { self.current().is_some_and(|person| !person.landed) }
         /// Park EVERY fetch, so a take's RELEASE of a single-flight flag is observable rather than
         /// immediately masked by the next fetch claiming it — and, more importantly, so the host
         /// suite spawns NO worker: one would reach for a PMS client that isn't installed, and a
@@ -1534,7 +1508,7 @@ mod tests {
         let mut owner = Owner::default();
         let _isolated = mailbox_fixture();
         owner.open(S0, "7", "guid-7", "Ada", "");
-        let p = owner.state.current.as_mut().unwrap();
+        let p = owner.state.pages.last_mut().unwrap();
         (p.profiled, p.profile_tried) = (false, false);
         assert!(owner.apply(F_PROFILE, Landing::Profile(None)));
         assert!(!facts_pending(owner.current().unwrap()));
@@ -1673,35 +1647,6 @@ mod tests {
             tag_key: guid.into(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn per_source_media_resolution_stays_pending_across_failure_until_an_answer() {
-        let mut owner = Owner::default();
-        let _isolated = mailbox_fixture();
-        owner.reset();
-        owner.open(S0, "6059", "guid", "Somebody", "");
-        assert!(media_resolving(owner.current().unwrap(), S0));
-
-        assert!(
-            !owner.apply(at(S0, K_MEDIA), Landing::Media(None)),
-            "a transport failure changes no published shelves"
-        );
-        assert!(
-            media_resolving(owner.current().unwrap(), S0),
-            "failure backs off and retries; it is not a terminal missing answer"
-        );
-
-        assert!(owner.apply(at(S0, K_MEDIA), media(Vec::new(), Vec::new())));
-        assert!(
-            !media_resolving(owner.current().unwrap(), S0),
-            "a successful empty media response is a terminal answer for this source"
-        );
-        assert!(
-            !media_resolving(owner.current().unwrap(), S1),
-            "a source absent from the current roster cannot restore a card"
-        );
-        owner.reset();
     }
 
     /// The shelves are filled from each ROW's `type`, never from the container's `viewGroup` —
@@ -2124,7 +2069,7 @@ mod tests {
         let _isolated = mailbox_fixture();
         owner.open(S0, "6059", "5d7768268718ba001e311be6", "Peter Sallis", "");
         // S0 holds no client, so `open` settled the profile; put the page back in its wait.
-        owner.state.current.as_mut().unwrap().profiled = false;
+        owner.state.pages.last_mut().unwrap().profiled = false;
         let gen = owner.gen();
         owner.land(
             at(S0, K_MEDIA),
@@ -2176,7 +2121,7 @@ mod tests {
         let _serial = mailbox_fixture();
         owner.open(S0, "6059", "0000000000000000000000ff", "Nobody", "");
         // S0 holds no client, so `open` settled the profile; put the page back in its wait.
-        owner.state.current.as_mut().unwrap().profiled = false;
+        owner.state.pages.last_mut().unwrap().profiled = false;
         let gen = owner.gen();
         owner.hold_off();
 
@@ -2601,7 +2546,7 @@ mod tests {
         let sid = crate::catalog::register_for_test("person-waiting", "127.0.0.1", 1, "jf", "cid");
         crate::jf::seat::register(crate::catalog::client_for(sid).unwrap().origin());
         owner.open(sid, "1", "guid", "Somebody", "");
-        let p = owner.state.current.as_mut().expect("open mounts a person");
+        let p = owner.state.pages.last_mut().expect("open mounts a person");
         assert!(facts_pending(p), "before any attempt, the band is genuinely waiting");
         p.profile_tried = true;
         assert!(

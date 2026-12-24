@@ -76,9 +76,8 @@ pub(super) fn reset_tracker_for_test(adapter: &super::MetadataAdapter, enabled: 
     arm(adapter, enabled);
 }
 
-/// Replies one batch may hold: a terminal per request that may be out, and what the live one landed
-/// before its own.
-const MAX_REPLIES: usize = super::DETAIL_INFLIGHT as usize + super::DETAIL_LANDINGS;
+/// Replies one batch may hold.
+const MAX_REPLIES: usize = super::DETAIL_LANDINGS;
 
 pub(super) fn admit(adapter: &super::MetadataAdapter, addr: nj_machine::machine::Addr)
     -> Result<(), nj_machine::landing::AdmissionError> {
@@ -250,10 +249,10 @@ pub(super) struct Drain {
     pub(super) landed: Vec<nj_machine::landing::Landed<DetailKey, Option<Detail>>>,
 }
 
-pub(super) fn drain_live(adapter: &super::MetadataAdapter, want: &Option<DetailKey>) -> Option<(Vec<Reply>, Drain)> {
+pub(super) fn drain_live(adapter: &super::MetadataAdapter, want: &dyn Fn(&DetailKey) -> bool) -> Option<(Vec<Reply>, Drain)> {
     let mut tracker = tracker(adapter);
     let mut out = Vec::new();
-    adapter.detail_landing_ref().take_for(&|_| true, &|key| want.as_ref().is_none_or(|wanted| key == wanted), &mut out);
+    adapter.detail_landing_ref().take_for(&|_| true, want, &mut out);
     let replies: Vec<_> = tracker.pending.drain(..).collect();
     if out.iter().any(|landed| !replies.iter().any(|reply| matches_landed(reply, landed))) {
         tracker.failure = Some("detail drain did not match recorded completion");
@@ -265,14 +264,14 @@ pub(super) fn drain_live(adapter: &super::MetadataAdapter, want: &Option<DetailK
 
 /// Replay denied every worker launch. Each supplied terminal must retire a reservation that the
 /// real request path admitted; publication errors are replay failures, never normalized away.
-pub(super) fn supply(adapter: &super::MetadataAdapter, replies: Vec<Reply>, want: &Option<DetailKey>)
+pub(super) fn supply(adapter: &super::MetadataAdapter, replies: Vec<Reply>, want: &dyn Fn(&DetailKey) -> bool)
     -> Result<(Vec<Reply>, Drain), &'static str> {
     validate(&serde_json::to_value(&replies).map_err(|_| "invalid detail replies")?)?;
     let mut tracker = tracker(adapter);
     publish_replies(adapter, &mut tracker, &replies)?;
     if !tracker.pending.is_empty() { return Err("unconsumed local detail terminal"); }
     let mut out = Vec::new();
-    adapter.detail_landing_ref().take_for(&|_| true, &|key| want.as_ref().is_none_or(|wanted| key == wanted), &mut out);
+    adapter.detail_landing_ref().take_for(&|_| true, want, &mut out);
     if out.iter().any(|landed| !replies.iter().any(|reply| matches_landed(reply, landed))) {
         return Err("detail drain did not match supplied completion");
     }
@@ -411,14 +410,13 @@ mod tests {
         crate::stores::tape::reset_for_test();
         super::super::clear(test_state(), test_adapter());
         test_adapter().detail_gen.store(0, std::sync::atomic::Ordering::SeqCst);
-        test_adapter().detail_done.store(0, std::sync::atomic::Ordering::SeqCst);
         crate::stores::tape::init(replay);
         reset(true);
     }
 
     fn request(rk: &str, launched: bool, replay: bool) -> u32 {
         let mut req = 0;
-        request_detail_with_spawn(test_adapter(), crate::catalog::ServerId::from_raw(0), rk, |gen| {
+        request_detail_with_spawn(test_state(), test_adapter(), crate::catalog::ServerId::from_raw(0), rk, |gen| {
             req = gen;
             crate::stores::tape::admit(serde_json::json!({"store":"metadata",
                 "sid":0,"rk":rk,"gen":gen,"client":1}), || {
@@ -455,7 +453,7 @@ mod tests {
         controlled(false);
         request("refused", false, false);
         assert!(!pump_detail(test_state(), test_adapter()));
-        assert!(!detail_loading(test_adapter()));
+        assert!(!detail_loading(test_state()));
         let results = tape::take_results();
         let (admissions, failure) = tape::finish();
         assert_eq!(failure, None);
@@ -465,7 +463,7 @@ mod tests {
         tape::begin(admissions.clone().into(), results.clone().into());
         let req = request("refused", false, true);
         let changed = pump_detail(test_state(), test_adapter());
-        let loading = detail_loading(test_adapter());
+        let loading = detail_loading(test_state());
         let observed = tape::take_results();
         let outcome = tape::finish();
         let pending = tracker(test_adapter()).pending.len();
@@ -545,9 +543,10 @@ mod tests {
         let mut workers = Vec::new();
         let full = super::super::DETAIL_INFLIGHT;
         for n in 0..full { workers.push(request(&format!("item-{n}"), true, false)); }
-        // Every worker but the last is cancelled and still running; the last completes before clear.
+        // The last completes before `clear`, which cancels the others while they still run.
         let last = workers.pop().unwrap();
         land_detail(test_adapter(), crate::catalog::ServerId::from_raw(0), &format!("item-{}", full - 1), last, None);
+        super::super::clear(test_state(), test_adapter());
         let next = request("next", true, false);
         assert_ne!(next, 0, "recording admits one more without a pump");
         let (admissions, failure) = tape::finish();
@@ -562,6 +561,7 @@ mod tests {
         let before = test_adapter().detail_landing.dropped_count();
         tape::begin(admissions.clone().into(), Default::default());
         for n in 0..full { request(&format!("item-{n}"), true, true); }
+        super::super::clear(test_state(), test_adapter());
         let replay_next = request("next", true, true);
         let outcome = tape::finish();
         let replay_drops = test_adapter().detail_landing.dropped_count() - before;
@@ -660,12 +660,12 @@ mod tests {
 
         reset(true);
         cancel_all(test_adapter());
-        assert_eq!(supply(test_adapter(), vec![dropped(1, 77)], &None).err(), Some("unknown detail publication"));
+        assert_eq!(supply(test_adapter(), vec![dropped(1, 77)], &|_| true).err(), Some("unknown detail publication"));
 
         let addr = detail_addr(7);
         admit(test_adapter(), addr).unwrap();
-        supply(test_adapter(), vec![dropped(1, 7)], &None).unwrap();
-        assert_eq!(supply(test_adapter(), vec![dropped(2, 7)], &None).err(), Some("unknown detail publication"),
+        supply(test_adapter(), vec![dropped(1, 7)], &|_| true).unwrap();
+        assert_eq!(supply(test_adapter(), vec![dropped(2, 7)], &|_| true).err(), Some("unknown detail publication"),
             "a second terminal cannot publish into an already consumed reservation");
 
         let addr = detail_addr(8);
@@ -675,8 +675,8 @@ mod tests {
             lane:ReplyLane::Data((0,"8".into()), Some(Detail {
                 sid:crate::catalog::ServerId::from_raw(0), rk:"8".into(), ..Default::default()
             })) };
-        assert_eq!(supply(test_adapter(), vec![data], &None).err(), Some("mismatched cancelled detail terminal"));
-        supply(test_adapter(), vec![dropped(2, 8)], &None).unwrap();
+        assert_eq!(supply(test_adapter(), vec![data], &|_| true).err(), Some("mismatched cancelled detail terminal"));
+        supply(test_adapter(), vec![dropped(2, 8)], &|_| true).unwrap();
         reset(false);
 
         let admission = |req, launched| serde_json::json!({"content_resource":true,
@@ -709,7 +709,7 @@ mod tests {
         reset(true);
         let sid = crate::catalog::ServerId::from_raw(0);
         for seq in 1..=8 {
-            let gen = crate::metadata::begin_detail_for_test(test_adapter(), sid, "1001");
+            let gen = crate::metadata::begin_detail_for_test(test_state(), test_adapter(), sid, "1001");
             let detail = Detail { sid, rk:"1001".into(), video_fps:-0.0,
                 aspect_ratio:f64::from_bits(0x7ff8000000000013),
                 blur:[[f32::from_bits(0x7fc00013), -0.0, f32::INFINITY];4], ..Default::default() };
@@ -719,7 +719,7 @@ mod tests {
             let value = serde_json::from_str(&bytes).unwrap();
             validate(&value).unwrap();
             let decoded: Vec<Reply> = serde_json::from_value(value).unwrap();
-            let landed = supply(test_adapter(), decoded, &None).unwrap().1.landed;
+            let landed = supply(test_adapter(), decoded, &|_| true).unwrap().1.landed;
             assert_eq!(landed.len(), 1);
             assert_eq!(test_adapter().detail_landing.inflight(detail_addr(gen).to), 0);
             let nj_machine::landing::Lane::Data(_, Some(detail)) = &landed[0].lane else { panic!("detail") };

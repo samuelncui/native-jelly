@@ -5,13 +5,11 @@ use crate::catalog::ServerId;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
-/// The exact Detail page a completed burst must reconcile. `keep` is the episode whose filmstrip
-/// position survives the reload; `None` is the page hero's own watch toggle.
+/// The exact Detail page a completed burst must reconcile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DetailRefresh {
     pub(crate) sid: ServerId,
     pub(crate) rk: String,
-    pub(crate) keep: Option<String>,
 }
 
 /// Every mutation of the view-state write store.

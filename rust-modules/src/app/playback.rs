@@ -336,7 +336,7 @@ impl PlaybackResources for LivePlaybackResources {
     fn describe_movie(&mut self, meta: &mut crate::stores::metadata::MetadataStore,
         sid: crate::catalog::ServerId, rk: &str) {
         meta.run(crate::stores::metadata::MetadataCmd::SetNowPlaying(None));
-        meta.run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.to_string(), season: None });
+        meta.run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk: rk.to_string() });
     }
     fn prepare_start(&mut self, ps: &mut crate::route::PlaybackSession,
         pa: &mut crate::player::adapter::PlayerAdapter, resume_ns: i64) -> bool {
@@ -736,7 +736,7 @@ fn channel_row(row: crate::catalog::QueueRow) -> crate::catalog_fetch::PmsMovie 
 // spellings are retired with D1;
 // are `NavOp::PopTo(origin.entry)` now, so the question has no consumer: the REVEAL itself was
 // always `content::restore_played_entry`'s, which addresses the uncovered entry and delivers
-// `AppMsg::DetailRestore`.)
+// `AppMsg::DetailReveal`.)
 
 /// Shared return decision after playback ends; resource teardown belongs to `exit_player`.
 pub(super) fn return_from_player(
@@ -990,7 +990,7 @@ pub(super) fn request_cinema_item(
 /// the loop.
 pub(super) fn follow_new_playing(meta: &mut crate::stores::metadata::MetadataStore, sid: crate::catalog::ServerId, rk: String) {
     meta.run(crate::stores::metadata::MetadataCmd::RetirePlaying);
-    meta.run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk, season: None });
+    meta.run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk });
 }
 
 /// Shared hand-off for automatic Up Next and explicit episode navigation. The owned descriptor

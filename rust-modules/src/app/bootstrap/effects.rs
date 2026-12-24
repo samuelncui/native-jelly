@@ -241,8 +241,8 @@ fn store(command: &crate::stores::StoreCmd) -> Result<Value, &'static str> {
             use crate::stores::metadata::MetadataCmd;
             json!({"metadata":match cmd {
                 // the season is the page's own memory, which the recording holds
+                MetadataCmd::Open { sid, rk, season: _ } => json!({"open_detail":[sid.raw(),rk]}),
                 MetadataCmd::RequestDetail { sid, rk, season: _ } => json!({"request_detail":[sid.raw(),rk]}),
-                MetadataCmd::Clear => json!("clear"),
                 _ => return Err("unsupported controlled metadata command"),
             }})
         }
@@ -250,7 +250,6 @@ fn store(command: &crate::stores::StoreCmd) -> Result<Value, &'static str> {
             use crate::stores::person::PersonCmd;
             json!({"person":match cmd {
                 PersonCmd::Open { sid,key,guid,name,thumb } => json!({"open":[sid.raw(),key,guid,name,thumb]}),
-                PersonCmd::Close => json!("close"),
                 PersonCmd::Reset => json!("reset"),
                 _ => return Err("unsupported controlled person command"),
             }})
@@ -259,7 +258,6 @@ fn store(command: &crate::stores::StoreCmd) -> Result<Value, &'static str> {
             use crate::stores::collection::CollectionCmd;
             json!({"collection":match cmd {
                 CollectionCmd::Open { target } => json!({"open":[target.id.sid.raw(),target.id.rk,target.id.sec,target.id.tag,target.id.name,target.want]}),
-                CollectionCmd::Close => json!("close"),
                 CollectionCmd::Reset => json!("reset"),
                 CollectionCmd::SetWatchedLocal { .. } => return Err("unsupported controlled collection command"),
             }})

@@ -81,7 +81,7 @@ pub(super) fn install_show(rk: &str, cur: usize, eps: &[&str]) {
 }
 
 pub(super) fn install_show_on(sid: crate::catalog::ServerId, rk: &str, cur: usize, eps: &[&str]) {
-    test_state().current = Some(Detail {
+    set_current_for_test(test_state(), Some(Detail {
         sid,
         rk: rk.to_string(),
         is_show: true,
@@ -104,7 +104,7 @@ pub(super) fn install_show_on(sid: crate::catalog::ServerId, rk: &str, cur: usiz
         episodes: eps.iter().map(|e| episode(e)).collect(),
         cur_season: cur,
         ..Default::default()
-    });
+    }));
 }
 
 pub(super) fn episode(rk: &str) -> Episode {
@@ -130,8 +130,16 @@ pub(super) fn selected_tab() -> usize {
 /// the generation. Hands back what the worker carries to `land_season`.
 pub(super) fn begin_switch(to: usize) -> (u32, usize) {
     let prev = selected_tab();
-    if let Some(d) = test_state().current.as_mut() {
+    let gen = test_adapter().season_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let page = test_state().pages.last_mut().expect("a page is open");
+    page.season = gen;
+    if let Some(d) = page.detail.as_mut() {
         d.cur_season = to;
     }
-    (test_adapter().season_gen.fetch_add(1, Ordering::SeqCst) + 1, prev)
+    (gen, prev)
+}
+
+/// Is a season of the current page still out?
+pub(super) fn season_out() -> bool {
+    test_state().pages.last().is_some_and(|page| page.season != 0)
 }

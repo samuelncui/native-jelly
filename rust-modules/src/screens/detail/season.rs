@@ -16,44 +16,6 @@ pub(crate) const SETTLE_S: f32 = 0.2;
 /// first pill's frame starts exactly on `MARGIN_X` at scroll 0.
 const LEAD_LABEL_X: f32 = crate::ui::consts::MARGIN_X + widgets::STRIP_PAD;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RestoreStep {
-    Wait,
-    Request(usize),
-    Ready,
-    Retire,
-}
-
-pub(crate) fn restore_step(
-    detail: Option<&Detail>,
-    season_number: Option<i64>,
-    requested: bool,
-    loading: bool,
-) -> RestoreStep {
-    let Some(number) = season_number else {
-        return RestoreStep::Ready;
-    };
-    let Some(detail) = detail else {
-        return RestoreStep::Wait;
-    };
-    let Some(index) = detail
-        .seasons
-        .iter()
-        .position(|season| season.index == number)
-    else {
-        return RestoreStep::Retire;
-    };
-    if detail.cur_season == index && !loading {
-        RestoreStep::Ready
-    } else if !requested {
-        RestoreStep::Request(index)
-    } else if loading {
-        RestoreStep::Wait
-    } else {
-        RestoreStep::Retire
-    }
-}
-
 pub(crate) fn elem(index: usize) -> Option<u32> {
     (index < (SEASON_ELEM_RANGE_END - SEASON_ELEM_RANGE_START) as usize)
         .then_some(SEASON_ELEM_RANGE_START + index as u32)
@@ -214,46 +176,6 @@ mod tests {
             ],
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn the_latch_waits_for_the_show_then_asks_once_and_retires_on_the_season() {
-        let d = detail();
-        assert_eq!(restore_step(None, Some(3), false, false), RestoreStep::Wait);
-        assert_eq!(
-            restore_step(Some(&d), Some(3), false, false),
-            RestoreStep::Request(1)
-        );
-        assert_eq!(
-            restore_step(Some(&d), Some(3), true, true),
-            RestoreStep::Wait
-        );
-        let mut landed = d;
-        landed.cur_season = 1;
-        assert_eq!(
-            restore_step(Some(&landed), Some(3), true, false),
-            RestoreStep::Ready
-        );
-    }
-
-    #[test]
-    fn a_failed_season_fetch_retires_the_latch_instead_of_asking_again() {
-        assert_eq!(
-            restore_step(Some(&detail()), Some(3), true, false),
-            RestoreStep::Retire
-        );
-    }
-
-    #[test]
-    fn a_superseding_open_and_a_missing_season_both_retire_it() {
-        assert_eq!(
-            restore_step(Some(&detail()), Some(99), false, false),
-            RestoreStep::Retire
-        );
-        assert_eq!(
-            restore_step(Some(&detail()), None, false, false),
-            RestoreStep::Ready
-        );
     }
 
     /// **Issue 19: the season row starts on the page's content edge.** Before any scrolling the

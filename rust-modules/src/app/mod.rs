@@ -302,7 +302,8 @@ pub(crate) struct App {
     /// point and watch state it was opened with predate everything that was just watched. Armed
     /// by `content::restore_played_entry`, spent by `run::playback_tick` once the stop's report
     /// has been handed to the server (`route::timeline_stops_settled`).
-    pub(crate) refresh_detail_after_playback: Option<crate::stores::viewstate::DetailRefresh>,
+    /// With it goes the episode the player was left on, season and key, for the page to show.
+    pub(crate) refresh_detail_after_playback: Option<(crate::stores::viewstate::DetailRefresh, Option<(i64, String)>)>,
     /// Noticing a library change on the server (`stores::library_poll`), stepped every frame.
     pub(crate) library_poll: crate::stores::library_poll::LibraryPoll,
     /// The HTTPS retry for servers on a plaintext grant (`plex::grant::UpgradeRetry`), stepped

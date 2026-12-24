@@ -1614,12 +1614,12 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         let stops_settled = crate::route::timeline_stops_settled();
         // The detail page the player returned to (armed by `restore_played_entry`): refetch its
         // item, whose resume point is otherwise the one it was opened with. `refresh_content`
-        // starts the fetch if the page is still on top, defers it to its next Enter if another
-        // page covers it, and does nothing if it has been left.
+        // starts the fetch if the page is still on top; a covered one reads itself when it is gone
+        // back to.
         if stops_settled && !matches!(app.route(), AppArg::Player) {
-            if let Some(target) = app.refresh_detail_after_playback.take() {
+            if let Some((target, reveal)) = app.refresh_detail_after_playback.take() {
                 log(&format!("detail: refetch after playback rk={}", target.rk));
-                refresh_content(&mut app.pages, &mut app.bridge, target);
+                refresh_content(&mut app.pages, &mut app.bridge, target, reveal);
             }
         }
         // post-playback home refresh (armed by every exit_player): refetch the hubs so
@@ -2361,18 +2361,18 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
             // exact publication boundary; latches make a healthy/no-change frame idempotent.
             |app| crate::player::report::tick(&app.player.session),
         );
-        // Async detail load: install the worker's item into CURRENT. Route-unconditional for
+        // Async detail load: install the worker's item into its page. Route-unconditional for
         // the same reason as pump_play — play_item_now requests a detail from Home and flips
         // straight to the player, so a Detail-gated pump would never land it.
         if app.bridge.metadata_pump_detail() {
             nj_machine::idle::invalidate(); // a detail landing rewrites the page under us
         }
-        // Async season load: install the worker's episode list into CURRENT. Route-unconditional
+        // Async season load: install the worker's episode list into its page. Route-unconditional
         // for the same reason as pump_detail above; see `stores/metadata.rs`'s module doc for why
         // this call site went missing for a whole migration and how it was found.
-        // MUST run AFTER pump_detail(): a landed detail's `install_landed_detail` calls
-        // `supersede_season()`, invalidating any season fetch for the item being replaced.
-        // Pumping season first could apply a stale season landing to CURRENT in the one frame
+        // MUST run AFTER pump_detail(): a landed detail's `install_landed_detail`
+        // ends any season fetch for the item being replaced.
+        // Pumping season first could apply a stale season landing to the page in the one frame
         // before pump_detail() replaces it.
         if app.bridge.metadata_pump_season() {
             nj_machine::idle::invalidate(); // a season landing rewrites the episode row under us
@@ -2414,7 +2414,7 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         app.bridge.person_pump();
         app.bridge.collection_pump();
         if let Some(target) = app.bridge.take_detail_refresh() {
-            refresh_content(&mut app.pages, &mut app.bridge, target);
+            refresh_content(&mut app.pages, &mut app.bridge, target, None);
         }
         // …and the cross-source resolve it kicked off. Route-unconditional for the same reason,
         // and separate because it lands one round trip per source LATER than the page does —
@@ -4965,7 +4965,7 @@ mod lifecycle_regression_tests {
             }
             let revealed = (0..24).find_map(|_| {
                 step(&mut rig.app, &mut t, vec![]);
-                rig.app.refresh_detail_after_playback.as_ref().map(|r| r.keep.clone())
+                rig.app.refresh_detail_after_playback.as_ref().map(|(_, reveal)| reveal.as_ref().map(|(_, rk)| rk.clone()))
             });
             assert_eq!(revealed.flatten().as_deref(), Some(want), "{setting:?}");
         }
