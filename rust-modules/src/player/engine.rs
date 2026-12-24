@@ -1185,16 +1185,17 @@ fn output_facts_read(channels: i64, rate: i64, read: impl FnOnce() -> nj_platfor
 /// The route `row`'s track takes this start, with the channels and rate it goes out at. PCM (to
 /// GStreamer or to the TV's decoder) is fitted to the output read now; a GStreamer PCM the output
 /// gives no fit goes as it is, padded to 2, 6 or 8 channels. A bitstream for GStreamer that cannot
-/// go out there goes as PCM (`route::audio_output::gst_passthrough`). Every other route sends the
-/// track's.
+/// go out there goes as PCM (`route::audio_output::gst_passthrough`), one for liblxa without it
+/// (`route::audio_output::liblxa`). Every other route sends the track's.
 fn route_pick(row: nj_platform::devcaps::AudioRow, chosen: nj_platform::devcaps::AudioRoute, channels: i64, rate: i64,
     facts: impl FnOnce(i64, i64) -> crate::route::audio_output::OutputFacts) -> crate::route::audio_output::Pick {
-    use crate::route::audio_output::{gst_lpcm_pick, gst_passthrough, tv_pcm, Pick};
+    use crate::route::audio_output::{gst_lpcm_pick, gst_passthrough, liblxa, tv_pcm, Pick};
     use nj_platform::devcaps::AudioRoute;
     match chosen {
         AudioRoute::TvPcm => tv_pcm(&facts(channels, rate)),
         AudioRoute::GstLpcm => gst_lpcm_pick(&facts(channels, rate)),
         AudioRoute::GstPassthrough => gst_passthrough(row, &facts(channels, rate)),
+        AudioRoute::Liblxa | AudioRoute::LiblxaHbr => liblxa(row, chosen, &facts(channels, rate)),
         _ => Pick { route: chosen, channels: u32::try_from(channels).unwrap_or(0), rate: u32::try_from(rate).unwrap_or(0) },
     }
 }
@@ -1793,7 +1794,7 @@ fn start_bufferfeed_inner(
             // A stored route this TV cannot take (`devcaps::unmet`) sends the track to the server, as
             // the app has always done with a format it cannot play.
             let tv = crate::catalog::capabilities::tv_abilities();
-            let pick = row.map(|r| route_pick(r, nj_platform::devcaps::playable_route(r, caps.audio_routes[r.index()], &tv),
+            let pick = row.map(|r| route_pick(r, nj_platform::devcaps::playable_route(caps.audio_routes[r.index()], &tv),
                 crate::route::stream_achannels(ps), crate::route::stream_arate(ps), output_facts));
             let route = pick.map(|p| p.route);
             if let (Some(r), Some(p)) = (row, pick) {
@@ -1823,7 +1824,7 @@ fn start_bufferfeed_inner(
             let (tv_pcm, eac3) = (convert.tv_pcm, convert.eac3);
             let truehd = thd_source
                 && !pcm_bypass
-                && crate::player::es_carrier::available()
+                && crate::player::es_carrier::liblxa_detected()
                 && crate::player::es_carrier::hbr_available()
                 && receiver_ready("TrueHD")
                 && crate::player::es_carrier::set_on(true);
@@ -1847,13 +1848,13 @@ fn start_bufferfeed_inner(
                 && !thd_bypass
                 && (dts_bypass || (route.is_some_and(nj_platform::devcaps::dts_through_tv_output) && receiver_ready("DTS")));
             // Lossless audio: DTS-HD over the DD+ carrier (es_carrier) replaces the PCM core carrier;
-            // `pump` falls back to the core if LG's DD+ route turns out not to be in pass-through.
+            // `route_pick` has turned to it where LG would not pass DD+ through.
             dts_iec_rate = match (dts_iec, dts_bypass) {
                 (false, _) => 0,
                 (true, true) => 48_000,
                 (true, false) => crate::route::audio_output::dts_core_rate(iec_track_rate(ps)),
             };
-            let carrier = dts_iec && dts_lxa && crate::player::es_carrier::available();
+            let carrier = dts_iec && dts_lxa && crate::player::es_carrier::liblxa_detected();
             // liblxa + HBR Plugin sends the whole DTS-HD frame on the 8-channel carrier; liblxa (and
             // Core via liblxa) the core alone on the 2-channel one, with no lease.
             let hbr = if truehd {
@@ -6445,8 +6446,8 @@ mod sink_envelope_tests {
         sound_output::publish(SoundOutput::default());
     }
 
-    /// GStreamer's bitstream and both PCM routes are decided from the output read at the start; the
-    /// others play as chosen, with nothing read.
+    /// GStreamer's and liblxa's bitstreams and both PCM routes are decided from the output read at the
+    /// start; the others play as chosen, with nothing read.
     #[test]
     fn a_start_reads_the_output_only_for_the_routes_that_depend_on_it() {
         use crate::route::audio_output::Pick;
@@ -6454,10 +6455,11 @@ mod sink_envelope_tests {
         let _serial = nj_base::testlock::serial();
         let speakers = |channels, rate| output_facts_read(channels, rate, || SoundOutput::named("tv_speaker"));
         for (chosen, plays) in [(AudioRoute::GstPassthrough, AudioRoute::GstLpcm), (AudioRoute::GstLpcm, AudioRoute::GstLpcm),
-            (AudioRoute::TvPcm, AudioRoute::TvPcm)] {
+            (AudioRoute::TvPcm, AudioRoute::TvPcm), (AudioRoute::Liblxa, AudioRoute::Passthrough),
+            (AudioRoute::LiblxaHbr, AudioRoute::Passthrough)] {
             assert_eq!(route_pick(AudioRow::Dts, chosen, 6, 48_000, speakers), Pick { route: plays, channels: 6, rate: 48_000 }, "{chosen:?}");
         }
-        for chosen in [AudioRoute::ConvertAc3, AudioRoute::LiblxaHbr, AudioRoute::DecodeOnTv] {
+        for chosen in [AudioRoute::ConvertAc3, AudioRoute::Passthrough, AudioRoute::DecodeOnTv] {
             let pick = route_pick(AudioRow::Dtshd, chosen, 8, 44_100, |_, _| panic!("{chosen:?} read the output"));
             assert_eq!(pick, Pick { route: chosen, channels: 8, rate: 44_100 });
         }

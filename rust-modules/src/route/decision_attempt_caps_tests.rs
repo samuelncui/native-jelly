@@ -10,7 +10,7 @@ const HEVC_EAC3: &str = r#"{"Type":"Video","Codec":"hevc","Index":0},{"Type":"Au
 fn unnarrowed(boot: &nj_platform::devcaps::Caps) -> nj_platform::devcaps::Caps {
     use nj_platform::devcaps::{audio_route, playable_route, tv_abilities, AudioRow};
     let tv = tv_abilities(&[]);
-    nj_platform::devcaps::Caps { audio_routes: AudioRow::ALL.map(|row| playable_route(row, audio_route(row), &tv)), ..boot.clone() }
+    nj_platform::devcaps::Caps { audio_routes: AudioRow::ALL.map(|row| playable_route(audio_route(row), &tv)), ..boot.clone() }
 }
 
 fn eac3_profile_limit(body: &serde_json::Value) -> Option<String> {

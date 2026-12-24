@@ -280,7 +280,8 @@ pub fn is_dts_hd_profile(profile: &str) -> bool {
 /// A TV ability a route needs: the only facts that grey a route out (Settings) and send a stored
 /// route's track to the server instead (playback). The output (eARC, Digital Sound Output, the
 /// receiver's formats) and the track never do; at a start they can turn GStreamer's bitstream into
-/// PCM (`route::audio_output::gst_passthrough`).
+/// PCM (`route::audio_output::gst_passthrough`) and take a liblxa route off liblxa
+/// (`route::audio_output::liblxa`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
     /// The audio check found the GStreamer audio output ([`readiness::Readiness::gst_routes`]).
@@ -301,9 +302,6 @@ pub struct TvAbilities {
     pub liblxa: bool,
     pub hbr: bool,
     pub dts_decoder: bool,
-    /// liblxa is there, but its DD+ route turned out silent this app run ([`note_liblxa_silent`]).
-    /// Greys nothing out; [`playable_route`] goes round it.
-    pub liblxa_silent: bool,
 }
 
 impl TvAbilities {
@@ -392,20 +390,9 @@ static HBR_PLUGIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 /// Record what the player found of LG's liblxa and the HBR Plugin (at boot, and when the plugin is
 /// installed or removed): the two [`Need`]s only the player can see.
-///
-/// See [`note_liblxa_silent`] for a liblxa that is there but turned out not to reach the receiver.
 pub fn note_liblxa(liblxa: bool, hbr: bool) {
     LIBLXA.store(liblxa, std::sync::atomic::Ordering::Relaxed);
     HBR_PLUGIN.store(hbr, std::sync::atomic::Ordering::Relaxed);
-}
-
-static LIBLXA_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Record that LG's DD+ route did not run in pass-through on this output
-/// (`player::es_carrier::silent_route`): for the rest of the app run [`playable_route`] sends the
-/// liblxa routes' tracks another way. Not saved, and the owner's choice stays as it is.
-pub fn note_liblxa_silent(silent: bool) {
-    LIBLXA_SILENT.store(silent, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// What [`note_liblxa`] recorded: (liblxa, the HBR Plugin installed).
@@ -427,7 +414,6 @@ pub fn tv_abilities(rows: &[Refusal]) -> TvAbilities {
         gstreamer: r.gst_routes(),
         liblxa: LIBLXA.load(std::sync::atomic::Ordering::Relaxed),
         hbr: HBR_PLUGIN.load(std::sync::atomic::Ordering::Relaxed),
-        liblxa_silent: LIBLXA_SILENT.load(std::sync::atomic::Ordering::Relaxed),
         dts_decoder: dts_decoder_from(caps().audio_has("dts"), refused,
             DTS_RESTORE_TRUSTED.load(std::sync::atomic::Ordering::Relaxed), crate::tv::decoder_plugin_lacks_dts),
     }
@@ -458,20 +444,10 @@ fn need_gstreamer(routes: [AudioRoute; 4]) -> bool {
     routes.iter().any(|&route| needs(route).contains(&Need::Gstreamer))
 }
 
-/// `row`'s `route` as playback follows it: the server's transcode in place of a route this TV cannot
-/// take ([`unmet`]), as the app has always done with a format it cannot play. Where liblxa turned
-/// out silent this app run ([`note_liblxa_silent`]), its routes' tracks go what is left without it:
-/// the DTS core as Passthrough, TrueHD converted to AC-3.
-pub fn playable_route(row: AudioRow, route: AudioRoute, tv: &TvAbilities) -> AudioRoute {
-    if unmet(route, tv).is_some() {
-        AudioRoute::ServerTranscode
-    } else if !tv.liblxa_silent || !matches!(route, AudioRoute::Liblxa | AudioRoute::LiblxaHbr) {
-        route
-    } else if row == AudioRow::Truehd {
-        AudioRoute::ConvertAc3
-    } else {
-        AudioRoute::Passthrough
-    }
+/// `route` as playback follows it: the server's transcode in place of one this TV cannot take
+/// ([`unmet`]), as the app has always done with a format it cannot play.
+pub fn playable_route(route: AudioRoute, tv: &TvAbilities) -> AudioRoute {
+    if unmet(route, tv).is_some() { AudioRoute::ServerTranscode } else { route }
 }
 
 static AUDIO_ROUTES: [std::sync::atomic::AtomicU8; 4] = [const { std::sync::atomic::AtomicU8::new(0) }; 4];
@@ -1290,7 +1266,7 @@ pub fn effective_caps(rows: &[Refusal]) -> std::sync::Arc<Caps> {
 /// ([`dts_through_tv_output`]): away from a receiver such a row is the TV's decoder's, and the
 /// server's on a TV without one.
 fn attempt_caps(caps: Caps, saved: [AudioRoute; 4], tv: &TvAbilities, receiver: impl FnOnce() -> bool) -> Caps {
-    let mut playable = AudioRow::ALL.map(|row| playable_route(row, saved[row.index()], tv));
+    let mut playable = AudioRow::ALL.map(|row| playable_route(saved[row.index()], tv));
     let dts_rows = [AudioRow::Dts.index(), AudioRow::Dtshd.index()];
     let through_tv = dts_rows.iter().any(|&row| dts_through_tv_output(playable[row]));
     let to_receiver = through_tv && receiver();
@@ -1564,11 +1540,11 @@ mod tests {
     #[test]
     fn only_the_four_tv_abilities_grey_a_route_out_or_send_it_to_the_server() {
         use AudioRoute::*;
-        let all = TvAbilities { gstreamer: true, liblxa: true, hbr: true, dts_decoder: true, ..TvAbilities::default() };
+        let all = TvAbilities { gstreamer: true, liblxa: true, hbr: true, dts_decoder: true };
         for row in AudioRow::ALL {
             for &route in row.choices() {
                 assert_eq!(unmet(route, &all), None, "{row:?} {route:?}");
-                assert_eq!(playable_route(row, route, &all), route);
+                assert_eq!(playable_route(route, &all), route);
             }
         }
         let g6 = TvAbilities { gstreamer: true, ..TvAbilities::default() };
@@ -1587,26 +1563,9 @@ mod tests {
         ];
         for (route, tv, want) in table {
             assert_eq!(unmet(*route, tv), *want, "{route:?} on {tv:?}");
-            assert_eq!(playable_route(AudioRow::Dtshd, *route, tv), if want.is_some() { ServerTranscode } else { *route }, "{route:?}");
+            assert_eq!(playable_route(*route, tv), if want.is_some() { ServerTranscode } else { *route }, "{route:?}");
         }
         assert_eq!(needs(LiblxaHbr), &[Need::Liblxa, Need::HbrPlugin], "listed in this order");
-    }
-
-    /// Where liblxa turned out silent, its routes play what they did in the releases before the rows:
-    /// DTS as the PCM core, declared as before, TrueHD converted in the app; no other route moves.
-    #[test]
-    fn a_silent_liblxa_leaves_dts_to_passthrough_and_truehd_to_the_converter() {
-        use AudioRoute::*;
-        let tv = TvAbilities { liblxa: true, hbr: true, liblxa_silent: true, ..TvAbilities::default() };
-        let caps = attempt_caps(converting_caps(), [LiblxaHbr, Liblxa, LiblxaHbr, ConvertAc3], &tv, || true);
-        assert_eq!(caps.audio_routes, [ConvertAc3, Passthrough, Passthrough, ConvertAc3]);
-        assert!(caps.audio_has("dts") && caps.converts_audio("truehd") && caps.partly_declared_audio().is_empty());
-        for row in AudioRow::ALL {
-            for &route in row.choices().iter().filter(|r| !matches!(r, Liblxa | LiblxaHbr)) {
-                assert_eq!(playable_route(row, route, &tv), playable_route(row, route, &TvAbilities { liblxa_silent: false, ..tv }), "{row:?} {route:?}");
-            }
-        }
-        assert_eq!(playable_route(AudioRow::Dts, Liblxa, &TvAbilities { liblxa: false, ..tv }), ServerTranscode, "never there: the server");
     }
 
     /// LG's decoder plugin decides where the set has one: without the DTS caps in it the TV has no

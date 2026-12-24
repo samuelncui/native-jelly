@@ -86,17 +86,6 @@ static CORE_ONLY: AtomicU32 = AtomicU32::new(0);
 static BYPASS_RATE: AtomicU32 = AtomicU32::new(192_000);
 static BYPASS_CH: AtomicU32 = AtomicU32::new(8);
 
-/// The DD+ route never reached LG's ES renderer in this app run (see [`silent_route`]): the
-/// carrier stays off until the app restarts, and DTS/TrueHD use the PCM core and the AC-3 converter.
-static UNAVAILABLE: AtomicBool = AtomicBool::new(false);
-
-/// May this playback use the carrier at all? Only where LG's liblxa is ([`liblxa_detected`]), and
-/// not after [`silent_route`] found LG's DD+ route not in pass-through this app run. Each write is
-/// still checked before it is touched ([`write_fits`]).
-pub(crate) fn available() -> bool {
-    liblxa_detected() && !UNAVAILABLE.load(Ordering::Acquire)
-}
-
 /// Is LG's liblxa on this TV, the stack that writes the DD+ bursts this module swaps? Found by LG's
 /// GStreamer sound plugin, not by version ([`liblxa_from`]), stat-only: nothing is loaded.
 pub(crate) fn liblxa_detected() -> bool {
@@ -138,16 +127,17 @@ fn liblxa_from(mut present: impl FnMut(&str) -> bool, mut listed: impl FnMut(&st
 /// Is this ES-renderer write the one the carrier knows: LG's DD+ burst on the 192 kHz stereo
 /// carrier, 24576 bytes (LG writes that size with the HBR lease too; 98304 is only what the swap
 /// makes of it)? Any other write is left as it is, so a TV whose liblxa writes differently plays
-/// its own DD+ and the carrier falls back ([`silent_route`]).
+/// our silent DD+ ([`log_writes`] shows it).
 ///
-/// The 40-byte argument layout was measured on one TV only (webOS 6). Other firmware with liblxa
-/// is trusted on these checks together, not on a version list:
+/// The 40-byte argument layout was measured on webOS 6 and, by others, on webOS 5
+/// (sostk/native-jelly#65). Other firmware with liblxa is trusted on these checks together, not on a
+/// version list:
 /// - the request code, 0x40285207, itself encodes a 40-byte argument (`src/es_swap.c`);
 /// - word 8 is 1, the ES renderer;
 /// - the size is 24576;
 /// - the hook is armed only while a title declared as AC3 PLUS plays, so no PCM goes to the ES
-///   renderer then (a 48 kHz 8-channel PCM block is also 24576 bytes);
-/// - a write that fits none of this leaves the carrier silent, and [`silent_route`] falls back.
+///   renderer then (a 48 kHz 8-channel PCM block is also 24576 bytes).
+///
 /// Word 0 is not read to check the content: with another layout it need not be a pointer.
 fn write_fits(size: usize) -> bool {
     size == CHUNK
@@ -164,28 +154,13 @@ pub(crate) fn hbr_available() -> bool {
     lease_node_matches().is_ok()
 }
 
-/// Pictures to wait for before deciding LG's DD+ route is not in pass-through (about 3 s at 24 fps;
-/// the first ES write comes with the first audio, well before that).
-const SILENT_ROUTE_FRAMES: i32 = 75;
-
-/// Called every pump tick with the pictures shown so far: `true` once when the carrier is on, the
-/// title has shown [`SILENT_ROUTE_FRAMES`] pictures, and LG has made no ES write at all. LG then
-/// plays our silent E-AC-3 itself (TV speakers, or a receiver without DD+ on its eARC/ARC), so the
-/// caller reloads at the same position and the carrier stays off for this app run.
-pub(crate) fn silent_route(frames: i32) -> bool {
-    if !ON.load(Ordering::Acquire) || BYPASS.load(Ordering::Acquire) || frames < SILENT_ROUTE_FRAMES {
-        return false;
-    }
-    let writes = SWAPPED.load(Ordering::Relaxed) + MISSED.load(Ordering::Relaxed) + RETRIED.load(Ordering::Relaxed);
-    if writes > 0 || UNAVAILABLE.swap(true, Ordering::AcqRel) {
-        return false;
-    }
-    set_on(false);
-    // The reload goes round liblxa, and so does every later playback of this app run
-    // (`devcaps::playable_route`): the DTS core as Passthrough, TrueHD converted to AC-3.
-    nj_platform::devcaps::note_liblxa_silent(true);
-    crate::player::log("es_carrier: no DD+ write the carrier knows; liblxa off for this app run");
-    true
+/// The writes of the playback that ends, in the log only: whether LG wrote says nothing about
+/// whether the receiver got it, so no route is chosen by it. None at all means that LG did not pass
+/// DD+ through (its Digital Sound Output is not on Pass Through), or writes in another layout.
+fn log_writes() {
+    let [swapped, missed, retried, other] = [&SWAPPED, &MISSED, &RETRIED, &OTHER].map(|c| c.load(Ordering::Relaxed));
+    crate::player::log(&format!(
+        "es_carrier: ended after {swapped} DD+ bursts replaced (missed {missed}, retried {retried}, other sizes {other})"));
 }
 
 /// The app sandbox has its own `/dev`; root-lg adds an `earc_route` node there, but the module's
@@ -216,6 +191,9 @@ pub(crate) fn set_on_with(on: bool, hbr: bool) -> bool {
     use std::io::Write as _;
     #[cfg(test)]
     nj_base::testlock::assert_held("the ES carrier (es_carrier::set_on)");
+    if ON.load(Ordering::Acquire) && !BYPASS.load(Ordering::Acquire) {
+        log_writes();
+    }
     clear();
     BYPASS_RATE.store(192_000, Ordering::Release);
     BYPASS_CH.store(8, Ordering::Release);
@@ -877,7 +855,6 @@ mod tests {
             assert_eq!(b[20..320], frame[..]);
             assert!(b[320..].iter().all(|x| *x == 0));
         }
-        assert!(!super::silent_route(1000), "no ES write is expected, so none is missed");
         assert!(!super::expand(&au[..au.len() - 1], &mut out), "a cut segment is refused");
         super::set_on(false);
         assert!(!super::bypass());
@@ -929,25 +906,6 @@ mod tests {
         w[2] = super::CHUNK as u32;
         super::nj_es_swap(w.as_mut_ptr());
         assert_ne!(super::CURRENT.lock().unwrap().as_deref().unwrap()[20], first);
-        super::set_on(false);
-    }
-
-    #[test]
-    fn a_route_lg_never_writes_to_turns_the_carrier_off_once() {
-        let _g = globals();
-        super::UNAVAILABLE.store(false, std::sync::atomic::Ordering::Relaxed);
-        super::set_on(true);
-        assert!(!super::silent_route(10), "too early to judge");
-        assert!(super::silent_route(super::SILENT_ROUTE_FRAMES));
-        assert!(!super::on() && !super::available());
-        assert!(nj_platform::devcaps::tv_abilities(&[]).liblxa_silent, "playback goes round it");
-        nj_platform::devcaps::note_liblxa_silent(false);
-        assert!(!super::silent_route(500), "fires once");
-        // A route that does write is never judged silent.
-        super::UNAVAILABLE.store(false, std::sync::atomic::Ordering::Relaxed);
-        super::set_on(true);
-        super::SWAPPED.store(1, std::sync::atomic::Ordering::Relaxed);
-        assert!(!super::silent_route(500));
         super::set_on(false);
     }
 

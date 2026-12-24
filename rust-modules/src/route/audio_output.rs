@@ -128,6 +128,32 @@ fn bitstream_goes(row: AudioRow, f: &OutputFacts) -> bool {
     f.rate % 48_000 == 0
 }
 
+/// liblxa and liblxa + HBR Plugin (`chosen`) for `f`'s track on `row`: as chosen, or without liblxa
+/// where LG is known not to pass our Dolby Digital Plus carrier through ([`dd_plus_passes`]): the DTS
+/// core as Passthrough, TrueHD converted to AC-3.
+pub(crate) fn liblxa(row: AudioRow, chosen: AudioRoute, f: &OutputFacts) -> Pick {
+    let route = match row {
+        _ if dd_plus_passes(chosen == AudioRoute::LiblxaHbr, f) => chosen,
+        AudioRow::Truehd => AudioRoute::ConvertAc3,
+        _ => AudioRoute::Passthrough,
+    };
+    Pick { route, channels: f.channels, rate: f.rate }
+}
+
+/// Does LG pass a 48 kHz Dolby Digital Plus title through on `f`'s output, as far as it can be told?
+/// Only to an ARC receiver (`external_arc*`) that declares the format; the HBR Plugin's wider link is
+/// eARC's. What was not read (the output, the eARC state, the receiver's formats) passes. The TV's
+/// Digital Sound Output, which must be on Pass Through too, is not asked: its setting need not read
+/// back as the mode in effect (`docs/audio-bypass.md`).
+fn dd_plus_passes(hbr: bool, f: &OutputFacts) -> bool {
+    if !f.output.is_known() {
+        return true;
+    }
+    f.output.label().starts_with("external_arc")
+        && !(hbr && f.link.earc == Some(false))
+        && (f.link.sads.is_empty() || f.link.declares(sound_output::sad_names("eac3"), 1, 48_000))
+}
+
 /// The rate the core of a DTS track at `rate` Hz runs at, one of 32, 44.1 and 48 kHz: a 96 or
 /// 88.2 kHz track is an extension over a core at half that. 48 kHz for an unknown or any other rate.
 /// Every carrier of the core alone is set up for it: the Passthrough route's PCM, whose rates libpf
@@ -414,6 +440,45 @@ mod tests {
             let f = OutputFacts { output: sound_output::SoundOutput::default(), ..facts(bar, &earc, 6, 44_100) };
             assert_eq!(gst_passthrough(*row, &f).route, GstPassthrough, "{row:?}: an output that did not answer");
         }
+    }
+
+    /// The liblxa routes: only where LG passes Dolby Digital Plus through, and as chosen where that
+    /// was not read. The same facts give the same route every time: nothing is remembered.
+    #[test]
+    fn liblxa_plays_only_where_lg_passes_dolby_digital_plus_through() {
+        use AudioRoute::*;
+        use AudioRow::*;
+        let (earc, arc) = (s80tr(true), s80tr(false));
+        let without_ddp = |link: &sound_output::Link| sound_output::Link {
+            sads: link.sads.iter().filter(|s| s.format != "DD+").cloned().collect(), ..link.clone() };
+        let (earc_no_ddp, arc_no_ddp) = (without_ddp(&earc), without_ddp(&arc));
+        let unread = sound_output::Link::default();
+        let no_formats = sound_output::Link { earc: Some(true), ..unread.clone() };
+        let no_state = sound_output::Link { earc: None, ..earc.clone() };
+        // (case, output, link, liblxa + HBR Plugin plays, liblxa plays)
+        let cases: &[(&str, &str, &sound_output::Link, bool, bool)] = &[
+            ("eARC", "external_arc", &earc, true, true),
+            ("eARC, an LG soundbar", "external_arc_sound_alive", &earc, true, true),
+            ("eARC without DD+", "external_arc", &earc_no_ddp, false, false),
+            ("plain ARC", "external_arc", &arc, false, true),
+            ("plain ARC without DD+", "external_arc", &arc_no_ddp, false, false),
+            ("optical", "external_optical", &earc, false, false),
+            ("the speakers", "tv_speaker", &earc, false, false),
+            ("a link not read", "external_arc", &unread, true, true),
+            ("formats not read", "external_arc", &no_formats, true, true),
+            ("eARC state not read", "external_arc", &no_state, true, true),
+        ];
+        for (case, output, link, hbr, core) in cases {
+            let f = facts(output, link, 8, 48_000);
+            let picked = |row, chosen| { let p = liblxa(row, chosen, &f); assert_eq!((p.channels, p.rate), (8, 48_000)); p.route };
+            assert_eq!(picked(Truehd, LiblxaHbr), if *hbr { LiblxaHbr } else { ConvertAc3 }, "TrueHD: {case}");
+            assert_eq!(picked(Dtshd, LiblxaHbr), if *hbr { LiblxaHbr } else { Passthrough }, "DTS-HD: {case}");
+            for row in [Dts, Dtshd] {
+                assert_eq!(picked(row, Liblxa), if *core { Liblxa } else { Passthrough }, "{row:?}, the core: {case}");
+            }
+        }
+        let f = OutputFacts { output: sound_output::SoundOutput::default(), ..facts("", &earc_no_ddp, 8, 48_000) };
+        assert_eq!(liblxa(Truehd, LiblxaHbr, &f).route, LiblxaHbr, "an output that did not answer");
     }
 
     #[test]

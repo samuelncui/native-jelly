@@ -10,7 +10,7 @@ Plugin*, *liblxa*, *Core via liblxa*, *Passthrough* and *Core via Passthrough* c
 | Route | Carries | Needs |
 |---|---|---|
 | DD+ carrier with HBR (*liblxa + HBR Plugin*) | DTS-HD MA and DTS:X at full rate, TrueHD and Atmos (MAT) | liblxa, and `/dev/earc_route` from the HBR Plugin on a rooted TV |
-| DD+ carrier, 192 kHz stereo (*liblxa*, *Core via liblxa*) | the DTS core | liblxa, and a receiver LG passes Dolby Digital Plus through to |
+| DD+ carrier, 192 kHz stereo (*liblxa*, *Core via liblxa*) | the DTS core | liblxa, and a receiver LG passes Dolby Digital Plus through to ([below](#when-the-dd-carrier-is-used)) |
 | PCM core (*Passthrough*, *Core via Passthrough*) | the DTS core | a TV that sends the PCM it is given to the receiver unchanged |
 
 ## The DD+ carrier
@@ -40,7 +40,8 @@ pointed at the next queued chunk, and the argument's buffer and size words are p
 syscall, so liblxa reads back the block it passed. With the carrier off, the hook forwards every
 call untouched.
 
-The 40-byte argument layout was measured on webOS 6 only (an LG C1). Another TV with liblxa is
+The 40-byte argument layout was measured on webOS 6 (an LG C1) and webOS 5 (an LG CX,
+[#65](https://github.com/sostk/native-jelly/pull/65)), not on webOS 4.5. Another TV with liblxa is
 trusted on these checks together, not on a version list (`es_carrier::write_fits`):
 - the request code encodes a 40-byte argument;
 - word 8 is 1 (the ES renderer);
@@ -48,14 +49,28 @@ trusted on these checks together, not on a version list (`es_carrier::write_fits
 - the hook is armed only while a title declared `AC3 PLUS` plays, when no PCM reaches the ES
   renderer (a 48 kHz 8-channel PCM block is also 24576 bytes).
 
-Word 0 is not read to check the content: with another layout it need not be a pointer.
+Word 0 is not read to check the content: with another layout it need not be a pointer. A write that
+does not fit is left as it is, and LG plays the silent carrier.
 
-If LG makes no ES write that the hook recognises by the 75th picture, LG's DD+ route is not in
-pass-through on this output, or its writes are not the ones the carrier knows. The title then
-reloads at the same position, and for the rest of the app run the rows on a liblxa route play
-without it: the two DTS rows as *Passthrough* (the PCM core below), TrueHD as *Convert to AC-3*
-(`devcaps::playable_route`). The owner's choice is kept, and the next app run tries it again. Only titles with video reach this engine (a
-direct play needs a video track), so the picture count always advances.
+The app counts these writes for the event log only (`es_carrier: ended after … DD+ bursts replaced`).
+They say nothing about whether the receiver got the sound, so they never choose a route: the next
+section does, before the playback.
+
+### When the DD+ carrier is used
+
+Each start asks what LG would do with a Dolby Digital Plus title on the output read now
+(`route::audio_output::liblxa`). Nothing is remembered from an earlier playback, so a receiver plugged
+back in is used by the next one. The carrier is used when all of these hold:
+- the output is an ARC receiver (`external_arc*`), not optical, headphones or the TV's speakers;
+- the receiver declares Dolby Digital Plus at 48 kHz (`DD+` in the TV's `getARCState`);
+- for *liblxa + HBR Plugin*, the link is eARC.
+
+Otherwise the two DTS rows play as *Passthrough* (the PCM core below) and TrueHD as *Convert to AC-3*.
+The owner's choice stays as it is. A fact that could not be read does not count against the carrier.
+
+What the app cannot read is whether the TV really passes the sound through. The TV's Digital Sound
+Output must be on Pass Through: where LG mixes or re-encodes instead, it plays the silent carrier
+itself, and the title has no sound.
 
 ### Finding liblxa
 

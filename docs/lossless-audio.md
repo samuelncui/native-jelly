@@ -14,9 +14,12 @@ or soundbar, Native Jelly can send these soundtracks to it unchanged, and the re
    the receiver gets them unchanged. The first time the page opens it may show a spinner while
    the app looks at what the TV can do.
 
-The app keeps to a choice, with one exception: **GStreamer** sends PCM instead of the unchanged
+The app keeps to a choice, with two exceptions. **GStreamer** sends PCM instead of the unchanged
 soundtrack when the soundtrack's sample rate cannot be sent, or when the TV's own speakers play the
-sound (WOW Orchestra included). A choice that needs something this TV does not have is shown greyed
+sound (WOW Orchestra included). The **liblxa** choices need a receiver on HDMI ARC or eARC that takes
+Dolby Digital Plus, and **liblxa + HBR Plugin** one on eARC; with another output or receiver, DTS goes
+as with **Passthrough** and TrueHD is converted to AC-3. The app looks at the output at every start, so
+the choice works again as soon as such a receiver is back. A choice that needs something this TV does not have is shown greyed
 out; a row already set to one plays that format through the Jellyfin server's transcode.
 The panel beside the list says what the focused choice does and what it needs.
 
@@ -25,8 +28,8 @@ The panel beside the list says what the focused choice does and what it needs.
 | Choice | What happens | Works when |
 |---|---|---|
 | GStreamer | The soundtrack goes out unchanged through the app's own audio pipeline (on the PCM row: the app's PCM), or as PCM where it cannot | the TV has GStreamer audio (tested on webOS 25 and 26); a bitstream needs an eARC receiver |
-| liblxa + HBR Plugin | Unchanged inside LG's Dolby Digital Plus pass-through, on the 8-channel high-bitrate link | the TV has LG's liblxa (2019–2021 LG TVs) and the HBR Plugin (rooted TV, see below) |
-| liblxa, Core via liblxa | The DTS core inside LG's Dolby Digital Plus pass-through | the TV has LG's liblxa |
+| liblxa + HBR Plugin | Unchanged inside LG's Dolby Digital Plus pass-through, on the 8-channel high-bitrate link | the TV has LG's liblxa (2019–2021 LG TVs) and the HBR Plugin (rooted TV, see below); the receiver is on eARC and takes Dolby Digital Plus |
+| liblxa, Core via liblxa | The DTS core inside LG's Dolby Digital Plus pass-through | the TV has LG's liblxa; the receiver is on ARC or eARC and takes Dolby Digital Plus |
 | System, Core via System | The DTS core to the TV's own decoder | the TV decodes DTS |
 | Passthrough, Core via Passthrough | The DTS core through the TV's sound output to the receiver | the TV's Digital Sound Output is on Pass Through |
 | PCM via GStreamer, PCM via System | The app decodes the soundtrack and sends PCM, through its own pipeline or to the TV's player | as GStreamer; always |
@@ -57,7 +60,8 @@ TV cannot use.
   C5 has everything it needs, but those TVs have not been tested with Native Jelly yet. The B
   series OLEDs and the other LCD models checked (QNED, NANO, UT, UA, NU) do not have it, so the
   choice is greyed out there; one 2023 LCD platform (QNED756RA, UR91) does.
-- **liblxa** is on LG TVs from 2019 to 2021 (webOS 4.5 to 6), such as the CX and C1.
+- **liblxa** is on LG TVs from 2019 to 2021 (webOS 4.5 to 6), such as the CX and C1. Digital Sound
+  Output must be on **Pass Through**; otherwise DTS and TrueHD through liblxa can play without sound.
 - For lossless DTS and TrueHD through GStreamer, the receiver must be on eARC and take the format,
   Digital Sound Output must be on **Pass Through**, and WOW Orchestra must be off.
 - For 7.1 PCM through GStreamer, the receiver must be on eARC and Digital Sound Output on
