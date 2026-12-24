@@ -128,24 +128,16 @@ fn bitstream_goes(row: AudioRow, f: &OutputFacts) -> bool {
     f.rate % 48_000 == 0
 }
 
-/// The rate the core of a DTS track at `rate` Hz runs at: a 96 or 88.2 kHz track is an extension
-/// over a core at half that. 48 kHz for an unknown or any other rate.
-fn dts_core_rate(rate: u32) -> u32 {
+/// The rate the core of a DTS track at `rate` Hz runs at, one of 32, 44.1 and 48 kHz: a 96 or
+/// 88.2 kHz track is an extension over a core at half that. 48 kHz for an unknown or any other rate.
+/// Every carrier of the core alone is set up for it: the Passthrough route's PCM, whose rates libpf
+/// takes include these three, and the bypass's 2-channel carrier at four times it.
+pub(crate) fn dts_core_rate(rate: u32) -> u32 {
     match rate {
         32_000 | 44_100 => rate,
         88_200 => 44_100,
         _ => 48_000,
     }
-}
-
-/// The rates a DTS core goes out at over the Passthrough route: the IEC 61937 bursts ride LG's stereo
-/// PCM input at the core's own rate, and libpf declares only these of the core's rates.
-pub(crate) const SYSTEM_DTS_RATES: [u32; 3] = [32_000, 44_100, 48_000];
-
-/// The rate the Passthrough route's PCM carrier is declared at, and the one core rate its bursts are
-/// built for: the track's own when the route takes it, else 48 kHz (an unknown track's usual).
-pub(crate) fn system_dts_rate(track_rate: u32) -> u32 {
-    if SYSTEM_DTS_RATES.contains(&track_rate) { track_rate } else { 48_000 }
 }
 
 /// The rates the AC-3 encoder takes.
@@ -282,9 +274,9 @@ mod tests {
     use nj_platform::devcaps::EARC_RATES_DEFAULT;
 
     #[test]
-    fn the_system_route_declares_the_tracks_own_rate_where_libpf_names_it() {
-        for (track, want) in [(44_100, 44_100), (32_000, 32_000), (48_000, 48_000), (96_000, 48_000), (0, 48_000)] {
-            assert_eq!(system_dts_rate(track), want, "{track}");
+    fn a_dts_core_runs_at_the_tracks_rate_or_at_half_of_it() {
+        for (track, want) in [(44_100, 44_100), (32_000, 32_000), (48_000, 48_000), (88_200, 44_100), (96_000, 48_000), (0, 48_000)] {
+            assert_eq!(dts_core_rate(track), want, "{track}");
         }
     }
 
