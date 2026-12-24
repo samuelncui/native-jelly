@@ -758,7 +758,7 @@ impl Client {
     ///
     /// This is the Jellyfin API's one door, and so the one place that asks for a compressed
     /// answer, for reads only: an answer that cannot be decoded is asked for again
-    /// (`crate::http`), which a write must never be. Media, images and subtitle files never ask:
+    /// (`crate::http`), which a write must never be, and that server is not asked for another. Media, images and subtitle files never ask:
     /// they go elsewhere, an external subtitle through [`Self::jf_get_file`].
     pub(crate) fn jf_send(
         &self,
@@ -770,7 +770,8 @@ impl Client {
         if !self.may_send() { return None; }
         let mut headers = headers.to_vec();
         // Read per request, so a change applies to the next one.
-        if method == Method::Get && super::session::peek().compress_library_data() {
+        if method == Method::Get && super::session::peek().compress_library_data()
+            && http::compression::worth_asking(&self.origin) {
             headers.push(nj_net::coding::ACCEPT_GZIP);
         }
         http::request_with_body(&self.origin, &self.origin.api(path), method, &headers, body.unwrap_or(&[]), self.resolve_pin.as_ref())

@@ -436,7 +436,7 @@ fn exchange(
         Ok(reply) => (RequestOutcome::Response(reply), cost),
         Err(compression::Refused::Undecodable) if again => {
             drop(guard);
-            nj_base::eventlog::log("http: asking once more without gzip");
+            compression::give_up_on(origin);
             // Without the header this arm is not reached again.
             let plain: Vec<&str> = headers.iter().copied().filter(|h| *h != nj_net::coding::ACCEPT_GZIP).collect();
             exchange(origin, path, method, &plain, body_policy, pin, body)
