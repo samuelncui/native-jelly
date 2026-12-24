@@ -547,6 +547,18 @@ impl LibraryScreen {
         }
     }
 
+    /// The group a page that comes back at `scroll` is seated on. A listing that is not there has its
+    /// heading and no toolbar to seat on: the shelf above it takes the focus.
+    fn group_at(&self, scroll: f32) -> GroupId {
+        match self.layout.seat_for_scroll(scroll, self.layout.visible_rows(scroll).0) {
+            Some(Block::Grid(_)) => self.pair.groups_config().detail,
+            Some(Block::Shelf(index)) => self.shelves[index].group,
+            Some(Block::Toolbar) if self.toolbar_shown() => self.toolbar,
+            Some(Block::Toolbar) => self.shelves.last().map_or_else(|| self.first_group(), |row| row.group),
+            _ => self.first_group(),
+        }
+    }
+
     fn current_viewport(&self) -> Option<LibraryViewport> {
         let shelves = if self.shelf_publication.is_some() {
             self.shelves.iter().map(|row| (row.id.clone(), row.motion.scroll_x())).collect()
@@ -1126,12 +1138,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     let settled = shelves || !self.page_fade.is_swapping() || self.restore_scroll.is_none();
                     if self.initial && settled && self.layout.first().is_some() && self.seed_cursor(cx, fx) {
                         self.initial = false;
-                        let group = match self.layout.seat_for_scroll(self.scroll.pos, self.layout.visible_rows(self.scroll.pos).0) {
-                            Some(Block::Grid(_)) => self.pair.groups_config().detail,
-                            Some(Block::Shelf(index)) => self.shelves[index].group,
-                            Some(Block::Toolbar) => self.toolbar,
-                            _ => self.first_group(),
-                        };
+                        let group = self.group_at(self.scroll.pos);
                         // Only the page's OWN head seat is provisional. Any restore is the reader's:
                         // a restored scroll (a saved viewport or bookmark, at the head or not) names
                         // the block they left, and a remembered cursor in the seated group is where
@@ -1139,6 +1146,9 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                         let restoring = self.restore_scroll.is_some() || cx.focus.remembered(group)
                             .is_some_and(|elem| !self.placed.contains(&(group, elem)));
                         self.provisional = (group == self.first_group() && !restoring).then_some(group);
+                        // The depth is for the listing. Without it the page goes to the shelf that has
+                        // the focus, which would be above the screen.
+                        if self.listing_is_a_part() { self.restore_scroll = None; }
                         self.seat_on(group, cx, fx);
                     } else if let Some(seated) = self.provisional.filter(|_| self.layout.first().is_some()) {
                         // A landing moved the head out from under the page's own seat (field report
