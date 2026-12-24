@@ -227,6 +227,9 @@ pub(crate) struct DetailScreen {
     /// is kept for this page. Only a control that arrives later, such as *Also available*, can still
     /// set it; moving the focus never does ([`Self::settle_row`]). Presentation, not logical state.
     row_compact: bool,
+    /// The pointer brought the focus where it is ([`By::Pointer`]), not a key. A compact row then
+    /// keeps its shape: a disc that opened or closed would slide another control under the pointer.
+    pointer_focus: bool,
     season_metrics: season::Metrics,
     about_rows: about::Rows,
     /// The page's own keyed ground. Deliberately a bare [`AmbientWash`] and not the shared
@@ -448,6 +451,7 @@ impl DetailScreen {
             disc_unfurl: [Spring::at(0.0); hero::DISC_SLOTS],
             favourite: Default::default(),
             row_compact: false,
+            pointer_focus: false,
             season_metrics: season::Metrics::new(),
             about_rows: about::Rows::new(),
             ground,
@@ -1813,6 +1817,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                         }
                     }
                 }
+                // a restore or a reconcile leaves the pointer where it was
+                if matches!(by, By::Dir | By::Pointer) {
+                    self.pointer_focus = *by == By::Pointer;
+                }
                 fx.invalidate(Provenance::Input);
                 Handled::Yes
             }
@@ -1872,6 +1880,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                             return Handled::Yes;
                         }
                     }
+                }
+                // A direction takes over from the pointer even at the row's end, where no focus moves.
+                if matches!(input.kind, InputKind::Key { key: Key::Up | Key::Down | Key::Left | Key::Right, edge: Edge::Down, .. }) {
+                    self.pointer_focus = false;
                 }
                 // A click brings the page to what it clicked, the way a key's move does.
                 if let InputKind::Click { hit: Some(hit), .. } = input.kind {
@@ -3403,9 +3415,11 @@ impl DetailScreen {
             Some(Located::Hero(c)) => self.row_verb(c, meta).map(|(i, _)| i),
             _ => None,
         };
+        let hold_shape = self.row_compact && self.pointer_focus && hero_index.is_some();
         for (i, spring) in self.disc_unfurl.iter_mut().enumerate() {
+            let open = if hold_shape { spring.pos > 0.5 } else { disc == Some(i) };
             spring.step(
-                f32::from(disc == Some(i)),
+                f32::from(open),
                 crate::ui::widgets::K_DISC_UNFURL,
                 dt,
             );

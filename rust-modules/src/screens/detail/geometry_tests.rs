@@ -117,7 +117,7 @@ fn bare(sid: ServerId, rk: &str) -> DetailScreen {
         ctl_pop: CtlPop::new(),
         disc_unfurl: [Spring::at(0.0); hero::DISC_SLOTS],
         favourite: Default::default(),
-        row_compact: false,
+        row_compact: false, pointer_focus: false,
         season_metrics: season::Metrics::new(),
         about_rows: about::Rows::new(),
         ground: AmbientWash::flat(theme::SURFACE_APP),
