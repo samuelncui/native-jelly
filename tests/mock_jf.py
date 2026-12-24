@@ -31,7 +31,9 @@ LIBRARY_ID = "e" * 32
 MIXED_ID = "f" * 32
 HOME_VIDEOS_ID = "9" * 32
 VIDEO_ID = "8" * 32
-COLLECTION_ID = "7" * 32
+COLLECTION_ID = "5" * 32
+PERSON_ID = "7" * 32
+BARE_PERSON_ID = "6" * 32
 
 
 def item(iid: str, itype: str, name: str, **extra) -> dict:
@@ -49,9 +51,27 @@ def item(iid: str, itype: str, name: str, **extra) -> dict:
     return row
 
 
+# A biography long enough for the person page's sheet to page, in the closed alphabet.
+BIOGRAPHY = "\n\n".join([" ".join(["s1a2b3c4d s5e6f7081 s9a0b1c2d"] * 40)] * 4)
+
+# The movie's cast, and the person items behind it: one with every profile field, one with none.
+# A server sends a birthday as its own midnight in UTC; this one is a server eight hours east.
+CAST = [
+    {"Id": PERSON_ID, "Name": "sperson01", "Role": "srole0001", "Type": "Actor",
+     "PrimaryImageTag": "tag1"},
+    {"Id": BARE_PERSON_ID, "Name": "sperson02", "Role": "srole0002", "Type": "Actor"},
+]
+PEOPLE = {
+    PERSON_ID: item(PERSON_ID, "Person", "sperson01", Overview=BIOGRAPHY,
+                    PremiereDate="1956-03-04T16:00:00.0000000Z",
+                    EndDate="2017-06-01T16:00:00.0000000Z",
+                    ProductionLocations=["splace001"]),
+    BARE_PERSON_ID: item(BARE_PERSON_ID, "Person", "sperson02"),
+}
+
 CATALOG = [
     item(LIBRARY_ID, "CollectionFolder", "s11111111", CollectionType="movies"),
-    item(MOVIE_ID, "Movie", "s3fa90c12", ProductionYear=2011, PremiereDate="2011-03-14"),
+    item(MOVIE_ID, "Movie", "s3fa90c12", ProductionYear=2011, PremiereDate="2011-03-14", People=CAST),
     item(SHOW_ID, "Series", "s8bb12c00", ChildCount=1),
     item(VIDEO_ID, "Video", "s5d0e7a21"),
 ]
@@ -146,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json_bytes({"Items": rows, "TotalRecordCount": len(rows)}))
         if path.startswith("/Items/") and "/Images/" not in path:
             iid = path.split("/")[2]
-            found = next((x for x in CATALOG + COLLECTIONS if x["Id"] == iid), CATALOG[1])
+            found = PEOPLE.get(iid) or next((x for x in CATALOG + COLLECTIONS if x["Id"] == iid), CATALOG[1])
             return self._send(200, json_bytes(found))
         if path in ("/UserItems/Resume", "/Shows/NextUp"):
             return self._send(200, json_bytes({"Items": [CATALOG[1]], "TotalRecordCount": 1}))

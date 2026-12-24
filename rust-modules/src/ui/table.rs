@@ -63,6 +63,8 @@ pub struct Row {
     /// `toggle` if both are somehow set.
     pub value: Option<String>,
     pub value_origin: Origin,
+    /// The word `value` turns into on a press ([`Row::either`]).
+    other_value: Option<String>,
     /// Quieten the read-out a further step (the value is context rather than the point).
     pub value_dim: bool,
     /// THE trailing accessory icon slot (an SVG asset, never a font glyph): the drill-in
@@ -92,6 +94,11 @@ pub struct Row {
     /// measure), so it lives in a `Cell` and draw may refresh it through `&self`.
     pub(crate) note_lines: std::cell::Cell<u8>,
 }
+/// A switch's state in words.
+fn toggle_word(on: bool) -> &'static str {
+    if on { nj_platform::i18n::msg::widgets_toggle_on() } else { nj_platform::i18n::msg::widgets_toggle_off() }
+}
+
 impl Row {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -104,6 +111,7 @@ impl Row {
             toggle: None,
             value: None,
             value_origin: Origin::default(),
+            other_value: None,
             value_dim: false,
             ticon: None,
             licon: None,
@@ -168,6 +176,22 @@ impl Row {
         self.value = Some(v.into());
         self
     }
+    /// A two-way setting stated in words of its own: `value` reads `on` or `off`. As with a
+    /// [`Row::toggle`], a panel that hugs its rows is wide enough for both, so turning it moves
+    /// nothing.
+    pub fn either(mut self, is_on: bool, on: &str, off: &str) -> Self {
+        let (now, other) = if is_on { (on, off) } else { (off, on) };
+        self.other_value = Some(other.into());
+        self.value(now)
+    }
+    /// The word the trailing slot shows once this row is pressed, for a switch or [`Row::either`].
+    fn other_readout(&self) -> Option<&str> {
+        match (&self.value, self.toggle) {
+            (Some(_), _) => self.other_value.as_deref(),
+            (None, Some(on)) => Some(toggle_word(!on)),
+            (None, None) => None,
+        }
+    }
     /// Quieten the read-out a step — see [`Row::value_dim`].
     pub fn value_dim(mut self, v: bool) -> Self {
         self.value_dim = v;
@@ -178,7 +202,7 @@ impl Row {
     fn readout(&self) -> Option<&str> {
         match (&self.value, self.toggle) {
             (Some(v), _) => Some(v.as_str()),
-            (None, Some(on)) => Some(if on { nj_platform::i18n::msg::widgets_toggle_on() } else { nj_platform::i18n::msg::widgets_toggle_off() }),
+            (None, Some(on)) => Some(toggle_word(on)),
             (None, None) => None,
         }
     }
@@ -219,9 +243,7 @@ impl Row {
         self.destructive = v;
         self
     }
-    /// `tall` is the TABLE's two-line measure — see [`TableView::tall_rows`]. A row cannot answer
-    /// this alone: 92 and 98 are both correct, and which one applies is a property of the LIST.
-    fn height_in(&self, tall: f32) -> f32 {
+    fn height(&self) -> f32 {
         if self.sep && self.label.is_empty() {
             SEP_H // the hairline
         } else if self.is_note() {
@@ -230,7 +252,7 @@ impl Row {
         } else if self.detail.is_empty() {
             ROW_H // a plain row with no detail line
         } else {
-            tall
+            ROW_H_TALL
         }
     }
 }
@@ -368,17 +390,6 @@ pub const PAD_V: f32 = TOP_PAD + BOT_PAD;
 /// modules' own tests stayed green.
 pub const ROW_H: f32 = 60.0;
 const ROW_H_TALL: f32 = 92.0; // a row that carries a detail sub-line (title HEADLINE + detail CAPTION)
-/// **A CATALOG list's two-line row: 98, against a settings table's 92** — see
-/// [`TableView::tall_rows`].
-///
-/// It arrived as the height of a row carrying a leading 54x81 POSTER, a slot this widget briefly
-/// grew for `ui::filmography` and no longer has: the canvas retired the chip the next day ("a
-/// poster at that size is a grey rectangle 222 times over") in favour of one large preview beside
-/// the list. The chip went with it rather than being kept as a variant nobody draws — it is not an
-/// answer waiting for its next caller, it is one that was measured and rejected. The taller ROW
-/// survives it, because that was never about the poster: it is what a `BODY` title over a
-/// `CAPTION` sub-line wants when the list IS the screen.
-pub const ROW_H_ART: f32 = 98.0;
 const ROW_SUB_GAP: f32 = 15.0; // title baseline → detail cap-top, in a two-line row
 /// Panel header ("AUDIO"/"SUBTITLES", a server over its libraries). 40px in BOTH size classes and
 /// whatever the header's own size — the band is fixed so a size change cannot reflow a panel.
@@ -432,6 +443,9 @@ const GAP: f32 = 16.0; // check→label gap
 pub const PILL_RAD: f32 = 18.0;
 /// Pill inset from the row's top/bottom. `pub` for the [`ROW_H`] caller shape.
 pub const PILL_INSET: f32 = 3.0;
+/// How far short of its row the pill still counts as covering it: its springs approach their target
+/// without ever reaching it, and a row that looks settled must not be split over a sliver.
+const PILL_REST: f32 = 1.0;
 const PANEL_BG: [f32; 4] = theme::SURFACE_PANEL; // opaque panel colour — fade masks + badge knockout
 /// Air between two chips of one right-aligned badge run (a subtitle row's `FORCED` + `SDH`).
 const BADGE_GAP: f32 = 10.0;
@@ -566,8 +580,6 @@ pub struct TableView {
     /// It no longer affects HEADERS: those are CAPS at CAPTION in both classes, because the caps
     /// are what make a header a label and a size that varied could tie with its own rows.
     pub compact: bool,
-    /// see [`TableView::tall_rows`]
-    tall: bool,
     /// Semantic ink for section labels. Ambient routes can raise this role for contrast without
     /// replacing the shared table header renderer or changing row/detail hierarchy.
     pub header_ink: [f32; 4],
@@ -625,7 +637,6 @@ struct WalkEvent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct LayoutKey {
     rev: u32,
-    tall: bool,
     titled: bool,
     sections: usize,
     rows: usize,
@@ -636,7 +647,7 @@ struct LayoutKey {
 /// the pointer stops, the scroll target — and each used to walk every row (`rows_at` walked again
 /// inside the walk, so the draw was quadratic). The events are in walk order, so `y` and `end`
 /// are both non-decreasing and a window into them is two binary searches. Every height is the
-/// one [`Row::height_in`] gives, so a query reads exactly what the walk would have computed.
+/// one [`Row::height`] gives, so a query reads exactly what the walk would have computed.
 struct Layout {
     key: LayoutKey,
     events: Vec<WalkEvent>,
@@ -693,40 +704,23 @@ fn visit(n: usize) {
 #[inline(always)]
 fn visit(_: usize) {}
 impl TableView {
-    pub(crate) const MOTION_SHAPE: &'static str = "TableViewMotion{sel:i32,list_focused:bool,compact:bool,tall:bool,header_ink:[f32;4],hl_top:Spring{pos:f32,vel:f32},hl_bot:Spring{pos:f32,vel:f32},scroll:Spring{pos:f32,vel:f32}}";
+    pub(crate) const MOTION_SHAPE: &'static str = "TableViewMotion{sel:i32,list_focused:bool,compact:bool,header_ink:[f32;4],hl_top:Spring{pos:f32,vel:f32},hl_bot:Spring{pos:f32,vel:f32},scroll:Spring{pos:f32,vel:f32}}";
 
     /// The owner records its row data separately. These fields determine layout, the selected
     /// face and subsequent motion; no text/texture cache or renderer pointer is traversed.
     pub(crate) fn write_motion(&self, c: &mut nj_machine::machine::Canon) {
-        let Self { sections: _, sel, list_focused, compact, tall, header_ink, hl_top, hl_bot, scroll, title: _, min_panel_w: _, rev: _, layout: _, built: _, width: _ } = self;
-        c.u32(*sel as u32).bool(*list_focused).bool(*compact).bool(*tall);
+        let Self { sections: _, sel, list_focused, compact, header_ink, hl_top, hl_bot, scroll, title: _, min_panel_w: _, rev: _, layout: _, built: _, width: _ } = self;
+        c.u32(*sel as u32).bool(*list_focused).bool(*compact);
         for component in header_ink { c.f32(*component); }
         for spring in [hl_top, hl_bot, scroll] { c.f32(spring.pos).f32(spring.vel); }
     }
 
-    /// **Two-line rows at the CATALOG measure (98) rather than the settings one (92).**
-    ///
-    /// Opt-in per table, because both are right: a settings row is a line of chrome in a panel, and
-    /// a row in a list that IS the screen — `ui::filmography`'s credits — carries a `BODY` title
-    /// over a `CAPTION` sub-line and wants the air. The canvas states 98 for that list and 92 is
-    /// what every other table here has always drawn.
-    pub fn tall_rows(&mut self, v: bool) {
-        self.tall = v;
-    }
-    fn tall_row_h(&self) -> f32 {
-        if self.tall {
-            ROW_H_ART
-        } else {
-            ROW_H_TALL
-        }
-    }
     pub const fn new() -> Self {
         Self {
             sections: Vec::new(),
             sel: 0,
             list_focused: true,
             compact: false,
-            tall: false,
             header_ink: theme::TEXT_TERTIARY,
             min_panel_w: MENU_MIN_W,
             hl_top: Spring::at(0.0),
@@ -756,7 +750,6 @@ impl TableView {
         let mut t = Self::new();
         t.list_focused = self.list_focused;
         t.compact = self.compact;
-        t.tall = self.tall;
         t.header_ink = self.header_ink;
         t.min_panel_w = self.min_panel_w;
         t
@@ -1033,10 +1026,13 @@ impl TableView {
         w
     }
 
-    /// [`Self::measured_width`], measured afresh.
+    /// [`Self::measured_width`], measured afresh. A row with a second word to its value
+    /// ([`Row::other_readout`]) takes the room of the wider one, as far as [`MENU_MAX_W`]: the panel
+    /// keeps its size when the row is pressed.
     fn measure_width(&self, measure: &dyn nj_machine::machine::Measure) -> f32 {
         let h = fit::HEADROOM;
         let mut width: f32 = 0.0;
+        let mut pressed: f32 = 0.0;
         if let Some((title, x0)) = self.title_run(measure) {
             width = 2.0 * CONTENT_X + x0 + measure.width_str(&title, theme::size::CAPTION, false) / h;
         }
@@ -1066,10 +1062,15 @@ impl TableView {
                     None => primary,
                 };
                 let fixed = self.trailing_width(row, measure) - Self::value_slot(row, measure);
-                width = width.max(2.0 * CONTENT_X + CHECK_W + GAP + fixed + text);
+                let around = 2.0 * CONTENT_X + CHECK_W + GAP + fixed;
+                width = width.max(around + text);
+                if let Some(other) = row.other_readout() {
+                    let other = measure.width_str(other, theme::size::LABEL, VALUE_BOLD != 0);
+                    pressed = pressed.max(around + primary + ROW_VALUE_GAP + other / h);
+                }
             });
         }
-        width.ceil()
+        width.max(pressed.min(MENU_MAX_W)).ceil()
     }
 
     /// The shared popover-menu width rule: the table's own [`Self::measured_width`] (longest
@@ -1223,7 +1224,7 @@ impl TableView {
     }
 
     /// **Measure every [`Row::note`] against a `frame_w`-wide table**, storing the wrapped line
-    /// count [`Row::height_in`] reads back. `Row::height_in` has no measure, so this is the one
+    /// count [`Row::height`] reads back. `Row::height` has no measure, so this is the one
     /// place a note's height is decided; [`Self::draw`] runs it before it walks, and an owner that
     /// sizes its panel from [`Self::measured_height`] (the track menu) runs it first. Idempotent.
     pub(crate) fn fit_notes(&self, frame_w: f32, measure: &dyn nj_machine::machine::Measure) {
@@ -1422,7 +1423,6 @@ impl TableView {
     fn layout(&self) -> std::cell::Ref<'_, Layout> {
         let key = LayoutKey {
             rev: self.rev,
-            tall: self.tall,
             titled: self.title.is_some(),
             sections: self.sections.len(),
             rows: self.n_rows() as usize,
@@ -1436,7 +1436,6 @@ impl TableView {
     }
 
     fn walk_layout(&self, key: LayoutKey) -> Layout {
-        let tall = self.tall_row_h();
         let mut events = Vec::new();
         let mut rows = Vec::with_capacity(key.rows);
         let mut notes = Vec::new();
@@ -1454,7 +1453,7 @@ impl TableView {
                         first = (si, gi);
                     }
                     let ri = (gi - first.1) as usize;
-                    let (h, sep, note) = self.shape(si, ri, tall);
+                    let (h, sep, note) = self.shape(si, ri);
                     rows.push(RowAt { si: si as u32, ri: ri as u32, ev: events.len() as u32, h, sep });
                     if note {
                         notes.push(gi as u32);
@@ -1491,10 +1490,10 @@ impl TableView {
 
     /// Row `ri` of section `si`: its height, whether it is a separator, whether it is a note — from
     /// the built row, or, for a tail row, without building it (a tail row is a plain row).
-    fn shape(&self, si: usize, ri: usize, tall: f32) -> (f32, bool, bool) {
+    fn shape(&self, si: usize, ri: usize) -> (f32, bool, bool) {
         let sec = &self.sections[si];
         if let Some(row) = sec.rows.get(ri) {
-            return (row.height_in(tall), row.sep, row.is_note());
+            return (row.height(), row.sep, row.is_note());
         }
         debug_assert!(sec.tail.is_some(), "a row past the built rows is a tail row");
         // a tail row is a plain row
@@ -1542,7 +1541,7 @@ impl TableView {
             }
             for ri in 0..sec.len() {
                 f(y, gi, si);
-                y += self.shape(si, ri, self.tall_row_h()).0;
+                y += self.shape(si, ri).0;
                 gi += 1;
             }
         }
@@ -1628,13 +1627,9 @@ impl TableView {
 
     /// The scroll spring's live position, in content coordinates.
     ///
-    /// It was `#[cfg(test)]` — the tests are still its main reader, for the reason below — until a
-    /// caller needed to draw a SCROLL RAIL beside the list (`ui::filmography`). A rail is the one
-    /// thing outside this widget that has to know where the scroll actually is; everything else it
-    /// exposes is about rows.
-    ///
-    /// For tests: this is what a regression on the `update(dt, frame_h)` contract shows up as
-    /// first — the pill motion test cannot see it, since a 2-row list never scrolls.
+    /// A paged menu saves it, to return to where a page was left. In tests it is what a regression
+    /// on the `update(dt, frame_h)` contract shows up as first — the pill motion test cannot see it,
+    /// since a 2-row list never scrolls.
     pub(crate) fn scroll_pos(&self) -> f32 {
         self.scroll.pos
     }
@@ -1662,9 +1657,7 @@ impl TableView {
         let vis_top = frame.y;
         let vis_bot = frame.y + frame.h;
 
-        let white = theme::TEXT_PRIMARY;
         let dimc = theme::TEXT_TERTIARY; // was #8a8a8e; unified onto the tertiary grey
-        let ink = crate::ui::ACCENT_INK; // text/glyph over the light pill
         let content_x = frame.x + SIDE + CONTENT_PAD;
         let text_right = frame.x + frame.w - SIDE - CONTENT_PAD;
 
@@ -1679,6 +1672,10 @@ impl TableView {
             frame.w - 2.0 * SIDE,
             (py1 - py0).max(1.0),
         );
+        // **`list_focused` gates the INK, not just the pill.** The dark ink is only legible ON the
+        // pill; suppressing the pill while still flipping the ink drew black-on-panel rows. The two
+        // are one decision: no pill, no span to ink ([`ink_passes`]).
+        let pill_span = self.list_focused.then_some((pill.y, pill.y + pill.h));
         if self.list_focused && pill.y + pill.h > vis_top && pill.y < vis_bot {
             self.group_painter(p, self.section_of_row(self.sel)).rrect(
                 pill,
@@ -1717,12 +1714,16 @@ impl TableView {
                     let band = Rect::new(content_x, sy + HEADER_CAP_INSET, (text_right - content_x).max(0.0), baseline - cap_top);
                     if let Some((title, x0)) = self.title_run(measure) {
                         let glyph = CString::new(TITLE_BACK_GLYPH).unwrap_or_default();
-                        Label::new(glyph.as_ptr(), hsz, self.header_ink).v(VAlign::CapTop).draw(p, band);
                         let text_band = Rect::new(band.x + x0, band.y, (band.w - x0).max(0.0), band.h);
                         let text = nj_gfx::text::elide_by(&title, text_band.w, false, |t| measure.width_str(t, hsz, false));
-                        if let Ok(cs) = CString::new(text) {
-                            Label::new(cs.as_ptr(), hsz, self.header_ink).v(VAlign::CapTop).draw(p, text_band);
-                        }
+                        let text = CString::new(text).ok();
+                        self.each_ink(p, frame, pill_span, (sy, sy + HDR_H), |on_pill| {
+                            let ink = if on_pill { theme::ROW_QUIET_INK_ON } else { self.header_ink };
+                            Label::new(glyph.as_ptr(), hsz, ink).v(VAlign::CapTop).draw(p, band);
+                            if let Some(cs) = &text {
+                                Label::new(cs.as_ptr(), hsz, ink).v(VAlign::CapTop).draw(p, text_band);
+                            }
+                        });
                     }
                 }
                 return;
@@ -1755,35 +1756,38 @@ impl TableView {
                     let header_text = nj_gfx::text::elide_by(&sec.header.to_uppercase(), header_w, false, |t| {
                         measure.width_str(t, hsz, false)
                     });
-                    if let Ok(cs) = CString::new(header_text) {
-                        Label::new(cs.as_ptr(), hsz, self.header_ink)
-                            .v(VAlign::CapTop)
-                            .draw(p, header_band);
-                    }
+                    let header = CString::new(header_text).ok();
                     // trailing accessory, one rung down and on the header's own baseline. Elided,
                     // because it is the run that gives way (see `Section::accessory`).
-                    if !sec.accessory.is_empty() {
+                    let asz = theme::size::MICRO;
+                    let accessory = (!sec.accessory.is_empty()).then_some(()).and_then(|()| {
                         // MICRO, a rung below the header: "the header names the group, the
                         // accessory only qualifies it, so it never ties with the header"
                         // (`TableView.prompt.md`). At CAPTION the two were the same size and a
                         // plex.tv handle read as loud as the machine it hangs off.
-                        let asz = theme::size::MICRO;
                         let a = nj_gfx::text::elide_by(&sec.accessory, accessory_w, false, |t| {
                             measure.width_str(t, asz, false)
                         });
-                        if let Ok(ac) = CString::new(a) {
-                            Label::new(ac.as_ptr(), asz, self.header_ink)
+                        CString::new(a).ok()
+                    });
+                    self.each_ink(p, frame, pill_span, (sy, sy + HDR_H), |on_pill| {
+                        let ink = if on_pill { theme::ROW_QUIET_INK_ON } else { self.header_ink };
+                        if let Some(cs) = &header {
+                            Label::new(cs.as_ptr(), hsz, ink).v(VAlign::CapTop).draw(p, header_band);
+                        }
+                        if let Some(ac) = &accessory {
+                            Label::new(ac.as_ptr(), asz, ink)
                                 .h(HAlign::Right)
                                 .v(VAlign::Baseline)
                                 .draw(p, header_band);
                         }
-                    }
+                    });
                 }
                 return;
             }
             let row_ref = self.rows_at(gi);
             let row: &Row = &row_ref;
-            let h = row.height_in(self.tall_row_h());
+            let h = row.height();
             if sy + h < vis_top || sy > vis_bot {
                 return; // fully scrolled out; a partial edge row is drawn and scissor-clipped to `frame`
             }
@@ -1812,187 +1816,212 @@ impl TableView {
             }
             if row.sep {
                 // a `note` row: quiet CAPTION text WRAPPED in the row-label column, never a mark or
-                // a pill — it cannot be focused (skipped by every `sep` check above), so it never
-                // draws over the sliding highlight either. Its height is `Row::height_in`'s.
+                // a pill — it cannot be focused (skipped by every `sep` check above), though the pill
+                // slides across it on the way to the next row. Its height is `Row::height`'s.
                 let nsz = theme::size::CAPTION;
                 let x = content_x + CHECK_W + GAP;
-                let view = crate::ui::text_view::TextView::new(&row.label, nsz, dimc)
+                let view = |ink| crate::ui::text_view::TextView::new(&row.label, nsz, ink)
                     .with_measure(measure)
                     .leading(NOTE_LEADING);
                 let w = (text_right - x).max(0.0);
-                let lines = view.line_count(w);
+                let lines = view(dimc).line_count(w);
                 // centre the INK (first cap-top to last baseline), as the one-line note was
                 let ink_h = (lines.saturating_sub(1)) as f32 * NOTE_LEADING + measure.cap_h(nsz);
-                view.draw(p, Rect::new(x, sy + (h - ink_h) * 0.5, w, ink_h));
+                self.each_ink(p, frame, pill_span, (sy, sy + h), |on_pill| {
+                    view(if on_pill { theme::ROW_QUIET_INK_ON } else { dimc })
+                        .draw(p, Rect::new(x, sy + (h - ink_h) * 0.5, w, ink_h));
+                });
                 return;
             }
-            // **`list_focused` gates the INK, not just the pill.** `ink` is near-black and is only
-            // legible ON the accent pill; suppressing the pill while still flipping the ink drew
-            // black-on-panel rows, which is what the owner saw the moment focus moved to the
-            // Sources panel's level pills. The two are one decision and are read from one flag.
-            let focused = gi == self.sel && self.list_focused;
-            let base = if focused {
-                ink
-            } else if row.dim {
-                dimc
-            } else {
-                white
-            };
-            let row_bg = if focused { crate::ui::ACCENT } else { PANEL_BG };
-            let cyc = sy + h * 0.5; // row vertical center
-
-            // Leading column (SVG): the PICKER's tick, or an ACTION's glyph — one or the other, and
-            // never a switch. A mark here says WHERE YOU ARE; what a row is SET to is a word at the
-            // trailing edge (below), and no row is allowed to say both.
-            let label_x = content_x + CHECK_W + GAP;
-            let lead = if row.checked {
-                Some(crate::ui::icons::Icon::Check)
-            } else {
-                row.licon
-            };
-            if let Some(li) = lead {
-                let cs = 26.0f32;
-                let cr = Rect::new(content_x + (CHECK_W - cs) * 0.5, cyc - cs * 0.5, cs, cs);
-                crate::ui::icons::draw(p, li, cr, base);
-            }
-            // trailing accessory (SVG)
-            let mut trailing = 0.0f32;
-            if let Some(ti) = row.ticon {
-                let cs = ACCESSORY_ICON_W;
-                let cr = Rect::new(text_right + ticon_box_dx(ti), cyc - cs * 0.5, cs, cs);
-                crate::ui::icons::draw(p, ti, cr, base);
-                trailing = ticon_slot_w(ti);
-            }
-            // PLACE 4 — the badge run, RIGHT-ALIGNED at the trailing edge and the outermost of the
-            // three trailing runs (the design system's cell is a flex row whose label block takes
-            // all the slack, so `badge` — written last — is flush right, with the read-out beside
-            // it). It was drawn INLINE, starting at the label's own drawn right edge, which gave a
-            // chip the design pins flush a per-ROW x: a column of resolution classes, or of
-            // FORCED/SDH/codec tags, landed wherever each label happened to end, so the panel read
-            // as ragged text rather than as a column you can compare straight down.
-            //
-            // Centred on the ROW BOX (`cyc`), not on the title's cap band: the chip is a sibling of
-            // the whole label block, so on a two-line row it sits level with the pair rather than
-            // ~16px high, level with the first line.
-            if !row.badges.is_empty() {
-                let run: f32 = row
-                    .badges
-                    .iter()
-                    .map(|b| crate::ui::widgets::badge_w(b.text(), None, measure))
-                    .sum::<f32>()
-                    + BADGE_GAP * (row.badges.len() - 1) as f32;
-                let mut bx = text_right - trailing - run;
-                for b in row.badges.iter() {
-                    // the shared chip leaf in this row's contextual colours: the row's own ink for
-                    // the label, the design's keyline for the ring (the pill's near-black ink over
-                    // a focused row, where a 55%-white stroke would vanish), the row's ground
-                    // knocked out of the interior
-                    let sty = crate::ui::widgets::BadgeStyle::Outlined {
-                        col: base,
-                        border: if focused { base } else { theme::OVERLAY_BORDER },
-                        bg: row_bg,
-                    };
-                    bx += crate::ui::widgets::badge(p, bx, cyc, b.text(), None, sty, measure) + BADGE_GAP;
-                }
-                trailing += run + ACCESSORY_GAP;
-            }
-            // Trailing VALUE — the read-out that says what this row is set to ("On"/"Off" for a
-            // switch, or any word). One step behind the label in ink, so the label is what you read
-            // and the value is what you check; over the focused row's near-white pill that step is
-            // an alpha of the pill's own ink rather than a grey, which would go muddy on it. That
-            // step is the ink's ALONE — the run itself is bold (see [`VALUE_BOLD`], which all three
-            // calls below take so the measure and the paint can never be two different faces).
-            if let Some(v) = row.readout() {
-                let ink = row_value_ink(row, focused);
-                // the value gives way before the label (`row_columns`): elided to its column
-                let vsz = theme::size::LABEL;
-                let value_w = self.row_columns(row, frame.w, measure).value_w;
-                let v = nj_gfx::text::elide_by(v, value_w, false, |t| {
-                    measure.width_str(t, vsz, VALUE_BOLD != 0)
-                });
-                if let Ok(vc) = std::ffi::CString::new(v) {
-                    let vy = nj_gfx::text::text_vcenter_y(vsz, VALUE_BOLD, cyc);
-                    p.text(
-                        vc.as_ptr(),
-                        text_right - trailing,
-                        vy,
-                        vsz,
-                        ink,
-                        2,
-                        VALUE_BOLD,
-                    );
-                }
-            }
-            // Single-line rows centre their label on the row by cap band. Two-line rows stack a
-            // title over a detail sub-line: lay the pair out off both cap bands and centre it in the
-            // tall row, with an explicit gap between the title baseline and the detail cap-top
-            // (layout ≠ paint — the old fixed offsets left the two lines cramped after centring).
-            let two_line = !row.detail.is_empty();
-            // two-line rows follow the table's size class too (compact = BODY regular titles)
-            let (tsz, tbold) = if self.compact {
-                (theme::size::BODY, 0)
-            } else {
-                (theme::size::HEADLINE, 1)
-            };
-            let (title_y, detail_y) = if two_line {
-                let (t_top, t_base) = nj_gfx::text::text_cap_band(tsz, tbold);
-                let (d_top, d_base) = nj_gfx::text::text_cap_band(theme::size::CAPTION, 0);
-                let (t_cap, d_cap) = (t_base - t_top, d_base - d_top); // cap heights
-                let pair_gap = ROW_SUB_GAP; // title baseline → detail cap-top
-                let pair_top = sy + (h - (t_cap + pair_gap + d_cap)) * 0.5; // title cap-top
-                (pair_top - t_top, pair_top + t_cap + pair_gap - d_top)
-            } else {
-                (0.0, 0.0) // unused single-line; Label centres the label
-            };
-            // PLACE 2 — the label over its optional sub-line. Compact tables read their single-line
-            // labels at BODY regular.
-            let (lsz, lbold) = if self.compact {
-                (theme::size::BODY, 0)
-            } else {
-                (theme::size::HEADLINE, 1)
-            };
-            let text_w = self.label_width(row, frame.w, measure);
-            let lbl = nj_gfx::text::elide_by(&row.label, text_w, false, |t| {
-                measure.width_str(t, lsz, lbold != 0)
+            let inset = PILL_INSET + PILL_REST;
+            self.each_ink(p, frame, pill_span, (sy + inset, sy + h - inset), |on_pill| {
+                self.draw_row(p, frame, row, sy, on_pill, measure);
             });
-            if let Ok(cs) = CString::new(lbl) {
-                if two_line {
-                    p.text(cs.as_ptr(), label_x, title_y, tsz, base, 0, tbold);
-                } else {
-                    let mut lab = Label::new(cs.as_ptr(), lsz, base);
-                    if lbold == 1 {
-                        lab = lab.bold();
-                    }
-                    lab.draw(p, Rect::new(label_x, sy, 0.0, h));
-                }
-            }
-            // detail sub-line, elided (long Cyrillic descriptors would run off the edge) — to the
-            // SAME right edge as the label above it, because the design system puts the pair in one
-            // `flex:1` box. It used to elide against the bare row width, which was harmless only
-            // while the badges sat on the title's line: right-aligned and row-centred, a chip now
-            // occupies the sub-line's band too, and an unbounded sub-line would run under it.
-            if !row.detail.is_empty() {
-                let sub = if focused {
-                    theme::scrim_black(0.6)
-                } else {
-                    dimc
-                };
-                let detail = nj_gfx::text::elide_by(&row.detail, text_w, false, |t| {
-                    measure.width_str(t, theme::size::CAPTION, false)
-                });
-                if let Ok(cd) = CString::new(detail) {
-                    p.text(
-                        cd.as_ptr(),
-                        label_x,
-                        detail_y,
-                        theme::size::CAPTION,
-                        sub,
-                        0,
-                        0,
-                    );
-                }
-            }
         });
+    }
+
+    /// Paint one line of the list in the ink of the ground it lies on: `ink` is its vertical extent,
+    /// and `paint(on_pill)` runs once per [`ink_passes`] pass, scissored to that pass's stretch. Only
+    /// a line an edge of the pill is crossing is painted more than once, and only a moving pill (or a
+    /// moving row) crosses one: at rest no scissor is set.
+    ///
+    /// The scissor is square and the pill's corners are round. Nothing is drawn there: the content
+    /// starts [`CONTENT_PAD`] in from the pill's side, past its [`PILL_RAD`].
+    fn each_ink(&self, p: Painter, frame: Rect, pill: Option<(f32, f32)>, ink: (f32, f32), mut paint: impl FnMut(bool)) {
+        for pass in ink_passes((frame.y, frame.y + frame.h), pill, ink).into_iter().flatten() {
+            let _clip = pass.clip.map(|(top, bottom)| {
+                crate::ui::screen::ClipScope::open_in(p, Rect::new(frame.x, top, frame.w, bottom - top))
+            });
+            paint(pass.on_pill);
+        }
+    }
+
+    /// One focusable row at screen `sy`, in the ink it wears on the pill or off it.
+    fn draw_row(&self, p: Painter, frame: Rect, row: &Row, sy: f32, on_pill: bool, measure: &dyn nj_machine::machine::Measure) {
+        let h = row.height();
+        let content_x = frame.x + SIDE + CONTENT_PAD;
+        let text_right = frame.x + frame.w - SIDE - CONTENT_PAD;
+        let base = if on_pill {
+            crate::ui::ACCENT_INK // text/glyph over the light pill
+        } else if row.dim {
+            theme::TEXT_TERTIARY
+        } else {
+            theme::TEXT_PRIMARY
+        };
+        let row_bg = if on_pill { crate::ui::ACCENT } else { PANEL_BG };
+        let cyc = sy + h * 0.5; // row vertical center
+
+        // Leading column (SVG): the PICKER's tick, or an ACTION's glyph — one or the other, and
+        // never a switch. A mark here says WHERE YOU ARE; what a row is SET to is a word at the
+        // trailing edge (below), and no row is allowed to say both.
+        let label_x = content_x + CHECK_W + GAP;
+        let lead = if row.checked {
+            Some(crate::ui::icons::Icon::Check)
+        } else {
+            row.licon
+        };
+        if let Some(li) = lead {
+            let cs = 26.0f32;
+            let cr = Rect::new(content_x + (CHECK_W - cs) * 0.5, cyc - cs * 0.5, cs, cs);
+            crate::ui::icons::draw(p, li, cr, base);
+        }
+        // trailing accessory (SVG)
+        let mut trailing = 0.0f32;
+        if let Some(ti) = row.ticon {
+            let cs = ACCESSORY_ICON_W;
+            let cr = Rect::new(text_right + ticon_box_dx(ti), cyc - cs * 0.5, cs, cs);
+            crate::ui::icons::draw(p, ti, cr, base);
+            trailing = ticon_slot_w(ti);
+        }
+        // PLACE 4 — the badge run, RIGHT-ALIGNED at the trailing edge and the outermost of the
+        // three trailing runs (the design system's cell is a flex row whose label block takes
+        // all the slack, so `badge` — written last — is flush right, with the read-out beside
+        // it). It was drawn INLINE, starting at the label's own drawn right edge, which gave a
+        // chip the design pins flush a per-ROW x: a column of resolution classes, or of
+        // FORCED/SDH/codec tags, landed wherever each label happened to end, so the panel read
+        // as ragged text rather than as a column you can compare straight down.
+        //
+        // Centred on the ROW BOX (`cyc`), not on the title's cap band: the chip is a sibling of
+        // the whole label block, so on a two-line row it sits level with the pair rather than
+        // ~16px high, level with the first line.
+        if !row.badges.is_empty() {
+            let run: f32 = row
+                .badges
+                .iter()
+                .map(|b| crate::ui::widgets::badge_w(b.text(), None, measure))
+                .sum::<f32>()
+                + BADGE_GAP * (row.badges.len() - 1) as f32;
+            let mut bx = text_right - trailing - run;
+            for b in row.badges.iter() {
+                // the shared chip leaf in this row's contextual colours: the row's own ink for
+                // the label, the design's keyline for the ring (the pill's near-black ink over
+                // a focused row, where a 55%-white stroke would vanish), the row's ground
+                // knocked out of the interior
+                let sty = crate::ui::widgets::BadgeStyle::Outlined {
+                    col: base,
+                    border: if on_pill { base } else { theme::OVERLAY_BORDER },
+                    bg: row_bg,
+                };
+                bx += crate::ui::widgets::badge(p, bx, cyc, b.text(), None, sty, measure) + BADGE_GAP;
+            }
+            trailing += run + ACCESSORY_GAP;
+        }
+        // Trailing VALUE — the read-out that says what this row is set to ("On"/"Off" for a
+        // switch, or any word). One step behind the label in ink, so the label is what you read
+        // and the value is what you check; over the focused row's near-white pill that step is
+        // an alpha of the pill's own ink rather than a grey, which would go muddy on it. That
+        // step is the ink's ALONE — the run itself is bold (see [`VALUE_BOLD`], which all three
+        // calls below take so the measure and the paint can never be two different faces).
+        if let Some(v) = row.readout() {
+            let ink = row_value_ink(row, on_pill);
+            // the value gives way before the label (`row_columns`): elided to its column
+            let vsz = theme::size::LABEL;
+            let value_w = self.row_columns(row, frame.w, measure).value_w;
+            let v = nj_gfx::text::elide_by(v, value_w, false, |t| {
+                measure.width_str(t, vsz, VALUE_BOLD != 0)
+            });
+            if let Ok(vc) = std::ffi::CString::new(v) {
+                let vy = nj_gfx::text::text_vcenter_y(vsz, VALUE_BOLD, cyc);
+                p.text(
+                    vc.as_ptr(),
+                    text_right - trailing,
+                    vy,
+                    vsz,
+                    ink,
+                    2,
+                    VALUE_BOLD,
+                );
+            }
+        }
+        // Single-line rows centre their label on the row by cap band. Two-line rows stack a
+        // title over a detail sub-line: lay the pair out off both cap bands and centre it in the
+        // tall row, with an explicit gap between the title baseline and the detail cap-top
+        // (layout ≠ paint — the old fixed offsets left the two lines cramped after centring).
+        let two_line = !row.detail.is_empty();
+        // two-line rows follow the table's size class too (compact = BODY regular titles)
+        let (tsz, tbold) = if self.compact {
+            (theme::size::BODY, 0)
+        } else {
+            (theme::size::HEADLINE, 1)
+        };
+        let (title_y, detail_y) = if two_line {
+            let (t_top, t_base) = nj_gfx::text::text_cap_band(tsz, tbold);
+            let (d_top, d_base) = nj_gfx::text::text_cap_band(theme::size::CAPTION, 0);
+            let (t_cap, d_cap) = (t_base - t_top, d_base - d_top); // cap heights
+            let pair_gap = ROW_SUB_GAP; // title baseline → detail cap-top
+            let pair_top = sy + (h - (t_cap + pair_gap + d_cap)) * 0.5; // title cap-top
+            (pair_top - t_top, pair_top + t_cap + pair_gap - d_top)
+        } else {
+            (0.0, 0.0) // unused single-line; Label centres the label
+        };
+        // PLACE 2 — the label over its optional sub-line. Compact tables read their single-line
+        // labels at BODY regular.
+        let (lsz, lbold) = if self.compact {
+            (theme::size::BODY, 0)
+        } else {
+            (theme::size::HEADLINE, 1)
+        };
+        let text_w = self.label_width(row, frame.w, measure);
+        let lbl = nj_gfx::text::elide_by(&row.label, text_w, false, |t| {
+            measure.width_str(t, lsz, lbold != 0)
+        });
+        if let Ok(cs) = CString::new(lbl) {
+            if two_line {
+                p.text(cs.as_ptr(), label_x, title_y, tsz, base, 0, tbold);
+            } else {
+                let mut lab = Label::new(cs.as_ptr(), lsz, base);
+                if lbold == 1 {
+                    lab = lab.bold();
+                }
+                lab.draw(p, Rect::new(label_x, sy, 0.0, h));
+            }
+        }
+        // detail sub-line, elided (long Cyrillic descriptors would run off the edge) — to the
+        // SAME right edge as the label above it, because the design system puts the pair in one
+        // `flex:1` box. It used to elide against the bare row width, which was harmless only
+        // while the badges sat on the title's line: right-aligned and row-centred, a chip now
+        // occupies the sub-line's band too, and an unbounded sub-line would run under it.
+        if !row.detail.is_empty() {
+            let sub = if on_pill {
+                theme::ROW_QUIET_INK_ON
+            } else {
+                theme::TEXT_TERTIARY
+            };
+            let detail = nj_gfx::text::elide_by(&row.detail, text_w, false, |t| {
+                measure.width_str(t, theme::size::CAPTION, false)
+            });
+            if let Ok(cd) = CString::new(detail) {
+                p.text(
+                    cd.as_ptr(),
+                    label_x,
+                    detail_y,
+                    theme::size::CAPTION,
+                    sub,
+                    0,
+                    0,
+                );
+            }
+        }
     }
 
     /// The painter for one walk event: its section's ([`Self::group_painter`]), except the page
@@ -2076,14 +2105,42 @@ impl TableView {
 
 }
 
+/// One painting of a line of the list: in the pill's ink or off it, and the stretch of the screen
+/// (top, bottom) it is scissored to; `None` when the whole line lies on one ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct InkPass {
+    on_pill: bool,
+    clip: Option<(f32, f32)>,
+}
+
+/// **Which ink a line wears where**, from where the sliding pill IS and never from which row is
+/// focused: dark ink ahead of the pill is black on the panel, and light ink under it is white on
+/// white. `ink` is the line's vertical extent and `pill` the pill's (`None`: not drawn), all in
+/// screen space with `view`, the list's own viewport. A line the pill's edge crosses is split there.
+fn ink_passes(view: (f32, f32), pill: Option<(f32, f32)>, ink: (f32, f32)) -> [Option<InkPass>; 3] {
+    let whole = |on_pill| [Some(InkPass { on_pill, clip: None }), None, None];
+    let Some((top, bottom)) = pill.filter(|&(top, bottom)| top < ink.1 && bottom > ink.0) else {
+        return whole(false);
+    };
+    if top <= ink.0 && bottom >= ink.1 {
+        return whole(true);
+    }
+    let part = |on_pill, from, to| Some(InkPass { on_pill, clip: Some((from, to)) });
+    [
+        part(false, view.0, top).filter(|_| top > ink.0),
+        part(true, top, bottom),
+        part(false, bottom, view.1).filter(|_| bottom < ink.1),
+    ]
+}
+
 /// The ink of a row's trailing read-out ([`Row::readout`]): one step behind the row's label, so it
 /// follows the row's [`Row::dim`] as well as its own [`Row::value_dim`]. A dim row's label is
 /// already [`theme::TEXT_TERTIARY`], so its read-out takes [`theme::ROW_VALUE_INK_DIM`] below
 /// that; drawn at the live row's ink, a step that cannot be taken (the Timing section's Earlier at
 /// its floor) still announced itself at the trailing edge. Over the focused pill a dim row's
 /// read-out takes the quiet rung.
-fn row_value_ink(row: &Row, focused: bool) -> [f32; 4] {
-    match (focused, row.dim, row.value_dim) {
+fn row_value_ink(row: &Row, on_pill: bool) -> [f32; 4] {
+    match (on_pill, row.dim, row.value_dim) {
         (true, false, false) => theme::ROW_VALUE_INK_ON,
         (true, _, _) => theme::ROW_VALUE_INK_ON_DIM,
         (false, true, _) => theme::ROW_VALUE_INK_DIM,
@@ -2121,6 +2178,86 @@ mod tests {
         assert_eq!(row_value_ink(&dim_plain, true), theme::ROW_VALUE_INK_ON_DIM);
     }
 
+    /// The draw itself follows the pill: focus alone changes no ink, a row the pill's edge crosses is
+    /// painted in both, and the settled row only in the dark one.
+    #[test]
+    fn the_drawn_ink_travels_with_the_pill() {
+        let mut t = TableView::new();
+        t.set_sections(vec![
+            Section::new("one").row(Row::new("A").detail("da").value("va")),
+            Section::new("two").row(Row::new("B").detail("db").value("vb")),
+        ], 0, false);
+        let inks = |t: &TableView, text: &str| -> Vec<[f32; 4]> {
+            crate::ui::draw_census::capture_runs(|| {
+                t.draw(Painter::recording(), Rect::new(0.0, 0.0, 800.0, 600.0), &crate::ui::fixture::FixtureMeasure);
+            }).into_iter().filter(|r| r.text == text).map(|r| r.ink).collect()
+        };
+        let (on, quiet) = (crate::ui::ACCENT_INK, theme::ROW_QUIET_INK_ON);
+        t.move_sel(1);
+        assert_eq!((inks(&t, "A"), inks(&t, "B")), (vec![on], vec![theme::TEXT_PRIMARY]), "focus moved, the pill has not");
+        assert_eq!((inks(&t, "da"), inks(&t, "db")), (vec![quiet], vec![theme::TEXT_TERTIARY]));
+        assert_eq!((inks(&t, "va"), inks(&t, "vb")), (vec![theme::ROW_VALUE_INK_ON], vec![theme::TEXT_SECONDARY]));
+        let (mut both, mut header) = (false, false);
+        for _ in 0..600 {
+            t.update(1.0 / 60.0, 600.0);
+            both |= inks(&t, "B") == [theme::TEXT_PRIMARY, on] || inks(&t, "B") == [on, theme::TEXT_PRIMARY];
+            header |= inks(&t, "TWO").contains(&quiet);
+        }
+        assert!(both, "the row the pill enters is painted in both inks");
+        assert!(header, "the header the pill passes over is dark under it");
+        assert_eq!((inks(&t, "A"), inks(&t, "B"), inks(&t, "TWO")), (vec![theme::TEXT_PRIMARY], vec![on], vec![t.header_ink]));
+        t.list_focused = false;
+        assert_eq!(inks(&t, "B"), [theme::TEXT_PRIMARY], "no pill, no dark ink");
+    }
+
+    /// **A line changes ink where the pill is, not when focus moves.** Through a whole glide between
+    /// rows (one step, a held run across a header, and the list scrolling under a pill that is nearly
+    /// still) every point of every row is painted once, dark exactly where the pill lies over it.
+    #[test]
+    fn a_row_wears_the_dark_ink_only_where_the_pill_covers_it() {
+        let mut t = TableView::new();
+        let section = |name: &str| (0..8).fold(Section::new(name), |s, i| s.row(Row::new(format!("{name}{i}")).detail("d")));
+        t.set_sections(vec![section("A"), section("B")], 0, false);
+        let view = (0.0, 600.0);
+        let mut split = 0;
+        for moves in [1, 6, 5, -3] {
+            for frame in 0..90 {
+                if frame % 6 == 0 && frame / 6 < i32::abs(moves) {
+                    t.move_sel(moves.signum());
+                }
+                t.update(1.0 / 60.0, 600.0);
+                let y = |content: f32| TOP_PAD + content - t.scroll.pos;
+                let pill = (y(t.hl_top.pos), y(t.hl_bot.pos));
+                for i in 0..t.n_rows() {
+                    let (top, h) = (y(t.row_top(i)), t.row_height(i));
+                    let ink = (top + PILL_INSET + PILL_REST, top + h - PILL_INSET - PILL_REST);
+                    let passes: Vec<InkPass> = ink_passes(view, Some(pill), ink).into_iter().flatten().collect();
+                    split += usize::from(passes.len() > 1);
+                    for k in 0..=20 {
+                        let at = ink.0 + (ink.1 - ink.0) * k as f32 / 20.0;
+                        if at <= view.0 || at >= view.1 || (at - pill.0).abs() < 0.01 || (at - pill.1).abs() < 0.01 { continue; }
+                        let inks: Vec<bool> = passes.iter()
+                            .filter(|p| p.clip.is_none_or(|(a, b)| a < at && at < b)).map(|p| p.on_pill).collect();
+                        assert_eq!(inks, [pill.0 < at && at < pill.1], "row {i} at {at}, pill {pill:?}, frame {frame}");
+                    }
+                }
+            }
+            // at rest nothing is split, so nothing is scissored or painted twice
+            for i in 0..t.n_rows() {
+                let (top, h) = (t.row_top(i), t.row_height(i));
+                let ink = (top + PILL_INSET + PILL_REST, top + h - PILL_INSET - PILL_REST);
+                let passes = ink_passes(view, Some((t.hl_top.pos, t.hl_bot.pos)), ink);
+                assert_eq!(passes, [Some(InkPass { on_pill: i == t.sel, clip: None }), None, None], "row {i} at rest");
+            }
+        }
+        assert!(split > 0, "the glide crossed rows");
+        assert_eq!(ink_passes(view, None, (10.0, 50.0)), [Some(InkPass { on_pill: false, clip: None }), None, None],
+            "a list without the pill has no dark ink");
+        assert_eq!(ink_passes(view, Some((20.0, 40.0)), (10.0, 50.0)).map(|p| p.map(|p| (p.on_pill, p.clip))),
+            [Some((false, Some((0.0, 20.0)))), Some((true, Some((20.0, 40.0)))), Some((false, Some((40.0, 600.0))))],
+            "a pill inside a taller row leaves light ink on both sides");
+    }
+
     #[test]
     fn table_motion_canonical_state_covers_hidden_spring_velocity_and_layout_flags() {
         fn hash(table: &super::TableView) -> u64 {
@@ -2129,7 +2266,7 @@ mod tests {
             c.finish()
         }
         let baseline = hash(&super::TableView::new());
-        for field in 0..7 {
+        for field in 0..6 {
             let mut table = super::TableView::new();
             match field {
                 0 => table.hl_top.vel = 1.0,
@@ -2138,7 +2275,6 @@ mod tests {
                 3 => table.sel = 7,
                 4 => table.list_focused = !table.list_focused,
                 5 => table.compact = !table.compact,
-                6 => table.tall = !table.tall,
                 _ => unreachable!(),
             }
             assert_ne!(hash(&table), baseline, "field {field}");
@@ -2179,8 +2315,8 @@ mod tests {
     }
 
     /// The shared table promises a travelling focus pill. A caller that changes `sel` but forgets
-    /// to call `update` gets exactly the reported failure: new-row ink with the old pill, followed
-    /// by a later jump. Pin both halves of the motion contract here — moving and genuinely resting.
+    /// to call `update` leaves the pill, and the dark ink with it, on the old row until a later
+    /// jump. Pin both halves of the motion contract here — moving and genuinely resting.
     /// **The last SELECTABLE row is not the last index.** `route_screen`'s rule 2 (DOWN off the
     /// last row enters the action band) is graded on this, so on a list that ends in a grouping
     /// hairline — which `move_sel` can never land on — the band would be unreachable if the
@@ -2511,12 +2647,12 @@ mod tests {
         t.fit_notes(620.0, &M);
         let note = &t.sections[0].rows[1];
         assert!(note.note_lines.get() >= 2, "the premise: it does not fit one line of the column");
-        let h = note.height_in(t.tall_row_h());
+        let h = note.height();
         assert!(h > ROW_H, "note height {h} must grow past ROW_H");
         assert!((t.measured_height() - before - (h - ROW_H)).abs() < 0.01, "layout routes through the same height");
         let short = note_table("Nope.");
         short.fit_notes(620.0, &M);
-        assert_eq!(short.sections[0].rows[1].height_in(short.tall_row_h()), ROW_H, "one line keeps the ROW_H measure");
+        assert_eq!(short.sections[0].rows[1].height(), ROW_H, "one line keeps the ROW_H measure");
     }
 
     /// **`fit_report` judges notes**: a wrapped note fits, one unbreakable word wider than the

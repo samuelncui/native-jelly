@@ -206,8 +206,8 @@ pub struct Hub {
     #[serde(default, deserialize_with = "de_i64")]
     pub size: i64,
     /// How many items the hub's listing holds in ALL, when the hub embeds only a page of them
-    /// (`plex-openapi.json`'s `Hub.totalSize`). A collection hub's member count — the "· N" its
-    /// linked heading carries — is this, or [`Self::size`] when the server sent no total.
+    /// (`plex-openapi.json`'s `Hub.totalSize`). A collection hub's member count is this, or
+    /// [`Self::size`] when the server sent no total.
     #[serde(rename = "totalSize", default, deserialize_with = "de_i64")]
     pub total_size: i64,
 }
@@ -1260,7 +1260,7 @@ mod tests {
     /// The `Directory[]` row is a [`super::Tag`] — the SAME record the detail page's cast row is
     /// built from — and every field the search screen reads off one must survive the round trip.
     ///
-    /// A person carries `tagKey` (the portable guid that `discover.provider.plex.tv` answers to)
+    /// A person carries `tagKey` (the portable guid)
     /// and an ABSOLUTE `metadata-static.plex.tv` `thumb`; a collection instead carries its own
     /// `collection://` guid plus a server-local tag `id`, `filter` and listing `key`, but no
     /// `ratingKey` or artwork. A screen that keys every tag by person `tagKey` still silently loses

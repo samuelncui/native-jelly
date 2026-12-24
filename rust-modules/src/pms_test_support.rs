@@ -47,9 +47,7 @@ pub(super) fn hero_pool_item(state: &PmsState, i: usize) -> Option<&PmsMovie> {
 }
 
 /// Handle of the server hero-pool page `i` came from ("friend"), or **empty** for the
-/// signed-in user's own — see [`HeroSlot`]. The hero's meta line draws no run at all for the
-/// empty case (`screens::home::meta_source_flow`), so a single-server library pays nothing for
-/// this.
+/// signed-in user's own — see [`HeroSlot`].
 pub(super) fn hero_pool_source(state: &PmsState, i: usize) -> &str {
     pool(state).get(i).map(|s| s.source.as_str()).unwrap_or("")
 }
@@ -136,7 +134,6 @@ pub(super) fn shelf(slot: u16, title: &str, hub_id: &str, rks: &[&str]) -> Shelf
         hub_id: hub_id.into(),
         key: String::new(),
         items: rks.iter().map(|r| row(slot, r)).collect(),
-        total: 0,
     }
 }
 

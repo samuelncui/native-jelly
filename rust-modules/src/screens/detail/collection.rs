@@ -66,7 +66,7 @@ pub(crate) fn target(d: &Detail) -> Option<crate::screens::registry::ContentArg>
 }
 
 pub(crate) fn heading(c: &CollectionShelf) -> LinkedHeading<'_> {
-    LinkedHeading::heading(&c.title, "").total(c.count)
+    LinkedHeading::heading(&c.title).total(c.count)
 }
 
 /// The heading's face at `top` (the section's top on the caller's scroll basis), `lift` being the
@@ -109,7 +109,6 @@ pub(crate) fn draw(
         top - row.lift(),
         f32::from(heading_focused),
         &m,
-        measure,
     );
     related::draw_strip(p, &c.members, row, top, focused, measure);
 }

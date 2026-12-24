@@ -310,12 +310,10 @@ a dead source is **absent** from Home and states itself in its own library secti
   client-side string, **unconditionally**, the same way `home.continue`'s title never came from
   PMS at all (`i18n::msg::browse_home_continue_watching()`, set where the dedicated
   `/hubs/continueWatching` deck becomes a `HubRow`):
-  - Home: `home.ondeck`/`home.onDeck` → "On Deck", `home.playlists` → "Recent Playlists"; the 5
-    whole-server `home.*.recent` ids → a per-type string ("Recently Added Movies") when the id
+  - Home: the two whole-server `home.{movies,television}.recent` ids → a per-type string ("Recently Added Movies") when the id
     names the household's ONLY hub of that type in the response (`pms.rs::project` counts
     `hubIdentifier` occurrences before choosing — `hub_identifier_counts`), else (PMS minted more
-    than one, or the id is a numbered `movie.recentlyadded.<id>`/`show.recentlyadded.<id>`/
-    `tv.recentlyadded.<id>`) → "Recently Added in {library}" using the hub's own
+    than one, or the id is a numbered `movie.recentlyadded.<id>`/`tv.recentlyadded.<id>`) → "Recently Added in {library}" using the hub's own
     `librarySectionTitle`.
   - Section: the same `*.recentlyadded.<id>` family → plain "Recently Added", no library name —
     the section page already is that library, and PMS itself drops the qualifier at this scope
@@ -329,8 +327,7 @@ a dead source is **absent** from Home and states itself in its own library secti
   A Home screen with SOME hub titles translated into the selected language and others not (issue
   #12, a Belarusian UI mixing `be` and ru/en titles) was PMS's own per-string translation coverage
   for that tag answering back on every shelf; it now answers back only on a hubIdentifier this
-  catalog has never enumerated — a custom collection shelf (`custom.collection.*`), a rotating
-  genre/actor rail, or a promoted rail under an id nothing here recognizes, which still renders
+  catalog has never enumerated — a rotating genre/actor rail, or a rail under an id nothing here recognizes, which still renders
   `hub.title` verbatim because there is no substitute catalog for arbitrary server-owned text (and
   no live evidence any of those families need one). `metadata.rs`'s `CollectionShelf` is the one
   Hub-title consumer that deliberately does NOT go through this table: a collection's own name is

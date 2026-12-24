@@ -250,8 +250,16 @@ impl PlaylistsScreen {
         } else { self.key(self.primary()) }
     }
 
+    /// Where the wall stands for the focused element: a card's row, or the top for the controls and
+    /// the tab strip. An element of the page this one replaced, or of an entry that was read again
+    /// under another id, says nothing about it: the wall waits for the focus to land.
     fn scroll_for(&self, elem: Option<u32>) -> f32 {
-        elem.and_then(|e| self.index(e)).map_or(0.0, |index| (index / COLS) as f32 * poster_grid::ROW_PITCH)
+        let Some(e) = elem else { return 0.0 };
+        match self.index(e) {
+            Some(index) => (index / COLS) as f32 * poster_grid::ROW_PITCH,
+            None if self.grid_group(e).is_some() || e >= crate::ui::dispatch::STRIP_BASE => 0.0,
+            None => self.scroll.pos,
+        }
     }
 
     /// The Magic Remote wheel advances rows, keeping the same column until a short last row.

@@ -14,10 +14,6 @@
 //! **status**, the **shape** of the endpoint that returned it, and — for a body that will not
 //! deserialize — serde's error category and position. See [`decode`] for why the status is worth a
 //! line at all, and [`endpoint_shape`] for what a "shape" is allowed to contain.
-//!
-//! `discover.rs` is this client's op-file sibling: the plex.tv **metadata provider** speaks the
-//! same transport and the same identity headers, so it adds an `impl AccountClient` block rather
-//! than a second client — which is why [`AccountClient::get`] is `pub(super)`.
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::sync::{Condvar, Mutex};
@@ -262,13 +258,12 @@ impl AccountClient {
         h
     }
 
-    /// `pub(super)` so the sibling op file `discover.rs` can add its `impl AccountClient` block on
-    /// top of this ONE transport + identity choke point instead of hand-rolling a second one.
+    /// The plain decode-or-nothing read, over the same transport and identity headers.
     pub(super) fn get<T: DeserializeOwned>(&self, url: &str) -> Option<T> {
         decode("GET", url, self.get_raw(url).ok()?)
     }
 
-    /// [`Self::get`], keeping what the call observed when it yields nothing — see [`CallEvidence`].
+    /// A read that keeps what the call observed when it yields nothing — see [`CallEvidence`].
     fn get_evidence<T: DeserializeOwned>(&self, url: &str) -> Result<T, CallEvidence> {
         decode_evidence("GET", url, self.get_raw(url))
     }
@@ -732,8 +727,7 @@ mod evidence_tests {
 /// the minute, and a stale "unreachable" can only ever route one pick through credentials that a
 /// successful switch had already vouched for.
 ///
-/// Only the plex.tv host is recorded. `discover.provider.plex.tv` shares this transport and is
-/// a different service on a different name; its silence says nothing about the account API.
+/// Only the plex.tv host is recorded.
 static LAST_UNREACHABLE: Mutex<Option<Instant>> = Mutex::new(None);
 static LAST_REACHABLE: Mutex<Option<Instant>> = Mutex::new(None);
 const UNREACHABLE_MEMO: Duration = Duration::from_secs(45);
@@ -953,7 +947,7 @@ fn pin_is_gone(status: u16) -> bool {
 ///
 /// QR uses `net::https_get_public` and grades `r.ok()` itself. Switch refusal and poll Gone
 /// classify received status before decoding, including incomplete responses. Every typed body
-/// decoded here (including `discover.rs`) belongs to a complete transfer; failures carry no prefix.
+/// decoded here belongs to a complete transfer; failures carry no prefix.
 fn decode<T: DeserializeOwned>(verb: &str, url: &str, resp: nj_net::net::Resp) -> Option<T> {
     if !resp.ok() {
         log_status_failure(verb, url, resp.status);
@@ -988,9 +982,8 @@ fn log_status_failure(verb: &str, url: &str, status: u16) {
     } else {
         ""
     };
-    // Tagged for the CLIENT (`account:`) and not for the host, because the host is already in
-    // the shape and the two services share this door — `discover.provider.plex.tv` lines would
-    // otherwise read as coming from plex.tv proper.
+    // Tagged for the CLIENT (`account:`) and not for the host, because the host is already in the
+    // shape.
     nj_base::eventlog::log(&format!(
         "account: {verb} {} -> HTTP {}{hint}",
         endpoint_shape(url),
@@ -1008,9 +1001,8 @@ fn log_status_failure(verb: &str, url: &str, status: u16) {
 /// that redeems a credential, and the code is what authorizes it — and this file is the one we ask
 /// users to send us when something goes wrong."
 ///
-/// The host is kept, because it is the half that says WHICH service answered — `plex.tv` (the
-/// account API) or `discover.provider.plex.tv` (the metadata provider, `discover.rs`) — and both
-/// are `const`s in this crate rather than anything a user or a server chose.
+/// The host is kept, because it is the half that says WHICH service answered, and it is a `const`
+/// in this crate rather than anything a user or a server chose.
 fn endpoint_shape(url: &str) -> String {
     let path = url.split('?').next().unwrap_or(url);
     let path = path.split_once("://").map(|(_, rest)| rest).unwrap_or(path);
@@ -1034,9 +1026,9 @@ fn endpoint_shape(url: &str) -> String {
 /// `/library/people/5d77682aeb5d26001f1de4b0`).
 ///
 /// The rule is written to be safe in the direction that matters: an unrecognised id is worse than a
-/// folded route name. It still keeps every literal segment the two files that build these URLs use
-/// — `api`, `v2`, `pins`, `resources`, `home`, `users`, `switch` here and `library`, `people` in
-/// `discover.rs` — because each is either too short to be a guid or contains a letter past `f`.
+/// folded route name. It still keeps every literal segment of the URLs built here — `api`, `v2`,
+/// `pins`, `resources`, `home`, `users`, `switch` — because each is either too short to be a guid or
+/// contains a letter past `f`.
 /// The test below enumerates them, so adding an endpoint whose name would fold is a failing test
 /// rather than a log line that no longer says which call failed.
 fn id_shaped(seg: &str) -> bool {
@@ -1686,10 +1678,10 @@ mod tests {
         assert!(pending.auth_token.is_none());
     }
 
-    /// The log's shape rule, on the exact URLs this file and `discover.rs` build. Both halves are
+    /// The log's shape rule, on the URLs this file builds and a guid on another host. Both halves are
     /// asserted: the route survives (or the line stops saying which call failed) and every
     /// identifier does not — the pin id redeems the account token, the `?pin=` is a managed user's
-    /// PIN, and the person guid is an id no log needs.
+    /// PIN, and a guid is an id no log needs.
     #[test]
     fn an_endpoint_shape_keeps_the_route_and_drops_every_identifier() {
         // create_pin / resources / home_users: the query is dropped, the route is untouched.
@@ -1719,8 +1711,7 @@ mod tests {
         assert_eq!(shape, "plex.tv/api/v2/home/users/{id}/switch");
         assert!(!shape.contains("4321") && !shape.contains("2b3c"));
 
-        // discover.rs: the OTHER host is kept — it is which service answered — and the tagKey guid
-        // folds like any other id.
+        // Another host is kept — it is which service answered — and a guid folds like any other id.
         assert_eq!(
             endpoint_shape(
                 "https://discover.provider.plex.tv/library/people/5d77682aeb5d26001f1de4b0"

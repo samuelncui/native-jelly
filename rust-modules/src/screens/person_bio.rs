@@ -31,7 +31,7 @@
 //! forward than a menu does.
 //!
 //! **2. Paragraphs are separate views, because `TextView` cannot hold them.** `TextView::wrap`
-//! splits on `char::is_whitespace` and reflows the lot, so a `\n\n` in a plex.tv biography is
+//! splits on `char::is_whitespace` and reflows the lot, so a `\n\n` in a server's biography is
 //! destroyed — every paragraph break in the source becomes a single space. The block is therefore
 //! [`paragraphs`] + one memoised `TextView` each, stacked on [`PARA_GAP`]. That also buys the
 //! per-paragraph cull for free.
@@ -371,7 +371,7 @@ impl<H: crate::screens::registry::AppLike + crate::screens::registry::PersonLike
 
 /// The biography split into paragraphs.
 ///
-/// Blank-line delimited, which is what plex.tv's `summary` uses, and every run trimmed. Empty runs
+/// Blank-line delimited, which is what a biography uses, and every run trimmed. Empty runs
 /// are dropped rather than kept as zero-height rows, so a summary that ends in three newlines does
 /// not leave a page of air under the last line.
 ///
@@ -426,7 +426,7 @@ fn para_view(text: &str) -> TextView<'_> {
 ///
 /// Everything above and below it is measured from the CONTENT box's two ends and the viewport takes
 /// what is left, so the panel's fixed 700px height is spent on the prose rather than on air: a
-/// header line that grows (a person with no roles, a very long name) shortens the reading window
+/// header line that grows (a very long name) shortens the reading window
 /// instead of pushing the footer off the sheet.
 fn viewport() -> Rect {
     let c = content_rect();
@@ -519,20 +519,19 @@ fn scroll_for_page(person: &Person, page: usize) -> f32 {
 
 // ---- the two lines of prose the panel writes itself ---------------------------------------------
 
-/// The identity line's runs, in flow order — **`roles · born · died · birthplace`**, with every
-/// absent fact absent rather than blank.
+/// The identity line's runs, in flow order — **`born · died · birthplace`**, with every absent fact
+/// absent rather than blank.
 ///
 /// Pure, and the shape is the point: it builds a LIST for [`widgets::dotted_run`] rather than
-/// filling one template with holes, so a person plex.tv knows nothing about produces an empty line
-/// the flow simply does not draw, and someone with a death date but no birth date reads
+/// filling one template with holes, so a person the server knows nothing about produces an empty
+/// line the flow simply does not draw, and someone with a death date but no birth date reads
 /// "Died 2 June 2017" with no leading separator. That is `person::refresh_runs`' rule for the
-/// header's life line, applied to a line that also carries the roles.
+/// header's life line, applied here.
 ///
 /// The dates arrive pre-formatted; this function does no date work, so it stays testable without a
 /// locale or a clock.
-pub(crate) fn meta_runs(roles: &str, born: &str, died: &str, birthplace: &str) -> Vec<String> {
+pub(crate) fn meta_runs(born: &str, died: &str, birthplace: &str) -> Vec<String> {
     let mut runs = Vec::new();
-    if !roles.trim().is_empty() { runs.push(roles.trim().to_owned()); }
     if !born.trim().is_empty() { runs.push(nj_platform::i18n::msg::browse_person_born(born.trim())); }
     if !died.trim().is_empty() { runs.push(nj_platform::i18n::msg::browse_person_died(died.trim())); }
     if !birthplace.trim().is_empty() { runs.push(birthplace.trim().to_owned()); }
@@ -586,7 +585,6 @@ fn draw_head(p: Painter, person: &Person, c: Rect, measure: &dyn nj_machine::mac
     y += theme::alert::TITLE_LEAD + theme::alert::GAP_TITLE_SUB;
 
     let runs = meta_runs(
-        &person.roles.join(", "),
         &crate::ui::fmt::pretty_date(&person.born, 0),
         &crate::ui::fmt::pretty_date(&person.died, 0),
         &person.birthplace,
@@ -759,38 +757,25 @@ mod tests {
     /// "Actor · · London", which is the bug this shape exists to make unrepresentable.
     #[test]
     fn the_meta_line_drops_a_missing_field_and_its_separator_with_it() {
-        // everything present, in flow order. BOTH dates carry their label — the design writes the
-        // line as "Actor, Singer" · "Born 8 Jan 1987" · "London, England" (§1C), and the birth
-        // date shipped bare here while its `Died ` sibling was labelled, which is an asymmetry
-        // that reads as an oversight rather than as a decision.
+        // everything present, in flow order. BOTH dates carry their label: "Born 8 Jan 1987" ·
+        // "London, England" (§1C), and the birth date shipped bare here while its `Died ` sibling
+        // was labelled, which is an asymmetry that reads as an oversight rather than as a decision.
         assert_eq!(
-            meta_runs("Actress, Singer", "8 January 1987", "", "Stockwell, London"),
-            vec![
-                "Actress, Singer",
-                "Born 8 January 1987",
-                "Stockwell, London"
-            ]
+            meta_runs("8 January 1987", "", "Stockwell, London"),
+            vec!["Born 8 January 1987", "Stockwell, London"]
         );
-        // no roles — the line starts on the date, with nothing in front of it
-        assert_eq!(
-            meta_runs("", "8 January 1987", "", "London"),
-            vec!["Born 8 January 1987", "London"]
-        );
-        // no dates at all (plex.tv knows the person but not when) — roles and place still read
-        assert_eq!(
-            meta_runs("Director", "", "", "Leeds"),
-            vec!["Director", "Leeds"]
-        );
+        // no dates at all (the server knows the person but not when) — the place still reads
+        assert_eq!(meta_runs("", "", "Leeds"), vec!["Leeds"]);
         // a death date but no birth date: the run is LABELLED, because a bare second date beside a
         // birthplace would read as the birth date
         assert_eq!(
-            meta_runs("Actor", "", "2 June 2017", "Leeds"),
-            vec!["Actor", "Died 2 June 2017", "Leeds"]
+            meta_runs("", "2 June 2017", "Leeds"),
+            vec!["Died 2 June 2017", "Leeds"]
         );
-        // a person the provider has never heard of produces NO line, not an empty one
-        assert!(meta_runs("", "", "", "").is_empty());
-        // whitespace-only fields are absent too — the provider sends those
-        assert!(meta_runs("  ", "\t", "", " \n ").is_empty());
+        // a person the server knows nothing about produces NO line, not an empty one
+        assert!(meta_runs("", "", "").is_empty());
+        // whitespace-only fields are absent too
+        assert!(meta_runs("\t", "", " \n ").is_empty());
     }
 
     /// **The footer's pluralisation, honestly.** Every arm is a different sentence, and the zero

@@ -22,7 +22,7 @@ pub(crate) struct CollectionRef {
 }
 
 impl CollectionRef {
-    /// A link that knows the collection's ratingKey (a promoted shelf, a library tile).
+    /// A link that knows the collection's ratingKey (a library tile).
     pub(crate) fn by_rk(sid: ServerId, rk: &str, sec: i64, name: &str) -> Self {
         Self { sid, rk: rk.to_owned(), sec, tag: 0, name: name.to_owned() }
     }
@@ -116,14 +116,6 @@ impl Client {
     }
 }
 
-/// Extract the collection rating key from either supported member-listing route.
-fn collection_rk_from_hub_key(key: &str) -> Option<&str> {
-    let path = key.split_once('?').map_or(key, |(path, _)| path);
-    let tail = path.strip_prefix("/library/collections/")?;
-    let (rating_key, endpoint) = tail.split_once('/')?;
-    (!rating_key.is_empty() && matches!(endpoint, "children" | "items")).then_some(rating_key)
-}
-
 /// Resolve a member tag to a full collection row: the tag id (a collection row's `index`) first,
 /// then the exact title.
 pub(crate) fn resolve_tag<'a>(rows: &'a [Metadata], tag_id: i64, title: &str) -> Option<&'a Metadata> {
@@ -135,37 +127,6 @@ pub(crate) fn resolve_tag<'a>(rows: &'a [Metadata], tag_id: i64, title: &str) ->
                 .then(|| rows.iter().find(|row| row.title == title))
                 .flatten()
         })
-}
-
-/// The collection a promoted `custom.collection.{section}.{rk}.{rk}` hub lists, for a linked shelf
-/// heading: `(section, ratingKey)`. The rating key comes from the hub's listing `key`
-/// (`/library/collections/{rk}/children`) and falls back to the identifier's own segment; the
-/// section is the identifier's first segment (0 when it does not parse). `collection.related` hubs
-/// answer `None` — they are keyed by TAG id and a Detail page resolves them through the store.
-fn promoted_collection_hub<'a>(
-    hub_identifier: &'a str,
-    key: &'a str,
-) -> Option<(i64, &'a str)> {
-    let tail = hub_identifier.strip_prefix("custom.collection.")?;
-    let mut segments = tail.split('.');
-    let section = segments.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let rk = collection_rk_from_hub_key(key)
-        .or_else(|| segments.next().filter(|rk| !rk.is_empty()))?;
-    Some((section, rk))
-}
-
-/// Where a promoted collection shelf's linked heading leads: the collection its hub lists, titled
-/// with the shelf's heading. `section` is the section the shelf was published under, used when the
-/// identifier's own section segment does not parse. `None` for every other hub.
-pub(crate) fn promoted_collection_link(
-    sid: ServerId,
-    hub_identifier: &str,
-    key: &str,
-    title: &str,
-    section: i64,
-) -> Option<CollectionRef> {
-    let (sec, rk) = promoted_collection_hub(hub_identifier, key)?;
-    Some(CollectionRef::by_rk(sid, rk, if sec != 0 { sec } else { section }, title))
 }
 
 /// A member's own-collection hub from `/library/metadata/{rk}/related`:
@@ -240,23 +201,6 @@ mod tests {
     }
 
     #[test]
-    fn hub_keys_accept_children_and_items_only() {
-        assert_eq!(
-            collection_rk_from_hub_key("/library/collections/420/children"),
-            Some("420")
-        );
-        assert_eq!(
-            collection_rk_from_hub_key("/library/collections/abc/items?start=1"),
-            Some("abc")
-        );
-        assert_eq!(collection_rk_from_hub_key("/library/collections/420"), None);
-        assert_eq!(
-            collection_rk_from_hub_key("/library/collections/420/thumb"),
-            None
-        );
-    }
-
-    #[test]
     fn tag_resolution_prefers_index_then_exact_title() {
         let rows = page(
             br#"{"MediaContainer":{"Metadata":[
@@ -274,46 +218,6 @@ mod tests {
             "Title Match"
         );
         assert!(resolve_tag(&rows, 99, "Missing").is_none());
-    }
-
-    #[test]
-    fn a_promoted_collection_hub_names_its_section_and_rating_key() {
-        assert_eq!(
-            promoted_collection_hub(
-                "custom.collection.1.420.420",
-                "/library/collections/420/children"
-            ),
-            Some((1, "420"))
-        );
-        assert_eq!(
-            promoted_collection_hub("custom.collection.2.77.77", ""),
-            Some((2, "77")),
-            "an absent key falls back to the identifier's own rating key"
-        );
-        assert_eq!(
-            promoted_collection_hub("collection.related.1.1", "/library/sections/1/all?tagId=9"),
-            None,
-            "a related hub is tag-keyed and is resolved by the collection store"
-        );
-        assert_eq!(promoted_collection_hub("movie.recentlyadded.1", "/x"), None);
-    }
-
-    /// Home and the Library build a promoted shelf's link through one function, so the section a
-    /// link carries when the identifier's own segment does not parse is the publishing section on
-    /// both — never a bare 0 on one of them.
-    #[test]
-    fn a_promoted_link_falls_back_to_the_publishing_section() {
-        let sid = ServerId::from_raw(3);
-        let key = "/library/collections/420/children";
-        assert_eq!(
-            promoted_collection_link(sid, "custom.collection.1.420.420", key, "Set", 9),
-            Some(CollectionRef::by_rk(sid, "420", 1, "Set"))
-        );
-        assert_eq!(
-            promoted_collection_link(sid, "custom.collection.x.420.420", key, "Set", 9),
-            Some(CollectionRef::by_rk(sid, "420", 9, "Set"))
-        );
-        assert_eq!(promoted_collection_link(sid, "movie.similar", key, "Set", 9), None);
     }
 
     #[test]
@@ -353,10 +257,6 @@ mod tests {
         );
         assert_eq!(related_collection_hub("collection.relatedness", "/x"), None);
         assert_eq!(related_collection_hub("movie.similar.1", "/x"), None);
-        assert_eq!(
-            related_collection_hub("custom.collection.1.420.420", "/library/collections/420/children"),
-            None
-        );
     }
 
     // Dev-only: this fixture drives a plaintext loopback PMS with a real client that carries a

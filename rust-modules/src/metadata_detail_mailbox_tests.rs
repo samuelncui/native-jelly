@@ -582,10 +582,7 @@ fn a_panicking_detail_fetch_acknowledges_and_settles_its_request() {
 #[test]
 fn controlled_cancelled_detail_ack_is_recorded_and_recovers_capacity() {
     let _serial = nj_base::testlock::serial();
-    // The controlled content boot's tape input (`app::bootstrap::Initial::person_credits` of the
-    // validated filmography boot, whose `personcredits` is 9); this test needs no more of it.
-    const CONTENT_CREDITS: Option<u32> = Some(9);
-    crate::stores::tape::init(CONTENT_CREDITS, false);
+    crate::stores::tape::init(false);
     nj_machine::landgate::arm_recording();
     // Arms this test's own thread-confined adapter's Tracker so cancel_all/admit/land_detail
     // below actually record into crate::stores::tape -- each per-owner MetadataAdapter
@@ -637,7 +634,7 @@ fn controlled_cancelled_detail_ack_is_recorded_and_recovers_capacity() {
     clear(test_state(), test_adapter());
     nj_machine::landgate::disarm();
 
-    crate::stores::tape::init(CONTENT_CREDITS, true);
+    crate::stores::tape::init(true);
     // The replay run must start from a ZEROED Tracker, exactly as the recording run did: the
     // recorded batches carry `seq` 1..=8 and `publish_replies` refuses any reply whose seq is not
     // `tracker.seq + 1`. Before Stage B this reset came for free -- `stores::init` ended with

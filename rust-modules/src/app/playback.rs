@@ -751,8 +751,6 @@ pub(super) fn return_from_player(
             AppArg::Content(crate::screens::registry::ContentArg::Detail { rk, .. }) => rk.is_empty(),
             AppArg::Content(crate::screens::registry::ContentArg::Person { key, guid, .. }) =>
                 key.is_empty() && guid.is_empty(),
-            AppArg::Content(crate::screens::registry::ContentArg::Filmography { key, .. }) =>
-                key.is_empty(),
             AppArg::Content(crate::screens::registry::ContentArg::Collection(id)) => id.is_identityless(),
             _ => false,
         }
@@ -1843,7 +1841,6 @@ mod player_return_tests {
             AppArg::Content(ContentArg::Detail { sid: A, rk: String::new() }),
             AppArg::Content(ContentArg::Person { sid: A, key: String::new(), guid: String::new(),
                 name: String::new(), thumb: String::new() }),
-            AppArg::Content(ContentArg::Filmography { sid: A, key: String::new() }),
             AppArg::Content(ContentArg::Collection(crate::catalog::collections::CollectionRef::by_tag(A, 0, 0, ""))),
         ] {
             let mut p = Pages::new();

@@ -1257,7 +1257,7 @@ class CatalogLibrary(Library):
     def home_hubs(self):
         """`/hubs` after Continue Watching: the catalog's shelves, in its order. A collection shelf
         is published the way a real server promotes one — `custom.collection.<section>.<rk>.<rk>`
-        keyed by the collection's member listing — so its heading links to the collection page."""
+        keyed by the collection's member listing."""
         out = []
         for h in self.catalog["hubs"]:
             if "recent" in h:

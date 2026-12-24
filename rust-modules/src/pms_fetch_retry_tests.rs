@@ -320,7 +320,7 @@ fn a_stale_or_superseded_landing_is_dropped_whole() {
 
 fn live_build(on_now: bool, live_unanswered: bool) -> SourceBuild {
     let shelf = |id: &str| Shelf { title: id.into(), hub_id: id.into(), key: String::new(),
-        items: vec![PmsMovie { title: "item".into(), ..Default::default() }], total: 1 };
+        items: vec![PmsMovie { title: "item".into(), ..Default::default() }] };
     let mut shelves = vec![shelf("home.movies.recent")];
     if on_now { shelves.insert(0, shelf(crate::jf::LIVE_SHELF)); }
     SourceBuild { shelves, live_unanswered, ..Default::default() }

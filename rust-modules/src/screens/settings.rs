@@ -1316,7 +1316,7 @@ impl RootPage {
     }
 
     /// Re-derive the rows from the session, keeping focus on the row it is on BY IDENTITY (a
-    /// vanished row falls to its next, else previous, neighbour — `FormTable::set`).
+    /// vanished row falls to its next, else previous, neighbour) with the list and the highlight where they are (`FormTable::set`).
     fn rebuild(&mut self, directory: crate::stores::browse::DirectoryView<'_>) {
         if let Some(snapshot) = crate::catalog::session::peek_settled() {
             self.session_snapshot = snapshot;

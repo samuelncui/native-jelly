@@ -14,8 +14,6 @@
 //! Page-capture GPU readiness is recorded before dispatch and supplied on replay. It drives the
 //! ordinary motion/presentation gates; the final present decision is still computed and graded.
 //! Physical window authority remains live and cannot be supplied by the recording.
-//! Controlled Person requests keep captured authority; asynchronous ambient session-cache
-//! recovery cannot retire or reissue them at an unrecorded frame.
 //!
 //! Supported effects carry complete private payloads, including screen-input time/source/edge
 //! and focus identity. Missing/extra/changed effects or results prevent SAME. A codec error
@@ -2378,7 +2376,11 @@ mod tests {
         //
         // **The letter strip's initial moves it to the value below** (0x3402_b316_6e52_8a39
         // before): `PmsMovie` gained `initial:Option<char>`, in the hubs record and initial state.
-        assert_eq!(crate::ui::rec::state_fp(APP_SHAPES), 0xdf88_a94f_aaaa_a296);
+        //
+        // **Removing the shelf total moves it to this value.** A Home shelf and a hub row no longer
+        // carry a member count, in the hubs record or the hubs initial state. The predecessor was
+        // 0xdf88_a94f_aaaa_a296.
+        assert_eq!(crate::ui::rec::state_fp(APP_SHAPES), 0x3f00_cf13_0560_dcf4);
     }
 
     /// The gate at the REAL hubs landing site, through the recording the driver loads: a result

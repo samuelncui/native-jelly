@@ -616,7 +616,7 @@ pub(crate) unsafe fn construct(
 ) -> Result<App, c_int> {
     let controlled = preflight.controlled();
     if let Some(initial) = &initial {
-        crate::stores::tape::init(initial.person_credits(), preflight.replay());
+        crate::stores::tape::init(preflight.replay());
         initial.home.restore(&mt).map_err(|_| 1)?;
         crate::catalog::Client::restore_generation_seed(initial.primary_client).map_err(|_| 1)?;
     }

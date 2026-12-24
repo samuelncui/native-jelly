@@ -43,10 +43,6 @@
     "value": "TV Show",
     "description": "browse kind tv_show"
   },
-  "browse.person.filmography": {
-    "value": "Filmography",
-    "description": "browse person filmography"
-  },
   "browse.person.empty": {
     "value": "Nothing from this person is in your libraries",
     "description": "browse person empty"
@@ -427,16 +423,6 @@
       "shows": "str"
     },
     "description": "browse person library_both"
-  },
-  "browse.person.credits": {
-    "value": {
-      "one": "{count} credit · Newest first.",
-      "other": "{count} credits · Newest first."
-    },
-    "args": {
-      "count": "i64"
-    },
-    "description": "browse person credits"
   },
   "browse.detail.seasons": {
     "value": {
@@ -1681,10 +1667,6 @@
     "value": "Extra",
     "description": "Generic kind of a bonus video, shown on the Extras shelf and above its title while it plays."
   },
-  "browse.person.other": {
-    "value": "Other",
-    "description": "Filmography tab on a person page that gathers the departments with only a few credits."
-  },
   "browse.diagnostics.field.set": {
     "value": "Set",
     "description": "Row label in the playback diagnostics read-out (which television model and board this is). It is right-aligned into a narrow gutter at the dense diagnostic size, so it must stay short (about 12 characters)."
@@ -1955,24 +1937,16 @@
     },
     "description": "Upper-case mark drawn on a season poster inside a collection"
   },
-  "browse.home.hub.on_deck": {
-    "value": "On Deck",
-    "description": "Home shelf heading, client-localized override for PMS hubIdentifier home.ondeck"
-  },
   "browse.home.hub.on_now": {
     "value": "On Now",
     "description": "Home shelf heading: the Live TV channels with what each is airing now"
-  },
-  "browse.home.hub.recent_playlists": {
-    "value": "Recent Playlists",
-    "description": "Home shelf heading, client-localized override for PMS hubIdentifier home.playlists"
   },
   "browse.home.hub.recently_added_in": {
     "value": "Recently Added in {library}",
     "args": {
       "library": "str"
     },
-    "description": "Home shelf heading for a per-library Recently Added hub (hubIdentifier movie.recentlyadded.<id>/show.recentlyadded.<id>/tv.recentlyadded.<id>), or a whole-server home.<type>.recent hub when PMS minted more than one for that type; library is the PMS librarySectionTitle of the hub's items"
+    "description": "Home shelf heading for a per-library Recently Added hub (hubIdentifier movie.recentlyadded.<id>/tv.recentlyadded.<id>), or a whole-server home.<type>.recent hub when PMS minted more than one for that type; library is the PMS librarySectionTitle of the hub's items"
   },
   "browse.home.hub.recently_added_movies": {
     "value": "Recently Added Movies",
@@ -1982,21 +1956,9 @@
     "value": "Recently Added TV",
     "description": "Home shelf heading, client-localized override for PMS hubIdentifier home.television.recent when it is the household's only TV library"
   },
-  "browse.home.hub.recently_added_music": {
-    "value": "Recently Added Music",
-    "description": "Home shelf heading, client-localized override for PMS hubIdentifier home.music.recent when it is the household's only music library"
-  },
-  "browse.home.hub.recently_added_videos": {
-    "value": "Recently Added Videos",
-    "description": "Home shelf heading, client-localized override for PMS hubIdentifier home.videos.recent when it is the household's only home-videos library"
-  },
-  "browse.home.hub.recently_added_photos": {
-    "value": "Recently Added Photos",
-    "description": "Home shelf heading, client-localized override for PMS hubIdentifier home.photos.recent when it is the household's only photos library"
-  },
   "browse.library.hub.recently_added": {
     "value": "Recently Added",
-    "description": "A library's own shelf heading (Route::Library, /hubs/sections/{id}), client-localized override for the same Recently Added hubIdentifier family as browse.home.hub.recently_added_in (movie.recentlyadded.<id>/show.recentlyadded.<id>/tv.recentlyadded.<id>) — PMS itself titles this hub plain \"Recently Added\" at this scope, with no library qualifier, because the section page is already that library"
+    "description": "A library's own shelf heading (Route::Library, /hubs/sections/{id}), client-localized override for the same Recently Added hubIdentifier family as browse.home.hub.recently_added_in (movie.recentlyadded.<id>/tv.recentlyadded.<id>) — PMS itself titles this hub plain \"Recently Added\" at this scope, with no library qualifier, because the section page is already that library"
   },
   "browse.library.hub.next_up": {
     "value": "Next Up",

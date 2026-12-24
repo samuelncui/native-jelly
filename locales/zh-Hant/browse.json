@@ -10,7 +10,6 @@
   "browse.kind.movie": "電影",
   "browse.kind.show": "影集",
   "browse.kind.tv_show": "影集",
-  "browse.person.filmography": "作品",
   "browse.person.empty": "你的媒體庫中沒有此人的作品",
   "browse.detail.about": "簡介",
   "browse.detail.about_heading": "簡介",
@@ -98,9 +97,6 @@
   },
   "browse.person.library_one": "此媒體庫中有{titles}",
   "browse.person.library_both": "此媒體庫中有{films}和{shows}",
-  "browse.person.credits": {
-    "other": "{count}部作品 · 依時間由新到舊。"
-  },
   "browse.detail.seasons": {
     "other": "{count}季"
   },
@@ -355,7 +351,6 @@
   "browse.extra.deleted_scene": "刪減片段",
   "browse.extra.interview": "訪談",
   "browse.extra.extra": "花絮",
-  "browse.person.other": "其他",
   "browse.diagnostics.field.set": "電視",
   "browse.diagnostics.field.firmware": "韌體",
   "browse.diagnostics.field.decoder": "解碼器",
@@ -416,15 +411,10 @@
   "browse.collection.kind": "合輯",
   "browse.collection.meta": "{items} · 合輯",
   "browse.collection.season_mark": "第{number}季",
-  "browse.home.hub.on_deck": "待看",
   "browse.home.hub.on_now": "正在播出",
-  "browse.home.hub.recent_playlists": "最近的播放清單",
   "browse.home.hub.recently_added_in": "最近新增的{library}",
   "browse.home.hub.recently_added_movies": "最近新增的電影",
   "browse.home.hub.recently_added_tv": "最近新增的影集",
-  "browse.home.hub.recently_added_music": "最近新增的音樂",
-  "browse.home.hub.recently_added_videos": "最近新增的影片",
-  "browse.home.hub.recently_added_photos": "最近新增的相片",
   "browse.library.hub.recently_added": "最近新增",
   "browse.library.hub.next_up": "接下來",
   "browse.collection.items": "內容",

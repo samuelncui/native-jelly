@@ -827,26 +827,18 @@ fn draw_play_mode(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct FactsFit {
     extent: bool,
-    credit: bool,
     elide: bool,
 }
 
-// Not `ui::fit::two_runs`: this is a drop cascade (extent, then credit, then elide) over several
+// Not `ui::fit::two_runs`: this is a drop cascade (extent, then elide) over several
 // runs, not one primary/secondary pair.
-fn facts_fit(has_credit: bool, budget: f32, mut width: impl FnMut(FactsFit) -> f32) -> FactsFit {
+fn facts_fit(budget: f32, mut width: impl FnMut(FactsFit) -> f32) -> FactsFit {
     let mut fit = FactsFit {
         extent: true,
-        credit: has_credit,
         elide: false,
     };
     if width(fit) <= budget {
         return fit;
-    }
-    if fit.credit {
-        fit.credit = false;
-        if width(fit) <= budget {
-            return fit;
-        }
     }
     fit.extent = false;
     fit.elide = width(fit) > budget;
@@ -855,7 +847,6 @@ fn facts_fit(has_credit: bool, budget: f32, mut width: impl FnMut(FactsFit) -> f
 
 fn facts_flow(
     parts: &[&str],
-    credit: &str,
     mut run: impl FnMut(&str, f32, c_int, [f32; 4]) -> f32,
     mode: impl FnOnce(f32, bool) -> f32,
 ) -> f32 {
@@ -879,30 +870,20 @@ fn facts_flow(
     }
     let mode_w = mode(dx, any);
     dx += mode_w;
-    any |= mode_w > 0.0;
-    if !credit.is_empty() {
-        if any {
-            dx += separator(&mut run, dx);
-        }
-        dx += run(credit, dx, theme::size::CAPTION, crate::ui::detail_layout::FACTS_INK);
-    }
     dx
 }
 
 pub(crate) fn draw_facts(p: Painter, d: &Detail, y: f32, measure: &dyn nj_machine::machine::Measure) {
     let (date, extent) = hero_facts(d);
     let extent = extent.as_deref().unwrap_or("");
-    let credit = crate::ui::fmt::shared_by(&d.source()).unwrap_or_default();
     let width = |fit: FactsFit| {
         facts_flow(
             &[date.as_str(), if fit.extent { extent } else { "" }],
-            if fit.credit { &credit } else { "" },
             |text, _, size, _| measure.width_str(text, size, false),
             |_, after| play_mode_w(d, after, measure),
         )
     };
     let fit = facts_fit(
-        !credit.is_empty(),
         FACTS_R - crate::ui::consts::MARGIN_X,
         width,
     );
@@ -918,7 +899,6 @@ pub(crate) fn draw_facts(p: Painter, d: &Detail, y: f32, measure: &dyn nj_machin
     };
     facts_flow(
         &[date, if fit.extent { extent } else { "" }],
-        if fit.credit { &credit } else { "" },
         |text, dx, size, color| {
             CString::new(text)
                 .ok()
@@ -1278,7 +1258,6 @@ mod tests {
         let events = std::cell::RefCell::new(Vec::new());
         facts_flow(
             &["13 Jun 2024", "1 hr 57 min"],
-            "",
             |text, _, _, _| {
                 events.borrow_mut().push(Event::Run(text.into()));
                 text.len() as f32
@@ -1289,66 +1268,6 @@ mod tests {
             },
         );
         assert_eq!(events.into_inner().last(), Some(&Event::Mode));
-    }
-
-    #[test]
-    fn the_source_credit_is_the_last_run_on_the_line_after_the_play_mode_fragment() {
-        let events = std::cell::RefCell::new(Vec::new());
-        facts_flow(
-            &["date", "extent"],
-            "Shared by friend",
-            |text, _, _, _| {
-                events.borrow_mut().push(text.to_string());
-                text.len() as f32
-            },
-            |_, _| {
-                events.borrow_mut().push("<mode>".into());
-                5.0
-            },
-        );
-        assert_eq!(
-            events.into_inner().last().map(String::as_str),
-            Some("Shared by friend")
-        );
-    }
-
-    #[test]
-    fn a_credit_with_nothing_in_front_of_it_opens_the_line_bare() {
-        let placed = std::cell::RefCell::new(Vec::new());
-        facts_flow(
-            &["", ""],
-            "Shared by friend",
-            |text, x, _, _| {
-                placed.borrow_mut().push((text.to_string(), x));
-                text.len() as f32
-            },
-            |_, _| 0.0,
-        );
-        assert_eq!(placed.into_inner(), vec![("Shared by friend".into(), 0.0)]);
-    }
-
-    #[test]
-    fn the_trailing_credit_is_the_first_member_the_row_gives_up() {
-        let width = |fit: FactsFit| {
-            100.0 + if fit.extent { 100.0 } else { 0.0 } + if fit.credit { 150.0 } else { 0.0 }
-        };
-        assert_eq!(
-            facts_fit(true, 349.0, width),
-            FactsFit {
-                extent: true,
-                credit: false,
-                elide: false
-            }
-        );
-        assert_eq!(
-            facts_fit(true, 199.0, width),
-            FactsFit {
-                extent: false,
-                credit: false,
-                elide: false
-            }
-        );
-        assert!(facts_fit(true, 99.0, width).elide);
     }
 
     #[test]

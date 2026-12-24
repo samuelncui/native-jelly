@@ -8,7 +8,7 @@ agreed result.
 **Status:** PR 1 (`ui/form.rs`) and PR 2 (keyed focus: `TablePart::keys`, `family::form_focus`; the Settings
 root on `root_form` / `FormTable`) and PR 3 (one navigation path: `family::form_activate`, `SettingsPage::Picker`, `preferences::PickerPage`; the
 Playback / Audio & subtitle languages field list on a `FormTable`) and PR 4 (Language, Legal index, Consent controls and the Item / Account / More menus on a
-`FormTable`; `FormTable::set_or_open` / `set_sliding` for the menus and the Consent toggles) and PR 5 (the track menu and source list, with note / separator slots, plus the Alternate-sources panel, the onboarding source editor and the Library menu; every parallel rows / actions vector beside a `TableView` deleted) have landed. The migration is complete.
+`FormTable`; `FormTable::set_or_open` for the menus) and PR 5 (the track menu and source list, with note / separator slots, plus the Alternate-sources panel, the onboarding source editor and the Library menu; every parallel rows / actions vector beside a `TableView` deleted) have landed. The migration is complete.
 
 ## Goals (owner)
 

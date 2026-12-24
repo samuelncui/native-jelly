@@ -878,7 +878,7 @@ fn a_request_freezes_inactive_group_cursors_before_focus_moves_during_the_fade()
 }
 
 #[test]
-fn filmography_detail_back_restores_the_same_modal_instance_and_cursor() {
+fn opaque_modal_detail_back_restores_the_same_modal_instance_and_cursor() {
     use nj_machine::machine::GroupId;
     let (mut d, mut rig, _) = booted();
     d.request(MachineId::Nav, NavOp::Push(FixtureArg::Page(1)));
@@ -886,28 +886,28 @@ fn filmography_detail_back_restores_the_same_modal_instance_and_cursor() {
     let person = d.nav.top_page().unwrap().id;
     let person_focus = FocusKey { entry: person, elem: 1 };
     d.set_focus_in(Some(person_focus), Some(GroupId(1)));
-    let filmography = open_modal(&mut d, &mut rig, Style::Opaque { snapshot: true }, 32);
-    let instance = d.nav.instance_of(filmography).unwrap();
-    let focus = FocusKey { entry: filmography, elem: 0 };
+    let modal = open_modal(&mut d, &mut rig, Style::Opaque { snapshot: true }, 32);
+    let instance = d.nav.instance_of(modal).unwrap();
+    let focus = FocusKey { entry: modal, elem: 0 };
     d.set_focus_in(Some(focus), Some(GroupId(9)));
     // Page(2) deliberately pushes Page(3) on Enter in FixtureScreen; use a passive page.
     d.request(MachineId::Instance(instance), NavOp::Push(FixtureArg::Page(20)));
     d.frame(&mut rig, tick(48), vec![], vec![], &mut NoTap);
-    assert!(d.nav.modals.is_empty(), "Filmography is not drawn over Detail");
-    assert_eq!(d.nav.instance_of(filmography), Some(instance), "the covered surface stays mounted");
+    assert!(d.nav.modals.is_empty(), "the modal is not drawn over Detail");
+    assert_eq!(d.nav.instance_of(modal), Some(instance), "the covered surface stays mounted");
     let report = d.frame(&mut rig, tick(64), vec![], vec![], &mut NoTap);
-    assert!(!report.ticked.contains(&instance), "the covered Filmography does not animate");
+    assert!(!report.ticked.contains(&instance), "the covered modal does not animate");
     d.request(MachineId::Nav, NavOp::Pop);
     d.frame(&mut rig, tick(80), vec![], vec![], &mut NoTap);
     assert_eq!(d.nav.top_page().unwrap().id, person);
-    assert_eq!(d.nav.input_owner(), Some(InputOwner::Entry(filmography)));
-    assert_eq!(d.nav.instance_of(filmography), Some(instance));
+    assert_eq!(d.nav.input_owner(), Some(InputOwner::Entry(modal)));
+    assert_eq!(d.nav.instance_of(modal), Some(instance));
     assert_eq!(d.focus(), Some(focus));
     assert_eq!(d.nav.entry(person).unwrap().ret.focus, Some(person_focus), "the modal did not overwrite its host's return state");
-    d.request(MachineId::Nav, NavOp::Dismiss(filmography));
+    d.request(MachineId::Nav, NavOp::Dismiss(modal));
     d.frame(&mut rig, tick(96), vec![], vec![], &mut NoTap);
     assert_eq!(d.nav.input_owner(), Some(InputOwner::Entry(person)));
-    assert_eq!(d.focus(), Some(person_focus), "dismiss restores the Person entry control, not Filmography's row key");
+    assert_eq!(d.focus(), Some(person_focus), "dismiss restores the host page's control, not the modal's row key");
 }
 
 #[test]

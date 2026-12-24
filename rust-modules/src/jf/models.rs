@@ -8,6 +8,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// `null` reads as the default, for a list the server may send either way.
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where D: serde::Deserializer<'de>, T: Default + Deserialize<'de> {
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// `GET /System/Info/Public` — anonymous, the probe.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
@@ -248,6 +254,9 @@ pub struct BaseItemDto {
     pub tags: Vec<String>,
     pub studios: Vec<NameIdPair>,
     pub people: Vec<BaseItemPerson>,
+    /// Where an item comes from; a person's birthplace is the first entry.
+    #[serde(deserialize_with = "null_as_default")]
+    pub production_locations: Vec<String>,
     pub production_year: Option<i64>,
     pub premiere_date: Option<String>,
     pub date_created: Option<String>,

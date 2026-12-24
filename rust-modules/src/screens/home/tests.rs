@@ -1002,19 +1002,19 @@ fn a_shared_source_extends_the_heading_past_the_title() {
     assert_eq!(runs[0].dx, 0.0, "the title still starts at the origin");
     assert_eq!(
         annotated,
-        bare + 2.0 * SOURCE_PAD
+        bare + 2.0 * card_row::HEADING_SOURCE_PAD
             + width_of("\u{b7}", theme::size::BODY, 0)
             + width_of("friend", theme::size::BODY, 0),
         "the growth is exactly the dot, the handle and one pad either side of the dot"
     );
     assert_eq!(
         runs[1].dx,
-        bare + SOURCE_PAD,
+        bare + card_row::HEADING_SOURCE_PAD,
         "the dot is one pad past the title"
     );
     assert_eq!(
         runs[2].dx,
-        runs[1].dx + width_of("\u{b7}", theme::size::BODY, 0) + SOURCE_PAD,
+        runs[1].dx + width_of("\u{b7}", theme::size::BODY, 0) + card_row::HEADING_SOURCE_PAD,
         "the handle is one pad past the dot"
     );
 }
@@ -1055,161 +1055,6 @@ fn each_heading_run_carries_its_own_size_weight_and_ink() {
         "the dot and the handle are one annotation: same rung, same weight, so they drop onto the title's baseline together"
     );
     assert!(runs[1].sz < runs[0].sz, "the annotation is a rung DOWN from the title — the drop is why it must be baseline-aligned");
-}
-
-struct MetaRun {
-    text: String,
-    dx: f32,
-    budget: f32,
-    sz: i32,
-    bold: i32,
-    ink: [f32; 4],
-}
-fn meta_flow(base: f32, source: &str) -> (f32, Vec<MetaRun>) {
-    let mut runs = Vec::new();
-    let width = meta_source_flow(base, source, |text, dx, budget, size, bold, ink| {
-        runs.push(MetaRun {
-            text: text.into(),
-            dx,
-            budget,
-            sz: size,
-            bold,
-            ink,
-        });
-        width_of(text, size, bold).min(budget.max(0.0))
-    });
-    (width, runs)
-}
-
-#[test]
-fn a_hero_from_our_own_server_draws_no_source_run_at_all() {
-    let (w, runs) = meta_flow(420.0, "");
-    assert!(
-        runs.is_empty(),
-        "an empty source must produce no runs, no pad and no dot"
-    );
-    assert_eq!(w, 420.0, "…and must not move the line's own end by a pixel");
-}
-
-#[test]
-fn a_borrowed_hero_states_its_owner_as_the_last_run_on_the_line() {
-    let base = 420.0;
-    let (w, runs) = meta_flow(base, "friend");
-    assert_eq!(runs.len(), 2, "the separator and the run, and nothing else");
-    assert_eq!(runs[0].text, "\u{b7}");
-    assert_eq!(
-        runs[0].dx,
-        base + SOURCE_PAD,
-        "the dot is one pad past the facts"
-    );
-    assert_eq!(
-        runs[1].text, "Shared by friend",
-        "the person, not the machine"
-    );
-    assert_eq!(
-        runs[1].dx,
-        runs[0].dx + width_of("\u{b7}", theme::size::BODY, 0) + SOURCE_PAD,
-        "the run is one pad past the dot"
-    );
-    assert_eq!(
-        w,
-        base + 2.0 * SOURCE_PAD
-            + width_of("\u{b7}", theme::size::BODY, 0)
-            + width_of("Shared by friend", theme::size::BODY, 0),
-        "the line grows by exactly the dot, the run and one pad either side of the dot"
-    );
-}
-
-#[test]
-fn the_hero_source_run_keeps_the_lines_rung_and_takes_one_step_of_ink() {
-    let (_, runs) = meta_flow(420.0, "friend");
-    for r in &runs {
-        assert_eq!(
-            (r.sz, r.bold),
-            (theme::size::BODY, 0),
-            "'{}' left the meta line's own rung",
-            r.text
-        );
-        assert_ne!(
-            r.sz,
-            theme::size::CAPTION,
-            "the hero line is BODY — it is not E's line and must not shrink to it"
-        );
-    }
-    assert_eq!(
-        runs[0].ink,
-        theme::TEXT_SEPARATOR,
-        "the middot carries the separator token's own .45"
-    );
-    assert_eq!(
-        runs[1].ink,
-        theme::TEXT_TERTIARY,
-        "one step under the line's TEXT_SECONDARY, never level with it"
-    );
-    assert_ne!(runs[1].ink, theme::TEXT_SECONDARY);
-}
-
-#[test]
-fn an_over_long_handle_truncates_rather_than_wrapping() {
-    let ridiculous = "a-very-long-plex-account-handle-that-nobody-would-ever-choose";
-    for base in [0.0f32, 420.0, HERO_COL_W] {
-        let (w, runs) = meta_flow(base, ridiculous);
-        assert_eq!(
-            runs.len(),
-            2,
-            "base {base}: a long handle is still ONE run — there is no second line to go to"
-        );
-        for r in &runs {
-            assert!(
-                r.budget > 0.0,
-                "base {base}: '{}' was given no room at all ({})",
-                r.text,
-                r.budget
-            );
-            assert!(
-                r.dx + r.budget <= META_FLOW_W + 1e-3,
-                "base {base}: '{}' may elide past the bound",
-                r.text
-            );
-        }
-        assert!(
-            w <= META_FLOW_W + 1e-3,
-            "base {base}: the line ran to {w}, past its {META_FLOW_W} bound"
-        );
-    }
-    // …and the room left at that worst case is a real annotation's worth rather than a stub —
-    // a QUARTER of the whole line, which is the guard that a future widening of the hero column
-    // (or a tightening of the bound) cannot quietly starve the run into a bare ellipsis. It is
-    // stated as a share of the line and not in pixels of text because the synthetic metric here
-    // is roughly twice the shipped font's advance; the share is a claim about the geometry,
-    // which is the part the host can actually speak for.
-    let (_, worst) = meta_flow(HERO_COL_W, "friend");
-    assert!(
-        worst[1].budget >= 0.25 * META_FLOW_W,
-        "a meta line whose facts fill the column leaves the run only {} of {META_FLOW_W}",
-        worst[1].budget
-    );
-}
-
-#[test]
-fn the_meta_lines_bound_keeps_the_run_inside_the_hero_wedge() {
-    use crate::ui::widgets::hero_scrim_a;
-    assert!(
-        hero_scrim_a(HERO_META_R, 1.0) > 0.0,
-        "the line ends where the wedge has already given up"
-    );
-    let wedge_end = (0..=SCR_W as i32)
-        .map(|x| x as f32)
-        .find(|&x| hero_scrim_a(x, 1.0) <= 0.0)
-        .expect("the wedge must end inside the frame");
-    assert!(
-        HERO_META_R <= wedge_end - 0.2 * SCR_W,
-        "the bound ({HERO_META_R}) must stay a fifth of the panel short of the wedge's end ({wedge_end})"
-    );
-    assert!(
-        HERO_META_R > MARGIN_X + HERO_COL_W,
-        "…and past the text column, or the run has nowhere to go"
-    );
 }
 
 // Additional phase-8 ownership proofs: real engine movement, stable identity, effects and map.
@@ -1261,7 +1106,6 @@ fn down_from_the_first_shelf_chooses_the_next_shelf_not_the_folded_hero() {
         },
         group: GroupId(FIRST_HUB_GROUP + 1),
         elems: vec![second_elem],
-        link: None,
         basis: Vec::new(),
     });
     s.elem_at.insert(second_elem, (1, 0));
@@ -2120,226 +1964,6 @@ fn a_pinned_hero_never_auto_advances() {
     assert_eq!(s.carousel.as_ref().map(|(_, rk)| rk.as_str()), Some("2"));
 }
 
-// ---- linked collection shelves (#205) -------------------------------------------------------
-
-const COLLECTION_ROWS: [(&str, &str, &str); 3] = [
-    ("movie.recentlyadded.1", "/hubs/sections/1/recentlyAdded", "Recently Added"),
-    ("custom.collection.1.50001.50001", "/library/collections/50001/children", "Toy Story Collection"),
-    ("movie.recentlyviewed.1", "/hubs/sections/1/recentlyViewed", "Recently Viewed"),
-];
-
-fn collection_home(
-    state: &mut crate::catalog_fetch::PmsState,
-    adapter: &std::sync::Arc<crate::catalog_fetch::PmsAdapter>,
-) -> crate::catalog_fetch::HubsSnapshot {
-    crate::catalog_fetch::seed_named_hubs_for_test(state, adapter, 6, &COLLECTION_ROWS);
-    crate::catalog_fetch::hubs_snapshot(state)
-}
-
-fn on_grid(s: &mut HomeScreen) {
-    s.snap.jump(1.0);
-    s.snap_target = 1.0;
-    s.layout_grid();
-}
-
-fn heading_key(s: &HomeScreen, row: usize) -> FocusKey<u32> {
-    FocusKey { entry: s.entry, elem: heading_elem(s.rows[row].group) }
-}
-
-fn move_from(
-    s: &HomeScreen,
-    view: HubsView<'_>,
-    engine: &mut FocusEngine<u32>,
-    dir: Dir,
-) -> Outcome<u32> {
-    let owner = InputOwner::Entry(s.entry);
-    let focus = engine.read(owner);
-    let context = Cx { focus, ..cx(view, None) };
-    let mut links = Vec::new();
-    <HomeScreen as Screen<TestHost>>::links(s, &mut links);
-    engine.move_dir(owner, s, &links, dir, &context)
-}
-
-#[test]
-fn only_a_promoted_collection_shelf_gets_a_linked_heading() {
-    let _guard = nj_base::testlock::serial();
-    let mut state = crate::catalog_fetch::PmsState::default();
-    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let snapshot = collection_home(&mut state, &adapter);
-    let s = screen(snapshot.view());
-    assert_eq!(s.rows.len(), 3);
-    assert!(s.linked(0).is_none() && s.linked(2).is_none());
-    let linked = s.linked(1).expect("the custom.collection row links to its collection");
-    assert_eq!((linked.sec, linked.rk.as_str()), (1, "50001"));
-    assert_eq!(s.locate(heading_elem(s.rows[0].group)), None,
-        "an unlinked shelf has no heading stop to land on");
-    assert_eq!(s.locate(heading_key(&s, 1).elem), Some(Located::Heading(1)));
-    let mut groups = Vec::new();
-    let context = cx(snapshot.view(), None);
-    Focusable::<TestHost>::groups(&s, &context, &mut groups);
-    let headings: Vec<_> = groups.iter().filter(|g| g.id.0 & HEADING_BASE != 0).collect();
-    assert_eq!(headings.len(), 1, "exactly one heading stop: the collection's");
-    assert_eq!(headings[0].id, heading_group(s.rows[1].group));
-    assert_eq!(headings[0].len, 1);
-    // Member cards stay exactly as they were: no collection tile, no SEE ALL tile.
-    assert_eq!(s.rows[1].elems.len(), 6);
-}
-
-#[test]
-fn up_from_any_collection_card_reaches_the_heading_and_down_returns_to_that_card() {
-    let _guard = nj_base::testlock::serial();
-    let mut state = crate::catalog_fetch::PmsState::default();
-    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let snapshot = collection_home(&mut state, &adapter);
-    let mut s = screen(snapshot.view());
-    on_grid(&mut s);
-    let owner = InputOwner::Entry(s.entry);
-    let card = FocusKey { entry: s.entry, elem: s.rows[1].elems[4] };
-    let mut engine = FocusEngine::new();
-    engine.set(owner, card, Some(s.rows[1].group), By::Restore);
-
-    let Outcome::Moved { to, .. } = move_from(&s, snapshot.view(), &mut engine, Dir::Up) else {
-        panic!("UP from a collection card must move");
-    };
-    assert_eq!(to, heading_key(&s, 1), "UP lands on the linked heading, not the shelf above");
-    for dir in [Dir::Left, Dir::Right] {
-        assert_eq!(move_from(&s, snapshot.view(), &mut engine, dir), Outcome::Nothing,
-            "LEFT/RIGHT are inert on the heading");
-    }
-    let Outcome::Moved { to, .. } = move_from(&s, snapshot.view(), &mut engine, Dir::Down) else {
-        panic!("DOWN from the heading must return to the shelf");
-    };
-    assert_eq!(to, card, "DOWN restores the remembered card, not the one under the heading");
-
-    // UP from the heading goes on to the shelf above.
-    engine.set(owner, heading_key(&s, 1), Some(heading_group(s.rows[1].group)), By::Restore);
-    let Outcome::Moved { to, .. } = move_from(&s, snapshot.view(), &mut engine, Dir::Up) else {
-        panic!("UP from the heading must reach the shelf above");
-    };
-    assert!(s.rows[0].elems.contains(&to.elem));
-}
-
-#[test]
-fn down_from_the_shelf_above_stops_on_the_heading_and_plain_shelves_keep_projection() {
-    let _guard = nj_base::testlock::serial();
-    let mut state = crate::catalog_fetch::PmsState::default();
-    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let snapshot = collection_home(&mut state, &adapter);
-    let mut s = screen(snapshot.view());
-    on_grid(&mut s);
-    let owner = InputOwner::Entry(s.entry);
-    let mut engine = FocusEngine::new();
-    engine.set(owner, FocusKey { entry: s.entry, elem: s.rows[0].elems[2] },
-        Some(s.rows[0].group), By::Restore);
-    let Outcome::Moved { to, .. } = move_from(&s, snapshot.view(), &mut engine, Dir::Down) else {
-        panic!("DOWN from the shelf above must move");
-    };
-    assert_eq!(to, heading_key(&s, 1));
-
-    // The plain shelf below the collection is entered from its cards and has no heading stop.
-    engine.set(owner, FocusKey { entry: s.entry, elem: s.rows[2].elems[0] },
-        Some(s.rows[2].group), By::Restore);
-    let Outcome::Moved { to, .. } = move_from(&s, snapshot.view(), &mut engine, Dir::Up) else {
-        panic!("UP from the plain shelf must move");
-    };
-    assert!(s.rows[1].elems.contains(&to.elem),
-        "UP from a plain shelf enters the collection's cards, not its heading");
-}
-
-#[test]
-fn ok_on_the_linked_heading_opens_the_collection_page() {
-    let _guard = nj_base::testlock::serial();
-    let mut state = crate::catalog_fetch::PmsState::default();
-    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let snapshot = collection_home(&mut state, &adapter);
-    let mut s = screen(snapshot.view());
-    on_grid(&mut s);
-    let heading = heading_key(&s, 1);
-    let (_, out, _) = step(&mut s, snapshot.view(), Some(heading), &ScreenEvent::Activate(heading.elem));
-    let pushed: Vec<_> = out.iter().filter_map(|stamped| match &stamped.fx {
-        Fx::App(AppFx::Content(ContentReq::Push(arg))) => Some(arg.clone()),
-        _ => None,
-    }).collect();
-    assert_eq!(pushed.len(), 1);
-    assert!(matches!(&pushed[0], ContentArg::Collection(id)
-        if id.rk == "50001" && id.sec == 1 && id.tag == 0 && id.name == "Toy Story Collection"), "{:?}", pushed[0]);
-    assert!(!has_home(&out, |r| matches!(r, HomeReq::Detail { .. } | HomeReq::Play { .. })),
-        "the heading opens the collection, never a member");
-}
-
-#[test]
-fn the_heading_keeps_focus_on_the_grid_and_reveals_its_row() {
-    let _guard = nj_base::testlock::serial();
-    let mut state = crate::catalog_fetch::PmsState::default();
-    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let snapshot = collection_home(&mut state, &adapter);
-    let mut s = screen(snapshot.view());
-    on_grid(&mut s);
-    let from = FocusKey { entry: s.entry, elem: s.rows[1].elems[0] };
-    let heading = heading_key(&s, 1);
-    step(&mut s, snapshot.view(), Some(heading),
-        &ScreenEvent::FocusMoved { from: Some(from), to: heading, by: By::Dir });
-    assert_eq!(s.snap_target, 1.0, "a heading is on the shelves, not the hero");
-    assert!(s.visible_activation.is_none());
-    // BACK from the heading folds to the hero like any shelf focus.
-    let back = ScreenEvent::Input(InputEvent {
-        at: Tick::default(),
-        source: Source::Sdl,
-        kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
-    });
-    let (_, out, _) = step(&mut s, snapshot.view(), Some(heading), &back);
-    assert!(has_home(&out, |r| matches!(r, HomeReq::FoldToHero)));
-}
-
-#[test]
-fn the_linked_heading_is_a_hover_focus_stop_that_wins_over_the_cards() {
-    let _guard = nj_base::testlock::serial();
-    let mut state = crate::catalog_fetch::PmsState::default();
-    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let snapshot = collection_home(&mut state, &adapter);
-    let mut s = screen(snapshot.view());
-    on_grid(&mut s);
-    let card = FocusKey { entry: s.entry, elem: s.rows[1].elems[0] };
-    let context = cx(snapshot.view(), Some(card));
-    let mut frame = DrawFrame::new(&context, Painter::root());
-    s.record_stops(&mut frame, snapshot.view());
-    let stops = frame.into_stops();
-    let heading = heading_key(&s, 1);
-    let stop = stops.iter().find(|stop| stop.key == heading).expect("the heading registers a stop");
-    assert_eq!(stop.hover, Hover::Focus);
-    assert!(stops.iter().all(|stop| stop.key.elem != heading_elem(s.rows[0].group)),
-        "an unlinked heading is not a pointer target");
-    let placed = Focusable::<TestHost>::place(&s, &heading.elem, &context, At::Drawn).unwrap();
-    assert_eq!((stop.rect.x, stop.rect.y, stop.rect.w, stop.rect.h),
-        (placed.rect.x, placed.rect.y, placed.rect.w, placed.rect.h), "the hit rect is the drawn face");
-    let mut map = HitMap::new();
-    map.fill(stops);
-    map.swap();
-    let resolution = map.resolve(Some(heading.entry), PointerKind::Click,
-        placed.rect.cx(), placed.rect.cy(), Some(card));
-    assert_eq!(resolution.hit, Some(heading));
-}
-
-#[test]
-fn back_from_the_collection_page_returns_focus_to_the_heading() {
-    let _guard = nj_base::testlock::serial();
-    let mut state = crate::catalog_fetch::PmsState::default();
-    let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let snapshot = collection_home(&mut state, &adapter);
-    let original = screen(snapshot.view());
-    let heading = heading_key(&original, 1);
-    let PageMemory::Home(memory) = <HomeScreen as Screen<TestHost>>::memory(&original) else {
-        unreachable!()
-    };
-    // An evicted page remounts from its memory; the return state names the heading key.
-    let mut restored = HomeScreen::new(EntryId(7), InstanceId(9));
-    restored.restore(&memory);
-    restored.sync_catalog(&cx(snapshot.view(), None));
-    let context = cx(snapshot.view(), Some(heading));
-    assert_eq!(Focusable::<TestHost>::reconcile(&restored, heading, &context), heading,
-        "the heading is a stable key: the restored page lands back on it");
-}
-
 /// A shelf whose cards are still below the screen's bottom edge already has its heading on screen:
 /// the heading sits `TITLE_DY` ABOVE the cards. Culling the shelf by its card rect alone left that
 /// heading undrawn until the first card pixel crossed the edge, so scrolling down the grid made the
@@ -2360,7 +1984,7 @@ fn a_shelf_heading_on_screen_is_drawn_while_its_cards_are_still_below_the_edge()
     let drawn = |s: &HomeScreen| {
         nj_gfx::text::capture_text_runs_for_test(|| {
             let env = s.env(0.0);
-            s.draw_grid(view, &env, Painter::recording(), 1.0, None, None, &FixtureMeasure);
+            s.draw_grid(view, &env, Painter::recording(), 1.0, None, &FixtureMeasure);
         })
         .iter()
         .any(|run| run.contains(title.as_str()))
@@ -2835,7 +2459,6 @@ fn stops_are_recorded_only_for_rows_on_screen_or_focused() {
         s.record_stops(&mut frame, snapshot.view());
         let mut recorded: Vec<u32> = frame.into_stops().iter()
             .map(|stop| stop.key.elem)
-            .filter(|e| e & HEADING_BASE == 0)
             .collect();
         recorded.sort_unstable();
         assert_eq!(recorded, elems(&s, &expected_rows));
@@ -3181,6 +2804,20 @@ fn the_sideways_glide_moves_the_shelf_under_the_pointer_and_a_click_brings_it_ba
     assert!(s.grid.shelves[0].scroll_x() < 1.0, "a click on its first card brings the shelf back: {}", s.grid.shelves[0].scroll_x());
 }
 
+fn move_from(
+    s: &HomeScreen,
+    view: HubsView<'_>,
+    engine: &mut FocusEngine<u32>,
+    dir: Dir,
+) -> Outcome<u32> {
+    let owner = InputOwner::Entry(s.entry);
+    let focus = engine.read(owner);
+    let context = Cx { focus, ..cx(view, None) };
+    let mut links = Vec::new();
+    <HomeScreen as Screen<TestHost>>::links(s, &mut links);
+    engine.move_dir(owner, s, &links, dir, &context)
+}
+
 /// **A held direction along a long shelf keeps its focus on screen at the top rate.** The real
 /// Home layout and springs: a 40-card shelf held RIGHT at 80 steps a second (the top tier), with
 /// the steps taken the way the loop takes them (`ui::hold::GridPending`, a step only when
@@ -3194,11 +2831,14 @@ fn a_held_shelf_keeps_its_focus_on_screen_at_the_top_rate() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    crate::catalog_fetch::seed_named_hubs_for_test(&mut state, &adapter, 40, &COLLECTION_ROWS);
+    let rows = [("movie.recentlyadded.1", "/hubs/sections/1/recentlyAdded", "Recently Added")];
+    crate::catalog_fetch::seed_named_hubs_for_test(&mut state, &adapter, 40, &rows);
     let snapshot = crate::catalog_fetch::hubs_snapshot(&state);
     let view = snapshot.view();
     let mut s = screen(view);
-    on_grid(&mut s);
+    s.snap.jump(1.0);
+    s.snap_target = 1.0;
+    s.layout_grid();
     let owner = InputOwner::Entry(s.entry);
     let mut engine = FocusEngine::<u32>::new();
     let first = first_card(&s);

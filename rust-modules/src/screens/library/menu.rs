@@ -519,11 +519,8 @@ fn filter_form(unwatched: bool, dims: &[DimRow<'_>], match_all: Option<bool>) ->
     stamp.tag(match match_all { None => 0, Some(false) => 1, Some(true) => 2 });
     if let Some(all) = match_all {
         section = choice(section, "match".into(), Action::Edit(QueryEdit::MatchAll(!all)),
-            Row::new(nj_platform::i18n::msg::browse_library_match()).value(if all {
-                nj_platform::i18n::msg::browse_library_match_all()
-            } else {
-                nj_platform::i18n::msg::browse_library_match_any()
-            }));
+            Row::new(nj_platform::i18n::msg::browse_library_match()).either(all,
+                nj_platform::i18n::msg::browse_library_match_all(), nj_platform::i18n::msg::browse_library_match_any()));
     }
     MenuDraft {
         stamp: stamp.finish(),
@@ -862,9 +859,9 @@ impl LibraryMenu {
         self.stamp = draft.stamp;
         self.form.table.compact = true;
         if kept.is_some() {
-            self.form.set_sliding(form, kept.as_ref());
+            self.form.set(form, kept.as_ref());
         } else {
-            self.form.set(form, draft.selected.as_ref());
+            self.form.open(form, draft.selected.as_ref());
         }
         self.strip.set(draft.strip);
         self.checks = draft.checks;
@@ -1053,12 +1050,14 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                 // On the strip the highlight's row stays where the letter put it, unmarked.
                 let on_strip = cx.focus.current.and_then(|focus| self.strip_index(focus.elem));
                 self.form.table.list_focused = on_strip.is_none();
+                // A page just opened keeps its own row until the engine's focus arrives from the
+                // last one: without a row the highlight set off for the header and came back.
                 if on_strip.is_none() {
                     self.form.table.sel = cx
                         .focus
                         .current
                         .and_then(|focus| self.form.index_of_key(RowKey(focus.elem)))
-                        .map_or(-1, |i| i as i32);
+                        .map_or(self.form.table.sel, |i| i as i32);
                 }
                 self.form.table.update(tick.dt(), self.frame(cx.measure).h);
                 if self.strip_shown() {
@@ -1086,7 +1085,7 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                         self.form.table.sel = self
                             .form
                             .index_of_key(RowKey(to.elem))
-                            .map_or(-1, |i| i as i32);
+                            .map_or(self.form.table.sel, |i| i as i32);
                     }
                 }
             }
@@ -1105,10 +1104,15 @@ impl<H: LibraryLike> Machine<H> for LibraryMenu {
                 {
                     if cx.focus.current.is_some_and(|key| self.strip_index(key.elem).is_some()) {
                         self.leave_strip(fx);
-                    } else if kind_dim(self.kind).is_some() {
+                    } else if let Some(dim) = kind_dim(self.kind) {
                         self.kind = LibraryMenuKind::Filter;
                         self.stamp.clear();
                         self.redraft(cx);
+                        // back on the row the list was opened from
+                        if let Some(row) = self.form.index_of(&dim.term().to_owned()) {
+                            let height = self.frame(cx.measure).h;
+                            self.form.table.jump_to_row(row as i32, height);
+                        }
                     } else {
                         fx.push(Fx::Nav(NavOp::Dismiss(self.entry)));
                     }
@@ -1191,7 +1195,8 @@ impl<H: LibraryLike> Focusable<H> for LibraryMenu {
         } else {
             FocusKey {
                 entry: self.entry,
-                elem: self.form.opening_key().map_or(0, |key| key.0),
+                // the row the page opened on: its first, a chosen value, or the one BACK returns to
+                elem: self.form.selected_key().or_else(|| self.form.opening_key()).map_or(0, |key| key.0),
             }
         }
     }
@@ -2081,6 +2086,64 @@ mod tests {
         assert!(chosen.is_empty());
         assert_eq!(menu.draft_rebuilds, 1);
         assert_eq!(menu.form.table.layout_rev(), layout, "nothing is laid out or measured again");
+    }
+
+    /// Turning a switch changes a word, never the panel: "On" and "Off", "All" and "Any" differ in
+    /// width, and the panel and every read-out in it moved with them on each press.
+    #[test]
+    fn turning_a_switch_leaves_the_panel_its_size_in_every_language() {
+        let _guard = nj_base::testlock::serial();
+        for preference in nj_platform::i18n::SHIPPED {
+            let _language = nj_platform::i18n::language_on_this_thread_for_test(preference);
+            let sizes: Vec<_> = [(false, false), (true, false), (false, true), (true, true)].map(|(unwatched, all)| {
+                let laid = lay(filter_form(unwatched, &[], Some(all)));
+                let mut table = TableView::new();
+                table.compact = true;
+                table.set_sections(laid.sections, 0, false);
+                (table.measured_width(&nj_base::fontcov::advances::ShippedMeasure), table.measured_height())
+            }).into();
+            assert!(sizes.windows(2).all(|pair| pair[0] == pair[1]), "{preference:?}: {sizes:?}");
+        }
+    }
+
+    /// A value list opens while the engine still holds the Filter page's row: the highlight rests on
+    /// the list's own row until the focus arrives.
+    #[test]
+    fn a_page_opened_from_the_filter_menu_has_its_highlight_at_rest() {
+        let _guard = nj_base::testlock::serial();
+        let mut menu = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Filter, [0; 4]));
+        menu.apply_draft(filter_draft(false, None, true));
+        let genre = menu.form.key_at(1).unwrap().0;
+        step(&mut menu, ScreenEvent::Activate(genre), Some(genre));
+        assert_eq!(menu.kind, LibraryMenuKind::Genre);
+        let resting = menu.form.table.highlight_motion();
+        assert!(menu.form.index_of_key(RowKey(genre)).is_none(), "rig: the engine's row is not on this page");
+        step(&mut menu, ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }), Some(genre));
+        assert_eq!((menu.form.table.sel, menu.form.table.highlight_motion()), (0, resting));
+    }
+
+    /// BACK from a value list returns to the row that opened it, for the highlight and the focus.
+    #[test]
+    fn back_from_a_value_list_returns_to_its_row() {
+        let _guard = nj_base::testlock::serial();
+        let mut menu = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::Filter, [0; 4]));
+        menu.apply_draft(filter_draft(false, None, true));
+        let genre = menu.form.key_at(1).unwrap().0;
+        step(&mut menu, ScreenEvent::Activate(genre), Some(genre));
+        let value = menu.form.selected_key().unwrap().0;
+        assert_ne!(value, genre);
+        step(&mut menu, ScreenEvent::Input(nj_machine::machine::InputEvent {
+            at: Tick::default(), source: nj_machine::machine::Source::Script,
+            kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 },
+        }), Some(value));
+        assert_eq!((menu.kind, menu.form.selected_key()), (LibraryMenuKind::Filter, Some(RowKey(genre))));
+        let resting = menu.form.table.highlight_motion();
+        step(&mut menu, ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }), Some(value));
+        assert_eq!(menu.form.table.highlight_motion(), resting, "it is already there");
+        with_cx(|cx| {
+            let lost = FocusKey { entry: EntryId(7), elem: value };
+            assert_eq!(<LibraryMenu as Focusable<HostFixture>>::reconcile(&menu, lost, cx).elem, genre);
+        });
     }
 
     /// Checking values one after another asks for all of them each time, before the listing has

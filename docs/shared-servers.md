@@ -209,7 +209,7 @@ re-verified 2026-08-13 and all but one still hold:**
 | ~~`ui/trail.rs:42-59`~~ | `Node::Detail{rk}` — navigation history itself was server-less. **Retired with the file** (restructure phase 12, D1): the app keeps no second history, and a page's identity is its `AppArg` — `ContentArg::Detail{sid, rk}` carries the `plex::ServerId` the fix would have added, so the concern is structurally closed rather than outstanding |
 
 Already server-agnostic, needing no work: `img.rs`, `player/engine.rs` + `threads.rs` (they consume
-a full URL), `plex/discover.rs`, and the single `X-Plex-Client-Identifier` — one device on N servers
+a full URL), and the single `X-Plex-Client-Identifier` — one device on N servers
 is *correct*; do not per-server it.
 
 ---
@@ -839,7 +839,7 @@ Two further measurements decide how the household is identified:
 Everything else draws nothing at all: our own server, the household's server whichever profile is
 watching, and a share whose owner plex.tv has not named. **Absence is the safe direction**, and the
 rule is written to fall that way — a late credit costs one quiet line of attribution, a wrong one
-is a false statement about who owns what, drawn on the hero, the detail facts row, the Library
+is a false statement about who owns what, drawn on the Library
 read-out, the search results and the "Also available" rows at once.
 
 A second server owned by *another member of the same Plex Home* is not credited either. That is a
@@ -868,22 +868,21 @@ what lets a re-derived roster take a wrong name back off. It does not repair a s
 itself: for the managed-profile case the persisted row still says `owned:false`, so the correction
 has to come from the ingest re-grading it — see "What is NOT fixed" below.
 
-**Nothing downstream decides who is CREDITED.** All seven presentations take
+**Nothing downstream decides who is CREDITED.** Every presentation takes
 `ServerFacts::handle` and nothing else; what differs between them is only the wording around it.
-Two say the whole phrase through `ui::fmt::shared_by`, which is words and not policy — the Home
-hero's meta run and the detail page's facts row. The Library read-out, the Sources panel and
-Search's owner annotation draw the bare handle in their own sentence. The "Also available" rows
+The Library read-out, the Sources panel and
+Search draw the bare handle in their own sentence. The "Also available" rows
 carry it as `AltCopy::owner`, naming a row's source rather than captioning an item. And the
 first-run onboarding copy (`screens::onboard`'s `OnboardScreen::body_copy` method — a free function
 of the same name, `ui::onboard::body_copy`, before phase 5b — "…has shared a library with you") lists the
 people from `browse::source_groups`, i.e. the same field one projection further out. Adding a screen
 means reading that field; it does not mean re-deciding this.
 
-**Six things about the plumbing are load-bearing and were all broken in the first cut**, found over
-five review rounds, each with a regression test that fails without it. Five of them are one shape,
+**Five things about the plumbing are load-bearing and were all broken in the first cut**, found over
+five review rounds, each with a regression test that fails without it. Four of them are one shape,
 and it is worth naming because it is the whole cost of this change:
 
-> **The credit is a DECISION that can be re-graded, and it was being COPIED into five caches, each
+> **The credit is a DECISION that can be re-graded, and it was being COPIED into four caches, each
 > of which had a rule for acquiring it and none for following it back down.**
 
 So the rule to apply to any new consumer is: **derive it at use, or regrade it at the boundary
@@ -920,13 +919,6 @@ Then, per cache:
   source never has: "keep the last good shelves" would have preserved the wrong attribution
   indefinitely. Its fingerprint reads both epochs now, as two atomics rather than three `u32`s
   crushed into one `u64`.
-- **`metadata::Detail::source` is a METHOD, not a field** (`a_mounted_detail_page_follows_a_corrected_credit`).
-  It was a `String` captured at fetch time, and the reasoning for storing it — the page outlives the
-  fetch, the current server can move under it — is answered by `Detail::sid`, which names the server
-  the item came FROM. With the id in hand the credit can be re-asked, and it has to be: nothing
-  invalidates a mounted detail page, so a roster refresh corrected every other surface and left the
-  hero's facts row saying the old thing until the user navigated away; and a detail fetch dispatched
-  before the correction lands after it, past every epoch that would have caught it.
 - **"Also available" RE-STAMPS rather than invalidating**
   (`a_re_described_source_restamps_the_credit_on_an_open_page`). `metadata::pump_alt_sources`
   answered a facts change the way it answers a roster change — invalidate the pending resolve and

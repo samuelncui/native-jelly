@@ -106,9 +106,8 @@ fn raw_sink() -> &'static dyn nj_platform::tv::sink::VideoSink {
 /// `/tmp/nativejelly-tracknames[=<audio>;<subs>]` — **stand in for the container's own track names**,
 /// which nothing off-device can read.
 ///
-/// It exists for the same reason `/tmp/nativejelly-personbio` does, and the shape of the problem is
-/// identical: the data comes from a source no automated or host run can reach, so without a seed
-/// every headless look at the screen shows the degenerate state. Here the source is the DEMUXER —
+/// It exists because the data comes from a source no automated or host run can reach, so without a
+/// seed every headless look at the screen shows the degenerate state. Here the source is the DEMUXER —
 /// `ff::track_names` publishes these when it opens a part — and the desktop simulator has no
 /// demuxer at all (the bundled FFmpeg is ARM, and `player::ffi_host` has no video path), so
 /// the picker there can only ever draw what PMS sent. Which, for the MP4 this exists to fix, is a

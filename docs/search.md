@@ -239,8 +239,7 @@ untrue about their library.
 **Multi-source.** `/hubs/search` answers for the one machine you asked; nothing aggregates
 server-side (`docs/shared-servers.md`). So the store fans out one query per `plex::server_ids` and
 merges into the shelves, which is why every `Item` carries its own `ServerId` and why a shelf heading
-can never claim an owner — the owner annotation follows FOCUS and rides the focused tile's caption,
-exactly as Continue Watching's does on Home.
+can never claim an owner; a tile's caption names it, last.
 
 ---
 

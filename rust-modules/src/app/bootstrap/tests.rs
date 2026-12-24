@@ -4,14 +4,14 @@ use super::*;
 use crate::stores::tape;
 
 #[test]
-fn filmography_initial_requires_complete_typed_inputs() {
+fn content_initial_requires_complete_typed_inputs() {
     let mut value = serde_json::to_value(Initial::synthetic_home(1, 32498, None).unwrap()).unwrap();
     value["content"] = serde_json::json!({"detail":"1001", "detailsec":1,
-        "detailok":true, "filmography":true, "personcredits":9, "nowan":true});
-    for trigger in ["detail", "detailsec", "detailok", "filmography", "personcredits", "nowan"] {
+        "detailok":true, "nowan":true});
+    for trigger in ["detail", "detailsec", "detailok", "nowan"] {
         value["triggers"].as_array_mut().unwrap().push(serde_json::json!(format!("nativejelly-{trigger}")));
     }
-    let initial = Initial::from_value(value.clone()).expect("complete filmography boot");
+    let initial = Initial::from_value(value.clone()).expect("complete content boot");
     assert_ne!(initial.hash(), Initial::synthetic_home(1, 32498, None).unwrap().hash());
     value["content"].as_object_mut().unwrap().remove("detailsec");
     assert!(Initial::from_value(value).is_err());
@@ -20,8 +20,7 @@ fn filmography_initial_requires_complete_typed_inputs() {
 #[test]
 fn content_resources_deny_execution_and_require_exact_admissions() {
     let _guard = nj_base::testlock::serial();
-    let initial = Initial::synthetic_home(1, 32498, None).unwrap();
-    tape::init(initial.person_credits(), true);
+    tape::init(true);
     let request = serde_json::json!({"store":"metadata","sid":0,"rk":"1001","gen":1,"client":1});
     let admission = serde_json::json!({"content_resource":true,"request":request,"admitted":false});
     tape::validate_admission(&admission, 1).unwrap();
@@ -88,7 +87,7 @@ fn committed_replay_initials_remain_canonical_and_hash_bound() {
     for (name, manifest) in [
         ("1-boot-home-chip-grid", include_str!("../../../../tests/fixtures/replay/1-boot-home-chip-grid/manifest.json")),
         ("6-settings-family", include_str!("../../../../tests/fixtures/replay/6-settings-family/manifest.json")),
-        ("12-filmography-detail-return", include_str!("../../../../tests/fixtures/replay/12-filmography-detail-return/manifest.json")),
+        ("12-person-detail-return", include_str!("../../../../tests/fixtures/replay/12-person-detail-return/manifest.json")),
     ] {
         let manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
         let value = manifest["init"]["data"].clone();
@@ -252,9 +251,9 @@ fn controlled_home_arms_the_detail_tracker_when_content_initial_is_present() {
     let mut initial = Initial::synthetic_home(41, 17, None).unwrap();
     initial.content = Some(ContentInitial {
         detail: "show".into(), detailsec: 0, detailok: true,
-        filmography: false, personcredits: 0, nowan: false,
+        nowan: false,
     });
-    crate::stores::tape::init(initial.person_credits(), false);
+    crate::stores::tape::init(false);
     nj_machine::landgate::arm_recording();
     let mut bridge = super::super::bridge::Bridge::controlled_home(||0,&initial,&mt,false);
     let sid = crate::catalog::ServerId::UNSET;

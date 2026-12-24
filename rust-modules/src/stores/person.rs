@@ -106,8 +106,8 @@ impl PersonStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn install_credits_for_test(&mut self, groups: &[(&str, usize)]) {
-        self.state.install_credits_for_test(groups);
+    pub(crate) fn install_profile_for_test(&mut self, profile: crate::jf::PersonProfile) {
+        self.state.install_profile_for_test(profile);
         self.bump();
     }
 

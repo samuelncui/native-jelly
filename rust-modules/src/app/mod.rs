@@ -551,8 +551,8 @@ pub fn synthetic_home_initial(seed: u32, port: u16, settings: Option<String>)
     let mut initial = bootstrap::Initial::synthetic_home(seed, port, if content { None } else { settings })?;
     if content {
         initial.content = Some(bootstrap::ContentInitial { detail:"1001".into(), detailsec:1,
-            detailok:true, filmography:true, personcredits:9, nowan:true });
-        for name in ["detail", "detailsec", "detailok", "filmography", "personcredits", "nowan"] {
+            detailok:true, nowan:true });
+        for name in ["detail", "detailsec", "detailok", "nowan"] {
             initial.triggers.push(format!("nativejelly-{name}"));
         }
         initial.validate()?;

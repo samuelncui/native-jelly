@@ -1168,7 +1168,7 @@ mod hide_tests {
     /// **The hold follows the iteration's latched text readiness, not the live queue.** The queue
     /// drains under a wall-clock budget, so its length on a given frame is the CPU's speed; the
     /// product loop latches one observation per iteration, which the recorder records or supplies.
-    /// A replay on a slower machine (Flow 12 on a CI runner: its Filmography modal turned `Open`
+    /// A replay on a slower machine (Flow 12 on a CI runner, when it still opened a modal: it turned `Open`
     /// two frames late) must open the surface on the recorded frame whatever its own queue holds.
     #[test]
     fn a_held_surface_waits_on_the_latched_text_readiness() {

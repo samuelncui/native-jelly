@@ -5074,8 +5074,7 @@ pub(crate) const STRIP_PAD: f32 = 26.0;
 pub(crate) const STRIP_GAP: f32 = theme::space::SM;
 /// …and the wide rung, for a strip whose pills carry PHRASES rather than words.
 ///
-/// Owner call from the panel, on the Library's library row and the Filmography route's department
-/// filter together. The padding is a property of the pill and never changes; the air between two
+/// Owner call from the panel, on the Library's library row. The padding is a property of the pill and never changes; the air between two
 /// of them is a property of the ROW, and at `SM` two adjacent plates carrying several words each
 /// read as one long run with a seam in it rather than as two controls. The season strip keeps
 /// [`STRIP_GAP`]: "Season 3" is a word and a number, and it separates cleanly at the tight rung.
@@ -5114,9 +5113,9 @@ pub(crate) fn strip_span(lays: &[StripLay], i: usize, h: f32) -> Option<(f32, f3
 
 /// **Draw a whole strip — both capsules, then every on-screen pill — through ONE scroll offset.**
 ///
-/// This is the one draw path every [`TabStrip`] consumer uses (the detail page's season tabs, the
-/// Filmography department filter and the Library's library row), because the capsules and the pills
-/// are two halves of one picture and must never be placed by two offsets. The Filmography route
+/// This is the one draw path every [`TabStrip`] consumer uses (the detail page's season tabs and the
+/// Library's library row), because the capsules and the pills
+/// are two halves of one picture and must never be placed by two offsets. One consumer
 /// drew them with two: its pills were laid out already scrolled while its capsules were drawn in
 /// content space through an UN-translated painter, so the moment the row scrolled the focus plate
 /// slid off its own label by exactly the scroll (issue 14). Here the translate is applied once and
@@ -5155,8 +5154,7 @@ pub(crate) fn draw_strip(
 /// **`gap` is a parameter and [`STRIP_GAP`] is its default**, not its only value. The padding is a
 /// property of the PILL and is shared unconditionally; the air between two of them is a property of
 /// the ROW, and the two strips want different amounts of it — a strip of two or three long library
-/// names reads as one run at the season strip's 16px, where a row of short department names does
-/// not. Pass [`STRIP_GAP`] to keep the shared rhythm.
+/// names reads as one run at the season strip's 16px, where a row of short words does not. Pass [`STRIP_GAP`] to keep the shared rhythm.
 ///
 /// A label that cannot be a `CString` (an interior NUL — never in practice) is skipped entirely:
 /// not drawn, and no advance, so the gap it would have left cannot desynchronise the span function
@@ -5316,7 +5314,7 @@ impl TabStrip {
                 // `Button::plate`) — owner correction, 2026-09-06: a plated strip's focused pill IS
                 // a control face (this fn's own doc says so, two paragraphs down) and a control face
                 // that never casts reads as a sticker pasted on the artwork rather than a pressable
-                // button, exactly the defect `linked_heading::Entry` had before its own fix. Never
+                // button. Never
                 // for a TRACKED pill or the selection plate — see the call sites' own comments for
                 // why each of those stays flat.
                 if cast {
@@ -5379,8 +5377,7 @@ impl TabStrip {
         // was missing the fifth thing a control face wears, the CAST** — `Button::plate`'s own
         // `control_cast` before the fill, which is what turns a flat coloured shape sitting flush
         // against the artwork into something that reads as a pressable control lifted off it. This
-        // pill sits bare on artwork exactly the way `linked_heading::Entry` sits bare on the page,
-        // and it had the identical defect for the identical reason, so `cast: true` below.
+        // pill sits bare on artwork, so `cast: true` below.
         match ground {
             TabGround::Plated { pop } => {
                 cap(&self.foc, crate::ui::ACCENT, Some(theme::CARD_SHEEN), pop, true)

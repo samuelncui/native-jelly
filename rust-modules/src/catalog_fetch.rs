@@ -400,9 +400,6 @@ struct HubRow {
     /// the same pass, which is a separate, deliberate harmonization; `heading_flow`'s doc has it.)
     /// Populated by the multi-server data layer when it lands.
     source: String,
-    /// Every item the shelf's listing holds, which `len` caps — a linked collection heading's
-    /// "· N" (`HubRef::total`). 0 when the server named no total.
-    total: usize,
     start: usize,
     len: usize,
 }
@@ -472,8 +469,6 @@ pub(crate) struct HubRef<'a> {
     pub(crate) identity: Option<HubIdentity<'a>>,
     pub(crate) title: &'a str,
     pub(crate) source: &'a str,
-    /// Every item the shelf's listing holds (0 when unknown); `items` is the capped page.
-    pub(crate) total: usize,
     pub(crate) items: &'a [PmsMovie],
 }
 
@@ -503,7 +498,6 @@ fn stable_hub_identity<'a>(row: &'a HubRow, items: &[PmsMovie]) -> Option<HubIde
 #[derive(Clone, Copy)]
 pub(crate) struct HeroRef<'a> {
     pub(crate) item: &'a PmsMovie,
-    pub(crate) source: &'a str,
 }
 
 impl<'a> HubsView<'a> {
@@ -516,13 +510,13 @@ impl<'a> HubsView<'a> {
         let end = row.start.checked_add(row.len)?;
         Some(HubRef {
             identity: stable_hub_identity(row, &self.data.items),
-            title: &row.title, source: &row.source, total: row.total,
+            title: &row.title, source: &row.source,
             items: self.data.items.get(row.start..end)?,
         })
     }
     pub(crate) fn hero(self, index: usize) -> Option<HeroRef<'a>> {
         let slot = self.data.heroes.get(index)?;
-        Some(HeroRef { item: self.data.items.get(slot.idx)?, source: &slot.source })
+        Some(HeroRef { item: self.data.items.get(slot.idx)? })
     }
 
     /// Server-scoped catalog lookup by `(sid, rk)`, over the retained publication rather than a
@@ -734,9 +728,6 @@ struct Shelf {
     hub_id: String,
     key: String,
     items: Vec<PmsMovie>,
-    /// Every item the hub's listing holds (`plex::Hub::total`) — a collection shelf's "· N".
-    #[serde(default)]
-    total: usize,
 }
 
 /// ONE source's whole contribution to Home — its Continue Watching items (merged with everyone
@@ -860,14 +851,14 @@ fn project(
         let identifier_is_unique =
             hub_identifier_counts.get(hub.hub_identifier.as_str()).copied().unwrap_or(0) <= 1;
         out.shelves.push(home_shelf(&hub.hub_identifier, &hub.key, &hub.title, library,
-            identifier_is_unique, hub.total(), items));
+            identifier_is_unique, items));
     }
     out
 }
 
 /// One Home shelf, its heading localized the way every source's is.
 fn home_shelf(id: &str, key: &str, title: &str, library: &str, identifier_is_unique: bool,
-    total: usize, items: Vec<PmsMovie>) -> Shelf
+    items: Vec<PmsMovie>) -> Shelf
 {
     Shelf {
         title: crate::catalog::hub_title::localized_hub_title(
@@ -878,7 +869,6 @@ fn home_shelf(id: &str, key: &str, title: &str, library: &str, identifier_is_uni
         hub_id: id.to_string(),
         key: key.to_string(),
         items,
-        total,
     }
 }
 
@@ -909,7 +899,7 @@ fn project_jf(
         let identifier_is_unique =
             shelves.iter().filter(|s| s.identifier == shelf.identifier).count() <= 1;
         out.shelves.push(home_shelf(&shelf.identifier, &shelf.key, &shelf.title, &shelf.library,
-            identifier_is_unique, shelf.items.len(), items));
+            identifier_is_unique, items));
     }
     out
 }
@@ -1009,7 +999,6 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
             hub_id: "home.continue".to_string(),
             key: String::new(),
             source: String::new(),
-            total: 0,
             start: 0,
             len: new_cat.len(),
         });
@@ -1064,7 +1053,6 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
                 hub_id: sh.hub_id.clone(),
                 key: sh.key.clone(),
                 source: (*handle).to_string(),
-                total: sh.total,
                 start,
                 len: new_cat.len() - start,
             });
@@ -2054,7 +2042,6 @@ fn build_test(n: usize) -> SourceBuild {
                     ..PmsMovie::default()
                 })
                 .collect(),
-            total: 0,
         }],
     }
 }
@@ -2117,7 +2104,6 @@ pub(crate) fn seed_two_library_home_for_test(
             hub_id: "home.movies.recent".into(),
             key: String::new(),
             items: vec![item(&sections[0], "alpha"), item(&sections[1], "beta")],
-            total: 0,
         }],
     });
     let scope = BrowseScope::retained(directory);
@@ -2233,7 +2219,6 @@ pub(crate) fn seed_grid_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapter>
 }
 
 /// [`seed_grid_for_test`] with each row's provider identity named: `(hubIdentifier, key, title)`.
-/// A linked collection shelf is a `custom.collection.*` row, so its fixtures need both halves.
 #[cfg(test)]
 pub(crate) fn seed_named_hubs_for_test(
     state: &mut PmsState,

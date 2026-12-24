@@ -19,7 +19,9 @@ The renderer-backed replay gate is separate from the pure host suite: `make chec
 strict result parser, but does not launch the simulator.
 
 Controlled bootstrap accepts **Home**, **Settings**, and the typed synthetic
-**12-filmography-detail-return** content domain. `tests/focusfp.sh --rec --only 12` asks the
+**12-person-detail-return** content domain (the history below calls it by its earlier name,
+`12-filmography-detail-return`, from when it drove the Filmography screen, since removed).
+`tests/focusfp.sh --rec --only 12` asks the
 current simulator for Flow 12's complete typed synthetic initial input before boot, using the
 same contract as replay restoration. It remains synthetic: it does not seed an auth file or patch
 a recorded identifier.
@@ -88,8 +90,8 @@ that is late, unrecorded (`extra`) or never produced (`missing`) is reported and
 verdict as `land_diffs`.
 
 The **anchors** include `1-boot-home-chip-grid`, `6-settings-family` (Privacy toggle and Legal
-document navigation), and `12-filmography-detail-return` (the owned Filmography surface, a
-library-matched credit opened in Detail, and both BACK steps). Phase 7 rerecorded the existing anchors
+document navigation), and `12-person-detail-return` (a person page, one of their titles opened in
+Detail, and both BACK steps). Phase 7 rerecorded the existing anchors
 after an observed loader refusal and added the content-return anchor. **Phase 11 rerecorded all
 three onto schema 2**, which carries the landing schedule above. **The product Resolve milestone
 rerecorded them onto schema 3**, adding a typed, bit-exact Width/Cap/Line measurement table, one

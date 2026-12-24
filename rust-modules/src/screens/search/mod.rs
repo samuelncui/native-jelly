@@ -34,14 +34,10 @@ const FIELD_GROUP: GroupId = GroupId(0x5345_4100);
 const RECENTS_GROUP: GroupId = GroupId(0x5345_4101);
 const CLEAR_GROUP: GroupId = GroupId(0x5345_4102);
 const STRIP: GroupId = crate::ui::containers::tabs::STRIP;
-/// The alpha at or under which the owner annotation is invisible: the renderer draws no run
-/// below it, and the instance swaps the word it holds only there — so a handle never changes
-/// under the eye (legacy `the_owner_annotation_swaps_its_words_only_while_it_is_invisible`).
-pub(super) const OWNER_FLOOR: f32 = 0.02;
 const BLINK_MS: u32 = 530;
 const BLINK_US: u32 = BLINK_MS * 1000;
 
-pub(crate) const SHAPE: &str = "SearchScreen{entry:u32,instance:u32,draft:{text:str,caret:u64,profile:u32,pending:bool},mounted:bool,editing:bool,blink_us:u32,hot:Spring,scroll:Spring,scroll_target:f32,next_elem:u32,query_gen:u32,recent_clear_pending:bool,content_dirty:bool,fade:Xfade,ground:PageGround,owner_row:Option<u64>,owner:str,owner_alpha:Spring,restored:Option<SearchMemory>,keys:[SearchKey],recents:[u32],rows:[{kind:u32,group:u32,elems:[u32],motion:CardRow}]}";
+pub(crate) const SHAPE: &str = "SearchScreen{entry:u32,instance:u32,draft:{text:str,caret:u64,profile:u32,pending:bool},mounted:bool,editing:bool,blink_us:u32,hot:Spring,scroll:Spring,scroll_target:f32,next_elem:u32,query_gen:u32,recent_clear_pending:bool,content_dirty:bool,fade:Xfade,ground:PageGround,restored:Option<SearchMemory>,keys:[SearchKey],recents:[u32],rows:[{kind:u32,group:u32,elems:[u32],motion:CardRow}]}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Identity {
@@ -74,9 +70,6 @@ pub(crate) struct SearchScreen {
     content_dirty: bool,
     fade: crate::ui::xfade::Xfade,
     ground: crate::ui::widgets::PageGround,
-    owner_row: Option<usize>,
-    owner: String,
-    owner_alpha: Spring,
     restored: Option<Memory>,
     render: render::Resources,
     /// Diagnostic-only counter, not part of [`LogicalState::write`]/the state hash — how many
@@ -94,7 +87,7 @@ impl SearchScreen {
             keys: Vec::new(), next_elem: 10, rows: Vec::new(), recents: Vec::new(), query_gen: 0,
             recent_clear_pending: false, publication: None, content_dirty: true,
             fade: crate::ui::xfade::Xfade::new(), ground: crate::ui::widgets::PageGround::new(),
-            owner_row: None, owner: String::new(), owner_alpha: Spring::at(0.0), restored: None, render: Default::default(),
+            restored: None, render: Default::default(),
             notices: 0 }
     }
     fn key(&self, elem: u32) -> FocusKey<u32> { FocusKey { entry: self.entry, elem } }
@@ -527,35 +520,19 @@ impl SearchScreen {
                     Item::Collection(hit) if hit.item.has_blur => Some(hit.item.blur), _ => None,
                 })));
         self.ground.key(colours, crate::ui::widgets::PageGround::CARD_W, tick.dt());
-        let target = cx.focus.current.and_then(|key| self.rows.iter().enumerate().find_map(|(row, model)|
-            model.elems.iter().position(|elem| *elem == key.elem).map(|col| (row, col))));
-        let view = H::search(cx);
-        let handle = target.and_then(|(row, col)| view.shelves().get(row)?.items.get(col))
-            .and_then(|item| view.scope().sources().iter().find(|source| source.sid == item.sid()))
-            .map_or("", |source| source.handle.as_str());
-        let target_row = target.map(|(row, _)| row);
-        let settled = self.owner_row == target_row && self.owner == handle;
-        // The three springs this instance owns are stepped through the shared reporting
+        // The two springs this instance owns are stepped through the shared reporting
         // integrator, so each one keeps the present gate awake exactly while it is visibly
         // travelling and goes quiet the frame it arrives (`machine/src/motion.rs`'s rest test —
         // magnitude-relative, capped under a quarter pixel, velocity judged as this frame's
         // travel). `Spring::step` reports to `nj_machine::idle` and says nothing to the dispatcher's
         // own gate, which is the one an owned page is graded on.
         let hot = if self.field_hot(cx) { 1.0 } else { 0.0 };
-        let owner = if settled && !self.owner.is_empty() { 1.0 } else { 0.0 };
         {
             let mut present = fx.present();
             let (k_scale, k_scroll) = (crate::ui::consts::K_SCALE, crate::ui::consts::K_SCROLL);
             nj_machine::motion::spring(&mut self.hot.pos, &mut self.hot.vel, hot, k_scale, tick, &mut present);
             nj_machine::motion::spring(&mut self.scroll.pos, &mut self.scroll.vel, self.scroll_target,
                 k_scroll, tick, &mut present);
-            nj_machine::motion::spring(&mut self.owner_alpha.pos, &mut self.owner_alpha.vel, owner,
-                k_scale, tick, &mut present);
-        }
-        if !settled && self.owner_alpha.pos < OWNER_FLOOR {
-            self.owner_row = target_row;
-            self.owner.clear(); self.owner.push_str(handle);
-            fx.invalidate(Provenance::Input);
         }
     }
 
@@ -648,7 +625,7 @@ impl<H: SearchLike> Screen<H> for SearchScreen {
     fn state(&self) -> &dyn LogicalState { self }
     fn crumb(&self, _: &Cx<'_, H>) -> Option<Cow<'_, str>> { None }
     fn prepare(&mut self, _: &mut Budget, cx: &Cx<'_, H>) {
-        self.render.prepare(self.draft.query(), self.draft.caret(), &self.owner, cx);
+        self.render.prepare(self.draft.query(), self.draft.caret(), cx);
     }
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, H>) { render::draw(self, f); }
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }
@@ -683,8 +660,6 @@ impl LogicalState for SearchScreen {
             .bool(self.recent_clear_pending).bool(self.content_dirty);
         self.fade.write(c);
         self.ground.write_motion(c);
-        c.option(self.owner_row, |c, row| { c.u64(row as u64); });
-        c.str(&self.owner).f32(self.owner_alpha.pos).f32(self.owner_alpha.vel);
         c.option(self.restored.as_ref(), |c, memory| { memory.write(c); });
         c.seq(self.keys.len());
         for key in &self.keys { key.write(c); }

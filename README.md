@@ -44,7 +44,7 @@ interface and architecture are his work; see [credits](docs/credits.md).
   as favourites in Jellyfin; select one to open it. Mark or unmark a movie, show or episode with
   the star after its details page's buttons (shown when the button row has room for it, so a title
   with Version, Audio & Subtitles and Also available may go without it), and a person with **Add
-  to Favourites** beside Filmography. Live TV channels are marked by holding OK in the channel
+  to Favourites**. Live TV channels are marked by holding OK in the channel
   list.
 - Type, Sort and Filter stay visible as you scroll through a library grid. Click a control
   with the pointer, or press Left from the first column to reach Filter. Down returns to the grid.

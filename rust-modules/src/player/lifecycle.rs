@@ -1319,6 +1319,7 @@ mod transport_pause_contract_tests {
             fn drop(&mut self) {
                 crate::player::force_pause_result_for_test(None);
                 crate::player::force_play_result_for_test(None);
+                crate::player::SHARED.reset_hls_clock_for_test();
                 crate::player::TX.commit_paused(self.paused);
                 crate::player::SHARED
                     .hls_rebuffering
@@ -1329,6 +1330,8 @@ mod transport_pause_contract_tests {
             paused: old_paused,
             rebuffering: old_rebuffering,
         };
+        // An earlier test may have left the clock held, and Pause is then accepted without being asked.
+        crate::player::SHARED.reset_hls_clock_for_test();
         let mut pa = crate::player::adapter::PlayerAdapter::new(unsafe {
             nj_base::task::MainThread::assume()
         });

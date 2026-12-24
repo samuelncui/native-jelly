@@ -192,25 +192,6 @@
       "_fps_ceiling_note": "This screen SETTLES, so once its appear springs, its shelf scroll and the ambient wash's twelve corner springs are done it must fall to the keepalive (0.5/s). 5 leaves room for a late poster landing. (It used to name a band CONDENSE spring too; that band stopped condensing, so anything debugging a ceiling failure here should not go looking for one.) Guards the over-reporting direction: an animator that reports when it should not costs the whole feature and trips no floor anywhere."
     },
     {
-      "name": "filmography-idle",
-      "tier": "ui",
-      "route": "person",
-      "loop_floor": 50,
-      "fps_ceiling": 5,
-      "run_secs": 22,
-      "warmup_s": 8,
-      "item": "movie_cast0_in_both_libraries",
-      "comment": "The Filmography route, at rest. It is a screen-owned modal over the person page, so the heartbeat still says route=person; nativejelly-filmography opens it on the same frame detailok mounts the person store, and nativejelly-personcredits seeds seven departments so the strip is the overflowing one rather than a two-pill row. Reached ONLY this way: the route has no boot trigger that does not go through a cast press.",
-      "triggers": {
-        "nativejelly-detail": "$rk",
-        "nativejelly-detailsec": 1,
-        "nativejelly-detailok": true,
-        "nativejelly-filmography": true,
-        "nativejelly-personcredits": 9
-      },
-      "_fps_ceiling_note": "This route had NO fps scene at all while it grew three clocks: a horizontal scroll spring for its department strip (tab_hscroll), a preview poster on its own settle timer (PV_SETTLE) and an Xfade for the swap. Only the spring reports to ui::idle for free. The ceiling is the direction that catches all three, because an animator that never reports done costs the whole present gate and trips no floor anywhere in the suite. 5 leaves room for a late preview poster landing. There is no FLOOR twin yet and that is a stated gap rather than an oversight: the strip has no oscillator trigger, and a scene with no motion grades nothing."
-    },
-    {
       "name": "collection-page",
       "tier": "ui",
       "route": "collection",
@@ -762,7 +743,7 @@
         "nativejelly-modalbench": "100,$rk",
         "nativejelly-framedrop": true
       },
-      "comment": "100 present->settle->dismiss cycles through the real modal bridge calls (open_settings/open_account_menu/open_item_menu/open_content_panel, dismiss_surfaces), rotating every Style reachable without a TV-only gesture: Settings (Opaque), the account menu (Sheet), the item menu (Compact, built from a synthetic PmsMovie row through open_item_menu exactly as nav_osc supplies identity directly rather than deriving it from focus) and the About panel (Alert). `nativejelly-modalbench=<n>,<rk>` carries its own ratingKey — deliberately NOT reusing nativejelly-navosc's trigger here, because setting that file also arms navosc's own independent Home<->tab/Detail bounce (`nav_osc = nav_osc_rk.is_some()`), which would race this bench's own nav stack use. Library menu and Filmography are NOT in the rotation: both need a live, already-mounted page (a Library page instance's SectionAddress/InstanceId, or a Person page gated on Detail cast data) that only push navigation produces, which push-100 already exercises separately — see ModalBench::new's doc for the full reasoning. nativejelly-framedrop is required for the same reason as push-100.",
+      "comment": "100 present->settle->dismiss cycles through the real modal bridge calls (open_settings/open_account_menu/open_item_menu/open_content_panel, dismiss_surfaces), rotating every Style reachable without a TV-only gesture: Settings (Opaque), the account menu (Sheet), the item menu (Compact, built from a synthetic PmsMovie row through open_item_menu exactly as nav_osc supplies identity directly rather than deriving it from focus) and the About panel (Alert). `nativejelly-modalbench=<n>,<rk>` carries its own ratingKey — deliberately NOT reusing nativejelly-navosc's trigger here, because setting that file also arms navosc's own independent Home<->tab/Detail bounce (`nav_osc = nav_osc_rk.is_some()`), which would race this bench's own nav stack use. The Library menu is NOT in the rotation: it needs a live, already-mounted Library page instance (its SectionAddress/InstanceId) that only push navigation produces, which push-100 already exercises separately — see ModalBench::new's doc for the full reasoning. nativejelly-framedrop is required for the same reason as push-100.",
       "_ceiling_note": "bench_missed_max=0 for push-100's reason: a missed refresh is a visible drop. MEASURED 2026-09-28 on the television, panel off: 16 missed refreshes in 9 of 100 cycles (worst_ms p50 19.4, p95 28.5). Cycle 1's Settings open is cold (a 34.5 ms surface frame) and its fade then runs GPU-bound at ~25 ms a frame over live Home. The steady misses are single close frames whose draw waits 25-31 ms outside every named span. docs/backdrop-blur-profiling.md has the attribution. Unfixed, and left failing rather than tolerated."
     },
     {
@@ -845,12 +826,11 @@
       "warmup_s": 5,
       "fps_ceiling": 5,
       "worst_ceiling_ms": 40,
-      "comment": "The biography sheet (nativejelly-bio) over the person page. Same gates as about-panel and page-panel. It was the app's only DYNAMIC_BACKDROP glass, re-sourcing its blur every changed present, until 2026-09-19: like every panel it now stands on the latched underlay field (`widgets::panel_ground`), so a ceiling that fails here and holds for the other two is this sheet's own foreground (the paged prose, the rail, the feather), not a refresh cadence. It needs nativejelly-personbio to have any prose at all on a headless boot: the bio comes from plex.tv, which answers an injected server token 401. NOT YET MEASURED on the television; the ceilings are page-panel's, inherited rather than baselined.",
+      "comment": "The biography sheet (nativejelly-bio) over the person page. Same gates as about-panel and page-panel. It was the app's only DYNAMIC_BACKDROP glass, re-sourcing its blur every changed present, until 2026-09-19: like every panel it now stands on the latched underlay field (`widgets::panel_ground`), so a ceiling that fails here and holds for the other two is this sheet's own foreground (the paged prose, the rail, the feather), not a refresh cadence. The prose is the server's own: cast[0] of the item needs a biography on the server longer than the header's three lines, or the sheet is never offered and the overlay word never appears. A short one draws no rail and no feather, so choose a person whose biography fills more than one screenful. NOT YET MEASURED on the television; the ceilings are page-panel's, inherited rather than baselined.",
       "triggers": {
         "nativejelly-detail": "$rk",
         "nativejelly-detailsec": 1,
         "nativejelly-detailok": true,
-        "nativejelly-personbio": "The biography this scene reads, seeded because plex.tv refuses an injected server token. It is deliberately long enough to page: a sheet with one screenful of prose draws no rail and no feather, which is not the frame this scene is grading. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.",
         "nativejelly-bio": true
       }
     },

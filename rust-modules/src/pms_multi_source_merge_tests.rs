@@ -10,7 +10,7 @@ use super::test_support::land;
 fn home_group_identity_uses_provider_and_server_not_title_or_position() {
     let id = "home.movies.recent";
     let mut hub = HubRow { title: "Recent movies".into(), hub_id: id.into(),
-        key: String::new(), source: "Alice".into(), total: 0, start: 0, len: 1 };
+        key: String::new(), source: "Alice".into(), start: 0, len: 1 };
     let items = vec![row(0, "a"), row(1, "b"), row(0, "c")];
     let want = |slot| Some(HubIdentity::Identifier { sid: sid(slot), id, key: "" });
     assert_eq!(stable_hub_identity(&hub, &items), want(0));
@@ -146,20 +146,20 @@ fn a_lone_movie_library_renders_the_be_per_type_catalog_string_under_a_be_ui() {
     );
 }
 
-/// The other half of the same rule: a hubIdentifier this catalog does not enumerate — a custom
-/// collection shelf, a promoted rail PMS mints under an id this app has never seen — keeps
+/// The other half of the same rule: a hubIdentifier this catalog does not enumerate — a genre
+/// shelf, a rail PMS mints under an id this app has never seen — keeps
 /// drawing PMS's own `title` verbatim, in any language, exactly as it did before this change.
 #[test]
 fn an_unrecognized_hub_identifier_keeps_the_pms_title_verbatim() {
     let _thread_locale = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::Be);
     let body = r#"{"MediaContainer":{"Hub":[
-        {"type":"movie","hubIdentifier":"custom.collection.987",
-         "title":"Прайдзiсветы i Незнаёмцы","key":"/library/collections/987/children",
+        {"type":"movie","hubIdentifier":"movie.genre.987",
+         "title":"Прайдзiсветы i Незнаёмцы","key":"/library/sections/1/all?genre=987",
          "Metadata":[{"ratingKey":"5","librarySectionID":"1","librarySectionTitle":"Movies",
                       "type":"movie","title":"A Film","thumb":"/t.jpg","art":"/a.jpg"}]}
     ]}}"#;
     let mc = serde_json::from_str::<crate::catalog::Envelope>(body)
-        .expect("a PMS body with an unrecognized (custom-collection-shaped) hub parses")
+        .expect("a PMS body with an unrecognized hub parses")
         .media_container;
     let build = project(&mc, &crate::catalog::MediaContainer::default(), sid(0));
 
@@ -213,7 +213,7 @@ fn a_mixed_section_hub_keeps_its_identity_when_the_leading_library_changes() {
 #[test]
 fn merged_home_deck_identity_survives_a_different_leading_server() {
     let mut hub = HubRow { title: "Continue Watching".into(), hub_id: "home.continue".into(),
-        key: String::new(), source: String::new(), total: 0, start: 0, len: 1 };
+        key: String::new(), source: String::new(), start: 0, len: 1 };
     let items = vec![row(0, "a"), row(1, "b")];
     assert_eq!(stable_hub_identity(&hub, &items), Some(HubIdentity::ContinueWatching));
     hub.start = 1;

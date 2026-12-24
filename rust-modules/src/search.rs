@@ -33,9 +33,7 @@
 //!
 //! The merge is **round robin** ([`merge`]), not source-by-source the way Home groups its shelves.
 //! Home groups because a shelf there BELONGS to a source and adjacency is what says so; a search
-//! shelf is genuinely mixed (the deleted legacy `ui/search/results.rs`'s own reasoning, carried
-//! onto the owned `screens::search::mod.rs`'s `OWNER_FLOOR`: the owner annotation follows FOCUS,
-//! not a fixed shelf owner), so concatenating would bury a friend's best match behind
+//! shelf is genuinely mixed, so concatenating would bury a friend's best match behind
 //! twenty-three worse ones of ours. There is no cross-server relevance score to sort on — the only
 //! ranking any server hands over is the order of its own list — so taking one from each in turn is
 //! the most each server's ranking can be honoured at once.
@@ -174,8 +172,7 @@ impl Kind {
 pub(crate) struct TagHit {
     pub(crate) sid: ServerId,
     pub(crate) name: String,
-    /// plex.tv's global person guid — the only portable identity here, and the only id
-    /// `discover.provider.plex.tv` answers to. Empty on a collection.
+    /// The global person guid — the only portable identity here. Empty on a collection.
     pub(crate) tag_key: String,
     /// The server-local numeric tag id, as a string. Dense from 1 and meaningless off this server.
     pub(crate) id: String,

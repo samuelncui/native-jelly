@@ -51,7 +51,7 @@
 #[cfg(any(feature = "devtriggers", test, feature = "test-support"))]
 const CONTROLLED: &[&str] = &[
     "rec", "recplay", "focus", "noidle", "token", "app-init", "settings",
-    "detail", "detailsec", "detailok", "filmography", "personcredits", "nowan",
+    "detail", "detailsec", "detailok", "nowan",
 ];
 
 /// Is the recorded trigger `trigger` (full `nativejelly-<name>` form, as `dev::armed_triggers`

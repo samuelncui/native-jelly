@@ -483,10 +483,10 @@
   },
   "jellyfin.favourites.add": {
     "value": "Add to Favourites",
-    "description": "Person page: the action beside Filmography that marks the person a Jellyfin favourite"
+    "description": "Person page: the action that marks the person a Jellyfin favourite"
   },
   "jellyfin.favourites.remove": {
     "value": "Remove from Favourites",
-    "description": "Person page: the action beside Filmography that unmarks a person who is a Jellyfin favourite"
+    "description": "Person page: the action that unmarks a person who is a Jellyfin favourite"
   }
 }

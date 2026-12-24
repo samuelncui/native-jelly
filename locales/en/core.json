@@ -82,13 +82,6 @@
     },
     "description": "Shared display formatter: episode_ordinal"
   },
-  "core.shared_by": {
-    "value": "Shared by {handle}",
-    "args": {
-      "handle": "str"
-    },
-    "description": "Shared display formatter: shared_by"
-  },
   "core.preview_fault": {
     "value": "C fault fallback",
     "description": "Heading in consent technical report preview"

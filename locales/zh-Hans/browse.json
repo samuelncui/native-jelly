@@ -10,7 +10,6 @@
   "browse.kind.movie": "电影",
   "browse.kind.show": "剧集",
   "browse.kind.tv_show": "剧集",
-  "browse.person.filmography": "作品",
   "browse.person.empty": "你的媒体库中没有此人的作品",
   "browse.detail.about": "简介",
   "browse.detail.about_heading": "简介",
@@ -98,9 +97,6 @@
   },
   "browse.person.library_one": "此媒体库中有{titles}",
   "browse.person.library_both": "此媒体库中有{films}和{shows}",
-  "browse.person.credits": {
-    "other": "{count}部作品 · 按时间从新到旧。"
-  },
   "browse.detail.seasons": {
     "other": "{count}季"
   },
@@ -355,7 +351,6 @@
   "browse.extra.deleted_scene": "删减片段",
   "browse.extra.interview": "访谈",
   "browse.extra.extra": "花絮",
-  "browse.person.other": "其他",
   "browse.diagnostics.field.set": "电视",
   "browse.diagnostics.field.firmware": "固件",
   "browse.diagnostics.field.decoder": "解码器",
@@ -416,15 +411,10 @@
   "browse.collection.kind": "合集",
   "browse.collection.meta": "{items} · 合集",
   "browse.collection.season_mark": "第{number}季",
-  "browse.home.hub.on_deck": "待看",
   "browse.home.hub.on_now": "正在播出",
-  "browse.home.hub.recent_playlists": "最近播放列表",
   "browse.home.hub.recently_added_in": "最近添加的{library}",
   "browse.home.hub.recently_added_movies": "最近添加的电影",
   "browse.home.hub.recently_added_tv": "最近添加的剧集",
-  "browse.home.hub.recently_added_music": "最近添加的音乐",
-  "browse.home.hub.recently_added_videos": "最近添加的视频",
-  "browse.home.hub.recently_added_photos": "最近添加的照片",
   "browse.library.hub.recently_added": "最近添加",
   "browse.library.hub.next_up": "接下来",
   "browse.collection.items": "内容",

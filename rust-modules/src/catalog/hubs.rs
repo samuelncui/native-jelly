@@ -100,16 +100,6 @@ impl Client {
         (200..300).contains(&self.put(&path))
     }
 
-    /// GET /hubs/promoted?count=… — the home screen's featured rows.
-    pub fn promoted(&self, count: i64) -> Option<MediaContainer> {
-        if let Some(j) = self.jf() { return j.promoted(); }
-        self.get_json(
-            &QueryBuilder::new("/hubs/promoted")
-                .int("count", count)
-                .build(),
-        )
-    }
-
     /// GET /hubs/search?query=…[&limit=…][&sectionId=…]&includeCollections=1 — the search screen
     /// → `.hub[]`.
     ///

@@ -73,8 +73,7 @@ Alert titles, eyebrows and reading text use `theme::alert::TEXT_ALIGN`: the comm
 edge. Decision dialogs follow the same rule as the About, biography and track-information panels.
 Button labels and paired trailing values retain their own control/column alignment.
 
-`RouteLayout::screen_for_title` measures translated titles; `screen_for_reading` allocates space
-for complete first-run consent disclosures and one row of concise answers. Exceptional overflow
+`RouteLayout::screen_for_reading` allocates space for complete first-run consent disclosures and one row of concise answers. Exceptional overflow
 uses the event-time measured `DocumentReader` bounds while the answer retains visible focus.
 Do not add a separate reader outline or keycap hint. Route crumbs already name the BACK destination;
 read-only alert panels retain their dismissal hint. Contribution caption and URL lines are centered
@@ -445,7 +444,7 @@ information.
 - **Clipping: prefer culling; use a scissor clip only for a hard-bounded panel.** Two spellings
   today. The legacy one is `Painter::clip(rect)` / `clip_clear()` (backed by `gfx::clip_set`/
   `clip_clear`) — **global GL state**, so you MUST pair set/clear inside the same frame (the panels,
-  the document reader, the glass cut in `home`/`library`/`filmography`, the card underline are its
+  the document reader, the glass cut in `home`/`library`, the card underline are its
   users). A screen drawing through a `DrawFrame` uses `f.clip(p, rect)` instead: an RAII scope that
   restores the previous scissor when dropped AND narrows the painter's `clip` cascade value, so a
   `stop` registered inside it is intersected with the visible part (spec §7.6). Do NOT reach for either in

@@ -114,7 +114,6 @@ fn live_home_detail_and_search() {
     eprintln!("home shelves: {:?}", shelves.iter().map(|s| (s.identifier.as_str(), s.items.len())).collect::<Vec<_>>());
     let cw = j.continue_watching_items(12).expect("continue watching");
     eprintln!("continue watching: {}", cw.len());
-    let _ = c.promoted(10);
     if let Some(sec) = first_section(c, "movie") {
         let lh = j.library_shelves(sec, 10).expect("library shelves");
         eprintln!("library shelves: {:?}", lh.iter().map(|s| (s.identifier.as_str(), s.items.len())).collect::<Vec<_>>());

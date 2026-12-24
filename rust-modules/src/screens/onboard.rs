@@ -253,11 +253,11 @@ impl OnboardScreen {
         self.form.table.compact = false;
         if keep {
             // a rebuild under the cursor (a press, a roster landing) holds the focused library by
-            // identity and lets the pill glide rather than snap
+            // identity
             let held = self.form.selected_id().copied();
-            self.form.set_sliding(form, held.as_ref());
+            self.form.set(form, held.as_ref());
         } else {
-            self.form.set(form, None);
+            self.form.open(form, None);
         }
         self.state.draft = self.draft.clone();
         // `draft_rows()` just resynced `self.draft`/`self.entry_pins` against whatever the roster
