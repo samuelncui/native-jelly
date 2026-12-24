@@ -1541,9 +1541,10 @@ fn sleep_timer_tick(app: &mut App, now: u32) -> bool {
     }
     player.up_next.cancel();
     // A parked session has no Engine to report its stop. Zero is no position to save: the server
-    // keeps its own.
+    // keeps its own. The switch may have come before the first picture, and the Engine that knew is
+    // gone.
     if let Some(ns) = app.player.lifecycle.parked_at().filter(|ns| *ns > 0) {
-        crate::player::report_stop_without_engine(&mut app.player.session, ns);
+        crate::player::report_stop_without_engine(&mut app.player.session, ns, false);
     }
     app.player.lifecycle.replace_with_new_playback(); // nothing is left to reload
     exit_player(&mut app.player.session, &mut app.adapters.player, &mut app.refresh_hubs_at, &mut app.pages);
@@ -5287,10 +5288,11 @@ mod lifecycle_regression_tests {
 
     /// The time runs out while the app is in the background. The parked session ends there, or at
     /// the foreground edge itself when the process was frozen until then; either way nothing reloads.
+    /// An episode that was still loading at the switch was never watched, and the server hears nothing.
     #[test]
     fn a_sleep_timer_that_ran_out_in_the_background_does_not_resume() {
         let _serial = nj_base::testlock::serial();
-        for frozen in [false, true] {
+        for (frozen, watched) in [(false, true), (true, true), (false, false)] {
             let Some(mut rig) = Rig::new() else {
                 eprintln!("SKIPPED a_sleep_timer_that_ran_out_in_the_background_does_not_resume: \
                     lifecycle fixture worker thread could not be spawned");
@@ -5302,6 +5304,22 @@ mod lifecycle_regression_tests {
             set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
             crate::player::SHARED.playpos_ns.store(300_000_000_000, std::sync::atomic::Ordering::Relaxed);
             crate::player::SHARED.duration_ns.store(600_000_000_000, std::sync::atomic::Ordering::Relaxed);
+            if watched {
+                // the report that goes with the first picture
+                let playing = crate::catalog::client_for(rig.sid).expect("the rig's server").timeline(&crate::catalog::TimelineReport {
+                    rating_key: &crate::route::cur_rk(&rig.app.player.session),
+                    state: crate::catalog::TimelineState::Playing,
+                    time_ms: 0,
+                    duration_ms: 600_000,
+                    session: &crate::route::sess(&rig.app.player.session),
+                    play_queue_id: "",
+                    play_queue_item_id: "",
+                    audio_stream_id: 0,
+                    subtitle_stream_id: 0,
+                    presented: true,
+                });
+                assert!(playing, "premise: the server knows of the playback");
+            }
             let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
             event(&mut rig.app, &mut fr, 0x104);
             assert!(rig.app.player.lifecycle.awaiting_load());
@@ -5320,8 +5338,8 @@ mod lifecycle_regression_tests {
             settle(&mut rig.app, &mut t);
             crate::route::drain_scrobble();
             let stops = stops(&rig);
-            assert_eq!(stops.len(), 1, "the server is told once that the playback is over: {stops:?}");
-            assert!(stops[0].contains("\"PositionTicks\":3000000000"), "at the five minutes it was left at: {stops:?}");
+            assert_eq!(stops.len(), usize::from(watched), "the server is told once, of what was watched: {stops:?}");
+            assert!(stops.iter().all(|r| r.contains("\"PositionTicks\":3000000000")), "at the five minutes it was left at: {stops:?}");
             assert_left_for(&rig, origin);
         }
     }
