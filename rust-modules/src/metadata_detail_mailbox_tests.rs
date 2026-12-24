@@ -75,7 +75,7 @@ fn related_rows_carry_the_watch_state_the_wire_already_had() {
             ..listed("Series", 14, "three in")
         },
     ];
-    let rows = related_rows_jf(&answer, SRV_B, "page").related;
+    let rows = related_rows_jf(&answer, None, SRV_B, "page").related;
     assert_eq!(rows.len(), 4, "every hub row with a key becomes a tile");
 
     // …and every row is stamped with the server it was FETCHED from. A related item is a key on
@@ -121,7 +121,7 @@ fn related_rows_carry_the_watch_state_the_wire_already_had() {
 #[test]
 fn related_rows_do_not_emit_collections_as_movie_cards() {
     let answer = [listed("BoxSet", 50001, "A Collection"), listed("Movie", 11, "A Film")];
-    let rows = related_rows_jf(&answer, SRV_A, "page").related;
+    let rows = related_rows_jf(&answer, None, SRV_A, "page").related;
     assert_eq!(rows.len(), 1, "the collection row must be filtered out");
     assert_eq!(rows[0].rk, "11");
 }
@@ -138,7 +138,7 @@ fn related_rows_dedupe_across_hubs_and_cap_the_shelf() {
         keys.iter().map(|&k| listed("Movie", k, "t")).collect()
     };
     // three keys listed twice, plus one listed once
-    let rows = related_rows_jf(&films(&[1, 2, 3, 2, 3, 4]), SRV_A, "page").related;
+    let rows = related_rows_jf(&films(&[1, 2, 3, 2, 3, 4]), None, SRV_A, "page").related;
     let keys: Vec<&str> = rows.iter().map(|m| m.rk.as_str()).collect();
     assert_eq!(
         keys,
@@ -148,11 +148,11 @@ fn related_rows_dedupe_across_hubs_and_cap_the_shelf() {
 
     // a row the server sent no id for is not a tile — it addresses nothing
     let keyless = crate::jf::models::BaseItemDto { id: String::new(), ..listed("Movie", 1, "keyless") };
-    assert!(related_rows_jf(&[keyless], SRV_A, "page").related.is_empty(), "no ratingKey, no tile");
+    assert!(related_rows_jf(&[keyless], None, SRV_A, "page").related.is_empty(), "no ratingKey, no tile");
 
     // the cap, counted in KEPT rows: 30 distinct keys, each repeated twice
     let many: Vec<u32> = (1..=30).chain(1..=30).collect();
-    let rows = related_rows_jf(&films(&many), SRV_A, "page").related;
+    let rows = related_rows_jf(&films(&many), None, SRV_A, "page").related;
     assert_eq!(rows.len(), RELATED_MAX, "the shelf is capped");
     assert_eq!(
         rows.last().map(|m| m.rk.as_str()),
