@@ -16,11 +16,9 @@ use crate::ui::{theme, Painter, Rect};
 pub(crate) const CAST_ELEM_RANGE_START: u32 = 1152;
 pub(crate) const CAST_ELEM_RANGE_END: u32 = 1664;
 pub(crate) const CAST_GROUP: GroupId = GroupId(4);
-/// From a resting headshot to its name, which stands clear of the popped one.
-const NAME_GAP: f32 = RowStyle::CAST.grow_y() + theme::space::MD + theme::space::XS;
 const ROLE_LEADING: f32 = theme::size::CAPTION as f32 + theme::space::XS;
 const ROLE_LINES: usize = 2;
-const UNDER_H: f32 = NAME_GAP + theme::size::LABEL as f32 + theme::space::XS + ROLE_LEADING * ROLE_LINES as f32;
+const UNDER_H: f32 = RowStyle::CAST.name_h + theme::space::XS + ROLE_LEADING * ROLE_LINES as f32;
 
 pub(crate) fn elem(index: usize) -> Option<u32> {
     (index < (CAST_ELEM_RANGE_END - CAST_ELEM_RANGE_START) as usize)
@@ -86,7 +84,7 @@ pub(crate) fn caption(p: Painter, d: &Detail, i: usize, at: &CardAt, focused: bo
 fn label_frames(cx: f32, row_y: f32, measure: &dyn Measure) -> (Rect, Rect) {
     let budget = RowStyle::CAST.cell_w;
     let left = cx - budget * 0.5;
-    let top = row_y + RowStyle::CAST.h + NAME_GAP;
+    let top = row_y + RowStyle::CAST.text_top();
     let name = Rect::new(left, top, budget, theme::size::LABEL as f32 + theme::space::XS);
     let role = Rect::new(left, top + measure.cap_h(theme::size::LABEL) + theme::space::XS,
         budget, ROLE_LEADING * ROLE_LINES as f32);

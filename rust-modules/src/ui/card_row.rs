@@ -123,8 +123,11 @@ pub(crate) struct RowStyle {
     /// just a tile drawn at `radius = width/2`; the shared springs/scroll/ring are identical.
     pub circular: bool,
     /// The height of the text that shows under the focused card, however many lines this one has; 0 for
-    /// a kind of card without any, or whose text is always there and part of the page.
+    /// a kind of card without any, or whose text is always there.
     pub text_h: f32,
+    /// How far the name that is always under a card reaches below its resting edge; 0 for a kind of card
+    /// without one. The row after it keeps its distance from the name.
+    pub name_h: f32,
     /// **How much of the panel's RIGHT edge is spoken for by something that is not this row** —
     /// zero everywhere but the Library grid, whose A–Z rail stands in that band.
     ///
@@ -148,6 +151,7 @@ impl RowStyle {
             h,
             cell_w: w,
             text_h: TEXT_H,
+            name_h: 0.0,
             margin_x: MARGIN_X,
             radius: theme::CARD_RING_RAD,
             k_scale: K_SCALE,
@@ -182,27 +186,37 @@ impl RowStyle {
     pub(crate) const EPISODE: RowStyle = RowStyle::sized(414.0, 233.0);
     /// Detail "Cast & Crew": circular headshots, the tight strip ring. Same motion as HOME (spring
     /// magnification + scroll), so cast animates like the poster shelves.
-    pub(crate) const CAST: RowStyle = RowStyle { cell_w: 216.0, text_h: 0.0, circular: true, ..RowStyle::sized(190.0, 190.0) };
+    pub(crate) const CAST: RowStyle = RowStyle { circular: true, ..RowStyle::sized(190.0, 190.0).named(216.0, theme::size::LABEL) };
+    /// This style with a name of size `sz` always under the card, up to `cell_w` wide.
+    pub(crate) const fn named(self, cell_w: f32, sz: c_int) -> RowStyle {
+        RowStyle { cell_w, text_h: 0.0, name_h: self.text_top() - self.h + sz as f32, ..self }
+    }
     /// What a popped card takes above and below its resting edges.
     #[inline]
     pub(crate) const fn grow_y(&self) -> f32 {
         self.h * (CARD_FOCUS_SCALE - 1.0) * 0.5
     }
-    /// From the top of a resting card to the text under it.
+    /// From the top of a resting card to the capitals of the text under it, for every kind of card.
     #[inline]
     pub(crate) const fn text_top(&self) -> f32 {
         self.h + self.grow_y() + TEXT_DROP
     }
     /// What a row takes above and below while its focused card has popped by `open`: the rows on both
-    /// sides [`give_way`] by it. Below, that is the text too.
+    /// sides [`give_way`] by it. Below, that is the text too, and nothing where a name is always there:
+    /// the card grows into the distance to its name.
     #[inline]
     pub(crate) const fn room(&self, open: f32) -> (f32, f32) {
-        (self.grow_y() * open, (self.grow_y() + self.text_h) * open)
+        (self.grow_y() * open, (self.grow_y() + self.text_h - self.name_h).max(0.0) * open)
+    }
+    /// From the top of a resting card to the lower edge of what is under it.
+    #[inline]
+    pub(crate) const fn bottom(&self, open: f32) -> f32 {
+        self.h + self.name_h + self.room(open).1
     }
     /// A row at rest, from its heading to the next one.
     #[inline]
     pub(crate) const fn row_h(&self) -> f32 {
-        HEADING_H + self.h + ROW_GAP
+        HEADING_H + self.bottom(0.0) + ROW_GAP
     }
     /// From one card's edge to the same edge of the next.
     #[inline]
@@ -1108,8 +1122,10 @@ fn cw_caption(m: &TileFacts<'_>) -> Option<std::ffi::CString> {
 // The block of text under a focused card: its name and one line about it. It stands at one place,
 // measured from the edge of the popped card, and has one height whatever the card has to say, so a
 // move along a row moves no text and no row.
-const TEXT_DROP: f32 = 13.0;
-const TEXT_LINE_H: f32 = 30.0;
+/// From the edge of a popped card to the capitals of the text under it, for every kind of card.
+const TEXT_DROP: f32 = theme::space::MD;
+/// From the capitals of the name to the end of its line.
+const TEXT_LINE_H: f32 = theme::size::LABEL as f32;
 const TEXT_LINE_GAP: f32 = 4.0;
 const TEXT_CAPTION_H: f32 = 28.0;
 const TEXT_H: f32 = TEXT_DROP + TEXT_LINE_H + TEXT_LINE_GAP + TEXT_CAPTION_H;
@@ -1347,6 +1363,12 @@ pub(crate) fn place_label(p: Painter, rect: Rect, sty: &RowStyle, w: f32, lag: f
     LabelPlace { x: lead, w: (hi - lead).min(w).max(0.0).floor(), centred: false }
 }
 
+/// The name that is always under the card `at`, in the middle of its cell.
+pub(crate) fn draw_name_under(p: Painter, name: &str, at: &CardAt, sty: &RowStyle, sz: c_int, focused: bool,
+    measure: &dyn nj_machine::machine::Measure) {
+    draw_name(p, name, LabelPlace::around(at.stands().cx(), sty.cell_w), at.rest.y + sty.text_top(), sz, focused, measure);
+}
+
 /// The name that is always under a card, in one line with its capitals from `y` down: cut short where it does not
 /// fit, and, on the focused card, whole and moving like every focused title.
 pub(crate) fn draw_name(p: Painter, name: &str, at: LabelPlace, y: f32, sz: c_int, focused: bool,
@@ -1434,7 +1456,7 @@ fn title_marquee(
         draw_glyph(at.x);
     }
     let text_x0 = at.x + lead;
-    p.clip(Rect::new(text_x0, y - 6.0, budget, TEXT_LINE_H + 12.0));
+    p.clip(Rect::new(text_x0, y - 6.0, budget, sz as f32 * 1.25 + 12.0));
     p.text(text, text_x0 - off, y, sz, theme::TEXT_PRIMARY, 0, bold);
     p.text(text, text_x0 - off + travel, y, sz, theme::TEXT_PRIMARY, 0, bold);
     p.clip_clear();
@@ -1504,7 +1526,8 @@ fn draw_label_block(
     });
     let at = place_label(p, rect, sty, title_run.max(caption_run), label.settle_lag);
     if let Some(t) = &label.title {
-        title_marquee(p, at, t.as_ptr(), y, label.glyph, title_w_val.unwrap_or(0.0), theme::size::LABEL);
+        let box_y = y - nj_gfx::text::text_cap_band(theme::size::LABEL, 1).0;
+        title_marquee(p, at, t.as_ptr(), box_y, label.glyph, title_w_val.unwrap_or(0.0), theme::size::LABEL);
         y += TEXT_LINE_H + TEXT_LINE_GAP;
     }
     if let Some(s) = &caption_str {
@@ -2447,6 +2470,11 @@ mod shelf_tests {
             assert!((sty.text_top() - popped - TEXT_DROP).abs() < 0.001);
             assert!((popped + sty.text_h - (sty.h + sty.room(1.0).1)).abs() < 0.001);
         }
+        // A name that is always there keeps the same distance, and nothing below it moves for the pop.
+        let sty = RowStyle::CAST;
+        assert!((sty.text_top() - sty.h - sty.grow_y() - TEXT_DROP).abs() < 0.001);
+        assert_eq!(sty.room(1.0).1, 0.0);
+        assert_eq!(sty.bottom(1.0), sty.text_top() + theme::size::LABEL as f32);
     }
 
     /// What is always under one card is as far from what is under the next as two cards are, and no card

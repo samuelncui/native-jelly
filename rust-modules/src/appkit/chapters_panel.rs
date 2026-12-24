@@ -26,8 +26,8 @@ use std::os::raw::c_int;
 
 /// The top of the stills: their names and times fit above the tabs.
 const TOP: f32 = 684.0;
-/// From the edge of a popped still to its name.
-const NAME_GAP: f32 = 26.0;
+/// From the capitals of a name to the line of its time.
+const TIME_DY: f32 = 28.0;
 /// A chapter's still. Its name and time are always under it.
 const STYLE: RowStyle = RowStyle { radius: 10.0, text_h: 0.0, ..RowStyle::sized(288.0, 162.0) };
 /// Focus rim on the selected chapter. The card family's resting sheen ([`theme::CARD_SHEEN`] .22 /
@@ -129,18 +129,17 @@ fn caption(p: Painter, ch: &metadata::Chapter, at: &CardAt, focused: bool, measu
         // it would blank the selection mark on every LEFT/RIGHT.
         p.rring(at.rect(), STYLE.radius, CH_FOCUS_RING_W, theme::CONTROL_RIM_FOCUS_UNKEYED);
     }
-    let (x, y) = (at.stands().x, at.rest.y + STYLE.h + STYLE.grow_y() + NAME_GAP);
-    let name_y = y + nj_gfx::text::text_cap_band(theme::size::LABEL, 1).0;
+    let (x, y) = (at.stands().x, at.rest.y + STYLE.text_top());
     let name = if ch.title.trim().is_empty() {
         nj_platform::i18n::msg::widgets_chapters_number(ch.index as i64)
     } else {
         ch.title.clone()
     };
-    card_row::draw_name(p, &name, LabelPlace::from(x, STYLE.w), name_y, theme::size::LABEL, focused, measure);
+    card_row::draw_name(p, &name, LabelPlace::from(x, STYLE.w), y, theme::size::LABEL, focused, measure);
     // SECONDARY and not the dim TERTIARY: it is drawn straight over the video, where the dim grey
     // washes out even up close. The name still leads by size and weight.
     if let Ok(time) = CString::new(crate::ui::fmt::clock(ch.start_ms)) {
-        p.text(time.as_ptr(), x, y + 34.0, theme::size::CAPTION, theme::TEXT_SECONDARY, 0, 0);
+        p.text(time.as_ptr(), x, y + TIME_DY, theme::size::CAPTION, theme::TEXT_SECONDARY, 0, 0);
     }
 }
 

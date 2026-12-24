@@ -71,12 +71,13 @@ keep their control-specific alignment; centering the panel does not center its p
 | Relation | Step | Example |
 |---|---|---|
 | Marks and words in one line | `XS` 8 | the dot in a heading and the words beside it |
-| A card and its caption, a small line above a title, buttons in a row | `SM` 16 | Type, Sort and Filter in the library |
+| A small line above a title, buttons in a row | `SM` 16 | Type, Sort and Filter in the library |
 | The top bar and the first row under it | `MD` 24 | the bar and the controls of Live TV |
 | A heading and the cards or list it belongs to, a row of controls and a list that does not grow | `MD` 24 | "Recently Added" and its posters; the controls of Live TV and its list |
 | Title, facts, description, action: the blocks of one header | `MD` 24 | the head of a collection's page |
 | The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text |
 | Two cards side by side in a row | `MD` 24 | Home's shelves |
+| The edge of a popped card and the capitals of the text under it | `MD` 24 | a poster and its title; a portrait and its name |
 | A row and the next one, a page's header and its first section | `LG` 40 | two shelves; a collection's art and its items |
 | A thing that stays where it is and the cards beside it, from the edge of the popped card | `MD` 24 | the library's filter row and its wall; the seasons and their episodes; the alphabet rail |
 | Two regions: columns side by side, the hero of a title's page and what is under it | `XL` 64 | a portrait and the text beside it |
@@ -94,10 +95,11 @@ A wall divides the width it has evenly among its columns, so its gap follows fro
 **Room for the focus.** A focused card grows by 1.09, whatever kind of card it is, and what is around it gives way by what it grows. So no distance gets smaller, on any frame of a move. One rule does that, `card_row::give_way`: what comes before a popped card in its line moves back by what the card takes on that side, what comes after it moves on by what it takes on the other, and the card itself stays. It places the cards of a row sideways and the rows of a page or a wall up and down.
 
 - To the left, to the right and upwards a card takes half of what its width or height grows by. Downwards it takes that and the height of the text under it, which is one number for a kind of card however many lines a title has.
+- Where a name is always under the card, the rows keep their distance from the names. The card grows into the distance to its name, so nothing below it moves.
 - A heading belongs to the row under it and moves up with it.
 - A control or a rail stays where it is, so the cards beside it start 24 from it and what a popped card takes on that side.
 - Text that is always under a card may be wider than the card, as a name is under a portrait. Then the next card keeps the 24 from the text. That width is part of the kind of card (`RowStyle::cell_w`). The name of the focused card moves when it does not fit; the others are cut short.
-- The text under a card has one place, measured from the edge of the popped card. It does not move when the card pops, and neither does the text that is always there, under an episode or a portrait.
+- The text under a card has one place, its capitals 24 from the edge of the popped card, for every kind of card. It does not move when the card pops, and neither does the text that is always there, under an episode or a portrait.
 - A pressed card dips to its resting size, and nothing around it moves.
 
 **Why these steps.** A television is read from about 3 m, so its layout grids are twice as coarse as a phone's: 8 dp is 16 px on this canvas and 8 px is the smallest useful step. The steps grow by about 1.6, because two distances that differ by less look like a mistake and not like a rule.

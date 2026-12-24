@@ -22,7 +22,6 @@ pub(crate) const EPISODES_GROUP: GroupId = GroupId(2);
 pub(crate) const STYLE: RowStyle = RowStyle { text_h: 0.0, ..RowStyle::EPISODE };
 pub(crate) const W: f32 = STYLE.w;
 pub(crate) const H: f32 = STYLE.h;
-pub(crate) const META_TOP: f32 = STYLE.grow_y() + 30.0;
 const TITLE_DY: f32 = 46.0;
 const TITLE_LEAD: f32 = 34.0;
 const SUMMARY_LEAD: f32 = 34.0;
@@ -119,19 +118,19 @@ pub(crate) fn meta_rect(ep: &Episode, still: Rect, measure: &dyn nj_machine::mac
     let (_, _, h) = meta_layout(ep, measure);
     Rect::new(
         still.x - TEXT_PAD_X,
-        still.y + H + META_TOP - TEXT_PAD_Y,
+        still.y + meta_top() - TEXT_PAD_Y,
         W + 2.0 * TEXT_PAD_X,
         h + 2.0 * TEXT_PAD_Y,
     )
 }
 
 pub(crate) fn block_h(d: &Detail, measure: &dyn nj_machine::machine::Measure) -> f32 {
-    H + d
+    d
         .episodes
         .iter()
         .map(|e| meta_layout(e, measure).2)
         .fold(0.0, f32::max)
-        + META_TOP
+        + meta_top()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +180,10 @@ pub(crate) fn watch_state(ep: &Episode) -> PosterMark {
         PosterMark::None
     }
 }
+
+/// From the top of a resting still to the line of its kicker, whose capitals stand where the text under
+/// every card does.
+fn meta_top() -> f32 { STYLE.text_top() - kicker_cap_top() }
 
 /// The kicker's cap-top offset from its texture origin — fixed by the font, so callers compute it
 /// once per draw rather than once per cell.
@@ -275,7 +278,7 @@ fn draw_cell(
     // Every episode's label block draws in the same ink; focus is marked by the shared
     // `ui::text_lift` treatment. The plate shows while the still pops or the text is lifted; the
     // scale and shadow belong to the text stop alone, and the still above does not follow them.
-    let text_top = at.rest.y + H + META_TOP;
+    let text_top = at.rest.y + STYLE.text_top() - kicker_cap_top;
     let (date_y, summary_y, content_h_with_pad) = meta_layout(ep, measure);
     let text_x = x + PLATTER_PAD;
     let labels = |p: Painter| {

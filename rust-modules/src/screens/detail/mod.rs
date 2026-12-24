@@ -800,7 +800,7 @@ impl DetailScreen {
     fn room(&self, section: i32) -> (f32, f32) {
         match section {
             3 => RowStyle::HOME.room(self.related.open()),
-            4 => (RowStyle::CAST.room(self.cast.open()).0, 0.0),
+            4 => RowStyle::CAST.room(self.cast.open()),
             6 => extras::STYLE.room(self.extras.open()),
             7 => RowStyle::HOME.room(self.collection.open()),
             _ => (0.0, 0.0),

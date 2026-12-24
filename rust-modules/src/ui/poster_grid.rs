@@ -150,9 +150,9 @@ impl CardPops {
 }
 
 /// From the top of one row to the top of the next while nothing between them is popped. The rows stand
-/// as far apart as the columns do.
+/// as far apart as the columns do: from card to card, or from name to name where every card shows one.
 pub(crate) const fn row_pitch(sty: &RowStyle) -> f32 {
-    sty.h + sty.gap()
+    sty.bottom(0.0) + if sty.name_h > 0.0 { GAP } else { sty.gap() }
 }
 
 /// The top of row `row` below the resting top of the first one. `open` are the rows that are
@@ -168,8 +168,8 @@ pub(crate) fn row_top(row: usize, sty: &RowStyle, open: impl Iterator<Item = (us
 /// The rows out of `rows` that can touch the screen when the first one rests at `y`, and the one after
 /// them. A popped card moves a row by no more than [`RowStyle::room`], so this holds wherever the focus is.
 pub(crate) fn rows_on_screen(y: f32, sty: &RowStyle, rows: usize) -> std::ops::Range<usize> {
-    let (before, after) = sty.room(1.0);
-    let first = ((-y - sty.h - after) / row_pitch(sty)).floor().max(0.0) as usize;
+    let (before, _) = sty.room(1.0);
+    let first = ((-y - sty.bottom(1.0)) / row_pitch(sty)).floor().max(0.0) as usize;
     let end = (((SCR_H - y + before) / row_pitch(sty)).ceil().max(0.0) as usize + 1).min(rows);
     first.min(end)..end
 }
