@@ -1104,17 +1104,20 @@ impl<const N: usize> CtlPop<N> {
     }
     /// Advance every control's spring toward its target for this frame. `focused` is the index of
     /// the control holding focus, or `None` when the row has none at all (the page scrolled away
-    /// from it, a panel took over), which closes every pop.
+    /// from it, a panel took over), which closes every pop. A control scales in place and moves
+    /// nothing else, so this is decoration too ([`nj_machine::idle::decorative`]).
     pub fn step(&mut self, focused: Option<usize>, dt: f32) {
         self.focused = focused;
-        for (i, sp) in self.sp.iter_mut().enumerate() {
-            let target = if focused == Some(i) {
-                CTRL_FOCUS_SCALE
-            } else {
-                1.0
-            };
-            sp.step(target, crate::ui::consts::K_SCALE, dt);
-        }
+        nj_machine::idle::decorative(|| {
+            for (i, sp) in self.sp.iter_mut().enumerate() {
+                let target = if focused == Some(i) {
+                    CTRL_FOCUS_SCALE
+                } else {
+                    1.0
+                };
+                sp.step(target, crate::ui::consts::K_SCALE, dt);
+            }
+        });
     }
     /// Control `i`'s drawn scale this frame, press dip included. Out-of-range asks answer 1.0 rather
     /// than panicking: a row whose control COUNT changes with the item (`detail::hero_ctls`) indexes
@@ -3208,13 +3211,17 @@ impl AmbientWash {
         }
     }
     /// Dissolve toward `target` at rate `k`. Every channel shares one rate, so the corners move as
-    /// one wash rather than twelve independent fades.
+    /// one wash rather than twelve independent fades. The dissolve is decoration
+    /// ([`nj_machine::idle::decorative`]): it moves nothing on the page, so a page that has just
+    /// opened is not kept behind its still image for it.
     pub(crate) fn step(&mut self, target: [[f32; 4]; 4], k: f32, dt: f32) {
-        for (c, t) in self.corners.iter_mut().zip(target) {
-            for (sp, v) in c.iter_mut().zip(t) {
-                sp.step(v, k, dt);
+        nj_machine::idle::decorative(|| {
+            for (c, t) in self.corners.iter_mut().zip(target) {
+                for (sp, v) in c.iter_mut().zip(t) {
+                    sp.step(v, k, dt);
+                }
             }
-        }
+        });
     }
     /// Is this wash within `eps` of the flat colour `c` on every corner channel? A wash that has
     /// resolved to the app's own clear colour is a ~2M-fragment full-screen fill that changes

@@ -375,6 +375,17 @@ pub struct Dispatcher<H: Host> {
     page_quiescent: bool,
 }
 
+/// Does this input ask the page to move? The release of a key does not (the one that opened the page
+/// arrives on the new page), nor does a held OK or a pointer that only passes over the page or rests
+/// at its side.
+fn presses<K>(kind: &InputKind<K>) -> bool {
+    match kind {
+        InputKind::Key { edge: Edge::Down, .. } | InputKind::Click { .. } | InputKind::Wheel { .. } => true,
+        InputKind::Key { edge: Edge::Repeat, key, .. } => *key != Key::Ok,
+        _ => false,
+    }
+}
+
 impl<H: Host> Default for Dispatcher<H>
 where
     H::Elem: IndexElem,
@@ -818,6 +829,7 @@ where
         //    (external_events_are_drained_before_effect_results).
         let mut head: Vec<Stamped<H>> = Vec::new();
         for mut ev in inputs {
+            if presses(&ev.kind) { self.page_image.touch(); }
             // the Input machine's own half first (§3.4): keyboard ownership, the press edges,
             // dpad mode, the pointer resolved against the hit map
             let pointer = match ev.kind {
@@ -1341,6 +1353,11 @@ where
                     page_quiescent))
         } else { super::containers::transition::PagePaint::Live };
         if !source_pass && (pages || host_render != HostRender::Live || video_plane) {
+            // For a dev build's log: how long a page that has just opened stayed behind its image.
+            #[cfg(feature = "devtriggers")]
+            if matches!(paint, super::containers::transition::PagePaint::Live) {
+                if let Some(held) = self.page_image.held_ms(tick.ms) { rig.log(&format!("page: live after {held} ms")); }
+            }
             self.page_image = image;
             if matches!(paint, super::containers::transition::PagePaint::Live) {
                 self.page_snapshot.release();

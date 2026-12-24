@@ -16,9 +16,10 @@
 //!   Shared chrome remains a separate live layer. Existing snapshot fences pause the ramp while
 //!   the GPU completes a capture (bounded by `gfx::SNAPSHOT_DEFER_MAX`). After In, the image stays
 //!   held while the destination reports layout motion (springs outside `idle::decorative`, read
-//!   through `idle::page_layout_moving`) or first-frame resource work; decorative springs such as
-//!   Home's wash dissolve, hero art reveal and hero focus pop still wake the present gate but do
-//!   not hold the snapshot. At visual quiescence the dispatcher takes one full-alpha replacement capture off-screen, presents that
+//!   through `idle::page_layout_moving`) or first-frame resource work; decorative springs (every
+//!   page's ground, a control's focus pop, Home's hero art) still wake the present gate but do not
+//!   hold the snapshot. A press ends the hold at once, so that its answer is seen on the next frame
+//!   ([`PageImage::touch`]). At visual quiescence the dispatcher takes one full-alpha replacement capture off-screen, presents that
 //!   image, then switches to identical live output on the following frame. No VISIBLE frame draws a live
 //!   page under a full-screen image. [`PAGE_QUIESCENCE_HOLD_MAX_MS`] bounds a page that never
 //!   settles. Screen/input/lifecycle state continues ticking behind the held image.
@@ -326,6 +327,7 @@ pub(crate) struct PageImage {
     entry: Option<nj_machine::machine::EntryId>,
     settle_since: Option<u32>,
     replacement_ready: bool,
+    touched: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -346,9 +348,15 @@ impl PagePaint {
 
 impl PageImage {
     pub(crate) fn captured(&mut self, entry: nj_machine::machine::EntryId) {
+        self.touched &= self.entry == Some(entry);
         self.entry = Some(entry);
         self.settle_since = None;
         self.replacement_ready = false;
+    }
+    /// The viewer pressed something on the page behind the image. What that press moves would keep
+    /// the page from settling, and the image would hide it until the hold's cap.
+    pub(crate) fn touch(&mut self) {
+        self.touched = self.entry.is_some();
     }
     pub(crate) fn replacement_captured(&mut self, entry: nj_machine::machine::EntryId) {
         self.entry = Some(entry);
@@ -376,7 +384,7 @@ impl PageImage {
             return PagePaint::Held(alpha);
         }
         if valid && self.entry == Some(entry) {
-            if self.replacement_ready {
+            if self.replacement_ready || self.touched {
                 *self = Self::default();
                 return PagePaint::Live;
             }
@@ -394,6 +402,11 @@ impl PageImage {
         self.entry
     }
     pub(crate) fn is_held(&self) -> bool { self.entry.is_some() }
+    /// How long the image has covered a page whose transition is over.
+    #[cfg(feature = "devtriggers")]
+    pub(crate) fn held_ms(&self, ms: u32) -> Option<u32> {
+        self.entry.map(|_| self.settle_since.map_or(0, |since| ms.wrapping_sub(since)))
+    }
 }
 
 /// A broken page animator or a permanently queued resource must not pin a stale route forever.
@@ -657,5 +670,26 @@ mod page_image_tests {
         image.replacement_captured(entry);
         assert_eq!(image.plan(entry, false, 1.0, 366, true, true), PagePaint::Live);
         assert_eq!(image.plan(entry, false, 1.0, 400, true, true), PagePaint::Live);
+    }
+
+    /// **A press on a page that has just opened is answered on the next frame.** While the page moves
+    /// behind its still image a press shows it live at once; one made during the dip does so as soon
+    /// as the dip ends. The press that opened the page belongs to the page before it.
+    #[test]
+    fn a_press_ends_the_hold() {
+        let (old, new) = (EntryId(1), EntryId(2));
+        let mut image = PageImage::default();
+        image.captured(old);
+        image.touch();
+        image.captured(new);
+        assert_eq!(image.plan(new, false, 1.0, 100, true, false), PagePaint::Held(1.0), "nothing pressed on the new page");
+        image.touch();
+        assert_eq!(image.plan(new, false, 1.0, 116, true, false), PagePaint::Live);
+        assert_eq!(image.plan(new, false, 1.0, 132, true, false), PagePaint::Live, "and it stays live");
+        image.captured(new);
+        image.touch();
+        assert_eq!(image.plan(new, true, 0.5, 200, true, false), PagePaint::Held(0.5), "the dip runs to its end");
+        image.captured(new);        // taken again on the way: the press still counts
+        assert_eq!(image.plan(new, false, 1.0, 216, true, false), PagePaint::Live);
     }
 }

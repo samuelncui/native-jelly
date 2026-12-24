@@ -340,3 +340,22 @@ fn the_ambient_wash_reports_the_colour_the_shader_puts_at_a_point() {
     // very edge of the screen must not ask for a colour the gradient never had.
     close(w.sample(r, r.x - 500.0, r.y - 500.0), tl, "clamped past the top left");
 }
+
+/// **No page's ground keeps it behind its still image.** The dissolve is seen (it is motion of the
+/// page), and it is no reason for a page that has just opened to wait (it is not motion of its
+/// layout). The same for a control's focus pop. A spring stepped beside them still is.
+#[test]
+fn a_ground_and_a_focus_pop_are_seen_and_hold_nothing() {
+    let _guard = nj_base::testlock::serial();
+    let moving = |step: &mut dyn FnMut()| {
+        nj_machine::idle::frame_begin(1.0 / 60.0);
+        step();
+        (nj_machine::idle::page_moving(), nj_machine::idle::page_layout_moving())
+    };
+    let mut ground = PageGround::new();
+    assert_eq!(moving(&mut || ground.key(Some([[0.0, 0.4, 0.9]; 4]), PageGround::CARD_W, 1.0 / 60.0)), (true, false));
+    let mut pop = CtlPop::<2>::new();
+    assert_eq!(moving(&mut || pop.step(Some(1), 1.0 / 60.0)), (true, false));
+    let mut scroll = crate::ui::Spring::at(0.0);
+    assert_eq!(moving(&mut || { pop.step(Some(0), 1.0 / 60.0); scroll.step(400.0, 170.0, 1.0 / 60.0); }), (true, true));
+}
