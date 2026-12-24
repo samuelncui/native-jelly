@@ -64,7 +64,7 @@
 //!   `pump_detail`. A series opens at `season`, or stays at the one it has open.
 //! - `RequestPlaying{sid, rk}` → the same for the player, which no page shows.
 //! - `Clear` → `metadata::clear` — drop every open item. What leaves with a page is not a command: the
-//!   navigation stack decides it (`MetadataStore::keep`, `docs/stores-as-machines.md` §2).
+//!   navigation decides it (`MetadataStore::keep`, `docs/stores-as-machines.md` §2).
 //! - `LoadSeason{sid, rk, index}` → `metadata::load_season` — flip the season strip optimistically, fetch
 //!   the episodes off-thread (debounced landing through `pump_season`).
 //! - `LoadSeasonNow(usize)` → `metadata::load_season_now` — the BLOCKING season load.
@@ -173,7 +173,7 @@ pub(crate) enum MetadataCmd {
     /// Home. There is one such item at a time and it goes with the player ([`MetadataStore::keep`]).
     RequestPlaying { sid: ServerId, rk: String },
     /// Drop every open item and everything in flight. Leaving a page is not this: what stays open
-    /// is the navigation stack's to say ([`MetadataStore::keep`]).
+    /// is the navigation's to say ([`MetadataStore::keep`]).
     Clear,
     /// The server/profile switch: drop the COMPLETE owned state — including the `now`/`playing`
     /// that `Clear` deliberately spares (D3) — and rotate the worker adapter, so a worker spawned

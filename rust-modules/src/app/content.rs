@@ -1353,13 +1353,18 @@ mod library_publication_tests {
         frame(&mut pages, &mut rig, &mut frame_no);
         for rk in rks {
             push(&mut pages, &mut rig, &mut frame_no, rk);
-            let gen = generation(&mut rig);
-            assert!(land_detail_for_test(&mut rig, crate::catalog::ServerId::UNSET, rk, gen,
-                Some(detail_with_episode(crate::catalog::ServerId::UNSET, rk, rk, false))));
-            pages.store_changed(crate::stores::StoreId::Metadata.ord(), gen);
-            frame(&mut pages, &mut rig, &mut frame_no);
+            land(&mut pages, &mut rig, &mut frame_no, rk);
         }
         (pages, rig, frame_no)
+    }
+
+    /// The item of the title that was opened last arrives.
+    fn land(pages: &mut crate::ui::dispatch::Dispatcher<bridge::AppHost>, rig: &mut bridge::Bridge, frame_no: &mut u32, rk: &str) {
+        let gen = generation(rig);
+        assert!(land_detail_for_test(rig, crate::catalog::ServerId::UNSET, rk, gen,
+            Some(detail_with_episode(crate::catalog::ServerId::UNSET, rk, rk, false))), "{rk} is open and waits for its item");
+        pages.store_changed(crate::stores::StoreId::Metadata.ord(), gen);
+        frame(pages, rig, frame_no);
     }
 
     fn push(pages: &mut crate::ui::dispatch::Dispatcher<bridge::AppHost>, rig: &mut bridge::Bridge, frame_no: &mut u32, rk: &str) {
@@ -1372,6 +1377,18 @@ mod library_publication_tests {
         let ret = pages.return_state();
         bridge::nav_pop_with_return(pages, ret);
         frame(pages, rig, frame_no);
+    }
+
+    /// Open a title over the page on top the way a playlist and *Also available* do
+    /// ([`ContentReq::Present`]): a surface, and no page of the stack. Its item has landed.
+    fn present(pages: &mut crate::ui::dispatch::Dispatcher<bridge::AppHost>, rig: &mut bridge::Bridge, frame_no: &mut u32, rk: &str) -> EntryId {
+        pages.nav.next_style = crate::ui::containers::modal::Style::Opaque { snapshot: true };
+        pages.request(MachineId::Nav, NavOp::Present(detail_arg(rk)));
+        frame(pages, rig, frame_no);
+        let surface = pages.nav.modals.top().map(|surface| (surface.entry.arg.clone(), surface.entry.id));
+        let Some((_, title)) = surface.filter(|(arg, _)| *arg == detail_arg(rk)) else { panic!("{rk} is open") };
+        land(pages, rig, frame_no, rk);
+        title
     }
 
     /// The engine's key of an episode's still on the top page.
@@ -1394,11 +1411,7 @@ mod library_publication_tests {
         let mut keys = Vec::new();
         for rk in rks {
             push(&mut pages, &mut rig, &mut frame_no, rk);
-            let gen = generation(&mut rig);
-            assert!(land_detail_for_test(&mut rig, crate::catalog::ServerId::UNSET, rk, gen,
-                Some(detail_with_episode(crate::catalog::ServerId::UNSET, rk, rk, false))));
-            pages.store_changed(crate::stores::StoreId::Metadata.ord(), gen);
-            frame(&mut pages, &mut rig, &mut frame_no);
+            land(&mut pages, &mut rig, &mut frame_no, rk);
             let key = episode_key(&pages, "episode-a");
             pages.set_focus(Some(key));
             keys.push(key);
@@ -1456,7 +1469,7 @@ mod library_publication_tests {
     /// The same title open twice: leaving the upper page leaves the lower one its data. Leaving both
     /// for Home, by whatever way, leaves the store empty.
     #[test]
-    fn the_stack_decides_what_the_stores_keep() {
+    fn the_navigation_decides_what_the_stores_keep() {
         let _guard = nj_base::testlock::serial();
         let (mut pages, mut rig, mut frame_no) = opened(&["a", "b", "a"]);
         back(&mut pages, &mut rig, &mut frame_no);
@@ -1470,6 +1483,54 @@ mod library_publication_tests {
         assert!(pages.nav.top_page().is_some_and(|top| top.arg == AppArg::Home));
         assert_eq!(titles(&mut rig, &["a", "b", "c"]), [None, None, None]);
         assert!(rig.metadata_mut().view().current().is_none());
+        drain_detail_workers(&mut rig);
+    }
+
+    /// A title opened from a playlist lies over it and is on no stack. It has its data as long as it is
+    /// there, on its way out too.
+    #[test]
+    fn a_title_over_a_playlist_keeps_its_data_until_it_is_gone() {
+        let _guard = nj_base::testlock::serial();
+        let (mut pages, mut rig, mut frame_no) = opened(&[]);
+        bridge::nav_select_tab(&mut pages, AppArg::Playlists { sid: crate::catalog::ServerId::UNSET, item: None });
+        frame(&mut pages, &mut rig, &mut frame_no);
+        let title = present(&mut pages, &mut rig, &mut frame_no, "a");
+        for _ in 0..30 { frame(&mut pages, &mut rig, &mut frame_no); }
+        assert_eq!(titles(&mut rig, &["a"]), [Some("a".to_string())]);
+        pages.request(MachineId::Nav, NavOp::Dismiss(title));
+        frame(&mut pages, &mut rig, &mut frame_no);
+        let mut closing = 0;
+        while pages.nav.entry(title).is_some() {
+            assert_eq!(titles(&mut rig, &["a"]), [Some("a".to_string())], "it still fades");
+            closing += 1;
+            assert!(closing < 200, "it never goes");
+            frame(&mut pages, &mut rig, &mut frame_no);
+        }
+        assert!(closing > 0, "it fades");
+        assert_eq!(titles(&mut rig, &["a"]), [None]);
+        drain_detail_workers(&mut rig);
+    }
+
+    /// Pages over a presented title set it aside with the page below it, and enough of them take the
+    /// body of both. It keeps its data all the while, and Back finds it.
+    #[test]
+    fn a_title_over_a_page_keeps_its_data_under_the_pages_on_top() {
+        let _guard = nj_base::testlock::serial();
+        let (mut pages, mut rig, mut frame_no) = opened(&["a"]);
+        let title = present(&mut pages, &mut rig, &mut frame_no, "b");
+        let both = ["a", "b"].map(|rk| Some(rk.to_string()));
+        bridge::nav_push(&mut pages, AppArg::Content(ContentArg::Person { sid: crate::catalog::ServerId::UNSET,
+            key: "p".into(), guid: "tag://p".into(), name: String::new(), thumb: String::new() }));
+        frame(&mut pages, &mut rig, &mut frame_no);
+        assert_eq!(titles(&mut rig, &["a", "b"]), both, "a person's page is on top");
+        for i in 0..crate::ui::containers::stack::CAP { push(&mut pages, &mut rig, &mut frame_no, &format!("over-{i}")); }
+        assert!(pages.nav.entry(title).is_some_and(|entry| entry.inst.is_none()), "it has no body any more");
+        assert_eq!(titles(&mut rig, &["a", "b"]), both, "it has no body any more");
+        while pages.nav.top_page().is_some_and(|top| top.arg != detail_arg("a")) { back(&mut pages, &mut rig, &mut frame_no); }
+        frame(&mut pages, &mut rig, &mut frame_no); // the page below gets its body first, then what lies over it
+        assert!(pages.nav.modals.surface(title).is_some_and(|surface| surface.entry.inst.is_some()), "it is on top again");
+        assert_eq!(titles(&mut rig, &["a", "b"]), both, "it is on top again");
+        assert_eq!(rig.metadata_mut().view().current().map(|d| d.rk.as_str()), Some("b"));
         drain_detail_workers(&mut rig);
     }
 

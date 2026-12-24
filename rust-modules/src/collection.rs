@@ -113,8 +113,8 @@ impl Default for CollectionState {
 impl CollectionState {
     pub(crate) fn view(&self) -> CollectionView<'_> { CollectionView { pages: &self.pages } }
 
-    /// Let go of every collection no page shows. The navigation stack is asked every frame, so there
-    /// is no way off a page that forgets to say so.
+    /// Let go of every collection no page shows. The navigation is asked every frame, so there is no
+    /// way off a page that forgets to say so.
     pub(crate) fn keep(&mut self, adapter: &CollectionAdapter, shown: impl Fn(&CollectionRef) -> bool) {
         if self.pages.last().is_some_and(|c| !shown(&c.id)) {
             self.supersede(adapter);
