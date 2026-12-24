@@ -88,11 +88,12 @@ const PEOPLE_COLS: usize = 4;
 const PERSON_DISC: f32 = 120.0;
 /// The line "On this TV" under a name.
 const ON_TV_H: f32 = theme::size::MICRO as f32;
-/// A person, across the panel's form from `x`, `w` wide.
+/// A person in a list from `x`, `w` wide: the columns share it out by the room of the names, which are
+/// wider than the avatars.
 const fn person_style(x: f32, w: f32) -> RowStyle {
-    let disc = poster_grid::spread(RowStyle { margin_x: x, circular: true, ..RowStyle::sized(PERSON_DISC, PERSON_DISC) }, PEOPLE_COLS, x + w);
-    let named = disc.named(disc.cell_w, theme::size::LABEL);
-    RowStyle { name_h: named.name_h + theme::space::XS + ON_TV_H, ..named }
+    let cell_w = (w + GAP) / PEOPLE_COLS as f32 - GAP;
+    let named = RowStyle::sized(PERSON_DISC, PERSON_DISC).named(cell_w, theme::size::LABEL);
+    RowStyle { margin_x: x + (cell_w - PERSON_DISC) * 0.5, circular: true, name_h: named.name_h + theme::space::XS + ON_TV_H, ..named }
 }
 /// `GroupId(0)` is the container's default fresh-mount target, so the first frame seats with no
 /// correction of its own; the server's list then seats its own first person ([`JfLoginScreen::first`]).
@@ -213,7 +214,7 @@ struct Form {
     or_rule: Option<Rect>,
     recent_caption: Option<Rect>,
     buttons: Vec<(u32, Rect)>,
-    /// The wall of people in the server's list, down to the last name.
+    /// The wall of people in the server's list, down to the last name and `GAP` from the panel's sides.
     people: Rect,
 }
 
@@ -878,7 +879,7 @@ impl JfLoginScreen {
             or_rule: None,
             recent_caption: None,
             buttons: Vec::new(),
-            people: Rect::new(x, 0.0, w, 0.0),
+            people: Rect::new(px + GAP, 0.0, pw - 2.0 * GAP, 0.0),
         };
         let field = |form: &mut Form, y: &mut f32, field: u32| {
             form.labels.push((field, Rect::new(x, *y, w, LABEL_H)));
@@ -972,9 +973,9 @@ impl JfLoginScreen {
             Stage::Pick => {
                 form.card = Some(Rect::new(x, y, w, LABEL_H));
                 y += LABEL_H + GAP;
-                let style = person_style(x, w);
+                let style = person_style(form.people.x, form.people.w);
                 let rows = self.grid().len().div_ceil(PEOPLE_COLS);
-                form.people = Rect::new(x, y + style.grow_y(), w, rows as f32 * poster_grid::row_pitch(&style) - GAP);
+                (form.people.y, form.people.h) = (y + style.grow_y(), rows as f32 * poster_grid::row_pitch(&style) - GAP);
                 y = form.people.y + form.people.h;
                 form.status.y = y;
                 y += STATUS_H;
@@ -2098,6 +2099,18 @@ mod tests {
         let form = s.form(&crate::ui::fixture::FixtureMeasure);
         let scale = s.wall(&form, Some(to), 1.0).at(2).scale;
         assert!(scale > 1.0 && scale < crate::ui::widgets::CARD_FOCUS_SCALE, "{scale}");
+    }
+
+    /// The names are wider than the avatars, so it is their room that keeps its distance from the panel.
+    #[test]
+    fn the_names_in_the_list_keep_their_distance_from_the_panel() {
+        let s = adding(vec![person("Alex", true, None); 7]);
+        let form = s.form(&crate::ui::fixture::FixtureMeasure);
+        let wall = s.wall(&form, None, 1.0);
+        let name = |i: usize| (wall.at(i).rest.cx() - wall.sty.cell_w * 0.5, wall.at(i).rest.cx() + wall.sty.cell_w * 0.5);
+        assert!((name(0).0 - form.panel.x - GAP).abs() < 0.01);
+        assert!((form.panel.x + form.panel.w - name(3).1 - GAP).abs() < 0.01);
+        assert!((name(1).0 - name(0).1 - GAP).abs() < 0.01);
     }
 
     /// *Other user* types a username on the same server — no *Change server*: adding a user never
