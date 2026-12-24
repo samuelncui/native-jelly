@@ -799,7 +799,7 @@ impl RouteLayout {
             let mut layout = Self::screen_with_copy_w(width);
             // The answer row can use the inter-column whitespace without narrowing either
             // reading column. Keep one control gap before the related-link column.
-            let action_limit = layout.content.x - layout.action.x - crate::ui::widgets::CONTROL_GAP;
+            let action_limit = layout.content.x - layout.action.x - crate::ui::widgets::CTRL_GAP;
             layout.action.w = layout.action.w.max(min_action_w.min(action_limit));
             if fits(layout) || width >= max_copy_w { return layout; }
             width = (width + theme::space::MD).min(max_copy_w);
@@ -855,7 +855,7 @@ impl RouteLayout {
     /// Place two peer controls in a row when they fit, otherwise in a bottom-anchored column.
     ///
     /// Their relationship belongs here: the leading one starts on the shared margin, the trailing
-    /// one follows by [`widgets::CONTROL_GAP`]. When the pair needs a column, that same gap
+    /// one follows by [`widgets::CTRL_GAP`]. When the pair needs a column, that same gap
     /// separates them vertically and the trailing control retains the bottom anchor. Both retain
     /// the normal control height. A screen supplies measured widths, never private coordinates.
     ///
@@ -867,7 +867,7 @@ impl RouteLayout {
     /// a separate hint, and two peer answers at that distance read as two unrelated controls
     /// sharing a row rather than one question's two faces.
     pub(crate) fn action_pair(self, leading_w: f32, trailing_w: f32) -> (Rect, Rect) {
-        let gap = crate::ui::widgets::CONTROL_GAP;
+        let gap = crate::ui::widgets::CTRL_GAP;
         if leading_w + gap + trailing_w <= self.action.w {
             let leading = Rect::new(self.action.x, self.action.y, leading_w, self.action.h);
             let trailing = Rect::new(leading.x + leading.w + gap, self.action.y, trailing_w, self.action.h);
@@ -1131,11 +1131,11 @@ mod tests {
         assert_eq!(leading.h, trailing.h);
         assert_eq!(
             trailing.x - (leading.x + leading.w),
-            crate::ui::widgets::CONTROL_GAP,
+            crate::ui::widgets::CTRL_GAP,
             "two peer answers are one control GROUP, not two blocks on a spacing rung"
         );
         assert!(
-            crate::ui::widgets::CONTROL_GAP < theme::space::MD,
+            crate::ui::widgets::CTRL_GAP < theme::space::MD,
             "and a control-group gap is tighter than any rung of the block ladder"
         );
         assert!(inside_safe(trailing));

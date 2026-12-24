@@ -222,7 +222,7 @@ fn the_librarys_real_ceiling_shrinks_the_glyph_to_a_size_that_rasterizes_1to1() 
          texture and the draw rect disagree and the icon is rescaled");
 }
 
-/// A read-out that offers two things to press lays them out as ONE centred run, `CONTROL_GAP`
+/// A read-out that offers two things to press lays them out as ONE centred run, `CTRL_GAP`
 /// apart, on the lone action's own row — and the primary is still slot 0.
 #[test]
 fn measured_status_row_centres_every_pill_on_the_primarys_row() {
@@ -237,7 +237,7 @@ fn measured_status_row_centres_every_pill_on_the_primarys_row() {
     let w = 96.0 + BTN_PILL_AIR;
     assert_eq!((a.w, b.w), (w, w));
     assert_eq!((a.y, b.y), (one.y, one.y), "the row is the lone action's row");
-    assert_eq!(b.x - (a.x + a.w), CONTROL_GAP);
+    assert_eq!(b.x - (a.x + a.w), CTRL_GAP);
     assert!(((a.x + b.x + b.w) * 0.5 - frame.cx()).abs() < 0.001, "the row is centred");
     // A secondary does not exist without a primary.
     let orphan = StatusOverlay::new(frame, c"Failed", StatusKind::Failed).secondary(Some(c"Details"));

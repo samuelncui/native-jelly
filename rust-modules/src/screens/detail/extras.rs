@@ -8,7 +8,7 @@ use crate::screens::registry::PlayIntent;
 use crate::ui::card_row::{self, CardRow, RowStyle, TileLabel};
 use nj_machine::machine::GroupId;
 use crate::ui::widgets::Art;
-use crate::ui::{theme, Painter, Rect};
+use crate::ui::{Painter, Rect};
 
 pub(crate) const EXTRAS_ELEM_RANGE_START: u32 = 1728;
 /// Stops before published detail keys (`FIRST_ITEM_ELEM` 2048). 32 tiles is the shelf cap.
@@ -91,15 +91,8 @@ pub(crate) fn draw(
         return;
     }
     let lift = row.lift();
-    p.text(
-        nj_platform::i18n::msg::browse_detail_extras_c().as_ptr(),
-        crate::ui::consts::MARGIN_X,
-        top - lift,
-        theme::size::HEADLINE,
-        theme::TEXT_HEADING,
-        0,
-        1,
-    );
+    card_row::draw_heading(p, nj_platform::i18n::msg::browse_detail_extras(), "", crate::ui::consts::MARGIN_X,
+        top - lift, f32::INFINITY, measure);
     card_row::strip(
         p,
         row,

@@ -164,15 +164,11 @@ impl RowStyle {
     /// (`screens::detail::episodes::STYLE`): the two are the same object on two screens, and a second
     /// 16:9 size would be the kind of near-miss nobody notices until they are side by side.
     ///
-    /// The pop is HOME's 1.09 rather than a landscape-specific number: `slot - w * focus_scale` is
-    /// 448 - 457.8, which is NEGATIVE — a popped still overlaps its neighbour's slot by ~10px, and
-    /// that is correct here and not a bug. A card row draws the focused tile LAST, so it magnifies
-    /// OVER its neighbours; the headroom rule quoted on `CAST` is a CIRCLE's rule, where the tile
-    /// is drawn in place and an overlap would read as two objects colliding.
+    /// The pop is HOME's 1.09 rather than a landscape-specific number.
     pub(crate) const EPISODE: RowStyle = RowStyle {
         w: 420.0,
         h: 236.0,
-        gap: 28.0,
+        gap: GAP,
         margin_x: MARGIN_X,
         radius: theme::CARD_RING_RAD,
         focus_scale: 1.09,
@@ -193,7 +189,7 @@ impl RowStyle {
     pub(crate) const CAST: RowStyle = RowStyle {
         w: 190.0, // = detail CAST_D
         h: 190.0,
-        gap: 40.0, // w+gap = 230 = detail CAST_SLOT (per-member pitch)
+        gap: GAP, // w+gap = 230 = detail CAST_SLOT (per-member pitch)
         margin_x: MARGIN_X,
         radius: 95.0, // = w/2 (circle); draw_* recomputes per-rect anyway when `circular`
         focus_scale: 1.13,
@@ -572,7 +568,7 @@ pub(crate) fn scroll_into_view(cur: f32, fc: usize, n: usize, w: f32, gap: f32, 
 /// places, and a change to `focus_scale` would move the drawn heading while leaving the layout that
 /// makes room for it behind.
 #[inline]
-pub(crate) fn heading_lift_max(sty: &RowStyle) -> f32 {
+pub(crate) const fn heading_lift_max(sty: &RowStyle) -> f32 {
     sty.h * (sty.focus_scale - 1.0) * 0.5
 }
 
@@ -674,6 +670,7 @@ pub(crate) fn draw_heading(
     max_w: f32,
     measure: &dyn nj_machine::machine::Measure,
 ) {
+    let y = y - nj_gfx::text::text_cap_band(theme::size::HEADLINE, 1).0;
     bounded_heading_flow(title, source, max_w, measure, |s, dx, sz, bold, ink| {
         // the CString must outlive the draw call, not the closure (`ui/CLAUDE.md`'s first gotcha)
         match std::ffi::CString::new(s) {

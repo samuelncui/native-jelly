@@ -1263,7 +1263,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
 impl<H: LibraryLike> Focusable<H> for LibraryScreen {
     fn groups(&self, cx: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
         if !self.libraries.is_empty() {
-            out.push(row_group(LIBRARY_GROUP, self.libraries.len(), Rect::new(MARGIN_X, CONTENT_TOP - self.scroll_target, layout::GRID_RIGHT - MARGIN_X, 52.0), ElemKind::Control));
+            out.push(row_group(LIBRARY_GROUP, self.libraries.len(), Rect::new(MARGIN_X, layout::LIBRARY_ROW_Y - self.scroll_target, layout::GRID_RIGHT - MARGIN_X, 52.0), ElemKind::Control));
         }
         for (index, row) in self.shelves.iter().enumerate() {
             let shelf = row_group(row.group, row.elems.len(), Rect::new(MARGIN_X, self.target_layout.shelf_y(index, self.scroll_target) + CARD_DY, SCR_W - 2.0 * MARGIN_X, row_style(row).h), ElemKind::Card);
@@ -1404,7 +1404,7 @@ impl LibraryScreen {
             .scaled(if focused == Some(col) { style.focus_scale } else { 1.0 })
     }
     fn library_rect<H: LibraryLike>(&self, index: usize, cx: &Cx<'_, H>) -> Rect {
-        let y = CONTENT_TOP - self.scroll.pos - self.shelves.first().map_or(0.0, |row| row.motion.lift());
+        let y = layout::LIBRARY_ROW_Y - self.scroll.pos - self.shelves.first().map_or(0.0, |row| row.motion.lift());
         // Geometry always comes from the shared pill strip now: a singleton never reaches this
         // (`self.libraries` is empty), so there is no separate chip-width branch to keep in sync.
         self.library_lays(cx).get(index).map(|lay|

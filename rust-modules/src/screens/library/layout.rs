@@ -13,11 +13,14 @@ pub(super) use crate::ui::poster_grid::{GridBand, MAX_GRID_BANDS};
 pub(super) const CONTENT_TOP: f32 = crate::ui::consts::GRID_TOP_Y;
 pub(super) const CHIP_H: f32 = 52.0;
 const PIN_Y: f32 = crate::ui::widgets::TOP_BAR_BOTTOM + theme::space::LG;
-pub(super) const LIBRARY_ROW_H: f32 = crate::ui::widgets::StatusOverlay::CTRL_H + crate::ui::consts::CARD_DY + crate::ui::consts::TITLE_DY;
-pub(super) const GRID_HEAD_H: f32 = crate::ui::consts::TITLE_DY
-    + crate::ui::consts::CARD_DY
-    + CHIP_H
-    + crate::ui::consts::CARD_DY;
+/// The library pills' top at the head of the page.
+pub(super) const LIBRARY_ROW_Y: f32 = crate::ui::widgets::TOP_BAR_BOTTOM + theme::space::MD;
+/// The pills' block, down to the origin of the shelf after it.
+pub(super) const LIBRARY_ROW_H: f32 = LIBRARY_ROW_Y + crate::ui::widgets::StatusOverlay::CTRL_H
+    + theme::space::LG + crate::ui::consts::TITLE_DY - CONTENT_TOP;
+/// The grid's head from its origin, the heading's baseline as a shelf's is: the toolbar and the air
+/// on both sides of it.
+pub(super) const GRID_HEAD_H: f32 = crate::ui::consts::CARD_DY + CHIP_H + crate::ui::consts::CARD_DY;
 /// How far the page scrolls past the grid's heading for the toolbar under it to reach [`PIN_Y`].
 const TOOLBAR_DROP: f32 = CONTENT_TOP + GRID_HEAD_H - crate::ui::consts::CARD_DY - CHIP_H - PIN_Y;
 #[cfg(test)]
@@ -186,7 +189,7 @@ impl Layout {
     }
 
     pub(super) fn grid_heading_y(&self, scroll: f32) -> Option<f32> {
-        self.grid_head.then(|| CONTENT_TOP + self.grid_block_top() - scroll)
+        self.grid_head.then(|| CONTENT_TOP + self.grid_block_top() - crate::ui::consts::TITLE_DY - scroll)
     }
 
     pub(super) fn toolbar_y(&self, scroll: f32) -> f32 {
@@ -249,7 +252,7 @@ impl Layout {
     }
 
     pub(super) fn shelf_reveal(&self, shelf: usize) -> f32 {
-        (self.shelf_origin(shelf) - crate::ui::consts::TITLE_DY).clamp(0.0, self.max_scroll())
+        self.shelf_origin(shelf).clamp(0.0, self.max_scroll())
     }
 
     pub(super) fn first(&self) -> Option<Block> {

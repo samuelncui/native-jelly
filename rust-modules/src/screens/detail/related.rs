@@ -6,7 +6,7 @@ use crate::screens::registry::tile_facts;
 use crate::ui::card_row::{self, CardRow, RowStyle};
 use nj_machine::machine::GroupId;
 use crate::ui::widgets::Art;
-use crate::ui::{theme, Painter, Rect};
+use crate::ui::{Painter, Rect};
 
 pub(crate) const RELATED_ELEM_RANGE_START: u32 = 640;
 pub(crate) const RELATED_ELEM_RANGE_END: u32 = 1152;
@@ -80,15 +80,8 @@ pub(crate) fn draw(
     measure: &dyn nj_machine::machine::Measure,
 ) {
     let lift = row.lift();
-    p.text(
-        nj_platform::i18n::msg::browse_detail_related_c().as_ptr(),
-        crate::ui::consts::MARGIN_X,
-        top - lift,
-        theme::size::HEADLINE,
-        theme::TEXT_HEADING,
-        0,
-        1,
-    );
+    card_row::draw_heading(p, nj_platform::i18n::msg::browse_detail_related(), "", crate::ui::consts::MARGIN_X,
+        top - lift, f32::INFINITY, measure);
     draw_strip(p, &d.related, row, top, focused, measure);
 }
 

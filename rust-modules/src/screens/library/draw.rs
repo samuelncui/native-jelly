@@ -205,7 +205,7 @@ impl LibraryScreen {
     fn draw_library_controls<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
         let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
         let pop = self.library_pop.scale_with(0, f.press.scale);
-        let y = CONTENT_TOP - self.scroll.pos - self.shelves.first().map_or(0.0, |row| row.motion.lift());
+        let y = layout::LIBRARY_ROW_Y - self.scroll.pos - self.shelves.first().map_or(0.0, |row| row.motion.lift());
         if self.libraries.is_empty()
             || !document_band_visible(p, y, crate::ui::widgets::StatusOverlay::CTRL_H, pop) { return; }
         // Singleton selectors are hidden for every profile in `sync`; the remaining controls

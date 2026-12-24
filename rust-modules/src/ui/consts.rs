@@ -11,7 +11,8 @@ use std::os::raw::{c_int, c_uint};
 
 pub const CARD_W: f32 = 250.0;
 pub const CARD_H: f32 = 375.0;
-pub const GAP: f32 = 30.0;
+/// Between two cards of a shelf.
+pub const GAP: f32 = crate::ui::theme::space::LG;
 /// **The safe area's LEFT/RIGHT keep-out — 5% of [`SCR_W`], and the reason it is 96 rather than 90.**
 ///
 /// A television overscans: the panel shows less than the frame it is handed, by a margin the set
@@ -40,30 +41,21 @@ pub const MARGIN_X: f32 = 96.0;
 /// dimension, not one distance.
 pub const MARGIN_Y: f32 = 54.0;
 pub const ROW_TITLE_H: f32 = 30.0;
-/// Hub-title cap top above the shelf's `row_y` origin — the heading draws at `row_y − TITLE_DY`,
-/// minus whatever `CardRow::lift` has raised it by. Named because it is a LAYOUT relationship two
-/// other constants here are derived against ([`CARD_DY`]'s air, [`GRID_TOP_Y`]'s clearance under the
-/// profile chip) and because the shelf heading is now a multi-run flow rather than one `p.text`.
-pub const TITLE_DY: f32 = 34.0;
+/// A shelf heading's cap height, and so its cap top above the shelf's `row_y` origin, which is its
+/// baseline: the heading draws at `row_y − TITLE_DY`, minus whatever `CardRow::lift` has raised it by.
+pub const TITLE_DY: f32 = 24.0;
 /// Card top below the shelf's `row_y` origin (the hub title draws at `row_y − `[`TITLE_DY`]): the air
 /// between a section title and its posters, held on magnification too because `title_lift` raises the
 /// title by the same amount the popped card's top rises.
-pub const CARD_DY: f32 = 26.0;
+pub const CARD_DY: f32 = crate::ui::theme::space::MD;
 /// Air kept between the bottom of a focused label block ([`crate::ui::card_row::UNDER_LABEL_H`])
-/// and the next row's topmost ink — item 11. The one number Home and Library now BOTH derive their
-/// row pitch from, instead of each hand-authoring its own: Home always gave this 22px (folded,
-/// unnamed, into the old `ROW_PITCH = CARD_H + ROW_TITLE_H + 144.0`), while Library's old
-/// `PITCH = CARD_H + 96.0` gave a two-line label block only 4px of air — glued to the next row's
-/// card, which is the bug this item reports. Derived by working the layout backward from the code:
-/// `ROW_PITCH − TITLE_DY − CARD_DY − CARD_H − UNDER_LABEL_H` and the old `PITCH − CARD_H −
-/// UNDER_LABEL_H` both land here once expressed against the SAME [`crate::ui::card_row::UNDER_LABEL_H`],
-/// confirmed against sim screenshots of both grids with a two-line focused label.
-pub const UNDER_LABEL_AIR: f32 = 22.0;
+/// and the next row's topmost ink. Home and the Library both derive their row pitch from it.
+///
+/// `space::MD` from the caption's baseline, less the 4px its line box hangs below that.
+pub const UNDER_LABEL_AIR: f32 = crate::ui::theme::space::MD - 4.0;
 /// Room for the shelf title above the row, plus the focused card's under-label block
 /// ([`crate::ui::card_row::UNDER_LABEL_H`]) and [`UNDER_LABEL_AIR`] of air below it before the next
-/// shelf's own title. Replaces the old `CARD_H + ROW_TITLE_H + 144.0` — same 549px total
-/// (`34 + 26 + 375 + 92 + 22`), now built from the same two named constants Library's `PITCH` uses,
-/// instead of a bare `144` that silently baked in a DIFFERENT air than Library's `96` did.
+/// shelf's own title.
 ///
 /// **Since 2026-09-05 it is the pitch of a FOCUSED shelf — the maximum — rather than the pitch of
 /// every shelf.** The label block exists only while its shelf holds focus, and reserving all 92px
@@ -110,19 +102,25 @@ pub fn inside_safe(r: crate::ui::Rect) -> bool {
         && r.y + r.h <= SAFE.y + SAFE.h + EPS
 }
 
+/// How far a focused poster grows past its frame's top, to the pixel.
+pub const POSTER_POP: f32 =
+    (crate::ui::card_row::heading_lift_max(&crate::ui::card_row::RowStyle::HOME) + 0.5) as i32 as f32;
+
 // hero <-> grid continuum
 /// Shelf top in hero view. Re-derived once the peek row stopped magnifying its focused cell: the
 /// peek used to be judged off that popped tile, whose 1.09 scale about its centre lifted its top
 /// edge `CARD_H * 0.09 / 2 ≈ 17px` above every other card in the row. Un-popping the row dropped
 /// the whole shelf by that much, so the peek is 17px shallower here to keep the composition the
-/// hero view was tuned to (828 → 811; card top = `PEEK_Y + CARD_DY` = 837, as the popped one was).
-pub const PEEK_Y: f32 = 811.0;
-// shelf top in grid view — leaves the first hub title (row_y − TITLE_DY, lifted up to ~10 more when its
-// leftmost card magnifies) a clear space::MD under the profile chip (bottom edge 126).
-// 176 until 2026-08-23: it moved with the top bar, which dropped 18px so its track clears MARGIN_Y
-// (`widgets::TOP_BAR_Y`). The clearance under the chip is what this number IS, so it follows the bar
-// rather than staying put and letting the heading crowd it.
-pub const GRID_TOP_Y: f32 = 194.0;
+/// hero view was tuned to: the card top is `PEEK_Y + CARD_DY` = 837, as the popped one was.
+pub const PEEK_Y: f32 = 837.0 - CARD_DY;
+/// The first shelf's `row_y` under the top bar. Its heading stands [`theme::space::MD`] under the bar
+/// while its first card has the focus and lifts it, which is how a shelf at the top of a page is seen.
+///
+/// [`theme::space::MD`]: crate::ui::theme::space::MD
+pub const GRID_TOP_Y: f32 = crate::ui::widgets::TOP_BAR_BOTTOM
+    + crate::ui::theme::space::MD
+    + POSTER_POP
+    + TITLE_DY;
 
 // SDL keycodes (scancode | SDLK_SCANCODE_MASK, or ASCII)
 pub const SDLK_RIGHT: c_uint = 79 | (1 << 30);

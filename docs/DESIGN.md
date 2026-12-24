@@ -64,6 +64,35 @@ Alert titles and reading text share the left padding edge (`theme::alert::TEXT_A
 applies to both decision dialogs and read-only panels. Button labels and paired value columns
 keep their control-specific alignment; centering the panel does not center its prose.
 
+## Space is a scale
+
+`theme::space` has five steps. A distance between two things is one of them, chosen by how the two are related and not by how the page looks with it. Use one constant for a relation, on every page.
+
+| Relation | Step | Example |
+|---|---|---|
+| Marks and words in one line | `XS` 8 | the dot in a heading and the words beside it |
+| A card and its caption, a small line above a title, buttons in a row | `SM` 16 | Type, Sort and Filter in the library |
+| The top bar and the first row under it | `MD` 24 | the bar and the controls of Live TV |
+| A heading or a filter row and the cards or list it belongs to | `MD` 24 | "Recently Added" and its posters |
+| Title, facts, description, action: the blocks of one header | `MD` 24 | the head of a collection's page |
+| The caption of the focused card and the row after it | `MD` 24 | the library's wall |
+| The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text |
+| Cards side by side | `LG` 40 | Home's shelves |
+| A row and the next one, a page's header and its first section | `LG` 40 | two shelves; a collection's art and its items |
+| Two regions: columns side by side, the hero of a title's page and what is under it | `XL` 64 | a portrait and the text beside it |
+
+A wall divides the content width evenly among its columns, so its gap follows from them: 46 between six posters, or 35 beside the alphabet rail.
+
+**The edge of the screen is not a step.** Content keeps `MARGIN_X` 96 and `MARGIN_Y` 54 (5% of each side). A page without the top bar, or with the bar out of the way, starts at 54.
+
+**How to measure.** From the visible edge of one thing to the visible edge of the other: the frame of a card or button, the top of the capitals and the baseline of text. Measure at rest. A heading that moves up with its focused card is measured to the card as it is drawn.
+
+**A header that describes the focused item** never moves what is below it. Its room is set once for the page, by the most lines it can have there, and the distance to what follows is measured from the last of those lines. Text that many items do not have at all does not belong in it. (The caption under a focused card is different: its row makes room for it.)
+
+**Room for the focus.** The scale of a focused card is not part of the distance, but it has to fit in it. At 1.09 a poster grows 11 px to each side and 17 px up and down. That leaves 29 of the 40 between two cards, 23 of the 40 between two rows and 7 of the 24 under a filter row. A larger scale needs a larger step.
+
+**Why these steps.** A television is read from about 3 m, so its layout grids are twice as coarse as a phone's: 8 dp is 16 px on this canvas and 8 px is the smallest useful step. The steps grow by about 1.6, because two distances that differ by less look like a mistake and not like a rule.
+
 ## Legibility over artwork is a graded contract, not a vibe
 
 This is the part most easily broken by accident, so it is the part worth knowing before you change a
@@ -108,8 +137,8 @@ gets it free.
 Card rows come from `ui::card_row` with a named `RowStyle`:
 
 - `HOME` for poster shelves, and the single source of shelf motion
-- `EPISODE` 420x236, gap 28, `focus_scale` 1.09, the 16:9 landscape still
-- `CAST` 190 circles, gap 40, `focus_scale` 1.13
+- `EPISODE` 420x236, `focus_scale` 1.09, the 16:9 landscape still
+- `CAST` 190 circles, `focus_scale` 1.13
 - `PROFILES` big circles, `focus_scale` 1.18
 
 The focus pop values differ on purpose and each carries the reasoning at its definition: a lone row
@@ -149,6 +178,7 @@ Its contextual answer verbs share one horizontal row, separated from BODY-sized 
 | adding a screen | `docs/ui-system-migration.md` section (E) |
 | a colour | `rust-modules/src/ui/theme.rs` |
 | a size | `rust-modules/gfx/src/gfx/tokens.rs` (`mod size`, re-exported as `theme::size`) |
+| a distance | "Space is a scale" above; `mod space` in `rust-modules/src/ui/theme.rs`, and the shared distances in `rust-modules/src/ui/consts.rs` |
 | anything behind hero text | `rust-modules/src/ui/landing_hero.rs` and `widgets.rs`'s scrim section, then re-grade the anchor table |
 | a horizontal row | `rust-modules/src/ui/card_row.rs` |
 | playback UI | `rust-modules/src/player/CLAUDE.md` |

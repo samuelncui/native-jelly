@@ -19,11 +19,11 @@ use crate::catalog_fetch::PmsMovie;
 use crate::jf::favourites::{Favourites, Person};
 use crate::screens::registry::{hold_card, tile_facts, AppFx, AppLike, ContentArg, ContentReq, HomeTab};
 use crate::ui::card_row::{self, CardRow, RowStyle, TileLabel};
-use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
+use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W, TITLE_DY};
 use crate::ui::frame::Budget;
 use crate::ui::screen::{Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Focusable, GroupKind,
     GroupSpec, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step, Stop};
-use crate::ui::theme::{self, space};
+use crate::ui::theme;
 use crate::ui::widgets::{self, Art, PageGround, StatusKind, StatusOverlay};
 use crate::ui::{Env, Painter, Rect, Spring};
 use nj_machine::machine::{Canon, Cx, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputKind, Key,
@@ -35,9 +35,9 @@ pub(crate) const NAME: &str = "favourites";
 pub(crate) const SHAPE: &str = "Favourites{sid:u32,busy:bool,landed:bool,failed:bool,next_elem:u32,keys:[{kind:u32,id:str,elem:u32,slot:u64}],rows:[{kind:u32,elems:[u32],motion:CardRow}],scroll:f32,velocity:f32,scroll_target:f32,ground:PageGround}";
 
 /// Where the first shelf's heading sits: under the tab strip.
-const CONTENT_TOP: f32 = widgets::TOP_BAR_BOTTOM + space::LG;
+const CONTENT_TOP: f32 = crate::ui::consts::GRID_TOP_Y - TITLE_DY;
 /// From a shelf's heading to its row of cards, as on Search.
-const HEAD_TO_ROW: f32 = 60.0;
+const HEAD_TO_ROW: f32 = TITLE_DY + crate::ui::consts::CARD_DY;
 /// The *Try again* control of a page that could not be read, and its group.
 const RETRY_ELEM: u32 = 1;
 const STATUS_GROUP: GroupId = GroupId(0x4641_5610);

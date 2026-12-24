@@ -14,10 +14,10 @@ use crate::ui::{theme, Painter, Rect};
 pub(crate) const CAST_ELEM_RANGE_START: u32 = 1152;
 pub(crate) const CAST_ELEM_RANGE_END: u32 = 1664;
 pub(crate) const CAST_GROUP: GroupId = GroupId(4);
-/// Heading cap top to card top — the SHARED shelf pitch, stated as the sum rather than as the 60
-/// it has always been, so the three detail shelves move together (see [`super::related::LABEL_H`]).
+/// Heading cap top to card top — the SHARED shelf pitch, stated as the sum, so the three detail
+/// shelves move together (see [`super::related::LABEL_H`]).
 pub(crate) const LABEL_H: f32 = crate::ui::consts::TITLE_DY + crate::ui::consts::CARD_DY;
-const SLOT: f32 = 230.0;
+const SLOT: f32 = RowStyle::CAST.w + RowStyle::CAST.gap;
 const NAME_GAP: f32 = theme::space::MD + theme::space::XS;
 const ROLE_LEADING: f32 = theme::size::CAPTION as f32 + theme::space::XS;
 const ROLE_LINES: usize = 2;
@@ -101,15 +101,8 @@ pub(crate) fn draw(
     focused: Option<usize>,
     measure: &dyn nj_machine::machine::Measure,
 ) {
-    p.text(
-        nj_platform::i18n::msg::browse_detail_cast_c().as_ptr(),
-        crate::ui::consts::MARGIN_X,
-        top - row.lift(),
-        theme::size::HEADLINE,
-        theme::TEXT_HEADING,
-        0,
-        1,
-    );
+    card_row::draw_heading(p, nj_platform::i18n::msg::browse_detail_cast(), "", crate::ui::consts::MARGIN_X,
+        top - row.lift(), f32::INFINITY, measure);
     let row_y = top + LABEL_H;
     card_row::strip(
         p,

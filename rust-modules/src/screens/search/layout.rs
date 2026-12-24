@@ -18,7 +18,7 @@ pub(super) const SCOPE_Y: f32 = FIELD.y + FIELD.h + 12.0;
 /// See [`FIELD`]'s doc: also reachable as `crate::screens::search::CONTENT_TOP`. Value pinned at
 /// 300.0 — the overscan audit and `top()`'s own layering both depend on it.
 pub(crate) const CONTENT_TOP: f32 = 300.0;
-pub(super) const HEAD_TO_ROW: f32 = 60.0;
+pub(super) const HEAD_TO_ROW: f32 = crate::ui::consts::TITLE_DY + crate::ui::consts::CARD_DY;
 pub(super) const KEYBOARD_H: f32 = 324.0;
 pub(super) const SCOPE_H: f32 = crate::ui::theme::size::CAPTION as f32 * 1.35;
 pub(super) const CLEAR_H: f32 = 60.0;
@@ -194,7 +194,7 @@ mod tests {
                 "{kind:?}: the first row ends at {bottom}, under the keyboard at {floor}"
             );
         }
-        assert_eq!(top(&[Kind::Movie], 0, OPEN) + HEAD_TO_ROW + CARD_H, 735.0);
+        assert_eq!(top(&[Kind::Movie], 0, OPEN) + HEAD_TO_ROW + CARD_H, 723.0);
         assert_eq!(floor, 756.0);
     }
 

@@ -383,14 +383,16 @@ fn rail_eligibility_and_last_producer_hold_over_a_long_shelf() {
     let rail = page.key(page.pair.master.elems[0]);
     let placed = page.place(&rail.elem, &cx, At::Drawn).unwrap();
     assert!(placed.clip.h > 0.0);
+    // near the rail's left edge, where a shelf's card reaches under it
+    let (x, y) = (placed.rect.x + 8.0, placed.rect.cy());
     let mut draw = DrawFrame::new(&cx, crate::ui::Painter::root());
     page.record_stops(&mut draw);
     let stops = draw.into_stops();
     assert!(stops.iter().any(|stop| region_of_elem(stop.key.elem) == Some(KeyRegion::Shelf)
-        && stop.rect.intersect(stop.clip).contains(placed.rect.cx(), placed.rect.cy())), "the producer-order assertion needs actual overlap");
+        && stop.rect.intersect(stop.clip).contains(x, y)), "the producer-order assertion needs actual overlap");
     let mut hit = crate::ui::hit::HitMap::new();
     hit.fill(stops); hit.swap();
-    assert_eq!(hit.top_at(placed.rect.cx(), placed.rect.cy()).map(|stop| stop.key), Some(rail),
+    assert_eq!(hit.top_at(x, y).map(|stop| stop.key), Some(rail),
         "the eligible rail must paint and register after the document's wide shelf");
 }
 
@@ -1338,7 +1340,7 @@ fn favorite_library_row_uses_shared_strip_geometry_and_incoming_type() {
         MARGIN_X + crate::ui::widgets::STRIP_PAD, crate::ui::theme::size::BODY,
         crate::ui::widgets::STRIP_GAP_WIDE, cx.measure);
     for (i, lay) in lays.iter().enumerate() {
-        let expected = crate::ui::widgets::strip_pill_rect(lay, CONTENT_TOP, crate::ui::widgets::StatusOverlay::CTRL_H);
+        let expected = crate::ui::widgets::strip_pill_rect(lay, layout::LIBRARY_ROW_Y, crate::ui::widgets::StatusOverlay::CTRL_H);
         let actual = page.library_rect(i, &cx);
         assert_eq!([actual.x, actual.y, actual.w, actual.h], [expected.x, expected.y, expected.w, expected.h]);
     }
@@ -1413,8 +1415,8 @@ fn shelf_publication_request_distinguishes_page_fade_from_grid_fade_and_head_foc
 /// read-out" while the glyph box sat fixed at 216..328, anchor 372) whenever a failed section's
 /// page still carried other, populated tabs; the natural box now starts
 /// clear of the strip with room to spare. `status_overlay` still passes `glyph_ceiling` at the tab strip's
-/// bottom (`CONTENT_TOP..CONTENT_TOP+CTRL_H` = library/layout's `CONTENT_TOP` =
-/// `ui::consts::GRID_TOP_Y` = 194, height `StatusOverlay::CTRL_H` = 60, so screen y 194..254)
+/// bottom (library/layout's `LIBRARY_ROW_Y` = 154, height `StatusOverlay::CTRL_H` = 60, so screen
+/// y 154..214)
 /// whenever `self.libraries` — the tabs — is non-empty, and `StatusOverlay::glyph_rect` would shrink
 /// the glyph box to clear it rather than let the two overlap. At this anchor it never has to: with
 /// or without a live strip the glyph draws at its natural, unshrunk box.
@@ -1422,8 +1424,8 @@ fn shelf_publication_request_distinguishes_page_fade_from_grid_fade_and_head_foc
 fn the_page_glyph_and_the_librarys_live_tab_strip_never_overlap() {
     use crate::ui::widgets::StatusOverlay;
     let _guard = nj_base::testlock::serial();
-    let tab_strip_bottom = CONTENT_TOP + StatusOverlay::CTRL_H;
-    assert_eq!(tab_strip_bottom, 254.0, "the tab strip band moved — re-measure the fix against it");
+    let tab_strip_bottom = layout::LIBRARY_ROW_Y + StatusOverlay::CTRL_H;
+    assert_eq!(tab_strip_bottom, 214.0, "the tab strip band moved — re-measure the fix against it");
 
     // A live strip: two pinned sections of the current kind. `favorite_sections_for` only
     // populates `self.libraries` for 2+ candidates (see

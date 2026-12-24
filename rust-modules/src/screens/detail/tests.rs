@@ -2648,8 +2648,7 @@ fn cached_section_tops_match_the_stacking_walk() {
     // The walk asks for each gap the same way the flow does, because there are three of them and
     // which one applies is a property of the section ABOVE: a shelf (4 cast, 3 related) already
     // carries its own label band, so what follows it is `UNDER_LABEL_AIR` and not a second full
-    // region gap stacked on top of it. Hard-coding `SECTION_GAP` here is what made this test read
-    // the layout as 42px out when the shelves stopped double-spacing.
+    // region gap stacked on top of it.
     let gap = |above: i32, below: i32| DetailScreen::section_gap(above, Some(below));
     assert_eq!(gap(4, 3), crate::ui::consts::UNDER_LABEL_AIR, "a shelf brings its own band");
     assert_eq!(gap(2, 4), super::SECTION_GAP, "a bare list does not");

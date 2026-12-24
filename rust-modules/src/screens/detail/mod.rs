@@ -56,7 +56,7 @@ use super::registry::{hold_card, hold_menu, ItemMenuKind, AppFx, AppMsg, Content
 
 const FIRST_ITEM_ELEM: u32 = 2048;
 
-const SECTION_GAP: f32 = theme::space::XL;
+const SECTION_GAP: f32 = theme::space::LG;
 const TAB_EP_GAP: f32 = theme::space::MD;
 /// How present the pinned compact title is: the hero's own fade brings it IN, and the first block
 /// below the hero taking its first stretch of travel takes it out again.
@@ -848,8 +848,7 @@ impl DetailScreen {
     /// A shelf carries its own label band, so what follows it is the SHARED shelf pitch's air —
     /// `consts::UNDER_LABEL_AIR`, exactly what Home and the Library put between two rows — and not
     /// this page's `SECTION_GAP` on top of it. Stacking the two is what made every gap below the
-    /// hero read as a hole: 18px of collapsed band plus 64 of region gap, 42px looser than the same
-    /// two objects anywhere else in the app.
+    /// hero read as a hole.
     fn section_gap(section: i32, next: Option<i32>) -> f32 {
         match section {
             1 if next == Some(2) => TAB_EP_GAP,

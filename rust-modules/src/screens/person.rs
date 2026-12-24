@@ -102,10 +102,8 @@ const BIO_LEAD: f32 = 40.0;
 const HL_PAD_X: f32 = 26.0;
 const HL_PAD_Y: f32 = 24.0;
 const BIO_MORE_GAP: f32 = theme::space::LG;
-// The owner's reference mock, 2026-09-19: the action pill sits one rung under the shelf heading
-// below it, not the full `XL` region gap the band and its first shelf shipped with — the pill is
-// part of the header's own block, not a separate section.
-const BAND_GAP_TO_SHELF: f32 = theme::space::MD;
+// A page's header to its first section.
+const BAND_GAP_TO_SHELF: f32 = theme::space::LG;
 const SHELF_GAP: f32 = UNDER_LABEL_AIR;
 const SHELF_LABEL_H: f32 = TITLE_DY + CARD_DY;
 const SHELF_STYLE: RowStyle = RowStyle::HOME;
@@ -1224,7 +1222,7 @@ impl PersonScreen {
             let y = self.shelf_row_y(person, 0) - SHELF_LABEL_H;
             crate::ui::widgets::skeleton_bar(
                 p,
-                Rect::new(MARGIN_X, y + TITLE_DY - 32.0, 214.0, 32.0),
+                Rect::new(MARGIN_X, y, 214.0, TITLE_DY),
                 crate::ui::widgets::skeleton_phase(ms),
             );
         }

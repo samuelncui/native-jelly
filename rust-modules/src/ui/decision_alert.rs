@@ -53,7 +53,7 @@ use crate::ui::consts::{K_SCROLL, SAFE};
 use nj_machine::machine::Measure;
 use crate::ui::popover::Popover;
 use crate::ui::text_view::TextView;
-use crate::ui::widgets::{Button, ControlStyle, CtlPop, StatusOverlay};
+use crate::ui::widgets::{Button, ControlStyle, CtlPop, StatusOverlay, CTRL_GAP};
 use crate::ui::{theme, Env, Rect, Spring, View};
 
 const PANEL_W: f32 = 660.0;
@@ -71,7 +71,6 @@ const PARA_GAP: f32 = theme::space::XS;
 /// reaching into the layout.
 pub(crate) const BODY_W: f32 = PANEL_W - 2.0 * PAD_X;
 pub(crate) const BUTTON_W: f32 = 260.0;
-const BUTTON_GAP: f32 = 20.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Choice {
@@ -136,7 +135,7 @@ pub(crate) fn layout_with(question_h: f32, body_h: f32, answers: Answers) -> Lay
     let viewport_h = text_h.min(SAFE.h - fixed_h);
     let h = fixed_h + viewport_h;
     let panel = Rect::new((Rect::FULL.w - PANEL_W) * 0.5, (Rect::FULL.h - h) * 0.5, PANEL_W, h);
-    let row_w = BUTTON_W * 2.0 + BUTTON_GAP;
+    let row_w = BUTTON_W * 2.0 + CTRL_GAP;
     let x = panel.cx() - row_w * 0.5;
     let by = panel.y + PAD_TOP + viewport_h + QUESTION_GAP;
     let (cancel, destructive) = if answers == Answers::None {
@@ -147,7 +146,7 @@ pub(crate) fn layout_with(question_h: f32, body_h: f32, answers: Answers) -> Lay
          Rect::new(panel.cx(), by, 0.0, StatusOverlay::CTRL_H))
     } else {
         (Rect::new(x, by, BUTTON_W, StatusOverlay::CTRL_H),
-         Rect::new(x + BUTTON_W + BUTTON_GAP, by, BUTTON_W, StatusOverlay::CTRL_H))
+         Rect::new(x + BUTTON_W + CTRL_GAP, by, BUTTON_W, StatusOverlay::CTRL_H))
     };
     Layout {
         panel,

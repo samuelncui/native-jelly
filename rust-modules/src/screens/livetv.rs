@@ -82,10 +82,11 @@ const SLOT_SPAN: i64 = ROW as i64;
 /// Channels past this many have no element to key them by (the strip's namespace starts above).
 const MAX_CHANNELS: usize = ((crate::ui::dispatch::STRIP_BASE - FIRST) >> SLOT_BITS) as usize;
 
-const HEADER: f32 = widgets::TOP_BAR_BOTTOM + space::LG;
+const HEADER: f32 = widgets::TOP_BAR_BOTTOM + space::MD;
 const TOOLS_H: f32 = 64.0;
 const TITLE: f32 = HEADER + 62.0;
-const META: f32 = TITLE + 80.0;
+/// The middle of the line of facts: the title's capitals are 36px, the line's 20.
+const META: f32 = TITLE + 36.0 + space::MD + 10.0;
 const SUMMARY: f32 = META + space::LG;
 /// The time axis's band, then the channel rows under it.
 const AXIS_TOP: f32 = SUMMARY + 64.0;

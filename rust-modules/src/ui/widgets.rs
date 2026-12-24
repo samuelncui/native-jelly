@@ -1040,20 +1040,6 @@ pub(crate) const CARD_FOCUS_SCALE: f32 = 1.07;
 /// separate design decisions that happen to have landed on one number; either may move alone.
 pub(crate) const CTRL_FOCUS_SCALE: f32 = 1.07;
 
-/// The gap between two controls that form ONE GROUP — the design system's `--control-gap`, which
-/// sits in `tokens/layout.css` under *Controls* rather than on the `theme::space` ladder, because
-/// it is a property of the control family and not a rung of the vertical rhythm (20 is not on that
-/// ladder at all: `SM` is 16 and `MD` is 24).
-///
-/// **It is deliberately smaller than a `space` rung, and that is the whole distinction.** A
-/// spacing rung separates two things you read as SEPARATE — a primary action and a hint beside it,
-/// a heading and its body. Two peer answers are one object with two faces, so they sit closer than
-/// any block gap would put them; at `space::LG` 40 the pair reads as two unrelated controls that
-/// happen to share a row. The decision alert's `Cancel`/`Delete` pair has always used this
-/// distance (`decision_alert::BUTTON_GAP`, the design's `--alert-btn-gap`); the two are separate
-/// tokens in the design system that happen to have landed on one number, so either may move alone.
-pub(crate) const CONTROL_GAP: f32 = 20.0;
-
 /// One control ROW's focus pop — a spring per control, so the arriving face grows while the one
 /// being left behind shrinks.
 ///
@@ -1154,17 +1140,9 @@ impl<const N: usize> Default for CtlPop<N> {
 /// (transport CC/Audio buttons, CircleButton vector icons, the Continue-Watching play badge).
 pub(crate) const DISC_ICON_RATIO: f32 = 0.54;
 
-/// The air between one control of an ACTION ROW and the next, edge to edge — the sibling of
-/// [`StatusOverlay::CTRL_H`] on the other axis, and the second half of what makes the home hero's
-/// row and the detail hero's row one object rather than two that agree by inspection. Both wrote
-/// out a private `20.0` (Home's `HERO_CTRL_GAP`, `detail::CGAP`), so the rhythm those rows are meant
-/// to share was a number two files happened to hold the same copy of.
-///
-/// Deliberately NOT a [`theme::space`] rung: that ladder is the gap between stacked BLOCKS in a
-/// page's vertical flow, and this is the air inside one horizontal control row, measured against
-/// the 60px control it separates. Adding a 20 to the ladder to launder it would put a rung on the
-/// scale that no block spacing may use, which is worse than an honest constant with a home.
-pub(crate) const CTRL_GAP: f32 = 20.0;
+/// The air between two buttons side by side, edge to edge: a hero's action row, a page's toolbar, the
+/// answers of an alert. The sibling of [`StatusOverlay::CTRL_H`] on the other axis.
+pub(crate) const CTRL_GAP: f32 = theme::space::SM;
 
 /// A media card shared by the episode picker and the chapters strip so they resolve + animate
 /// identically: the thumbnail (at `res`, or a dark placeholder), a focus scale-pop about the centre +
@@ -4101,19 +4079,19 @@ impl<'a> StatusOverlay<'a> {
         self.action.into_iter().map(|l| (0, l)).chain(rest)
     }
 
-    /// Lay the row out from its pill widths: one centred run, `CONTROL_GAP` apart — the
+    /// Lay the row out from its pill widths: one centred run, `CTRL_GAP` apart — the
     /// control-group distance a pair of answers uses everywhere else. A lone primary is exactly
     /// the centred pill it always was.
     fn row_rects(&self, widths: [Option<f32>; STATUS_ROW_MAX], bands: &StatusBands) -> [Option<Rect>; STATUS_ROW_MAX] {
         let present = widths.iter().flatten().count();
         let total = widths.iter().flatten().sum::<f32>()
-            + CONTROL_GAP * present.saturating_sub(1) as f32;
+            + CTRL_GAP * present.saturating_sub(1) as f32;
         let mut x = self.frame.cx() - total * 0.5;
         let mut out = [None; STATUS_ROW_MAX];
         for (i, w) in widths.iter().enumerate() {
             if let Some(w) = w {
                 out[i] = Some(Rect::new(x, bands.action_y, *w, Self::CTRL_H));
-                x += w + CONTROL_GAP;
+                x += w + CTRL_GAP;
             }
         }
         out

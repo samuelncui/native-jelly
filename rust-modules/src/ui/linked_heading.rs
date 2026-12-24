@@ -77,8 +77,8 @@ impl<'a> LinkedHeading<'a> {
         }
     }
 
-    /// `x`/`y` are the title texture's resting left and top: the face centres on the cap band inside
-    /// that texture and starts one side-padding rung to the left.
+    /// `x`/`y` are the title's resting left and cap top, as [`card_row::draw_heading`]'s: the face centres
+    /// on the cap band and starts one side-padding rung to the left.
     ///
     /// A focused heading is the whole pill scaled from its left edge (D1b/E1): its PADDING grows
     /// with the face while the text, set at the fixed size rungs, keeps its width — so the air after
@@ -86,7 +86,7 @@ impl<'a> LinkedHeading<'a> {
     pub(crate) fn face_rect(&self, x: f32, y: f32, focus_t: f32, m: &LinkedMeasure) -> Rect {
         let scale = focus_scale(focus_t);
         let (cap_top, cap_bottom) = nj_gfx::text::text_cap_band(theme::size::HEADLINE, 1);
-        let cy = y + (cap_top + cap_bottom) * 0.5;
+        let cy = y + (cap_bottom - cap_top) * 0.5;
         Rect::new(
             x - SIDE_PAD,
             cy - FACE_H * scale * 0.5,
@@ -175,7 +175,8 @@ fn draw_cap(
     p.text(
         text.as_ptr(),
         x,
-        nj_gfx::text::baseline_y(size, i32::from(bold), theme::size::HEADLINE, 1, cap_y),
+        nj_gfx::text::baseline_y(size, i32::from(bold), theme::size::HEADLINE, 1,
+            cap_y - nj_gfx::text::text_cap_band(theme::size::HEADLINE, 1).0),
         size,
         ink,
         0,
@@ -280,7 +281,7 @@ mod tests {
         assert_eq!(rest.x, 72.0);
         assert_eq!(focused.x, rest.x);
         assert!(focused.w > rest.w && focused.h > rest.h);
-        assert_eq!(rest.cy(), y + (cap_top + cap_bottom) * 0.5);
+        assert_eq!(rest.cy(), y + (cap_bottom - cap_top) * 0.5);
         assert_eq!(focused.cy(), rest.cy());
         assert_eq!(heading.content_x(rest), 96.0);
     }

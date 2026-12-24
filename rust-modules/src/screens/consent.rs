@@ -349,7 +349,7 @@ impl ConsentPage {
         labels: &[&std::ffi::CStr], measure: &dyn nj_machine::machine::Measure) -> RouteLayout {
         let action_w = labels.iter().map(|label|
             crate::ui::table_screen::pill_w(measure, label, theme::size::BODY)).sum::<f32>()
-            + crate::ui::widgets::CONTROL_GAP;
+            + crate::ui::widgets::CTRL_GAP;
         let action_w = action_w.ceil();
         let reader = DocumentReader::new().with_size(theme::size::BODY);
         RouteLayout::screen_for_reading(action_w, table.measured_width(measure), |layout| {

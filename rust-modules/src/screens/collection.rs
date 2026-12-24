@@ -34,10 +34,10 @@ const STATUS_GROUP: GroupId = GroupId(2);
 
 // ── The page's geometry: `Collections.dc.html` C1, measured from its DOM (a 1920×1080 stage).
 
-/// The page's content edge: the header's top, and the line a scrolled row snaps to (C2). The
-/// mock's `left:96px; top:96px` — the page reads inside the same 96 on every side.
-const CONTENT_TOP: f32 = MARGIN_X;
-const HEADER_TOP: f32 = CONTENT_TOP;
+/// The header's top: the page has no top bar, so its content starts at the safe area's edge.
+const HEADER_TOP: f32 = MARGIN_Y;
+/// The line a scrolled row snaps to (C2): its focused poster stands at the same edge.
+const CONTENT_TOP: f32 = MARGIN_Y + POSTER_POP;
 /// `.tl { width:200px; height:300px }` — the collection's art, a 2:3 tile.
 const ART_W: f32 = 200.0;
 const ART_H: f32 = 300.0;
@@ -47,22 +47,21 @@ const HEADER_GAP: f32 = theme::space::XL;
 const COL_X: f32 = MARGIN_X + ART_W + HEADER_GAP;
 /// `width:1344px`.
 const TEXT_W: f32 = 1344.0;
-/// Cap tops below the title's (which is `HEADER_TOP`): the LABEL meta line's box sits 16px under
-/// the DISPLAY title's, and the BODY summary's 24px under the meta's — C1's CSS resolved to the
-/// shipped face's cap bands (meta cap top 161, summary cap top 221).
-const META_DY: f32 = 65.0;
-const SUMMARY_DY: f32 = 125.0;
+/// Cap tops below the title's (which is `HEADER_TOP`): each line `space::MD` under the baseline of
+/// the one above it, a DISPLAY title 36px tall and a LABEL line 20.
+const META_DY: f32 = 36.0 + theme::space::MD;
+const SUMMARY_DY: f32 = META_DY + 20.0 + theme::space::MD;
 const SUMMARY_LINES: usize = 3;
 /// `line-height:40px` — person.rs's biography, whose reading block this is.
 const SUMMARY_LEAD: f32 = 40.0;
 const MORE_GAP: f32 = theme::space::LG;
-/// The "Items · Release order" heading's cap top (`.hd { top:443px }`, a HEADLINE run).
-const ITEMS_HEADING_Y: f32 = 447.0;
-/// The first row's poster top (`.tl { top:520px }`).
-const GRID_TOP: f32 = 520.0;
-/// C4a: the quiet read-outs' region, where the grid would be (`left:96; right:96; top:460;
-/// height:475`), its copy centred in it.
-const STATUS_FRAME: Rect = Rect { x: MARGIN_X, y: 460.0, w: SCR_W - 2.0 * MARGIN_X, h: 475.0 };
+/// The "Items · Release order" heading's cap top: the header's art, then a section's gap.
+const ITEMS_HEADING_Y: f32 = HEADER_TOP + ART_H + theme::space::LG;
+/// The first row's poster top. The heading stays where it is, so its distance is kept from the
+/// focused poster.
+const GRID_TOP: f32 = ITEMS_HEADING_Y + TITLE_DY + CARD_DY + POSTER_POP;
+/// C4a: the quiet read-outs' region, where the grid would be, its copy centred in it.
+const STATUS_FRAME: Rect = Rect { x: MARGIN_X, y: GRID_TOP - 60.0, w: SCR_W - 2.0 * MARGIN_X, h: 475.0 };
 const LOAD_AHEAD: usize = crate::ui::poster_grid::COLS * 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -983,7 +982,7 @@ mod tests {
         assert!(CollectionScreen::shows_head(c));
         let overlay = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
         let f = overlay.frame;
-        assert_eq!((f.x, f.y, f.w, f.h), (96.0, 460.0, 1728.0, 475.0));
+        assert_eq!((f.x, f.y, f.w, f.h), (96.0, GRID_TOP - 60.0, 1728.0, 475.0));
         assert_eq!(overlay.caption, nj_platform::i18n::msg::browse_collection_empty_c());
     }
 
@@ -1002,17 +1001,18 @@ mod tests {
         assert!(overlay.reason.is_some() && overlay.action.is_none());
     }
 
-    /// C1: the header art is the mock's 200×300 tile at the content edge, the text column starts
-    /// at 360, and the first grid row's posters start at 520 under the "Items" heading.
+    /// C1: the header art is the mock's 200×300 tile at the safe area's edge, the text column starts
+    /// at 360, and the first grid row's focused poster stands one step under the "Items" heading.
     #[test]
-    fn the_header_and_grid_sit_on_the_mocks_lines() {
+    fn the_header_and_grid_sit_on_their_lines() {
         let (store, mut screen) = seeded();
         screen.sync(store.view().current().unwrap(), &FixtureMeasure);
         let art = screen.art_rect();
-        assert_eq!((art.x, art.y, art.w, art.h), (96.0, 96.0, 200.0, 300.0));
+        assert_eq!((art.x, art.y, art.w, art.h), (96.0, 54.0, 200.0, 300.0));
         let column = screen.header_rect();
-        assert_eq!((column.x, column.y, column.w), (360.0, 96.0, 1344.0));
-        assert_eq!(screen.cell(0).y, 520.0);
+        assert_eq!((column.x, column.y, column.w), (360.0, 54.0, 1344.0));
+        assert_eq!(screen.cell(0).y - POSTER_POP, ITEMS_HEADING_Y + TITLE_DY + theme::space::MD);
+        assert_eq!(ITEMS_HEADING_Y - (art.y + art.h), theme::space::LG);
         assert_eq!(screen.cell(0).x, MARGIN_X);
         assert!(ITEMS_HEADING_Y + theme::size::HEADLINE as f32 <= GRID_TOP);
     }

@@ -1991,7 +1991,7 @@ fn a_shelf_heading_on_screen_is_drawn_while_its_cards_are_still_below_the_edge()
     };
     // Cards 4px under the bottom edge; the heading's line is well inside the screen.
     s.grid.shelves[0].base_y = SCR_H + 4.0;
-    assert!(heading_y(s.grid.shelves[0].base_y, s.grid.shelves[0].lift()) < SCR_H - 20.0);
+    assert!(heading_y(s.grid.shelves[0].base_y, s.grid.shelves[0].lift()) < SCR_H - 10.0);
     assert!(drawn(&s), "the heading above an off-screen card row must still be drawn");
     // …and a shelf whose heading has not reached the edge yet is still culled.
     s.grid.shelves[0].base_y = SCR_H + TITLE_DY + 4.0;

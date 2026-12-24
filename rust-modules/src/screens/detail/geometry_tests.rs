@@ -420,7 +420,8 @@ fn detail_focus_places_and_hit_map_agree_for_all_three_scrolled_strips() {
     let related_elems: Vec<_> = (0..12).map(|i| related::elem(i).unwrap()).collect();
     let cast_elems: Vec<_> = (0..12).map(|i| cast::elem(i).unwrap()).collect();
 
-    for scroll in [0.0, 137.0, 1024.0] {
+    // each cuts a tile of every strip at an edge of the screen
+    for scroll in [40.0, 137.0, 1024.0] {
         screen.episodes.restore_scroll(scroll, 12, &episodes::STYLE);
         scroll_to(&mut screen, 2);
         assert_strip_hit_geometry(&screen, &episode_elems, &measure);

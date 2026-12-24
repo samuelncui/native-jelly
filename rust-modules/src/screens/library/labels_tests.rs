@@ -120,7 +120,7 @@ fn owned_library_overscan_probe_covers_every_legacy_edge() {
     );
     let pill_rect = crate::ui::widgets::strip_pill_rect(
         &pill_lays[0],
-        CONTENT_TOP,
+        layout::LIBRARY_ROW_Y,
         crate::ui::widgets::StatusOverlay::CTRL_H,
     );
     let control_width = crate::ui::value_chip::ValueChip::width(

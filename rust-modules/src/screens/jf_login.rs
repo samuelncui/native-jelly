@@ -47,7 +47,7 @@ use crate::ui::screen::{
 };
 use crate::ui::text_buffer::TextBuffer;
 use crate::ui::text_view::TextView;
-use crate::ui::widgets::{Button, CtlPop, Spinner, CONTROL_GAP};
+use crate::ui::widgets::{Button, CtlPop, Spinner, CTRL_GAP};
 use crate::ui::{theme, Env, Painter, Rect, View};
 use nj_machine::machine::{
     Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputKind,
@@ -935,11 +935,11 @@ impl JfLoginScreen {
                     .iter()
                     .map(|&b| Button::pill_w_measured(&self.label_of(b), BUTTON_SZ, false, false, measure))
                     .collect();
-                let total = ws.iter().sum::<f32>() + CONTROL_GAP * (pair.len() - 1) as f32;
+                let total = ws.iter().sum::<f32>() + CTRL_GAP * (pair.len() - 1) as f32;
                 let mut bx = x + ((w - total) * 0.5).max(0.0);
                 for (&b, bw) in pair.iter().zip(ws) {
                     form.buttons.push((b, Rect::new(bx, y, bw, PAIR_H)));
-                    bx += bw + CONTROL_GAP;
+                    bx += bw + CTRL_GAP;
                 }
                 y += PAIR_H;
             }
