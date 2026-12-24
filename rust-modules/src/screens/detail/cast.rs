@@ -1,11 +1,10 @@
 //! Cast-and-crew shelf geometry and Person navigation.
 
-use std::ffi::CString;
 
 use crate::metadata::Detail;
 use crate::catalog::ServerId;
-use crate::ui::card_row::{CardAt, Face, RowStyle};
-use crate::ui::label::{HAlign, Label, VAlign};
+use crate::ui::card_row::{self, CardAt, Face, RowStyle};
+use crate::ui::label::HAlign;
 use nj_machine::machine::{GroupId, Measure};
 use crate::ui::text_view::TextView;
 use crate::ui::consts::HEADING_H;
@@ -17,7 +16,6 @@ use crate::ui::{theme, Painter, Rect};
 pub(crate) const CAST_ELEM_RANGE_START: u32 = 1152;
 pub(crate) const CAST_ELEM_RANGE_END: u32 = 1664;
 pub(crate) const CAST_GROUP: GroupId = GroupId(4);
-const SLOT: f32 = RowStyle::CAST.pitch();
 /// From a resting headshot to its name, which stands clear of the popped one.
 const NAME_GAP: f32 = RowStyle::CAST.grow_y() + theme::space::MD + theme::space::XS;
 const ROLE_LEADING: f32 = theme::size::CAPTION as f32 + theme::space::XS;
@@ -86,17 +84,13 @@ pub(crate) fn caption(p: Painter, d: &Detail, i: usize, at: &CardAt, focused: bo
 /// re-elided against the safe frame — which is what printed early ellipses on the names of tiles
 /// sliding in or out at both edges.
 fn label_frames(cx: f32, row_y: f32, measure: &dyn Measure) -> (Rect, Rect) {
-    let budget = SLOT - theme::space::SM;
+    let budget = RowStyle::CAST.cell_w;
     let left = cx - budget * 0.5;
     let top = row_y + RowStyle::CAST.h + NAME_GAP;
     let name = Rect::new(left, top, budget, theme::size::LABEL as f32 + theme::space::XS);
     let role = Rect::new(left, top + measure.cap_h(theme::size::LABEL) + theme::space::XS,
         budget, ROLE_LEADING * ROLE_LINES as f32);
     (name, role)
-}
-
-fn name_caption(name: &str, width: f32, focused: bool, measure: &dyn Measure) -> String {
-    nj_gfx::text::elide_by(name, width, false, |text| measure.width_str(text, theme::size::LABEL, focused))
 }
 
 fn role_view<'a>(role: &'a str, measure: &'a dyn Measure) -> TextView<'a> {
@@ -115,14 +109,8 @@ fn label(
     measure: &dyn Measure,
 ) {
     let (name_frame, role_frame) = label_frames(cx, row_y, measure);
-    if name_frame.w <= 0.0 { return; }
-    if let Ok(name) = CString::new(name_caption(name, name_frame.w, focused, measure)) {
-        let mut label = Label::new(name.as_ptr(), theme::size::LABEL,
-            if focused { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY })
-            .h(HAlign::Center).v(VAlign::CapTop);
-        if focused { label = label.bold(); }
-        label.draw(p, name_frame);
-    }
+    let y = name_frame.y - nj_gfx::text::text_cap_band(theme::size::LABEL, i32::from(focused)).0;
+    card_row::draw_name(p, name, (cx, y), name_frame.w, theme::size::LABEL, focused, measure);
     if !role.is_empty() {
         role_view(role, measure).draw(p, role_frame);
     }
@@ -141,17 +129,6 @@ mod tests {
         fn line_h(&self, size: i32) -> f32 { size as f32 * 1.2 }
     }
 
-    #[test]
-    fn cast_name_elision_uses_the_remaining_width_for_a_partial_surname() {
-        let measure = LabelMeasure;
-        let center = crate::ui::consts::MARGIN_X + RowStyle::CAST.w * 0.5;
-        let (frame, _) = label_frames(center, 100.0, &measure);
-        let text = name_caption("Алена Сяргеева 6", frame.w, true, &measure);
-        assert!(text.starts_with("Алена С"), "single-line elision must not discard the whole surname: {text}");
-        assert!(text.ends_with('…'));
-        assert!(measure.width_str(&text, theme::size::LABEL, true) <= frame.w);
-    }
-
     /// Issue 13: a cast label is part of its tile. A headshot scrolling out past either panel edge
     /// carries its name and role with it at the slot's full width — no clamp to the safe frame,
     /// which narrowed and re-elided the names of tiles near both edges. `label_frames` takes no
@@ -159,7 +136,7 @@ mod tests {
     #[test]
     fn a_cast_label_moves_off_screen_with_its_tile_and_keeps_its_own_width() {
         let measure = LabelMeasure;
-        let budget = SLOT - theme::space::SM;
+        let budget = RowStyle::CAST.cell_w;
         let scr_w = crate::ui::consts::SCR_W;
         for cx in [-40.0, 60.0, scr_w - 60.0, scr_w + 40.0, 2300.0 + scr_w - 60.0] {
             let (name, role) = label_frames(cx, 100.0, &measure);
@@ -169,9 +146,6 @@ mod tests {
             }
             assert!(role.y + role.h <= 100.0 + RowStyle::CAST.h + UNDER_H,
                 "both caption lines fit in the space the next shelf reserves");
-            let long = "Alexandra Wolkowicz-Harrington";
-            assert_eq!(name_caption(long, name.w, false, &measure),
-                name_caption(long, budget, false, &measure));
         }
     }
 

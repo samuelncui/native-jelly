@@ -113,7 +113,7 @@ fn eviction_plan(rows: usize, per_screen: usize) -> Result<Vec<Stage>, Unfit> {
 fn shelf_offset(col: usize, n: usize) -> f32 {
     use crate::ui::card_row::{scroll_into_view, RowStyle};
     let s = RowStyle::HOME;
-    scroll_into_view(0.0, col, n, s.w, s.gap, crate::ui::consts::SCR_W - 2.0 * s.margin_x)
+    scroll_into_view(0.0, col, n, s.w, s.gap(), crate::ui::consts::SCR_W - 2.0 * s.margin_x)
 }
 
 /// The shortest shelf 0 whose deepest card is far enough along. How many that is follows from the size

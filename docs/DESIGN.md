@@ -97,6 +97,7 @@ A wall divides the width it has evenly among its columns, so its gap follows fro
 - To the left, to the right and upwards a card takes half of what its width or height grows by. Downwards it takes that and the height of the text under it, which is one number for a kind of card however many lines a title has.
 - A heading belongs to the row under it and moves up with it.
 - A control or a rail stays where it is, so the cards beside it start 24 from it and what a popped card takes on that side.
+- Text that is always under a card may be wider than the card, as a name is under a portrait. Then the next card keeps the 24 from the text. That width is part of the kind of card (`RowStyle::cell_w`). The name of the focused card moves when it does not fit; the others are cut short.
 - The text under a card has one place, measured from the edge of the popped card. It does not move when the card pops, and neither does the text that is always there, under an episode or a portrait.
 - A pressed card dips to its resting size, and nothing around it moves.
 

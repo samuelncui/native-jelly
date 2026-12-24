@@ -306,7 +306,7 @@ fn a_vertical_step_between_shelves_keeps_the_visual_column() {
     fixture.query("column").shelves(vec![shelf(Kind::Movie, "a", 20), shelf(Kind::Show, "b", 20)]);
     let mut screen = fixture.screen();
     let style = layout::style(Kind::Movie);
-    screen.rows[0].motion.restore_scroll(4.0 * (style.w + style.gap), 20, &style);
+    screen.rows[0].motion.restore_scroll(4.0 * style.pitch(), 20, &style);
     let mut engine = FocusEngine::new();
     let sixth = screen.key(screen.rows[0].elems[6]);
     engine.set(OWNER, sixth, Some(screen.rows[0].group), By::Restore);

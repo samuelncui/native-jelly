@@ -359,8 +359,7 @@ fn detail_focus_navigation_walks_the_filmstrip_through_tabs_and_both_rows() {
         move_dir(&mut engine, &screen, owner, Dir::Down, &context),
         "metadata row must enter the next section",
     );
-    // The second portrait stands nearer to the middle of the first episode than the first one does.
-    assert_eq!(out.elem, screen.engine_key(cast::elem(1).unwrap()).unwrap());
+    assert_eq!(out.elem, screen.engine_key(cast::elem(0).unwrap()).unwrap());
 
     let back_text = expect_move(
         move_dir(&mut engine, &screen, owner, Dir::Up, &context),

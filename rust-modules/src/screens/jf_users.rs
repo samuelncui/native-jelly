@@ -53,15 +53,15 @@ const ROWS: usize = TILES.div_ceil(COMPACT.per_row);
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Grid {
     avatar: f32,
-    gap: f32,
+    /// A name is wider than its circle.
+    name_w: f32,
     per_row: usize,
     /// The first row's top edge.
     top: f32,
 }
-const FULL: Grid = Grid { avatar: 220.0, gap: 72.0, per_row: 6, top: 384.0 };
-const COMPACT: Grid = Grid { avatar: 160.0, gap: 56.0, per_row: 7, top: 288.0 };
-/// Under a popped circle: the gap to its name, the name, and the air before a second row. The gap
-/// between two circles is wider than between other cards, because a name is wider than its circle.
+const FULL: Grid = Grid { avatar: 220.0, name_w: 268.0, per_row: 6, top: 384.0 };
+const COMPACT: Grid = Grid { avatar: 160.0, name_w: 192.0, per_row: 7, top: 288.0 };
+/// Under a popped circle: the gap to its name, the name, and the air before a second row.
 const NAME_GAP: f32 = 30.0;
 const NAME_H: f32 = 44.0;
 const ROW_AIR: f32 = 40.0;
@@ -171,8 +171,8 @@ impl JfUsersScreen {
     /// The kind of card of row `row`, centred on the screen.
     fn style(&self, row: usize) -> RowStyle {
         let g = self.grid();
-        let style = RowStyle { w: g.avatar, h: g.avatar, gap: g.gap, ..RowStyle::CAST };
-        RowStyle { margin_x: (SCR_W - self.in_row(row) as f32 * style.pitch() + g.gap) * 0.5, ..style }
+        let style = RowStyle { w: g.avatar, h: g.avatar, cell_w: g.name_w, ..RowStyle::CAST };
+        RowStyle { margin_x: (SCR_W - self.in_row(row) as f32 * style.pitch() + style.gap()) * 0.5, ..style }
     }
 
     fn in_row(&self, row: usize) -> usize {
@@ -262,7 +262,7 @@ impl JfUsersScreen {
         fx.push(Fx::App(AppFx::Loop(req)));
     }
 
-    fn draw_tile(&self, p: Painter, i: usize, at: &CardAt, focused: bool) {
+    fn draw_tile(&self, p: Painter, i: usize, at: &CardAt, focused: bool, measure: &dyn Measure) {
         let (rest, r) = (at.stands(), at.rect());
         let name = match self.people.get(i) {
             Some(person) => {
@@ -289,15 +289,8 @@ impl JfUsersScreen {
                 msg::settings_account_add_user()
             }
         };
-        let ink = if focused { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY };
-        let mut view = TextView::new(name, theme::size::BODY, ink).h(HAlign::Center).max_lines(1);
-        if focused {
-            view = view.bold();
-        }
-        let g = self.grid();
-        let name_w = g.avatar + g.gap - 12.0;
         let name_y = rest.y + rest.h + self.style(0).grow_y() + NAME_GAP;
-        view.draw(p, Rect::new(rest.cx() - name_w * 0.5, name_y, name_w, NAME_H));
+        card_row::draw_name(p, name, (rest.cx(), name_y), self.grid().name_w, theme::size::BODY, focused, measure);
         if self.checking.as_ref().is_some_and(|(index, _)| usize::from(*index) == i) {
             let gutter = crate::ui::widgets::Spinner::inline_gutter();
             crate::ui::widgets::Spinner::leading(rest.cx() - gutter * 0.5, name_y + NAME_H + 24.0)
@@ -423,7 +416,7 @@ impl<H: AppLike> Screen<H> for JfUsersScreen {
         let focus = self.focused(f.focus.current);
         for row in 0..ROWS {
             self.cards(row, focus, f.press.scale)
-                .each(|col, at, focused| self.draw_tile(p, row * self.grid().per_row + col, &at, focused));
+                .each(|col, at, focused| self.draw_tile(p, row * self.grid().per_row + col, &at, focused, f.measure));
         }
         self.draw_footer(p, f.measure);
         if f.records_stops() {

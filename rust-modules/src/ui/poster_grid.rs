@@ -7,7 +7,7 @@
 //! functions are what a page scrolls by, and the D-pad's [`neighbour`].
 
 use crate::ui::card_row::{self, CardAt, Face, RowStyle, TileLabel};
-use crate::ui::consts::{MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
+use crate::ui::consts::{GAP, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::screen::{At, Placed};
 use crate::ui::widgets::{pop_factor, CARD_FOCUS_SCALE};
 use crate::ui::{Painter, Rect, Spring};
@@ -17,7 +17,7 @@ pub(crate) const STYLE: RowStyle = spread(RowStyle::HOME, COLS, SCR_W - MARGIN_X
 
 /// Cards of `kind` in `cols` columns that share out the width up to `right`.
 pub(crate) const fn spread(kind: RowStyle, cols: usize, right: f32) -> RowStyle {
-    RowStyle { gap: (right - kind.margin_x - cols as f32 * kind.w) / (cols as f32 - 1.0), ..kind }
+    RowStyle { cell_w: (right - kind.margin_x - kind.w) / (cols as f32 - 1.0) - GAP, ..kind }
 }
 
 /// A card that lost focus and is still shrinking back to rest.
@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn the_columns_share_the_width_and_stand_no_closer_than_two_cards_do() {
         for (sty, cols) in [(STYLE, COLS), (EPISODES, 4)] {
-            assert!(sty.gap >= GAP - 0.001, "{}", sty.gap);
+            assert!(sty.gap() >= GAP - 0.001, "{}", sty.gap());
             let pops = CardPops::new();
             let last = Wall { sty, cols, ..wall(&pops, None) }.at(cols - 1).rect();
             assert!((last.x + last.w - (SCR_W - MARGIN_X)).abs() < 0.01);
@@ -343,7 +343,7 @@ mod tests {
                 let a = wall.at(i).rect();
                 if i % COLS + 1 < COLS {
                     let b = wall.at(i + 1).rect();
-                    assert!((b.x - a.x - a.w - STYLE.gap).abs() < 0.01, "beside {i} with the focus on {focus}");
+                    assert!((b.x - a.x - a.w - STYLE.gap()).abs() < 0.01, "beside {i} with the focus on {focus}");
                 }
                 let below = wall.at(i + COLS).rect();
                 assert!(below.y - a.y - a.h >= GAP - 0.01, "under {i} with the focus on {focus}: {}", below.y - a.y - a.h);

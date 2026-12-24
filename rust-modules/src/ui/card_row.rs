@@ -18,7 +18,7 @@ use crate::ui::screen::{At, Placed};
 use crate::ui::tile::{TileFacts, TileKind};
 use crate::ui::widgets::{card, pop_factor, Art, CARD_FOCUS_SCALE};
 use crate::ui::{Painter, Rect, Spring};
-use std::os::raw::c_char;
+use std::os::raw::{c_char, c_int};
 
 /// How many cells of one row can be animating their focus pop at once: every cell a row can show
 /// (the cast row, the narrowest pitch, shows at most 10; `max_visible_cells` bounds it at 11) plus a
@@ -32,14 +32,14 @@ pub(crate) const POP_CELLS: usize = 16;
 /// says is off screen is one whose pop may be set down unseen.
 fn cell_on_screen(i: usize, scroll: f32, sty: &RowStyle) -> bool {
     let grow = sty.w * (CARD_FOCUS_SCALE - 1.0) * 0.5 + GLOW_PAD;
-    let x = sty.margin_x + i as f32 * (sty.w + sty.gap) - scroll;
+    let x = sty.margin_x + i as f32 * sty.pitch() - scroll;
     crate::ui::on_axis(x - grow, sty.w + 2.0 * grow, SCR_W, 0.0)
 }
 
 /// The most cells of a row in `sty` that [`cell_on_screen`] can count at once, at any scroll.
 fn max_visible_cells(sty: &RowStyle) -> usize {
     let grow = sty.w * (CARD_FOCUS_SCALE - 1.0) * 0.5 + GLOW_PAD;
-    ((SCR_W + sty.w + 2.0 * grow) / (sty.w + sty.gap)).ceil() as usize + 1
+    ((SCR_W + sty.w + 2.0 * grow) / sty.pitch()).ceil() as usize + 1
 }
 
 /// The focus pops of a row's cells, kept only for the cells that are moving: a cell not held here
@@ -112,7 +112,9 @@ impl<const N: usize> Pops<N> {
 pub(crate) struct RowStyle {
     pub w: f32,
     pub h: f32,
-    pub gap: f32,
+    /// The width a card has to itself, which the next one keeps `GAP` from: its own width, or that of the
+    /// text always under it when that is wider, or its share of a wall.
+    pub cell_w: f32,
     pub margin_x: f32,
     pub radius: f32,
     pub k_scale: f32,
@@ -154,7 +156,7 @@ impl RowStyle {
     pub(crate) const HOME: RowStyle = RowStyle {
         w: CARD_W,
         h: CARD_H,
-        gap: GAP,
+        cell_w: CARD_W,
         margin_x: MARGIN_X,
         radius: theme::CARD_RING_RAD,
         k_scale: K_SCALE,
@@ -175,7 +177,7 @@ impl RowStyle {
     pub(crate) const EPISODE: RowStyle = RowStyle {
         w: 414.0,
         h: 233.0,
-        gap: GAP,
+        cell_w: 414.0,
         margin_x: MARGIN_X,
         radius: theme::CARD_RING_RAD,
         k_scale: K_SCALE,
@@ -189,7 +191,7 @@ impl RowStyle {
     pub(crate) const CAST: RowStyle = RowStyle {
         w: 190.0, // = detail CAST_D
         h: 190.0,
-        gap: GAP,
+        cell_w: 216.0,
         margin_x: MARGIN_X,
         radius: 95.0, // = w/2 (circle); draw_* recomputes per-rect anyway when `circular`
         k_scale: K_SCALE,
@@ -222,7 +224,12 @@ impl RowStyle {
     /// From one card's edge to the same edge of the next.
     #[inline]
     pub(crate) const fn pitch(&self) -> f32 {
-        self.w + self.gap
+        self.cell_w + GAP
+    }
+    /// Between two resting cards.
+    #[inline]
+    pub(crate) const fn gap(&self) -> f32 {
+        self.pitch() - self.w
     }
     /// Corner radius for a tile of size `rect` at radius-scale `s`: half-width for a circle, else the
     /// style's fixed radius scaled with the focus pop.
@@ -339,7 +346,7 @@ impl CardRow {
     }
     fn scroll_target(&self, focused: usize, n: usize, sty: &RowStyle) -> f32 {
         let vw = SCR_W - 2.0 * sty.margin_x;
-        scroll_into_view(self.scroll_x.pos, focused, n, sty.w, sty.gap, vw)
+        scroll_into_view(self.scroll_x.pos, focused, n, sty.w, sty.gap(), vw)
     }
     /// Cell `i`'s live focus-pop scale: its spring while it is moving, 1 at rest. Every cell of a
     /// row of any length crossfades its pop as focus steps past it — the entire focus treatment
@@ -378,7 +385,7 @@ impl CardRow {
     /// The scroll at which the last of `n` cells stands at the right margin.
     fn max_scroll(n: usize, sty: &RowStyle) -> f32 {
         let viewport = SCR_W - 2.0 * sty.margin_x;
-        (n as f32 * (sty.w + sty.gap) - sty.gap - viewport).max(0.0)
+        (n as f32 * sty.pitch() - sty.gap() - viewport).max(0.0)
     }
     /// Which cell holds focus (`-1` none), as `update` last recorded it.
     #[inline]
@@ -1332,6 +1339,22 @@ pub(crate) fn place_label(p: Painter, rect: Rect, sty: &RowStyle, w: f32, lag: f
     LabelPlace { x: lead, w: (hi - lead).min(w).max(0.0).floor(), centred: false }
 }
 
+/// The name that is always under a card, in one line around `cx`: cut short where it does not fit `w`,
+/// and, on the focused card, whole and moving like every focused title.
+pub(crate) fn draw_name(p: Painter, name: &str, (cx, y): (f32, f32), w: f32, sz: c_int, focused: bool,
+    measure: &dyn nj_machine::machine::Measure) {
+    let at = LabelPlace { x: cx - w * 0.5, w, centred: true };
+    let shown = if focused { name.to_owned() }
+        else { nj_gfx::text::elide_by(name, w, false, |s| measure.width_str(s, sz, false)) };
+    let width = measure.width_str(&shown, sz, focused);
+    let Ok(text) = std::ffi::CString::new(shown) else { return };
+    if focused {
+        title_marquee(p, at, text.as_ptr(), y, false, width, sz);
+    } else {
+        p.text(text.as_ptr(), at.run_x(width), y, sz, theme::TEXT_SECONDARY, 0, 0);
+    }
+}
+
 /// The focused tile's single-line title, drawn in the block `at`: plain whenever the run fits the
 /// block, else a looping [`marquee_x`] inside it — see the section doc above for why. Reports to
 /// [`nj_machine::idle`] only on a frame the marquee is actually gliding, so a screen full of short
@@ -1351,8 +1374,9 @@ fn title_marquee(
     y: f32,
     glyph: bool,
     w: f32,
+    sz: c_int,
 ) {
-    let (sz, bold) = (theme::size::LABEL, 1);
+    let bold = 1;
     let isz = play_icon_size(sz);
     let lead = glyph_lead(sz, glyph);
     let budget = (at.w - lead).max(0.0);
@@ -1433,7 +1457,7 @@ fn title_w(text: *const c_char, measure: &dyn nj_machine::machine::Measure) -> f
 /// breaks mid-pop. The block's y anchor is already unscaled two lines up, for the same reason.
 #[inline]
 fn under_budget(sty: &RowStyle) -> f32 {
-    2.0 * sty.w + 2.0 * sty.gap
+    2.0 * sty.w + 2.0 * sty.gap()
 }
 
 /// **Where a focused tile's label block actually lands on the panel** — its left edge and its
@@ -1472,7 +1496,7 @@ fn draw_label_block(
     });
     let at = place_label(p, rect, sty, title_run.max(caption_run), label.settle_lag);
     if let Some(t) = &label.title {
-        title_marquee(p, at, t.as_ptr(), y, label.glyph, title_w_val.unwrap_or(0.0));
+        title_marquee(p, at, t.as_ptr(), y, label.glyph, title_w_val.unwrap_or(0.0), theme::size::LABEL);
         y += TEXT_LINE_H + TEXT_LINE_GAP;
     }
     if let Some(s) = &caption_str {
@@ -2198,7 +2222,7 @@ mod tests {
     fn a_label_block_keeps_its_placement_through_the_scroll_glide() {
         for sty in [RowStyle::HOME, RowStyle::EPISODE] {
             let n = 14;
-            let pitch = sty.w + sty.gap;
+            let pitch = sty.pitch();
             for from in 0..n - 1 {
                 let mut row = CardRow::new();
                 for _ in 0..600 {
@@ -2305,7 +2329,7 @@ mod shelf_tests {
             for pops in [vec![], vec![(3, grown(0.5)), (4, grown(0.5))], vec![(0, grown(1.0))], vec![(7, grown(1.0))],
                 vec![(1, grown(0.1)), (2, grown(0.3)), (3, grown(0.2)), (4, grown(0.4))]] {
                 for gap in gaps(&sty, &pops) {
-                    assert!((gap - sty.gap).abs() < 0.001, "{gap} for {} with {pops:?}", sty.gap);
+                    assert!((gap - sty.gap()).abs() < 0.001, "{gap} for {} with {pops:?}", sty.gap());
                 }
             }
         }
@@ -2414,6 +2438,17 @@ mod shelf_tests {
             let popped = sty.h + sty.grow_y();
             assert!((sty.text_top() - popped - TEXT_DROP).abs() < 0.001);
             assert!((popped + sty.text_h - (sty.h + sty.room(1.0).1)).abs() < 0.001);
+        }
+    }
+
+    /// What is always under one card is as far from what is under the next as two cards are, and no card
+    /// is wider than the room it has.
+    #[test]
+    fn neighbours_keep_the_gap_by_the_wider_of_the_card_and_its_text() {
+        for sty in STYLES {
+            assert!(sty.cell_w >= sty.w && sty.gap() >= GAP);
+            let at = |i| CardAt::in_line(i, (sty.margin_x, 0.0), &sty, std::iter::empty()).rest.cx();
+            assert_eq!(at(1) - at(0) - sty.cell_w, GAP);
         }
     }
 }

@@ -143,7 +143,7 @@ impl Layout {
     #[cfg(test)]
     pub(super) fn cell_x(&self, col: usize) -> f32 {
         let style = self.style();
-        MARGIN_X + col as f32 * (style.w + style.gap)
+        MARGIN_X + col as f32 * style.pitch()
     }
 
     pub(super) fn library_h(&self) -> f32 {
@@ -366,7 +366,7 @@ mod tests {
                     assert!((rail.x - (card.x + card.w) - GAP).abs() < 0.01, "{} beside {}", card.x + card.w, rail.x);
                 }
             }
-            assert!(lay.style().gap >= GAP - 0.001, "{}", lay.style().gap);
+            assert!(lay.style().gap() >= GAP - 0.001, "{}", lay.style().gap());
         }
     }
 
