@@ -411,12 +411,14 @@ mod tests {
             &[(14, true), (11, false), (14, false), (20, false), (8, false)],
             &[(17, true), (18, true), (17, false), (17, true), (23, false)],
         ];
+        let (before, after) = STYLE.room(1.0);
+        let jump = (before + after) / 4.0;
         for steps in cases {
             for frames in [1, 3, 8, 90] {
                 let (mut pops, mut elem, mut at) = (walked(COLS * 2 - 1, &[], 0), COLS as u32 * 2 - 1, COLS * 2 - 1);
                 let open = |pops: &CardPops, elem, at: usize| {
                     let wall = Wall { focus: Some((elem, at)), ..wall(pops, None) };
-                    (wall.row_open(at / COLS), pops.open(Some(at / COLS)).map(|(_, open)| open).sum::<f32>(), wall.row_top(8))
+                    (wall.row_open(at / COLS), pops.open(Some(at / COLS)).map(|(_, open)| open).sum::<f32>(), [0, 1, 2, 3, 4, 8].map(|row| wall.row_top(row)))
                 };
                 let mut last = open(&pops, elem, at).2;
                 for (n, &(to, moves)) in steps.iter().enumerate() {
@@ -424,16 +426,30 @@ mod tests {
                     if moves { elem = 100 + n as u32; } else { pops.follow(|i| (i == at).then_some(elem), |e| (e == elem).then_some(at)); }
                     for _ in 0..if n + 1 == steps.len() { 180 } else { frames } {
                         pops.tick(Some((elem, at)), COLS, &STYLE, DT);
-                        let (_, sum, below) = open(&pops, elem, at);
+                        let (_, sum, tops) = open(&pops, elem, at);
                         assert!((sum - 1.0).abs() < 0.01, "{steps:?} every {frames}: the rows are open by {sum}");
-                        assert!((below - last).abs() < 1.0, "{steps:?} every {frames}: the rows below jump from {last} to {below}");
-                        last = below;
+                        let moved = tops.iter().zip(last).map(|(to, from)| (to - from).abs());
+                        assert!(moved.fold(0.0, f32::max) < jump, "{steps:?} every {frames}: a row jumps, from {last:?} to {tops:?}");
+                        assert!((tops[5] - last[5]).abs() < 1.0, "{steps:?} every {frames}: the rows below all of them stay");
+                        last = tops;
                     }
                 }
                 assert_eq!(open(&pops, elem, at).0, 1.0);
                 assert_eq!(pops.rows.len(), 1);
             }
         }
+    }
+
+    /// The user comes to a wall that is at rest: its first row opens as the card grows.
+    #[test]
+    fn a_row_the_user_comes_to_opens_with_its_card() {
+        let mut pops = CardPops::new();
+        pops.tick(None, COLS, &STYLE, DT);
+        pops.lift(1, 1);
+        assert_eq!(wall(&pops, Some(1)).row_open(0), 0.0, "nothing jumps before the first frame");
+        pops.tick(Some((1, 1)), COLS, &STYLE, DT);
+        let open = wall(&pops, Some(1)).row_open(0);
+        assert!(open > 0.0 && open < 0.25, "{open}");
     }
 
     /// The pointer comes to a row from the one above it and from the one below, on any line of the card.
