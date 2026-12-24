@@ -2032,8 +2032,17 @@ pub(super) fn step_local_erasure(bridge: &mut super::bridge::Bridge,
 }
 
 /// The stored data is gone (a clear that did not land retries and never gets here): leave for the
-/// sign-in screen and start the app again. This process keeps its session revoked, which only a
-/// new start ends; a sign-in made in it could not be kept, and Home would never load.
+/// sign-in screen and start the app again. A new process holds nothing of the old data, whatever
+/// kept it in memory, and only one can put back what is set up once per process:
+///
+/// * the language. Deleting resets it to the television's, and the strings and glyph faces are chosen
+///   at start (`nj_platform::i18n::initialize`);
+/// * the crash and error logs. Their files are deleted, and `src/main.c` opens them at start: without
+///   a restart it would go on writing into the deleted ones;
+/// * storage diagnostics, which `storage::diagnostics::disable` ends for the whole process.
+///
+/// The session is a fourth: it stays revoked and without an install id until the next start, so a
+/// sign-in made in this process would not be kept, and Home would never load.
 pub(super) fn finish_local_erasure(bridge: &super::bridge::Bridge,
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>) {
     if delete_outcome(bridge.auth_read().0.delete_leftovers).to_sign_in {
