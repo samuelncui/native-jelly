@@ -147,12 +147,14 @@ impl FavouritesScreen {
             rows: Vec::new(), scroll: Spring::at(0.0), scroll_target: 0.0, ground: PageGround::new() }
     }
 
-    /// The page with one shelf of `count` films already read.
+    /// The page with one shelf of `count` films already read. Their ids differ in the 13 digits that
+    /// make the rating key (`jf::ids::intern`): ids that start with zeros would take key 1 for the rest
+    /// of the process, and the playback tests' server has its first item there.
     #[cfg(test)]
     pub(crate) fn with_films_for_test(entry: EntryId, sid: ServerId, count: u32) -> Self {
         let mut screen = Self::new(entry, sid);
         screen.land(Favourites { movies: Some((0..count).map(|n| crate::jf::models::BaseItemDto {
-            id: format!("{n:032x}"), kind: "Movie".into(), name: format!("Film {n}"), ..Default::default() }).collect()), ..Default::default() });
+            id: format!("f11a{n:09x}{:019}", 0), kind: "Movie".into(), name: format!("Film {n}"), ..Default::default() }).collect()), ..Default::default() });
         screen
     }
 
