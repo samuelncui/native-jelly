@@ -122,7 +122,7 @@ impl Language {
     }
     /// The bare ISO 639 language subtag — what a TV or process locale such as `zh-CN` shares
     /// with [`Self::tag`] when it may also supply the regional formatting.
-    fn language_subtag(self) -> &'static str {
+    pub fn language_subtag(self) -> &'static str {
         match self {
             Self::ZhHans | Self::ZhHant => "zh",
             Self::PtBr => "pt",

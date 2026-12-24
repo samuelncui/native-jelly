@@ -151,7 +151,8 @@ the client speaks. Where ICU has no name, the English one stays.
 
 Requests to the Jellyfin server do not carry the UI language: the server returns its metadata in the
 language it stored it in. This preference does not change media audio/subtitle selection or library
-sorting. Launcher metadata follows webOS's system language independently of the app override. Its
+sorting. A subtitle download without a subtitle language chosen on the server starts in the UI
+language. Launcher metadata follows webOS's system language independently of the app override. Its
 Chinese descriptions live in `pkg/resources/zh/Hans/CN/`, `zh/Hant/TW/` and `zh/Hant/HK/`
 (`docs/distribution.md` §12.2).
 
