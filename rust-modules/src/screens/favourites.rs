@@ -18,7 +18,7 @@ use crate::catalog::ServerId;
 use crate::catalog_fetch::PmsMovie;
 use crate::jf::favourites::{Favourites, Person};
 use crate::screens::registry::{hold_card, tile_facts, AppFx, AppLike, ContentArg, ContentReq, HomeTab};
-use crate::ui::card_row::{self, CardRow, RowStyle, TileLabel};
+use crate::ui::card_row::{self, CardRow, Face, RowStyle, Shelf, TileLabel};
 use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W, TITLE_DY};
 use crate::ui::frame::Budget;
 use crate::ui::screen::{Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Focusable, GroupKind,
@@ -232,14 +232,12 @@ impl FavouritesScreen {
             .find_map(|(row, model)| model.elems.iter().position(|e| *e == elem).map(|col| (row, col)))
     }
 
-    fn rect(&self, row: usize, col: usize, at: At) -> Rect {
-        let kinds = self.kinds();
+    fn cards(&self, row: usize, at: At, focus: Option<(usize, usize)>, press: f32) -> Shelf<'_> {
         let shelf = &self.rows[row];
-        let style = shelf.kind.style();
         let scroll = if at == At::Drawn { self.scroll.pos } else { self.scroll_target };
-        let origin = top(&kinds, row, |i| self.rows[i].motion.band_expand());
-        card_row::tile_rect(col, style.margin_x, style.w + style.gap, shelf.motion.scroll_x(),
-            origin + HEAD_TO_ROW - scroll, (style.w, style.h))
+        let origin = top(&self.kinds(), row, |i| self.rows[i].motion.band_expand());
+        let focus = focus.filter(|(r, _)| *r == row).map(|(_, col)| col);
+        Shelf::new(&shelf.motion, shelf.kind.style(), shelf.elems.len(), origin + HEAD_TO_ROW - scroll, focus, press)
     }
 
     fn reveal(&mut self, key: FocusKey<u32>) {
@@ -330,48 +328,40 @@ impl FavouritesScreen {
         self.failed.then(|| self.status_overlay(0).action_frame_measured(measure)).flatten()
     }
 
-    fn tile<H: AppLike>(&self, row: usize, col: usize, focused: bool, f: &mut DrawFrame<'_, '_, H>, p: Painter) {
+    fn face(&self, row: usize, col: usize) -> Option<Face<'_>> {
         let model = &self.rows[row];
-        let style = model.kind.style();
-        let rest = self.rect(row, col, At::Drawn);
-        let press = if focused && f.press.scale > 0.0 { f.press.scale } else { 1.0 };
-        let scale = model.motion.scale(col) * press;
-        let rect = rest.scaled(scale);
-        if crate::ui::on_axis(rect.x, rect.w, SCR_W, 32.0) {
-            let settle = model.motion.settle_lag(model.elems.len(), col, &style);
-            let reveal = model.motion.band_reveal();
-            match &model.cards[col] {
-                Card::Media(m) => {
-                    let still = model.kind == Kind::Episode;
-                    let art = |m| if still { Art::Still(Some(tile_facts::of(m))) } else { Art::Poster(Some(tile_facts::of(m))) };
-                    let resume = if still { None } else { m.resume_frac() };
-                    if focused {
-                        let label = card_row::poster_label(&tile_facts::of(m)).revealed(reveal).settling(settle);
-                        card_row::draw_focused(p, art(m), rect, scale, &style, resume, &label, f.measure);
-                    } else {
-                        card_row::draw_tile(p, art(m), rect, scale, &style, resume);
-                    }
-                    if still {
-                        widgets::still_overlay(p, &tile_facts::of(m), rect, style.tile_radius(rect, scale), false, f.measure);
-                    }
-                }
-                Card::Person(person) => {
-                    let art = Art::Person { sid: self.sid.raw(), key: &person.thumb, res: (300, 300) };
-                    if focused {
-                        let label = TileLabel::title(&person.name).revealed(reveal).settling(settle);
-                        card_row::draw_focused(p, art, rect, scale, &style, None, &label, f.measure);
-                    } else {
-                        card_row::draw_tile(p, art, rect, scale, &style, None);
-                    }
-                }
+        Some(match model.cards.get(col)? {
+            Card::Media(m) => {
+                let facts = tile_facts::of(m);
+                let (art, resume) = if model.kind == Kind::Episode { (Art::Still(Some(facts)), None) }
+                    else { (Art::Poster(Some(facts)), m.resume_frac()) };
+                Face { art, resume, label: card_row::poster_label(&facts) }
             }
-        }
+            Card::Person(person) => Face {
+                art: Art::Person { sid: self.sid.raw(), key: &person.thumb, res: (300, 300) },
+                resume: None,
+                label: TileLabel::title(&person.name),
+            },
+        })
+    }
+
+    fn draw_row<H: AppLike>(&self, row: usize, focus: Option<(usize, usize)>, f: &mut DrawFrame<'_, '_, H>, p: Painter) {
+        let model = &self.rows[row];
+        let shelf = self.cards(row, At::Drawn, focus, f.press.scale);
+        shelf.draw(p, f.measure, |col| self.face(row, col), |p, col, at, _| {
+            if let (Kind::Episode, Card::Media(m)) = (model.kind, &model.cards[col]) {
+                widgets::still_overlay(p, &tile_facts::of(m), at.rect(), shelf.sty.tile_radius(at.rect(), at.scale), false,
+                    f.measure);
+            }
+        });
         if !f.records_stops() { return; }
-        let elem = model.elems[col];
-        let Some(placed) = <Self as Focusable<H>>::place(self, &elem, f.cx, At::Drawn) else { return };
-        f.stop(p, Stop { key: self.key(elem), rect: placed.rect, rest_rect: placed.rest_rect, clip: placed.clip,
-            hover: Hover::Focus,
-            activate: if model.kind.elem_kind() == ElemKind::Bare { Activate::Immediate } else { Activate::Press } });
+        for col in (0..shelf.n).filter(|&col| Some(col) != shelf.focus).chain(shelf.focus) {
+            let elem = model.elems[col];
+            let Some(placed) = <Self as Focusable<H>>::place(self, &elem, f.cx, At::Drawn) else { continue };
+            f.stop(p, Stop { key: self.key(elem), rect: placed.rect, rest_rect: placed.rest_rect, clip: placed.clip,
+                hover: Hover::Focus,
+                activate: if model.kind.elem_kind() == ElemKind::Bare { Activate::Immediate } else { Activate::Press } });
+        }
     }
 }
 
@@ -419,7 +409,7 @@ impl<H: AppLike> Focusable<H> for FavouritesScreen {
             out.push(GroupSpec { id: row.kind.group(), kind: GroupKind::Row { wrap: false }, seat: Seat::Projected,
                 reachable: AxisMask::BOTH,
                 edge: [EdgeRule::Geometric, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop],
-                extent: self.rect(i, 0, At::SpringTarget), len: row.elems.len(), elem: row.kind.elem_kind() });
+                extent: self.cards(i, At::SpringTarget, None, 1.0).settled(0).rect(), len: row.elems.len(), elem: row.kind.elem_kind() });
         }
     }
     fn group_of(&self, key: &u32, _: &Cx<'_, H>) -> Option<GroupId> {
@@ -441,12 +431,9 @@ impl<H: AppLike> Focusable<H> for FavouritesScreen {
             return Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) });
         }
         let (row, col) = self.locate(*key)?;
-        let rect = self.rect(row, col, at);
-        let painted = if at == At::Drawn { rect.scaled(self.rows[row].motion.scale(col)) } else { rect };
-        // The page paints beneath the glass, but the standing strip owns those hits.
+        let focus = cx.focus.current.filter(|key| key.entry == self.entry).and_then(|key| self.locate(key.elem));
         let floor = widgets::TOP_BAR_BOTTOM;
-        Some(Placed { rect: painted, rest_rect: rect, clip: Rect::new(0.0, floor, SCR_W, SCR_H - floor),
-            index: Some(col as u32) })
+        Some(self.cards(row, at, focus, 1.0).placed(col, at, Rect::new(0.0, floor, SCR_W, SCR_H - floor)))
     }
     fn reconcile(&self, want: FocusKey<u32>, _: &Cx<'_, H>) -> FocusKey<u32> {
         if want.entry == self.entry && self.locate(want.elem).is_some() { return want; }
@@ -467,9 +454,7 @@ impl<H: AppLike> Focusable<H> for FavouritesScreen {
         let Some(row) = self.rows.iter().find(|row| row.kind.group() == group) else {
             return self.key(HomeTab::Favourites.strip_elem());
         };
-        let style = row.kind.style();
-        let col = card_row::column_near_x(from.rect.cx(), style.margin_x, style.w + style.gap, style.w,
-            row.motion.scroll_x(), row.elems.len(), from.index.unwrap_or(0) as usize);
+        let col = Shelf::new(&row.motion, row.kind.style(), row.elems.len(), 0.0, None, 1.0).nearest(&from);
         self.key(row.elems[col.min(row.elems.len() - 1)])
     }
 }
@@ -500,13 +485,7 @@ impl<H: AppLike> Screen<H> for FavouritesScreen {
             if !crate::ui::on_axis(shelf, block_h(row.kind, row.motion.band_expand()), SCR_H, 0.0) { continue; }
             card_row::draw_heading(p, row.kind.title(), "", MARGIN_X, shelf - row.motion.lift(), f32::INFINITY,
                 f.measure);
-            let focused = focus.filter(|(r, _)| *r == i).map(|(_, col)| col);
-            for col in (0..row.elems.len()).filter(|col| Some(*col) != focused) {
-                self.tile(i, col, false, f, p);
-            }
-            if let Some(col) = focused {
-                self.tile(i, col, true, f, p);
-            }
+            self.draw_row(i, focus, f, p);
         }
     }
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }
@@ -623,9 +602,9 @@ mod tests {
         assert_eq!(s.kinds(), [Kind::Movie, Kind::Episode, Kind::Person]);
         assert_eq!(s.rows[1].elems.len(), 2);
         // Each shelf stacks one block below the last, and the episodes are landscape stills.
-        let tops: Vec<f32> = (0..3).map(|i| s.rect(i, 0, At::SpringTarget).y).collect();
+        let tops: Vec<f32> = (0..3).map(|i| s.cards(i, At::SpringTarget, None, 1.0).settled(0).rest.y).collect();
         assert!(tops[0] < tops[1] && tops[1] < tops[2]);
-        assert!(s.rect(1, 0, At::SpringTarget).w > s.rect(1, 0, At::SpringTarget).h);
+        assert!(s.cards(1, At::SpringTarget, None, 1.0).settled(0).rest.w > s.cards(1, At::SpringTarget, None, 1.0).settled(0).rest.h);
         assert!(s.rows[2].kind.style().circular);
     }
 
