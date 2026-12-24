@@ -793,7 +793,7 @@ same dial in the same launch.
 
 ## 11. The scroll band as glass — built, measured, refused (2026-08-21)
 
-> **A lighter blur exists since 2026-12-24, as a setting: see "The header blur" at the end of this
+> **A blur with a smaller shader exists since 2026-12-24, as a setting: see "The header blur" at the end of this
 > section.** The refusal below is about the glass band, and its numbers are why the setting starts off
 > on this GPU generation.
 
@@ -994,8 +994,8 @@ the page's ground is laid over the same area in at most seven gradient quads.
 
 | the refusal's reason | the header blur |
 |---|---|
-| the composite is four fifths of the added work, 410,880 px of `fs_glass` | one quad of `fs_header`, twelve taps and two mixes, no lens, rim or frost: 1,920 x 118 = 227,000 px in the Library's wall, 138,000 on a collection, 895,000 on a playlist. On the way from a shelf of posters to the wall it starts at 1,920 x 828 = 1.6 million and shrinks with the scroll to that of the wall |
-| the direct source chain adds `region x 7/16` | the same chain over the header and the blur's own margin under it: about 173,000, 134,000 and 465,000 px, and 769,000 on the way to the wall |
+| the composite is four fifths of the added work, 410,880 px of `fs_glass` | one quad of `fs_header`, twelve taps and a few mixes, no lens, rim or frost: 1,920 x 118 = 227,000 px in the Library's wall, 138,000 on a collection, 895,000 on a playlist. On the way from a shelf of posters to the wall it starts at 1,920 x 829 = 1.6 million and shrinks with the scroll |
+| the direct source chain adds `region x 7/16` | the same chain over the header and the blur's own margin under it: about 173,000, 134,000 and 465,000 px, and 770,000 on the way to the wall |
 | a surface whose blur reaches the band has to copy the screen | the quad can be replayed into another source (`backdrop::replayable_surface`), so the tab bar's glass keeps its direct source |
 | one blur radius, so a hard line across the moving grid | over a wall the shader widens its taps with height and starts from no coverage at the bottom edge, so there is no line; on the way there its lower edge lies in the empty room over the toolbar |
 | Search paid for a blur of flat ground | only a page with a wall has it, and not where it rests on shelves |
@@ -1003,7 +1003,8 @@ the page's ground is laid over the same area in at most seven gradient quads.
 Where the blur covers it whole, the sharp content is not drawn. The way to the wall is the dear part, and lasts
 as long as one scroll; a playlist is the dearest wall, because its header is the tallest.
 
-**It is lighter, not free.** On the GPU this document measures, even half the band may cost
+**It is not free.** On the way to the wall and on a playlist it covers more than the refused band did, with a
+much smaller shader. On the GPU this document measures, even half the band may cost
 frames, so the switch starts off on the Mali generations before Bifrost
 (`gfx::affords_header_blur`) and on elsewhere; the viewer's own choice wins on both. A page at rest
 draws nothing again. The pixel counts are arithmetic over the code.

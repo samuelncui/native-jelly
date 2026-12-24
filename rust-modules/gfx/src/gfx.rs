@@ -5972,7 +5972,7 @@ pub fn note_renderer(renderer: &str) {
 }
 
 /// Whether the header blur starts on with this GPU. Not on the Mali generations before Bifrost: a
-/// Mali-T820 dropped frames under a glass band in this place, twice the strip's area (`docs/glass-hardware-budget.md`
+/// Mali-T820 dropped frames under a glass band in this place (`docs/glass-hardware-budget.md`
 /// section 11). They report OpenGL ES 3.2 like later ones, so the name decides and not the version.
 pub fn affords_header_blur() -> bool {
     HEADER_BLUR_AFFORDED.load(Ordering::Relaxed)
@@ -6003,7 +6003,7 @@ pub struct HeaderLook {
 /// The part `r` of the page, blurred and faded towards its top. The source is a backdrop like a glass
 /// surface's: declared in the discovery walk, drawn at a quarter of the resolution, and drawn again
 /// only when something in it changed. It is made for
-/// the whole of `span`, the tallest `r` gets, so that it keeps its size while `r` moves. The composite is one
+/// the whole of `span`, at least `r`: one that is the tallest `r` gets keeps the picture's size while `r` moves. The composite is one
 /// quad of a small shader, not [`draw_blur_backdrop`]'s. `false`: there is no blur to draw with, and the caller fades instead.
 pub fn draw_header_backdrop(r: Rect, span: Rect, look: HeaderLook) -> bool {
     draw_backdrop(r.x, r.y, r.w, r.h, [span.x, span.y, span.w, span.h], 0.0, CAP_TINT.as_ptr(), GlassRim::Standing, GlassFace::NONE, 0.0, Some(look))
