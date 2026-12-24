@@ -43,17 +43,16 @@ pub struct Unanswered {
     pub key: String,
 }
 
-/// Put back into `new` each shelf of `unanswered` that `old` had, in its place. `names` is a shelf's
-/// identifier and key. Answers how many were kept.
+/// Put back into `new` each shelf of `unanswered` that `old` had, in its place. `same` tells whether a
+/// held shelf is the unanswered one, by what its holder keeps of the names. Answers how many were kept.
 pub fn keep_unanswered<T: Clone>(new: &mut Vec<T>, old: &[T], unanswered: &[Unanswered],
-    names: impl Fn(&T) -> (&str, &str)) -> usize
+    same: impl Fn(&T, &Unanswered) -> bool) -> usize
 {
     let mut kept = 0;
     for (n, shelf) in unanswered.iter().enumerate() {
         // the unanswered ones before it that stayed out
         let gone = n - kept;
-        let wanted = (shelf.identifier.as_str(), shelf.key.as_str());
-        if let Some(had) = old.iter().find(|had| names(had) == wanted) {
+        if let Some(had) = old.iter().find(|had| same(had, shelf)) {
             new.insert((shelf.at - gone).min(new.len()), had.clone());
             kept += 1;
         }
@@ -1406,13 +1405,13 @@ mod tests {
         assert!(jf.library_shelves(section, 12).is_none());
 
         // Without the library's type the shelves would be a film library's, and the grid an empty one.
-        let grid = |jf: &Jf| jf.section_page(&SectionQuery { section_key: section, sort: "", filters: &[], start: 0, size: 60,
+        let grid = || jf.section_page(&SectionQuery { section_key: section, sort: "", filters: &[], start: 0, size: 60,
             include_meta: false }, &[], &|| true).map(|page| page.item_types);
         fail(&[]);
-        assert_eq!(grid(&jf), Some("Series"));
+        assert_eq!(grid(), Some("Series"));
         fail(&["/UserViews"]);
         assert!(jf.library_shelves(section, 12).is_none());
-        assert_eq!(grid(&jf), None);
+        assert_eq!(grid(), None);
         fail(&[]);
     }
 }

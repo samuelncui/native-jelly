@@ -1630,7 +1630,8 @@ fn landed_ok(s: &mut Src, mut b: SourceBuild) {
     let partial = std::mem::take(&mut b.cw_partial);
     if let Some(last) = &s.last {
         let kept = crate::jf::keep_unanswered(&mut b.shelves, &last.shelves, &unanswered,
-            |shelf| (&shelf.hub_id, &shelf.key));
+            // two libraries of one type share an identifier
+            |had, shelf| had.hub_id == shelf.identifier && had.key == shelf.key);
         let next_up = if partial { next_up_beside(&last.cw, &b.cw) } else { Vec::new() };
         if kept + next_up.len() > 0 {
             nj_base::eventlog::log(&format!("hubs: source {} kept {kept} unanswered shelves, {} next up",

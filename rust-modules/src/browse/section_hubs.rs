@@ -465,7 +465,8 @@ impl super::BrowseState {
         match result.shelves {
             Some((mut shelves, unanswered)) => {
                 let kept = crate::jf::keep_unanswered(&mut shelves, state.hubs.latest(), &unanswered,
-                    |shelf| (&shelf.id, &shelf.key));
+                    // Only a Jellyfin shelf can be unanswered, and its id names the library and what is on it.
+                    |had, shelf| had.id == shelf.identifier);
                 nj_base::eventlog::log(&format!(
                     "libhubs: section {} landed {} shelves, {kept} of {} unanswered kept",
                     result.sec,
@@ -1785,7 +1786,8 @@ mod tests {
         hubs.land_ok(vec![shelf("next", "second"), shelf("recent", "second")]);
         let mut landing = vec![shelf("recent", "third")];
         let unanswered = [crate::jf::Unanswered { at: 0, identifier: "next".into(), key: String::new() }];
-        assert_eq!(crate::jf::keep_unanswered(&mut landing, hubs.latest(), &unanswered, |s| (&s.id, &s.key)), 1);
+        assert_eq!(crate::jf::keep_unanswered(&mut landing, hubs.latest(), &unanswered,
+            |had, shelf| had.id == shelf.identifier), 1);
         let shown: Vec<_> = landing.iter().map(|s| (s.id.as_str(), s.title.as_str())).collect();
         assert_eq!(shown, [("next", "second"), ("recent", "third")]);
     }
