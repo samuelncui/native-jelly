@@ -37,6 +37,10 @@ fn under_system_the_televisions_formats_stay() {
         ("fr-FR", Some("en-GB"), Language::En, "en-GB", "01/02/1921"),
         ("zh-CN", Some("en-GB"), Language::ZhHans, "en-GB", "01/02/1921"),
         ("en-GB", Some("en-US"), Language::En, "en-US", "2/1/1921"),
+        // What the faces cannot draw stays out: digits other than Latin, and direction marks.
+        ("fa-IR", Some("fa-IR"), Language::En, "fa-IR", "1921/2/1"),
+        ("bn-BD", Some("bn-BD"), Language::En, "bn-BD", "1/2/1921"),
+        ("ar-EG", Some("ar-EG"), Language::En, "ar-EG", "1/2/1921"),
         // No format locale: the region of the UI language, or the default of the one shown instead.
         ("en-GB", None, Language::En, "en-GB", "01/02/1921"),
         ("fr-FR", None, Language::En, "en-US", "2/1/1921"),
@@ -45,6 +49,8 @@ fn under_system_the_televisions_formats_stay() {
         assert_eq!((cx.language(), cx.format_locale(), cx.date(1921, 2, 1).as_deref()),
             (language, format_locale, Some(date)), "a {ui} set with {fmt:?}");
     }
+    let negative = |fmt| LocaleContext::resolve(Preference::System, Some(fmt), Some(fmt), None, None).decimal(-15, 1);
+    assert_eq!([negative("he-IL"), negative("ar-EG"), negative("fa-IR")], ["-1.5", "-1.5", "\u{2212}1.5"]);
 }
 /// The television's clock setting decides, and "locale" leaves it to the region of the formats.
 #[test]

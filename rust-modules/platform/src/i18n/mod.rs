@@ -1,6 +1,7 @@
 //! Immutable per-launch localization. Catalog source is JSON; generated accessors are typed.
 use icu_decimal::{input::Decimal, DecimalFormatter};
 use std::cmp::Ordering;
+use icu_locale::extensions::unicode::{key, value};
 use icu_locale::Locale;
 use icu_plurals::{PluralCategory, PluralRules};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -242,7 +243,9 @@ impl LocaleContext {
             .filter(|tag| preference == Preference::System || region_of_ui_language(tag))
             .or_else(|| Some(selected).filter(region_of_ui_language))
             .unwrap_or_else(|| language.regional().into());
-        let locale = format_locale.parse::<Locale>().expect("validated locale");
+        let mut locale = format_locale.parse::<Locale>().expect("validated locale");
+        // The app's faces have no other digits. The order and the separators stay the locale's.
+        locale.extensions.unicode.keywords.set(key!("nu"), value!("latn"));
         let decimal = DecimalFormatter::try_new(locale.clone().into(), Default::default())
             .unwrap_or_else(|_| {
                 DecimalFormatter::try_new(Default::default(), Default::default())
@@ -322,13 +325,13 @@ impl LocaleContext {
         self.plural.category_for(n.unsigned_abs())
     }
     pub fn number(&self, n: i64) -> String {
-        self.decimal.format(&Decimal::from(n)).to_string()
+        drawable(self.decimal.format(&Decimal::from(n)).to_string())
     }
     pub fn decimal(&self, n: i64, scale: i16) -> String {
         let mut d = Decimal::from(n);
         d.multiply_pow10(-scale);
         d.pad_end(-scale);
-        self.decimal.format(&d).to_string()
+        drawable(self.decimal.format(&d).to_string())
     }
     /// Compare two names in this UI language's collation order (see [`collate`]).
     pub fn collate(&self, a: &str, b: &str) -> Ordering {
@@ -346,8 +349,13 @@ impl LocaleContext {
     }
     pub fn date(&self, year: i32, month: u8, day: u8) -> Option<String> {
         let d = icu_calendar::Date::try_new_gregorian(year, month, day).ok()?;
-        Some(self.date.format(&d).to_string())
+        Some(drawable(self.date.format(&d).to_string()))
     }
+}
+/// A date or number without the direction marks that Arabic, Hebrew, Persian and Urdu formats carry:
+/// the renderer sets one direction only, and the faces draw such a mark as a box.
+fn drawable(text: String) -> String {
+    text.replace(['\u{200e}', '\u{200f}', '\u{61c}'], "")
 }
 /// Sort a complete list of names the way the UI language orders them. For lists the client holds
 /// whole and shows by name, whose order carries no meaning of its own — never a page of a server
