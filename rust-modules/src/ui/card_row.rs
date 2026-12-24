@@ -171,12 +171,12 @@ impl RowStyle {
     ///
     /// The pop is HOME's 1.09 rather than a landscape-specific number.
     ///
-    /// The width is what the gap leaves: four stills and a 64px slice of the fifth fill the screen, so
-    /// the row shows that it goes on.
+    /// Stills stand closer than posters: wide pictures separate by themselves. Four of them and a slice
+    /// of the fifth fill the screen, so the row shows that it goes on.
     pub(crate) const EPISODE: RowStyle = RowStyle {
-        w: 400.0,
-        h: 225.0,
-        gap: GAP,
+        w: 420.0,
+        h: 236.0,
+        gap: theme::space::MD,
         margin_x: MARGIN_X,
         radius: theme::CARD_RING_RAD,
         focus_scale: 1.09,
@@ -924,28 +924,55 @@ pub(crate) struct Face<'a> {
     pub label: TileLabel,
 }
 
+/// **How far the `i`-th thing of a line stands from its place, to give way to the popped ones.** A popped
+/// one takes `before` towards the start of the line and `after` towards its end, both already in
+/// proportion to how far it has grown. What is in front of it moves by the first and what is behind it
+/// by the second, and it does not move itself, so no distance in the line ever gets smaller.
+///
+/// The cards of a row give way sideways by this, and the rows of a page or a wall up and down: there a
+/// card also takes the text under it.
+pub(crate) fn give_way(i: usize, popped: impl Iterator<Item = (usize, f32, f32)>) -> f32 {
+    popped.map(|(at, before, after)| match at.cmp(&i) {
+        std::cmp::Ordering::Less => after,
+        std::cmp::Ordering::Equal => 0.0,
+        std::cmp::Ordering::Greater => -before,
+    }).sum()
+}
+
 /// Where a card is drawn in one frame. The draw, the pointer target and the cursor all read this.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CardAt {
-    /// The card's own size, where it stands now.
+    /// The card's own size at its place in the row, which its neighbours do not change.
     pub rest: Rect,
+    /// How far it stands to the right of that place, to give way to the cards that are popped.
+    pub aside: f32,
     pub scale: f32,
 }
 
 impl CardAt {
     /// **The one formula for a card's place**, of a shelf and of a row of a wall: card `col` of a
     /// line that starts at `x`, `y`. `pops` are the cards of the line that are off their resting
-    /// scale, the focused one included; `press` dips the focused card only.
+    /// scale, the focused one included.
+    ///
+    /// Each of them grows to both sides and the others [`give_way`]. A move along the line grows one
+    /// card by what the other gives up, so nothing but those two moves.
     pub(crate) fn in_line(col: usize, (x, y): (f32, f32), sty: &RowStyle, pops: impl Iterator<Item = (usize, f32)>) -> Self {
         let mut scale = 1.0;
-        for (at, s) in pops {
+        let aside = give_way(col, pops.map(|(at, s)| {
             if at == col { scale = s; }
-        }
-        Self { rest: Rect::new(x + col as f32 * sty.pitch(), y, sty.w, sty.h), scale }
+            let grown = sty.w * (s - 1.0) * 0.5;
+            (at, grown, grown)
+        }));
+        Self { rest: Rect::new(x + col as f32 * sty.pitch(), y, sty.w, sty.h), aside, scale }
+    }
+
+    /// The card's own size where it stands on this frame.
+    pub(crate) fn stands(&self) -> Rect {
+        Rect { x: self.rest.x + self.aside, ..self.rest }
     }
 
     pub(crate) fn rect(&self) -> Rect {
-        self.rest.scaled(self.scale)
+        self.stands().scaled(self.scale)
     }
 
     pub(crate) fn pressed(self, press: f32) -> Self {
@@ -1067,7 +1094,7 @@ impl<'a> Shelf<'a> {
         if !paint_visible(p, at.rect(), at.scale, focused) { return; }
         let Some(mut face) = face(i) else { return };
         if focused {
-            face.label = face.label.revealed(self.row.band_reveal()).settling(self.scroll - self.row.scroll_target(i, self.n, &self.sty));
+            face.label = face.label.revealed(self.row.band_reveal()).settling(self.scroll - self.row.scroll_target(i, self.n, &self.sty) - at.aside);
         }
         at.draw(p, face, focused, &self.sty, measure);
         over(p, i, &at, focused);
@@ -2609,6 +2636,81 @@ mod shelf_tests {
                 for (i, at, _) in drawn {
                     assert_eq!(shelf.placed(i, At::Drawn, Rect::FULL).rect, at.rect());
                 }
+            }
+        }
+    }
+
+    fn gaps(sty: &RowStyle, pops: &[(usize, f32)]) -> Vec<f32> {
+        let at = |i| CardAt::in_line(i, (96.0, 0.0), sty, pops.iter().copied()).rect();
+        (0..7).map(|i| at(i + 1).x - (at(i).x + at(i).w)).collect()
+    }
+
+    /// The focus on its way from one card to the next, on a card at either end, and a held key that
+    /// left several cards shrinking.
+    #[test]
+    fn the_gap_between_two_cards_is_the_same_whatever_is_popped() {
+        for sty in STYLES {
+            let grown = |part: f32| 1.0 + (sty.focus_scale - 1.0) * part;
+            for pops in [vec![], vec![(3, grown(0.5)), (4, grown(0.5))], vec![(0, grown(1.0))], vec![(7, grown(1.0))],
+                vec![(1, grown(0.1)), (2, grown(0.3)), (3, grown(0.2)), (4, grown(0.4))]] {
+                for gap in gaps(&sty, &pops) {
+                    assert!((gap - sty.gap).abs() < 0.001, "{gap} for {} with {pops:?}", sty.gap);
+                }
+            }
+        }
+    }
+
+    /// One card gives up what the other takes, so the rest of the row stands still on every frame of
+    /// a move, and a card at rest beside no popped card is at its place to the pixel.
+    #[test]
+    fn a_move_along_the_row_moves_only_the_two_cards() {
+        for sty in STYLES {
+            let mut row = rested(&sty, 6, Some(2));
+            let places = |row: &CardRow, focus| (0..6).map(|i| shelf(row, sty, 6, Some(focus)).at(i).rect().x + row.scroll_x()).collect::<Vec<_>>();
+            let before = places(&row, 2);
+            for _ in 0..90 {
+                row.update(6, Some(3), &sty, DT);
+                let now = places(&row, 3);
+                for i in [0, 1, 4, 5] {
+                    assert!((now[i] - before[i]).abs() < 0.05, "card {i} moved from {} to {}", before[i], now[i]);
+                }
+            }
+            for _ in 0..300 { row.update(6, None, &sty, DT); }
+            assert!((0..6).all(|i| shelf(&row, sty, 6, None).at(i).aside == 0.0), "nothing popped, nothing aside");
+        }
+    }
+
+    /// A pointer that rests anywhere on the row focuses the card under it once and stays on that card,
+    /// from the frame the focus arrives until the pop has settled.
+    #[test]
+    fn a_resting_pointer_never_sends_the_focus_back_and_forth() {
+        for sty in STYLES {
+            for px in 0..(3.0 * sty.pitch()) as usize {
+                let x = sty.margin_x + px as f32;
+                let under = |row: &CardRow, focus| (0..6).find(|&i| {
+                    let r = shelf(row, sty, 6, Some(focus)).at(i).rect();
+                    x >= r.x && x < r.x + r.w
+                });
+                let mut row = rested(&sty, 6, Some(1));
+                let (mut focus, mut moves) = (1, 0);
+                for _ in 0..60 {
+                    if let Some(i) = under(&row, focus).filter(|&i| i != focus) { focus = i; moves += 1; }
+                    row.update(6, Some(focus), &sty, DT);
+                }
+                assert!(moves <= 1, "{moves} moves with the pointer at {x}");
+            }
+        }
+    }
+
+    /// Giving way takes nothing from the edge that the pop does not take already.
+    #[test]
+    fn the_first_card_stays_within_the_reach_of_its_own_pop() {
+        for sty in STYLES {
+            let reach = sty.margin_x - sty.w * (sty.focus_scale - 1.0) * 0.5;
+            for focus in 0..6 {
+                let row = rested(&sty, 6, Some(focus));
+                let x = shelf(&row, sty, 6, Some(focus)).at(0).rect().x + row.scroll_x();
+                assert!(x >= reach - 0.01, "card 0 at {x} with the focus on {focus}");
             }
         }
     }

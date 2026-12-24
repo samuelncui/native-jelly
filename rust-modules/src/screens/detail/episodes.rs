@@ -235,7 +235,7 @@ fn draw_cell(
     kicker_cap_top: f32,
     measure: &dyn nj_machine::machine::Measure,
 ) {
-    let (x, scale) = (at.rest.x, at.scale);
+    let (x, scale) = (at.stands().x, at.scale);
     let pop = widgets::pop_factor(scale, theme::EP_CARD_FOCUS_SCALE);
     let popped = pop > 0.0;
     let card = Rect::new(x, at.rest.y - theme::EP_CARD_FOCUS_LIFT * pop, W, H);
@@ -463,7 +463,7 @@ mod tests {
         let d = Detail::default();
         let ep = Episode { dur_ms: 100, ..Default::default() };
         crate::ui::draw_census::capture(|| {
-            let at = CardAt { rest: Rect::new(0.0, 0.0, W, H), scale };
+            let at = CardAt { rest: Rect::new(0.0, 0.0, W, H), aside: 0.0, scale };
             draw_cell(Painter::recording(), &d, &ep, &at, lift, kicker_cap_top(), &measure)
         })
     }

@@ -1351,7 +1351,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 let still = self.cards(2, d, top, Some(located), 1.0).at(i);
                 let base = match row {
                     episodes::Row::Still => still.rest,
-                    episodes::Row::Text => episodes::meta_rect(d.episodes.get(i)?, still.rest, measure),
+                    episodes::Row::Text => episodes::meta_rect(d.episodes.get(i)?, still.stands(), measure),
                 };
                 let drawn = if row == episodes::Row::Still {
                     still.rect()

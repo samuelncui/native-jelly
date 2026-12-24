@@ -85,7 +85,7 @@ pub(crate) fn face(d: &Detail, i: usize) -> Option<Face<'_>> {
 pub(crate) fn caption(p: Painter, d: &Detail, i: usize, at: &CardAt, focused: bool, measure: &dyn Measure) {
     let Some(c) = d.credit(i) else { return };
     let drop = if focused { pop_drop(at.scale) } else { 0.0 };
-    label(p, &c.tag, d.credit_role(i).unwrap_or_default(), at.rest.cx(), at.rest.y, focused, drop, measure);
+    label(p, &c.tag, d.credit_role(i).unwrap_or_default(), at.stands().cx(), at.rest.y, focused, drop, measure);
 }
 
 fn pop_drop(scale: f32) -> f32 {
