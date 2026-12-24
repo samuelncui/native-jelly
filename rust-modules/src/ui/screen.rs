@@ -182,6 +182,10 @@ pub trait Screen<H: Host>: Machine<H, Ev = ScreenEvent<H>> + Focusable<H> {
     fn focus_acts(&self, _elem: &H::Elem) -> bool {
         false
     }
+    /// Is OK about something else than the focus now, as while a channel's number is typed?
+    fn ok_is_spoken_for(&self) -> bool {
+        false
+    }
     /// The page's declared `Link`s (§7.3 step 3) — the strip→hero door among them.
     fn links(&self, _out: &mut Vec<Link>) {}
     fn focus_source(&self) -> FocusSource {

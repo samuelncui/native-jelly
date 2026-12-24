@@ -1423,6 +1423,7 @@ impl<H: AppLike> Screen<H> for LiveTvScreen {
     fn ground_ready(&self) -> bool { self.ground_ready }
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }
     fn glides(&self) -> bool { true }
+    fn ok_is_spoken_for(&self) -> bool { self.typing.open() }
 }
 
 impl LogicalState for LiveTvScreen {
@@ -1679,6 +1680,7 @@ mod tests {
         let digit = |d: char| d as u32;
         assert!(screen.number_key(Key::Other, digit('1'), Edge::Down, &row));
         assert_eq!(screen.jump, None, "1 may still be 12");
+        assert!(Screen::<TestHost>::ok_is_spoken_for(&screen), "OK would take the 1, wherever the focus is");
         assert!(screen.number_key(Key::Other, digit('2'), Edge::Down, &row));
         assert!(screen.number_key(Key::Other, digit('2'), Edge::Up, &row));
         assert_eq!(screen.jump, Some(1));
@@ -1689,7 +1691,7 @@ mod tests {
         assert_eq!(screen.jump, Some(2));
         assert!(screen.number_key(Key::Other, digit('1'), Edge::Down, &row));
         assert!(screen.number_key(Key::Back, 0, Edge::Down, &row), "BACK answers the digits");
-        assert!(!screen.typing.open());
+        assert!(!screen.typing.open() && !Screen::<TestHost>::ok_is_spoken_for(&screen));
         assert!(!screen.number_key(Key::Other, digit('1'), Edge::Down, &on(SHOW_GUIDE)));
     }
 

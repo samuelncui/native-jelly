@@ -1976,15 +1976,9 @@ where
                 if let (InputOwner::Entry(entry), ScreenEvent::Input(InputEvent {
                     kind: InputKind::Key { key: Key::Ok, edge: Edge::Down, .. }, ..
                 })) = (addressed.owner, &ev) {
-                    if self.owner_entry() == Some(entry) && self.engine_page() && !self.input.keyboard {
-                        if let Some(Outcome::Moved { from, to, by }) = self.focus_what_shows(rig, &addressed, entry, super::screen::By::Dir, tap) {
-                            out.push(Stamped {
-                                from: MachineId::Input,
-                                fx: Fx::Deliver(MachineId::Instance(id), Delivery::Screen(ScreenEvent::FocusMoved { from, to, by })),
-                            });
-                            return;
-                        }
-                    }
+                    let spoken_for = self.nav.entry(entry).and_then(|e| e.inst.as_ref()).is_some_and(|inst| inst.screen.ok_is_spoken_for());
+                    if self.owner_entry() == Some(entry) && self.engine_page() && !self.input.keyboard && !spoken_for
+                        && self.focus_what_shows(rig, &addressed, entry, super::screen::By::Dir, out, tap) { return; }
                 }
                 let Dispatcher { nav, present, .. } = self;
                 // a surface's springs report under their own scope (§4.4 MotionScope)
@@ -2095,25 +2089,33 @@ where
 
     /// The pointer rolled `entry`'s page away from the focus and is gone, or OK is pressed: the focus
     /// goes to what shows, next to where the pointer was, by the same rule as a first direction's.
-    /// `None` when the focus shows, or this is not a page the pointer has scrolled: nothing to do then.
+    /// `false` when the focus shows, or this is not a page the pointer has scrolled; `true` also when there
+    /// is nothing to go to.
     fn focus_what_shows(&mut self, rig: &mut dyn Rig<H>, parts: &CxParts<H::Elem>, entry: EntryId,
-        by: super::screen::By, tap: &mut dyn Tap<H>) -> Option<Outcome<H::Elem>> {
+        by: super::screen::By, out: &mut Vec<Stamped<H>>, tap: &mut dyn Tap<H>) -> bool {
         let glides = self.nav.entry(entry).and_then(|e| e.inst.as_ref()).is_some_and(|inst| inst.screen.glides());
-        if !glides || !self.input.engine.page_held(entry) { return None; }
+        if !glides || !self.input.engine.page_held(entry) { return false; }
         let owner = InputOwner::Entry(entry);
         let hidden = {
-            let view = Self::owner_view(&self.nav, entry)?;
+            let Some(view) = Self::owner_view(&self.nav, entry) else { return false; };
             let Split { views, measure, .. } = rig.split();
             self.input.engine.out_of_sight(owner, &view, &parts.cx::<H>(views, measure))
         };
-        if !hidden { return None; }
+        if !hidden { return false; }
         let near = self.near_the_pointer(entry);
-        Some(self.focus_resolution(rig, parts, entry, 1, tap, |engine, view, cx| {
+        let outcome = self.focus_resolution(rig, parts, entry, 1, tap, |engine, view, cx| {
             match engine.enter_shown(owner, view, &near, cx) {
                 Some((key, group)) => engine.set(owner, key, Some(group), by),
                 None => Outcome::Nothing,
             }
-        }))
+        });
+        if let (Outcome::Moved { from, to, by }, Some(id)) = (outcome, self.nav.instance_of(entry)) {
+            out.push(Stamped {
+                from: MachineId::Input,
+                fx: Fx::Deliver(MachineId::Instance(id), Delivery::Screen(ScreenEvent::FocusMoved { from, to, by })),
+            });
+        }
+        true
     }
 
     /// The engine's half of a delivery (§7.3): a direction the owner declined goes to the
@@ -2161,20 +2163,11 @@ where
             }) if handled == Handled::No && engine && *edge != Edge::Up => {
                 // A page rolled by the wheel or the edge glide leaves the focus behind. When the
                 // television hides the pointer the focus shows itself, as webOS' own focus library does
-                // it, and the page stays where it is. An OK that comes first has done the same already
-                // (`execute_deliver`); one that found nothing to go to opens nothing either.
-                let pointer_gone = *wcode == super::consts::WCODE_POINTER_HIDDEN;
-                if *edge == Edge::Down && (pointer_gone || *key == Key::Ok) {
-                    let by = if pointer_gone { super::screen::By::Pointer } else { super::screen::By::Dir };
-                    if let Some(outcome) = self.focus_what_shows(rig, parts, entry, by, tap) {
-                        if let Outcome::Moved { from, to, by } = outcome {
-                            out.push(Stamped {
-                                from: MachineId::Input,
-                                fx: Fx::Deliver(MachineId::Instance(id), Delivery::Screen(ScreenEvent::FocusMoved { from, to, by })),
-                            });
-                        }
-                        return;
-                    }
+                // it, and the page stays where it is. An OK that comes first does the same
+                // (`execute_deliver`).
+                if *edge == Edge::Down && *wcode == super::consts::WCODE_POINTER_HIDDEN {
+                    self.focus_what_shows(rig, parts, entry, super::screen::By::Pointer, out, tap);
+                    return;
                 }
                 let dir = match key {
                     Key::Up => Some(Dir::Up),
@@ -2897,6 +2890,20 @@ mod focus_out_of_sight_tests {
         assert_eq!(focus(&r), 3);
     }
 
+    /// With nothing to go to on the screen, OK still opens nothing that cannot be seen, also on a page that
+    /// takes OK itself.
+    #[test]
+    fn ok_with_nothing_to_go_to_opens_nothing() {
+        for page in [501, 502] {
+            let mut r = rolled_on(page, 15);
+            r.0.input.hit.fill(vec![]);
+            r.0.input.hit.swap();
+            input(&mut r, InputKind::Key { key: Key::Ok, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 });
+            assert_eq!(focus(&r), 15);
+            assert!(!heard(&r).contains("activate") && heard(&r).contains("keys=0"), "{page}: {}", heard(&r));
+        }
+    }
+
     /// Element 9 is cut by the edge of the screen: it shows.
     #[test]
     fn a_focus_that_shows_even_in_part_stays_and_ok_opens_it() {
@@ -2934,18 +2941,20 @@ mod focus_out_of_sight_tests {
         pointer_hides(&mut r);
         assert_eq!(focus(&r), 15);
 
-        // Even if the pointer had been on them, a dialog and the player are not pages that scroll.
-        for over in [NavOp::Present(FixtureArg::Modal), NavOp::Push(FixtureArg::VideoPlane)] {
+        // Even with the pointer on it and a focus that does not show, a dialog and the player are not pages
+        // that scroll. The page itself, asked the same way, answers.
+        for over in [Some(NavOp::Present(FixtureArg::Modal)), Some(NavOp::Push(FixtureArg::VideoPlane)), None] {
             let mut r = rolled(15);
-            r.0.request(MachineId::Nav, over);
-            r.0.frame(&mut r.1, tick(500), vec![], vec![], &mut NoTap); r.2 = 500;
+            let scrolls = over.is_none();
+            if let Some(over) = over {
+                r.0.request(MachineId::Nav, over);
+                r.0.frame(&mut r.1, tick(500), vec![], vec![], &mut NoTap);
+            }
             let top = r.0.owner_entry().unwrap();
-            assert_ne!(top, entry);
             r.0.input.engine.hold_page(top, true);
-            let before = r.0.focus();
-            pointer_hides(&mut r);
-            press(&mut r, Key::Ok);
-            assert_eq!(r.0.focus(), before);
+            r.0.set_focus(Some(FocusKey { entry: top, elem: 77 }));
+            let parts = r.0.parts(tick(516));
+            assert_eq!(r.0.focus_what_shows(&mut r.1, &parts, top, crate::ui::screen::By::Dir, &mut Vec::new(), &mut NoTap), scrolls);
         }
     }
 }
