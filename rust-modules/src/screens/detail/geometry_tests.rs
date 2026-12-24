@@ -562,3 +562,24 @@ fn the_hero_buttons_are_placed_and_pointed_at_through_their_line() {
         assert!(stops.iter().any(|stop| stop.key.elem == control.elem() && stop.rect == line.face(i)));
     }
 }
+
+#[test]
+fn the_season_tabs_are_placed_at_the_faces_of_their_strip() {
+    let sid = ServerId::UNSET;
+    let _serial = install(fixture_with_seasons(sid, 3, 0));
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let mut screen = bare(sid, "show");
+    screen.season_metrics.update(test_store().view().current().unwrap(), &measure);
+    for _ in 0..80 {
+        season::update_tabs(&mut screen.tabs, &screen.season_metrics, Some(0), Some(1), 1.0 / 60.0);
+        screen.season_pop.step(Some(0), 1.0 / 60.0);
+    }
+    for i in 0..3 {
+        let key = screen.engine_key(season::elem(i).unwrap()).unwrap();
+        let context = cx(&measure, None);
+        let rest = Focusable::<TestHost>::place(&screen, &key, &context, At::SpringTarget).unwrap().rect;
+        let drawn = Focusable::<TestHost>::place(&screen, &key, &context, At::Drawn).unwrap().rect;
+        let face = screen.tabs.face(screen.season_metrics.lays(), i, rest, screen.season_pop.scale_with(0, 0.0));
+        assert_eq!((drawn.y, drawn.w, drawn.h), (face.y, face.w, face.h));
+    }
+}

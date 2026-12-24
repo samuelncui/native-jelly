@@ -666,7 +666,7 @@ impl DetailScreen {
                 d.cur_season,
                 Some(i),
                 self.tab_scroll.pos,
-                self.season_pop.scale(0),
+                self.season_pop.pops(crate::ui::press::scale()),
             ),
             Some(at @ Located::Episode(i, _)) => {
                 let shelf = self.cards(2, d, self.section_top(2, d, measure) - self.scroll.pos, Some(at), f.press.scale);
@@ -1342,7 +1342,11 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                     self.tab_scroll.pos,
                 )?;
                 (
-                    base.scaled(self.season_pop.scale(0)),
+                    if at == At::Drawn {
+                        self.tabs.face(self.season_metrics.lays(), i, base, self.season_pop.scale_with(0, 0.0))
+                    } else {
+                        base
+                    },
                     base.scaled(crate::ui::widgets::CTRL_FOCUS_SCALE),
                     Some(i as u32),
                 )
@@ -1930,7 +1934,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                             _ => None,
                         },
                         self.tab_scroll.pos,
-                        self.season_pop.scale(0),
+                        self.season_pop.pops(crate::ui::press::scale()),
                     ),
                     2 => {
                         let shelf = self.cards(2, d, top, focus, crate::ui::press::scale());

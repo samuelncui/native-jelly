@@ -1033,7 +1033,7 @@ pub(crate) const CARD_FOCUS_SCALE: f32 = 1.09;
 /// **A control inside a TRACK does not take it.** The top tab bar's pills and the profile chip are
 /// focused by their row's own motion — the capsule travelling, the chip unfurling — and a pill that
 /// also grew would be two answers to one question. The season strip's BARE pills are not in a track
-/// and do pop — through [`TabGround::Plated`], which carries the factor to the focus capsule that IS
+/// and do pop — through [`TabGround::Plated`], which carries the pop to the focus capsule that IS
 /// the focused pill's face. That last sentence was here for months while nothing in the draw scaled
 /// anything: a claim about another module cannot be compiled, so it read as a description and was
 /// a specification nobody had executed.
@@ -5205,7 +5205,17 @@ pub(crate) fn draw_strip(
     ground: TabGround,
 ) {
     let p = p.translate(-scroll, 0.0);
-    strip.draw(p, top, h, ground);
+    let aside = |i| match ground {
+        TabGround::Plated { pop } => strip.aside(lays, i, pop.grown[0]),
+        TabGround::Tracked { .. } => 0.0,
+    };
+    // the selection plate goes with the pill it lies on
+    let (sx, sw) = strip.sel.span();
+    let selected = lays.iter().find(|l| {
+        let r = strip_pill_rect(l, top, h);
+        r.x + r.w >= sx + sw * 0.5
+    });
+    strip.draw(p, top, h, ground, selected.map_or(0.0, |l| aside(l.i)));
     let env = Env::inert();
     for lay in lays {
         let pill = strip_pill_rect(lay, top, h);
@@ -5213,7 +5223,7 @@ pub(crate) fn draw_strip(
             continue;
         }
         let (fm, sm) = strip.mixes((pill.x, pill.w));
-        TabPill::new(lay.label.as_ptr(), theme::size::BODY, pill)
+        TabPill::new(lay.label.as_ptr(), theme::size::BODY, Rect { x: pill.x + aside(lay.i), ..pill })
             .plated()
             .mix(fm, sm)
             .draw(&env, p);
@@ -5312,10 +5322,10 @@ pub(crate) enum TabGround {
     Tracked { glass: bool },
     /// **The detail page's season strip**, bare on artwork with each pill laying its own ground. Its
     /// focused pill is a CONTROL FACE and wears the whole of one: the `CTRL_FOCUS_SCALE` pop and the
-    /// press dip, both folded into `pop` (normally a `CtlPop<1>`'s [`scale`](CtlPop::scale), which is
-    /// what puts `press::scale()` in it), plus the control rim. The selection capsule still does not
-    /// scale — see [`TabStrip::draw`].
-    Plated { pop: f32 },
+    /// press dip, both in `pop` (a `CtlPop<1>`'s [`pops`](CtlPop::pops)), plus the control rim. The pills
+    /// beside it give way ([`TabStrip::aside`]). The selection capsule does not scale — see
+    /// [`TabStrip::draw`].
+    Plated { pop: Pops<1> },
 }
 
 impl TabStrip {
@@ -5363,6 +5373,29 @@ impl TabStrip {
         self.foc.step(foc_t, false, dt);
         crate::ui::anim::probe("tabstrip.foc", self.foc.x.pos, self.foc.x.vel, foc_x, dt);
     }
+    /// How much of the pill `lay` is under the focus capsule, 0..1.
+    fn under(&self, lay: &StripLay) -> f32 {
+        let (x, w) = self.foc.span();
+        let pill = strip_pill_rect(lay, 0.0, 0.0);
+        (((x + w).min(pill.x + pill.w) - x.max(pill.x)) / pill.w).max(0.0)
+    }
+    /// What the capsule, popped to `grown`, adds on each side of a pill that is all under it.
+    fn half(&self, grown: f32) -> f32 { self.foc.span().1 * (grown - 1.0) * 0.5 }
+    /// How far pill `i` of a plated strip stands from its place, to give way to the popped capsule. A
+    /// pill takes as much of the pop as the capsule covers it, so the give-way travels with the capsule.
+    pub(crate) fn aside(&self, lays: &[StripLay], i: usize, grown: f32) -> f32 {
+        let half = self.half(grown);
+        crate::ui::card_row::give_way(i, lays.iter().map(|lay| {
+            let takes = half * self.under(lay);
+            (lay.i, takes, takes)
+        }))
+    }
+    /// What the pointer takes pill `i` to be, `plate` being where it rests.
+    pub(crate) fn face(&self, lays: &[StripLay], i: usize, plate: Rect, grown: f32) -> Rect {
+        let under = lays.iter().find(|lay| lay.i == i).map_or(0.0, |lay| self.under(lay));
+        let (half, h) = (self.half(grown) * under, plate.h * (grown - 1.0) * under);
+        Rect::new(plate.x + self.aside(lays, i, grown) - half, plate.y - h * 0.5, plate.w + 2.0 * half, plate.h + h)
+    }
     /// Draw both capsules in the painter's own (already scroll-translated) CONTENT space, for a strip
     /// whose pills stand `h` tall at `top`. Selection first, focus over it — when they are on the same
     /// pill the bright one wins, exactly as the boolean match ordered its arms. [`TabGround`] says
@@ -5370,8 +5403,8 @@ impl TabStrip {
     ///
     /// Call this BEFORE the pill loop: the capsules are the pills' ground, and a label drawn under an
     /// opaque focus capsule is a label nobody can read.
-    pub(crate) fn draw(&self, p: Painter, top: f32, h: f32, ground: TabGround) {
-        let cap = |c: &Capsule, col: [f32; 4], rim: Option<[f32; 4]>, scale: f32, cast: bool| {
+    pub(crate) fn draw(&self, p: Painter, top: f32, h: f32, ground: TabGround, sel_aside: f32) {
+        let cap = |c: &Capsule, col: [f32; 4], rim: Option<[f32; 4]>, scale: f32, cast: bool, aside: f32| {
             let (x, w) = c.span();
             let a = c.alpha();
             // sub-code alpha or a sub-pixel width is nothing on screen but still a full rrect pass
@@ -5379,7 +5412,7 @@ impl TabStrip {
                 // The pop + press dip, about the capsule's own centre — 1.0 for a tracked strip,
                 // which never scales. The RADIUS stays keyed to the drawn height so a scaled capsule
                 // is still a capsule rather than a rounded rectangle.
-                let r = Rect::new(x, top, w, h).scaled(scale);
+                let r = Rect::new(x + aside, top, w, h).scaled(scale);
                 let h = r.h;
                 // The lift every other focused control face wears (`control_cast`, via
                 // `Button::plate`) — owner correction, 2026-09-06: a plated strip's focused pill IS
@@ -5432,6 +5465,7 @@ impl TabStrip {
             // No cast: it marks a PAGE fact (which department you are browsing), not the control
             // under your thumb, and only the thing focus is actually on lifts off the page.
             false,
+            sel_aside,
         );
         // The FOCUS capsule keeps its near-white fill: it is the one thing on this row that must not
         // read as a material, because the material is what everything else here is and focus has to
@@ -5451,9 +5485,9 @@ impl TabStrip {
         // pill sits bare on artwork, so `cast: true` below.
         match ground {
             TabGround::Plated { pop } => {
-                cap(&self.foc, crate::ui::ACCENT, Some(theme::CARD_SHEEN), pop, true)
+                cap(&self.foc, crate::ui::ACCENT, Some(theme::CARD_SHEEN), pop.scale[0], true, 0.0)
             }
-            TabGround::Tracked { .. } => cap(&self.foc, crate::ui::ACCENT, None, 1.0, false),
+            TabGround::Tracked { .. } => cap(&self.foc, crate::ui::ACCENT, None, 1.0, false, 0.0),
         }
     }
     /// The `(focus, selected)` mixes pill `pill` (content-space `(x, w)`) should ink itself with —
@@ -6730,6 +6764,7 @@ impl StripRender {
             TOP_BAR_Y,
             TAB_PILL_H,
             TabGround::Tracked { glass: glass_on },
+            0.0,
         );
         for i in 0..n {
             // ONE prefix sum per pill: `tab_pill_x` is O(i), and it was walked twice here — once for

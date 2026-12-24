@@ -1808,3 +1808,28 @@ fn value_lists_are_preloaded_once_the_grid_has_settled() {
     let mut page = fixture.screen();
     assert!((0..60).all(|_| !asks(&mut page, &fixture)), "collections have no value filters");
 }
+
+#[test]
+fn the_library_pills_are_placed_at_the_faces_of_their_strip() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    let sid = crate::catalog::ServerId::from_raw(0);
+    fixture.directory = crate::browse::view::DirectorySnapshot::fixture(1, 0, ["Films", "A much longer library name", "Kids"]
+        .iter().enumerate().map(|(i, title)| crate::browse::view::SectionView { sid: Some(sid), key: i as i64 + 1,
+            kind: SecKind::Movie,
+            row: crate::browse::SrcRow { section: i, title: (*title).into(), pinned: true, current: i == 0,
+                ..Default::default() } }).collect());
+    let mut page = fixture.screen();
+    let cx = fixture.cx(None);
+    let rest: Vec<Rect> = (0..page.libraries.len()).map(|i| page.library_rect(i, &cx)).collect();
+    assert_eq!(rest.len(), 3);
+    for _ in 0..80 {
+        page.library_capsules.update(0, 1, |i| rest.get(i).map(|r| (r.x, r.w)), crate::ui::widgets::SelMark::Travels, 1.0 / 60.0);
+        page.library_pop.step(Some(0), 1.0 / 60.0);
+    }
+    let grown = page.library_pop.scale_with(0, 0.0);
+    for (i, (key, _)) in page.libraries.iter().enumerate() {
+        let drawn = Focusable::<HostFixture>::place(&page, key, &cx, At::Drawn).unwrap().rect;
+        assert_eq!(drawn, page.library_capsules.face(&page.library_lays(&cx), i, rest[i], grown));
+    }
+}

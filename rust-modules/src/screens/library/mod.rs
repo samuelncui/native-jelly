@@ -1303,7 +1303,13 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
         }
         let mut rest_rect = None;
         let rect = if let Some(index) = self.libraries.iter().position(|(key, _)| key == elem) {
-            self.library_rect(index, cx)
+            let plate = self.library_rect(index, cx);
+            rest_rect = Some(plate);
+            if at == At::Drawn {
+                self.library_capsules.face(&self.library_lays(cx), index, plate, self.library_pop.scale_with(0, 0.0))
+            } else {
+                plate
+            }
         } else if let Some((row, col)) = self.shelves.iter().enumerate().find_map(|(row, shelf)|
             shelf.elems.iter().position(|key| key == elem).map(|col| (row, col))) {
             let shelf = self.shelf_cards(row, cx.focus.current.filter(|key| key.entry == self.entry).map(|key| key.elem), cx.press.scale);
