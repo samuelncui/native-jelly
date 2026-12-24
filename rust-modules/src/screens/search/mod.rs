@@ -288,8 +288,7 @@ impl SearchScreen {
                     fx.push(Fx::App(AppFx::Search(SearchReq::Collection {
                         sid: hit.item.sid, rk: hit.item.rk.clone(), tag: hit.tag })));
                 }
-                // A person has no item menu, so a hold stays a press and opens the page when it ends.
-                Item::Tag(_) if held => return Handled::No,
+                // Nor has a person.
                 Item::Tag(tag) if row.kind == Kind::Person => {
                     let key = if tag.id.is_empty() || tag.id == "0" { &tag.tag_key } else { &tag.id };
                     if !key.is_empty() {

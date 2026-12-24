@@ -379,7 +379,13 @@ impl<H: AppLike> Machine<H> for FavouritesScreen {
                     self.activate(key.elem, fx);
                 }
             }
-            ScreenEvent::PressHold(_) => return hold_card(self, self.held(cx.focus.current), cx, fx),
+            // A person has no item menu, so a hold opens the page too, as on Search.
+            ScreenEvent::PressHold(_) => {
+                let person = cx.focus.current.filter(|k| k.entry == self.entry)
+                    .filter(|k| matches!(self.target(k.elem), Some(ContentArg::Person { .. })));
+                let Some(key) = person else { return hold_card(self, self.held(cx.focus.current), cx, fx) };
+                self.activate(key.elem, fx);
+            }
             ScreenEvent::FocusMoved { to, .. } => {
                 self.reveal(*to);
                 fx.invalidate(Provenance::Input);
@@ -742,9 +748,9 @@ mod tests {
         (handled, sent)
     }
 
-    /// Holding OK on a title sends its menu, beside the card; a person has none.
+    /// Holding OK on a title sends its menu, beside the card; a person has none, and their page opens.
     #[test]
-    fn holding_a_title_sends_its_menu_and_a_person_has_none() {
+    fn holding_a_title_sends_its_menu_and_a_person_opens_their_page() {
         let _lock = nj_base::testlock::serial();
         let mut s = screen();
         s.land(Favourites { movies: Some(vec![item("Movie", 1, "Alien"), item("Movie", 2, "Brazil")]),
@@ -760,7 +766,8 @@ mod tests {
         assert_eq!(arg.anchor, [at.x, at.y, at.w, at.h].map(f32::to_bits));
         let ada = elem(&s, Kind::Person, 0);
         let (handled, sent) = stepped(&mut s, hold(), Some(ada));
-        assert!(handled == Handled::No && sent.is_empty());
+        assert_eq!(handled, Handled::Yes);
+        assert!(matches!(&sent[..], [AppFx::Content(ContentReq::Push(ContentArg::Person { key, .. }))] if key == "9"));
     }
 
     /// A mark set from the menu is written after the menu has closed, and a favourite is unmarked while a
@@ -823,7 +830,7 @@ mod tests {
         let want = reveal(0.0, &all, 3);
         assert!(want > 0.0);
         let shelf = top(&all, 3, |i| if i == 3 { 1.0 } else { 0.0 });
-        assert!(shelf + HEADING_H + Kind::Person.style().h + Kind::Person.style().room(1.0).1 - want <= SCR_H);
+        assert!(shelf + HEADING_H + Kind::Person.style().bottom(1.0) - want <= SCR_H);
         assert!(shelf - want >= CONTENT_TOP);
     }
 }

@@ -417,26 +417,21 @@ fn an_empty_result_set_is_not_a_card() {
         "a person dips under a press like every card");
 }
 
-/// A person has no item menu, so a hold is left to end as a press, which opens
-/// the page.
+/// A person has no item menu: past the time of a tap nothing else would come of the press, so the hold
+/// opens the page itself.
 #[test]
-fn a_hold_on_a_person_stays_a_press() {
+fn a_hold_on_a_person_opens_their_page() {
     let _serial = nj_base::testlock::serial();
     let mut fixture = Fixture::new();
     fixture.query("people");
-    let person = crate::search::Item::Tag(crate::search::TagHit {
-            name: "A Person".into(),
-            count: 9,
-            ..Default::default()
-        });
-    fixture.shelves(vec![Shelf { kind: Kind::Person, items: vec![person] }]);
+    let person = crate::search::TagHit { id: "7".into(), name: "A Person".into(), ..Default::default() };
+    fixture.shelves(vec![Shelf { kind: Kind::Person, items: vec![crate::search::Item::Tag(person)] }]);
     let mut screen = fixture.screen();
     let person = Some(screen.key(screen.rows[0].elems[0]));
-    let press = nj_machine::machine::PressId(1);
-    let (handled, _, _) = deliver(&mut screen, &fixture, person, ScreenEvent::PressHold(press));
-    assert_eq!(handled, Handled::No, "the press goes on");
-    let (handled, _, _) = deliver(&mut screen, &fixture, person, ScreenEvent::PressCommit(press));
+    let hold = ScreenEvent::PressHold(nj_machine::machine::PressId(1));
+    let (handled, out, _) = deliver(&mut screen, &fixture, person, hold);
     assert_eq!(handled, Handled::Yes);
+    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::App(AppFx::Search(SearchReq::Person { key, .. })) if key == "7")));
 }
 
 /// Legacy `the_recents_cursor_stops_on_the_clear_control`: ▼ walks the terms that are DRAWN and
