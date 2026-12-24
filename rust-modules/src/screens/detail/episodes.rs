@@ -8,11 +8,11 @@ use std::ffi::CString;
 
 use crate::metadata::{Detail, Episode};
 use nj_machine::machine::GroupId;
-use crate::ui::card_row::{tile_rect, CardRow, RowLifts, RowStyle};
+use crate::ui::card_row::{CardAt, RowLifts, RowStyle, Shelf};
 use crate::ui::text_lift::{TextLift, TOP_CENTRE};
 use crate::ui::text_view::TextView;
 use crate::ui::widgets::{self, PosterMark};
-use crate::ui::{on_axis, theme, Painter, Rect};
+use crate::ui::{theme, Painter, Rect};
 
 /// The strip's places are the last range and have no end: a season is as long as the server says.
 /// A place is not what the engine holds (that is the episode's identity, `DetailScreen::sync_keys`).
@@ -26,7 +26,6 @@ pub(crate) const STYLE: RowStyle = RowStyle {
 };
 pub(crate) const W: f32 = STYLE.w;
 pub(crate) const H: f32 = STYLE.h;
-pub(crate) const GAP: f32 = STYLE.gap;
 pub(crate) const META_TOP: f32 = 30.0;
 const TITLE_DY: f32 = 46.0;
 const TITLE_LEAD: f32 = 34.0;
@@ -86,23 +85,6 @@ pub(crate) fn action(d: &Detail, key: u32, loading: bool) -> Action {
     }
 }
 
-fn strip_x(i: usize) -> f32 {
-    still_rect(i, 0.0, 0.0).x
-}
-
-pub(crate) fn still_rect(i: usize, top: f32, scroll: f32) -> Rect {
-    tile_rect(i, STYLE.margin_x, W + GAP, scroll, top, (W, H))
-}
-
-/// The episodes of `n` whose still is on screen at `scroll`: the ones a frame draws and gives pointer
-/// targets, so that it measures the same few labels in a season of any length.
-pub(crate) fn on_screen(n: usize, scroll: f32) -> std::ops::Range<usize> {
-    let first = ((scroll - STYLE.margin_x) / (W + GAP)).floor().max(0.0) as usize;
-    let shown = |i: &usize| on_axis(strip_x(*i) - scroll, W, crate::ui::consts::SCR_W, 0.0);
-    let start = (first..n).find(|i| shown(i)).unwrap_or(n);
-    start..(start..n).find(|i| !shown(i)).unwrap_or(n)
-}
-
 pub(crate) fn meta_layout(ep: &Episode, measure: &dyn nj_machine::machine::Measure) -> (f32, f32, f32) {
     let title_h = TextView::new(&ep.title, theme::size::BODY, theme::TEXT_PRIMARY)
         .bold()
@@ -136,11 +118,12 @@ pub(crate) fn meta_layout(ep: &Episode, measure: &dyn nj_machine::machine::Measu
     (date_y, summary_y, bottom + META_BOTTOM_PAD)
 }
 
-pub(crate) fn meta_rect(ep: &Episode, i: usize, top: f32, scroll: f32, measure: &dyn nj_machine::machine::Measure) -> Rect {
+/// The label block under the still that stands at `still`.
+pub(crate) fn meta_rect(ep: &Episode, still: Rect, measure: &dyn nj_machine::machine::Measure) -> Rect {
     let (_, _, h) = meta_layout(ep, measure);
     Rect::new(
-        strip_x(i) - scroll - TEXT_PAD_X,
-        top + H + META_TOP - TEXT_PAD_Y,
+        still.x - TEXT_PAD_X,
+        still.y + H + META_TOP - TEXT_PAD_Y,
         W + 2.0 * TEXT_PAD_X,
         h + 2.0 * TEXT_PAD_Y,
     )
@@ -212,79 +195,50 @@ fn kicker_cap_top() -> f32 {
 pub(crate) fn draw(
     p: Painter,
     d: &Detail,
-    top: f32,
-    row: &CardRow,
+    shelf: &Shelf<'_>,
     lifts: &RowLifts,
-    focused: Option<(usize, Row)>,
     measure: &dyn nj_machine::machine::Measure,
     meta: crate::metadata::MetadataView<'_>,
 ) {
-    let stale = if meta.season_loading(d.sid, &d.rk) {
-        STALE_ALPHA
-    } else {
-        1.0
-    };
-    let p = p.alpha(stale).translate(-row.scroll_x(), top);
-    let cap_top = kicker_cap_top();
-    for i in on_screen(d.episodes.len(), row.scroll_x()) {
-        draw_cell(p, d, i, &d.episodes[i], focused, row.scale(i), &lifts.lift(i), cap_top, measure);
-    }
+    let (p, cap_top) = (p.alpha(stale_alpha(d, meta)), kicker_cap_top());
+    shelf.each(|i, at, _| draw_cell(p, d, &d.episodes[i], &at, &lifts.lift(i), cap_top, measure));
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_focused(
+/// Episode `i` alone, whichever of its two stops holds focus.
+pub(crate) fn draw_one(
     p: Painter,
     d: &Detail,
-    index: usize,
-    row: Row,
-    top: f32,
-    scroll: f32,
-    scale: f32,
-    lift: &TextLift,
+    i: usize,
+    shelf: &Shelf<'_>,
+    lifts: &RowLifts,
     measure: &dyn nj_machine::machine::Measure,
     meta: crate::metadata::MetadataView<'_>,
 ) {
-    let Some(episode) = d.episodes.get(index) else {
-        return;
-    };
-    let stale = if meta.season_loading(d.sid, &d.rk) {
-        STALE_ALPHA
-    } else {
-        1.0
-    };
-    draw_cell(
-        p.alpha(stale).translate(-scroll, top),
-        d,
-        index,
-        episode,
-        Some((index, row)),
-        scale,
-        lift,
-        kicker_cap_top(),
-        measure,
-    );
+    let Some(ep) = d.episodes.get(i) else { return };
+    draw_cell(p.alpha(stale_alpha(d, meta)), d, ep, &shelf.at(i), &lifts.lift(i), kicker_cap_top(), measure);
 }
 
-/// One filmstrip cell. `scale` is the still's pop spring; `lift` is the label block's own focus
+fn stale_alpha(d: &Detail, meta: crate::metadata::MetadataView<'_>) -> f32 {
+    if meta.season_loading(d.sid, &d.rk) { STALE_ALPHA } else { 1.0 }
+}
+
+/// One filmstrip cell. `at` is the still's place and pop; `lift` is the label block's own focus
 /// state (earned by the TEXT stop alone). The block's plate shows for either stop, at whichever of
 /// the two is further along.
 #[allow(clippy::too_many_arguments)]
 fn draw_cell(
     p: Painter,
     d: &Detail,
-    i: usize,
     ep: &Episode,
-    focused: Option<(usize, Row)>,
-    scale: f32,
+    at: &CardAt,
     lift: &TextLift,
     kicker_cap_top: f32,
     measure: &dyn nj_machine::machine::Measure,
 ) {
-    let x = strip_x(i);
-    let still_focused = focused == Some((i, Row::Still));
+    let (x, scale) = (at.rest.x, at.scale);
     let pop = widgets::pop_factor(scale, theme::EP_CARD_FOCUS_SCALE);
-    let focused_here = still_focused || pop > 0.0;
-    let card = Rect::new(x, -theme::EP_CARD_FOCUS_LIFT * pop, W, H);
+    let popped = pop > 0.0;
+    let card = Rect::new(x, at.rest.y - theme::EP_CARD_FOCUS_LIFT * pop, W, H);
     widgets::draw_card_peaked(
         p,
         card,
@@ -292,11 +246,11 @@ fn draw_cell(
         &ep.thumb,
         (640, 360),
         CARD_RADIUS,
-        focused_here,
+        popped,
         scale,
         theme::EP_CARD_FOCUS_SCALE,
     );
-    let drawn = if focused_here {
+    let drawn = if popped {
         card.scaled(scale)
     } else {
         card
@@ -326,7 +280,7 @@ fn draw_cell(
     // Every episode's label block draws in the same ink; focus is marked by the shared
     // `ui::text_lift` treatment. The plate shows while the still pops or the text is lifted; the
     // scale and shadow belong to the text stop alone, and the still above does not follow them.
-    let text_top = H + META_TOP;
+    let text_top = at.rest.y + H + META_TOP;
     let (date_y, summary_y, content_h_with_pad) = meta_layout(ep, measure);
     let text_x = x + PLATTER_PAD;
     let labels = |p: Painter| {
@@ -509,7 +463,8 @@ mod tests {
         let d = Detail::default();
         let ep = Episode { dur_ms: 100, ..Default::default() };
         crate::ui::draw_census::capture(|| {
-            draw_cell(Painter::recording(), &d, 0, &ep, None, scale, lift, kicker_cap_top(), &measure)
+            let at = CardAt { rest: Rect::new(0.0, 0.0, W, H), scale };
+            draw_cell(Painter::recording(), &d, &ep, &at, lift, kicker_cap_top(), &measure)
         })
     }
 
@@ -541,18 +496,5 @@ mod tests {
             lift.step(false, 1.0 / 60.0);
         }
         assert_eq!(cell_census(1.0, &lift), rest);
-    }
-
-    /// The range is the cells a scan of the whole season finds, at every scroll and at its ends.
-    #[test]
-    fn the_episodes_on_screen_are_those_a_scan_finds() {
-        for n in [0usize, 1, 3, 12, 300] {
-            for k in 0..700 {
-                let scroll = k as f32 * 193.0;
-                let scan: Vec<usize> = (0..n)
-                    .filter(|&i| on_axis(strip_x(i) - scroll, W, crate::ui::consts::SCR_W, 0.0)).collect();
-                assert_eq!(on_screen(n, scroll).collect::<Vec<_>>(), scan, "{n} episodes at {scroll}");
-            }
-        }
     }
 }

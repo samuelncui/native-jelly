@@ -17,7 +17,7 @@ use crate::person::{Person, NSHELF};
 use crate::catalog::ServerId;
 use crate::catalog_fetch::PmsMovie;
 use crate::stores::person::PersonCmd;
-use crate::ui::card_row::{self, CardRow, RowStyle};
+use crate::ui::card_row::{self, CardRow, Face, RowStyle, Shelf};
 use crate::ui::consts::*;
 use crate::ui::label::{Label, VAlign};
 use crate::ui::linked_heading::LinkedHeading;
@@ -333,126 +333,21 @@ fn scroll_target(col: &ScrollColumn, live: &Flow<'_>, settled: &Flow<'_>) -> f32
 }
 
 // -------------------------------------------------------------------------------------------
-// the stable-key shelf `Focusable`
-// -------------------------------------------------------------------------------------------
-
-/// One shelf's `Focusable` geometry. `keys[col]` is stable for the catalog item's identity, so a
-/// landing may move an item between shelves without moving the engine cursor off that item.
-struct OffsetShelf<'a> {
-    row: &'a CardRow,
-    keys: Vec<u32>,
-    row_y: f32,
-    group: GroupId,
-    entry: EntryId,
-    extent: Rect,
-}
-
-impl<'a> OffsetShelf<'a> {
-    fn col_of(&self, elem: u32) -> Option<usize> {
-        self.keys.iter().position(|&key| key == elem)
-    }
-}
-
-impl<H: ContentLike> Focusable<H> for OffsetShelf<'_> {
-    fn groups(&self, _cx: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
-        out.push(GroupSpec {
-            id: self.group,
-            kind: GroupKind::Row { wrap: false },
-            seat: Seat::Remembered,
-            reachable: AxisMask::BOTH,
-            edge: [EdgeRule::Geometric; 4],
-            extent: self.extent,
-            len: self.keys.len(),
-            elem: ElemKind::Card,
-        });
-    }
-    fn group_of(&self, key: &u32, _cx: &Cx<'_, H>) -> Option<GroupId> {
-        self.col_of(*key).map(|_| self.group)
-    }
-    fn neighbour(
-        &self,
-        key: nj_machine::machine::FocusKey<u32>,
-        dir: Dir,
-        _cx: &Cx<'_, H>,
-    ) -> Step<u32> {
-        let Some(i) = self.col_of(key.elem) else {
-            return Step::Edge;
-        };
-        match dir {
-            Dir::Left if i > 0 => Step::Move(shelf_key_from(self, i - 1)),
-            Dir::Right if i + 1 < self.keys.len() => Step::Move(shelf_key_from(self, i + 1)),
-            _ => Step::Edge,
-        }
-    }
-    fn place(&self, key: &u32, _cx: &Cx<'_, H>, at: At) -> Option<Placed> {
-        let i = self.col_of(*key)?;
-        let pitch = SHELF_STYLE.w + SHELF_STYLE.gap;
-        let rest = card_row::tile_rect(
-            i,
-            SHELF_STYLE.margin_x,
-            pitch,
-            self.row.scroll_x(),
-            self.row_y,
-            (SHELF_STYLE.w, SHELF_STYLE.h),
-        );
-        let s = match at {
-            At::Drawn => self.row.scale(i),
-            At::SpringTarget => {
-                if self.row.focus() == i as i32 {
-                    SHELF_STYLE.focus_scale
-                } else {
-                    1.0
-                }
-            }
-        };
-        Some(Placed {
-            rect: rest.scaled(s),
-            rest_rect: rest,
-            clip: self.extent,
-            index: Some(i as u32),
-        })
-    }
-    fn reconcile(
-        &self,
-        want: nj_machine::machine::FocusKey<u32>,
-        _cx: &Cx<'_, H>,
-    ) -> nj_machine::machine::FocusKey<u32> {
-        let i = self.col_of(want.elem).unwrap_or(0);
-        shelf_key_from(self, i.min(self.keys.len().saturating_sub(1)))
-    }
-    fn seat(
-        &self,
-        _g: GroupId,
-        from: Placed,
-        _cx: &Cx<'_, H>,
-    ) -> nj_machine::machine::FocusKey<u32> {
-        let pitch = SHELF_STYLE.w + SHELF_STYLE.gap;
-        let cx_ = from.rect.x + from.rect.w * 0.5;
-        let guess = ((cx_ - SHELF_STYLE.margin_x + self.row.scroll_x()) / pitch).max(0.0) as usize;
-        let from_i = from.index.map_or(guess, |i| i as usize);
-        let i = card_row::column_near_x(
-            cx_,
-            SHELF_STYLE.margin_x,
-            pitch,
-            SHELF_STYLE.w,
-            self.row.scroll_x(),
-            self.keys.len(),
-            from_i,
-        );
-        shelf_key_from(self, i)
-    }
-}
-
-fn shelf_key_from(s: &OffsetShelf<'_>, col: usize) -> nj_machine::machine::FocusKey<u32> {
-    nj_machine::machine::FocusKey {
-        entry: s.entry,
-        elem: s.keys.get(col).copied().unwrap_or(HEADER_ELEM),
-    }
-}
-
-// -------------------------------------------------------------------------------------------
 // the screen
 // -------------------------------------------------------------------------------------------
+
+fn face(person: &Person, kind: usize, i: usize) -> Option<Face<'_>> {
+    let item = person.shelf(kind).get(i)?;
+    Some(Face {
+        art: Art::Poster(Some(tile_facts::of(item))),
+        resume: item.resume_frac(),
+        label: card_row::TileLabel::titled(&item.title, person.role(kind, i)),
+    })
+}
+
+fn shelf_clip(shelf: &Shelf<'_>) -> Rect {
+    Rect::new(0.0, shelf.y, SCR_W, CARD_H)
+}
 
 /// The person / actor page (restructure spec §13, phase 7).
 pub(crate) struct PersonScreen {
@@ -870,25 +765,15 @@ impl PersonScreen {
         }
     }
 
-    fn offset_shelf<'a>(&'a self, p: &'a Person, kind: usize) -> Option<OffsetShelf<'a>> {
-        let keys: Vec<u32> = p
-            .shelf(kind)
-            .iter()
-            .filter_map(|m| self.elem_for(m))
-            .collect();
-        if keys.is_empty() {
-            return None;
-        }
+    /// The row of cards of `kind` as the engine places it, with the focus where `focus` says.
+    fn cards(&self, p: &Person, kind: usize, focus: Option<Located>, press: f32) -> Option<Shelf<'_>> {
         let (kinds, tot) = present(p);
         let pos = kinds[..tot].iter().position(|&k| k == kind)?;
-        Some(OffsetShelf {
-            row: &self.shelves[kind],
-            keys,
-            row_y: self.shelf_row_y(p, pos),
-            group: SHELF_GROUP[kind],
-            entry: self.entry,
-            extent: Rect::new(0.0, self.shelf_row_y(p, pos), SCR_W, CARD_H),
-        })
+        let focus = match focus {
+            Some(Located::Shelf(at, col)) if at == kind => Some(col),
+            _ => None,
+        };
+        Some(Shelf::new(&self.shelves[kind], SHELF_STYLE, p.shelf(kind).len(), self.shelf_row_y(p, pos), focus, press))
     }
 
     fn tick<H: ContentLike + PersonLike>(&mut self, t: Tick, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
@@ -1019,33 +904,11 @@ impl PersonScreen {
         let Some(Located::Shelf(kind, col)) = self.locate(person, key.elem) else {
             return;
         };
-        let Some(item) = person.shelf(kind).get(col) else {
+        let focus = Some(Located::Shelf(kind, col));
+        let Some(shelf) = self.cards(person, kind, focus, f.press.scale) else {
             return;
         };
-        let Some(shelf) = self.offset_shelf(person, kind) else {
-            return;
-        };
-        let Some(placed) = Focusable::<H>::place(&shelf, &key.elem, f.cx, At::Drawn) else {
-            return;
-        };
-        let press_scale = if f.press.scale > 0.0 {
-            f.press.scale
-        } else {
-            1.0
-        };
-        let scale = self.shelves[kind].scale(col) * press_scale;
-        let label = card_row::TileLabel::titled(&item.title, person.role(kind, col))
-            .settling(self.shelves[kind].settle_lag(person.shelf(kind).len(), col, &SHELF_STYLE));
-        card_row::draw_focused(
-            f.painter.alpha(f.page_alpha),
-            Art::Poster(Some(tile_facts::of(item))),
-            placed.rest_rect.scaled(scale),
-            scale,
-            &SHELF_STYLE,
-            item.resume_frac(),
-            &label,
-            f.measure,
-        );
+        shelf.draw_focused(f.painter.alpha(f.page_alpha), f.measure, |i| face(person, kind, i), |_, _, _, _| {});
     }
 
     // ---- draw ----
@@ -1162,7 +1025,6 @@ impl PersonScreen {
     fn draw_shelf(&self, p: Painter, _env: &Env, person: &Person, kind: usize, focused: bool, measure: &dyn nj_machine::machine::Measure) {
         let items = person.shelf(kind);
         let row = &self.shelves[kind];
-        let cur_col = if focused { row.focus() } else { -1 };
         let hy = -row.lift();
         Label::new(
             shelf_title()[kind].as_ptr(),
@@ -1190,26 +1052,9 @@ impl PersonScreen {
                 ),
             );
         }
-        let pitch = SHELF_STYLE.w + SHELF_STYLE.gap;
-        card_row::strip(
-            p,
-            row,
-            items.len(),
-            cur_col,
-            SHELF_LABEL_H,
-            (SHELF_STYLE.w, SHELF_STYLE.h),
-            pitch,
-            &SHELF_STYLE,
-            SCR_W,
-            |i| Art::Poster(items.get(i).map(tile_facts::of)),
-            |i| items.get(i).and_then(|m| m.resume_frac()),
-            |i| match items.get(i) {
-                Some(m) => card_row::TileLabel::titled(&m.title, person.role(kind, i)),
-                None => card_row::TileLabel::default(),
-            },
-            |_, _, _, _| {},
-            measure,
-        );
+        let focus = if focused { usize::try_from(row.focus()).ok() } else { None };
+        Shelf::new(row, SHELF_STYLE, items.len(), SHELF_LABEL_H, focus, crate::ui::press::scale())
+            .draw(p, measure, |i| face(person, kind, i), |_, _, _, _| {});
     }
 
     fn draw_shelf_state(&self, p: Painter, env: &Env, person: &Person, focus_elem: Option<u32>, measure: &dyn Measure) {
@@ -1288,8 +1133,17 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
             });
         }
         for kind in 0..NSHELF {
-            if let Some(shelf) = self.offset_shelf(p, kind) {
-                Focusable::<H>::groups(&shelf, cx, out);
+            if let Some(shelf) = self.cards(p, kind, None, 1.0) {
+                out.push(GroupSpec {
+                    id: SHELF_GROUP[kind],
+                    kind: GroupKind::Row { wrap: false },
+                    seat: Seat::Remembered,
+                    reachable: AxisMask::BOTH,
+                    edge: [EdgeRule::Geometric; 4],
+                    extent: shelf_clip(&shelf),
+                    len: shelf.n,
+                    elem: ElemKind::Card,
+                });
             }
         }
     }
@@ -1300,9 +1154,7 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
             Located::Header => self.header_focusable(p).then_some(HEADER_GROUP),
             Located::Retry => Some(STATUS_GROUP),
             Located::Favourite => self.favourite_offered().then_some(FAV_GROUP),
-            Located::Shelf(kind, _) => self
-                .offset_shelf(p, kind)
-                .and_then(|s| Focusable::<H>::group_of(&s, key, cx)),
+            Located::Shelf(kind, _) => Some(SHELF_GROUP[kind]),
         }
     }
 
@@ -1316,10 +1168,11 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
             return Step::Edge;
         };
         match self.locate(p, key.elem) {
-            Some(Located::Shelf(kind, _)) => self
-                .offset_shelf(p, kind)
-                .map(|s| Focusable::<H>::neighbour(&s, key, dir, cx))
-                .unwrap_or(Step::Edge),
+            Some(Located::Shelf(kind, col)) => match dir {
+                Dir::Left if col > 0 => Step::Move(self.shelf_key(p, kind, col - 1)),
+                Dir::Right if col + 1 < p.shelf(kind).len() => Step::Move(self.shelf_key(p, kind, col + 1)),
+                _ => Step::Edge,
+            },
             _ => Step::Edge,
         }
     }
@@ -1344,9 +1197,11 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 let r = self.retry_rect(p, cx.measure)?;
                 Some(Placed { rect: r, rest_rect: r, clip: Rect::FULL, index: Some(0) })
             }
-            Located::Shelf(kind, _) => self
-                .offset_shelf(p, kind)
-                .and_then(|s| Focusable::<H>::place(&s, key, cx, at)),
+            Located::Shelf(kind, col) => {
+                let focus = cx.focus.current.filter(|k| k.entry == self.entry).and_then(|k| self.locate(p, k.elem));
+                let shelf = self.cards(p, kind, focus, 1.0)?;
+                Some(shelf.placed(col, at, shelf_clip(&shelf)))
+            }
         }
     }
 
@@ -1408,8 +1263,8 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
         for kind in 0..NSHELF {
             if SHELF_GROUP[kind] == g {
                 return self
-                    .offset_shelf(p, kind)
-                    .map(|s| Focusable::<H>::seat(&s, g, from, cx))
+                    .cards(p, kind, None, 1.0)
+                    .map(|shelf| self.shelf_key(p, kind, shelf.nearest(&from)))
                     .unwrap_or(nj_machine::machine::FocusKey {
                         entry: self.entry,
                         elem: HEADER_ELEM,
@@ -1589,7 +1444,7 @@ impl<H: ContentLike + PersonLike> Screen<H> for PersonScreen {
 
 impl PersonScreen {
     /// Register this frame's hit-map stops for the header/Favourite Bare rows — the shelves' own
-    /// stops are the engine's ordinary `Card` hit-testing over [`OffsetShelf::place`], which needs
+    /// stops are the engine's ordinary `Card` hit-testing over [`Shelf::placed`], which needs
     /// no separate registration; only the two Bare rows (no drawn tile the strip already stops)
     /// need one, mirroring `screens::login::LoginScreen::draw_readout`'s single `f.stop(...)`.
     fn record_stops<H: ContentLike + PersonLike>(
@@ -1617,13 +1472,12 @@ impl PersonScreen {
             );
         }
         for kind in 0..NSHELF {
-            let Some(shelf) = self.offset_shelf(person, kind) else {
+            let Some(shelf) = self.cards(person, kind, cur.and_then(|elem| self.locate(person, elem)), 1.0) else {
                 continue;
             };
-            for elem in shelf.keys.iter().copied() {
-                let Some(placed) = Focusable::<H>::place(&shelf, &elem, f.cx, At::Drawn) else {
-                    continue;
-                };
+            for (i, item) in person.shelf(kind).iter().enumerate() {
+                let Some(elem) = self.elem_for(item) else { continue };
+                let placed = shelf.placed(i, At::Drawn, shelf_clip(&shelf));
                 f.stop(
                     hp,
                     Stop {
@@ -1661,7 +1515,6 @@ impl PersonScreen {
                 activate: Activate::Direct,
             });
         }
-        let _ = cur;
     }
 }
 

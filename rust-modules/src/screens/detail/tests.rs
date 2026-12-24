@@ -696,8 +696,9 @@ fn the_tracks_pill_opens_the_chooser_and_play_carries_the_choice() {
 #[test]
 fn the_episode_text_highlight_fits_the_block_the_flow_already_reserves() {
     let d = detail(ServerId::UNSET, "show");
-    for (i, ep) in d.episodes.iter().enumerate() {
-        let r = episodes::meta_rect(ep, i, 0.0, 0.0, &crate::ui::fixture::FixtureMeasure);
+    let still = Rect::new(0.0, 0.0, episodes::W, episodes::H);
+    for ep in &d.episodes {
+        let r = episodes::meta_rect(ep, still, &crate::ui::fixture::FixtureMeasure);
         assert!(r.y + r.h <= episodes::block_h(&d, &crate::ui::fixture::FixtureMeasure) + theme::space::SM);
     }
 }
@@ -2598,7 +2599,7 @@ fn section_tops_do_not_remeasure_per_credit() {
             .expect("cast credit must place");
         assert_eq!(
             placed.rect.y,
-            first_top + cast::LABEL_H,
+            first_top + related::LABEL_H,
             "credit {i} must share the cached cast strip"
         );
     }
@@ -3457,10 +3458,11 @@ fn a_show_walk_derives_the_layout_identity_once_not_once_per_stop() {
         STAMPED_EPISODES.with(|n| n.get())
     };
 
+    let on_screen = Shelf::new(&CardRow::new(), episodes::STYLE, EPISODES, 0.0, None, 1.0).on_screen().len();
     let bare_walk = stamped(&mut || {
         let mut f = DrawFrame::new(&context, crate::ui::Painter::root());
         screen.record_stops(&mut f);
-        assert!(f.stops().len() >= 2 * episodes::on_screen(EPISODES, 0.0).len(),
+        assert!(f.stops().len() >= 2 * on_screen,
             "the fixture must register a stop per row of each episode on screen");
     });
     assert!(bare_walk <= EPISODES, "record_stops hashed {bare_walk} episodes for a {EPISODES}-episode season");
@@ -3496,8 +3498,9 @@ fn record_stops_places_nothing_outside_the_visible_walk() {
         screen.record_stops(&mut f);
         (f.stops().len(), STAMPED_EPISODES.with(|n| n.get()))
     };
+    let on_screen = Shelf::new(&CardRow::new(), episodes::STYLE, EPISODES, 0.0, None, 1.0).on_screen().len();
     let (visible, _) = walk(crate::ui::Painter::root());
-    assert!(visible >= 2 * episodes::on_screen(EPISODES, 0.0).len(),
+    assert!(visible >= 2 * on_screen,
         "the visible walk registers both rows of every episode on screen ({visible})");
     let sources = std::rc::Rc::new(std::cell::RefCell::new(backdrop::Sources::default()));
     {

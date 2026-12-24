@@ -2,9 +2,10 @@
 
 use std::ffi::CString;
 
+use super::related::LABEL_H;
 use crate::metadata::Detail;
 use crate::catalog::ServerId;
-use crate::ui::card_row::{self, CardRow, RowStyle};
+use crate::ui::card_row::{self, CardAt, Face, RowStyle, TileLabel};
 use crate::ui::label::{HAlign, Label, VAlign};
 use nj_machine::machine::{GroupId, Measure};
 use crate::ui::text_view::TextView;
@@ -14,10 +15,7 @@ use crate::ui::{theme, Painter, Rect};
 pub(crate) const CAST_ELEM_RANGE_START: u32 = 1152;
 pub(crate) const CAST_ELEM_RANGE_END: u32 = 1664;
 pub(crate) const CAST_GROUP: GroupId = GroupId(4);
-/// Heading cap top to card top — the SHARED shelf pitch, stated as the sum, so the three detail
-/// shelves move together (see [`super::related::LABEL_H`]).
-pub(crate) const LABEL_H: f32 = crate::ui::consts::TITLE_DY + crate::ui::consts::CARD_DY;
-const SLOT: f32 = RowStyle::CAST.w + RowStyle::CAST.gap;
+const SLOT: f32 = RowStyle::CAST.pitch();
 const NAME_GAP: f32 = theme::space::MD + theme::space::XS;
 const ROLE_LEADING: f32 = theme::size::CAPTION as f32 + theme::space::XS;
 const ROLE_LINES: usize = 2;
@@ -68,22 +66,6 @@ pub(crate) fn action(d: &Detail, key: u32) -> Action {
     }
 }
 
-pub(crate) fn rect(row: &CardRow, index: usize, top: f32, at_drawn: bool) -> Rect {
-    let base = card_row::tile_rect(
-        index,
-        crate::ui::consts::MARGIN_X,
-        SLOT,
-        row.scroll_x(),
-        top + LABEL_H,
-        (RowStyle::CAST.w, RowStyle::CAST.h),
-    );
-    if at_drawn {
-        base.scaled(row.scale(index))
-    } else {
-        base.scaled(RowStyle::CAST.focus_scale)
-    }
-}
-
 /// The cast row's under-band is FIXED, and it is the one detail shelf that may not take the shared
 /// collapse: it draws a name and a role under EVERY headshot, focused or not, so the room is
 /// occupied on every frame. Related and Extras draw only the focused tile's label, which is what
@@ -93,61 +75,17 @@ pub(crate) fn block_h() -> f32 {
     LABEL_H + RowStyle::CAST.h + UNDER_H.max(card_row::UNDER_LABEL_H + FOCUS_POP)
 }
 
-pub(crate) fn draw(
-    p: Painter,
-    d: &Detail,
-    row: &CardRow,
-    top: f32,
-    focused: Option<usize>,
-    measure: &dyn nj_machine::machine::Measure,
-) {
-    card_row::draw_heading(p, nj_platform::i18n::msg::browse_detail_cast(), "", crate::ui::consts::MARGIN_X,
-        top - row.lift(), f32::INFINITY, measure);
-    let row_y = top + LABEL_H;
-    card_row::strip(
-        p,
-        row,
-        d.credits_len(),
-        focused.map(|i| i as i32).unwrap_or(-1),
-        row_y,
-        (RowStyle::CAST.w, RowStyle::CAST.h),
-        SLOT,
-        &RowStyle::CAST,
-        crate::ui::consts::SCR_W,
-        |i| {
-            d.credit(i)
-                .map(|c| Art::Person {
-                    sid: d.sid.raw(),
-                    key: c.thumb.as_str(),
-                    res: (300, 300),
-                })
-                .unwrap_or(Art::Person {
-                    sid: d.sid.raw(),
-                    key: "",
-                    res: (300, 300),
-                })
-        },
-        |_| None,
-        |_| card_row::TileLabel::default(),
-        |p, i, x, is_focused| {
-            let Some(c) = d.credit(i) else { return };
-            label(
-                p,
-                &c.tag,
-                d.credit_role(i).unwrap_or_default(),
-                x + RowStyle::CAST.w * 0.5,
-                row_y,
-                is_focused,
-                if is_focused {
-                    pop_drop(row.scale(i))
-                } else {
-                    0.0
-                },
-                measure,
-            );
-        },
-        measure,
-    );
+pub(crate) fn face(d: &Detail, i: usize) -> Option<Face<'_>> {
+    let c = d.credit(i)?;
+    let art = Art::Person { sid: d.sid.raw(), key: c.thumb.as_str(), res: (300, 300) };
+    Some(Face { art, resume: None, label: TileLabel::default() })
+}
+
+/// The name and the job under a headshot, which every credit shows and not the focused one alone.
+pub(crate) fn caption(p: Painter, d: &Detail, i: usize, at: &CardAt, focused: bool, measure: &dyn Measure) {
+    let Some(c) = d.credit(i) else { return };
+    let drop = if focused { pop_drop(at.scale) } else { 0.0 };
+    label(p, &c.tag, d.credit_role(i).unwrap_or_default(), at.rest.cx(), at.rest.y, focused, drop, measure);
 }
 
 fn pop_drop(scale: f32) -> f32 {

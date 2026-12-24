@@ -29,7 +29,7 @@ use crate::catalog::ServerId;
 use crate::stores::metadata::MetadataCmd;
 use crate::stores::viewstate::ViewStateCmd;
 use crate::stores::{StoreCmd, StoreId};
-use crate::ui::card_row::{self, CardRow, RowLifts, RowStyle};
+use crate::ui::card_row::{self, CardRow, RowLifts, RowStyle, Shelf};
 use crate::ui::frame::Budget;
 use crate::ui::hero_logo::{HeroLogo, LogoRung};
 use crate::ui::label::HAlign;
@@ -664,48 +664,31 @@ impl DetailScreen {
                 self.tab_scroll.pos,
                 self.season_pop.scale(0),
             ),
-            Some(Located::Episode(i, row)) => episodes::draw_focused(
-                f.painter,
-                d,
-                i,
-                row,
-                self.section_top(2, d, measure) - self.scroll.pos,
-                self.episodes.scroll_x(),
-                self.episodes.scale(i) * f.press.scale,
-                &self.episode_lifts.lift(i),
-                f.measure,
-                meta,
-            ),
-            Some(Located::Related(i)) => related::draw_focused(
-
-                f.painter,
-                d,
-                &self.related,
-                i,
-                self.section_top(3, d, measure) - self.scroll.pos,
-                f.press.scale,
-                f.measure,
-            ),
-            Some(Located::Extras(i)) => extras::draw_focused(
-                f.painter,
-                d,
-                &self.extras,
-                i,
-                self.section_top(6, d, measure) - self.scroll.pos,
-                f.press.scale,
-                f.measure,
-            ),
-            Some(Located::Collection(i)) => collection::draw_focused(
-                f.painter,
-                d,
-                &self.collection,
-                i,
-                self.section_top(7, d, measure) - self.scroll.pos,
-                f.press.scale,
-                f.measure,
-            ),
+            Some(at @ Located::Episode(i, _)) => {
+                let shelf = self.cards(2, d, self.section_top(2, d, measure) - self.scroll.pos, Some(at), f.press.scale);
+                episodes::draw_one(f.painter, d, i, &shelf, &self.episode_lifts, f.measure, meta);
+            }
+            Some(at) if at.is_card() => {
+                let section = at.section();
+                self.cards(section, d, self.section_top(section, d, measure) - self.scroll.pos, Some(at), f.press.scale)
+                    .draw_focused(f.painter, f.measure, |i| face(section, d, i), |_, _, _, _| {});
+            }
             _ => {}
         }
+    }
+
+    /// The row of cards of a section whose top stands at `top`, with the focus where `focus` says.
+    fn cards<'a>(&'a self, section: i32, d: &Detail, top: f32, focus: Option<Located>, press: f32) -> Shelf<'a> {
+        let (row, sty, n) = match section {
+            2 => (&self.episodes, episodes::STYLE, d.episodes.len()),
+            4 => (&self.cast, RowStyle::CAST, d.credits_len().min(512)),
+            6 => (&self.extras, extras::STYLE, extras::len(d)),
+            7 => (&self.collection, RowStyle::HOME, collection::len(d)),
+            _ => (&self.related, RowStyle::HOME, d.related.len().min(512)),
+        };
+        let focus = focus.filter(|at| at.is_card() && at.section() == section).map(Located::index);
+        let heading = if section == 2 { 0.0 } else { related::LABEL_H };
+        Shelf::new(row, sty, n, top + heading, focus, press)
     }
 
     fn detail<'a>(&self, meta: crate::metadata::MetadataView<'a>) -> Option<&'a Detail> {
@@ -1365,14 +1348,13 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             Located::Episode(i, row) => {
                 let d = d?;
                 let top = self.section_top_at(2, d, measure, at) - vertical;
+                let still = self.cards(2, d, top, Some(located), 1.0).at(i);
                 let base = match row {
-                    episodes::Row::Still => episodes::still_rect(i, top, self.episodes.scroll_x()),
-                    episodes::Row::Text => {
-                        episodes::meta_rect(d.episodes.get(i)?, i, top, self.episodes.scroll_x(), measure)
-                    }
+                    episodes::Row::Still => still.rest,
+                    episodes::Row::Text => episodes::meta_rect(d.episodes.get(i)?, still.rest, measure),
                 };
                 let drawn = if row == episodes::Row::Still {
-                    base.scaled(self.episodes.scale(i))
+                    still.rect()
                 } else {
                     // Grows from its top edge, like `episodes::draw_cell`'s block.
                     lifted(base, TOP_CENTRE, self.episode_lifts.lift(i).scale())
@@ -1386,29 +1368,13 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 };
                 (drawn, rest, Some(i as u32))
             }
-            Located::Related(i) => {
-                let top = self.section_top_at(3, d?, measure, at) - vertical;
-                (
-                    related::rect(&self.related, i, top, at == At::Drawn),
-                    related::rect(&self.related, i, top, false),
-                    Some(i as u32),
-                )
-            }
-            Located::Extras(i) => {
-                let top = self.section_top_at(6, d?, measure, at) - vertical;
-                (
-                    extras::rect(&self.extras, i, top, at == At::Drawn),
-                    extras::rect(&self.extras, i, top, false),
-                    Some(i as u32),
-                )
-            }
-            Located::Collection(i) => {
-                let top = self.section_top_at(7, d?, measure, at) - vertical;
-                (
-                    collection::rect(&self.collection, i, top, at == At::Drawn),
-                    collection::rect(&self.collection, i, top, false),
-                    Some(i as u32),
-                )
+            Located::Related(i) | Located::Extras(i) | Located::Collection(i) | Located::Cast(i) => {
+                let (section, d) = (located.section(), d?);
+                let top = self.section_top_at(section, d, measure, at) - vertical;
+                let shelf = self.cards(section, d, top, Some(located), 1.0);
+                // The rest rect is the fully popped card, like the still's.
+                let rest = shelf.settled(i).rect();
+                (if at == At::Drawn { shelf.at(i).rect() } else { rest }, rest, Some(i as u32))
             }
             Located::CollectionHeading => {
                 let d = d?;
@@ -1418,14 +1384,6 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 let focused = cx.focus.current.is_some_and(|k| k.elem == collection::HEADING_ELEM);
                 let rect = collection::heading_rect(c, top, lift, focused, measure);
                 (rect, collection::heading_rect(c, top, 0.0, true, measure), Some(0))
-            }
-            Located::Cast(i) => {
-                let top = self.section_top_at(4, d?, measure, at) - vertical;
-                (
-                    cast::rect(&self.cast, i, top, at == At::Drawn),
-                    cast::rect(&self.cast, i, top, false),
-                    Some(i as u32),
-                )
             }
             Located::About(i) => {
                 let d = d?;
@@ -1509,7 +1467,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
         let measure = cx.measure;
         let meta = H::metadata(cx);
         let d = self.detail(meta);
-        let from_i = from.index.unwrap_or(0) as usize;
+        let nearest = |section| d.map_or(0, |d| self.cards(section, d, 0.0, None, 1.0).nearest(&from));
         let elem = if group == hero::HERO_GROUP {
             hero::HeroCtl::Play.elem()
         } else if group == season::SEASON_GROUP {
@@ -1521,16 +1479,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             let i = d.map(|d| d.cur_season.min(n.saturating_sub(1)));
             i.and_then(season::elem).unwrap_or(season::SEASON_ELEM_RANGE_START)
         } else if group == episodes::EPISODES_GROUP {
-            let n = d.map_or(0, |d| d.episodes.len());
-            let i = card_row::column_near_x(
-                from.rect.cx(),
-                crate::ui::consts::MARGIN_X,
-                episodes::W + episodes::GAP,
-                episodes::W,
-                self.episodes.scroll_x(),
-                n,
-                from_i,
-            );
+            let i = nearest(2);
             let row = if d.is_some_and(|d| {
                 from.rect.cy() > self.section_top_settled(2, d, measure) - self.scroll_target + self.block_h(2, d, measure)
             }) {
@@ -1540,55 +1489,15 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             };
             episodes::elem(i, row).unwrap_or(episodes::EPISODES_ELEM_RANGE_START)
         } else if group == extras::EXTRAS_GROUP {
-            let n = d.map(extras::len).unwrap_or(0);
-            extras::elem(card_row::column_near_x(
-                from.rect.cx(),
-                crate::ui::consts::MARGIN_X,
-                RowStyle::EPISODE.w + RowStyle::EPISODE.gap,
-                RowStyle::EPISODE.w,
-                self.extras.scroll_x(),
-                n,
-                from_i,
-            ))
-            .unwrap_or(extras::EXTRAS_ELEM_RANGE_START)
+            extras::elem(nearest(6)).unwrap_or(extras::EXTRAS_ELEM_RANGE_START)
         } else if group == related::RELATED_GROUP {
-            let n = d.map(|d| d.related.len()).unwrap_or(0).min(512);
-            related::elem(card_row::column_near_x(
-                from.rect.cx(),
-                crate::ui::consts::MARGIN_X,
-                RowStyle::HOME.w + RowStyle::HOME.gap,
-                RowStyle::HOME.w,
-                self.related.scroll_x(),
-                n,
-                from_i,
-            ))
-            .unwrap_or(related::RELATED_ELEM_RANGE_START)
+            related::elem(nearest(3)).unwrap_or(related::RELATED_ELEM_RANGE_START)
         } else if group == collection::HEADING_GROUP {
             collection::HEADING_ELEM
         } else if group == collection::COLLECTION_GROUP {
-            let n = d.map(collection::len).unwrap_or(0);
-            collection::elem(card_row::column_near_x(
-                from.rect.cx(),
-                crate::ui::consts::MARGIN_X,
-                RowStyle::HOME.w + RowStyle::HOME.gap,
-                RowStyle::HOME.w,
-                self.collection.scroll_x(),
-                n,
-                from_i,
-            ))
-            .unwrap_or(collection::COLLECTION_ELEM_RANGE_START + 1)
+            collection::elem(nearest(7)).unwrap_or(collection::COLLECTION_ELEM_RANGE_START + 1)
         } else if group == cast::CAST_GROUP {
-            let n = d.map(|d| d.credits_len()).unwrap_or(0).min(512);
-            cast::elem(card_row::column_near_x(
-                from.rect.cx(),
-                crate::ui::consts::MARGIN_X,
-                RowStyle::CAST.w + RowStyle::CAST.gap,
-                RowStyle::CAST.w,
-                self.cast.scroll_x(),
-                n,
-                from_i,
-            ))
-            .unwrap_or(cast::CAST_ELEM_RANGE_START)
+            cast::elem(nearest(4)).unwrap_or(cast::CAST_ELEM_RANGE_START)
         } else {
             about::CARD_ELEM
         };
@@ -2023,19 +1932,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                         self.season_pop.scale(0),
                     ),
                     2 => {
-                        episodes::draw(
-                            below_hero,
-                            d,
-                            top,
-                            &self.episodes,
-                            &self.episode_lifts,
-                            match focus {
-                                Some(Located::Episode(i, row)) => Some((i, row)),
-                                _ => None,
-                            },
-                            f.measure,
-                            meta,
-                        );
+                        let shelf = self.cards(2, d, top, focus, 1.0);
+                        episodes::draw(below_hero, d, &shelf, &self.episode_lifts, f.measure, meta);
                         if meta.season_loading(self.sid, &self.rk) {
                             crate::ui::widgets::Spinner::new(
                                 crate::ui::consts::SCR_W * 0.5,
@@ -2047,51 +1945,27 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                             .draw(&Env::inert(), below_hero);
                         }
                     }
-                    6 => extras::draw(
-                        below_hero,
-                        d,
-                        &self.extras,
-                        top,
-                        match focus {
-                            Some(Located::Extras(i)) => Some(i),
+                    3 | 4 | 6 | 7 => {
+                        let shelf = self.cards(section, d, top, focus, crate::ui::press::scale());
+                        let heading_y = top - shelf.row.lift();
+                        let title = match section {
+                            4 => Some(nj_platform::i18n::msg::browse_detail_cast()),
+                            6 => Some(nj_platform::i18n::msg::browse_detail_extras()),
+                            3 => Some(nj_platform::i18n::msg::browse_detail_related()),
                             _ => None,
-                        },
-                        f.measure,
-                    ),
-                    7 => collection::draw(
-                        below_hero,
-                        d,
-                        &self.collection,
-                        top,
-                        match focus {
-                            Some(Located::Collection(i)) => Some(i),
-                            _ => None,
-                        },
-                        focus == Some(Located::CollectionHeading),
-                        f.measure,
-                    ),
-                    3 => related::draw(
-                        below_hero,
-                        d,
-                        &self.related,
-                        top,
-                        match focus {
-                            Some(Located::Related(i)) => Some(i),
-                            _ => None,
-                        },
-                        f.measure,
-                    ),
-                    4 => cast::draw(
-                        below_hero,
-                        d,
-                        &self.cast,
-                        top,
-                        match focus {
-                            Some(Located::Cast(i)) => Some(i),
-                            _ => None,
-                        },
-                        f.measure,
-                    ),
+                        };
+                        if let Some(title) = title {
+                            card_row::draw_heading(below_hero, title, "", crate::ui::consts::MARGIN_X, heading_y,
+                                f32::INFINITY, f.measure);
+                        } else if let Some(c) = d.collection.as_ref() {
+                            let h = collection::heading(c);
+                            h.draw(below_hero, crate::ui::consts::MARGIN_X, heading_y,
+                                f32::from(focus == Some(Located::CollectionHeading)), &h.measure(f.measure));
+                        }
+                        shelf.draw(below_hero, f.measure, |i| face(section, d, i), |p, i, at, focused| {
+                            if section == 4 { cast::caption(p, d, i, at, focused, f.measure); }
+                        });
+                    }
                     5 => self.about_rows.draw(
                         below_hero,
                         d,
@@ -2640,7 +2514,7 @@ impl DetailScreen {
                 (0..d.seasons.len().min(64))
                     .filter_map(|i| season::elem(i).map(|e| (e, Activate::Press))),
             );
-            for i in episodes::on_screen(d.episodes.len(), self.episodes.scroll_x()) {
+            for i in self.cards(2, d, 0.0, None, 1.0).on_screen() {
                 if let Some(e) = episodes::elem(i, episodes::Row::Still) {
                     elems.push((e, Activate::Press));
                 }
@@ -2870,7 +2744,23 @@ enum Located {
     CollectionHeading,
 }
 
+/// What stands on card `i` of a section's row.
+fn face(section: i32, d: &Detail, i: usize) -> Option<card_row::Face<'_>> {
+    match section {
+        4 => cast::face(d, i),
+        6 => extras::face(d, i),
+        7 => collection::members(d).get(i).map(related::face),
+        _ => d.related.get(i).map(related::face),
+    }
+}
+
 impl Located {
+    /// Is this a card of its section's row, and not something beside the cards?
+    fn is_card(self) -> bool {
+        matches!(self, Self::Episode(_, episodes::Row::Still) | Self::Related(_) | Self::Cast(_)
+            | Self::Extras(_) | Self::Collection(_))
+    }
+
     fn local_key(self) -> Option<u32> {
         match self {
             Self::Hero(control) => Some(control.elem()),

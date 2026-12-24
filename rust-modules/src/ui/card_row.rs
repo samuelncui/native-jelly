@@ -14,6 +14,7 @@
 //! `Option<usize>`, the item art is a [`Art`] the caller supplies.
 use crate::ui::consts::*;
 use crate::ui::theme;
+use crate::ui::screen::{At, Placed};
 use crate::ui::tile::{TileFacts, TileKind};
 use crate::ui::widgets::{card, Art};
 use crate::ui::{Painter, Rect, Spring};
@@ -58,6 +59,10 @@ impl<const N: usize> Pops<N> {
     }
     fn at(&self, i: usize) -> f32 {
         self.cells.iter().find(|(c, _)| *c == i as i32).map_or(self.rest, |(_, sp)| sp.pos)
+    }
+    /// The cells off their resting value, with that value.
+    fn live(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
+        self.cells.iter().filter(|(c, _)| *c >= 0).map(|(c, sp)| (*c as usize, sp.pos))
     }
     fn at_rest(&self) -> bool {
         self.cells.iter().all(|(c, _)| *c < 0)
@@ -222,6 +227,11 @@ impl RowStyle {
         right_reserve: 0.0,
     };
     /// ring focus scalar denominator — `(s-1)/ring_denom` maps scale∈[1, focus_scale] to [0, 1].
+    /// From one card's edge to the same edge of the next.
+    #[inline]
+    pub(crate) const fn pitch(&self) -> f32 {
+        self.w + self.gap
+    }
     #[inline]
     fn ring_denom(&self) -> f32 {
         self.focus_scale - 1.0
@@ -349,20 +359,9 @@ impl CardRow {
             }
         }
     }
-    /// **How far the row still has to scroll for `focused` to be where it will rest** — live
-    /// scroll minus [`scroll_into_view`]'s target, so a tile's settled screen x is its live x plus
-    /// this. `0` once the glide has landed, and `0` for a focus that needs no scroll at all.
-    /// Derived from the spring and the focus, never stored, so it is not part of the row's
-    /// replayable motion. A focused label hands it to [`place_label`] through
-    /// [`TileLabel::settling`], so its alignment is judged where the tile is GOING.
     pub(crate) fn settle_lag(&self, n: usize, focused: usize, sty: &RowStyle) -> f32 {
-        if n == 0 {
-            return 0.0;
-        }
-        self.scroll_x.pos - self.scroll_target(focused, n, sty)
+        if n == 0 { 0.0 } else { self.scroll_x.pos - self.scroll_target(focused, n, sty) }
     }
-    /// The scroll offset [`scroll_into_view`] wants for `focused` — what `update` steers the
-    /// spring to and `settle_lag` measures the live offset against.
     fn scroll_target(&self, focused: usize, n: usize, sty: &RowStyle) -> f32 {
         let vw = SCR_W - 2.0 * sty.margin_x;
         scroll_into_view(self.scroll_x.pos, focused, n, sty.w, sty.gap, vw)
@@ -730,14 +729,16 @@ pub(crate) fn bounded_heading_flow(
 const MIN_HEADING_RUN: f32 = 48.0;
 
 
+/// How far a card's shadow can reach past the card.
+const SHADOW_PAD: f32 = theme::CARD_SHADOW_BLUR + theme::CARD_SHADOW_DY + 1.0;
+
 /// Conservative paint bounds for a complete card, including its shadow and focused label.
 /// The label anchors to the unscaled bottom even during a press, just as `draw_focused` does.
 /// `pad` is inflated uniformly by both the shadow's blur AND its downward offset (rather than only
 /// the bottom edge) — the same conservative, symmetric inflation `Painter::tex_carded`'s own quad
 /// uses, so a shared bound can stay one `inset` call.
 fn tile_paint_bounds(rect: Rect, scale: f32, labelled: bool) -> Rect {
-    let pad = theme::CARD_SHADOW_BLUR + theme::CARD_SHADOW_DY + 1.0;
-    let mut bounds = rect.inset(-pad);
+    let mut bounds = rect.inset(-SHADOW_PAD);
     if labelled {
         let label_bottom = rect.y + rect.h * 0.5 + rect.h / scale * 0.5 + UNDER_LABEL_H;
         bounds.h = bounds.h.max(label_bottom - bounds.y);
@@ -927,72 +928,161 @@ pub(crate) fn draw_focused(
     draw_label_block(p, rect, sty, label, ty, measure);
 }
 
-/// THE one-row strip loop: draw a whole horizontal shelf, non-focused tiles first (off-axis
-/// culled) and the focused tile LAST for its z-order — the in-row focused-last rule, which is all
-/// a lone strip needs (home's `Grid` keeps its own CROSS-row pass, which this deliberately does
-/// not try to own).
-///
-/// This is the loop the detail page's Related and Cast rows and the person page's Movies/Shows
-/// shelves all run; it lives here rather than in a screen so the culling discipline travels with
-/// it. **Only tiles that pass `on_axis` are drawn, and therefore only they call `resolve_tex_wh_on`** —
-/// the 64-slot poster LRU must never see an off-screen request, which is exactly what a
-/// hand-rolled per-screen copy of this loop keeps getting wrong.
-///
-/// The caller supplies the per-index content as closures: `art` the tile's [`Art`], `resume` its
-/// amber progress fraction (`None` = not in progress), `label` the FOCUSED tile's [`TileLabel`]
-/// (`TileLabel::default()` for a row that captions every tile through `extra` instead), and `extra`
-/// any per-tile caption drawn for EVERY tile (cast names/roles). `label` is invoked for the focused
-/// index only. `axis_span` widens the cull band where captions should survive slightly off-screen.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn strip<'a>(
-    p: Painter,
-    row: &CardRow,
-    n: usize,
-    focus_col: std::os::raw::c_int,
-    row_y: f32,
-    size: (f32, f32),
-    pitch: f32,
-    sty: &RowStyle,
-    axis_span: f32,
-    art: impl Fn(usize) -> Art<'a>,
-    resume: impl Fn(usize) -> Option<f32>,
-    label: impl Fn(usize) -> TileLabel,
-    extra: impl Fn(Painter, usize, f32, bool),
-    measure: &dyn nj_machine::machine::Measure,
-) {
-    let sx = row.scroll_x();
-    let pr = p.translate(-sx, 0.0);
-    for i in 0..n {
-        if i as std::os::raw::c_int == focus_col {
-            continue; // focused tile drawn last
+/// What a page shows on one card: the picture, how far it was watched, and the block under it while
+/// it holds focus.
+pub(crate) struct Face<'a> {
+    pub art: Art<'a>,
+    pub resume: Option<f32>,
+    pub label: TileLabel,
+}
+
+/// Where a card is drawn in one frame. The draw, the pointer target and the cursor all read this.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CardAt {
+    /// The card's own size, where it stands now.
+    pub rest: Rect,
+    pub scale: f32,
+}
+
+impl CardAt {
+    /// **The one formula for a card's place**, of a shelf and of a row of a wall: card `col` of a
+    /// line that starts at `x`, `y`. `pops` are the cards of the line that are off their resting
+    /// scale, the focused one included; `press` dips the focused card only.
+    pub(crate) fn in_line(col: usize, (x, y): (f32, f32), sty: &RowStyle, pops: impl Iterator<Item = (usize, f32)>) -> Self {
+        let mut scale = 1.0;
+        for (at, s) in pops {
+            if at == col { scale = s; }
         }
-        // `tile_rect` in the row's own (unscrolled) space: `pr` carries the scroll
-        let x = tile_rect(i, sty.margin_x, pitch, 0.0, row_y, size).x;
-        if !crate::ui::on_axis(x - sx, size.0, axis_span, 0.0) {
-            continue;
-        }
-        let s = row.scale(i);
-        let rect = tile_rect(i, sty.margin_x, pitch, 0.0, row_y, size).scaled(s);
-        draw_tile(pr, art(i), rect, s, sty, resume(i));
-        extra(pr, i, x, false);
+        Self { rest: Rect::new(x + col as f32 * sty.pitch(), y, sty.w, sty.h), scale }
     }
-    if focus_col >= 0 && (focus_col as usize) < n {
-        let i = focus_col as usize;
-        let x = tile_rect(i, sty.margin_x, pitch, 0.0, row_y, size).x;
-        // fold the ui::press click dip into the focused tile's scale (1.0 when idle) — same as home
-        let s = row.scale(i) * crate::ui::press::scale();
-        let rect = tile_rect(i, sty.margin_x, pitch, 0.0, row_y, size).scaled(s);
-        draw_focused(
-            pr,
-            art(i),
-            rect,
-            s,
-            sty,
-            resume(i),
-            &label(i).revealed(row.band_reveal()).settling(row.settle_lag(n, i, sty)),
-            measure,
-        );
-        extra(pr, i, x, true);
+
+    pub(crate) fn rect(&self) -> Rect {
+        self.rest.scaled(self.scale)
+    }
+
+    pub(crate) fn pressed(self, press: f32) -> Self {
+        Self { scale: self.scale * if press > 0.0 { press } else { 1.0 }, ..self }
+    }
+
+    pub(crate) fn placed(&self, index: usize, clip: Rect) -> Placed {
+        Placed { rect: self.rect(), rest_rect: self.rest, clip, index: Some(index as u32) }
+    }
+
+    pub(crate) fn draw(&self, p: Painter, face: Face<'_>, focused: bool, sty: &RowStyle, measure: &dyn nj_machine::machine::Measure) {
+        if focused {
+            draw_focused(p, face.art, self.rect(), self.scale, sty, face.resume, &face.label, measure);
+        } else {
+            draw_tile(p, face.art, self.rect(), self.scale, sty, face.resume);
+        }
+    }
+}
+
+/// **One row of cards as a frame sees it**: the motion ([`CardRow`]), the kind of card, how many there
+/// are, and the top edge of the cards. It owns the distance between cards, the pop of the focused one,
+/// which cards are on screen and which is drawn last; the page says what is on a card and where the
+/// row starts.
+#[derive(Clone, Copy)]
+pub(crate) struct Shelf<'a> {
+    pub row: &'a CardRow,
+    pub sty: RowStyle,
+    pub n: usize,
+    pub y: f32,
+    /// How far the row is scrolled: the live scroll, or another one of a row that is unrolling.
+    pub scroll: f32,
+    pub focus: Option<usize>,
+    /// The live press on the focused card; 0 or 1 for none.
+    pub press: f32,
+}
+
+impl<'a> Shelf<'a> {
+    pub(crate) fn new(row: &'a CardRow, sty: RowStyle, n: usize, y: f32, focus: Option<usize>, press: f32) -> Self {
+        Self { row, sty, n, y, scroll: row.scroll_x(), focus: focus.filter(|&i| i < n), press }
+    }
+
+    fn start(&self) -> (f32, f32) {
+        (self.sty.margin_x - self.scroll, self.y)
+    }
+
+    /// Card `i` as this frame draws it.
+    pub(crate) fn at(&self, i: usize) -> CardAt {
+        let at = CardAt::in_line(i, self.start(), &self.sty, self.row.pops.live());
+        if self.focus == Some(i) { at.pressed(self.press) } else { at }
+    }
+
+    /// The row once it has scrolled to its focused card, with its cards at `y`.
+    pub(crate) fn arrived(self, y: f32) -> Self {
+        let scroll = self.focus.map_or(self.scroll, |i| self.row.scroll_target(i, self.n, &self.sty));
+        Self { y, scroll, ..self }
+    }
+
+    /// Card `i` once every motion of the row has settled.
+    pub(crate) fn settled(&self, i: usize) -> CardAt {
+        CardAt::in_line(i, self.start(), &self.sty, self.focus.map(|f| (f, self.sty.focus_scale)).into_iter())
+    }
+
+    pub(crate) fn placed(&self, i: usize, at: At, clip: Rect) -> Placed {
+        match at {
+            At::Drawn => self.at(i),
+            At::SpringTarget => self.settled(i),
+        }
+        .placed(i, clip)
+    }
+
+    /// The card a move from `from` into this row lands on.
+    pub(crate) fn nearest(&self, from: &Placed) -> usize {
+        column_near_x(from.rect.cx(), self.sty.margin_x, self.sty.pitch(), self.sty.w, self.scroll, self.n,
+            from.index.unwrap_or(0) as usize)
+    }
+
+    /// The cards that can touch the screen, their pop and their shadow included.
+    pub(crate) fn on_screen(&self) -> std::ops::Range<usize> {
+        let reach = self.sty.w * (self.sty.focus_scale - 1.0) + SHADOW_PAD;
+        let first = ((self.scroll - self.sty.margin_x - self.sty.w - reach) / self.sty.pitch()).floor() + 1.0;
+        let end = ((self.scroll + SCR_W - self.sty.margin_x + reach) / self.sty.pitch()).ceil();
+        let end = (end.max(0.0) as usize).min(self.n);
+        (first.max(0.0) as usize).min(end)..end
+    }
+
+    /// Every card on screen, the focused one last so that it stands over its neighbours.
+    pub(crate) fn each(&self, mut card: impl FnMut(usize, CardAt, bool)) {
+        let others = self.on_screen().filter(|&i| Some(i) != self.focus);
+        for i in others.chain(self.focus) {
+            card(i, self.at(i), Some(i) == self.focus);
+        }
+    }
+
+    pub(crate) fn draw<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
+        face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
+        self.draw_others(p, measure, &face, &over);
+        self.draw_focused(p, measure, face, over);
+    }
+
+    /// Every card but the focused one, for a page that draws that one over its other rows.
+    pub(crate) fn draw_others<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
+        face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
+        for i in self.on_screen().filter(|&i| Some(i) != self.focus) {
+            self.card(p, i, false, measure, &face, &over);
+        }
+    }
+
+    /// The focused card alone, for a page that draws it over something else.
+    pub(crate) fn draw_focused<'f>(&self, p: Painter, measure: &dyn nj_machine::machine::Measure,
+        face: impl Fn(usize) -> Option<Face<'f>>, over: impl Fn(Painter, usize, &CardAt, bool)) {
+        if let Some(i) = self.focus {
+            self.card(p, i, true, measure, &face, &over);
+        }
+    }
+
+    fn card<'f>(&self, p: Painter, i: usize, focused: bool, measure: &dyn nj_machine::machine::Measure,
+        face: &impl Fn(usize) -> Option<Face<'f>>, over: &impl Fn(Painter, usize, &CardAt, bool)) {
+        let at = self.at(i);
+        if !paint_visible(p, at.rect(), at.scale, focused) { return; }
+        let Some(mut face) = face(i) else { return };
+        if focused {
+            face.label = face.label.revealed(self.row.band_reveal()).settling(self.scroll - self.row.scroll_target(i, self.n, &self.sty));
+        }
+        at.draw(p, face, focused, &self.sty, measure);
+        over(p, i, &at, focused);
     }
 }
 
@@ -2454,7 +2544,7 @@ mod tests {
                 for _ in 0..120 {
                     row.update(n, Some(to), &sty, 1.0 / 60.0);
                     let p = Painter::root().translate(-row.scroll_x(), 0.0);
-                    let at = place_label(p, rect, &sty, under_budget(&sty), row.settle_lag(n, to, &sty));
+                    let at = place_label(p, rect, &sty, under_budget(&sty), row.scroll_x() - row.scroll_target(to, n, &sty));
                     seen.push((at.centred, at.w));
                 }
                 let settled = *seen.last().unwrap();
