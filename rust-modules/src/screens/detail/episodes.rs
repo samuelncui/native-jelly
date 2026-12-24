@@ -34,9 +34,13 @@ pub(crate) const STALE_ALPHA: f32 = 0.35;
 const CARD_RADIUS: f32 = 12.0;
 /// The platter's padding around the label block.
 const PLATTER_PAD: f32 = theme::space::MD;
-/// Over the label block it is half of that: the text stands [`theme::space::MD`] under the popped still, and
-/// the platter keeps clear of it.
-const PLATTER_PAD_TOP: f32 = PLATTER_PAD * 0.5;
+/// Over the label block, where the still is near.
+const PLATTER_PAD_TOP: f32 = theme::space::SM;
+/// From the edge of the popped still to the platter.
+const PLATTER_GAP: f32 = theme::space::SM;
+/// From the top of a resting still to the capitals of the kicker. What is next to the still is the platter
+/// and not the text, so the text stands farther away than under the other cards ([`RowStyle::text_top`]).
+const TEXT_TOP: f32 = H + STYLE.grow_y() + PLATTER_GAP + PLATTER_PAD_TOP;
 /// The label block's wrap width: the column inset by [`PLATTER_PAD`], focused or not.
 const TEXT_W: f32 = W - 2.0 * PLATTER_PAD;
 
@@ -184,9 +188,8 @@ pub(crate) fn watch_state(ep: &Episode) -> PosterMark {
     }
 }
 
-/// From the top of a resting still to the line of its kicker, whose capitals stand where the text under
-/// every card does.
-fn meta_top() -> f32 { STYLE.text_top() - kicker_cap_top() }
+/// From the top of a resting still to the line of its kicker.
+fn meta_top() -> f32 { TEXT_TOP - kicker_cap_top() }
 
 /// The kicker's cap-top offset from its texture origin — fixed by the font, so callers compute it
 /// once per draw rather than once per cell.
@@ -281,7 +284,7 @@ fn draw_cell(
     // Every episode's label block draws in the same ink; focus is marked by the shared
     // `ui::text_lift` treatment. The plate shows while the still pops or the text is lifted; the
     // scale and shadow belong to the text stop alone, and the still above does not follow them.
-    let text_top = at.rest.y + STYLE.text_top() - kicker_cap_top;
+    let text_top = at.rest.y + TEXT_TOP - kicker_cap_top;
     let (date_y, summary_y, content_h_with_pad) = meta_layout(ep, measure);
     let text_x = x + PLATTER_PAD;
     let labels = |p: Painter| {

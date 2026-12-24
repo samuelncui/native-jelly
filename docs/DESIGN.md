@@ -75,7 +75,8 @@ keep their control-specific alignment; centering the panel does not center its p
 | The top bar and the first row under it | `MD` 24 | the bar and the controls of Live TV |
 | A heading and the cards or list it belongs to, a row of controls and a list that does not grow | `MD` 24 | "Recently Added" and its posters; the controls of Live TV and its list |
 | Title, facts, description, action: the blocks of one header | `MD` 24 | the head of a collection's page |
-| The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text, but 12 over it, where the text keeps its 24 from the still |
+| The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text |
+| The edge of a popped still and the plate under it, and that plate's edge and the first line of its text | `SM` 16 | an episode on a title's page |
 | Two cards side by side in a row | `MD` 24 | Home's shelves |
 | The edge of a popped card and the capitals of the text under it | `MD` 24 | a poster and its title; a portrait and its name |
 | A row and the next one, a page's header and its first section | `LG` 40 | two shelves; a collection's art and its items |
@@ -99,7 +100,7 @@ A wall divides the width it has evenly among its columns, so its gap follows fro
 - A heading belongs to the row under it and moves up with it.
 - A control or a rail stays where it is, so the cards beside it start 24 from it and what a popped card takes on that side.
 - Text that is always under a card may be wider than the card, as a name is under a portrait. Then the next card keeps the 24 from the text. That width is part of the kind of card (`RowStyle::cell_w`). The name of the focused card moves when it does not fit; the others are cut short.
-- The text under a card has one place, its capitals 24 from the edge of the popped card, for every kind of card. It does not move when the card pops, and neither does the text that is always there, under an episode or a portrait.
+- The text under a card has one place, its capitals 24 from the edge of the popped card. Under an episode on a title's page they stand 32 from it, because a plate is between them: what is next to the still is the plate, 16 from it, and the text is 16 inside the plate. It does not move when the card pops, and neither does the text that is always there, under an episode or a portrait.
 - A pressed card dips to its resting size, and nothing around it moves.
 
 **Why these steps.** A television is read from about 3 m, so its layout grids are twice as coarse as a phone's: 8 dp is 16 px on this canvas and 8 px is the smallest useful step. The steps grow by about 1.6, because two distances that differ by less look like a mistake and not like a rule.
