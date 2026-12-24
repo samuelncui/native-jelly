@@ -386,6 +386,8 @@ pub(super) fn results<H: SearchLike>(screen: &SearchScreen, row: usize, alone: b
     };
     let label = |i: usize| {
         let item = &found.items[i];
+        // A person's name is always there.
+        if model.kind == Kind::Person { return TileLabel::default(); }
         let sid = match item {
             Item::Media(media) => media.sid,
             Item::Tag(tag) => tag.sid,
@@ -395,11 +397,14 @@ pub(super) fn results<H: SearchLike>(screen: &SearchScreen, row: usize, alone: b
             .map_or("", |source| source.handle.as_str());
         TileLabel::titled(item.title(), &subtitle(model.kind, item, handle))
     };
-    let over = |p, i: usize, at: &CardAt, _| {
-        if let (Kind::Episode, Item::Media(media)) = (model.kind, &found.items[i]) {
+    let over = |p, i: usize, at: &CardAt, focused| match (model.kind, &found.items[i]) {
+        (Kind::Episode, Item::Media(media)) => {
             let radius = shelf.sty.tile_radius(at.rect(), at.scale);
             crate::ui::widgets::still_overlay(p, &tile_facts::of(media), at.rect(), radius, false, f.measure);
         }
+        (Kind::Person, item) => crate::ui::card_row::draw_name_under(p, item.title(), at, &shelf.sty, theme::size::LABEL,
+            focused, f.measure),
+        _ => {}
     };
     if alone { return shelf.draw_focused(p, f.measure, face, label, over); }
     shelf.draw(p, f.measure, face, label, over);

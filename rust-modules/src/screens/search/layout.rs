@@ -38,7 +38,7 @@ pub(super) fn group(kind: Kind) -> GroupId {
 pub(super) fn style(kind: Kind) -> RowStyle {
     match kind {
         Kind::Episode => RowStyle::EPISODE,
-        Kind::Person => RowStyle { circular: true, ..RowStyle::sized(250.0, 250.0) },
+        Kind::Person => RowStyle::CAST,
         _ => RowStyle::HOME,
     }
 }
@@ -51,7 +51,7 @@ pub(super) fn reveal(scroll: f32, kinds: &[Kind], focused: usize) -> f32 {
     let open = |i| f32::from(i == focused);
     let (origin, style) = (top(kinds, focused, open), style(*kind));
     let content = top(kinds, kinds.len(), open) + MARGIN_Y;
-    let bottom = origin + HEADING_H + style.h + style.room(1.0).1;
+    let bottom = origin + HEADING_H + style.bottom(1.0);
     card_row::reveal(scroll, bottom - (SCR_H - MARGIN_Y), origin - CONTENT_TOP, (content - SCR_H).max(0.0))
 }
 pub(super) fn recent(slot: usize, scroll: f32) -> Rect {
@@ -122,10 +122,20 @@ mod tests {
         let rest = |_| 0.0;
         assert_eq!(top(&ALL, 0, rest), CONTENT_TOP);
         for i in 1..ALL.len() {
-            assert_eq!(top(&ALL, i, rest) - top(&ALL, i - 1, rest), style(ALL[i - 1]).row_h());
+            assert!((top(&ALL, i, rest) - top(&ALL, i - 1, rest) - style(ALL[i - 1]).row_h()).abs() < 0.001);
         }
         assert_eq!(top(&[], 99, rest), CONTENT_TOP);
         assert_eq!(top(&ALL, 99, rest), top(&ALL, ALL.len(), rest));
+    }
+
+    /// Their names are always there, so the row after them keeps its distance from the names.
+    #[test]
+    fn people_are_the_portraits_of_a_title_page() {
+        let people = style(Kind::Person);
+        assert_eq!((people.w, people.cell_w, people.circular), (RowStyle::CAST.w, RowStyle::CAST.cell_w, true));
+        let next = top(&[Kind::Person, Kind::Movie], 1, |_| 0.0);
+        let name_end = top(&[Kind::Person], 0, |_| 0.0) + HEADING_H + people.bottom(0.0);
+        assert!((next - name_end - crate::ui::consts::ROW_GAP).abs() < 0.001);
     }
 
     #[test]

@@ -64,7 +64,7 @@ impl Kind {
     fn style(self) -> RowStyle {
         match self {
             Kind::Episode => RowStyle::EPISODE,
-            Kind::Person => RowStyle { circular: true, ..RowStyle::sized(250.0, 250.0) },
+            Kind::Person => RowStyle::CAST,
             _ => RowStyle::HOME,
         }
     }
@@ -113,7 +113,7 @@ fn reveal(scroll: f32, kinds: &[Kind], focused: usize) -> f32 {
     let open = |i| f32::from(i == focused);
     let (origin, style) = (top(kinds, focused, open), kind.style());
     let content = top(kinds, kinds.len(), open) + MARGIN_Y;
-    let bottom = origin + HEADING_H + style.h + style.room(1.0).1;
+    let bottom = origin + HEADING_H + style.bottom(1.0);
     card_row::reveal(scroll, bottom - (SCR_H - MARGIN_Y), origin - CONTENT_TOP, (content - SCR_H).max(0.0))
 }
 
@@ -342,12 +342,16 @@ impl FavouritesScreen {
         let shelf = self.cards(row, At::Drawn, focus, f.press.scale);
         let label = |col: usize| match &model.cards[col] {
             Card::Media(m) => card_row::poster_label(&tile_facts::of(m)),
-            Card::Person(person) => TileLabel::title(&person.name),
+            // The name is always there.
+            Card::Person(_) => TileLabel::default(),
         };
-        shelf.draw(p, f.measure, |col| self.face(row, col), label, |p, col, at, _| {
-            if let (Kind::Episode, Card::Media(m)) = (model.kind, &model.cards[col]) {
-                widgets::still_overlay(p, &tile_facts::of(m), at.rect(), shelf.sty.tile_radius(at.rect(), at.scale), false,
-                    f.measure);
+        shelf.draw(p, f.measure, |col| self.face(row, col), label, |p, col, at, focused| {
+            match &model.cards[col] {
+                Card::Media(m) if model.kind == Kind::Episode => widgets::still_overlay(p, &tile_facts::of(m), at.rect(),
+                    shelf.sty.tile_radius(at.rect(), at.scale), false, f.measure),
+                Card::Media(_) => {}
+                Card::Person(person) => card_row::draw_name_under(p, &person.name, at, &shelf.sty, theme::size::LABEL,
+                    focused, f.measure),
             }
         });
         if !f.records_stops() { return; }
