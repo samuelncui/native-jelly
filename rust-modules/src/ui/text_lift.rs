@@ -15,8 +15,8 @@
 
 use super::{theme, Painter, Rect, Spring, Zoom};
 
-/// The block's pop at full focus — the mockup's flat `scale(1.05)`. Distinct from
-/// [`theme::EP_CARD_FOCUS_SCALE`], which is the episode STILL's own pop.
+/// The block's pop at full focus — the mockup's flat `scale(1.05)`. A card's own
+/// pop is `widgets::CARD_FOCUS_SCALE`.
 pub(crate) const TEXT_LIFT_SCALE: f32 = 1.05;
 
 /// Grow from the centre of the block.

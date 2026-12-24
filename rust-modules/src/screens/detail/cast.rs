@@ -9,7 +9,7 @@ use crate::ui::card_row::{self, CardAt, Face, RowStyle, TileLabel};
 use crate::ui::label::{HAlign, Label, VAlign};
 use nj_machine::machine::{GroupId, Measure};
 use crate::ui::text_view::TextView;
-use crate::ui::widgets::Art;
+use crate::ui::widgets::{Art, CARD_FOCUS_SCALE};
 use crate::ui::{theme, Painter, Rect};
 
 pub(crate) const CAST_ELEM_RANGE_START: u32 = 1152;
@@ -21,10 +21,10 @@ const ROLE_LEADING: f32 = theme::size::CAPTION as f32 + theme::space::XS;
 const ROLE_LINES: usize = 2;
 // Both caption lines and the largest focus drop are reserved by the shelf's layout owner.
 const UNDER_H: f32 = NAME_GAP + theme::size::LABEL as f32 + theme::space::XS
-    + ROLE_LEADING * ROLE_LINES as f32 + RowStyle::CAST.h * (RowStyle::CAST.focus_scale - 1.0) * 0.5;
+    + ROLE_LEADING * ROLE_LINES as f32 + RowStyle::CAST.h * (CARD_FOCUS_SCALE - 1.0) * 0.5;
 /// How far a focused headshot grows past the row box. The fixed cast shelf reserves this
 /// descent with its always-visible caption band, so labels cannot cross the next heading.
-pub(crate) const FOCUS_POP: f32 = RowStyle::CAST.h * (RowStyle::CAST.focus_scale - 1.0) * 0.5;
+pub(crate) const FOCUS_POP: f32 = RowStyle::CAST.h * (CARD_FOCUS_SCALE - 1.0) * 0.5;
 
 pub(crate) fn elem(index: usize) -> Option<u32> {
     (index < (CAST_ELEM_RANGE_END - CAST_ELEM_RANGE_START) as usize)
@@ -174,7 +174,7 @@ mod tests {
         let budget = SLOT - theme::space::SM;
         let scr_w = crate::ui::consts::SCR_W;
         for cx in [-40.0, 60.0, scr_w - 60.0, scr_w + 40.0, 2300.0 + scr_w - 60.0] {
-            let (name, role) = label_frames(cx, 100.0, pop_drop(RowStyle::CAST.focus_scale), &measure);
+            let (name, role) = label_frames(cx, 100.0, pop_drop(CARD_FOCUS_SCALE), &measure);
             for frame in [name, role] {
                 assert_eq!(frame.x, cx - budget * 0.5, "the label rides its tile at {cx}");
                 assert_eq!(frame.w, budget, "the label is never re-truncated at {cx}");
@@ -212,23 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn cast_pop_never_crosses_the_next_slot() {
-        assert!(RowStyle::CAST.w * RowStyle::CAST.focus_scale < SLOT);
-        assert!(pop_drop(0.9) >= 0.0);
-    }
-
-    #[test]
-    fn the_cast_pop_is_clearly_visible_and_never_touches_a_neighbour() {
-        assert!(RowStyle::CAST.focus_scale > 1.10);
-        assert!(RowStyle::CAST.w * RowStyle::CAST.focus_scale < SLOT);
-        assert!(SLOT - RowStyle::CAST.w * RowStyle::CAST.focus_scale > 10.0);
-    }
-
-    #[test]
     fn cast_pop_drop_tracks_the_live_scale_and_never_goes_negative() {
         assert_eq!(pop_drop(1.0), 0.0);
         assert_eq!(pop_drop(0.95), 0.0);
-        assert!(pop_drop(1.05) < pop_drop(RowStyle::CAST.focus_scale));
+        assert!(pop_drop(1.05) < pop_drop(CARD_FOCUS_SCALE));
     }
 
     /// Cast is the one detail shelf whose band may NOT collapse, so its block reserves the label
@@ -238,7 +225,7 @@ mod tests {
     #[test]
     fn the_cast_block_covers_its_always_drawn_labels_on_every_frame() {
         let under = block_h() - LABEL_H - RowStyle::CAST.h;
-        assert!(under >= card_row::UNDER_LABEL_H + pop_drop(RowStyle::CAST.focus_scale));
+        assert!(under >= card_row::UNDER_LABEL_H + pop_drop(CARD_FOCUS_SCALE));
         assert!(under > card_row::LABEL_BAND_COLLAPSED);
     }
 

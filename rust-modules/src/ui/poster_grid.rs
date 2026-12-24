@@ -148,7 +148,7 @@ impl CardPops {
 
     /// One frame. `focused` is the key and place of the card that holds focus.
     pub(crate) fn tick(&mut self, focused: Option<(u32, usize)>, sty: &RowStyle, dt: f32) {
-        let target = if focused.is_some() { sty.focus_scale } else { 1.0 };
+        let target = if focused.is_some() { crate::ui::widgets::CARD_FOCUS_SCALE } else { 1.0 };
         if focused != self.focus {
             self.release();
             if let Some((elem, _)) = focused { self.released.retain(|card| card.elem != elem); }
@@ -169,11 +169,11 @@ impl CardPops {
     ///
     /// A focused card this motion has not heard of yet is drawn at full size: that is a focus it
     /// takes over on its next [`tick`](Self::tick), and at rest it would collapse for one frame.
-    pub(crate) fn scale(&self, elem: Option<u32>, index: usize, focused: bool, press: f32, sty: &RowStyle) -> f32 {
+    pub(crate) fn scale(&self, elem: Option<u32>, index: usize, focused: bool, press: f32, _sty: &RowStyle) -> f32 {
         if !focused {
             return self.released.iter().find(|card| card.index == index).map_or(1.0, |card| card.spring.pos);
         }
-        let pop = if self.focus.is_some_and(|(held, _)| elem == Some(held)) { self.spring.pos } else { sty.focus_scale };
+        let pop = if self.focus.is_some_and(|(held, _)| elem == Some(held)) { self.spring.pos } else { crate::ui::widgets::CARD_FOCUS_SCALE };
         pop * if press > 0.0 { press } else { 1.0 }
     }
 

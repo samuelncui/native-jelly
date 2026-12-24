@@ -1287,7 +1287,7 @@ mod tests {
         let _lock = nj_base::testlock::serial();
         let mut s = screen();
         install(&mut s, Page::Entries);
-        let full = crate::ui::poster_grid::STYLE.focus_scale;
+        let full = crate::ui::widgets::CARD_FOCUS_SCALE;
         let (a, b) = (s.elem(0).unwrap(), s.elem(1).unwrap());
         let run = |s: &mut PlaylistsScreen, ev: ScreenEvent<InnerHost>, on: u32| {
             let cx = Cx {

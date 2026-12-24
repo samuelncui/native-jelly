@@ -474,7 +474,7 @@ fn a_drawn_card_includes_the_press_but_its_rest_anchor_does_not() {
         context.press.scale = press;
         let placed = Focusable::<TestHost>::place(&s, &key.elem, &context, At::Drawn).unwrap();
         assert!((placed.rect.w - CARD_W * s.grid.shelves[0].scale(0) * press).abs() < 0.01);
-        assert!((placed.rest_rect.w - CARD_W * RowStyle::HOME.focus_scale).abs() < 0.01);
+        assert!((placed.rest_rect.w - CARD_W * crate::ui::widgets::CARD_FOCUS_SCALE).abs() < 0.01);
         context.press = PressRead::default();
         let opener = s.focused_rect(Some(key), &context, At::Drawn).unwrap();
         assert!((opener.w - CARD_W * s.grid.shelves[0].scale(0)).abs() < 0.01);

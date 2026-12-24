@@ -11,8 +11,9 @@ use std::os::raw::{c_int, c_uint};
 
 pub const CARD_W: f32 = 250.0;
 pub const CARD_H: f32 = 375.0;
-/// Between two cards of a shelf.
-pub const GAP: f32 = crate::ui::theme::space::LG;
+/// Between two cards, side by side in a row or on a wall, and one above the other on a wall. The one
+/// place that says it. `card_row::give_way` keeps it on every frame of a focus change.
+pub const GAP: f32 = crate::ui::theme::space::MD;
 /// **The safe area's LEFT/RIGHT keep-out — 5% of [`SCR_W`], and the reason it is 96 rather than 90.**
 ///
 /// A television overscans: the panel shows less than the frame it is handed, by a margin the set

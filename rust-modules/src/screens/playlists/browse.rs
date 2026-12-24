@@ -364,7 +364,7 @@ impl PlaylistsScreen {
             let scroll = if at == At::Drawn { self.scroll.pos }
                 else { self.scroll_for(cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem)) };
             let cell = poster_grid::cell(index, GRID_TOP, scroll, &[]);
-            Some(Placed { rect: cell.scaled(STYLE.focus_scale), rest_rect: cell, clip: GRID_CLIP, index: Some(index as u32) })
+            Some(Placed { rect: cell.scaled(crate::ui::widgets::CARD_FOCUS_SCALE), rest_rect: cell, clip: GRID_CLIP, index: Some(index as u32) })
         } else if self.grid_group(elem) == Some(TOOLS) {
             let rect = self.control_rect(elem, cx.measure);
             Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(s.wheel_destination(Some(FIRST), 1.0), Some(s.key(CREATE)));
         let cell = poster_grid::cell(COLS, GRID_TOP, s.scroll_for(Some(last)), &[]);
         assert_eq!(cell.y, GRID_TOP);
-        assert!(cell.scaled(STYLE.focus_scale).y >= GRID_CLIP.y);
+        assert!(cell.scaled(crate::ui::widgets::CARD_FOCUS_SCALE).y >= GRID_CLIP.y);
         assert!(cell.y + CARD_H < SCR_H - crate::ui::consts::MARGIN_Y);
     }
 }

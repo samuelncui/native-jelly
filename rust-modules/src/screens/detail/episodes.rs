@@ -19,11 +19,7 @@ use crate::ui::{theme, Painter, Rect};
 pub(crate) const EPISODES_ELEM_RANGE_START: u32 = 1 << 16;
 pub(crate) const EPISODES_GROUP: GroupId = GroupId(2);
 
-/// The shared shelf of stills, with the smaller pop that leaves the label block below it still.
-pub(crate) const STYLE: RowStyle = RowStyle {
-    focus_scale: theme::EP_CARD_FOCUS_SCALE,
-    ..RowStyle::EPISODE
-};
+pub(crate) const STYLE: RowStyle = RowStyle::EPISODE;
 pub(crate) const W: f32 = STYLE.w;
 pub(crate) const H: f32 = STYLE.h;
 pub(crate) const META_TOP: f32 = 30.0;
@@ -236,10 +232,10 @@ fn draw_cell(
     measure: &dyn nj_machine::machine::Measure,
 ) {
     let (x, scale) = (at.stands().x, at.scale);
-    let pop = widgets::pop_factor(scale, theme::EP_CARD_FOCUS_SCALE);
+    let pop = widgets::pop_factor(scale);
     let popped = pop > 0.0;
-    let card = Rect::new(x, at.rest.y - theme::EP_CARD_FOCUS_LIFT * pop, W, H);
-    widgets::draw_card_peaked(
+    let card = Rect::new(x, at.rest.y, W, H);
+    widgets::draw_card(
         p,
         card,
         d.sid.raw(),
@@ -248,7 +244,6 @@ fn draw_cell(
         CARD_RADIUS,
         popped,
         scale,
-        theme::EP_CARD_FOCUS_SCALE,
     );
     let drawn = if popped {
         card.scaled(scale)
@@ -449,7 +444,7 @@ mod tests {
                 > crate::ui::widgets::STILL_LINE_BOT + crate::ui::widgets::STILL_GLYPH_D
         );
         let card = Rect::new(0.0, 0.0, W, H);
-        for scale in [1.0, 1.045, theme::EP_CARD_FOCUS_SCALE, crate::ui::widgets::CARD_FOCUS_SCALE] {
+        for scale in [1.0, 1.045, widgets::CARD_FOCUS_SCALE] {
             let drawn = card.scaled(scale);
             let bar = Rect::new(drawn.x, drawn.y + drawn.h - BAR_H, drawn.w, BAR_H);
             assert_eq!((bar.x, bar.w), (drawn.x, drawn.w), "the bar is full bleed");
@@ -483,7 +478,7 @@ mod tests {
         let _g = nj_base::testlock::serial();
         let rest = cell_census(1.0, &TextLift::new());
         assert!(
-            cell_census(theme::EP_CARD_FOCUS_SCALE, &TextLift::new()).len() > rest.len(),
+            cell_census(widgets::CARD_FOCUS_SCALE, &TextLift::new()).len() > rest.len(),
             "the still's pop shows the plate"
         );
         assert!(

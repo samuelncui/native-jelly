@@ -1019,15 +1019,16 @@ pub(crate) fn watched_mark(p: Painter, card: Rect, rad: f32) {
 /// 0.44 the box lands at 84-88px across the whole focus pop, inside the clamp and crisp.
 const PERSON_GLYPH_RATIO: f32 = 0.44;
 
-/// The scale a focused card pops to (shared by every animated card row).
-pub(crate) const CARD_FOCUS_SCALE: f32 = 1.07;
+/// **The scale a focused card pops to**, whatever is on it and wherever it stands: a poster, a still, a
+/// portrait, a chapter. `card_row::give_way` makes the room for it.
+pub(crate) const CARD_FOCUS_SCALE: f32 = 1.09;
 
 /// The scale a focused CONTROL face pops to — the design system's `--focus-scale-control`.
 ///
-/// Every control face takes it: [`Button`], [`CircleButton`] and [`TransportButton`]. It is
-/// deliberately the generic tile's number and no larger — the FILL already carries focus here, so
-/// the pop is the second half of a signal rather than the whole of one, and a control that popped
-/// like a poster (1.09) would out-shout the artwork it sits on.
+/// Every control face takes it: [`Button`], [`CircleButton`] and [`TransportButton`]. It is smaller
+/// than a card's ([`CARD_FOCUS_SCALE`]): the FILL already carries focus here, so the pop is the second
+/// half of a signal rather than the whole of one, and a control that popped like a card would
+/// out-shout the artwork it sits on.
 ///
 /// **A control inside a TRACK does not take it.** The top tab bar's pills and the profile chip are
 /// focused by their row's own motion — the capsule travelling, the chip unfurling — and a pill that
@@ -1037,8 +1038,6 @@ pub(crate) const CARD_FOCUS_SCALE: f32 = 1.07;
 /// anything: a claim about another module cannot be compiled, so it read as a description and was
 /// a specification nobody had executed.
 ///
-/// Written as its own constant rather than an alias of [`CARD_FOCUS_SCALE`] because the two are
-/// separate design decisions that happen to have landed on one number; either may move alone.
 pub(crate) const CTRL_FOCUS_SCALE: f32 = 1.07;
 
 /// One control ROW's focus pop — a spring per control, so the arriving face grows while the one
@@ -1159,27 +1158,8 @@ pub(crate) fn draw_card(
     focused: bool,
     scale: f32,
 ) {
-    draw_card_peaked(p, frame, sid, thumb, res, radius, focused, scale, CARD_FOCUS_SCALE);
-}
-
-/// [`draw_card`] for a caller whose scale spring targets a peak OTHER than [`CARD_FOCUS_SCALE`] —
-/// the episode filmstrip's own [`crate::ui::theme::EP_CARD_FOCUS_SCALE`] pop, currently 1.04 against
-/// the shared 1.07. The pop factor is taken against the caller's own peak so the folded shadow
-/// still reaches full strength there.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_card_peaked(
-    p: Painter,
-    frame: Rect,
-    sid: u16,
-    thumb: &str,
-    res: (c_int, c_int),
-    radius: f32,
-    focused: bool,
-    scale: f32,
-    peak_scale: f32,
-) {
     // pop factor from the caller's scale spring (0 at rest → 1 at full focus scale) drives the folded shadow
-    let f = if focused { pop_factor(scale, peak_scale) } else { 0.0 };
+    let f = if focused { pop_factor(scale) } else { 0.0 };
     card(
         p,
         frame,
@@ -1195,10 +1175,9 @@ pub(crate) fn draw_card_peaked(
     );
 }
 
-/// A pop spring's scale as a 0..1 focus factor against the `peak` it targets — what drives a
-/// card's folded shadow and an episode still's lift.
-pub(crate) fn pop_factor(scale: f32, peak: f32) -> f32 {
-    ((scale - 1.0) / (peak - 1.0)).clamp(0.0, 1.0)
+/// How far a card at `scale` has popped, 0..1 — what drives its shadow and its sheen.
+pub(crate) fn pop_factor(scale: f32) -> f32 {
+    ((scale - 1.0) / (CARD_FOCUS_SCALE - 1.0)).clamp(0.0, 1.0)
 }
 
 /// How many flat bands [`art_scrim`]'s shader-failure fallback uses for its corner region. 3 is

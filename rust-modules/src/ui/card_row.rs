@@ -16,7 +16,7 @@ use crate::ui::consts::*;
 use crate::ui::theme;
 use crate::ui::screen::{At, Placed};
 use crate::ui::tile::{TileFacts, TileKind};
-use crate::ui::widgets::{card, Art};
+use crate::ui::widgets::{card, pop_factor, Art, CARD_FOCUS_SCALE};
 use crate::ui::{Painter, Rect, Spring};
 use std::os::raw::c_char;
 
@@ -31,14 +31,14 @@ pub(crate) const POP_CELLS: usize = 16;
 /// Can cell `i` show on screen at this scroll, popped and glowing? Generous on purpose: a cell this
 /// says is off screen is one whose pop may be set down unseen.
 fn cell_on_screen(i: usize, scroll: f32, sty: &RowStyle) -> bool {
-    let grow = sty.w * (sty.focus_scale - 1.0).max(0.0) * 0.5 + GLOW_PAD;
+    let grow = sty.w * (CARD_FOCUS_SCALE - 1.0) * 0.5 + GLOW_PAD;
     let x = sty.margin_x + i as f32 * (sty.w + sty.gap) - scroll;
     crate::ui::on_axis(x - grow, sty.w + 2.0 * grow, SCR_W, 0.0)
 }
 
 /// The most cells of a row in `sty` that [`cell_on_screen`] can count at once, at any scroll.
 fn max_visible_cells(sty: &RowStyle) -> usize {
-    let grow = sty.w * (sty.focus_scale - 1.0).max(0.0) * 0.5 + GLOW_PAD;
+    let grow = sty.w * (CARD_FOCUS_SCALE - 1.0) * 0.5 + GLOW_PAD;
     ((SCR_W + sty.w + 2.0 * grow) / (sty.w + sty.gap)).ceil() as usize + 1
 }
 
@@ -115,7 +115,6 @@ pub(crate) struct RowStyle {
     pub gap: f32,
     pub margin_x: f32,
     pub radius: f32,
-    pub focus_scale: f32,
     pub k_scale: f32,
     pub k_scroll: f32,
     /// Circular tiles (cast headshots, who's-watching avatars) vs rounded-rect posters. A circle is
@@ -155,7 +154,6 @@ impl RowStyle {
         gap: GAP,
         margin_x: MARGIN_X,
         radius: theme::CARD_RING_RAD,
-        focus_scale: 1.09,
         k_scale: K_SCALE,
         k_scroll: K_SCROLL,
         circular: false,
@@ -169,17 +167,13 @@ impl RowStyle {
     /// (`screens::detail::episodes::STYLE`): the two are the same object on two screens, and a second
     /// 16:9 size would be the kind of near-miss nobody notices until they are side by side.
     ///
-    /// The pop is HOME's 1.09 rather than a landscape-specific number.
-    ///
-    /// Stills stand closer than posters: wide pictures separate by themselves. Four of them and a slice
-    /// of the fifth fill the screen, so the row shows that it goes on.
+    /// Four of them fill the width between the safe margins, and a slice of the fifth shows past the edge.
     pub(crate) const EPISODE: RowStyle = RowStyle {
-        w: 420.0,
-        h: 236.0,
-        gap: theme::space::MD,
+        w: 414.0,
+        h: 233.0,
+        gap: GAP,
         margin_x: MARGIN_X,
         radius: theme::CARD_RING_RAD,
-        focus_scale: 1.09,
         k_scale: K_SCALE,
         k_scroll: K_SCROLL,
         circular: false,
@@ -187,20 +181,12 @@ impl RowStyle {
     };
     /// Detail "Cast & Crew": circular headshots, the tight strip ring. Same motion as HOME (spring
     /// magnification + scroll), so cast animates like the poster shelves.
-    ///
-    /// **1.13, not the original 1.06** — reported as too weak to read as a focus change at all
-    /// (owner punch list). At `w`/`gap` = 190/40 (slot 230) a popped circle's diameter is
-    /// `190 × 1.13` = 214.7px, still 15.3px short of the neighbouring slot's centre-to-centre pitch
-    /// with air on both sides — raise this further only after re-checking that headroom (`slot −
-    /// w × focus_scale` must stay positive). `detail::cast_label` derives its focused-label drop
-    /// from this same field, so the two can never drift apart.
     pub(crate) const CAST: RowStyle = RowStyle {
         w: 190.0, // = detail CAST_D
         h: 190.0,
-        gap: GAP, // w+gap = 230 = detail CAST_SLOT (per-member pitch)
+        gap: GAP,
         margin_x: MARGIN_X,
         radius: 95.0, // = w/2 (circle); draw_* recomputes per-rect anyway when `circular`
-        focus_scale: 1.13,
         k_scale: K_SCALE,
         k_scroll: K_SCROLL,
         circular: true,
@@ -208,33 +194,21 @@ impl RowStyle {
     };
     /// "Who's watching" profile pictures: big circular avatars with a clear pop. Centered by the
     /// caller (a short roster), so the scroll spring stays put unless the row overflows.
-    ///
-    /// The pop is much larger than the shelves' 1.09 **on purpose**: a poster shelf marks its focus
-    /// against close, hard-edged neighbours, but a lone row of widely-spaced circles has no such
-    /// reference and the same 9% read as "nothing is selected". 1.18 still leaves 28px between
-    /// adjacent tiles at full pop (slot 292 − 264), and `profiles::NAME_DY` derives the name band's
-    /// drop from this number so the label can never collide with the popped circle.
     pub(crate) const PROFILES: RowStyle = RowStyle {
         w: 220.0,
         h: 220.0,
         gap: 72.0,
         margin_x: MARGIN_X,
         radius: 110.0,
-        focus_scale: 1.18,
         k_scale: K_SCALE,
         k_scroll: K_SCROLL,
         circular: true,
         right_reserve: 0.0,
     };
-    /// ring focus scalar denominator — `(s-1)/ring_denom` maps scale∈[1, focus_scale] to [0, 1].
     /// From one card's edge to the same edge of the next.
     #[inline]
     pub(crate) const fn pitch(&self) -> f32 {
         self.w + self.gap
-    }
-    #[inline]
-    fn ring_denom(&self) -> f32 {
-        self.focus_scale - 1.0
     }
     /// Corner radius for a tile of size `rect` at radius-scale `s`: half-width for a circle, else the
     /// style's fixed radius scaled with the focus pop.
@@ -307,7 +281,7 @@ impl CardRow {
             && at(&self.lift, 0.0)
             && at(&self.band, 0.0)
     }
-    /// Step the moving cells' pops ([`CellSprings`]: the focused cell toward `focus_scale`, the
+    /// Step the moving cells' pops ([`CellSprings`]: the focused cell toward `CARD_FOCUS_SCALE`, the
     /// others back to 1.0; Home skips the call for a row at [`at_exact_rest`](Self::at_exact_rest), a
     /// fixed point of this method); then, ONLY when this row is focused, glide the
     /// scroll spring *minimally*: scroll just far enough that the focused cell (plus one gap of
@@ -322,7 +296,7 @@ impl CardRow {
     pub(crate) fn update(&mut self, n: usize, focused: Option<usize>, sty: &RowStyle, dt: f32) {
         self.focus = focused.map(|f| f as i32).unwrap_or(-1);
         let scroll = self.scroll_x.pos;
-        let set_down = self.pops.step(focused, |i| cell_on_screen(i, scroll, sty), sty.focus_scale, sty.k_scale, dt);
+        let set_down = self.pops.step(focused, |i| cell_on_screen(i, scroll, sty), CARD_FOCUS_SCALE, sty.k_scale, dt);
         debug_assert!(!set_down, "every held pop is on screen: POP_CELLS is too small for this row style");
         match focused {
             Some(fc) => self.follow(n, fc, sty, dt),
@@ -556,11 +530,11 @@ pub(crate) fn scroll_into_view(cur: f32, fc: usize, n: usize, w: f32, gap: f32, 
 /// row travelling to that destination still crosses the band, under chrome drawn after it, exactly
 /// as its cards do), and it can only do that arithmetic if the lift is a fact it can ask for rather
 /// than one that lives inside a draw. Written out by hand at the call site it would be the same three terms in two
-/// places, and a change to `focus_scale` would move the drawn heading while leaving the layout that
+/// places, and a change to `CARD_FOCUS_SCALE` would move the drawn heading while leaving the layout that
 /// makes room for it behind.
 #[inline]
 pub(crate) const fn heading_lift_max(sty: &RowStyle) -> f32 {
-    sty.h * (sty.focus_scale - 1.0) * 0.5
+    sty.h * (CARD_FOCUS_SCALE - 1.0) * 0.5
 }
 
 /// How far a row's heading must rise to stay clear of the focused tile — the ONE rule home hub
@@ -571,7 +545,7 @@ pub(crate) const fn heading_lift_max(sty: &RowStyle) -> f32 {
 /// reaches past slot 1, and a partial lift there let the glow climb into the title's descender
 /// line; the ramp tapers from slot 2 out.
 ///
-/// It is a **destination, not a readout**: the height comes from the style's `focus_scale`, never
+/// It is a **destination, not a readout**: the height comes from `CARD_FOCUS_SCALE`, never
 /// from a live scale spring. Multiplying by the pop's current magnitude tied the heading to the
 /// magnification, so it rode every selection change down and back up — and worse, the frame focus
 /// moved the incoming cell's spring was still at rest, so the heading dropped its whole lift in
@@ -763,7 +737,7 @@ pub(crate) fn draw_tile(
     // every tile carries a resting shadow + 1px perimeter stroke, both FOLDED into card()'s single
     // composite pass; a near-neighbour mid-pop (s slightly >1) lifts smoothly toward the focused
     // shadow via `f`.
-    let f = ((s - 1.0) / sty.ring_denom()).clamp(0.0, 1.0);
+    let f = pop_factor(s);
     // `card` takes the RESTING rect and the scale, not the popped rect: whatever it sets from the
     // tile's size (a collection tile's name) must not re-layout on every frame of a pop.
     card(p, rect.scaled(1.0 / s), art, rad, true, s, f);
@@ -872,7 +846,7 @@ impl TileLabel {
 ///
 /// **`s` IS THE SCALE `rect` WAS BUILT FROM — pop AND press, not the pop alone.** It is not a
 /// second, decorative knob: this function divides by it twice, and both readings are wrong the
-/// moment the two disagree. `f = (s - 1) / ring_denom` is the drop-shadow and perimeter sheen, so
+/// moment the two disagree. `pop_factor` is the drop-shadow and perimeter sheen, so
 /// a press that reaches the rect but not `s` leaves the tile wearing a full focus shadow while it
 /// shrinks — the click reads as a jitter instead of the tile pressing INTO the page. And `ty`
 /// anchors the label block to the UNSCALED card bottom as `rect.h / s`, which is the resting
@@ -894,7 +868,7 @@ pub(crate) fn draw_focused(
     let rad = sty.tile_radius(rect, s);
     // Home Screen focus treatment: soft drop-shadow + 1px perimeter sheen, both FOLDED into card()'s
     // single composite pass and ramped in with the pop `f` (the same 0→1 pop scalar the ring used).
-    let f = ((s - 1.0) / sty.ring_denom()).clamp(0.0, 1.0);
+    let f = pop_factor(s);
     // `card` takes the RESTING rect and the scale, not the popped rect: whatever it sets from the
     // tile's size (a collection tile's name) must not re-layout on every frame of a pop.
     card(p, rect.scaled(1.0 / s), art, rad, true, s, f);
@@ -1032,7 +1006,7 @@ impl<'a> Shelf<'a> {
 
     /// Card `i` once every motion of the row has settled.
     pub(crate) fn settled(&self, i: usize) -> CardAt {
-        CardAt::in_line(i, self.start(), &self.sty, self.focus.map(|f| (f, self.sty.focus_scale)).into_iter())
+        CardAt::in_line(i, self.start(), &self.sty, self.focus.map(|f| (f, CARD_FOCUS_SCALE)).into_iter())
     }
 
     pub(crate) fn placed(&self, i: usize, at: At, clip: Rect) -> Placed {
@@ -1051,7 +1025,7 @@ impl<'a> Shelf<'a> {
 
     /// The cards that can touch the screen, their pop and their shadow included.
     pub(crate) fn on_screen(&self) -> std::ops::Range<usize> {
-        let reach = self.sty.w * (self.sty.focus_scale - 1.0) + SHADOW_PAD;
+        let reach = self.sty.w * (CARD_FOCUS_SCALE - 1.0) + SHADOW_PAD;
         let first = ((self.scroll - self.sty.margin_x - self.sty.w - reach) / self.sty.pitch()).floor() + 1.0;
         let end = ((self.scroll + SCR_W - self.sty.margin_x + reach) / self.sty.pitch()).ceil();
         let end = (end.max(0.0) as usize).min(self.n);
@@ -2087,14 +2061,14 @@ mod tests {
         for _ in 0..180 {
             row.update(60, Some(25), &sty, DT);
         }
-        assert!((row.scale(25) - sty.focus_scale).abs() < 0.01, "tile 26 popped (got {})", row.scale(25));
+        assert!((row.scale(25) - CARD_FOCUS_SCALE).abs() < 0.01, "tile 26 popped (got {})", row.scale(25));
         row.update(60, Some(26), &sty, DT);
-        assert!(row.scale(25) > 1.0 + 0.5 * (sty.focus_scale - 1.0), "tile 26 lands over frames, not in one (got {})", row.scale(25));
-        assert!(row.scale(26) < 1.0 + 0.5 * (sty.focus_scale - 1.0), "tile 27 grows over frames (got {})", row.scale(26));
+        assert!(row.scale(25) > 1.0 + 0.5 * (CARD_FOCUS_SCALE - 1.0), "tile 26 lands over frames, not in one (got {})", row.scale(25));
+        assert!(row.scale(26) < 1.0 + 0.5 * (CARD_FOCUS_SCALE - 1.0), "tile 27 grows over frames (got {})", row.scale(26));
         for _ in 0..180 {
             row.update(60, Some(26), &sty, DT);
         }
-        assert!((row.scale(26) - sty.focus_scale).abs() < 0.01);
+        assert!((row.scale(26) - CARD_FOCUS_SCALE).abs() < 0.01);
         assert_eq!(row.scale(25), 1.0, "tile 26 came to rest");
         assert_eq!(row.scale(27), 1.0, "and a neighbour never moved");
         for _ in 0..180 {
@@ -2107,7 +2081,7 @@ mod tests {
     /// reference the pool is held to.
     fn per_cell(springs: &mut [Spring], focused: Option<usize>, sty: &RowStyle) {
         for (i, sp) in springs.iter_mut().enumerate() {
-            sp.step(if focused == Some(i) { sty.focus_scale } else { 1.0 }, sty.k_scale, DT);
+            sp.step(if focused == Some(i) { CARD_FOCUS_SCALE } else { 1.0 }, sty.k_scale, DT);
             if focused != Some(i) {
                 sp.land(1.0, DT);
             }
@@ -2150,7 +2124,7 @@ mod tests {
                 owed -= 1.0;
             }
             let scroll = row.scroll_x();
-            set_down += usize::from(pool.step(Some(focus), |i| cell_on_screen(i, scroll, sty), sty.focus_scale, sty.k_scale, DT));
+            set_down += usize::from(pool.step(Some(focus), |i| cell_on_screen(i, scroll, sty), CARD_FOCUS_SCALE, sty.k_scale, DT));
             per_cell(&mut reference, Some(focus), sty);
             for (i, sp) in reference.iter().enumerate().filter(|(i, _)| cell_on_screen(*i, scroll, sty)) {
                 worst = worst.max((pool.at(i) - sp.pos).abs());
@@ -2283,7 +2257,7 @@ mod tests {
                 for _ in 0..240 {
                     row.update(n, Some(focus), &sty, DT);
                 }
-                let off = (row.scale(focus) - sty.focus_scale).abs() * sty.w.max(sty.h);
+                let off = (row.scale(focus) - CARD_FOCUS_SCALE).abs() * sty.w.max(sty.h);
                 assert!(off < 1.0, "cell {focus} rests {off}px from its spring target");
                 assert_eq!(row.scale(focus + 1000), 1.0, "a cell far off screen answers its rest scale");
             }
@@ -2650,7 +2624,7 @@ mod shelf_tests {
     #[test]
     fn the_gap_between_two_cards_is_the_same_whatever_is_popped() {
         for sty in STYLES {
-            let grown = |part: f32| 1.0 + (sty.focus_scale - 1.0) * part;
+            let grown = |part: f32| 1.0 + (CARD_FOCUS_SCALE - 1.0) * part;
             for pops in [vec![], vec![(3, grown(0.5)), (4, grown(0.5))], vec![(0, grown(1.0))], vec![(7, grown(1.0))],
                 vec![(1, grown(0.1)), (2, grown(0.3)), (3, grown(0.2)), (4, grown(0.4))]] {
                 for gap in gaps(&sty, &pops) {
@@ -2706,7 +2680,7 @@ mod shelf_tests {
     #[test]
     fn the_first_card_stays_within_the_reach_of_its_own_pop() {
         for sty in STYLES {
-            let reach = sty.margin_x - sty.w * (sty.focus_scale - 1.0) * 0.5;
+            let reach = sty.margin_x - sty.w * (CARD_FOCUS_SCALE - 1.0) * 0.5;
             for focus in 0..6 {
                 let row = rested(&sty, 6, Some(focus));
                 let x = shelf(&row, sty, 6, Some(focus)).at(0).rect().x + row.scroll_x();

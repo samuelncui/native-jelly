@@ -479,7 +479,7 @@ impl<H: LibraryLike> Focusable<H> for GridPart {
                 let layout = self.target_layout;
                 let rect = Rect::new(layout.cell_x(index % layout.cols()),
                     layout.row_y(index / layout.cols(), self.scroll_target), layout.card_w(), layout.card_h())
-                    .scaled(if focused { layout.style().focus_scale } else { 1.0 });
+                    .scaled(if focused { crate::ui::widgets::CARD_FOCUS_SCALE } else { 1.0 });
                 (rect, rect)
             }
         };
@@ -566,7 +566,6 @@ impl<H: LibraryLike> Part<H> for GridPart {
 #[cfg(test)]
 mod pop_tests {
     use super::*;
-    use crate::ui::card_row::RowStyle;
     use crate::ui::consts::{CARD_H, CARD_W};
     use nj_machine::machine::{EntryId, GroupId};
 
@@ -599,7 +598,7 @@ mod pop_tests {
     fn a_newly_focused_grid_tile_grows_over_frames_and_the_old_one_lets_go() {
         let mut g = GridPart::new(EntryId(7), GroupId(3));
         g.elems = (1..=12).collect();
-        let full = CARD_W * RowStyle::HOME.focus_scale;
+        let full = CARD_W * crate::ui::widgets::CARD_FOCUS_SCALE;
         let dt = 1.0 / 60.0;
         g.lift(3);
         g.tick(Some(3), dt);
@@ -642,7 +641,7 @@ mod pop_tests {
         g.lift(4); // focus leaves 3 for 4: 3 now shrinks back toward rest
         g.tick(Some(4), dt);
         let scale = g.tile_scale(3, false, 1.0);
-        assert!(scale > 1.0 && scale < RowStyle::HOME.focus_scale,
+        assert!(scale > 1.0 && scale < crate::ui::widgets::CARD_FOCUS_SCALE,
             "mid-shrink, the outgoing tile's own scale sits strictly between rest and full: {scale}");
         let rect = g.rect_at(3, false, 1.0);
         assert!((rect.w - CARD_W * scale).abs() < 0.001,
@@ -666,7 +665,7 @@ mod pop_tests {
     fn a_cell_focused_without_a_move_is_adopted_at_full_scale() {
         let mut g = GridPart::new(EntryId(7), GroupId(3));
         g.elems = (1..=12).collect();
-        let full = CARD_W * RowStyle::HOME.focus_scale;
+        let full = CARD_W * crate::ui::widgets::CARD_FOCUS_SCALE;
         let dt = 1.0 / 60.0;
         assert_eq!(g.rect_at(5, true, 1.0).w, full, "the frame BEFORE the tick already draws it whole");
         g.tick(Some(5), dt);
@@ -711,7 +710,7 @@ mod pop_tests {
             assert!((rect.h / s - CARD_H).abs() < 0.01,
                 "a press never moves the label: rect.h/s={} (rest {CARD_H})", rect.h / s);
         }
-        let ring = |press: f32| (g.tile_scale(3, true, press) - 1.0) / (RowStyle::HOME.focus_scale - 1.0);
+        let ring = |press: f32| (g.tile_scale(3, true, press) - 1.0) / (crate::ui::widgets::CARD_FOCUS_SCALE - 1.0);
         assert!(ring(1.0) > 0.99, "a resting focused tile wears the whole shadow and sheen");
         assert!(ring(0.918) < 0.1,
             "…and lets go of them under a full press, as Home's does: {}", ring(0.918));

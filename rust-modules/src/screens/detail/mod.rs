@@ -1360,7 +1360,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                     lifted(base, TOP_CENTRE, self.episode_lifts.lift(i).scale())
                 };
                 let rest = if row == episodes::Row::Still {
-                    base.scaled(crate::ui::theme::EP_CARD_FOCUS_SCALE)
+                    base.scaled(crate::ui::widgets::CARD_FOCUS_SCALE)
                 } else {
                     // Like the still's, the rest rect is the fully-lifted size, so focus-geometry
                     // distances are measured against a stable size, not one mid-animation.

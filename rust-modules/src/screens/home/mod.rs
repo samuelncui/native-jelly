@@ -1883,13 +1883,13 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                 };
                 let drawn = self.cards(row, n, self.focused_grid(self.visible_focus(cx.focus.current))
                     .filter(|_| self.snap.pos > 0.5), cx.press.scale);
-                let (shelf, card) = match at {
-                    At::Drawn => (drawn, drawn.at(col)),
-                    At::SpringTarget => (settled, settled.settled(col)),
+                let card = match at {
+                    At::Drawn => drawn.at(col),
+                    At::SpringTarget => settled.settled(col),
                 };
                 Some(Placed {
                     rect: card.rect(),
-                    rest_rect: card.rest.scaled(shelf.sty.focus_scale),
+                    rest_rect: card.rest.scaled(crate::ui::widgets::CARD_FOCUS_SCALE),
                     clip: Rect::new(
                         0.0,
                         crate::ui::widgets::TOP_BAR_BOTTOM,

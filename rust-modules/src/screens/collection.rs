@@ -617,7 +617,7 @@ impl<H: ContentLike + CollectionLike> Focusable<H> for CollectionScreen {
             }
             Located::Card(index) => {
                 let rect = self.cell(index);
-                Some(Placed { rect: rect.scaled(crate::ui::poster_grid::STYLE.focus_scale),
+                Some(Placed { rect: rect.scaled(crate::ui::widgets::CARD_FOCUS_SCALE),
                     rest_rect: rect, clip: Rect::FULL, index: Some(index as u32) })
             }
         }
@@ -897,7 +897,7 @@ mod tests {
     #[test]
     fn a_focused_member_grows_and_a_restored_one_is_whole() {
         let (store, mut screen) = seeded();
-        let full = crate::ui::poster_grid::STYLE.focus_scale;
+        let full = crate::ui::widgets::CARD_FOCUS_SCALE;
         let key = |index| screen_key(&screen, &store, index);
         let (a, b) = (key(0), key(1));
         let frame = Tick { ms: 0, dt_us: 16_667 };
