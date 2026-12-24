@@ -899,7 +899,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             nj_machine::idle::invalidate();
             app.library_poll.foregrounded(fr.now);
             // Before the parked session reloads: a timer that ran out in standby must not restart it.
-            sleep_timer_tick(app);
+            sleep_timer_tick(app, fr.now);
             let activation = drive_foreground(
                 &mut app.player.lifecycle,
                 &mut app.player.session,
@@ -1468,27 +1468,24 @@ fn playback_may_run(app: &App) -> bool {
     app.window_activity.allow_present(true) && !app.player.lifecycle.awaiting_load()
 }
 
+/// Does the end of the item playing start the next episode by itself?
+fn starts_the_next(ps: &crate::route::PlaybackSession) -> bool {
+    ps.cinema.is_none()
+        && crate::route::next_episode_mode_for(ps) != crate::route::NextEpisodeMode::Off
+        && crate::route::up_next(ps).is_some()
+}
+
 /// The next episode is about to start by itself: hold it back while the player asks whether
 /// anybody is still watching (`appkit::still_watching`). Both automatic hand-offs of
 /// [`playback_tick`], the end of the stream and the Up Next countdown, pass here; nothing a viewer
-/// presses does. Where the sleep timer ends playback here, because its time is up or it was set to
-/// the end of this video, nothing is asked and nothing is started.
+/// presses does. Nothing is asked where the end of the item starts nothing ([`starts_the_next`]).
 ///
 /// The episode that brought the question up has reached its hand-off, so however it is left now it
 /// counts as finished, exactly as [`play_up_next`] would have left it.
 fn hold_for_still_watching(app: &mut App, now: u32) -> bool {
     let ps = &mut app.player.session;
-    if ps.cinema.is_some()
-        || crate::route::next_episode_mode_for(ps) == crate::route::NextEpisodeMode::Off
-        || crate::route::up_next(ps).is_none()
-    {
+    if !starts_the_next(ps) {
         return false;
-    }
-    // a copy: `sleep_timer_tick`, later in this tick, owns the minutes left and leaves the player
-    let mut sleep = ps.sleep;
-    if sleep.tick(clock::uptime_ms()) {
-        ps.finished = true; // it reached its hand-off, as below
-        return true;
     }
     let Some(player) = super::bridge::player_mut(&mut app.pages) else { return false };
     let asked = player.still_watching.asking();
@@ -1522,20 +1519,26 @@ fn pointer_on_bar(app: &App, x: f32, y: f32) -> bool {
 
 /// Leave the player once the sleep timer is due, exactly as Stop does. Not gated on
 /// [`playback_may_run`]: a session parked by an app switch ends too, instead of reloading at the
-/// next foreground.
-fn sleep_timer_tick(app: &mut App) {
+/// next foreground. Answers whether it left.
+fn sleep_timer_tick(app: &mut App, now: u32) -> bool {
     if app.player.session.sleep == crate::route::SleepTimer::OFF {
-        return;
+        return false;
     }
+    let running = playback_may_run(app);
     let Some(player) = super::bridge::player_mut(&mut app.pages) else {
         // left without `exit_player`: a sign-out or a profile switch
         app.player.session.sleep = crate::route::SleepTimer::OFF;
-        return;
+        return false;
     };
     if !app.player.session.sleep.tick(clock::uptime_ms()) {
-        return;
+        return false;
     }
     log("sleep timer: due, leaving the player");
+    // An item that would hand off to the next one on this very tick counts as finished, as
+    // [`play_up_next`] would have left it.
+    if running && (crate::player::ended() || player.up_next.expired(now)) && starts_the_next(&app.player.session) {
+        app.player.session.finished = true;
+    }
     player.up_next.cancel();
     // A parked session has no Engine to report its stop. Zero is no position to save: the server
     // keeps its own.
@@ -1544,55 +1547,11 @@ fn sleep_timer_tick(app: &mut App) {
     }
     app.player.lifecycle.replace_with_new_playback(); // nothing is left to reload
     exit_player(&mut app.player.session, &mut app.adapters.player, &mut app.refresh_hubs_at, &mut app.pages);
+    true
 }
 
-pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
-        if playback_may_run(app) {
-            if is_started() {
-                crate::player::pump(&mut app.player.session, &mut app.adapters.player, fr.now);
-            }
-            // Outside `is_started`: a refused preview landing or a stale machine has no engine,
-            // and is exactly what must still be settled back to Idle.
-            crate::player::preview::after_pump(
-                &mut app.player.session,
-                &mut app.adapters.player,
-                fr.now,
-            );
-        }
-        // **The ONE place the Player machine is asked whether the hardware video plane is bound**
-        // (spec §9), immediately after the pump that advances the ACB bind transaction and BEFORE
-        // the container tree's frame, so the whole iteration reads one answer. Outside the
-        // `is_started` guard on purpose: a stop retires the engine and `started` with it, and the
-        // FALSE edge is exactly the one nobody would otherwise carry.
-        //
-        // Everything downstream READS `app.player.video_plane_bound`; nothing recomputes it, and
-        // nothing keys the plane's consequences on the route any more.
-        if let Some(bound) = crate::player::observe_video_plane(&mut app.player, &mut app.adapters.player) {
-            // One edge, three gates. `set_video_plane_bound` has already told the LIVE one
-            // (`nj_machine::idle`); these are the two §4.4 machines — the one `App` owns and the
-            // dispatcher's, which is what answers `Rig::opaque_route` at step 9 — plus the rig's
-            // own copy for the draw-entry call. `PresentEvent::VideoPlane` has no other source.
-            app.present.note(nj_machine::present::PresentEvent::VideoPlane(bound));
-            app.pages.present.note(nj_machine::present::PresentEvent::VideoPlane(bound));
-            app.bridge.publish_video_plane(bound);
-        }
-        if playback_may_run(app) {
-            let _ = poll_foreground_load(
-                &mut app.player.lifecycle,
-                &mut app.player.session,
-                &mut PlayerForegroundActuator {
-                    pa: &mut app.adapters.player,
-                    repause_at: &mut app.repause_at,
-                },
-            );
-        }
-        // **Unconditional, and NOT inside the `is_started` block above.** `player::state()`
-        // derives two of its answers outside the pump entirely — `Resolving` while a plan is in
-        // flight, and `Error` for a `/decision` refusal, which happens before an engine exists —
-        // so gating this on a started engine would silently miss the earliest and most certain
-        // failure there is. It observes the value the HUD renders and reports only transitions,
-        // so the steady-state cost is one atomic load.
-        crate::player::report::tick(&mut app.player.session);
+/// Where playback goes on or stops by itself: the end of the stream and the Up Next countdown.
+fn hand_off(app: &mut App, fr: &Frame) {
         // end-of-stream: the pipeline drained at the credits → hand off to Up Next when the
         // show has another episode queued and `route::next_episode_mode_for` is not Off, else leave
         // the player (back to the detail page or home, whichever is behind), instead of freezing
@@ -1643,8 +1602,59 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 }
             }
         }
-        // After the auto-advance chain, so a next episode requested on this very tick is cancelled too.
-        sleep_timer_tick(app);
+}
+
+pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
+        if playback_may_run(app) {
+            if is_started() {
+                crate::player::pump(&mut app.player.session, &mut app.adapters.player, fr.now);
+            }
+            // Outside `is_started`: a refused preview landing or a stale machine has no engine,
+            // and is exactly what must still be settled back to Idle.
+            crate::player::preview::after_pump(
+                &mut app.player.session,
+                &mut app.adapters.player,
+                fr.now,
+            );
+        }
+        // **The ONE place the Player machine is asked whether the hardware video plane is bound**
+        // (spec §9), immediately after the pump that advances the ACB bind transaction and BEFORE
+        // the container tree's frame, so the whole iteration reads one answer. Outside the
+        // `is_started` guard on purpose: a stop retires the engine and `started` with it, and the
+        // FALSE edge is exactly the one nobody would otherwise carry.
+        //
+        // Everything downstream READS `app.player.video_plane_bound`; nothing recomputes it, and
+        // nothing keys the plane's consequences on the route any more.
+        if let Some(bound) = crate::player::observe_video_plane(&mut app.player, &mut app.adapters.player) {
+            // One edge, three gates. `set_video_plane_bound` has already told the LIVE one
+            // (`nj_machine::idle`); these are the two §4.4 machines — the one `App` owns and the
+            // dispatcher's, which is what answers `Rig::opaque_route` at step 9 — plus the rig's
+            // own copy for the draw-entry call. `PresentEvent::VideoPlane` has no other source.
+            app.present.note(nj_machine::present::PresentEvent::VideoPlane(bound));
+            app.pages.present.note(nj_machine::present::PresentEvent::VideoPlane(bound));
+            app.bridge.publish_video_plane(bound);
+        }
+        if playback_may_run(app) {
+            let _ = poll_foreground_load(
+                &mut app.player.lifecycle,
+                &mut app.player.session,
+                &mut PlayerForegroundActuator {
+                    pa: &mut app.adapters.player,
+                    repause_at: &mut app.repause_at,
+                },
+            );
+        }
+        // **Unconditional, and NOT inside the `is_started` block above.** `player::state()`
+        // derives two of its answers outside the pump entirely — `Resolving` while a plan is in
+        // flight, and `Error` for a `/decision` refusal, which happens before an engine exists —
+        // so gating this on a started engine would silently miss the earliest and most certain
+        // failure there is. It observes the value the HUD renders and reports only transitions,
+        // so the steady-state cost is one atomic load.
+        crate::player::report::tick(&mut app.player.session);
+        // Before every automatic hand-off: when the time is up, nothing is started and nothing asked.
+        if !sleep_timer_tick(app, fr.now) {
+            hand_off(app, fr);
+        }
         // Post-playback refreshes. Both read the server's user data for what was just played, so
         // both wait until the stop's own report has been attempted (`timeline_stops_settled`):
         // asked earlier, the answer predates the position that report carries.
@@ -5224,6 +5234,7 @@ mod lifecycle_regression_tests {
         crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
         unsafe { playback_tick(&mut rig.app, &mut fr); }
         assert!(!crate::route::play_pending());
+        assert!(crate::route::up_next(&rig.app.player.session).is_some(), "the successor was never taken off the queue");
         assert!(!super::super::bridge::player(&rig.app.pages).unwrap().up_next.armed());
         frame(&mut rig.app, 48);
         assert!(super::super::bridge::player(&rig.app.pages).is_none());
@@ -5327,7 +5338,8 @@ mod lifecycle_regression_tests {
     }
 
     /// **The sleep timer comes first**: where it ends playback, an idle hour asks nothing. Its time
-    /// runs out on the tick the stream ends, or it was set to the end of the video.
+    /// runs out on the tick the stream ends, or it was set to the end of the video. An episode the
+    /// time ends at its hand-off counts as finished, however far the server thinks it got.
     #[test]
     fn a_sleep_timer_that_ends_playback_asks_nothing() {
         let _serial = nj_base::testlock::serial();
@@ -5347,12 +5359,19 @@ mod lifecycle_regression_tests {
             if choice != crate::route::SleepChoice::EndOfEpisode {
                 crate::app::clock::set_replay(1_000 + QUARTER_HOUR);
             }
+            // halfway, with a picture on screen: a stop there is reported, and is no watched mark by itself
+            crate::player::SHARED.playpos_ns.store(300_000_000_000, std::sync::atomic::Ordering::Relaxed);
+            crate::player::SHARED.duration_ns.store(600_000_000_000, std::sync::atomic::Ordering::Relaxed);
+            crate::player::SHARED.seen_frame.store(true, std::sync::atomic::Ordering::Relaxed);
             crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
             step(&mut rig.app, &mut t, vec![]);
             assert!(!asking(&rig.app), "{choice:?}: nothing is asked");
             settle(&mut rig.app, &mut t);
             assert_left_for(&rig, origin);
             assert!(!next_was_requested(&rig), "{choice:?}: nothing is started");
+            crate::route::drain_scrobble();
+            let marked = rig.requests.lock().unwrap().iter().any(|r| r.starts_with("POST /UserPlayedItems/"));
+            assert_eq!(marked, choice != crate::route::SleepChoice::EndOfEpisode, "{choice:?}: marked as watched");
         }
     }
 
