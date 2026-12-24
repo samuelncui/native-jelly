@@ -290,6 +290,7 @@ pub(crate) fn visible_ctls(set: HeroSet, full_trailer: bool) -> ([HeroCtl; MAX_C
 }
 
 /// The control at index `i` in `set`, or `None` for an index the set does not have.
+#[cfg(test)]
 pub(crate) fn ctl_at(set: HeroSet, i: usize) -> Option<HeroCtl> {
     let (v, n) = hero_ctls(set);
     (i < n).then(|| v[i])

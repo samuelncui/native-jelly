@@ -283,6 +283,7 @@ impl MetadataStore {
         (&mut self.state, &self.adapter)
     }
 
+    #[cfg(test)]
     pub(crate) fn adapter_ref(&self) -> &crate::metadata::MetadataAdapter { &self.adapter }
 
     /// Arms this owner's replay-tracking `Tracker` for controlled-content recording/replay. Call
