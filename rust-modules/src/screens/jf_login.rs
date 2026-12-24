@@ -39,6 +39,7 @@ use crate::jf::auth::{AuthError, QuickConnect, SignedIn};
 use crate::catalog::Origin;
 use crate::ui::card_row::{self, CardAt, RowStyle};
 use crate::ui::consts::GAP;
+use crate::ui::control_line::{ControlLine, Edge as LineEdge, Way};
 use crate::ui::frame::Budget;
 use crate::ui::label::{HAlign, Label, VAlign};
 use crate::ui::poster_grid::{self, CardPops, Wall};
@@ -50,7 +51,7 @@ use crate::ui::screen::{
 };
 use crate::ui::text_buffer::TextBuffer;
 use crate::ui::text_view::TextView;
-use crate::ui::widgets::{Button, CtlPop, Spinner, CTRL_GAP};
+use crate::ui::widgets::{Button, CtlPop, Spinner, CTRL_FOCUS_SCALE, CTRL_GAP};
 use crate::ui::{theme, Env, Painter, Rect, View};
 use nj_machine::machine::{
     Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputKind,
@@ -214,6 +215,8 @@ struct Form {
     or_rule: Option<Rect>,
     recent_caption: Option<Rect>,
     buttons: Vec<(u32, Rect)>,
+    /// `buttons` as one line, where the step has two side by side or one over the other.
+    line: Option<ControlLine<3>>,
     /// The wall of people in the server's list, down to the last name and `GAP` from the panel's sides.
     people: Rect,
 }
@@ -879,6 +882,7 @@ impl JfLoginScreen {
             or_rule: None,
             recent_caption: None,
             buttons: Vec::new(),
+            line: None,
             people: Rect::new(px + GAP, 0.0, pw - 2.0 * GAP, 0.0),
         };
         let field = |form: &mut Form, y: &mut f32, field: u32| {
@@ -1002,6 +1006,14 @@ impl JfLoginScreen {
         for (_, r) in form.labels.iter_mut().chain(form.fields.iter_mut()).chain(form.buttons.iter_mut()) {
             mv(r);
         }
+        // Their places are the pops' slots in [`Self::buttons`].
+        form.line = match self.stage {
+            Stage::QuickConnect => Some((Way::Row, CTRL_GAP)),
+            Stage::Consent => Some((Way::Column, theme::space::MD)),
+            _ => None,
+        }.map(|(way, gap)| ControlLine { way, gap, x: LineEdge::Start(form.buttons[0].1.x),
+            y: LineEdge::Start(form.buttons[0].1.y), n: form.buttons.len(), pops: self.pop.pops(0.0),
+            sizes: std::array::from_fn(|i| form.buttons.get(i).map_or((0.0, 0.0), |(_, r)| (r.w, r.h))) });
         form
     }
 
@@ -1626,8 +1638,12 @@ impl<H: AppLike> Focusable<H> for JfLoginScreen {
         if let Some(i) = self.grid().iter().position(|e| e == key) {
             return Some(self.wall(&form, cx.focus.current, 1.0).placed(i, at, Rect::FULL));
         }
+        let index = Some(index as u32);
+        if let (Some(line), Some(i)) = (form.line, form.buttons.iter().position(|(e, _)| e == key)) {
+            return Some(Placed { index, ..line.placed(i, at, Rect::FULL) });
+        }
         let rect = form.fields.iter().chain(form.buttons.iter()).find(|(e, _)| e == key).map(|(_, r)| *r)?;
-        Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(index as u32) })
+        Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index })
     }
     fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, H>) -> FocusKey<u32> {
         if self.group_of(&want.elem, cx).is_some() {
@@ -1762,7 +1778,8 @@ impl<H: AppLike> Screen<H> for JfLoginScreen {
         let focus = f.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
         crate::ui::widgets::panel_ground(p, form.panel, PANEL_R, f.underlay);
         if let Some(rect) = form.card {
-            let change_x = form.buttons.iter().find(|(b, _)| *b == CHANGE).map_or(rect.x + rect.w, |(_, r)| r.x);
+            let change_x = form.buttons.iter().find(|(b, _)| *b == CHANGE)
+                .map_or(rect.x + rect.w, |(_, r)| r.scaled(CTRL_FOCUS_SCALE).x);
             match (self.stage, &self.picked) {
                 (Stage::QuickConnect | Stage::Pick, _) => self.draw_server_line(p, rect, f.measure),
                 (_, Some(person)) => self.draw_person_card(p, person, rect, change_x),
@@ -1800,7 +1817,8 @@ impl<H: AppLike> Screen<H> for JfLoginScreen {
             }
         }
         let buttons = self.buttons();
-        for &(button, rect) in &form.buttons {
+        for (at, &(button, rect)) in form.buttons.iter().enumerate() {
+            let rect = form.line.map_or(rect, |line| line.stands(at));
             let scale = buttons
                 .iter()
                 .position(|&b| b == button)
@@ -1829,8 +1847,14 @@ impl<H: AppLike> Screen<H> for JfLoginScreen {
                 let Placed { rect, rest_rect, clip, .. } = resting.placed(i, At::Drawn, Rect::FULL);
                 f.stop(p, Stop { key: self.key(grid[i]), rect, rest_rect, clip, hover: Hover::Focus, activate: Activate::Press });
             }
-            for &(elem, rect) in form.fields.iter().chain(form.buttons.iter()) {
+            for &(elem, rect) in &form.fields {
                 self.stop(f, p, elem, rect);
+            }
+            for (at, &(elem, rect)) in form.buttons.iter().enumerate() {
+                match form.line {
+                    Some(line) => f.stop(p, line.stop(at, self.key(elem), Activate::Direct, Rect::FULL)),
+                    None => self.stop(f, p, elem, rect),
+                }
             }
         }
     }
@@ -2099,6 +2123,21 @@ mod tests {
         let form = s.form(&crate::ui::fixture::FixtureMeasure);
         let scale = s.wall(&form, Some(to), 1.0).at(2).scale;
         assert!(scale > 1.0 && scale < crate::ui::widgets::CARD_FOCUS_SCALE, "{scale}");
+    }
+
+    #[test]
+    fn a_button_of_a_line_places_where_the_line_shows_it() {
+        let mut s = JfLoginScreen::new(EntryId(1), InstanceId(1));
+        s.stage = Stage::Consent;
+        s.pop.step(Some(0), 0.1);
+        let session = crate::auth::SessionMachine::from_init(crate::auth::SessionInit::captured(Default::default()));
+        let cx = Cx::<TestHost> { views: session.read(), tick: Tick::default(), measure: &crate::ui::fixture::FixtureMeasure,
+            press: Default::default(), focus: Default::default(), owner: InputOwner::Entry(EntryId(1)) };
+        let line = s.form(cx.measure).line.unwrap();
+        for (i, elem) in [ALLOW, NOT_NOW].iter().enumerate() {
+            let placed = Focusable::<TestHost>::place(&s, elem, &cx, At::Drawn).unwrap();
+            assert_eq!(placed.rect, line.face(i));
+        }
     }
 
     /// The names are wider than the avatars, so it is their room that keeps its distance from the panel.
