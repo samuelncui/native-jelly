@@ -1,9 +1,9 @@
 //! The wall of cards: the one component the Library, a collection and the playlists are drawn, pointed
 //! at and focused through.
 //!
-//! [`Wall`] is the wall of one frame. [`CardPops`] is the only motion it has: how far each card is
-//! popped. Its columns and its rows give way to a popped card by the same rule
-//! (`card_row::give_way`), so the room for a focused card opens and closes with the card. The free
+//! [`Wall`] is the wall of one frame. [`CardPops`] is the motion it has: how far each card
+//! is popped, which the columns give way to, and how far each row is open, which the rows give way to,
+//! by the same rule (`card_row::give_way`). The free
 //! functions are what a page scrolls by, and the D-pad's [`neighbour`].
 
 use crate::ui::card_row::{self, CardAt, Face, Open, RowStyle, TileLabel};
@@ -44,7 +44,8 @@ pub(crate) struct CardPops {
     focus: Option<(u32, usize)>,
     spring: Spring,
     released: Vec<Released>,
-    /// The rows that are open, or closing behind the focus.
+    /// The rows that are open, or closing behind the focus: each by the place of the card that held the
+    /// focus in it last, so it goes where that card goes.
     rows: Vec<(usize, Open)>,
 }
 
@@ -75,17 +76,25 @@ impl CardPops {
     /// card is; the second is asked only for a card that moved. A card that left takes its motion with
     /// it, so what replaced it starts at rest.
     pub(crate) fn follow(&mut self, elem_at: impl Fn(usize) -> Option<u32>, index_of: impl Fn(u32) -> Option<usize>) {
-        let locate = |elem, index| if elem_at(index) == Some(elem) { Some(index) } else { index_of(elem) };
+        let mut moved = Vec::new();
+        let mut locate = |elem, index| {
+            if elem_at(index) == Some(elem) { return Some(index); }
+            let to = index_of(elem);
+            moved.extend(to.map(|to| (index, to)));
+            to
+        };
         self.released.retain_mut(|card| match locate(card.elem, card.index) {
             Some(index) => { card.index = index; true }
             None => false,
         });
         self.focus = self.focus.and_then(|(elem, index)| locate(elem, index).map(|index| (elem, index)));
+        for (at, _) in &mut self.rows {
+            if let Some((_, to)) = moved.iter().find(|(from, _)| from == at) { *at = *to; }
+        }
     }
 
     /// One frame. `focused` is the key and place of the card that holds focus.
     pub(crate) fn tick(&mut self, focused: Option<(u32, usize)>, cols: usize, sty: &RowStyle, dt: f32) {
-        let row = focused.map(|(_, index)| index / cols);
         let target = if focused.is_some() { CARD_FOCUS_SCALE } else { 1.0 };
         if let (Some((elem, index)), Some(_)) = (focused, self.focus) {
             self.lift(elem, index);
@@ -95,9 +104,11 @@ impl CardPops {
         }
         self.focus = focused;
         // A row starts as open as its card has popped: closed for a card that grows, whole for one that
-        // comes up whole, or whose place in the list changed.
-        if let Some(row) = row.filter(|row| self.rows.iter().all(|(at, _)| at != row)) {
-            self.rows.push((row, Open::at(pop_factor(self.spring.pos))));
+        // comes up whole.
+        if let Some((_, index)) = focused {
+            let open = self.rows.iter().position(|(at, _)| at / cols == index / cols)
+                .map_or(Open::at(pop_factor(self.spring.pos)), |i| self.rows.remove(i).1);
+            self.rows.push((index, open));
         }
         self.spring.step(target, sty.k_scale, dt);
         self.released.retain_mut(|card| {
@@ -105,8 +116,9 @@ impl CardPops {
             !card.spring.land(1.0, dt)
         });
         self.rows.retain_mut(|(at, open)| {
-            open.step(Some(*at) == row, sty, dt);
-            Some(*at) == row || open.get() > 0.0
+            let held = focused.is_some_and(|(_, index)| index == *at);
+            open.step(held, sty, dt);
+            held || open.get() > 0.0
         });
     }
 
@@ -123,10 +135,11 @@ impl CardPops {
             .filter(move |_| taken.is_none()).chain(taken.map(|(_, at)| (at, CARD_FOCUS_SCALE)))
     }
 
-    /// The rows that are open while `focus` holds focus, and how far, on the same terms.
-    fn open(&self, focus: Option<usize>) -> impl Iterator<Item = (usize, f32)> + '_ {
+    /// The rows of `cols` cards that are open while `focus` holds focus, and how far, on the same terms.
+    fn open(&self, focus: Option<(u32, usize)>, cols: usize) -> impl Iterator<Item = (usize, f32)> + '_ {
         let taken = focus.filter(|_| self.focus.is_none());
-        self.rows.iter().map(|(at, open)| (*at, open.get())).filter(move |_| taken.is_none()).chain(taken.map(|row| (row, 1.0)))
+        self.rows.iter().map(|(at, open)| (*at, open.get())).filter(move |_| taken.is_none())
+            .chain(taken.map(|(_, at)| (at, 1.0))).map(move |(at, open)| (at / cols, open))
     }
 
     /// Canonical animation state: a spring mid-flight decides the next frames even when two walls
@@ -139,7 +152,7 @@ impl CardPops {
             c.u32(card.elem).u32(card.index as u32).f32(card.spring.pos).f32(card.spring.vel);
         }
         c.seq(self.rows.len());
-        for (row, open) in &self.rows { c.u32(*row as u32); open.write(c); }
+        for (at, open) in &self.rows { c.u32(*at as u32); open.write(c); }
     }
 
     #[cfg(test)]
@@ -151,11 +164,11 @@ pub(crate) const fn row_pitch(sty: &RowStyle) -> f32 {
     sty.h + crate::ui::consts::GAP
 }
 
-/// The top of row `row` below the resting top of the first one. `popped` are the rows that hold a popped
-/// card, with how far it is popped; a page that asks where things will settle gives the focused row
+/// The top of row `row` below the resting top of the first one. `open` are the rows that are
+/// open, with how far; a page that asks where things will settle gives the focused row
 /// alone, at 1.
-pub(crate) fn row_top(row: usize, sty: &RowStyle, popped: impl Iterator<Item = (usize, f32)>) -> f32 {
-    row as f32 * row_pitch(sty) + card_row::give_way(row, popped.map(|(at, p)| {
+pub(crate) fn row_top(row: usize, sty: &RowStyle, open: impl Iterator<Item = (usize, f32)>) -> f32 {
+    row as f32 * row_pitch(sty) + card_row::give_way(row, open.map(|(at, p)| {
         let (before, after) = sty.room(p);
         (at, before, after)
     }))
@@ -188,16 +201,14 @@ pub(crate) struct Wall<'a> {
 }
 
 impl Wall<'_> {
-    fn focus_row(&self) -> Option<usize> { self.focus.map(|(_, at)| at / self.cols) }
-
     /// How far row `row` is open.
     pub(crate) fn row_open(&self, row: usize) -> f32 {
-        self.pops.open(self.focus_row()).find(|(at, _)| *at == row).map_or(0.0, |(_, open)| open)
+        self.pops.open(self.focus, self.cols).find(|(at, _)| *at == row).map_or(0.0, |(_, open)| open)
     }
 
     /// The top of row `row` on this frame, which may be the one after the last.
     pub(crate) fn row_top(&self, row: usize) -> f32 {
-        self.y + row_top(row, &self.sty, self.pops.open(self.focus_row()))
+        self.y + row_top(row, &self.sty, self.pops.open(self.focus, self.cols))
     }
 
     /// Card `i` as this frame draws it.
@@ -208,7 +219,7 @@ impl Wall<'_> {
 
     /// Card `i` once the pop has settled.
     pub(crate) fn settled(&self, i: usize) -> CardAt {
-        let top = self.y + row_top(i / self.cols, &self.sty, self.focus_row().map(|row| (row, 1.0)).into_iter());
+        let top = self.y + row_top(i / self.cols, &self.sty, self.focus.map(|(_, at)| (at / self.cols, 1.0)).into_iter());
         self.line(i, top, self.focus.map(|(_, at)| (at, CARD_FOCUS_SCALE)).into_iter())
     }
 
@@ -393,6 +404,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Something before the focused card came or went. Its row goes with it, on the same frame.
+    #[test]
+    fn a_card_whose_place_changes_takes_its_open_row_along() {
+        let mut pops = walked(13, &[14], 3);
+        let open = |pops: &CardPops, focus| (0..8).map(|row| wall(pops, Some(focus)).row_open(row)).collect::<Vec<_>>();
+        assert_eq!(open(&pops, 14), [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        // The three cards before both are gone: 13 is at 10 and 14 at 11, which is the row above.
+        let index_of = |elem: u32| Some(elem as usize - 3);
+        let elem_at = |index: usize| Some(index as u32 + 3);
+        pops.follow(elem_at, index_of);
+        for _ in 0..90 {
+            let wall = Wall { focus: Some((14, 11)), ..wall(&pops, None) };
+            assert_eq!((0..8).map(|row| wall.row_open(row)).collect::<Vec<_>>(), [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            pops.tick(Some((14, 11)), COLS, &STYLE, DT);
+        }
+        assert_eq!(pops.rows.len(), 1);
     }
 
     /// Leaving the wall, the card keeps its size and its room until the next frame begins to let go.

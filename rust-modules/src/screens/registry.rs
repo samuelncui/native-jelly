@@ -2390,7 +2390,7 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0x3973d05f2696b226.
 // The Library's layout records how far each shelf is open and which row of the wall has the focus, in
 // place of heights and caption bands. A row of cards holds how far it is open, in place of its heading's
-// lift and its band. A playlist and its entries no longer record a synopsis.
+// lift and its band, and so do the rows of the library's wall. A playlist and its entries no longer record a synopsis.
 // Previous pin: 0x50c61dd10460e53d.
 const SCREEN_SHAPES_PIN: u64 = 0;
 

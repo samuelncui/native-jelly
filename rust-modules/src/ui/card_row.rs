@@ -226,9 +226,6 @@ impl RowStyle {
     }
 }
 
-/// Per-row animation state: the moving cells' focus pops ([`CellSprings`]) + the horizontal
-/// scroll spring. `Copy` so a grid can build `vec![CardRow::new(); n]` and carry a surviving row
-/// over by value.
 /// **How far a row is open for its focused card**, 0..1, on a page and on a wall: the room it takes above
 /// and below ([`RowStyle::room`]). It is one spring at the rate of the cards' own and not a sum of what
 /// they have popped, because each of those is set to rest by itself: a move along the row keeps this at
@@ -252,6 +249,9 @@ impl Open {
     }
 }
 
+/// Per-row animation state: the moving cells' focus pops ([`CellSprings`]) + the horizontal
+/// scroll spring. `Copy` so a grid can build `vec![CardRow::new(); n]` and carry a surviving row
+/// over by value.
 #[derive(Clone, Copy)]
 pub(crate) struct CardRow {
     /// The focus pop of every cell that is moving; any row length (a cast row is routinely 60

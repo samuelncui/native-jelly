@@ -227,7 +227,8 @@ where
             edge: [EdgeRule::Stop, EdgeRule::Screen, EdgeRule::Stop, EdgeRule::Stop],
             extent: strip_extent(),
             len: nn,
-            elem: ElemKind::Control,
+            // A held key waits for a card to come into view, and a still is one.
+            elem: ElemKind::Card,
         });
     }
     fn group_of(&self, key: &H::Elem, _cx: &Cx<'_, H>) -> Option<GroupId> {
@@ -370,5 +371,38 @@ mod focus_tests {
                 (n(test_store().view()) > 0).then_some(GroupId(0))
             );
         });
+    }
+
+    /// Hold RIGHT along more chapters than the screen has room for, at the real rate of a held key, frame
+    /// by frame as the loop does it: only a group of cards waits for the row to bring the next one in.
+    #[test]
+    fn a_held_key_never_takes_the_selection_off_the_screen() {
+        use crate::ui::{focus, hold};
+        let (e, n, view) = (EntryId(3), 60usize, Rect::new(0.0, 0.0, SCR_W, crate::ui::consts::SCR_H));
+        let mut state = ChaptersState { sel: 0, row: CardRow::new() };
+        fn part(state: &ChaptersState) -> ChaptersPart<'_> {
+            ChaptersPart { state, entry: EntryId(3), group: GroupId(0), count: 60 }
+        }
+        let place = |state: &ChaptersState, i: i32| with_cx(e, |cx|
+            <ChaptersPart as Focusable<HostFixture>>::place(&part(state), &(i as u32), cx, At::Drawn).unwrap());
+        let mut groups = Vec::new();
+        with_cx(e, |cx| <ChaptersPart as Focusable<HostFixture>>::groups(&part(&state), cx, &mut groups));
+        let (mut pacer, mut pending, mut before) = (hold::Pacer::IDLE, hold::GridPending::IDLE, None);
+        for frame in 1..1200 {
+            let held = (frame as f32 * 1000.0 / 60.0) as u32;
+            pending.add(pacer.due(true, held));
+            let drawn = place(&state, state.sel);
+            let still = before == Some((state.sel, drawn.rect.x.to_bits()));
+            before = Some((state.sel, drawn.rect.x.to_bits()));
+            let next = state.sel + 1;
+            if next < n as i32 {
+                let ready = !focus::scrolls_cards(&groups[0])
+                    || focus::card_step_ready(still, Some(drawn), Some(Some(place(&state, next))), view);
+                if pending.take(ready) { state.set_sel(next); }
+            }
+            state.row.update(n, Some(state.sel as usize), &STYLE, 1.0 / 60.0);
+            assert!(focus::shown(&place(&state, state.sel), view), "chapter {} is off the screen at {held} ms", state.sel);
+        }
+        assert_eq!(state.sel, n as i32 - 1, "the hold reaches the last chapter");
     }
 }

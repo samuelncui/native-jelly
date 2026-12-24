@@ -139,7 +139,7 @@ impl GridPart {
         self.pops = CardPops::new();
     }
 
-    pub(super) const SHAPE: &'static str = "LibraryGrid{group:u32,elems:[u32],known:[(elem:u32,index:u32)],identity:Option<(epoch:u32,sid:u32,section:u64,query:u32)>,layout:LibraryLayout,scroll:f32,target_layout:LibraryLayout,scroll_target:f32,pop:(card:Option<(elem:u32,index:u32)>,sp:Spring{pos:f32,vel:f32}),let_gos:[(elem:u32,index:u32,sp:Spring{pos:f32,vel:f32})]}";
+    pub(super) const SHAPE: &'static str = "LibraryGrid{group:u32,elems:[u32],known:[(elem:u32,index:u32)],identity:Option<(epoch:u32,sid:u32,section:u64,query:u32)>,layout:LibraryLayout,scroll:f32,target_layout:LibraryLayout,scroll_target:f32,pop:(card:Option<(elem:u32,index:u32)>,sp:Spring{pos:f32,vel:f32}),let_gos:[(elem:u32,index:u32,sp:Spring{pos:f32,vel:f32})],open_rows:[(index:u32,sp:Spring{pos:f32,vel:f32})]}";
 
     pub(super) fn write(&self, c: &mut nj_machine::machine::Canon) {
         // The retained snapshot is a read-publication cache, not another cursor. Its placement
@@ -371,7 +371,7 @@ impl GridPart {
         }
     }
 
-    /// How far row `row` is popped while `focus` holds focus.
+    /// How far row `row` is open while `focus` holds focus.
     #[cfg(test)]
     pub(super) fn row_open(&self, row: usize, focus: Option<FocusKey<u32>>) -> f32 { self.wall(focus, 1.0).row_open(row) }
 
