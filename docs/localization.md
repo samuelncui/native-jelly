@@ -130,6 +130,11 @@ reads its dates from the year down, and leave the viewer to guess which number i
 region of the UI locale itself counts, if it has one, or else the language's own default
 (`Language::regional`). Playback clocks remain durations.
 
+A time of day (the clock, "Ends at", Live TV) follows the television's clock setting: 12 hours, 24
+hours, or by locale, which leaves it to that same format locale. The day period is the catalog's
+(`core.time_am`, `core.time_pm`). The clock at the top right leaves it out: the time now needs none,
+and the widest tab strip has no room for one.
+
 Locale data and catalogs are bundled, so translating the UI requires no network.
 
 Whole lists shown by name whose order carries no meaning — the library's genres, the playlists,

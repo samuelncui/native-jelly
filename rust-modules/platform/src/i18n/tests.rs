@@ -30,6 +30,24 @@ fn formats_follow_the_interface_language() {
             (format_locale, Some(date), number), "{} on a set with {fmt}", chosen.tag());
     }
 }
+/// The television's clock setting decides, and "locale" leaves it to the region of the formats.
+#[test]
+fn the_clock_setting_decides_between_12_and_24_hours() {
+    for (preference, fmt, by_locale) in [
+        (Preference::En, "en-US", true),
+        (Preference::En, "en-GB", false),
+        (Preference::En, "de-DE", true),
+        (Preference::Es, "es-ES", false),
+        (Preference::Es, "es-CO", true),
+        (Preference::ZhHans, "en-US", false),
+        (Preference::ZhHant, "zh-TW", true),
+        (Preference::Ru, "en-US", false),
+    ] {
+        let twelve = |clock| LocaleContext::resolve(preference, None, Some(fmt), clock, None).twelve_hour();
+        assert_eq!([twelve(Some("12")), twelve(Some("24")), twelve(Some("locale")), twelve(None)],
+            [true, false, by_locale, by_locale], "{} on a set with {fmt}", preference.tag());
+    }
+}
 #[test]
 fn locale_resolution_separates_language_from_region() {
     let regional = LocaleContext::resolve(Preference::System, Some("en-GB"), None, None, None);

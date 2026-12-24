@@ -72,17 +72,46 @@ pub(crate) fn time_left(remaining_ms: i64) -> String {
 
 pub(crate) use nj_base::wallclock::local_offset_s;
 
-/// The local time of day at `unix_s` (UTC seconds) under `offset_s` ([`local_offset_s`]) — "18:30",
-/// on the 24-hour clock.
+/// The local time of day at `unix_s` (UTC seconds) under `offset_s` ([`local_offset_s`]) — "18:30" or
+/// "6:30 PM", as the television's clock is set.
 pub(crate) fn time_of_day(unix_s: i64, offset_s: i64) -> String {
-    let s = (unix_s + offset_s).rem_euclid(86_400);
-    format!("{:02}:{:02}", s / 3600, s % 3600 / 60)
+    use nj_platform::i18n::{current, msg};
+    let digits = clock_digits(unix_s, offset_s);
+    if !current().twelve_hour() {
+        digits
+    } else if (unix_s + offset_s).rem_euclid(86_400) < 12 * 3600 {
+        msg::core_time_am(&digits)
+    } else {
+        msg::core_time_pm(&digits)
+    }
 }
 
-/// [`time_of_day`] at `unix_s` in the TV's own zone. A pinned clock (`nj_base::wallclock`) reads as
-/// UTC, so a capture is the same picture on every machine.
+/// [`time_of_day`] without the day period: "18:30" or "6:30".
+fn clock_digits(unix_s: i64, offset_s: i64) -> String {
+    let s = (unix_s + offset_s).rem_euclid(86_400);
+    let (h, m) = (s / 3600, s % 3600 / 60);
+    if nj_platform::i18n::current().twelve_hour() {
+        format!("{}:{m:02}", (h + 11) % 12 + 1)
+    } else {
+        format!("{h:02}:{m:02}")
+    }
+}
+
+/// The TV's own zone at `unix_s`. A pinned clock (`nj_base::wallclock`) reads as UTC, so a capture is
+/// the same picture on every machine.
+fn zone_s(unix_s: i64) -> i64 {
+    if nj_base::wallclock::is_pinned() { 0 } else { local_offset_s(unix_s) }
+}
+
+/// [`time_of_day`] at `unix_s` in the TV's own zone.
 pub(crate) fn local_time_of_day(unix_s: i64) -> String {
-    time_of_day(unix_s, if nj_base::wallclock::is_pinned() { 0 } else { local_offset_s(unix_s) })
+    time_of_day(unix_s, zone_s(unix_s))
+}
+
+/// What a clock on the wall reads: the time now needs no day period, and the top bar has no room for
+/// one beside the widest tab strip.
+pub(crate) fn local_clock_digits(unix_s: i64) -> String {
+    clock_digits(unix_s, zone_s(unix_s))
 }
 
 /// Playback clock — "1:23:45" past the hour, else "3:45" (scrubber clocks, chapter stamps).
@@ -246,6 +275,7 @@ mod tests {
     /// A time of day is the local wall clock: the offset applies, and it wraps past midnight.
     #[test]
     fn a_time_of_day_reads_on_the_local_clock() {
+        let _guard = nj_platform::i18n::clock_on_this_thread_for_test(nj_platform::i18n::Preference::En, "24");
         let t = super::time_of_day;
         let utc_0730 = 1_765_092_600; // 2025-12-07T07:30:00Z
         assert_eq!(t(utc_0730, 0), "07:30");

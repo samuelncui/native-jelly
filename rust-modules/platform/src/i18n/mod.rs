@@ -193,6 +193,7 @@ pub struct LocaleContext {
     ui_region: Option<String>,
     format_locale: String,
     clock: Clock,
+    twelve_hour: bool,
     plural: PluralRules,
     decimal: DecimalFormatter,
     date: icu_datetime::FixedCalendarDateTimeFormatter<
@@ -245,6 +246,21 @@ impl LocaleContext {
                 DecimalFormatter::try_new(Default::default(), Default::default())
                     .expect("compiled English number data")
             });
+        let clock = match clock {
+            Some("12") => Clock::H12,
+            Some("24") => Clock::H24,
+            _ => Clock::Locale,
+        };
+        // By locale, the format locale's own pattern tells: it writes ten at night as 22 or as 10.
+        let twelve_hour = match clock {
+            Clock::H12 => true,
+            Clock::H24 => false,
+            Clock::Locale => {
+                let ten_at_night = icu_datetime::input::Time::try_new(22, 0, 0, 0).expect("a time of day");
+                icu_datetime::NoCalendarFormatter::try_new((&locale).into(), icu_datetime::fieldsets::T::hm())
+                    .is_ok_and(|time| !time.format(&ten_at_night).to_string().contains("22"))
+            }
+        };
         let date = icu_datetime::FixedCalendarDateTimeFormatter::try_new(
             locale.into(),
             icu_datetime::fieldsets::YMD::short()
@@ -267,11 +283,8 @@ impl LocaleContext {
             language,
             ui_region,
             format_locale,
-            clock: match clock {
-                Some("12") => Clock::H12,
-                Some("24") => Clock::H24,
-                _ => Clock::Locale,
-            },
+            clock,
+            twelve_hour,
             plural,
             decimal,
             date,
@@ -292,6 +305,11 @@ impl LocaleContext {
     }
     pub fn clock(&self) -> Clock {
         self.clock
+    }
+    /// Whether a time of day counts to 12: the television's clock setting, or by locale the habit of
+    /// the format locale.
+    pub fn twelve_hour(&self) -> bool {
+        self.twelve_hour
     }
     pub fn plural(&self, n: i64) -> PluralCategory {
         self.plural.category_for(n.unsigned_abs())
@@ -436,6 +454,14 @@ pub fn language_on_this_thread_for_test(preference: Preference) -> ThreadLocaleG
         Preference::En | Preference::System => &EN,
     };
     let cx = slot.get_or_init(|| LocaleContext::resolve(preference, None, None, None, None));
+    ThreadLocaleGuard(THREAD_LOCALE.with(|slot| slot.replace(Some(cx))))
+}
+
+/// [`language_on_this_thread_for_test`] on a television whose clock setting is `clock`: `12`, `24`
+/// or `locale`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn clock_on_this_thread_for_test(preference: Preference, clock: &str) -> ThreadLocaleGuard {
+    let cx = Box::leak(Box::new(LocaleContext::resolve(preference, None, None, Some(clock), None)));
     ThreadLocaleGuard(THREAD_LOCALE.with(|slot| slot.replace(Some(cx))))
 }
 
