@@ -87,7 +87,7 @@ pub(super) fn execute(bridge: &mut super::bridge::Bridge, command: JfAuthCmd) {
 fn adopt(bridge: &mut super::bridge::Bridge, origin: crate::catalog::Origin, signed_in: crate::jf::auth::SignedIn) {
     // Whoever was signed in leaves first, as in `pick_user`: a person added from ANOTHER server
     // would otherwise browse the previous one's server too, under the previous one's token.
-    crate::catalog::revoke_for_user_switch();
+    crate::catalog::revoke_all();
     crate::jf::seat::register_with(&origin, signed_in.seat());
     let stored = Stored::new(&origin, &signed_in);
     crate::jf::store::set_live(Some(stored));
@@ -134,7 +134,7 @@ pub(super) fn pick_user(pages: &mut crate::ui::dispatch::Dispatcher<super::bridg
     let _ = nj_base::storage_worker::submit_retained(move || crate::jf::store::persist(&roster));
     // The previous user's clients go; the server is installed again under this user's token and
     // their own DeviceId, exactly as after a sign-in.
-    crate::catalog::revoke_for_user_switch();
+    crate::catalog::revoke_all();
     crate::jf::seat::register_with(&origin, user.seat());
     log(&format!("jf: switching user at {} — installing the server", origin.log_form()));
     bridge.hand_off_jf(ready_creds(&origin, user.token));
@@ -676,6 +676,30 @@ mod adopt_tests {
         assert_eq!(slots.len(), 2, "one slot per server");
         nj_base::storage_worker::drain_for_test();
         crate::jf::store::set_live(None);
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+    }
+
+    /// Signing out is as ordinary as adding a user: it must not use the registry up either, or no
+    /// server could be registered until the app is started again.
+    #[test]
+    fn any_number_of_sign_outs_leaves_room_for_the_next_sign_in() {
+        let _g = nj_base::testlock::serial();
+        let _session = crate::catalog::session::TempSession::new("jf-sign-out-slots");
+        crate::catalog::reset_servers_for_test();
+        crate::jf::seat::reset_for_test();
+        let origin = crate::catalog::Origin::parse("https://127.0.0.1:1").unwrap(); // refused at once
+        let mut bridge = super::super::bridge::Bridge::for_test(|| 0);
+        for n in 0..crate::catalog::MAX_SERVERS + 2 {
+            land(&mut bridge, &origin, person('a', '1'));
+            let held = crate::catalog::client_opt().unwrap_or_else(|| panic!("sign-in {n} registers its server"));
+            super::sign_out();
+            assert!(crate::catalog::client_opt().is_none(), "nobody is signed in");
+            assert_eq!(held.current_token(), "", "a worker still holding the client has no token");
+        }
+        assert!(super::SIGN_OUTS.wait(std::time::Duration::from_secs(60)));
+        nj_base::storage_worker::drain_for_test();
+        crate::jf::store::forget_everything();
         crate::catalog::reset_servers_for_test();
         crate::jf::seat::reset_for_test();
     }

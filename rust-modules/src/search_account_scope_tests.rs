@@ -5,12 +5,12 @@ use super::*;
 use super::test_support::*;
 
 /// **The fan-out is the exact live-id set, not a prefix of the mailboxes.** Slot numbers are
-/// permanent and a sign-out retires the departing account's without renumbering what registers
+/// permanent and a sign-out hides the departing account's without renumbering what registers
 /// after them, so the `0..server_count()` this used to walk would have asked two slots that
 /// resolve to no client at all and never asked the server the user had just signed in to: a
 /// Search screen that could only ever report failure, for every account after the first.
 #[test]
-fn signing_into_a_second_account_searches_its_slots_and_not_the_retired_ones() {
+fn signing_into_a_second_account_searches_its_slots_and_not_the_hidden_ones() {
     let _g = fresh();
     let mut owner = Owner::default();
     register(&mut owner, 2);
@@ -24,7 +24,7 @@ fn signing_into_a_second_account_searches_its_slots_and_not_the_retired_ones() {
     assert_eq!(nsrc(), 0);
     assert!(
         live_sources(&owner.state, &slots()).is_empty(),
-        "and the retired records reach neither the merge nor the verdict"
+        "and the hidden records reach neither the merge nor the verdict"
     );
 
     let sid = crate::catalog::register_for_test(
@@ -37,7 +37,7 @@ fn signing_into_a_second_account_searches_its_slots_and_not_the_retired_ones() {
     assert_eq!(
         sid.raw(),
         2,
-        "the next account gets a fresh slot, above the retired ones"
+        "another server gets a slot of its own, above the hidden ones"
     );
     assert_eq!(
         slots(),

@@ -4364,8 +4364,8 @@ fn alt_dev_stand_in(_d: &Detail, _library: Option<&str>) -> Option<Vec<AltCopy>>
 #[cfg(not(test))]
 fn alt_stand_in_slot() -> Option<crate::catalog::ServerId> {
     let here = crate::catalog::current_server();
-    // `server_ids`, never `0..server_count()`: slot numbers are permanent and a sign-out retires
-    // the ones below the registry's floor, so the live roster is a window and not a prefix.
+    // `server_ids`, never `0..server_count()`: slot numbers are permanent and a sign-out hides
+    // every slot until its server is registered again, so the live roster is not a prefix.
     let other =
         crate::catalog::server_ids().find(|&id| id != here && crate::catalog::client_for(id).is_some());
     if let Some(id) = other {

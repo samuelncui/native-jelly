@@ -81,8 +81,8 @@ impl Owner {
 /// about IT needs resetting here.
 ///
 /// It empties on the way OUT as well, `servers.rs`' own `Fresh` discipline and for a sharper
-/// reason since [`slots`] became a window: a test that signs out leaves the registry's FLOOR
-/// raised, and the next module to register a server without resetting first would find its own
+/// reason since [`slots`] became a set of ids: a test that signs out leaves its slots taken but
+/// hidden, and the next module to register a server without resetting first would find its own
 /// slot numbering shifted under it.
 pub(super) struct Fresh(#[allow(dead_code)] nj_base::testlock::Serial);
 

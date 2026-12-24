@@ -519,9 +519,9 @@ impl Source {
 /// into `SearchState::src` / [`SearchAdapter`]** (see [`NSRC`]).
 ///
 /// **Exact ids, not a prefix or a range.** Slot
-/// numbers are permanent and a sign-out RETIRES the departing account's slots without renumbering
+/// numbers are permanent and a sign-out HIDES the departing account's slots without renumbering
 /// what registers after them (`plex::servers`' module doc), so after signing into a second account
-/// the live roster is `2..3` and not `0..1`: a prefix would have asked the revoked slots (which
+/// on another server the live roster is `2..3` and not `0..1`: a prefix would have asked the revoked slots (which
 /// resolve to no client at all) and never asked the server the user is actually signed in to.
 /// A profile switch can additionally deactivate only the middle slot, so even that post-sign-out
 /// window is not necessarily contiguous. Collecting at most 16 indices is the honest shape.
