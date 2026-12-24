@@ -962,6 +962,11 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             ms: clock::now(),
             dt_us: 0,
         };
+        // The television hid the pointer: resting at an edge it no longer scrolls the page. Here, ahead
+        // of whoever takes the key, because a hidden pointer is a fact about the pointer.
+        if wcode == WCODE_POINTER_HIDDEN {
+            app.ptr.edge.stop();
+        }
         if (state & 0xff) != 1 {
             if tree_owns_key {
                 app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
@@ -1127,9 +1132,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             // below for the documented direction+wcode-hidden combination noted there; removing
             // the branch instead of its body would let that combination fall through to it.
         } else if wcode == WCODE_POINTER_HIDDEN {
-            // LG pointer auto-hidden: nothing else to do, but a hidden pointer resting at an
-            // edge no longer scrolls the page (`input::EdgeScroll`).
-            app.ptr.edge.stop();
+            // LG pointer auto-hidden: nothing to do here.
             //
             // THE RAW `wcode`, not `Key::PointerHidden`, and this is the one arm in the
             // ladder that cannot use the classified value. Its precedence here is
@@ -3313,6 +3316,37 @@ mod lifecycle_regression_tests {
         }
         assert!(wheels.len() > 40 && wheels.iter().all(|&dy| dy > 0.0),
             "the resting pointer glides the page up on every frame after the dwell: {wheels:?}");
+    }
+
+    /// **A pointer the television hides stops the glide, through the real loop**, though the page
+    /// takes the notice too: it is the page's to show the focus where it stands.
+    #[test]
+    fn a_pointer_that_hides_at_an_edge_ends_the_glide_through_the_real_loop() {
+        let _serial=nj_base::testlock::serial();
+        // the first notice, and one the driver stamps as a repeat
+        for repeat in [false, true] {
+            let mut app=app();
+            super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+            frame(&mut app,0);
+            let mut fr=Frame::begin(&app.player.session, app.bridge.metadata_view());
+            app.ev=[0;128];
+            app.ev[20..24].copy_from_slice(&940i32.to_ne_bytes());
+            app.ev[24..28].copy_from_slice(&1078i32.to_ne_bytes());
+            event(&mut app,&mut fr,SDL_MOUSEMOTION);
+            let glides=|app: &mut App, from: u32| (1..=60u32).filter(|i| {
+                let mut fr=Frame::begin(&app.player.session, app.bridge.metadata_view());
+                fr.now=from+i*16;
+                unsafe { playback_tick(app,&mut fr); }
+                app.inputs.drain(..).any(|e| matches!(e.kind, nj_machine::machine::InputKind::Wheel { .. }))
+            }).count();
+            assert!(glides(&mut app,1_000) > 40, "premise: the page glides");
+            app.ev=if repeat { crate::app::events::encode_key_repeat(0, WCODE_POINTER_HIDDEN) }
+                else { crate::app::events::encode_key(0, WCODE_POINTER_HIDDEN, true) };
+            event(&mut app,&mut fr,SDL_KEYDOWN);
+            assert_eq!(app.inputs.iter().filter(|e| matches!(e.kind, nj_machine::machine::InputKind::Key { wcode: WCODE_POINTER_HIDDEN, .. })).count(),
+                usize::from(!repeat), "the page takes the notice");
+            assert_eq!(glides(&mut app,2_000), 0, "repeat {repeat}");
+        }
     }
 
     /// **The pointer resting at a side edge sends the row under it a sideways glide, through the
