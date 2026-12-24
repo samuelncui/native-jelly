@@ -9,6 +9,8 @@ struct Fake {
     asks: usize,
     /// A short answer is not all there is.
     part: bool,
+    /// The image store is busy with something else and starts no picture.
+    busy: bool,
     /// Every title whose picture was wanted, in order.
     wanted: Vec<String>,
     /// Pictures that are not simply there.
@@ -28,6 +30,8 @@ impl Library for Fake {
     fn want(&mut self, s: &mut Slide) -> Pictures {
         if self.held.insert(s.art.clone()) { self.wanted.push(s.art.clone()); }
         self.most_held = self.most_held.max(self.held.len());
+        if self.busy && s.own_art.is_none() { return Pictures { art: Picture::Waiting, logo: Picture::Waiting }; }
+        s.own_art = Some(true);
         let of = |t: &HashMap<String, Picture>| t.get(&s.art).copied().unwrap_or(Picture::Ready);
         Pictures { art: of(&self.art), logo: of(&self.logo) }
     }
@@ -136,6 +140,21 @@ fn a_picture_that_never_comes_is_passed_over_in_time() {
     let mut s = Slides::new(0);
     run(&mut s, &mut lib, 0, 3_600_000);
     assert!(lib.asks <= 31 && lib.wanted.len() <= 31 * MISSES as usize, "{} asks, {} pictures", lib.asks, lib.wanted.len());
+}
+
+/// Something else holds the image store for a while: no title is given up for it, and the show goes on after.
+#[test]
+fn a_picture_that_could_not_be_started_is_not_a_missing_one() {
+    let mut lib = Fake { answers: [Some(titles(0..BATCH))].into(), ..Default::default() };
+    let mut s = Slides::new(0);
+    run(&mut s, &mut lib, 0, 200);
+    lib.busy = true;
+    s.front = None;
+    run(&mut s, &mut lib, 300, 25_000);
+    assert_eq!((s.titles.slides.len(), s.misses), (BATCH, 0));
+    lib.busy = false;
+    run(&mut s, &mut lib, 25_100, 26_500);
+    assert!(on(&s).is_some_and(|(art, _)| art != "art0"));
 }
 
 /// Two titles, one of them without a picture that loads: the other takes turns with the name.
@@ -249,12 +268,57 @@ fn the_pages_before_a_viewer_is_chosen_show_the_name_alone() {
     assert!(s.showing.is_none() && s.leaving.is_none() && lib.held.is_empty());
 }
 
-/// The animation's two halves: it asks for frames while something fades and for none while it stands.
+/// Even growth for as long as a picture is seen: it starts at the size of the screen, a stay adds a
+/// twentieth, and neither the next picture's arrival nor its own departure stops it or sets it back.
 #[test]
-fn it_asks_for_frames_only_while_something_fades() {
+fn a_picture_grows_evenly_from_its_first_moment_to_its_last() {
     let mut lib = Fake { answers: [Some(titles(0..BATCH))].into(), ..Default::default() };
     let mut s = Slides::new(0);
-    run(&mut s, &mut lib, 0, 14_000);
+    let mut sizes: HashMap<String, Vec<(u32, f32)>> = HashMap::new();
+    for now in (0..=2 * STAY_MS + 5_000).step_by(16) {
+        s.step(now, &mut lib, true);
+        let scene = s.scene(now);
+        for (placed, zoom) in [(&s.leaving, scene.zoom[0]), (&s.showing, scene.zoom[1])] {
+            assert_eq!(placed.is_some(), zoom.is_some());
+            if let (Some(placed), Some(zoom)) = (placed, zoom) { sizes.entry(placed.slide.art.clone()).or_default().push((now, zoom)); }
+        }
+    }
+    let seen = &sizes["art0"];
+    let ((from, first), (to, last)) = (seen[0], seen[seen.len() - 1]);
+    assert_eq!(first, 1.0);
+    assert!((STAY_MS + FADE_MS - 100..=STAY_MS + FADE_MS + 100).contains(&(to - from)), "seen for {} ms", to - from);
+    assert!((last - 1.0533).abs() < 0.001, "{last} as it is gone");
+    let at = |ms: u32| seen.iter().find(|(now, _)| *now >= from + ms).unwrap().1;
+    assert!((at(STAY_MS) - 1.05).abs() < 0.001, "{} after a stay", at(STAY_MS));
+    // The furthest a corner of the screen is from its centre, in pixels.
+    let corner = (SCR_W * 0.5).hypot(SCR_H * 0.5);
+    let step = 16.0 + ZOOM_STEP_MS as f32;
+    for pair in seen.windows(2) {
+        let grown = pair[1].1 - pair[0].1;
+        assert!(grown >= 0.0 && grown * corner <= 0.25, "{} px at {}", grown * corner, pair[1].0);
+        let even = 1.0 + (pair[1].0 - from) as f32 * ZOOM_PER_MS;
+        assert!((pair[1].1 - even).abs() <= step * ZOOM_PER_MS, "off the even pace at {}", pair[1].0);
+    }
+    assert_eq!(sizes["art1"][0].1, 1.0, "the next one starts at the size of the screen");
+}
+
+#[test]
+fn a_zoomed_picture_keeps_its_centre_and_shows_nothing_from_outside_it() {
+    for uv in [[0.0, 0.0, 1.0, 1.0], [0.1, 0.0, 0.8, 1.0]] {
+        assert_eq!(zoomed(uv, 1.0), uv);
+        let [u, v, w, h] = zoomed(uv, 1.1);
+        assert!((u + w * 0.5 - (uv[0] + uv[2] * 0.5)).abs() < 1e-6 && (v + h * 0.5 - (uv[1] + uv[3] * 0.5)).abs() < 1e-6);
+        assert!((uv[2] / w - 1.1).abs() < 1e-5 && (uv[3] / h - 1.1).abs() < 1e-5, "the same both ways");
+        assert!(u >= uv[0] && v >= uv[1] && u + w <= uv[0] + uv[2] && v + h <= uv[1] + uv[3]);
+    }
+}
+
+/// What it asks for: every frame of a fade, 15 a second while a picture stands, and none while the name does.
+#[test]
+fn it_asks_for_no_more_frames_than_can_be_seen() {
+    let mut lib = Fake { answers: [Some(titles(0..BATCH))].into(), ..Default::default() };
+    let mut s = Slides::new(0);
+    run(&mut s, &mut lib, 0, 5_000);
     let frames = |s: &mut Slides, lib: &mut Fake, from: u32, to: u32| {
         let mut drawn = s.scene(from);
         (from..to).step_by(16).filter(|&now| {
@@ -263,8 +327,8 @@ fn it_asks_for_frames_only_while_something_fades() {
             std::mem::replace(&mut drawn, scene) != scene
         }).count() as u32
     };
-    let owed = frames(&mut s, &mut lib, 14_000, 14_000 + STAY_MS);
-    assert!((FADE_MS / 16..=FADE_MS / 16 + 3).contains(&owed), "{owed} frames in one stay of a picture");
+    let owed = frames(&mut s, &mut lib, 5_000, 13_000);
+    assert!((8 * 15 - 2..=8 * 15 + 3).contains(&owed), "{owed} frames in 8 s of a picture");
     let mut none = Fake::default();
     let mut s = Slides::new(0);
     run(&mut s, &mut none, 0, 14_000);

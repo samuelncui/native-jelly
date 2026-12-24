@@ -1,7 +1,7 @@
 //! **What the screensaver shows**: full-screen artwork of the viewer's films and series, one at a time,
-//! with the title in the lower left and lower right corner in turn. The app's name stands in where there
-//! is no artwork: on a page before a viewer is chosen, with an empty library, or when the server does not
-//! answer.
+//! slowly growing, with the title in the lower left and lower right corner in turn. The app's name stands
+//! in where there is no artwork: on a page before a viewer is chosen, with an empty library, or when the
+//! server does not answer.
 //!
 //! [`Slides`] decides, on the frame's clock; [`Library`] is what it needs of the app: a batch of titles,
 //! and their pictures through the image store every page uses. It holds the picture on screen and the one
@@ -25,7 +25,7 @@ const NAME_FADE_MS: u32 = 600;
 const NAME_AFTER_MS: u32 = 3_000;
 /// How long a picture that is ready waits for its logo; after that the title is text for that stay.
 const LOGO_GRACE_MS: u32 = 1_500;
-/// A picture that takes longer than this is passed over: the image store goes on trying by itself.
+/// A picture whose download takes longer than this is passed over: the image store goes on trying by itself.
 const PICTURE_MS: u32 = 10_000;
 /// So many pictures in a row that did not come: the server is not well, and it is left alone for a while.
 const MISSES: u32 = 3;
@@ -35,10 +35,19 @@ const ASK_MS: u32 = 120_000;
 pub(super) const BATCH: usize = 60;
 /// The request box: the size of the screen, as the detail page asks for its artwork.
 const ART: (i32, i32) = (1920, 1080);
-/// How much black lies over the artwork, and over its foot, where the title is.
-const DIM: f32 = 0.4;
-const FOOT_DIM: f32 = 0.6;
-const FOOT_H: f32 = 420.0;
+/// The black over everything a picture comes with, its title and logo too: a white logo would else be
+/// the brightest thing in a dark room. It is only ever drawn; the television's own brightness is left alone.
+const DIM: f32 = 0.5;
+/// The black at the foot of a picture, under its title: `(y, alpha)`, straight between them. A white title is
+/// then at least three times as bright as the whitest picture behind it. It begins gently, because on a pale
+/// picture one straight ramp that is deep enough shows its beginning as a line.
+const FOOT: [(f32, f32); 3] = [(240.0, 0.0), (560.0, 0.22), (SCR_H, 0.75)];
+/// A picture grows by a tenth in half a minute, around the centre of the screen and at an even pace, for
+/// as long as any of it is seen.
+const ZOOM_PER_MS: f32 = 0.1 / 30_000.0;
+/// It moves in steps of this, 15 a second. A corner is then never more than a quarter of a pixel off, which
+/// is what [`nj_machine::idle`] takes for the least the screen can show.
+const ZOOM_STEP_MS: u32 = 1_000 / 15;
 /// The column a logo may fill, and a title in text, which is one line.
 const LOGO_W: f32 = 820.0;
 const TITLE_W: f32 = 1400.0;
@@ -115,8 +124,13 @@ pub(super) trait Library {
     fn release(&mut self, slide: &Slide);
 }
 
-/// A slide in its corner.
-struct Placed { slide: Slide, right: bool }
+/// A slide in its corner, and since when it has been there.
+struct Placed { slide: Slide, right: bool, since: u32 }
+
+/// How much larger than the screen a picture is that came up `ms` ago.
+fn zoom(ms: u32) -> f32 {
+    1.0 + (ms / ZOOM_STEP_MS * ZOOM_STEP_MS) as f32 * ZOOM_PER_MS
+}
 
 /// What a frame depends on. The screensaver asks for a frame only when this moves.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -125,6 +139,8 @@ pub(super) struct Scene {
     showing: bool,
     /// How far the last turn has come, 0 to 1.
     turn: f32,
+    /// The size of the picture that leaves and of the one on screen.
+    zoom: [Option<f32>; 2],
     name: Option<Look>,
 }
 
@@ -136,7 +152,7 @@ pub(super) struct Slides {
     asked: Option<u32>,
     /// It is certain that there is nothing to show for now.
     barren: bool,
-    /// The slide after the one on screen, being loaded: since when, and when its artwork was ready.
+    /// The slide after the one on screen; since when its artwork is on its way; and when it was ready.
     front: Option<Slide>,
     front_since: u32,
     front_ready: Option<u32>,
@@ -182,7 +198,7 @@ impl Slides {
         let ready = self.ready(now, lib);
         if let Some(logo) = ready.filter(|_| self.leaving.is_none() && self.may_turn(since_turn)) {
             self.leaving = self.showing.take();
-            self.showing = self.front.take().map(|slide| Placed { slide: Slide { logo, ..slide }, right: self.right });
+            self.showing = self.front.take().map(|slide| Placed { slide: Slide { logo, ..slide }, right: self.right, since: now });
             self.misses = 0;
             self.front_ready = None;
             self.right = !self.right;
@@ -253,6 +269,10 @@ impl Slides {
     fn ready(&mut self, now: u32, lib: &mut dyn Library) -> Option<bool> {
         let front = self.front.as_mut()?;
         let pictures = lib.want(front);
+        // The image store starts one of these at a time: waiting for another to finish is not this one's fault.
+        if pictures.art == Picture::Ready || front.own_art.is_none() {
+            self.front_since = now;
+        }
         if pictures.art == Picture::Ready {
             let waited = now.wrapping_sub(*self.front_ready.get_or_insert(now));
             let logo = front.logo && pictures.logo == Picture::Ready;
@@ -315,23 +335,29 @@ impl Slides {
             let look = look(now.wrapping_sub(t));
             Look { alpha: if self.showing.is_some() { look.alpha * (1.0 - turn) } else { look.alpha }, ..look }
         });
-        Scene { turned: self.turned, showing: self.showing.is_some(), turn, name }
+        let zoom = [&self.leaving, &self.showing].map(|p| p.as_ref().map(|p| zoom(now.wrapping_sub(p.since))));
+        Scene { turned: self.turned, showing: self.showing.is_some(), turn, zoom, name }
     }
 
     /// Over a black screen.
     pub(super) fn draw(&self, p: Painter, scene: &Scene) {
         let (gone, come) = (self.leaving.as_ref(), self.showing.as_ref());
+        let [gone_zoom, come_zoom] = scene.zoom.map(|z| z.unwrap_or(1.0));
         // Under a picture that fades in the last one stays whole, so the two never let the black through.
         let old = if come.is_some() { 1.0 } else { 1.0 - scene.turn };
-        for (placed, alpha) in [(gone, old), (come, scene.turn)] {
-            if let Some(placed) = placed { artwork(p.alpha(alpha), &placed.slide); }
+        for (placed, alpha, zoom) in [(gone, old, gone_zoom), (come, scene.turn, come_zoom)] {
+            if let Some(placed) = placed { artwork(p.alpha(alpha), &placed.slide, zoom); }
         }
         if gone.is_some() || come.is_some() {
-            p.rect(Rect::FULL, 0.0, theme::scrim_black(DIM), theme::scrim_black(DIM), 0.0);
-            p.rect(Rect::new(0.0, SCR_H - FOOT_H, SCR_W, FOOT_H), 0.0, theme::scrim_black(0.0), theme::scrim_black(FOOT_DIM), 0.0);
+            for [(y0, a0), (y1, a1)] in [[FOOT[0], FOOT[1]], [FOOT[1], FOOT[2]]] {
+                p.rect(Rect::new(0.0, y0, SCR_W, y1 - y0), 0.0, theme::scrim_black(a0), theme::scrim_black(a1), 0.0);
+            }
         }
         for (placed, alpha) in [(gone, 1.0 - scene.turn), (come, scene.turn)] {
             if let Some(placed) = placed { title(p.alpha(alpha), placed); }
+        }
+        if gone.is_some() || come.is_some() {
+            p.rect(Rect::FULL, 0.0, theme::scrim_black(DIM), theme::scrim_black(DIM), 0.0);
         }
         if let Some(name) = scene.name {
             app_name(p.alpha(name.alpha), &name);
@@ -339,10 +365,16 @@ impl Slides {
     }
 }
 
-fn artwork(p: Painter, slide: &Slide) {
+/// The middle `1 / zoom` of a window into a picture: filling the same place it is `zoom` times as large.
+fn zoomed([u, v, w, h]: [f32; 4], zoom: f32) -> [f32; 4] {
+    let (zw, zh) = (w / zoom, h / zoom);
+    [u + (w - zw) * 0.5, v + (h - zh) * 0.5, zw, zh]
+}
+
+fn artwork(p: Painter, slide: &Slide, zoom: f32) {
     let (id, w, h) = tex::resolve_wh_on(slide.sid.raw(), &slide.art, ART.0, ART.1, false);
     if id != 0 {
-        p.tex_uv(id, Rect::FULL.cover_uv(w, h, Crop::Centre), Rect::FULL, 0.0, theme::TINT_WHITE);
+        p.tex_uv(id, zoomed(Rect::FULL.cover_uv(w, h, Crop::Centre), zoom), Rect::FULL, 0.0, theme::TINT_WHITE);
     }
 }
 
@@ -432,6 +464,10 @@ impl Library for Viewer {
         if slide.logo && slide.own_art.is_some() && first(&mut slide.own_logo, &|| tex::logo_warm(sid, &slide.rk))
             && tex::logo_src(sid, &slide.rk).is_some() {
             logo = Picture::Ready;
+        }
+        // Its title is text now, and a logo still on its way would keep the next picture from starting.
+        if !slide.logo && slide.own_logo.take() == Some(true) {
+            tex::logo_forget(sid, &slide.rk);
         }
         Pictures { art, logo }
     }
