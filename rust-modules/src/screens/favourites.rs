@@ -132,6 +132,7 @@ pub(crate) struct FavouritesScreen {
     landed: bool,
     /// The last read left nothing to show, and none has landed.
     failed: bool,
+    wait: widgets::PageWait,
     keys: Vec<KeyEntry>,
     next_elem: u32,
     rows: Vec<Row>,
@@ -142,7 +143,7 @@ pub(crate) struct FavouritesScreen {
 
 impl FavouritesScreen {
     pub(crate) fn new(entry: EntryId, sid: ServerId) -> Self {
-        Self { entry, sid, receipt: None, landed: false, failed: false, keys: Vec::new(), next_elem: FIRST_ELEM,
+        Self { entry, sid, receipt: None, landed: false, failed: false, wait: Default::default(), keys: Vec::new(), next_elem: FIRST_ELEM,
             rows: Vec::new(), scroll: Spring::at(0.0), scroll_target: 0.0, ground: PageGround::new() }
     }
 
@@ -276,6 +277,7 @@ impl FavouritesScreen {
 
     fn tick<H: AppLike>(&mut self, t: nj_machine::machine::Tick, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
         self.poll(fx);
+        self.wait.tick(!self.landed && self.receipt.is_some(), t, &mut fx.present());
         let focus = cx.focus.current.filter(|key| key.entry == self.entry).and_then(|key| self.locate(key.elem));
         for (i, row) in self.rows.iter_mut().enumerate() {
             let focused = focus.filter(|(r, _)| *r == i).map(|(_, col)| col);
@@ -291,7 +293,7 @@ impl FavouritesScreen {
             crate::ui::consts::K_SCROLL, t, &mut present);
     }
 
-    /// The read-out in place of the shelves, its spinner turning on the frame clock `ms`.
+    /// The read-out in place of the shelves, `ms` into the wait.
     fn status_overlay(&self, ms: u32) -> StatusOverlay<'static> {
         let band = Rect::new(0.0, CONTENT_TOP, SCR_W, SCR_H - CONTENT_TOP - MARGIN_Y);
         if !self.landed && !self.failed {
@@ -468,7 +470,7 @@ impl<H: AppLike> Screen<H> for FavouritesScreen {
         self.ground.draw(p, Rect::FULL);
         if self.rows.is_empty() {
             let key = self.key(RETRY_ELEM);
-            self.status_overlay(f.cx.tick.ms).focused(f.focus.current == Some(key)).draw_measured(&Env::inert(), p, f.measure);
+            self.status_overlay(self.wait.ms()).focused(f.focus.current == Some(key)).draw_measured(&Env::inert(), p, f.measure);
             if let Some(rect) = self.retry_rect(f.measure) {
                 f.stop(p, Stop { key, rect, rest_rect: rect, clip: Rect::FULL, hover: Hover::Focus,
                     activate: Activate::Direct });
@@ -733,12 +735,32 @@ mod tests {
         assert_eq!(reconciled(&s, RETRY_ELEM), HomeTab::Favourites.strip_elem(), "an empty page has no control");
     }
 
-    /// The loading spinner turns with the frame clock rather than standing still.
+    /// A short wait shows nothing. A longer one is told, although nothing else moves on the page, and
+    /// a wait that ended counts from the start the next time.
     #[test]
-    fn the_loading_spinner_turns_with_the_frame_clock() {
-        let s = screen();
-        assert_eq!(s.status_overlay(1234).phase, 1234);
-        assert_ne!(s.status_overlay(0).phase, s.status_overlay(500).phase);
+    fn the_loading_read_out_appears_only_when_the_wait_is_long() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        let measure = crate::ui::fixture::FixtureMeasure;
+        let tick = |s: &mut FavouritesScreen, ms: u32| {
+            let cx = Cx::<TestHost> { views: (), tick: Default::default(), measure: &measure, press: Default::default(),
+                focus: Default::default(), owner: nj_machine::machine::InputOwner::Entry(s.entry) };
+            let (mut out, mut present) = (Vec::new(), nj_machine::present::Present::new());
+            s.tick(nj_machine::machine::Tick { ms, dt_us: 16_000 }, &cx,
+                &mut Effects::new(&mut out, nj_machine::machine::MachineId::Session, &mut present));
+            (s.status_overlay(s.wait.ms()).shows(), present.changed())
+        };
+        let _reply = effects(|fx| s.request(fx));
+        assert_eq!(tick(&mut s, 10_000), (false, true));
+        assert_eq!(tick(&mut s, 10_499), (false, true), "the page keeps drawing towards the read-out");
+        assert_eq!(tick(&mut s, 10_500), (true, true));
+        s.receipt = None;
+        tick(&mut s, 10_516);
+        let _reply = effects(|fx| s.request(fx));
+        assert!(!tick(&mut s, 20_000).0);
+        s.receipt = None;
+        s.failed = true;
+        assert!(tick(&mut s, 20_016).0, "a failure is said at once");
     }
 
     /// Wheel and pointer-edge glides are not this page's to take: it leaves `glides` at the

@@ -158,8 +158,10 @@ impl LibraryScreen {
         let part = self.listing_is_a_part() && !self.page_fade.is_swapping() && !self.grid_fade.is_swapping();
         if self.readout == Readout::Loading && !part {
             // Preserve the Library's standalone loading spinner, outside either content fade.
-            crate::ui::widgets::Spinner::new(SCR_W * 0.5, SCR_H * 0.52, 26.0)
-                .phase(f.cx.tick.ms).draw(&env, f.painter.alpha(f.page_alpha));
+            if crate::ui::widgets::StatusOverlay::due(self.wait.ms()) {
+                crate::ui::widgets::Spinner::new(SCR_W * 0.5, SCR_H * 0.52, 26.0)
+                    .phase(self.wait.ms()).draw(&env, f.painter.alpha(f.page_alpha));
+            }
         } else if self.readout != Readout::Grid {
             let (text, reason) = self.status_text(f.cx);
             let status = self.status_overlay(f.cx, &text, reason.as_deref());

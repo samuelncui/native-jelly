@@ -204,6 +204,7 @@ pub(crate) struct LiveTvScreen {
     /// origin).
     scroll: crate::ui::Spring,
     pan: crate::ui::Spring,
+    wait: widgets::PageWait,
     /// The channel list's vertical scroll (px).
     list_scroll: crate::ui::Spring,
     /// How long the selection has rested on one channel, toward its preview.
@@ -360,7 +361,7 @@ impl LiveTvScreen {
             receipt: None, failed: false, landed: None, answered: 0, read_unix_s: 0,
             offset_s: 0, now: 0, ground: RouteGround::new(), ground_ready: false,
             view: Show::Channels, scroll: crate::ui::Spring::at(0.0), pan: crate::ui::Spring::at(0.0),
-            list_scroll: crate::ui::Spring::at(0.0), rest: Rest::default(), previewing: None, hole: false,
+            wait: Default::default(), list_scroll: crate::ui::Spring::at(0.0), rest: Rest::default(), previewing: None, hole: false,
             typing: NumberEntry::default(), jump: None }
     }
 
@@ -703,7 +704,7 @@ impl LiveTvScreen {
         fx.invalidate(Provenance::Input);
     }
 
-    /// The read-out in place of the channels, its spinner turning on the frame clock `ms`.
+    /// The read-out in place of the channels, `ms` into the wait.
     fn status_overlay(&self, ms: u32) -> StatusOverlay<'static> {
         let top = HEADER + TOOLS_H;
         let band = Rect::new(0.0, top, SCR_W, SCR_H - top - MARGIN_Y);
@@ -1111,7 +1112,7 @@ impl LiveTvScreen {
                 clip: Rect::FULL, hover: Hover::Focus, activate: Activate::Press }); }
         }
         if self.rows.is_empty() {
-            self.status_overlay(f.cx.tick.ms).focused(focus_elem == Some(RETRY))
+            self.status_overlay(self.wait.ms()).focused(focus_elem == Some(RETRY))
                 .draw_measured(&Env::inert(), p, f.measure);
             if let Some(rect) = self.retry_rect(f.measure) {
                 if f.records_stops() { f.stop(p, Stop { key: self.key(RETRY), rect, rest_rect: rect,
@@ -1205,6 +1206,7 @@ impl<H: AppLike> Machine<H> for LiveTvScreen {
                 let minute = self.age_ms() / MINUTE_MS;
                 self.now = t.ms;
                 self.poll(fx);
+                self.wait.tick(self.receipt.is_some() && self.rows.is_empty(), *t, &mut fx.present());
                 if self.landed.is_some() && t.ms.wrapping_sub(self.answered) >= REFRESH_MS { self.request(fx); }
                 // The clock moves the "now" rule and ends programmes: the page redraws each minute.
                 if self.age_ms() / MINUTE_MS != minute { fx.invalidate(Provenance::Input); }

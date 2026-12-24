@@ -150,6 +150,7 @@ pub(crate) struct CollectionScreen {
     /// The header's meta line and the `(count, kind-only)` it was built for ([`meta_line`]).
     /// Derived, not logical state.
     meta: ((i64, bool), CString),
+    wait: widgets::PageWait,
     scroll: Spring,
     scroll_target: f32,
     ground: PageGround,
@@ -187,7 +188,7 @@ impl CollectionScreen {
     pub(crate) fn new(entry: EntryId, id: CollectionRef) -> Self {
         Self { entry, id, header_marked: false, cards: CardKeys::new(FIRST_CARD_ELEM),
             elems: Vec::new(), labels: Vec::new(), meta: ((0, true), CString::default()),
-            scroll: Spring::default(), scroll_target: 0.0, ground: PageGround::new(),
+            wait: Default::default(), scroll: Spring::default(), scroll_target: 0.0, ground: PageGround::new(),
             ground_seeded: false, summary_more: false, links_c: Vec::new(), synced: None,
             bands: crate::ui::poster_grid::GridBands::new(),
             summary_lift: crate::ui::text_lift::TextLift::new() }
@@ -373,6 +374,7 @@ impl CollectionScreen {
     }
 
     fn tick<H: ContentLike + CollectionLike>(&mut self, t: Tick, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
+        self.wait.tick(self.collection(cx).is_none_or(|c| c.status == CollectionStatus::Loading), t, &mut fx.present());
         let Some(collection) = self.collection(cx) else { return };
         // `sync` walks every member against every key and measures the summary — per landing, not
         // per frame (a few hundred members would otherwise cost a quadratic walk every tick).
@@ -572,7 +574,7 @@ impl<H: ContentLike + CollectionLike> Focusable<H> for CollectionScreen {
                 extent: self.header_rect(), len: 1, elem: ElemKind::Bare });
         }
         if collection.status == CollectionStatus::Failed {
-            let rect = Self::status_overlay(Some(collection), cx.tick.ms, cx.measure).action_frame_measured(cx.measure)
+            let rect = Self::status_overlay(Some(collection), self.wait.ms(), cx.measure).action_frame_measured(cx.measure)
                 .unwrap_or(Self::status_frame());
             out.push(GroupSpec { id: STATUS_GROUP, kind: GroupKind::Free, seat: Seat::First,
                 reachable: AxisMask::BOTH, edge: [EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Stop],
@@ -603,7 +605,7 @@ impl<H: ContentLike + CollectionLike> Focusable<H> for CollectionScreen {
                 Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
             }
             Located::Retry => {
-                let rect = Self::status_overlay(Some(collection), cx.tick.ms, cx.measure).action_frame_measured(cx.measure)?;
+                let rect = Self::status_overlay(Some(collection), self.wait.ms(), cx.measure).action_frame_measured(cx.measure)?;
                 Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
             }
             Located::Card(index) => {
@@ -713,7 +715,7 @@ impl<H: ContentLike + CollectionLike> Screen<H> for CollectionScreen {
             }
             if collection.status == CollectionStatus::Ready { self.draw_grid(f, collection); }
             else {
-                let overlay = Self::status_overlay(Some(collection), f.cx.tick.ms, f.measure)
+                let overlay = Self::status_overlay(Some(collection), self.wait.ms(), f.measure)
                     .focused(f.focus.current.is_some_and(|key| key.entry == self.entry && key.elem == RETRY_ELEM));
                 overlay.draw_measured(&Env::inert(), p, f.measure);
                 if let Some(rect) = overlay.action_frame_measured(f.measure) {
@@ -722,7 +724,7 @@ impl<H: ContentLike + CollectionLike> Screen<H> for CollectionScreen {
                 }
             }
         } else {
-            Self::status_overlay(None, f.cx.tick.ms, f.measure).draw_measured(&Env::inert(), p, f.measure);
+            Self::status_overlay(None, self.wait.ms(), f.measure).draw_measured(&Env::inert(), p, f.measure);
         }
     }
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }

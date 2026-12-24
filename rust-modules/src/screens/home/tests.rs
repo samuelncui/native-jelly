@@ -1275,7 +1275,10 @@ fn the_home_census_covers_input_motion_and_current_projection() {
 fn paint_only_backdrop_and_spinner_state_do_not_change_the_canonical_hash() {
     let mut a = HomeScreen::new(EntryId(7), InstanceId(9));
     let mut b = HomeScreen::new(EntryId(7), InstanceId(9));
-    b.status_ms = 900.0;
+    let mut present = nj_machine::present::Present::new();
+    for ms in [0, 900] {
+        b.wait.tick(true, nj_machine::machine::Tick { ms, dt_us: 16_000 }, &mut nj_machine::machine::PresentHandle(&mut present));
+    }
     b.backdrop.art.pos = 0.5;
     assert_eq!(a.hash(), b.hash());
     a.carousel = Some((crate::catalog::ServerId::UNSET, "a".into()));

@@ -213,8 +213,8 @@ impl PlaylistsScreen {
         self.browsing() && self.len() == 0 && self.notice != Notice::None
     }
 
-    /// What stands where the grid would while the page has nothing, its spinner turning on the
-    /// frame clock `ms`. `None` with items on the page, and for an empty playlist, whose sentence
+    /// What stands where the grid would while the page has nothing, `ms` into the
+    /// wait. `None` with items on the page, and for an empty playlist, whose sentence
     /// is too long for the read-out's one line.
     pub(super) fn read_out(&self, ms: u32) -> Option<StatusOverlay<'static>> {
         if self.len() > 0 { return None; }
@@ -419,7 +419,7 @@ impl PlaylistsScreen {
                 .draw(p, Rect::new(x, META, meta_w, 0.0));
             TextView::new(card.overview(), size::BODY, theme::TEXT_READING).with_measure(f.measure)
                 .leading(39.0).max_lines(2).draw(p, Rect::new(MARGIN_X, SUMMARY, width, 88.0));
-        } else if let Some(read_out) = self.read_out(f.cx.tick.ms) {
+        } else if let Some(read_out) = self.read_out(self.wait.ms()) {
             read_out.focused(focused == Some(RETRY)).draw_measured(&Env::inert(), p, f.measure);
             if let Some(rect) = self.retry_rect(f.measure) {
                 if f.records_stops() { f.stop(p, Stop { key: self.key(RETRY), rect, rest_rect: rect,

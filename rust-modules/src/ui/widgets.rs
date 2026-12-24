@@ -2983,7 +2983,7 @@ pub struct Spinner {
 }
 impl Spinner {
     /// One full revolution, in ms. Public because a caller that accumulates its own phase clock
-    /// can only wrap it losslessly on a whole period (see `home.rs`'s `status_ms`).
+    /// can only wrap it losslessly on a whole period.
     pub const PERIOD_MS: u32 = 760;
     /// The **page** radius — a wait that owns a whole surface: the [`StatusOverlay`] read-out, and
     /// any screen whose content is simply not there yet. Sized to be read from the couch.
@@ -3661,6 +3661,20 @@ pub struct StatusOverlay<'a> {
     pub scales: [f32; STATUS_ROW_MAX],
 }
 
+/// **How long a page has been waiting for what it shows**, the clock of its loading read-out. While the
+/// wait lasts it keeps the frames coming, so that the read-out appears when it is
+/// [due](StatusOverlay::due) and its spinner turns.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PageWait { clock: nj_machine::motion::Phase, ms: u32 }
+
+impl PageWait {
+    /// Once a tick, with whether the page is waiting now. A wait that ended starts the next one at 0.
+    pub(crate) fn tick(&mut self, waiting: bool, t: nj_machine::machine::Tick, present: &mut nj_machine::machine::PresentHandle<'_>) {
+        if waiting { self.ms = self.clock.advance(t, present) as u32; } else { *self = Self::default(); }
+    }
+    pub(crate) fn ms(&self) -> u32 { self.ms }
+}
+
 /// **The row of empty frames a part of a page shows while it has nothing** — the first tile where
 /// the part's own first tile will be, `gap` apart, `count` of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3724,6 +3738,20 @@ impl<'a> StatusOverlay<'a> {
     /// How far from the words a tile is fully there; nearer, it fades, and none stands under them.
     const TILE_FADE: f32 = 300.0;
 
+    /// A wait shorter than this shows nothing: most pages are there sooner, and a spinner that comes and
+    /// goes at once is a flash. Android's `ContentLoadingProgressBar` waits as long, and up to one
+    /// second a viewer needs no sign (Nielsen, "Response Times: The 3 Important Limits").
+    const WAIT_MS: u32 = 500;
+
+    /// Is a wait of `waited_ms` long enough to be told?
+    pub(crate) fn due(waited_ms: u32) -> bool { waited_ms >= Self::WAIT_MS }
+
+    /// Is there something to draw? A failure and an empty answer are said at once, and the empty frames
+    /// of a [`block`](Self::block) hold a place from the start.
+    pub(crate) fn shows(&self) -> bool {
+        self.kind != StatusKind::Working || self.tiles.is_some() || Self::due(self.phase)
+    }
+
     pub fn new(frame: Rect, caption: &'a core::ffi::CStr, kind: StatusKind) -> Self {
         Self {
             frame,
@@ -3744,7 +3772,9 @@ impl<'a> StatusOverlay<'a> {
             scales: [1.0; STATUS_ROW_MAX],
         }
     }
-    /// ms clock driving the spinner's rotation (ignored by `Failed`)
+    /// How long the wait has lasted, in ms ([`PageWait::ms`]): it turns the spinner, and a `Working`
+    /// read-out is drawn once it is [due](Self::due). The player passes its running clock: its
+    /// read-out is there at once.
     pub fn phase(mut self, ms: u32) -> Self {
         self.phase = ms;
         self
@@ -4202,6 +4232,7 @@ impl<'a> StatusOverlay<'a> {
         frames: [Option<Rect>; STATUS_ROW_MAX],
         measure: &dyn nj_machine::machine::Measure,
     ) {
+        if !self.shows() { return; }
         if let Some(tiles) = self.tiles.filter(|_| self.kind != StatusKind::Empty) {
             self.draw_tiles(p, tiles, frames[0], measure);
             if self.kind == StatusKind::Working { return; }

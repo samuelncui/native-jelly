@@ -80,6 +80,7 @@ pub(crate) struct PlaylistsScreen {
     ground: RouteGround,
     ground_ready: bool,
     scroll: crate::ui::Spring,
+    wait: crate::ui::widgets::PageWait,
     preview: Option<browse::Preview>,
     /// The grid's stable element keys: each playlist's and entry's id, interned in the order it
     /// first appeared, so focus follows the item rather than its position.
@@ -111,7 +112,7 @@ impl PlaylistsScreen {
             entries: Vec::new(), selected: None, draft: TextBuffer::new(String::new(), 0),
             editing: false, notice: Notice::None, pending: None,
             form: FormTable::new(BAND), built: None, edit_scroll: 0.0, ground: RouteGround::new(), ground_ready: false,
-            scroll: crate::ui::Spring::at(0.0), preview: None, keys: browse::GridKeys::default() }
+            scroll: crate::ui::Spring::at(0.0), wait: Default::default(), preview: None, keys: browse::GridKeys::default() }
     }
 
     /// An item's element key; [`Self::form_rows`] interned every item before building the rows.
@@ -589,6 +590,7 @@ impl PlaylistsScreen {
             ScreenEvent::Tick(t) => {
                 let focus = cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
                 self.poll(focus.is_some_and(|e| e >= crate::ui::dispatch::STRIP_BASE), fx);
+                self.wait.tick(self.browsing() && self.len() == 0 && self.pending.is_some(), *t, &mut fx.present());
                 if self.browsing() { self.tick_grid(focus, t.dt(), fx); }
                 else { self.form.table.update(t.dt(), self.layout().sectioned_table().h); }
             }

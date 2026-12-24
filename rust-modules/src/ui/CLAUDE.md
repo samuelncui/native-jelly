@@ -286,6 +286,8 @@ presentation in a design pass.
      line under it, *Try again*, which has the focus from the start. Home, Library, sign-in and the
      player's failures share this one placement. The line `browse.home.failed_check` is for a server
      that did not answer at all (`appkit::unread::check`), not for one that answered with an error.
+     That it is loading is said only when the wait gets long (`StatusOverlay::due`), so pass `phase` the
+     page's own `PageWait`.
    - *One part of a page has nothing*: `StatusOverlay::block`, where that part's tiles will be. The
      same empty frames while it loads and after it failed, so the page never moves. It does not take
      the focus from the page.

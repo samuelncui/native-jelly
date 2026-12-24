@@ -18,7 +18,7 @@ impl LibraryScreen {
         let mut overlay = match part {
             Some(tiles) => overlay.block(unread::GLYPH, tiles),
             None => overlay.page(unread::GLYPH),
-        }.phase(cx.tick.ms)
+        }.phase(self.wait.ms())
             .focused(self.status_elem().is_some_and(|elem| cx.focus.current == Some(self.key(elem))));
         // The tab strip (`draw_library_controls`) stays live above a failed section's read-out —
         // a section failing is not the app failing — so the glyph is told where that chrome's

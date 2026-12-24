@@ -210,6 +210,7 @@ pub(crate) struct LibraryScreen {
     page_fade: Xfade,
     grid_fade: Xfade,
     readout: Readout,
+    wait: crate::ui::widgets::PageWait,
     live: bool,
     initial: bool,
     /// The head group the page seated its own focus in, while that seat is still the page's own
@@ -248,7 +249,7 @@ impl LibraryScreen {
             scroll: Spring::at(0.0), scroll_target: 0.0, restore_scroll: None,
             viewports: Vec::new(),
             pending: PendingTransactions::default(), page_fade: Xfade::new(), grid_fade: Xfade::new(),
-            readout: Readout::Loading, live: true, initial: true, provisional: None, placed: Vec::new(), sweep_down: true,
+            readout: Readout::Loading, wait: Default::default(), live: true, initial: true, provisional: None, placed: Vec::new(), sweep_down: true,
             #[cfg(feature = "devtriggers")]
             dev_pill: None,
             library_capsules: crate::ui::widgets::TabStrip::new(),
@@ -1078,6 +1079,7 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                     directory.preferred(kind).is_some() || directory.kind_fetch(kind) == SecFetch::Loading
                 });
                 let ready = self.readout != Readout::Loading && !waiting_for_kind;
+                self.wait.tick(self.readout == Readout::Loading, *tick, &mut fx.present());
                 // A section's reveal also waits for the document ABOVE its grid. Its shelves are
                 // a separate fetch that sets the grid's absolute offset, so revealing on the
                 // listing alone drew the grid at the top and then dropped it by the shelves'
