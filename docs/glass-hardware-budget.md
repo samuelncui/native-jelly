@@ -994,8 +994,8 @@ the page's ground is laid over the same area in at most seven gradient quads.
 
 | the refusal's reason | the header blur |
 |---|---|
-| the composite is four fifths of the added work, 410,880 px of `fs_glass` | one quad of `fs_header`, twelve taps and two mixes, no lens, rim or frost: 1,920 x 118 = 227,000 px in the Library's wall, 138,000 on a collection, 881,000 on a playlist. On the way from a shelf of posters to the wall it starts at 1,920 x 828 = 1.6 million and shrinks with the scroll to that of the wall |
-| the direct source chain adds `region x 7/16` | the same chain over the header and the blur's own margin under it: about 173,000, 134,000 and 459,000 px, and 769,000 on the way to the wall |
+| the composite is four fifths of the added work, 410,880 px of `fs_glass` | one quad of `fs_header`, twelve taps and two mixes, no lens, rim or frost: 1,920 x 118 = 227,000 px in the Library's wall, 138,000 on a collection, 895,000 on a playlist. On the way from a shelf of posters to the wall it starts at 1,920 x 828 = 1.6 million and shrinks with the scroll to that of the wall |
+| the direct source chain adds `region x 7/16` | the same chain over the header and the blur's own margin under it: about 173,000, 134,000 and 465,000 px, and 769,000 on the way to the wall |
 | a surface whose blur reaches the band has to copy the screen | the quad can be replayed into another source (`backdrop::replayable_surface`), so the tab bar's glass keeps its direct source |
 | one blur radius, so a hard line across the moving grid | over a wall the shader widens its taps with height and starts from no coverage at the bottom edge, so there is no line; on the way there its lower edge lies in the empty room over the toolbar |
 | Search paid for a blur of flat ground | only a page with a wall has it, and not where it rests on shelves |
