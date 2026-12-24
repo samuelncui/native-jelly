@@ -57,8 +57,10 @@ context and wrapping; do not include tokens, private server addresses or persona
 Run `make check` to validate catalogs and run the host checks. Let it finish before starting
 another build in the same checkout: its structure-gate tests temporarily modify source files. Every build rejects duplicate,
 missing or unknown keys, invalid placeholders, and incomplete plural forms. The generated
-accessors also make unknown message keys and wrong argument types compilation errors. Source
-wording can change without renaming its key; change a key only when its meaning changes.
+accessors also make unknown message keys and wrong argument types compilation errors.
+`make check-localization` rejects a text of two words or more that a language still has in English
+while another has translated it. Source wording can change without renaming its key; change a key only
+when its meaning changes.
 
 Some slots have a fixed width and line count, and a translation that overflows one ends in `…`.
 Host tests measure each shipped language with the TV's own glyph widths and fail when such a line
