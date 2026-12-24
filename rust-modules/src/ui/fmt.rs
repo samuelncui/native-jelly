@@ -4,6 +4,11 @@
 
 pub(crate) fn converts_on_server() -> &'static str { nj_platform::i18n::msg::core_converts_on_server() }
 
+/// Names in a row, as the interface language writes a list — "A, B, C", and 「A、B、C」 in Chinese.
+pub(crate) fn list<S: std::borrow::Borrow<str>>(items: &[S]) -> String {
+    items.join(nj_platform::i18n::msg::core_list_separator())
+}
+
 /// Compact duration for meta lines — "2h 15m" / "45m" (Info card tags, player HUD context).
 pub(crate) fn dur_short(ms: i64) -> String {
     let mins = (ms / 60_000).max(0);

@@ -71,6 +71,14 @@
     "value": "Regions of Origin",
     "description": "browse detail origins"
   },
+  "browse.detail.audio_track": {
+    "value": "{language} ({codec})",
+    "args": {
+      "codec": "str",
+      "language": "str"
+    },
+    "description": "One audio track in the Languages list on a title's page"
+  },
   "browse.detail.unknown": {
     "value": "Unknown",
     "description": "browse detail unknown"

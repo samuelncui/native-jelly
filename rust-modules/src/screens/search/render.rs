@@ -659,7 +659,7 @@ fn join(names: &[String]) -> String {
         [] => String::new(),
         [one] => one.clone(),
         [a, b] => nj_platform::i18n::msg::browse_search_join(a, b),
-        _ => nj_platform::i18n::msg::browse_search_join(&names[..names.len() - 1].join(", "), names.last().unwrap()),
+        _ => nj_platform::i18n::msg::browse_search_join(&crate::ui::fmt::list(&names[..names.len() - 1]), names.last().unwrap()),
     }
 }
 fn name_set(sources: &[&ScopeSource]) -> String {

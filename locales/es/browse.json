@@ -17,6 +17,7 @@
   "browse.detail.runtime": "Duración",
   "browse.detail.rated": "Clasificación",
   "browse.detail.origins": "Regiones de origen",
+  "browse.detail.audio_track": "{language} ({codec})",
   "browse.detail.unknown": "Desconocido",
   "browse.detail.information": "Información",
   "browse.detail.languages": "Idiomas",

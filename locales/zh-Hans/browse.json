@@ -17,6 +17,7 @@
   "browse.detail.runtime": "时长",
   "browse.detail.rated": "分级",
   "browse.detail.origins": "出品地区",
+  "browse.detail.audio_track": "{language}（{codec}）",
   "browse.detail.unknown": "未知",
   "browse.detail.information": "信息",
   "browse.detail.languages": "语言",

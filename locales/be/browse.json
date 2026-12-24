@@ -17,6 +17,7 @@
   "browse.detail.runtime": "Працягласць",
   "browse.detail.rated": "Узроставы рэйтынг",
   "browse.detail.origins": "Краіны паходжання",
+  "browse.detail.audio_track": "{language} ({codec})",
   "browse.detail.unknown": "Невядома",
   "browse.detail.information": "Інфармацыя",
   "browse.detail.languages": "Мовы",

@@ -46,6 +46,8 @@ may be omitted when the form spells it out. Belarusian, Russian and Czech need `
 Spanish and Portuguese (Brazil) need `one`, `many`, and `other`; English needs `one` and `other`; Simplified and
 Traditional Chinese have only `other`.
 
+`core.list_separator` stands between the items of every list the app writes (`ui::fmt::list`).
+
 Use readable, natural wording. Belarusian switch labels use `Укл.` and `Выкл.`. Preserve the meaning of consent and privacy disclosures exactly.
 Third-party license texts stay verbatim. Screenshots of the affected screen help reviewers assess
 context and wrapping; do not include tokens, private server addresses or personal media data.
