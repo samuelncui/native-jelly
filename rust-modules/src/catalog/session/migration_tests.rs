@@ -974,6 +974,46 @@ fn helper_record_with_old_server_key_pins_opens_and_signout_removes_them() {
     assert_eq!(serde_json::to_value(&read).unwrap(), flat);
 }
 
+/// A record an earlier version wrote, with a Jellyfin sign-in and both preferences that are gone since
+/// (`server_key_pins`, `audio_enhancements`): it opens, and a save by this version changes the one
+/// setting that was edited. What an earlier version finds afterwards is what it wrote.
+#[test]
+fn an_earlier_versions_record_loses_nothing_when_this_one_saves_it() {
+    let mut backend = nj_platform::storage::backend::Backend::new(
+        Db8::default(), state::Flavor::Stable, "com.sostk.nativejelly.storage".into());
+    let mut transport = |request: Request| Ok(backend.dispatch(request));
+    let mut session = Session { language: nj_platform::i18n::Preference::Be, ..fixture() };
+    let sign_in = serde_json::json!({"version": 2, "server": "https://server.example.test", "token": "synthetic-token"});
+    session.extensions.0.insert("jellyfin".into(), sign_in.clone());
+    commit_fresh(&session, &mut transport);
+
+    let client::Load::Present(snapshot) = client::load_with(&mut transport).unwrap() else { panic!("helper snapshot") };
+    let mut public = snapshot.state.public.clone();
+    public.preferences["server_key_pins"] = serde_json::json!([{"machine_id": "machine", "pin": "sha256//synthetic"}]);
+    public.preferences["audio_enhancements"] = serde_json::json!({"boost_dialog": true, "normalize_loudness": false});
+    let earlier = public.preferences.clone();
+    assert!(matches!(client::commit_with(&mut transport, Some((&snapshot.db_rev, snapshot.state.expected())),
+        state::Generation([7; 16]), WireMutation::UpdatePreferences { payload: serde_json::to_value(&public).unwrap() }),
+        Ok(Response::Commit { status: CommitStatus::Committed, .. })));
+
+    let open = |transport: &mut dyn client::Transport| match persistence::load_helper_with(transport) {
+        CanonicalRead::Opened { session, .. } => session,
+        _ => panic!("the record opens"),
+    };
+    let opened = open(&mut transport);
+    assert_eq!(super::jellyfin_sign_in(&opened), Some(&sign_in));
+    let edited = opened.with_auto_sign_in(!opened.auto_sign_in);
+    assert!(matches!(persistence::commit_session_with(&edited, false, SaveAuthority::PublicOnly, 11, &mut transport),
+        persistence::CanonicalCommit::Durable { .. }));
+
+    let mut expected = earlier;
+    expected["auto_sign_in"] = edited.auto_sign_in.into();
+    assert_eq!(stored_preferences(&mut transport), expected);
+    let again = open(&mut transport);
+    assert_eq!(super::jellyfin_sign_in(&again), Some(&sign_in));
+    assert_eq!(again.account_token, session.account_token);
+}
+
 #[test]
 fn canonical_pending_secure_import_is_not_missing_or_permission_to_import_another_file() {
     let mut pending = state::CanonicalState::new(state::Flavor::Stable, state::Generation([1; 16]));
