@@ -53,9 +53,11 @@ impl Drop for Romanizer {
 
 impl Romanizer {
     /// By `own`, a language's rule for its own alphabet, then by the general one for the rest.
+    /// `own` knows Й and Ў only as one character each, so a name sent as letter and mark is
+    /// composed (`NFC`) first; the general rule reads both forms alike.
     /// ICU refuses the two together when it lacks `own`: the general one then reads everything.
     pub(super) fn new(own: Option<&str>) -> Option<Self> {
-        own.and_then(|own| Self::open(&format!("{own}; {RULE}"))).or_else(|| Self::open(RULE))
+        own.and_then(|own| Self::open(&format!("NFC; {own}; {RULE}"))).or_else(|| Self::open(RULE))
     }
 
     pub(super) fn open(rule: &str) -> Option<Self> {

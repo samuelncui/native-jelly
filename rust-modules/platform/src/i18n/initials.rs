@@ -234,13 +234,17 @@ mod tests {
             ("דרמה", 'D'), ("ละคร", 'L'), ("नाटक", 'N'), ("عائلي", 'A')]);
     }
 
+    /// Words as one character per letter, and with the letter's mark as a character of its own.
+    const DECOMPOSED: [(&str, &str); 2] = [("Йога", "И\u{306}ога"), ("Ўзвышша", "У\u{306}звышша")];
+
     /// A name and the letters it may file under: under most interface languages, Russian and
     /// Belarusian. More than one letter where the ICU versions differ.
-    const BY_LANGUAGE: [(&str, &str, &str, &str); 23] = [
+    const BY_LANGUAGE: [(&str, &str, &str, &str); 25] = [
         ("Хоррор", "HK", "K", "K"), ("Щит", "S", "S", "S"), ("Цирк", "C", "T", "T"),
         ("Ельник", "E", "Y", "Y"), ("Ёлка", "E", "Y", "Y"), ("Юмор", "U", "Y", "Y"),
         ("Ясли", "A", "Y", "Y"), ("Йога", "J", "Y", "YJ"), ("Драма", "D", "D", "D"),
         ("Гісторыя", "G", "G", "H"), ("Ўзвышша", "U", "U", "WU"),
+        (DECOMPOSED[0].1, "J", "Y", "YJ"), (DECOMPOSED[1].1, "U", "U", "WU"),
         ("動作", "D", "D", "D"), ("科幻", "K", "K", "K"), ("アニメ", "A", "A", "A"),
         ("드라마", "D", "D", "D"), ("دراما", "D", "D", "D"), ("Ελλάδα", "E", "E", "E"),
         ("Ñandú", "N", "N", "N"), ("Česko", "C", "C", "C"), ("Chléb", "C", "C", "C"),
@@ -264,6 +268,9 @@ mod tests {
                 };
                 let letter = initials.of(name);
                 assert!(letters.contains(letter), "{language:?}: {name} under {letter}, not {letters}");
+            }
+            for (composed, decomposed) in DECOMPOSED {
+                assert_eq!(initials.of(decomposed), initials.of(composed), "{language:?}: {composed}");
             }
         }
     }
