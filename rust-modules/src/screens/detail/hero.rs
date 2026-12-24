@@ -405,7 +405,7 @@ pub(crate) fn disc_verb(ctl: HeroCtl, name_show: bool) -> Option<(usize, &'stati
 }
 
 /// The slot and the label of a control in a COMPACT row, where everything but Play is a disc that
-/// says what it does while it holds the focus. `starred` is the item's favourite mark.
+/// says what it does while a key has the focus on it. `starred` is the item's favourite mark.
 pub(crate) fn compact_verb(ctl: HeroCtl, name_show: bool, starred: bool) -> Option<(usize, &'static CStr)> {
     use nj_platform::i18n::msg;
     disc_verb(ctl, name_show).or(match ctl {
@@ -657,9 +657,9 @@ pub(crate) fn compact_label(measure: &dyn Measure, room: f32, label: &CStr) -> s
 }
 
 /// The live widths of the compact row: the way a row that does not fit shows every control. Each
-/// disc opens to its label while it holds the focus, as [`disc_verb`]'s do in an ordinary row. While
-/// the focus moves from one to the next both are partly open, and together they get the room that is
-/// there.
+/// disc opens to its label while a key has the focus on it, as [`disc_verb`]'s do in an ordinary row;
+/// the pointer opens none (`DetailScreen::pointer_focus`). While the focus moves from one to the next
+/// both are partly open, and together they get the room that is there.
 pub(crate) fn compact_widths(
     measure: &dyn Measure,
     set: HeroSet,

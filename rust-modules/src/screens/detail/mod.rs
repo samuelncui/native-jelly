@@ -227,7 +227,7 @@ pub(crate) struct DetailScreen {
     /// is kept for this page. Only a control that arrives later, such as *Also available*, can still
     /// set it; moving the focus never does ([`Self::settle_row`]). Presentation, not logical state.
     row_compact: bool,
-    /// The pointer brought the focus where it is ([`By::Pointer`]), not a key. A compact row then
+    /// The pointer brought the focus where it is ([`By::Pointer`]), not a key. The hero row then
     /// keeps its shape: a disc that opened or closed would slide another control under the pointer.
     pointer_focus: bool,
     season_metrics: season::Metrics,
@@ -3415,7 +3415,7 @@ impl DetailScreen {
             Some(Located::Hero(c)) => self.row_verb(c, meta).map(|(i, _)| i),
             _ => None,
         };
-        let hold_shape = self.row_compact && self.pointer_focus && hero_index.is_some();
+        let hold_shape = self.pointer_focus && hero_index.is_some();
         for (i, spring) in self.disc_unfurl.iter_mut().enumerate() {
             let open = if hold_shape { spring.pos > 0.5 } else { disc == Some(i) };
             spring.step(

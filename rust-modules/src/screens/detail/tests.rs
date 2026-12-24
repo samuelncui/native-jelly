@@ -1432,85 +1432,109 @@ fn a_control_that_arrives_late_makes_the_row_compact_and_it_stays_so() {
     crate::catalog::reset_servers_for_test();
 }
 
-/// **What the pointer is on is what has the focus.** A pointer that crosses a compact row from control
-/// to control never changes the row's shape, whether every disc is closed or a key had opened one, so
-/// a click acts on the highlighted control. A key opens the control it lands on, and the one that has
-/// the focus when there is none further on.
+/// **What the pointer is on is what has the focus.** A pointer that crosses the hero row from
+/// control to control never changes the row's shape, whether every disc is closed or a key had opened
+/// one, so a click acts on the highlighted control. Before, Restart closed when the pointer went on to
+/// Shuffle, the row slid to the left, and the click marked the whole show as watched. A key opens the
+/// control it lands on, and the one that has the focus when there is none further on.
 #[test]
-fn a_pointer_that_crosses_a_compact_row_never_moves_a_control() {
+fn a_pointer_that_crosses_the_hero_row_never_moves_a_control() {
+    use crate::ui::hit::{HitMap, PointerKind};
     let _guard = nj_base::testlock::serial();
     crate::catalog::reset_servers_for_test();
     let sid = crate::catalog::register_for_test("hero-cross-own", "127.0.0.1", 1, "t", "c1");
     let other = crate::catalog::register_for_test("hero-cross-other", "127.0.0.1", 2, "t", "c2");
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(Detail {
-        sid, rk: "hero-cross".into(), kind: "movie".into(), resume_ms: 30_000, dur_ms: 120_000,
-        ..Default::default()
-    }));
-    test_store().run(crate::stores::metadata::MetadataCmd::AltInstall {
-        sid,
-        rk: "hero-cross".into(),
-        copies: vec![
-            crate::metadata::AltCopy { sid, rk: "hero-cross".into(), ..Default::default() },
-            crate::metadata::AltCopy { sid: other, rk: "hero-copy".into(), ..Default::default() },
-        ],
-    });
-    let mut screen = bare(&_guard, sid, "hero-cross");
-    screen.row_compact = true;
-    let entry = screen.entry;
-    let set = screen.hero_set(test_store().view());
-    let (controls, n) = hero::hero_ctls(set);
-    assert_eq!(n, 4, "Play, Restart, Also available and the watched toggle");
-    let settle = |screen: &mut DetailScreen, elem: u32| {
-        for ms in 1..=60 {
-            step(screen, &ScreenEvent::Tick(nj_machine::machine::Tick { ms: ms * 16, dt_us: 16_667 }), Some(elem));
+    for compact in [true, false] {
+        // a resumed movie with another source, drawn compact; a series whose next episode is resumed, as it fits
+        crate::metadata::set_current_for_test(test_store().state_mut(), Some(if compact {
+            Detail { sid, rk: "hero-cross".into(), kind: "movie".into(), resume_ms: 30_000, dur_ms: 120_000, ..Default::default() }
+        } else {
+            Detail { sid, rk: "hero-cross".into(), kind: "show".into(), is_show: true,
+                on_deck: Some(crate::metadata::Episode { rk: "next".into(), resume_ms: 30_000, dur_ms: 120_000, ..Default::default() }),
+                ..Default::default() }
+        }));
+        test_store().run(crate::stores::metadata::MetadataCmd::AltInstall {
+            sid,
+            rk: "hero-cross".into(),
+            copies: if compact {
+                vec![
+                    crate::metadata::AltCopy { sid, rk: "hero-cross".into(), ..Default::default() },
+                    crate::metadata::AltCopy { sid: other, rk: "hero-copy".into(), ..Default::default() },
+                ]
+            } else {
+                Vec::new()
+            },
+        });
+        let mut screen = bare(&_guard, sid, "hero-cross");
+        screen.row_compact = compact;
+        let entry = screen.entry;
+        let set = screen.hero_set(test_store().view());
+        let (controls, n) = hero::hero_ctls(set);
+        let third = if compact { hero::HeroCtl::Alt } else { hero::HeroCtl::Shuffle };
+        assert_eq!(&controls[..n], &[hero::HeroCtl::Play, hero::HeroCtl::Restart, third, hero::HeroCtl::MarkWatched]);
+        let settle = |screen: &mut DetailScreen, elem: u32| {
+            for ms in 1..=60 {
+                step(screen, &ScreenEvent::Tick(nj_machine::machine::Tick { ms: ms * 16, dt_us: 16_667 }), Some(elem));
+            }
+        };
+        let focus = |screen: &mut DetailScreen, from: u32, to: u32, by: By| {
+            step(screen, &ScreenEvent::FocusMoved { from: Some(FocusKey { entry, elem: from }), to: FocusKey { entry, elem: to }, by }, Some(to));
+            settle(screen, to);
+        };
+        let shape = |screen: &DetailScreen| -> Vec<(f32, f32)> {
+            let widths = screen.row_widths(set, &crate::ui::fixture::FixtureMeasure, test_store().view());
+            (0..n).map(|i| hero::hero_btn_rect_at(set, i, 0.0, widths)).map(|r| (r.x, r.w)).collect()
+        };
+        let same = |a: &[(f32, f32)], b: &[(f32, f32)]| a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1);
+        let play = hero::HeroCtl::Play.elem();
+        let restart = hero::HeroCtl::Restart.elem();
+        settle(&mut screen, play);
+        for opened_by_key in [false, true] {
+            let mut at = play;
+            if opened_by_key {
+                focus(&mut screen, at, restart, By::Dir);
+                at = restart;
+            }
+            let before = shape(&screen);
+            assert_eq!(before.iter().skip(1).filter(|(_, w)| *w > hero::CD + 1.0).count(), usize::from(opened_by_key));
+            for i in (0..n).chain((0..n).rev()) {
+                let elem = controls[i].elem();
+                let x = before[i].0 + before[i].1 * 0.5;
+                if elem != at { focus(&mut screen, at, elem, By::Pointer); }
+                at = elem;
+                let now = shape(&screen);
+                assert!(same(&now, &before), "over {:?}: {now:?}, was {before:?}", controls[i]);
+                let context = cx(&crate::ui::fixture::FixtureMeasure, Some(elem));
+                let mut y = 0.0;
+                let mut hit = HitMap::new();
+                hit.fill(controls[..n].iter().map(|control| {
+                    let key = FocusKey { entry, elem: control.elem() };
+                    let placed = Focusable::<TestHost>::place(&screen, &key.elem, &context, At::Drawn).expect("every control places");
+                    y = placed.rect.cy();
+                    Stop { key, rect: placed.rect, rest_rect: placed.rest_rect, clip: placed.clip, hover: Hover::Focus, activate: Activate::Press }
+                }).collect::<Vec<_>>());
+                hit.swap();
+                let clicked = hit.resolve(Some(entry), PointerKind::Click, x, y, None).activate.map(|(key, _)| key.elem);
+                assert_eq!(clicked, Some(elem), "a click acts on the control that has the focus");
+            }
         }
-    };
-    let focus = |screen: &mut DetailScreen, from: u32, to: u32, by: By| {
-        step(screen, &ScreenEvent::FocusMoved { from: Some(FocusKey { entry, elem: from }), to: FocusKey { entry, elem: to }, by }, Some(to));
-        settle(screen, to);
-    };
-    let shape = |screen: &DetailScreen| -> Vec<(f32, f32)> {
-        let widths = screen.row_widths(set, &crate::ui::fixture::FixtureMeasure, test_store().view());
-        (0..n).map(|i| hero::hero_btn_rect_at(set, i, 0.0, widths)).map(|r| (r.x, r.w)).collect()
-    };
-    let same = |a: &[(f32, f32)], b: &[(f32, f32)]| a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1);
-    let play = hero::HeroCtl::Play.elem();
-    let restart = hero::HeroCtl::Restart.elem();
-    settle(&mut screen, play);
-    for opened_by_key in [false, true] {
-        let mut at = play;
-        if opened_by_key {
-            focus(&mut screen, at, restart, By::Dir);
-            at = restart;
-        }
-        let before = shape(&screen);
-        assert_eq!(before.iter().skip(1).filter(|(_, w)| *w > hero::CD + 1.0).count(), usize::from(opened_by_key));
-        for i in (0..n).chain((0..n).rev()) {
-            let elem = controls[i].elem();
-            let x = before[i].0 + before[i].1 * 0.5;
-            if elem != at { focus(&mut screen, at, elem, By::Pointer); }
-            at = elem;
-            let now = shape(&screen);
-            assert!(same(&now, &before), "over {:?}: {now:?}, was {before:?}", controls[i]);
-            let under: Vec<usize> = (0..n).filter(|&k| (now[k].0..=now[k].0 + now[k].1).contains(&x)).collect();
-            assert_eq!(under, [i], "the pointer is on the control that has the focus");
-        }
-    }
 
-    // a key moves on and opens what it lands on, and Restart closes
-    let last = controls[n - 1].elem();
-    focus(&mut screen, play, last, By::Pointer);
-    let next_to_last = controls[n - 2].elem();
-    focus(&mut screen, last, next_to_last, By::Dir);
-    let open = |screen: &DetailScreen| shape(screen).iter().enumerate().skip(1).filter(|(_, (_, w))| *w > hero::CD + 1.0).map(|(i, _)| i).collect::<Vec<_>>();
-    assert_eq!(open(&screen), [n - 2]);
-    // Right on the last control moves no focus; the control still opens
-    focus(&mut screen, next_to_last, last, By::Pointer);
-    assert_eq!(open(&screen), [n - 2], "held for the pointer");
-    step(&mut screen, &ScreenEvent::Input(InputEvent { at: Default::default(), source: nj_machine::machine::Source::Script,
-        kind: InputKind::Key { key: Key::Right, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 } }), Some(last));
-    settle(&mut screen, last);
-    assert_eq!(open(&screen), [n - 1]);
+        // a key moves on and opens what it lands on, and Restart closes
+        let last = controls[n - 1].elem();
+        focus(&mut screen, play, last, By::Pointer);
+        let next_to_last = controls[n - 2].elem();
+        focus(&mut screen, last, next_to_last, By::Dir);
+        let open = |screen: &DetailScreen| shape(screen).iter().enumerate().skip(1).filter(|(_, (_, w))| *w > hero::CD + 1.0).map(|(i, _)| i).collect::<Vec<_>>();
+        assert_eq!(open(&screen), [n - 2]);
+        // Right on the last control moves no focus; the control still opens
+        focus(&mut screen, next_to_last, last, By::Pointer);
+        assert_eq!(open(&screen), [n - 2], "held for the pointer");
+        step(&mut screen, &ScreenEvent::Input(InputEvent { at: Default::default(), source: nj_machine::machine::Source::Script,
+            kind: InputKind::Key { key: Key::Right, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 } }), Some(last));
+        settle(&mut screen, last);
+        assert_eq!(open(&screen), [n - 1]);
+        assert_eq!(screen.row_compact, compact);
+    }
     clear();
     crate::catalog::reset_servers_for_test();
 }
