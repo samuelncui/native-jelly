@@ -198,20 +198,6 @@ impl RowStyle {
         text_h: 0.0,
         right_reserve: 0.0,
     };
-    /// "Who's watching" profile pictures: big circular avatars with a clear pop. Centered by the
-    /// caller (a short roster), so the scroll spring stays put unless the row overflows.
-    pub(crate) const PROFILES: RowStyle = RowStyle {
-        w: 220.0,
-        h: 220.0,
-        gap: 72.0,
-        margin_x: MARGIN_X,
-        radius: 110.0,
-        k_scale: K_SCALE,
-        k_scroll: K_SCROLL,
-        circular: true,
-        text_h: 0.0,
-        right_reserve: 0.0,
-    };
     /// What a popped card takes above and below its resting edges.
     #[inline]
     pub(crate) const fn grow_y(&self) -> f32 {
@@ -1915,7 +1901,7 @@ mod tests {
     #[test]
     fn a_held_key_walk_sets_no_visible_cell_down() {
         const VISIBLE: f32 = 0.25 / RowStyle::EPISODE.w;
-        for (name, sty) in [("home", RowStyle::HOME), ("cast", RowStyle::CAST), ("episode", RowStyle::EPISODE), ("profiles", RowStyle::PROFILES)] {
+        for (name, sty) in [("home", RowStyle::HOME), ("cast", RowStyle::CAST), ("episode", RowStyle::EPISODE)] {
             let sizes = [
                 (8, held_walk::<8>(80.0, 30, &sty)),
                 (12, held_walk::<12>(80.0, 30, &sty)),
@@ -2007,7 +1993,7 @@ mod tests {
     #[test]
     fn the_pool_holds_every_cell_a_row_can_show() {
         for (name, sty) in [("home", RowStyle::HOME), ("cast", RowStyle::CAST), ("episode", RowStyle::EPISODE),
-            ("profiles", RowStyle::PROFILES), ("poster grid", crate::ui::poster_grid::STYLE)] {
+            ("poster grid", crate::ui::poster_grid::STYLE)] {
             let most = max_visible_cells(&sty);
             for k in 0..400 {
                 let scroll = k as f32 * 7.3;
