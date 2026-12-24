@@ -4,8 +4,9 @@
 //!
 //! The page owns its data ([`crate::jf::favourites::list`], read off the loop through
 //! [`AppFx::Favourites`]) and reads it again each time it comes back into view, so an item
-//! unmarked on its detail page has left the shelf by the time Back lands here. A read that fails
-//! keeps the shelves it had. Selecting a card opens its detail page, or a person's page.
+//! unmarked on its detail page has left the shelf by the time Back lands here. A kind whose read
+//! fails keeps the shelf it had, and a page left with nothing to show offers to try again. Selecting
+//! a card opens its detail page, or a person's page.
 //!
 //! A card is keyed by its kind and item identity, never by position, so a re-read that drops the
 //! focused card leaves focus at the same place in its shelf, and one that only reorders keeps it on
@@ -24,7 +25,7 @@ use crate::ui::screen::{Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKi
     GroupSpec, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step, Stop};
 use crate::ui::theme::{self, space};
 use crate::ui::widgets::{self, Art, PageGround, StatusKind, StatusOverlay};
-use crate::ui::{Env, Painter, Rect, Spring, View};
+use crate::ui::{Env, Painter, Rect, Spring};
 use nj_machine::machine::{Canon, Cx, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputKind, Key,
     LogicalState, Machine};
 use nj_machine::present::Provenance;
@@ -37,6 +38,9 @@ pub(crate) const SHAPE: &str = "Favourites{sid:u32,busy:bool,landed:bool,failed:
 const CONTENT_TOP: f32 = widgets::TOP_BAR_BOTTOM + space::LG;
 /// From a shelf's heading to its row of cards, as on Search.
 const HEAD_TO_ROW: f32 = 60.0;
+/// The *Try again* control of a page that could not be read, and its group.
+const RETRY_ELEM: u32 = 1;
+const STATUS_GROUP: GroupId = GroupId(0x4641_5610);
 /// The first card's element; the tab strip's namespace starts far above.
 const FIRST_ELEM: u32 = 32;
 
@@ -124,9 +128,9 @@ pub(crate) struct FavouritesScreen {
     entry: EntryId,
     sid: ServerId,
     receipt: Option<Receiver<Option<Favourites>>>,
-    /// A read has answered with the favourites at least once.
+    /// One read has answered for every kind, so a page without shelves is empty.
     landed: bool,
-    /// The last read failed, and none had landed before it.
+    /// The last read left nothing to show, and none has landed.
     failed: bool,
     keys: Vec<KeyEntry>,
     next_elem: u32,
@@ -162,8 +166,7 @@ impl FavouritesScreen {
         self.receipt = None;
         match answer {
             Some(favourites) => self.land(favourites),
-            // A failed read keeps the shelves already on show.
-            None => self.failed = !self.landed,
+            None => self.land(Favourites::default()),
         }
         fx.invalidate(Provenance::Landing(fx.from()));
     }
@@ -179,28 +182,33 @@ impl FavouritesScreen {
         elem
     }
 
-    /// Lay out the shelves from a read: one a kind with something in it, each keeping its motion.
+    /// Lay out the shelves from a read: one a kind with something in it, each keeping its motion. A
+    /// kind that was not read keeps the shelf it had.
     fn land(&mut self, favourites: Favourites) {
-        self.landed = true;
-        self.failed = false;
         let sid = self.sid;
-        let media = |items: Vec<crate::jf::models::BaseItemDto>| -> Vec<Card> {
-            items.iter().map(|it| Card::Media(crate::catalog_fetch::jf_row::row(it, sid, 0))).collect()
+        let media = |items: Option<Vec<crate::jf::models::BaseItemDto>>| -> Option<Vec<Card>> {
+            Some(items?.iter().map(|it| Card::Media(crate::catalog_fetch::jf_row::row(it, sid, 0))).collect())
         };
         let shelves = [
             (Kind::Movie, media(favourites.movies)),
             (Kind::Show, media(favourites.shows)),
             (Kind::Episode, media(favourites.episodes)),
-            (Kind::Person, favourites.people.into_iter().map(Card::Person).collect()),
+            (Kind::Person, favourites.people.map(|people| people.into_iter().map(Card::Person).collect())),
         ];
+        self.landed |= shelves.iter().all(|(_, cards)| cards.is_some());
         let mut previous = std::mem::take(&mut self.rows);
         for (kind, cards) in shelves {
+            let had = previous.iter().position(|row| row.kind == kind).map(|i| previous.remove(i));
+            let Some(cards) = cards else {
+                self.rows.extend(had);
+                continue;
+            };
             if cards.is_empty() { continue; }
             let elems = cards.iter().enumerate().map(|(slot, card)| self.intern(kind, card.id(), slot)).collect();
-            let motion = previous.iter().position(|row| row.kind == kind)
-                .map_or_else(CardRow::new, |i| previous.remove(i).motion);
+            let motion = had.map_or_else(CardRow::new, |row| row.motion);
             self.rows.push(Row { kind, cards, elems, motion });
         }
+        self.failed = self.rows.is_empty() && !self.landed;
         self.scroll_target = self.scroll_target.min(self.max_scroll());
     }
 
@@ -256,6 +264,11 @@ impl FavouritesScreen {
             fx.push(Fx::App(AppFx::Content(request)));
             return;
         }
+        if elem == RETRY_ELEM {
+            self.request(fx);
+            fx.invalidate(Provenance::Input);
+            return;
+        }
         if let Some(arg) = self.target(elem) {
             fx.push(Fx::App(AppFx::Content(ContentReq::Push(arg))));
         }
@@ -285,10 +298,18 @@ impl FavouritesScreen {
             StatusOverlay::new(band, msg::jellyfin_favourites_loading_c(), StatusKind::Working).phase(ms)
         } else if self.failed {
             StatusOverlay::new(band, msg::jellyfin_favourites_failed_c(), StatusKind::Failed)
+                .page(crate::ui::icons::Icon::ServerBadgeMinus).action(msg::browse_action_retry_c())
+                // Reading again: the control stays, with the wait under it.
+                .note(self.receipt.is_some().then(msg::jellyfin_favourites_loading_c)).note_busy(true).phase(ms)
         } else {
             StatusOverlay::new(band, msg::jellyfin_favourites_empty_c(), StatusKind::Empty)
                 .reason(msg::jellyfin_favourites_empty_detail_c())
         }
+    }
+
+    /// The *Try again* control, while the page offers it.
+    fn retry_rect(&self, measure: &dyn nj_machine::machine::Measure) -> Option<Rect> {
+        self.failed.then(|| self.status_overlay(0).action_frame_measured(measure)).flatten()
     }
 
     fn tile<H: AppLike>(&self, row: usize, col: usize, focused: bool, f: &mut DrawFrame<'_, '_, H>, p: Painter) {
@@ -367,7 +388,11 @@ impl<H: AppLike> Machine<H> for FavouritesScreen {
 }
 
 impl<H: AppLike> Focusable<H> for FavouritesScreen {
-    fn groups(&self, _: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
+    fn groups(&self, cx: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
+        if let Some(extent) = self.retry_rect(cx.measure) {
+            out.push(GroupSpec { id: STATUS_GROUP, kind: GroupKind::Free, seat: Seat::First,
+                reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4], extent, len: 1, elem: ElemKind::Bare });
+        }
         for (i, row) in self.rows.iter().enumerate() {
             out.push(GroupSpec { id: row.kind.group(), kind: GroupKind::Row { wrap: false }, seat: Seat::Projected,
                 reachable: AxisMask::BOTH,
@@ -376,6 +401,7 @@ impl<H: AppLike> Focusable<H> for FavouritesScreen {
         }
     }
     fn group_of(&self, key: &u32, _: &Cx<'_, H>) -> Option<GroupId> {
+        if *key == RETRY_ELEM { return self.failed.then_some(STATUS_GROUP); }
         self.locate(*key).map(|(row, _)| self.rows[row].kind.group())
     }
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, _: &Cx<'_, H>) -> Step<u32> {
@@ -387,7 +413,11 @@ impl<H: AppLike> Focusable<H> for FavouritesScreen {
         };
         next.and_then(|col| self.rows[row].elems.get(col)).map_or(Step::Edge, |elem| Step::Move(self.key(*elem)))
     }
-    fn place(&self, key: &u32, _: &Cx<'_, H>, at: At) -> Option<Placed> {
+    fn place(&self, key: &u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
+        if *key == RETRY_ELEM {
+            let rect = self.retry_rect(cx.measure)?;
+            return Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) });
+        }
         let (row, col) = self.locate(*key)?;
         let rect = self.rect(row, col, at);
         let painted = if at == At::Drawn { rect.scaled(self.rows[row].motion.scale(col)) } else { rect };
@@ -406,10 +436,12 @@ impl<H: AppLike> Focusable<H> for FavouritesScreen {
         }
         match self.rows.first() {
             Some(row) => self.key(row.elems[0]),
+            None if self.failed => self.key(RETRY_ELEM),
             None => self.key(HomeTab::Favourites.strip_elem()),
         }
     }
     fn seat(&self, group: GroupId, from: Placed, _: &Cx<'_, H>) -> FocusKey<u32> {
+        if group == STATUS_GROUP { return self.key(RETRY_ELEM); }
         let Some(row) = self.rows.iter().find(|row| row.kind.group() == group) else {
             return self.key(HomeTab::Favourites.strip_elem());
         };
@@ -431,7 +463,12 @@ impl<H: AppLike> Screen<H> for FavouritesScreen {
         let p = f.painter.alpha(f.page_alpha);
         self.ground.draw(p, Rect::FULL);
         if self.rows.is_empty() {
-            self.status_overlay(f.cx.tick.ms).draw(&Env::inert(), p);
+            let key = self.key(RETRY_ELEM);
+            self.status_overlay(f.cx.tick.ms).focused(f.focus.current == Some(key)).draw_measured(&Env::inert(), p, f.measure);
+            if let Some(rect) = self.retry_rect(f.measure) {
+                f.stop(p, Stop { key, rect, rest_rect: rect, clip: Rect::FULL, hover: Hover::Focus,
+                    activate: Activate::Direct });
+            }
             return;
         }
         let kinds = self.kinds();
@@ -453,6 +490,10 @@ impl<H: AppLike> Screen<H> for FavouritesScreen {
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }
     fn links(&self, out: &mut Vec<Link>) {
         use crate::ui::containers::tabs::STRIP;
+        if self.failed {
+            out.push(Link { from: STRIP, dir: Dir::Down, to: STATUS_GROUP });
+            out.push(Link { from: STATUS_GROUP, dir: Dir::Up, to: STRIP });
+        }
         if let Some(first) = self.rows.first() {
             out.push(Link { from: STRIP, dir: Dir::Down, to: first.kind.group() });
             out.push(Link { from: first.kind.group(), dir: Dir::Up, to: STRIP });
@@ -522,6 +563,21 @@ mod tests {
 
     fn screen() -> FavouritesScreen { FavouritesScreen::new(EntryId(3), ServerId::UNSET) }
 
+    /// Every kind read, and nothing in any of them.
+    fn nothing() -> Favourites {
+        Favourites { movies: Some(vec![]), shows: Some(vec![]), episodes: Some(vec![]), people: Some(vec![]) }
+    }
+
+    fn with_cx<R>(s: &FavouritesScreen, f: impl FnOnce(&Cx<'_, TestHost>) -> R) -> R {
+        let measure = crate::ui::fixture::FixtureMeasure;
+        f(&Cx { views: (), tick: Default::default(), measure: &measure, press: Default::default(),
+            focus: Default::default(), owner: nj_machine::machine::InputOwner::Entry(s.entry) })
+    }
+
+    fn reconciled(s: &FavouritesScreen, want: u32) -> u32 {
+        with_cx(s, |cx| <FavouritesScreen as Focusable<TestHost>>::reconcile(s, s.key(want), cx).elem)
+    }
+
     fn elem(screen: &FavouritesScreen, kind: Kind, col: usize) -> u32 {
         screen.rows.iter().find(|row| row.kind == kind).unwrap().elems[col]
     }
@@ -532,10 +588,10 @@ mod tests {
         let _lock = nj_base::testlock::serial();
         let mut s = screen();
         s.land(Favourites {
-            movies: vec![item("Movie", 1, "Alien")],
-            episodes: vec![item("Episode", 2, "Pilot"), item("Episode", 3, "Finale")],
-            people: vec![person(4, "Ada")],
-            ..Default::default()
+            movies: Some(vec![item("Movie", 1, "Alien")]),
+            episodes: Some(vec![item("Episode", 2, "Pilot"), item("Episode", 3, "Finale")]),
+            people: Some(vec![person(4, "Ada")]),
+            ..nothing()
         });
         assert_eq!(s.kinds(), [Kind::Movie, Kind::Episode, Kind::Person]);
         assert_eq!(s.rows[1].elems.len(), 2);
@@ -551,7 +607,7 @@ mod tests {
     fn a_card_opens_its_detail_page_and_a_person_their_page() {
         let _lock = nj_base::testlock::serial();
         let mut s = screen();
-        s.land(Favourites { shows: vec![item("Series", 5, "Show")], people: vec![person(6, "Ada")], ..Default::default() });
+        s.land(Favourites { shows: Some(vec![item("Series", 5, "Show")]), people: Some(vec![person(6, "Ada")]), ..nothing() });
         let show = elem(&s, Kind::Show, 0);
         let sent = effects(|fx| s.activate(show, fx));
         let rk = match &s.rows[0].cards[0] { Card::Media(m) => m.rk.clone(), Card::Person(_) => unreachable!() };
@@ -577,7 +633,7 @@ mod tests {
         };
         let first = reply(&effects(|fx| s.request(fx)));
         assert!(effects(|fx| s.request(fx)).is_empty(), "one read at a time");
-        first.send(Some(Favourites { movies: vec![item("Movie", 1, "Alien")], ..Default::default() })).unwrap();
+        first.send(Some(Favourites { movies: Some(vec![item("Movie", 1, "Alien")]), ..nothing() })).unwrap();
         effects(|fx| s.poll(fx));
         assert_eq!(s.kinds(), [Kind::Movie]);
         let again = reply(&effects(|fx| s.request(fx)));
@@ -587,7 +643,7 @@ mod tests {
         assert!(!s.failed);
         // Unmarked elsewhere: the next read empties the page into its read-out.
         let last = reply(&effects(|fx| s.request(fx)));
-        last.send(Some(Favourites::default())).unwrap();
+        last.send(Some(nothing())).unwrap();
         effects(|fx| s.poll(fx));
         assert!(s.rows.is_empty() && s.landed && !s.failed);
     }
@@ -597,25 +653,80 @@ mod tests {
     fn focus_follows_identity_and_falls_back_within_the_shelf() {
         let _lock = nj_base::testlock::serial();
         let mut s = screen();
-        let movies = |ids: &[u32]| Favourites { movies: ids.iter().map(|n| item("Movie", *n, "M")).collect(),
-            people: vec![person(9, "Ada")], ..Default::default() };
+        let movies = |ids: &[u32]| Favourites { movies: Some(ids.iter().map(|n| item("Movie", *n, "M")).collect()),
+            people: Some(vec![person(9, "Ada")]), ..nothing() };
         s.land(movies(&[1, 2, 3]));
         let second = elem(&s, Kind::Movie, 1);
         let third = elem(&s, Kind::Movie, 2);
         s.land(movies(&[3, 1]));
         assert_eq!(elem(&s, Kind::Movie, 0), third, "the same card keeps its key");
-        let cx_free = |s: &FavouritesScreen, want: u32| {
-            let measure = crate::ui::fixture::FixtureMeasure;
-            let cx = Cx::<TestHost> { views: (), tick: Default::default(), measure: &measure,
-                press: Default::default(), focus: Default::default(),
-                owner: nj_machine::machine::InputOwner::Entry(s.entry) };
-            <FavouritesScreen as Focusable<TestHost>>::reconcile(s, s.key(want), &cx).elem
-        };
-        assert_eq!(cx_free(&s, second), elem(&s, Kind::Movie, 1), "focus stays at its place in the shelf");
-        s.land(Favourites { people: vec![person(9, "Ada")], ..Default::default() });
-        assert_eq!(cx_free(&s, second), elem(&s, Kind::Person, 0), "a vanished shelf hands focus to the first");
+        assert_eq!(reconciled(&s, second), elem(&s, Kind::Movie, 1), "focus stays at its place in the shelf");
+        s.land(Favourites { people: Some(vec![person(9, "Ada")]), ..nothing() });
+        assert_eq!(reconciled(&s, second), elem(&s, Kind::Person, 0), "a vanished shelf hands focus to the first");
+        s.land(nothing());
+        assert_eq!(reconciled(&s, second), HomeTab::Favourites.strip_elem(), "nothing left: the pill");
+    }
+
+    /// Each kind fails on its own: its shelf stays, where it stood, and the others show what was read.
+    #[test]
+    fn a_kind_that_was_not_read_keeps_its_shelf_and_the_others_move_on() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        let movies = |n| Some(vec![item("Movie", n, "M")]);
+        let shows = Some(vec![item("Series", 5, "Show")]);
+        let people = Some(vec![person(9, "Ada")]);
+        s.land(Favourites { shows: None, movies: movies(1), people: people.clone(), ..nothing() });
+        assert_eq!(s.kinds(), [Kind::Movie, Kind::Person], "one failed read does not take the page");
+        assert!(!s.failed);
+        s.land(Favourites { shows, movies: movies(1), people, ..nothing() });
+        let show = elem(&s, Kind::Show, 0);
+        s.land(Favourites { shows: None, movies: movies(2), ..nothing() });
+        assert_eq!(s.kinds(), [Kind::Movie, Kind::Show], "an empty answer removes a shelf, a failed one does not");
+        assert_eq!(elem(&s, Kind::Show, 0), show);
+        assert!(matches!(&s.rows[0].cards[0], Card::Media(m) if m.rk == crate::jf::ids::intern(&format!("{:032x}", 2)).to_string()));
+        s.land(nothing());
         s.land(Favourites::default());
-        assert_eq!(cx_free(&s, second), HomeTab::Favourites.strip_elem(), "nothing left: the pill");
+        assert!(s.rows.is_empty() && !s.failed, "known to be empty: a failed read says nothing else");
+    }
+
+    /// With nothing to show, the page offers Try again. The control keeps its place and its way to the
+    /// strip while the read is out, says so, and gives way to what was read.
+    #[test]
+    fn a_page_that_could_not_be_read_offers_to_try_again() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        let groups = |s: &FavouritesScreen| with_cx(s, |cx| {
+            let mut out = Vec::new();
+            <FavouritesScreen as Focusable<TestHost>>::groups(s, cx, &mut out);
+            out.iter().map(|group| group.id).collect::<Vec<_>>()
+        });
+        let links = |s: &FavouritesScreen| {
+            let mut out = Vec::new();
+            <FavouritesScreen as Screen<TestHost>>::links(s, &mut out);
+            out.iter().map(|link| (link.from, link.to)).collect::<Vec<_>>()
+        };
+        use crate::ui::containers::tabs::STRIP;
+        assert!(groups(&s).is_empty(), "still loading");
+        s.land(Favourites { movies: Some(vec![]), ..Default::default() });
+        assert!(s.failed, "nothing is known of the other kinds, so this is not an empty page");
+        assert_eq!(groups(&s), [STATUS_GROUP]);
+        assert_eq!(links(&s), [(STRIP, STATUS_GROUP), (STATUS_GROUP, STRIP)]);
+        assert!(with_cx(&s, |cx| <FavouritesScreen as Focusable<TestHost>>::place(&s, &RETRY_ELEM, cx, At::Drawn)).is_some());
+
+        let sent = effects(|fx| s.activate(RETRY_ELEM, fx));
+        let [AppFx::Favourites { reply, .. }] = &sent[..] else { panic!("one read") };
+        assert!(s.status_overlay(0).note.is_some() && s.status_overlay(0).note_busy);
+        assert_eq!((groups(&s), links(&s)), (vec![STATUS_GROUP], vec![(STRIP, STATUS_GROUP), (STATUS_GROUP, STRIP)]));
+        assert!(effects(|fx| s.activate(RETRY_ELEM, fx)).is_empty(), "one read at a time");
+        reply.send(None).unwrap();
+        effects(|fx| s.poll(fx));
+        assert!(s.failed && s.status_overlay(0).note.is_none());
+        assert_eq!(reconciled(&s, RETRY_ELEM), RETRY_ELEM);
+        s.land(Favourites { movies: Some(vec![item("Movie", 1, "Alien")]), ..Default::default() });
+        assert_eq!(groups(&s), [Kind::Movie.group()]);
+        assert_eq!(reconciled(&s, RETRY_ELEM), elem(&s, Kind::Movie, 0));
+        s.land(nothing());
+        assert_eq!(reconciled(&s, RETRY_ELEM), HomeTab::Favourites.strip_elem(), "an empty page has no control");
     }
 
     /// The loading spinner turns with the frame clock rather than standing still.

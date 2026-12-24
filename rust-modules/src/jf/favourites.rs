@@ -27,23 +27,18 @@ pub(crate) struct Person {
 }
 
 /// What the Favourites tab shows, each kind in its own order: movies and shows by sort name,
-/// episodes newest first, people by name (case-insensitive) when the whole list arrived.
+/// episodes newest first, people by name (case-insensitive) when the whole list arrived. `None`: the
+/// read of that kind failed, which says nothing about what is in it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Favourites {
-    pub movies: Vec<BaseItemDto>,
-    pub shows: Vec<BaseItemDto>,
-    pub episodes: Vec<BaseItemDto>,
-    pub people: Vec<Person>,
+    pub movies: Option<Vec<BaseItemDto>>,
+    pub shows: Option<Vec<BaseItemDto>>,
+    pub episodes: Option<Vec<BaseItemDto>>,
+    pub people: Option<Vec<Person>>,
 }
 
-impl Favourites {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.movies.is_empty() && self.shows.is_empty() && self.episodes.is_empty() && self.people.is_empty()
-    }
-}
-
-/// Read `sid`'s signed-in user's favourites: four requests at once. `None` when the sign-in
-/// changed or any of them failed; the caller keeps what it had.
+/// Read `sid`'s signed-in user's favourites: four requests at once, each failing on its own. `None`
+/// when the sign-in changed.
 pub(crate) fn list(sid: ServerId) -> Option<Favourites> {
     let session = SignedIn::capture(sid).ok()?;
     let read = |path: String| -> Option<QueryResult<BaseItemDto>> {
@@ -71,11 +66,12 @@ pub(crate) fn list(sid: ServerId) -> Option<Favourites> {
         let [movies, shows, episodes] = asks.map(nj_base::task::Beside::finish);
         [movies, shows, episodes, persons]
     });
+    if !session.is_current() { return None; }
     Some(Favourites {
-        movies: movies?.items,
-        shows: shows?.items,
-        episodes: episodes?.items,
-        people: people(persons?),
+        movies: movies.map(|page| page.items),
+        shows: shows.map(|page| page.items),
+        episodes: episodes.map(|page| page.items),
+        people: persons.map(people),
     })
 }
 
@@ -163,5 +159,30 @@ mod tests {
         assert_eq!(item_guid(&key).as_deref(), Some(guid));
         assert_eq!(item_guid("").as_deref(), None);
         assert_eq!(item_guid("not an id").as_deref(), None);
+    }
+
+    /// The four kinds are four requests, and each fails on its own.
+    #[test]
+    #[cfg(feature = "devtriggers")]
+    fn a_kind_whose_request_fails_takes_no_other_with_it() {
+        fn answer(path: &str) -> String {
+            if path.contains("IncludeItemTypes=Series") { return "not json".into(); }
+            r#"{"Items":[{"Id":"00000000000000000000000000000001","Name":"Alpha"}],"TotalRecordCount":1}"#.into()
+        }
+        let _guard = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        let server = crate::catalog::rendezvous_test_support::Rendezvous::start(&[], answer);
+        let client = crate::catalog::client_for(server.sid).unwrap();
+        // A read is made by the kept sign-in, and only for the current server.
+        let _signed_in = crate::jf::preferences::LiveSignInForTest::new(&client.origin().server_url(), "user-rendezvous");
+        let kept = crate::jf::store::current().unwrap();
+        crate::jf::store::set_live(Some(crate::jf::store::Stored { token: client.current_token(), ..kept }));
+        let before = crate::catalog::current_server();
+        assert!(crate::catalog::set_current(server.sid));
+        let read = list(server.sid);
+        crate::catalog::set_current(before);
+        let read = read.expect("signed in");
+        assert_eq!([read.movies, read.shows, read.episodes].map(|kind| kind.map(|items| items.len())), [Some(1), None, Some(1)]);
+        assert_eq!(read.people.map(|people| people.len()), Some(1));
     }
 }
