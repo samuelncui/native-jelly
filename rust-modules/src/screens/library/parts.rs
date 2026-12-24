@@ -139,7 +139,7 @@ impl GridPart {
         self.pops = CardPops::new();
     }
 
-    pub(super) const SHAPE: &'static str = "LibraryGrid{group:u32,elems:[u32],known:[(elem:u32,index:u32)],identity:Option<(epoch:u32,sid:u32,section:u64,query:u32)>,layout:LibraryLayout,scroll:f32,target_layout:LibraryLayout,scroll_target:f32,pop:(card:Option<(elem:u32,index:u32)>,sp:Spring{pos:f32,vel:f32}),let_gos:[(elem:u32,index:u32,sp:Spring{pos:f32,vel:f32})],open_rows:[(index:u32,sp:Spring{pos:f32,vel:f32})]}";
+    pub(super) const SHAPE: &'static str = "LibraryGrid{group:u32,elems:[u32],known:[(elem:u32,index:u32)],identity:Option<(epoch:u32,sid:u32,section:u64,query:u32)>,layout:LibraryLayout,scroll:f32,target_layout:LibraryLayout,scroll_target:f32,pop:(card:Option<(elem:u32,index:u32)>,sp:Spring{pos:f32,vel:f32}),let_gos:[(elem:u32,index:u32,sp:Spring{pos:f32,vel:f32})],open_rows:[(row:u32,sp:Spring{pos:f32,vel:f32})]}";
 
     pub(super) fn write(&self, c: &mut nj_machine::machine::Canon) {
         // The retained snapshot is a read-publication cache, not another cursor. Its placement
