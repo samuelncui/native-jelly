@@ -1827,9 +1827,12 @@ fn the_library_pills_are_placed_at_the_faces_of_their_strip() {
         page.library_capsules.update(0, 1, |i| rest.get(i).map(|r| (r.x, r.w)), crate::ui::widgets::SelMark::Travels, 1.0 / 60.0);
         page.library_pop.step(Some(0), 1.0 / 60.0);
     }
-    let grown = page.library_pop.scale_with(0, 0.0);
+    let (grown, mut end) = (page.library_pop.scale_with(0, 0.0), 0.0);
     for (i, (key, _)) in page.libraries.iter().enumerate() {
         let drawn = Focusable::<HostFixture>::place(&page, key, &cx, At::Drawn).unwrap().rect;
         assert_eq!(drawn, page.library_capsules.face(&page.library_lays(&cx), i, rest[i], grown));
+        assert_eq!(i == 1, (drawn.cx() - rest[i].cx()).abs() < 0.01, "the pills beside the focused one give way, and it stands");
+        if i > 0 { assert!(drawn.x - end >= rest[i].x - rest[i - 1].x - rest[i - 1].w - 0.05); }
+        end = drawn.x + drawn.w;
     }
 }

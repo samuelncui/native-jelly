@@ -241,8 +241,8 @@ impl PlaylistsScreen {
         let mut read_out = StatusOverlay::new(GRID_REGION, caption, kind).phase(ms);
         read_out = if lists { read_out.page(crate::appkit::unread::GLYPH) } else {
             // The playlist's header stays on the page: only the grid's part of it failed.
-            let first = poster_grid::cell(0, GRID_TOP, 0.0, &[]);
-            read_out.block(crate::appkit::unread::GLYPH, StatusTiles::row(first, STYLE.gap, COLS))
+            let first = Rect::new(STYLE.margin_x, GRID_TOP, STYLE.w, STYLE.h);
+            read_out.block(crate::appkit::unread::GLYPH, StatusTiles::row(first, STYLE.gap(), COLS))
         };
         if kind != StatusKind::Failed { return Some(read_out); }
         if lists && self.notice == Notice::Failed {
@@ -343,7 +343,7 @@ impl PlaylistsScreen {
         if (self.scroll.pos - target).abs() > 0.25 || self.scroll.vel.abs() > 0.5 {
             fx.note(PresentEvent::Motion);
         }
-        self.ctl_pop.step(focus.and_then(|elem| self.tools().iter().position(|&e| e == elem)), dt);
+        self.ctl_pop.step((focus == Some(self.primary())).then_some(0), dt);
         self.follow_cards();
         self.pops.tick(focus.and_then(|elem| self.index(elem).map(|index| (elem, index))), COLS, &STYLE, dt);
     }

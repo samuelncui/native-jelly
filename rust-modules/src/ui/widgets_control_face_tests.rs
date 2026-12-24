@@ -219,11 +219,9 @@ fn an_index_past_the_row_is_a_resting_control() {
     );
 }
 
-/// The unfurl's three formulas are ONE formula asked three ways, and each way is load-bearing
-/// somewhere the others are not: [`CircleButton::cap_w`] places the capsule, `cap_label_w`
-/// recovers what it was sized for so the label's fade can be geometric rather than guessed, and
-/// [`CircleButton::label_budget`] is what a row with a hard right edge asks before allowing any
-/// of it (`detail::watch_cap_at`). They agree or the control paints a word past its own frame.
+/// The unfurl's two formulas are ONE formula asked two ways: [`CircleButton::cap_w`] places the
+/// capsule, and `cap_label_w` recovers what it was sized for so the label's fade can be geometric
+/// rather than guessed. They agree or the control paints a word past its own frame.
 #[test]
 fn the_unfurl_geometry_round_trips() {
     let d = StatusOverlay::CTRL_H;
@@ -251,14 +249,6 @@ fn the_unfurl_geometry_round_trips() {
                 "e={e}: recovered {back}, measured {label_w}"
             );
         }
-        // …and the budget is the same equation solved for the label: spending exactly it must
-        // land the open capsule exactly `room` past the bare disc.
-        let room = open - d;
-        let budget = CircleButton::label_budget(d, room);
-        assert!(
-            (budget - label_w).abs() < 0.01,
-            "budget {budget} for a {label_w} label"
-        );
     }
     // a shut (or nearly shut) capsule carries no recoverable label — the range where the ramp
     // has nothing to fade in anyway

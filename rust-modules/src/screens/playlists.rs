@@ -1325,8 +1325,7 @@ mod tests {
         let _lock = nj_base::testlock::serial();
         let mut s = screen();
         install(&mut s, Page::Entries);
-        s.notice = Notice::Failed;
-        s.ctl_pop.step(Some(1), 0.1);
+        s.ctl_pop.step(Some(0), 0.1);
         let cx = Cx {
             views: crate::stores::browse::DirectoryView::empty_for_test(),
             tick: Default::default(),
@@ -1336,9 +1335,8 @@ mod tests {
             owner: nj_machine::machine::InputOwner::Entry(EntryId(3)),
         };
         let line = s.toolbar(0.0, cx.measure);
-        for (i, elem) in s.tools().iter().enumerate() {
-            let placed = Focusable::<InnerHost>::place(&s, elem, &cx, At::Drawn).unwrap();
-            assert_eq!(placed.rect, line.face(i));
-        }
+        let placed = Focusable::<InnerHost>::place(&s, &browse::EDIT, &cx, At::Drawn).unwrap();
+        assert_eq!(placed.rect, line.face(0));
+        assert!(placed.rect.w > line.rest(0).w);
     }
 }

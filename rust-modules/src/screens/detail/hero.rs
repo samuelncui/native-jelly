@@ -528,8 +528,9 @@ fn row_end(set: HeroSet, cw: HeroWidths) -> f32 {
 /// Every disc's drawn width right now, given the row's set, both pills' widths, each disc's
 /// unfurl `e` (0..1) and each verb's measured width.
 ///
-/// The widest verb must fit wholly before the People column as a single extra, and the row of
-/// the trial layout must still end at or before [`FACTS_R`] ([`row_end`]) — otherwise every disc
+/// The row must end at or before [`FACTS_R`] ([`row_end`]) with the disc of the widest verb open
+/// alone, which is asked of the whole width so that a disc never opens and shuts again, and as it
+/// is on this frame — otherwise every disc
 /// remains a circle. Every disc can unfurl at once (on a resumable series: Restart + Shuffle +
 /// Watch), so a pair-wide budget is not enough: extras that each fit alone can still push the last
 /// control across the People column.
@@ -539,8 +540,10 @@ fn disc_caps(
     unfurl: [f32; DISC_SLOTS],
     label_w: [f32; DISC_SLOTS],
 ) -> [f32; DISC_SLOTS] {
-    let budget = CircleButton::label_budget(CD, FACTS_R - row_end(set, closed));
-    if label_w.iter().copied().fold(0.0f32, f32::max) > budget {
+    let widest = (0..DISC_SLOTS).max_by(|&a, &b| label_w[a].total_cmp(&label_w[b])).unwrap_or(0);
+    let mut alone = [CD; DISC_SLOTS];
+    alone[widest] = CircleButton::cap_w(CD, 1.0, label_w[widest]);
+    if row_end(set, HeroWidths { disc: alone, ..closed }) > FACTS_R {
         return [CD; DISC_SLOTS];
     }
     let open: [f32; DISC_SLOTS] = std::array::from_fn(|i| CircleButton::cap_w(CD, unfurl[i], label_w[i]));

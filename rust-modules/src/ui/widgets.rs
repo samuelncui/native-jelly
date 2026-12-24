@@ -2613,9 +2613,8 @@ pub(crate) fn redraw_profile_chip(read: crate::ui::screen::ScrimLiftRead<'_>) {
 /// The two differ on ONE policy and deliberately: what happens when the word does not fit. The chip
 /// ELIDES to a fixed `CHIP_NAME_MAX` budget, because a profile name is user data of any length and
 /// a shortened name is still a name. A verb is not — half of "Mark as Unwatched" teaches less than
-/// the tick it was meant to explain — so a control with a hard bound to respect asks
-/// [`CircleButton::label_budget`] and shows the whole word or none of it
-/// (`detail::watch_cap_at`). Both are right for their content; neither is the default.
+/// the tick it was meant to explain — so a control with a hard bound to respect shows
+/// the whole word or none of it (`detail::hero`'s `disc_caps`). Both are right for their content; neither is the default.
 const DISC_LABEL_LEAD: f32 = 26.0;
 const DISC_LABEL_GAP: f32 = 14.0;
 const DISC_LABEL_TAIL: f32 = 34.0;
@@ -2748,18 +2747,6 @@ impl CircleButton {
         DISC_LABEL_LEAD + (d * DISC_ICON_RATIO).round() + DISC_LABEL_GAP + label_w + DISC_LABEL_TAIL
     }
 
-    /// The widest label a disc of diameter `d` may unfurl when its row can spare only `room`
-    /// beyond the bare disc — i.e. `cap_w(d, 1.0, label_budget(d, room)) - d == room`.
-    ///
-    /// The INVERSE of [`cap_w`](Self::cap_w), for a caller that has a fixed bound to respect and a
-    /// label to decide about (`detail::watch_cap_at`). Having it here rather than re-derived at
-    /// the call site is the same rule the width itself follows: the open geometry is written down
-    /// once, so a budget and the shape it is a budget FOR cannot drift apart. Can come back
-    /// negative, which means the disc cannot afford a label of any width at all.
-    pub(crate) fn label_budget(d: f32, room: f32) -> f32 {
-        room - (Self::cap_open_w(d, 0.0) - d)
-    }
-
     /// The label width a capsule of DRAWN width `w` was sized for — the exact inverse of
     /// [`cap_w`](Self::cap_w) at the same `e`, so the widget can recover what its caller measured
     /// without being handed it a second time (two numbers that must agree are two numbers that can
@@ -2768,7 +2755,7 @@ impl CircleButton {
     ///
     /// `None` means **this frame is not a capsule**, and it is the widget's whole guard rather than
     /// a convenience: `w <= d` is a caller that asked for a label and was given a bare disc — a row
-    /// that REFUSED the unfurl for want of room ([`label_budget`](Self::label_budget)), or a
+    /// that REFUSED the unfurl for want of room (`detail::hero`'s `disc_caps`), or a
     /// measurement that came back 0 because the font never opened — while its focus spring keeps
     /// climbing to 1. Answering with the arithmetic there returns a NEGATIVE label width, which
     /// then reads as "acres of tail air" to the fade ramp and lights the word up at full alpha; and

@@ -574,12 +574,19 @@ fn the_season_tabs_are_placed_at_the_faces_of_their_strip() {
         season::update_tabs(&mut screen.tabs, &screen.season_metrics, Some(0), Some(1), 1.0 / 60.0);
         screen.season_pop.step(Some(0), 1.0 / 60.0);
     }
+    let mut faces: Vec<Rect> = Vec::new();
     for i in 0..3 {
         let key = screen.engine_key(season::elem(i).unwrap()).unwrap();
         let context = cx(&measure, None);
         let rest = Focusable::<TestHost>::place(&screen, &key, &context, At::SpringTarget).unwrap().rect;
         let drawn = Focusable::<TestHost>::place(&screen, &key, &context, At::Drawn).unwrap().rect;
         let face = screen.tabs.face(screen.season_metrics.lays(), i, rest, screen.season_pop.scale_with(0, 0.0));
+        assert!((drawn.x - face.x).abs() < 0.01);
         assert_eq!((drawn.y, drawn.w, drawn.h), (face.y, face.w, face.h));
+        assert_eq!(i == 1, (drawn.cx() - rest.cx()).abs() < 0.01, "the pills beside the focused one give way, and it stands");
+        faces.push(drawn);
+    }
+    for pair in faces.windows(2) {
+        assert!(pair[1].x - pair[0].x - pair[0].w >= crate::ui::widgets::CTRL_GAP - 0.05, "{pair:?}");
     }
 }
