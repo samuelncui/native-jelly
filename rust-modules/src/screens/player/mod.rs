@@ -1400,7 +1400,7 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Focusable<H> for Pl
             elem: crate::ui::screen::ElemKind::Control,
         });
         // Every item of whatever occupies the row — the Up Next PAIR included, which is two
-        // controls the D-pad walks and so two stops (`ControlSlot::item_rect`).
+        // controls the D-pad walks and so two stops (`ControlSlot::line`).
         let row_len = self.slot.items().max(1) as usize;
         out.push(GroupSpec {
             id: GROUP_ROW,
@@ -1475,8 +1475,10 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Focusable<H> for Pl
         let rect = match *key {
             e if e == ELEM_SCRUB => player_hud::scrub_hit_rect(),
             e if (ELEM_ROW_BASE..ELEM_TAB_BASE).contains(&e) => {
-                if !self.slot.enabled((e - ELEM_ROW_BASE) as i32) { return None; }
-                self.slot.item_rect(&self.row, (e - ELEM_ROW_BASE) as i32, cx.measure)?
+                let i = (e - ELEM_ROW_BASE) as i32;
+                if !self.slot.enabled(i) { return None; }
+                let placed = self.slot.line(&self.row, cx.measure).placed(self.slot.place_of(i)?, at, Rect::FULL);
+                return Some(Placed { index: None, ..placed });
             }
             e if (ELEM_TAB_BASE..ELEM_FAILURE_BASE).contains(&e) => player_hud::tab_hit_rect(
                 (e - ELEM_TAB_BASE) as i32,
@@ -2952,7 +2954,7 @@ mod scrub_ownership_tests {
         let y = |page: &mut PlayerScreen| {
             if let Some(alone) = page.skip_on_screen(ps, 1_000) { page.row.settle_skip(alone); }
             let hit = Focusable::<TestHost>::place(page, &player_hud::ELEM_ROW_BASE, &cx, At::Drawn).unwrap().rect;
-            let drawn = crate::appkit::skip_pill::rect(&mut page.row, pr, cx.measure);
+            let drawn = ControlSlot::Skip(pr).drawn_line(&mut page.row, cx.measure).face(0);
             assert_eq!((hit.x, hit.y, hit.w, hit.h), (drawn.x, drawn.y, drawn.w, drawn.h), "clickable where drawn");
             hit.y
         };
@@ -3001,6 +3003,37 @@ mod scrub_ownership_tests {
             page.hud.nav.btn = 0;
             key(&mut page, consts::SDLK_LEFT, Edge::Down, 1_100);
             assert_eq!(page.hud.nav.btn, if next { 4 } else { 3 });
+        }
+    }
+
+    #[test]
+    fn a_popped_row_is_placed_and_pointed_at_on_its_faces() {
+        use crate::metadata::{Marker, MarkerKind};
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let cx = cx();
+        let marker = |kind| Marker { kind, start_ms: 1_000, end_ms: 2_000, final_seg: true };
+        let offer = |kind, has_next| player_hud::slot_for(Some(marker(kind)), has_next, crate::route::NextEpisodeMode::Countdown);
+        for slot in [ControlSlot::Discs(player_hud::Controls::for_item(true, true, true, false)),
+            offer(MarkerKind::Intro, false), offer(MarkerKind::Credits, true)]
+        {
+            let mut page = page_on_the_bar();
+            page.slot = slot;
+            page.transport = true;
+            for _ in 0..30 { page.row.step(slot, 1, slot.primary_btn(), 1.0 / 60.0, 1_000); }
+            let mut f = DrawFrame::new(&cx, crate::ui::Painter::root());
+            page.record_stops(&mut f, true);
+            let stops = f.into_stops();
+            let line = slot.line(&page.row, cx.measure);
+            for i in 0..slot.items() {
+                let elem = player_hud::ELEM_ROW_BASE + i as u32;
+                let want = line.face(slot.place_of(i).unwrap());
+                let placed = Focusable::<TestHost>::place(&page, &elem, &cx, At::Drawn).unwrap().rect;
+                let stop = stops.iter().find(|s| s.key.elem == elem).unwrap().rect;
+                for got in [placed, stop] {
+                    assert_eq!((got.x, got.y, got.w, got.h), (want.x, want.y, want.w, want.h), "item {i}");
+                }
+            }
         }
     }
 
