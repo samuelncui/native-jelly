@@ -322,11 +322,11 @@ fn install_is_greyed_out_only_on_a_tv_known_not_to_be_rooted() {
     assert!(option_panel(PickerKind::HbrSupport, "Install", &Value::HbrSupport(true)).group.is_none());
 }
 
-/// The GStreamer bitstream option on the TrueHD, DTS and DTS-HD rows tells the user to set the
-/// TV's Digital Sound Output to Pass Through, after what the route needs; PCM via GStreamer, which
-/// the TV may mix, does not.
+/// The options that need it tell the user to set the TV's Digital Sound Output to Pass Through, after
+/// what the route needs: GStreamer's bitstream on the TrueHD, DTS and DTS-HD rows, and the liblxa
+/// routes. PCM via GStreamer, which the TV may mix, does not.
 #[test]
-fn the_gstreamer_bitstream_option_names_the_tvs_digital_sound_output() {
+fn the_options_that_need_pass_through_name_the_tvs_digital_sound_output() {
     use nj_platform::devcaps::{AudioRoute, AudioRow};
     use nj_platform::i18n::msg;
     for (field, row) in [(PickerKind::AudioTruehd, AudioRow::Truehd), (PickerKind::AudioDts, AudioRow::Dts), (PickerKind::AudioDtshd, AudioRow::Dtshd)] {
@@ -336,6 +336,10 @@ fn the_gstreamer_bitstream_option_names_the_tvs_digital_sound_output() {
         let pcm = option_panel(field, "PCM via GStreamer", &Value::AudioRoute(row, AudioRoute::GstLpcm));
         assert!(!pcm.body.contains(msg::settings_audio_panel_passthrough()), "{field:?}");
         assert!(!pcm.body.contains(msg::settings_audio_panel_bitstream_pcm()), "{field:?}");
+        for (route, needs) in [(AudioRoute::Liblxa, msg::settings_audio_panel_older()), (AudioRoute::LiblxaHbr, msg::settings_audio_panel_liblxa_hbr())] {
+            let liblxa = option_panel(field, "liblxa", &Value::AudioRoute(row, route));
+            assert_eq!(liblxa.body, format!("{needs} {}", msg::settings_audio_panel_passthrough()), "{field:?} {route:?}");
+        }
     }
 }
 

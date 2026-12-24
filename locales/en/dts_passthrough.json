@@ -334,7 +334,7 @@
   },
   "settings.audio.panel_passthrough": {
     "value": "Set the TV's Digital Sound Output to Pass Through.",
-    "description": "Left panel of Passthrough and Core via Passthrough."
+    "description": "Left panel of Passthrough and Core via Passthrough; after their own text also on GStreamer and the liblxa routes."
   },
   "settings.audio.panel_bitstream_pcm": {
     "value": "If the soundtrack's sample rate cannot be sent, or the TV's speakers play the sound (WOW Orchestra included), the app decodes it to PCM.",
