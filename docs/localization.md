@@ -70,8 +70,8 @@ collection page's meta line and season marks. When one of these tests fails, sho
 the wording; do not abbreviate it past readability.
 
 Review the affected screens with the desktop simulator. `NJ_LOCALE=es`, `be`, `ru`, `zh-Hans`, `zh-Hant`, `pt-BR`, `cs`
-or `en` selects a language for a simulator launch; `NJ_FORMAT_LOCALE=de-DE` exercises separate
-regional formatting. `NJ_LOCALE=qps-ploc` expands and accents text to reveal cramped
+or `en` selects a language for a simulator launch; `NJ_FORMAT_LOCALE=en-GB` exercises the formats of
+another region of that language. `NJ_LOCALE=qps-ploc` expands and accents text to reveal cramped
 layouts. These environment overrides do not operate in the shipping TV build.
 
 Open a pull request describing which language and screens changed, and how you checked the
@@ -120,9 +120,17 @@ on another device.
 At boot, the native Settings Service supplies `localeInfo.locales.UI`, `locales.FMT` and `clock`.
 UI resolution is saved override, TV UI language, process locale, then English. Unsupported UI
 languages use English. Chinese resolves by script: `Hans` is Simplified and `Hant` Traditional; `zh`
-without a script is Traditional in TW, HK and MO and Simplified elsewhere. Missing formatting settings use the resolved UI language's regional
-default. Numeric Gregorian dates and numbers use the formatting locale; playback clocks remain
-durations. Locale data and catalogs are bundled, so translating the UI requires no network.
+without a script is Traditional in TW, HK and MO and Simplified elsewhere.
+
+Numeric Gregorian dates and numbers are part of the text around them, so the UI language decides their
+format too. The television's formatting region (`locales.FMT`) counts while it names that language: a
+Spanish interface on a set with Mexican formats writes them as Mexico does. A region of another
+language does not: British formats under a Chinese interface would put 「生于2/1/1921」 on a page that
+reads its dates from the year down, and leave the viewer to guess which number is the month. Then the
+region of the UI locale itself counts, if it has one, or else the language's own default
+(`Language::regional`). Playback clocks remain durations.
+
+Locale data and catalogs are bundled, so translating the UI requires no network.
 
 Whole lists shown by name whose order carries no meaning — the library's genres, the playlists,
 the audio and subtitle language pickers, the subtitle download languages and the subtitle menu's
@@ -143,9 +151,9 @@ Chinese descriptions live in `pkg/resources/zh/Hans/CN/`, `zh/Hant/TW/` and `zh/
 (`docs/distribution.md` §12.2).
 
 Controlled record/replay runs use the captured session's language preference; System resolves to
-English and regional formatting is pinned to en-US/24-hour in both modes. They do not read live
-TV settings or simulator language environment variables. Use ordinary simulator launches for
-language screenshots.
+English with en-US formats, any other language to its own default region, and the clock is pinned to
+24 hours in both modes. They do not read live TV settings or simulator language environment variables.
+Use ordinary simulator launches for language screenshots.
 
 ## Verification of the initial implementation
 

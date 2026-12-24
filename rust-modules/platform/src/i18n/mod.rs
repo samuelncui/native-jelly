@@ -229,13 +229,15 @@ impl LocaleContext {
             tag.parse::<Locale>().ok().and_then(|l| l.id.region.map(|r| r.as_str().to_string()))
         };
         let ui_region = region_of(&selected).or_else(|| ui.and_then(normalize).and_then(|t| region_of(&t)));
-        let format_locale = fmt
-            .and_then(normalize)
-            .or_else(|| {
-                let selected = selected.parse::<Locale>().ok()?;
-                (selected.id.language.as_str() == language.language_subtag() && selected.id.region.is_some())
-                    .then(|| selected.to_string())
-            })
+        // The interface language writes the dates and numbers: the television's format region, or else
+        // the region of its UI locale, counts while it names that language.
+        let region_of_ui_language = |tag: &String| {
+            tag.parse::<Locale>().is_ok_and(|l| l.id.language.as_str() == language.language_subtag() && l.id.region.is_some())
+        };
+        let format_locale = [fmt.and_then(normalize), Some(selected)]
+            .into_iter()
+            .flatten()
+            .find(region_of_ui_language)
             .unwrap_or_else(|| language.regional().into());
         let locale = format_locale.parse::<Locale>().expect("validated locale");
         let decimal = DecimalFormatter::try_new(locale.clone().into(), Default::default())

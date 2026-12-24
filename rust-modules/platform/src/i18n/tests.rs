@@ -5,22 +5,46 @@ fn the_webos_release_line_reads_unknown_rather_than_inventing_a_release() {
     assert_eq!(webos_release_line(&known), "webOS 4.10.2");
     assert_eq!(webos_release_line(&crate::tv::device::Info::default()), msg::browse_diagnostics_unknown_os());
 }
+/// The interface language writes the dates and numbers. The television's format region counts while
+/// it names that language.
 #[test]
-fn locale_resolution_separates_language_from_formatting() {
+fn formats_follow_the_interface_language() {
+    let resolve = |chosen, fmt| LocaleContext::resolve(chosen, Some("en-GB"), Some(fmt), None, None);
+    for (chosen, fmt, format_locale, date, number) in [
+        (Preference::ZhHans, "en-GB", "zh-CN", "1921/2/1", "12,345"),
+        (Preference::ZhHant, "en-GB", "zh-TW", "1921/2/1", "12,345"),
+        (Preference::Es, "en-US", "es-ES", "1/2/1921", "12.345"),
+        (Preference::Be, "ru-RU", "be-BY", "1.02.1921", "12\u{a0}345"),
+        (Preference::Ru, "en-US", "ru-RU", "01.02.1921", "12\u{a0}345"),
+        (Preference::PtBr, "en-US", "pt-BR", "01/02/1921", "12.345"),
+        (Preference::Cs, "de-DE", "cs-CZ", "01. 02. 1921", "12\u{a0}345"),
+        (Preference::En, "de-DE", "en-US", "2/1/1921", "12,345"),
+        // The region of the interface language stays.
+        (Preference::Es, "es-MX", "es-MX", "01/02/1921", "12,345"),
+        (Preference::En, "en-GB", "en-GB", "01/02/1921", "12,345"),
+        (Preference::System, "en-US", "en-US", "2/1/1921", "12,345"),
+        (Preference::System, "fr-FR", "en-GB", "01/02/1921", "12,345"),
+    ] {
+        let cx = resolve(chosen, fmt);
+        assert_eq!((cx.format_locale(), cx.date(1921, 2, 1).as_deref(), cx.number(12_345).as_str()),
+            (format_locale, Some(date), number), "{} on a set with {fmt}", chosen.tag());
+    }
+}
+#[test]
+fn locale_resolution_separates_language_from_region() {
     let regional = LocaleContext::resolve(Preference::System, Some("en-GB"), None, None, None);
     assert_eq!(regional.format_locale(), "en-GB");
     assert_eq!(regional.date(2026, 9, 27).as_deref(), Some("27/09/2026"));
     let cx = LocaleContext::resolve(
         Preference::Be,
         Some("es-ES"),
-        Some("de-DE"),
+        Some("be-BY"),
         Some("24"),
         None,
     );
-    assert_eq!(cx.format_locale(), "de-DE");
+    assert_eq!(cx.format_locale(), "be-BY");
     assert_eq!(cx.language(), Language::Be);
     assert_eq!(cx.preference(), Preference::Be);
-    assert_eq!(cx.number(12345), "12.345");
     assert_eq!(cx.decimal(45, 1), "4,5");
     assert_eq!(cx.clock(), Clock::H24);
     assert_eq!(cx.date(2026, 9, 27).as_deref(), Some("27.09.2026"));
