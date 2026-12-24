@@ -32,8 +32,11 @@ const TEXT_PAD_Y: f32 = theme::space::SM;
 pub(crate) const STALE_ALPHA: f32 = 0.35;
 /// The still's corner radius, shared by its scrim, progress bar and the label block's platter.
 const CARD_RADIUS: f32 = 12.0;
-/// The platter's padding around the label block on every edge.
+/// The platter's padding around the label block.
 const PLATTER_PAD: f32 = theme::space::MD;
+/// Over the label block it is half of that: the text stands [`theme::space::MD`] under the popped still, and
+/// the platter keeps clear of it.
+const PLATTER_PAD_TOP: f32 = PLATTER_PAD * 0.5;
 /// The label block's wrap width: the column inset by [`PLATTER_PAD`], focused or not.
 const TEXT_W: f32 = W - 2.0 * PLATTER_PAD;
 
@@ -334,11 +337,11 @@ fn draw_cell(
     if plate_factor <= 0.0 {
         return labels(p);
     }
-    // Hug the content: the top sits `PLATTER_PAD` above the kicker's cap-top, the bottom
+    // Hug the content: the top sits `PLATTER_PAD_TOP` above the kicker's cap-top, the bottom
     // `PLATTER_PAD` below the date/rating row `meta_layout` measured to.
-    let platter_top = text_top + kicker_cap_top - PLATTER_PAD;
+    let platter_top = text_top + kicker_cap_top - PLATTER_PAD_TOP;
     let content_h = content_h_with_pad - META_BOTTOM_PAD - kicker_cap_top;
-    let platter = Rect::new(x, platter_top, W, content_h + 2.0 * PLATTER_PAD);
+    let platter = Rect::new(x, platter_top, W, content_h + PLATTER_PAD_TOP + PLATTER_PAD);
     crate::ui::text_lift::draw(p, platter, CARD_RADIUS, lift, plate_factor, TOP_CENTRE, labels);
 }
 

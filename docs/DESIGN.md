@@ -75,7 +75,7 @@ keep their control-specific alignment; centering the panel does not center its p
 | The top bar and the first row under it | `MD` 24 | the bar and the controls of Live TV |
 | A heading and the cards or list it belongs to, a row of controls and a list that does not grow | `MD` 24 | "Recently Added" and its posters; the controls of Live TV and its list |
 | Title, facts, description, action: the blocks of one header | `MD` 24 | the head of a collection's page |
-| The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text |
+| The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text, but 12 over it, where the text keeps its 24 from the still |
 | Two cards side by side in a row | `MD` 24 | Home's shelves |
 | The edge of a popped card and the capitals of the text under it | `MD` 24 | a poster and its title; a portrait and its name |
 | A row and the next one, a page's header and its first section | `LG` 40 | two shelves; a collection's art and its items |
