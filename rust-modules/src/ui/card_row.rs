@@ -2466,4 +2466,33 @@ mod shelf_tests {
         let sty = RowStyle::sized(288.0, 162.0);
         assert_eq!((sty.cell_w, sty.pitch(), sty.gap()), (288.0, 288.0 + GAP, GAP));
     }
+
+    /// The same up and down: the pointer comes to a row from the one above it and from the one below, on
+    /// any line of the card. The pointed card may move, but nothing else comes under the pointer.
+    #[test]
+    fn a_pointer_on_another_row_moves_the_focus_there_once() {
+        for sty in [RowStyle::HOME, RowStyle::EPISODE] {
+            for (from, to) in [(1usize, 2usize), (2, 1)] {
+                let mut rows = [CardRow::new(); 5];
+                let step = |rows: &mut [CardRow; 5], focus: usize| for (i, row) in rows.iter_mut().enumerate() {
+                    row.update(6, (i == focus).then_some(2), &sty, DT);
+                };
+                for _ in 0..300 { step(&mut rows, from); }
+                let card = |rows: &[CardRow; 5], i: usize, focus: usize| {
+                    let y = row_top(i, rows.iter().map(|row| (sty, row.open()))) + HEADING_H;
+                    Shelf::new(&rows[i], sty, 6, y, (i == focus).then_some(2), 1.0).at(2).rect()
+                };
+                let target = card(&rows, to, from);
+                for line in 0..target.h as usize {
+                    let (mut rows, mut focus, mut moves, y) = (rows, from, 0, target.y + line as f32);
+                    for _ in 0..60 {
+                        let under = (0..5).find(|&i| { let r = card(&rows, i, focus); y >= r.y && y < r.y + r.h });
+                        if let Some(i) = under.filter(|&i| i != focus) { focus = i; moves += 1; }
+                        step(&mut rows, focus);
+                    }
+                    assert_eq!((focus, moves), (to, 1), "from row {from}, on line {line} of the card");
+                }
+            }
+        }
+    }
 }

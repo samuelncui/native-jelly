@@ -424,6 +424,28 @@ mod tests {
         assert_eq!(pops.rows.len(), 1);
     }
 
+    /// The pointer comes to a row from the one above it and from the one below, on any line of the card.
+    /// The pointed card may move, but nothing else comes under the pointer.
+    #[test]
+    fn a_pointer_on_another_row_moves_the_focus_there_once() {
+        for (from, to) in [(7usize, 13usize), (13, 7)] {
+            let target = wall(&walked(from, &[], 0), Some(from)).at(to).rect();
+            for line in 0..target.h as usize {
+                let (x, y) = (target.cx(), target.y + line as f32);
+                let (mut pops, mut focus, mut moves) = (walked(from, &[], 0), from, 0);
+                for _ in 0..60 {
+                    let under = (0..36).find(|&i| {
+                        let r = wall(&pops, Some(focus)).at(i).rect();
+                        x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+                    });
+                    if let Some(i) = under.filter(|&i| i != focus) { focus = i; moves += 1; }
+                    pops.tick(Some((focus as u32, focus)), COLS, &STYLE, DT);
+                }
+                assert_eq!((focus, moves), (to, 1), "from card {from}, on line {line} of the card");
+            }
+        }
+    }
+
     /// Leaving the wall, the card keeps its size and its room until the next frame begins to let go.
     #[test]
     fn a_card_that_loses_the_focus_does_not_collapse_for_a_frame() {
