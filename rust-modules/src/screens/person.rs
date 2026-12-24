@@ -265,7 +265,7 @@ impl Column for Flow<'_> {
         if i == 0 {
             return self.screen.header.exp_h;
         }
-        HEADING_H + CARD_H
+        HEADING_H + SHELF_STYLE.bottom(0.0)
     }
     fn gap_before(&self, i: usize) -> f32 {
         if i == 1 {

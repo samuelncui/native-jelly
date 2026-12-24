@@ -2150,7 +2150,7 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                         {
                             let count = hub.elems.len();
                             let scroll = card_row::scroll_into_view(shelf.scroll_x(), col, count,
-                                CARD_W, GAP, SCR_W - 2.0 * MARGIN_X);
+                                RowStyle::HOME.w, RowStyle::HOME.gap(), SCR_W - 2.0 * MARGIN_X);
                             shelf.restore_scroll(scroll, count, &RowStyle::HOME);
                         }
                         let (lo, hi) = row_reveal_band(shelf_top_settled(row, row));
