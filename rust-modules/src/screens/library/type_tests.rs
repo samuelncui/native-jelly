@@ -78,7 +78,7 @@ fn episode_navigation_and_page_jumps_follow_four_columns() {
     page.command(LibraryCmd::Page(1), &fixture.cx(Some(focused)),
         &mut Effects::new(&mut output, MachineId::Instance(InstanceId(19)), &mut present));
     assert!(output.iter().any(|effect| matches!(&effect.fx,
-        Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(key) })))
+        Fx::Seat(FocusTarget::Elem(key))
             if key.elem == page.pair.detail.elems[12])));
 }
 

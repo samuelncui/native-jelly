@@ -6,6 +6,25 @@ use crate::ui::screen::ScreenEvent;
 use serde_json::{json, Value};
 
 fn focus(key: nj_machine::machine::FocusKey<u32>) -> Value { json!([key.entry.0,key.elem]) }
+fn focus_target(target: &crate::ui::screen::FocusTarget<u32>) -> Value {
+    match target {
+        crate::ui::screen::FocusTarget::Elem(key) => json!({"elem":focus(*key)}),
+        crate::ui::screen::FocusTarget::ContainerGroup(group) => json!({"group":group.0}),
+        // Distinct from `ContainerGroup`'s encoding on purpose: the two
+        // resolve differently against the SAME remembered cursor (a
+        // never-seen page vs. a plain re-entry), so a replay that could
+        // not tell them apart from the recording would silently grade the
+        // wrong seat — `FocusTarget`'s doc on `machine.rs` has the incident.
+        crate::ui::screen::FocusTarget::FirstInGroup(group) => json!({"first_in_group":group.0}),
+        // A strip pill's cover-and-mint (`stack.rs`'s `SelectTab` arm) —
+        // same seat as `FirstInGroup`, distinct only in the `By` it
+        // reports (`machine.rs`'s doc on the variant), so it gets its own
+        // tag for the same reason `FirstInGroup` does: a replay that
+        // could not tell the two apart from the recording would grade the
+        // wrong arrival animation.
+        crate::ui::screen::FocusTarget::FirstInGroupAnimated(group) => json!({"first_in_group_animated":group.0}),
+    }
+}
 fn content(arg: &crate::screens::registry::ContentArg) -> Value {
     use crate::screens::registry::ContentArg;
     match arg {
@@ -307,6 +326,7 @@ pub(crate) fn encode(effect: &Fx<super::super::bridge::AppHost>) -> Result<Value
         Fx::Timer { id, after_ms } => json!({"timer":id.0,"after_ms":after_ms}),
         Fx::CancelTimer(id) => json!({"cancel_timer":id.0}),
         Fx::Remember { group, elem } => json!({"group":group.0,"elem":elem}),
+        Fx::Seat(target) => focus_target(target),
         Fx::Press(arm) => json!({"press":{"key":focus(arm.key),"from":match arm.from {
             nj_machine::machine::PressFrom::Key => "key", nj_machine::machine::PressFrom::Pointer => "pointer" },"holdable":arm.holdable}}),
         Fx::Log(line) => json!({"log":line.0}),
@@ -322,23 +342,7 @@ pub(crate) fn encode(effect: &Fx<super::super::bridge::AppHost>) -> Result<Value
                         ScreenEvent::RestoreMemory(memory) => page_memory(memory)?,
                         ScreenEvent::Enter(enter) => match enter {
                             crate::ui::screen::Enter::Restored => json!("restored"),
-                            crate::ui::screen::Enter::Fresh { focus:target } => json!({"fresh":match target {
-                                crate::ui::screen::FocusTarget::Elem(key) => json!({"elem":focus(*key)}),
-                                crate::ui::screen::FocusTarget::ContainerGroup(group) => json!({"group":group.0}),
-                                // Distinct from `ContainerGroup`'s encoding on purpose: the two
-                                // resolve differently against the SAME remembered cursor (a
-                                // never-seen page vs. a plain re-entry), so a replay that could
-                                // not tell them apart from the recording would silently grade the
-                                // wrong seat — `FocusTarget`'s doc on `machine.rs` has the incident.
-                                crate::ui::screen::FocusTarget::FirstInGroup(group) => json!({"first_in_group":group.0}),
-                                // A strip pill's cover-and-mint (`stack.rs`'s `SelectTab` arm) —
-                                // same seat as `FirstInGroup`, distinct only in the `By` it
-                                // reports (`machine.rs`'s doc on the variant), so it gets its own
-                                // tag for the same reason `FirstInGroup` does: a replay that
-                                // could not tell the two apart from the recording would grade the
-                                // wrong arrival animation.
-                                crate::ui::screen::FocusTarget::FirstInGroupAnimated(group) => json!({"first_in_group_animated":group.0}),
-                            }}),
+                            crate::ui::screen::Enter::Fresh { focus:target } => json!({"fresh":focus_target(target)}),
                         },
                         ScreenEvent::WillLeave(leave) => json!(match leave {
                             nj_machine::machine::Leave::ForGood => "for_good",

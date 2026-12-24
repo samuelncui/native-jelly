@@ -403,6 +403,14 @@ impl<'p, H: Host> Effects<'p, H> {
         self.push(Fx::Remember { group, elem });
     }
 
+    /// Move focus on the emitting screen's own page to `target`: a control that went away, a question
+    /// that opened, a list to go back to. The engine seats it when the effect is drained, if the page
+    /// has the input then, and the page hears [`ScreenEvent::FocusMoved`]. Nothing opens: a page never
+    /// sends itself an [`Enter`] for this, which would make it fetch and rebuild as on arrival.
+    pub fn seat(&mut self, target: FocusTarget<H::Elem>) {
+        self.push(Fx::Seat(target));
+    }
+
     /// How many effects this step has pushed (the dispatcher's per-step count).
     pub fn emitted(&self) -> u32 {
         self.emitted
@@ -424,6 +432,8 @@ pub enum Fx<H: Host> {
     CancelTimer(TimerId),
     Press(PressArm<H::Elem>),
     Remember { group: GroupId, elem: H::Elem },
+    /// The emitting screen puts focus on its own page there ([`Effects::seat`]).
+    Seat(FocusTarget<H::Elem>),
     Log(LogLine),
     /// Handed to the application's adapters.
     App(H::Fx),

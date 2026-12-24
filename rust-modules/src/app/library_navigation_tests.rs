@@ -45,13 +45,8 @@ fn library_strip_profile_navigation_and_armed_pill_use_the_actual_engine_identit
     );
     let seat = |d: &mut Dispatcher<AppHost>, elem| {
         d.emit(
-            MachineId::Nav,
-            Fx::Deliver(
-                MachineId::Instance(instance),
-                Delivery::Screen(ScreenEvent::Enter(crate::ui::screen::Enter::Fresh {
-                    focus: crate::ui::screen::FocusTarget::Elem(FocusKey { entry, elem }),
-                })),
-            ),
+            MachineId::Instance(instance),
+            Fx::Seat(crate::ui::screen::FocusTarget::Elem(FocusKey { entry, elem })),
         );
     };
     seat(&mut d, base);

@@ -508,7 +508,7 @@ fn rail_keyboard_ok_and_back_return_the_exact_engine_remembered_item() {
         let target = output
             .into_iter()
             .find_map(|e| match e.fx {
-                Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus }))) => {
+                Fx::Seat(focus) => {
                     Some(focus)
                 }
                 _ => None,

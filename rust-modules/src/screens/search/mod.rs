@@ -23,7 +23,7 @@ use crate::ui::frame::Budget;
 use nj_machine::machine::{Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId,
     Handled, InputKind, InputOwner, InstanceId, Key, LogicalState, Machine, MachineId, TextEdit};
 use nj_machine::present::Provenance;
-use crate::ui::screen::{At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusTarget,
+use crate::ui::screen::{At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, FocusTarget,
     Focusable, GroupKind, GroupSpec, Link, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step};
 use crate::ui::{Rect, Spring};
 use draft::Draft;
@@ -109,8 +109,7 @@ impl SearchScreen {
         fx.push(Fx::App(AppFx::Store(StoreId::Search, StoreCmd::Search(command))));
     }
     fn reseat<H: SearchLike>(&self, target: FocusTarget<u32>, fx: &mut Effects<'_, H>) {
-        fx.push(Fx::Deliver(MachineId::Instance(self.instance),
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: target }))));
+        fx.seat(target);
     }
     fn remember<H: SearchLike>(&self, fx: &mut Effects<'_, H>) {
         if self.real_query() {

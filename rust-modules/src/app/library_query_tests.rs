@@ -96,13 +96,8 @@ fn leaving_after_query_commit_before_arrival_cannot_restore_the_old_query_bookma
         .unwrap()
         .toolbar_group();
     d.emit(
-        MachineId::Nav,
-        Fx::Deliver(
-            MachineId::Instance(instance),
-            Delivery::Screen(ScreenEvent::Enter(crate::ui::screen::Enter::Fresh {
-                focus: crate::ui::screen::FocusTarget::ContainerGroup(heading),
-            })),
-        ),
+        MachineId::Instance(instance),
+        Fx::Seat(crate::ui::screen::FocusTarget::ContainerGroup(heading)),
     );
     frame(&mut d, &mut rig, AppArg::Library, tick(166), vec![]);
     frame(
@@ -171,13 +166,8 @@ fn a_filter_menu_resets_its_covered_library_grid_memory_without_taking_menu_focu
         .unwrap()
         .toolbar_group();
     d.emit(
-        MachineId::Nav,
-        Fx::Deliver(
-            MachineId::Instance(instance),
-            Delivery::Screen(ScreenEvent::Enter(crate::ui::screen::Enter::Fresh {
-                focus: crate::ui::screen::FocusTarget::ContainerGroup(heading),
-            })),
-        ),
+        MachineId::Instance(instance),
+        Fx::Seat(crate::ui::screen::FocusTarget::ContainerGroup(heading)),
     );
     frame(&mut d, &mut rig, AppArg::Library, tick(80), vec![]);
     // The heading seats TYPE (every library lists more than one type); two RIGHTs reach FILTER.

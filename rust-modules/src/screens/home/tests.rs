@@ -4,7 +4,7 @@ use crate::ui::fixture::FixtureMeasure;
 use crate::ui::focus::{FocusEngine, Outcome};
 use crate::ui::hit::{HitMap, PointerKind};
 use nj_machine::machine::{
-    Chrome, FocusRead, Host, InputOwner, PressRead, ScreenId, Source, Stamped, Tick,
+    Chrome, FocusRead, Host, InputOwner, InstanceId, PressRead, ScreenId, Source, Stamped, Tick,
 };
 use crate::ui::screen::{ScreenArg, ScreenEvent};
 
@@ -67,7 +67,7 @@ fn cx<'a>(view: HubsView<'a>, focus: Option<FocusKey<u32>>) -> Cx<'a, TestHost> 
 }
 
 fn screen(view: HubsView<'_>) -> HomeScreen {
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     s.sync_catalog(&cx(view, None));
     s.layout_grid();
     s
@@ -1155,7 +1155,7 @@ fn down_from_the_last_shelf_never_reenters_the_offscreen_hero() {
 
 #[test]
 fn repeated_item_keys_are_scoped_by_hub_identity() {
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     let a = HomeItemIdentity::Item {
         hub: HomeHubIdentity::ContinueWatching,
         sid: crate::catalog::ServerId::UNSET,
@@ -1190,7 +1190,7 @@ fn unknown_provider_identity_is_explicitly_generation_scoped() {
 
 #[test]
 fn memory_round_trip_preserves_registries_and_carousel_identity() {
-    let mut a = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut a = HomeScreen::new(EntryId(7));
     let hub = HomeHubIdentity::ContinueWatching;
     a.group_for(&hub);
     a.elem_for(HomeItemIdentity::Item {
@@ -1204,7 +1204,7 @@ fn memory_round_trip_preserves_registries_and_carousel_identity() {
         PageMemory::Home(m) => m,
         _ => unreachable!(),
     };
-    let mut b = HomeScreen::new(EntryId(7), InstanceId(10));
+    let mut b = HomeScreen::new(EntryId(7));
     b.restore(&memory);
     assert_eq!(b.groups, a.groups);
     assert_eq!(b.items, a.items);
@@ -1273,8 +1273,8 @@ fn the_home_census_covers_input_motion_and_current_projection() {
 
 #[test]
 fn paint_only_backdrop_and_spinner_state_do_not_change_the_canonical_hash() {
-    let mut a = HomeScreen::new(EntryId(7), InstanceId(9));
-    let mut b = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut a = HomeScreen::new(EntryId(7));
+    let mut b = HomeScreen::new(EntryId(7));
     b.status_ms = 900.0;
     b.backdrop.art.pos = 0.5;
     assert_eq!(a.hash(), b.hash());
@@ -1369,8 +1369,8 @@ fn an_empty_loading_publication_does_not_consume_restored_viewports() {
 
 #[test]
 fn viewport_memory_is_canonical_because_return_reuses_it() {
-    let a = HomeScreen::new(EntryId(7), InstanceId(9));
-    let mut b = HomeScreen::new(EntryId(7), InstanceId(9));
+    let a = HomeScreen::new(EntryId(7));
+    let mut b = HomeScreen::new(EntryId(7));
     b.grid.scroll_y.pos = 320.0;
     assert_ne!(a.hash(), b.hash());
     assert_ne!(<HomeScreen as Screen<TestHost>>::memory(&a).hash(),
@@ -1601,10 +1601,7 @@ fn back_from_grid_folds_to_hero_before_root_back() {
 
 fn enter_target(out: &[Stamped<TestHost>]) -> Option<FocusTarget<u32>> {
     out.iter().find_map(|stamped| match &stamped.fx {
-        Fx::Deliver(
-            MachineId::Instance(InstanceId(9)),
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus })),
-        ) => Some(*focus),
+        Fx::Seat(focus) => Some(*focus),
         _ => None,
     })
 }
@@ -2346,7 +2343,7 @@ fn item_keys_are_stable_across_republication() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     republish(&mut s, &mut state, &adapter, 4, 5);
     let first: Vec<Vec<u32>> = s.rows.iter().map(|r| r.elems.clone()).collect();
     let table = s.items.clone();
@@ -2371,7 +2368,7 @@ fn restore_merges_saved_keys_without_duplicates() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut a = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut a = HomeScreen::new(EntryId(7));
     republish(&mut a, &mut state, &adapter, 3, 4);
     let memory = match <HomeScreen as Screen<TestHost>>::memory(&a) {
         PageMemory::Home(m) => m,
@@ -2379,7 +2376,7 @@ fn restore_merges_saved_keys_without_duplicates() {
     };
     // Restoring into an empty screen reproduces the table; restoring again, or into the screen
     // that wrote it, adds nothing.
-    let mut b = HomeScreen::new(EntryId(7), InstanceId(10));
+    let mut b = HomeScreen::new(EntryId(7));
     b.restore(&memory);
     assert_eq!(b.items, a.items);
     assert_eq!(b.groups, a.groups);
@@ -2401,7 +2398,7 @@ fn key_index_agrees_with_a_scan_of_the_table() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     for (rows, items) in [(3, 4), (5, 4), (2, 6)] {
         republish(&mut s, &mut state, &adapter, rows, items);
     }
@@ -2409,7 +2406,7 @@ fn key_index_agrees_with_a_scan_of_the_table() {
         PageMemory::Home(m) => m,
         _ => unreachable!(),
     };
-    let mut r = HomeScreen::new(EntryId(7), InstanceId(10));
+    let mut r = HomeScreen::new(EntryId(7));
     r.restore(&memory);
     republish(&mut r, &mut state, &adapter, 4, 4);
     for screen in [&s, &r] {
@@ -2497,7 +2494,7 @@ fn volatile_keys_do_not_accumulate_across_publications() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     for _ in 0..20 {
         republish_named(&mut s, &mut state, &adapter, &["", "", ""], 4, None);
     }
@@ -2513,7 +2510,7 @@ fn the_focused_vanished_key_survives_a_prune() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     republish_named(&mut s, &mut state, &adapter, &[""], 4, None);
     let (focused, other) = (s.rows[0].elems[1], s.rows[0].elems[2]);
     let focus = Some(FocusKey { entry: EntryId(7), elem: focused });
@@ -2530,7 +2527,7 @@ fn focus_recovers_to_the_same_row_after_its_card_rotates_out() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     republish(&mut s, &mut state, &adapter, 4, 5);
     let focused = s.rows[2].elems[3];
     let focus = FocusKey { entry: EntryId(7), elem: focused };
@@ -2552,7 +2549,7 @@ fn memory_shares_the_key_table() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     republish(&mut s, &mut state, &adapter, 4, 5);
     let memory = match <HomeScreen as Screen<TestHost>>::memory(&s) {
         PageMemory::Home(m) => m,
@@ -2578,7 +2575,7 @@ fn a_stable_home_under_the_cap_prunes_nothing() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     let mut table: Vec<HomeItemKey> = Vec::new();
     for (rows, items) in [(3, 4), (5, 4), (2, 6), (5, 4), (1, 1), (4, 5), (4, 5)] {
         republish(&mut s, &mut state, &adapter, rows, items);
@@ -2598,7 +2595,7 @@ fn stable_keys_are_bounded_oldest_first() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = std::sync::Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut s = HomeScreen::new(EntryId(7));
     let ids: Vec<String> = (0..100).map(|i| format!("hub.{i}")).collect();
     for id in &ids {
         republish_named(&mut s, &mut state, &adapter, &[id.as_str()], 4, None);
@@ -2618,7 +2615,7 @@ fn incremental_republication_keeps_unchanged_home_row_storage() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut page = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut page = HomeScreen::new(EntryId(7));
     republish(&mut page, &mut state, &adapter, 80, 12);
     let before: Vec<_> = page.rows.iter().map(|r| (r.elems.as_ptr(), r.elems.clone())).collect();
     republish(&mut page, &mut state, &adapter, 80, 12);
@@ -2635,7 +2632,7 @@ fn incremental_republication_changes_only_one_home_row_and_keeps_old_memory() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut page = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut page = HomeScreen::new(EntryId(7));
     republish(&mut page, &mut state, &adapter, 80, 12);
     let before: Vec<_> = page.rows.iter().map(|r| r.elems.as_ptr()).collect();
     let PageMemory::Home(saved) = <HomeScreen as Screen<TestHost>>::memory(&page) else { panic!() };
@@ -2678,7 +2675,7 @@ fn incremental_republication_duplicate_home_rows_keep_last_key_places_and_first_
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
     let adapter = Arc::new(crate::catalog_fetch::PmsAdapter::default());
-    let mut page = HomeScreen::new(EntryId(7), InstanceId(9));
+    let mut page = HomeScreen::new(EntryId(7));
     republish_named(&mut page, &mut state, &adapter, &["same", "same"], 4, None);
     crate::catalog_fetch::edit_test_hub_card(&mut state, 0, 0, "replacement", "changed");
     let snapshot = crate::catalog_fetch::hubs_snapshot(&state);

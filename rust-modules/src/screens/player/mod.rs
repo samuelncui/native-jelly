@@ -802,12 +802,7 @@ impl PlayerScreen {
     }
 
     fn repair_focus<H: AppLike>(fx: &mut Effects<'_, H>, group: GroupId) {
-        fx.push(Fx::Deliver(
-            fx.from(),
-            nj_machine::machine::Delivery::Screen(ScreenEvent::Enter(crate::ui::screen::Enter::Fresh {
-                focus: crate::ui::screen::FocusTarget::ContainerGroup(group),
-            })),
-        ));
+        fx.seat(crate::ui::screen::FocusTarget::ContainerGroup(group));
     }
     /// Perform control `idx` of the failure read-out's row — the ONE resolution a key and a click
     /// share, through the same table the row was drawn from (`player::failure_actions`), so a
@@ -3647,11 +3642,6 @@ mod repair_confirmation_tests {
         let mut out = Vec::new();
         let mut present = nj_machine::present::Present::new();
         page.step(&ev, &context(ps, elem), &mut Effects::new(&mut out, MachineId::Instance(InstanceId(1)), &mut present));
-        for effect in &out {
-            if let Fx::Deliver(MachineId::Instance(id), _) = &effect.fx {
-                assert_eq!(*id, InstanceId(1), "focus requests must address this screen instance");
-            }
-        }
         out.into_iter().filter_map(|e| match e.fx { Fx::App(AppFx::Player(req)) => Some(req), _ => None }).collect()
     }
     fn key_event(sym: u32, wcode: u32) -> ScreenEvent<TestHost> {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::fixture::FixtureMeasure;
 use crate::ui::focus::{FocusEngine, Outcome};
+use crate::ui::screen::Enter;
 use nj_machine::machine::{Host, InputOwner, FocusRead, PressRead, Tick};
 use crate::ui::screen::ScreenArg;
 
@@ -1098,7 +1099,7 @@ fn strip_effects(page: &mut LibraryScreen, engine: &FocusEngine<u32>, fixture: &
         match effect.fx {
             Fx::App(AppFx::Store(_, StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::Jump(letter), .. }))) => asked.push(letter),
             Fx::Remember { group, elem } if group == grid => remembered = Some(elem),
-            Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::ContainerGroup(group) })))
+            Fx::Seat(FocusTarget::ContainerGroup(group))
                 => seated |= group == grid,
             _ => {}
         }
@@ -1663,7 +1664,7 @@ fn clear_through(page: &mut LibraryScreen, fixture: &mut Fixture, stores: &crate
     for effect in output {
         match effect.fx {
             Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(cmd))) => { stores.browse_run(cmd); }
-            Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(key) }))) =>
+            Fx::Seat(FocusTarget::Elem(key)) =>
                 focus = Some(key.elem),
             _ => {}
         }

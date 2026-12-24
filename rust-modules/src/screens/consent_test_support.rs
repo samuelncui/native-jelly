@@ -5,7 +5,7 @@ use super::*;
 pub(super) use crate::screens::registry::BAND;
 pub(super) use crate::ui::fixture::FixtureMeasure;
 pub(super) use nj_machine::machine::{
-    Edge, FocusRead, InputOwner, InstanceId, PressId, PressRead, PresentHandle, Source, Stamped, Tick,
+    Edge, FocusRead, InputOwner, InstanceId, MachineId, PressId, PressRead, PresentHandle, Source, Stamped, Tick,
 };
 pub(super) use nj_machine::present::Present;
 
@@ -27,8 +27,7 @@ pub(super) fn test_cx(m: &FixtureMeasure) -> Cx<'_, InnerHost> {
 /// A fresh effects sink's two halves, owned by the test so a page's `step`/constructor can be
 /// called more than once against the SAME buffer — the shape `RouteSurface::run_inner` builds
 /// for a real inner page (`Effects::from_handle`), minus the surface around it. The instance
-/// id is a placeholder: every `Fx::Deliver` this file emits targets one for the same reason
-/// `row_commit`'s Delete arm does — whatever surface forwards it re-addresses it to itself.
+/// id is a placeholder: whatever surface forwards an effect stamps it as its own.
 pub(super) fn sink() -> (Vec<Stamped<InnerHost>>, Present) {
     (Vec::new(), Present::new())
 }
@@ -86,17 +85,12 @@ pub(super) fn restore_consent_snapshot(saved: Option<Consent>) {
 
 /// Whether any effect in `out` asks the engine to re-seat on `g` — the mechanism this page
 /// uses instead of moving focus itself (`row_commit`'s Delete arm, `alert_answer`, and the
-/// two `request_band_focus` call sites all emit exactly this shape).
+/// two seats on the answer band all emit exactly this shape).
 pub(super) fn requests_group(out: &[Stamped<InnerHost>], g: GroupId) -> bool {
     out.iter().any(|s| {
         matches!(
             &s.fx,
-            Fx::Deliver(
-                _,
-                Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
-                    focus: FocusTarget::ContainerGroup(got),
-                })),
-            ) if *got == g
+            Fx::Seat(FocusTarget::ContainerGroup(got)) if *got == g
         )
     })
 }

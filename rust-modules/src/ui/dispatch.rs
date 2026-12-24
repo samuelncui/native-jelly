@@ -1723,6 +1723,23 @@ where
                         report.dropped_deliveries += 1;
                     }
                 }
+                Fx::Seat(target) => {
+                    steps += 1;
+                    // Only the page that has the input can move its focus: one that was covered or
+                    // left since it asked is seated by what brings it back.
+                    let asked = match item.from {
+                        MachineId::Instance(id) => self.nav.entry_of_instance(id).map(|entry| (id, entry)),
+                        other => { debug_assert!(false, "{other:?} has no page to seat focus on"); None }
+                    };
+                    if let Some((id, entry)) = asked.filter(|(_, entry)| self.owner_entry() == Some(*entry) && self.engine_page()) {
+                        let mut addressed = parts.clone();
+                        addressed.owner = self.owner();
+                        addressed.focus = self.input.engine.read(InputOwner::Entry(entry));
+                        let mut out: Vec<Stamped<H>> = Vec::new();
+                        self.seat(rig, &addressed, id, entry, target, None, &mut out, tap);
+                        self.absorb(out);
+                    }
+                }
                 Fx::Log(line) => rig.log(&line.0),
                 Fx::App(app_fx) => {
                     steps += 1;
@@ -1960,6 +1977,31 @@ where
         report.dropped_deliveries += (before - self.queue.len()) as u32;
     }
 
+    /// Seat focus on `entry`'s page and tell the page where it went: an arrival, or the page's own
+    /// request (`Fx::Seat`).
+    #[allow(clippy::too_many_arguments)]
+    fn seat(
+        &mut self,
+        rig: &mut dyn Rig<H>,
+        parts: &CxParts<H::Elem>,
+        id: InstanceId,
+        entry: EntryId,
+        target: FocusTarget<H::Elem>,
+        restored: Option<FocusKey<H::Elem>>,
+        out: &mut Vec<Stamped<H>>,
+        tap: &mut dyn Tap<H>,
+    ) {
+        let owner = InputOwner::Entry(entry);
+        let outcome = self.focus_resolution(rig, parts, entry, 0, tap,
+            |engine, view, cx| engine.enter(owner, view, target, restored, cx));
+        if let Outcome::Moved { from, to, by } = outcome {
+            out.push(Stamped {
+                from: MachineId::Input,
+                fx: Fx::Deliver(MachineId::Instance(id), Delivery::Screen(ScreenEvent::FocusMoved { from, to, by })),
+            });
+        }
+    }
+
     /// The engine's half of a delivery (§7.3): a direction the owner declined goes to the
     /// engine; an OK it declined arms a press by the element's kind (or activates a bare
     /// element on the down edge); an `Enter` seats focus; a handled `PressHold` cancels the press.
@@ -1996,14 +2038,7 @@ where
                         self.nav.entry(entry).and_then(|e| e.ret.focus),
                     ),
                 };
-                let outcome = self.focus_resolution(rig, parts, entry, 0, tap,
-                    |engine, view, cx| engine.enter(owner, view, target, restored, cx));
-                if let Outcome::Moved { from, to, by } = outcome {
-                    out.push(Stamped {
-                        from: MachineId::Input,
-                        fx: Fx::Deliver(MachineId::Instance(id), Delivery::Screen(ScreenEvent::FocusMoved { from, to, by })),
-                    });
-                }
+                self.seat(rig, parts, id, entry, target, restored, out, tap);
             }
             ScreenEvent::Input(InputEvent {
                 kind: InputKind::Key { key, edge, at_edge, .. },

@@ -18,7 +18,7 @@ use crate::stores::browse::{BrowseCmd, DirectoryView, SecFetch, SrcRow};
 use crate::stores::{StoreCmd, StoreId, StoreWork};
 use crate::ui::frame::Budget;
 use nj_machine::machine::{
-    Canon, Cx, Delivery, Edge, Effects, EntryId, Fx, GroupId, Handled, InputEvent, InputKind, Key, LogicalState, Machine, NavOp,
+    Canon, Cx, Edge, Effects, EntryId, Fx, GroupId, Handled, InputEvent, InputKind, Key, LogicalState, Machine, NavOp,
 };
 use crate::ui::route_screen::RouteLayout;
 use super::family::SessionGround as RouteGround;
@@ -616,65 +616,22 @@ impl<H: DirectoryLike> Machine<H> for OnboardScreen {
             // "never seen before" — `containers/stack.rs`'s `Self::fresh` currently sends
             // `FirstInGroup(TABLE_GROUP)`, because a fresh mount can reuse a stale `EntryId` and so
             // must not trust that group's remembered cursor (see `Self::fresh`'s own doc and
-            // `FocusTarget`'s doc on `machine.rs`), but `ContainerGroup(TABLE_GROUP)` said the same
-            // thing before that change and this arm accepts either shape for exactly that reason —
-            // right for every OTHER mode this screen has (the Settings editor really does want to
+            // `FocusTarget`'s doc on `machine.rs`) — right for every OTHER mode this screen has (the Settings editor really does want to
             // land on its list), wrong for first run, whose whole point is that the one action pill
             // IS the interaction and the reading list beside it is only what you may read FIRST.
             //
-            // **This is NOT done at construction, unlike `ConsentPage::first_run`, and that is a
-            // deliberate departure from the fix that screen made rather than an oversight.**
-            // Consent is always hosted inside a `RouteSurface`, whose `forward` intercepts an
-            // inner page's `Enter` DURING the surface's own `ScreenEvent::Mount` processing and
-            // re-addresses it to the surface's own outer instance — which means the correction
-            // is generated (and so queued) strictly AFTER the sibling default `Enter` for that
-            // same mount has already been read out into the SAME batch. This screen has no such
-            // surface in front of it on the first-run path: `AppArg::Onboard` mounts directly as a
-            // page of the app's own OUTER stack (`app/bridge.rs`'s `AppMounter::mount`), so a
-            // correction pushed from ITS constructor would land in the exact same lifecycle batch
-            // as the container's own default — `stack.rs::apply`'s `[Life::Mount(new),
-            // Life::Ev(new, Enter(fresh TABLE_GROUP))]` pair — and BEFORE that default, not after
-            // it (`Dispatcher::mount` appends the constructor's own emissions to `post`
-            // immediately after the `Mount` delivery, and the sibling `Enter` is appended right
-            // behind THAT). Since the last `Enter` the engine processes for one mount is the one
-            // whose seat survives (`dispatch.rs`'s `after_step` reseats unconditionally on every
-            // `ScreenEvent::Enter`, with no "already seated" guard), a construction-time push here
-            // would be BEFORE the default's own — and so lose to it, silently reproducing the
-            // very bug this comment exists to prevent rather than fixing it.
-            //
-            // Reacting to the default `Enter` from inside `step` instead reproduces consent's
-            // ordering the honest way: our correction is emitted DURING the processing of the
-            // container's own default (inside this very call), which places it AFTER that
-            // default's own re-seat outcome in the dispatcher's queue — the same relative order
-            // consent gets from its surface's two-hop indirection, arrived at here without one.
-            // Addressed through `fx.from()` rather than a stored `InstanceId`, because this
-            // constructor is never told which instance the container minted for it and does not
-            // need to be: `fx.from()` is exactly the address `execute_deliver` stamped this very
-            // `Effects` sink with, which is this screen's own real instance every time — a
-            // literal `InstanceId` threaded through `first_run`'s signature would not be more
-            // correct, only more places for it to go stale.
-            //
-            // The guard on `g != BAND_GROUP` is what keeps this from re-firing on its OWN
-            // correction once that comes back around: the second `Enter` this arm ever sees for
-            // one mount already names the band, so it falls to the catch-all below instead of
-            // looping.
-            ScreenEvent::Enter(Enter::Fresh {
-                focus: FocusTarget::ContainerGroup(g) | FocusTarget::FirstInGroup(g),
-            }) if !self.settings && *g != BAND_GROUP => {
-                let me = fx.from();
-                fx.push(Fx::Deliver(
-                    me,
-                    Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
-                        // `FirstInGroup`, not `ContainerGroup`: this correction is itself firing
-                        // inside the handling of an `Enter::Fresh` — "never seen before" — so by
-                        // `FocusTarget`'s own rule (`machine.rs`) a remembered cursor for
-                        // `BAND_GROUP` cannot be ITS memory either, whichever shape the default
-                        // seat arrived as. The `*g != BAND_GROUP` guard above still stops this from
-                        // re-firing on its own correction once the second `Enter` already names
-                        // the band.
-                        focus: FocusTarget::FirstInGroup(BAND_GROUP),
-                    })),
-                ));
+            // **This is NOT done at construction, unlike `ConsentPage::first_run`.** That page lives in a
+            // `RouteSurface`, whose own `Mount` runs after the container has queued the default seat.
+            // This one mounts directly as a page of the app's OUTER stack (`app/bridge.rs`'s
+            // `AppMounter::mount`), so a seat asked for by its constructor would be queued BEFORE the
+            // container's default (`stack.rs::apply`'s `[Life::Mount(new), Life::Ev(new, Enter(fresh
+            // TABLE_GROUP))]`), and the last seat wins. Asked for here, while the default is being
+            // handled, it is queued after it.
+            ScreenEvent::Enter(Enter::Fresh { .. }) if !self.settings => {
+                // `FirstInGroup`, not `ContainerGroup`: the page is being shown for the first time, so
+                // by `FocusTarget`'s own rule (`machine.rs`) a remembered cursor for `BAND_GROUP`
+                // cannot be ITS memory.
+                fx.seat(FocusTarget::FirstInGroup(BAND_GROUP));
                 Handled::Yes
             }
             ScreenEvent::Enter(_) => Handled::Yes,
@@ -1419,16 +1376,14 @@ mod tests {
     /// does. This drives `step` directly rather than through a real dispatcher, so it can only
     /// prove the LOCAL half: given the container's default `Enter` naming `TABLE_GROUP` — driven
     /// here as BOTH `ContainerGroup` (what `NavStack::fresh` sent before `FirstInGroup` existed)
-    /// and `FirstInGroup` (what it sends today) — first run answers with a corrective `Enter`
-    /// naming the band as `FirstInGroup` (never `ContainerGroup`: the correction is itself firing
-    /// on an `Enter::Fresh`, so by `FocusTarget`'s own rule on `machine.rs` a remembered cursor for
-    /// `BAND_GROUP` cannot be ITS memory either), addressed to `fx.from()`; an `Enter` that already
-    /// names the band, in either shape, is left alone (proving the guard that stops this from
-    /// re-firing on its own correction); and the Settings editor — which really does want the
+    /// and `FirstInGroup` (what it sends today) — first run asks for a seat on the band as
+    /// `FirstInGroup` (never `ContainerGroup`: the page is being shown for the first time, so by
+    /// `FocusTarget`'s own rule on `machine.rs` a remembered cursor for `BAND_GROUP` cannot be ITS
+    /// memory either); and the Settings editor — which really does want the
     /// table — never corrects at all. Driving both input shapes is the point: the arm used to
     /// match `ContainerGroup` alone, so `NavStack::fresh`'s later switch to `FirstInGroup` silently
     /// stopped the correction from ever firing on first run while a test that drove only the old
-    /// shape stayed green throughout the regression. Whether that corrective `Enter`, once it
+    /// shape stayed green throughout the regression. Whether that corrective seat, once it
     /// actually reaches a live dispatcher, wins the seat over the container's own default is a
     /// claim about `ui/dispatch.rs`'s queue ordering that no unit test against `step` alone can
     /// settle; the comment above traces it, but only a `ui-sim`/device boot of first run landing
@@ -1454,31 +1409,10 @@ mod tests {
             assert!(
                 effs.iter().any(|st| matches!(
                     st.fx,
-                    Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
-                        focus: FocusTarget::FirstInGroup(g)
-                    }))) if g == BAND_GROUP
+                    Fx::Seat(FocusTarget::FirstInGroup(g)) if g == BAND_GROUP
                 )),
-                "a default seat on the table (as {label}) must be answered with a corrective Enter naming the band as FirstInGroup"
+                "a default seat on the table (as {label}) must be answered with a seat on the band as FirstInGroup"
             );
-
-            // The correction must not loop: once the seat already names the band — in either
-            // shape — step answers with nothing further of its own.
-            for (already_label, already_band) in [
-                (
-                    "ContainerGroup",
-                    ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::ContainerGroup(BAND_GROUP) }),
-                ),
-                (
-                    "FirstInGroup",
-                    ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::FirstInGroup(BAND_GROUP) }),
-                ),
-            ] {
-                let (_, effs) = step_ev(&mut s, &already_band, None, browse.capture());
-                assert!(
-                    effs.is_empty(),
-                    "an Enter that already names the band (as {already_label}) must not be re-corrected"
-                );
-            }
 
             // Settings mode wants exactly the default it is given — the list — so it must never
             // correct anything.

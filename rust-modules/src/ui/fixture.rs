@@ -1372,6 +1372,7 @@ impl Tap<FixtureHost> for RecTap {
             Fx::CancelTimer(_) => "cancel_timer",
             Fx::Press(_) => "press",
             Fx::Remember { .. } => "remember",
+            Fx::Seat(_) => "seat",
             Fx::Log(_) => "log",
             Fx::App(_) => "app",
         };

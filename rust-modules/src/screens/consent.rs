@@ -22,12 +22,12 @@ use crate::ui::document_reader::DocumentReader;
 use crate::ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKeys, RowKind};
 use crate::ui::frame::Budget;
 use nj_machine::machine::{
-    Canon, Cx, Delivery, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent, InputKind,
-    Key, LogicalState, Machine, MachineId, NavOp,
+    Canon, Cx, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent, InputKind,
+    Key, LogicalState, Machine, NavOp,
 };
 use crate::ui::route_screen::RouteLayout;
 use crate::ui::screen::{
-    Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusSource, FocusTarget,
+    Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, FocusSource, FocusTarget,
     Focusable, GroupKind, GroupSpec, HitSource, Hover, Part, Placed, RenderStrategy, Screen,
     ScreenEvent, Seat, Step, Stop,
 };
@@ -253,25 +253,11 @@ impl ConsentPage {
         // same screen's own Settings mode) really does want to land on its list — and the
         // container's generic mount path always asks for exactly `ContainerGroup(GroupId(0))`
         // on a fresh entry (`ModalStack::present`'s own `Life::Ev`). So this is the one page in
-        // the family that has to correct its own entry point, the same mechanism `row_commit`'s
-        // Delete arm uses to trap focus on the alert: an `Enter` delivered to the surface's own
-        // instance, which `RouteSurface::forward` re-addresses to itself and the outer engine
-        // resolves for real against THIS page's `groups()` — see `request_band_focus`.
-        Self::request_band_focus(fx);
+        // the family that has to correct its own entry point, the way `row_commit`'s Delete arm
+        // traps focus on the alert: `RouteSurface::forward` hands the seat to the outer engine,
+        // which resolves it against THIS page's `groups()`.
+        fx.seat(FocusTarget::ContainerGroup(BAND_GROUP));
         s
-    }
-
-    /// Ask the outer engine to re-seat on the answer band. `MachineId::Instance(InstanceId(0))`
-    /// is a placeholder — `RouteSurface::forward` discards whatever instance id an inner page's
-    /// `Enter` names and re-delivers it to the surface's own, exactly as it does for the alert's
-    /// `Enter` in `row_commit` below.
-    fn request_band_focus(fx: &mut Effects<'_, InnerHost>) {
-        fx.push(Fx::Deliver(
-            MachineId::Instance(nj_machine::machine::InstanceId(0)),
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
-                focus: FocusTarget::ContainerGroup(BAND_GROUP),
-            })),
-        ));
     }
 
     fn bare(entry: EntryId, mode: Mode, base: (bool, bool)) -> Self {
@@ -432,12 +418,12 @@ impl ConsentPage {
                 ))));
                 // The surface's own push (`RouteSurface::request`) mounts the Product stage and
                 // THEN re-seats focus on its own default, `GroupId(0)` — which lands, and so
-                // wins, AFTER the mount's own `request_band_focus` call (§7's effects drain
+                // wins, AFTER the mount's own request for the band (§7's effects drain
                 // breadth-first, so whatever a step appends LAST is applied last). Asking again
                 // here, ordered after the push above, lands after the surface's default too and
                 // is what actually sticks: the second question must open on Share exactly as the
                 // first one did, never on the reading list beside it.
-                Self::request_band_focus(fx);
+                fx.seat(FocusTarget::ContainerGroup(BAND_GROUP));
             }
             Mode::FirstRun { product: true, errors } => {
                 fx.push(Fx::App(AppFx::Consent(ConsentCmd::Record { errors, usage: i == 0 })));
@@ -469,7 +455,7 @@ impl ConsentPage {
             // **A flipped switch keeps focus on the row that was flipped.** This never needs to
             // ask the engine for anything: `row_commit` only runs on the row the OK was pressed
             // on, so focus was already on the table when the switch changed, never on Done — the
-            // one case this file DOES have to correct by hand (`request_band_focus`, above) is a
+            // one case this file DOES have to correct by hand (`first_run`, above) is a
             // fresh mount landing on the wrong group entirely, not an existing focus outliving
             // the control it was on.
             Some(Act::FlipErrors) => {
@@ -486,12 +472,7 @@ impl ConsentPage {
                 self.state.alert_scroll = 0;
                 self.state.alert = true;
                 // the alert traps focus: seat the engine on its answers
-                fx.push(Fx::Deliver(
-                    MachineId::Instance(nj_machine::machine::InstanceId(0)),
-                    Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
-                        focus: FocusTarget::ContainerGroup(ALERT_GROUP),
-                    })),
-                ));
+                fx.seat(FocusTarget::ContainerGroup(ALERT_GROUP));
             }
         }
         fx.invalidate(nj_machine::present::Provenance::Input);
@@ -505,12 +486,7 @@ impl ConsentPage {
             self.alert.dismiss();
         }
         self.state.alert = false;
-        fx.push(Fx::Deliver(
-            MachineId::Instance(nj_machine::machine::InstanceId(0)),
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
-                focus: FocusTarget::ContainerGroup(TABLE_GROUP),
-            })),
-        ));
+        fx.seat(FocusTarget::ContainerGroup(TABLE_GROUP));
         fx.invalidate(nj_machine::present::Provenance::Input);
     }
 }

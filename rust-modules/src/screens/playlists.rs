@@ -12,7 +12,7 @@ use crate::screens::registry::{AppFx, AppLike, ContentArg, ContentReq, HomeTab, 
 use crate::ui::form::{Form, FormSection, FormTable, RowKey, RowKind};
 use crate::ui::frame::Budget;
 use crate::ui::route_screen::{RouteGround, RouteLayout};
-use crate::ui::screen::{At, Dir, DrawFrame, Enter, FocusTarget, Focusable, GroupSpec, Link, Part,
+use crate::ui::screen::{At, Dir, DrawFrame, FocusTarget, Focusable, GroupSpec, Link, Part,
     Placed, RenderStrategy, Screen, ScreenEvent, Step};
 use crate::ui::table::{Row, Section};
 use crate::ui::table_screen::{Header, TableScreen};
@@ -225,8 +225,7 @@ impl PlaylistsScreen {
         self.form.set_or_open(rows, prefer.as_ref());
         self.form.table.list_focused = true;
         if let Some(key) = self.form.selected_key() {
-            fx.push(Fx::Deliver(MachineId::Instance(self.instance), Delivery::Screen(
-                ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(FocusKey { entry: self.entry, elem: key.0 }) }))));
+            fx.seat(FocusTarget::Elem(FocusKey { entry: self.entry, elem: key.0 }));
         }
         fx.invalidate(Provenance::Input);
     }
@@ -557,8 +556,7 @@ impl PlaylistsScreen {
                 InputKind::Wheel { dy } if self.browsing() => {
                     let focus = cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
                     if let Some(target) = self.wheel_destination(focus, *dy) {
-                        fx.push(Fx::Deliver(MachineId::Instance(self.instance), Delivery::Screen(
-                            ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(target) }))));
+                        fx.seat(FocusTarget::Elem(target));
                     }
                 }
                 InputKind::SystemKeyboard(false) if self.editing => {
@@ -1019,7 +1017,7 @@ mod tests {
         }).unwrap();
         reply.send(Ok(Reply::Lists(s.lists.clone()))).unwrap();
         let out = effects(&mut s, |s, fx| s.poll(true, fx));
-        assert!(!out.iter().any(|fx| matches!(fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(_))))));
+        assert!(!out.iter().any(|fx| matches!(fx, Fx::Seat(_))));
         assert_eq!(s.form.selected_id(), Some(&Action::List("p".into())));
     }
 

@@ -420,8 +420,7 @@ fn the_recents_cursor_stops_on_the_clear_control() {
     let (_, out, _) = deliver(&mut screen, &fixture, Some(clear_key), ScreenEvent::Activate(CLEAR));
     assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::App(AppFx::Store(StoreId::Search,
         StoreCmd::Search(SearchCmd::ClearRecents { .. }))))));
-    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::Deliver(_, Delivery::Screen(
-        ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(key) }))) if key.elem == FIELD)));
+    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::Seat(FocusTarget::Elem(key)) if key.elem == FIELD)));
     assert!(screen.recents.is_empty(), "the list goes now, not when the disk answers");
     assert!(<SearchScreen as Focusable<HostFixture>>::place(&screen, &CLEAR,
         &fixture.cx(None), At::Drawn).is_none(), "…and Clear is no longer a stop at all");
@@ -638,8 +637,7 @@ fn a_mount_seats_the_field_and_parks_every_cursor_without_replacing_the_search()
     let (_, out, _) = deliver(&mut screen, &fixture, None, ScreenEvent::Mount);
     assert_eq!(fixture.store.query(), "wallace", "a mount must not wipe the term still on screen");
     assert_eq!(fixture.store.query_gen(), generation, "…nor supersede the answer under it");
-    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::Deliver(_, Delivery::Screen(
-        ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(key) }))) if key.elem == FIELD)),
+    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::Seat(FocusTarget::Elem(key)) if key.elem == FIELD)),
         "a mount opens on the field, whatever the last visit left");
     assert!(!screen.editing, "…and does NOT raise the keyboard: an arrival has nothing to type");
 

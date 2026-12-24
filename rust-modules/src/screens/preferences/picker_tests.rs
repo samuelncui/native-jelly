@@ -3,7 +3,8 @@
 //! persisted, and a stale request leaves rather than writing.
 use super::*;
 use super::super::tests::{drive, popped, preference_commands, tick, Account, context};
-use nj_machine::machine::{Source, Stamped, Tick};
+use crate::ui::screen::Enter;
+use nj_machine::machine::{InstanceId, Source, Stamped, Tick};
 
 fn save_reply(emitted: Vec<Stamped<InnerHost>>) -> mpsc::Sender<AccountPreferenceReply> {
     for e in emitted {

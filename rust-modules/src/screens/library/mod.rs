@@ -51,7 +51,7 @@ use crate::ui::master_detail::{
 };
 use nj_machine::present::Provenance;
 use crate::ui::screen::{
-    At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusTarget, Focusable,
+    At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, FocusTarget, Focusable,
     GroupKind, GroupSpec, Link, Part, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step,
 };
 use crate::ui::{Rect, Spring};
@@ -288,8 +288,7 @@ impl LibraryScreen {
     pub(crate) fn toolbar_group(&self) -> GroupId { self.toolbar }
 
     fn reseat<H: LibraryLike>(&self, focus: FocusTarget<u32>, fx: &mut Effects<'_, H>) {
-        fx.push(Fx::Deliver(MachineId::Instance(self.instance),
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus }))));
+        fx.seat(focus);
     }
 
     fn address<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> Option<SectionAddress> {

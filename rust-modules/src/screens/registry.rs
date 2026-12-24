@@ -1975,7 +1975,7 @@ where
                 Box::new(crate::screens::jf_users::JfUsersScreen::new(entry))
             }
             AppArg::Home => {
-                let mut page = crate::screens::home::HomeScreen::new(entry, id);
+                let mut page = crate::screens::home::HomeScreen::new(entry);
                 if let PageMemory::Home(memory) = &ret.memory { page.restore(memory); }
                 Box::new(page)
             }

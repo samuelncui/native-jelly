@@ -11,7 +11,7 @@ use crate::catalog::session::RootBack;
 use crate::ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
 use crate::ui::frame::Budget;
 use crate::ui::route_screen::RouteLayout;
-use crate::ui::screen::{DrawFrame, Enter, FocusSource, FocusTarget, HitSource, RenderStrategy, Screen, ScreenEvent};
+use crate::ui::screen::{DrawFrame, FocusSource, FocusTarget, HitSource, RenderStrategy, Screen, ScreenEvent};
 use crate::ui::table::Row;
 use crate::ui::table_screen::{Header, TableScreen};
 use crate::ui::text_buffer::TextBuffer;
@@ -239,12 +239,7 @@ impl Machine<InnerHost> for RootBackPage {
         match ev {
             ScreenEvent::Mount => {
                 // Opened on the saved choice, for the reason `LanguagePage` gives.
-                fx.push(Fx::Deliver(
-                    MachineId::Instance(InstanceId(0)),
-                    Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
-                        focus: FocusTarget::Elem(FocusKey { entry: self.entry, elem: self.state.sel.0 }),
-                    })),
-                ));
+                fx.seat(FocusTarget::Elem(FocusKey { entry: self.entry, elem: self.state.sel.0 }));
                 Handled::Yes
             }
             ScreenEvent::Tick(t) => {

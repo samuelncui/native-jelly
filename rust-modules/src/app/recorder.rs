@@ -476,7 +476,7 @@ pub(crate) fn validate_controlled(recording: &Recording, initial: &super::bootst
             if effect["f"] != frame.f || effect["t"] != "eff"
                 || effect.get("payload").is_none() || effect["payload"].get("unsupported").is_some()
                 || !matches!(effect["e"].as_str(), Some("Nav" | "Mount" | "Unmount" | "Deliver" |
-                    "Timer" | "CancelTimer" | "Press" | "Remember" | "Log" | "App" | "Request")) {
+                    "Timer" | "CancelTimer" | "Press" | "Remember" | "Seat" | "Log" | "App" | "Request")) {
                 return Err("unsupported controlled effect");
             }
         }
@@ -620,7 +620,7 @@ impl crate::ui::dispatch::Tap<super::bridge::AppHost> for Recplay {
             Fx::Nav(_) => "Nav", Fx::Mount(_) => "Mount", Fx::Unmount(_) => "Unmount",
             Fx::Deliver(_, _) => "Deliver", Fx::Timer { .. } => "Timer",
             Fx::CancelTimer(_) => "CancelTimer", Fx::Press(_) => "Press",
-            Fx::Remember { .. } => "Remember", Fx::Log(_) => "Log", Fx::App(_) => "App",
+            Fx::Remember { .. } => "Remember", Fx::Seat(_) => "Seat", Fx::Log(_) => "Log", Fx::App(_) => "App",
         };
         let payload = match super::bootstrap::effects::encode(&stamped.fx) {
             Ok(payload) => payload,

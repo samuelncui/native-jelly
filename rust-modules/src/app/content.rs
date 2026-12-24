@@ -933,8 +933,7 @@ fn home_requests(app: &mut App, now: u32) {
                 let focus = remembered.map(|elem| crate::ui::screen::FocusTarget::Elem(
                     nj_machine::machine::FocusKey { entry, elem }))
                     .unwrap_or(crate::ui::screen::FocusTarget::ContainerGroup(nj_machine::machine::GroupId(0)));
-                app.pages.emit(MachineId::Nav, Fx::Deliver(source,
-                    Delivery::Screen(ScreenEvent::Enter(crate::ui::screen::Enter::Fresh { focus }))));
+                app.pages.emit(source, Fx::Seat(focus));
             }
             HomeReq::Account => chip_activate(&mut app.pages),
             HomeReq::Tab(tab) => {

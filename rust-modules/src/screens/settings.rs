@@ -304,12 +304,9 @@ impl RouteSurface {
                 // an inner page's Dismiss is the SURFACE's dismissal (consent's final answer)
                 Fx::Nav(NavOp::Dismiss(_)) => fx.push(Fx::Nav(NavOp::Dismiss(self.entry))),
                 Fx::Nav(op) => self.request(op, cx, fx),
-                // an inner page asking to be re-seated (a row that opened an alert) — the
-                // engine is the outer one, so the Enter is delivered to the surface's instance
-                Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(e))) => fx.push(Fx::Deliver(
-                    MachineId::Instance(self.id),
-                    Delivery::Screen(ScreenEvent::Enter(e)),
-                )),
+                // an inner page moving its focus (a row that opened an alert): the engine is the
+                // outer one, and forwarding re-stamps the request as this surface's
+                Fx::Seat(target) => fx.seat(target),
                 // the keyboard belongs to the surface's instance for the same reason; the input it
                 // brings arrives there and is stepped into the top page
                 Fx::Deliver(_, Delivery::Keyboard { up }) => fx.push(Fx::Deliver(
@@ -1834,7 +1831,7 @@ impl LanguagePage {
         } else {
             FocusTarget::Elem(FocusKey { entry: self.entry, elem: self.state.sel.0 })
         };
-        fx.push(Fx::Deliver(MachineId::Instance(InstanceId(0)), Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus }))));
+        fx.seat(focus);
     }
 }
 
@@ -1857,18 +1854,10 @@ impl Machine<InnerHost> for LanguagePage {
         match ev {
             ScreenEvent::Mount => {
                 // The generic modal Enter runs before queued mount effects. Remembering a
-                // row afterward cannot move its already-seated cursor, so request an explicit
-                // Enter just as first-run consent does. A child return does not remount this
+                // row afterward cannot move its already-seated cursor, so ask for the seat
+                // just as first-run consent does. A child return does not remount this
                 // page and still restores the surface's remembered contribution row.
-                fx.push(Fx::Deliver(
-                    MachineId::Instance(InstanceId(0)),
-                    Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
-                        focus: FocusTarget::Elem(FocusKey {
-                            entry: self.entry,
-                            elem: self.state.sel.0,
-                        }),
-                    })),
-                ));
+                fx.seat(FocusTarget::Elem(FocusKey { entry: self.entry, elem: self.state.sel.0 }));
                 Handled::Yes
             }
             ScreenEvent::Tick(t) => {

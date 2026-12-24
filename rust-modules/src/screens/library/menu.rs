@@ -735,9 +735,7 @@ impl LibraryMenu {
     /// Move focus back from the strip to the list's row under the highlight.
     fn leave_strip<H: LibraryLike>(&self, fx: &mut Effects<'_, H>) {
         let Some(key) = self.form.selected_key() else { return };
-        fx.push(Fx::Deliver(fx.from(), Delivery::Screen(ScreenEvent::Enter(
-            crate::ui::screen::Enter::Fresh { focus: crate::ui::screen::FocusTarget::Elem(
-                FocusKey { entry: self.entry, elem: key.0 }) }))));
+        fx.seat(crate::ui::screen::FocusTarget::Elem(FocusKey { entry: self.entry, elem: key.0 }));
     }
     /// A value filter's chosen ids, as asked for here, else as applied.
     fn picks(&self, dim: FilterDim, listing: crate::stores::browse::ListingView<'_>) -> Vec<String> {
@@ -1957,8 +1955,7 @@ mod tests {
             at: Tick::default(), source: nj_machine::machine::Source::Script,
             kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 } })] {
             let effects = step(&mut menu, event, Some(d));
-            assert!(effects.iter().any(|fx| matches!(fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(
-                crate::ui::screen::Enter::Fresh { focus: crate::ui::screen::FocusTarget::Elem(key) }))) if key.elem == first)));
+            assert!(effects.iter().any(|fx| matches!(fx, Fx::Seat(crate::ui::screen::FocusTarget::Elem(key)) if key.elem == first)));
             assert!(!effects.iter().any(|fx| matches!(fx, Fx::Nav(_))), "the menu stays open");
         }
     }

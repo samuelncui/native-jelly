@@ -26,12 +26,12 @@ use crate::ui::landing_hero::{
     TEXT_BOTTOM as HERO_TEXT_BOTTOM,
 };
 use nj_machine::machine::{
-    Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent,
-    InputKind, InstanceId, Key, LogicalState, Machine, MachineId, Measure, Tick,
+    Canon, Cx, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent,
+    InputKind, Key, LogicalState, Machine, Measure, Tick,
 };
 use nj_machine::present::{PresentEvent, Provenance};
 use crate::ui::screen::{
-    Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusTarget, Focusable,
+    Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, FocusTarget, Focusable,
     GroupKind, GroupSpec, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step,
     Stop,
 };
@@ -345,7 +345,6 @@ impl HubKeys {
 
 pub(crate) struct HomeScreen {
     entry: EntryId,
-    instance: InstanceId,
 
     groups: Vec<HomeGroupKey>,
     /// Shared with `memory()`: an unchanged republication leaves it shared, and only a real
@@ -413,10 +412,9 @@ pub(crate) struct HomeScreen {
 }
 
 impl HomeScreen {
-    pub(crate) fn new(entry: EntryId, id: InstanceId) -> Self {
+    pub(crate) fn new(entry: EntryId) -> Self {
         Self {
             entry,
-            instance: id,
             groups: Vec::new(),
             items: Arc::default(),
             next_group: FIRST_HUB_GROUP,
@@ -1122,14 +1120,11 @@ impl HomeScreen {
     }
 
     fn reseat<H: HomeLike>(&mut self, focus: FocusTarget<u32>, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
-        // Enter is queued behind this frame's Tick. Consume the CTA availability observed by
+        // The seat is queued behind this frame's Tick. Consume the CTA availability observed by
         // this seating request now, so that Tick cannot queue an implicit initial Hero seat
         // over the accepted target while the engine still holds its previous focus.
         self.cta_available = hero_group_len(H::hubs(cx)) > 0;
-        fx.push(Fx::Deliver(
-            MachineId::Instance(self.instance),
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus })),
-        ));
+        fx.seat(focus);
     }
 
     fn emit_item_menu<H: HomeLike>(&self, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
@@ -1731,7 +1726,7 @@ impl LogicalState for HomeScreen {
         // Exhaustive field census. Entry/instance identity is encoded by Navigation; spinner
         // phase and backdrop resources only paint. Every motion value queried by input/reveal
         // is encoded below, including velocities that determine the next Tick's answer.
-        let Self { entry: _, instance: _, groups: _, items: _, next_group: _, next_elem: _,
+        let Self { entry: _, groups: _, items: _, next_group: _, next_elem: _,
             // `elem_at` is derived from `rows`, which the census already covers via its elems.
             // `item_index` / `group_index` are caches of `items` / `groups`, which are covered.
             rows: _, elem_at: _, item_index: _, group_index: _, projected_generation: _, projection_stale: _, volatile_keys: _, restored_scroll: _, restore_reveal: _, carousel: _,
