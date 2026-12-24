@@ -609,7 +609,7 @@ pub struct Session {
     #[serde(default, deserialize_with = "de_soft_opt_bool", skip_serializing_if = "Option::is_none")]
     pub(crate) compress_library_data: Option<bool>,
     /// Blur a wall of posters as it passes under its page's header, rather than only fade it. `None`
-    /// until the switch is used: the television's GPU decides (`screens::header_blur_on`).
+    /// until the switch is used: the television's GPU decides (`screens::registry::header_blur_on`).
     #[serde(default, deserialize_with = "de_soft_opt_bool", skip_serializing_if = "Option::is_none")]
     pub(crate) header_blur: Option<bool>,
     /// **How bright the client-rendered subtitles are drawn** — white, or a rung of the grey

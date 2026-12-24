@@ -92,7 +92,7 @@ mod layer_tests {
 }
 
 impl LibraryScreen {
-    fn header_blurs(&self) -> bool { self.layout.grid_head && crate::screens::header_blur_on() }
+    fn header_blurs(&self) -> bool { self.layout.grid_head && crate::screens::registry::header_blur_on() }
 
     pub(super) fn draw_page<H: LibraryLike>(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         // **The Library's own phase names**, in the `hm.*`/`st.*` family — `/tmp/nativejelly-cpuprof`
@@ -113,7 +113,7 @@ impl LibraryScreen {
         crate::ui::profile::phase("lb.ground", || {
             self.ground.draw(f.painter.alpha(f.page_alpha), Rect::FULL);
         });
-        if crate::screens::header_blur_on() { nj_gfx::gfx::prepare_header_blur(); }
+        if crate::screens::registry::header_blur_on() { nj_gfx::gfx::prepare_header_blur(); }
         let layout = self.pair.layout();
         let alpha = self.page_fade.alpha() * self.grid_fade.alpha();
         layers(|layer| match layer {

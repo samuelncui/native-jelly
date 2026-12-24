@@ -1343,7 +1343,7 @@ impl RootPage {
         let show_clock = self.pending_clock.as_ref().map_or_else(|| sess.show_clock, |(value, _)| *value);
         let hold_acceleration = self.pending_hold.as_ref().map_or_else(|| sess.hold_acceleration(), |(value, _)| *value);
         let compress_library = self.pending_compress.as_ref().map_or_else(|| sess.compress_library_data(), |(value, _)| *value);
-        let header_blur = self.pending_blur.as_ref().map_or_else(|| super::header_blur_chosen(sess), |(value, _)| *value);
+        let header_blur = self.pending_blur.as_ref().map_or_else(|| super::registry::header_blur_chosen(sess), |(value, _)| *value);
         // Several Plex Home profiles, or several Jellyfin users kept on this television: either
         // way there is a who's-watching screen for Automatically Sign In to skip.
         let multi_user = sess.home_users.len() > 1 || crate::jf::store::roster().users.len() > 1;

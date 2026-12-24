@@ -41,14 +41,3 @@ pub(crate) mod registry;
 pub(crate) mod settings;
 pub(crate) mod preferences;
 pub(crate) mod root_back;
-
-/// Settings' *Header blur*: whether a wall of posters blurs as it passes under its page's header.
-/// Off, or where there is no blur to draw with, it fades into the page's ground there instead.
-pub(crate) fn header_blur_on() -> bool {
-    header_blur_chosen(&crate::catalog::session::peek()) && nj_gfx::gfx::header_blur_available()
-}
-
-/// The switch as Settings shows it: the viewer's choice, else what this television's GPU can afford.
-fn header_blur_chosen(session: &crate::catalog::session::Session) -> bool {
-    session.header_blur.unwrap_or_else(nj_gfx::gfx::affords_header_blur)
-}
