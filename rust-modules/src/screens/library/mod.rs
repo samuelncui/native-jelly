@@ -1308,16 +1308,22 @@ impl<H: LibraryLike> Focusable<H> for LibraryScreen {
             return self.pair.place(elem, cx, at);
         }
         let mut rest_rect = None;
+        let mut top = crate::ui::widgets::TOP_BAR_BOTTOM;
+        // The blocks above the toolbar are pointed at where they are drawn, under the header's strip.
+        let under = crate::ui::poster_grid::header_shown_from(if at == At::Drawn { self.layout.header_strip(self.scroll.pos) }
+            else { self.target_layout.header_strip(self.scroll_target) });
         let rect = if let Some(index) = self.libraries.iter().position(|(key, _)| key == elem) {
+            top = top.max(under);
             self.library_rect(index, cx)
         } else if let Some((row, col)) = self.shelves.iter().enumerate().find_map(|(row, shelf)|
             shelf.elems.iter().position(|key| key == elem).map(|col| (row, col))) {
+            top = top.max(under);
             if at == At::Drawn { rest_rect = Some(self.shelf_rect(row, col)); }
             self.shelf_rect_at(row, col, cx, at)
         } else if self.toolbar_elems().contains(elem) && self.toolbar_shown() { self.toolbar_chip_rect(*elem, cx, at) }
         else if self.status_elem() == Some(*elem) { self.status_rect(cx)? }
         else { return None };
-        Some(Placed { rect, rest_rect: rest_rect.unwrap_or(rect), clip: Rect::new(0.0, crate::ui::widgets::TOP_BAR_BOTTOM, SCR_W, SCR_H - crate::ui::widgets::TOP_BAR_BOTTOM), index: None })
+        Some(Placed { rect, rest_rect: rest_rect.unwrap_or(rect), clip: Rect::new(0.0, top, SCR_W, SCR_H - top), index: None })
     }
     fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, H>) -> FocusKey<u32> {
         if matches!(self.keys.region(want.elem).or_else(|| region_of_elem(want.elem)), Some(KeyRegion::Grid | KeyRegion::Rail)) {

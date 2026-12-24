@@ -5995,12 +5995,12 @@ pub struct HeaderLook {
     pub alpha: f32,
 }
 
-/// The strip `(x, y, w, h)` of the page, blurred and faded towards its top. The source is a backdrop
-/// like a glass surface's: declared in the discovery walk, drawn at a quarter of the resolution, and
-/// drawn again only when something in it changed. The composite is one quad of a small shader, not
+/// The strip `r` of the page, blurred and faded towards its top. The source is a backdrop like a glass
+/// surface's: declared in the discovery walk, drawn at a quarter of the resolution, and drawn again
+/// only when something in it changed. It is made for the whole of `span`, everywhere the strip can be. The composite is one quad of a small shader, not
 /// [`draw_blur_backdrop`]'s. `false`: there is no blur to draw with, and the caller fades instead.
-pub fn draw_header_backdrop(x: f32, y: f32, w: f32, h: f32, look: HeaderLook) -> bool {
-    draw_backdrop(x, y, w, h, [x, y, w, h], 0.0, CAP_TINT.as_ptr(), GlassRim::Standing, GlassFace::NONE, 0.0, Some(look))
+pub fn draw_header_backdrop(r: Rect, span: Rect, look: HeaderLook) -> bool {
+    draw_backdrop(r.x, r.y, r.w, r.h, [span.x, span.y, span.w, span.h], 0.0, CAP_TINT.as_ptr(), GlassRim::Standing, GlassFace::NONE, 0.0, Some(look))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6017,7 +6017,7 @@ fn draw_backdrop(
     deep: f32,
     header: Option<HeaderLook>,
 ) -> bool {
-    let at = Rect::new(x, y, w, h);
+    let at = if header.is_some() { Rect::new(rest[0], rest[1], rest[2], rest[3]) } else { Rect::new(x, y, w, h) };
     let live = if header.is_some() { backdrop::replayable_surface(at) } else { backdrop::surface(at) };
     if live.is_some_and(|r| !r.draw) { return true; }
     unsafe {

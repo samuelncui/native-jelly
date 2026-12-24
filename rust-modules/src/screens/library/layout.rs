@@ -2,6 +2,7 @@
 
 use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::card_row::RowStyle;
+use crate::ui::poster_grid::HEADER_STRIP;
 use crate::ui::theme;
 use crate::ui::Rect;
 
@@ -20,6 +21,15 @@ pub(super) const GRID_HEAD_H: f32 = crate::ui::consts::TITLE_DY
     + crate::ui::consts::CARD_DY;
 /// How far the page scrolls past the grid's heading for the toolbar under it to reach [`PIN_Y`].
 const TOOLBAR_DROP: f32 = CONTENT_TOP + GRID_HEAD_H - crate::ui::consts::CARD_DY - CHIP_H - PIN_Y;
+/// Where the header's strip ends ([`Layout::header_strip`]): with the toolbar at rest; with the page
+/// at its very top, above the first shelf's heading; and scrolled from there, above the heading of
+/// any other shelf at rest.
+const STRIP_END: f32 = PIN_Y + CHIP_H + theme::space::XS + 4.0;
+const STRIP_END_TOP: f32 = 148.0;
+const STRIP_END_SHELVES: f32 = 170.0;
+/// Everywhere the strip can be. Its blur is made from this whole band, so that the picture keeps its
+/// size while the strip moves.
+pub(super) const HEADER_SPAN: Rect = Rect::new(0.0, STRIP_END_TOP - HEADER_STRIP, SCR_W, STRIP_END - STRIP_END_TOP + HEADER_STRIP);
 #[cfg(test)]
 pub(super) const GRID_PITCH: f32 = CARD_H
     + crate::ui::card_row::LABEL_BAND_COLLAPSED
@@ -193,37 +203,19 @@ impl Layout {
         (CONTENT_TOP + self.grid_top() - crate::ui::consts::CARD_DY - CHIP_H - scroll).max(PIN_Y)
     }
 
-    /// How much of the blocks above the toolbar still shows, the grid's own heading included: all of
-    /// it while the page is on them, and nothing by the time the toolbar rests under the main bar.
-    /// They melt away over the last stretch of the toolbar's way, so nothing is cut off at a line and
-    /// nothing is left showing over the bar.
-    pub(super) fn head_alpha(&self, scroll: f32) -> f32 {
-        const MELT: f32 = 64.0;
-        if self.grid_head { ((self.toolbar_y(scroll) - PIN_Y) / MELT).min(1.0) } else { 1.0 }
-    }
-
     pub(super) fn grid_clip_top(&self) -> f32 {
         if self.grid_head { PIN_Y + CHIP_H + theme::space::XS } else { CONTENT_TOP }
     }
 
-    /// The strip the wall blurs in: from the main bar's lower edge, where it is all ground, to just
-    /// under the toolbar, so posters are already going soft when they reach the controls and never
-    /// where a focused one rests.
-    pub(super) fn header_strip(&self) -> Rect {
-        const TOP: f32 = crate::ui::widgets::TOP_BAR_BOTTOM;
-        Rect::new(0.0, TOP, SCR_W, self.grid_clip_top() + 4.0 - TOP)
-    }
-
-    /// How much of the header's blur there is: it comes with the toolbar, over the last stretch of
-    /// the toolbar's way to the top, when the shelves above it have already passed the strip.
-    pub(super) fn header_blur(&self, scroll: f32) -> f32 {
-        if self.grid_head { ((scroll - self.toolbar_rest()) / 32.0 + 1.0).clamp(0.0, 1.0) } else { 0.0 }
-    }
-
-    /// How tall the wall's fade is at its cut edge ([`crate::ui::poster_grid::header_fade`]).
-    pub(super) fn header_fade(&self, scroll: f32) -> f32 {
-        let (lo, hi) = self.visible_rows(scroll);
-        crate::ui::poster_grid::header_fade(self.grid_clip_top(), lo..hi, &self.style(), |row| self.row_y(row, scroll))
+    /// The strip in which everything that scrolls under the page's header melts away: the shelves and
+    /// their headings, the grid's own heading and the wall. While the main bar is the whole header the
+    /// strip ends a little under it. It comes down with the last stretch of the toolbar's way to the
+    /// top, and then ends just under the toolbar, above a lifted poster of the row at rest there. It
+    /// moves with the scroll, never faster.
+    pub(super) fn header_strip(&self, scroll: f32) -> Rect {
+        let bar = (STRIP_END_TOP + scroll).clamp(STRIP_END_TOP, STRIP_END_SHELVES);
+        let toolbar = if self.grid_head { STRIP_END + PIN_Y - self.toolbar_y(scroll) } else { bar };
+        Rect::new(0.0, bar.max(toolbar) - HEADER_STRIP, SCR_W, HEADER_STRIP)
     }
 
     fn row_rest_y(&self) -> f32 {
@@ -403,7 +395,7 @@ mod tests {
         let bare = posters(false, 0, 40, true);
         assert_eq!(bare.toolbar_rest(), 0.0, "no chip, no shelves: the toolbar heads the page");
         assert_eq!(bare.toolbar_y(0.0), PIN_Y);
-        assert_eq!(bare.head_alpha(0.0), 0.0, "with nothing above it the grid needs no heading");
+        assert_eq!(bare.header_strip(0.0).y, crate::ui::widgets::TOP_BAR_BOTTOM, "with nothing above it the header is whole from the start");
 
         let chipped = posters(true, 0, 40, true);
         assert_eq!(chipped.grid_block_top(), LIBRARY_ROW_H, "the chip's block leads");
@@ -477,23 +469,38 @@ mod tests {
         }
     }
 
-    /// The shelves and the *All* heading leave with the toolbar's last stretch, a little a pixel, and
-    /// none of them shows once it rests. A page resting on any of them shows them whole.
+    /// The strip moves with the scroll, a pixel for a pixel at most. It stays above a shelf heading at
+    /// rest, and with the toolbar at rest nothing of the blocks above it is left to see: their posters
+    /// end above the strip, and *All* lies where the strip is all ground.
     #[test]
-    fn the_blocks_above_the_toolbar_melt_away_as_it_comes_to_rest() {
-        for (libraries, shelves) in [(true, 0), (false, 1), (true, 3)] {
+    fn the_header_strip_follows_the_page() {
+        use crate::ui::consts::{CARD_DY, TITLE_DY};
+        for (libraries, shelves) in [(false, 0), (true, 0), (false, 1), (true, 3)] {
             let lay = posters(libraries, shelves, 40, true);
             let rest = lay.toolbar_rest();
-            assert_eq!(lay.head_alpha(0.0), 1.0);
-            if shelves > 0 { assert_eq!(lay.head_alpha(lay.shelf_reveal(shelves - 1)), 1.0); }
-            let mut last = 1.0;
-            for scroll in 0..=(rest + 300.0) as usize {
-                let now = lay.head_alpha(scroll as f32);
-                assert!(now <= last && last - now < 0.02, "{last} to {now} at {scroll}");
-                last = now;
+            let end = |scroll: f32| { let s = lay.header_strip(scroll); s.y + s.h };
+            for shelf in 0..shelves {
+                let at = lay.shelf_reveal(shelf);
+                const LIFT: f32 = 10.0;     // a focused shelf raises its heading
+                assert!(end(at) < lay.shelf_y(shelf, at) - TITLE_DY - LIFT, "{libraries} {shelves}: the heading of {shelf}");
             }
-            for past in [0.0, 1.0, 500.0] { assert_eq!(lay.head_alpha(rest + past), 0.0); }
+            let mut last = end(0.0);
+            for scroll in 0..=(rest + 300.0) as usize {
+                let strip = lay.header_strip(scroll as f32);
+                assert!((0.0..=1.001).contains(&(strip.y + strip.h - last)), "{last} to {strip:?} at {scroll}");
+                assert!(strip.y >= HEADER_SPAN.y && strip.y + strip.h <= HEADER_SPAN.y + HEADER_SPAN.h);
+                last = strip.y + strip.h;
+            }
+            for past in [0.0, 1.0, 500.0] {
+                let strip = lay.header_strip(rest + past);
+                assert_eq!(strip.y, crate::ui::widgets::TOP_BAR_BOTTOM);
+                if shelves > 0 { assert!(lay.shelf_y(shelves - 1, rest + past) + CARD_DY + CARD_H <= strip.y); }
+                let heading = lay.grid_heading_y(rest + past).unwrap() + TITLE_DY;
+                assert!(crate::ui::poster_grid::header_veil(strip.y + strip.h - heading) > 0.99);
+            }
         }
+        let shelves_only = posters(true, 2, 0, false);
+        assert_eq!(shelves_only.header_strip(100.0), shelves_only.header_strip(900.0));
     }
 
     /// A focused row rests beneath the pinned controls until the document reaches its end.

@@ -1043,13 +1043,13 @@ impl Painter {
         )
     }
     /// The page's strip `r` blurred and faded towards its top ([`nj_gfx::gfx::draw_header_backdrop`]),
-    /// under [`Self::backdrop_blur`]'s order rule: after everything that passes under the header,
+    /// from a picture of `span`, under [`Self::backdrop_blur`]'s order rule: after everything that passes under the header,
     /// before the header's own controls.
     #[must_use]
-    pub fn header_blur(self, r: Rect, look: nj_gfx::gfx::HeaderLook) -> bool {
+    pub fn header_blur(self, r: Rect, span: Rect, look: nj_gfx::gfx::HeaderLook) -> bool {
         if self.records() && !frame::backdrop::discovering() { return false; }
         if frame::backdrop::discovering() {
-            frame::backdrop::replayable_surface(self.place(r));
+            frame::backdrop::replayable_surface(self.place(span));
             self.declare(r, frame::backdrop::GLASS_COMMAND, |data| {
                 use frame::backdrop::Value;
                 [look.onset, look.reach, look.alpha].record(data);
@@ -1057,8 +1057,7 @@ impl Painter {
             });
             return true;
         }
-        let m = self.place(r);
-        nj_gfx::gfx::draw_header_backdrop(m.x, m.y, m.w, m.h, nj_gfx::gfx::HeaderLook { alpha: look.alpha * self.a, ..look })
+        nj_gfx::gfx::draw_header_backdrop(self.place(r), self.place(span), nj_gfx::gfx::HeaderLook { alpha: look.alpha * self.a, ..look })
     }
     /// [`tex`](Self::tex) with the focus edge-sheen (the 1px inset perimeter rim) baked into the SAME
     /// pass — rim only, no shadow — plus the focused tile's lit-glass edge, at the pop `f` (0 at

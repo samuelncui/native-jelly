@@ -2336,8 +2336,8 @@ pub(crate) fn profile_chip_at(mx: f32, my: f32) -> bool {
 // the design system's `route-screen` card. It had two callers and has none: the Library became one
 // continuous document on 2026-09-05 and Search followed it the same day, and a screen whose head
 // scrolls with its content has nothing for a veil to stand on. `git log -S nav_scrim` is the recipe.
-// The Library's toolbar rests at the top again: what its posters do there is
-// `poster_grid::draw_header_blur` and `poster_grid::draw_header_fade`.
+// The Library's toolbar rests at the top again: what scrolls under it melts away in
+// `poster_grid::draw_header_strip`.
 //
 // It took `/tmp/nativejelly-navglass` with it — the frosted-material prototype of the same band. The
 // idea (content should FROST under the top chrome rather than dissolve into flat grey) keeps coming

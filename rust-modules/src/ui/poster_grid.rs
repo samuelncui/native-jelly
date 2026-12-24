@@ -281,30 +281,55 @@ pub(crate) fn header_fade(edge: f32, rows: std::ops::Range<usize>, style: &RowSt
     (edge - row_top(under)).min(next).clamp(0.0, HEADER_FADE)
 }
 
-/// **Blur a wall as it passes under its header.** `strip` ends at the bottom a little below the
-/// header's own controls; from there up the picture blurs more and more and melts into the page's
-/// ground, which is all there is at the strip's top. `alpha` is the whole effect's. One quad of its
-/// own shader ([`crate::ui::Painter::header_blur`]). Draw it after everything that passes under the
-/// header and before the header's controls. On a frame whose blur could not be made, the wall fades
-/// out over its cut ([`blurred_wall_top`]) instead.
-pub(crate) fn draw_header_blur(p: crate::ui::Painter, strip: Rect, alpha: f32, ground: impl Fn(f32, f32) -> [f32; 3]) {
-    let look = nj_gfx::gfx::HeaderLook { onset: HEADER_ONSET, reach: 18.0, alpha,
-        ground: [ground(strip.x, strip.y), ground(strip.x + strip.w, strip.y)] };
-    if !p.header_blur(strip, look) {
-        draw_header_fade(p, blurred_wall_top(strip, alpha >= 1.0), HEADER_ONSET, ground);
+/// How tall the strip is in which a page's content melts away under its header.
+pub(crate) const HEADER_STRIP: f32 = 104.0;
+
+/// How far above its bottom edge a blurred strip has taken over from the sharp content.
+const HEADER_ONSET: f32 = 30.0;
+
+/// The ground's share of the picture `up` px above the strip's bottom edge: a third where a row at
+/// rest ends, two thirds behind the middle of the header's controls, nearly all from their upper edge
+/// up. `fs_header.frag` draws the same curve.
+pub(crate) fn header_veil(up: f32) -> f32 {
+    let rise = (up / HEADER_STRIP).clamp(0.0, 1.0);
+    let veil = rise * (2.0 - rise);
+    veil * veil * (3.0 - 2.0 * veil) * (up / HEADER_ONSET).clamp(0.0, 1.0)
+}
+
+/// **Let a page's content melt away as it passes under the header.** From the bottom of `strip` up
+/// the picture turns into the page's ground (`ground(x, y)`, its colour at a point), which is all
+/// there is at the top; with `blur` it also gets softer and softer on the way
+/// ([`crate::ui::Painter::header_blur`]). `span` is everywhere the page's strip can be. Draw it after
+/// everything that passes under the header, cut at [`header_cut`], and before the header's controls.
+pub(crate) fn draw_header_strip(p: crate::ui::Painter, strip: Rect, span: Rect, blur: bool, ground: impl Fn(f32, f32) -> [f32; 3]) {
+    let ends = |y: f32| [ground(strip.x, y), ground(strip.x + strip.w, y)];
+    let look = nj_gfx::gfx::HeaderLook { onset: HEADER_ONSET, reach: 18.0, ground: ends(strip.y), alpha: 1.0 };
+    if blur {
+        // On a frame whose blur could not be made, the content still ends at its cut: fade it there.
+        if !p.header_blur(strip, span, look) { draw_header_fade(p, header_shown_from(strip), HEADER_ONSET, ground); }
+        return;
+    }
+    // The curve in straight pieces, one quad each.
+    const STOPS: [f32; 7] = [HEADER_STRIP, 64.0, 52.0, 38.0, 26.0, 13.0, 0.0];
+    let bottom = strip.y + strip.h;
+    let edge = |up: f32| ends(bottom - up).map(|[r, g, b]| [r, g, b, header_veil(up)]);
+    for (hi, lo) in STOPS.iter().zip(&STOPS[1..]) {
+        let ([tl, tr], [bl, br]) = (edge(*hi), edge(*lo));
+        p.grad4(Rect::new(strip.x, bottom - hi, strip.w, hi - lo), [tl, tr, br, bl]);
     }
 }
 
-/// How far above its bottom edge a blurred strip has taken over from the sharp wall.
-const HEADER_ONSET: f32 = 30.0;
+/// From where down the sharp content of a blurred `strip` shows through at all.
+pub(crate) fn header_shown_from(strip: Rect) -> f32 { strip.y + strip.h - HEADER_ONSET }
 
-/// Where a wall blurred in `strip` is cut. For the picture the blur is made from, one of its pixels
-/// below the strip's top: its scissor rounds outwards, and a line of posters left above the strip
-/// would shine in the glass over it. For the visible picture, once the blur is all there (`whole`),
-/// where it has taken over: the posters above that line would be drawn and covered.
-pub(crate) fn blurred_wall_top(strip: Rect, whole: bool) -> f32 {
+/// Where content that melts away in `strip` is cut: a little under the strip's top, where the ground
+/// covers it. Little is one pixel of the small picture that glass over the strip and the blur itself
+/// are made from: a scissor there rounds outwards, and a line of posters left above the strip would
+/// shine in that glass. In the visible picture a blurred strip is all there from
+/// [`HEADER_ONSET`] up, and the posters above that would be drawn and covered.
+pub(crate) fn header_cut(strip: Rect, blur: bool) -> f32 {
     let source = nj_gfx::gfx::blur_source_pass() || crate::ui::frame::backdrop::discovering();
-    if whole && !source { strip.y + strip.h - HEADER_ONSET } else { strip.y + nj_gfx::gfx::BLUR_DIRECT_SCALE as f32 }
+    if blur && !source { header_shown_from(strip) } else { strip.y + nj_gfx::gfx::BLUR_DIRECT_SCALE as f32 }
 }
 
 /// **Fade a wall out under its header**: over the cut at `edge`, `height` tall, lay the page's own
@@ -358,16 +383,19 @@ mod tests {
         assert_eq!(header_fade(edge, 0..1, &STYLE, |_| 0.0), HEADER_FADE, "the last row has none after it");
     }
 
-    /// Rounded out to the pixels of the picture the blur is made from, the wall stays in the strip.
+    /// Rounded out to the pixels of the small picture that glass is made from, the wall stays in the strip.
     #[test]
-    fn no_poster_is_left_above_the_blurred_strip() {
+    fn no_poster_is_left_above_the_header_strip() {
         use crate::ui::frame::backdrop;
         let px = nj_gfx::gfx::BLUR_DIRECT_SCALE as f32;
         let _walk = backdrop::discover(Default::default());
         for y in 0..8 {
             let strip = Rect::new(0.0, y as f32, SCR_W, 104.0);
-            let top = blurred_wall_top(strip, true);
-            assert!((top / px).floor() * px >= strip.y, "strip at {y}, wall from {top}");
+            for blur in [true, false] {
+                let top = header_cut(strip, blur);
+                assert!((top / px).floor() * px >= strip.y, "strip at {y}, wall from {top}");
+                assert!(header_veil(strip.y + strip.h - top) > 0.99, "and the ground covers its edge");
+            }
         }
     }
 

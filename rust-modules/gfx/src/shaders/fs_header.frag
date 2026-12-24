@@ -28,8 +28,7 @@ void main(){
          + texture2D(u_tex, v_cuv + vec2(r.x, -r.y)).rgb + texture2D(u_tex, v_cuv + vec2(-r.x, r.y)).rgb;
   c = mix(u_source_ground, c * 0.25, u_source_alpha);
   vec3 ground = mix(u_ground_l, u_ground_r, v_p.x * u_across + 0.5);
-  // The ground's share: a third where a row at rest ends, two thirds behind the middle of the
-  // header's controls, nearly all from their upper edge up.
+  // The ground's share, `poster_grid::header_veil`'s curve.
   float veil = rise * (2.0 - rise);
   c = mix(c, ground, veil * veil * (3.0 - 2.0 * veil));
   gl_FragColor = vec4(plx_dither(c), cover * u_alpha);

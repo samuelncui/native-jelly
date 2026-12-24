@@ -985,17 +985,19 @@ already the decisive one: it paid the full bill for a blur of the app's own flat
 ### The header blur (2026-12-24)
 
 The Library's toolbar rests at the top again while posters scroll under it, so the question came back.
-`poster_grid::draw_header_blur` answers it with a strip that is not a glass surface, behind Settings'
-*Header blur*. Off, the posters fade into the page's ground under the toolbar: one gradient quad, no
-blur. A playlist's page always fades, because its header is text on the ground itself.
+`poster_grid::draw_header_strip` answers it with a strip that is not a glass surface. Everything that
+scrolls passes through it, the shelves and the headings as much as the wall: the strip ends a little
+under the main bar, and comes down with the toolbar as that comes to rest. Behind Settings' *Header
+blur*: off, the same strip only fades, in six gradient quads over the same area. A playlist's page
+always fades, because its header is text on the ground itself.
 
 | the refusal's reason | the header blur |
 |---|---|
 | the composite is four fifths of the added work, 410,880 px of `fs_glass` | the strip is 1,920 x 104 = 199,680 px of `fs_header`: four taps and two mixes, no lens, rim or frost |
-| the direct source chain adds `region x 7/16` | the same chain, over 1,920 x 280: about 235,000 px |
+| the direct source chain adds `region x 7/16` | the same chain, over 1,920 x 322, everywhere the strip can be: about 270,000 px |
 | a surface whose blur reaches the band has to copy the screen | the strip can be replayed into another source (`backdrop::replayable_surface`), so the tab bar's glass keeps its direct source |
 | one blur radius, so a hard line across the moving grid | the shader widens its taps with height and starts from no coverage at the bottom edge, so there is no line |
-| Search paid for a blur of flat ground | only the Library has it, over its wall of posters, and only while its toolbar is at the top |
+| Search paid for a blur of flat ground | only the Library has it, over its shelves and its wall of posters |
 
 **It is lighter, not free.** On the GPU this document measures, even half the band may cost
 frames, so the switch starts off on the Mali generations before Bifrost
@@ -1003,7 +1005,7 @@ frames, so the switch starts off on the Mali generations before Bifrost
 draws nothing again. The pixel counts are arithmetic over the code.
 
 Measured on 2026-12-24 on an LG OLED G6 (webOS 11.2, Mali-G510), a debug build, a library of 240
-series scrolled for about 4 s a leg. No frame was dropped in any of them, and 95% of the frames took
+series scrolled for about 4 s a leg, when the strip was over the wall alone and its source 280 px tall. No frame was dropped in any of them, and 95% of the frames took
 18 ms or less:
 
 | leg | fps min, blur on | fps min, off | longest frame, on | longest frame, off |

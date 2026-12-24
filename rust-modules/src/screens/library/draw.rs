@@ -92,7 +92,10 @@ mod layer_tests {
 }
 
 impl LibraryScreen {
-    fn header_blurs(&self) -> bool { self.layout.grid_head && crate::screens::registry::header_blur_on() }
+    /// Where the page's content is cut under the header, the shelves as much as the wall.
+    fn header_cut(&self) -> f32 {
+        poster_grid::header_cut(self.layout.header_strip(self.scroll.pos), crate::screens::registry::header_blur_on())
+    }
 
     pub(super) fn draw_page<H: LibraryLike>(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         // **The Library's own phase names**, in the `hm.*`/`st.*` family — `/tmp/nativejelly-cpuprof`
@@ -118,9 +121,7 @@ impl LibraryScreen {
         let alpha = self.page_fade.alpha() * self.grid_fade.alpha();
         layers(|layer| match layer {
             Layer::Grid => crate::ui::profile::phase("lb.grid", || {
-                self.pair.detail.wall_top = if self.header_blurs() && self.layout.header_blur(self.scroll.pos) > 0.0 {
-                    poster_grid::blurred_wall_top(self.layout.header_strip(), self.layout.header_blur(self.scroll.pos) >= 1.0)
-                } else { self.layout.grid_clip_top() };
+                self.pair.detail.wall_top = self.header_cut();
                 draw_faded_part_at(&mut self.pair.detail, f, layout.detail, alpha);
             }),
             Layer::Document => crate::ui::profile::phase("lb.document", || self.draw_document(f)),
@@ -138,12 +139,10 @@ impl LibraryScreen {
 
     fn draw_document<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
         let env = Env::inert();
-        let shown = self.layout.head_alpha(self.scroll.pos);
-        if shown > 0.0 {
-            let parent = f.page_alpha;
-            f.page_alpha = parent * shown;
+        let cut = self.header_cut();
+        {
+            let _under = f.clip(f.painter, Rect::new(0.0, cut, SCR_W, SCR_H - cut));
             self.draw_blocks_above_the_toolbar(f);
-            f.page_alpha = parent;
         }
         self.draw_header_pass(f);
         self.draw_toolbar(f);
@@ -199,7 +198,7 @@ impl LibraryScreen {
         }
     }
 
-    /// The wall and the blocks above it as they pass under the page's header.
+    /// Everything that scrolls, as it passes under the page's header.
     fn draw_header_pass<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
         let p = f.painter.alpha(f.page_alpha);
         // What the page's ground looks like while the page is still fading in over the clear colour.
@@ -209,12 +208,8 @@ impl LibraryScreen {
             let full = self.ground.sample(x, y);
             std::array::from_fn(|i| clear[i] + (full[i] - clear[i]) * shown)
         };
-        if self.header_blurs() {
-            let alpha = self.layout.header_blur(self.scroll.pos);
-            if alpha > 0.0 { poster_grid::draw_header_blur(p, self.layout.header_strip(), alpha, ground); }
-        } else {
-            poster_grid::draw_header_fade(p, self.layout.grid_clip_top(), self.layout.header_fade(self.scroll.pos), ground);
-        }
+        poster_grid::draw_header_strip(p, self.layout.header_strip(self.scroll.pos), layout::HEADER_SPAN,
+            crate::screens::registry::header_blur_on(), ground);
     }
 
     fn draw_more<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
