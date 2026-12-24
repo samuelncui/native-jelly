@@ -265,6 +265,9 @@ pub(crate) struct MenuPlayAwait {
     /// blocking arm's, which read whatever `crate::metadata::current()` happened to hold even
     /// when the fetch had failed and it was a stale, unrelated show).
     season_index: Option<i64>,
+    /// The page that was on top at the press. The wait is for the viewer who stayed there: once
+    /// another page is up, neither the player nor this item's page may come over it.
+    page: Option<nj_machine::machine::EntryId>,
     hud_ms: u32,
     /// The frame clock past which the wait gives up and lands on the page anyway — the same
     /// shape and the same 12s ceiling `dev::scenarios::play_arm`'s own `play_await` uses for
@@ -338,6 +341,7 @@ pub(crate) unsafe fn activate_card(
                     sid,
                     expect,
                     season_index: (mm.kind == 2).then_some(mm.season_index as i64),
+                    page: pages.nav.top_page().map(|page| page.id),
                     hud_ms,
                     deadline: now.wrapping_add(12_000),
                 });
@@ -381,15 +385,18 @@ pub(crate) unsafe fn menu_play_tick(
     menu_play_await: &mut Option<MenuPlayAwait>,
     now: u32,
 ) {
-    let Some(MenuPlayAwait { sid, expect, season_index, hud_ms, deadline }) = menu_play_await.clone() else {
+    let Some(MenuPlayAwait { sid, expect, season_index, page, hud_ms, deadline }) = menu_play_await.clone() else {
         return;
     };
     // Something else already moved the app onto the player this frame (a different press, an
-    // auto-advance) — the wait is moot and must not fire a second Play on top of it.
-    if super::bridge::player(pages).is_some() {
+    // auto-advance), or the viewer went on to another page — the wait is moot and must not fire a
+    // Play, or open this item's page, on top of it.
+    if super::bridge::player(pages).is_some() || pages.nav.top_page().map(|top| top.id) != page {
         *menu_play_await = None;
         return;
     }
+    // The viewer has asked for a page that is not up yet: once it is, the test above decides.
+    if pages.has_pending_navigation() { return; }
     let landed = bridge.metadata_view().current()
         .map(|d| crate::catalog::same_item((d.sid, &d.rk), (sid, &expect)))
         .unwrap_or(false);
@@ -516,6 +523,24 @@ mod activate_card_tests {
         assert!(menu_play_await.is_none(), "the ceiling must end the wait");
         assert!(pages.has_pending_navigation(),
             "…and land on the page rather than leaving the press with no effect at all");
+    }
+
+    /// A show's Play is dropped once the viewer has gone to another page: its answer, or its ceiling,
+    /// opens nothing over the page they are on.
+    #[test]
+    fn a_show_play_is_dropped_when_another_page_is_up() {
+        let _guard = nj_base::testlock::serial();
+        let mut ps = crate::route::PlaybackSession::default();
+        let mt = unsafe { nj_base::task::MainThread::assume() };
+        let mut pa = crate::player::adapter::PlayerAdapter::new(mt);
+        let mut pages = crate::ui::dispatch::Dispatcher::<super::super::bridge::AppHost>::new();
+        let mut bridge = super::super::bridge::Bridge::for_test(|| 0);
+        // pressed on a page that is not the one on top now
+        let mut menu_play_await = Some(MenuPlayAwait { sid: crate::catalog::ServerId::UNSET, expect: "show-1".into(),
+            season_index: None, page: Some(nj_machine::machine::EntryId(99)), hud_ms: 1000, deadline: 12_000 });
+        unsafe { menu_play_tick(&mut ps, &mut pa, &mut pages, &mut bridge, &mut menu_play_await, 12_001); }
+        assert!(menu_play_await.is_none(), "the wait is over");
+        assert!(!pages.has_pending_navigation(), "and opens nothing");
     }
 
     #[test]
