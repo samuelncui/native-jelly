@@ -37,12 +37,15 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use crate::jf::auth::{AuthError, QuickConnect, SignedIn};
 use crate::catalog::Origin;
+use crate::ui::card_row::{self, CardAt, RowStyle};
+use crate::ui::consts::GAP;
 use crate::ui::frame::Budget;
 use crate::ui::label::{HAlign, Label, VAlign};
+use crate::ui::poster_grid::{self, CardPops, Wall};
 use crate::ui::route_screen::{RouteGround, RouteLayout};
 use crate::ui::screen::{
     Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, FocusSource, FocusTarget,
-    Focusable, GroupKind, GroupSpec, HitSource, Hover, Placed, RenderStrategy, Screen, ScreenEvent,
+    Focusable, GroupKind, GroupSpec, HitSource, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent,
     Seat, Step, Stop,
 };
 use crate::ui::text_buffer::TextBuffer;
@@ -83,10 +86,19 @@ const PERSON: u32 = 100;
 const MAX_PEOPLE: usize = 11;
 const PEOPLE_COLS: usize = 4;
 const PERSON_DISC: f32 = 120.0;
-const PERSON_H: f32 = PERSON_DISC + 16.0 + 36.0 + 30.0;
+/// The line "On this TV" under a name.
+const ON_TV_H: f32 = theme::size::MICRO as f32;
+/// A person, across the panel's form from `x`, `w` wide.
+const fn person_style(x: f32, w: f32) -> RowStyle {
+    let disc = poster_grid::spread(RowStyle { margin_x: x, circular: true, ..RowStyle::sized(PERSON_DISC, PERSON_DISC) }, PEOPLE_COLS, x + w);
+    let named = disc.named(disc.cell_w, theme::size::LABEL);
+    RowStyle { name_h: named.name_h + theme::space::XS + ON_TV_H, ..named }
+}
 /// `GroupId(0)` is the container's default fresh-mount target, so the first frame seats with no
 /// correction of its own.
 const GROUP: GroupId = GroupId(0);
+/// The server's list, which presses like every wall of cards.
+const PEOPLE: GroupId = GroupId(1);
 
 /// Quick Connect is polled, not pushed; the web client asks every five seconds, a television that
 /// is being looked at can afford twice that.
@@ -127,8 +139,6 @@ const FIELD_SZ: i32 = theme::size::HEADLINE;
 const BUTTON_SZ: i32 = theme::size::BODY;
 const CARET_W: f32 = 3.0;
 const POP_MS: u32 = 450;
-/// A focused person in the server's list grows by the shared control pop.
-const CTRL_POP: f32 = crate::ui::widgets::CTRL_FOCUS_SCALE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -203,6 +213,8 @@ struct Form {
     or_rule: Option<Rect>,
     recent_caption: Option<Rect>,
     buttons: Vec<(u32, Rect)>,
+    /// The wall of people in the server's list, down to the last name.
+    people: Rect,
 }
 
 pub(crate) struct JfLoginScreen {
@@ -225,6 +237,8 @@ pub(crate) struct JfLoginScreen {
     spin: nj_machine::motion::Phase,
     spin_ms: f32,
     pop: CtlPop<3>,
+    /// The pop of the people in the server's list.
+    pops: CardPops,
     ground: RouteGround,
     recent: Option<Recent>,
     /// *Add a user* on the server already signed in to, rather than a first sign-in.
@@ -307,6 +321,7 @@ impl JfLoginScreen {
             spin: nj_machine::motion::Phase::default(),
             spin_ms: 0.0,
             pop: CtlPop::new(),
+            pops: CardPops::new(),
             ground: RouteGround::new(),
             recent,
             adding: false,
@@ -330,13 +345,13 @@ impl JfLoginScreen {
         }
     }
 
-    /// The controls that pop on focus, in their [`CtlPop`] slots. A person's avatar is not one.
+    /// The controls that pop on focus, in their [`CtlPop`] slots.
     fn buttons(&self) -> &'static [u32] {
         match self.stage {
             Stage::Server => &[CONNECT, RECENT],
             Stage::Credentials => &[SIGN_IN, QUICK, CHANGE],
             Stage::QuickConnect => &[USE_PASSWORD, CHANGE],
-            Stage::Pick => &[OTHER, QUICK],
+            Stage::Pick => &[QUICK],
             Stage::Consent => &[ALLOW, NOT_NOW],
         }
     }
@@ -388,28 +403,19 @@ impl JfLoginScreen {
         }
     }
 
-    /// Focus across the server's list: LEFT/RIGHT along a row, UP/DOWN a column, DOWN from the last
-    /// row to Quick Connect and UP from it back to the row's end.
-    fn grid_step(&self, elem: u32, dir: Dir) -> Option<u32> {
+    /// The people of the server's list and *Other user* on the panel, with the focus on `focus`.
+    fn wall(&self, form: &Form, focus: Option<FocusKey<u32>>, press: f32) -> Wall<'_> {
         let grid = self.grid();
-        if elem == QUICK {
-            return (dir == Dir::Up).then(|| *grid.last().expect("Other user is always there"));
-        }
-        let i = grid.iter().position(|&e| e == elem)?;
-        let n = grid.len();
-        match dir {
-            Dir::Left if i % PEOPLE_COLS > 0 => Some(grid[i - 1]),
-            Dir::Right if i % PEOPLE_COLS < PEOPLE_COLS - 1 && i + 1 < n => Some(grid[i + 1]),
-            Dir::Up => i.checked_sub(PEOPLE_COLS).map(|j| grid[j]),
-            Dir::Down if (i / PEOPLE_COLS + 1) * PEOPLE_COLS < n => Some(grid[(i + PEOPLE_COLS).min(n - 1)]),
-            Dir::Down => Some(QUICK),
-            _ => None,
-        }
+        let focus = focus.filter(|k| k.entry == self.entry)
+            .and_then(|k| grid.iter().position(|&e| e == k.elem).map(|i| (k.elem, i)));
+        Wall { sty: person_style(form.people.x, form.people.w), cols: PEOPLE_COLS, n: grid.len(), y: form.people.y,
+            pops: &self.pops, focus, press, centred: false }
     }
 
-    /// The server's list is a grid: its people and *Other user*, [`PEOPLE_COLS`] to a row, with
-    /// Quick Connect under it.
+    /// The server's list is a wall: its people and *Other user*, [`PEOPLE_COLS`] to a row, with
+    /// Quick Connect under it. No other step has one.
     fn grid(&self) -> Vec<u32> {
+        if self.stage != Stage::Pick { return Vec::new(); }
         let mut v: Vec<u32> = (0..self.shown().len() as u32).map(|i| PERSON + i).collect();
         v.push(OTHER);
         v
@@ -688,6 +694,9 @@ impl JfLoginScreen {
             .filter(|k| k.entry == self.entry)
             .and_then(|k| self.buttons().iter().position(|&b| b == k.elem));
         self.pop.step(focused, t.dt());
+        let person = cx.focus.current.filter(|k| k.entry == self.entry)
+            .and_then(|k| self.grid().iter().position(|&e| e == k.elem).map(|i| (k.elem, i)));
+        self.pops.tick(person, PEOPLE_COLS, &RowStyle::sized(PERSON_DISC, PERSON_DISC), t.dt());
     }
 
     fn activate<H: AppLike>(&mut self, elem: u32, fx: &mut Effects<'_, H>) {
@@ -869,6 +878,7 @@ impl JfLoginScreen {
             or_rule: None,
             recent_caption: None,
             buttons: Vec::new(),
+            people: Rect::new(x, 0.0, w, 0.0),
         };
         let field = |form: &mut Form, y: &mut f32, field: u32| {
             form.labels.push((field, Rect::new(x, *y, w, LABEL_H)));
@@ -961,17 +971,11 @@ impl JfLoginScreen {
             }
             Stage::Pick => {
                 form.card = Some(Rect::new(x, y, w, LABEL_H));
-                y += LABEL_H + theme::space::LG;
-                let grid = self.grid();
-                let cell_w = w / PEOPLE_COLS as f32;
-                for (i, &elem) in grid.iter().enumerate() {
-                    let (row, col) = (i / PEOPLE_COLS, i % PEOPLE_COLS);
-                    let cy = y + row as f32 * (PERSON_H + theme::space::MD);
-                    let cx = x + col as f32 * cell_w + (cell_w - PERSON_DISC) * 0.5;
-                    form.buttons.push((elem, Rect::new(cx, cy, PERSON_DISC, PERSON_DISC)));
-                }
-                let rows = grid.len().div_ceil(PEOPLE_COLS);
-                y += rows as f32 * PERSON_H + (rows - 1) as f32 * theme::space::MD;
+                y += LABEL_H + GAP;
+                let style = person_style(x, w);
+                let rows = self.grid().len().div_ceil(PEOPLE_COLS);
+                form.people = Rect::new(x, y + style.grow_y(), w, rows as f32 * poster_grid::row_pitch(&style) - GAP);
+                y = form.people.y + form.people.h;
                 form.status.y = y;
                 y += STATUS_H;
                 form.recent_caption = Some(Rect::new(x, y, w, LABEL_H));
@@ -993,6 +997,7 @@ impl JfLoginScreen {
         form.or_rule.as_mut().map(mv);
         form.recent_caption.as_mut().map(mv);
         mv(&mut form.status);
+        mv(&mut form.people);
         for (_, r) in form.labels.iter_mut().chain(form.fields.iter_mut()).chain(form.buttons.iter_mut()) {
             mv(r);
         }
@@ -1006,15 +1011,6 @@ impl JfLoginScreen {
             (CHANGE, Some(person)) => cstring(&msg::jellyfin_login_not_user(&person.name)),
             _ => button_label(button).to_owned(),
         }
-    }
-
-    fn elem_rect(&self, elem: u32, measure: &dyn Measure) -> Option<Rect> {
-        let form = self.form(measure);
-        form.fields
-            .iter()
-            .chain(form.buttons.iter())
-            .find(|(e, _)| *e == elem)
-            .map(|(_, r)| *r)
     }
 
     /// Which field an error is about, for its red rim: the address, or the password.
@@ -1170,13 +1166,8 @@ impl JfLoginScreen {
 
     /// One tile of the server's list: the person's avatar (or *Other user*'s outline), their name,
     /// and — someone already on this television — "On this TV", the whole tile quietened.
-    fn draw_person(&self, p: Painter, elem: u32, rect: Rect, focused: bool, scale: f32) {
-        let r = Rect::new(
-            rect.cx() - rect.w * scale * 0.5,
-            rect.cy() - rect.h * scale * 0.5,
-            rect.w * scale,
-            rect.h * scale,
-        );
+    fn draw_person(&self, p: Painter, elem: u32, at: &CardAt, sty: &RowStyle, focused: bool, measure: &dyn Measure) {
+        let r = at.rect();
         let person = self.person(elem);
         let on_tv = person.is_some_and(|p| p.on_tv.is_some());
         let p = if on_tv && !focused { p.alpha(0.55) } else { p };
@@ -1201,20 +1192,11 @@ impl JfLoginScreen {
                 msg::jellyfin_login_other_user()
             }
         };
-        let cell_w = rect.w + 2.0 * theme::space::LG;
-        let tx = rect.cx() - cell_w * 0.5;
-        let ty = rect.y + rect.h + (r.h - rect.h) * 0.5 + 16.0;
-        let ink = if focused { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY };
-        let mut view = TextView::new(name, theme::size::LABEL, ink).h(HAlign::Center).max_lines(1);
-        if focused {
-            view = view.bold();
-        }
-        view.draw(p, Rect::new(tx, ty, cell_w, 36.0));
+        card_row::draw_name_under(p, name, at, sty, theme::size::LABEL, focused, measure);
         if on_tv {
-            TextView::new(msg::jellyfin_login_on_this_tv(), theme::size::MICRO, theme::TEXT_TERTIARY)
-                .h(HAlign::Center)
-                .max_lines(1)
-                .draw(p, Rect::new(tx, ty + 34.0, cell_w, 30.0));
+            Label::new(msg::jellyfin_login_on_this_tv_c().as_ptr(), theme::size::MICRO, theme::TEXT_TERTIARY)
+                .h(HAlign::Center).v(VAlign::CapTop)
+                .draw(p, Rect::new(at.stands().cx() - sty.cell_w * 0.5, at.rest.y + sty.h + sty.name_h - ON_TV_H, sty.cell_w, 0.0));
         }
     }
 
@@ -1587,6 +1569,7 @@ impl<H: AppLike> Focusable<H> for JfLoginScreen {
             .map(|(_, r)| *r)
             .reduce(|a, b| a.union(b))
             .unwrap_or(Rect::FULL);
+        let people = self.grid().len();
         out.push(GroupSpec {
             id: GROUP,
             kind: GroupKind::Free,
@@ -1594,18 +1577,34 @@ impl<H: AppLike> Focusable<H> for JfLoginScreen {
             reachable: AxisMask::BOTH,
             edge: [EdgeRule::Stop; 4],
             extent,
-            len: self.elems().count(),
+            len: self.elems().count() - people,
             elem: ElemKind::Bare,
         });
+        if people > 0 {
+            out.push(GroupSpec {
+                id: PEOPLE,
+                kind: GroupKind::Free,
+                seat: Seat::First,
+                reachable: AxisMask::BOTH,
+                edge: [EdgeRule::Stop; 4],
+                extent: form.people,
+                len: people,
+                elem: ElemKind::Control,
+            });
+        }
     }
     fn group_of(&self, key: &u32, _cx: &Cx<'_, H>) -> Option<GroupId> {
-        self.elems().any(|e| e == *key).then_some(GROUP)
+        let group = if self.grid().contains(key) { PEOPLE } else { GROUP };
+        self.elems().any(|e| e == *key).then_some(group)
     }
     /// The panel is a column: UP/DOWN walk [`JfLoginScreen::order`]. Quick Connect's two buttons
-    /// are a row: LEFT/RIGHT walk them. Everything else is an edge.
+    /// are a row: LEFT/RIGHT walk them. The server's list is a wall. Everything else is an edge.
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, _cx: &Cx<'_, H>) -> Step<u32> {
         if self.stage == Stage::Pick {
-            return self.grid_step(key.elem, dir).map_or(Step::Edge, |elem| Step::Move(self.key(elem)));
+            let grid = self.grid();
+            let next = grid.iter().position(|&e| e == key.elem)
+                .and_then(|i| poster_grid::neighbour(i, grid.len(), PEOPLE_COLS, dir));
+            return next.map_or(Step::Edge, |i| Step::Move(self.key(grid[i])));
         }
         let order = self.order();
         let Some(i) = order.iter().position(|&e| e == key.elem) else { return Step::Edge };
@@ -1619,9 +1618,13 @@ impl<H: AppLike> Focusable<H> for JfLoginScreen {
         };
         next.map_or(Step::Edge, |elem| Step::Move(self.key(elem)))
     }
-    fn place(&self, key: &u32, cx: &Cx<'_, H>, _at: At) -> Option<Placed> {
+    fn place(&self, key: &u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
         let index = self.elems().position(|e| e == *key)?;
-        let rect = self.elem_rect(*key, cx.measure)?;
+        let form = self.form(cx.measure);
+        if let Some(i) = self.grid().iter().position(|e| e == key) {
+            return Some(self.wall(&form, cx.focus.current, 1.0).placed(i, at, Rect::FULL));
+        }
+        let rect = form.fields.iter().chain(form.buttons.iter()).find(|(e, _)| e == key).map(|(_, r)| *r)?;
         Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(index as u32) })
     }
     fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, H>) -> FocusKey<u32> {
@@ -1631,8 +1634,13 @@ impl<H: AppLike> Focusable<H> for JfLoginScreen {
             self.key(self.first())
         }
     }
-    fn seat(&self, _g: GroupId, _from: Placed, _cx: &Cx<'_, H>) -> FocusKey<u32> {
-        self.key(self.first())
+    /// DOWN from the server's list is Quick Connect, and UP from there the end of the list.
+    fn seat(&self, g: GroupId, _from: Placed, _cx: &Cx<'_, H>) -> FocusKey<u32> {
+        self.key(match (self.stage, g) {
+            (Stage::Pick, PEOPLE) => OTHER,
+            (Stage::Pick, _) => QUICK,
+            _ => self.first(),
+        })
     }
 }
 
@@ -1653,6 +1661,9 @@ impl<H: AppLike> Machine<H> for JfLoginScreen {
             ScreenEvent::WillLeave(_) | ScreenEvent::Cover | ScreenEvent::Suspend => self.close(fx),
             ScreenEvent::Tick(t) => self.tick(*t, cx, fx),
             ScreenEvent::Activate(elem) => self.activate(*elem, fx),
+            ScreenEvent::PressCommit(_) => {
+                if let Some(key) = cx.focus.current.filter(|k| k.entry == self.entry) { self.activate(key.elem, fx); }
+            }
             ScreenEvent::FocusMoved { to, .. } => {
                 if self.editing.is_some_and(|field| field != to.elem) {
                     self.close(fx);
@@ -1731,6 +1742,12 @@ impl<H: AppLike> Screen<H> for JfLoginScreen {
     fn crumb(&self, _cx: &Cx<'_, H>) -> Option<std::borrow::Cow<'_, str>> {
         None
     }
+    fn links(&self, out: &mut Vec<Link>) {
+        if self.stage == Stage::Pick {
+            out.push(Link { from: PEOPLE, dir: Dir::Down, to: GROUP });
+            out.push(Link { from: GROUP, dir: Dir::Up, to: PEOPLE });
+        }
+    }
     fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, H>) {}
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         let p = f.painter;
@@ -1788,12 +1805,6 @@ impl<H: AppLike> Screen<H> for JfLoginScreen {
                 self.draw_recent(p, rect, focus == Some(button), scale);
                 continue;
             }
-            if button == OTHER || self.person(button).is_some() {
-                let focused = focus == Some(button);
-                let scale = if button == OTHER { scale } else if focused { CTRL_POP } else { 1.0 };
-                self.draw_person(p, button, rect, focused, scale);
-                continue;
-            }
             let label = self.label_of(button);
             let mut b = Button::new(label.as_ptr(), BUTTON_SZ, rect)
                 .focused(focus == Some(button))
@@ -1803,7 +1814,17 @@ impl<H: AppLike> Screen<H> for JfLoginScreen {
             }
             b.draw(&Env::inert(), p);
         }
+        let wall = self.wall(&form, f.focus.current, f.press.scale);
+        let grid = self.grid();
+        for i in wall.each() {
+            self.draw_person(p, grid[i], &wall.at(i), &wall.sty, focus == Some(grid[i]), f.measure);
+        }
         if f.records_stops() {
+            let resting = Wall { press: 1.0, ..wall };
+            for i in resting.each() {
+                let Placed { rect, rest_rect, clip, .. } = resting.placed(i, At::Drawn, Rect::FULL);
+                f.stop(p, Stop { key: self.key(grid[i]), rect, rest_rect, clip, hover: Hover::Focus, activate: Activate::Press });
+            }
             for &(elem, rect) in form.fields.iter().chain(form.buttons.iter()) {
                 self.stop(f, p, elem, rect);
             }
@@ -2024,10 +2045,7 @@ mod tests {
         let mut s = adding(people);
         assert_eq!(s.order(), [PERSON, PERSON + 1, PERSON + 2, OTHER, QUICK]);
         assert_eq!(s.first(), PERSON + 1, "focus starts on the first person not on this TV");
-        assert_eq!(s.grid_step(PERSON, Dir::Right), Some(PERSON + 1));
-        assert_eq!(s.grid_step(PERSON + 1, Dir::Down), Some(QUICK), "one row, then Quick Connect");
-        assert_eq!(s.grid_step(QUICK, Dir::Up), Some(OTHER));
-        assert_eq!(s.grid_step(OTHER, Dir::Right), None);
+        assert_eq!(s.grid(), [PERSON, PERSON + 1, PERSON + 2, OTHER], "a wall of its own above Quick Connect");
 
         let (loops, auth) = effects(&mut s, |s, fx| s.activate(PERSON, fx));
         assert_eq!((loops, auth), (vec![LoopReq::PickJellyfinUser(0)], vec![]), "Alex is on this TV already");
