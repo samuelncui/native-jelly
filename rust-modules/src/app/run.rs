@@ -5363,6 +5363,9 @@ mod lifecycle_regression_tests {
             crate::player::SHARED.playpos_ns.store(300_000_000_000, std::sync::atomic::Ordering::Relaxed);
             crate::player::SHARED.duration_ns.store(600_000_000_000, std::sync::atomic::Ordering::Relaxed);
             crate::player::SHARED.seen_frame.store(true, std::sync::atomic::Ordering::Relaxed);
+            // in a healthy pipeline: the rig's engine has no media, and a failed one with a picture on
+            // screen is released by the pump, which takes the end of the stream back
+            crate::player::SHARED.pb_state.store(crate::player::PlaybackState::Playing as u8, std::sync::atomic::Ordering::Relaxed);
             crate::player::SHARED.ended.store(true, std::sync::atomic::Ordering::Relaxed);
             step(&mut rig.app, &mut t, vec![]);
             assert!(!asking(&rig.app), "{choice:?}: nothing is asked");
