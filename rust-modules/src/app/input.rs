@@ -99,8 +99,20 @@ const EDGE_MIN_SHARE: f32 = 0.35;
 /// While a glide runs, the pointer's moves inside the band are not hover ([`moved`](Self::moved)
 /// says so), so the card under it does not take focus as the page slides; leaving the band ends
 /// the glide and hands the pointer back to hover.
+///
+/// The glide is asked for on the page it moves. When another page comes, by a click or by Back, the
+/// pointer still rests where it was used on the last one, often in a band: it glides nothing until it
+/// has left the bands or travelled ([`page`](Self::page)). Otherwise a page that was just opened, or
+/// gone back to, would roll away by itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EdgeScroll {
+    /// The page on top, `None` before the first.
+    page: Option<nj_machine::machine::EntryId>,
+    /// Another page came under a pointer in a band, or one not seen since, and it has neither left the
+    /// bands nor travelled.
+    waits: bool,
+    /// Where the pointer was when that page came, or where it was first seen after that.
+    from: Option<(f32, f32)>,
     /// The pointer's last position, `None` once it is hidden (LG's auto-hide or a D-pad press).
     at: Option<(f32, f32)>,
     /// The glide under way: its direction (+1 up, -1 down) and when the pointer came to the band.
@@ -118,7 +130,7 @@ pub(crate) struct EdgeScroll {
 }
 
 impl EdgeScroll {
-    pub(crate) const IDLE: EdgeScroll = EdgeScroll { at: None, glide: None, last: None, pan: None, pan_last: None };
+    pub(crate) const IDLE: EdgeScroll = EdgeScroll { page: None, waits: false, from: None, at: None, glide: None, last: None, pan: None, pan_last: None };
 
     fn band(y: f32) -> Option<i32> {
         if y < EDGE_BAND {
@@ -130,20 +142,53 @@ impl EdgeScroll {
         }
     }
 
+    /// The side band `x` is in and how far from that edge it is: +1 right, -1 left.
+    fn side(x: f32) -> Option<(i32, f32)> {
+        if x < EDGE_SIDE_BAND {
+            Some((-1, x))
+        } else if x >= crate::ui::consts::SCR_W - EDGE_SIDE_BAND {
+            Some((1, crate::ui::consts::SCR_W - x))
+        } else {
+            None
+        }
+    }
+
+    fn at_an_edge((x, y): (f32, f32)) -> bool {
+        Self::band(y).is_some() || Self::side(x).is_some()
+    }
+
     /// The pointer moved to `(x, y)`, over a button of the navigation bar when `on_bar`. `true`
     /// while a glide holds it, so the move is not hover; a move onto the bar stops the glide and
     /// is the bar's hover.
     pub(crate) fn moved(&mut self, x: f32, y: f32, on_bar: bool) -> bool {
         self.at = Some((x, y));
+        if self.waits {
+            // a pointer in the hand is never quite still
+            let (from_x, from_y) = *self.from.get_or_insert((x, y));
+            let (dx, dy) = (x - from_x, y - from_y);
+            if Self::at_an_edge((x, y)) && (dx * dx + dy * dy).sqrt() < crate::ui::hit::DPAD_TRAVEL_PX {
+                return false;
+            }
+            self.waits = false;
+        }
         if on_bar || self.glide.is_some_and(|(dir, _)| Self::band(y) != Some(dir)) {
             self.glide = None;
         }
         self.glide.is_some()
     }
 
+    /// The page on top, told every frame: when it is another one, the glide ends and waits for the
+    /// pointer to leave the bands or to travel.
+    pub(crate) fn page(&mut self, page: Option<nj_machine::machine::EntryId>) {
+        let was = std::mem::replace(&mut self.page, page);
+        if was.is_some() && was != page {
+            *self = EdgeScroll { page, waits: self.at.is_none_or(Self::at_an_edge), from: self.at, at: self.at, ..Self::IDLE };
+        }
+    }
+
     /// The pointer is gone (hidden, or the D-pad took over): no glide until it moves again.
     pub(crate) fn stop(&mut self) {
-        *self = Self::IDLE;
+        *self = EdgeScroll { page: self.page, waits: self.waits, from: self.from, ..Self::IDLE };
     }
 
     /// Where the pointer rests now, for the caller's hit test.
@@ -158,7 +203,7 @@ impl EdgeScroll {
     pub(crate) fn step(&mut self, on_bar: bool, now: u32) -> Option<f32> {
         let dt = self.last.map_or(0.0, |last| now.wrapping_sub(last).min(100) as f32 / 1000.0);
         self.last = Some(now);
-        let Some((_, y)) = self.at else {
+        let Some((_, y)) = self.at.filter(|_| !self.waits) else {
             self.glide = None;
             return None;
         };
@@ -201,16 +246,8 @@ impl EdgeScroll {
     pub(crate) fn pan(&mut self, on_bar: bool, now: u32) -> Option<f32> {
         let dt = self.pan_last.map_or(0.0, |last| now.wrapping_sub(last).min(100) as f32 / 1000.0);
         self.pan_last = Some(now);
-        let side = self.at.filter(|_| !on_bar).and_then(|(x, y)| {
-            if Self::band(y).is_some() {
-                None
-            } else if x < EDGE_SIDE_BAND {
-                Some((-1, x))
-            } else if x >= crate::ui::consts::SCR_W - EDGE_SIDE_BAND {
-                Some((1, crate::ui::consts::SCR_W - x))
-            } else {
-                None
-            }
+        let side = self.at.filter(|_| !on_bar && !self.waits).and_then(|(x, y)| {
+            if Self::band(y).is_some() { None } else { Self::side(x) }
         });
         let Some((dir, from_edge)) = side else {
             self.pan = None;
@@ -1752,6 +1789,48 @@ pub(crate) fn delete_all_local_data_and_sign_out(pages: &mut crate::ui::dispatch
 mod edge_scroll_tests {
     use super::{EdgeScroll, EDGE_BAND, EDGE_DWELL_MS, EDGE_RAMP_MS, EDGE_SIDE_BAND};
     use crate::ui::consts::SCR_H;
+
+    /// Another page comes while the pointer rests in a band, where it clicked or where it was at Back:
+    /// that page stays where it is, also when the button's press had made the pointer unknown, until
+    /// the pointer has travelled.
+    #[test]
+    fn a_page_that_comes_under_a_resting_pointer_stays_where_it_is() {
+        let page = |n| Some(nj_machine::machine::EntryId(n));
+        for pressed in [false, true] {
+            let mut e = EdgeScroll::IDLE;
+            e.page(page(1));
+            e.moved(220.0, 60.0, false);
+            assert!(!run(&mut e, false, 0, 1000).is_empty(), "on the first page the pointer glides");
+            if pressed { e.stop(); }
+            e.page(page(2));
+            if pressed { e.stop(); }
+            assert!(run(&mut e, false, 2000, 1000).is_empty(), "the page that was opened");
+            for (i, x) in [221.0, 219.0, 222.0].into_iter().enumerate() {
+                assert!(!e.moved(x, 60.0, false), "a waiting glide does not keep the pointer from its hover");
+                assert!(run(&mut e, false, 3000 + i as u32 * 1000, 900).is_empty(), "a hand is never quite still");
+            }
+            e.page(page(1));
+            assert!(run(&mut e, false, 7000, 1000).is_empty(), "the page that was gone back to");
+            e.moved(222.0 + crate::ui::hit::DPAD_TRAVEL_PX, 60.0, false);
+            assert!(!run(&mut e, false, 9000, 1000).is_empty(), "it has travelled");
+        }
+        let mut e = EdgeScroll::IDLE;
+        e.page(page(1));
+        e.moved(960.0, SCR_H - EDGE_BAND - 20.0, false);
+        e.page(page(2));
+        e.moved(960.0, SCR_H - 1.0, false);
+        assert!(!run(&mut e, false, 0, 1000).is_empty(), "it was brought to the edge on this page");
+        e.page(page(3));
+        e.moved(960.0, SCR_H - EDGE_BAND - 20.0, false);
+        e.moved(960.0, SCR_H - 1.0, false);
+        assert!(!run(&mut e, false, 2000, 1000).is_empty(), "it left the edge and was brought back");
+        let mut e = EdgeScroll::IDLE;
+        e.page(page(1));
+        e.moved(1900.0, 500.0, false);
+        e.page(page(2));
+        e.moved(1890.0, 500.0, false);
+        assert!((0..60).all(|i| e.pan(false, i * 16).is_none()), "nor does a row glide sideways");
+    }
 
     /// The `dy` an `EdgeScroll` hands out on every 16 ms frame of `ms` from `t0`.
     fn run(e: &mut EdgeScroll, on_control: bool, t0: u32, ms: u32) -> Vec<(u32, f32)> {
