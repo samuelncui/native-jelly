@@ -331,7 +331,8 @@ impl Art<'_> {
 /// `f` (the shelves compute it from their per-cell spring; the episode/chapters strips from `scale`).
 /// The size a landscape still is transcoded at — [`crate::ui::card_row::RowStyle::EPISODE`]'s tile,
 /// so the server scales once and the texture is 1:1 on the panel.
-const STILL_RES: (c_int, c_int) = (420, 236);
+const STILL_RES: (c_int, c_int) =
+    (crate::ui::card_row::RowStyle::EPISODE.w as c_int, crate::ui::card_row::RowStyle::EPISODE.h as c_int);
 /// The box a portrait poster card asks the transcoder for.
 pub(crate) const POSTER_RES: (c_int, c_int) = (250, 375);
 

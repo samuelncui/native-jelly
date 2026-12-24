@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(block_h(Kind::Collection, 1.0), crate::ui::consts::ROW_PITCH);
         assert_eq!(
             block_h(Kind::Episode, 1.0),
-            HEAD_TO_ROW + 236.0 + caption_band(1.0)
+            HEAD_TO_ROW + RowStyle::EPISODE.h + caption_band(1.0)
         );
         assert_eq!(
             block_h(Kind::Person, 1.0),
@@ -174,7 +174,7 @@ mod tests {
         );
         assert_eq!(
             block_h(Kind::Movie, 1.0) - block_h(Kind::Episode, 1.0),
-            CARD_H - 236.0
+            CARD_H - RowStyle::EPISODE.h
         );
         assert_eq!(
             top(&[Kind::Episode, Kind::Movie], 1, OPEN),

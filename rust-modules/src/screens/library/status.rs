@@ -109,7 +109,7 @@ impl LibraryScreen {
     pub(super) fn more_status<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> Option<(Rect, StatusKind)> {
         let (top, h) = self.layout.more_band()?;
         let kind = if H::listing(cx).fetch() == SecFetch::Failed { StatusKind::Failed } else { StatusKind::Working };
-        Some((Rect::new(MARGIN_X, CONTENT_TOP + top - self.scroll.pos, layout::GRID_RIGHT - MARGIN_X, h), kind))
+        Some((Rect::new(MARGIN_X, CONTENT_TOP + top - self.scroll.pos, self.layout.right() - MARGIN_X, h), kind))
     }
 
     pub(super) fn status_frame(&self) -> Rect {

@@ -73,18 +73,18 @@ keep their control-specific alignment; centering the panel does not center its p
 | Marks and words in one line | `XS` 8 | the dot in a heading and the words beside it |
 | A card and its caption, a small line above a title, buttons in a row | `SM` 16 | Type, Sort and Filter in the library |
 | The top bar and the first row under it | `MD` 24 | the bar and the controls of Live TV |
-| A heading or a filter row and the cards or list it belongs to | `MD` 24 | "Recently Added" and its posters |
+| A heading and the cards or list it belongs to, a row of controls and a list that does not grow | `MD` 24 | "Recently Added" and its posters; the controls of Live TV and its list |
 | Title, facts, description, action: the blocks of one header | `MD` 24 | the head of a collection's page |
 | The caption of the focused card and the row after it | `MD` 24 | the library's wall |
 | The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text |
-| Cards side by side | `LG` 40 | Home's shelves |
-| Landscape stills side by side, the one exception to the row above | `MD` 24 | the episodes of a season |
+| Cards side by side | `LG` 40 | Home's shelves; the episodes of a season |
 | A row and the next one, a page's header and its first section | `LG` 40 | two shelves; a collection's art and its items |
+| A row of controls and the cards under it that grow | `LG` 40 | the library's filter row and its wall; the seasons and their episodes |
 | Two regions: columns side by side, the hero of a title's page and what is under it | `XL` 64 | a portrait and the text beside it |
 
-Four stills with 40 between them fill the screen to its edge, and nothing shows that the row goes on. With 24 the next still shows. A focused still grows 19 px to each side, so 24 holds it.
+A row that goes on past the edge shows a part of its next card. Four landscape stills of 400 with 40 between them leave 64 of the fifth.
 
-A wall divides the content width evenly among its columns, so its gap follows from them: 46 between six posters, or 35 beside the alphabet rail.
+A wall divides the content width evenly among its columns, so its gap follows from them: 46 between six posters, or 32 beside the alphabet rail. The rail stands `MD` 24 from the last column.
 
 **The edge of the screen is not a step.** Content keeps `MARGIN_X` 96 and `MARGIN_Y` 54 (5% of each side). A page without the top bar, or with the bar out of the way, starts at 54.
 
@@ -92,7 +92,7 @@ A wall divides the content width evenly among its columns, so its gap follows fr
 
 **A header that describes the focused item** never moves what is below it. Its room is set once for the page, by the most lines it can have there, and the distance to what follows is measured from the last of those lines. Text that many items do not have at all does not belong in it. (The caption under a focused card is different: its row makes room for it.)
 
-**Room for the focus.** The scale of a focused card is not part of the distance, but it has to fit in it. At 1.09 a poster grows 11 px to each side and 17 px up and down. That leaves 29 of the 40 between two cards, 23 of the 40 between two rows and 7 of the 24 under a filter row. A larger scale needs a larger step.
+**Room for the focus.** The scale of a focused card is not part of the distance, but it has to fit in it. At 1.09 a poster grows 11 px to each side and 17 px up and down, and a landscape still 18 px to each side. That leaves 29 of the 40 between two posters, 22 between two stills and 23 of the 40 between two rows. A heading moves up with its card and keeps its 24; buttons stay where they are, so the cards under them need 40, of which 23 are left. Beside the rail 13 of the 24 are left. A larger scale needs a larger step.
 
 **Why these steps.** A television is read from about 3 m, so its layout grids are twice as coarse as a phone's: 8 dp is 16 px on this canvas and 8 px is the smallest useful step. The steps grow by about 1.6, because two distances that differ by less look like a mistake and not like a rule.
 
@@ -140,7 +140,7 @@ gets it free.
 Card rows come from `ui::card_row` with a named `RowStyle`:
 
 - `HOME` for poster shelves, and the single source of shelf motion
-- `EPISODE` 420x236, `focus_scale` 1.09, the 16:9 landscape still
+- `EPISODE` 400x225, `focus_scale` 1.09, the 16:9 landscape still
 - `CAST` 190 circles, `focus_scale` 1.13
 - `PROFILES` big circles, `focus_scale` 1.18
 

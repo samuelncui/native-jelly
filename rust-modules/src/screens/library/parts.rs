@@ -19,7 +19,7 @@ use crate::ui::Rect;
 
 use super::identity::KeyRegistry;
 use super::layout::{
-    GridBand, Layout, GRID_RIGHT, MAX_GRID_BANDS,
+    GridBand, Layout, MAX_GRID_BANDS,
 };
 use crate::ui::poster_grid::{CardPops, GridBands};
 
@@ -454,7 +454,7 @@ impl<H: LibraryLike> Focusable<H> for GridPart {
             seat: Seat::Remembered,
             reachable: AxisMask::BOTH,
             edge: [EdgeRule::Geometric; 4],
-            extent: Rect::new(MARGIN_X, self.target_layout.row_y(0, self.scroll_target), GRID_RIGHT - MARGIN_X, self.target_layout.card_h()),
+            extent: Rect::new(MARGIN_X, self.target_layout.row_y(0, self.scroll_target), self.target_layout.right() - MARGIN_X, self.target_layout.card_h()),
             len: self.elems.len(),
             elem: ElemKind::Card,
         });
@@ -486,7 +486,7 @@ impl<H: LibraryLike> Focusable<H> for GridPart {
         Some(Placed {
             rect,
             rest_rect,
-            clip: Rect::new(MARGIN_X - 32.0, self.layout.grid_clip_top(), GRID_RIGHT - MARGIN_X + 32.0, SCR_H - self.layout.grid_clip_top()),
+            clip: Rect::new(MARGIN_X - 32.0, self.layout.grid_clip_top(), self.layout.right() - MARGIN_X + 32.0, SCR_H - self.layout.grid_clip_top()),
             index: Some(index as u32),
         })
     }

@@ -1204,8 +1204,7 @@ pub const CARD_RING_RAD: f32 = 14.0;
 // well as the still: the still lifts and grows, and the label block gets a `ui::text_lift` plate.
 
 /// The episode still's focus pop. Its own constant rather than [`crate::ui::widgets::CARD_FOCUS_SCALE`]
-/// (1.07): on a 420×236 still that overlaps the neighbouring slot, and 1.04 reads as a lift rather
-/// than a zoom.
+/// (1.07): on a still this wide 1.04 reads as a lift rather than a zoom.
 pub const EP_CARD_FOCUS_SCALE: f32 = 1.04;
 
 /// How far the focused episode still rises, in px, at full focus — with [`EP_CARD_FOCUS_SCALE`] it

@@ -430,8 +430,8 @@ information.
 - **`detail.rs` below-hero layout is a computed flow, not magic constants.** The below-hero sections
   are the children of a shared `ScrollColumn` (`impl Column for DetailView`): the container's
   `child_top(i)` stacks the *present* blocks' `block_h()` heights (via `Column::height`) from
-  `CONTENT_TOP` with one of THREE gaps, and which one is `section_gap`'s whole job: `SECTION_GAP`
-  between ordinary sections, `TAB_EP_GAP` where the season tabs hug their episodes, and
+  `CONTENT_TOP` with one of TWO gaps, and which one is `section_gap`'s whole job: `SECTION_GAP`
+  between ordinary sections, the season tabs and their episodes included, and
   `consts::UNDER_LABEL_AIR` after a SHELF section (Related, Cast, Extras), which already carries its
   own label band — stacking a region gap on top of that band is the double-count that made every gap
   below the hero read as a hole. To resize/space

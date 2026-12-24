@@ -57,7 +57,6 @@ use super::registry::{hold_card, hold_menu, ItemMenuKind, AppFx, AppMsg, Content
 const FIRST_ITEM_ELEM: u32 = 2048;
 
 const SECTION_GAP: f32 = theme::space::LG;
-const TAB_EP_GAP: f32 = theme::space::MD;
 /// How present the pinned compact title is: the hero's own fade brings it IN, and the first block
 /// below the hero taking its first stretch of travel takes it out again.
 ///
@@ -849,9 +848,8 @@ impl DetailScreen {
     /// `consts::UNDER_LABEL_AIR`, exactly what Home and the Library put between two rows — and not
     /// this page's `SECTION_GAP` on top of it. Stacking the two is what made every gap below the
     /// hero read as a hole.
-    fn section_gap(section: i32, next: Option<i32>) -> f32 {
+    fn section_gap(section: i32) -> f32 {
         match section {
-            1 if next == Some(2) => TAB_EP_GAP,
             3 | 4 | 6 | 7 => crate::ui::consts::UNDER_LABEL_AIR,
             _ => SECTION_GAP,
         }
@@ -887,7 +885,7 @@ impl DetailScreen {
         let mut block = [0.0f32; section::SLOTS];
         let mut seen = 0u8;
         let mut y = content_top;
-        for (pos, &sec) in live.iter().enumerate().skip(1) {
+        for &sec in live.iter().skip(1) {
             let si = sec as usize;
             if si < section::SLOTS {
                 top[si] = y;
@@ -900,7 +898,7 @@ impl DetailScreen {
             if si < section::SLOTS {
                 block[si] = h;
             }
-            y += h + Self::section_gap(sec, live.get(pos + 1).copied());
+            y += h + Self::section_gap(sec);
         }
         LayoutCache {
             stamp,

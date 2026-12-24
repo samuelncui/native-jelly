@@ -166,13 +166,12 @@ impl RowStyle {
     ///
     /// The pop is HOME's 1.09 rather than a landscape-specific number.
     ///
-    /// The gap is a step smaller than between posters. Four stills with that gap would fill the screen
-    /// to its edge; with this one the next still shows, and with it that the row goes on. A popped
-    /// still grows 19px to each side, which the gap holds.
+    /// The width is what the gap leaves: four stills and a 64px slice of the fifth fill the screen, so
+    /// the row shows that it goes on.
     pub(crate) const EPISODE: RowStyle = RowStyle {
-        w: 420.0,
-        h: 236.0,
-        gap: theme::space::MD,
+        w: 400.0,
+        h: 225.0,
+        gap: GAP,
         margin_x: MARGIN_X,
         radius: theme::CARD_RING_RAD,
         focus_scale: 1.09,
@@ -2064,7 +2063,7 @@ mod tests {
     /// the pool size is chosen by.
     #[test]
     fn a_held_key_walk_sets_no_visible_cell_down() {
-        const VISIBLE: f32 = 0.25 / 420.0;
+        const VISIBLE: f32 = 0.25 / RowStyle::EPISODE.w;
         for (name, sty) in [("home", RowStyle::HOME), ("cast", RowStyle::CAST), ("episode", RowStyle::EPISODE), ("profiles", RowStyle::PROFILES)] {
             let sizes = [
                 (8, held_walk::<8>(80.0, 30, &sty)),

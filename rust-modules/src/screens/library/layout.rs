@@ -18,11 +18,14 @@ pub(super) const LIBRARY_ROW_Y: f32 = crate::ui::widgets::TOP_BAR_BOTTOM + theme
 /// The pills' block, down to the origin of the shelf after it.
 pub(super) const LIBRARY_ROW_H: f32 = LIBRARY_ROW_Y + crate::ui::widgets::StatusOverlay::CTRL_H
     + theme::space::LG + crate::ui::consts::TITLE_DY - CONTENT_TOP;
+/// From the toolbar to the wall. The toolbar stays where it is while a poster under it grows, so the
+/// wall keeps the distance of a block, not of a heading, which makes room.
+const WALL_DY: f32 = theme::space::LG;
 /// The grid's head from its origin, the heading's baseline as a shelf's is: the toolbar and the air
 /// on both sides of it.
-pub(super) const GRID_HEAD_H: f32 = crate::ui::consts::CARD_DY + CHIP_H + crate::ui::consts::CARD_DY;
+pub(super) const GRID_HEAD_H: f32 = crate::ui::consts::CARD_DY + CHIP_H + WALL_DY;
 /// How far the page scrolls past the grid's heading for the toolbar under it to reach [`PIN_Y`].
-const TOOLBAR_DROP: f32 = CONTENT_TOP + GRID_HEAD_H - crate::ui::consts::CARD_DY - CHIP_H - PIN_Y;
+const TOOLBAR_DROP: f32 = CONTENT_TOP + GRID_HEAD_H - WALL_DY - CHIP_H - PIN_Y;
 #[cfg(test)]
 pub(super) const GRID_PITCH: f32 = CARD_H
     + crate::ui::card_row::LABEL_BAND_COLLAPSED
@@ -30,7 +33,7 @@ pub(super) const GRID_PITCH: f32 = CARD_H
 pub(super) const RAIL_TRACK_W: f32 = 44.0;
 pub(super) const RAIL_PITCH: f32 = 34.0;
 pub(super) const RAIL_CAP_PAD: f32 = 10.0;
-pub(super) const RAIL_BAND: f32 = RAIL_TRACK_W + theme::space::XS;
+pub(super) const RAIL_BAND: f32 = RAIL_TRACK_W + theme::space::MD;
 pub(super) const GRID_RIGHT: f32 = SCR_W - MARGIN_X - RAIL_BAND;
 pub(super) const GRID_GAP: f32 =
     (GRID_RIGHT - MARGIN_X - COLS as f32 * CARD_W) / (COLS as f32 - 1.0);
@@ -129,17 +132,13 @@ impl Layout {
 
     pub(super) fn cols(&self) -> usize { if self.episodes { EPISODE_COLS } else { COLS } }
 
-    /// The grid keeps the shared episode treatment and gap, fitting four stills in the band
-    /// before the alphabet rail. Its height follows the shared aspect, so the grid's hit boxes,
-    /// scroll window and draws all describe the same cards.
+    /// Where the wall ends: before the alphabet rail, which a listing of episodes does not have.
+    pub(super) fn right(&self) -> f32 { if self.episodes { SCR_W - MARGIN_X } else { GRID_RIGHT } }
+
+    /// Posters divide the width before the rail evenly; episodes are the stills of every other page.
     pub(super) fn style(&self) -> RowStyle {
-        let style = if self.episodes {
-            let base = RowStyle::EPISODE;
-            let w = (GRID_RIGHT - MARGIN_X - (EPISODE_COLS - 1) as f32 * base.gap)
-                / EPISODE_COLS as f32;
-            RowStyle { w, h: w * base.h / base.w, ..base }
-        } else { RowStyle { gap: GRID_GAP, ..RowStyle::HOME } };
-        style.with_right_reserve(SCR_W - GRID_RIGHT)
+        let style = if self.episodes { RowStyle::EPISODE } else { RowStyle { gap: GRID_GAP, ..RowStyle::HOME } };
+        style.with_right_reserve(SCR_W - self.right())
     }
 
     pub(super) fn card_w(&self) -> f32 { self.style().w }
@@ -193,7 +192,7 @@ impl Layout {
     }
 
     pub(super) fn toolbar_y(&self, scroll: f32) -> f32 {
-        (CONTENT_TOP + self.grid_top() - crate::ui::consts::CARD_DY - CHIP_H - scroll).max(PIN_Y)
+        (CONTENT_TOP + self.grid_top() - WALL_DY - CHIP_H - scroll).max(PIN_Y)
     }
 
     /// How much of the blocks above the toolbar still shows, the grid's own heading included: all of
@@ -210,7 +209,7 @@ impl Layout {
     }
 
     fn row_rest_y(&self) -> f32 {
-        if self.grid_head { PIN_Y + CHIP_H + crate::ui::consts::CARD_DY } else { CONTENT_TOP }
+        if self.grid_head { PIN_Y + CHIP_H + WALL_DY } else { CONTENT_TOP }
     }
 
     pub(super) fn row_y(&self, row: usize, scroll: f32) -> f32 {
@@ -524,11 +523,12 @@ mod tests {
     }
 
     #[test]
-    fn episode_grid_fits_four_stills_before_the_rail_and_reveals_the_last_caption() {
+    fn episode_grid_fits_four_stills_and_reveals_the_last_caption() {
         let lay = posters(true, 2, 40, true).with_episodes(true);
         assert_eq!(lay.cols(), 4);
         assert_eq!(lay.cell_x(0), MARGIN_X);
-        assert!((lay.cell_x(lay.cols() - 1) + lay.card_w() - GRID_RIGHT).abs() < 0.01);
+        assert_eq!(lay.card_w(), RowStyle::EPISODE.w);
+        assert!(lay.cell_x(lay.cols() - 1) + lay.card_w() <= SCR_W - MARGIN_X);
         assert!((lay.card_w() / lay.card_h() - RowStyle::EPISODE.w / RowStyle::EPISODE.h).abs() < 0.001);
         assert!(lay.grid_pitch() < GRID_PITCH);
         assert_eq!(lay.row_y(8, lay.row_reveal(8)), lay.row_rest_y());

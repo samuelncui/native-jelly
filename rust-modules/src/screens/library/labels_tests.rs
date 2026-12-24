@@ -85,7 +85,7 @@ fn episode_grid_art_and_focus_labels_use_the_landscape_card_contract() {
     let rect = Rect::new(layout.cell_x(layout.cols() - 1), layout.row_y(0, 0.0),
         layout.card_w(), layout.card_h());
     let (x, width) = card_row::label_band(Painter::root(), rect, &layout.style());
-    assert!(x + width <= GRID_RIGHT + 0.01, "episode focus label must keep the rail clear");
+    assert!(x + width <= crate::ui::consts::SCR_W - crate::ui::consts::MARGIN_X + 0.01, "no rail stands beside episodes");
     let season = PmsMovie { kind: 2, ..item };
     assert!(matches!(super::parts::grid_art(&season), crate::ui::widgets::Art::Poster(Some(_))));
 }
