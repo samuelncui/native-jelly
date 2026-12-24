@@ -1672,6 +1672,10 @@ mod player_return_tests {
         let mut p = Pages::new();
         p.stand_on(AppArg::Home);
         p.stand_on(detail(A, "7"));
+        // Before its item is here a detail page has nowhere to move to.
+        crate::metadata::set_current_for_test(p.rig.metadata_mut().state_mut(), Some(crate::metadata::Detail {
+            sid: A, rk: "7".into(), kind: "movie".into(), title: "Movie".into(), ..Default::default() }));
+        p.settle();
         let page = p.top_entry();
         p.press(nj_machine::machine::Key::Right);
         let left_on = p.d.focus().expect("the detail page holds the cursor");
