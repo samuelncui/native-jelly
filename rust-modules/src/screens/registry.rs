@@ -153,8 +153,7 @@ pub(crate) enum AppFx {
         id: String,
         reply: std::sync::mpsc::Sender<Option<bool>>,
     },
-    /// Read the Favourites tab of `sid` ([`crate::jf::favourites::list`]) off the loop; `None`
-    /// when it cannot be read.
+    /// Read the Favourites tab of `sid` ([`crate::jf::favourites::list`]) off the loop.
     Favourites {
         sid: crate::catalog::ServerId,
         reply: std::sync::mpsc::Sender<Option<crate::jf::favourites::Favourites>>,
