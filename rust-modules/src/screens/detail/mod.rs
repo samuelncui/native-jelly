@@ -30,6 +30,7 @@ use crate::stores::metadata::MetadataCmd;
 use crate::stores::viewstate::ViewStateCmd;
 use crate::stores::{StoreCmd, StoreId};
 use crate::ui::card_row::{self, CardRow, RowLifts, RowStyle, Shelf};
+use crate::ui::consts::{HEADING_H, ROW_GAP};
 use crate::ui::frame::Budget;
 use crate::ui::hero_logo::{HeroLogo, LogoRung};
 use crate::ui::label::HAlign;
@@ -56,7 +57,6 @@ use super::registry::{hold_card, hold_menu, ItemMenuKind, AppFx, AppMsg, Content
 
 const FIRST_ITEM_ELEM: u32 = 2048;
 
-const SECTION_GAP: f32 = theme::space::LG;
 /// How present the pinned compact title is: the hero's own fade brings it IN, and the first block
 /// below the hero taking its first stretch of travel takes it out again.
 ///
@@ -687,7 +687,7 @@ impl DetailScreen {
             _ => (&self.related, RowStyle::HOME, d.related.len().min(512)),
         };
         let focus = focus.filter(|at| at.is_card() && at.section() == section).map(Located::index);
-        let heading = if section == 2 { 0.0 } else { related::LABEL_H };
+        let heading = if section == 2 { 0.0 } else { HEADING_H };
         Shelf::new(row, sty, n, top + heading, focus, press)
     }
 
@@ -788,53 +788,40 @@ impl DetailScreen {
         match section {
             1 => season::ROW_H,
             2 => episodes::block_h(d, measure),
-            3 => related::block_h(0.0),
-            7 => collection::block_h(0.0),
+            3 | 7 => HEADING_H + RowStyle::HOME.h,
             4 => cast::block_h(),
-            6 => extras::block_h(0.0),
+            6 => HEADING_H + extras::STYLE.h,
             _ => 0.0,
         }
     }
 
-    /// How much room a shelf section is holding open RIGHT NOW above its settled, collapsed block —
-    /// the shared `card_row` collapse driven by that shelf's own live spring, so Detail gives its
-    /// inter-section room back exactly as Home, the Library, Search and the person page do. Before
-    /// this, each section reserved a fixed band whether or not it drew a label, which is what the
-    /// owner saw as the gap between Extras and Related refusing to close.
-    fn band_open(&self, section: i32) -> f32 {
-        // Cast is deliberately absent: it prints a name under every headshot, so its band is
-        // occupied whether or not it holds focus (`cast::block_h`).
-        let row = match section {
-            3 => &self.related,
-            6 => &self.extras,
-            7 => &self.collection,
-            _ => return 0.0,
-        };
-        card_row::BAND_OPEN * row.band_expand().clamp(0.0, 1.0)
-    }
-
-    /// Sum of [`DetailScreen::band_open`] over every section that flows ABOVE `section` — the whole
-    /// document when it is `None`. This is the one place the live flow differs from the cached one.
-    fn band_lift(&self, d: &Detail, section: Option<i32>) -> f32 {
-        let (sections, n) = self.sections(Some(d));
-        let mut lift = 0.0;
-        for &sec in &sections[1..n] {
-            if Some(sec) == section {
-                break;
-            }
-            lift += self.band_open(sec);
+    /// What a section takes above and below for its focused card. The season's tabs stay where they are,
+    /// so the gap under them has the room above the strip ([`section_gap`](Self::section_gap)); the
+    /// text under an episode and under a portrait is always there, so nothing opens below those.
+    fn room(&self, section: i32) -> (f32, f32) {
+        match section {
+            3 => RowStyle::HOME.room(self.related.open()),
+            4 => (RowStyle::CAST.room(self.cast.open()).0, 0.0),
+            6 => extras::STYLE.room(self.extras.open()),
+            7 => RowStyle::HOME.room(self.collection.open()),
+            _ => (0.0, 0.0),
         }
-        lift
     }
 
-    /// A shelf carries its own label band, so what follows it is the SHARED shelf pitch's air —
-    /// `consts::UNDER_LABEL_AIR`, exactly what Home and the Library put between two rows — and not
-    /// this page's `SECTION_GAP` on top of it. Stacking the two is what made every gap below the
-    /// hero read as a hole.
+    /// How far a section stands from its settled place, to give way to the one that holds focus.
+    fn aside(&self, d: &Detail, section: i32) -> f32 {
+        let (sections, n) = self.sections(Some(d));
+        let at = sections[..n].iter().position(|&s| s == section).unwrap_or(n);
+        card_row::give_way(at, sections[..n].iter().enumerate().skip(1).map(|(i, &section)| {
+            let (up, down) = self.room(section);
+            (i, up, down)
+        }))
+    }
+
     fn section_gap(section: i32) -> f32 {
         match section {
-            3 | 4 | 6 | 7 => crate::ui::consts::UNDER_LABEL_AIR,
-            _ => SECTION_GAP,
+            1 => theme::space::MD + episodes::STYLE.grow_y(),
+            _ => ROW_GAP,
         }
     }
 
@@ -939,7 +926,7 @@ impl DetailScreen {
     /// Where a section sits THIS FRAME — the settled flow plus whatever the shelves above it are
     /// still holding open.
     fn section_top(&self, section: i32, d: &Detail, measure: &dyn nj_machine::machine::Measure) -> f32 {
-        self.section_top_settled(section, d, measure) + self.band_lift(d, Some(section))
+        self.section_top_settled(section, d, measure) + self.aside(d, section)
     }
 
     /// Where a section comes to REST, with every band collapsed behind it. A scroll target must be
@@ -980,9 +967,9 @@ impl DetailScreen {
         let c = self.ensure_layout(d, measure);
         let si = section as usize;
         if (1..section::SLOTS).contains(&si) && c.seen & (1 << si) != 0 {
-            return c.block[si] + self.band_open(section);
+            return c.block[si] + self.room(section).1;
         }
-        Self::section_block_h(section, d, measure) + self.band_open(section)
+        Self::section_block_h(section, d, measure) + self.room(section).1
     }
 
     fn locate(&self, elem: u32, meta: crate::metadata::MetadataView<'_>) -> Option<Located> {
@@ -1183,9 +1170,9 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                         edge: [EdgeRule::Geometric, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop],
                         extent: Rect::new(
                             crate::ui::consts::MARGIN_X,
-                            top + related::LABEL_H,
+                            top + HEADING_H,
                             crate::ui::consts::SCR_W - 2.0 * crate::ui::consts::MARGIN_X,
-                            self.block_h(7, d, measure) - related::LABEL_H,
+                            self.block_h(7, d, measure) - HEADING_H,
                         ),
                         len: collection::len(d),
                         elem: ElemKind::Card,
@@ -1380,7 +1367,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 let d = d?;
                 let c = d.collection.as_ref()?;
                 let top = self.section_top_at(7, d, measure, at) - vertical;
-                let lift = if at == At::Drawn { self.collection.lift() } else { 0.0 };
+                let lift = if at == At::Drawn { self.room(7).0 } else { 0.0 };
                 let focused = cx.focus.current.is_some_and(|k| k.elem == collection::HEADING_ELEM);
                 let rect = collection::heading_rect(c, top, lift, focused, measure);
                 (rect, collection::heading_rect(c, top, 0.0, true, measure), Some(0))
@@ -1701,7 +1688,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                     self.open_at = None;
                     self.free = true;
                     let max = self.max_scroll(meta, cx.measure);
-                    let to = self.scroll_target - dy * card_row::ROW_PITCH_FIXED;
+                    let to = self.scroll_target - dy * crate::ui::consts::ROW_PITCH;
                     self.scroll_target = if dy > 0.0 { to.max(0.0) } else { to.min(max.max(self.scroll_target)) };
                     fx.invalidate(Provenance::Input);
                     return Handled::Yes;
@@ -1947,7 +1934,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                     }
                     3 | 4 | 6 | 7 => {
                         let shelf = self.cards(section, d, top, focus, crate::ui::press::scale());
-                        let heading_y = top - shelf.row.lift();
+                        let heading_y = top - self.room(section).0;
                         let title = match section {
                             4 => Some(nj_platform::i18n::msg::browse_detail_cast()),
                             6 => Some(nj_platform::i18n::msg::browse_detail_extras()),

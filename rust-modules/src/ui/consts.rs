@@ -43,31 +43,18 @@ pub const MARGIN_X: f32 = 96.0;
 pub const MARGIN_Y: f32 = 54.0;
 pub const ROW_TITLE_H: f32 = 30.0;
 /// A shelf heading's cap height, and so its cap top above the shelf's `row_y` origin, which is its
-/// baseline: the heading draws at `row_y − TITLE_DY`, minus whatever `CardRow::lift` has raised it by.
+/// baseline: the heading draws at `row_y − TITLE_DY`, minus what the popped card takes upwards (`RowStyle::room`).
 pub const TITLE_DY: f32 = 24.0;
-/// Card top below the shelf's `row_y` origin (the hub title draws at `row_y − `[`TITLE_DY`]): the air
-/// between a section title and its posters, held on magnification too because `title_lift` raises the
-/// title by the same amount the popped card's top rises.
+/// Card top below the shelf's `row_y` origin: the air between a section title and its cards.
 pub const CARD_DY: f32 = crate::ui::theme::space::MD;
-/// Air kept between the bottom of a focused label block ([`crate::ui::card_row::UNDER_LABEL_H`])
-/// and the next row's topmost ink. Home and the Library both derive their row pitch from it.
-///
-/// `space::MD` from the caption's baseline, less the 4px its line box hangs below that.
-pub const UNDER_LABEL_AIR: f32 = crate::ui::theme::space::MD - 4.0;
-/// Room for the shelf title above the row, plus the focused card's under-label block
-/// ([`crate::ui::card_row::UNDER_LABEL_H`]) and [`UNDER_LABEL_AIR`] of air below it before the next
-/// shelf's own title.
-///
-/// **Since 2026-09-05 it is the pitch of a FOCUSED shelf — the maximum — rather than the pitch of
-/// every shelf.** The label block exists only while its shelf holds focus, and reserving all 92px
-/// of it on all of them spent most of a 1080 panel on emptiness; a shelf column is now a running
-/// sum of `card_row::ROW_PITCH_FIXED + card_row::under_band(e)`, which is exactly this at `e == 1`.
-/// Every screen that stacks shelves — Home, the Library, Search and the person page — accumulates
-/// it that way, and `card_row::settled_top` is the closed form a scroll target must use. What is
-/// unchanged is that this constant remains the ONE authority on a poster shelf's rhythm: the four
-/// screens differ in their fixed part (a landscape row, a typed search block), never in the band.
-pub const ROW_PITCH: f32 =
-    TITLE_DY + CARD_DY + CARD_H + crate::ui::card_row::UNDER_LABEL_H + UNDER_LABEL_AIR;
+/// From the top of a row's heading to the top of its cards.
+pub const HEADING_H: f32 = TITLE_DY + CARD_DY;
+/// From the cards of a row, or the text that is always under them, to the next row's heading. A heading
+/// is nearer to its own cards.
+pub const ROW_GAP: f32 = crate::ui::theme::space::LG;
+/// One row of posters to the next while neither holds focus; `card_row::row_top` adds the room a
+/// focused row takes.
+pub const ROW_PITCH: f32 = HEADING_H + CARD_H + ROW_GAP;
 pub const CONTENT_Y: f32 = 200.0;
 /// Off-screen cull/clip-edge slack for a focused card's glow AND its risen drop-shadow — big enough
 /// to cover the worst case, a large poster's `CARD_SHADOW_BLUR + CARD_SHADOW_DY` (44+18=62) plus a
@@ -105,7 +92,7 @@ pub fn inside_safe(r: crate::ui::Rect) -> bool {
 
 /// How far a focused poster grows past its frame's top, to the pixel.
 pub const POSTER_POP: f32 =
-    (crate::ui::card_row::heading_lift_max(&crate::ui::card_row::RowStyle::HOME) + 0.5) as i32 as f32;
+    (crate::ui::card_row::RowStyle::HOME.grow_y() + 0.5) as i32 as f32;
 
 // hero <-> grid continuum
 /// Shelf top in hero view. Re-derived once the peek row stopped magnifying its focused cell: the

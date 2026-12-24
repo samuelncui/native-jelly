@@ -29,7 +29,7 @@ use crate::ui::Spring;
 const REST: f32 = 1.0;
 /// Full-press dip factor. The design dips a `scale(1.09)` focused card to `scale(1.0)`, i.e. `1/1.09`
 /// — an ~8% inward press. Applied as a factor so it reads as a consistent "press" at any focus scale.
-const DIP: f32 = 0.918;
+const DIP: f32 = 1.0 / crate::ui::widgets::CARD_FOCUS_SCALE; // a pressed card dips to its resting size
 /// Press-in stiffness — critically damped ([`Spring::step`]) so the dip is quick and does NOT bounce.
 const K_DOWN: f32 = 620.0;
 /// Spring-back stiffness, paired with [`ZETA_UP`] for the release overshoot (design's

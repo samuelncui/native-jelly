@@ -340,12 +340,12 @@ impl<H: SearchLike> Machine<H> for SearchScreen {
                 InputKind::Wheel { dy } => {
                     if !self.editing && dy.is_finite() {
                         let (kinds, n) = self.kinds();
-                        let end = layout::top(&kinds[..n], n, |i| self.rows[i].motion.band_expand());
+                        let end = layout::top(&kinds[..n], n, |i| self.rows[i].motion.open());
                         let max = (end + crate::ui::consts::MARGIN_Y - SCR_H).max(0.0);
                         // A notch of the remote's wheel (a whole step) moves a table row, as it
                         // always has; the pointer's edge glide (a fraction every frame, in rows a
                         // second) moves the poster rows every other page glides by.
-                        let unit = if dy.fract() == 0.0 { crate::ui::table::ROW_H } else { crate::ui::card_row::ROW_PITCH_FIXED };
+                        let unit = if dy.fract() == 0.0 { crate::ui::table::ROW_H } else { crate::ui::consts::ROW_PITCH };
                         self.scroll_target = (self.scroll_target - dy * unit).clamp(0.0, max);
                         fx.invalidate(Provenance::Input);
                     }
@@ -509,9 +509,9 @@ impl SearchScreen {
         let (kinds, n) = self.kinds();
         let shelf = &self.rows[row];
         let scroll = if at == At::Drawn { self.scroll.pos } else { self.scroll_target };
-        let origin = layout::top(&kinds[..n], row, |i| self.rows[i].motion.band_expand());
+        let origin = layout::top(&kinds[..n], row, |i| self.rows[i].motion.open());
         let focus = focus.and_then(|key| shelf.elems.iter().position(|elem| *elem == key));
-        Shelf::new(&shelf.motion, layout::style(shelf.kind), shelf.elems.len(), origin + layout::HEAD_TO_ROW - scroll,
+        Shelf::new(&shelf.motion, layout::style(shelf.kind), shelf.elems.len(), origin + crate::ui::consts::HEADING_H - scroll,
             focus, press)
     }
     fn reveal<H: SearchLike>(&mut self, key: FocusKey<u32>, _cx: &Cx<'_, H>) {

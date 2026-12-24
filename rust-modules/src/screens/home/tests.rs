@@ -834,7 +834,7 @@ fn top_band_bottom() -> f32 {
 }
 fn heading_top(row: usize, focus_row: usize, scroll: f32) -> f32 {
     let lift = if row == focus_row {
-        card_row::heading_lift_max(&RowStyle::HOME)
+        RowStyle::HOME.room(1.0).0
     } else {
         0.0
     };
@@ -886,7 +886,7 @@ fn every_settled_row_keeps_its_focused_label_block_above_the_overscan_bottom() {
                 settled_scroll(rows, focus_row, from_below(rows)),
             ] {
                 let row_y = GRID_TOP_Y + shelf_top_settled(focus_row, focus_row) - scroll;
-                assert!(row_y + CARD_DY + CARD_H + card_row::UNDER_LABEL_H <= SCR_H - MARGIN_Y);
+                assert!(row_y + CARD_DY + CARD_H + RowStyle::HOME.room(1.0).1 <= SCR_H - MARGIN_Y);
             }
         }
     }
@@ -1945,7 +1945,7 @@ fn a_shelf_heading_on_screen_is_drawn_while_its_cards_are_still_below_the_edge()
     };
     // Cards 4px under the bottom edge; the heading's line is well inside the screen.
     s.grid.shelves[0].base_y = SCR_H + 4.0;
-    assert!(heading_y(s.grid.shelves[0].base_y, s.grid.shelves[0].lift()) < SCR_H - 10.0);
+    assert!(heading_y(s.grid.shelves[0].base_y, 0.0) < SCR_H - 10.0);
     assert!(drawn(&s), "the heading above an off-screen card row must still be drawn");
     // …and a shelf whose heading has not reached the edge yet is still culled.
     s.grid.shelves[0].base_y = SCR_H + TITLE_DY + 4.0;
@@ -2391,8 +2391,9 @@ fn stops_are_recorded_only_for_rows_on_screen_or_focused() {
     s.layout_grid();
     let on_screen = |s: &HomeScreen, row: usize| {
         let shelf = &s.grid.shelves[row];
-        let top = heading_y(shelf.base_y, shelf.lift());
-        on_axis(top, shelf.base_y + CARD_H + shelf.under_band() - top, SCR_H, 0.0)
+        let (up, down) = RowStyle::HOME.room(shelf.open());
+        let top = heading_y(shelf.base_y, up);
+        on_axis(top, shelf.base_y + CARD_DY + CARD_H + down - top, SCR_H, 0.0)
     };
     let visible: Vec<usize> = (0..s.rows.len()).filter(|&r| on_screen(&s, r)).collect();
     assert!(!visible.is_empty() && visible.len() < s.rows.len(), "the fixture must straddle the screen edge");

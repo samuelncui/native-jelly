@@ -19,10 +19,10 @@ use crate::ui::{theme, Painter, Rect};
 pub(crate) const EPISODES_ELEM_RANGE_START: u32 = 1 << 16;
 pub(crate) const EPISODES_GROUP: GroupId = GroupId(2);
 
-pub(crate) const STYLE: RowStyle = RowStyle::EPISODE;
+pub(crate) const STYLE: RowStyle = RowStyle { text_h: 0.0, ..RowStyle::EPISODE };
 pub(crate) const W: f32 = STYLE.w;
 pub(crate) const H: f32 = STYLE.h;
-pub(crate) const META_TOP: f32 = 30.0;
+pub(crate) const META_TOP: f32 = STYLE.grow_y() + 30.0;
 const TITLE_DY: f32 = 46.0;
 const TITLE_LEAD: f32 = 34.0;
 const SUMMARY_LEAD: f32 = 34.0;

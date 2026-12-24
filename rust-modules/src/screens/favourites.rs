@@ -19,7 +19,7 @@ use crate::catalog_fetch::PmsMovie;
 use crate::jf::favourites::{Favourites, Person};
 use crate::screens::registry::{hold_card, tile_facts, AppFx, AppLike, ContentArg, ContentReq, HomeTab};
 use crate::ui::card_row::{self, CardRow, Face, RowStyle, Shelf, TileLabel};
-use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W, TITLE_DY};
+use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W, HEADING_H, TITLE_DY};
 use crate::ui::frame::Budget;
 use crate::ui::screen::{Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Focusable, GroupKind,
     GroupSpec, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step, Stop};
@@ -36,8 +36,6 @@ pub(crate) const SHAPE: &str = "Favourites{sid:u32,busy:bool,landed:bool,failed:
 
 /// Where the first shelf's heading sits: under the tab strip.
 const CONTENT_TOP: f32 = crate::ui::consts::GRID_TOP_Y - TITLE_DY;
-/// From a shelf's heading to its row of cards, as on Search.
-const HEAD_TO_ROW: f32 = TITLE_DY + crate::ui::consts::CARD_DY;
 /// The *Try again* control of a page that could not be read, and its group.
 const RETRY_ELEM: u32 = 1;
 const STATUS_GROUP: GroupId = GroupId(0x4641_5610);
@@ -103,25 +101,19 @@ struct KeyEntry {
     slot: usize,
 }
 
-fn block_h(kind: Kind, expansion: f32) -> f32 {
-    HEAD_TO_ROW + kind.style().h + crate::ui::consts::UNDER_LABEL_AIR + card_row::under_band(expansion)
-}
-
-/// The top of shelf `index` among `kinds`, each shelf as tall as its own block.
-fn top(kinds: &[Kind], index: usize, expansion: impl Fn(usize) -> f32) -> f32 {
-    CONTENT_TOP + kinds.iter().take(index).enumerate().map(|(i, kind)| block_h(*kind, expansion(i))).sum::<f32>()
+/// The top of shelf `index` among `kinds`, `open` as far as the closure says.
+fn top(kinds: &[Kind], index: usize, open: impl Fn(usize) -> f32) -> f32 {
+    CONTENT_TOP + card_row::row_top(index, kinds.iter().enumerate().map(|(i, kind)| (kind.style(), open(i))))
 }
 
 /// The page scroll that shows shelf `focused` whole, moving no further than it must.
 fn reveal(scroll: f32, kinds: &[Kind], focused: usize) -> f32 {
-    if focused >= kinds.len() {
-        return 0.0;
-    }
-    let expansion = |i| if i == focused { 1.0 } else { 0.0 };
-    let origin = top(kinds, focused, expansion);
-    let content = top(kinds, kinds.len(), expansion) + MARGIN_Y;
-    card_row::reveal(scroll, origin + block_h(kinds[focused], 1.0) - (SCR_H - MARGIN_Y), origin - CONTENT_TOP,
-        (content - SCR_H).max(0.0))
+    let Some(kind) = kinds.get(focused) else { return 0.0 };
+    let open = |i| f32::from(i == focused);
+    let (origin, style) = (top(kinds, focused, open), kind.style());
+    let content = top(kinds, kinds.len(), open) + MARGIN_Y;
+    let bottom = origin + HEADING_H + style.h + style.room(1.0).1;
+    card_row::reveal(scroll, bottom - (SCR_H - MARGIN_Y), origin - CONTENT_TOP, (content - SCR_H).max(0.0))
 }
 
 pub(crate) struct FavouritesScreen {
@@ -223,7 +215,7 @@ impl FavouritesScreen {
 
     fn max_scroll(&self) -> f32 {
         let kinds = self.kinds();
-        (top(&kinds, kinds.len(), |i| self.rows[i].motion.band_expand()) + MARGIN_Y - SCR_H).max(0.0)
+        (top(&kinds, kinds.len(), |i| self.rows[i].motion.open()) + MARGIN_Y - SCR_H).max(0.0)
     }
 
     /// Where element `elem` is: its shelf and column.
@@ -235,9 +227,9 @@ impl FavouritesScreen {
     fn cards(&self, row: usize, at: At, focus: Option<(usize, usize)>, press: f32) -> Shelf<'_> {
         let shelf = &self.rows[row];
         let scroll = if at == At::Drawn { self.scroll.pos } else { self.scroll_target };
-        let origin = top(&self.kinds(), row, |i| self.rows[i].motion.band_expand());
+        let origin = top(&self.kinds(), row, |i| self.rows[i].motion.open());
         let focus = focus.filter(|(r, _)| *r == row).map(|(_, col)| col);
-        Shelf::new(&shelf.motion, shelf.kind.style(), shelf.elems.len(), origin + HEAD_TO_ROW - scroll, focus, press)
+        Shelf::new(&shelf.motion, shelf.kind.style(), shelf.elems.len(), origin + HEADING_H - scroll, focus, press)
     }
 
     fn reveal(&mut self, key: FocusKey<u32>) {
@@ -481,9 +473,10 @@ impl<H: AppLike> Screen<H> for FavouritesScreen {
         let kinds = self.kinds();
         let focus = f.focus.current.filter(|key| key.entry == self.entry).and_then(|key| self.locate(key.elem));
         for (i, row) in self.rows.iter().enumerate() {
-            let shelf = top(&kinds, i, |j| self.rows[j].motion.band_expand()) - self.scroll.pos;
-            if !crate::ui::on_axis(shelf, block_h(row.kind, row.motion.band_expand()), SCR_H, 0.0) { continue; }
-            card_row::draw_heading(p, row.kind.title(), "", MARGIN_X, shelf - row.motion.lift(), f32::INFINITY,
+            let shelf = top(&kinds, i, |j| self.rows[j].motion.open()) - self.scroll.pos;
+            let (up, down) = row.kind.style().room(row.motion.open());
+            if !crate::ui::on_axis(shelf - up, up + row.kind.style().row_h() + down, SCR_H, 0.0) { continue; }
+            card_row::draw_heading(p, row.kind.title(), "", MARGIN_X, shelf - up, f32::INFINITY,
                 f.measure);
             self.draw_row(i, focus, f, p);
         }
@@ -826,7 +819,7 @@ mod tests {
         let want = reveal(0.0, &all, 3);
         assert!(want > 0.0);
         let shelf = top(&all, 3, |i| if i == 3 { 1.0 } else { 0.0 });
-        assert!(shelf + block_h(Kind::Person, 1.0) - want <= SCR_H);
+        assert!(shelf + HEADING_H + Kind::Person.style().h + Kind::Person.style().room(1.0).1 - want <= SCR_H);
         assert!(shelf - want >= CONTENT_TOP);
     }
 }

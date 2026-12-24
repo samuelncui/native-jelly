@@ -3,10 +3,9 @@
 //! OK plays a playable extra only. A missing thumb draws the card placeholder. The hero Trailer
 //! disc is a separate control and stays until a preview path replaces it.
 
-use super::related::LABEL_H;
 use crate::metadata::{extra_play_context, Detail};
 use crate::screens::registry::PlayIntent;
-use crate::ui::card_row::{self, Face, RowStyle, TileLabel};
+use crate::ui::card_row::{Face, RowStyle, TileLabel};
 use nj_machine::machine::GroupId;
 use crate::ui::widgets::Art;
 
@@ -29,13 +28,6 @@ pub(crate) fn locate(key: u32) -> Option<usize> {
 
 pub(crate) fn len(d: &Detail) -> usize {
     d.extras.len().min(MAX)
-}
-
-/// `band` is this shelf's live label-band expansion — see [`super::related::block_h`]. The old
-/// fixed `TileLabel::height(true)` is exactly `card_row::under_band(1.0)`, so a FOCUSED extras
-/// shelf is unchanged and only the unfocused one gives its room back.
-pub(crate) fn block_h(band: f32) -> f32 {
-    LABEL_H + STYLE.h + card_row::under_band(band)
 }
 
 /// Play fields for one extra. `None` when the tile is missing or has no playable file.

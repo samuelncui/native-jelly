@@ -477,8 +477,8 @@ impl LibraryScreen {
         let grid_focus = focus.filter(|key| key.entry == self.entry)
             .and_then(|key| self.pair.detail.index_of(key.elem));
         self.pair.detail.focus_row(grid_focus.map(|index| index / self.layout.cols()), false);
-        let pitches: Vec<_> = self.shelves.iter().map(|row| layout::shelf_pitch(row.landscape, row.motion.band_expand())).collect();
-        let targets: Vec<_> = self.shelves.iter().map(|row| layout::shelf_pitch(row.landscape,
+        let shelves: Vec<_> = self.shelves.iter().map(|row| (row.landscape, row.motion.open())).collect();
+        let targets: Vec<_> = self.shelves.iter().map(|row| (row.landscape,
             f32::from(focus.is_some_and(|key| row.elems.contains(&key.elem))))).collect();
         let rows = self.pair.detail.elems.len().div_ceil(self.layout.cols());
         // A grid transaction's commit empties the store (`browse::requery`) while the grid is
@@ -500,8 +500,8 @@ impl LibraryScreen {
             || (self.section.is_some() && self.wanted_kind.is_none() && self.readout == Readout::Empty);
         let episodes = self.layout.is_episodes();
         self.layout = if failed && !part {
-            Layout::failed(!self.libraries.is_empty(), &pitches)
-        } else { Layout::new(!self.libraries.is_empty(), &pitches, rows, grid_head) }.with_episodes(episodes)
+            Layout::failed(!self.libraries.is_empty(), &shelves)
+        } else { Layout::new(!self.libraries.is_empty(), &shelves, rows, grid_head) }.with_episodes(episodes)
             .with_grid_bands(self.pair.detail.band_geometry());
         self.target_layout = Layout::new(!self.libraries.is_empty(), &targets, rows, grid_head).with_episodes(episodes)
             .with_grid_focus(grid_focus.map(|index| index / self.layout.cols()));
@@ -1393,7 +1393,7 @@ impl LibraryScreen {
             focus, press)
     }
     fn library_rect<H: LibraryLike>(&self, index: usize, cx: &Cx<'_, H>) -> Rect {
-        let y = layout::LIBRARY_ROW_Y - self.scroll.pos - self.shelves.first().map_or(0.0, |row| row.motion.lift());
+        let y = layout::LIBRARY_ROW_Y - self.scroll.pos;
         // Geometry always comes from the shared pill strip now: a singleton never reaches this
         // (`self.libraries` is empty), so there is no separate chip-width branch to keep in sync.
         self.library_lays(cx).get(index).map(|lay|
@@ -1401,7 +1401,7 @@ impl LibraryScreen {
             .unwrap_or(Rect::new(MARGIN_X, y, 0.0, 0.0))
     }
 }
-fn row_style(row: &Shelf) -> RowStyle { if row.landscape { RowStyle::EPISODE } else { RowStyle::HOME } }
+fn row_style(row: &Shelf) -> RowStyle { layout::shelf_style(row.landscape) }
 fn row_group(id: GroupId, len: usize, extent: Rect, elem: ElemKind) -> GroupSpec {
     GroupSpec { id, kind: GroupKind::Row { wrap: false }, seat: Seat::Remembered,
         reachable: AxisMask::VERTICAL, edge: [EdgeRule::Geometric, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop], extent, len, elem }

@@ -8,15 +8,24 @@
 //! scrolls by: the document's row tops, the reveal arithmetic of the six-column walls without an
 //! alphabet rail, and the D-pad's [`neighbour`].
 
-use crate::ui::card_row::{self, CardAt, Face, RowStyle, LABEL_BAND_COLLAPSED, UNDER_LABEL_H};
-use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W, UNDER_LABEL_AIR};
+use crate::ui::card_row::{self, CardAt, Face, RowStyle};
+use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::screen::{At, Placed};
 use crate::ui::{Painter, Rect, Spring};
+
+// The rows of a wall still open by these, until they give way by `card_row::give_way` too.
+pub(crate) const UNDER_LABEL_H: f32 = STYLE.room(1.0).1;
+pub(crate) const UNDER_LABEL_AIR: f32 = 4.0;
+pub(crate) const LABEL_BAND_COLLAPSED: f32 = GAP_Y - UNDER_LABEL_AIR;
+const GAP_Y: f32 = crate::ui::consts::GAP;
+pub(crate) fn under_band(e: f32) -> f32 {
+    LABEL_BAND_COLLAPSED + (UNDER_LABEL_H - LABEL_BAND_COLLAPSED) * e.clamp(0.0, 1.0)
+}
 
 pub(crate) const COLS: usize = 6;
 pub(crate) const GAP: f32 = (SCR_W - 2.0 * MARGIN_X - COLS as f32 * CARD_W) / (COLS as f32 - 1.0);
 pub(crate) const STYLE: RowStyle = RowStyle { gap: GAP, ..RowStyle::HOME };
-/// A COLLAPSED row's pitch; a row whose band is open adds its share of `card_row::BAND_OPEN`.
+/// A COLLAPSED row's pitch; a row whose band is open adds its share of `(UNDER_LABEL_H - LABEL_BAND_COLLAPSED)`.
 pub(crate) const ROW_PITCH: f32 = CARD_H + LABEL_BAND_COLLAPSED + UNDER_LABEL_AIR;
 
 /// Only the focused and closing bands are represented, independent of catalog size.
@@ -308,14 +317,14 @@ impl Wall<'_> {
         if focused {
             let row = i / self.cols;
             let open = self.bands.iter().find(|band| band.row == row).map_or(0.0, |band| band.expansion);
-            face.label = face.label.revealed(card_row::band_reveal(open));
+            face.label = face.label.revealed(card_row::label_reveal(open));
         }
         at.draw(p, face, focused, &self.sty, measure);
         over(p, i, &at, focused);
     }
 }
 
-/// A COLLAPSED row's pitch; a row whose band is open adds its share of `card_row::BAND_OPEN`.
+/// A COLLAPSED row's pitch; a row whose band is open adds its share of `(UNDER_LABEL_H - LABEL_BAND_COLLAPSED)`.
 pub(crate) const fn row_pitch(sty: &RowStyle) -> f32 {
     sty.h + LABEL_BAND_COLLAPSED + UNDER_LABEL_AIR
 }
@@ -325,7 +334,7 @@ pub(crate) fn rows(len: usize) -> usize { len.div_ceil(COLS) }
 /// How far every open band above row `row` pushes it down.
 pub(crate) fn growth_before(row: usize, bands: &[GridBand]) -> f32 {
     bands.iter().filter(|band| band.row < row)
-        .map(|band| card_row::under_band(band.expansion) - LABEL_BAND_COLLAPSED).sum()
+        .map(|band| under_band(band.expansion) - LABEL_BAND_COLLAPSED).sum()
 }
 
 /// Row `row`'s top in document space (before scroll), with every open band above it counted.
@@ -423,7 +432,7 @@ mod tests {
     fn an_open_band_moves_only_the_rows_below_and_the_revealed_caption_fits() {
         let bands = settled(Some(1));
         assert_eq!(cell(6, 400.0, 0.0, &bands).y, cell(6, 400.0, 0.0, &[]).y, "the focused row stays");
-        assert!((cell(12, 400.0, 0.0, &bands).y - cell(12, 400.0, 0.0, &[]).y - card_row::BAND_OPEN).abs() < 0.01);
+        assert!((cell(12, 400.0, 0.0, &bands).y - cell(12, 400.0, 0.0, &[]).y - (UNDER_LABEL_H - LABEL_BAND_COLLAPSED)).abs() < 0.01);
         let len = 40;
         for row in [0, 3, rows(len) - 1] {
             let scroll = reveal_row(0.0, row, len, 400.0);
@@ -486,12 +495,12 @@ mod tests {
         let closing = geometry.iter().find(|b| b.row == 0).unwrap().expansion;
         assert!(opened > 0.0 && opened < 1.0 && closing > 0.0 && closing < 1.0);
         assert!((opened + closing - 1.0).abs() < 0.0001);
-        assert_eq!(card_row::band_reveal(opened), 0.0, "caption waits until its space is open");
+        assert_eq!(card_row::label_reveal(opened), 0.0, "caption waits until its space is open");
         for _ in 0..120 { bands.tick(k, 1.0 / 60.0); }
         let (_, moving) = nj_machine::idle::scoped_motion(|| bands.tick(k, 1.0 / 60.0));
         assert!(!moving, "a settled grid lets idle suppression sleep");
         assert_eq!(bands.slots.iter().filter(|(r, _)| r.is_some()).count(), 1);
-        assert!(card_row::band_reveal(bands.geometry().iter().find(|b| b.row == 1).unwrap().expansion) > 0.999);
+        assert!(card_row::label_reveal(bands.geometry().iter().find(|b| b.row == 1).unwrap().expansion) > 0.999);
         bands.focus(None, true);
         for _ in 0..120 { bands.tick(k, 1.0 / 60.0); }
         assert!(bands.slots.iter().all(|(r, _)| r.is_none()));

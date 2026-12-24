@@ -82,10 +82,6 @@ pub(crate) fn heading_rect(
     h.face_rect(crate::ui::consts::MARGIN_X, top - lift, f32::from(focused), &m)
 }
 
-pub(crate) fn block_h(band: f32) -> f32 {
-    related::block_h(band)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

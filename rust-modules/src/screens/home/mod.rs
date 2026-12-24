@@ -903,10 +903,9 @@ impl HomeScreen {
 
     fn layout_grid(&mut self) {
         let top = PEEK_Y + (GRID_TOP_Y - PEEK_Y) * self.snap.pos;
-        let mut flow = 0.0;
-        for shelf in &mut self.grid.shelves {
-            shelf.base_y = top + flow - self.grid.scroll_y.pos * self.snap.pos;
-            flow += card_row::ROW_PITCH_FIXED + shelf.under_band();
+        for row in 0..self.grid.shelves.len() {
+            let at = card_row::row_top(row, self.grid.shelves.iter().map(|shelf| (RowStyle::HOME, shelf.open())));
+            self.grid.shelves[row].base_y = top + at - self.grid.scroll_y.pos * self.snap.pos;
         }
     }
 
@@ -1426,8 +1425,9 @@ impl HomeScreen {
     /// edge, so it popped in mid-scroll.
     fn shelf_on_screen(&self, row: usize) -> bool {
         let shelf = self.grid.shelf(row);
-        let top = heading_y(shelf.base_y, shelf.lift());
-        let bottom = shelf.base_y + CARD_H + shelf.under_band();
+        let (up, down) = RowStyle::HOME.room(shelf.open());
+        let top = heading_y(shelf.base_y, up);
+        let bottom = shelf.base_y + CARD_DY + CARD_H + down;
         on_axis(top, bottom - top, SCR_H, 0.0)
     }
 
@@ -1454,7 +1454,7 @@ impl HomeScreen {
                     hub.title,
                     hub.source,
                     MARGIN_X,
-                    heading_y(row_y, self.grid.shelf(row).lift()),
+                    heading_y(row_y, RowStyle::HOME.room(self.grid.shelf(row).open()).0),
                     f32::INFINITY,
                     measure,
                 );
@@ -1794,7 +1794,7 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                     MARGIN_X,
                     top + CARD_DY,
                     SCR_W - 2.0 * MARGIN_X,
-                    CARD_H + card_row::UNDER_LABEL_H,
+                    CARD_H + RowStyle::HOME.room(1.0).1,
                 ),
                 len: projection.elems.len(),
                 elem: ElemKind::Card,
@@ -2039,8 +2039,9 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 if dx.is_finite() {
                     let under = (0..self.grid.shelves.len()).find(|&row| {
                         let shelf = self.grid.shelf(row);
-                        let top = heading_y(shelf.base_y, shelf.lift());
-                        self.shelf_on_screen(row) && *y >= top && *y < shelf.base_y + CARD_H + shelf.under_band()
+                        let (up, down) = RowStyle::HOME.room(shelf.open());
+                        let cards = shelf.base_y + CARD_DY;
+                        self.shelf_on_screen(row) && *y >= heading_y(shelf.base_y, up) && *y < cards + CARD_H + down
                     });
                     if let (Some(row), Some(n)) = (under, under.and_then(|row| self.rows.get(row)).map(|hub| hub.elems.len())) {
                         if let Some(shelf) = self.grid.shelves.get_mut(row) {
@@ -2060,7 +2061,7 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 }
                 self.free = true;
                 let max = grid_max_scroll(self.rows.len());
-                let to = self.grid.scroll_target - dy * card_row::ROW_PITCH_FIXED;
+                let to = self.grid.scroll_target - dy * crate::ui::consts::ROW_PITCH;
                 if *dy > 0.0 {
                     if self.snap_target >= 0.5 && self.grid.scroll_target > 0.0 {
                         self.grid.scroll_target = to.max(0.0);
@@ -2432,16 +2433,16 @@ fn heading_y(row_y: f32, lift: f32) -> f32 {
     row_y - TITLE_DY - lift
 }
 fn row_reveal_band(top: f32) -> (f32, f32) {
-    let lo = top + GRID_TOP_Y + CARD_DY + CARD_H + 96.0 - (SCR_H - MARGIN_Y);
+    let lo = top + GRID_TOP_Y + CARD_DY + CARD_H + RowStyle::HOME.room(1.0).1 - (SCR_H - MARGIN_Y);
     (lo, top)
 }
 fn grid_max_scroll(rows: usize) -> f32 {
     let n = rows.max(1);
-    let h = card_row::settled_top(n, Some(n - 1), card_row::ROW_PITCH_FIXED);
+    let h = shelf_top_settled(n, n - 1);
     (h - (SCR_H - CONTENT_Y) + 60.0).max(0.0)
 }
 fn shelf_top_settled(row: usize, focus_row: usize) -> f32 {
-    card_row::settled_top(row, Some(focus_row), card_row::ROW_PITCH_FIXED)
+    card_row::row_top(row, (0..=row.max(focus_row)).map(|at| (RowStyle::HOME, f32::from(at == focus_row))))
 }
 
 fn wash_corners(hero: Option<&PmsMovie>, grid: [[f32; 4]; 4], snap: f32) -> [[f32; 4]; 4] {

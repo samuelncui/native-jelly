@@ -2,29 +2,27 @@
 
 use std::ffi::CString;
 
-use super::related::LABEL_H;
 use crate::metadata::Detail;
 use crate::catalog::ServerId;
-use crate::ui::card_row::{self, CardAt, Face, RowStyle, TileLabel};
+use crate::ui::card_row::{CardAt, Face, RowStyle, TileLabel};
 use crate::ui::label::{HAlign, Label, VAlign};
 use nj_machine::machine::{GroupId, Measure};
 use crate::ui::text_view::TextView;
-use crate::ui::widgets::{Art, CARD_FOCUS_SCALE};
+use crate::ui::consts::HEADING_H;
+use crate::ui::widgets::Art;
+#[cfg(test)]
+use crate::ui::widgets::CARD_FOCUS_SCALE;
 use crate::ui::{theme, Painter, Rect};
 
 pub(crate) const CAST_ELEM_RANGE_START: u32 = 1152;
 pub(crate) const CAST_ELEM_RANGE_END: u32 = 1664;
 pub(crate) const CAST_GROUP: GroupId = GroupId(4);
 const SLOT: f32 = RowStyle::CAST.pitch();
-const NAME_GAP: f32 = theme::space::MD + theme::space::XS;
+/// From a resting headshot to its name, which stands clear of the popped one.
+const NAME_GAP: f32 = RowStyle::CAST.grow_y() + theme::space::MD + theme::space::XS;
 const ROLE_LEADING: f32 = theme::size::CAPTION as f32 + theme::space::XS;
 const ROLE_LINES: usize = 2;
-// Both caption lines and the largest focus drop are reserved by the shelf's layout owner.
-const UNDER_H: f32 = NAME_GAP + theme::size::LABEL as f32 + theme::space::XS
-    + ROLE_LEADING * ROLE_LINES as f32 + RowStyle::CAST.h * (CARD_FOCUS_SCALE - 1.0) * 0.5;
-/// How far a focused headshot grows past the row box. The fixed cast shelf reserves this
-/// descent with its always-visible caption band, so labels cannot cross the next heading.
-pub(crate) const FOCUS_POP: f32 = RowStyle::CAST.h * (CARD_FOCUS_SCALE - 1.0) * 0.5;
+const UNDER_H: f32 = NAME_GAP + theme::size::LABEL as f32 + theme::space::XS + ROLE_LEADING * ROLE_LINES as f32;
 
 pub(crate) fn elem(index: usize) -> Option<u32> {
     (index < (CAST_ELEM_RANGE_END - CAST_ELEM_RANGE_START) as usize)
@@ -66,13 +64,9 @@ pub(crate) fn action(d: &Detail, key: u32) -> Action {
     }
 }
 
-/// The cast row's under-band is FIXED, and it is the one detail shelf that may not take the shared
-/// collapse: it draws a name and a role under EVERY headshot, focused or not, so the room is
-/// occupied on every frame. Related and Extras draw only the focused tile's label, which is what
-/// lets them give it back ([`super::related::block_h`]). Measured on the panel first: collapsed,
-/// the cast names printed straight through the Extras heading.
+/// The headshots with their heading and the text under them, which is there with and without the focus.
 pub(crate) fn block_h() -> f32 {
-    LABEL_H + RowStyle::CAST.h + UNDER_H.max(card_row::UNDER_LABEL_H + FOCUS_POP)
+    HEADING_H + RowStyle::CAST.h + UNDER_H
 }
 
 pub(crate) fn face(d: &Detail, i: usize) -> Option<Face<'_>> {
@@ -84,22 +78,17 @@ pub(crate) fn face(d: &Detail, i: usize) -> Option<Face<'_>> {
 /// The name and the job under a headshot, which every credit shows and not the focused one alone.
 pub(crate) fn caption(p: Painter, d: &Detail, i: usize, at: &CardAt, focused: bool, measure: &dyn Measure) {
     let Some(c) = d.credit(i) else { return };
-    let drop = if focused { pop_drop(at.scale) } else { 0.0 };
-    label(p, &c.tag, d.credit_role(i).unwrap_or_default(), at.stands().cx(), at.rest.y, focused, drop, measure);
-}
-
-fn pop_drop(scale: f32) -> f32 {
-    (RowStyle::CAST.h * (scale - 1.0) * 0.5).max(0.0)
+    label(p, &c.tag, d.credit_role(i).unwrap_or_default(), at.stands().cx(), at.rest.y, focused, measure);
 }
 
 /// Each person's own text slot, centred under the headshot. The label is PART of its tile: it
 /// scrolls past either panel edge with it, at the slot's full width, and is never narrowed or
 /// re-elided against the safe frame — which is what printed early ellipses on the names of tiles
 /// sliding in or out at both edges.
-fn label_frames(cx: f32, row_y: f32, drop: f32, measure: &dyn Measure) -> (Rect, Rect) {
+fn label_frames(cx: f32, row_y: f32, measure: &dyn Measure) -> (Rect, Rect) {
     let budget = SLOT - theme::space::SM;
     let left = cx - budget * 0.5;
-    let top = row_y + RowStyle::CAST.h + NAME_GAP + drop;
+    let top = row_y + RowStyle::CAST.h + NAME_GAP;
     let name = Rect::new(left, top, budget, theme::size::LABEL as f32 + theme::space::XS);
     let role = Rect::new(left, top + measure.cap_h(theme::size::LABEL) + theme::space::XS,
         budget, ROLE_LEADING * ROLE_LINES as f32);
@@ -123,10 +112,9 @@ fn label(
     cx: f32,
     row_y: f32,
     focused: bool,
-    drop: f32,
     measure: &dyn Measure,
 ) {
-    let (name_frame, role_frame) = label_frames(cx, row_y, drop, measure);
+    let (name_frame, role_frame) = label_frames(cx, row_y, measure);
     if name_frame.w <= 0.0 { return; }
     if let Ok(name) = CString::new(name_caption(name, name_frame.w, focused, measure)) {
         let mut label = Label::new(name.as_ptr(), theme::size::LABEL,
@@ -157,7 +145,7 @@ mod tests {
     fn cast_name_elision_uses_the_remaining_width_for_a_partial_surname() {
         let measure = LabelMeasure;
         let center = crate::ui::consts::MARGIN_X + RowStyle::CAST.w * 0.5;
-        let (frame, _) = label_frames(center, 100.0, 0.0, &measure);
+        let (frame, _) = label_frames(center, 100.0, &measure);
         let text = name_caption("Алена Сяргеева 6", frame.w, true, &measure);
         assert!(text.starts_with("Алена С"), "single-line elision must not discard the whole surname: {text}");
         assert!(text.ends_with('…'));
@@ -174,7 +162,7 @@ mod tests {
         let budget = SLOT - theme::space::SM;
         let scr_w = crate::ui::consts::SCR_W;
         for cx in [-40.0, 60.0, scr_w - 60.0, scr_w + 40.0, 2300.0 + scr_w - 60.0] {
-            let (name, role) = label_frames(cx, 100.0, pop_drop(CARD_FOCUS_SCALE), &measure);
+            let (name, role) = label_frames(cx, 100.0, &measure);
             for frame in [name, role] {
                 assert_eq!(frame.x, cx - budget * 0.5, "the label rides its tile at {cx}");
                 assert_eq!(frame.w, budget, "the label is never re-truncated at {cx}");
@@ -196,7 +184,7 @@ mod tests {
             let caption = nj_platform::i18n::msg::browse_crew_director_writer_in(&locale);
             for center in [safe.x + RowStyle::CAST.w * 0.5,
                 safe.x + safe.w - RowStyle::CAST.w * 0.5] {
-                let (_, frame) = label_frames(center, 100.0, 0.0, &measure);
+                let (_, frame) = label_frames(center, 100.0, &measure);
                 let view = role_view(caption, &measure);
                 assert!(!view.truncates(frame.w), "combined {preference:?} job must remain complete");
                 assert!(view.measure_h(frame.w) <= frame.h);
@@ -212,21 +200,10 @@ mod tests {
     }
 
     #[test]
-    fn cast_pop_drop_tracks_the_live_scale_and_never_goes_negative() {
-        assert_eq!(pop_drop(1.0), 0.0);
-        assert_eq!(pop_drop(0.95), 0.0);
-        assert!(pop_drop(1.05) < pop_drop(CARD_FOCUS_SCALE));
-    }
-
-    /// Cast is the one detail shelf whose band may NOT collapse, so its block reserves the label
-    /// room on every frame — plus the focus pop, which falls below the row box and is the part a
-    /// fixed `UNDER_H` used to swallow. Measured on the panel first: with the band collapsed, the
-    /// always-drawn names printed through the next section's heading.
-    #[test]
-    fn the_cast_block_covers_its_always_drawn_labels_on_every_frame() {
-        let under = block_h() - LABEL_H - RowStyle::CAST.h;
-        assert!(under >= card_row::UNDER_LABEL_H + pop_drop(CARD_FOCUS_SCALE));
-        assert!(under > card_row::LABEL_BAND_COLLAPSED);
+    fn a_popped_headshot_stays_clear_of_its_name() {
+        let (name, _) = label_frames(500.0, 100.0, &LabelMeasure);
+        let popped = Rect::new(0.0, 100.0, RowStyle::CAST.w, RowStyle::CAST.h).scaled(CARD_FOCUS_SCALE);
+        assert!(name.y - (popped.y + popped.h) >= theme::space::MD);
     }
 
     #[test]

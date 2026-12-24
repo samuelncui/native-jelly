@@ -171,7 +171,7 @@ impl LibraryScreen {
                 let Some(shelf) = H::section_hubs(f.cx).shelves().get(index) else { continue };
                 let origin = self.layout.shelf_y(index, self.scroll.pos);
                 if !shelf_on_screen(origin, self.layout.shelf_pitch(index)) { continue; }
-                let heading_y = origin - crate::ui::consts::TITLE_DY - row.motion.lift();
+                let heading_y = origin - crate::ui::consts::TITLE_DY - row_style(row).room(row.motion.open()).0;
                 card_row::draw_heading(p, &shelf.title, "", MARGIN_X,
                     heading_y, layout::GRID_RIGHT - MARGIN_X, f.measure);
                 let focused = f.focus.current.map(|key| key.elem);
@@ -199,7 +199,7 @@ impl LibraryScreen {
     fn draw_library_controls<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
         let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
         let pop = self.library_pop.scale_with(0, f.press.scale);
-        let y = layout::LIBRARY_ROW_Y - self.scroll.pos - self.shelves.first().map_or(0.0, |row| row.motion.lift());
+        let y = layout::LIBRARY_ROW_Y - self.scroll.pos;
         if self.libraries.is_empty()
             || !document_band_visible(p, y, crate::ui::widgets::StatusOverlay::CTRL_H, pop) { return; }
         // Singleton selectors are hidden for every profile in `sync`; the remaining controls

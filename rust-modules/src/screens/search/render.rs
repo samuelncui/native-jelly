@@ -141,14 +141,11 @@ pub(super) fn draw<H: SearchLike>(screen: &SearchScreen, f: &mut DrawFrame<'_, '
     }
     for (i, row) in screen.rows.iter().enumerate() {
         let (kinds, n) = screen.kinds();
-        let top = layout::top(&kinds[..n], i, |j| screen.rows[j].motion.band_expand())
+        let top = layout::top(&kinds[..n], i, |j| screen.rows[j].motion.open())
             - screen.scroll.pos;
-        if !crate::ui::on_axis(
-            top,
-            layout::block_h(row.kind, row.motion.band_expand()),
-            SCR_H,
-            0.0,
-        ) {
+        let style = layout::style(row.kind);
+        let (up, down) = style.room(row.motion.open());
+        if !crate::ui::on_axis(top - up, up + style.row_h() + down, SCR_H, 0.0) {
             continue;
         }
         let slot = layout::ordinal(row.kind) as usize;
@@ -164,7 +161,7 @@ pub(super) fn draw<H: SearchLike>(screen: &SearchScreen, f: &mut DrawFrame<'_, '
                 }
                 label.draw(
                     p,
-                    Rect::new(MARGIN_X + dx, top - row.motion.lift(), 0.0, cap),
+                    Rect::new(MARGIN_X + dx, top - up, 0.0, cap),
                 );
                 f.cx.measure.width(run, size, bold != 0)
             },

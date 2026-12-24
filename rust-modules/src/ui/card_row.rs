@@ -120,6 +120,9 @@ pub(crate) struct RowStyle {
     /// Circular tiles (cast headshots, who's-watching avatars) vs rounded-rect posters. A circle is
     /// just a tile drawn at `radius = width/2`; the shared springs/scroll/ring are identical.
     pub circular: bool,
+    /// The height of the text that shows under the focused card, however many lines this one has; 0 for
+    /// a kind of card without any, or whose text is always there and part of the page.
+    pub text_h: f32,
     /// **How much of the panel's RIGHT edge is spoken for by something that is not this row** —
     /// zero everywhere but the Library grid, whose A–Z rail stands in that band.
     ///
@@ -157,6 +160,7 @@ impl RowStyle {
         k_scale: K_SCALE,
         k_scroll: K_SCROLL,
         circular: false,
+        text_h: TEXT_H,
         right_reserve: 0.0,
     };
     /// **A shelf of EPISODES: landscape stills.** Same motion as HOME — the spring magnification,
@@ -177,6 +181,7 @@ impl RowStyle {
         k_scale: K_SCALE,
         k_scroll: K_SCROLL,
         circular: false,
+        text_h: TEXT_H,
         right_reserve: 0.0,
     };
     /// Detail "Cast & Crew": circular headshots, the tight strip ring. Same motion as HOME (spring
@@ -190,6 +195,7 @@ impl RowStyle {
         k_scale: K_SCALE,
         k_scroll: K_SCROLL,
         circular: true,
+        text_h: 0.0,
         right_reserve: 0.0,
     };
     /// "Who's watching" profile pictures: big circular avatars with a clear pop. Centered by the
@@ -203,8 +209,30 @@ impl RowStyle {
         k_scale: K_SCALE,
         k_scroll: K_SCROLL,
         circular: true,
+        text_h: 0.0,
         right_reserve: 0.0,
     };
+    /// What a popped card takes above and below its resting edges.
+    #[inline]
+    pub(crate) const fn grow_y(&self) -> f32 {
+        self.h * (CARD_FOCUS_SCALE - 1.0) * 0.5
+    }
+    /// From the top of a resting card to the text under it.
+    #[inline]
+    pub(crate) const fn text_top(&self) -> f32 {
+        self.h + self.grow_y() + TEXT_DROP
+    }
+    /// What a row takes above and below while its focused card has popped by `open`: the rows on both
+    /// sides [`give_way`] by it. Below, that is the text too.
+    #[inline]
+    pub(crate) const fn room(&self, open: f32) -> (f32, f32) {
+        (self.grow_y() * open, (self.grow_y() + self.text_h) * open)
+    }
+    /// A row at rest, from its heading to the next one.
+    #[inline]
+    pub(crate) const fn row_h(&self) -> f32 {
+        HEADING_H + self.h + ROW_GAP
+    }
     /// From one card's edge to the same edge of the next.
     #[inline]
     pub(crate) const fn pitch(&self) -> f32 {
@@ -237,10 +265,9 @@ pub(crate) struct CardRow {
     /// a single press could not stop a scroll at a hold's speed: it would run past the focused card
     /// after the release.
     hold_rate: f32,
-    lift: Spring,
-    /// 0 collapsed / 1 expanded — how much of the focused label block this shelf is currently
-    /// reserving. See [`label_band`]; the screens turn it into a row pitch.
-    band: Spring,
+    /// How far the row's focused card has popped, 0..1: the sum of what its cards have, as one spring at
+    /// their rate, so a move along the row leaves it at 1 and nothing above or below moves.
+    open: Spring,
     pub base_y: f32,
     /// **The row is where the pointer's sideways glide put it** ([`glide`](Self::glide)): `update`
     /// stops steering the scroll to the focused cell until [`unfree`](Self::unfree). A hand-off
@@ -251,10 +278,10 @@ impl CardRow {
     /// Motion read by placement/reveal is behavioral state for an owned, replayable screen.
     /// Destructure exhaustively so adding a field requires revisiting the census.
     pub(crate) fn write_motion(&self, c: &mut nj_machine::machine::Canon) {
-        let Self { pops, focus, scroll_x, hold_rate: _, lift, band, base_y, free: _ } = self;
+        let Self { pops, focus, scroll_x, hold_rate: _, open, base_y, free: _ } = self;
         c.seq(pops.cells.len());
         for (cell, spring) in &pops.cells { c.u32(*cell as u32).f32(spring.pos).f32(spring.vel); }
-        for spring in [scroll_x, lift, band] { c.f32(spring.pos).f32(spring.vel); }
+        for spring in [scroll_x, open] { c.f32(spring.pos).f32(spring.vel); }
         c.u32(*focus as u32).f32(*base_y);
     }
 
@@ -264,8 +291,7 @@ impl CardRow {
             focus: -1,
             scroll_x: Spring::at(0.0),
             hold_rate: 0.0,
-            lift: Spring::at(0.0),
-            band: Spring::at(0.0),
+            open: Spring::at(0.0),
             base_y: 0.0,
             free: false,
         }
@@ -278,8 +304,7 @@ impl CardRow {
         let at = |sp: &Spring, rest: f32| sp.pos == rest && sp.vel == 0.0;
         self.focus == -1
             && self.pops.at_rest()
-            && at(&self.lift, 0.0)
-            && at(&self.band, 0.0)
+            && at(&self.open, 0.0)
     }
     /// Step the moving cells' pops ([`CellSprings`]: the focused cell toward `CARD_FOCUS_SCALE`, the
     /// others back to 1.0; Home skips the call for a row at [`at_exact_rest`](Self::at_exact_rest), a
@@ -307,16 +332,9 @@ impl CardRow {
             }
             None => {}
         }
-        self.lift.step(
-            heading_clearance(focused, sty, self.scroll_x.pos),
-            sty.k_scale,
-            dt,
-        );
-        // The label band opens only for the shelf that is actually showing a label block, and it
-        // travels at the SCROLL rate rather than the pop's: it moves the column, so it has to
-        // arrive with the scroll that is revealing the row, not with the tile that is growing.
-        self.band
-            .step(focused.is_some() as i32 as f32, sty.k_scroll, dt);
+        let open = f32::from(focused.is_some());
+        self.open.step(open, sty.k_scale, dt);
+        if focused.is_none() { self.open.land(0.0, dt); }
     }
     /// The scroll half of [`update`](Self::update), for a focus on cell `at` that its card does not
     /// hold: the label under an episode's still is a stop of its own ([`RowLifts`]), and the row
@@ -381,29 +399,9 @@ impl CardRow {
     pub(crate) fn focus(&self) -> i32 {
         self.focus
     }
-    /// How far this row's heading must rise, live — see [`heading_clearance`] for the rule and
-    /// [`CardRow::update`] for the spring that holds it there.
     #[inline]
-    pub(crate) fn lift(&self) -> f32 {
-        self.lift.pos
-    }
-    /// This shelf's live label-band expansion, 0 collapsed → 1 focused. Feed it to [`under_band`];
-    /// a screen wanting the SETTLED layout (a scroll target must be computed from that, never from
-    /// the value mid-flight) calls `under_band` with a bare `0.0`/`1.0` instead.
-    #[inline]
-    pub(crate) fn band_expand(&self) -> f32 {
-        self.band.pos
-    }
-    /// The band this shelf is reserving right now — [`under_band`] of [`CardRow::band_expand`].
-    #[inline]
-    pub(crate) fn under_band(&self) -> f32 {
-        under_band(self.band.pos)
-    }
-    /// How much of the focused label block this shelf may show right now — [`band_reveal`] of
-    /// [`CardRow::band_expand`]. Chain it onto the `TileLabel` with [`TileLabel::revealed`].
-    #[inline]
-    pub(crate) fn band_reveal(&self) -> f32 {
-        band_reveal(self.band.pos)
+    pub(crate) fn open(&self) -> f32 {
+        self.open.pos
     }
 }
 
@@ -520,45 +518,6 @@ pub(crate) fn scroll_into_view(cur: f32, fc: usize, n: usize, w: f32, gap: f32, 
     reveal(cur, lo, hi, max_sx)
 }
 
-/// **The FULL height a `sty` heading ever rises by** — half the focus pop's growth, which is what a
-/// tile magnified about its own centre lifts its top edge by.
-///
-/// [`heading_clearance`] is this number tapered by a proximity ramp, so it is the CEILING of that
-/// function and never a value it merely happens to reach. It is named and public because a screen
-/// has to RESERVE room for it: the home grid's vertical reveal bounds the scroll so a raised
-/// heading cannot SETTLE inside the shared top band ([`crate::screens::home`]'s `row_reveal_band` — a
-/// row travelling to that destination still crosses the band, under chrome drawn after it, exactly
-/// as its cards do), and it can only do that arithmetic if the lift is a fact it can ask for rather
-/// than one that lives inside a draw. Written out by hand at the call site it would be the same three terms in two
-/// places, and a change to `CARD_FOCUS_SCALE` would move the drawn heading while leaving the layout that
-/// makes room for it behind.
-#[inline]
-pub(crate) const fn heading_lift_max(sty: &RowStyle) -> f32 {
-    sty.h * (CARD_FOCUS_SCALE - 1.0) * 0.5
-}
-
-/// How far a row's heading must rise to stay clear of the focused tile — the ONE rule home hub
-/// titles and the detail strip headings ("Related", "Cast & Crew") share. A popped tile's focus
-/// glow spills past its top edge and washes over the heading above it, but only while that tile is
-/// near the row's left edge (under the heading), so this is the FULL pop height tapered by a
-/// proximity ramp. The first TWO slots need the whole clearance — a heading plus the glow's spill
-/// reaches past slot 1, and a partial lift there let the glow climb into the title's descender
-/// line; the ramp tapers from slot 2 out.
-///
-/// It is a **destination, not a readout**: the height comes from `CARD_FOCUS_SCALE`, never
-/// from a live scale spring. Multiplying by the pop's current magnitude tied the heading to the
-/// magnification, so it rode every selection change down and back up — and worse, the frame focus
-/// moved the incoming cell's spring was still at rest, so the heading dropped its whole lift in
-/// one frame and sprang back. [`CardRow`] holds the result on its own spring, so the heading
-/// simply STAYS up for as long as something is under it and settles once when nothing is.
-pub(crate) fn heading_clearance(focused: Option<usize>, sty: &RowStyle, scroll: f32) -> f32 {
-    let Some(c) = focused else {
-        return 0.0;
-    };
-    let x = sty.margin_x + c as f32 * (sty.w + sty.gap) - scroll;
-    let near = ((sty.margin_x + sty.w * 2.5 + sty.gap - x) / sty.w).clamp(0.0, 1.0);
-    heading_lift_max(sty) * near
-}
 // ---- the shelf HEADING, shared by every screen that draws a shelf --------------------------
 //
 // It lived in `home.rs` as a private pair for as long as Home was the only screen with shelves.
@@ -703,7 +662,7 @@ const SHADOW_PAD: f32 = theme::CARD_SHADOW_BLUR + theme::CARD_SHADOW_DY + 1.0;
 fn tile_paint_bounds(rect: Rect, scale: f32, labelled: bool) -> Rect {
     let mut bounds = rect.inset(-SHADOW_PAD);
     if labelled {
-        let label_bottom = rect.y + rect.h * 0.5 + rect.h / scale * 0.5 + UNDER_LABEL_H;
+        let label_bottom = rect.y + rect.h * 0.5 + rect.h / scale * CARD_FOCUS_SCALE * 0.5 + TEXT_H;
         bounds.h = bounds.h.max(label_bottom - bounds.y);
     }
     bounds
@@ -759,7 +718,7 @@ pub(crate) struct TileLabel {
     pub caption: Option<std::ffi::CString>,
     /// lead the title with the amber play triangle (Continue Watching's tile has no play disc)
     pub glyph: bool,
-    /// **How much of this block is on screen, 0..1** — [`band_reveal`] of the row's label band.
+    /// **How much of this block is on screen, 0..1** — [`label_reveal`] of how far its row is open.
     /// 1 for every caller whose band does not animate (the Library grid, the profile picker, the
     /// detail Related shelf), which is why `Default` gives it that.
     pub reveal: f32,
@@ -786,8 +745,7 @@ impl Default for TileLabel {
 
 impl TileLabel {
     /// **The block is the label BAND's content, so it may not be on screen before the room for it
-    /// is.** Chain this off a shelf's [`CardRow::band_reveal`]; see that function for the geometry
-    /// the curve is solved from.
+    /// is.** [`Shelf`] fills this in.
     pub(crate) fn revealed(mut self, a: f32) -> Self {
         self.reveal = a;
         self
@@ -820,24 +778,6 @@ impl TileLabel {
             glyph: true,
             ..Self::title(t)
         }
-    }
-    /// THE height a screen must reserve under the poster row for this block. Derived from the same
-    /// constants [`draw_focused`] lays it out with, so a screen's declared band and the block on
-    /// screen cannot drift. The title is always exactly one line now — a title too wide for its
-    /// budget marquees in place rather than growing the block, so this no longer varies with the
-    /// row style at all.
-    pub(crate) fn height(caption: bool) -> f32 {
-        UNDER_DROP
-            + UNDER_LINE_H
-            + if caption {
-                UNDER_LINE_GAP + UNDER_CAPTION_H
-            } else {
-                0.0
-            }
-    }
-    /// [`TileLabel::height`] for a block that has whatever THIS one has.
-    fn own_height(&self) -> f32 {
-        Self::height(self.caption.is_some())
     }
 }
 
@@ -879,10 +819,10 @@ pub(crate) fn draw_focused(
     // base bottom = cy + (h/s)/2). In the mock the label is normal-flow BELOW the transformed
     // poster — a pop/press never moves it; the pop eats the poster→label gap instead of shoving
     // the label into the next shelf's title.
-    let ty = rect.y + rect.h * 0.5 + (rect.h / s) * 0.5 + UNDER_DROP;
+    let ty = rect.y + rect.h * 0.5 + sty.text_top() - sty.h * 0.5;
     // …and the block itself rides the band's reveal. The card, its ring and its resume bar do NOT:
     // they are the tile, which is on screen either way; this alpha is only about whether the room
-    // under it has opened yet ([`CardRow::band_reveal`]).
+    // under it has opened yet ([`label_reveal`]).
     if label.reveal <= 0.0 {
         return;
     }
@@ -1068,7 +1008,7 @@ impl<'a> Shelf<'a> {
         if !paint_visible(p, at.rect(), at.scale, focused) { return; }
         let Some(mut face) = face(i) else { return };
         if focused {
-            face.label = face.label.revealed(self.row.band_reveal()).settling(self.scroll - self.row.scroll_target(i, self.n, &self.sty) - at.aside);
+            face.label = face.label.revealed(label_reveal(self.row.open())).settling(self.scroll - self.row.scroll_target(i, self.n, &self.sty) - at.aside);
         }
         at.draw(p, face, focused, &self.sty, measure);
         over(p, i, &at, focused);
@@ -1083,7 +1023,7 @@ impl<'a> Shelf<'a> {
 /// two-rung block and drew one rung into it. The owner reported that as ragged rows
 /// (2026-09-05, "some rows have only one text label without detail label"), and the fix is the one
 /// this system asks for — share the rule, not shrink the box: `ROW_PITCH` reserves
-/// [`UNDER_LABEL_H`] for every shelf on both screens, so shrinking per shelf would make two rows of
+/// [`RowStyle::room`] for every shelf on both screens, so shrinking per shelf would make two rows of
 /// the same object different heights and leave the Library's grid disagreeing with the shelves
 /// above it.
 ///
@@ -1168,106 +1108,33 @@ fn cw_caption(m: &TileFacts<'_>) -> Option<std::ffi::CString> {
     std::ffi::CString::new(s).ok()
 }
 
-// The under-tile metadata block's four metrics — the ONLY authority on its geometry, which
-// [`TileLabel::height`] hands back to the screens that must reserve room for it.
-/// poster bottom → the title block's first line.
-const UNDER_DROP: f32 = 30.0;
-/// one title line's pitch (`Person Screen.dc.html`'s `line-height: 30px`).
-const UNDER_LINE_H: f32 = 30.0;
-/// title block → caption (the mock's `margin-top: 4px`).
-const UNDER_LINE_GAP: f32 = 4.0;
-/// the caption's own line box. `UNDER_DROP + UNDER_LINE_H + UNDER_LINE_GAP + this` = 92, which is
-/// exactly the band `detail.rs` hand-authored for its one-line-title-plus-role cast tiles — the
-/// coincidence that confirms the decomposition.
-const UNDER_CAPTION_H: f32 = 28.0;
-/// The focused label block's total height with a caption line (item 11) — the same 92 the doc
-/// comment above derives, exposed so a SCREEN's row pitch can be built from the one number that
-/// also drives [`TileLabel::height`], instead of a screen re-deriving or (worse) hand-copying it.
-/// `consts::UNDER_LABEL_AIR` is this constant's other half: the two together are what unifies
-/// Home's and Library's row spacing.
-pub(crate) const UNDER_LABEL_H: f32 = UNDER_DROP + UNDER_LINE_H + UNDER_LINE_GAP + UNDER_CAPTION_H;
+// The block of text under a focused card: its name and one line about it. It stands at one place,
+// measured from the edge of the popped card, and has one height whatever the card has to say, so a
+// move along a row moves no text and no row.
+const TEXT_DROP: f32 = 13.0;
+const TEXT_LINE_H: f32 = 30.0;
+const TEXT_LINE_GAP: f32 = 4.0;
+const TEXT_CAPTION_H: f32 = 28.0;
+const TEXT_H: f32 = TEXT_DROP + TEXT_LINE_H + TEXT_LINE_GAP + TEXT_CAPTION_H;
 
-/// **What an UNFOCUSED shelf reserves where the focused one reserves [`UNDER_LABEL_H`]** — the
-/// collapsed half of the band, and the reason it is a subtraction rather than a taste number.
-///
-/// A shelf's label block only exists while that shelf holds focus. Reserving all 92px of it on
-/// every shelf all the time — which is what `consts::ROW_PITCH` did until 2026-09-05 — spends most
-/// of a 1080 panel's vertical budget on emptiness: on a three-shelf screen it is 184px of nothing,
-/// two thirds of a poster. The owner reported it as "the gap from the previous shelf feels a bit
-/// too large".
-///
-/// So the band OPENS on focus and closes again behind it ([`CardRow::under_band`]), and what stays
-/// behind is the only thing an unfocused shelf actually owes its neighbour: the air between a
-/// poster's bottom edge and the next section's heading. That distance is a REGION gap in the design
-/// system's own vocabulary — one titled block of content to the next — so it is `space::LG`, and
-/// this constant is whatever is left of it once `consts::UNDER_LABEL_AIR` (already inside the pitch,
-/// below the block) is taken out. Authoring the 18 directly would be a number nobody could check;
-/// authoring the rung makes the claim falsifiable, and the test beside it does.
-pub(crate) const LABEL_BAND_COLLAPSED: f32 =
-    crate::ui::theme::space::LG - crate::ui::consts::UNDER_LABEL_AIR;
-
-/// The label band a shelf reserves at expansion `e` (0 collapsed → 1 focused) — **the ONE
-/// expression every screen's row pitch is built from**, so Home, the Library, Search and the person
-/// page cannot collapse by three different amounts.
-///
-/// A screen's pitch is its own fixed part plus this: for a poster shelf that fixed part is
-/// `consts::ROW_PITCH - UNDER_LABEL_H`, and `under_band(1.0)` is `UNDER_LABEL_H` exactly, so a
-/// focused shelf is byte-identical to the geometry that existed before the band could close.
-pub(crate) fn under_band(e: f32) -> f32 {
-    LABEL_BAND_COLLAPSED + (UNDER_LABEL_H - LABEL_BAND_COLLAPSED) * e.clamp(0.0, 1.0)
-}
-
-/// **How much of the focused label block may be on screen at expansion `e`** — and this is solved
-/// from the collision it exists to prevent rather than picked by eye.
-///
-/// The block is drawn at a FIXED offset under its card the instant its shelf takes focus, while the
-/// room for it opens over the band's whole travel. So for the first part of every focus move the
-/// caption sits on top of the NEXT shelf's heading — which is exactly what the first simulator pass
-/// showed, "Recently Added Movies" printed through "WeCrashed · 35 min left".
-///
-/// The two distances, both measured down from this shelf's card bottom: the next heading's cap top
-/// is at `UNDER_LABEL_AIR + under_band(e)`, and the block's own caption ends at [`UNDER_LABEL_H`].
-/// So the room HOLDS the block from `under_band(e) >= UNDER_LABEL_H - UNDER_LABEL_AIR` onward, and
-/// the reveal is 0 until then and smoothsteps over what is left of the travel. There is therefore
-/// no expansion at which any part of the block is drawn over the heading below it — which a bare
-/// "fade it in" would not have given, only made fainter.
-///
-/// The shape it produces is the reference product's own: a beat while the room opens, then the
-/// title fading up. On the way out it is the reverse and it is FAST — the block is gone inside the
-/// first third of the collapse, well before the shelf below arrives where it was.
-pub(crate) fn band_reveal(e: f32) -> f32 {
-    let room = crate::ui::consts::UNDER_LABEL_AIR + under_band(e);
-    let holds = UNDER_LABEL_H; // the room at which the block is fully clear of the next heading
-    let settled = crate::ui::consts::UNDER_LABEL_AIR + UNDER_LABEL_H;
-    let t = ((room - holds) / (settled - holds)).clamp(0.0, 1.0);
+/// How much of the text under a card shows while its row is `open`: nothing until the row below has
+/// made room for it, then all of it over the rest of the way.
+pub(crate) fn label_reveal(open: f32) -> f32 {
+    let t = ((open - 0.75) / 0.25).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The fixed half of a poster shelf's pitch — everything `consts::ROW_PITCH` is made of EXCEPT the
-/// label band. Add [`under_band`] to it.
-pub(crate) const ROW_PITCH_FIXED: f32 = crate::ui::consts::ROW_PITCH - UNDER_LABEL_H;
-
-/// How much a shelf GROWS when it takes focus — the travel of [`under_band`], and what one focus
-/// move costs (or reclaims) in document height.
-pub(crate) const BAND_OPEN: f32 = UNDER_LABEL_H - LABEL_BAND_COLLAPSED;
-
-/// **The SETTLED top of shelf `r`** in a column of uniform shelves whose fixed pitch is
-/// `pitch_fixed`, with `focus` (if any) holding the open band and every other shelf collapsed.
-///
-/// Scroll targets, content height and every clearance test must be computed from THIS and never
-/// from the live [`CardRow::under_band`], and that is the whole correctness argument of the
-/// collapsing band: the reveal target and the band are two springs travelling at one rate to two
-/// destinations. Derive the reveal target from the band's CURRENT value and the target moves every
-/// frame while the band chases it — the row arrives, then drifts. Derive it from where the band is
-/// GOING and both springs run one fixed distance, so their difference (which is what the eye sees:
-/// the row's screen y) is itself a single critically-damped move.
-pub(crate) fn settled_top(r: usize, focus: Option<usize>, pitch_fixed: f32) -> f32 {
-    r as f32 * (pitch_fixed + LABEL_BAND_COLLAPSED)
-        + if focus.is_some_and(|f| f < r) {
-            BAND_OPEN
-        } else {
-            0.0
-        }
+/// **Where row `i` of a column of rows stands**: the top of its heading while nothing in it is popped,
+/// from the top of the column. A row is its kind of card and how far it is open. This is
+/// [`give_way`] up and down, over the resting heights.
+pub(crate) fn row_top(i: usize, rows: impl Iterator<Item = (RowStyle, f32)>) -> f32 {
+    let mut rest = 0.0;
+    let aside = give_way(i, rows.enumerate().map(|(at, (sty, open))| {
+        if at < i { rest += sty.row_h(); }
+        let (up, down) = sty.room(open);
+        (at, up, down)
+    }));
+    rest + aside
 }
 
 // ---- The focused single-line title's marquee (item 10) ---------------------------------------
@@ -1547,7 +1414,7 @@ fn title_marquee(
         draw_glyph(at.x);
     }
     let text_x0 = at.x + lead;
-    p.clip(Rect::new(text_x0, y - 6.0, budget, UNDER_LINE_H + 12.0));
+    p.clip(Rect::new(text_x0, y - 6.0, budget, TEXT_LINE_H + 12.0));
     p.text(text, text_x0 - off, y, sz, theme::TEXT_PRIMARY, 0, bold);
     p.text(text, text_x0 - off + travel, y, sz, theme::TEXT_PRIMARY, 0, bold);
     p.clip_clear();
@@ -1618,7 +1485,7 @@ fn draw_label_block(
     let at = place_label(p, rect, sty, title_run.max(caption_run), label.settle_lag);
     if let Some(t) = &label.title {
         title_marquee(p, at, t.as_ptr(), y, label.glyph, title_w_val.unwrap_or(0.0));
-        y += UNDER_LINE_H + UNDER_LINE_GAP;
+        y += TEXT_LINE_H + TEXT_LINE_GAP;
     }
     if let Some(s) = &caption_str {
         if let Ok(tc) = std::ffi::CString::new(elide_caption(s, at.w)) {
@@ -1874,27 +1741,19 @@ mod tests {
         let mut saw_fast = false;
         let mut last = Verdict::Unknown;
         for frame in 0..600 {
-            let before = row.under_band();
+            let before = row.open();
             row.update(3, Some(0), &RowStyle::HOME, DT);
             assert_eq!(row.scroll_x(), 0.0);
             history.begin();
             last = history.observe(Identity { owner: 1, asset: 1 },
-                Rect::new(0.0, ROW_PITCH_FIXED + row.under_band(), 250.0, 375.0), frame * 16);
-            if frame > 0 && (row.under_band() - before).abs() / DT > 120.0 {
+                Rect::new(0.0, 500.0 + RowStyle::HOME.room(row.open()).1, 250.0, 375.0), frame * 16);
+            if frame > 0 && (row.open() - before).abs() * RowStyle::HOME.room(1.0).1 / DT > 120.0 {
                 assert_eq!(last, Verdict::Moving, "band-only displacement classifies as Moving");
                 saw_fast = true;
             }
         }
         assert!(saw_fast, "the fixture must exercise a fast band reveal");
         assert_eq!(last, Verdict::Settled);
-    }
-
-    /// The full clearance a HOME shelf's heading needs over a popped tile — asked of
-    /// [`heading_lift_max`] rather than restating its three terms, because a screen now RESERVES
-    /// this same number in its layout (the home grid's `row_reveal_band`) and a test that re-derived it
-    /// would keep passing while the two drifted.
-    fn full() -> f32 {
-        heading_lift_max(&RowStyle::HOME)
     }
 
     // The lattice every shelf in the app is drawn on: 250-wide tiles, 96px left margin.
@@ -1961,93 +1820,6 @@ mod tests {
     fn a_tile_left_of_the_origin_lands_on_the_first() {
         let x = tile_centre_x(0, MARGIN_X, ADV, CARD_W, 2.0 * ADV); // off the left edge
         assert_eq!(column_near_x(x, MARGIN_X, ADV, CARD_W, 0.0, 20, 0), 0);
-    }
-
-    fn run(row: &mut CardRow, frames: usize, focused: Option<usize>, sty: &RowStyle) {
-        for _ in 0..frames {
-            row.update(8, focused, sty, DT);
-        }
-    }
-
-    /// Regression, two defects in one: the heading clearance used to be `live_scale - 1`, i.e. a
-    /// readout of the focus-pop spring. So (a) the frame focus moved, the incoming cell's spring
-    /// was still at rest and the heading dropped its ENTIRE lift in one frame before springing
-    /// back, and (b) between those it rode the pop up and down. It is a held destination now:
-    /// walking slots 0 → 1 must leave the heading exactly where it is, all the way through.
-    #[test]
-    fn the_heading_holds_still_while_focus_walks_the_slots_beneath_it() {
-        let sty = RowStyle::HOME;
-        let mut row = CardRow::new();
-        run(&mut row, 180, Some(0), &sty);
-        let held = row.lift();
-        assert!(
-            (held - full()).abs() < 0.1,
-            "slot 0 must hold the full clearance ({held} vs {})",
-            full()
-        );
-
-        // slot 1 is also under the heading, so nothing should move — not by a pixel, not for a frame
-        for f in 0..180 {
-            row.update(8, Some(1), &sty, DT);
-            assert!(
-                (row.lift() - held).abs() < 0.1,
-                "heading moved {:.2}px at frame {f} while focus stayed under it",
-                row.lift() - held
-            );
-        }
-    }
-
-    /// And when the popped tile really does leave, the heading settles back — once, smoothly, with
-    /// no frame moving it more than a spring step (the defect moved ~16px in a single frame).
-    #[test]
-    fn the_heading_settles_back_smoothly_once_nothing_is_under_it() {
-        let sty = RowStyle::HOME;
-        let mut row = CardRow::new();
-        run(&mut row, 180, Some(0), &sty);
-        let mut prev = row.lift();
-        for _ in 0..240 {
-            row.update(8, Some(5), &sty, DT); // far down the row — no clearance needed
-            let l = row.lift();
-            assert!(
-                (l - prev).abs() < 3.0,
-                "heading jumped {:.1}px in one frame",
-                l - prev
-            );
-            prev = l;
-        }
-        assert!(
-            prev < 0.5,
-            "the heading must come all the way back down (got {prev})"
-        );
-    }
-
-    /// A row that owns no focus rests flat — including a row that just LOST focus, which used to
-    /// snap its heading back the same way.
-    #[test]
-    fn an_unfocused_row_lifts_its_heading_by_nothing() {
-        let sty = RowStyle::HOME;
-        let mut row = CardRow::new();
-        run(&mut row, 180, Some(0), &sty);
-        run(&mut row, 240, None, &sty);
-        assert!(row.lift() < 0.5);
-    }
-
-    /// The clearance tapers with distance from the heading: slots 0 and 1 sit under it and get the
-    /// whole thing, slot 2 is on the ramp, and a tile far down the row leaves it alone.
-    #[test]
-    fn the_clearance_tapers_as_the_popped_tile_moves_away_from_the_heading() {
-        let sty = RowStyle::HOME;
-        let at = |c: usize| heading_clearance(Some(c), &sty, 0.0);
-        assert_eq!(at(0), at(1), "the first two slots share the full clearance");
-        assert!((at(0) - full()).abs() < 0.001);
-        assert!(
-            at(2) > 0.5 && at(2) < at(1),
-            "slot 2 is on the taper ({} vs {})",
-            at(2),
-            at(1)
-        );
-        assert_eq!(at(4), 0.0, "a tile far from the heading must not move it");
-        assert_eq!(heading_clearance(None, &sty, 0.0), 0.0);
     }
 
     /// **A row of any length crossfades every pop.** Each focus treatment (the pop, the lifted
@@ -2388,92 +2160,9 @@ mod tests {
         );
     }
 
-    // ---- word-wrap is gone: the focused title is always exactly one line ---------------------
 
-    /// [`TileLabel::height`] no longer varies with the row style at all — a shelf of long titles
-    /// marquees in place rather than growing its label band, so every row in the app reserves the
-    /// same fixed height for the same `caption` choice.
-    #[test]
-    fn the_label_height_is_fixed_regardless_of_row_style() {
-        assert_eq!(TileLabel::height(true), UNDER_LABEL_H);
-        assert!(TileLabel::height(false) < TileLabel::height(true));
-    }
 
-    /// [`TileLabel::own_height`] agrees with the free function for a label that carries whatever
-    /// it carries.
-    #[test]
-    fn a_label_s_own_height_matches_its_caption() {
-        let with_caption = TileLabel::titled("Title", "Caption");
-        let without = TileLabel::title("Title");
-        assert_eq!(with_caption.own_height(), TileLabel::height(true));
-        assert_eq!(without.own_height(), TileLabel::height(false));
-    }
 
-    // ---- The collapsing label band -------------------------------------------------------------
-
-    /// The two endpoints and the rung the collapsed one is derived from. `under_band(1)` has to be
-    /// `UNDER_LABEL_H` exactly or a focused shelf is not the geometry every clearance test in the
-    /// app was written against; `under_band(0)` has to leave the design system's REGION gap between
-    /// a poster's bottom edge and the next section's heading, which is the claim
-    /// [`LABEL_BAND_COLLAPSED`] makes and the only reason it is a subtraction.
-    #[test]
-    fn a_collapsed_shelf_still_leaves_the_region_gap_before_the_next_heading() {
-        assert_eq!(under_band(1.0), UNDER_LABEL_H);
-        assert_eq!(under_band(0.0), LABEL_BAND_COLLAPSED);
-        // clamped, so a spring's overshoot (there is none here — it is critically damped — or a
-        // caller's stray value) can never make a shelf taller than its focused self
-        assert_eq!(under_band(1.4), UNDER_LABEL_H);
-        assert_eq!(under_band(-0.2), LABEL_BAND_COLLAPSED);
-
-        // a collapsed shelf: card bottom → the next section's heading cap top
-        use crate::ui::consts::{CARD_DY, CARD_H, TITLE_DY, UNDER_LABEL_AIR};
-        let pitch = ROW_PITCH_FIXED + under_band(0.0);
-        let card_bottom = CARD_DY + CARD_H;
-        let next_heading = pitch - TITLE_DY;
-        assert_eq!(
-            next_heading - card_bottom,
-            crate::ui::theme::space::LG,
-            "an unfocused shelf owes its neighbour one region gap and nothing more"
-        );
-        // …and that gap is exactly what the block's own trailing air grew into
-        assert_eq!(
-            LABEL_BAND_COLLAPSED + UNDER_LABEL_AIR,
-            crate::ui::theme::space::LG
-        );
-    }
-
-    /// The document is 74px shorter per unfocused shelf, and [`settled_top`] is the closed form of
-    /// the running sum `Grid::layout` and `library::Layout` accumulate. One shelf open, always —
-    /// so the whole column shifts by exactly [`BAND_OPEN`] at the shelves BELOW the focus and by
-    /// nothing at all at the ones above it.
-    #[test]
-    fn only_the_shelves_below_the_focus_move_when_focus_walks_the_column() {
-        let fixed = ROW_PITCH_FIXED;
-        let collapsed = fixed + LABEL_BAND_COLLAPSED;
-        assert_eq!(BAND_OPEN, UNDER_LABEL_H - LABEL_BAND_COLLAPSED);
-
-        // focus on shelf 1 of 4
-        for r in 0..=1 {
-            assert_eq!(settled_top(r, Some(1), fixed), r as f32 * collapsed);
-        }
-        for r in 2..=4 {
-            assert_eq!(
-                settled_top(r, Some(1), fixed),
-                r as f32 * collapsed + BAND_OPEN
-            );
-        }
-        // walking 1 → 2 moves shelf 2 by nothing and shelf 3 by nothing: the open band simply
-        // changes owner, and only the shelf BETWEEN the two ends moves
-        assert_eq!(settled_top(2, Some(2), fixed), 2.0 * collapsed);
-        assert_eq!(
-            settled_top(3, Some(1), fixed),
-            settled_top(3, Some(2), fixed)
-        );
-        // and with nothing focused at all the column is uniformly collapsed
-        assert_eq!(settled_top(3, None, fixed), 3.0 * collapsed);
-        // the old geometry is the degenerate case: every shelf open is `ROW_PITCH` apart
-        assert_eq!(fixed + under_band(1.0), crate::ui::consts::ROW_PITCH);
-    }
 
     /// **The animator obligation** (`ui/CLAUDE.md`): the band must report to the frame gate while it
     /// is travelling and stop reporting once it has arrived. An over-reporting one costs the whole
@@ -2490,13 +2179,13 @@ mod tests {
             row.update(6, Some(0), &sty, 1.0 / 60.0);
         });
         assert!(moved, "an opening band must wake the present gate");
-        assert!(row.band_expand() > 0.0);
+        assert!(row.open() > 0.0);
 
         // …and it arrives
         for _ in 0..240 {
             row.update(6, Some(0), &sty, 1.0 / 60.0);
         }
-        assert!((row.under_band() - UNDER_LABEL_H).abs() < 0.5);
+        assert!((row.open() - 1.0).abs() < 0.005);
         let (_, still) = nj_machine::idle::scoped_motion(|| {
             row.update(6, Some(0), &sty, 1.0 / 60.0);
         });
@@ -2506,7 +2195,7 @@ mod tests {
         for _ in 0..240 {
             row.update(6, None, &sty, 1.0 / 60.0);
         }
-        assert!((row.under_band() - LABEL_BAND_COLLAPSED).abs() < 0.5);
+        assert_eq!(row.open(), 0.0);
         let (_, still) = nj_machine::idle::scoped_motion(|| {
             row.update(6, None, &sty, 1.0 / 60.0);
         });
@@ -2686,6 +2375,57 @@ mod shelf_tests {
                 let x = shelf(&row, sty, 6, Some(focus)).at(0).rect().x + row.scroll_x();
                 assert!(x >= reach - 0.01, "card 0 at {x} with the focus on {focus}");
             }
+        }
+    }
+
+    /// Three kinds of row under each other, with the focus on its way from one to the next, into the
+    /// column and out of it: nothing gets nearer to a card than it is at rest.
+    #[test]
+    fn no_distance_up_or_down_gets_smaller_on_any_frame() {
+        let kinds = [RowStyle::HOME, RowStyle::EPISODE, RowStyle::CAST, RowStyle::HOME];
+        let mut rows = [CardRow::new(); 4];
+        for focus in [None, Some(1), Some(2), Some(1), Some(0), Some(3), None] {
+            for _ in 0..90 {
+                for (i, row) in rows.iter_mut().enumerate() {
+                    row.update(6, (focus == Some(i)).then_some(2), &kinds[i], DT);
+                }
+                let open = |i: usize| rows[i].open();
+                let rest = |i: usize| row_top(i, (0..4).map(|k| (kinds[k], open(k))));
+                let heading = |i: usize| rest(i) - kinds[i].room(open(i)).0;
+                let popped = |i: usize| {
+                    let card = shelf(&rows[i], kinds[i], 6, focus.filter(|&f| f == i).map(|_| 2)).at(2);
+                    Rect { y: rest(i) + HEADING_H, ..card.rest }.scaled(card.scale)
+                };
+                for i in 0..4 {
+                    let above = popped(i).y - (heading(i) + TITLE_DY);
+                    assert!(above >= CARD_DY - 0.05, "row {i}: {above} between its heading and its card");
+                    if i == 3 { continue; }
+                    let below = heading(i + 1) - (popped(i).y + popped(i).h);
+                    assert!(below >= ROW_GAP - 0.05, "row {i}: {below} between its card and the next heading");
+                }
+            }
+        }
+    }
+
+    /// Neither a single move nor a held key along a row moves the rows around it or its own heading.
+    #[test]
+    fn a_move_along_a_row_leaves_it_as_open_as_it_was() {
+        for sty in STYLES {
+            let mut row = rested(&sty, 40, Some(0));
+            for frame in 0..60 {
+                row.update(40, Some(frame / 2), &sty, DT);
+                assert!((row.open() - 1.0).abs() < 0.001, "{} on frame {frame}", row.open());
+            }
+        }
+    }
+
+    /// The text has one place, clear of the popped card, and one height, which is the room that opens.
+    #[test]
+    fn the_text_under_a_card_stands_clear_of_the_popped_card_and_inside_the_room() {
+        for sty in [RowStyle::HOME, RowStyle::EPISODE] {
+            let popped = sty.h + sty.grow_y();
+            assert!((sty.text_top() - popped - TEXT_DROP).abs() < 0.001);
+            assert!((popped + sty.text_h - (sty.h + sty.room(1.0).1)).abs() < 0.001);
         }
     }
 }

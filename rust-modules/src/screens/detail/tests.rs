@@ -2599,7 +2599,7 @@ fn section_tops_do_not_remeasure_per_credit() {
             .expect("cast credit must place");
         assert_eq!(
             placed.rect.y,
-            first_top + related::LABEL_H,
+            first_top + crate::ui::consts::HEADING_H,
             "credit {i} must share the cached cast strip"
         );
     }
@@ -2646,16 +2646,12 @@ fn cached_section_tops_match_the_stacking_walk() {
         cast_first,
         "asking a later section first must not change earlier tops"
     );
-    // The walk asks for each gap the same way the flow does, because there are two of them and
-    // which one applies is a property of the section ABOVE: a shelf (4 cast, 3 related) already
-    // carries its own label band, so what follows it is `UNDER_LABEL_AIR` and not a second full
-    // region gap stacked on top of it.
     let gap = DetailScreen::section_gap;
-    assert_eq!(gap(4), crate::ui::consts::UNDER_LABEL_AIR, "a shelf brings its own band");
-    assert_eq!(gap(2), super::SECTION_GAP, "a bare list does not");
+    assert_eq!(gap(4), crate::ui::consts::ROW_GAP);
+    assert_eq!(gap(1), theme::space::MD + episodes::STYLE.grow_y(), "the tabs stay where they are, so a popped still has room");
 
     assert_eq!(seasons, screen.content_top(&measure, test_store().view()));
-    assert_eq!(episodes, seasons + season::ROW_H + super::SECTION_GAP);
+    assert_eq!(episodes, seasons + season::ROW_H + gap(1));
     assert_eq!(
         cast_first,
         episodes + screen.block_h(2, detail, &measure) + gap(2)
@@ -3620,7 +3616,7 @@ fn a_wheel_glides_the_detail_page_within_its_range() {
         assert!(screen.scroll_target < last, "every frame of the glide moves the page up");
         last = screen.scroll_target;
     }
-    assert!((max - last - 0.5 * card_row::ROW_PITCH_FIXED).abs() < 0.5, "half a row: {max} -> {last}");
+    assert!((max - last - 0.5 * crate::ui::consts::ROW_PITCH).abs() < 0.5, "half a row: {max} -> {last}");
     for _ in 0..200 { step(&mut screen, &wheel(0.1), None); }
     assert_eq!(screen.scroll_target, 0.0, "never past the top");
     for _ in 0..400 { step(&mut screen, &wheel(-0.1), None); }

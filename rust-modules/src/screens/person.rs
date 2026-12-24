@@ -104,8 +104,6 @@ const HL_PAD_Y: f32 = 24.0;
 const BIO_MORE_GAP: f32 = theme::space::LG;
 // A page's header to its first section.
 const BAND_GAP_TO_SHELF: f32 = theme::space::LG;
-const SHELF_GAP: f32 = UNDER_LABEL_AIR;
-const SHELF_LABEL_H: f32 = TITLE_DY + CARD_DY;
 const SHELF_STYLE: RowStyle = RowStyle::HOME;
 const TOP_MARGIN: f32 = HEADER_TOP;
 const BOTTOM_PAD: f32 = crate::ui::consts::MARGIN_Y;
@@ -234,10 +232,6 @@ fn cstr_elide(s: &str, w: f32, sz: std::os::raw::c_int, bold: std::os::raw::c_in
     CString::new(elided).unwrap_or_default()
 }
 
-fn shelf_block_h_at(band: f32) -> f32 {
-    SHELF_LABEL_H + CARD_H + band
-}
-
 fn reveal_block(cur: f32, top: f32, h: f32, content: f32) -> f32 {
     let lo = top + h - (SCR_H - BOTTOM_PAD);
     let hi = top - TOP_MARGIN;
@@ -249,11 +243,9 @@ fn reveal_block(cur: f32, top: f32, h: f32, content: f32) -> f32 {
 // is the engine's rather than a `Scene` field (module doc)
 // -------------------------------------------------------------------------------------------
 
-/// Flow child 0 = the band (header + action line); 1.. = the present shelves, or with none the
-/// place of the first one ([`PersonScreen::shelf_state`]) — mirrors
-/// `ui/person.rs`'s `impl Column for Scene`, with the live-vs-destination band split retained as
-/// the `settled` flag (`Settled` there, folded into one type here since the only thing that ever
-/// differed between them was which `under_band` a shelf reports).
+/// Flow child 0 = the band (header + action line); 1.. = the present shelves, each at its resting
+/// height, or with none the place of the first one ([`PersonScreen::shelf_state`]). What the focused
+/// shelf takes above and below moves the children around it ([`PersonScreen::aside`]).
 struct Flow<'a> {
     screen: &'a PersonScreen,
     person: &'a Person,
@@ -263,10 +255,6 @@ struct Flow<'a> {
     /// The engine's current element, kept only in this stack-lived draw view so the band can tell
     /// its header and Favourite controls apart without storing a cursor on the screen.
     focus_elem: Option<u32>,
-    /// `true` measures every shelf's band at its DESTINATION (open on the focused shelf, closed on
-    /// the rest) rather than wherever its spring has it — what a scroll TARGET must be computed
-    /// against (`ui/person.rs`'s `Settled`/`scroll_target` doc has the full argument).
-    settled: bool,
 }
 
 impl Column for Flow<'_> {
@@ -277,32 +265,20 @@ impl Column for Flow<'_> {
         if i == 0 {
             return self.screen.header.exp_h;
         }
-        let band = if self.settled {
-            card_row::under_band((self.focus_child == Some(i)) as i32 as f32)
-        } else {
-            let (kinds, n) = present(self.person);
-            match kinds[..n].get(i - 1) {
-                Some(&kind) => self.screen.shelves[kind].under_band(),
-                None => 0.0,
-            }
-        };
-        shelf_block_h_at(band)
+        HEADING_H + CARD_H
     }
     fn gap_before(&self, i: usize) -> f32 {
         if i == 1 {
             BAND_GAP_TO_SHELF
         } else {
-            SHELF_GAP
+            ROW_GAP
         }
     }
     fn focus_child(&self) -> Option<usize> {
         self.focus_child
     }
     fn draw_child(&self, i: usize, env: &Env, p: Painter, measure: &dyn nj_machine::machine::Measure) {
-        debug_assert!(
-            !self.settled,
-            "the settled flow is a measurement, never a draw"
-        );
+        let p = p.translate(0.0, self.screen.aside(self.person, i));
         if i == 0 {
             self.screen.draw_header(p, self.person, self.focus_elem, measure);
             return;
@@ -320,16 +296,12 @@ fn content_h(col: &ScrollColumn, c: &impl Column) -> f32 {
     col.child_top(c, last) + c.height(last) + BOTTOM_PAD
 }
 
-fn scroll_target(col: &ScrollColumn, live: &Flow<'_>, settled: &Flow<'_>) -> f32 {
-    let Some(fi) = live.focus_child else {
+fn scroll_target(col: &ScrollColumn, flow: &Flow<'_>) -> f32 {
+    let Some(fi) = flow.focus_child else {
         return 0.0;
     };
-    reveal_block(
-        col.scroll.pos,
-        col.child_top(settled, fi),
-        settled.height(fi),
-        content_h(col, settled),
-    )
+    let below = if fi == 0 { 0.0 } else { SHELF_STYLE.room(1.0).1 };
+    reveal_block(col.scroll.pos, col.child_top(flow, fi), flow.height(fi) + below, content_h(col, flow) + below)
 }
 
 // -------------------------------------------------------------------------------------------
@@ -741,28 +713,21 @@ impl PersonScreen {
     /// `ui/person.rs`'s `shelf_row_y`, ported: the one vertical geometry the layout and the focus
     /// engine's `place`/`groups` must share.
     fn shelf_row_y(&self, p: &Person, pos: usize) -> f32 {
-        self.scroll.child_top(&self.live_flow(p, None), pos + 1) - self.scroll.scroll.pos
-            + SHELF_LABEL_H
+        self.scroll.child_top(&self.flow(p, None), pos + 1) - self.scroll.scroll.pos
+            + self.aside(p, pos + 1) + HEADING_H
     }
 
-    fn live_flow<'a>(&'a self, p: &'a Person, focus_elem: Option<u32>) -> Flow<'a> {
-        Flow {
-            screen: self,
-            person: p,
-            focus_child: self.flow_child(p, focus_elem),
-            focus_elem,
-            settled: false,
-        }
+    /// How far flow child `i` gives way to the shelf that holds focus.
+    fn aside(&self, p: &Person, i: usize) -> f32 {
+        let (kinds, n) = present(p);
+        card_row::give_way(i, kinds[..n].iter().enumerate().map(|(at, &kind)| {
+            let (up, down) = SHELF_STYLE.room(self.shelves[kind].open());
+            (at + 1, up, down)
+        }))
     }
 
-    fn settled_flow<'a>(&'a self, p: &'a Person, focus_elem: Option<u32>) -> Flow<'a> {
-        Flow {
-            screen: self,
-            person: p,
-            focus_child: self.flow_child(p, focus_elem),
-            focus_elem,
-            settled: true,
-        }
+    fn flow<'a>(&'a self, p: &'a Person, focus_elem: Option<u32>) -> Flow<'a> {
+        Flow { screen: self, person: p, focus_child: self.flow_child(p, focus_elem), focus_elem }
     }
 
     /// The row of cards of `kind` as the engine places it, with the focus where `focus` says.
@@ -814,9 +779,7 @@ impl PersonScreen {
             self.shelves[kind].update(n, shelf_focus, &SHELF_STYLE, dt);
         }
 
-        let live = self.live_flow(p, cur);
-        let settled = self.settled_flow(p, cur);
-        let want = scroll_target(&self.scroll, &live, &settled);
+        let want = scroll_target(&self.scroll, &self.flow(p, cur));
         self.scroll.scroll.step(want, K_SCROLL, dt);
 
         let settling =
@@ -1025,7 +988,7 @@ impl PersonScreen {
     fn draw_shelf(&self, p: Painter, _env: &Env, person: &Person, kind: usize, focused: bool, measure: &dyn nj_machine::machine::Measure) {
         let items = person.shelf(kind);
         let row = &self.shelves[kind];
-        let hy = -row.lift();
+        let hy = -SHELF_STYLE.room(row.open()).0;
         Label::new(
             shelf_title()[kind].as_ptr(),
             theme::size::HEADLINE,
@@ -1053,7 +1016,7 @@ impl PersonScreen {
             );
         }
         let focus = if focused { usize::try_from(row.focus()).ok() } else { None };
-        Shelf::new(row, SHELF_STYLE, items.len(), SHELF_LABEL_H, focus, crate::ui::press::scale())
+        Shelf::new(row, SHELF_STYLE, items.len(), HEADING_H, focus, crate::ui::press::scale())
             .draw(p, measure, |i| face(person, kind, i), |_, _, _, _| {});
     }
 
@@ -1410,8 +1373,7 @@ impl<H: ContentLike + PersonLike> Screen<H> for PersonScreen {
         };
         self.amb.draw(p, Rect::FULL);
         let col = self.scroll;
-        let live = self.live_flow(person, cur);
-        col.draw(&live, &env, p, f.measure);
+        col.draw(&self.flow(person, cur), &env, p, f.measure);
         self.draw_shelf_state(p, &env, person, cur, f.measure);
 
         self.record_stops(f, person, cur);
@@ -2425,7 +2387,7 @@ mod tests {
 
     #[test]
     fn the_first_shelf_fits_at_rest() {
-        let h = shelf_block_h_at(card_row::under_band(1.0));
+        let h = HEADING_H + CARD_H + SHELF_STYLE.room(1.0).1;
         for band in [PORTRAIT_BARE, PORTRAIT_EXP] {
             let top = HEADER_TOP + band + BAND_GAP_TO_SHELF;
             assert_eq!(reveal_block(0.0, top, h, top + h + BOTTOM_PAD), 0.0);
@@ -2434,22 +2396,13 @@ mod tests {
 
     #[test]
     fn reaching_the_second_shelf_scrolls_it_fully_into_view_and_no_further() {
-        let h = shelf_block_h_at(card_row::under_band(1.0));
-        let top = HEADER_TOP + PORTRAIT_EXP + BAND_GAP_TO_SHELF + h + SHELF_GAP;
+        let h = HEADING_H + CARD_H + SHELF_STYLE.room(1.0).1;
+        let top = HEADER_TOP + PORTRAIT_EXP + BAND_GAP_TO_SHELF + h + ROW_GAP;
         let content = top + h + BOTTOM_PAD;
         let want = reveal_block(0.0, top, h, content);
         assert!(want > 0.0);
         assert!(top + h - want <= SCR_H);
         assert!(top - want >= TOP_MARGIN);
-    }
-
-    #[test]
-    fn a_shelf_here_pitches_like_a_shelf_on_home() {
-        assert_eq!(
-            SHELF_GAP + shelf_block_h_at(card_row::under_band(1.0)),
-            crate::ui::consts::ROW_PITCH
-        );
-        assert_eq!(SHELF_LABEL_H, TITLE_DY + CARD_DY);
     }
 
 }
