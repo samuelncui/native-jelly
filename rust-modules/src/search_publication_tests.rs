@@ -102,8 +102,8 @@ fn a_failed_source_backs_off_alone_and_the_others_still_answer() {
     assert_eq!(owner.state.state(), State::Ready, "one answer is enough");
     assert_eq!(owner.state.src[1].status, Status::Failed);
     assert_eq!(
-        owner.state.src[1].retry_cd,
-        RETRY_FRAMES,
+        owner.state.src[1].retry,
+        Retry::after(2),
         "the failed source backs off before retrying"
     );
     assert!(!owner.adapter.fetch[0].busy()
@@ -142,8 +142,8 @@ fn a_late_failure_cannot_unsay_an_answer_this_source_already_gave() {
     assert_eq!(owner.state.state(), State::Ready);
     assert_eq!(owner.state.src[0].status, Status::Answered);
     assert_eq!(
-        owner.state.src[0].retry_cd,
-        RETRY_FRAMES - 1,
+        owner.state.src[0].retry.fails(),
+        1,
         "no backoff — only the sentinel ticked"
     );
     crate::catalog::reset_servers_for_test();

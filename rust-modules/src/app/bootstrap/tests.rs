@@ -347,7 +347,7 @@ fn controlled_admission_records_real_discovery_spawn_refusal() {
     let mut io = HomeIo { replay:false,preferences:Default::default(),requests:Vec::new(),admissions:Default::default(),
         failure:None,profile:publisher.snapshot() };
     let stores = crate::stores::Stores::default();
-    io.discovery_owned_with(&stores, &mut |_| false);
+    io.discovery_owned_with(&stores, Default::default(), &mut |_| false);
     assert_eq!(io.requests.len(), 1);
     assert_eq!(io.requests[0]["admitted"], serde_json::json!(false), "real refusal must be recorded");
     crate::catalog::reset_servers_for_test();
@@ -493,7 +493,8 @@ fn controlled_discovery_replays_refusal_retry_and_success_with_exact_identity() 
         let bytes = sink.segments.clone();
         let header = crate::ui::rec::Header::new(17, &crate::ui::press::Press::new());
         let mut writer = crate::ui::rec::Writer::open(Box::new(sink), &header, 0).unwrap();
-        for frame in 0..=602 {
+        for frame in 0..=127 {
+            let tick = nj_machine::machine::Tick { ms: frame as u32 * 16, dt_us: 16_000 };
             if replay {
                 io.admissions = parsed.as_ref().unwrap().frames[frame]
                     .effects
@@ -501,7 +502,7 @@ fn controlled_discovery_replays_refusal_retry_and_success_with_exact_identity() 
                     .map(|effect| effect["payload"].clone())
                     .collect();
             }
-            io.discovery_owned_with(&stores, &mut |request| {
+            io.discovery_owned_with(&stores, tick, &mut |request| {
                 assert!(!replay, "replay must never execute live admission");
                 attempts += 1;
                 if attempts == 1 { return false; }
@@ -512,7 +513,7 @@ fn controlled_discovery_replays_refusal_retry_and_success_with_exact_identity() 
                     "name":"s00000001","what":{"Sections":[]}}));
                 true
             });
-            if frame == 600 {
+            if frame == 125 {
                 let result =
                     crate::browse::record::decode(successful_result.clone().expect("retry admitted"), |id| {
                         (id == client.instance_gen()).then_some(client)
@@ -546,10 +547,7 @@ fn controlled_discovery_replays_refusal_retry_and_success_with_exact_identity() 
             } else {
                 writer.tick(
                     frame as u64,
-                    nj_machine::machine::Tick {
-                        ms: frame as u32 * 16,
-                        dt_us: 16_000,
-                    },
+                    tick,
                 );
                 for request in &requests {
                     writer.effect_payload(frame as u64, "Cache", "Request", request.clone());
@@ -577,11 +575,12 @@ fn controlled_discovery_replays_refusal_retry_and_success_with_exact_identity() 
             );
         }
     }
+    // Two seconds of 16 ms frames: the first wait.
     assert_eq!(transcript[0][0]["admitted"], serde_json::json!(false));
-    assert!(transcript[1..600]
+    assert!(transcript[1..125]
         .iter()
         .all(std::collections::VecDeque::is_empty));
-    assert_eq!(transcript[600][0]["admitted"], serde_json::json!(true));
+    assert_eq!(transcript[125][0]["admitted"], serde_json::json!(true));
 }
 #[test]
 fn admission_replay_requires_full_request_identity_and_boolean_outcome() {

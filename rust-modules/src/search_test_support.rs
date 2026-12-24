@@ -103,7 +103,7 @@ pub(super) fn fresh() -> Fresh {
 /// count `stream.rs`'s tests assert on. Call it before every `pump()`.
 pub(super) fn hold_off(owner: &mut Owner) {
     for s in &mut owner.state.src {
-        s.retry_cd = RETRY_FRAMES;
+        s.retry = Retry::after(1);
     }
     owner.state.armed = false;
 }
