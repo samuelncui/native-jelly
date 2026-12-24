@@ -352,7 +352,7 @@ fn the_options_that_need_pass_through_name_the_tvs_digital_sound_output() {
         assert!(!pcm.body.contains(msg::settings_audio_panel_bitstream_pcm()), "{field:?}");
         for (route, needs) in [(AudioRoute::Liblxa, msg::settings_audio_panel_older()), (AudioRoute::LiblxaHbr, msg::settings_audio_panel_liblxa_hbr())] {
             let liblxa = option_panel(field, "liblxa", &Value::AudioRoute(row, route));
-            assert_eq!(liblxa.body, format!("{needs} {}", msg::settings_audio_panel_passthrough()), "{field:?} {route:?}");
+            assert_eq!(liblxa.body, format!("{needs}\n{}", msg::settings_audio_panel_passthrough()), "{field:?} {route:?}");
         }
     }
 }

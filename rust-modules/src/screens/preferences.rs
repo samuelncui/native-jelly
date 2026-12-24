@@ -743,7 +743,7 @@ fn option_panel(field: PickerKind, label: &str, value: &Value) -> crate::ui::rou
         ),
         // LG passes the Dolby Digital Plus that carries these through under the same setting.
         Value::AudioRoute(_, route @ (AudioRoute::Liblxa | AudioRoute::LiblxaHbr)) => (
-            format!("{} {}", route_panel_text(*route), msg::settings_audio_panel_passthrough()),
+            format!("{}\n{}", route_panel_text(*route), msg::settings_audio_panel_passthrough()),
             conditions_of(*route),
         ),
         Value::AudioRoute(_, route) => (route_panel_text(*route).into(), conditions_of(*route)),
