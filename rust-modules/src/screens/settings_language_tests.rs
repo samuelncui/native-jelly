@@ -157,7 +157,9 @@ fn signed_out_settings_reaches_language_and_back_restores_it_after_contribution(
     let effects = step(&mut surface, back_key(), None);
     assert_eq!(surface.inner.top().unwrap().arg, SettingsPage::Language);
     assert!(effects.iter().any(|effect| matches!(effect.fx,
-        Fx::Seat(FocusTarget::Elem(key)) if key == contribution)), "Back restores the contribution row, not the initial language seat");
+        Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh {
+            focus: FocusTarget::Elem(key),
+        }))) if key == contribution)), "Back restores the contribution row, not the initial language seat");
 }
 
 fn poll(page: &mut LanguagePage) -> (bool, Vec<Stamped<InnerHost>>) {
