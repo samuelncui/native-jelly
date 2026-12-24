@@ -1,7 +1,7 @@
 //! Search's document geometry. Both engine placement and rendering use these expressions.
 use crate::search::Kind;
 use crate::ui::card_row::{self, RowStyle};
-use crate::ui::consts::{CARD_H, CARD_W, HEADING_H, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
+use crate::ui::consts::{HEADING_H, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use nj_machine::machine::GroupId;
 use crate::ui::Rect;
 
@@ -36,16 +36,10 @@ pub(super) fn group(kind: Kind) -> GroupId {
     GroupId(0x5345_4200 + ordinal(kind))
 }
 pub(super) fn style(kind: Kind) -> RowStyle {
-    let (w, h, circular) = match kind {
-        Kind::Episode => return RowStyle::EPISODE,
-        Kind::Person => (250.0, 250.0, true),
-        _ => (CARD_W, CARD_H, false),
-    };
-    RowStyle {
-        w,
-        h,
-        circular,
-        ..RowStyle::HOME
+    match kind {
+        Kind::Episode => RowStyle::EPISODE,
+        Kind::Person => RowStyle { circular: true, ..RowStyle::sized(250.0, 250.0) },
+        _ => RowStyle::HOME,
     }
 }
 /// The top of shelf `index` among `kinds`, `open` as far as the closure says.
@@ -96,6 +90,7 @@ pub(super) fn empty_band(editing: bool) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::consts::CARD_H;
 
     struct Measure;
     impl nj_machine::machine::Measure for Measure {

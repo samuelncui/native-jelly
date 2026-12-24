@@ -140,6 +140,22 @@ pub(crate) struct RowStyle {
     pub right_reserve: f32,
 }
 impl RowStyle {
+    /// Cards of `w` by `h` with nothing under them but the focused one's text. Another kind of card
+    /// starts from this, so that its cell goes with its width.
+    pub(crate) const fn sized(w: f32, h: f32) -> RowStyle {
+        RowStyle {
+            w,
+            h,
+            cell_w: w,
+            text_h: TEXT_H,
+            margin_x: MARGIN_X,
+            radius: theme::CARD_RING_RAD,
+            k_scale: K_SCALE,
+            k_scroll: K_SCROLL,
+            circular: false,
+            right_reserve: 0.0,
+        }
+    }
     /// This style with `r` px of the panel's right edge reserved — see [`RowStyle::right_reserve`].
     /// A `const fn` so a screen can name the result once, beside the constant it derives it from,
     /// rather than rebuilding it per frame.
@@ -153,18 +169,7 @@ impl RowStyle {
     /// The home shelf's portrait-poster row: 1.09 focus pop (matches `Home Screen.dc.html`), the big
     /// glow ring, animated scroll. The `ui::press` click dips a focused card from here back toward
     /// `scale(1.0)`, so the pop needs to be large enough for that press-in to read.
-    pub(crate) const HOME: RowStyle = RowStyle {
-        w: CARD_W,
-        h: CARD_H,
-        cell_w: CARD_W,
-        margin_x: MARGIN_X,
-        radius: theme::CARD_RING_RAD,
-        k_scale: K_SCALE,
-        k_scroll: K_SCROLL,
-        circular: false,
-        text_h: TEXT_H,
-        right_reserve: 0.0,
-    };
+    pub(crate) const HOME: RowStyle = RowStyle::sized(CARD_W, CARD_H);
     /// **A shelf of EPISODES: landscape stills.** Same motion as HOME — the spring magnification,
     /// the scroll, the glow ring and the heading lift are all one vocabulary — and a different
     /// aspect, because an episode is not a poster.
@@ -174,32 +179,10 @@ impl RowStyle {
     /// 16:9 size would be the kind of near-miss nobody notices until they are side by side.
     ///
     /// Four of them fill the width between the safe margins, and a slice of the fifth shows past the edge.
-    pub(crate) const EPISODE: RowStyle = RowStyle {
-        w: 414.0,
-        h: 233.0,
-        cell_w: 414.0,
-        margin_x: MARGIN_X,
-        radius: theme::CARD_RING_RAD,
-        k_scale: K_SCALE,
-        k_scroll: K_SCROLL,
-        circular: false,
-        text_h: TEXT_H,
-        right_reserve: 0.0,
-    };
+    pub(crate) const EPISODE: RowStyle = RowStyle::sized(414.0, 233.0);
     /// Detail "Cast & Crew": circular headshots, the tight strip ring. Same motion as HOME (spring
     /// magnification + scroll), so cast animates like the poster shelves.
-    pub(crate) const CAST: RowStyle = RowStyle {
-        w: 190.0, // = detail CAST_D
-        h: 190.0,
-        cell_w: 216.0,
-        margin_x: MARGIN_X,
-        radius: 95.0, // = w/2 (circle); draw_* recomputes per-rect anyway when `circular`
-        k_scale: K_SCALE,
-        k_scroll: K_SCROLL,
-        circular: true,
-        text_h: 0.0,
-        right_reserve: 0.0,
-    };
+    pub(crate) const CAST: RowStyle = RowStyle { cell_w: 216.0, text_h: 0.0, circular: true, ..RowStyle::sized(190.0, 190.0) };
     /// What a popped card takes above and below its resting edges.
     #[inline]
     pub(crate) const fn grow_y(&self) -> f32 {
@@ -246,6 +229,29 @@ impl RowStyle {
 /// Per-row animation state: the moving cells' focus pops ([`CellSprings`]) + the horizontal
 /// scroll spring. `Copy` so a grid can build `vec![CardRow::new(); n]` and carry a surviving row
 /// over by value.
+/// **How far a row is open for its focused card**, 0..1, on a page and on a wall: the room it takes above
+/// and below ([`RowStyle::room`]). It is one spring at the rate of the cards' own and not a sum of what
+/// they have popped, because each of those is set to rest by itself: a move along the row keeps this at
+/// 1 to the last bit, so nothing above or below moves.
+#[derive(Clone, Copy)]
+pub(crate) struct Open(Spring);
+impl Open {
+    pub(crate) const fn at(open: f32) -> Self {
+        Self(Spring::at(open))
+    }
+    pub(crate) fn step(&mut self, focused: bool, sty: &RowStyle, dt: f32) {
+        let target = f32::from(focused);
+        self.0.step(target, sty.k_scale, dt);
+        self.0.land(target, dt);
+    }
+    pub(crate) fn get(&self) -> f32 {
+        self.0.pos
+    }
+    pub(crate) fn write(&self, c: &mut nj_machine::machine::Canon) {
+        c.f32(self.0.pos).f32(self.0.vel);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct CardRow {
     /// The focus pop of every cell that is moving; any row length (a cast row is routinely 60
@@ -258,9 +264,7 @@ pub(crate) struct CardRow {
     /// a single press could not stop a scroll at a hold's speed: it would run past the focused card
     /// after the release.
     hold_rate: f32,
-    /// How far the row's focused card has popped, 0..1: the sum of what its cards have, as one spring at
-    /// their rate, so a move along the row leaves it at 1 and nothing above or below moves.
-    open: Spring,
+    open: Open,
     pub base_y: f32,
     /// **The row is where the pointer's sideways glide put it** ([`glide`](Self::glide)): `update`
     /// stops steering the scroll to the focused cell until [`unfree`](Self::unfree). A hand-off
@@ -274,7 +278,7 @@ impl CardRow {
         let Self { pops, focus, scroll_x, hold_rate: _, open, base_y, free: _ } = self;
         c.seq(pops.cells.len());
         for (cell, spring) in &pops.cells { c.u32(*cell as u32).f32(spring.pos).f32(spring.vel); }
-        for spring in [scroll_x, open] { c.f32(spring.pos).f32(spring.vel); }
+        for spring in [scroll_x, &open.0] { c.f32(spring.pos).f32(spring.vel); }
         c.u32(*focus as u32).f32(*base_y);
     }
 
@@ -284,7 +288,7 @@ impl CardRow {
             focus: -1,
             scroll_x: Spring::at(0.0),
             hold_rate: 0.0,
-            open: Spring::at(0.0),
+            open: Open::at(0.0),
             base_y: 0.0,
             free: false,
         }
@@ -297,7 +301,7 @@ impl CardRow {
         let at = |sp: &Spring, rest: f32| sp.pos == rest && sp.vel == 0.0;
         self.focus == -1
             && self.pops.at_rest()
-            && at(&self.open, 0.0)
+            && at(&self.open.0, 0.0)
     }
     /// Step the moving cells' pops ([`CellSprings`]: the focused cell toward `CARD_FOCUS_SCALE`, the
     /// others back to 1.0; Home skips the call for a row at [`at_exact_rest`](Self::at_exact_rest), a
@@ -325,9 +329,7 @@ impl CardRow {
             }
             None => {}
         }
-        let open = f32::from(focused.is_some());
-        self.open.step(open, sty.k_scale, dt);
-        if focused.is_none() { self.open.land(0.0, dt); }
+        self.open.step(focused.is_some(), sty, dt);
     }
     /// The scroll half of [`update`](Self::update), for a focus on cell `at` that its card does not
     /// hold: the label under an episode's still is a stop of its own ([`RowLifts`]), and the row
@@ -394,7 +396,7 @@ impl CardRow {
     }
     #[inline]
     pub(crate) fn open(&self) -> f32 {
-        self.open.pos
+        self.open.get()
     }
 }
 
@@ -1291,6 +1293,12 @@ pub(crate) struct LabelPlace {
 }
 
 impl LabelPlace {
+    pub(crate) fn around(cx: f32, w: f32) -> Self {
+        Self { x: cx - w * 0.5, w, centred: true }
+    }
+    pub(crate) fn from(x: f32, w: f32) -> Self {
+        Self { x, w, centred: false }
+    }
     /// The left edge of a `run`-wide line inside the block.
     fn run_x(&self, run: f32) -> f32 {
         if self.centred {
@@ -1339,15 +1347,15 @@ pub(crate) fn place_label(p: Painter, rect: Rect, sty: &RowStyle, w: f32, lag: f
     LabelPlace { x: lead, w: (hi - lead).min(w).max(0.0).floor(), centred: false }
 }
 
-/// The name that is always under a card, in one line around `cx`: cut short where it does not fit `w`,
-/// and, on the focused card, whole and moving like every focused title.
-pub(crate) fn draw_name(p: Painter, name: &str, (cx, y): (f32, f32), w: f32, sz: c_int, focused: bool,
+/// The name that is always under a card, in one line with its capitals from `y` down: cut short where it does not
+/// fit, and, on the focused card, whole and moving like every focused title.
+pub(crate) fn draw_name(p: Painter, name: &str, at: LabelPlace, y: f32, sz: c_int, focused: bool,
     measure: &dyn nj_machine::machine::Measure) {
-    let at = LabelPlace { x: cx - w * 0.5, w, centred: true };
     let shown = if focused { name.to_owned() }
-        else { nj_gfx::text::elide_by(name, w, false, |s| measure.width_str(s, sz, false)) };
+        else { nj_gfx::text::elide_by(name, at.w, false, |s| measure.width_str(s, sz, false)) };
     let width = measure.width_str(&shown, sz, focused);
     let Ok(text) = std::ffi::CString::new(shown) else { return };
+    let y = y - nj_gfx::text::text_cap_band(sz, i32::from(focused)).0;
     if focused {
         title_marquee(p, at, text.as_ptr(), y, false, width, sz);
     } else {
@@ -1737,7 +1745,7 @@ mod tests {
 
     #[test]
     fn an_oversized_label_block_leads_from_its_card_and_stops_at_the_rail() {
-        let sty = RowStyle { w: SCR_W, ..RowStyle::HOME.with_right_reserve(112.0) };
+        let sty = RowStyle::sized(SCR_W, CARD_H).with_right_reserve(112.0);
         let (x, width) = label_band(Painter::root(), Rect::new(0.0, 0.0, sty.w, sty.h), &sty);
         assert_eq!(x, 0.0);
         assert_eq!(width, SCR_W - sty.right_reserve - EDGE_PAD);
@@ -2426,7 +2434,7 @@ mod shelf_tests {
             let mut row = rested(&sty, 40, Some(0));
             for frame in 0..60 {
                 row.update(40, Some(frame / 2), &sty, DT);
-                assert!((row.open() - 1.0).abs() < 0.001, "{} on frame {frame}", row.open());
+                assert_eq!(row.open(), 1.0, "frame {frame}");
             }
         }
     }
@@ -2450,5 +2458,12 @@ mod shelf_tests {
             let at = |i| CardAt::in_line(i, (sty.margin_x, 0.0), &sty, std::iter::empty()).rest.cx();
             assert_eq!(at(1) - at(0) - sty.cell_w, GAP);
         }
+    }
+
+    /// A page that takes a kind of card and only changes its size would keep the old cell.
+    #[test]
+    fn a_kind_of_card_has_a_cell_as_wide_as_itself() {
+        let sty = RowStyle::sized(288.0, 162.0);
+        assert_eq!((sty.cell_w, sty.pitch(), sty.gap()), (288.0, 288.0 + GAP, GAP));
     }
 }

@@ -342,7 +342,7 @@ impl PlaylistsScreen {
             fx.note(PresentEvent::Motion);
         }
         self.follow_cards();
-        self.pops.tick(focus.and_then(|elem| self.index(elem).map(|index| (elem, index))), &STYLE, dt);
+        self.pops.tick(focus.and_then(|elem| self.index(elem).map(|index| (elem, index))), COLS, &STYLE, dt);
     }
 
     /// The user moved focus to `elem`: if it is a card, it grows from rest.

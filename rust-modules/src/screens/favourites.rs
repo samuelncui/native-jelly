@@ -19,7 +19,7 @@ use crate::catalog_fetch::PmsMovie;
 use crate::jf::favourites::{Favourites, Person};
 use crate::screens::registry::{hold_card, tile_facts, AppFx, AppLike, ContentArg, ContentReq, HomeTab};
 use crate::ui::card_row::{self, CardRow, Face, RowStyle, Shelf, TileLabel};
-use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W, HEADING_H, TITLE_DY};
+use crate::ui::consts::{MARGIN_X, MARGIN_Y, SCR_H, SCR_W, HEADING_H, TITLE_DY};
 use crate::ui::frame::Budget;
 use crate::ui::screen::{Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Focusable, GroupKind,
     GroupSpec, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step, Stop};
@@ -62,12 +62,11 @@ impl Kind {
     }
     /// Search's typed shelves: posters, 16:9 stills for episodes, round headshots for people.
     fn style(self) -> RowStyle {
-        let (w, h, circular) = match self {
-            Kind::Episode => return RowStyle::EPISODE,
-            Kind::Person => (250.0, 250.0, true),
-            _ => (CARD_W, CARD_H, false),
-        };
-        RowStyle { w, h, circular, ..RowStyle::HOME }
+        match self {
+            Kind::Episode => RowStyle::EPISODE,
+            Kind::Person => RowStyle { circular: true, ..RowStyle::sized(250.0, 250.0) },
+            _ => RowStyle::HOME,
+        }
     }
     /// A person has no poster to press into: their page opens at once, as on Search.
     fn elem_kind(self) -> ElemKind {

@@ -122,7 +122,7 @@ fn the_open_row_of_the_wall_restores_with_the_saved_viewport() {
     restored.restore(&memory);
     restored.sync(&fixture.cx(Some(key)));
     let after = restored.place(&key.elem, &fixture.cx(Some(key)), At::Drawn).unwrap();
-    assert_eq!([4, 5].map(|row| restored.pair.detail.row_pop(row, Some(key))), [0.0, 1.0]);
+    assert_eq!([4, 5].map(|row| restored.pair.detail.row_open(row, Some(key))), [0.0, 1.0]);
     assert_eq!(restored.scroll.pos, page.scroll.pos);
     assert_eq!([after.rect.x, after.rect.y, after.rect.w, after.rect.h],
         [before.rect.x, before.rect.y, before.rect.w, before.rect.h]);
@@ -160,7 +160,7 @@ fn all_grid_moves_open_only_the_destination_row_and_use_settled_reveal() {
     direction(&mut page, &mut engine, &fixture, Dir::Down);
     let next = engine.current(OWNER).unwrap();
     assert_eq!(page.grid_position(Some(next)), Some((3, 0)));
-    assert_eq!([2, 3].map(|row| page.pair.detail.row_pop(row, Some(next))), [1.0, 0.0],
+    assert_eq!([2, 3].map(|row| page.pair.detail.row_open(row, Some(next))), [1.0, 0.0],
         "the row it left closes from its live size and the next one opens from rest");
     assert_eq!(page.scroll_target, page.target_layout.row_reveal(3));
     let target = page.place(&next.elem, &fixture.cx(Some(next)), At::SpringTarget).unwrap();

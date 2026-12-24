@@ -382,7 +382,7 @@ impl CollectionScreen {
         let card = cx.focus.current.filter(|key| key.entry == self.entry)
             .and_then(|key| self.item_index(collection, key.elem).map(|index| (key.elem, index)));
         self.follow_cards();
-        self.pops.tick(card, &STYLE, t.dt());
+        self.pops.tick(card, COLS, &STYLE, t.dt());
         self.scroll.step(self.scroll_target, K_SCROLL, t.dt());
         let header_focused = cx.focus.current
             .is_some_and(|key| key.entry == self.entry && key.elem == HEADER_ELEM);

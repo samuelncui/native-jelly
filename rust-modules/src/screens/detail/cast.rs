@@ -109,8 +109,7 @@ fn label(
     measure: &dyn Measure,
 ) {
     let (name_frame, role_frame) = label_frames(cx, row_y, measure);
-    let y = name_frame.y - nj_gfx::text::text_cap_band(theme::size::LABEL, i32::from(focused)).0;
-    card_row::draw_name(p, name, (cx, y), name_frame.w, theme::size::LABEL, focused, measure);
+    card_row::draw_name(p, name, card_row::LabelPlace::around(cx, name_frame.w), name_frame.y, theme::size::LABEL, focused, measure);
     if !role.is_empty() {
         role_view(role, measure).draw(p, role_frame);
     }

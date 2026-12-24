@@ -171,7 +171,7 @@ impl JfUsersScreen {
     /// The kind of card of row `row`, centred on the screen.
     fn style(&self, row: usize) -> RowStyle {
         let g = self.grid();
-        let style = RowStyle { w: g.avatar, h: g.avatar, cell_w: g.name_w, ..RowStyle::CAST };
+        let style = RowStyle { cell_w: g.name_w, text_h: 0.0, circular: true, ..RowStyle::sized(g.avatar, g.avatar) };
         RowStyle { margin_x: (SCR_W - self.in_row(row) as f32 * style.pitch() + style.gap()) * 0.5, ..style }
     }
 
@@ -290,7 +290,7 @@ impl JfUsersScreen {
             }
         };
         let name_y = rest.y + rest.h + self.style(0).grow_y() + NAME_GAP;
-        card_row::draw_name(p, name, (rest.cx(), name_y), self.grid().name_w, theme::size::BODY, focused, measure);
+        card_row::draw_name(p, name, card_row::LabelPlace::around(rest.cx(), self.grid().name_w), name_y, theme::size::BODY, focused, measure);
         if self.checking.as_ref().is_some_and(|(index, _)| usize::from(*index) == i) {
             let gutter = crate::ui::widgets::Spinner::inline_gutter();
             crate::ui::widgets::Spinner::leading(rest.cx() - gutter * 0.5, name_y + NAME_H + 24.0)

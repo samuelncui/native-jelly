@@ -193,7 +193,7 @@ impl GridPart {
         self.follow_motion();
         let style = self.layout.style();
         let card = focused.and_then(|index| self.elem_at(index).map(|elem| (elem, index)));
-        self.pops.tick(card, &style, dt);
+        self.pops.tick(card, self.layout.cols(), &style, dt);
     }
 
     pub(super) fn set_geometry(&mut self, layout: Layout, scroll: f32, target_layout: Layout, scroll_target: f32) {
@@ -373,7 +373,7 @@ impl GridPart {
 
     /// How far row `row` is popped while `focus` holds focus.
     #[cfg(test)]
-    pub(super) fn row_pop(&self, row: usize, focus: Option<FocusKey<u32>>) -> f32 { self.wall(focus, 1.0).row_pop(row) }
+    pub(super) fn row_open(&self, row: usize, focus: Option<FocusKey<u32>>) -> f32 { self.wall(focus, 1.0).row_open(row) }
 
     #[cfg(test)]
     fn card(&self, index: usize, focused: bool, press: f32) -> card_row::CardAt {

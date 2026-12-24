@@ -637,7 +637,7 @@ impl PersonScreen {
     fn header_rect(&self) -> Rect {
         Rect::new(
             MARGIN_X,
-            HEADER_TOP + self.header_aside(),
+            HEADER_TOP + self.header_aside() - self.scroll.scroll.pos,
             SCR_W - 2.0 * MARGIN_X,
             self.header.exp_h.max(1.0),
         )

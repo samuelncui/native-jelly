@@ -6,7 +6,7 @@
 //! (`card_row::give_way`), so the room for a focused card opens and closes with the card. The free
 //! functions are what a page scrolls by, and the D-pad's [`neighbour`].
 
-use crate::ui::card_row::{self, CardAt, Face, RowStyle, TileLabel};
+use crate::ui::card_row::{self, CardAt, Face, Open, RowStyle, TileLabel};
 use crate::ui::consts::{GAP, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::screen::{At, Placed};
 use crate::ui::widgets::{pop_factor, CARD_FOCUS_SCALE};
@@ -44,11 +44,13 @@ pub(crate) struct CardPops {
     focus: Option<(u32, usize)>,
     spring: Spring,
     released: Vec<Released>,
+    /// The rows that are open, or closing behind the focus.
+    rows: Vec<(usize, Open)>,
 }
 
 impl CardPops {
     pub(crate) const fn new() -> Self {
-        Self { focus: None, spring: Spring::at(1.0), released: Vec::new() }
+        Self { focus: None, spring: Spring::at(1.0), released: Vec::new(), rows: Vec::new() }
     }
 
     /// The user moved focus to the card `elem` at `index`: it grows from the size it has.
@@ -82,19 +84,29 @@ impl CardPops {
     }
 
     /// One frame. `focused` is the key and place of the card that holds focus.
-    pub(crate) fn tick(&mut self, focused: Option<(u32, usize)>, sty: &RowStyle, dt: f32) {
+    pub(crate) fn tick(&mut self, focused: Option<(u32, usize)>, cols: usize, sty: &RowStyle, dt: f32) {
+        let row = focused.map(|(_, index)| index / cols);
         let target = if focused.is_some() { CARD_FOCUS_SCALE } else { 1.0 };
         if let (Some((elem, index)), Some(_)) = (focused, self.focus) {
             self.lift(elem, index);
         } else if focused != self.focus {
-            if focused.is_some() { self.released.clear(); } else { self.release(); }
+            if focused.is_some() { self.released.clear(); self.rows.clear(); } else { self.release(); }
             self.spring = Spring::at(target);
         }
         self.focus = focused;
+        // A row starts as open as its card has popped: closed for a card that grows, whole for one that
+        // comes up whole, or whose place in the list changed.
+        if let Some(row) = row.filter(|row| self.rows.iter().all(|(at, _)| at != row)) {
+            self.rows.push((row, Open::at(pop_factor(self.spring.pos))));
+        }
         self.spring.step(target, sty.k_scale, dt);
         self.released.retain_mut(|card| {
             card.spring.step(1.0, sty.k_scale, dt);
             !card.spring.land(1.0, dt)
+        });
+        self.rows.retain_mut(|(at, open)| {
+            open.step(Some(*at) == row, sty, dt);
+            Some(*at) == row || open.get() > 0.0
         });
     }
 
@@ -104,11 +116,17 @@ impl CardPops {
     ///
     /// This is what the next [`tick`](Self::tick) goes on from: a card that has only just lost the focus
     /// keeps its size until then, and a focus that is taken over stands alone at full size already.
-    fn live(&self, focus: Option<(u32, usize)>) -> impl Iterator<Item = (usize, f32)> + Clone + '_ {
+    fn live(&self, focus: Option<(u32, usize)>) -> impl Iterator<Item = (usize, f32)> + '_ {
         let taken = focus.filter(|_| self.focus.is_none());
         let held = self.focus.map(|(_, at)| (at, self.spring.pos));
         self.released.iter().map(|card| (card.index, card.spring.pos)).chain(held)
             .filter(move |_| taken.is_none()).chain(taken.map(|(_, at)| (at, CARD_FOCUS_SCALE)))
+    }
+
+    /// The rows that are open while `focus` holds focus, and how far, on the same terms.
+    fn open(&self, focus: Option<usize>) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let taken = focus.filter(|_| self.focus.is_none());
+        self.rows.iter().map(|(at, open)| (*at, open.get())).filter(move |_| taken.is_none()).chain(taken.map(|row| (row, 1.0)))
     }
 
     /// Canonical animation state: a spring mid-flight decides the next frames even when two walls
@@ -120,6 +138,8 @@ impl CardPops {
         for card in &self.released {
             c.u32(card.elem).u32(card.index as u32).f32(card.spring.pos).f32(card.spring.vel);
         }
+        c.seq(self.rows.len());
+        for (row, open) in &self.rows { c.u32(*row as u32); open.write(c); }
     }
 
     #[cfg(test)]
@@ -168,35 +188,28 @@ pub(crate) struct Wall<'a> {
 }
 
 impl Wall<'_> {
-    /// Every popped card, by place, with its scale.
-    fn popped(&self) -> impl Iterator<Item = (usize, f32)> + Clone + '_ {
-        self.pops.live(self.focus)
-    }
+    fn focus_row(&self) -> Option<usize> { self.focus.map(|(_, at)| at / self.cols) }
 
-    /// How far row `row` is popped. Along a row one card grows by what the other gives up, so this
-    /// changes only when the focus comes to the row or leaves it.
-    pub(crate) fn row_pop(&self, row: usize) -> f32 {
-        self.popped().filter(|(at, _)| at / self.cols == row).map(|(_, s)| pop_factor(s)).sum()
+    /// How far row `row` is open.
+    pub(crate) fn row_open(&self, row: usize) -> f32 {
+        self.pops.open(self.focus_row()).find(|(at, _)| *at == row).map_or(0.0, |(_, open)| open)
     }
 
     /// The top of row `row` on this frame, which may be the one after the last.
     pub(crate) fn row_top(&self, row: usize) -> f32 {
-        self.top(row, self.popped())
-    }
-
-    fn top(&self, row: usize, pops: impl Iterator<Item = (usize, f32)>) -> f32 {
-        self.y + row_top(row, &self.sty, pops.map(|(at, s)| (at / self.cols, pop_factor(s))))
+        self.y + row_top(row, &self.sty, self.pops.open(self.focus_row()))
     }
 
     /// Card `i` as this frame draws it.
     pub(crate) fn at(&self, i: usize) -> CardAt {
-        let at = self.line(i, self.popped());
+        let at = self.line(i, self.row_top(i / self.cols), self.pops.live(self.focus));
         if self.focus.is_some_and(|(_, focus)| focus == i) { at.pressed(self.press) } else { at }
     }
 
     /// Card `i` once the pop has settled.
     pub(crate) fn settled(&self, i: usize) -> CardAt {
-        self.line(i, self.focus.map(|(_, at)| (at, CARD_FOCUS_SCALE)).into_iter())
+        let top = self.y + row_top(i / self.cols, &self.sty, self.focus_row().map(|row| (row, 1.0)).into_iter());
+        self.line(i, top, self.focus.map(|(_, at)| (at, CARD_FOCUS_SCALE)).into_iter())
     }
 
     pub(crate) fn placed(&self, i: usize, at: At, clip: Rect) -> Placed {
@@ -222,10 +235,10 @@ impl Wall<'_> {
         (row * self.cols + col).min(last)
     }
 
-    fn line(&self, i: usize, pops: impl Iterator<Item = (usize, f32)> + Clone) -> CardAt {
+    fn line(&self, i: usize, y: f32, pops: impl Iterator<Item = (usize, f32)>) -> CardAt {
         let (row, cols) = (i / self.cols, self.cols);
-        let beside = pops.clone().filter(|(at, _)| at / cols == row).map(|(at, s)| (at % cols, s));
-        CardAt::in_line(i % cols, (self.sty.margin_x, self.top(row, pops)), &self.sty, beside)
+        let beside = pops.filter(|(at, _)| at / cols == row).map(|(at, s)| (at % cols, s));
+        CardAt::in_line(i % cols, (self.sty.margin_x, y), &self.sty, beside)
     }
 
     /// The cards that can touch the screen.
@@ -263,7 +276,7 @@ impl Wall<'_> {
         let (at, focused) = (self.at(i), self.focus.is_some_and(|(_, focus)| focus == i));
         if !card_row::paint_visible(p, at.rect(), at.scale, focused) { return; }
         let Some(face) = face(i) else { return };
-        let label = focused.then(|| label(i).revealed(card_row::label_reveal(self.row_pop(i / self.cols))));
+        let label = focused.then(|| label(i).revealed(card_row::label_reveal(self.row_open(i / self.cols))));
         at.draw(p, face, label, &self.sty, measure);
         over(p, i, &at, focused);
     }
@@ -314,10 +327,10 @@ mod tests {
     /// The focus rests on `from` and moves card by card to each of `to`, one every `frames` frames.
     fn walked(from: usize, to: &[usize], frames: usize) -> CardPops {
         let mut pops = CardPops::new();
-        pops.tick(Some((from as u32, from)), &STYLE, DT);
+        pops.tick(Some((from as u32, from)), COLS, &STYLE, DT);
         for &i in to {
             pops.lift(i as u32, i);
-            for _ in 0..frames { pops.tick(Some((i as u32, i)), &STYLE, DT); }
+            for _ in 0..frames { pops.tick(Some((i as u32, i)), COLS, &STYLE, DT); }
         }
         pops
     }
@@ -364,7 +377,8 @@ mod tests {
         assert!((under(RowStyle { text_h: 0.0, ..STYLE }) - GAP).abs() < 0.01);
     }
 
-    /// Less than a quarter of a pixel is a card that lands on its resting size.
+    /// From the key until everything has settled: the last frames are where the card that was left is set to
+    /// rest.
     #[test]
     fn a_move_along_a_row_never_moves_a_row_up_or_down() {
         let mut pops = walked(7, &[], 0);
@@ -372,10 +386,10 @@ mod tests {
         let before = tops(&pops, 7);
         for (step, &to) in [8, 9, 10, 9, 8, 7, 6].iter().enumerate() {
             pops.lift(to as u32, to);
-            for _ in 0..3 + step * 4 {
-                pops.tick(Some((to as u32, to)), &STYLE, DT);
+            for _ in 0..if step % 2 == 0 { 90 } else { 3 } {
+                pops.tick(Some((to as u32, to)), COLS, &STYLE, DT);
                 for (a, b) in before.iter().zip(tops(&pops, to)) {
-                    assert!((a - b).abs() < 0.25, "a row moved from {a} to {b} on the way to card {to}");
+                    assert_eq!(*a, b, "a row moved on the way to card {to}");
                 }
             }
         }
@@ -388,7 +402,7 @@ mod tests {
         let focused = wall(&pops, Some(1)).at(COLS).rect().y;
         assert_eq!(wall(&pops, None).at(COLS).rect().y, focused);
         assert_eq!(wall(&pops, None).at(1).scale, CARD_FOCUS_SCALE);
-        pops.tick(None, &STYLE, DT);
+        pops.tick(None, COLS, &STYLE, DT);
         let leaving = wall(&pops, None).at(COLS).rect().y;
         assert!(leaving < focused && leaving > wall(&CardPops::new(), None).at(COLS).rect().y);
     }
@@ -400,7 +414,7 @@ mod tests {
         let before = wall(&pops, Some(1)).row_top(3);
         assert_eq!(wall(&pops, Some(13)).at(13).scale, 1.0, "nothing jumps before the first frame");
         for _ in 0..8 {
-            pops.tick(Some((13, 13)), &STYLE, DT);
+            pops.tick(Some((13, 13)), COLS, &STYLE, DT);
             let wall = wall(&pops, Some(13));
             assert!(wall.at(1).scale > 1.0 && wall.at(13).scale < CARD_FOCUS_SCALE);
             assert!((wall.row_top(3) - before).abs() < 0.25, "the rows under both stay");
@@ -410,14 +424,14 @@ mod tests {
     #[test]
     fn a_settled_wall_stops_requesting_frames() {
         let mut pops = walked(1, &[7], 2);
-        let (_, moving) = nj_machine::idle::scoped_motion(|| pops.tick(Some((7, 7)), &STYLE, DT));
+        let (_, moving) = nj_machine::idle::scoped_motion(|| pops.tick(Some((7, 7)), COLS, &STYLE, DT));
         assert!(moving, "the pop keeps the presenter awake");
         assert_eq!(card_row::label_reveal(0.0), 0.0, "the text waits for its room");
-        for _ in 0..180 { pops.tick(Some((7, 7)), &STYLE, DT); }
-        let (_, moving) = nj_machine::idle::scoped_motion(|| pops.tick(Some((7, 7)), &STYLE, DT));
+        for _ in 0..180 { pops.tick(Some((7, 7)), COLS, &STYLE, DT); }
+        let (_, moving) = nj_machine::idle::scoped_motion(|| pops.tick(Some((7, 7)), COLS, &STYLE, DT));
         assert!(!moving);
-        assert!(card_row::label_reveal(wall(&pops, Some(7)).row_pop(1)) > 0.999);
-        assert_eq!(wall(&pops, Some(7)).row_pop(0), 0.0);
+        assert!(card_row::label_reveal(wall(&pops, Some(7)).row_open(1)) > 0.999);
+        assert_eq!(wall(&pops, Some(7)).row_open(0), 0.0);
     }
 
     /// C2: a row focused below the first scrolls the page so that a row's top rests exactly on the

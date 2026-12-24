@@ -41,8 +41,8 @@ fn an_all_grid_tile_and_its_rows_animate_back_when_focus_leaves() {
     let below = top(&page, &engine);
     direction(&mut page, &mut engine, &fixture, Dir::Down);
     frame(&mut page, &mut engine, &fixture, 5000);
-    assert!(strictly_between(page.pair.detail.row_pop(2, engine.current(OWNER)), 0.0, 1.0), "row 2 closes over frames");
-    assert!(strictly_between(page.pair.detail.row_pop(3, engine.current(OWNER)), 0.0, 1.0), "row 3 opens over frames");
+    assert!(strictly_between(page.pair.detail.row_open(2, engine.current(OWNER)), 0.0, 1.0), "row 2 closes over frames");
+    assert!(strictly_between(page.pair.detail.row_open(3, engine.current(OWNER)), 0.0, 1.0), "row 3 opens over frames");
     settle(&mut page, &mut engine, &fixture, 5016);
     assert!(top(&page, &engine) != below, "the settled layout moved row 4");
 
@@ -50,7 +50,7 @@ fn an_all_grid_tile_and_its_rows_animate_back_when_focus_leaves() {
     assert!(engine.current(OWNER).is_some_and(|key| page.pair.detail.index_of(key.elem).is_none()),
         "focus left the grid for its heading");
     frame(&mut page, &mut engine, &fixture, 9000);
-    assert!(strictly_between(page.pair.detail.row_pop(3, engine.current(OWNER)), 0.0, 1.0), "leaving the grid closes its row over frames");
+    assert!(strictly_between(page.pair.detail.row_open(3, engine.current(OWNER)), 0.0, 1.0), "leaving the grid closes its row over frames");
 }
 
 /// Owner report items 8 and 9: switching TYPE (Shows / Seasons / Episodes) in an All grid
