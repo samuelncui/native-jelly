@@ -3649,6 +3649,8 @@ pub struct StatusOverlay<'a> {
     pub note_busy: bool,
     /// Placed on the PAGE rather than in its frame — see [`StatusOverlay::page`].
     pub page: bool,
+    /// Placed in ONE PART of a page that has other content — see [`StatusOverlay::block`].
+    pub tiles: Option<StatusTiles>,
     /// The glyph a page-placed `Failed` read-out draws above its verdict — see
     /// [`StatusOverlay::page`], the only way this is ever set. `None` for every read-out that is
     /// not page-placed AND `Failed`, which is exactly the set the design says carries no glyph
@@ -3669,11 +3671,19 @@ pub struct StatusOverlay<'a> {
     pub scales: [f32; STATUS_ROW_MAX],
 }
 
-/// How far a `Failed` read-out's action row sits below the end of its reserved two-line reason
-/// slot, on top of [`space::LG`](theme::space::LG): one position for every reason, whatever its
-/// line count, so a two-line reason keeps air above the pills and a one-line one just keeps its
-/// empty second line. A `theme::space` rung.
-const REASON_ROW_DROP: f32 = theme::space::MD;
+/// **The row of empty frames a part of a page shows while it has nothing** — the first tile where
+/// the part's own first tile will be, `gap` apart, `count` of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatusTiles { pub first: Rect, pub gap: f32, pub count: usize }
+
+impl StatusTiles {
+    pub fn row(first: Rect, gap: f32, count: usize) -> Self { Self { first, gap, count } }
+    fn rects(self) -> impl Iterator<Item = Rect> {
+        let Self { first, gap, count } = self;
+        (0..count).map(move |i| Rect::new(first.x + i as f32 * (first.w + gap), first.y, first.w, first.h))
+            .take_while(|r| r.x < crate::ui::consts::SCR_W)
+    }
+}
 
 /// The most controls one read-out row carries: a primary, a secondary and two `extra` slots.
 pub const STATUS_ROW_MAX: usize = 4;
@@ -3700,13 +3710,13 @@ impl<'a> StatusOverlay<'a> {
     /// The FULL-SCREEN top anchor: the player's failure glyph, and the verdict band of a
     /// [page-filling](Self::page) `Failed` read-out. Anchored from the top so the verdict stays
     /// put whatever grows below it.
-    pub const FULL_ANCHOR_TOP: f32 = 540.0;
+    pub const FULL_ANCHOR_TOP: f32 = 492.0;
     /// A [page-placed](Self::page) `Failed` read-out's glyph — square, this side.
-    pub const GLYPH_SIZE: f32 = 112.0;
+    pub const GLYPH_SIZE: f32 = 96.0;
     /// The air between the glyph's bottom edge and [`Self::FULL_ANCHOR_TOP`] — the verdict's cap
-    /// top, so the glyph box's own top sits at `FULL_ANCHOR_TOP - GLYPH_GAP - GLYPH_SIZE` (384 on
+    /// top, so the glyph box's own top sits at `FULL_ANCHOR_TOP - GLYPH_GAP - GLYPH_SIZE` (368 on
     /// the 1920×1080 screen space every page-filling read-out shares).
-    pub const GLYPH_GAP: f32 = 44.0;
+    pub const GLYPH_GAP: f32 = 28.0;
     /// The air kept between the (possibly shrunk) glyph box's top edge and
     /// [`Self::glyph_ceiling`], when one is set. Chrome touching the glyph reads as crowded even
     /// where the two rects do not literally overlap, so the box stops short of the ceiling by
@@ -3717,6 +3727,12 @@ impl<'a> StatusOverlay<'a> {
     /// entirely below this size instead of drawing one — half the natural [`Self::GLYPH_SIZE`],
     /// rounded to a size nanosvg still rasterizes cleanly.
     pub const GLYPH_MIN_SIZE: f32 = 56.0;
+    /// The glyph of a read-out in one [part](Self::block) of a page, and the air above it: the block
+    /// hangs from the tiles' top edge, so that it is on screen as soon as the part is.
+    const BLOCK_GLYPH: f32 = 60.0;
+    const BLOCK_TOP: f32 = 31.0;
+    /// How far from the words a tile is fully there; nearer, it fades, and none stands under them.
+    const TILE_FADE: f32 = 300.0;
 
     pub fn new(frame: Rect, caption: &'a core::ffi::CStr, kind: StatusKind) -> Self {
         Self {
@@ -3729,6 +3745,7 @@ impl<'a> StatusOverlay<'a> {
             note: None,
             note_busy: false,
             page: false,
+            tiles: None,
             glyph: None,
             glyph_ceiling: None,
             kind,
@@ -3771,11 +3788,22 @@ impl<'a> StatusOverlay<'a> {
         }
         self
     }
+    /// **This read-out is about ONE PART of a page that has other content**, and stands where that
+    /// part's tiles will be, over a row of empty frames. `Working` is the frames alone, with the
+    /// loading sweep; `Failed` keeps the same frames in the same place, with the glyph, the verdict
+    /// and the action in the middle of them; `Empty` is an answer, so it draws no frames. The page does not
+    /// move from one to the other, nor when the tiles arrive. The part has no room for a `reason`.
+    pub fn block(mut self, glyph: crate::ui::icons::Icon, tiles: StatusTiles) -> Self {
+        self.frame = Rect::new(0.0, tiles.first.y, crate::ui::consts::SCR_W, tiles.first.h);
+        self.tiles = Some(tiles);
+        self.glyph = (self.kind == StatusKind::Failed).then_some(glyph);
+        self
+    }
     /// **Some OTHER chrome on this page already occupies down to this y — shrink the glyph to
     /// clear it, rather than let the two overlap.** The Library keeps its tab strip live above a
     /// failed section's read-out (a section failing is not the app failing). That strip reaches
-    /// y 254 and the glyph's natural box starts at 384, so today nothing collides; the ceiling is
-    /// the guard for chrome that grows down into the box (at anchor 372 it was an ~38px overlap). Only the glyph box (and the air above the verdict it sits in)
+    /// y 254 and the glyph's natural box starts at 368, so today nothing collides; the ceiling is
+    /// the guard for chrome that grows down into the box. Only the glyph box (and the air above the verdict it sits in)
     /// shrinks; [`Self::FULL_ANCHOR_TOP`] never moves, so the verdict, reason and action row are
     /// unaffected. Below [`Self::GLYPH_MIN_SIZE`] the glyph is dropped rather than drawn as a
     /// thumbnail. Home and sign-in pass no ceiling — they own the whole page above the verdict —
@@ -3786,7 +3814,7 @@ impl<'a> StatusOverlay<'a> {
     }
     /// **The verdict's face — rung, weight and ink — by kind**, the design system's
     /// `StatusOverlay` contract in one place: a `Failed` verdict is bold `size::TITLE` in
-    /// `TEXT_SECONDARY` ("the app does not scold": a failure is never tinted a warning colour);
+    /// `TEXT_PRIMARY` ("the app does not scold": a failure is never tinted a warning colour);
     /// `Working` is `size::BODY` secondary and `Empty` `size::BODY` tertiary, as they always were.
     /// Every `Failed` read-out uses this face, the player's full-screen failure included: it is a
     /// page-placed read-out (`page`, spec "1A") like Home's and sign-in's, with the same 112px
@@ -3794,9 +3822,19 @@ impl<'a> StatusOverlay<'a> {
     pub(crate) fn verdict_face(kind: StatusKind) -> (c_int, bool, [f32; 4]) {
         match kind {
             StatusKind::Working => (STATUS_CAP_SZ, false, theme::TEXT_SECONDARY),
-            StatusKind::Failed => (STATUS_FAILED_VERDICT_SZ, true, theme::TEXT_SECONDARY),
+            StatusKind::Failed => (STATUS_FAILED_VERDICT_SZ, true, theme::TEXT_PRIMARY),
             StatusKind::Empty => (STATUS_CAP_SZ, false, theme::TEXT_TERTIARY),
         }
+    }
+    /// [`Self::verdict_face`] for this read-out: a failure in one part of a page stands under that
+    /// part's heading, at the heading's own rung.
+    fn verdict(&self) -> (c_int, bool, [f32; 4]) {
+        let (size, bold, ink) = Self::verdict_face(self.kind);
+        (if self.failed_block().is_some() { theme::size::HEADLINE } else { size }, bold, ink)
+    }
+    /// The tiles of a [`block`](Self::block) that failed.
+    fn failed_block(&self) -> Option<StatusTiles> {
+        self.tiles.filter(|_| self.kind == StatusKind::Failed)
     }
     /// The reason's rung and ink by kind: a `Failed` reason is regular `size::BODY` in
     /// `TEXT_SECONDARY` (the design system's), the others keep the quiet caption line.
@@ -3900,7 +3938,16 @@ impl<'a> StatusOverlay<'a> {
     /// test (the Library's chrome-collision check) without duplicating the geometry.
     #[cfg(test)]
     pub(crate) fn glyph_frame(&self) -> Option<Rect> {
-        self.glyph.filter(|_| self.page_placed()).and_then(|_| Self::glyph_rect(self.frame, self.glyph_ceiling))
+        self.glyph.and_then(|_| self.glyph_box())
+    }
+    /// Where the glyph goes in either placement.
+    fn glyph_box(&self) -> Option<Rect> {
+        match self.failed_block() {
+            Some(tiles) => Some(Rect::new(self.frame.cx() - Self::BLOCK_GLYPH * 0.5, tiles.first.y + Self::BLOCK_TOP,
+                Self::BLOCK_GLYPH, Self::BLOCK_GLYPH)),
+            None if self.page_placed() => Self::glyph_rect(self.frame, self.glyph_ceiling),
+            None => None,
+        }
     }
     /// Whether this read-out hangs from [`Self::FULL_ANCHOR_TOP`] — a `Failed` one its caller
     /// declared page-filling with [`Self::page`].
@@ -3982,16 +4029,9 @@ impl<'a> StatusOverlay<'a> {
     }
 
     fn bands_measured(&self, measure: &dyn nj_machine::machine::Measure) -> StatusBands {
-        let (cap_sz, _, _) = Self::verdict_face(self.kind);
+        let (cap_sz, _, _) = self.verdict();
         let (reason_sz, _) = Self::reason_face(self.kind);
         self.bands_from_heights(measure.line_h(cap_sz), self.reason_h(measure.line_h(reason_sz)))
-    }
-
-    /// How far the action row sits below the reserved slot's end plus `space::LG`
-    /// ([`REASON_ROW_DROP`]). Only a slotted reason moves it: a read-out without one, and the
-    /// `Working`/`Empty` kinds, stack exactly as they always did.
-    fn row_drop(&self) -> f32 {
-        if self.reason_slotted() && self.reason.is_some() { REASON_ROW_DROP } else { 0.0 }
     }
 
     /// The reason band's height from one reason line: absent, one line, or the reserved slot.
@@ -4007,6 +4047,8 @@ impl<'a> StatusOverlay<'a> {
         let cy = self.frame.cy();
         let cap_y = if self.kind == StatusKind::Working {
             cy + theme::space::XS
+        } else if let Some(tiles) = self.failed_block() {
+            tiles.first.y + Self::BLOCK_TOP + Self::BLOCK_GLYPH + theme::space::SM
         } else if self.page_placed() {
             Self::FULL_ANCHOR_TOP
         } else {
@@ -4020,7 +4062,7 @@ impl<'a> StatusOverlay<'a> {
             below = r.y + h;
             r
         });
-        let action_y = below + theme::space::LG + self.row_drop();
+        let action_y = below + if self.failed_block().is_some() { theme::space::MD } else { theme::space::LG };
         StatusBands { cap, reason, action_y }
     }
 
@@ -4139,6 +4181,29 @@ impl<'a> StatusOverlay<'a> {
         (left, Rect::new(left + gutter, band.y, text_w, band.h))
     }
 
+    /// How much of tile `tile` is there beside words `half` wide on each side of `cx`.
+    fn tile_alpha(tile: Rect, cx: f32, half: f32) -> f32 {
+        let clear = if tile.cx() < cx { cx - (tile.x + tile.w) } else { tile.x - cx };
+        ((clear - half) / Self::TILE_FADE).clamp(0.0, 1.0)
+    }
+
+    /// The empty frames of a [`block`](Self::block): all of them while it loads, and around the words
+    /// once it failed.
+    fn draw_tiles(&self, p: Painter, tiles: StatusTiles, action: Option<Rect>, measure: &dyn nj_machine::machine::Measure) {
+        let failed = self.failed_block().is_some();
+        let (size, bold, _) = self.verdict();
+        let half = if failed { measure.width(self.caption, size, bold).max(action.map_or(0.0, |r| r.w)) * 0.5 } else { 0.0 };
+        for tile in tiles.rects() {
+            let alpha = if failed { Self::tile_alpha(tile, self.frame.cx(), half) } else { 1.0 };
+            if alpha <= 0.0 { continue; }
+            let p = p.alpha(alpha);
+            let fill = theme::white(0.05);
+            p.rect(tile, theme::CARD_RING_RAD, fill, fill, 0.0);
+            if !failed { skeleton_sheen(p, tile, theme::CARD_RING_RAD, skeleton_phase(self.phase)); }
+            p.rring(tile, theme::CARD_RING_RAD, theme::CARD_SHEEN_W, theme::HAIRLINE);
+        }
+    }
+
     fn draw_geometry(
         &self,
         e: &Env,
@@ -4147,9 +4212,13 @@ impl<'a> StatusOverlay<'a> {
         frames: [Option<Rect>; STATUS_ROW_MAX],
         measure: &dyn nj_machine::machine::Measure,
     ) {
+        if let Some(tiles) = self.tiles.filter(|_| self.kind != StatusKind::Empty) {
+            self.draw_tiles(p, tiles, frames[0], measure);
+            if self.kind == StatusKind::Working { return; }
+        }
         // spinner above, caption below, the pair centred on the frame
         let cy = self.frame.cy();
-        let (cap_sz, cap_bold, tint) = Self::verdict_face(self.kind);
+        let (cap_sz, cap_bold, tint) = self.verdict();
         let working = self.kind == StatusKind::Working;
         // Both branches centre the caption the same way — by Label's cap band (VAlign::Middle,
         // the default). Working straddles the frame centre with the spinner above it; Failed owns
@@ -4165,10 +4234,8 @@ impl<'a> StatusOverlay<'a> {
             .tint(tint)
             .draw(e, p);
         }
-        if let Some(icon) = self.glyph.filter(|_| self.page_placed()) {
-            if let Some(rect) = Self::glyph_rect(self.frame, self.glyph_ceiling) {
-                crate::ui::icons::draw(p, icon, rect, theme::TEXT_SECONDARY);
-            }
+        if let (Some(icon), Some(rect)) = (self.glyph, self.glyph_box()) {
+            crate::ui::icons::draw(p, icon, rect, theme::TEXT_SECONDARY);
         }
         let verdict = Label::new(self.caption.as_ptr(), cap_sz, tint).h(HAlign::Center);
         if cap_bold { verdict.bold() } else { verdict }.draw(p, b.cap);

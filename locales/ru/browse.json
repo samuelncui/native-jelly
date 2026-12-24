@@ -53,6 +53,7 @@
   "browse.detail.tonemap_needs": "нужен тон-маппинг",
   "browse.home.continue": "Продолжить",
   "browse.home.failed": "Не удаётся связаться с сервером Jellyfin",
+  "browse.home.failed_check": "Проверьте, что он включён и подключён к вашей сети.",
   "browse.home.empty": "На этом сервере пока ничего нет",
   "browse.home.refresh": "Обновить",
   "browse.library.sort_by": "Сортировать по",

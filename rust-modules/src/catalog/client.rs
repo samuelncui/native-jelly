@@ -148,6 +148,8 @@ pub struct Client {
     instance_gen: u32,
     data_io_disabled: std::sync::atomic::AtomicBool,
     denied_data_requests: AtomicU32,
+    /// The last API request got no answer at all, not even a refusal ([`Self::silent`]).
+    silent: std::sync::atomic::AtomicBool,
     /// HOW this server is reached — the tier of the connection that won the probe, or "nobody has
     /// said yet" ([`LINK_UNKNOWN`]). A property of the SERVER, not of the request, which is why it
     /// lives beside its address rather than being recomputed at a call site.
@@ -279,6 +281,7 @@ impl Client {
             instance_gen: generation,
             data_io_disabled: std::sync::atomic::AtomicBool::new(false),
             denied_data_requests: AtomicU32::new(0),
+            silent: std::sync::atomic::AtomicBool::new(false),
             link: AtomicU8::new(LINK_UNKNOWN),
             ip_version: AtomicU8::new(IP_UNKNOWN),
         }
@@ -774,8 +777,14 @@ impl Client {
         if method == Method::Get && super::session::peek().compress_library_data() {
             headers.push(nj_net::coding::ACCEPT_GZIP);
         }
-        http::request_with_body(&self.origin, &self.origin.api(path), method, &headers, body.unwrap_or(&[]), self.resolve_pin.as_ref())
+        let reply = http::request_with_body(&self.origin, &self.origin.api(path), method, &headers, body.unwrap_or(&[]), self.resolve_pin.as_ref());
+        self.silent.store(reply.is_none(), Relaxed);
+        reply
     }
+
+    /// Did the last Jellyfin API request end without any answer? A server that refuses or fails a
+    /// request has answered: it is there, and its connection is not what to check.
+    pub(crate) fn silent(&self) -> bool { self.silent.load(Relaxed) }
 
     /// [`Self::jf_send`] for a `GET` whose answer is a file rather than the API's JSON: the same
     /// request and timeouts, never compressed.

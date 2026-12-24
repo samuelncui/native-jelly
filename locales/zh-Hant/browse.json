@@ -53,6 +53,7 @@
   "browse.detail.tonemap_needs": "需要色調映射",
   "browse.home.continue": "繼續",
   "browse.home.failed": "無法連線到你的 Jellyfin 伺服器",
+  "browse.home.failed_check": "請檢查它是否已開機，並已連線到你的網路。",
   "browse.home.empty": "此伺服器上還沒有內容",
   "browse.home.refresh": "重新整理",
   "browse.library.sort_by": "排序方式",

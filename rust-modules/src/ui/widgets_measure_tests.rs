@@ -55,8 +55,7 @@ fn measured_status_action_uses_shared_button_width_height_and_reason_spacing() {
     let shifted = explained.action_frame_measured(&StatusMetrics).unwrap();
     // …and its reason is the design system's two-line BODY slot: one pitch plus one line box.
     let slot = theme::size::BODY as f32 * 1.32 + 40.0;
-    // …with the row's drop ([`REASON_ROW_DROP`]) under it.
-    assert!((shifted.y - action.y - (theme::space::SM + slot + explained.row_drop())).abs() < 1e-3);
+    assert!((shifted.y - action.y - (theme::space::SM + slot)).abs() < 1e-3);
     let bands = explained.bands_measured(&StatusMetrics);
     let drawn = explained.action_rect(
         Button::pill_w_measured(c"Try again", STATUS_CAP_SZ, false, false, &StatusMetrics), &bands);
@@ -69,13 +68,13 @@ fn measured_status_action_uses_shared_button_width_height_and_reason_spacing() {
 }
 
 /// **A failed read-out never scolds** — the design system's `StatusOverlay` contract ("the app
-/// does not scold"): its verdict is bold `size::TITLE` in `TEXT_SECONDARY` and its reason regular
+/// does not scold"): its verdict is bold `size::TITLE` in `TEXT_PRIMARY` and its reason regular
 /// `size::BODY` in `TEXT_SECONDARY`. No kind's verdict or reason is ever the danger/red token.
 #[test]
 fn a_failed_status_verdict_is_never_the_danger_token() {
     assert_eq!(
         StatusOverlay::verdict_face(StatusKind::Failed),
-        (theme::size::TITLE, true, theme::TEXT_SECONDARY)
+        (theme::size::TITLE, true, theme::TEXT_PRIMARY)
     );
     assert_eq!(StatusOverlay::reason_face(StatusKind::Failed), (theme::size::BODY, theme::TEXT_SECONDARY));
     for kind in [StatusKind::Working, StatusKind::Failed, StatusKind::Empty] {
@@ -83,17 +82,15 @@ fn a_failed_status_verdict_is_never_the_danger_token() {
         let (_, reason) = StatusOverlay::reason_face(kind);
         for c in [ink, reason] {
             assert_ne!(c, theme::DANGER, "{kind:?}");
-            assert_ne!(c, theme::TEXT_PRIMARY, "{kind:?}: primary is the player's glyph read-out's alone");
         }
     }
     assert_eq!(StatusOverlay::verdict_face(StatusKind::Empty).2, theme::TEXT_TERTIARY);
     assert_eq!(StatusOverlay::verdict_face(StatusKind::Working).2, theme::TEXT_SECONDARY);
 }
 
-/// A PAGE-placed Failed read-out hangs its verdict from `FULL_ANCHOR_TOP` (540, the player's
-/// glyph line) in screen space whatever frame the caller held, and stacks the reason and the row
-/// under it — the row `space::LG` plus the fixed drop under the reason's two-line slot, or
-/// `space::LG` under the verdict when there is no reason — centred on the panel. A bounded one and a Working one still centre in their
+/// A PAGE-placed Failed read-out hangs its verdict from `FULL_ANCHOR_TOP` in screen space whatever frame the caller held, and stacks the reason and the row
+/// under it — the row `space::LG` under the reason's two-line slot, or under the verdict when there
+/// is no reason — centred on the panel. A bounded one and a Working one still centre in their
 /// frame, and `.page()` leaves a Working or Empty read-out alone.
 #[test]
 fn a_full_frame_failed_readout_hangs_from_the_top_anchor() {
@@ -110,8 +107,7 @@ fn a_full_frame_failed_readout_hangs_from_the_top_anchor() {
             assert_eq!(bands.cap.y, StatusOverlay::FULL_ANCHOR_TOP);
             let copy_bottom = bands.reason.map_or(bands.cap.y + bands.cap.h, |r| r.y + r.h);
             let row = full.action_frame_measured(&StatusMetrics).unwrap();
-            let drop = if reason.is_some() { full.row_drop() } else { 0.0 };
-            assert_eq!(row.y, copy_bottom + theme::space::LG + drop, "the row stacks under the copy");
+            assert_eq!(row.y, copy_bottom + theme::space::LG, "the row stacks under the copy");
             assert_eq!(row.cx(), Rect::FULL.cx(), "centred on the panel, not the frame");
             rows.push((reason.is_some(), row.y));
         }
@@ -132,14 +128,13 @@ fn a_full_frame_failed_readout_hangs_from_the_top_anchor() {
     assert_eq!((e.page, e.frame.y), (false, bounded.y), "an Empty answer keeps its frame");
 }
 
-/// The 112px glyph a page-placed `Failed` read-out draws above its verdict (spec "1A") sits
+/// The glyph a page-placed `Failed` read-out draws above its verdict (spec "1A") sits
 /// exactly [`StatusOverlay::GLYPH_GAP`] above [`StatusOverlay::FULL_ANCHOR_TOP`], centred on the
 /// PANEL (`Rect::FULL`), never the caller's frame — same rule as the verdict/row centring above.
-/// On the shared 1920×1080 screen space that is `x=1920/2-56=904, y=540-44-112=384, w=h=112`.
 /// A non-`Failed` kind, and a `Failed` one that never called `.page()`, draw no glyph at all.
 #[test]
 fn the_page_glyph_hangs_above_the_anchor_and_only_a_page_placed_failure_draws_one() {
-    let want = Rect::new(904.0, 384.0, 112.0, 112.0);
+    let want = Rect::new(912.0, 368.0, 96.0, 96.0);
     let content = Rect::new(96.0, 232.0, 1728.0, 848.0);
     for frame in [Rect::FULL, content] {
         let o = StatusOverlay::new(frame, c"Couldn't sign in", StatusKind::Failed)
@@ -177,8 +172,7 @@ fn glyph_ceiling_scales_the_glyph_down_and_omits_it_below_the_minimum_size() {
     let rect = far.glyph_frame().expect("a distant ceiling must not omit the glyph");
     assert_eq!((rect.y, rect.h), (natural_top, StatusOverlay::GLYPH_SIZE), "no shrink when there is room");
 
-    // A tight-but-survivable ceiling (38px into the natural box — the depth the Library's tab strip
-    // reached back when the anchor was 372) shrinks the box just enough to clear it, keeping the
+    // A tight-but-survivable ceiling (38px into the natural box) shrinks the box just enough to clear it, keeping the
     // gap/size proportion and never moving the verdict.
     let ceiling = natural_top + 38.0;
     let tight = StatusOverlay::new(Rect::FULL, c"Failed", StatusKind::Failed).page(icon).glyph_ceiling(ceiling);
@@ -195,14 +189,14 @@ fn glyph_ceiling_scales_the_glyph_down_and_omits_it_below_the_minimum_size() {
     assert_eq!(rect.w.fract(), 0.0, "the quantized size must be a whole pixel, w={}", rect.w);
     let natural_ratio = StatusOverlay::GLYPH_SIZE / StatusOverlay::GLYPH_GAP;
     let shrunk_gap = StatusOverlay::FULL_ANCHOR_TOP - StatusOverlay::GLYPH_CEILING_MARGIN - ceiling - rect.h;
-    // A slightly looser bound than the other checks: quantizing `size` down to a whole pixel
-    // (here, 76 rather than the exact 76.10) perturbs the size/gap ratio by up to size's own
+    // A looser bound than the other checks: quantizing `size` down to a whole pixel
+    // perturbs the size/gap ratio by up to size's own
     // rounding error relative to gap, a few percent at this scale — still "kept together", not
     // independently shrunk.
-    assert!((rect.h / shrunk_gap - natural_ratio).abs() < 0.02, "size and gap must shrink together, keeping proportion");
+    assert!((rect.h / shrunk_gap - natural_ratio).abs() < 0.1, "size and gap must shrink together, keeping proportion");
     assert!(rect.y + rect.h <= StatusOverlay::FULL_ANCHOR_TOP - StatusOverlay::GLYPH_CEILING_MARGIN.min(StatusOverlay::GLYPH_GAP),
         "the shrunk box must still sit above the verdict's anchor");
-    assert_eq!(StatusOverlay::FULL_ANCHOR_TOP, 540.0, "FULL_ANCHOR_TOP itself never moves for a ceiling caller");
+    assert_eq!(tight.bands_measured(&StatusMetrics).cap.y, StatusOverlay::FULL_ANCHOR_TOP, "the verdict never moves for a ceiling");
 
     // A ceiling tight enough that the scaled size would fall below `GLYPH_MIN_SIZE` omits the
     // glyph entirely rather than draw a blurry thumbnail.
@@ -210,15 +204,8 @@ fn glyph_ceiling_scales_the_glyph_down_and_omits_it_below_the_minimum_size() {
     assert!(tiny.glyph_frame().is_none(), "a ceiling this tight must omit the glyph rather than shrink it further");
 }
 
-/// **At a ceiling 38px into the natural box (the depth the Library's 254 tab-strip bottom reached
-/// while the anchor was 372), the shrunk glyph's size must rasterize 1:1, not get upscaled from a
-/// rounded texture.** The unquantized factor at this ceiling is `112 * 106/156 ≈ 76.10` — `icons.rs::tex_for` rounds `Rect`'s `w.max(h)` to a
-/// whole pixel before rasterizing (`draw`'s `r.w.max(r.h).round()`) but, before this test, drew
-/// the fractional 76.10-wide RECT itself, forcing GL to rescale a 76px texture onto a 76.10px
-/// quad — soft, at exactly the shrink this task exists to keep crisp. `glyph_rect` must hand back
-/// a size that is already a whole pixel, equal to what `icon_raster_px` would clamp it to (i.e.
-/// unclamped, since 76 < `MAX_ICON_PX`), so the rasterized texture and the draw rect agree
-/// exactly.
+/// A shrunk glyph is a whole number of pixels, the size the rasterizer makes it at, or its texture
+/// would be rescaled and go soft.
 #[test]
 fn the_librarys_real_ceiling_shrinks_the_glyph_to_a_size_that_rasterizes_1to1() {
     let icon = crate::ui::icons::Icon::ServerBadgeMinus;
@@ -425,16 +412,53 @@ fn a_forced_break_reason_is_split_into_at_most_two_lines() {
     assert_eq!(StatusOverlay::reason_segments("one line"), None);
 }
 
-/// **The action row's one rule.** A `Failed` read-out with a reason puts its row [`REASON_ROW_DROP`]
-/// under the slot's end whether the reason is one line or two; a read-out with no reason, and a
-/// `Working` one, are untouched.
+/// **One part of a page keeps its place** from loading to failure: the same tiles, with the words
+/// hanging from their top edge. No tile stands under the words, and the far ones are fully there.
 #[test]
-fn a_failed_reason_drops_the_row_by_one_fixed_amount() {
-    let failed = || StatusOverlay::new(Rect::FULL, c"x", StatusKind::Failed).action(c"Retry");
-    for reason in [c"one line", c"Signed in as a.\nThis Plex account has no server yet."] {
-        assert_eq!(failed().reason(reason).row_drop(), REASON_ROW_DROP);
+fn a_part_of_a_page_fails_where_it_was_loading() {
+    let icon = crate::ui::icons::Icon::ServerBadgeMinus;
+    let tiles = StatusTiles::row(Rect::new(96.0, 769.0, 250.0, 375.0), 30.0, 7);
+    let block = |kind| StatusOverlay::new(Rect::FULL, c"Cannot reach it", kind).action(c"Try again").block(icon, tiles);
+    let (working, failed, empty) = (block(StatusKind::Working), block(StatusKind::Failed), block(StatusKind::Empty));
+    assert_eq!((working.tiles, failed.tiles), (Some(tiles), Some(tiles)));
+    assert!(working.glyph_frame().is_none() && empty.glyph_frame().is_none(), "only a failure has a glyph");
+    let glyph = failed.glyph_frame().unwrap();
+    let verdict = failed.verdict_band_measured(&StatusMetrics);
+    let action = failed.action_frame_measured(&StatusMetrics).unwrap();
+    assert!(tiles.first.y < glyph.y && glyph.y + glyph.h < verdict.y && verdict.y + verdict.h < action.y);
+    assert!(action.y + action.h <= tiles.first.y + 260.0, "the button is in view as soon as the part's head is");
+    assert_eq!((glyph.cx(), action.cx()), (Rect::FULL.cx(), Rect::FULL.cx()));
+    let half = 300.0;
+    let alpha: Vec<f32> = tiles.rects().map(|r| StatusOverlay::tile_alpha(r, Rect::FULL.cx(), half)).collect();
+    assert_eq!(alpha.len(), 7, "the row runs to the edge of the screen");
+    for (tile, alpha) in tiles.rects().zip(&alpha) {
+        let under = tile.x < Rect::FULL.cx() + half && tile.x + tile.w > Rect::FULL.cx() - half;
+        assert!(!under || *alpha == 0.0, "a tile at {} stands under the words", tile.x);
     }
-    assert_eq!(failed().row_drop(), 0.0, "no reason, no drop");
-    let working = StatusOverlay::new(Rect::FULL, c"x", StatusKind::Working).reason(c"why").action(c"Retry");
-    assert_eq!(working.row_drop(), 0.0, "only a Failed read-out's slotted reason moves the row");
+    assert_eq!((alpha[0], alpha[6]), (1.0, 1.0));
+}
+
+/// Every verdict a page can fail with fits its line on both placements, and the line under a page's
+/// verdict fits its slot, in every language.
+#[test]
+fn every_failure_fits_the_screen_in_every_language() {
+    use crate::ui::fit::HEADROOM;
+    use nj_base::fontcov::advances::ShippedMeasure;
+    use nj_platform::i18n::{language_on_this_thread_for_test, msg, SHIPPED};
+    let limit = (crate::ui::consts::SCR_W - 2.0 * crate::ui::consts::MARGIN_X) * HEADROOM;
+    let mut out = Vec::new();
+    for language in SHIPPED {
+        let _guard = language_on_this_thread_for_test(language);
+        for line in [msg::browse_home_failed_c(), msg::browse_search_failed_c(), msg::jellyfin_favourites_failed_c(),
+            msg::jellyfin_playlist_failed_c(), msg::jellyfin_playlist_denied_c(), msg::jellyfin_livetv_failed_c(),
+            msg::browse_collection_unavailable_c()] {
+            let wide = ShippedMeasure.width(line, STATUS_FAILED_VERDICT_SZ, true);
+            if wide > limit { out.push(format!("{}: {line:?} is {wide:.0} of {limit:.0}", language.tag())); }
+        }
+        let check = msg::browse_home_failed_check_c();
+        if StatusOverlay::failed_reason_truncates(check, &ShippedMeasure, HEADROOM) {
+            out.push(format!("{}: {check:?} is cut", language.tag()));
+        }
+    }
+    assert!(out.is_empty(), "{}", out.join("\n"));
 }

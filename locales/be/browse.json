@@ -53,6 +53,7 @@
   "browse.detail.tonemap_needs": "танальная кампрэсія патрабуе",
   "browse.home.continue": "Працягнуць",
   "browse.home.failed": "Не ўдалося злучыцца з вашым серверам Jellyfin",
+  "browse.home.failed_check": "Праверце, ці ўключаны ён і ці падключаны да вашай сеткі.",
   "browse.home.empty": "На гэтым серверы пакуль нічога няма",
   "browse.home.refresh": "Абнавіць",
   "browse.library.sort_by": "Сартаваць паводле",

@@ -53,6 +53,7 @@
   "browse.detail.tonemap_needs": "mapování tónů vyžaduje",
   "browse.home.continue": "Pokračovat",
   "browse.home.failed": "Server Jellyfin je nedostupný",
+  "browse.home.failed_check": "Zkontrolujte, že je zapnutý a připojený k vaší síti.",
   "browse.home.empty": "Na tomto serveru zatím nic není",
   "browse.home.refresh": "Obnovit",
   "browse.library.sort_by": "Seřadit podle",
