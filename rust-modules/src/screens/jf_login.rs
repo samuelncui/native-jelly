@@ -44,7 +44,7 @@ use crate::ui::label::{HAlign, Label, VAlign};
 use crate::ui::poster_grid::{self, CardPops, Wall};
 use crate::ui::route_screen::{RouteGround, RouteLayout};
 use crate::ui::screen::{
-    Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, FocusSource, FocusTarget,
+    Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusSource, FocusTarget,
     Focusable, GroupKind, GroupSpec, HitSource, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent,
     Seat, Step, Stop,
 };
@@ -95,7 +95,7 @@ const fn person_style(x: f32, w: f32) -> RowStyle {
     RowStyle { name_h: named.name_h + theme::space::XS + ON_TV_H, ..named }
 }
 /// `GroupId(0)` is the container's default fresh-mount target, so the first frame seats with no
-/// correction of its own.
+/// correction of its own; the server's list then seats its own first person ([`JfLoginScreen::first`]).
 const GROUP: GroupId = GroupId(0);
 /// The server's list, which presses like every wall of cards.
 const PEOPLE: GroupId = GroupId(1);
@@ -1194,7 +1194,8 @@ impl JfLoginScreen {
         };
         card_row::draw_name_under(p, name, at, sty, theme::size::LABEL, focused, measure);
         if on_tv {
-            Label::new(msg::jellyfin_login_on_this_tv_c().as_ptr(), theme::size::MICRO, theme::TEXT_TERTIARY)
+            let line = measure.fit_line(msg::jellyfin_login_on_this_tv(), sty.cell_w, theme::size::MICRO, false);
+            Label::new(line.as_ptr(), theme::size::MICRO, theme::TEXT_TERTIARY)
                 .h(HAlign::Center).v(VAlign::CapTop)
                 .draw(p, Rect::new(at.stands().cx() - sty.cell_w * 0.5, at.rest.y + sty.h + sty.name_h - ON_TV_H, sty.cell_w, 0.0));
         }
@@ -1664,7 +1665,9 @@ impl<H: AppLike> Machine<H> for JfLoginScreen {
             ScreenEvent::PressCommit(_) => {
                 if let Some(key) = cx.focus.current.filter(|k| k.entry == self.entry) { self.activate(key.elem, fx); }
             }
-            ScreenEvent::FocusMoved { to, .. } => {
+            ScreenEvent::FocusMoved { to, by, .. } => {
+                let person = self.grid().iter().position(|&e| e == to.elem);
+                if let Some(i) = person.filter(|_| matches!(by, By::Dir | By::Pointer)) { self.pops.lift(to.elem, i); }
                 if self.editing.is_some_and(|field| field != to.elem) {
                     self.close(fx);
                 }
@@ -2067,6 +2070,34 @@ mod tests {
         let (_, auth) = effects(&mut s, |s, fx| s.activate(PERSON + 2, fx));
         assert_eq!(auth, ["password:Kids"], "no password: straight in");
         assert_eq!(s.busy, Some(Busy::SigningIn));
+    }
+
+    /// DOWN from the last row of the list is Quick Connect and UP from there is *Other user*, which grows
+    /// from rest like any card the focus comes to.
+    #[test]
+    fn the_list_and_quick_connect_lead_to_each_other() {
+        use crate::ui::focus::FocusEngine;
+        let _g = nj_base::testlock::serial();
+        let mut s = adding(vec![person("Alex", true, None), person("Sam", true, None)]);
+        let session = crate::auth::SessionMachine::from_init(crate::auth::SessionInit::captured(Default::default()));
+        let owner = InputOwner::Entry(EntryId(1));
+        let cx = |focus| Cx::<TestHost> { views: session.read(), tick: Tick::default(), measure: &crate::ui::fixture::FixtureMeasure,
+            press: Default::default(), focus: nj_machine::machine::FocusRead { current: focus, ..Default::default() }, owner };
+        let mut links = Vec::new();
+        Screen::<TestHost>::links(&s, &mut links);
+        let mut engine = FocusEngine::new();
+        engine.set(owner, s.key(PERSON), Some(PEOPLE), By::Restore);
+        for (dir, to) in [(Dir::Right, PERSON + 1), (Dir::Down, QUICK), (Dir::Up, OTHER)] {
+            let _ = engine.move_dir(owner, &s, &links, dir, &cx(engine.current(owner)));
+            assert_eq!(engine.current(owner), Some(s.key(to)), "{dir:?}");
+        }
+        let (to, tick) = (s.key(OTHER), Tick { ms: 16, dt_us: 16_000 });
+        for ev in [ScreenEvent::FocusMoved { from: None, to, by: By::Dir }, ScreenEvent::Tick(tick)] {
+            effects(&mut s, |s, fx| { s.step(&ev, &cx(Some(to)), fx); });
+        }
+        let form = s.form(&crate::ui::fixture::FixtureMeasure);
+        let scale = s.wall(&form, Some(to), 1.0).at(2).scale;
+        assert!(scale > 1.0 && scale < crate::ui::widgets::CARD_FOCUS_SCALE, "{scale}");
     }
 
     /// *Other user* types a username on the same server — no *Change server*: adding a user never

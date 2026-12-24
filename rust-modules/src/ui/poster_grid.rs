@@ -1,5 +1,5 @@
-//! The wall of cards: the one component the Library, a collection and the playlists are drawn, pointed
-//! at and focused through.
+//! The wall of cards: the one component every page with cards in rows and columns is drawn, pointed at
+//! and focused through, posters and people alike.
 //!
 //! [`Wall`] is the wall of one frame. [`CardPops`] is the motion it has: how far each card
 //! is popped, which the columns give way to, and how far each row is open, which the rows give way to,

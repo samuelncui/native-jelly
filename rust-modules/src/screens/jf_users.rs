@@ -63,7 +63,7 @@ struct Grid {
 const FULL: Grid = Grid { avatar: 220.0, name_w: 268.0, per_row: 6, top: 384.0 };
 const COMPACT: Grid = Grid { avatar: 160.0, name_w: 192.0, per_row: 7, top: 288.0 };
 /// The line under a name while that person is being checked: a spinner.
-const CHECK_H: f32 = 24.0;
+const CHECK_H: f32 = 32.0;
 const TITLE_Y: f32 = 132.0;
 const TITLE_H: f32 = 96.0;
 /// The server line along the bottom.
