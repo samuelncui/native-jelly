@@ -267,3 +267,46 @@ fn only_a_blank_codec_makes_a_decline_unproven() {
     assert!(!direct_play_unproven(&Unproven { tracks: &mixed, ..base }), "a known refused track beside a blank one");
     assert!(!direct_play_unproven(&Unproven { audio_dp: true, tracks: &[], ..base }), "nothing unknown");
 }
+
+/// **A silent item has no audio that could fail to direct-play.** Auto and Forced both play its
+/// file as it is, and the page's preview says the same before Play.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_silent_item_direct_plays_and_the_preview_says_so() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    restore_quality(Quality::Original);
+    assert!(nj_net::net::global_init());
+    let part = format!("/Videos/{JF_GUID}/stream.mkv?static=true&MediaSourceId={JF_GUID}");
+    let mut seen = Vec::new();
+    for mode in [DirectPlayMode::Auto, DirectPlayMode::Forced] {
+        restore_direct_play_mode(mode);
+        let info = playback_info(true, "mkv", r#"{"Type":"Video","Codec":"h264","Index":0}"#, None);
+        let lb = JfLoopback::start(info, user_config(None, true, None, "Default"));
+        let rk = jf_rk();
+        let mut env = ResolveEnv::snapshot(&ps, crate::stores::metadata::MetadataStore::default().view(), lb.sid, &rk);
+        let mut item = fourk_item(lb.sid, Vec::new());
+        item.rk = rk.clone();
+        item.width = 1920;
+        item.height = 1080;
+        env.cached_item = Some(item);
+        let plan = build_stream(&rk, &part, "h264", "", &env);
+        let sid = lb.sid;
+        let _ = lb.finish();
+        let preview = playback_preview(&crate::metadata::Detail {
+            sid,
+            vcodec: "h264".into(),
+            part: part.clone(),
+            width: 1920,
+            height: 1080,
+            ..Default::default()
+        });
+        seen.push((mode, plan.url.contains("static=true"), plan.verdict, preview));
+    }
+    restore_direct_play_mode(DirectPlayMode::Auto);
+    assert_eq!(
+        seen,
+        [DirectPlayMode::Auto, DirectPlayMode::Forced].map(|mode| (mode, true, None, Some(Preview::DirectPlay))),
+        "(mode, the plan opens the file, the refusal, the preview)",
+    );
+}

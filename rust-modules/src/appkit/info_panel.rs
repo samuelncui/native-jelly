@@ -270,13 +270,7 @@ impl InfoPanelState {
         // and what the pipeline actually sends (`audio_lines`).
         let audio_rows = if now_fact.is_some() {
             audio_lines(
-                crate::route::source_audio_track(ps).map(|(codec, channels, rate)| {
-                    // The source's own profile from the item's track list: what the route knows of
-                    // Atmos is what it feeds, which a transcode does not carry.
-                    let listed = audio.iter().find(|s| s.id != 0 && s.id == crate::route::cur_audio_sid(ps));
-                    let atmos = listed.map_or_else(|| crate::route::stream_track_atmos(ps), |s| s.has_atmos());
-                    SourceAudio { codec, atmos, dts_hd: crate::route::stream_track_dts_hd(ps), channels, rate }
-                }),
+                playing_source_audio(ps, audio),
                 crate::player::audio_output(),
                 crate::player::audio_format(),
             )
@@ -532,6 +526,18 @@ struct SourceAudio {
     dts_hd: bool,
     channels: u32,
     rate: u32,
+}
+
+/// The playing track as the source has it: its codec, channels and rate as carried, its Atmos and
+/// DTS-HD profile from the item's track list. What the route knows of those is what it feeds, which
+/// a transcode does not carry.
+fn playing_source_audio(ps: &crate::route::PlaybackSession, audio: &[metadata::Stream]) -> Option<SourceAudio> {
+    crate::route::source_audio_track(ps).map(|(codec, channels, rate)| {
+        let listed = audio.iter().find(|s| s.id != 0 && s.id == crate::route::cur_audio_sid(ps));
+        let atmos = listed.map_or_else(|| crate::route::stream_track_atmos(ps), |s| s.has_atmos());
+        let dts_hd = listed.map_or_else(|| crate::route::stream_track_dts_hd(ps), |s| s.is_dts_hd());
+        SourceAudio { codec, atmos, dts_hd, channels, rate }
+    })
 }
 
 /// The Info card's audio lines while a track plays: *Audio track* (as the source has it), *Audio
@@ -795,10 +801,10 @@ pub(crate) fn video_codec_name(codec: &str) -> String {
 ///
 /// That distinction is the whole design of this line. Everything else on the row is a property of
 /// the ITEM (genre, year, runtime), knowable before Play; this is a property of THIS SESSION, and
-/// the only honest source for it is `route`'s own record of what was resolved — `stream_vcodec` is
-/// the codec the `/decision` OUTPUT named, not the one the profile asked for. Predicting it from
-/// the source file is how a client ends up telling the user it is direct playing a file the server
-/// quietly re-encoded.
+/// the only honest source for it is `route`'s own record of the stream — `stream_vcodec` is the
+/// codec of the stream that opened (`player::load_facts`), not the one the profile asked for.
+/// Predicting it from the source file is how a client ends up telling the user it is direct
+/// playing a file the server quietly re-encoded.
 ///
 /// Three answers, because the server has three behaviours and only one of them touches the pixels:
 /// a direct play (we pull the file), a container-only REMUX (the codecs are copied — Plex's own
@@ -999,6 +1005,19 @@ mod tests {
             assert_eq!(lines[1].1, msg::settings_audio_route_server_transcode(), "{name}");
             assert!(lines[2].1.starts_with("AC-3"));
         }
+        // A DTS-HD track the server converts: the opened stream's facts (AC-3, no DTS-HD) replace the
+        // route's, and the card still names the source's track.
+        let hd = crate::metadata::Stream {
+            id: 7, codec: "dca".into(), profile: "DTS-HD MA".into(), channels: 8, sample_rate: 48_000, ..Default::default()
+        };
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        crate::route::carry_audio_for_test(&mut ps, &hd);
+        crate::route::adopt_stream_facts(&mut ps, &crate::player::load_facts::LoadFacts {
+            vcodec: "h264".into(), acodec: "ac3".into(), channels: 6, rate: 48_000, ..Default::default()
+        });
+        let source = super::playing_source_audio(&ps, std::slice::from_ref(&hd));
+        let lines = audio_lines(source, None, sent()).unwrap();
+        assert!(lines[0].1.starts_with("DTS-HD \u{b7}"), "{}", lines[0].1);
         let dolby = audio_lines(Some(SourceAudio { codec: "eac3".into(), atmos: true, channels: 6, rate: 48_000, ..Default::default() }), None, sent()).unwrap();
         assert!(dolby[0].1.starts_with("E-AC-3 Atmos"));
         assert_eq!(dolby[1].1, msg::settings_audio_route_system());
@@ -1122,9 +1141,9 @@ mod tests {
     ///     state that the server touched the pixels when it did not — `route::is_remux`'s own doc
     ///     is that these are different facts;
     ///   * a re-encode names the codec the server is actually PRODUCING (`route::stream_vcodec` is
-    ///     the `/decision` OUTPUT), spelled the way a viewer reads it, and HEVC output is reachable
-    ///     only on a Pass server — which this function neither knows nor asks, because it reports
-    ///     what happened rather than what was allowed;
+    ///     read from the opened stream), spelled the way a viewer reads it, and HEVC output is
+    ///     reachable only on a Pass server — which this function neither knows nor asks, because
+    ///     it reports what happened rather than what was allowed;
     ///   * and with no stream resolved there is no fact at all: during the resolve window nothing
     ///     has been sent yet, and stating a fact about it would be exactly the prediction the whole
     ///     line refuses to make.

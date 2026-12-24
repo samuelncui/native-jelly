@@ -94,12 +94,12 @@ own audio pipeline; *liblxa*, LG's Dolby Digital Plus pass-through; *System*, th
   naming its declared format's tracks by `AudioProfile` (`Caps::partly_declared_audio`). DTS is the
   one such codec: with only the DTS-HD row on the server the DTS-HD profiles are refused, with only
   the DTS row there only they are taken. A row set to a route this TV lacks counts as the server's,
-  as playback follows it. Should the server still send such a track, the demuxer refuses it before
-  any audio is fed (`ff::demux`'s `audio_to_server`), so the server converts it. Its transcode
-  targets are AC-3, E-AC-3 and AAC, AC-3 first: the server encodes AC-3 and only copies an E-AC-3
-  track, so an E-AC-3 bitstream is copied when the video is re-encoded rather than re-encoded to
-  AC-3 (a transcode's Load does not declare Atmos); with no DTS there it never copies a DTS or
-  TrueHD track through. The server's answers are recorded in
+  as playback follows it. Should the server still send such a
+  track, the demuxer refuses it before any audio is fed (`ff::demux`'s `audio_to_server`), so the server
+  converts it. A conversion's audio list (`Capabilities::conversion_audio_codecs`) holds only what
+  the TV plays under these rows ([jellyfin-playback.md](jellyfin-playback.md) names its codecs); a
+  row on the server takes its codec off it, so the server never copies such a track through. What the server
+  then copies or encodes is read from the stream that arrives, and the Load is declared from it. The server's answers are recorded in
   [jellyfin-audio-profile-probes-2026-12-16.md](measurements/jellyfin-audio-profile-probes-2026-12-16.md).
 
 **Greyed out.** A route needs some of four abilities of the TV (`devcaps::needs`, one judgement

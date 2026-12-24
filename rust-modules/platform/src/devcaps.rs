@@ -180,6 +180,21 @@ impl AudioRow {
 /// (`libavcodec/profiles.c`), which Jellyfin reports as the stream's `AudioProfile`.
 pub const DTS_HD_PROFILES: [&str; 4] = ["DTS-HD MA", "DTS-HD HRA", "DTS-HD MA + DTS:X", "DTS-HD MA + DTS:X IMAX"];
 
+/// FFmpeg's numeric ids of [`DTS_HD_PROFILES`], in their order (`AV_PROFILE_DTS_HD_MA`, `_HD_HRA`,
+/// `_HD_MA_X`, `_HD_MA_X_IMAX`, `libavcodec/defs.h`): the DTS parser sets them on an opened stream.
+/// DTS Express (70) is a low-bitrate stream with no core extension, not DTS-HD.
+pub const DTS_HD_PROFILE_IDS: [i32; 4] = [60, 50, 61, 62];
+
+/// How an opened track of an [`AudioFormat`] signals Dolby Atmos (`ff_stream_facts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Atmos {
+    /// The JOC flag in the first frame's `addbsi` (E-AC-3), read ahead of the Load.
+    Joc,
+    /// This FFmpeg profile id, set by the decoder the stream probe runs (TrueHD's
+    /// `AV_PROFILE_TRUEHD_ATMOS`).
+    Profile(i32),
+}
+
 /// Which tracks of its codecs an [`AudioFormat`] covers, by Jellyfin's `AudioProfile`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profiles {
@@ -203,8 +218,9 @@ impl Profiles {
 
 /// One audio format as playback and the server tell it apart: its codecs, which of their tracks
 /// (by profile), the Settings → Audio output row that decides how it goes out, whether the app's
-/// converter decodes it, and its place among the server's transcode targets. This table is the one
-/// place these codec facts live; a fact gets its column when its readers move here.
+/// converter decodes it, its place in a conversion's audio list, and how an opened stream and an
+/// HLS master tell it. This table is the one place these codec facts live; a fact gets its column
+/// when its readers move here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioFormat {
     pub name: &'static str,
@@ -212,17 +228,57 @@ pub struct AudioFormat {
     pub codecs: &'static [&'static str],
     /// Which tracks of the codecs, by Jellyfin's `AudioProfile` (FFmpeg's profile names).
     pub profiles: Profiles,
+    /// FFmpeg's numeric ids of a [`Profiles::Only`] format's names, in their order, for a reader
+    /// that holds an opened stream's `AVCodecParameters::profile` ([`audio_format_by_id`]).
+    pub profile_ids: &'static [i32],
     pub row: Option<AudioRow>,
     /// Decoded by the app's converter ([`CONVERTED_AUDIO_CODECS`]) rather than taken as it is.
     pub converted: bool,
-    /// Its place in the server's transcode targets, preferred first; `None` for no target.
+    /// Its place at the head of a conversion's audio list (`Capabilities::conversion_audio_codecs`),
+    /// preferred first. A format with `None` is on that list only if it is DTS, TrueHD or FLAC,
+    /// which follow the ranked ones in the capability table's order. E-AC-3 leads: the client
+    /// no longer predicts the arriving codec from the list's head (`lane_codec` is gone), it reads
+    /// it from the stream.
     pub transcode_rank: Option<u8>,
+    /// How an opened track signals Atmos; `None` for a format that carries none. FFmpeg n9.0 has a
+    /// profile id for both (`libavcodec/defs.h:105` `AV_PROFILE_EAC3_DDP_ATMOS 30`, `:107`
+    /// `AV_PROFILE_TRUEHD_ATMOS 30`), but only a decoder sets it: TrueHD's is set by the TrueHD
+    /// decoder during the probe (`libavcodec/mlpdec.c:413`), which the app bundles for its converter;
+    /// E-AC-3's only by the E-AC-3 decoder (`libavcodec/ac3dec.c:1668`, from
+    /// `eac3_extension_type_a`), which the bundled build does not carry, so E-AC-3 Atmos is read from
+    /// the JOC flag in the first frame's `addbsi` instead ([`Atmos::Joc`]).
+    pub atmos: Option<Atmos>,
+    /// Its MPEG-TS frames carry ADTS headers, which state the channels and rate a probe without
+    /// the decoder leaves unknown (AAC: the bundled FFmpeg has no AAC decoder).
+    pub adts: bool,
+    /// RFC 6381 codec strings (an HLS master's `CODECS`) that name this format, each with the
+    /// FFmpeg name the demuxer reports for it (one of [`Self::codecs`]); [`rfc6381_audio`]. An
+    /// `mp4a` string names its MPEG-4 audio object type (ISO/IEC 14496-3): AAC is `.40.2`, `.40.5`,
+    /// `.40.29`; MP3 is `mp4a.40.34`, `mp4a.6B` or `mp4a.69`, which no format here takes, so it is
+    /// matched whole and never as AAC. hls.js reads them the same way (51629f99:
+    /// `src/utils/codecs.ts:166-168` takes `mp4a.40.34` as MP3, `src/controller/stream-controller.ts:596-597`
+    /// `mp4a.40.2` / `.5` as AAC). The server today writes `mp4a.40.5` for HE-AAC and `mp4a.40.2`
+    /// for every other AAC, and `mp4a.40.34` for MP3 (Jellyfin 27d29796,
+    /// `Jellyfin.Api/Helpers/HlsCodecStringHelpers.cs:17` and `:63-77`): recorded as its current
+    /// behaviour, not relied on. A string not in the table names no family, and the first segment's
+    /// demuxed facts decide.
+    pub rfc6381: &'static [(&'static str, &'static str)],
 }
 
 impl AudioFormat {
     /// Every column but the name and codecs at its default, for the table's entries to start from.
-    pub const BASE: AudioFormat =
-        AudioFormat { name: "", codecs: &[], profiles: Profiles::Any, row: None, converted: false, transcode_rank: None };
+    pub const BASE: AudioFormat = AudioFormat {
+        name: "",
+        codecs: &[],
+        profiles: Profiles::Any,
+        profile_ids: &[],
+        row: None,
+        converted: false,
+        transcode_rank: None,
+        atmos: None,
+        adts: false,
+        rfc6381: &[],
+    };
 }
 
 /// Every audio format the app takes, one entry per (codec, profile set). The device profile is
@@ -232,19 +288,58 @@ impl AudioFormat {
 /// AAC go to the TV, Opus to its own feed, and MLP and Vorbis, which no route sends on as they are,
 /// to the converter, so each is declared whenever this TV or the app takes it.
 pub const AUDIO_FORMATS: [AudioFormat; 10] = [
-    AudioFormat { name: "AAC", codecs: &["aac"], transcode_rank: Some(2), ..AudioFormat::BASE },
-    AudioFormat { name: "AC-3", codecs: &["ac3"], transcode_rank: Some(0), ..AudioFormat::BASE },
-    AudioFormat { name: "E-AC-3", codecs: &["eac3"], transcode_rank: Some(1), ..AudioFormat::BASE },
-    AudioFormat { name: "Opus", codecs: &["opus"], ..AudioFormat::BASE },
-    AudioFormat { name: "DTS", codecs: &["dts"], profiles: Profiles::Except(&DTS_HD_PROFILES), row: Some(AudioRow::Dts), ..AudioFormat::BASE },
-    AudioFormat { name: "DTS-HD", codecs: &["dts"], profiles: Profiles::Only(&DTS_HD_PROFILES), row: Some(AudioRow::Dtshd), ..AudioFormat::BASE },
-    AudioFormat { name: "TrueHD", codecs: &["truehd"], row: Some(AudioRow::Truehd), converted: true, ..AudioFormat::BASE },
+    AudioFormat {
+        name: "AAC",
+        codecs: &["aac"],
+        transcode_rank: Some(2),
+        adts: true,
+        // AAC-LC, HE-AAC and HE-AAC v2, the object types an HLS master names AAC by.
+        rfc6381: &[("mp4a.40.2", "aac"), ("mp4a.40.5", "aac"), ("mp4a.40.29", "aac")],
+        ..AudioFormat::BASE
+    },
+    AudioFormat { name: "AC-3", codecs: &["ac3"], transcode_rank: Some(1), rfc6381: &[("ac-3", "ac3")], ..AudioFormat::BASE },
+    AudioFormat {
+        name: "E-AC-3",
+        codecs: &["eac3"],
+        transcode_rank: Some(0),
+        atmos: Some(Atmos::Joc),
+        rfc6381: &[("ec-3", "eac3")],
+        ..AudioFormat::BASE
+    },
+    AudioFormat { name: "Opus", codecs: &["opus"], rfc6381: &[("Opus", "opus"), ("opus", "opus")], ..AudioFormat::BASE },
+    AudioFormat {
+        name: "DTS",
+        codecs: &["dts"],
+        profiles: Profiles::Except(&DTS_HD_PROFILES),
+        row: Some(AudioRow::Dts),
+        rfc6381: &[("dtsc", "dts"), ("dtse", "dts")],
+        ..AudioFormat::BASE
+    },
+    AudioFormat {
+        name: "DTS-HD",
+        codecs: &["dts"],
+        profiles: Profiles::Only(&DTS_HD_PROFILES),
+        profile_ids: &DTS_HD_PROFILE_IDS,
+        row: Some(AudioRow::Dtshd),
+        rfc6381: &[("dtsh", "dts"), ("dtsl", "dts")],
+        ..AudioFormat::BASE
+    },
+    AudioFormat {
+        name: "TrueHD",
+        codecs: &["truehd"],
+        row: Some(AudioRow::Truehd),
+        converted: true,
+        atmos: Some(Atmos::Profile(30)),
+        rfc6381: &[("mlpa", "truehd")],
+        ..AudioFormat::BASE
+    },
     AudioFormat { name: "MLP", codecs: &["mlp"], converted: true, ..AudioFormat::BASE },
     AudioFormat {
         name: "PCM",
         codecs: &["flac", "alac", "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_bluray", "pcm_dvd"],
         row: Some(AudioRow::Lpcm),
         converted: true,
+        rfc6381: &[("fLaC", "flac"), ("alac", "alac")],
         ..AudioFormat::BASE
     },
     AudioFormat { name: "Vorbis", codecs: &["vorbis"], converted: true, ..AudioFormat::BASE },
@@ -270,6 +365,45 @@ pub fn audio_format_named(codec: &str, named: bool) -> Option<&'static AudioForm
                 Profiles::Except(_) => !named,
             }
     })
+}
+
+/// The format of an opened `codec` track whose FFmpeg profile id is `id`
+/// (`AVCodecParameters::profile`): [`audio_format`] by [`AudioFormat::profile_ids`].
+pub fn audio_format_by_id(codec: &str, id: i32) -> Option<&'static AudioFormat> {
+    let codec_id = audio_codec_id(codec);
+    let named = AUDIO_FORMATS.iter().any(|f| f.codecs.contains(&codec_id.as_ref()) && f.profile_ids.contains(&id));
+    audio_format_named(codec, named)
+}
+
+/// The FFmpeg audio codec name an RFC 6381 codec string (an HLS master's `CODECS` entry) names
+/// ([`AudioFormat::rfc6381`]); `None` for one not in the table.
+pub fn rfc6381_audio(codec: &str) -> Option<&'static str> {
+    AUDIO_FORMATS.iter().flat_map(|f| f.rfc6381).find(|(entry, _)| rfc6381_names(entry, codec)).map(|(_, name)| *name)
+}
+
+/// RFC 6381 video sample entries with the FFmpeg name the demuxer reports for each. The format
+/// table covers audio; video has no table yet, so its codec strings sit here beside it.
+const RFC6381_VIDEO: [(&str, &str); 6] =
+    [("avc1", "h264"), ("avc3", "h264"), ("hvc1", "hevc"), ("hev1", "hevc"), ("av01", "av1"), ("vp09", "vp9")];
+
+/// The FFmpeg video codec name an RFC 6381 codec string names ([`RFC6381_VIDEO`]).
+pub fn rfc6381_video(codec: &str) -> Option<&'static str> {
+    RFC6381_VIDEO.iter().find(|(entry, _)| rfc6381_names(entry, codec)).map(|(_, name)| *name)
+}
+
+/// Does `codec` match the table's `entry`: an entry with a `.` is matched whole (`mp4a.40.2`), one
+/// without by the sample entry before the codec's first `.` (`avc1` names `avc1.640028`).
+fn rfc6381_names(entry: &str, codec: &str) -> bool {
+    if entry.contains('.') {
+        return entry == codec;
+    }
+    codec.split('.').next() == Some(entry)
+}
+
+/// The best [`AudioFormat::transcode_rank`] among a `codec`'s formats (any spelling).
+pub fn transcode_rank(codec: &str) -> Option<u8> {
+    let id = audio_codec_id(codec);
+    AUDIO_FORMATS.iter().filter(|f| f.codecs.contains(&id.as_ref())).filter_map(|f| f.transcode_rank).min()
 }
 
 /// Is a track whose profile is `profile` one of the DTS-HD row's ([`DTS_HD_PROFILES`])?
@@ -1457,6 +1591,64 @@ mod tests {
         }
         assert_eq!(audio_format("mlp", "").map(|f| f.row), Some(None), "MLP has no row");
         assert_eq!(audio_format("mp3", ""), None);
+    }
+
+    /// A conversion's audio list leads with E-AC-3, AC-3, AAC (`transcode_rank`), any spelling.
+    #[test]
+    fn the_transcode_rank_puts_eac3_first() {
+        let mut ranked: Vec<(u8, &str)> =
+            AUDIO_FORMATS.iter().filter_map(|f| Some((f.transcode_rank?, f.codecs[0]))).collect();
+        ranked.sort_unstable();
+        assert_eq!(ranked.iter().map(|(_, c)| *c).collect::<Vec<_>>(), ["eac3", "ac3", "aac"]);
+        assert_eq!(transcode_rank("ec-3"), Some(0));
+        assert_eq!(transcode_rank("dts"), None);
+    }
+
+    /// An opened stream's FFmpeg profile id finds the same format as Jellyfin's profile name: the
+    /// DTS-HD ids are the DTS-HD format's, every other DTS id (core, ES, 96/24, Express, unknown)
+    /// the DTS format's; TrueHD signals Atmos by its profile id, E-AC-3 by its first frame's JOC.
+    #[test]
+    fn an_opened_streams_profile_id_finds_its_format() {
+        for f in &AUDIO_FORMATS {
+            match f.profiles {
+                Profiles::Only(names) => assert_eq!(f.profile_ids.len(), names.len(), "{}", f.name),
+                _ => assert!(f.profile_ids.is_empty(), "{}: ids only name an Only format's profiles", f.name),
+            }
+        }
+        for (name, id) in DTS_HD_PROFILES.iter().zip(DTS_HD_PROFILE_IDS) {
+            assert_eq!(audio_format_by_id("dts", id), audio_format("dts", name), "{name} = {id}");
+            assert_eq!(audio_format_by_id("dts", id).map(|f| f.row), Some(Some(AudioRow::Dtshd)), "{id}");
+        }
+        for id in [20, 30, 40, 70, -99] {
+            assert_eq!(audio_format_by_id("dts", id).map(|f| f.row), Some(Some(AudioRow::Dts)), "{id}");
+        }
+        assert_eq!(audio_format_by_id("truehd", 30).and_then(|f| f.atmos), Some(Atmos::Profile(30)));
+        assert_eq!(audio_format_by_id("eac3", -99).and_then(|f| f.atmos), Some(Atmos::Joc));
+        assert_eq!(audio_format_by_id("ac3", -99).and_then(|f| f.atmos), None);
+        let adts: Vec<&str> = AUDIO_FORMATS.iter().filter(|f| f.adts).map(|f| f.name).collect();
+        assert_eq!(adts, ["AAC"]);
+    }
+
+    /// Each RFC 6381 string names one of its format's codecs, no string is named twice, and the
+    /// audio and video strings do not overlap.
+    #[test]
+    fn rfc6381_strings_name_the_demuxers_codecs() {
+        let mut seen = std::collections::BTreeSet::new();
+        for f in &AUDIO_FORMATS {
+            for (entry, codec) in f.rfc6381 {
+                assert!(f.codecs.contains(codec), "{}: {entry} names {codec}", f.name);
+                assert!(seen.insert(*entry), "{entry} twice");
+                assert_eq!(rfc6381_video(entry), None, "{entry}");
+            }
+        }
+        for (codec, name) in [("mp4a.40.2", "aac"), ("mp4a.40.5", "aac"), ("ec-3", "eac3"), ("dtsh", "dts"), ("mlpa", "truehd"), ("alac", "alac")] {
+            assert_eq!(rfc6381_audio(codec), Some(name), "{codec}");
+        }
+        for codec in ["mp4a.40", "mp4a.40.34", "mp4a.6B", "dvh1.08.06", "avc1.640028"] {
+            assert_eq!(rfc6381_audio(codec), None, "{codec}");
+        }
+        assert_eq!(rfc6381_video("hvc1.2.4.L153.B0"), Some("hevc"));
+        assert_eq!(rfc6381_video("dvh1.08.06"), None);
     }
 
     /// One pass over the table: a codec whose formats are all or none declared is not named; DTS

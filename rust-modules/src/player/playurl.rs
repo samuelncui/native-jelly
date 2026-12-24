@@ -1,4 +1,4 @@
-//! The `nativejelly-playurl` trigger: a stream to play and the Load payload declaration to play it
+//! The `nativejelly-playurl` trigger: a stream to play and the declaration its route is admitted
 //! with, parsed beside the one module that acts on it ([`super::engine`]'s `start_bufferfeed`).
 //!
 //! It is a TYPED dev trigger. Its value is a JSON object whose decision half is a
@@ -8,20 +8,18 @@
 //! release build still folds it away at COMPILE time exactly as before: `read` is `None` without
 //! the `devtriggers` feature, so [`playurl`] answers `None` and no declaration can be injected.
 
-/// A stream to play and **the Load payload declaration to play it with**, with no library item
+/// A stream to play and **the declaration its route is admitted with**, with no library item
 /// behind it — `/tmp/nativejelly-playurl`, the player-PIPELINE test tier's one entry point.
 ///
 /// This is the trigger that makes the pipeline testable without Plex. `nativejelly-url` already
 /// hands the engine a URL, and everything downstream of it — `stream.rs`, `ff.rs`, `aq.rs`, the
-/// pump's `Feed()`, the ACB bind — is byte-identical to a real playback. What it CANNOT do is say
-/// what the stream *is*: the Starfish `Load` payload takes its codecs from `route::stream_vcodec`
-/// / `stream_acodec`, and its Dolby nodes from `stream_dovi` / `stream_immersive`, all five of
-/// which are normally installed together by `route::apply_plan` from a PMS decision and replaced
-/// together by later route transitions. So a URL-fed 4K HEVC file was declared to the television
-/// as whatever the route happened to hold — in a fresh boot, the empty string, which falls through
-/// [`crate::player::engine`]'s `_ =>` arm to `"AC3"` (and `LoadVideo::of_stream` deliberately maps it to H264). The declaration is
-/// precisely what governs HEVC-vs-H264 payload selection, the `"AC3 PLUS"` naming trap, and both
-/// Dolby nodes, so a tier that cannot set it cannot test them.
+/// pump's `Feed()`, the ACB bind — is byte-identical to a real playback. The Load itself is
+/// declared from the stream the demuxer opens (`super::load_facts`): `route::adopt_stream_facts`
+/// overwrites `stream_vcodec` / `stream_acodec` / `stream_fps` / `stream_immersive` before every
+/// Load, so this declaration's `vcodec`, `acodec`, `fps` and `atmos` no longer reach the payload.
+/// They pass the route's admission (`route::set_stream_declaration` refuses an absent or
+/// unsupported declaration before any Load), and `dovi` gates the Dolby Vision node, which is sent
+/// only when the clip itself carries a DOVI record.
 ///
 /// JSON, whole-file, one object. Chosen over a `key=value` line for three reasons: the DV node is
 /// nested, `serde_json` is already a dependency and `crate::dev::DevServer` is the established precedent for
@@ -103,6 +101,11 @@ pub(crate) struct PlayUrl {
     /// NOT set it: the transition is what that case grades.
     #[serde(default)]
     pub(crate) auto_start_hls: bool,
+    /// The rung (request kbps, `abr::Rung::from_request_kbps`) an `auto_start_hls` case starts
+    /// at; absent or unknown starts at the 480p bootstrap. A case that grades an emergency
+    /// downshift across codec families starts on a rung of the family it leaves.
+    #[serde(default)]
+    pub(crate) auto_start_kbps: u32,
     /// **The SOURCE raster, which decides whether the 4K actuator is feasible at all.**
     ///
     /// `route::arm_auto_fixture` hardcoded `1920x1080`, and its comment gave the honest reason:
