@@ -33,7 +33,7 @@ use crate::ui::screen::{
 };
 use crate::ui::table::{Row, TableView};
 use crate::ui::table_screen::{BandPart, DocumentFocus, DocumentScreen, Header, TableScreen};
-use crate::ui::widgets::CtlPop;
+use crate::ui::widgets::{CtlPop, Pops};
 use crate::ui::{theme, Rect};
 
 use super::family::{form_activate, form_focus, form_right_target, palette, InnerHost, SettingsPage, ALERT_GROUP, BAND_GROUP, TABLE_GROUP};
@@ -376,7 +376,7 @@ impl ConsentPage {
             has_crumb: self.crumb().is_some(),
             entry: self.entry,
             labels,
-            scales: [self.pop.scale(0), self.pop.scale(1)],
+            pops: self.pop.pops(crate::ui::press::scale()),
             alert_open: self.alert.is_open(),
             alert: &self.alert,
             alert_choice: self.alert.choice(),
@@ -504,7 +504,7 @@ struct ConsentView<'a> {
     labels: Vec<&'static std::ffi::CStr>,
     title: &'static str,
     has_crumb: bool,
-    scales: [f32; 2],
+    pops: Pops<2>,
     alert_open: bool,
     alert: &'a DecisionAlert,
     /// The alert's own current answer (Cancel or Destructive), read alongside `alert_open` so
@@ -530,7 +530,7 @@ impl<'a> ConsentView<'a> {
             group: BAND_GROUP,
             entry: self.entry,
             uncommitted: self.uncommitted,
-            scales: self.scales,
+            pops: self.pops,
             palette: palette(),
             danger: None,
         })
@@ -883,7 +883,7 @@ impl Screen<InnerHost> for ConsentPage {
                     group: BAND_GROUP,
                     entry: self.entry,
                     uncommitted,
-                    scales: [self.pop.scale(0), self.pop.scale(1)],
+                    pops: self.pop.pops(crate::ui::press::scale()),
                     palette: palette(),
                     danger: None,
                 });

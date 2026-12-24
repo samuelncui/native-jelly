@@ -13,7 +13,7 @@
 //! — the hint spent a whole 60px band restating a key the remote already has, and it could not
 //! say where the key WENT, which on a three-deep push (Settings → Legal notices → a document) is
 //! the only part anybody needs. Freeing the band is what lets first-run consent put its two
-//! answers there ([`RouteLayout::action_pair`]) instead of hiding them among the readable rows of
+//! answers there ([`RouteLayout::action_line`]) instead of hiding them among the readable rows of
 //! its list.
 //!
 //! **The rule for `None` is "BACK does not go anywhere inside the app", not "the Settings root".**
@@ -88,7 +88,8 @@ use crate::ui::icons::{self, Icon};
 use nj_machine::machine::Measure;
 use crate::ui::text_view::TextView;
 use crate::ui::underlay::{FrameLatch, Grade, Role, UnderlayField};
-use crate::ui::widgets::ControlPalette;
+use crate::ui::control_line::{ControlLine, Edge, Way};
+use crate::ui::widgets::{ControlPalette, Pops};
 use crate::ui::{theme, Painter, Rect, Spring};
 
 /// The left column is the same editorial measure as the Home hero.  Reusing that named measure is
@@ -655,7 +656,7 @@ impl RouteFocus {
 }
 
 /// **The shared PRESS SURFACE for a route's bottom action row** — every control
-/// [`RouteLayout::action_pair`] (or a single-control action band) lays out owns one of these,
+/// [`RouteLayout::action_line`] (or a single-control action band) lays out owns one of these,
 /// rather than a private [`widgets::CtlPop`] field of its own.
 ///
 /// It exists because a control face is not a table row: focus arriving on it must grow a real
@@ -857,7 +858,8 @@ impl RouteLayout {
     /// Their relationship belongs here: the leading one starts on the shared margin, the trailing
     /// one follows by [`widgets::CTRL_GAP`]. When the pair needs a column, that same gap
     /// separates them vertically and the trailing control retains the bottom anchor. Both retain
-    /// the normal control height. A screen supplies measured widths, never private coordinates.
+    /// the normal control height. A screen supplies measured widths, never private coordinates. Stacked, both take the
+    /// wider one's width: a column of the line centres its controls on each other.
     ///
     /// **Its one caller is first-run consent's two answers, and they are EQUALS** — no primary,
     /// no secondary, no danger face. This doc used to describe a primary beside a BACK
@@ -866,19 +868,15 @@ impl RouteLayout {
     /// followed that change: it was `space::LG` 40, the REGION rung for a primary standing beside
     /// a separate hint, and two peer answers at that distance read as two unrelated controls
     /// sharing a row rather than one question's two faces.
-    pub(crate) fn action_pair(self, leading_w: f32, trailing_w: f32) -> (Rect, Rect) {
+    pub(crate) fn action_line(self, widths: [f32; 2], n: usize, pops: Pops<2>) -> ControlLine<2> {
         let gap = crate::ui::widgets::CTRL_GAP;
-        if leading_w + gap + trailing_w <= self.action.w {
-            let leading = Rect::new(self.action.x, self.action.y, leading_w, self.action.h);
-            let trailing = Rect::new(leading.x + leading.w + gap, self.action.y, trailing_w, self.action.h);
-            (leading, trailing)
+        let (way, y, widths) = if n == 2 && widths[0] + gap + widths[1] > self.action.w {
+            (Way::Column, Edge::End(self.action.y + self.action.h), [widths[0].max(widths[1]); 2])
         } else {
-            // Preserve label size and equal treatment. The final control retains the bottom
-            // anchor; the first moves up and the narrative reserves the resulting full extent.
-            let leading = Rect::new(self.action.x, self.action.y - self.action.h - gap, leading_w, self.action.h);
-            let trailing = Rect::new(self.action.x, self.action.y, trailing_w, self.action.h);
-            (leading, trailing)
-        }
+            (Way::Row, Edge::Start(self.action.y), widths)
+        };
+        let sizes = widths.map(|w| (w, self.action.h));
+        ControlLine { way, x: Edge::Start(self.action.x), y, gap, sizes, n, pops }
     }
 
     /// Draw the return crumb — `‹ <where BACK goes>` — in the band whose top is at `top`.
@@ -1125,7 +1123,8 @@ mod tests {
     #[test]
     fn simultaneous_actions_flow_in_one_shared_bottom_row() {
         let l = RouteLayout::screen();
-        let (leading, trailing) = l.action_pair(280.0, 240.0);
+        let line = l.action_line([280.0, 240.0], 2, Pops::REST);
+        let (leading, trailing) = (line.rest(0), line.rest(1));
         assert_eq!(leading.x, l.action.x);
         assert_eq!(leading.y, trailing.y);
         assert_eq!(leading.h, trailing.h);
