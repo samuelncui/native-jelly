@@ -796,6 +796,18 @@
     "value": "standalone · no server",
     "description": "Diagnostics panel: standalone"
   },
+  "browse.diagnostics.section_device": {
+    "value": "DEVICE / SERVER",
+    "description": "Heading in the diagnostics panel while nothing plays"
+  },
+  "browse.diagnostics.section_stream": {
+    "value": "STREAM / OUTPUT",
+    "description": "Heading of the diagnostics panel's left column: what is played and how the television shows it"
+  },
+  "browse.diagnostics.section_delivery": {
+    "value": "DELIVERY / CONTROL",
+    "description": "Heading of the diagnostics panel's right column: how the stream arrives and what chooses its quality"
+  },
   "browse.diagnostics.remote": {
     "value": "remote",
     "description": "Diagnostics panel: remote"
