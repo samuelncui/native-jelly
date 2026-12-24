@@ -18,6 +18,7 @@
   "browse.detail.rated": "分級",
   "browse.detail.origins": "出品地區",
   "browse.detail.audio_track": "{language}（{codec}）",
+  "browse.detail.episode_lead": "{episode}：",
   "browse.detail.unknown": "未知",
   "browse.detail.information": "資訊",
   "browse.detail.languages": "語言",

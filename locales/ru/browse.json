@@ -18,6 +18,7 @@
   "browse.detail.rated": "Рейтинг",
   "browse.detail.origins": "Страны производства",
   "browse.detail.audio_track": "{language} ({codec})",
+  "browse.detail.episode_lead": "{episode}: ",
   "browse.detail.unknown": "Неизвестно",
   "browse.detail.information": "Информация",
   "browse.detail.languages": "Языки",

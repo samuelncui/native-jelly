@@ -79,6 +79,13 @@
     },
     "description": "One audio track in the Languages list on a title's page"
   },
+  "browse.detail.episode_lead": {
+    "value": "{episode}: ",
+    "args": {
+      "episode": "str"
+    },
+    "description": "Stands before an episode's description on a show's page; episode is its number and title, \"S1, E2 · Pilot\""
+  },
   "browse.detail.unknown": {
     "value": "Unknown",
     "description": "browse detail unknown"
