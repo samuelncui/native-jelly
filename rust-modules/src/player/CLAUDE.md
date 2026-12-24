@@ -245,7 +245,8 @@ something.
   in two phases: `start_bufferfeed` spawns the demux thread, which opens the container (HLS: demuxes
   its first segment), publishes `StreamFacts` to `SHARED.load_handoff` and waits; the pump, while the
   Engine has no Load (`Engine::load_pending`), takes them, `route::adopt_stream_facts` writes
-  them into the stream fields, `engine::issue_stream_load` builds the payload, spawns the media
+  them into the stream fields, and once the sound output has answered too, where the track's route
+  depends on it (`engine::facts_ready`), `engine::issue_stream_load` builds the payload, spawns the media
   thread and answers the demux thread with the `LaneDecision` its `AudioLane`/`VideoLane` open with.
   Teardown closes the hand-off, which wakes a waiting demuxer. The Load's 20 s budget starts at
   issue (`Shared::note_native_load_issued`); the open phase keeps its own bounds (transport idle

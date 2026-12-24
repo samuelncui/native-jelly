@@ -84,9 +84,14 @@ pub fn refresh() {
         let (tx, rx) = mpsc::sync_channel(1);
         nj_base::task::spawn("webos sound output", move || serve(rx)).map(|_| tx)
     });
-    if let Some(tx) = requests {
-        let _ = tx.try_send(());
-    }
+    let Some(tx) = requests else {
+        // No reader: answered here, so that a play start does not wait for an answer that never comes.
+        crate::devcaps::sound_output::publish_link(crate::devcaps::sound_output::Link::default());
+        crate::devcaps::sound_output::publish(SoundOutput::default());
+        return;
+    };
+    // Full: a request is already waiting, and its answer is this one's too.
+    let _ = tx.try_send(());
 }
 
 #[cfg(all(not(feature = "hostsim"), not(any(test, feature = "test-support"))))]
@@ -97,8 +102,7 @@ fn serve(requests: std::sync::mpsc::Receiver<()>) {
     const LINK_BUDGET: std::time::Duration = std::time::Duration::from_millis(400);
 
     // A set that cannot be read (no bus registration, or `getSoundOutput` refused, which is
-    // final) still answers every request at once, unknown, so a play start's `fresh_since` returns
-    // straight away instead of waiting out its budget on the main thread.
+    // final) still answers every request at once, unknown, so a play start does not wait for it.
     let mut registration = match ls2::register() {
         Ok(registration) => Some(registration),
         Err(e) => {
@@ -115,11 +119,12 @@ fn serve(requests: std::sync::mpsc::Receiver<()>) {
             continue;
         };
         // The link first, then the output, so one published output (`devcaps::sound_output::seq`)
-        // stands for a pair read in the same round: a `fresh_since` that returns has a fresh link
+        // stands for a pair read in the same round: whoever sees it (`answered_since`) has a fresh link
         // beside it, and a page redrawn on it sees both. The cost: the output's answer waits for
         // the two link calls, tens of milliseconds as a rule, up to twice `LINK_BUDGET` at worst;
-        // with `getSoundOutput`'s own `BUDGET` on top that can pass a play start's 1.2 s wait, and
-        // that start then takes the output as unknown.
+        // `getSoundOutput`'s own `BUDGET` comes on top. A play start whose route depends on the
+        // output waits for this answer with its spinner turning, so these three are the longest it
+        // can wait: 1.8 s.
         // The setting is stored per audio input (its dimension `audioInput`): the reply names the
         // one this read used, which goes into the log line beside the value.
         let settings = bus.call(GET_SETTINGS, r#"{"category":"sound","keys":["soundOutputDigital"]}"#, LINK_BUDGET).ok();

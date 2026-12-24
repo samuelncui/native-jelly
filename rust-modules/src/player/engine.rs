@@ -248,9 +248,13 @@ pub(crate) struct Engine {
     /// every landing.
     pub(super) dv_start: super::dv_start::Guard,
     /// A streamed start whose Load has not been issued (`player::load_facts`): it waits for the
-    /// demux thread's facts ([`issue_stream_load`]), or phase two refused the stream. Nothing native
-    /// was constructed for it, so the pump has no constructor to wait for.
+    /// demux thread's facts and what they need ([`facts_ready`]), or phase two refused the stream.
+    /// Nothing native was constructed for it, so the pump has no constructor to wait for.
     pub load_pending: bool,
+    /// The facts taken from the demux thread, until the Load they declare is issued.
+    facts: Option<crate::player::load_facts::StreamFacts>,
+    /// When this start asked for the sound output ([`ask_output`]); `None` until it did.
+    output_asked: Option<u64>,
 }
 
 /// Test builds only: how many Engines have dropped (the exit's leak is observed by it staying put).
@@ -1139,34 +1143,49 @@ fn iec_track_rate(ps: &crate::route::PlaybackSession) -> u32 {
 }
 
 /// What PCM's channels and rate are fitted to for this start ([`route_pick`]): where the set sends
-/// its sound and the receiver's link, both read afresh now (one round: the link is published just
-/// before the output `fresh_since` waits for), the ticked eARC rates and the track.
+/// its sound and the receiver's link, as the reading this start asked for answered (the Load waits
+/// for it, [`output_due`]), the ticked eARC rates and the track.
 fn output_facts(channels: i64, rate: i64) -> crate::route::audio_output::OutputFacts {
     use nj_platform::devcaps::sound_output;
-    output_facts_read(channels, rate, || {
-        let asked = sound_output::seq();
-        sound_output::refresh();
-        sound_output::fresh_since(asked, std::time::Duration::from_millis(1200))
-    })
-}
-
-/// [`output_facts`] with the output `read` gives. PCM's fit depends on the output whatever the last
-/// reading was (speakers then, a receiver now is the case that matters: the receiver's descriptors
-/// and the eARC rates apply), so every start waits for a fresh one: one bus round trip, usually tens
-/// of milliseconds. An output that does not answer in time is unknown.
-fn output_facts_read(channels: i64, rate: i64, read: impl FnOnce() -> nj_platform::devcaps::sound_output::SoundOutput)
-    -> crate::route::audio_output::OutputFacts {
     crate::route::audio_output::OutputFacts {
-        output: read(),
-        link: nj_platform::devcaps::sound_output::link(),
+        output: sound_output::latest(),
+        link: sound_output::link(),
         channels: u32::try_from(channels).unwrap_or(0),
         rate: u32::try_from(rate).unwrap_or(0),
         earc_rates: nj_platform::devcaps::earc_rates(),
     }
 }
 
+/// Ask the set for its sound output, without waiting: what [`output_due`] takes the answer by.
+fn ask_output() -> u64 {
+    let asked = nj_platform::devcaps::sound_output::seq();
+    nj_platform::devcaps::sound_output::refresh();
+    asked
+}
+
+/// Must a start wait for the set's answer before its Load? Only where the track's `route` depends on
+/// the output (`route::audio_output::asks_output`), until a reading made since `asked` is in: the
+/// owner may have moved the sound between the receiver and the speakers since the last one. A set
+/// that does not answer reads as unknown when the reader's own budget ends, so this ends by itself.
+fn output_due(route: Option<nj_platform::devcaps::AudioRoute>, asked: &mut Option<u64>) -> bool {
+    route.is_some_and(crate::route::audio_output::asks_output)
+        && !nj_platform::devcaps::sound_output::answered_since(*asked.get_or_insert_with(ask_output))
+}
+
+/// The row of the stream's audio track (TrueHD, DTS, DTS-HD by the track's profile, PCM / FLAC /
+/// ALAC) and the route Settings → Audio output gives it on this TV. One this TV cannot take
+/// (`devcaps::unmet`) sends the track to the server, as the app has always done with a format it
+/// cannot play. `converted`: the app's converter takes the codec ([`load_audio_codec`]).
+fn track_route(ps: &crate::route::PlaybackSession, codec: &str, converted: bool)
+    -> Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)> {
+    let id = nj_platform::devcaps::audio_codec_id(codec);
+    let row = crate::route::audio_output::audio_row(&id, converted, crate::route::stream_track_dts_hd(ps))?;
+    let chosen = crate::route::attempt_caps(ps).audio_routes[row.index()];
+    Some((row, nj_platform::devcaps::playable_route(chosen, &crate::catalog::capabilities::tv_abilities())))
+}
+
 /// The route `row`'s track takes this start, with the channels and rate it goes out at. PCM (to
-/// GStreamer or to the TV's decoder) is fitted to the output read now; a GStreamer PCM the output
+/// GStreamer or to the TV's decoder) is fitted to the output read for this start; a GStreamer PCM the output
 /// gives no fit goes as it is, padded to 2, 6 or 8 channels. A bitstream for GStreamer that cannot
 /// go out there goes as PCM (`route::audio_output::gst_passthrough`), one for liblxa without it
 /// (`route::audio_output::liblxa`). Every other route sends the track's.
@@ -1184,15 +1203,14 @@ fn route_pick(row: nj_platform::devcaps::AudioRow, chosen: nj_platform::devcaps:
 }
 
 /// Is the sound going to a receiver for this start, so `what` (DTS or TrueHD) may go out as a
-/// bitstream over the Passthrough or liblxa route? Asked on a fresh reading of the TV's sound output rather than
-/// the one the attempt's caps saw: the owner may have moved the sound to the set's speakers since,
-/// and there the bursts are full-scale noise. One bus round trip; an output that does not answer in
-/// time is unknown, which keeps the ordinary declaration. Logged once per start, with the output
-/// the decision read.
+/// bitstream over the Passthrough or liblxa route? Asked on the reading this start waited for
+/// ([`output_due`]) rather than the one the attempt's caps saw: the owner may have moved the sound to
+/// the set's speakers since. An output that could not be read is NOT taken as the receiver the owner
+/// chose the route for: on the set's speakers the bursts are noise at full volume, which is worse than
+/// the TV's decoder or a conversion on a receiver. Logged once per start, with the output the decision
+/// read.
 fn receiver_ready(what: &str) -> bool {
-    let asked = nj_platform::devcaps::sound_output::seq();
-    nj_platform::devcaps::sound_output::refresh();
-    let output = nj_platform::devcaps::sound_output::fresh_since(asked, std::time::Duration::from_millis(1200));
+    let output = nj_platform::devcaps::sound_output::latest();
     let ready = output.is_receiver();
     log(&format!(
         "start_bufferfeed: {what} to a receiver {} (sound output {})",
@@ -1710,7 +1728,7 @@ fn start_bufferfeed_inner(
     crate::ff::set_feed_audio(!nj_base::devtrig::flag("noaudio"));
     // **A streamed start is in two phases** (`player::load_facts`): its Load is declared from the
     // stream the demux thread opens, so the payload is built on a later pump frame, once the facts
-    // have arrived ([`issue_stream_load`]); the media thread is spawned there. The local samples
+    // and what they need have arrived ([`facts_ready`]); the media thread is spawned there. The local samples
     // keep their fixed payloads and load at once. The windowId splice and the appId substitution
     // happen at the one point each payload passes through (here, and in [`stream_load`]), and the
     // appId first — `with_window_id`'s anchor is the composed `"appId":"<id>"`.
@@ -1881,6 +1899,8 @@ fn start_bufferfeed_inner(
         // A stream's guard is armed with its Load, from the facts ([`issue_stream_load`]).
         dv_start: if stream { super::dv_start::Guard::inert() } else { armed_dv_start(ps) },
         load_pending: stream,
+        facts: None,
+        output_asked: None,
     };
     // Select this session's direct-play seek mode (`SeekMode`, mod.rs, whose SCOPE note argues why
     // it is per session). `feed_stream` can downgrade it to `Reload` mid-session (the pipeline was
@@ -1970,17 +1990,11 @@ fn stream_load(ps: &crate::route::PlaybackSession, mt: &MainThread) -> Option<(s
                 SHARED.demux_failed.store(true, Ordering::Release);
                 return None;
             };
-            // Settings → Audio output: the route of this track's row (TrueHD, DTS, DTS-HD by the
-            // track's profile, PCM / FLAC / ALAC), as `route_pick` fits it. One this TV cannot take came
-            // through `devcaps::effective_caps` as the server's transcode.
+            // Settings → Audio output: the route of this track's row, as `route_pick` fits it.
             use nj_platform::devcaps::{AudioRoute, AudioRow};
-            let caps = crate::route::attempt_caps(ps);
-            let id = nj_platform::devcaps::audio_codec_id(&codec);
-            let row = crate::route::audio_output::audio_row(&id, converted, crate::route::stream_track_dts_hd(ps));
-            // A stored route this TV cannot take (`devcaps::unmet`) sends the track to the server, as
-            // the app has always done with a format it cannot play.
-            let tv = crate::catalog::capabilities::tv_abilities();
-            let pick = row.map(|r| route_pick(r, nj_platform::devcaps::playable_route(caps.audio_routes[r.index()], &tv),
+            let chosen = track_route(ps, &codec, converted);
+            let row = chosen.map(|(r, _)| r);
+            let pick = chosen.map(|(r, route)| route_pick(r, route,
                 crate::route::stream_achannels(ps), crate::route::stream_arate(ps), output_facts));
             let route = pick.map(|p| p.route);
             if let (Some(r), Some(p)) = (row, pick) {
@@ -2028,8 +2042,8 @@ fn stream_load(ps: &crate::route::PlaybackSession, mt: &MainThread) -> Option<(s
             // Passthrough sends the core's IEC 61937 bursts as PCM. Both only to a receiver: on the
             // TV's speakers the bursts would be noise.
             let dts_lxa = plan.dts_lxa;
-            // The same judgement the capabilities made (`devcaps::dts_through_tv_output`), on a fresh
-            // reading of the output.
+            // The same judgement the capabilities made (`devcaps::dts_through_tv_output`), on this
+            // start's reading of the output.
             let dts_iec = ac == "DTS"
                 && !thd_bypass
                 && (dts_bypass || (route.is_some_and(nj_platform::devcaps::dts_through_tv_output) && receiver_ready("DTS")));
@@ -2166,19 +2180,34 @@ fn spawn_media(
     })
 }
 
-/// **Phase two of a streamed start**, run by the pump on the frame the demux thread's facts
-/// arrive (`player::load_facts`): the route adopts the facts, the payload is built from them
-/// ([`stream_load`]), the Load is issued on a fresh media thread — its 20 s budget starts here —
-/// and the demux thread is answered. A stream the Load cannot declare, or a media thread that
+/// Is everything in that the Load of a streamed start is built from? Asked by the pump every frame
+/// until it is: the demux thread's facts (`player::load_facts`) and, where their audio track's route
+/// depends on it, the sound output, asked for once the stream is open ([`output_due`]). Neither is
+/// waited for on the main thread. The route adopts the facts anew each time: a track picked while
+/// the start waits has already changed the route, and this Load is still for the stream that is open.
+pub(super) fn facts_ready(ps: &mut crate::route::PlaybackSession, eng: &mut Engine) -> bool {
+    if eng.facts.is_none() {
+        eng.facts = SHARED.load_handoff.take_facts();
+    }
+    let Some(facts) = &eng.facts else { return false };
+    crate::route::adopt_stream_facts(ps, &facts.load);
+    let codec = crate::route::stream_acodec(ps);
+    let route = load_audio_codec(&codec, &crate::route::attempt_caps(ps))
+        .and_then(|(_, _, converted)| track_route(ps, &codec, converted))
+        .map(|(_, route)| route);
+    !output_due(route, &mut eng.output_asked)
+}
+
+/// **Phase two of a streamed start**, run by the pump on the frame [`facts_ready`] says so: the
+/// payload is built from the facts the route adopted ([`stream_load`]), the Load is issued on a
+/// fresh media thread — its 20 s budget starts here — and the demux thread is answered. A stream the Load cannot declare, or a media thread that
 /// cannot be spawned, ends as a demux failure: `demux_failed` is set, the demux thread is told
 /// to stop, and the pump's open-failure arm takes it from there on the next frame.
 pub(super) fn issue_stream_load(
     ps: &mut crate::route::PlaybackSession,
     eng: &mut Engine,
     mt: &MainThread,
-    facts: crate::player::load_facts::StreamFacts,
 ) {
-    crate::route::adopt_stream_facts(ps, &facts.load);
     let Some((payload, decision)) = stream_load(ps, mt) else {
         SHARED.load_handoff.decide(None);
         return;
@@ -4760,6 +4789,8 @@ mod prime_livelock_tests {
             preview_abandon: false,
             dv_start: crate::player::dv_start::Guard::inert(),
             load_pending: false,
+            facts: None,
+            output_asked: None,
         }
     }
 
@@ -6542,16 +6573,31 @@ mod sink_envelope_tests {
         assert_eq!(serde_json::from_str::<serde_json::Value>(&tv_pcm_info(8, 32_000, 32)).unwrap()["channelMode"], "8-channel");
     }
 
-    /// PCM is fitted to a fresh reading even when the last one was the TV's speakers: moved to a
-    /// receiver since, the first start fits to the receiver, not to the speakers' rule.
+    /// The Load waits for a reading made since the start, even when there is an earlier one: PCM fitted
+    /// to the speakers read before would go to a receiver chosen since. A route that does not depend
+    /// on the output neither asks nor waits.
     #[test]
-    fn pcm_is_fitted_to_a_fresh_reading_whatever_the_last_one_was() {
-        use nj_platform::devcaps::sound_output::{self, SoundOutput};
+    fn a_load_waits_for_the_output_only_where_its_route_depends_on_it() {
+        use nj_platform::devcaps::{sound_output::{self, SoundOutput}, AudioRoute};
         let _serial = nj_base::testlock::serial();
         sound_output::publish(SoundOutput::named("tv_speaker"));
-        let facts = output_facts_read(6, 44_100, || SoundOutput::named("external_arc"));
-        assert!(facts.output.is_receiver(), "the reading made now, not the speakers read before");
+        let mut asked = None;
+        for route in [None, Some(AudioRoute::ConvertAc3), Some(AudioRoute::DecodeOnTv), Some(AudioRoute::ServerTranscode)] {
+            assert!(!output_due(route, &mut asked), "{route:?}");
+        }
+        assert_eq!(asked, None, "nothing was asked");
+        for route in [AudioRoute::GstPassthrough, AudioRoute::GstLpcm, AudioRoute::TvPcm, AudioRoute::Liblxa, AudioRoute::LiblxaHbr, AudioRoute::Passthrough] {
+            let mut asked = None;
+            assert!(output_due(Some(route), &mut asked) && output_due(Some(route), &mut asked), "{route:?}: the speakers read before do not count");
+            sound_output::publish(SoundOutput::named("external_arc"));
+            assert!(!output_due(Some(route), &mut asked), "{route:?}");
+            assert!(output_facts(6, 44_100).output.is_receiver(), "the reading made since");
+        }
+        let mut asked = None;
+        assert!(output_due(Some(AudioRoute::Passthrough), &mut asked));
         sound_output::publish(SoundOutput::default());
+        assert!(!output_due(Some(AudioRoute::Passthrough), &mut asked), "a set that did not answer ends the wait too");
+        assert!(!receiver_ready("DTS"), "and is not taken for a receiver");
     }
 
     /// GStreamer's and liblxa's bitstreams and both PCM routes are decided from the output read at the
@@ -6561,7 +6607,7 @@ mod sink_envelope_tests {
         use crate::route::audio_output::Pick;
         use nj_platform::devcaps::{sound_output::SoundOutput, AudioRoute, AudioRow};
         let _serial = nj_base::testlock::serial();
-        let speakers = |channels, rate| output_facts_read(channels, rate, || SoundOutput::named("tv_speaker"));
+        let speakers = |channels, rate| crate::route::audio_output::OutputFacts { output: SoundOutput::named("tv_speaker"), ..output_facts(channels, rate) };
         for (chosen, plays) in [(AudioRoute::GstPassthrough, AudioRoute::GstLpcm), (AudioRoute::GstLpcm, AudioRoute::GstLpcm),
             (AudioRoute::TvPcm, AudioRoute::TvPcm), (AudioRoute::Liblxa, AudioRoute::Passthrough),
             (AudioRoute::LiblxaHbr, AudioRoute::Passthrough)] {
@@ -6894,6 +6940,10 @@ mod inplace_layout_tests {
         assert!(!inplace_layout_known(0, true));
     }
 }
+
+#[cfg(all(test, feature = "hostsim"))]
+#[path = "facts_ready_tests.rs"]
+mod facts_ready_tests;
 
 /// Test-only: an Engine parked at `Stage::Streaming` on the host sink, for the pump-level rigs
 /// that live outside this module (`pump::native_seek_pump_tests`).

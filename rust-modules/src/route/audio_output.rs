@@ -29,6 +29,16 @@ pub(crate) struct Pick {
     pub(crate) rate: u32,
 }
 
+/// Does what `route` sends depend on the sound output (`engine::route_pick`, `engine::receiver_ready`)?
+/// Such a start waits for a reading of it before the Load.
+pub(crate) fn asks_output(route: AudioRoute) -> bool {
+    match route {
+        AudioRoute::GstPassthrough | AudioRoute::GstLpcm | AudioRoute::TvPcm | AudioRoute::Passthrough
+            | AudioRoute::Liblxa | AudioRoute::LiblxaHbr => true,
+        AudioRoute::DecodeOnTv | AudioRoute::ConvertEac3 | AudioRoute::ConvertAc3 | AudioRoute::ServerTranscode => false,
+    }
+}
+
 /// PCM handed to the TV's decoder for `f`'s track: on the set's own speakers (`tv_speaker*`, WOW
 /// Orchestra included) the track's channels fitted to 2, 6 or 8; to a receiver as many of those as
 /// its PCM descriptors take (a downmix when fewer); elsewhere stereo. The rate fitted to the 32,

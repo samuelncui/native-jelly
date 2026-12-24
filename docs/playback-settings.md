@@ -77,11 +77,12 @@ own audio pipeline; *liblxa*, LG's Dolby Digital Plus pass-through; *System*, th
 - The routes through the TV's own output (*Passthrough*, *Core via Passthrough*, *liblxa*, *Core via
   liblxa*, *liblxa + HBR Plugin*) send DTS on only while the sound goes to a receiver; elsewhere the
   TV's decoder gets the track, or the server where the TV has none. So DTS is declared to the server
-  past the TV's codec table for them only while the output is a receiver (`devcaps::dts_through_tv_output`), judged on the last
-  reading, as before the rows existed: the first play after the output changes may be transcoded.
-  The engine judges again on a fresh reading at the start. The output is read only when such a
-  route is chosen. TrueHD on *liblxa + HBR Plugin* away from a receiver is converted to AC-3 in the
-  app.
+  past the TV's codec table for them only while the output is a receiver
+  (`devcaps::dts_through_tv_output`), judged on the last reading, as before the rows existed: the
+  first play after the output changes may be transcoded. The engine judges again on the reading made
+  for the start; an output it could not read is not taken for a receiver, because on the TV's
+  speakers these bursts are noise at full volume. The output is read only when such a route is
+  chosen. TrueHD on *liblxa + HBR Plugin* away from a receiver is converted to AC-3 in the app.
 - *PCM via System* (*System* on the PCM row): the app decodes the track and feeds the TV's own PCM
   input, declared `PCM` with `pcmInfo` (`S16LE`/`S24LE`/`S32LE` by the source's width, 24-bit for a
   decoded bitstream; `stereo` or `<N>-channel`; the rate in kHz).
@@ -168,10 +169,12 @@ six-block frames every decoder takes). The app resamples with the bundled libswr
 filter, phase shift 14, cutoff 0.95) and dithers only a 16-bit output whose samples it changed.
 PCM's fit, *GStreamer*'s choice between the bitstream and PCM, and the liblxa routes' check read, at
 the start, the sound output and the receiver's descriptors, both from a round of readings asked for
-then (waiting up to 1.2 s for it). Each round reads the receiver first (`getSystemSettings`,
-`getARCState`) and the output last, so the output's answer stands for the pair; the cost is that the
-output's answer waits for the two receiver calls, tens of milliseconds as a rule, and at worst a
-start takes the output as unknown. Only the two bitstream checks use the eARC state. An unknown
+once the stream is open and its audio track is known. A start whose track plays on one of these
+routes, or on *Passthrough*, issues its Load when the answer is in (`player::engine::facts_ready`);
+the spinner keeps turning, and a TV that does not answer reads as unknown after at most 1.8 s.
+Each round reads the receiver first (`getSystemSettings`, `getARCState`) and the output last, so the
+output's answer stands for the pair; the cost is that the output's answer waits for the two receiver
+calls, tens of milliseconds as a rule. Only the two bitstream checks use the eARC state. An unknown
 output counts as neither the speakers nor a receiver: *PCM via System* goes in stereo and *PCM via
 GStreamer* as the track is, padded. A receiver with no descriptors read, or none for PCM, takes
 stereo at 32, 44.1 and 48 kHz. A set whose sound output cannot be read (no bus registration, or

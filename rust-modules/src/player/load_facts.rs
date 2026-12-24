@@ -5,8 +5,9 @@
 //! app actually opened — never from what the route predicted the server would send. So a streamed
 //! start runs in two phases (`engine::start_bufferfeed`): the demux thread opens the container,
 //! publishes [`StreamFacts`] here and waits; the pump, while the Engine is loading, takes them,
-//! writes them into the route (`route::adopt_stream_facts`), builds the payload, issues the Load
-//! and answers with the [`LaneDecision`] the demux thread opens its audio and video lanes with.
+//! writes them into the route (`route::adopt_stream_facts`), asks for the sound output where the
+//! track's route depends on it (`engine::facts_ready`), builds the payload, issues the Load and
+//! answers with the [`LaneDecision`] the demux thread opens its audio and video lanes with.
 //!
 //! [`LoadFacts`] is the part of the facts the Load is built from, and its `==` is the stream's
 //! identity for the Load: a stream whose `LoadFacts` differ from the loaded ones needs a fresh

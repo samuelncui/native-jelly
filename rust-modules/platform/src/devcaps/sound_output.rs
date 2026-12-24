@@ -106,7 +106,7 @@ pub fn link() -> Link {
 }
 
 /// The reader's latest link reading, published before the output of the same round ([`publish`]),
-/// so the output's answer stands for the pair: a [`fresh_since`] caller and a page redrawn on it
+/// so the output's answer stands for the pair: an [`answered_since`] caller and a page redrawn on it
 /// see a link read in that round.
 pub fn publish_link(link: Link) {
     let mut guard = LINK.lock().unwrap_or_else(|e| e.into_inner());
@@ -132,7 +132,7 @@ pub fn latest() -> SoundOutput {
 /// The reader's latest answer; an unknown output withdraws a value that can no longer be vouched for.
 /// A page that shows it is redrawn only when the output or link reading actually changes, so a page
 /// that triggers a refresh on draw does not redraw in a loop once readings settle; `seq` still
-/// advances on every answer so [`fresh_since`] always sees the round complete.
+/// advances on every answer so [`answered_since`] always sees the round complete.
 pub fn publish(output: SoundOutput) {
     let output_changed = {
         let mut guard = LATEST.lock().unwrap_or_else(|e| e.into_inner());
@@ -149,26 +149,16 @@ pub fn publish(output: SoundOutput) {
     }
 }
 
-/// The count of answers so far; pass it to [`fresh_since`] after asking with [`refresh`].
+/// The count of answers so far; pass it to [`answered_since`] after asking with [`refresh`].
 pub fn seq() -> u64 {
     SEQ.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// The first answer published after `asked` (a [`seq`] taken before the [`refresh`]), waiting at
-/// most `wait`. Unknown when none arrives in time: the owner may have moved the sound from a
-/// receiver to the set's speakers since the last reading, and there a DTS burst is full-scale noise.
-pub fn fresh_since(asked: u64, wait: std::time::Duration) -> SoundOutput {
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        if seq() > asked {
-            return latest();
-        }
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return SoundOutput::default();
-        }
-        std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(10)));
-    }
+/// Has an answer been published after `asked` (a [`seq`] taken before the [`refresh`])? Then [`latest`]
+/// and [`link`] are of a round that ended since. The reader answers every request within its own
+/// budget, as unknown where the set does not.
+pub fn answered_since(asked: u64) -> bool {
+    seq() > asked
 }
 
 /// Ask for a fresh reading without waiting for it: the next [`latest`] sees it once the set has
@@ -200,16 +190,9 @@ mod tests {
         let _g = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         super::publish(SoundOutput::named("external_arc"));
         let asked = super::seq();
-        let started = std::time::Instant::now();
-        assert_eq!(super::fresh_since(asked, std::time::Duration::from_millis(60)), SoundOutput::default(),
-            "a reading from before the ask is not vouched for: unknown keeps passthrough off");
-        assert!(started.elapsed() >= std::time::Duration::from_millis(60));
-        let t = std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            super::publish(SoundOutput::named("tv_speaker"));
-        });
-        assert_eq!(super::fresh_since(asked, std::time::Duration::from_secs(5)), SoundOutput::named("tv_speaker"));
-        t.join().unwrap();
+        assert!(!super::answered_since(asked), "a reading from before the ask is not vouched for");
+        super::publish(SoundOutput::named("external_arc"));
+        assert!(super::answered_since(asked), "the same answer again is an answer");
     }
 
     #[test]

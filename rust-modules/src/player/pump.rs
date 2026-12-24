@@ -1131,12 +1131,13 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
     super::bypass::tick(mt, eng.stage != Stage::Loading);
     if eng.load_pending {
         // Phase one of a streamed start (`player::load_facts`): no Load yet, so nothing native to
-        // wait for. The Load is issued on the frame the demux thread's facts arrive; a demuxer that
+        // wait for. The Load is issued on the frame the demux thread's facts are in, and the sound
+        // output's where the track's route depends on it (`engine::facts_ready`); a demuxer that
         // failed first, or a stream phase two refused, falls through to the open-failure arms
         // below, which need no native object.
         if !SHARED.demux_failed.load(Acquire) {
-            if let Some(facts) = SHARED.load_handoff.take_facts() {
-                super::engine::issue_stream_load(ps, eng, mt, facts);
+            if super::engine::facts_ready(ps, eng) {
+                super::engine::issue_stream_load(ps, eng, mt);
             }
             set_state(PlaybackState::Connecting);
             return;
