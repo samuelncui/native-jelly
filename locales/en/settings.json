@@ -81,10 +81,10 @@
   },
   "settings.header_blur.title": {
     "value": "Header blur",
-    "description": "Settings root, System section: title of the on/off switch that makes posters blur more and more as they scroll under the header at the top of a library or playlist page; off, they only fade out there"
+    "description": "Settings root, System section: title of the on/off switch that makes content (shelves, headings, posters) blur more and more as it scrolls under the header at the top of a library page; off, it only fades out there"
   },
   "settings.header_blur.detail": {
-    "value": "Posters blur as they scroll under the header.",
+    "value": "Content blurs as it scrolls under the header.",
     "description": "Settings root, System section: the line under the Header blur switch, explaining it"
   },
   "settings.hold_acceleration.title": {
