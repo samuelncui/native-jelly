@@ -338,7 +338,7 @@ impl GridPart {
             .and_then(|key| self.index_of(key.elem).map(|index| (key.elem, index)));
         let cols = layout.cols();
         Wall { sty: layout.style(), cols, n: self.elems.len().min(layout.rows * cols), y: layout.wall_y(scroll),
-            pops: &self.pops, focus, press }
+            pops: &self.pops, focus, press, centred: false }
     }
 
     /// The contiguous artwork run actually painted, excluding buffered metadata rows.

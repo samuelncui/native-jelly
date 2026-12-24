@@ -356,7 +356,7 @@ impl PlaylistsScreen {
     fn wall(&self, focus: Option<u32>, scroll: f32, press: f32) -> Wall<'_> {
         let focus = focus.and_then(|elem| self.index(elem).map(|index| (elem, index)));
         Wall { sty: STYLE, cols: COLS, n: self.len(), y: GRID_TOP - scroll,
-            pops: &self.pops, focus, press }
+            pops: &self.pops, focus, press, centred: false }
     }
 
     #[cfg(test)]

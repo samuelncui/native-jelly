@@ -19,10 +19,11 @@
 use std::borrow::Cow;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use crate::ui::card_row::{self, CardAt, CardRow, RowStyle, Shelf};
+use crate::ui::card_row::{self, CardAt, RowStyle};
 use crate::ui::consts::{SCR_H, SCR_W};
 use crate::ui::frame::Budget;
 use crate::ui::label::HAlign;
+use crate::ui::poster_grid::{self, CardPops, Wall};
 use crate::ui::route_screen::RouteGround;
 use crate::ui::screen::{
     Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, FocusSource, FocusTarget,
@@ -46,8 +47,8 @@ pub(crate) const SHAPE: &str = "JfUsersScreen{entry:u32,users:u32,active:Option<
 const ADD: u32 = 1000;
 const GROUP: GroupId = GroupId(0);
 /// Every kept user and *Add user*.
+#[cfg(test)]
 const TILES: usize = crate::jf::store::MAX_USERS + 1;
-const ROWS: usize = TILES.div_ceil(COMPACT.per_row);
 /// How the circles stand: up to six in one row at the design's full size, more in two compact
 /// rows of seven — every kept user and *Add user* always fit under the title.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,10 +62,8 @@ struct Grid {
 }
 const FULL: Grid = Grid { avatar: 220.0, name_w: 268.0, per_row: 6, top: 384.0 };
 const COMPACT: Grid = Grid { avatar: 160.0, name_w: 192.0, per_row: 7, top: 288.0 };
-/// Under a popped circle: the gap to its name, the name, and the air before a second row.
-const NAME_GAP: f32 = 30.0;
-const NAME_H: f32 = 44.0;
-const ROW_AIR: f32 = 40.0;
+/// The line under a name while that person is being checked: a spinner.
+const CHECK_H: f32 = 24.0;
 const TITLE_Y: f32 = 132.0;
 const TITLE_H: f32 = 96.0;
 /// The server line along the bottom.
@@ -89,7 +88,7 @@ pub(crate) struct JfUsersScreen {
     active: Option<usize>,
     /// "Living Room · 192.168.1.20:8096" — the server these people belong to.
     server: String,
-    rows: [CardRow; ROWS],
+    pops: CardPops,
     ground: RouteGround,
     /// The pick being checked with the server, and where its answer comes back.
     checking: Option<(u8, Receiver<JfAuthReply>)>,
@@ -126,7 +125,7 @@ impl JfUsersScreen {
             people,
             active: roster.active,
             server,
-            rows: [CardRow::new(); ROWS],
+            pops: CardPops::new(),
             ground: RouteGround::new(),
             checking: None,
             spin: nj_machine::motion::Phase::default(),
@@ -168,46 +167,17 @@ impl JfUsersScreen {
         if self.tiles() <= FULL.per_row { FULL } else { COMPACT }
     }
 
-    /// The kind of card of row `row`, centred on the screen.
-    fn style(&self, row: usize) -> RowStyle {
+    fn style(&self) -> RowStyle {
         let g = self.grid();
-        let style = RowStyle { cell_w: g.name_w, text_h: 0.0, circular: true, ..RowStyle::sized(g.avatar, g.avatar) };
-        RowStyle { margin_x: (SCR_W - self.in_row(row) as f32 * style.pitch() + style.gap()) * 0.5, ..style }
+        let style = RowStyle { circular: true, ..RowStyle::sized(g.avatar, g.avatar).named(g.name_w, theme::size::BODY) };
+        RowStyle { name_h: style.name_h + theme::space::XS + CHECK_H, margin_x: (SCR_W - g.per_row as f32 * style.pitch() + style.gap()) * 0.5, ..style }
     }
 
-    fn in_row(&self, row: usize) -> usize {
-        let per_row = self.grid().per_row;
-        self.tiles().saturating_sub(row * per_row).min(per_row)
-    }
-
-    /// Row `row` of circles as this frame places it, with the focus on tile `focus`.
-    fn cards(&self, row: usize, focus: Option<usize>, press: f32) -> Shelf<'_> {
-        let (g, style) = (self.grid(), self.style(row));
-        let rest = row as f32 * (style.h + style.grow_y() + NAME_GAP + NAME_H + ROW_AIR);
-        // The names are always there, so nothing opens under a circle.
-        let aside = card_row::give_way(row, self.rows.iter().enumerate()
-            .map(|(at, motion)| (at, style.room(motion.open()).0, 0.0)));
-        let col = focus.filter(|i| i / g.per_row == row).map(|i| i % g.per_row);
-        Shelf::new(&self.rows[row], style, self.in_row(row), g.top + rest + aside, col, press)
-    }
-
-    fn card(&self, i: usize, focus: Option<usize>, press: f32) -> CardAt {
-        let per_row = self.grid().per_row;
-        self.cards(i / per_row, focus, press).at(i % per_row)
-    }
-
-    /// The tile `dir` leads to from tile `i`: LEFT/RIGHT along a row, UP/DOWN to the same column
-    /// of the row above or below (the nearest tile of a shorter last row).
-    fn step_from(&self, i: usize, dir: Dir) -> Option<usize> {
-        let n = self.tiles();
-        let per_row = self.grid().per_row;
-        match dir {
-            Dir::Left if i % per_row > 0 => Some(i - 1),
-            Dir::Right if i % per_row < per_row - 1 && i + 1 < n => Some(i + 1),
-            Dir::Up => i.checked_sub(per_row),
-            Dir::Down if (i / per_row + 1) * per_row < n => Some((i + per_row).min(n - 1)),
-            _ => None,
-        }
+    /// Everyone and *Add user*, with the focus on tile `focus`.
+    fn wall(&self, focus: Option<usize>, press: f32) -> Wall<'_> {
+        let g = self.grid();
+        Wall { sty: self.style(), cols: g.per_row, n: self.tiles(), y: g.top, pops: &self.pops,
+            focus: focus.map(|i| (self.elem_of(i), i)), press, centred: true }
     }
 
     fn reseat<H: AppLike>(&self, elem: u32, fx: &mut Effects<'_, H>) {
@@ -262,7 +232,7 @@ impl JfUsersScreen {
         fx.push(Fx::App(AppFx::Loop(req)));
     }
 
-    fn draw_tile(&self, p: Painter, i: usize, at: &CardAt, focused: bool, measure: &dyn Measure) {
+    fn draw_tile(&self, p: Painter, i: usize, at: &CardAt, sty: &RowStyle, focused: bool, measure: &dyn Measure) {
         let (rest, r) = (at.stands(), at.rect());
         let name = match self.people.get(i) {
             Some(person) => {
@@ -289,11 +259,10 @@ impl JfUsersScreen {
                 msg::settings_account_add_user()
             }
         };
-        let name_y = rest.y + rest.h + self.style(0).grow_y() + NAME_GAP;
-        card_row::draw_name(p, name, card_row::LabelPlace::around(rest.cx(), self.grid().name_w), name_y, theme::size::BODY, focused, measure);
+        card_row::draw_name_under(p, name, at, sty, theme::size::BODY, focused, measure);
         if self.checking.as_ref().is_some_and(|(index, _)| usize::from(*index) == i) {
             let gutter = crate::ui::widgets::Spinner::inline_gutter();
-            crate::ui::widgets::Spinner::leading(rest.cx() - gutter * 0.5, name_y + NAME_H + 24.0)
+            crate::ui::widgets::Spinner::leading(rest.cx() - gutter * 0.5, rest.y + sty.h + sty.name_h - CHECK_H * 0.5)
                 .phase(self.spin_ms as u32)
                 .tint(theme::TEXT_SECONDARY)
                 .draw(&crate::ui::Env::inert(), p);
@@ -323,7 +292,8 @@ impl JfUsersScreen {
 
 impl<H: AppLike> Focusable<H> for JfUsersScreen {
     fn groups(&self, _cx: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
-        let extent = (0..self.tiles()).map(|i| self.card(i, None, 1.0).rest).reduce(|a, b| a.union(b)).unwrap_or(Rect::FULL);
+        let wall = self.wall(None, 1.0);
+        let extent = (0..wall.n).map(|i| wall.at(i).rest).reduce(|a, b| a.union(b)).unwrap_or(Rect::FULL);
         out.push(GroupSpec {
             id: GROUP,
             kind: GroupKind::Free,
@@ -341,16 +311,14 @@ impl<H: AppLike> Focusable<H> for JfUsersScreen {
     /// LEFT/RIGHT along a row, UP/DOWN to the same column of the row above or below (the nearest
     /// tile of a shorter last row).
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, _cx: &Cx<'_, H>) -> Step<u32> {
-        match self.tile_of(key.elem).and_then(|i| self.step_from(i, dir)) {
+        match self.tile_of(key.elem).and_then(|i| poster_grid::neighbour(i, self.tiles(), self.grid().per_row, dir)) {
             Some(j) => Step::Move(self.key(self.elem_of(j))),
             None => Step::Edge,
         }
     }
     fn place(&self, key: &u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
         let i = self.tile_of(*key)?;
-        let per_row = self.grid().per_row;
-        let shelf = self.cards(i / per_row, self.focused(cx.focus.current), 1.0);
-        Some(Placed { index: Some(i as u32), ..shelf.placed(i % per_row, at, Rect::FULL) })
+        Some(self.wall(self.focused(cx.focus.current), 1.0).placed(i, at, Rect::FULL))
     }
     fn reconcile(&self, want: FocusKey<u32>, _cx: &Cx<'_, H>) -> FocusKey<u32> {
         if self.tile_of(want.elem).is_some() { want } else { self.key(self.first()) }
@@ -370,13 +338,9 @@ impl<H: AppLike> Machine<H> for JfUsersScreen {
                 if self.checking.is_some() {
                     self.spin_ms = self.spin.advance(*t, &mut fx.present());
                 }
-                let focused = self.focused(cx.focus.current);
-                let per_row = self.grid().per_row;
-                for row in 0..ROWS {
-                    let col = focused.filter(|i| i / per_row == row).map(|i| i % per_row);
-                    let (n, style) = (self.in_row(row), self.style(row));
-                    self.rows[row].update(n, col, &style, t.dt());
-                }
+                let focused = self.focused(cx.focus.current).map(|i| (self.elem_of(i), i));
+                let (cols, style) = (self.grid().per_row, self.style());
+                self.pops.tick(focused, cols, &style, t.dt());
             }
             ScreenEvent::Unmount => self.checking = None,
             ScreenEvent::Activate(elem) => self.activate(*elem, fx),
@@ -414,25 +378,16 @@ impl<H: AppLike> Screen<H> for JfUsersScreen {
             .max_lines(1)
             .draw(p, Rect::new(crate::ui::consts::SAFE.x, TITLE_Y, crate::ui::consts::SAFE.w, TITLE_H));
         let focus = self.focused(f.focus.current);
-        for row in 0..ROWS {
-            self.cards(row, focus, f.press.scale)
-                .each(|col, at, focused| self.draw_tile(p, row * self.grid().per_row + col, &at, focused, f.measure));
+        let wall = self.wall(focus, f.press.scale);
+        for i in wall.each() {
+            self.draw_tile(p, i, &wall.at(i), &wall.sty, focus == Some(i), f.measure);
         }
         self.draw_footer(p, f.measure);
         if f.records_stops() {
-            for i in 0..self.tiles() {
-                let at = self.card(i, focus, 1.0);
-                f.stop(
-                    p,
-                    Stop {
-                        key: self.key(self.elem_of(i)),
-                        rect: at.rect(),
-                        rest_rect: at.rest,
-                        clip: Rect::FULL,
-                        hover: Hover::Focus,
-                        activate: Activate::Press,
-                    },
-                );
+            let wall = self.wall(focus, 1.0);
+            for i in wall.each() {
+                let Placed { rect, rest_rect, clip, .. } = wall.placed(i, At::Drawn, Rect::FULL);
+                f.stop(p, Stop { key: self.key(self.elem_of(i)), rect, rest_rect, clip, hover: Hover::Focus, activate: Activate::Press });
             }
         }
     }
@@ -512,35 +467,29 @@ mod tests {
     }
 
     /// One row is centred on the screen, *Add user* last; a full roster stands in two compact rows,
-    /// every circle inside the safe area and clear of the title and the server line; DOWN reaches
-    /// the second row from any column, landing on the nearest tile of the shorter row.
+    /// every circle inside the safe area and clear of the title and the server line.
     #[test]
-    fn tiles_centre_in_rows_and_focus_walks_them() {
+    fn tiles_centre_in_rows() {
         let s = screen(&["Alex", "Sam", "Kids"], Some(0));
         assert_eq!(s.grid(), FULL);
-        let (first, add) = (s.card(0, None, 1.0).rest, s.card(3, None, 1.0).rest);
+        let (first, add) = (s.wall(None, 1.0).at(0).rest, s.wall(None, 1.0).at(3).rest);
         assert!(((first.x + add.x + add.w) * 0.5 - SCR_W * 0.5).abs() < 0.5, "the row is centred");
         assert_eq!(first.y, add.y);
         assert_eq!(s.elem_of(3), ADD);
 
         let s = screen(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"], None);
         assert_eq!(s.tiles(), TILES, "the most a roster keeps, and Add user");
-        for r in (0..s.tiles()).map(|i| s.card(i, None, 1.0).rest) {
+        for r in (0..s.tiles()).map(|i| s.wall(None, 1.0).at(i).rest) {
             assert!(crate::ui::consts::inside_safe(r), "{r:?} leaves the safe area");
         }
-        let last = s.card(TILES - 1, None, 1.0).rest;
-        assert!(last.y + last.h + s.style(1).grow_y() + NAME_GAP + NAME_H < SCR_H - crate::ui::consts::SAFE.y - FOOTER_H,
+        let last = s.wall(None, 1.0).at(TILES - 1).rest;
+        assert!(last.y + s.style().bottom(0.0) < SCR_H - crate::ui::consts::SAFE.y - FOOTER_H,
             "the last row's names clear the server line");
-        assert!(s.card(0, None, 1.0).rest.y > TITLE_Y + TITLE_H, "the first row clears the title");
+        assert!(s.wall(None, 1.0).at(0).rest.y > TITLE_Y + TITLE_H, "the first row clears the title");
 
         let s = screen(&["a", "b", "c", "d", "e", "f", "g", "h"], None);
         assert_eq!(s.grid(), COMPACT);
-        assert!(s.card(7, None, 1.0).rest.y > s.card(0, None, 1.0).rest.y, "a second row");
-        assert_eq!(s.step_from(6, Dir::Down), Some(8), "the nearest tile of the shorter row");
-        assert_eq!(s.step_from(7, Dir::Up), Some(0));
-        assert_eq!(s.step_from(6, Dir::Right), None, "a row ends at its last tile");
-        assert_eq!(s.step_from(0, Dir::Left), None);
-        assert_eq!(s.step_from(8, Dir::Down), None);
+        assert!(s.wall(None, 1.0).at(7).rest.y > s.wall(None, 1.0).at(0).rest.y, "a second row");
     }
 
     /// OK on a person checks them with the server first, then asks the loop for that position — or,

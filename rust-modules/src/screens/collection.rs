@@ -275,7 +275,7 @@ impl CollectionScreen {
         let focus = focus.filter(|key| key.entry == self.entry)
             .and_then(|key| self.item_index(collection, key.elem).map(|index| (key.elem, index)));
         Wall { sty: STYLE, cols: COLS, n: collection.items.len(), y: GRID_TOP - self.scroll.pos,
-            pops: &self.pops, focus, press }
+            pops: &self.pops, focus, press, centred: false }
     }
 
     fn status_frame() -> Rect { STATUS_FRAME }

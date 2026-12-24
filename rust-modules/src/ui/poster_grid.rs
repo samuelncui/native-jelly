@@ -189,6 +189,8 @@ pub(crate) struct Wall<'a> {
     pub focus: Option<(u32, usize)>,
     /// The live press on the focused card; 0 or 1 for none.
     pub press: f32,
+    /// A last row that is not full stands in the middle, not under the first columns.
+    pub centred: bool,
 }
 
 impl Wall<'_> {
@@ -241,8 +243,10 @@ impl Wall<'_> {
 
     fn line(&self, i: usize, y: f32, pops: impl Iterator<Item = (usize, f32)>) -> CardAt {
         let (row, cols) = (i / self.cols, self.cols);
+        let missing = if self.centred { cols - self.n.saturating_sub(row * cols).min(cols) } else { 0 };
+        let x = self.sty.margin_x + missing as f32 * self.sty.pitch() * 0.5;
         let beside = pops.filter(|(at, _)| at / cols == row).map(|(at, s)| (at % cols, s));
-        CardAt::in_line(i % cols, (self.sty.margin_x, y), &self.sty, beside)
+        CardAt::in_line(i % cols, (x, y), &self.sty, beside)
     }
 
     /// The cards that can touch the screen.
@@ -325,7 +329,7 @@ mod tests {
     const EPISODES: RowStyle = spread(RowStyle::EPISODE, 4, SCR_W - MARGIN_X);
 
     fn wall(pops: &CardPops, focus: Option<usize>) -> Wall<'_> {
-        Wall { sty: STYLE, cols: COLS, n: 60, y: 200.0, pops, focus: focus.map(|i| (i as u32, i)), press: 1.0 }
+        Wall { sty: STYLE, cols: COLS, n: 60, y: 200.0, pops, focus: focus.map(|i| (i as u32, i)), press: 1.0, centred: false }
     }
 
     /// The focus rests on `from` and moves card by card to each of `to`, one every `frames` frames.
@@ -379,6 +383,28 @@ mod tests {
         };
         assert!((under(STYLE) - STYLE.text_h - STYLE.gap()).abs() < 0.01);
         assert!((under(RowStyle { text_h: 0.0, ..STYLE }) - STYLE.gap()).abs() < 0.01);
+    }
+
+    /// Names that are always there keep their room under every row, so nothing opens under a focused
+    /// card, and from a name to the next card is as far as from one name to the next beside it.
+    #[test]
+    fn cards_with_names_under_them_keep_the_room_for_the_names() {
+        let sty = RowStyle::sized(160.0, 160.0).named(192.0, 28);
+        let (rest, pops) = (CardPops::new(), walked(1, &[], 0));
+        let top = |pops, focus, row| Wall { sty, ..wall(pops, focus) }.row_top(row);
+        let name_end = sty.h + sty.name_h;
+        assert!((top(&rest, None, 1) - top(&rest, None, 0) - name_end - GAP).abs() < 0.01);
+        assert_eq!(top(&pops, Some(1), 1), top(&rest, None, 1), "nothing opens under it");
+        let below = walked(COLS, &[], 0);
+        assert!((top(&rest, None, 0) - top(&below, Some(COLS), 0) - sty.grow_y()).abs() < 0.01, "the row above gives way");
+    }
+
+    #[test]
+    fn a_short_last_row_can_stand_in_the_middle() {
+        let pops = CardPops::new();
+        let wall = Wall { n: COLS + 3, centred: true, ..wall(&pops, None) };
+        let middle = |a: usize, b: usize| (wall.at(a).rest.x + wall.at(b).rest.x) * 0.5;
+        assert!((middle(0, COLS - 1) - middle(COLS, COLS + 2)).abs() < 0.01);
     }
 
     /// A focused card has the same distance to the card above it as to the ones beside it.
