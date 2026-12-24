@@ -8,8 +8,8 @@ use std::sync::OnceLock;
 
 use super::collate::{icu, UErrorCode};
 
-/// The rule a Jellyfin server romanizes sort names with (`Jellyfin.Extensions`,
-/// `StringExtensions.cs`).
+/// The general rule, for every script: the one a Jellyfin server romanizes sort names with
+/// (`Jellyfin.Extensions`, `StringExtensions.cs`).
 const RULE: &str = "Any-Latin; Latin-ASCII; Lower; NFD; [:Nonspacing Mark:] Remove; [:Punctuation:] Remove;";
 
 const UTRANS_FORWARD: c_int = 0;
@@ -52,8 +52,10 @@ impl Drop for Romanizer {
 }
 
 impl Romanizer {
-    pub(super) fn new() -> Option<Self> {
-        Self::open(RULE)
+    /// By `own`, a language's rule for its own alphabet, then by the general one for the rest.
+    /// ICU refuses the two together when it lacks `own`: the general one then reads everything.
+    pub(super) fn new(own: Option<&str>) -> Option<Self> {
+        own.and_then(|own| Self::open(&format!("{own}; {RULE}"))).or_else(|| Self::open(RULE))
     }
 
     pub(super) fn open(rule: &str) -> Option<Self> {

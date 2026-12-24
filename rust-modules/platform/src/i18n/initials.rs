@@ -1,13 +1,13 @@
 //! The index letter a name is filed under, and the order that keeps one letter's names together:
 //! what an A-Z strip beside a whole list needs.
 //!
-//! A name goes under the first letter of its romanized form, in every script and whatever the
-//! interface language: the television's ICU romanizes it by the rule the
-//! server applies to sort names ([`super::romanize`]). Leading punctuation and symbols are passed
-//! over. A name that begins with a number, or that ICU has no
-//! letters for, goes under `#`, which sorts first. A Chinese character
-//! gets the reading ICU gives it: names in kanji file under the Chinese one, and a character with
-//! several readings may file under another than the one meant.
+//! A name goes under the first letter of its romanized form, in every script. The television's ICU
+//! romanizes it ([`super::romanize`]), and the interface language decides how: Х is K to a Russian
+//! reader and H to an English one ([`super::Language::romanization`]). Leading punctuation and
+//! symbols are passed over. A name that begins with a number, or that ICU has no letters for, goes
+//! under `#`, which sorts first. A Chinese character gets the reading ICU gives it: names in kanji
+//! file under the Chinese one, and a character with several readings may file under another than
+//! the one meant.
 //!
 //! [`latin`] answers for the common Latin letters without ICU. [`PINYIN`] stands in on a television
 //! whose ICU collates Chinese but was shipped without the transliteration rules.
@@ -16,6 +16,7 @@ use std::cmp::Ordering;
 
 use super::collate::Collation;
 use super::romanize::Romanizer;
+use super::LocaleContext;
 
 /// For each initial that begins a Chinese syllable, its earliest common character in pinyin order
 /// (same-syllable characters run by stroke count, so it is not the letter's best-known one). A
@@ -35,6 +36,8 @@ pub const OTHER: char = '#';
 const HEAD: usize = 4;
 
 pub struct Initials {
+    /// The interface language: its romanization, and the order within a letter.
+    ui: &'static LocaleContext,
     /// Opened by the first name that needs it: its rules take megabytes, and a list in
     /// common Latin letters needs none.
     romanizer: OnceCell<Option<Romanizer>>,
@@ -54,13 +57,13 @@ impl Initials {
         // radical: its boundaries would file names under wrong letters.
         let tailored = collator.is_system()
             && PINYIN.windows(2).all(|w| collator.compare(w[0].1, w[1].1) == Ordering::Less);
-        Self { romanizer: OnceCell::new(), pinyin: tailored.then_some(collator) }
+        Self { ui: super::current(), romanizer: OnceCell::new(), pinyin: tailored.then_some(collator) }
     }
 
     /// As on a television where no ICU opens.
     #[cfg(any(test, feature = "test-support"))]
     pub fn without_icu() -> Self {
-        Self { romanizer: OnceCell::from(None), pinyin: None }
+        Self { ui: super::current(), romanizer: OnceCell::from(None), pinyin: None }
     }
 
     /// Whether Chinese names sort by pinyin.
@@ -80,7 +83,8 @@ impl Initials {
 
     fn romanized(&self, name: &str) -> Option<char> {
         let head = name.char_indices().nth(HEAD).map_or(name, |(end, _)| &name[..end]);
-        let latin = self.romanizer.get_or_init(Romanizer::new).as_ref()?.romanize(head)?;
+        let romanizer = self.romanizer.get_or_init(|| Romanizer::new(self.ui.language().romanization()));
+        let latin = romanizer.as_ref()?.romanize(head)?;
         // Only the first letter counts: one ICU has no rule for stays as it was, and a Latin word
         // after it must not answer in its place. Signs such as the ayin's `ʿ` are no letters here.
         latin.chars().find(|c| c.is_alphabetic() && !matches!(c, '\u{2B0}'..='\u{2FF}'))
@@ -100,14 +104,13 @@ impl Initials {
     /// of its first item. Within a letter, names in other scripts come first in the interface
     /// language's order, then the Chinese names, in pinyin order under every interface language.
     pub fn order<T>(&self, items: &mut Vec<T>, name: impl Fn(&T) -> &str) -> Vec<(char, usize)> {
-        let ui = super::current();
         let han = |item: &T| significant(name(item)).chars().next().is_some_and(is_han);
         let mut lettered: Vec<(char, bool, T)> = items.drain(..)
             .map(|item| (self.of(name(&item)), han(&item), item)).collect();
         lettered.sort_by(|a, b| {
             (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| match &self.pinyin {
                 Some(collator) if a.1 => collator.compare(name(&a.2), name(&b.2)),
-                _ => ui.collate(name(&a.2), name(&b.2)),
+                _ => self.ui.collate(name(&a.2), name(&b.2)),
             })
         });
         let mut runs: Vec<(char, usize)> = Vec::new();
@@ -168,6 +171,7 @@ fn latin(c: char) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::{language_on_this_thread_for_test, Preference, SHIPPED};
 
     /// Says so past the test runner's capture: a passing test's own output is not shown.
     fn skipped(why: &str) {
@@ -181,7 +185,7 @@ mod tests {
         let lower = Romanizer::open("Lower").and_then(|lower| lower.romanize("DRAMA"));
         assert_eq!(lower.as_deref(), Some("drama"), "the transliterator does not work on this host");
         if Romanizer::open("Latin-ASCII").is_some() {
-            assert!(Romanizer::new().is_some(), "the romanizing rule does not open");
+            assert!(Romanizer::new(None).is_some(), "the romanizing rule does not open");
         }
         let initials = Initials::new();
         // One script from each family of rules: a trimmed ICU opens and leaves the text alone.
@@ -228,6 +232,73 @@ mod tests {
         assert_letters(&initials, &[("動作", 'D'), ("アニメ", 'A'), ("ドラマ", 'D'), ("恋愛", 'L'),
             ("「懐かしい」", 'H'), ("한국 영화", 'H'), ("Драма", 'D'), ("Ελλάδα", 'E'), ("دراما", 'D'),
             ("דרמה", 'D'), ("ละคร", 'L'), ("नाटक", 'N'), ("عائلي", 'A')]);
+    }
+
+    /// A name and the letters it may file under: under most interface languages, Russian and
+    /// Belarusian. More than one letter where the ICU versions differ.
+    const BY_LANGUAGE: [(&str, &str, &str, &str); 23] = [
+        ("Хоррор", "HK", "K", "K"), ("Щит", "S", "S", "S"), ("Цирк", "C", "T", "T"),
+        ("Ельник", "E", "Y", "Y"), ("Ёлка", "E", "Y", "Y"), ("Юмор", "U", "Y", "Y"),
+        ("Ясли", "A", "Y", "Y"), ("Йога", "J", "Y", "YJ"), ("Драма", "D", "D", "D"),
+        ("Гісторыя", "G", "G", "H"), ("Ўзвышша", "U", "U", "WU"),
+        ("動作", "D", "D", "D"), ("科幻", "K", "K", "K"), ("アニメ", "A", "A", "A"),
+        ("드라마", "D", "D", "D"), ("دراما", "D", "D", "D"), ("Ελλάδα", "E", "E", "E"),
+        ("Ñandú", "N", "N", "N"), ("Česko", "C", "C", "C"), ("Chléb", "C", "C", "C"),
+        ("4K", "#", "#", "#"), ("...", "#", "#", "#"), ("", "#", "#", "#"),
+    ];
+
+    #[test]
+    fn a_name_files_by_the_interface_languages_romanization() {
+        if romanizing().is_none() {
+            return;
+        }
+        // One thread takes every language in turn, so nothing of one may stay for the next.
+        for language in SHIPPED {
+            let _ui = language_on_this_thread_for_test(language);
+            let initials = Initials::new();
+            for (name, most, russian, belarusian) in BY_LANGUAGE {
+                let letters = match language {
+                    Preference::Ru => russian,
+                    Preference::Be => belarusian,
+                    _ => most,
+                };
+                let letter = initials.of(name);
+                assert!(letters.contains(letter), "{language:?}: {name} under {letter}, not {letters}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_language_rule_this_icu_lacks_leaves_the_general_one() {
+        let Some(general) = romanizing() else { return };
+        const MISSING: &str = "Nowhere-Latin/BGN";
+        assert!(Romanizer::open(&format!("{MISSING}; Lower")).is_none());
+        let trimmed = Initials { romanizer: OnceCell::from(Romanizer::new(Some(MISSING))), ..Initials::new() };
+        for (name, ..) in BY_LANGUAGE {
+            assert_eq!(trimmed.of(name), general.of(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn without_icu_every_interface_language_keeps_the_latin_letters() {
+        for language in SHIPPED {
+            let _ui = language_on_this_thread_for_test(language);
+            for (name, letter, ..) in BY_LANGUAGE {
+                let known = name.chars().next().is_some_and(|c| latin(c).is_some());
+                let letter = if known { letter } else { "#" };
+                assert_eq!(Initials::without_icu().of(name).to_string(), letter, "{language:?}: {name}");
+            }
+        }
+    }
+
+    /// Several Cyrillic letters share a Latin one: they run in the alphabet's order within it.
+    #[test]
+    fn russian_names_under_one_letter_run_in_cyrillic_order() {
+        let _ui = language_on_this_thread_for_test(Preference::Ru);
+        let Some(initials) = romanizing() else { return };
+        let mut names = vec!["Ясли", "科幻", "Хоррор", "Цирк", "Комедия", "Юмор", "Триллер", "Криминал", "Ельник", "Йога"];
+        assert_eq!(initials.order(&mut names, |n| n), [('K', 0), ('T', 4), ('Y', 6)]);
+        assert_eq!(names, ["Комедия", "Криминал", "Хоррор", "科幻", "Триллер", "Цирк", "Ельник", "Йога", "Юмор", "Ясли"]);
     }
 
     #[test]
@@ -303,6 +374,8 @@ mod tests {
             return;
         }
         let worker = nj_base::task::spawn_small_keeping("initials-test", || {
+            // a language with a rule of its own loads that one too
+            let _ui = language_on_this_thread_for_test(Preference::Ru);
             let mut names = vec!["动作", "アニメ", "한국 영화", "Драма", "Ελλάδα", "دراما", "ละคร", "नाटक"];
             let runs = Initials::new().order(&mut names, |n| n);
             assert_eq!(runs.iter().map(|r| r.0).collect::<String>(), "ADEHLN");
@@ -310,18 +383,23 @@ mod tests {
         worker.unwrap().join().unwrap();
     }
 
-    /// The size of a large tag list; `--nocapture` prints what ordering it costs: without
-    /// the transliterator, with it, and with its rules already loaded.
+    /// The size of a large tag list; `--nocapture` prints what ordering it costs: without the
+    /// transliterator, then with it, the second time with its rules already loaded.
     #[test]
     fn a_list_of_5500_names_orders_completely() {
         let words = ["动作", "アニメ", "剧情", "한국 영화", "科幻", "Драма", "喜剧", "Ελλάδα", "战争", "دراما", "悬疑", "ละคร"];
-        for initials in [Initials { romanizer: OnceCell::from(None), ..Initials::new() }, Initials::new(), Initials::new()] {
+        for (language, romanized) in [(Preference::En, false), (Preference::En, true), (Preference::En, true),
+            (Preference::Ru, true), (Preference::Ru, true)] {
+            let _ui = language_on_this_thread_for_test(language);
+            let initials = if romanized { Initials::new() } else {
+                Initials { romanizer: OnceCell::from(None), ..Initials::new() }
+            };
             let mut names: Vec<String> = (0..5500usize)
                 .map(|i| if i % 2 == 0 { format!("{} {i}", words[i / 2 % 12]) } else { format!("{}tag {i}", char::from(b'a' + (i % 26) as u8)) })
                 .collect();
             let started = std::time::Instant::now();
             let runs = initials.order(&mut names, |n| n);
-            eprintln!("ordered {} names (romanized: {}) in {:?}", names.len(), initials.romanizer.get().is_some_and(Option::is_some), started.elapsed());
+            eprintln!("{language:?}: ordered {} names (romanized: {}) in {:?}", names.len(), initials.romanizer.get().is_some_and(Option::is_some), started.elapsed());
             assert_eq!(names.len(), 5500);
             assert!(runs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
         }

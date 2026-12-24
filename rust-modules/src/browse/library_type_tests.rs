@@ -93,6 +93,7 @@ mod tests {
                     {"Name":"Фантастика","Id":"10000000000000000000000000000003"},
                     {"Name":"Комедия","Id":"10000000000000000000000000000004"},
                     {"Name":"Ужасы","Id":"10000000000000000000000000000005"},
+                    {"Name":"Хоррор","Id":"10000000000000000000000000000007"},
                     {"Name":"Детектив","Id":"10000000000000000000000000000006"}]}"#.into();
             }
             "{}".into()
@@ -105,7 +106,7 @@ mod tests {
             .map(|g| FilterEntry { id: g.key.clone(), title: g.title.clone() }).collect();
         order_values(FilterDim::Genre, &mut list);
         let names: Vec<&str> = list.iter().map(|g| g.title.as_str()).collect();
-        assert_eq!(names, ["Боевик", "Детектив", "Драма", "Фантастика", "Комедия", "Ужасы"], "B D D F K U");
+        assert_eq!(names, ["Боевик", "Детектив", "Драма", "Фантастика", "Комедия", "Хоррор", "Ужасы"], "B D D F K K U");
     }
 
     fn table_with_every_section_loaded() -> BrowseState {
