@@ -984,12 +984,12 @@ already the decisive one: it paid the full bill for a blur of the app's own flat
 
 ### The header blur (2026-12-24)
 
-The Library's toolbar rests at the top again while posters scroll under it, so the question came back.
+The Library's toolbar rests at the top again while the page scrolls under it, so the question came back.
 `poster_grid::draw_header_strip` answers it with a strip that is not a glass surface. Everything that
 scrolls passes through it, the shelves and the headings as much as the wall: the strip ends a little
-under the main bar, and comes down with the toolbar as that comes to rest. Behind Settings' *Header
-blur*: off, the same strip only fades, in six gradient quads over the same area. A playlist's page
-always fades, because its header is text on the ground itself.
+under the main bar, and comes down with the toolbar as that comes to rest. It is behind Settings'
+*Header blur*. Off, the same strip only fades, in six gradient quads over the same area. A playlist's
+page always fades, because its header is text on the ground itself.
 
 | the refusal's reason | the header blur |
 |---|---|
@@ -1004,21 +1004,28 @@ frames, so the switch starts off on the Mali generations before Bifrost
 (`gfx::affords_header_blur`) and on elsewhere; the viewer's own choice wins on both. A page at rest
 draws nothing again. The pixel counts are arithmetic over the code.
 
-Measured on 2026-12-24 on an LG OLED G6 (webOS 11.2, Mali-G510), a debug build, a library of 240
-series scrolled for about 4 s a leg, when the strip was over the wall alone and its source 280 px tall. No frame was dropped in any of them, and 95% of the frames took
-18 ms or less:
+Measured on 2026-12-24 on an LG OLED G6 (webOS 11.2, Mali-G510), debug builds, a library of 240
+series on one server, the same scroll for about 5 s a leg. "Cut" is the build before the strip: the
+wall cut at a line, the shelves sharp behind the bar. Each cell gives the shelves, then the wall:
 
-| leg | fps min, blur on | fps min, off | longest frame, on | longest frame, off |
-|---|---|---|---|---|
-| key held, down | 60 | 60 | 22 ms | 19 ms |
-| key held, up | 60 | 60 | 20 ms | 20 ms |
-| quick single presses | 60 | 60 | 19 ms | 19 ms |
+| | cut | fade only | blur |
+|---|---|---|---|
+| fps min | 60, 60 | 60, 60 | 60, 60 |
+| longest frame | 19, 21 ms | 19, 20 ms | 20, 20 ms |
+| 95% of frames within | 18, 18 ms | 18, 18 ms | 18, 18 ms |
+| dropped frames | 0, 0 | 0, 0 | 0, 0 |
+| time per frame, uncapped | 3.5, 5.1 ms | 3.8, 5.2 ms | 5.0, 6.8 ms |
+| CPU of the process, of one core | 19, 45% | 19, 46% | 27, 56% |
 
-A first pass with the blur on, while the posters were still loading, held 60 too, its longest frame
-22 ms. These legs are capped by the panel's rate, so they say that the strip fits on that GPU and not
-how much room is left. **The strip has not been timed on the 49SM9000PLA**: measure it as above,
-`fps=` minimum and the count of frames past 20 ms with the switch on and off, before changing the
-default there.
+At the panel's rate the three cannot be told apart, so the first four rows only say that the strip fits.
+The fifth says how much room is left: the same legs with `nativejelly-novsync` armed, which lifts the
+swap interval, and 1000 / `fps=` as the time a frame takes. There the blur adds about 1.5 ms to a
+frame of the shelves and 1.7 ms to one of the wall, and the fade alone 0.3 ms at most. That is the
+time of the whole frame, CPU work included, and not a GPU time: the timer queries cannot see what is
+drawn to the screen (`docs/backdrop-blur-profiling.md`), and this set gives no GPU load.
+
+**The strip has not been timed on the 49SM9000PLA**: measure it as above, `fps=` minimum and the count
+of frames past 20 ms with the switch on and off, before changing the default there.
 
 ---
 

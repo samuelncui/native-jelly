@@ -608,7 +608,7 @@ pub struct Session {
     /// [`COMPRESS_LIBRARY_DATA_DEFAULT`] decides ([`Session::compress_library_data`]).
     #[serde(default, deserialize_with = "de_soft_opt_bool", skip_serializing_if = "Option::is_none")]
     pub(crate) compress_library_data: Option<bool>,
-    /// Blur a wall of posters as it passes under its page's header, rather than only fade it. `None`
+    /// Blur what scrolls under a library page's header, rather than only fade it. `None`
     /// until the switch is used: the television's GPU decides (`screens::registry::header_blur_on`).
     #[serde(default, deserialize_with = "de_soft_opt_bool", skip_serializing_if = "Option::is_none")]
     pub(crate) header_blur: Option<bool>,

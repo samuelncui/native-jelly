@@ -776,8 +776,8 @@ impl nj_machine::machine::LogicalState for LibraryViewport {
 // route); this is the screens' spelling of it.
 pub(crate) use crate::stores::ContentArg;
 
-/// Settings' *Header blur*: whether a wall of posters blurs as it passes under its page's header.
-/// Off, or where there is no blur to draw with, it fades into the page's ground there instead.
+/// Settings' *Header blur*: whether what scrolls under a library page's header blurs there. Off, or
+/// where there is no blur to draw with, it only fades into the page's ground.
 pub(crate) fn header_blur_on() -> bool {
     header_blur_chosen(&crate::catalog::session::peek()) && nj_gfx::gfx::header_blur_available()
 }

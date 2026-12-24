@@ -5957,7 +5957,7 @@ pub fn prepare_header_blur() {
 }
 
 /// [`live_blur_available`], the header strip's own program did not fail to build, and its source can
-/// be drawn off screen: a copy of the screen would hold a wall that is already cut.
+/// be drawn off screen: a copy of the screen would hold content that is already cut.
 pub fn header_blur_available() -> bool {
     // SAFETY: written and read on the render thread only.
     live_blur_available() && blur_direct_scale().is_some() && !matches!(unsafe { &*std::ptr::addr_of!(HEADER_PROGRAM) }, Some(None))
