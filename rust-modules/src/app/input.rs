@@ -911,6 +911,17 @@ impl KeyHold {
         }
     }
 
+    /// The rate a shelf's scroll has to keep up with this frame (`ui::hold::shelf_pace`), after
+    /// [`tick`](Self::tick): the hold's own while it walks a wall or a shelf (`on_cards`) sideways, 0
+    /// otherwise.
+    pub(crate) fn shelf_pace(&self, accelerate: bool, on_cards: bool) -> u32 {
+        use crate::ui::screen::Dir;
+        let sideways = matches!(self.dir(), Some(Dir::Left | Dir::Right));
+        self.held
+            .filter(|held| on_cards && sideways && held.held_ms >= crate::ui::hold::FIRST_REPEAT_MS)
+            .map_or(0, |held| crate::ui::hold::steps_per_s(accelerate, held.held_ms))
+    }
+
     /// The app left the foreground (or the key came up): no step is owed any more.
     pub(crate) fn clear(&mut self) {
         self.end("clear");
@@ -1866,7 +1877,7 @@ mod edge_scroll_tests {
 #[cfg(test)]
 mod key_hold_tests {
     use super::KeyHold;
-    use crate::ui::consts::{SDLK_DOWN, SDLK_RETURN};
+    use crate::ui::consts::{SDLK_DOWN, SDLK_RETURN, SDLK_RIGHT};
     use crate::ui::hold::{owed, GRID_MAX_PENDING, MAX_REPEAT_GAP_MS, MAX_TICK_MS};
     use nj_machine::machine::{Edge, InputKind, Source};
 
@@ -1945,6 +1956,30 @@ mod key_hold_tests {
         assert_eq!(steps, owed(true, 800), "the steps of the first 0.8 s");
         assert_eq!(steps, 4);
         assert!(!hold.holding(), "past the deadline the key counts as released");
+    }
+
+    /// **A shelf's scroll is asked to keep up only with a hold that walks cards sideways**: not with a
+    /// press on its way to its first repeat, a hold up or down, one on a row of controls, or a key
+    /// that has come up.
+    #[test]
+    fn only_a_sideways_hold_on_cards_sets_the_pace_of_a_shelf() {
+        let after = |sym: u32, ms: u32| {
+            let mut hold = KeyHold::IDLE;
+            hold.press(sym, 0, 0);
+            for now in (20..=ms).step_by(20) {
+                hold.beat(sym, now);
+                hold.tick(now, true, Some(true));
+            }
+            hold
+        };
+        assert_eq!(after(SDLK_RIGHT, 380).shelf_pace(true, true), 0, "still a single press");
+        assert_eq!(after(SDLK_RIGHT, 400).shelf_pace(true, true), 8);
+        let mut held = after(SDLK_RIGHT, 10_000);
+        assert_eq!((held.shelf_pace(true, true), held.shelf_pace(false, true)), (80, 8));
+        assert_eq!(held.shelf_pace(true, false), 0, "a row of controls");
+        assert_eq!(after(SDLK_DOWN, 10_000).shelf_pace(true, true), 0, "a hold down a page");
+        held.release(SDLK_RIGHT);
+        assert_eq!(held.shelf_pace(true, true), 0, "released");
     }
 
     /// A hold whose repeats stop without a key-up stops stepping within `MAX_REPEAT_GAP_MS` of the

@@ -141,16 +141,17 @@ leaves the user stuck, and every other focus stop in the app acts.
 **A long press is its own gesture.** Holding OK for ≥500 ms on a card opens that card's context
 menu (§5.6); releasing before then is an ordinary activation. Nothing else in the app uses a held OK.
 
-**A held direction speeds up with the time it has been held**, counted from the press. The app
-steps it on its own clock, so the remote's repeat rate does not matter. Every held direction takes
-one step at a time (a row, a poster, a Skip interval on the seek bar, a subtitle-timing
-increment): one at the press, the next 0.4 s later, then 8 steps a second, rising to 2, 4, 6, 8
-and 10 times that at 2, 4, 6, 8 and 10 s. A poster grid keeps at most ten steps waiting for its
-scroll. Settings > Hold acceleration (on by default) turns the speed-up off, leaving 8 steps a
-second. The key counts as released at its key-up; if the television drops the key-up, at the later
-of 0.8 s after the press and 0.4 s after the remote's last repeat. So a key-up dropped before the
-remote's first repeat costs at most four steps, one dropped later costs 0.4 s of steps at the
-hold's rate, and a remote whose first repeat comes after 0.8 s (or that never repeats) walks four repeat steps per hold (five including the initial press) and stops.
+**A held direction speeds up with the time it has been held**, counted from the press. The app steps
+it on its own clock, so the remote's repeat rate does not matter. Every held direction takes one
+step at a time (a row, a poster, a Skip interval on the seek bar, a subtitle-timing increment): one
+at the press, the next 0.4 s later, then 8 steps a second, rising to 2, 4, 6, 8 and 10 times that at
+2, 4, 6, 8 and 10 s. A poster grid or shelf keeps at most ten steps waiting for its scroll, and a
+shelf scrolls as fast as the steps come. Settings > Hold acceleration (on by default) turns the
+speed-up off, leaving 8 steps a second. The key counts as released at its key-up; if the television
+drops the key-up, at the later of 0.8 s after the press and 0.4 s after the remote's last repeat. So
+a key-up dropped before the remote's first repeat costs at most four steps, one dropped later costs
+0.4 s of steps at the hold's rate, and a remote whose first repeat comes after 0.8 s (or that never
+repeats) walks four repeat steps per hold (five including the initial press) and stops.
 
 **Text entry uses the television's own keyboard**, raised by `SDL_StartTextInput`. The app draws no
 keyboard of its own. This is the system VKB in LG's Wayland driver; it opens and re-opens correctly

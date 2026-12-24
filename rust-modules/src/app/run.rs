@@ -3184,6 +3184,7 @@ static GRID_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 /// frame's own clock, which is why a replay regenerates these steps rather than reading them.
 fn hold_tick(app: &mut App, now: u32) {
     if !app.hold.holding() {
+        crate::ui::hold::set_shelf_pace(0);
         // A new hold logs where its focused card starts (`hold: grid shown=`).
         #[cfg(feature = "devtriggers")]
         GRID_SHOWN.store(2, std::sync::atomic::Ordering::Relaxed);
@@ -3203,7 +3204,9 @@ fn hold_tick(app: &mut App, now: u32) {
         }
     }
     let accelerate = crate::catalog::session::peek().hold_acceleration();
-    if let Some((event, steps)) = app.hold.tick(now, accelerate, grid) {
+    let stepped = app.hold.tick(now, accelerate, grid);
+    crate::ui::hold::set_shelf_pace(app.hold.shelf_pace(accelerate, grid.is_some()));
+    if let Some((event, steps)) = stepped {
         if super::bridge::owns_input(&app.pages) {
             #[cfg(feature = "devtriggers")]
             if crate::focusprobe::armed() {
