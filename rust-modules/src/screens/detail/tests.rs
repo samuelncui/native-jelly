@@ -129,7 +129,7 @@ fn bare(_guard: &nj_base::testlock::Serial, sid: ServerId, rk: &str) -> DetailSc
         ctl_pop: CtlPop::new(),
         disc_unfurl: [Spring::at(0.0); hero::DISC_SLOTS],
         favourite: Default::default(),
-        favourite_room: false,
+        row_compact: false,
         season_metrics: season::Metrics::new(),
         about_rows: about::Rows::new(),
         ground: AmbientWash::flat(theme::SURFACE_APP),
@@ -1230,6 +1230,7 @@ fn a_pointer_lands_on_the_capsule_the_unfurl_drew() {
     for unfurl in [0.2, 0.6, 1.0] {
         let disc = hero::disc_caps_at(set, 230.0, 0.0, 0.0, [0.0, 0.0, unfurl, 0.0], [201.0, 0.0, 267.0, 0.0]);
         let widths = hero::HeroWidths {
+            open: [0.0; hero::DISC_SLOTS],
             pill: 230.0,
             version: 0.0,
             tracks: 0.0,
@@ -1314,6 +1315,7 @@ fn hero_action_row_hit_matches_the_drawn_controls_at_every_set_size() {
                         [0.0, 0.0, 0.0, 1.0],
                         [0.4, 0.0, 0.0, 0.6],
                     ] {
+                        let unfurl = hero::slots(unfurl);
                         screen.disc_unfurl = unfurl.map(Spring::at);
                         for scroll in [0.0, 48.0] {
                             screen.scroll = Spring::at(scroll);
@@ -1360,6 +1362,72 @@ fn hero_action_row_hit_matches_the_drawn_controls_at_every_set_size() {
     }
     assert_eq!(sizes.into_iter().collect::<Vec<_>>(), vec![2, 3, 4]);
     assert_eq!(cases, 384);
+    clear();
+    crate::catalog::reset_servers_for_test();
+}
+
+/// The row turns compact when a control arrives that it has no room for, places every control by the
+/// compact widths, and stays compact when that control goes away again.
+#[test]
+fn a_control_that_arrives_late_makes_the_row_compact_and_it_stays_so() {
+    use nj_machine::machine::Measure;
+    /// `Also available` alone is long.
+    struct LongAlt;
+    impl Measure for LongAlt {
+        fn width(&self, s: &std::ffi::CStr, sz: i32, bold: bool) -> f32 {
+            if s == hero::alt_label() { 1200.0 } else { crate::ui::fixture::FixtureMeasure.width(s, sz, bold) }
+        }
+        fn cap_h(&self, sz: i32) -> f32 { crate::ui::fixture::FixtureMeasure.cap_h(sz) }
+        fn line_h(&self, sz: i32) -> f32 { crate::ui::fixture::FixtureMeasure.line_h(sz) }
+    }
+    let _guard = nj_base::testlock::serial();
+    crate::catalog::reset_servers_for_test();
+    let sid = crate::catalog::register_for_test("hero-late-own", "127.0.0.1", 1, "t", "c1");
+    let other = crate::catalog::register_for_test("hero-late-other", "127.0.0.1", 2, "t", "c2");
+    let copies = |alt: bool| crate::stores::metadata::MetadataCmd::AltInstall {
+        sid,
+        rk: "hero-late".into(),
+        copies: if alt {
+            vec![
+                crate::metadata::AltCopy { sid, rk: "hero-late".into(), ..Default::default() },
+                crate::metadata::AltCopy { sid: other, rk: "hero-copy".into(), ..Default::default() },
+            ]
+        } else {
+            Vec::new()
+        },
+    };
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(Detail {
+        sid, rk: "hero-late".into(), kind: "movie".into(), resume_ms: 30_000, dur_ms: 120_000,
+        ..Default::default()
+    }));
+    let context = cx(&LongAlt, None);
+    let mut screen = bare(&_guard, sid, "hero-late");
+    test_store().run(copies(false));
+    screen.settle_row(&LongAlt, test_store().view());
+    assert!(!screen.row_compact, "the row fits without the other source");
+
+    test_store().run(copies(true));
+    screen.settle_row(&LongAlt, test_store().view());
+    assert!(screen.row_compact);
+    let set = screen.hero_set(test_store().view());
+    let (controls, n) = hero::hero_ctls(set);
+    for &focused in &controls[..n] {
+        screen.disc_unfurl = [Spring::at(0.0); hero::DISC_SLOTS];
+        let slot = screen.row_verb(focused, test_store().view()).map(|(slot, _)| slot);
+        assert_eq!(slot.is_none(), focused == hero::HeroCtl::Play);
+        if let Some(slot) = slot { screen.disc_unfurl[slot] = Spring::at(1.0); }
+        for &control in &controls[..n] {
+            let placed = Focusable::<TestHost>::place(&screen, &control.elem(), &context, At::Drawn).expect("every control places");
+            assert!(placed.rect.x + placed.rect.w <= hero::FACTS_R + 0.01, "{control:?} with {focused:?} open");
+            if control != hero::HeroCtl::Play {
+                assert_eq!(placed.rect.w > hero::CD, control == focused, "{control:?} with {focused:?} open");
+            }
+        }
+    }
+
+    test_store().run(copies(false));
+    screen.settle_row(&LongAlt, test_store().view());
+    assert!(screen.row_compact, "the row keeps the shape it has");
     clear();
     crate::catalog::reset_servers_for_test();
 }

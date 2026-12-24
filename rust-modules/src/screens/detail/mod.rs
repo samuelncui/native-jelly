@@ -223,9 +223,10 @@ pub(crate) struct DetailScreen {
     /// The page item's Jellyfin favourite mark, behind the hero's Favourite disc. Read when the
     /// page is entered; not logical state (see [`FavouriteMark`](crate::screens::registry::FavouriteMark)).
     favourite: crate::screens::registry::FavouriteMark,
-    /// Whether the hero row has room for the Favourite disc ([`hero::favourite_fits`]), measured
-    /// each tick. Presentation, not logical state.
-    favourite_room: bool,
+    /// The hero row did not fit at rest ([`hero::row_fits`]) and is drawn compact. Once set it
+    /// is kept for this page. Only a control that arrives later, such as *Also available*, can still
+    /// set it; moving the focus never does ([`Self::settle_row`]). Presentation, not logical state.
+    row_compact: bool,
     season_metrics: season::Metrics,
     about_rows: about::Rows,
     /// The page's own keyed ground. Deliberately a bare [`AmbientWash`] and not the shared
@@ -446,7 +447,7 @@ impl DetailScreen {
             ctl_pop: CtlPop::new(),
             disc_unfurl: [Spring::at(0.0); hero::DISC_SLOTS],
             favourite: Default::default(),
-            favourite_room: false,
+            row_compact: false,
             season_metrics: season::Metrics::new(),
             about_rows: about::Rows::new(),
             ground,
@@ -1140,13 +1141,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
         let meta = H::metadata(cx);
         let measure = cx.measure;
         let set = self.hero_set(meta);
-        let widths = hero::hero_widths(
-            cx.measure,
-            set,
-            set.restart,
-            self.disc_unfurl.map(|s| s.pos),
-            self.named_show(meta),
-        );
+        let widths = self.row_widths(set, cx.measure, meta);
         let (_, hero_n) = hero::visible_ctls(set, self.full_trailer());
         let hero_y = self.hero_chain(measure, meta).btn_y;
         let hero_last = hero::hero_btn_rect_at(set, hero_n.saturating_sub(1), hero_y, widths);
@@ -1405,13 +1400,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             Located::Hero(ctl) => {
                 let set = self.hero_set(meta);
                 let i = hero::index_of(set, ctl)?;
-                let widths = hero::hero_widths(
-                    cx.measure,
-                    set,
-                    set.restart,
-                    self.disc_unfurl.map(|s| s.pos),
-                    self.named_show(meta),
-                );
+                let widths = self.row_widths(set, cx.measure, meta);
                 let base =
                     hero::hero_btn_rect_at(set, i, self.hero_chain(measure, meta).btn_y - vertical, widths);
                 (
@@ -1732,10 +1721,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
             }
             ScreenEvent::Tick(t) => {
                 self.tick(*t, cx, fx);
-                let base = hero::HeroSet { favourite: false, ..self.hero_set(meta) };
-                let room = hero::favourite_fits(cx.measure, base, self.named_show(meta));
-                if self.favourite.poll() || room != self.favourite_room {
-                    self.favourite_room = room;
+                self.settle_row(cx.measure, meta);
+                if self.favourite.poll() {
                     fx.invalidate(Provenance::Landing(fx.from()));
                 }
                 Handled::Yes
@@ -1778,6 +1765,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 if request && refresh != DetailRefreshPhase::None {
                     self.start_reconciliation(fx, meta);
                 }
+                self.settle_row(cx.measure, meta);
                 self.reveal_focus(cx.focus.current, cx.measure, meta);
                 fx.invalidate(Provenance::Input);
                 Handled::Yes
@@ -1793,6 +1781,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                         self.about_rows.update(detail);
                     }
                 }
+                self.settle_row(cx.measure, meta);
                 self.pump_restore(meta, fx);
                 if self.free {
                     // the page stays where the pointer put it, inside what the landing left
@@ -2673,13 +2662,7 @@ impl DetailScreen {
     fn draw_buttons<H: ContentLike + crate::screens::registry::MetadataLike>(&self, p: Painter, cx: &Cx<'_, H>, y: f32, nav_page_alpha: f32) {
         let meta = H::metadata(cx);
         let set = self.hero_set(meta);
-        let widths = hero::hero_widths(
-            cx.measure,
-            set,
-            set.restart,
-            self.disc_unfurl.map(|s| s.pos),
-            self.named_show(meta),
-        );
+        let widths = self.row_widths(set, cx.measure, meta);
         let current = cx.focus.current.map(|k| k.elem);
         // Deliberately `hero_ctls`, not `hero::visible_ctls`: the row's FOCUSABLE extent narrows
         // to Play the instant `full_trailer()` flips (that gate lives in `valid`/`focusable` and
@@ -2728,7 +2711,7 @@ impl DetailScreen {
                 .ground(ground)
                 .scale(scale)
                 .draw(&Env::inert(), p),
-                hero::HeroCtl::GoToShow if rect.w > hero::CD => {
+                hero::HeroCtl::GoToShow if !self.row_compact && rect.w > hero::CD => {
                     Button::new(hero::show_label().as_ptr(), theme::size::BODY, rect)
                         .icon(crate::ui::icons::Icon::Show)
                         .focused(focused)
@@ -2737,7 +2720,7 @@ impl DetailScreen {
                         .scale(scale)
                         .draw(&Env::inert(), p)
                 }
-                hero::HeroCtl::AddToPlaylist if rect.w > hero::CD => {
+                hero::HeroCtl::AddToPlaylist if !self.row_compact && rect.w > hero::CD => {
                     Button::new(nj_platform::i18n::msg::jellyfin_playlist_add_c().as_ptr(), theme::size::BODY, rect)
                         .icon(crate::ui::icons::Icon::Plus)
                         .focused(focused)
@@ -2746,7 +2729,7 @@ impl DetailScreen {
                         .scale(scale)
                         .draw(&Env::inert(), p)
                 }
-                hero::HeroCtl::Alt | hero::HeroCtl::Version | hero::HeroCtl::Tracks => {
+                hero::HeroCtl::Alt | hero::HeroCtl::Version | hero::HeroCtl::Tracks if !self.row_compact => {
                     let label = match ctl {
                         hero::HeroCtl::Alt => hero::alt_label(),
                         hero::HeroCtl::Version => hero::version_label(),
@@ -2771,7 +2754,10 @@ impl DetailScreen {
                         hero::HeroCtl::MarkUnwatched => crate::ui::icons::Icon::Minus,
                         hero::HeroCtl::Favourite if self.favourite.known() == Some(true) => crate::ui::icons::Icon::Star,
                         hero::HeroCtl::Favourite => crate::ui::icons::Icon::StarOutline,
-                        _ => unreachable!(),
+                        hero::HeroCtl::Version => crate::ui::icons::Icon::Collection,
+                        hero::HeroCtl::Tracks => crate::ui::icons::Icon::Cc,
+                        hero::HeroCtl::Alt => crate::ui::icons::Icon::Server,
+                        hero::HeroCtl::Play => unreachable!(),
                     };
                     let mut button = CircleButton::new(c"".as_ptr())
                         .icon(icon)
@@ -2780,8 +2766,12 @@ impl DetailScreen {
                         .palette(palette)
                         .ground(ground)
                         .scale(scale);
-                    if let Some((slot, label)) = hero::disc_verb(ctl, self.named_show(meta)) {
-                        button = button.label(label.as_ptr(), self.disc_unfurl[slot].pos);
+                    let verb = self.row_verb(ctl, meta);
+                    let fitted = verb.filter(|_| self.row_compact)
+                        .map(|(_, label)| hero::compact_label(cx.measure, hero::compact_room(cx.measure, set), label));
+                    if let Some((slot, label)) = verb {
+                        let text = fitted.as_deref().unwrap_or(label);
+                        button = button.label(text.as_ptr(), widths.open[slot]);
                     }
                     button.draw(&Env::inert(), p);
                 }
@@ -3410,7 +3400,7 @@ impl DetailScreen {
         self.season_pop
             .step(matches!(focused, Some(Located::Season(_))).then_some(0), dt);
         let disc = match focused {
-            Some(Located::Hero(c)) => hero::disc_verb(c, self.named_show(meta)).map(|(i, _)| i),
+            Some(Located::Hero(c)) => self.row_verb(c, meta).map(|(i, _)| i),
             _ => None,
         };
         for (i, spring) in self.disc_unfurl.iter_mut().enumerate() {
@@ -3875,9 +3865,42 @@ impl DetailScreen {
             show: self.detail(meta).is_some_and(|d| hero::offers_show(d)),
             alt: self.alt_available(meta),
             mark,
-            favourite: self.favourite_room
-                && self.favourite.known().is_some()
-                && self.detail(meta).is_some_and(|d| matches!(d.kind.as_str(), "movie" | "show" | "episode")),
+            favourite: self.favourite.known().is_some() && self.can_be_favourite(meta),
+        }
+    }
+
+    /// Is the page's item of a kind that Jellyfin keeps among the favourites?
+    fn can_be_favourite(&self, meta: crate::metadata::MetadataView<'_>) -> bool {
+        self.detail(meta).is_some_and(|d| matches!(d.kind.as_str(), "movie" | "show" | "episode"))
+    }
+
+    /// Make the row compact once it does not fit at rest. It is measured with the Favourite disc even
+    /// before the item's mark is read, or the row would change when the answer comes.
+    fn settle_row(&mut self, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) {
+        if self.row_compact || self.detail(meta).is_none() {
+            return;
+        }
+        let set = self.hero_set(meta);
+        let favourite = set.favourite || self.jellyfin() && self.can_be_favourite(meta);
+        self.row_compact = !hero::row_fits(measure, hero::HeroSet { favourite, ..set });
+    }
+
+    /// The hero row's live widths, for the shape the page settled on.
+    fn row_widths(&self, set: hero::HeroSet, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) -> hero::HeroWidths {
+        let unfurl = self.disc_unfurl.map(|s| s.pos);
+        if self.row_compact {
+            hero::compact_widths(measure, set, unfurl, self.named_show(meta), self.favourite.known() == Some(true))
+        } else {
+            hero::hero_widths(measure, set, set.restart, unfurl, self.named_show(meta))
+        }
+    }
+
+    /// The slot and the label `ctl` unfurls to in this page's row, if it does.
+    fn row_verb(&self, ctl: hero::HeroCtl, meta: crate::metadata::MetadataView<'_>) -> Option<(usize, &'static std::ffi::CStr)> {
+        if self.row_compact {
+            hero::compact_verb(ctl, self.named_show(meta), self.favourite.known() == Some(true))
+        } else {
+            hero::disc_verb(ctl, self.named_show(meta))
         }
     }
 
@@ -4068,13 +4091,7 @@ impl DetailScreen {
             hero::HeroCtl::Alt | hero::HeroCtl::Version | hero::HeroCtl::Tracks => {
                 let set = self.hero_set(meta);
                 if let Some(i) = hero::index_of(set, ctl) {
-                    let widths = hero::hero_widths(
-                        cx.measure,
-                        set,
-                        set.restart,
-                        self.disc_unfurl.map(|s| s.pos),
-                        self.named_show(meta),
-                    );
+                    let widths = self.row_widths(set, cx.measure, meta);
                     let mut rect = hero::hero_btn_rect_at(set, i, self.hero_chain(measure, meta).btn_y, widths);
                     rect.y -= self.scroll.pos;
                     // The ANCHOR travels on the argument, bit for bit, so the surface places
