@@ -1684,7 +1684,7 @@ fn the_hero_chain_is_identical_whether_or_not_the_trailer_preview_has_faded_its_
 fn only_holdable_media_and_season_cards_request_the_item_menu() {
     let sid = ServerId::UNSET;
     let mut d = detail(sid, "show");
-    d.related = vec![Default::default()];
+    d.related = vec![crate::catalog_fetch::PmsMovie { rk: "other".into(), ..Default::default() }];
     d.cast.push(crate::metadata::Cast {
         tag: "Actor".into(),
         role: "Role".into(),
@@ -1695,22 +1695,20 @@ fn only_holdable_media_and_season_cards_request_the_item_menu() {
     let _guard = install(d);
     let event = ScreenEvent::PressHold(nj_machine::machine::PressId(9));
     for (elem, expected) in [
-        (season::elem(0).unwrap(), true),
-        (episodes::elem(0, episodes::Row::Still).unwrap(), true),
-        (episodes::elem(0, episodes::Row::Text).unwrap(), false),
-        (related::elem(0).unwrap(), true),
-        (cast::elem(0).unwrap(), false),
+        (season::elem(0).unwrap(), Some(("season-1", false))),
+        (episodes::elem(0, episodes::Row::Still).unwrap(), Some(("e1", true))),
+        (episodes::elem(0, episodes::Row::Text).unwrap(), None),
+        (related::elem(0).unwrap(), Some(("other", false))),
+        (cast::elem(0).unwrap(), None),
     ] {
         let mut screen = bare(&_guard, sid, "show");
         let (handled, effects) = step(&mut screen, &event, Some(elem));
-        assert_eq!(handled == Handled::Yes, expected, "elem={elem}");
-        assert_eq!(
-            effects
-                .iter()
-                .any(|effect| matches!(effect.fx, Fx::App(AppFx::Content(ContentReq::ItemMenu)))),
-            expected,
-            "elem={elem}"
-        );
+        assert_eq!(handled == Handled::Yes, expected.is_some(), "elem={elem}");
+        let menus: Vec<_> = effects.iter().filter_map(|effect| match &effect.fx {
+            Fx::App(AppFx::Content(ContentReq::ItemMenu(arg))) => Some((arg.rk.as_str(), arg.focus.map(|key| key.elem), arg.loaded_episode)),
+            _ => None,
+        }).collect();
+        assert_eq!(menus, expected.map(|(rk, leaf)| (rk, screen.engine_key(elem), leaf)).into_iter().collect::<Vec<_>>());
     }
     clear();
 }

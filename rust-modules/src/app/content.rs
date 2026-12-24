@@ -901,16 +901,14 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
                 let subject = subject.as_ref().map(|(sid, rk)| (*sid, rk.as_str()));
                 bridge::open_content_panel(&mut app.pages, instance, subject, panel);
             }
-            ContentReq::ItemMenu => {
+            ContentReq::ItemMenu(arg) => {
                 halt_preview(app);
                 // The ROUTE does not move: a surface is presented over the top page and never
                 // replaces it, which is the whole of what `Route::ItemMenu { over: MenuHost }`
                 // was arranging by hand.
-                if let Some(arg) = app.bridge.content_menu_arg(&app.pages, entry, &ret) {
-                    bridge::open_item_menu(&mut app.pages, arg);
-                    app.input.press.cancel();
-                    app.ok_armed = false;
-                }
+                bridge::open_item_menu(&mut app.pages, *arg);
+                app.input.press.cancel();
+                app.ok_armed = false;
             }
         }
     }
@@ -2338,7 +2336,8 @@ mod shuffle_tests {
         };
         assert!(supersedes_pending_shuffle(&play));
         assert!(!supersedes_pending_shuffle(&ContentReq::PreviewStop), "an idle trailer preview is not the viewer's choice");
-        assert!(!supersedes_pending_shuffle(&ContentReq::ItemMenu));
+        assert!(!supersedes_pending_shuffle(&ContentReq::ItemMenu(Box::new(crate::screens::registry::ItemMenuArg::card(
+            &Default::default(), false, nj_machine::machine::EntryId(1), None, None)))));
     }
 
     #[test]

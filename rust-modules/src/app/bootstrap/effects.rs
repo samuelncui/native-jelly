@@ -188,7 +188,7 @@ fn content_request(request: &crate::screens::registry::ContentReq) -> Result<Val
         ContentReq::PreviewTransport(play) => json!({"preview_transport":play}),
         ContentReq::PreviewSeek(position) => json!({"preview_seek":position}),
         ContentReq::Shuffle { sid, rk } => json!({"shuffle":{"sid":sid.raw(),"rk":rk}}),
-        ContentReq::ItemMenu => json!("itemmenu"),
+        ContentReq::ItemMenu(_) => json!("itemmenu"),
         ContentReq::Panel(panel) => json!({"panel":match panel {
             ContentPanel::AltSources { anchor } => json!({"alt_sources":anchor}),
             ContentPanel::Versions { anchor } => json!({"versions":anchor}),
@@ -392,7 +392,8 @@ mod tests {
             (ContentReq::PreviewTransport(Some(false)), json!({"preview_transport":false})),
             (ContentReq::PreviewSeek(i64::MAX), json!({"preview_seek":i64::MAX})),
             (ContentReq::PreviewSeek(i64::MIN), json!({"preview_seek":i64::MIN})),
-            (ContentReq::ItemMenu, json!("itemmenu")),
+            (ContentReq::ItemMenu(Box::new(crate::screens::registry::ItemMenuArg::card(&Default::default(), false,
+                nj_machine::machine::EntryId(1), None, None))), json!("itemmenu")),
             (ContentReq::Panel(ContentPanel::AltSources { anchor: [0, 1, u32::MAX, 0x80000000] }),
                 json!({"panel":{"alt_sources":[0,1,u32::MAX,0x80000000_u32]}})),
             (ContentReq::Panel(ContentPanel::Tracks { page: -1 }), json!({"panel":{"tracks":-1}})),

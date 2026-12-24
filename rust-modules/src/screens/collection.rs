@@ -22,7 +22,7 @@ use crate::ui::theme;
 use crate::ui::widgets::{self, Art, PageGround, StatusKind, StatusOverlay};
 use crate::ui::{Env, Painter, Rect, Spring};
 
-use super::registry::{tile_facts, AppFx, CardKeys, CardPageMemory, CollectionLike, ContentArg,
+use super::registry::{hold_card, tile_facts, AppFx, CardKeys, CardPageMemory, CollectionLike, ContentArg,
     ContentLike, ContentPanel, ContentReq, PageMemory};
 
 const HEADER_ELEM: u32 = 0;
@@ -415,12 +415,6 @@ impl CollectionScreen {
         collection.items.get(index)
     }
 
-    pub(crate) fn focused_rect<H: ContentLike + CollectionLike>(&self,
-        focus: Option<nj_machine::machine::FocusKey<u32>>, cx: &Cx<'_, H>, at: At) -> Option<Rect> {
-        let key = focus.filter(|key| key.entry == self.entry)?;
-        Focusable::<H>::place(self, &key.elem, cx, at).map(|placed| placed.rect)
-    }
-
     pub(crate) fn redraw_focused<H: ContentLike + CollectionLike>(&self,
         f: &mut DrawFrame<'_, '_, H>, focus: Option<nj_machine::machine::FocusKey<u32>>) {
         let Some(collection) = self.collection(f.cx) else { return };
@@ -676,12 +670,7 @@ impl<H: ContentLike + CollectionLike> Machine<H> for CollectionScreen {
                 }
                 Handled::Yes
             }
-            ScreenEvent::PressHold(_) => {
-                if self.focused_item(cx.focus.current, cx).is_some() {
-                    fx.push(nj_machine::machine::Fx::App(AppFx::Content(ContentReq::ItemMenu)));
-                    Handled::Yes
-                } else { Handled::No }
-            }
+            ScreenEvent::PressHold(_) => hold_card(self, self.focused_item(cx.focus.current, cx), cx, fx),
             ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Back, edge: Edge::Down, .. }, .. }) => {
                 fx.push(nj_machine::machine::Fx::App(AppFx::Content(ContentReq::Back))); Handled::Yes
             }

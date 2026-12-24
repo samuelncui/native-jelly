@@ -51,7 +51,7 @@ use crate::ui::{hero_alpha, theme, Env, Painter, Rect, Spring, View};
 use std::borrow::Cow;
 use std::cell::Cell;
 
-use super::registry::{AppFx, AppMsg, ContentArg, ContentLike, ContentReq, PageMemory, DetailIdentity, DetailKey, DetailMemory, ContentPanel, DetailRefreshPhase};
+use super::registry::{hold_card, hold_menu, ItemMenuKind, AppFx, AppMsg, ContentArg, ContentLike, ContentReq, PageMemory, DetailIdentity, DetailKey, DetailMemory, ContentPanel, DetailRefreshPhase};
 
 const FIRST_ITEM_ELEM: u32 = 2048;
 
@@ -675,14 +675,16 @@ impl DetailScreen {
         }
     }
 
-    pub(crate) fn focused_rect<H: ContentLike + crate::screens::registry::MetadataLike>(
-        &self,
-        focus: Option<FocusKey<u32>>,
-        cx: &Cx<'_, H>,
-        at: At,
-    ) -> Option<Rect> {
-        let key = focus.filter(|k| k.entry == self.entry)?;
-        self.place(&key.elem, cx, at).map(|p| p.rect)
+    /// The menu of what is held: a season tab, an episode's still, or a card that is some other item.
+    fn hold<H: ContentLike + crate::screens::registry::MetadataLike>(&self, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
+        let (focus, meta) = (cx.focus.current, H::metadata(cx));
+        if let Some((rk, mark)) = self.focused_season(focus, meta) {
+            hold_menu(self, self.sid, &rk, ItemMenuKind::Season { mark }, cx, fx)
+        } else if let Some((rk, mark)) = self.focused_episode(focus, meta) {
+            hold_menu(self, self.sid, &rk, ItemMenuKind::Episode { mark }, cx, fx)
+        } else {
+            hold_card(self, self.focused_related(focus, meta), cx, fx)
+        }
     }
 
     pub(crate) fn redraw_focused<H: ContentLike + crate::screens::registry::MetadataLike>(
@@ -1842,29 +1844,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 self.activate(*elem, cx, fx);
                 Handled::Yes
             }
-            ScreenEvent::PressHold(_) => {
-                let supported = cx
-                    .focus
-                    .current
-                    .filter(|k| k.entry == self.entry)
-                    .and_then(|k| self.locate(k.elem, meta))
-                    .is_some_and(|located| {
-                        matches!(
-                            located,
-                            Located::Season(_)
-                                | Located::Episode(_, episodes::Row::Still)
-                                | Located::Related(_)
-                                | Located::Collection(_)
-                        )
-                    });
-                if supported {
-                    self.content(fx, ContentReq::ItemMenu);
-                    fx.invalidate(Provenance::Input);
-                    Handled::Yes
-                } else {
-                    Handled::No
-                }
-            }
+            ScreenEvent::PressHold(_) => self.hold(cx, fx),
             ScreenEvent::Input(input) => {
                 // **Full-trailer mode answers the keys itself, before every arm below.** The page
                 // is not on screen in that state — its chrome is at zero and the trailer's own

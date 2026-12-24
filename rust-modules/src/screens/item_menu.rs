@@ -12,8 +12,9 @@
 //! interaction, and until it existed Go-to-Show, per-item Mark-as-Watched and Play-from-Start had
 //! nowhere to live (`docs/parity-gaps.md` §1.2/§1.3, §5a).
 //!
-//! **Every card surface opens it** — a home shelf, the Library browse grid, a Search result shelf,
-//! a person's filmography and the detail page's Related shelf present [`ItemMenuKind::Card`]; the
+//! **Every card of a title opens it** — a home shelf, the Library browse grid, a Search result shelf,
+//! a Favourites shelf, a collection's grid, a person's filmography and the detail page's Related shelf
+//! present [`ItemMenuKind::Card`]; the
 //! detail page's episode filmstrip and season tabs present [`ItemMenuKind::Episode`] /
 //! [`ItemMenuKind::Season`]. The row SET differs only because a navigation row that leads to the
 //! page you are standing on is not an action; everything else — the panel, the placement, the
@@ -21,10 +22,14 @@
 //!
 //! **What remains excluded is excluded for a reason that does not dissolve.** A tile that is a
 //! PERSON or a TAG has no rating key and no watch state at all, so every row this module can build
-//! would be absent and the hold would open an empty panel: the detail page's cast headshots, and
-//! Search's Cast & Crew rows (`search::Item::Tag` has no rating key). A collection has a rating
+//! would be absent and the hold would open an empty panel: the detail page's cast headshots, and the
+//! Cast & Crew rows of Search and Favourites (`search::Item::Tag` has no rating key). A collection has a rating
 //! key but no watch state and no row here either ([`has_actions`] refuses it), so a hold on a
-//! Collections tile opens the collection page as OK does.
+//! Collections tile opens the collection page as OK does. Two pages use the hold for something of their
+//! own: an entry of a playlist offers its removal, and a Live TV channel is marked as a favourite.
+//!
+//! **The page answers the hold itself**: it names its focused element and sends the whole argument
+//! (`registry::hold_card`, `registry::hold_menu`), so no list of pages with a menu exists.
 //!
 //! **Navigation owns its lifetime, phase and input scope** (restructure phase 10). It was
 //! `ui/item_menu.rs` — a `Popover` plus six `static mut`s (`POP`, `TABLE`, `ACTS`, `OPENER`,

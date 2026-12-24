@@ -40,6 +40,7 @@ use crate::ui::widgets::{Art, PageGround, StatusKind, StatusOverlay};
 use crate::ui::{Column, Env, Painter, Rect, ScrollColumn, View};
 
 use super::registry::{
+    hold_card,
     tile_facts, AppFx, CardIdentity, CardKeys, CardPageMemory, ContentArg, ContentLike, ContentReq, PageMemory,
     PersonLike,
 };
@@ -1006,17 +1007,6 @@ impl PersonScreen {
         }
     }
 
-    pub(crate) fn focused_rect<H: ContentLike + PersonLike>(
-        &self,
-        focus: Option<nj_machine::machine::FocusKey<u32>>,
-        cx: &Cx<'_, H>,
-        at: At,
-    ) -> Option<Rect> {
-        let key = focus.filter(|k| k.entry == self.entry)?;
-        self.focused_item(Some(key), cx)?;
-        Focusable::<H>::place(self, &key.elem, cx, at).map(|p| p.rect)
-    }
-
     /// Repaint the focused poster above an item-menu scrim. The current engine key is an explicit
     /// argument so this migration query cannot revive the old screen-local cursor.
     pub(crate) fn redraw_focused<H: ContentLike + PersonLike>(
@@ -1531,13 +1521,7 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                 Handled::Yes
             }
             ScreenEvent::PressHold(_) => {
-                if self.focused_item(cx.focus.current, cx).is_some() {
-                    fx.push(nj_machine::machine::Fx::App(AppFx::Content(
-                        ContentReq::ItemMenu,
-                    )));
-                    return Handled::Yes;
-                }
-                Handled::No
+                hold_card(self, self.focused_item(cx.focus.current, cx), cx, fx)
             }
             ScreenEvent::Input(InputEvent {
                 kind:
@@ -3089,7 +3073,7 @@ mod tests {
 
         assert!(out.iter().any(|st| matches!(
             &st.fx,
-            nj_machine::machine::Fx::App(AppFx::Content(ContentReq::ItemMenu))
+            nj_machine::machine::Fx::App(AppFx::Content(ContentReq::ItemMenu(_)))
         )));
         assert!(out.iter().any(|st| matches!(
             &st.fx,

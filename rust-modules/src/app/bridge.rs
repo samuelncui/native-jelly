@@ -40,7 +40,7 @@ use std::ffi::CStr;
 
 use crate::screens::family::SettingsPage;
 use crate::screens::player::HudPolicy;
-use crate::screens::registry::{AppArg, AppFx, AppMounter, AppMsg, ConsentCmd, ContentArg, ContentReq, HomeCmd, HomeLike, HomeReq, HomeTab, ItemMenuKind, LibraryReq, LoopReq, PageMemory};
+use crate::screens::registry::{AppArg, AppFx, AppMounter, AppMsg, ConsentCmd, ContentArg, ContentReq, HomeCmd, HomeLike, HomeReq, HomeTab, LibraryReq, LoopReq, PageMemory};
 use crate::stores::{StoreCmd, StoreEv, StoreId};
 use crate::ui::containers::modal::{HostRender, HostUpdate, Phase, Style};
 use crate::ui::dispatch::{CxParts, Dispatcher, FrameReport, Rig, Split};
@@ -924,50 +924,6 @@ impl Bridge {
         let cx = parts.cx::<AppHost>(self.views(), &self.measure);
         if home.grid_position::<AppHost>(parts.focus.current, &cx).is_none() { return false; }
         self.home_command(HomeCmd::ItemMenu)
-    }
-
-    /// **What a CONTENT page's hold is a menu about** — the detail page's season tabs, its episode
-    /// filmstrip and its Related shelf, and a person page's filmography — as the argument that
-    /// presents it. It used to CALL the three `ui::item_menu::open*` entry points and answer with
-    /// a `MenuHost` for the loop to put on `app.route`; the surface's argument carries all of it
-    /// now, including the two bits that variant existed to say.
-    pub(crate) fn content_menu_arg(&self, d: &Dispatcher<AppHost>, entry: EntryId, ret: &ReturnState<u32, PageMemory>)
-        -> Option<crate::screens::registry::ItemMenuArg> {
-        let e = d.nav.entry(entry)?;
-        let screen = e.inst.as_ref()?.screen.as_any()?;
-        let mut parts = CxParts { tick: Tick { ms: 0, dt_us: 0 },
-            press: nj_machine::machine::PressRead { scale: 1.0, is_long: false },
-            focus: nj_machine::machine::FocusRead { current: None , ..Default::default() },
-            owner: nj_machine::machine::InputOwner::Entry(entry) };
-        parts.owner = nj_machine::machine::InputOwner::Entry(entry);
-        parts.focus.current = ret.focus;
-        let cx = parts.cx::<AppHost>(self.views(), &self.measure);
-        if let Some(page) = screen.downcast_ref::<crate::screens::detail::DetailScreen>() {
-            let sid = match &e.arg { AppArg::Content(ContentArg::Detail { sid, .. }) => *sid, _ => return None };
-            let rect = page.focused_rect::<AppHost>(ret.focus, &cx, At::Drawn);
-            let meta = <AppHost as crate::screens::registry::MetadataLike>::metadata(&cx);
-            if let Some((rk, mark)) = page.focused_season(ret.focus, meta) {
-                Some(strip_menu_arg(sid, &rk, ItemMenuKind::Season { mark }, entry, ret.focus, rect))
-            } else if let Some((rk, mark)) = page.focused_episode(ret.focus, meta) {
-                // the ONE entry point whose item is a leaf of the season this page has loaded
-                Some(strip_menu_arg(sid, &rk, ItemMenuKind::Episode { mark }, entry, ret.focus, rect))
-            } else {
-                // …a RELATED tile is a DIFFERENT item standing on the same page: an ordinary card
-                // row, which is exactly what `MenuHost::Related` existed to say.
-                let item = page.focused_related(ret.focus, meta).filter(|m| crate::screens::item_menu::has_actions(m))?;
-                Some(card_menu_arg(item, false, false, entry, ret.focus, rect))
-            }
-        } else {
-            // A card page — Person or Collection — answers its focused card and where it sits.
-            let (item, rect) = if let Some(page) = screen.downcast_ref::<crate::screens::person::PersonScreen>() {
-                (page.focused_item(ret.focus, &cx), page.focused_rect::<AppHost>(ret.focus, &cx, At::Drawn))
-            } else {
-                let page = screen.downcast_ref::<crate::screens::collection::CollectionScreen>()?;
-                (page.focused_item(ret.focus, &cx), page.focused_rect::<AppHost>(ret.focus, &cx, At::Drawn))
-            };
-            let item = item.filter(|m| crate::screens::item_menu::has_actions(m))?;
-            Some(card_menu_arg(item, false, false, entry, ret.focus, rect))
-        }
     }
 
     /// **The opener LIFT: the focused tile repainted above the modal dim.** Render-only, and the
@@ -2384,19 +2340,9 @@ pub(crate) fn open_content_panel(
     d.request(MachineId::Nav, NavOp::Present(arg));
 }
 
-/// A rect as the bit-preserving anchor an argument carries — `LibraryMenuArg::anchor`'s rule, so
-/// a canonical argument needs no float equality. `None` (a host with nothing focused, or the
-/// headless trigger) resolves to the panel's own centred fallback HERE, once, rather than every
-/// frame inside the screen.
-fn anchor_bits(rect: Option<crate::ui::Rect>) -> [u32; 4] {
-    let r = rect.unwrap_or_else(crate::screens::item_menu::fallback_anchor);
-    [r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()]
-}
-
-/// The argument for a hold on a CARD — a home shelf, the Library grid, a Search result shelf, a
-/// person's filmography, the detail page's Related shelf. All five were `MenuHost` variants and
-/// all five are the same arm: the row rides in the argument instead of being looked up in the hub
-/// catalog, which only Home's cards are ever in.
+/// The argument for a hold on a CARD of Home, the Library or Search, whose request names the card and
+/// not the menu. The row rides in it instead of being looked up in the hub catalog, which only Home's
+/// cards are ever in. Every other page sends the whole argument (`registry::hold_card`).
 pub(crate) fn card_menu_arg(
     item: &crate::catalog_fetch::PmsMovie,
     from_deck: bool,
@@ -2406,37 +2352,8 @@ pub(crate) fn card_menu_arg(
     rect: Option<crate::ui::Rect>,
 ) -> crate::screens::registry::ItemMenuArg {
     crate::screens::registry::ItemMenuArg {
-        sid: item.sid, // the ROW's server, not the current one
-        rk: item.rk.clone(),
-        kind: ItemMenuKind::Card { row: Box::new(item.clone()), from_deck },
-        host,
-        focus,
-        anchor: anchor_bits(rect),
-        loaded_episode: false,
         from_home,
-    }
-}
-
-/// …and for the detail page's two strips, whose item is a child of the show the page has loaded
-/// rather than a catalog row: no row to carry, and `loaded_episode` set for the filmstrip so the
-/// dispatch routes Play from Start and the scrobble through that page's own episode path.
-fn strip_menu_arg(
-    sid: crate::catalog::ServerId,
-    rk: &str,
-    kind: ItemMenuKind,
-    host: EntryId,
-    focus: Option<FocusKey<u32>>,
-    rect: Option<crate::ui::Rect>,
-) -> crate::screens::registry::ItemMenuArg {
-    crate::screens::registry::ItemMenuArg {
-        sid,
-        rk: rk.to_string(),
-        loaded_episode: matches!(kind, ItemMenuKind::Episode { .. }),
-        kind,
-        host,
-        focus,
-        anchor: anchor_bits(rect),
-        from_home: false,
+        ..crate::screens::registry::ItemMenuArg::card(item, from_deck, host, focus, rect)
     }
 }
 

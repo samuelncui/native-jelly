@@ -17,7 +17,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use crate::catalog::ServerId;
 use crate::catalog_fetch::PmsMovie;
 use crate::jf::favourites::{Favourites, Person};
-use crate::screens::registry::{tile_facts, AppFx, AppLike, ContentArg, ContentReq, HomeTab};
+use crate::screens::registry::{hold_card, tile_facts, AppFx, AppLike, ContentArg, ContentReq, HomeTab};
 use crate::ui::card_row::{self, CardRow, RowStyle, TileLabel};
 use crate::ui::consts::{CARD_H, CARD_W, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::frame::Budget;
@@ -156,6 +156,12 @@ impl FavouritesScreen {
         fx.push(Fx::App(AppFx::Favourites { sid: self.sid, reply }));
     }
 
+    /// Read again after a change. An answer still on its way, or not yet looked at, may be older.
+    fn read_again<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
+        self.receipt = None;
+        self.request(fx);
+    }
+
     fn poll<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
         let Some(receipt) = &self.receipt else { return };
         let answer = match receipt.try_recv() {
@@ -241,6 +247,12 @@ impl FavouritesScreen {
         } else if key.elem >= crate::ui::dispatch::STRIP_BASE {
             self.scroll_target = 0.0;
         }
+    }
+
+    /// The title of the focused card; a person has nothing a menu could offer.
+    fn held(&self, focus: Option<FocusKey<u32>>) -> Option<&PmsMovie> {
+        let (row, col) = self.locate(focus.filter(|key| key.entry == self.entry)?.elem)?;
+        match &self.rows[row].cards[col] { Card::Media(m) => Some(m), Card::Person(_) => None }
     }
 
     /// The page to open for element `elem`: a title's detail page, or a person's page.
@@ -363,7 +375,10 @@ impl<H: AppLike> Machine<H> for FavouritesScreen {
         match ev {
             // Read on mount and again whenever the page comes back into view: what was unmarked
             // on a detail page has gone by the time Back lands here.
-            ScreenEvent::Mount | ScreenEvent::Enter(_) | ScreenEvent::Uncover => self.request(fx),
+            ScreenEvent::Mount | ScreenEvent::Enter(_) => self.request(fx),
+            ScreenEvent::Uncover => self.read_again(fx),
+            // A watched mark has gone out, and later once more: the server has answered it.
+            ScreenEvent::StoreChanged(ord, _) if *ord == crate::stores::StoreId::ViewState.ord() => self.read_again(fx),
             ScreenEvent::Tick(t) => self.tick(*t, cx, fx),
             ScreenEvent::Activate(elem) => self.activate(*elem, fx),
             ScreenEvent::PressCommit(_) => {
@@ -371,6 +386,7 @@ impl<H: AppLike> Machine<H> for FavouritesScreen {
                     self.activate(key.elem, fx);
                 }
             }
+            ScreenEvent::PressHold(_) => return hold_card(self, self.held(cx.focus.current), cx, fx),
             ScreenEvent::FocusMoved { to, .. } => {
                 self.reveal(*to);
                 fx.invalidate(Provenance::Input);
@@ -488,6 +504,11 @@ impl<H: AppLike> Screen<H> for FavouritesScreen {
         }
     }
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }
+    fn redraw_focused(&self, f: &mut DrawFrame<'_, '_, H>, focus: Option<FocusKey<u32>>) {
+        let Some((row, col)) = focus.filter(|key| key.entry == self.entry).and_then(|key| self.locate(key.elem)) else { return };
+        let p = f.painter.alpha(f.page_alpha);
+        self.tile(row, col, true, f, p);
+    }
     fn links(&self, out: &mut Vec<Link>) {
         use crate::ui::containers::tabs::STRIP;
         if self.failed {
@@ -727,6 +748,55 @@ mod tests {
         assert_eq!(reconciled(&s, RETRY_ELEM), elem(&s, Kind::Movie, 0));
         s.land(nothing());
         assert_eq!(reconciled(&s, RETRY_ELEM), HomeTab::Favourites.strip_elem(), "an empty page has no control");
+    }
+
+    fn stepped(s: &mut FavouritesScreen, ev: ScreenEvent<TestHost>, focus: Option<u32>) -> (Handled, Vec<AppFx>) {
+        let measure = crate::ui::fixture::FixtureMeasure;
+        let cx = Cx::<TestHost> { views: (), tick: Default::default(), measure: &measure, press: Default::default(),
+            focus: nj_machine::machine::FocusRead { current: focus.map(|elem| s.key(elem)), ..Default::default() },
+            owner: nj_machine::machine::InputOwner::Entry(s.entry) };
+        let mut handled = Handled::No;
+        let sent = effects(|fx| handled = Machine::<TestHost>::step(s, &ev, &cx, fx));
+        (handled, sent)
+    }
+
+    /// Holding OK on a title sends its menu, beside the card; a person has none.
+    #[test]
+    fn holding_a_title_sends_its_menu_and_a_person_has_none() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        s.land(Favourites { movies: Some(vec![item("Movie", 1, "Alien"), item("Movie", 2, "Brazil")]),
+            people: Some(vec![person(9, "Ada")]), ..nothing() });
+        let hold = || ScreenEvent::PressHold(nj_machine::machine::PressId(1));
+        let second = elem(&s, Kind::Movie, 1);
+        let at = with_cx(&s, |cx| <FavouritesScreen as Focusable<TestHost>>::place(&s, &second, cx, At::Drawn)).unwrap().rect;
+        let (handled, sent) = stepped(&mut s, hold(), Some(second));
+        assert_eq!(handled, Handled::Yes);
+        let [AppFx::Content(ContentReq::ItemMenu(arg))] = &sent[..] else { panic!("one menu") };
+        let Card::Media(row) = &s.rows[0].cards[1] else { unreachable!() };
+        assert_eq!((&arg.rk, arg.host, arg.focus), (&row.rk, s.entry, Some(s.key(second))));
+        assert_eq!(arg.anchor, [at.x, at.y, at.w, at.h].map(f32::to_bits));
+        let ada = elem(&s, Kind::Person, 0);
+        let (handled, sent) = stepped(&mut s, hold(), Some(ada));
+        assert!(handled == Handled::No && sent.is_empty());
+    }
+
+    /// A mark set from the menu is written after the menu has closed, and a favourite is unmarked while a
+    /// title's page covers this one. Each reads again and takes no answer from before.
+    #[test]
+    fn a_change_is_read_again_and_an_earlier_answer_is_not_taken() {
+        let _lock = nj_base::testlock::serial();
+        for changed in [ScreenEvent::StoreChanged(crate::stores::StoreId::ViewState.ord(), 1), ScreenEvent::Uncover] {
+            let mut s = screen();
+            let early = effects(|fx| s.request(fx));
+            let [AppFx::Favourites { reply: early, .. }] = &early[..] else { panic!("one read") };
+            early.send(Some(nothing())).unwrap();
+            let (_, sent) = stepped(&mut s, changed, None);
+            let [AppFx::Favourites { reply, .. }] = &sent[..] else { panic!("read again") };
+            reply.send(Some(Favourites { movies: Some(vec![item("Movie", 1, "Alien")]), ..nothing() })).unwrap();
+            effects(|fx| s.poll(fx));
+            assert_eq!(s.kinds(), [Kind::Movie]);
+        }
     }
 
     /// The loading spinner turns with the frame clock rather than standing still.
