@@ -1197,6 +1197,15 @@ impl Bridge {
         self.refresh_browse_directory();
     }
 
+    /// One server's library holding `count` titles, as the Library's grid shows them.
+    #[cfg(all(test, feature = "hostsim"))]
+    pub(crate) fn seed_library_for_test(&mut self, sid: crate::catalog::ServerId, count: usize) {
+        self.stores.browse.borrow_mut().seed_registered_table_for_test([sid, sid]);
+        self.refresh_browse_directory();
+        self.browse_run(crate::stores::browse::BrowseCmd::SetCur(0));
+        self.stores.browse.borrow_mut().seed_items_for_test(count);
+    }
+
     /// Test hook: seed this owner's Hubs store directly — `stores` is private outside this file's
     /// own descendant modules, so a fixture built outside `app::bridge` (`app::recorder`'s own
     /// `mod tests`) reaches its owned `(state, adapter)` pair through here rather than the deleted
@@ -2713,9 +2722,11 @@ pub(crate) fn nav_select_tab(d: &mut Dispatcher<AppHost>, arg: AppArg) {
 ///
 /// The three-line decision `sync_page` made EVERY FRAME off the loop's route mirror, kept as an
 /// explicit operation called at the handful of moments that really mean "land on this page,
-/// whatever the history is": the Info card's *Go to Show*, the dev boot targets, and the auth
-/// landings. It is a LANDING rather than a navigation, which is why it reuses: pushing blindly
-/// would put a second copy of a page the user is already standing on over the first.
+/// whatever the history is": today, the player put back in front of a playback that runs without its
+/// page. It is a LANDING rather than a navigation, which is why it reuses: pushing blindly would put
+/// a second copy of a page the user is already standing on over the first. It must not follow another
+/// page operation in the same frame: it reads the committed stack, and its request replaces the
+/// pending one.
 pub(crate) fn show_page(d: &mut Dispatcher<AppHost>, want: AppArg) {
     use crate::ui::screen::ScreenArg;
     if d.nav.top_page().map(|e| e.arg.same_instance(&want)).unwrap_or(false) { return; }
@@ -2742,6 +2753,24 @@ pub(crate) fn nav_push_with_return(
     d: &mut Dispatcher<AppHost>, arg: AppArg, ret: ReturnState<u32, PageMemory>,
 ) {
     d.request_with_return(MachineId::Nav, NavOp::Push(arg), ret);
+}
+
+/// **Put a page in the top one's place**: the top leaves for good, and BACK goes to what was under it.
+pub(crate) fn nav_replace(d: &mut Dispatcher<AppHost>, arg: AppArg) {
+    d.request(MachineId::Nav, NavOp::Replace(arg));
+}
+
+/// **What the user sees on a page of the stack when it is uncovered**: the surface that was open
+/// over it when another page covered it (a title opened over a playlist), or the page itself.
+/// `None` for an entry that is no longer on the stack.
+pub(crate) fn front_of_page(d: &Dispatcher<AppHost>, page: EntryId) -> Option<&AppArg> {
+    let page = d.nav.tabs.stack.entries.iter().find(|e| e.id == page)?;
+    let surface = d.nav.covered_modals.iter().find(|(host, _)| *host == page.id)
+        .and_then(|(_, modals)| match modals.input_owner()? {
+            InputOwner::Entry(id) => modals.entry(id),
+            _ => None,
+        });
+    Some(&surface.unwrap_or(page).arg)
 }
 
 /// **Which PILL of the shared strip a page argument is**, for the pending selection the capsule

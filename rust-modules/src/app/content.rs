@@ -2201,10 +2201,10 @@ fn activate_home_item(app: &mut App, source: MachineId, entry: EntryId,
 /// the episode on screen was over and the next one held back, so the page reveals that next one,
 /// and one press goes on from there.
 pub(crate) fn restore_played_entry(app: &mut App, next_held: bool) {
-    // **The origin entry has just been uncovered by `exit_player`'s `PopTo`**, so the page to
-    // address is the top one and the `Spot` to restore is its OWN `ReturnState` — the state the
-    // container captured when the Play was requested. It was `App.play_from`'s `Node::Detail`
-    // spot, a copy of the same thing kept beside the tree.
+    // **The page to address is the top one.** After `exit_player` it is the origin entry, and the
+    // `Spot` to restore is its OWN `ReturnState` — the state the container captured when the Play
+    // was requested. After the Info card's *Go to Show/Movie* it can be the title's new page, which
+    // has no `Spot` yet: its item is still fetched again below, and no episode is revealed on it.
     let Some(entry) = app.pages.nav.top_page() else { return };
     let AppArg::Content(ContentArg::Detail { sid, rk }) = &entry.arg else { return };
     let meta = app.bridge.metadata_view();
