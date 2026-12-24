@@ -37,8 +37,10 @@ Spanish would provide:
 
 Keep placeholder names unchanged, but reorder them to suit the language. Translate the complete
 phrase. Never translate protocol identifiers, URLs, brand names or server-returned media titles.
-Double braces (`{{` and `}}`) render literal braces. A placeholder accepts `str` or `i64`;
-integers are formatted with the TV's regional settings. A plural message's `count` selects a
+Double braces (`{{` and `}}`) render literal braces. A placeholder accepts `str`, `i64` or
+`ordinal`. An `i64` is a quantity, written with the format locale's thousands separator; an `ordinal`
+is a number that names something, such as a season or an episode, and its digits stand ungrouped
+(season 2024 is not "2,024"). A plural message's `count` selects a
 CLDR cardinal category for the UI language. Other arguments must appear in every form; count
 may be omitted when the form spells it out. Belarusian, Russian and Czech need `one`, `few`, `many`, and `other`;
 Spanish and Portuguese (Brazil) need `one`, `many`, and `other`; English needs `one` and `other`; Simplified and

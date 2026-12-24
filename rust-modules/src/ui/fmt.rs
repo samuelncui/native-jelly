@@ -184,6 +184,59 @@ pub(crate) fn resolution(res: &str, width: i64, height: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::resolution;
+    use nj_platform::i18n::{language_on_this_thread_for_test, SHIPPED};
+
+    /// A season numbered by its year and an episode past the thousandth carry names, not
+    /// quantities: no thousands separator, in any language.
+    #[test]
+    fn season_and_episode_numbers_are_not_grouped() {
+        use nj_platform::i18n::msg;
+        for language in SHIPPED {
+            let _guard = language_on_this_thread_for_test(language);
+            for text in [super::episode_ordinal(2024, 2024), super::episode_address(2024, 2024),
+                msg::browse_detail_season_number(2024), msg::browse_detail_episode_number(2024),
+                msg::browse_collection_season_mark(2024), msg::widgets_card_season_episode(2024, 2024),
+                msg::widgets_card_episode(2024), msg::widgets_chapters_number(2024),
+                msg::widgets_tracks_track_ordinal(2024)] {
+                assert!(text.contains("2024") && !text.replace("2024", "").contains(|c: char| c.is_ascii_digit()),
+                    "{}: {text}", language.tag());
+            }
+        }
+    }
+
+    /// The television's 12- or 24-hour setting decides, and "by locale" leaves it to the locale; the
+    /// day period is the interface language's.
+    #[test]
+    fn a_time_of_day_follows_the_clock_setting() {
+        use nj_platform::i18n::{clock_on_this_thread_for_test, Preference::*};
+        let half_past_six = |language, clock| {
+            let _guard = clock_on_this_thread_for_test(language, clock);
+            super::time_of_day(18 * 3600 + 30 * 60, 0).replace(['\u{202f}', '\u{a0}'], " ")
+        };
+        for (language, twelve, by_locale) in [
+            (En, "6:30 PM", "6:30 PM"),
+            (Es, "6:30 p. m.", "18:30"),
+            (Be, "6:30 PM", "18:30"),
+            (Ru, "6:30 PM", "18:30"),
+            (ZhHans, "下午6:30", "18:30"),
+            (ZhHant, "下午6:30", "下午6:30"),
+            (PtBr, "6:30 PM", "18:30"),
+            (Cs, "6:30 odp.", "18:30"),
+        ] {
+            assert_eq!(half_past_six(language, "12"), twelve, "{language:?}");
+            assert_eq!(half_past_six(language, "24"), "18:30", "{language:?}");
+            assert_eq!(half_past_six(language, "locale"), by_locale, "{language:?}");
+        }
+    }
+
+    #[test]
+    fn the_12_hour_clock_starts_each_half_day_at_twelve() {
+        let _guard = nj_platform::i18n::clock_on_this_thread_for_test(nj_platform::i18n::Preference::En, "12");
+        let at = |h: i64, m: i64| super::time_of_day(h * 3600 + m * 60, 0).replace(['\u{202f}', '\u{a0}'], " ");
+        assert_eq!([at(0, 5), at(11, 59), at(12, 0), at(23, 59)], ["12:05 AM", "11:59 AM", "12:00 PM", "11:59 PM"]);
+        assert_eq!(super::clock_digits(12 * 3600, 0), "12:00");
+        assert_eq!(super::clock_digits(18 * 3600 + 30 * 60, 0), "6:30");
+    }
 
     /// A time of day is the local wall clock: the offset applies, and it wraps past midnight.
     #[test]
