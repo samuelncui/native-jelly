@@ -7,6 +7,7 @@
 use super::*;
 use nj_machine::machine::{Chrome, Host, InputEvent, PressRead, ScreenId};
 use crate::ui::screen::{At, Focusable, ScreenArg};
+use crate::ui::consts::GAP;
 
 #[derive(Clone, PartialEq, Eq)]
 struct TestArg;
@@ -118,6 +119,7 @@ fn bare(_guard: &nj_base::testlock::Serial, sid: ServerId, rk: &str) -> DetailSc
         about_lang_lift: crate::ui::text_lift::TextLift::new(),
         related: CardRow::new(),
         collection: CardRow::new(),
+        heading: Open::at(0.0),
         extras: CardRow::new(),
         cast: CardRow::new(),
         tabs: TabStrip::new(),
@@ -3276,6 +3278,153 @@ fn the_collection_shelf_sits_above_related_under_a_linked_heading() {
     assert_eq!((heading.len, shelf.len), (1, 4));
     assert!(heading.extent.y + heading.extent.h <= shelf.extent.y, "the heading sits above the cards");
     clear();
+}
+
+/// The white face of the collection's heading as the page draws it while the focus is on `elem`.
+fn heading_face(screen: &DetailScreen, elem: u32) -> Rect {
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let d = screen.detail(test_store().view()).unwrap();
+    let y = screen.heading_y(screen.section_top(7, d, &measure) - screen.scroll.pos);
+    let whole = Focusable::<TestHost>::place(screen, &collection::HEADING_ELEM, &cx(&measure, Some(elem)), At::Drawn).unwrap().rect;
+    let drawn = collection::heading_rect(d.collection.as_ref().unwrap(), y, screen.heading.get(), &measure);
+    assert!((whole.cy() - drawn.cy()).abs() < 0.01, "the pointer finds the heading where it is drawn");
+    drawn
+}
+
+fn on_screen(r: Rect) -> bool { r.y >= 0.0 && r.y + r.h <= crate::ui::consts::SCR_H }
+
+/// Every rectangle the page draws with the focus on `elem`.
+fn drawn_rects(screen: &mut DetailScreen, elem: u32) -> Vec<Rect> {
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let context = cx(&measure, Some(elem));
+    crate::ui::draw_census::capture(|| {
+        let mut f = DrawFrame::new(&context, crate::ui::Painter::recording());
+        nj_gfx::gfx::without_frame_clear(|| Screen::<TestHost>::draw(screen, &mut f));
+    }).into_iter().map(|(_, r)| r).collect()
+}
+
+/// The face is taller than the text it stands behind. The cards under it and the rows above it make room
+/// for it, on every frame, and the rows move once and in one direction.
+#[test]
+fn the_face_of_the_collections_heading_keeps_its_distance_on_every_frame() {
+    use nj_machine::machine::Tick;
+    let sid = ServerId::UNSET;
+    let mut movie = collection_movie(sid);
+    movie.extras = vec![Default::default(), Default::default()];
+    // The bar of a card half watched is drawn with the card's own rectangle.
+    let half = &mut movie.collection.as_mut().unwrap().members[1];
+    (half.resume_ms, half.dur_ns) = (1_800_000, 3_600_000_000_000);
+    let _guard = install(movie);
+    let mut screen = bare(&_guard, sid, "m1");
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let extra = extras::elem(0).unwrap();
+    let card = collection::elem(1).unwrap();
+    let related = related::elem(0).unwrap();
+    let to_heading = screen.section_top_settled(7, screen.detail(test_store().view()).unwrap(), &measure) - 400.0;
+    screen.scroll_target = to_heading;
+    screen.scroll = Spring::at(to_heading);
+    let (mut ms, mut faces, mut cards) = (0, 0, 0);
+    for path in [[extra, collection::HEADING_ELEM, card], [card, collection::HEADING_ELEM, extra],
+        [related, card, collection::HEADING_ELEM], [collection::HEADING_ELEM, card, collection::HEADING_ELEM]] {
+        for hold in [2, 6, 90] {
+            for elem in path {
+                let elem = screen.engine_key(elem).unwrap_or(elem);
+                let mut tops: Vec<Vec<f32>> = Vec::new();
+                for _ in 0..hold {
+                    ms += 16;
+                    step(&mut screen, &ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }), Some(elem));
+                    let drawn = drawn_rects(&mut screen, elem);
+                    let at = |local: u32| {
+                        let key = screen.engine_key(local).unwrap();
+                        Focusable::<TestHost>::place(&screen, &key, &cx(&measure, Some(elem)), At::Drawn).unwrap().rect
+                    };
+                    let face = heading_face(&screen, elem);
+                    let shows = |r: Rect| drawn.iter().any(|d| (d.x - r.x).abs() < 0.6 && (d.y - r.y).abs() < 0.6
+                        && (d.w - r.w).abs() < 1.1 && (d.h - r.h).abs() < 1.1);
+                    if screen.heading.get() > 0.01 { faces += 1; assert!(shows(face), "the face is not drawn at {face:?}"); }
+                    let first = at(card);
+                    if on_screen(first) { cards += 1; assert!(shows(first), "the card is not drawn at {first:?}"); }
+                    for i in 0..4 {
+                        let under = at(collection::elem(i).unwrap());
+                        assert!(under.y - face.y - face.h >= GAP - 0.05, "{:?} under the face, card {i} at {:?}", face, under);
+                    }
+                    for i in 0..2 {
+                        let over = at(extras::elem(i).unwrap());
+                        assert!(face.y - over.y - over.h >= GAP - 0.05, "{:?} over the face at {:?}", over, face);
+                    }
+                    tops.push(vec![at(extras::elem(1).unwrap()).y, at(related::elem(1).unwrap()).y]);
+                }
+                if hold == 90 {
+                    for row in 0..2 {
+                        let steps: Vec<f32> = tops.windows(2).map(|w| w[1][row] - w[0][row]).collect();
+                        assert!(steps.iter().all(|d| *d >= -0.01) || steps.iter().all(|d| *d <= 0.01),
+                            "row {row} goes back and forth on the way to {elem}: {steps:?}");
+                    }
+                    if elem == collection::HEADING_ELEM {
+                        let face = heading_face(&screen, elem);
+                        let (under, over) = (at_rest(&screen, card), at_rest(&screen, extra));
+                        assert!((under.y - face.y - face.h - GAP).abs() < 0.8, "{} under the face", under.y - face.y - face.h);
+                        assert!((face.y - over.y - over.h - GAP).abs() < 0.8, "{} over the face", face.y - over.y - over.h);
+                    }
+                }
+            }
+        }
+    }
+    assert!(faces > 100 && cards > 100, "{faces} faces and {cards} cards were on screen");
+    clear();
+}
+
+/// The pointer comes from a card to its heading, or from the heading to a card, and rests on any line of it:
+/// the focus moves there once, although both move for it.
+#[test]
+fn a_pointer_that_goes_between_the_heading_and_its_cards_moves_the_focus_once() {
+    use nj_machine::machine::Tick;
+    let sid = ServerId::UNSET;
+    let mut movie = collection_movie(sid);
+    movie.extras = vec![Default::default(), Default::default()];
+    let _guard = install(movie);
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let mut ms = 0;
+    let (heading, card) = (collection::HEADING_ELEM, collection::elem(0).unwrap());
+    for (from, to) in [(card, heading), (heading, card)] {
+        let mut line = 1.0;
+        loop {
+            let mut screen = bare(&_guard, sid, "m1");
+            screen.sync_keys(test_store().view());
+            let key = |screen: &DetailScreen, local: u32| screen.engine_key(local).unwrap();
+            let mut frame = |screen: &mut DetailScreen, elem: u32| {
+                ms += 16;
+                step(screen, &ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }), Some(elem));
+            };
+            let (start, goal) = (key(&screen, from), key(&screen, to));
+            for _ in 0..90 { frame(&mut screen, start); }
+            let at = |screen: &DetailScreen, elem: u32, focus: u32|
+                Focusable::<TestHost>::place(screen, &elem, &cx(&measure, Some(focus)), At::Drawn).unwrap().rect;
+            let target = at(&screen, goal, start);
+            if line >= target.h { break; }
+            let (x, y) = (target.x + 60.0, target.y + line);
+            let stops = [heading, card, extras::elem(0).unwrap()].map(|local| key(&screen, local));
+            let (mut focus, mut moves) = (start, 0);
+            for _ in 0..60 {
+                let under = stops.into_iter().find(|&elem| {
+                    let r = at(&screen, elem, focus);
+                    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+                });
+                if let Some(elem) = under.filter(|&elem| elem != focus) { focus = elem; moves += 1; }
+                frame(&mut screen, focus);
+            }
+            assert_eq!((focus, moves), (goal, 1), "on line {line} of {to}, from {from}");
+            line += 9.0;
+        }
+    }
+    clear();
+}
+
+/// Where the card `local` is drawn while the collection's heading holds the focus.
+fn at_rest(screen: &DetailScreen, local: u32) -> Rect {
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let key = screen.engine_key(local).unwrap();
+    Focusable::<TestHost>::place(screen, &key, &cx(&measure, Some(collection::HEADING_ELEM)), At::Drawn).unwrap().rect
 }
 
 #[test]

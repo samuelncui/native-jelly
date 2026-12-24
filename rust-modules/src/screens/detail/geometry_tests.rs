@@ -104,7 +104,7 @@ fn bare(sid: ServerId, rk: &str) -> DetailScreen {
         about_card_lift: crate::ui::text_lift::TextLift::new(),
         about_lang_lift: crate::ui::text_lift::TextLift::new(),
         related: CardRow::new(),
-        collection: CardRow::new(),
+        collection: CardRow::new(), heading: Open::at(0.0),
         extras: CardRow::new(),
         cast: CardRow::new(),
         tabs: TabStrip::new(),

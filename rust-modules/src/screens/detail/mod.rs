@@ -29,7 +29,7 @@ use crate::catalog::ServerId;
 use crate::stores::metadata::MetadataCmd;
 use crate::stores::viewstate::ViewStateCmd;
 use crate::stores::{StoreCmd, StoreId};
-use crate::ui::card_row::{self, CardRow, RowLifts, RowStyle, Shelf};
+use crate::ui::card_row::{self, CardRow, Open, RowLifts, RowStyle, Shelf};
 use crate::ui::consts::{HEADING_H, ROW_GAP};
 use crate::ui::frame::Budget;
 use crate::ui::hero_logo::{HeroLogo, LogoRung};
@@ -192,6 +192,8 @@ pub(crate) struct DetailScreen {
     about_lang_lift: TextLift,
     related: CardRow,
     collection: CardRow,
+    /// How far the face behind the collection's heading is open.
+    heading: Open,
     extras: CardRow,
     cast: CardRow,
     tabs: TabStrip,
@@ -420,6 +422,7 @@ impl DetailScreen {
             about_lang_lift: TextLift::new(),
             related: CardRow::new(),
             collection: CardRow::new(),
+            heading: Open::at(0.0),
             extras: CardRow::new(),
             cast: CardRow::new(),
             tabs: TabStrip::new(),
@@ -670,7 +673,8 @@ impl DetailScreen {
             }
             Some(at) if at.is_card() => {
                 let section = at.section();
-                self.cards(section, d, self.section_top(section, d, measure) - self.scroll.pos, Some(at), f.press.scale)
+                let top = self.section_top(section, d, measure) + self.under_heading(section) - self.scroll.pos;
+                self.cards(section, d, top, Some(at), f.press.scale)
                     .draw_focused(f.painter, f.measure, |i| face(section, d, i), |i| label(section, d, i), |_, _, _, _| {});
             }
             _ => {}
@@ -802,9 +806,27 @@ impl DetailScreen {
             3 => RowStyle::HOME.room(self.related.open()),
             4 => RowStyle::CAST.room(self.cast.open()),
             6 => extras::STYLE.room(self.extras.open()),
-            7 => RowStyle::HOME.room(self.collection.open()),
+            7 => {
+                let (cards, heading) = (RowStyle::HOME.room(self.collection.open()), self.heading_room());
+                (cards.0 + heading.0, cards.1 + heading.1)
+            }
             _ => (0.0, 0.0),
         }
+    }
+
+    /// What the face behind the collection's heading takes from the rows above, and from the cards under it.
+    fn heading_room(&self) -> (f32, f32) {
+        crate::ui::linked_heading::room(self.heading.get())
+    }
+
+    /// The top of the collection's heading in a section that stands at `top`: it gives way to its cards.
+    fn heading_y(&self, top: f32) -> f32 {
+        top - RowStyle::HOME.room(self.collection.open()).0
+    }
+
+    /// How far the cards of a section give way to its own heading on this frame.
+    fn under_heading(&self, section: i32) -> f32 {
+        if section == 7 { self.heading_room().1 } else { 0.0 }
     }
 
     /// How far a section stands from its settled place, to give way to the one that holds focus.
@@ -1152,7 +1174,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 }),
                 7 => {
                     if let Some(c) = d.collection.as_ref() {
-                        let heading = collection::heading_rect(c, top, 0.0, false, measure);
+                        let heading = collection::heading_rect(c, top, 1.0, measure);
                         out.push(crate::ui::linked_heading::group_spec(collection::HEADING_GROUP, heading));
                     }
                     out.push(GroupSpec {
@@ -1355,7 +1377,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             }
             Located::Related(i) | Located::Extras(i) | Located::Collection(i) | Located::Cast(i) => {
                 let (section, d) = (located.section(), d?);
-                let top = self.section_top_at(section, d, measure, at) - vertical;
+                let aside = if at == At::Drawn { self.under_heading(section) } else { 0.0 };
+                let top = self.section_top_at(section, d, measure, at) + aside - vertical;
                 let shelf = self.cards(section, d, top, Some(located), 1.0);
                 // The rest rect is the fully popped card, like the still's.
                 let rest = shelf.settled(i).rect();
@@ -1365,10 +1388,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 let d = d?;
                 let c = d.collection.as_ref()?;
                 let top = self.section_top_at(7, d, measure, at) - vertical;
-                let lift = if at == At::Drawn { self.room(7).0 } else { 0.0 };
-                let focused = cx.focus.current.is_some_and(|k| k.elem == collection::HEADING_ELEM);
-                let rect = collection::heading_rect(c, top, lift, focused, measure);
-                (rect, collection::heading_rect(c, top, 0.0, true, measure), Some(0))
+                let y = if at == At::Drawn { self.heading_y(top) } else { top };
+                (collection::heading_rect(c, y, 1.0, measure), collection::heading_rect(c, top, 1.0, measure), Some(0))
             }
             Located::About(i) => {
                 let d = d?;
@@ -1931,8 +1952,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                         }
                     }
                     3 | 4 | 6 | 7 => {
-                        let shelf = self.cards(section, d, top, focus, crate::ui::press::scale());
-                        let heading_y = top - self.room(section).0;
+                        let shelf = self.cards(section, d, top + self.under_heading(section), focus, crate::ui::press::scale());
+                        let heading_y = if section == 7 { self.heading_y(top) } else { top - self.room(section).0 };
                         let title = match section {
                             4 => Some(nj_platform::i18n::msg::browse_detail_cast()),
                             6 => Some(nj_platform::i18n::msg::browse_detail_extras()),
@@ -1944,8 +1965,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                                 f32::INFINITY, f.measure);
                         } else if let Some(c) = d.collection.as_ref() {
                             let h = collection::heading(c);
-                            h.draw(below_hero, crate::ui::consts::MARGIN_X, heading_y,
-                                f32::from(focus == Some(Located::CollectionHeading)), &h.measure(f.measure));
+                            h.draw(below_hero, crate::ui::consts::MARGIN_X, heading_y, self.heading.get(), &h.measure(f.measure));
                         }
                         shelf.draw(below_hero, f.measure, |i| face(section, d, i), |i| label(section, d, i), |p, i, at, focused| {
                             if section == 4 { cast::caption(p, d, i, at, focused, f.measure); }
@@ -2991,6 +3011,7 @@ impl DetailScreen {
             };
             self.collection
                 .update(collection::len(d), collection_focus, &RowStyle::HOME, dt);
+            self.heading.step(focused == Some(Located::CollectionHeading), &RowStyle::HOME, dt);
             let extras_focus = match focused {
                 Some(Located::Extras(i)) => Some(i),
                 _ => None,

@@ -68,18 +68,12 @@ pub(crate) fn heading(c: &CollectionShelf) -> LinkedHeading<'_> {
     LinkedHeading::heading(&c.title).total(c.count)
 }
 
-/// The heading's face at `top` (the section's top on the caller's scroll basis), `lift` being the
-/// row's live label lift — 0 on a settled basis.
-pub(crate) fn heading_rect(
-    c: &CollectionShelf,
-    top: f32,
-    lift: f32,
-    focused: bool,
-    measure: &dyn Measure,
-) -> Rect {
+/// The heading's face with its capitals from `y` down, `open` as far as that; the pointer and the focus
+/// take the heading to be the whole face, at 1.
+pub(crate) fn heading_rect(c: &CollectionShelf, y: f32, open: f32, measure: &dyn Measure) -> Rect {
     let h = heading(c);
     let m = h.measure(measure);
-    h.face_rect(crate::ui::consts::MARGIN_X, top - lift, f32::from(focused), &m)
+    h.face_rect(crate::ui::consts::MARGIN_X, y, open, &m)
 }
 
 #[cfg(test)]
