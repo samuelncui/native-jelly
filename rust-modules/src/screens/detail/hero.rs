@@ -29,7 +29,7 @@ use crate::ui::label::HAlign;
 use nj_machine::machine::{GroupId, Measure};
 use crate::ui::text_view::TextView;
 use crate::ui::control_line::{ControlLine, Edge, Way};
-use crate::ui::widgets::{CircleButton, Pops, PosterMark};
+use crate::ui::widgets::{CircleButton, Pops, PosterMark, CTRL_FOCUS_SCALE};
 use crate::ui::{theme, Painter, Rect};
 
 /// The hero's whole `u32` elem namespace. A later Detail package's own range must start here.
@@ -642,10 +642,12 @@ fn compact_rest(measure: &dyn Measure, set: HeroSet) -> HeroWidths {
     }
 }
 
-/// How much wider the compact row may grow before it reaches the People column.
+/// How much wider one disc of the compact row may open before the row reaches the People column: the
+/// disc has the focus, so it also grows, and the row ends that much further to the right.
 pub(crate) fn compact_room(measure: &dyn Measure, set: HeroSet) -> f32 {
     let last = hero_btn_rect_at(set, hero_ctls(set).1 - 1, 0.0, compact_rest(measure, set));
-    FACTS_R - (last.x + last.w)
+    let grows = (CTRL_FOCUS_SCALE - 1.0) * 0.5;
+    (FACTS_R - (last.x + last.w) - grows * CD) / (1.0 + grows)
 }
 
 /// `label` as a compact row with `room` to spare ([`compact_room`]) can show it: whole, or with its
@@ -1850,9 +1852,19 @@ mod tests {
         }
     }
 
+    /// Where the row ends on a frame that has grown each of `focus` as far as its phase, 0 to 1.
+    fn drawn_end(set: HeroSet, widths: HeroWidths, focus: &[(usize, f32)]) -> f32 {
+        let mut pops = Pops::REST;
+        for &(i, e) in focus {
+            pops.grown[i] = pops.grown[i].max(1.0 + (CTRL_FOCUS_SCALE - 1.0) * e);
+        }
+        let last = hero_line(set, 0.0, widths, pops).face(hero_ctls(set).1 - 1);
+        last.x + last.w
+    }
+
     /// **No control is ever left out for want of room.** A row that does not fit is drawn compact, and
-    /// then ends before the People column at rest, with any one disc open, and at every phase of the
-    /// focus moving from one disc to another.
+    /// then ends before the People column with any one disc open and grown by the focus, and at every
+    /// phase of the focus moving from one disc to another.
     #[test]
     fn a_row_that_does_not_fit_shows_every_control_and_never_crosses_the_people_column() {
         let measure = crate::ui::fixture::FixtureMeasure;
@@ -1867,11 +1879,12 @@ mod tests {
                     for e in [0.0, 0.3, 0.6, 1.0] {
                         let mut unfurl = [0.0; DISC_SLOTS];
                         // the one left closes more slowly than the next one opens
-                        if let Some(s) = slot(from) { unfurl[s] = (1.2_f32 - e).min(1.0); }
+                        let left = (1.2_f32 - e).min(1.0);
+                        if let Some(s) = slot(from) { unfurl[s] = left; }
                         if let Some(s) = slot(to) { unfurl[s] = e; }
                         let widths = compact_widths(&measure, set, unfurl, true, true);
-                        let last = hero_btn_rect_at(set, n - 1, 0.0, widths);
-                        assert!(last.x + last.w <= FACTS_R + 0.01, "set={set:?} ends at {}", last.x + last.w);
+                        let end = drawn_end(set, widths, &[(from, left), (to, e)]);
+                        assert!(end <= FACTS_R + 0.01, "set={set:?} from {from} to {to} at {e} ends at {end}");
                         opened += usize::from((1..n).any(|i| hero_btn_rect_at(set, i, 0.0, widths).w > CD));
                     }
                 }
@@ -1898,10 +1911,10 @@ mod tests {
         });
     }
 
-    /// **The rows a page can show, in every language, with the shipped font.** At rest every control
-    /// fits. On a page of one source every label opens whole but one, in the two longest languages;
-    /// *Also available* takes the room of a disc, and a few more are cut. A new string or a new
-    /// control that cuts another label has to be looked at.
+    /// **The rows a page can show, in every language, with the shipped font.** Every control fits, with
+    /// the focus on any of them. On a page of one source every label opens whole but one, in the two
+    /// longest languages; *Also available* takes the room of a disc, and a few more are cut. A new
+    /// string or a new control that cuts another label has to be looked at.
     #[test]
     fn only_these_labels_are_cut_in_any_language() {
         use nj_base::fontcov::advances::ShippedMeasure as M;
@@ -1927,9 +1940,15 @@ mod tests {
                     let room = compact_room(&M, set);
                     assert!(room > 0.0, "{} {set:?}: the discs alone fit", language.tag());
                     let (controls, n) = hero_ctls(set);
-                    for &ctl in &controls[..n] {
+                    for (i, &ctl) in controls[..n].iter().enumerate() {
                         for starred in [false, true] {
-                            let Some((_, label)) = compact_verb(ctl, series && set.restart, starred) else { continue };
+                            let named = series && set.restart;
+                            let mut unfurl = [0.0; DISC_SLOTS];
+                            let verb = compact_verb(ctl, named, starred);
+                            if let Some((slot, _)) = verb { unfurl[slot] = 1.0; }
+                            let end = drawn_end(set, compact_widths(&M, set, unfurl, named, starred), &[(i, 1.0)]);
+                            assert!(end <= FACTS_R + 0.01, "{} {set:?}: {ctl:?} open ends at {end}", language.tag());
+                            let Some((_, label)) = verb else { continue };
                             if &*compact_label(&M, room, label) != label {
                                 let cut = if set.alt { &mut cut_with_alt } else { &mut cut };
                                 cut.insert((language.tag(), ctl.elem()));
