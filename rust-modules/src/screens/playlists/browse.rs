@@ -27,11 +27,17 @@ pub(super) const EDIT: u32 = 13;
 const FIRST: u32 = 32;
 const CREATE: u32 = 1;
 pub(super) const RETRY: u32 = 12;
-pub(super) const HEADER: f32 = widgets::TOP_BAR_BOTTOM + space::LG;
-const TITLE: f32 = HEADER + 62.0;
-const META: f32 = TITLE + 80.0;
-const SUMMARY: f32 = META + space::LG;
-const GRID_TOP: f32 = SUMMARY + 131.0;
+/// The header: the page's or the list's name, the selected item's title and one line of facts. Its
+/// height never depends on the item, so the wall never moves.
+pub(super) const HEADER: f32 = widgets::TOP_BAR_BOTTOM + space::MD;
+/// The capitals of a LABEL line and of a DISPLAY title.
+const LABEL_CAP: f32 = 20.0;
+const TITLE_CAP: f32 = 36.0;
+/// The title's cap top.
+const TITLE: f32 = HEADER + LABEL_CAP + space::SM;
+/// The middle of the line of facts.
+const META: f32 = TITLE + TITLE_CAP + space::MD + LABEL_CAP * 0.5;
+const GRID_TOP: f32 = META + LABEL_CAP * 0.5 + space::LG;
 const GRID_CLIP: Rect = Rect::new(0.0, GRID_TOP - space::MD, SCR_W, SCR_H - GRID_TOP + space::MD);
 /// Where the grid stands, for what is said in its place.
 const GRID_REGION: Rect = Rect::new(0.0, GRID_TOP, SCR_W, SCR_H - GRID_TOP - MARGIN_Y);
@@ -110,10 +116,6 @@ impl<'a> Card<'a> {
             Self::Video(e) => (*e as *const Entry as usize, TileKind::Other, &e.name, e.thumb.as_str()),
         };
         TileFacts { owner, src: sid.raw(), kind, title, thumb, ..Default::default() }
-    }
-
-    fn overview(&self) -> &'a str {
-        match self { Self::List(p, _) => &p.overview, Self::Video(e) => &e.overview }
     }
 }
 
@@ -410,8 +412,8 @@ impl PlaylistsScreen {
         let rect = self.control_rect(primary, f.measure);
         let text_w = rect.x - MARGIN_X - space::LG;
         let heading = f.measure.fit_line(crumb, text_w, size::LABEL, true);
-        Label::new(heading.as_ptr(), size::LABEL, theme::TEXT_SECONDARY).bold()
-            .draw(p, Rect::new(MARGIN_X, HEADER, text_w, 64.0));
+        Label::new(heading.as_ptr(), size::LABEL, theme::TEXT_SECONDARY).bold().v(VAlign::CapTop)
+            .draw(p, Rect::new(MARGIN_X, HEADER, text_w, 0.0));
         let on = focused == Some(primary);
         let scale = if on { widgets::CTRL_FOCUS_SCALE * press_scale(f.press.scale) } else { 1.0 };
         let mut button = Button::new(self.control_label(primary).as_ptr(), size::BODY, rect)
@@ -421,23 +423,24 @@ impl PlaylistsScreen {
         if f.records_stops() { f.stop(p, Stop { key: self.key(primary), rect: rect.scaled(scale), rest_rect: rect,
             clip: Rect::FULL, hover: Hover::Focus, activate: Activate::Press }); }
 
-        let width = SCR_W - 2.0 * MARGIN_X;
         if let (Some(card), Some(info)) = (self.card(index), &self.preview) {
-            let title = f.measure.fit_line(card.facts(self.sid).title, width, size::DISPLAY, true);
+            // The title stands beside the controls, not under them.
+            let title = f.measure.fit_line(card.facts(self.sid).title, text_w, size::DISPLAY, true);
             Label::new(title.as_ptr(), size::DISPLAY, theme::TEXT_PRIMARY).bold().v(VAlign::CapTop)
-                .draw(p, Rect::new(MARGIN_X, TITLE, width, 0.0));
+                .draw(p, Rect::new(MARGIN_X, TITLE, text_w, 0.0));
+            // What went wrong takes the place of the facts.
+            let (line, rating) = if self.notice == Notice::None { (info.line.as_str(), info.rating.as_ref()) }
+                else { (self.status(), None) };
             let mut x = MARGIN_X;
-            if let Some(score) = &info.rating {
+            if let Some(score) = rating {
                 x += widgets::rating_group(p, x, META, msg::jellyfin_playlist_rating(), &[RatingCell {
                     mark: &[], value: score, suffix: fmt::rating_suffix(RatingScale::OutOfTen),
                 }], f.measure) + space::MD;
             }
             let meta_w = SCR_W - MARGIN_X - x;
-            let line = f.measure.fit_line(&info.line, meta_w, size::LABEL, false);
+            let line = f.measure.fit_line(line, meta_w, size::LABEL, false);
             Label::new(line.as_ptr(), size::LABEL, theme::TEXT_SECONDARY)
                 .draw(p, Rect::new(x, META, meta_w, 0.0));
-            TextView::new(card.overview(), size::BODY, theme::TEXT_READING).with_measure(f.measure)
-                .leading(39.0).max_lines(2).draw(p, Rect::new(MARGIN_X, SUMMARY, width, 88.0));
         } else if let Some(read_out) = self.read_out(self.wait.ms()) {
             read_out.focused(focused == Some(RETRY)).draw_measured(&Env::inert(), p, f.measure);
             if let Some(rect) = self.retry_rect(f.measure) {
@@ -489,9 +492,8 @@ mod tests {
         assert!(empty.rating.is_none());
         let e = Entry { year: Some(2010), runtime_ms: Some(5_400_000),
             certificate: "PG".into(), genres: vec!["Drama".into(), "Family".into()], rating: Some(8.4),
-            overview: "An unforgettable trip.".into(), ..Default::default() };
+            ..Default::default() };
         let info = Preview::new(key, Card::Video(&e));
-        assert_eq!(Card::Video(&e).overview(), "An unforgettable trip.");
         for part in ["2010", &fmt::dur_short(5_400_000), "PG", "Drama", "Family"] {
             assert!(info.line.contains(part));
         }

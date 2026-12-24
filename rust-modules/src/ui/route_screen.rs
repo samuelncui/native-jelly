@@ -763,13 +763,13 @@ impl RouteLayout {
     /// `screen` measures its top from the safe area, which is right for a route that owns the
     /// whole frame and wrong under the bar: [`TOP_INSET`] then clears the bar's bottom edge by a
     /// few pixels, and the title and first section label read as part of the chrome. Under the bar
-    /// the frame starts one `space::LG` below [`widgets::TOP_BAR_BOTTOM`] — the anchor the
+    /// the frame starts one `space::MD` below [`widgets::TOP_BAR_BOTTOM`] — the anchor the
     /// Library's pinned header and the Playlists poster header already use — so moving between a
     /// poster page and a table page leaves the header where it was.
     ///
     /// [`widgets::TOP_BAR_BOTTOM`]: crate::ui::widgets::TOP_BAR_BOTTOM
     pub(crate) fn below_tab_bar() -> Self {
-        Self::columns(NARRATIVE_W, crate::ui::widgets::TOP_BAR_BOTTOM + theme::space::LG)
+        Self::columns(NARRATIVE_W, crate::ui::widgets::TOP_BAR_BOTTOM + theme::space::MD)
     }
 
     fn columns(copy_w: f32, top: f32) -> Self {
