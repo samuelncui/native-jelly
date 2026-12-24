@@ -1774,6 +1774,7 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
             }
         }
         // the pointer resting at an edge glides the page or the row under it (`input::EdgeScroll`)
+        app.ptr.edge.page(app.pages.nav.top_page().map(|page| page.id));
         if !matches!(app.route(), AppArg::Player)
             && !app.ptr.dpad_mode
             && !app.ptr.button_down
@@ -3338,6 +3339,46 @@ mod lifecycle_regression_tests {
         assert!(glide(&mut app, off, row) > 30, "off the buttons, at the edge, the page glides");
         assert_eq!(glide(&mut app, tab.cx(), row), 0, "on a bar button the glide stops");
         assert!(glide(&mut app, off, row) > 30, "off it again the glide goes on");
+    }
+
+    /// **A page that comes under a resting pointer does not roll away, through the real loop**: another
+    /// page is opened with the pointer at the bottom edge, and gone back from. Each stays where it is
+    /// until the pointer has left the edge or travelled.
+    #[test]
+    fn a_page_opened_or_gone_back_to_does_not_glide_under_a_resting_pointer() {
+        let _serial=nj_base::testlock::serial();
+        let mut app=app();
+        let detail=|rk: &str| AppArg::Content(crate::screens::registry::ContentArg::Detail {
+            sid: crate::catalog::ServerId::UNSET, rk: rk.into() });
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app,0);
+        super::super::bridge::nav_push(&mut app.pages, detail("a"));
+        frame(&mut app,16);
+        let mut t=1_000u32;
+        let mut glides=|app: &mut App, x: i32| {
+            app.ev=[0;128];
+            app.ev[20..24].copy_from_slice(&x.to_ne_bytes());
+            app.ev[24..28].copy_from_slice(&1070i32.to_ne_bytes());
+            let mut fr=Frame::begin(&app.player.session, app.bridge.metadata_view());
+            event(app,&mut fr,SDL_MOUSEMOTION);
+            app.inputs.clear();
+            (0..60).filter(|_| {
+                t+=16;
+                let mut fr=Frame::begin(&app.player.session, app.bridge.metadata_view());
+                fr.now=t;
+                unsafe { playback_tick(app,&mut fr); }
+                app.inputs.drain(..).any(|e| matches!(e.kind, nj_machine::machine::InputKind::Wheel { .. }))
+            }).count()
+        };
+        assert!(glides(&mut app, 400) > 30, "the page the pointer came to");
+        super::super::bridge::nav_push(&mut app.pages, detail("b"));
+        frame(&mut app,32);
+        assert_eq!(glides(&mut app, 401), 0, "the page that was opened");
+        let ret=app.pages.return_state();
+        super::super::bridge::nav_pop_with_return(&mut app.pages, ret);
+        frame(&mut app,48);
+        assert_eq!(glides(&mut app, 402), 0, "the page that was gone back to");
+        assert!(glides(&mut app, 700) > 30, "the pointer has travelled");
     }
 
     #[test]

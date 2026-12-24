@@ -28,7 +28,8 @@
 use nj_machine::machine::{EntryId, FocusKey};
 use super::screen::{Activate, Hover, Stop};
 
-/// How far the pointer must travel after a D-pad press before hover parks focus again.
+/// How far the pointer must travel after a D-pad press before hover parks focus again, and after
+/// another page came under it at an edge before it glides that page (`app::input::EdgeScroll`).
 pub const DPAD_TRAVEL_PX: f32 = 120.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

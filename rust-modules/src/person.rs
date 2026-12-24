@@ -316,8 +316,8 @@ impl PersonState {
         self.pages.last()
     }
 
-    /// Let go of every person no page shows. The navigation stack is asked every frame, so there is
-    /// no way off a page that forgets to say so.
+    /// Let go of every person no page shows. The navigation is asked every frame, so there is no way
+    /// off a page that forgets to say so.
     pub(crate) fn keep(&mut self, adapter: &PersonAdapter, shown: impl Fn(ServerId, &str) -> bool) {
         if self.current().is_some_and(|p| !shown(p.sid, &p.key)) {
             self.supersede(adapter);

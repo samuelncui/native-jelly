@@ -796,7 +796,7 @@ fn the_players_own_item_goes_with_the_player() {
     play("e3");
     run(test_state(), test_adapter(), RequestDetail { sid, rk: "e3".into(), season: None });
     keep(false);
-    assert_eq!(open(), ["show"], "a page asked for it: only the stack keeps it now");
+    assert_eq!(open(), ["show"], "a page asked for it: only the navigation keeps it now");
     test_adapter().run_held_detail_fetches_for_test();
     pump_detail(test_state(), test_adapter());
     clear(test_state(), test_adapter());

@@ -119,7 +119,7 @@ pub(crate) struct Playhead {
 #[derive(Default)]
 pub(crate) struct MetadataState {
     /// One for each title that is open, the one asked for last at the end. A page is here as long
-    /// as the navigation stack has it ([`keep_pages`]), so Back finds it as it was left.
+    /// as the navigation has it ([`keep_pages`]), so Back finds it as it was left.
     pages: Vec<Page>,
     now: Option<NowPlaying>,
     playing: Option<PlayingItem>,
@@ -189,8 +189,8 @@ impl MetadataState {
     }
 }
 
-/// Let go of every title that no page shows. The navigation stack is the one owner of what stays: it
-/// is asked every frame (`app::bridge::frame`), so there is no way off a page that forgets to say so.
+/// Let go of every title that no page shows. The navigation is the one owner of what stays: it is
+/// asked every frame (`app::bridge::frame`), so there is no way off a page that forgets to say so.
 /// What only the player asked for goes when the player has closed.
 pub(crate) fn keep_pages(state: &mut MetadataState, shown: impl Fn(crate::catalog::ServerId, &str) -> bool, player: bool) {
     state.pages.retain_mut(|page| {

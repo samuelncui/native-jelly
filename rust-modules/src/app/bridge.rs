@@ -203,15 +203,15 @@ pub(crate) fn execute_session_command(d: &mut Dispatcher<AppHost>, command: crat
         Delivery::Machine(AppMsg::Session(crate::auth::owner::SessionEvent::Command(command)))));
 }
 
-/// Tell the stores of content pages which pages there are. The stack is the one owner of a page's
-/// data: whatever takes a page off it (Back, a tab, a sign-out, a deletion, the player closing), its
-/// data goes in the same frame, and no page has to ask for that itself.
+/// Tell the stores of content pages which pages there are. The navigation is the one owner of a page's
+/// data, on the stack or over another page (a title opened from a playlist): whatever ends a page
+/// (Back, a tab, a sign-out, a deletion, the player closing), its data goes in the same frame, and no
+/// page has to ask for that itself.
 pub(crate) fn keep_open_pages(d: &Dispatcher<AppHost>, rig: &mut Bridge) {
     use crate::screens::registry::ContentArg;
-    let entries = &d.nav.tabs.stack.entries;
-    let any = |shows: &dyn Fn(&ContentArg) -> bool| entries.iter()
+    let any = |shows: &dyn Fn(&ContentArg) -> bool| d.nav.entries()
         .any(|entry| matches!(&entry.arg, AppArg::Content(arg) if shows(arg)));
-    let player = entries.iter().any(|entry| matches!(entry.arg, AppArg::Player));
+    let player = d.nav.entries().any(|entry| matches!(entry.arg, AppArg::Player));
     rig.stores.metadata.keep(|sid, rk| any(&|arg| matches!(arg, ContentArg::Detail { sid: s, rk: r } if *s == sid && r == rk)), player);
     rig.stores.person.keep(|sid, key| any(&|arg| matches!(arg, ContentArg::Person { sid: s, key: k, .. } if *s == sid && k == key)));
     rig.stores.collection.keep(|id| any(&|arg| matches!(arg, ContentArg::Collection(c) if c.same_collection(id))));
