@@ -2857,7 +2857,8 @@ impl DetailScreen {
             let (controls, n) = hero::hero_ctls(set);
             elems.extend(controls[..n].iter().map(|c| (c.elem(), Activate::Press)));
         }
-        if let Some(d) = self.detail(meta) {
+        // `draw` shows nothing below the hero while the page waits for the row it goes back to.
+        if let Some(d) = self.detail(meta).filter(|_| !self.row_waiting(meta)) {
             elems.extend(
                 (0..d.seasons.len().min(64))
                     .filter_map(|i| season::elem(i).map(|e| (e, Activate::Press))),

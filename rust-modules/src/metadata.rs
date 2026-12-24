@@ -3941,7 +3941,9 @@ fn begin_detail_request(adapter: &MetadataAdapter, sid: crate::catalog::ServerId
     // drop any season fetch in flight for the OLD item — its landing would patch the new one
     supersede_season(adapter);
     // NOT supersede_detail(): the generation must move (a stale landing is discarded) but
-    // DETAIL_DONE must stay behind so `detail_loading()` reports this fetch as in flight
+    // DETAIL_DONE must stay behind so `detail_loading()` reports this fetch as in flight.
+    // Rows the replaced request still owed go with it: if this one fails, the loaded item stays
+    // without them until it is opened again.
     let gen = adapter.detail_gen.fetch_add(1, Ordering::SeqCst) + 1;
     record::cancel_all(adapter);
     #[cfg(test)]

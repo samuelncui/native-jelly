@@ -4029,3 +4029,35 @@ fn a_fresh_open_does_not_ask_again_while_its_rows_are_on_their_way() {
     assert!(asks(&mut screen), "a later open reads the item again");
     clear();
 }
+
+/// While the page waits for the row it goes back to, nothing below the hero is drawn, so the pointer
+/// must find nothing there. The hero's buttons stay, and the cards come back with the row.
+#[test]
+fn a_page_waiting_for_its_row_registers_no_stops_below_the_hero() {
+    let sid = ServerId::UNSET;
+    let guard = install(detail(sid, "other"));
+    let related = crate::metadata::Related { rk: "r".into(), ..Default::default() };
+    let whole = Detail { related: vec![related], ..detail(sid, "show") };
+    let mut so_far = detail(sid, "show");
+    so_far.pending.related = true;
+    let generation = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), sid, "show");
+    let (state, adapter) = test_store().split_for_test();
+    assert!(crate::metadata::land_detail_so_far_for_test(state, adapter, generation, so_far));
+    let mut screen = bare(&guard, sid, "show");
+    screen.restore(&Spot { section: section::SectionId::Related.raw(), ..Default::default() }, test_store().view());
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let context = cx(&measure, None);
+    let stops = |screen: &DetailScreen| -> Vec<u32> {
+        let mut draw = DrawFrame::new(&context, crate::ui::Painter::root());
+        screen.record_stops(&mut draw);
+        draw.into_stops().iter().map(|stop| stop.key.elem).collect()
+    };
+    let waiting = stops(&screen);
+    assert!(waiting.contains(&hero::ELEM_PLAY));
+    assert!(waiting.iter().all(|elem| hero::HeroCtl::of_elem(*elem).is_some()), "unseen stops: {waiting:?}");
+    let (state, adapter) = test_store().split_for_test();
+    assert!(crate::metadata::land_detail_for_test(state, adapter, sid, "show", generation, Some(whole)));
+    screen.sync_keys(test_store().view());
+    assert!(stops(&screen).contains(&about::CARD_ELEM));
+    clear();
+}
