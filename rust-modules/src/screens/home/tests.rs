@@ -298,7 +298,7 @@ fn a_failed_home_stands_on_the_page_readout_lines() {
 // supplies no independent motion signal that could omit one of these terms.
 fn observe_card(h: &mut crate::ui::card_motion::History, s: &HomeScreen, ms: u32) -> crate::ui::card_motion::Verdict {
     h.begin();
-    h.observe(crate::ui::card_motion::Identity { owner: 1, asset: 1 }, s.drawn_card_geometry(0, 0, 1.0).0, ms)
+    h.observe(crate::ui::card_motion::Identity { owner: 1, asset: 1 }, s.cards(0, 1, None, 1.0).at(0).rect(), ms)
 }
 
 #[test]
@@ -397,21 +397,6 @@ fn the_status_screen_takes_ok_but_never_the_top_band() {
 }
 
 #[test]
-fn pointer_hit_column_matches_the_drawn_card_at_every_snap_phase() {
-    for scroll in [0.0, 415.0, 830.0] {
-        for snap in [0.0, 0.37, 1.0] {
-            let effective = scroll * snap;
-            for col in 0..24 {
-                assert_eq!(
-                    col_at(card_x(col, effective) + CARD_W * 0.5, effective, 24),
-                    Some(col)
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn drawn_hero_geometry_follows_slide_and_the_captured_press_scale() {
     let _guard = nj_base::testlock::serial();
     let mut state = crate::catalog_fetch::PmsState::default();
@@ -493,37 +478,6 @@ fn drawn_card_geometry_includes_press_but_its_rest_anchor_does_not() {
         context.press = PressRead::default();
         let opener = s.focused_rect(Some(key), &context, At::Drawn).unwrap();
         assert!((opener.w - CARD_W * s.grid.shelves[0].scale(0)).abs() < 0.01);
-    }
-}
-
-#[test]
-fn the_card_anchor_rect_tracks_the_drawn_card_through_scroll_and_snap() {
-    for &scroll in &[0.0f32, 415.0, 830.0] {
-        for &sp in &[0.0f32, 0.37, 1.0] {
-            let es = scroll * sp;
-            for c in 0..8usize {
-                for &focus in &[1.0f32, RowStyle::HOME.focus_scale] {
-                    let base = Rect::new(card_x(c, es), 176.0 + CARD_DY, CARD_W, CARD_H);
-                    let r = base.scaled(focus);
-                    // magnification is about the card's CENTRE — the anchor must not slide
-                    assert!(
-                        (r.cx() - base.cx()).abs() < 0.001
-                            && (r.cy() - base.cy()).abs() < 0.001,
-                        "card {c} (scroll={scroll}, sp={sp}, focus={focus}) moved its centre"
-                    );
-                    // …and the rect the panel is placed beside is the one the pointer would hit
-                    assert_eq!(
-                        col_at(r.cx(), es, 8),
-                        Some(c),
-                        "anchor centre for card {c} (scroll={scroll}, sp={sp}) is not over that card"
-                    );
-                    assert!(
-                        r.w >= CARD_W && r.h >= CARD_H,
-                        "focus must not shrink the card"
-                    );
-                }
-            }
-        }
     }
 }
 

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use crate::catalog_fetch::{HeroRef, HubIdentity, HubRef, HubsView, PmsMovie};
 use crate::stores::hubs::HubsCmd;
 use crate::stores::{StoreCmd, StoreId, StoreWork};
-use crate::ui::card_row::{self, CardRow, RowStyle};
+use crate::ui::card_row::{self, CardRow, Face, RowStyle, Shelf, TileLabel};
 use crate::ui::consts::*;
 use crate::ui::frame::Budget;
 use crate::ui::hero_logo::{self, HeroLogo, LogoRung};
@@ -1459,24 +1459,8 @@ impl HomeScreen {
                     measure,
                 );
             }
-            for (col, item) in hub.items.iter().take(MAX_ITEMS).enumerate() {
-                if focused == Some((row, col)) && env.sp > 0.5 {
-                    continue;
-                }
-                let x = card_x(col, self.grid.eff_scroll(row, env.sp));
-                if !on_axis(x, CARD_W, SCR_W, GLOW_PAD) {
-                    continue;
-                }
-                let (rect, scale) = self.drawn_card_geometry(row, col, 1.0);
-                card_row::draw_tile(
-                    p,
-                    Art::Poster(Some(tile_facts::of(item))),
-                    rect,
-                    scale,
-                    &RowStyle::HOME,
-                    item.resume_frac(),
-                );
-            }
+            self.cards(row, hub.items.len(), focused.filter(|_| env.sp > 0.5), press_scale)
+                .draw_others(p, measure, |i| self.face(&hub, row, i), |_, _, _, _| {});
         }
         self.draw_focused_cell(view, env, p, press_scale, focused, measure);
     }
@@ -1496,45 +1480,27 @@ impl HomeScreen {
         let Some(hub) = self.hub(view, row) else {
             return;
         };
-        let Some(item) = hub.items.get(col) else {
-            return;
-        };
-        let (rect, scale) = self.drawn_card_geometry(row, col, press_scale);
-        let cw = self.rows[row].identity == HomeHubIdentity::ContinueWatching;
-        let mut label = if cw {
-            card_row::TileLabel::played(&item.title)
-        } else {
-            card_row::TileLabel::title(&item.title)
-        };
-        label.caption = card_row::focused_caption(&tile_facts::of(item), cw);
-        let count = hub.items.len().min(MAX_ITEMS);
-        // The grid draws at `scroll_x * snap` ([`Grid::eff_scroll`]), so the lag it still owes does too.
-        let lag = self.grid.shelf(row).settle_lag(count, col, &RowStyle::HOME) * self.snap.pos;
-        let label = label.revealed(self.grid.shelf(row).band_reveal()).settling(lag);
-        card_row::draw_focused(
-            p,
-            Art::Poster(Some(tile_facts::of(item))),
-            rect,
-            scale,
-            &RowStyle::HOME,
-            item.resume_frac(),
-            &label,
-            measure,
-        );
+        self.cards(row, hub.items.len(), Some((row, col)), press_scale)
+            .draw_focused(p, measure, |i| self.face(&hub, row, i), |_, _, _, _| {});
     }
 
-    /// One drawn rectangle for the tile painter and the input map, including the press bounce.
-    fn drawn_card_geometry(&self, row: usize, col: usize, press_scale: f32) -> (Rect, f32) {
-        let scale = self.grid.shelf(row).scale(col)
-            * if press_scale > 0.0 { press_scale } else { 1.0 };
-        let rect = Rect::new(
-            card_x(col, self.grid.eff_scroll(row, self.snap.pos)),
-            self.grid.shelf(row).base_y + CARD_DY,
-            CARD_W,
-            CARD_H,
-        )
-        .scaled(scale);
-        (rect, scale)
+    /// The cards of shelf `row` as this frame draws them, unrolled as far as the shelves are open.
+    fn cards(&self, row: usize, n: usize, focused: Option<(usize, usize)>, press: f32) -> Shelf<'_> {
+        let shelf = self.grid.shelf(row);
+        let focus = focused.filter(|(r, _)| *r == row).map(|(_, col)| col);
+        Shelf {
+            scroll: self.grid.eff_scroll(row, self.snap.pos),
+            ..Shelf::new(shelf, RowStyle::HOME, n.min(MAX_ITEMS), shelf.base_y + CARD_DY, focus, press)
+        }
+    }
+
+    fn face<'a>(&self, hub: &HubRef<'a>, row: usize, i: usize) -> Option<Face<'a>> {
+        let item = hub.items.get(i)?;
+        let facts = tile_facts::of(item);
+        let cw = self.rows[row].identity == HomeHubIdentity::ContinueWatching;
+        let mut label = if cw { TileLabel::played(&item.title) } else { TileLabel::title(&item.title) };
+        label.caption = card_row::focused_caption(&facts, cw);
+        Some(Face { art: Art::Poster(Some(facts)), resume: item.resume_frac(), label })
     }
 
     fn draw_status(&self, view: HubsView<'_>, env: &Env, p: Painter, focus: Option<Located>) {
@@ -1906,44 +1872,24 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                 })
             }
             Located::Item(row, col) => {
-                let shelf = self.grid.shelves.get(row)?;
-                let snap = match at {
-                    At::Drawn => self.snap.pos,
-                    At::SpringTarget => self.snap_target,
+                let focused = self.focused_grid(cx.focus.current);
+                let settled_y = GRID_TOP_Y + CARD_DY - self.grid.scroll_target
+                    + shelf_top_settled(row, focused.map_or(row, |(r, _)| r));
+                let n = self.rows.get(row)?.elems.len();
+                let settled = Shelf {
+                    y: settled_y,
+                    scroll: self.grid.eff_scroll(row, self.snap_target),
+                    ..self.cards(row, n, focused, 1.0)
                 };
-                let y = match at {
-                    At::Drawn => shelf.base_y,
-                    At::SpringTarget => {
-                        let focus_row = self
-                            .focused_grid(cx.focus.current)
-                            .map(|(r, _)| r)
-                            .unwrap_or(row);
-                        GRID_TOP_Y + shelf_top_settled(row, focus_row) - self.grid.scroll_target
-                    }
-                };
-                let base = Rect::new(
-                    card_x(col, self.grid.eff_scroll(row, snap)),
-                    y + CARD_DY,
-                    CARD_W,
-                    CARD_H,
-                );
-                let scale = match at {
-                    At::Drawn => shelf.scale(col),
-                    At::SpringTarget => {
-                        if self.focused_grid(cx.focus.current) == Some((row, col)) {
-                            RowStyle::HOME.focus_scale
-                        } else {
-                            1.0
-                        }
-                    }
+                let drawn = self.cards(row, n, self.focused_grid(self.visible_focus(cx.focus.current))
+                    .filter(|_| self.snap.pos > 0.5), cx.press.scale);
+                let (shelf, card) = match at {
+                    At::Drawn => (drawn, drawn.at(col)),
+                    At::SpringTarget => (settled, settled.settled(col)),
                 };
                 Some(Placed {
-                    rect: if matches!(at, At::Drawn) {
-                        let focused = self.snap.pos > 0.5
-                            && self.focused_grid(self.visible_focus(cx.focus.current)) == Some((row, col));
-                        self.drawn_card_geometry(row, col, if focused { cx.press.scale } else { 1.0 }).0
-                    } else { base.scaled(scale) },
-                    rest_rect: base.scaled(RowStyle::HOME.focus_scale),
+                    rect: card.rect(),
+                    rest_rect: card.rest.scaled(shelf.sty.focus_scale),
                     clip: Rect::new(
                         0.0,
                         crate::ui::widgets::TOP_BAR_BOTTOM,
@@ -2008,15 +1954,8 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                 elem: HERO_PLAY_ELEM,
             };
         };
-        let col = card_row::column_near_x(
-            from.rect.cx(),
-            MARGIN_X,
-            CARD_W + GAP,
-            CARD_W,
-            self.grid.shelf(row_index).scroll_x(),
-            row.elems.len(),
-            from.index.unwrap_or(0) as usize,
-        );
+        let shelf = self.grid.shelf(row_index);
+        let col = Shelf::new(shelf, RowStyle::HOME, row.elems.len(), 0.0, None, 1.0).nearest(&from);
         FocusKey {
             entry: self.entry,
             elem: row.elems.get(col).copied().unwrap_or(HERO_PLAY_ELEM),
@@ -2489,16 +2428,6 @@ fn hero_pill_w(measure: &dyn Measure, label: &std::ffi::CStr) -> f32 {
         + crate::ui::widgets::BTN_PILL_AIR
 }
 
-fn card_x(col: usize, scroll: f32) -> f32 {
-    MARGIN_X + col as f32 * (CARD_W + GAP) - scroll
-}
-#[cfg(test)]
-fn col_at(x: f32, scroll: f32, count: usize) -> Option<usize> {
-    (0..count).find(|&col| {
-        let left = card_x(col, scroll);
-        x >= left && x <= left + CARD_W
-    })
-}
 fn heading_y(row_y: f32, lift: f32) -> f32 {
     row_y - TITLE_DY - lift
 }
