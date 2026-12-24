@@ -232,7 +232,8 @@ impl Downloads {
                 self.subject = Some(subject);
                 self.languages = languages;
                 if self.language_index("eng").is_none() {
-                    self.languages.push(Culture { code: "eng".into(), name: "English".into() });
+                    let name = nj_platform::i18n::current().language_name("en", "English");
+                    self.languages.push(Culture { code: "eng".into(), name });
                 }
                 sort_languages(&mut self.languages);
                 self.preferred = preferred.and_then(|code| self.language_index(&code));

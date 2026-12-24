@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 mod collate;
 pub mod initials;
+mod language_names;
 
 pub const CONTRIBUTE_URL: &str =
     "https://github.com/sostk/native-jelly/blob/main/docs/localization.md";
@@ -128,9 +129,9 @@ impl Language {
             other => other.tag(),
         }
     }
-    /// The ICU locale ID whose default collation orders this language's names; ICU's own CLDR
-    /// data decides the order.
-    fn icu_collation_locale(self) -> &'static str {
+    /// The ICU locale ID whose CLDR data orders this language's names ([`collate`]) and names other
+    /// languages in it ([`language_names`]).
+    fn icu_locale(self) -> &'static str {
         match self {
             Self::ZhHans => "zh_Hans",
             Self::ZhHant => "zh_Hant",
@@ -258,7 +259,7 @@ impl LocaleContext {
         let plural =
             PluralRules::try_new_cardinal(language.tag().parse::<Locale>().unwrap().into())
                 .expect("compiled catalog plural data");
-        let collator = collate::Collation::new(language.icu_collation_locale());
+        let collator = collate::Collation::new(language.icu_locale());
         Self {
             preference,
             language,
@@ -309,6 +310,12 @@ impl LocaleContext {
     /// Whether names collate through the system ICU rather than the code-point fallback.
     pub fn collates_by_locale(&self) -> bool {
         self.collator.is_system()
+    }
+    /// The name of the language `tag` in the UI language (see [`language_names`]); `english`, the name
+    /// it is known by in English, under an English interface and where the system's ICU has none.
+    pub fn language_name(&self, tag: &str, english: &str) -> String {
+        let named = (self.language.tag() != "en").then(|| language_names::name(tag, self.language.icu_locale()));
+        named.flatten().unwrap_or_else(|| english.into())
     }
     pub fn date(&self, year: i32, month: u8, day: u8) -> Option<String> {
         let d = icu_calendar::Date::try_new_gregorian(year, month, day).ok()?;

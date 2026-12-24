@@ -272,6 +272,33 @@ fn names_collate_in_the_ui_language() {
 }
 
 #[test]
+fn languages_are_named_in_the_ui_language() {
+    use language_names::{name, name_from};
+    for (preference, german, brazilian) in [
+        (Preference::Es, "Alemán", "Portugués (Brasil)"),
+        (Preference::Be, "Нямецкая", "Партугальская (Бразілія)"),
+        (Preference::Ru, "Немецкий", "Португальский (Бразилия)"),
+        (Preference::ZhHans, "德语", "葡萄牙语（巴西）"),
+        (Preference::ZhHant, "德文", "葡萄牙文（巴西）"),
+        (Preference::PtBr, "Alemão", "Português (Brasil)"),
+        (Preference::Cs, "Němčina", "Portugalština (Brazílie)"),
+    ] {
+        let cx = LocaleContext::resolve(preference, None, None, None, None);
+        assert_eq!((cx.language_name("de", "German"), cx.language_name("pt-br", "Portuguese (Brazil)")),
+            (german.into(), brazilian.into()), "{}", preference.tag());
+        // Unknown to ICU, or no language at all.
+        assert_eq!((cx.language_name("ze", "Chinese (Bilingual)"), cx.language_name("", "")),
+            ("Chinese (Bilingual)".into(), String::new()), "{}", preference.tag());
+    }
+    // English names come with the caller; ICU is not asked.
+    let en = LocaleContext::resolve(Preference::En, None, None, None, None);
+    assert_eq!(en.language_name("de", "German; Standard"), "German; Standard");
+    // A locale without data must not answer in the process's own language, and a television without
+    // ICU has no name to give.
+    assert_eq!((name("de", "xx"), name_from(None, "de", "ru")), (None, None));
+}
+
+#[test]
 fn sort_by_name_follows_the_current_language_and_keeps_ties_in_order() {
     let _guard = language_on_this_thread_for_test(Preference::ZhHans);
     let mut rows = vec![("长安", 1), ("阿凡达", 2), ("Abc", 3), ("abc", 4)];

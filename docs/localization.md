@@ -128,6 +128,10 @@ firmware), with numbers compared by value and case and accents ignored. Where no
 compare case-insensitively by code point. Paged lists (library grids, the alphabet rail), ranked
 lists (search), arranged lists (playlist entries, cast, tracks) keep their own order.
 
+The same ICU names the languages of audio and subtitle tracks and of the pickers
+(`LocaleContext::language_name`): a file names its language by code and Jellyfin in English, whatever
+the client speaks. Where ICU has no name, the English one stays.
+
 Requests to the Jellyfin server do not carry the UI language: the server returns its metadata in the
 language it stored it in. This preference does not change media audio/subtitle selection or library
 sorting. Launcher metadata follows webOS's system language independently of the app override. Its
