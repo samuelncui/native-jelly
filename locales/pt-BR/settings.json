@@ -205,6 +205,8 @@
   "settings.audio.language": "Idioma de áudio preferido",
   "settings.audio.subtitles": "Legendas",
   "settings.audio.subtitle_language": "Idioma da legenda",
+  "settings.audio.prefer_external": "Preferir legendas externas",
+  "settings.audio.prefer_external.detail": "Nesta TV, primeiro arquivos no seu idioma e sem ele.",
   "settings.audio.default_track": "Faixa de áudio padrão",
   "settings.playback.force_body": "Ignora as verificações de compatibilidade de reprodução e usa sempre a qualidade original. A reprodução pode ficar sem som, ser exibida incorretamente, travar ou fechar o app. O Native Jelly não vai mudar automaticamente para uma reprodução compatível e pode não se recuperar bem.\n\nAtive isto só se você entende esses riscos e sabe reiniciar o app e voltar a Reprodução direta para Automático.",
   "settings.playback.force_note": "Opção avançada. A reprodução pode falhar ou fechar o app; a alternativa automática está desativada. Volte para Automático se houver problemas.",

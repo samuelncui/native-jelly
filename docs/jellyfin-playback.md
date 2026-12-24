@@ -147,7 +147,7 @@ order between the spellings of one language (`GetLanguageRank`) is on `master` o
 `SubtitleMode` `Default` that is an external file, else a track flagged default, else a forced one;
 the preferred language only decides between equals. `Smart` and `Always` take the preferred
 language, and with no preferred language any track. The function's comment lists where this client
-differs.
+differs, and what *Prefer external subtitles* changes (`docs/playback-settings.md`).
 
 Direct play draws the file's own track: the embedded renderer, or the sidecar file for an
 external one. A conversion asks for the same pick in `SubtitleStreamIndex` — else the sidecar the
@@ -318,6 +318,7 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | SubtitleMode Always | `plan_tests::subtitle_mode_always_turns_on_the_preferred_language` |
 | Every SubtitleMode starts the track the server would | `track_selection_tests::every_subtitle_mode_starts_the_track_the_server_would` |
 | Smart is judged by the audio that will play, also on a conversion | `plan_tests::smart_subtitles_are_judged_by_the_audio_a_conversion_carries` |
+| *Prefer external subtitles*, on and off | `track_selection_tests::preferring_external_subtitles_moves_only_the_files_a_viewer_can_mean`, `plan_tests::a_playback_follows_the_external_subtitle_setting` |
 | An external file that starts by itself, on a direct play and on a conversion | `plan_tests::an_external_file_that_starts_by_itself_is_asked_for_on_every_path` |
 | Conversion carries the preferred text subtitle as the server's file, video copied | `plan_tests::a_conversion_carries_the_preferred_subtitle_as_the_servers_external_file` |
 | Muxed subtitle drawn at the output's ordinal 0 | `plan_tests::an_embedded_subtitle_is_drawn_from_the_converted_streams_own_ordering` |

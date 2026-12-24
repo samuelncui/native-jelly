@@ -181,6 +181,8 @@
   "settings.audio.language": "首选音频语言",
   "settings.audio.subtitles": "字幕",
   "settings.audio.subtitle_language": "字幕语言",
+  "settings.audio.prefer_external": "外置字幕优先",
+  "settings.audio.prefer_external.detail": "这台电视上，字幕语言或未标语言的文本文件优先于内嵌字幕。",
   "settings.audio.default_track": "默认音轨",
   "settings.playback.force_body": "绕过播放兼容性检查，始终使用原始画质。播放可能没有声音、显示异常、卡住或导致应用崩溃。Native Jelly 不会自动切换到兼容播放，也可能无法正常恢复。\n\n仅当你了解这些风险，并且知道如何重启应用以及将直接播放改回“自动”时，才启用此项。",
   "settings.playback.force_note": "高级覆盖设置。播放可能失败或崩溃；自动回退已关闭。如遇问题请改回“自动”。",

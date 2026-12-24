@@ -715,6 +715,36 @@ fn smart_subtitles_are_judged_by_the_audio_a_conversion_carries() {
         "the conversion carries the Chinese audio: only the forced track");
 }
 
+/// *Prefer external subtitles* reaches the choice of a playback: with Smart and a Chinese track inside
+/// the video, a file without a language starts only when the setting is on.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_playback_follows_the_external_subtitle_setting() {
+    let file = || crate::metadata::Stream {
+        external: true, key: format!("/Videos/{JF_GUID}/{JF_GUID}/Subtitles/3/0/Stream.srt"), ..jf_track(3, "srt", 0, "", false)
+    };
+    for (on, asked, embedded, sidecar) in [(false, 2, 3, None), (true, 3, 0, Some(4))] {
+        let (plan, requests) = resolve_jf(playback_info(true, "mkv", HEVC_EAC3, None), user_config(None, true, Some("chi"), "Smart"),
+            eac3_only(), vec![jf_track(2, "srt", 0, "chi", false), file()], |env| env.prefer_external_subtitles = on);
+        assert_eq!(playback_info_body(&requests)["SubtitleStreamIndex"], asked, "setting {on}");
+        assert_eq!((plan.sub_sid, plan.sub_sidecar_sid), (embedded, sidecar), "setting {on}");
+    }
+}
+
+/// The television's setting reaches a playback's environment from the stored session.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_playback_reads_the_stored_external_subtitle_setting() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let _session = crate::catalog::session::TempSession::new("prefer-external-subtitles");
+    let snapshot = || ResolveEnv::snapshot(&PlaybackSession::IDLE,
+        crate::stores::metadata::MetadataStore::default().view(), ServerId::UNSET, "").prefer_external_subtitles;
+    assert!(!snapshot(), "off until it is chosen");
+    assert!(set_prefer_external_subtitles(true), "the write is durable");
+    assert!(snapshot());
+}
+
 /// A bitmap subtitle the server muxes into the converted Matroska is the ONLY subtitle stream of
 /// that output, so the renderer is pointed at ordinal 0 — not at the track's ordinal in the
 /// source, where an earlier text track puts it at 1.

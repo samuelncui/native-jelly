@@ -810,6 +810,8 @@ pub(crate) struct ResolveEnv {
     pub sub_sid: i64,
     /// A retry carries the viewer's explicit Off as well as a positive subtitle id.
     pub subtitle_override: Option<i64>,
+    /// An external subtitle file starts before the embedded tracks ([`choose_subtitle`]).
+    pub prefer_external_subtitles: bool,
     /// `audio_sid` is the VIEWER's pick (the Detail page's track chooser), not a session or retry
     /// carry: a track that cannot direct-play is then converted rather than swapped for a
     /// direct-playable sibling, as a pick in the player's own track menu is
@@ -1250,6 +1252,7 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
     let subtitle_prefs = SubtitleLangPrefs {
         language: user_prefs.as_ref().and_then(|p| p.subtitle.as_deref()),
         mode: user_prefs.as_ref().map_or(SubtitleMode::Default, |p| SubtitleMode::parse(&p.subtitle_mode)),
+        prefer_external: env.prefer_external_subtitles,
     };
     plan.sub_pref_lang = subtitle_prefs.language.map(str::to_string);
     let audio_id = audio_sel.as_ref().map(|(_, _, id)| *id).unwrap_or(0);
@@ -1821,6 +1824,9 @@ impl SubtitleMode {
 pub(super) struct SubtitleLangPrefs<'a> {
     pub language: Option<&'a str>,
     pub mode: SubtitleMode,
+    /// The television's own setting beside the two the server keeps
+    /// (`Session::prefer_external_subtitles`).
+    pub prefer_external: bool,
 }
 
 /// What the user's subtitle preferences turn on at the start of a direct play.
@@ -1864,6 +1870,13 @@ pub(super) fn pick_auto_subtitle(
 /// * Spellings and regions of a language are one language ([`lang_matches`]), as everywhere in this
 ///   client: a track tagged `pt` or `pt-BR` answers a preference for `por`. The server matches its
 ///   own list of codes. The spelling asked for comes first.
+///
+/// `prefer_external` is this television's addition to those rules. Where the mode turns subtitles on
+/// by itself, a file in the preferred language or without one starts before every embedded track.
+/// A file in another language gives way to a full embedded track in the preferred one, also in
+/// `Default`, where the server puts any file first (and which starts only a flagged track). Forced
+/// subtitles hold only a few lines of the film, so the setting neither moves a forced file nor
+/// gives a forced track the place of a full file.
 fn choose_subtitle(subs: &[crate::metadata::Stream], prefs: SubtitleLangPrefs<'_>, audio_lang: &str) -> Option<usize> {
     use crate::metadata::Stream;
     let lang = prefs.language.map(str::trim).filter(|l| !l.is_empty());
@@ -1898,13 +1911,24 @@ fn choose_subtitle(subs: &[crate::metadata::Stream], prefs: SubtitleLangPrefs<'_
             .or_else(|| first(&|s| s.forced && preferred(s)))
             .or_else(|| first(&|s| s.forced && undefined(s)))
     };
+    let external_first = || {
+        let file = || first(&|s| s.external && !s.forced && (preferred(s) || undefined(s)));
+        prefs.prefer_external.then(file).flatten()
+    };
     match prefs.mode {
         SubtitleMode::None => None,
-        SubtitleMode::Default => first(&|s| s.external || s.default || s.forced),
         SubtitleMode::OnlyForced => only_forced(),
-        SubtitleMode::Always => first(&|s| !s.forced && preferred(s)).or_else(only_forced),
         SubtitleMode::Smart if lang.is_some_and(|l| lang_matches(l, audio_lang)) => only_forced(),
-        SubtitleMode::Smart => first(&preferred),
+        SubtitleMode::Smart => external_first().or_else(|| first(&preferred)),
+        SubtitleMode::Always => external_first()
+            .or_else(|| first(&|s| !s.forced && preferred(s)))
+            .or_else(only_forced),
+        SubtitleMode::Default => external_first().or_else(|| {
+            let i = first(&|s| s.external || s.default || s.forced)?;
+            let foreign_file = subs[i].external && !preferred(&subs[i]) && !undefined(&subs[i]);
+            let own_track = || first(&|s| !s.external && s.default && !s.forced && preferred(s));
+            (prefs.prefer_external && foreign_file).then(own_track).flatten().or(Some(i))
+        }),
     }
 }
 
