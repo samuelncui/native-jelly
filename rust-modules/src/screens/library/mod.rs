@@ -476,7 +476,6 @@ impl LibraryScreen {
         let had_more = self.layout.more;
         let grid_focus = focus.filter(|key| key.entry == self.entry)
             .and_then(|key| self.pair.detail.index_of(key.elem));
-        self.pair.detail.focus_row(grid_focus.map(|index| index / self.layout.cols()), false);
         let shelves: Vec<_> = self.shelves.iter().map(|row| (row.landscape, row.motion.open())).collect();
         let targets: Vec<_> = self.shelves.iter().map(|row| (row.landscape,
             f32::from(focus.is_some_and(|key| row.elems.contains(&key.elem))))).collect();
@@ -501,8 +500,7 @@ impl LibraryScreen {
         let episodes = self.layout.is_episodes();
         self.layout = if failed && !part {
             Layout::failed(!self.libraries.is_empty(), &shelves)
-        } else { Layout::new(!self.libraries.is_empty(), &shelves, rows, grid_head) }.with_episodes(episodes)
-            .with_grid_bands(self.pair.detail.band_geometry());
+        } else { Layout::new(!self.libraries.is_empty(), &shelves, rows, grid_head) }.with_episodes(episodes);
         self.target_layout = Layout::new(!self.libraries.is_empty(), &targets, rows, grid_head).with_episodes(episodes)
             .with_grid_focus(grid_focus.map(|index| index / self.layout.cols()));
         if self.grid_reset_pending {
@@ -1004,9 +1002,6 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 }
             }
             ScreenEvent::FocusMoved { from, to, by } => {
-                let grid_focus = Some(*to).filter(|key| key.entry == self.entry)
-                    .and_then(|key| self.pair.detail.index_of(key.elem));
-                self.pair.detail.focus_row(grid_focus.map(|index| index / self.layout.cols()), matches!(by, By::Dir | By::Pointer));
                 // A key's move along a shelf brings it back to its focus; a hover does not.
                 if *by != By::Pointer {
                     for shelf in &mut self.shelves {

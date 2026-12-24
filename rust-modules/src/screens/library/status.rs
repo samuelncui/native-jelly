@@ -107,9 +107,10 @@ impl LibraryScreen {
     /// What stands under the last row of a listing that goes on: a spinner while it is read, the
     /// page's own failure line while a failed read waits for its retry (which needs no key).
     pub(super) fn more_status<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> Option<(Rect, StatusKind)> {
-        let (top, h) = self.layout.more_band()?;
+        let (_, h) = self.layout.more_band()?;
+        let top = self.pair.detail.wall(cx.focus.current, 1.0).row_top(self.layout.rows);
         let kind = if H::listing(cx).fetch() == SecFetch::Failed { StatusKind::Failed } else { StatusKind::Working };
-        Some((Rect::new(MARGIN_X, CONTENT_TOP + top - self.scroll.pos, self.layout.right() - MARGIN_X, h), kind))
+        Some((Rect::new(MARGIN_X, top, self.layout.right() - MARGIN_X, h), kind))
     }
 
     pub(super) fn status_frame(&self) -> Rect {

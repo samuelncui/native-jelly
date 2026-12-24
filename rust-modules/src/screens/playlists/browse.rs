@@ -3,12 +3,12 @@
 use std::ffi::CStr;
 
 use super::*;
-use crate::ui::card_row::{Face, TileLabel};
-use crate::ui::consts::{CARD_H, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
+use crate::ui::card_row::{Face, RowStyle, TileLabel};
+use crate::ui::consts::{CARD_H, GAP, MARGIN_X, MARGIN_Y, POSTER_POP, SCR_H, SCR_W};
 use crate::ui::fmt::{self, RatingScale};
 use crate::ui::icons::Icon;
 use crate::ui::label::{HAlign, Label, VAlign};
-use crate::ui::poster_grid::{self, GridBand, Wall, COLS, MAX_GRID_BANDS, STYLE};
+use crate::ui::poster_grid::{self, Wall, COLS};
 use crate::ui::screen::{Activate, AxisMask, EdgeRule, ElemKind, GroupKind, Hover, Seat, Stop};
 use crate::ui::text_view::TextView;
 use crate::ui::theme::{self, size, space};
@@ -37,7 +37,10 @@ const TITLE_CAP: f32 = 36.0;
 const TITLE: f32 = HEADER + LABEL_CAP + space::SM;
 /// The middle of the line of facts.
 const META: f32 = TITLE + TITLE_CAP + space::MD + LABEL_CAP * 0.5;
-const GRID_TOP: f32 = META + LABEL_CAP * 0.5 + space::LG;
+/// The posters of a playlist carry their names on the picture, and nothing under it.
+const STYLE: RowStyle = RowStyle { text_h: 0.0, ..poster_grid::STYLE };
+/// The header stays where it is, so its distance is kept from the focused poster.
+const GRID_TOP: f32 = META + LABEL_CAP * 0.5 + GAP + POSTER_POP;
 const GRID_CLIP: Rect = Rect::new(0.0, GRID_TOP - space::MD, SCR_W, SCR_H - GRID_TOP + space::MD);
 /// Where the grid stands, for what is said in its place.
 const GRID_REGION: Rect = Rect::new(0.0, GRID_TOP, SCR_W, SCR_H - GRID_TOP - MARGIN_Y);
@@ -312,7 +315,7 @@ impl PlaylistsScreen {
     fn scroll_for(&self, elem: Option<u32>) -> f32 {
         let Some(e) = elem else { return 0.0 };
         match self.index(e) {
-            Some(index) => (index / COLS) as f32 * poster_grid::ROW_PITCH,
+            Some(index) => (index / COLS) as f32 * poster_grid::row_pitch(&STYLE),
             None if self.grid_group(e).is_some() || e >= crate::ui::dispatch::STRIP_BASE => 0.0,
             None => self.scroll.pos,
         }
@@ -353,7 +356,7 @@ impl PlaylistsScreen {
     fn wall(&self, focus: Option<u32>, scroll: f32, press: f32) -> Wall<'_> {
         let focus = focus.and_then(|elem| self.index(elem).map(|index| (elem, index)));
         Wall { sty: STYLE, cols: COLS, n: self.len(), y: GRID_TOP - scroll,
-            bands: [GridBand::CLOSED; MAX_GRID_BANDS], pops: &self.pops, focus, press }
+            pops: &self.pops, focus, press }
     }
 
     #[cfg(test)]

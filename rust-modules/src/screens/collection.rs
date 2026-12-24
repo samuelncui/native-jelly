@@ -160,11 +160,6 @@ pub(crate) struct CollectionScreen {
     /// `(items, summary bytes)` the last [`Self::sync`] saw — derived, not logical state. The
     /// frame tick re-syncs only when either moved; `StoreChanged` always re-syncs.
     synced: Option<(usize, usize)>,
-    /// The focused row's caption band and the rows still closing behind it — the Library grid's
-    /// motion (`ui::poster_grid::GridBands`), so a focused member's caption opens room under its
-    /// row rather than drawing over the posters below. Presentation, not logical state.
-    bands: crate::ui::poster_grid::GridBands,
-    /// The members' focus pop, as every wall's. Presentation, not logical state.
     pops: crate::ui::poster_grid::CardPops,
     /// The header summary's focus lift ([`Self::summary_marked`]). Presentation, not logical state.
     summary_lift: crate::ui::text_lift::TextLift,
@@ -192,7 +187,7 @@ impl CollectionScreen {
             elems: Vec::new(), labels: Vec::new(), meta: ((0, true), CString::default()),
             wait: Default::default(), scroll: Spring::default(), scroll_target: 0.0, ground: PageGround::new(),
             ground_seeded: false, summary_more: false, links_c: Vec::new(), synced: None,
-            bands: crate::ui::poster_grid::GridBands::new(), pops: crate::ui::poster_grid::CardPops::new(),
+            pops: crate::ui::poster_grid::CardPops::new(),
             summary_lift: crate::ui::text_lift::TextLift::new() }
     }
 
@@ -279,14 +274,7 @@ impl CollectionScreen {
         let focus = focus.filter(|key| key.entry == self.entry)
             .and_then(|key| self.item_index(collection, key.elem).map(|index| (key.elem, index)));
         Wall { sty: STYLE, cols: COLS, n: collection.items.len(), y: GRID_TOP - self.scroll.pos,
-            bands: self.bands.geometry(), pops: &self.pops, focus, press }
-    }
-
-    /// The row whose caption band is open: the focused member's, while focus is on a member.
-    fn focused_row<H: CollectionLike>(&self, collection: &Collection, cx: &Cx<'_, H>) -> Option<usize> {
-        cx.focus.current.filter(|key| key.entry == self.entry)
-            .and_then(|key| self.item_index(collection, key.elem))
-            .map(|index| index / COLS)
+            pops: &self.pops, focus, press }
     }
 
     fn status_frame() -> Rect { STATUS_FRAME }
@@ -388,12 +376,8 @@ impl CollectionScreen {
         if let Some(index) = cx.focus.current.filter(|key| key.entry == self.entry)
             .and_then(|key| self.item_index(collection, key.elem)) {
             self.scroll_target = crate::ui::poster_grid::snap_row(self.scroll.pos,
-                index / COLS, collection.items.len(), GRID_TOP, CONTENT_TOP);
+                index / COLS, &STYLE, GRID_TOP, CONTENT_TOP);
         } else { self.scroll_target = 0.0; }
-        // A focus the reader did not move (a restore, a landing) adopts its band and its card's size
-        // settled; a D-pad move starts both from `FocusMoved`, as the Library grid does.
-        self.bands.focus(self.focused_row(collection, cx), false);
-        self.bands.tick(STYLE.k_scroll, t.dt());
         let card = cx.focus.current.filter(|key| key.entry == self.entry)
             .and_then(|key| self.item_index(collection, key.elem).map(|index| (key.elem, index)));
         self.follow_cards();
@@ -498,7 +482,7 @@ impl CollectionScreen {
     /// Whether a card at `rest` rests wholly above the content edge: the row over the one a snapped
     /// scroll put on the edge (C2), which would otherwise show its last few pixels there.
     fn above_edge(rest: Rect) -> bool {
-        rest.y + CARD_H <= CONTENT_TOP - (crate::ui::poster_grid::ROW_PITCH - CARD_H) + 0.5
+        rest.y + CARD_H <= CONTENT_TOP - GAP + 0.5
     }
 
     /// The cards on screen, or the focused card `alone`.
@@ -627,7 +611,6 @@ impl<H: ContentLike + CollectionLike> Machine<H> for CollectionScreen {
                 if let Some(collection) = self.collection(cx) {
                     let index = self.item_index(collection, to.elem);
                     let moved = matches!(by, By::Dir | By::Pointer);
-                    self.bands.focus(index.map(|index| index / COLS), moved);
                     if let Some(index) = index {
                         if moved { self.follow_cards(); self.pops.lift(to.elem, index); }
                         self.maybe_page(collection, index, fx);
@@ -991,10 +974,11 @@ mod tests {
         let (mut store, mut screen) = seeded();
         store.edit_for_test(|c| c.items = (0..30).map(|i| item(&format!("m{i}"))).collect());
         screen.sync(store.view().current().unwrap(), &FixtureMeasure);
-        let scroll = crate::ui::poster_grid::snap_row(0.0, 2, 30, GRID_TOP, CONTENT_TOP);
+        let scroll = crate::ui::poster_grid::snap_row(0.0, 2, &STYLE, GRID_TOP, CONTENT_TOP);
         assert!(scroll > 0.0);
         screen.scroll.pos = scroll;
-        let wall = screen.wall(store.view().current().unwrap(), None, 1.0);
+        let focus = screen_key(&screen, &store, 2 * COLS);
+        let wall = screen.wall(store.view().current().unwrap(), Some(focus), 1.0);
         let rows: Vec<f32> = (0..30).step_by(COLS).map(|i| wall.at(i).rest)
             .filter(|&rest| !CollectionScreen::above_edge(rest)).map(|rest| rest.y).collect();
         assert!((rows[0] - CONTENT_TOP).abs() < 0.5, "first drawn row at {}", rows[0]);

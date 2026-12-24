@@ -2388,7 +2388,8 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0xdedfd8e1404ef63b.
 // Search no longer records a source annotation beside a shelf heading.
 // Previous pin: 0x3973d05f2696b226.
-// A playlist and its entries no longer record a synopsis.
+// The Library's layout records how far each shelf is open and which row of the wall has the focus, in
+// place of heights and caption bands. A playlist and its entries no longer record a synopsis.
 // Previous pin: 0x50c61dd10460e53d.
 const SCREEN_SHAPES_PIN: u64 = 0;
 

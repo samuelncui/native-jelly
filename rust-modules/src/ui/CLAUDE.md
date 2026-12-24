@@ -391,10 +391,10 @@ tried first. None of it is reconstructable from the code without repeating the m
 
 ## Card marks — three marks, three meanings, and no card may blur them
 
-Library All uses the shared caption-band policy for movies, shows, seasons and episodes:
-only the focused row opens its caption; a bounded set of springs closes rows left behind.
-Live and target geometry include these bands, so painting, paging, scrolling and restored
-viewports agree. Episode rows use landscape stills. `Art::Still` supplies the label ground;
+Library All is the shared wall (`ui::poster_grid::Wall`), as a collection and the playlists are,
+for movies, shows, seasons and episodes: the rows and columns around the focused card give way to
+it and to the text under it, and the scroll goes by where they settle. Episode rows use landscape
+stills. `Art::Still` supplies the label ground;
 `widgets::still_overlay` draws its labels and resume bar afterward. Both the artwork and
 its ground participate in backdrop discovery, including texture changes and UV cropping.
 

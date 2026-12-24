@@ -107,7 +107,7 @@ fn page_memory_shares_1200_keys_and_preserves_older_snapshots() {
 }
 
 #[test]
-fn all_grid_caption_band_restores_with_the_saved_viewport() {
+fn the_open_row_of_the_wall_restores_with_the_saved_viewport() {
     let _guard = nj_base::testlock::serial();
     let fixture = Fixture::new();
     let mut page = fixture.screen();
@@ -122,8 +122,7 @@ fn all_grid_caption_band_restores_with_the_saved_viewport() {
     restored.restore(&memory);
     restored.sync(&fixture.cx(Some(key)));
     let after = restored.place(&key.elem, &fixture.cx(Some(key)), At::Drawn).unwrap();
-    assert_eq!(restored.layout.row_expansion(5), 1.0);
-    assert_eq!(restored.layout.row_expansion(4), 0.0);
+    assert_eq!([4, 5].map(|row| restored.pair.detail.row_pop(row, Some(key))), [0.0, 1.0]);
     assert_eq!(restored.scroll.pos, page.scroll.pos);
     assert_eq!([after.rect.x, after.rect.y, after.rect.w, after.rect.h],
         [before.rect.x, before.rect.y, before.rect.w, before.rect.h]);
@@ -144,13 +143,11 @@ fn saved_last_all_row_opens_before_the_bookmark_scroll_is_clamped() {
     assert!(page.seed_cursor(&fixture.cx(None),
         &mut Effects::new(&mut output, MachineId::Instance(InstanceId(19)), &mut present)));
     assert_eq!(page.scroll.pos, saved_scroll);
-    assert_eq!(page.target_layout.row_expansion(5), 1.0);
-    assert_eq!(page.layout.row_expansion(5), 1.0);
     assert_eq!(page.restore_scroll, Some(saved_scroll));
 }
 
 #[test]
-fn all_grid_moves_open_only_the_destination_band_and_use_settled_reveal() {
+fn all_grid_moves_open_only_the_destination_row_and_use_settled_reveal() {
     let _guard = nj_base::testlock::serial();
     let fixture = Fixture::new();
     let mut page = fixture.screen();
@@ -159,13 +156,12 @@ fn all_grid_moves_open_only_the_destination_band_and_use_settled_reveal() {
     let first = page.key(page.pair.detail.elem_at(12).unwrap());
     page.relayout(Some(first));
     engine.set(OWNER, first, Some(page.pair.groups_config().detail), By::Restore);
+    page.pair.detail.tick(Some(12), 1.0 / 60.0);
     direction(&mut page, &mut engine, &fixture, Dir::Down);
     let next = engine.current(OWNER).unwrap();
     assert_eq!(page.grid_position(Some(next)), Some((3, 0)));
-    assert_eq!(page.layout.row_expansion(2), 1.0, "outgoing row starts closing from its live size");
-    assert_eq!(page.layout.row_expansion(3), 0.0, "incoming row starts compact");
-    assert_eq!(page.target_layout.row_expansion(2), 0.0);
-    assert_eq!(page.target_layout.row_expansion(3), 1.0);
+    assert_eq!([2, 3].map(|row| page.pair.detail.row_pop(row, Some(next))), [1.0, 0.0],
+        "the row it left closes from its live size and the next one opens from rest");
     assert_eq!(page.scroll_target, page.target_layout.row_reveal(3));
     let target = page.place(&next.elem, &fixture.cx(Some(next)), At::SpringTarget).unwrap();
     assert_eq!(target.rest_rect.cy(), page.target_layout.row_y(3, page.scroll_target)
@@ -1052,9 +1048,11 @@ fn a_listing_still_being_read_says_so_under_its_last_row() {
     fixture.listing = whole.clone().with_more(true);
     page.sync(&fixture.cx(None));
     assert!(page.target_layout.max_scroll() > end);
-    page.reveal(page.key(page.pair.detail.elem_at(last).unwrap()), By::Dir, &fixture.cx(None));
+    let key = page.key(page.pair.detail.elem_at(last).unwrap());
+    page.reveal(key, By::Dir, &fixture.cx(None));
     page.scroll.jump(page.scroll_target);
-    let (band, kind) = page.more_status(&fixture.cx(None)).unwrap();
+    page.relayout(Some(key));
+    let (band, kind) = page.more_status(&fixture.cx(Some(key))).unwrap();
     assert_eq!(kind, StatusKind::Working);
     assert!(band.y >= page.layout.row_y(last / page.layout.cols(), page.scroll.pos) + page.layout.card_h());
     assert!(band.y + band.h <= SCR_H, "on screen with focus on the last row: {band:?}");

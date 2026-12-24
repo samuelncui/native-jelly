@@ -49,7 +49,7 @@ fn a_focused_grid_caption_stays_inside_the_rail_reserved_band() {
     let p = Painter::root();
     let card = |col: usize| {
         Rect::new(
-            MARGIN_X + col as f32 * (CARD_W + layout::GRID_GAP),
+            Layout::new(false, &[], 40, true).cell_x(col),
             CONTENT_TOP + Layout::new(false, &[], 40, true).grid_top(),
             CARD_W,
             CARD_H,
@@ -217,7 +217,6 @@ fn a_focused_poster_tile_always_fills_the_caption_rung_it_reserves() {
     assert_eq!(caption(PmsMovie { kind: 1, title: "Untitled".into(),
         ..Default::default() }, false), "", "missing source data does not invent a caption");
 }
-
 
     #[test]
     fn a_focused_episode_tile_reveals_the_episode_and_not_the_show() {

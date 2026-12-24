@@ -54,7 +54,7 @@ mod layer_tests {
             "the focused capsule's growth belongs in the paint envelope");
         assert!(super::document_band_visible(p.translate(0.0, 300.0), above, height, 1.0));
         assert!(!super::document_band_visible(p, super::SCR_H + pad + 1.0, height, 1.0));
-        assert!(!super::document_band_visible(p, -2000.0, super::layout::GRID_HEAD_H, 1.0));
+        assert!(!super::document_band_visible(p, -2000.0, 200.0, 1.0));
     }
 
     #[test]
@@ -65,7 +65,7 @@ mod layer_tests {
         assert!(nj_gfx::gfx::culled(0.0, 0.0, 100.0, 100.0),
             "discovery suppresses GL draws without suppressing paint declarations");
         assert!(super::document_band_visible(crate::ui::Painter::root(),
-            super::CONTENT_TOP, super::layout::GRID_HEAD_H, 1.0));
+            super::CONTENT_TOP, 200.0, 1.0));
     }
 
     #[test]

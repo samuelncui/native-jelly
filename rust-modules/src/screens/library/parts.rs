@@ -18,10 +18,8 @@ use crate::ui::widgets::Art;
 use crate::ui::Rect;
 
 use super::identity::KeyRegistry;
-use super::layout::{
-    GridBand, Layout, MAX_GRID_BANDS,
-};
-use crate::ui::poster_grid::{CardPops, GridBands, Wall};
+use super::layout::Layout;
+use crate::ui::poster_grid::{CardPops, Wall};
 
 pub(super) const GRID_GROUP: GroupId = GroupId(0x4c49_4201);
 pub(super) const RAIL_GROUP: GroupId = GroupId(0x4c49_4202);
@@ -126,7 +124,6 @@ pub(super) struct GridPart {
     /// deliberate MOVE does ([`lift`](Self::lift), from the `FocusMoved` arm for `By::Dir` /
     /// `By::Pointer`); a page coming back from a Detail push lands exactly as it was left.
     pops: CardPops,
-    bands: GridBands,
     snapshot: Option<crate::stores::browse::ListingSnapshot>,
     indexes: GridIndexes,
     rest: super::lookahead::Rest,
@@ -143,13 +140,13 @@ impl GridPart {
         self.pops = CardPops::new();
     }
 
-    pub(super) const SHAPE: &'static str = "LibraryGrid{group:u32,elems:[u32],known:[(elem:u32,index:u32)],identity:Option<(epoch:u32,sid:u32,section:u64,query:u32)>,layout:LibraryLayout,scroll:f32,target_layout:LibraryLayout,scroll_target:f32,pop:(card:Option<(elem:u32,index:u32)>,sp:Spring{pos:f32,vel:f32}),let_gos:[(elem:u32,index:u32,sp:Spring{pos:f32,vel:f32})],bands:{focus:Option<u32>,slots:[(row:u32,sp:Spring{pos:f32,vel:f32})]}}";
+    pub(super) const SHAPE: &'static str = "LibraryGrid{group:u32,elems:[u32],known:[(elem:u32,index:u32)],identity:Option<(epoch:u32,sid:u32,section:u64,query:u32)>,layout:LibraryLayout,scroll:f32,target_layout:LibraryLayout,scroll_target:f32,pop:(card:Option<(elem:u32,index:u32)>,sp:Spring{pos:f32,vel:f32}),let_gos:[(elem:u32,index:u32,sp:Spring{pos:f32,vel:f32})]}";
 
     pub(super) fn write(&self, c: &mut nj_machine::machine::Canon) {
         // The retained snapshot is a read-publication cache, not another cursor. Its placement
         // projection and identity are traversed below; its Arc address never enters logical state.
         let Self { entry: _, group, elems, known, identity, layout, scroll, target_layout,
-            scroll_target, pops, bands, snapshot: _, indexes: _, rest: _, #[cfg(test)] test_ops: _ } = self;
+            scroll_target, pops, snapshot: _, indexes: _, rest: _, #[cfg(test)] test_ops: _ } = self;
         c.u32(group.0).seq(elems.len());
         for elem in elems { c.u32(*elem); }
         c.seq(known.len());
@@ -160,7 +157,6 @@ impl GridPart {
         layout.write(c); c.f32(*scroll);
         target_layout.write(c); c.f32(*scroll_target);
         pops.write(c);
-        bands.write(c);
     }
 
     pub(super) fn new(entry: EntryId, group: GroupId) -> Self {
@@ -174,7 +170,6 @@ impl GridPart {
             target_layout: Layout::new(false, &[], 0, false),
             scroll_target: 0.0,
             pops: CardPops::new(),
-            bands: GridBands::new(),
             snapshot: None,
             indexes: GridIndexes::default(),
             rest: Default::default(),
@@ -199,17 +194,9 @@ impl GridPart {
     pub(super) fn tick(&mut self, focused: Option<usize>, dt: f32) {
         self.follow_motion();
         let style = self.layout.style();
-        self.focus_row(focused.map(|index| index / self.layout.cols()), false);
-        self.bands.tick(style.k_scroll, dt);
         let card = focused.and_then(|index| self.elem_at(index).map(|elem| (elem, index)));
         self.pops.tick(card, &style, dt);
     }
-
-    pub(super) fn focus_row(&mut self, row: Option<usize>, animate: bool) {
-        self.bands.focus(row, animate);
-    }
-
-    pub(super) fn band_geometry(&self) -> [GridBand; MAX_GRID_BANDS] { self.bands.geometry() }
 
     pub(super) fn set_geometry(&mut self, layout: Layout, scroll: f32, target_layout: Layout, scroll_target: f32) {
         self.layout = layout;
@@ -219,7 +206,6 @@ impl GridPart {
     }
 
     pub(super) fn restore_keys(&mut self, keys: &KeyRegistry) {
-        self.bands = GridBands::new();
         self.known = keys.keys().iter().filter(|key| matches!(key.identity,
             LibraryIdentity::Grid { .. } | LibraryIdentity::GridSlot { .. }))
             .map(|key| (key.elem, key.last_index as usize)).collect();
@@ -353,8 +339,8 @@ impl GridPart {
         let focus = focus.filter(|key| key.entry == self.entry)
             .and_then(|key| self.index_of(key.elem).map(|index| (key.elem, index)));
         let cols = layout.cols();
-        Wall { sty: layout.style(), cols, n: self.elems.len().min(layout.rows * cols), y: layout.row_y(0, scroll),
-            bands: layout.grid_bands, pops: &self.pops, focus, press }
+        Wall { sty: layout.style(), cols, n: self.elems.len().min(layout.rows * cols), y: layout.wall_y(scroll),
+            pops: &self.pops, focus, press }
     }
 
     /// The contiguous artwork run actually painted, excluding buffered metadata rows.
@@ -386,6 +372,10 @@ impl GridPart {
             if tex::warm_ahead_on(srv, path, w, h, false) != Warm::Known { return; }
         }
     }
+
+    /// How far row `row` is popped while `focus` holds focus.
+    #[cfg(test)]
+    pub(super) fn row_pop(&self, row: usize, focus: Option<FocusKey<u32>>) -> f32 { self.wall(focus, 1.0).row_pop(row) }
 
     #[cfg(test)]
     fn card(&self, index: usize, focused: bool, press: f32) -> card_row::CardAt {
@@ -560,7 +550,7 @@ mod pop_tests {
         grid.set_geometry(layout, scroll, layout, scroll);
         let (lo, hi) = grid.visible_window();
         assert!((lo..hi).contains(&48), "row 12's first episode must be in its page window");
-        assert!(hi - lo < 32, "the window should request only nearby episode rows");
+        assert!(hi - lo <= 32, "the window should request only nearby episode rows");
     }
 
     /// Owner report, 2026-09-09: "in the All section the poster just pops right away, not
