@@ -77,14 +77,14 @@ keep their control-specific alignment; centering the panel does not center its p
 | Title, facts, description, action: the blocks of one header | `MD` 24 | the head of a collection's page |
 | The caption of the focused card and the row after it | `MD` 24 | the library's wall |
 | The inside of a card, edge to content | `MD` 24 | the plate behind an episode's text |
-| Cards side by side | `LG` 40 | Home's shelves; the episodes of a season |
+| Two cards, side by side or one above the other on a wall | `MD` 24 | Home's shelves; the library's wall |
 | A row and the next one, a page's header and its first section | `LG` 40 | two shelves; a collection's art and its items |
-| A row of controls and the cards under it that grow | `LG` 40 | the library's filter row and its wall; the seasons and their episodes |
+| A thing that stays where it is and the cards beside it, from the edge of the popped card | `MD` 24 | the library's filter row and its wall; the seasons and their episodes; the alphabet rail |
 | Two regions: columns side by side, the hero of a title's page and what is under it | `XL` 64 | a portrait and the text beside it |
 
-A row that goes on past the edge shows a part of its next card. Four landscape stills of 400 with 40 between them leave 64 of the fifth.
+A row that goes on past the edge shows a part of its next card. Four landscape stills of 414 with 24 between them fill the width between the margins, and 72 of the fifth show.
 
-A wall divides the content width evenly among its columns, so its gap follows from them: 46 between six posters, or 32 beside the alphabet rail. The rail stands `MD` 24 from the last column.
+A wall divides the width it has evenly among its columns, so its gap follows from them and is never under 24.
 
 **The edge of the screen is not a step.** Content keeps `MARGIN_X` 96 and `MARGIN_Y` 54 (5% of each side). A page without the top bar, or with the bar out of the way, starts at 54.
 
@@ -92,7 +92,13 @@ A wall divides the content width evenly among its columns, so its gap follows fr
 
 **A header that describes the focused item** never moves what is below it. Its room is set once for the page, by the most lines it can have there, and the distance to what follows is measured from the last of those lines. Text that many items do not have at all does not belong in it. (The caption under a focused card is different: its row makes room for it.)
 
-**Room for the focus.** The scale of a focused card is not part of the distance, but it has to fit in it. At 1.09 a poster grows 11 px to each side and 17 px up and down, and a landscape still 18 px to each side. That leaves 29 of the 40 between two posters, 22 between two stills and 23 of the 40 between two rows. A heading moves up with its card and keeps its 24; buttons stay where they are, so the cards under them need 40, of which 23 are left. Beside the rail 13 of the 24 are left. A larger scale needs a larger step.
+**Room for the focus.** A focused card grows by 1.09, whatever kind of card it is, and what is around it gives way by what it grows. So no distance gets smaller, on any frame of a move. One rule does that, `card_row::give_way`: what comes before a popped card in its line moves back by what the card takes on that side, what comes after it moves on by what it takes on the other, and the card itself stays. It places the cards of a row sideways and the rows of a page or a wall up and down.
+
+- To the left, to the right and upwards a card takes half of what its width or height grows by. Downwards it takes that and the height of the text under it, which is one number for a kind of card however many lines a title has.
+- A heading belongs to the row under it and moves up with it.
+- A control or a rail stays where it is, so the cards beside it start 24 from it and what a popped card takes on that side.
+- The text under a card has one place, measured from the edge of the popped card. It does not move when the card pops, and neither does the text that is always there, under an episode or a portrait.
+- A pressed card dips to its resting size, and nothing around it moves.
 
 **Why these steps.** A television is read from about 3 m, so its layout grids are twice as coarse as a phone's: 8 dp is 16 px on this canvas and 8 px is the smallest useful step. The steps grow by about 1.6, because two distances that differ by less look like a mistake and not like a rule.
 
@@ -137,21 +143,19 @@ Improve a component before forking one. If a shared widget almost fits, add a bu
 style variant. A genuinely new widget still lands in `ui/` as a reusable `View` so the next screen
 gets it free.
 
-Card rows come from `ui::card_row` with a named `RowStyle`:
+A row of cards is `ui::card_row::Shelf`, which owns the distance between the cards, the pop, the give-way and
+what is on screen, and answers the pointer from the same places it draws. A page gives it the faces of the
+cards and the height the row starts at. The kind of card is a named `RowStyle`:
 
 - `HOME` for poster shelves, and the single source of shelf motion
-- `EPISODE` 400x225, `focus_scale` 1.09, the 16:9 landscape still
-- `CAST` 190 circles, `focus_scale` 1.13
-- `PROFILES` big circles, `focus_scale` 1.18
+- `EPISODE` 414x233, the 16:9 landscape still
+- `CAST` 190 circles
 
-The focus pop values differ on purpose and each carries the reasoning at its definition: a lone row
-of widely spaced circles needs a bigger pop than a tight poster shelf to read as selected at all.
+One kind of card has one size on every page, and every kind pops by `widgets::CARD_FOCUS_SCALE`.
 
-Tile text is `TileLabel::title(t)` or `TileLabel::titled(t, caption)`, with the focused-label band
-driven by `band_reveal` and `under_band`. Row headings are `theme::size::HEADLINE` at the SHARED
-shelf pitch, `consts::TITLE_DY + CARD_DY` (see `related.rs`, `cast.rs`, `extras.rs`) — the same
-heading-to-card distance Home and the Library use, quoted as the sum rather than as a number this
-file would then have to keep in step.
+Tile text is `TileLabel::title(t)` or `TileLabel::titled(t, caption)`; the row shows it once it has made
+room (`label_reveal`). Row headings are `theme::size::HEADLINE`, `consts::HEADING_H` above their cards on
+every page.
 
 Surfaces over a page stand on the page's own latched light: `widgets::panel_ground` draws the
 underlay field the modal dim latched, windowed to the panel's rect and graded toward the panel
