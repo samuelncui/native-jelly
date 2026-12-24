@@ -12,7 +12,7 @@ use crate::ui::consts::{SCR_H, SCR_W};
 use crate::ui::control_line::{ControlLine, Edge, Way};
 use crate::ui::theme;
 use crate::ui::widgets::{
-    ControlGround, Pops, Spinner, StatusKind, StatusOverlay, TabPill, TransportButton, CTRL_GAP,
+    ControlGround, Pops, Spinner, StatusKind, StatusOverlay, TabPill, TransportButton, CTRL_GAP, STATUS_ROW_MAX,
 };
 use crate::catalog::session::PlayerTitle;
 use crate::ui::hero_logo::LogoRung;
@@ -1189,6 +1189,7 @@ pub(crate) fn draw_readout(
     busy: Busy,
     now: u32,
     failure_focus: usize,
+    failure_pops: Pops<STATUS_ROW_MAX>,
     measure: &dyn nj_machine::machine::Measure,
 ) {
     let Busy::Readout(kind, caption) = busy else {
@@ -1199,7 +1200,7 @@ pub(crate) fn draw_readout(
         // constant verdict, one reason, a row of controls. The caption is not drawn here: the
         // verdict line is constant by design, so a viewer who has seen it once recognises it
         // before reading, and the caption's suffix is re-derived as the reason.
-        draw_failed_readout(ps, Painter::root(), failure_focus, measure);
+        draw_failed_readout(ps, Painter::root(), failure_focus, failure_pops, measure);
         return;
     }
     StatusOverlay::new(readout_frame(), caption, kind)
@@ -1353,13 +1354,14 @@ impl FailureReadout {
         self.footer.to_str().unwrap_or("")
     }
 
-    fn overlay(&self, labels: &[&'static std::ffi::CStr], focus: Option<usize>) -> StatusOverlay<'_> {
+    fn overlay(&self, labels: &[&'static std::ffi::CStr], focus: Option<usize>, pops: Pops<STATUS_ROW_MAX>) -> StatusOverlay<'_> {
         StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::widgets_status_failed_c(), StatusKind::Failed)
             .page(self.glyph)
             .reason(&self.reason)
             .row(labels)
             .note(self.note.as_deref())
             .focus(focus)
+            .pops(pops)
     }
 
     fn labels(&self) -> Vec<&'static std::ffi::CStr> {
@@ -1367,14 +1369,14 @@ impl FailureReadout {
     }
 
     /// Each control's rect, by row index — the geometry the draw uses.
-    pub(crate) fn frames(&self, measure: &dyn nj_machine::machine::Measure) -> [Option<Rect>; crate::ui::widgets::STATUS_ROW_MAX] {
+    pub(crate) fn frames(&self, pops: Pops<STATUS_ROW_MAX>, measure: &dyn nj_machine::machine::Measure) -> [Option<Rect>; STATUS_ROW_MAX] {
         let labels = self.labels();
-        self.overlay(&labels, None).row_frames_measured(measure)
+        self.overlay(&labels, None, pops).row_frames_measured(measure)
     }
 
-    fn draw(&self, p: Painter, focus: usize, measure: &dyn nj_machine::machine::Measure) {
+    fn draw(&self, p: Painter, focus: usize, pops: Pops<STATUS_ROW_MAX>, measure: &dyn nj_machine::machine::Measure) {
         let labels = self.labels();
-        self.overlay(&labels, Some(focus.min(labels.len().saturating_sub(1))))
+        self.overlay(&labels, Some(focus.min(labels.len().saturating_sub(1))), pops)
             .draw_measured(&hud_env(), p, measure);
         crate::ui::text_view::TextView::new(self.footer.to_str().unwrap_or(""), theme::size::CAPTION, theme::TEXT_TERTIARY)
             .h(crate::ui::label::HAlign::Center)
@@ -1402,7 +1404,7 @@ pub(crate) const ELEM_TAB_BASE: u32 = 20;
 /// FAILED playback draws.
 pub(crate) const ELEM_FAILURE_BASE: u32 = 30;
 /// One past the failure row's last possible element.
-pub(crate) const ELEM_FAILURE_END: u32 = ELEM_FAILURE_BASE + crate::ui::widgets::STATUS_ROW_MAX as u32;
+pub(crate) const ELEM_FAILURE_END: u32 = ELEM_FAILURE_BASE + STATUS_ROW_MAX as u32;
 
 /// The scrubber's GRAB band — deliberately much taller than the bar itself, because it is a
 /// pointer grab zone. Placed by `PlayerScreen::place` and registered from it as the LOWEST stop, so
@@ -1470,6 +1472,7 @@ fn draw_failed_readout(
     ps: &crate::route::PlaybackSession,
     p: Painter,
     focus: usize,
+    pops: Pops<STATUS_ROW_MAX>,
     measure: &dyn nj_machine::machine::Measure,
 ) {
     // The GROUND, first: a full-bleed opaque black, one quad. Without it the read-out stood on
@@ -1479,7 +1482,7 @@ fn draw_failed_readout(
     // Error to Failed for BOTH values of `seen_frame`, i.e. a mid-playback failure over a held
     // frame is a state the code contemplates.
     p.rrect(Rect::FULL, 0.0, 0.0, theme::scrim_black(1.0));
-    FailureReadout::now(ps).draw(p, focus, measure);
+    FailureReadout::now(ps).draw(p, focus, pops, measure);
 }
 
 // (`scrub_hit` stood here — the scrub band's own `(cx,cy) -> Option<frac>` predicate. Restructure phase 12 (PX-PLAYER) retired it: the band is a registered `Stop`
@@ -2931,7 +2934,7 @@ mod tests {
         assert_eq!(r.actions(), &[A::PlayAutomatically, A::Back]);
         assert_eq!(r.footer(), "0.7.0 · webOS 4.5 · code");
         let log = crate::ui::draw_census::capture(|| {
-            r.draw(crate::ui::Painter::recording(), 0, &crate::ui::fixture::FixtureMeasure);
+            r.draw(crate::ui::Painter::recording(), 0, Pops::REST, &crate::ui::fixture::FixtureMeasure);
         });
         let texts: Vec<Rect> = log.iter().filter(|(tag, _)| *tag == 100).map(|(_, r)| *r).collect();
         assert!(texts.iter().any(|t| (t.y - FOOTER_TOP).abs() < theme::size::CAPTION as f32 * 2.0),
@@ -2946,7 +2949,7 @@ mod tests {
         let verdict = crate::route::PlayVerdict::Forced(crate::route::ForcedFailure::Video).text().to_owned();
         let e = crate::player::failtest_policy_shape_for_test(&verdict);
         let r = readout_of(&e);
-        let row_bottom = r.frames(&ShippedMeasure).iter().flatten().map(|f| f.y + f.h).fold(0.0, f32::max);
+        let row_bottom = r.frames(Pops::REST, &ShippedMeasure).iter().flatten().map(|f| f.y + f.h).fold(0.0, f32::max);
         assert!(row_bottom > 0.0, "the row was laid out");
         // a two-line CAPTION note sits between them, with room to spare
         let note_box = theme::size::CAPTION as f32 * 1.5 * 2.0;

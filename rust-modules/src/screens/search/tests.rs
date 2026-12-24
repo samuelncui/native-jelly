@@ -456,7 +456,7 @@ fn the_recents_cursor_stops_on_the_clear_control() {
     let clear = <SearchScreen as Focusable<HostFixture>>::place(&screen, &CLEAR, &cx, At::Drawn).unwrap();
     let last = <SearchScreen as Focusable<HostFixture>>::place(&screen, &screen.recents[2], &cx, At::Drawn).unwrap();
     assert!(clear.rect.y >= last.rect.y + last.rect.h, "Clear sits below the last DRAWN term");
-    assert_eq!(clear.rect.y, layout::clear(3, 0.0, &fixture.measure).y);
+    assert_eq!(clear.rect.y, layout::clear(3, 0.0, crate::ui::widgets::Pops::REST, &fixture.measure).rest(0).y);
     assert!(step_dir(&mut screen, &fixture, &mut engine, Dir::Up).is_some_and(|k| k.elem == screen.recents[2]),
         "…and ▲ returns to the list rather than to the field");
 

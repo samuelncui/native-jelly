@@ -5,7 +5,7 @@ use crate::search::scope::{ScopeSource, SourceScopeSnapshot};
 use crate::ui::card_row::{CardAt, Face, TileLabel};
 use crate::ui::consts::{MARGIN_X, SCR_H};
 use crate::ui::label::{HAlign, Label, VAlign};
-use crate::ui::widgets::{Art, Button, StatusKind, StatusOverlay};
+use crate::ui::widgets::{Art, StatusKind, StatusOverlay};
 use crate::ui::{theme, Env, Painter, View};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_int;
@@ -303,8 +303,8 @@ fn recents<H: SearchLike>(screen: &SearchScreen, f: &mut DrawFrame<'_, '_, H>, p
         );
         stop(screen, *elem, ElemKind::Bare, f, p);
     }
-    let rect = layout::clear(shown, screen.scroll.pos, f.cx.measure);
-    Button::new(nj_platform::i18n::msg::browse_search_clear_c().as_ptr(), theme::size::BODY, rect)
+    layout::clear(shown, screen.scroll.pos, screen.clear_pop.pops(f.press.scale), f.cx.measure)
+        .button(0, nj_platform::i18n::msg::browse_search_clear_c())
         .focused(f.cx.focus.current == Some(screen.key(CLEAR)))
         .draw(&env, p);
     stop(screen, CLEAR, ElemKind::Control, f, p);

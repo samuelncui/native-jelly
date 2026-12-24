@@ -25,6 +25,7 @@ use nj_machine::machine::{Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey,
 use nj_machine::present::Provenance;
 use crate::ui::screen::{At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, FocusTarget,
     Focusable, GroupKind, GroupSpec, Link, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step};
+use crate::ui::widgets::{CtlPop, Pops};
 use crate::ui::{Rect, Spring};
 use draft::Draft;
 
@@ -61,6 +62,8 @@ pub(crate) struct SearchScreen {
     editing: bool,
     blink_us: u32,
     hot: Spring,
+    /// The focus pop of *Clear*. Presentation, not logical state.
+    clear_pop: CtlPop<1>,
     scroll: Spring,
     scroll_target: f32,
     keys: Vec<KeyEntry>,
@@ -86,7 +89,7 @@ pub(crate) struct SearchScreen {
 impl SearchScreen {
     pub(crate) fn new(entry: EntryId, instance: InstanceId) -> Self {
         Self { entry, instance, draft: Draft::new(0, ""), mounted: false, editing: false,
-            blink_us: 0, hot: Spring::at(1.0), scroll: Spring::at(0.0), scroll_target: 0.0,
+            blink_us: 0, hot: Spring::at(1.0), clear_pop: CtlPop::new(), scroll: Spring::at(0.0), scroll_target: 0.0,
             keys: Vec::new(), next_elem: 10, rows: Vec::new(), recents: Vec::new(), query_gen: 0,
             recent_clear_pending: false, publication: None, content_dirty: true,
             fade: crate::ui::xfade::Xfade::new(), ground: crate::ui::widgets::PageGround::new(),
@@ -532,6 +535,7 @@ impl SearchScreen {
             };
             row.motion.update(row.elems.len(), focused, &layout::style(row.kind), tick.dt());
         }
+        self.clear_pop.step((cx.focus.current == Some(self.key(CLEAR))).then_some(0), tick.dt());
         self.fade.tick(tick.dt(), !self.draft.pending() && H::search(cx).state() != crate::search::State::Searching);
         let colours = cx.focus.current.and_then(|key| self.rows.iter().enumerate().find_map(|(row, model)|
             model.elems.iter().position(|elem| *elem == key.elem).and_then(|col|
@@ -577,7 +581,7 @@ impl<H: SearchLike> Focusable<H> for SearchScreen {
             out.push(group(RECENTS_GROUP, GroupKind::Column, self.recents.len(),
                 layout::recent(0, self.scroll_target), ElemKind::Bare, Seat::Remembered));
             let mut clear = group(CLEAR_GROUP, GroupKind::Row { wrap: false }, 1,
-                layout::clear(self.recents.len(), self.scroll_target, cx.measure), ElemKind::Control, Seat::First);
+                layout::clear(self.recents.len(), self.scroll_target, Pops::REST, cx.measure).rest(0), ElemKind::Control, Seat::First);
             clear.edge[1] = EdgeRule::Stop;
             out.push(clear);
         }
@@ -605,7 +609,9 @@ impl<H: SearchLike> Focusable<H> for SearchScreen {
         let clip = Rect::new(0.0, floor, SCR_W, SCR_H - floor);
         let scroll = if at == At::Drawn { self.scroll.pos } else { self.scroll_target };
         let rect = if group == FIELD_GROUP { Rect::new(layout::FIELD.x, layout::FIELD.y - scroll, layout::FIELD.w, layout::FIELD.h) }
-        else if group == CLEAR_GROUP { layout::clear(self.recents.len(), scroll, cx.measure) }
+        else if group == CLEAR_GROUP {
+            return Some(layout::clear(self.recents.len(), scroll, self.clear_pop.pops(0.0), cx.measure).placed(index, at, clip));
+        }
         else if group == RECENTS_GROUP { layout::recent(index, scroll) }
         else if group == RETRY_GROUP { self.retry_rect(cx.measure)? }
         else {

@@ -172,6 +172,8 @@ pub(crate) struct PlayerScreen {
     /// `player_hud::FailureReadout::actions`, reset to the primary each time a failure takes the
     /// frame. The screen owns it the way `HudNav` owns the transport's highlight.
     failure_sel: usize,
+    /// The focus pop of the read-out's row.
+    failure_pop: crate::ui::widgets::CtlPop<{ crate::ui::widgets::STATUS_ROW_MAX }>,
     /// Did a failure own the frame at the last Tick — the edge that resets `failure_sel`.
     failure_up: bool,
     /// The transport clocks' prewarm memo — a render resource, not logical state (`prepare`).
@@ -216,6 +218,7 @@ impl PlayerScreen {
             },
             repair_scroll: 0,
             failure_sel: 0,
+            failure_pop: crate::ui::widgets::CtlPop::new(),
             failure_up: false,
             clock_warm: Default::default(),
             channel_entry: ChannelEntry::default(),
@@ -636,6 +639,7 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
                     self.failure_sel = 0;
                 }
                 self.failure_up = failed;
+                self.failure_pop.step(failed.then_some(self.failure_sel), tick.dt());
                 let stale = !H::session(cx).jail_load_blocked && !self.still_watching.asking();
                 if self.repair_alert.visible() && stale { self.repair_alert.close(); }
                 if self.still_watching.open(tick.ms) {
@@ -1427,7 +1431,7 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Focusable<H> for Pl
             self.busy,
             crate::appkit::player_hud::Busy::Readout(crate::ui::widgets::StatusKind::Failed, _)
         ) {
-            let frames = player_hud::FailureReadout::now(H::session(cx)).frames(cx.measure);
+            let frames = player_hud::FailureReadout::now(H::session(cx)).frames(crate::ui::widgets::Pops::REST, cx.measure);
             let extent = frames.iter().flatten().copied().reduce(|a, b| a.union(b)).unwrap_or(Rect::FULL);
             out.push(GroupSpec {
                 id: GROUP_FAILURE,
@@ -1486,7 +1490,13 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Focusable<H> for Pl
                 cx.measure,
             )?,
             e if (ELEM_FAILURE_BASE..ELEM_FAILURE_END).contains(&e) => {
-                player_hud::FailureReadout::now(H::session(cx)).frames(cx.measure)[(e - ELEM_FAILURE_BASE) as usize]?
+                let (readout, i) = (player_hud::FailureReadout::now(H::session(cx)), (e - ELEM_FAILURE_BASE) as usize);
+                let rest_rect = readout.frames(crate::ui::widgets::Pops::REST, cx.measure)[i]?;
+                let rect = match at {
+                    At::Drawn => readout.frames(self.failure_pop.pops(0.0), cx.measure)[i]?,
+                    At::SpringTarget => rest_rect,
+                };
+                return Some(Placed { rect, rest_rect, clip: Rect::FULL, index: None });
             }
             _ => return None,
         };
@@ -1618,7 +1628,8 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Screen<H> for Playe
         // terminal `Error` (which is not `is_busy()`, so it does not pin the HUD) keeps its message
         // instead of vanishing with the 4.5 s linger. AFTER the transport, so it is never dimmed by
         // the scrim; BEFORE the overlay panels, which the container draws above this page.
-        crate::appkit::player_hud::draw_readout(ps, self.busy, now, self.failure_sel, f.measure);
+        crate::appkit::player_hud::draw_readout(ps, self.busy, now, self.failure_sel,
+            self.failure_pop.pops(crate::ui::press::scale()), f.measure);
         if self.channel_entry.open() {
             let reach = self.channel_entry.best(channel_numbers(ps)).and_then(|at| crate::route::channel_lineup(ps).get(at))
                 .map(|row| row.title.as_str());

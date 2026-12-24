@@ -3,6 +3,8 @@ use crate::search::Kind;
 use crate::ui::card_row::{self, RowStyle};
 use crate::ui::consts::{HEADING_H, MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use nj_machine::machine::GroupId;
+use crate::ui::control_line::{ControlLine, Edge, Way};
+use crate::ui::widgets::Pops;
 use crate::ui::Rect;
 
 /// `pub(crate)`, alongside this module itself (`screens/search/mod.rs`'s `pub(crate) mod layout`)
@@ -62,7 +64,8 @@ pub(super) fn recent(slot: usize, scroll: f32) -> Rect {
         crate::ui::table::ROW_H,
     )
 }
-pub(super) fn clear(terms: usize, scroll: f32, measure: &dyn nj_machine::machine::Measure) -> Rect {
+/// The one control under the recent terms, as the line it is.
+pub(super) fn clear(terms: usize, scroll: f32, pops: Pops<1>, measure: &dyn nj_machine::machine::Measure) -> ControlLine<1> {
     let width = crate::ui::widgets::Button::pill_w_measured(
         nj_platform::i18n::msg::browse_search_clear_c(),
         crate::ui::theme::size::BODY,
@@ -70,12 +73,15 @@ pub(super) fn clear(terms: usize, scroll: f32, measure: &dyn nj_machine::machine
         false,
         measure,
     );
-    Rect::new(
-        MARGIN_X + crate::ui::table::CONTENT_X,
-        recent_block_bottom(terms, scroll) - CLEAR_H,
-        width,
-        CLEAR_H,
-    )
+    ControlLine {
+        way: Way::Row,
+        x: Edge::Start(MARGIN_X + crate::ui::table::CONTENT_X),
+        y: Edge::Start(recent_block_bottom(terms, scroll) - CLEAR_H),
+        gap: 0.0,
+        sizes: [(width, CLEAR_H)],
+        n: 1,
+        pops,
+    }
 }
 
 pub(super) fn recent_block_bottom(terms: usize, scroll: f32) -> f32 {
@@ -108,8 +114,8 @@ mod tests {
     #[test]
     fn clear_geometry_stays_at_the_recents_cap() {
         let measure = Measure;
-        let capped = clear(RECENT_CAP, 0.0, &measure);
-        let overlong = clear(RECENT_CAP + 1, 0.0, &measure);
+        let capped = clear(RECENT_CAP, 0.0, Pops::REST, &measure).rest(0);
+        let overlong = clear(RECENT_CAP + 1, 0.0, Pops::REST, &measure).rest(0);
         assert_eq!(overlong.y, capped.y);
     }
 

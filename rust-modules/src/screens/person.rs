@@ -36,7 +36,8 @@ use crate::ui::screen::Enter;
 use crate::ui::text_view::TextView;
 use crate::ui::theme;
 use crate::ui::icons::Icon;
-use crate::ui::widgets::{Art, PageGround, StatusKind, StatusOverlay, StatusTiles};
+use crate::ui::control_line::{ControlLine, Edge as LineEdge, Way};
+use crate::ui::widgets::{Art, CtlPop, PageGround, StatusKind, StatusOverlay, StatusTiles};
 use crate::ui::{Column, Env, Painter, Rect, ScrollColumn, View};
 
 use super::registry::{
@@ -373,6 +374,8 @@ pub(crate) struct PersonScreen {
     /// The person's Jellyfin favourite mark, behind the Favourite action. Read when the page comes
     /// into view; not logical state (see [`FavouriteMark`](super::registry::FavouriteMark)).
     favourite: super::registry::FavouriteMark,
+    /// The Favourite action's focus pop. Presentation, not logical state.
+    favourite_pop: CtlPop<1>,
 }
 
 impl LogicalState for PersonScreen {
@@ -440,6 +443,7 @@ impl PersonScreen {
             covered_ready_c: false,
             bio_lift: crate::ui::text_lift::TextLift::new(),
             favourite: Default::default(),
+            favourite_pop: CtlPop::new(),
         }
     }
 
@@ -690,18 +694,20 @@ impl PersonScreen {
         }
     }
 
-    /// The Favourite action's frame at the action line's top `y`, in the TEXT column the name and
+    /// The Favourite action at the action line's top `y`, in the TEXT column the name and
     /// facts start at (`col_x`), never under the portrait. The one expression the draw, the focus
     /// and the hit stop read.
-    fn favourite_frame(&self, y: f32, measure: &dyn Measure) -> Rect {
+    fn favourite_line(&self, y: f32, press: f32, measure: &dyn Measure) -> ControlLine<1> {
         let w = crate::ui::widgets::Button::pill_w_measured(self.favourite_label(), theme::size::LABEL, true, false,
             measure);
-        Rect::new(col_x(self.header.exp_d), y, w, LinkedHeading::HEIGHT)
+        ControlLine { way: Way::Row, x: LineEdge::Start(col_x(self.header.exp_d)), y: LineEdge::Start(y), gap: 0.0,
+            sizes: [(w, LinkedHeading::HEIGHT)], n: 1, pops: self.favourite_pop.pops(press) }
     }
 
-    fn favourite_rect(&self, measure: &dyn Measure) -> Option<Rect> {
+    /// The same on the page as it is scrolled.
+    fn favourite_on_page(&self, measure: &dyn Measure) -> Option<ControlLine<1>> {
         let ey = self.header.action_y.filter(|_| self.favourite_offered())?;
-        Some(self.favourite_frame(HEADER_TOP + ey - self.scroll.scroll.pos + self.header_aside(), measure))
+        Some(self.favourite_line(HEADER_TOP + ey - self.scroll.scroll.pos + self.header_aside(), 0.0, measure))
     }
 
     fn activate_favourite<H: ContentLike + PersonLike>(&mut self, fx: &mut Effects<'_, H>) {
@@ -800,6 +806,7 @@ impl PersonScreen {
             fx.note(PresentEvent::Motion);
         }
         self.bio_lift.step(self.bio_marked(cur), dt);
+        self.favourite_pop.step((cur == Some(FAV_ELEM)).then_some(0), dt);
     }
 
     /// OK on the header: opens the biography panel when the bio is truncated. Mirrors
@@ -977,8 +984,9 @@ impl PersonScreen {
         if let Some(y) = flow.action_y {
             if self.favourite_offered() {
                 let icon = if self.favourite.known() == Some(true) { Icon::Star } else { Icon::StarOutline };
-                crate::ui::widgets::Button::new(self.favourite_label().as_ptr(), theme::size::LABEL,
-                    self.favourite_frame(y, measure))
+                let line = self.favourite_line(y, crate::ui::press::scale(), measure);
+                crate::ui::widgets::Button::new(self.favourite_label().as_ptr(), theme::size::LABEL, line.stands(0))
+                    .scale(line.scale(0))
                     .icon(icon)
                     .focused(focus_elem == Some(FAV_ELEM))
                     .draw(&Env::inert(), p);
@@ -1071,7 +1079,7 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 elem: ElemKind::Bare,
             });
         }
-        if let Some(rect) = self.favourite_rect(cx.measure) {
+        if let Some(rect) = self.favourite_on_page(cx.measure).map(|line| line.rest(0)) {
             let down = if nshelves(p) > 0 || p.unread { EdgeRule::Geometric } else { EdgeRule::Stop };
             out.push(GroupSpec {
                 id: FAV_GROUP,
@@ -1154,8 +1162,7 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 })
             }
             Located::Favourite => {
-                let r = self.favourite_rect(cx.measure)?;
-                Some(Placed { rect: r, rest_rect: r, clip: Rect::FULL, index: Some(0) })
+                Some(self.favourite_on_page(cx.measure)?.placed(0, at, Rect::FULL))
             }
             Located::Retry => {
                 let r = self.retry_rect(p, cx.measure)?;
@@ -1457,16 +1464,10 @@ impl PersonScreen {
                 );
             }
         }
-        if let Some(r) = self.favourite_rect(f.measure).filter(|r| crate::ui::on_axis(r.y, r.h, SCR_H, 0.0)) {
-            let hp = f.painter;
-            f.stop(hp, Stop {
-                key: nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM },
-                rect: r,
-                rest_rect: r,
-                clip: Rect::FULL,
-                hover: Hover::Focus,
-                activate: Activate::Direct,
-            });
+        let on_screen = |line: &ControlLine<1>| { let r = line.rest(0); crate::ui::on_axis(r.y, r.h, SCR_H, 0.0) };
+        if let Some(line) = self.favourite_on_page(f.measure).filter(on_screen) {
+            let key = nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM };
+            f.stop(f.painter, line.stop(0, key, Activate::Direct, Rect::FULL));
         }
         if let Some(r) = self.retry_rect(person, f.measure).filter(|r| crate::ui::on_axis(r.y, r.h, SCR_H, 0.0)) {
             f.stop(hp, Stop {
@@ -1897,7 +1898,12 @@ mod tests {
         assert!(s.links_c.iter().any(|l| l.from == HEADER_GROUP && l.dir == Dir::Down && l.to == FAV_GROUP),
             "Down from the header lands on the Favourite");
         assert!(s.links_c.iter().all(|l| l.from != FAV_GROUP || l.dir != Dir::Left), "nothing to its left");
-        assert_eq!(s.favourite_rect(&measure).unwrap().x, col_x(s.header.exp_d));
+        assert_eq!(s.favourite_on_page(&measure).unwrap().rest(0).x, col_x(s.header.exp_d));
+
+        // With the focus it grows as every button does, and is pressed where it is drawn.
+        for _ in 0..60 { s.favourite_pop.step(Some(0), 1.0 / 60.0); }
+        let line = s.favourite_on_page(&measure).unwrap();
+        assert!((line.face(0).w - line.rest(0).w * crate::ui::widgets::CTRL_FOCUS_SCALE).abs() < 0.1);
         store.run(PersonCmd::Reset);
         crate::jf::seat::reset_for_test();
         crate::catalog::reset_servers_for_test();
@@ -1950,7 +1956,7 @@ mod tests {
         }
 
         let key = focus_of(&s, &store, 0, 1);
-        let stale_action = s.favourite_rect(&measure).expect("offered");
+        let stale_action = s.favourite_on_page(&measure).expect("offered").rest(0);
         let initial_tile = Focusable::<PersonHost>::place(
             &s, &key.elem, &cx(&measure, store.view()), At::Drawn)
             .expect("the seeded first-shelf tile is drawn");
@@ -1973,7 +1979,7 @@ mod tests {
         let resolved = hit.resolve(Some(s.entry), PointerKind::Click, x, y, None);
         assert_eq!(resolved.hit, Some(key), "the tile must remain above no stale pill stop");
 
-        let action = s.favourite_rect(&measure).unwrap();
+        let action = s.favourite_on_page(&measure).unwrap().rest(0);
         s.scroll.scroll.jump(s.scroll.scroll.pos + action.y + action.h + 1.0);
         let context = cx(&measure, store.view());
         let mut frame = DrawFrame::new(&context, crate::ui::Painter::root());

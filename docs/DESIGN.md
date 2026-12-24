@@ -100,6 +100,7 @@ A wall divides the width it has evenly among its columns, so its gap follows fro
 - A heading belongs to the row under it and moves up with it.
 - A heading that can be pressed, such as the one over a title's collection, gets a face on focus that is taller than its text. The rows give way to the face as they do to a card, by `linked_heading::room`, until it stands 24 from the row above and from its own cards. The face grows out of the text as fast as they move.
 - The buttons of a row or a column keep their 16 the same way. A page says how large they are and where the line stands, and `control_line::ControlLine` answers where each one is, for the drawing and the pointer. If the line stands against something that cannot move, such as the edge of a panel, it leaves the room to grow while it rests.
+- Two kinds of control only change colour. The single button under a message, such as "Try again", has no other in its row to be told from; as soon as there is a second one, both grow. The value buttons over the library's wall (Type, Sort, Filter) stay as they are because the menu they open hangs from their edge.
 - The columns under a title's About card stand 56 or more from what grows beside them, so only the one right of the languages moves.
 - A block of text that is nearly as wide as the page, beside a picture, does not grow, because there is nowhere to go: a person's biography and the summary of a collection show their plate only.
 - A control or a rail stays where it is, so the cards beside it start 24 from it and what a popped card takes on that side.

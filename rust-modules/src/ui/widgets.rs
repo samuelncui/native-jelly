@@ -2,6 +2,7 @@
 //! Button, CircleButton, TabPill, TransportButton, PageDots, Badge, plus the shared art-card
 //! core (`card`/`draw_card`) and the poster-resolve helper. (Multi-line text wrapping
 //! now lives in the `TextView` primitive in `text_view.rs`.)
+use crate::ui::control_line::{ControlLine, Edge, Way};
 use crate::ui::label::{HAlign, Label, VAlign};
 use crate::ui::text_view::TextView;
 use crate::ui::theme;
@@ -3626,9 +3627,9 @@ pub struct StatusOverlay<'a> {
     /// which pill of the row holds focus — 0 the primary, 1 the `secondary`, 2.. the `extra`
     /// slots; `None` when focus is elsewhere. Ignored for a slot with no pill.
     pub focus: Option<usize>,
-    /// the per-pill [FOCUS POP](CTRL_FOCUS_SCALE) the CALLER's `CtlPop` supplies — see the draw
-    /// for why a lone action takes none.
-    pub scales: [f32; STATUS_ROW_MAX],
+    /// The [FOCUS POP](CTRL_FOCUS_SCALE) of each pill, which the CALLER's `CtlPop` supplies — see
+    /// [`StatusOverlay::row_pops`] for why a lone action takes none.
+    pub(crate) pops: Pops<STATUS_ROW_MAX>,
 }
 
 /// **How long a page has been waiting for what it shows**, the clock of its loading read-out. While the
@@ -3739,7 +3740,7 @@ impl<'a> StatusOverlay<'a> {
             kind,
             phase: 0,
             focus: None,
-            scales: [1.0; STATUS_ROW_MAX],
+            pops: Pops::REST,
         }
     }
     /// How long the wait has lasted, in ms ([`PageWait::ms`]): it turns the spinner, and a `Working`
@@ -3993,10 +3994,9 @@ impl<'a> StatusOverlay<'a> {
         self.focus = i;
         self
     }
-    /// The first two controls' focus pop, normally `[pop.scale(0), pop.scale(1)]`; any `extra`
-    /// control keeps 1.0.
-    pub fn scales(mut self, s: [f32; 2]) -> Self {
-        self.scales[..2].copy_from_slice(&s);
+    /// The focus pops of the row's controls, by slot.
+    pub(crate) fn pops(mut self, pops: Pops<STATUS_ROW_MAX>) -> Self {
+        self.pops = pops;
         self
     }
     /// How far the read-out's ink reaches ABOVE the frame centre: the spinner ring plus its dots
@@ -4057,7 +4057,7 @@ impl<'a> StatusOverlay<'a> {
     }
 
     /// The ROW's labels in draw order — the primary, then the secondary, then the `extra` slots —
-    /// each with the slot index focus and the scales address it by. Empty without a primary.
+    /// each with the slot index focus and the pops address it by. Empty without a primary.
     fn row_labels(&self) -> impl Iterator<Item = (usize, &'a core::ffi::CStr)> + '_ {
         let rest = core::iter::once(self.secondary)
             .chain(self.extra.iter().copied())
@@ -4069,20 +4069,28 @@ impl<'a> StatusOverlay<'a> {
 
     /// Lay the row out from its pill widths: one centred run, `CTRL_GAP` apart — the
     /// control-group distance a pair of answers uses everywhere else. A lone primary is exactly
-    /// the centred pill it always was.
+    /// the centred pill it always was. Each pill is where it stands on this frame, out of the way of
+    /// the popped one.
     fn row_rects(&self, widths: [Option<f32>; STATUS_ROW_MAX], bands: &StatusBands) -> [Option<Rect>; STATUS_ROW_MAX] {
-        let present = widths.iter().flatten().count();
-        let total = widths.iter().flatten().sum::<f32>()
-            + CTRL_GAP * present.saturating_sub(1) as f32;
-        let mut x = self.frame.cx() - total * 0.5;
-        let mut out = [None; STATUS_ROW_MAX];
-        for (i, w) in widths.iter().enumerate() {
-            if let Some(w) = w {
-                out[i] = Some(Rect::new(x, bands.action_y, *w, Self::CTRL_H));
-                x += w + CTRL_GAP;
-            }
+        let all = self.row_pops();
+        let (mut sizes, mut pops, mut n) = ([(0.0, Self::CTRL_H); STATUS_ROW_MAX], Pops::REST, 0);
+        for (i, w) in widths.iter().enumerate().filter_map(|(i, w)| w.map(|w| (i, w))) {
+            sizes[n].0 = w;
+            (pops.grown[n], pops.scale[n]) = (all.grown[i], all.scale[i]);
+            n += 1;
         }
-        out
+        let line = ControlLine { way: Way::Row, x: Edge::Middle(self.frame.cx()), y: Edge::Start(bands.action_y),
+            gap: CTRL_GAP, sizes, n, pops };
+        let mut at = 0..n;
+        widths.map(|w| w.and_then(|_| at.next()).map(|i| line.stands(i)))
+    }
+
+    /// **A lone action takes no [`CTRL_FOCUS_SCALE`] pop, deliberately**, and a row does. A read-out's
+    /// single action has no other in its row to be told from, and is mostly the only thing the focus can
+    /// be on, where a pop would be a constant 1.07, a slightly larger button with no signal in it. Once the
+    /// read-out offers two actions (the player's failures do), the caller's `CtlPop` reaches the pills.
+    fn row_pops(&self) -> Pops<STATUS_ROW_MAX> {
+        if self.row_labels().count() > 1 { self.pops } else { Pops::REST }
     }
 
     /// The note's band: `space::MD` under the row when there is one, in the row's place when not.
@@ -4130,8 +4138,13 @@ impl<'a> StatusOverlay<'a> {
     }
 
     /// Every control of the row, by slot (0 the primary, 1 the secondary, 2.. the `extra`
-    /// slots), through the geometry the draw uses.
+    /// slots), as it is drawn on this frame, less the dip of a press.
     pub(crate) fn row_frames_measured(&self, measure: &dyn nj_machine::machine::Measure) -> [Option<Rect>; STATUS_ROW_MAX] {
+        let (stands, pops) = (self.row_stands(measure), self.row_pops());
+        std::array::from_fn(|i| stands[i].map(|r| r.scaled(pops.grown[i])))
+    }
+
+    fn row_stands(&self, measure: &dyn nj_machine::machine::Measure) -> [Option<Rect>; STATUS_ROW_MAX] {
         if self.action.is_none() {
             return [None; STATUS_ROW_MAX];
         }
@@ -4158,7 +4171,7 @@ impl<'a> StatusOverlay<'a> {
     /// measurements deciding the hit target behind the host's measurement capability.
     pub(crate) fn draw_measured(&self, e: &Env, p: Painter, measure: &dyn nj_machine::machine::Measure) {
         let bands = self.bands_measured(measure);
-        let frames = self.row_frames_measured(measure);
+        let frames = self.row_stands(measure);
         self.draw_geometry(e, p, bands, frames, measure);
     }
 
@@ -4256,20 +4269,12 @@ impl<'a> StatusOverlay<'a> {
                 Label::new(r.as_ptr(), sz, ink).h(HAlign::Center).draw(p, band);
             }
         }
-        // **A lone action takes no [`CTRL_FOCUS_SCALE`] pop, deliberately**, and a row does. A
-        // read-out's single action is the ONLY focusable thing on the region it owns —
-        // `library::sync_readout_focus` lands the ring on it the moment the read-out appears and
-        // there is nowhere else for it to go — so a pop would have no sibling to distinguish the
-        // control from and would resolve to a constant 1.07, a slightly larger button with no
-        // signal in it. The pop is a ROW's affordance: once the read-out offers two actions (the
-        // sign-in failure's *Try again* / *Details*), the caller's `CtlPop` scales reach the pills.
-        let row = self.row_labels().count();
+        let pops = self.row_pops();
         for (i, label) in self.row_labels() {
             if let Some(f) = frames[i] {
-                let scale = if row > 1 { self.scales[i] } else { 1.0 };
                 Button::new(label.as_ptr(), STATUS_CAP_SZ, f)
                     .focused(self.focus == Some(i))
-                    .scale(scale)
+                    .scale(pops.scale[i])
                     .draw(e, p);
             }
         }
