@@ -52,6 +52,28 @@ struct PageWithStrip<'a, H: Host> {
     entry: EntryId,
 }
 
+impl<H: Host> PageWithStrip<'_, H>
+where
+    H::Elem: IndexElem,
+{
+    /// Where an arrival that names a group seats focus. A page opened from the strip may not have that
+    /// group: its content is still being read, or its groups have other ids. The strip would then take
+    /// the focus as the first group there is, and a seat with no place to come from lands on its head,
+    /// the account chip: focus stays on `pressed`, the pill that opened the page, instead. It had the
+    /// focus before, so the seat is an element's, which nothing animates.
+    fn arrival(&self, target: FocusTarget<H::Elem>, pressed: Option<H::Elem>, cx: &Cx<'_, H>) -> FocusTarget<H::Elem> {
+        let (Some((_, members)), Some(pill)) = (&self.strip, pressed) else { return target };
+        let named = match target {
+            FocusTarget::Elem(_) => return target,
+            FocusTarget::ContainerGroup(g) | FocusTarget::FirstInGroup(g) | FocusTarget::FirstInGroupAnimated(g) => g,
+        };
+        let mut groups = Vec::new();
+        self.page.groups(cx, &mut groups);
+        if groups.iter().any(|group| group.id == named) || !members.iter().any(|m| m.elem == pill) { return target; }
+        FocusTarget::Elem(FocusKey { entry: self.entry, elem: pill })
+    }
+}
+
 impl<H: Host> Focusable<H> for PageWithStrip<'_, H>
 where
     H::Elem: IndexElem,
@@ -366,6 +388,9 @@ pub struct Dispatcher<H: Host> {
     render_breach_logged: bool,
     /// The input owner answered `Handled::No` to a BACK: resolve it over its stack at commit.
     pending_back: bool,
+    /// The strip pill the last press was on; `None` when that press was on something else. The page it
+    /// was pressed on may be gone by the time the page it opens is entered.
+    pressed_pill: Option<H::Elem>,
     /// The tick of the last `frame_with`, for a `draw` the caller runs later in its own frame.
     last_tick: Tick,
     /// This frame's prepare pass ran (a `draw` after a non-presenting frame runs it itself).
@@ -416,6 +441,7 @@ where
             cold: Default::default(),
             render_breach_logged: false,
             pending_back: false,
+            pressed_pill: None,
             last_tick: Tick::default(),
             prepared: false,
             page_quiescent: false,
@@ -1886,6 +1912,15 @@ where
                     addressed.owner = if self.owner_entry() == Some(entry) { self.owner() } else { entry_owner };
                     addressed.focus = self.input.engine.read(entry_owner);
                 }
+                // A press commits on the focused element; a click may name a pill that focus is not on.
+                let pressed = match &ev {
+                    ScreenEvent::Activate(elem) => Some(Some(*elem)),
+                    ScreenEvent::PressCommit(_) => Some(addressed.focus.current.map(|key| key.elem)),
+                    _ => None,
+                };
+                if let Some(elem) = pressed {
+                    self.pressed_pill = elem.filter(|elem| elem.index().is_some_and(|i| i >= STRIP_BASE));
+                }
                 let Dispatcher { nav, present, .. } = self;
                 // a surface's springs report under their own scope (§4.4 MotionScope)
                 let is_surface = nav
@@ -1996,8 +2031,9 @@ where
                         self.nav.entry(entry).and_then(|e| e.ret.focus),
                     ),
                 };
+                let pressed = self.pressed_pill;
                 let outcome = self.focus_resolution(rig, parts, entry, 0, tap,
-                    |engine, view, cx| engine.enter(owner, view, target, restored, cx));
+                    |engine, view, cx| engine.enter(owner, view, view.arrival(target, pressed, cx), restored, cx));
                 if let Outcome::Moved { from, to, by } = outcome {
                     out.push(Stamped {
                         from: MachineId::Input,
@@ -2668,6 +2704,8 @@ mod edge_back_tests {
     const G: GroupId = GroupId(11);
     /// `FixtureArg::Page(DEPTH_BASE + n)` mounts a screen with an inner depth of `n`.
     const DEPTH_BASE: u32 = 900;
+    /// `FixtureArg::Page(n)` in here mounts a screen that has nothing to focus.
+    const EMPTY: std::ops::Range<u32> = 880..890;
 
     #[derive(Default)]
     struct EdgeBackState {
@@ -2697,6 +2735,7 @@ mod edge_back_tests {
 
     struct EdgeBackScreen {
         entry: EntryId,
+        empty: bool,
         state: EdgeBackState,
     }
 
@@ -2704,6 +2743,7 @@ mod edge_back_tests {
 
     impl Focusable<FixtureHost> for EdgeBackScreen {
         fn groups(&self, _cx: &Cx<'_, FixtureHost>, out: &mut Vec<GroupSpec>) {
+            if self.empty { return; }
             out.push(GroupSpec {
                 id: G,
                 kind: GroupKind::Column,
@@ -2826,6 +2866,7 @@ mod edge_back_tests {
             };
             Box::new(EdgeBackScreen {
                 entry,
+                empty: matches!(arg, FixtureArg::Page(n) if EMPTY.contains(n)),
                 state: EdgeBackState {
                     depth,
                     ..EdgeBackState::default()
@@ -2908,6 +2949,39 @@ mod edge_back_tests {
         d.request(MachineId::Nav, NavOp::Root(FixtureArg::Home));
         d.frame(&mut rig, tick(0), vec![], vec![], &mut NoTap);
         (d, rig)
+    }
+
+    /// **A tab whose page has nothing to focus yet keeps the focus on its pill**, from the root and from
+    /// another tab, whose page is gone by the time the new one is entered; and it stays there. So does
+    /// one whose page does not have the group the arrival names, and one opened by a click on a pill
+    /// that focus was not on.
+    #[test]
+    fn a_tab_still_reading_keeps_focus_on_the_pressed_pill() {
+        use crate::ui::containers::tabs::StripMember;
+        let _guard = nj_base::testlock::serial();
+        let (mut d, mut rig) = booted();
+        let (chip, first, second) = (STRIP_BASE + 4, STRIP_BASE + 7, STRIP_BASE + 8);
+        d.nav.tabs.strip = [chip, first, second].iter().enumerate()
+            .map(|(i, &elem)| StripMember::new(elem, Rect::new(200.0 * i as f32, 40.0, 180.0, 60.0))).collect();
+        let press = |d: &mut Dispatcher<FixtureHost>, rig: &mut EdgeBackRig, focus: u32, pressed: ScreenEvent<FixtureHost>, page: u32, ms: u32| {
+            let entry = d.nav.top_page().unwrap().id;
+            let id = d.nav.instance_of(entry).unwrap();
+            d.input.engine.set(InputOwner::Entry(entry), FocusKey { entry, elem: focus }, None, crate::ui::screen::By::Dir);
+            d.emit(MachineId::Input, Fx::Deliver(MachineId::Instance(id), Delivery::Screen(pressed)));
+            d.request(MachineId::Nav, NavOp::SelectTab(FixtureArg::Page(page)));
+            for i in 0..3 {
+                let report = d.frame(rig, tick(ms + i * 16), vec![], vec![], &mut NoTap);
+                d.prune(&report.unmounted);
+            }
+            let top = d.nav.top_page().unwrap().id;
+            assert_ne!(top, entry, "the tab's page is up");
+            d.focus().map(|key| (key.entry == top, key.elem))
+        };
+        let ok = || ScreenEvent::PressCommit(nj_machine::machine::PressId(1));
+        assert_eq!(press(&mut d, &mut rig, first, ok(), EMPTY.start, 16), Some((true, first)), "from the root");
+        assert_eq!(press(&mut d, &mut rig, second, ok(), EMPTY.start + 1, 80), Some((true, second)), "from another tab");
+        assert_eq!(press(&mut d, &mut rig, first, ok(), DEPTH_BASE + 1, 160), Some((true, first)), "a page without the named group");
+        assert_eq!(press(&mut d, &mut rig, 0, ScreenEvent::Activate(second), EMPTY.start + 2, 240), Some((true, second)), "a click, focus on the page");
     }
 
     #[test]
