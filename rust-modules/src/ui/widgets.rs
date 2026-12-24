@@ -1121,6 +1121,11 @@ impl<const N: usize> CtlPop<N> {
             s
         }
     }
+    /// Every control's pop on this frame, for the line that places them
+    /// ([`ControlLine`](crate::ui::control_line::ControlLine)). `press_scale` as in [`scale_with`](Self::scale_with).
+    pub(crate) fn pops(&self, press_scale: f32) -> Pops<N> {
+        Pops { grown: self.sp.map(|sp| sp.pos), scale: std::array::from_fn(|i| self.scale_with(i, press_scale)) }
+    }
     /// Drop every pop to rest with no motion in between — for a page being torn down or re-mounted,
     /// so the next mount does not open on a control already popped (`detail::reset_view_state`).
     pub fn reset(&mut self) {
@@ -1130,6 +1135,14 @@ impl<const N: usize> CtlPop<N> {
         }
     }
 }
+/// The scales of a line of controls on one frame: as far as the focus has grown them, which their neighbours
+/// give way to, and as they are drawn, with the dip of a press.
+#[derive(Clone, Copy)]
+pub(crate) struct Pops<const N: usize> {
+    pub grown: [f32; N],
+    pub scale: [f32; N],
+}
+
 impl<const N: usize> Default for CtlPop<N> {
     fn default() -> Self {
         Self::new()
