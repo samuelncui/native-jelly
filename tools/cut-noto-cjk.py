@@ -18,9 +18,8 @@ the characters no face has (subtitles reach the region's face by family name,
 `player/ass/fonts.rs`). The other faces keep the upstream relative order. `text.rs`'s `CjkFace`
 names the same indices; change both together.
 
-Korean stays the default form for every UI language that is not Chinese, Japanese or Korean. That
-is upstream's choice for an LG submission and it is kept; a Simplified Chinese interface opens the
-SC face instead (`app::boot`).
+Which face the app opens follows the language settings; `cjk_face` in `app/boot.rs` states the rule.
+Korean is the default when they name none, upstream's choice for an LG submission.
 
 This is the sibling of `tools/cut-inter.py`. Inter is the app's TYPEFACE; this is the app's
 **fallback face** — the second link of `text.rs`'s chain, reached only for codepoints Inter does
