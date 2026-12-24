@@ -361,18 +361,19 @@ pub(crate) fn replay_budget(raw: Option<&str>) -> u32 {
     }
 }
 
-/// The CJK fallback face for the resolved UI locale: Simplified Chinese gets the Simplified glyph
+/// The CJK fallback face the resolved UI locale names: Simplified Chinese gets the Simplified glyph
 /// forms, Traditional Chinese the Taiwan forms — or the Hong Kong forms on a set whose UI region is
-/// Hong Kong or Macau — and every other language keeps the Korean forms the app has always drawn
-/// (`text.rs`'s `CjkFace` says why Korean is the default).
-pub(crate) fn cjk_face(locale: &nj_platform::i18n::LocaleContext) -> nj_gfx::text::CjkFace {
+/// Hong Kong or Macau. Every other language names none: the interface then keeps the Korean forms
+/// the app has always drawn (`text.rs`'s `CjkFace` says why Korean is the default), and subtitles
+/// ask the track's language (`player::ass::han_face`).
+pub(crate) fn cjk_face(locale: &nj_platform::i18n::LocaleContext) -> Option<nj_gfx::text::CjkFace> {
     use nj_gfx::text::CjkFace;
     use nj_platform::i18n::Language;
     match locale.language() {
-        Language::ZhHans => CjkFace::SimplifiedChinese,
-        Language::ZhHant if matches!(locale.ui_region(), Some("HK" | "MO")) => CjkFace::TraditionalChineseHongKong,
-        Language::ZhHant => CjkFace::TraditionalChineseTaiwan,
-        _ => CjkFace::Korean,
+        Language::ZhHans => Some(CjkFace::SimplifiedChinese),
+        Language::ZhHant if matches!(locale.ui_region(), Some("HK" | "MO")) => Some(CjkFace::TraditionalChineseHongKong),
+        Language::ZhHant => Some(CjkFace::TraditionalChineseTaiwan),
+        _ => None,
     }
 }
 
@@ -382,23 +383,23 @@ mod cjk_face_tests {
     use nj_platform::i18n::{LocaleContext, Preference};
 
     #[test]
-    fn chinese_interfaces_take_their_own_forms_and_every_other_keeps_the_korean_ones() {
+    fn chinese_interfaces_name_their_own_forms_and_every_other_names_none() {
         let face = |p: Preference, ui: Option<&str>| super::cjk_face(&LocaleContext::resolve(p, ui, None, None, None));
         for preference in nj_platform::i18n::SHIPPED {
             let want = match preference {
-                Preference::ZhHans => CjkFace::SimplifiedChinese,
-                Preference::ZhHant => CjkFace::TraditionalChineseTaiwan,
-                _ => CjkFace::Korean,
+                Preference::ZhHans => Some(CjkFace::SimplifiedChinese),
+                Preference::ZhHant => Some(CjkFace::TraditionalChineseTaiwan),
+                _ => None,
             };
             assert_eq!(face(preference, None), want, "{preference:?}");
         }
-        assert_eq!(face(Preference::System, Some("zh-TW")), CjkFace::TraditionalChineseTaiwan);
-        assert_eq!(face(Preference::System, Some("zh-HK")), CjkFace::TraditionalChineseHongKong);
-        assert_eq!(face(Preference::System, Some("zh-MO")), CjkFace::TraditionalChineseHongKong);
-        assert_eq!(face(Preference::ZhHant, Some("zh-HK")), CjkFace::TraditionalChineseHongKong);
-        assert_eq!(face(Preference::System, Some("zh-CN")), CjkFace::SimplifiedChinese);
+        assert_eq!(face(Preference::System, Some("zh-TW")), Some(CjkFace::TraditionalChineseTaiwan));
+        assert_eq!(face(Preference::System, Some("zh-HK")), Some(CjkFace::TraditionalChineseHongKong));
+        assert_eq!(face(Preference::System, Some("zh-MO")), Some(CjkFace::TraditionalChineseHongKong));
+        assert_eq!(face(Preference::ZhHant, Some("zh-HK")), Some(CjkFace::TraditionalChineseHongKong));
+        assert_eq!(face(Preference::System, Some("zh-CN")), Some(CjkFace::SimplifiedChinese));
         // The collection's face order (`tools/cut-noto-cjk.py::FACES`), which these index.
-        assert_eq!(CjkFace::Korean as i32, 0, "face 0 is what an index-less reader (libass) opens");
+        assert_eq!(CjkFace::default() as i32, 0, "a UI language that names no face draws face 0, the Korean forms");
         assert_eq!(CjkFace::SimplifiedChinese as i32, 2);
         assert_eq!(CjkFace::TraditionalChineseTaiwan as i32, 3);
         assert_eq!(CjkFace::TraditionalChineseHongKong as i32, 4);

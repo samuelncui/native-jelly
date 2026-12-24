@@ -89,9 +89,9 @@ Simplified Chinese interface opens the SC face, the Traditional Chinese interfac
 HK face when the television's UI region is Hong Kong or Macau), and every other interface language
 keeps the Korean forms — upstream's choice for an LG submission, unchanged. Titles and overviews follow the
 interface language too; Jellyfin's `OriginalLanguage` is a bare `zh` and names the work's original
-language rather than the metadata's, so it cannot choose a form. Subtitles keep the Korean forms
-for now (libass opens face 0); choosing a form from the subtitle track's language is separate
-work.
+language rather than the metadata's, so it cannot choose a form. Subtitles use the interface's face
+too; under an interface language without one of its own, the subtitle track's language chooses
+(`docs/ass-subtitles.md`).
 Multi-line text breaks at spaces and beside CJK characters; closing punctuation such as `，。）`
 never starts a line and opening punctuation never ends one. Chinese catalog text uses full-width
 punctuation and no spaces between Chinese and numbers. Arabic/Hebrew and other scripts requiring
