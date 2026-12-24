@@ -223,7 +223,10 @@ impl SearchScreen {
             }
         }
         if shelves_changed {
-            if let Some(key) = cx.focus.current { self.reveal(key, cx); }
+            // Results that land move the page only for its focus, not under the pointer that holds it.
+            if cx.focus.page_held && !self.editing {
+                self.scroll_target = card_row::held_target(self.scroll_target, 0.0, self.max_scroll());
+            } else if let Some(key) = cx.focus.current { self.reveal(key, cx); }
         }
     }
 
@@ -339,10 +342,7 @@ impl<H: SearchLike> Machine<H> for SearchScreen {
                 InputKind::Text(edit) if self.editing || matches!(cx.owner, InputOwner::System(_)) => self.edit(edit, fx),
                 InputKind::Wheel { dy } => {
                     if !self.editing && dy.is_finite() {
-                        let (kinds, n) = self.kinds();
-                        let end = layout::top(&kinds[..n], n, |i| self.rows[i].motion.band_expand());
-                        let max = (end + crate::ui::consts::MARGIN_Y - SCR_H).max(0.0);
-                        self.scroll_target = card_row::wheel(self.scroll_target, *dy, max);
+                        self.scroll_target = card_row::wheel(self.scroll_target, *dy, self.max_scroll());
                         fx.invalidate(Provenance::Input);
                     }
                 }
@@ -413,6 +413,13 @@ impl SearchScreen {
         let mut kinds = [Kind::Movie; 5];
         for (i, row) in self.rows.iter().enumerate() { kinds[i] = row.kind; }
         (kinds, self.rows.len())
+    }
+
+    /// How far the page goes down.
+    fn max_scroll(&self) -> f32 {
+        let (kinds, n) = self.kinds();
+        let end = layout::top(&kinds[..n], n, |i| self.rows[i].motion.band_expand());
+        (end + crate::ui::consts::MARGIN_Y - SCR_H).max(0.0)
     }
 
     pub(crate) fn selected_item<'a, H: SearchLike>(&self, focus: Option<FocusKey<u32>>, cx: &Cx<'a, H>) -> Option<&'a Item> {

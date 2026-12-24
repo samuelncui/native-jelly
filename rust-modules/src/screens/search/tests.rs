@@ -877,6 +877,29 @@ fn a_collection_shelf_counts_results_and_its_tiles_count_items() {
     assert_eq!((item_count(0), item_count(-1)), ("0 items".to_owned(), "-1 item".to_owned()));
 }
 
+/// Results that land leave a page the pointer holds where it is, and inside its new content.
+#[test]
+fn landed_results_do_not_move_a_page_the_pointer_holds() {
+    let _serial = nj_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    let shelves = || vec![shelf(Kind::Movie, "g0", 12), shelf(Kind::Show, "g1", 12), shelf(Kind::Movie, "g2", 12)];
+    fixture.query("glide").shelves(shelves());
+    let mut screen = fixture.screen();
+    let on = seated(&screen, &fixture).current(OWNER);
+    deliver(&mut screen, &fixture, on, ScreenEvent::Input(InputEvent { at: tick(0), source: Source::Script,
+        kind: InputKind::Wheel { dy: -0.3 } }));
+    let glided = screen.scroll_target;
+    assert!(glided > 0.0);
+    let hover = || ScreenEvent::FocusMoved { from: on, to: on.unwrap(), by: By::Pointer };
+    fixture.shelves(shelves());
+    deliver(&mut screen, &fixture, on, hover());
+    assert_eq!(screen.scroll_target, glided, "the page stays where the wheel put it");
+    fixture.shelves(vec![shelf(Kind::Movie, "g0", 12)]);
+    deliver(&mut screen, &fixture, on, hover());
+    assert_eq!(screen.scroll_target, screen.max_scroll(), "a shorter page ends with its content");
+    assert!(screen.scroll_target < glided);
+}
+
 /// **The pointer moves the results by the wheel and the screen's edges, never by a hover.** The wheel
 /// and the edge glide move them by poster rows, as on every page; a hover on a card moves focus only;
 /// a click brings the page to the card; and a sideways glide moves the shelf under the pointer until a

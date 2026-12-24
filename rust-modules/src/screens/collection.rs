@@ -394,6 +394,10 @@ impl CollectionScreen {
         if cx.focus.page_held {
             let max = crate::ui::poster_grid::max_scroll(collection.items.len(), GRID_TOP, &self.bands.geometry());
             self.scroll_target = card_row::held_target(self.scroll_target, self.scroll.pos, max);
+            // Focus stays behind here, so what is on screen asks for the next page.
+            if let Some(last) = crate::ui::poster_grid::visible(collection.items.len(), GRID_TOP, self.scroll.pos).last() {
+                self.maybe_page(collection, last, fx);
+            }
         } else if let Some(index) = cx.focus.current.filter(|key| key.entry == self.entry)
             .and_then(|key| self.item_index(collection, key.elem)) {
             self.scroll_target = crate::ui::poster_grid::snap_row(self.scroll.pos,
@@ -929,6 +933,28 @@ mod tests {
     fn screen_key(screen: &CollectionScreen, store: &crate::stores::collection::CollectionStore, index: usize)
         -> nj_machine::machine::FocusKey<u32> {
         screen.key_at(store.view().current().unwrap(), index)
+    }
+
+    /// The wheel leaves focus behind, so the rows it brings on screen ask for the next page.
+    #[test]
+    fn the_wheel_near_the_end_asks_the_store_for_the_next_page() {
+        let (mut store, mut screen) = seeded();
+        store.install_for_test((0..PAGE_SIZE).map(|i| item(&format!("m{i}"))).collect(), CollectionStatus::Ready);
+        store.edit_for_test(|c| c.more = true);
+        let first = screen.key_at(store.view().current().unwrap(), 0);
+        let mut held = cx(store.view(), Some(first));
+        held.focus.page_held = true;
+        let wants = |out: Vec<nj_machine::machine::Stamped<CollectionHost>>| out.into_iter().find_map(|e| match e.fx {
+            nj_machine::machine::Fx::App(AppFx::Store(_, crate::stores::StoreCmd::Collection(
+                CollectionCmd::Open { target, .. }))) => Some(target.want),
+            _ => None,
+        });
+        let frame = || ScreenEvent::Tick(Tick { ms: 0, dt_us: 16_667 });
+        assert_eq!(wants(step(&mut screen, frame(), &held)), None, "the first rows ask for nothing");
+        step(&mut screen, ScreenEvent::Input(InputEvent { at: Tick::default(),
+            source: nj_machine::machine::Source::Script, kind: InputKind::Wheel { dy: -500.0 } }), &held);
+        let want = (0..180).find_map(|_| wants(step(&mut screen, frame(), &held)));
+        assert_eq!(want, Some(2 * PAGE_SIZE));
     }
 
     /// A page the pointer holds stays where the wheel put it, whatever holds focus; one it does not hold
