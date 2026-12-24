@@ -333,12 +333,6 @@ pub(crate) fn row_top(row: usize, top: f32, bands: &[GridBand]) -> f32 {
     top + row as f32 * ROW_PITCH + growth_before(row, bands)
 }
 
-pub(crate) fn cell(index: usize, top: f32, scroll: f32, bands: &[GridBand]) -> Rect {
-    let col = index % COLS;
-    Rect::new(MARGIN_X + col as f32 * (CARD_W + GAP), row_top(index / COLS, top, bands) - scroll,
-        CARD_W, CARD_H)
-}
-
 pub(crate) fn max_scroll(len: usize, top: f32, bands: &[GridBand]) -> f32 {
     let rows = rows(len);
     (row_top(rows, top, bands) - (SCR_H - MARGIN_Y)).max(0.0)
@@ -383,15 +377,6 @@ pub(crate) fn neighbour(index: usize, len: usize, cols: usize, dir: crate::ui::s
         Dir::Down => ((row + 1) * cols < len).then(|| ((row + 1) * cols + col).min(len - 1)),
     }
     .filter(|&i| i < len)
-}
-
-/// The members that can touch the screen at `scroll` — one row wider on each side than the
-/// collapsed pitch alone says, so an open band shifting rows down never culls a visible one.
-pub(crate) fn visible(len: usize, top: f32, scroll: f32) -> std::ops::Range<usize> {
-    if len == 0 { return 0..0; }
-    let first = ((scroll - top - CARD_H - UNDER_LABEL_H) / ROW_PITCH).floor().max(0.0) as usize;
-    let last = ((scroll + SCR_H - top) / ROW_PITCH).ceil().max(0.0) as usize + 1;
-    first.saturating_mul(COLS)..last.saturating_mul(COLS).min(len)
 }
 
 #[cfg(test)]
