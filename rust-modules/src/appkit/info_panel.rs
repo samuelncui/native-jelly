@@ -121,7 +121,7 @@ impl InfoPanelState {
             crate::ui::widgets::Button::pill_w_measured(label, theme::size::BODY, true, false, measure)
         }).fold(352.0f32, f32::max);
         ControlLine { way: Way::Column, x: Edge::Before(card.x + card.w, pad), y: Edge::Middle(card.cy()), gap: CTRL_GAP,
-            sizes: [(w, 70.0); N_ACTIONS], n: N_ACTIONS, pops: self.ctl_pop.pops(crate::ui::press::scale()) }
+            widest: 0.0, sizes: [(w, 70.0); N_ACTIONS], n: N_ACTIONS, pops: self.ctl_pop.pops(crate::ui::press::scale()) }
     }
 
     pub(crate) fn update(&mut self, dt: f32) {

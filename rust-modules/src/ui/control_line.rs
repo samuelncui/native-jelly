@@ -1,9 +1,18 @@
 //! **A row or a column of controls**: the one component every line of buttons is placed, drawn and pointed
 //! at through, as [`Shelf`](super::card_row::Shelf) is for cards.
 //!
+//! **A move of the focus moves only the two controls it is between and what stands between them.
+//! Everything outside stands still.**
+//!
 //! A focused control grows by [`CTRL_FOCUS_SCALE`]. It stands still, and the others of its line give way by
-//! the rule of the cards ([`give_way`]), so two controls are never closer than [`ControlLine::gap`]. What
-//! stands beside the line and cannot move is named by an [`Edge`]: the line then leaves the room to grow
+//! the rule of the cards ([`give_way`]), so two controls are never closer than [`ControlLine::gap`]. Each
+//! takes what the widest of the line does, in proportion to how far it has popped: while one closes by what
+//! the other opens, the two together take the same on every frame. Beside a narrower one there is a little
+//! more air than the gap. What a control takes never follows its own width, which can change with the focus
+//! (a title's round buttons open to a label): that moved the first button of a row while the focus went
+//! from one of the others to the next. A control that gets wider still moves what is behind it, by just that.
+//!
+//! What stands beside the line and cannot move is named by an [`Edge`]: the line then leaves the room to grow
 //! while it rests.
 //!
 //! A line is a value built for one frame from the sizes and the pops of that frame. It keeps nothing.
@@ -53,6 +62,9 @@ pub(crate) struct ControlLine<const N: usize> {
     pub x: Edge,
     pub y: Edge,
     pub gap: f32,
+    /// How long a control of this line can get along it, for a line whose controls open with the focus; 0
+    /// where every control keeps its size.
+    pub widest: f32,
     /// Width and height of each control on this frame; the first `n` are there. A control that is lower than
     /// the line stands in its middle.
     pub sizes: [(f32, f32); N],
@@ -67,15 +79,19 @@ impl<const N: usize> ControlLine<N> {
         match self.way { Way::Row => (w, h), Way::Column => (h, w) }
     }
 
+    /// The length that says how much each control takes when it pops.
+    fn longest(&self) -> f32 { (0..self.n).map(|i| self.size(i).0).fold(self.widest, f32::max) }
+
     /// The line at rest, along and across: where it starts, how long it is, and how far a control reaches
     /// over either end when it grows or is pushed by the one that does.
     fn frame(&self) -> [(f32, f32, f32); 2] {
-        let (mut long, mut longest, mut thick) = (self.gap * self.n.saturating_sub(1) as f32, 0.0f32, 0.0f32);
+        let (mut long, mut thick) = (self.gap * self.n.saturating_sub(1) as f32, 0.0f32);
         for i in 0..self.n {
             let (along, across) = self.size(i);
             long += along;
-            (longest, thick) = (longest.max(along), thick.max(across));
+            thick = thick.max(across);
         }
+        let longest = self.longest();
         let (along, across) = match self.way { Way::Row => (self.x, self.y), Way::Column => (self.y, self.x) };
         [(along, long, longest), (across, thick, thick)].map(|(edge, size, largest)| {
             let room = grown(largest, CTRL_FOCUS_SCALE);
@@ -100,8 +116,9 @@ impl<const N: usize> ControlLine<N> {
     /// Control `i` on this frame, out of the way of the ones that are popped. It is drawn here at
     /// [`scale`](Self::scale).
     pub(crate) fn stands(&self, i: usize) -> Rect {
+        let longest = self.longest();
         self.at(i, give_way(i, (0..self.n).map(|j| {
-            let takes = grown(self.size(j).0, self.pops.grown[j]);
+            let takes = grown(longest, self.pops.grown[j]);
             (j, takes, takes)
         })))
     }

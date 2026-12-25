@@ -874,7 +874,7 @@ impl JfLoginScreen {
     /// Buttons beside each other or one over the other, from the top `y`, with the pops they have now.
     fn line(&self, way: Way, x: LineEdge, y: f32, gap: f32, on: &[(u32, (f32, f32))]) -> (Vec<u32>, ControlLine<2>) {
         let all = self.pop.pops::<3>(0.0);
-        let mut line = ControlLine { way, x, y: LineEdge::Start(y), gap, sizes: [(0.0, 0.0); 2], n: on.len(), pops: Pops::REST };
+        let mut line = ControlLine { way, x, y: LineEdge::Start(y), gap, widest: 0.0, sizes: [(0.0, 0.0); 2], n: on.len(), pops: Pops::REST };
         for (i, &(button, size)) in on.iter().enumerate() {
             line.sizes[i] = size;
             if let Some(slot) = self.buttons().iter().position(|&b| b == button) {

@@ -565,7 +565,7 @@ impl LiveTvScreen {
         let control = |&e: &u32| (Button::pill_w_measured(Self::tool_label(e), size::BODY, self.tool_checked(e), false, measure),
             TOOLS_H);
         ControlLine { way: Way::Row, x: LineEdge::End(SCR_W - MARGIN_X), y: LineEdge::Start(HEADER), gap: widgets::CTRL_GAP,
-            sizes: std::array::from_fn(|i| tools.get(i).map_or((0.0, 0.0), control)), n: tools.len(),
+            widest: 0.0, sizes: std::array::from_fn(|i| tools.get(i).map_or((0.0, 0.0), control)), n: tools.len(),
             pops: self.tool_pop.pops(press) }
     }
 

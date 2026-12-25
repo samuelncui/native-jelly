@@ -212,7 +212,7 @@ impl PlaylistsScreen {
         let primary = self.primary();
         let w = Button::pill_w_measured(self.control_label(primary), size::BODY, primary == CREATE, false, measure);
         ControlLine { way: Way::Row, x: LineEdge::End(SCR_W - MARGIN_X), y: LineEdge::Start(HEADER), gap: widgets::CTRL_GAP,
-            sizes: [(w, 64.0)], n: 1, pops: self.ctl_pop.pops(press) }
+            widest: 0.0, sizes: [(w, 64.0)], n: 1, pops: self.ctl_pop.pops(press) }
     }
 
     /// The page has nothing to show because its read failed or was refused.

@@ -4092,7 +4092,7 @@ impl<'a> StatusOverlay<'a> {
             n += 1;
         }
         let line = ControlLine { way: Way::Row, x: Edge::Middle(self.frame.cx()), y: Edge::Start(bands.action_y),
-            gap: CTRL_GAP, sizes, n, pops };
+            gap: CTRL_GAP, widest: 0.0, sizes, n, pops };
         let mut at = 0..n;
         widths.map(|w| w.and_then(|_| at.next()).map(|i| line.stands(i)))
     }
@@ -5385,14 +5385,19 @@ impl TabStrip {
     }
     /// What the capsule, popped to `grown`, adds on each side of a pill that is all under it.
     fn half(&self, grown: f32) -> f32 { self.foc.span().1 * (grown - 1.0) * 0.5 }
-    /// How far pill `i` of a plated strip stands from its place, to give way to the popped capsule. A
-    /// pill takes as much of the pop as the capsule covers it, so the give-way travels with the capsule.
+    /// How far pill `i` of a plated strip stands from its place, to give way to the popped capsule: by the
+    /// rule of a line of controls ([`control_line`](crate::ui::control_line)), what the widest pill grows by,
+    /// away from the capsule. It goes from one side to the other while the capsule passes it, from the pill
+    /// before it to the one after it, so a pill the capsule does not come to does not move.
     pub(crate) fn aside(&self, lays: &[StripLay], i: usize, grown: f32) -> f32 {
-        let half = self.half(grown);
-        crate::ui::card_row::give_way(i, lays.iter().map(|lay| {
-            let takes = half * self.under(lay);
-            (lay.i, takes, takes)
-        }))
+        let Some(at) = lays.iter().position(|lay| lay.i == i) else { return 0.0 };
+        let middle = |lay: &StripLay| lay.x + lay.w * 0.5;
+        let (x, w) = self.foc.span();
+        let off = x + w * 0.5 - middle(&lays[at]);
+        let next = if off < 0.0 { at.checked_sub(1) } else { Some(at + 1) }.and_then(|j| lays.get(j));
+        let Some(next) = next else { return 0.0 };
+        let widest = lays.iter().map(|lay| strip_pill_rect(lay, 0.0, 0.0).w).fold(0.0, f32::max);
+        -off.signum() * (off / (middle(next) - middle(&lays[at]))).min(1.0) * widest * (grown - 1.0) * 0.5
     }
     /// What the pointer takes pill `i` to be, `plate` being where it rests.
     pub(crate) fn face(&self, lays: &[StripLay], i: usize, plate: Rect, grown: f32) -> Rect {

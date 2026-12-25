@@ -135,7 +135,7 @@ pub(crate) fn layout_with(question_h: f32, body_h: f32, answers: Answers) -> Lay
     let panel = Rect::new((Rect::FULL.w - PANEL_W) * 0.5, (Rect::FULL.h - h) * 0.5, PANEL_W, h);
     let answers = ControlLine { way: Way::Row, x: Edge::Middle(panel.cx()),
         y: Edge::Start(panel.y + PAD_TOP + viewport_h + QUESTION_GAP), gap: CTRL_GAP,
-        sizes: [(BUTTON_W, StatusOverlay::CTRL_H); 2], n: match answers { Answers::None => 0, Answers::One => 1, Answers::Two => 2 }, pops: Pops::REST };
+        widest: 0.0, sizes: [(BUTTON_W, StatusOverlay::CTRL_H); 2], n: match answers { Answers::None => 0, Answers::One => 1, Answers::Two => 2 }, pops: Pops::REST };
     Layout {
         panel,
         question: Rect::new(panel.x + PAD_X, panel.y + PAD_TOP, BODY_W, question_h),

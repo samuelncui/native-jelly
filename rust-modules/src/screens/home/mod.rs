@@ -1958,7 +1958,7 @@ impl HomeScreen {
         let pill = hero_pill_w(measure, hero_play_label(hero));
         let chevron = HERO_PAGER_D - 2.0 * HERO_PAGER_BEARING;
         ControlLine { way: Way::Row, x: LineEdge::Start(MARGIN_X), y: LineEdge::Start(HERO_ROW_Y), gap: HERO_CTRL_GAP,
-            sizes: [(pill, HERO_CTRL_D), (HERO_CTRL_D, HERO_CTRL_D), (chevron, HERO_CTRL_D)], n: 3,
+            widest: 0.0, sizes: [(pill, HERO_CTRL_D), (HERO_CTRL_D, HERO_CTRL_D), (chevron, HERO_CTRL_D)], n: 3,
             pops: self.hero_pop.pops(press_scale) }
     }
 }

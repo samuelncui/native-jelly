@@ -867,7 +867,7 @@ impl ControlSlot {
         let pops = row.pop.pops::<5>(crate::ui::press::scale());
         ControlLine {
             way: Way::Row, x: Edge::End(CTRL_RIGHT), y: Edge::Start(top), gap,
-            sizes: std::array::from_fn(|k| (item(k).map_or(0.0, width), CTRL_H)),
+            widest: 0.0, sizes: std::array::from_fn(|k| (item(k).map_or(0.0, width), CTRL_H)),
             n: order.len(),
             pops: Pops {
                 grown: std::array::from_fn(|k| item(k).map_or(1.0, |i| pops.grown[i as usize])),

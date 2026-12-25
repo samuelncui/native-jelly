@@ -275,9 +275,9 @@ fn the_episodes_beside_a_lifted_text_give_way() {
     show.episodes = (1..=4).map(|i| episode(&format!("e{i}"), i)).collect();
     let _guard = install(show);
     let mut screen = bare(&_guard, sid, "show");
-    let mut ms = 0;
+    let (mut ms, mut came) = (0, None);
     for (i, row) in [(1, episodes::Row::Text), (2, episodes::Row::Text), (2, episodes::Row::Still), (1, episodes::Row::Text)] {
-        for _ in 0..40 {
+        for frame in 0..40 {
             ms += 16;
             step(&mut screen, &ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }), episodes::elem(i, row));
             let d = screen.detail(test_store().view()).unwrap();
@@ -287,6 +287,13 @@ fn the_episodes_beside_a_lifted_text_give_way() {
                 lifted(Rect { w: episodes::W, ..still }, TOP_CENTRE, screen.episode_lifts.lift(i).scale())
             }).collect();
             let stills: Vec<Rect> = (0..4).map(|i| shelf.at(i).rect()).collect();
+            // the focus goes along episodes 1 and 2 only: the ones outside them stand still from when it has come
+            let outside = [shelf.at(0).aside, shelf.at(3).aside];
+            match came {
+                Some(at) => assert!(outside.iter().zip(at).all(|(a, b): (&f32, f32)| (a - b).abs() < 0.05), "{outside:?}, not {at:?}, on episode {i}"),
+                None if frame == 39 => came = Some(outside),
+                None => {}
+            }
             for line in [&texts, &stills] {
                 for pair in line.windows(2) {
                     assert!(pair[1].x - pair[0].x - pair[0].w >= GAP - 0.05, "{:?} and {:?} on episode {i}", pair[0], pair[1]);
@@ -1019,7 +1026,7 @@ fn a_pointer_lands_on_the_capsule_the_unfurl_drew() {
     for unfurl in [0.2, 0.6, 1.0] {
         let disc = hero::disc_caps_at(set, 230.0, 0.0, 0.0, [0.0, 0.0, unfurl, 0.0], [201.0, 0.0, 267.0, 0.0]);
         let widths = hero::HeroWidths {
-            open: [0.0; hero::DISC_SLOTS],
+            open: [0.0; hero::DISC_SLOTS], widest: 0.0,
             pill: 230.0,
             version: 0.0,
             tracks: 0.0,

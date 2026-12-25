@@ -701,7 +701,7 @@ impl PersonScreen {
         let w = crate::ui::widgets::Button::pill_w_measured(self.favourite_label(), theme::size::LABEL, true, false,
             measure);
         ControlLine { way: Way::Row, x: LineEdge::Start(col_x(self.header.exp_d)), y: LineEdge::Start(y), gap: 0.0,
-            sizes: [(w, LinkedHeading::HEIGHT)], n: 1, pops: self.favourite_pop.pops(press) }
+            widest: 0.0, sizes: [(w, LinkedHeading::HEIGHT)], n: 1, pops: self.favourite_pop.pops(press) }
     }
 
     /// The same on the page as it is scrolled.

@@ -876,7 +876,7 @@ impl RouteLayout {
             (Way::Row, Edge::Start(self.action.y), widths)
         };
         let sizes = widths.map(|w| (w, self.action.h));
-        ControlLine { way, x: Edge::Start(self.action.x), y, gap, sizes, n, pops }
+        ControlLine { way, x: Edge::Start(self.action.x), y, gap, widest: 0.0, sizes, n, pops }
     }
 
     /// Draw the return crumb — `‹ <where BACK goes>` — in the band whose top is at `top`.

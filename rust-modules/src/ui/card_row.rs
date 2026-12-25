@@ -432,10 +432,11 @@ impl RowLifts {
     pub(crate) fn lift(&self, i: usize) -> crate::ui::text_lift::TextLift {
         crate::ui::text_lift::TextLift::at(self.0.at(i))
     }
-    /// How far cell `i` stands aside for the labels that are lifted: a cell gives way as a whole.
+    /// How far cell `i` stands aside for the labels that are lifted: a cell gives way as a whole, and by
+    /// as much as to a popped card, so that a move between a card and its label moves no other cell.
     fn aside(&self, i: usize, sty: &RowStyle) -> f32 {
         give_way(i, self.0.live().map(|(at, lift)| {
-            let grown = sty.w * (crate::ui::text_lift::TEXT_LIFT_SCALE - 1.0) * 0.5 * lift;
+            let grown = sty.w * (CARD_FOCUS_SCALE - 1.0) * 0.5 * lift;
             (at, grown, grown)
         }))
     }
@@ -1983,6 +1984,33 @@ mod tests {
             // at the base repeat rate (8 a second) it is exact everywhere
             assert_eq!(held_walk::<POP_CELLS>(8.0, 30, &sty), (0.0, 0), "{name}");
         }
+    }
+
+    /// Rows of different heights take different room, so a move between two of them also moves the rows
+    /// outside, by the difference and one way only. Between two rows of one kind nothing outside moves.
+    #[test]
+    fn a_move_from_row_to_row_never_turns_a_row_outside_it_back() {
+        let kinds = [RowStyle::HOME, RowStyle::EPISODE, RowStyle::CAST];
+        for a in kinds { for b in kinds { for (from, to) in [(1, 2), (2, 1)] {
+            let column = [RowStyle::HOME, if from == 1 { a } else { b }, if from == 1 { b } else { a }, RowStyle::HOME];
+            let mut rows = [CardRow::new(); 4];
+            let mut step = |focus: usize| {
+                for (i, row) in rows.iter_mut().enumerate() { row.update(8, (i == focus).then_some(0), &column[i], 1.0 / 60.0); }
+                [0, 3].map(|i| row_top(i, column.iter().zip(&rows).map(|(sty, row)| (*sty, row.open()))))
+            };
+            for _ in 0..180 { step(from); }
+            let first = step(from);
+            let films = (0..120).map(|_| step(to)).collect::<Vec<_>>();
+            for i in 0..2 {
+                let way = films.last().unwrap()[i] - first[i];
+                if a.h == b.h { assert!(way.abs() < 0.05, "{way}"); }
+                let mut last = first[i];
+                for frame in &films {
+                    assert!((frame[i] - last) * way.signum() > -0.05, "from {last} to {} on the way of {way}", frame[i]);
+                    last = frame[i];
+                }
+            }
+        } } }
     }
 
     /// Hold Right on a row of `n` cells for at most `ms`, frame by frame as the loop does it (the

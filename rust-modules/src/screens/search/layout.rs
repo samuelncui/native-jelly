@@ -78,7 +78,7 @@ pub(super) fn clear(terms: usize, scroll: f32, pops: Pops<1>, measure: &dyn nj_m
         x: Edge::Start(MARGIN_X + crate::ui::table::CONTENT_X),
         y: Edge::Start(recent_block_bottom(terms, scroll) - CLEAR_H),
         gap: 0.0,
-        sizes: [(width, CLEAR_H)],
+        widest: 0.0, sizes: [(width, CLEAR_H)],
         n: 1,
         pops,
     }

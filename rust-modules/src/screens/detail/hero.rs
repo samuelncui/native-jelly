@@ -493,6 +493,8 @@ pub(crate) struct HeroWidths {
     pub(crate) disc: [f32; DISC_SLOTS],
     /// how far each disc is open (0..1), as its width was computed
     pub(crate) open: [f32; DISC_SLOTS],
+    /// The widest a disc of the row gets, whichever is open on this frame.
+    pub(crate) widest: f32,
 }
 
 /// The row of controls in `set`, its top at `y`, at the measured widths.
@@ -511,7 +513,7 @@ pub(crate) fn hero_line(set: HeroSet, y: f32, cw: HeroWidths, pops: Pops<MAX_CON
         HeroCtl::Favourite => cw.disc[SLOT_FAVOURITE],
         HeroCtl::Shuffle => cw.disc[3],
     }, CD));
-    ControlLine { way: Way::Row, x: Edge::Start(crate::ui::consts::MARGIN_X), y: Edge::Start(y), gap: CGAP, sizes, n, pops }
+    ControlLine { way: Way::Row, x: Edge::Start(crate::ui::consts::MARGIN_X), y: Edge::Start(y), gap: CGAP, widest: cw.widest, sizes, n, pops }
 }
 
 /// Where control `i` of [`hero_line`] rests.
@@ -539,18 +541,20 @@ fn disc_caps(
     closed: HeroWidths,
     unfurl: [f32; DISC_SLOTS],
     label_w: [f32; DISC_SLOTS],
-) -> [f32; DISC_SLOTS] {
+) -> HeroWidths {
     let widest = (0..DISC_SLOTS).max_by(|&a, &b| label_w[a].total_cmp(&label_w[b])).unwrap_or(0);
     let mut alone = [CD; DISC_SLOTS];
     alone[widest] = CircleButton::cap_w(CD, 1.0, label_w[widest]);
-    if row_end(set, HeroWidths { disc: alone, ..closed }) > FACTS_R {
-        return [CD; DISC_SLOTS];
+    let closed = HeroWidths { disc: [CD; DISC_SLOTS], ..closed };
+    let opens = HeroWidths { widest: alone[widest], ..closed };
+    if row_end(set, HeroWidths { disc: alone, ..opens }) > FACTS_R {
+        return closed;
     }
     let open: [f32; DISC_SLOTS] = std::array::from_fn(|i| CircleButton::cap_w(CD, unfurl[i], label_w[i]));
-    if row_end(set, HeroWidths { disc: open, ..closed }) > FACTS_R + 0.01 {
-        return [CD; DISC_SLOTS];
+    if row_end(set, HeroWidths { disc: open, ..opens }) > FACTS_R + 0.01 {
+        return opens;
     }
-    open
+    HeroWidths { disc: open, ..opens }
 }
 
 #[cfg(test)]
@@ -562,8 +566,8 @@ pub(super) fn disc_caps_at(
     unfurl: [f32; 4],
     labels: [f32; 4],
 ) -> [f32; DISC_SLOTS] {
-    let closed = HeroWidths { pill, alt, version, tracks: 0.0, playlist: CD, show: CD, disc: [CD; DISC_SLOTS], open: [0.0; DISC_SLOTS] };
-    disc_caps(set, closed, slots(unfurl), slots(labels))
+    let closed = HeroWidths { pill, alt, version, tracks: 0.0, playlist: CD, show: CD, disc: [CD; DISC_SLOTS], open: [0.0; DISC_SLOTS], widest: 0.0 };
+    disc_caps(set, closed, slots(unfurl), slots(labels)).disc
 }
 
 /// Values for the four discs of an ordinary row, with nothing in the compact row's slots.
@@ -591,6 +595,7 @@ pub(crate) fn hero_widths(
         alt: alt_pill_w(measure),
         disc: [CD; DISC_SLOTS],
         open: unfurl,
+        widest: 0.0,
     };
     let (controls, n) = hero_ctls(set);
     if set.playlist {
@@ -615,8 +620,7 @@ pub(crate) fn hero_widths(
             labels[slot] = measure.width(label, theme::size::BODY, true);
         }
     }
-    widths.disc = disc_caps(set, widths, unfurl, labels);
-    widths
+    disc_caps(set, widths, unfurl, labels)
 }
 
 /// Does `set`'s row fit with nothing unfurled, its pills wide and the playlist and show pills
@@ -639,15 +643,17 @@ fn compact_rest(measure: &dyn Measure, set: HeroSet) -> HeroWidths {
         alt: CD,
         disc: [CD; DISC_SLOTS],
         open: [0.0; DISC_SLOTS],
+        widest: 0.0,
     }
 }
 
 /// How much wider one disc of the compact row may open before the row reaches the People column: the
-/// disc has the focus, so it also grows, and the row ends that much further to the right.
+/// disc has the focus, so the row also ends further to the right by what its widest control grows.
 pub(crate) fn compact_room(measure: &dyn Measure, set: HeroSet) -> f32 {
-    let last = hero_btn_rect_at(set, hero_ctls(set).1 - 1, 0.0, compact_rest(measure, set));
-    let grows = (CTRL_FOCUS_SCALE - 1.0) * 0.5;
-    (FACTS_R - (last.x + last.w) - grows * CD) / (1.0 + grows)
+    let rest = compact_rest(measure, set);
+    let last = hero_btn_rect_at(set, hero_ctls(set).1 - 1, 0.0, rest);
+    let (left, grows) = (FACTS_R - (last.x + last.w), (CTRL_FOCUS_SCALE - 1.0) * 0.5);
+    ((left - grows * CD) / (1.0 + grows)).min(left - grows * rest.pill)
 }
 
 /// `label` as a compact row with `room` to spare ([`compact_room`]) can show it: whole, or with its
@@ -682,6 +688,7 @@ pub(crate) fn compact_widths(
     let share = if wanted > 0.0 { (room / wanted).clamp(0.0, 1.0) } else { 1.0 };
     widths.open = unfurl.map(|e| e.clamp(0.0, 1.0) * share);
     widths.disc = std::array::from_fn(|i| CD + grown(i, widths.open[i]));
+    widths.widest = CD + (0..DISC_SLOTS).map(|i| grown(i, 1.0)).fold(0.0, f32::max);
     widths.playlist = widths.disc[SLOT_PLAYLIST];
     widths.show = widths.disc[SLOT_SHOW];
     widths.version = widths.disc[SLOT_VERSION];
@@ -1225,7 +1232,7 @@ mod tests {
     #[test]
     fn the_row_s_controls_never_overlap_at_any_set_size() {
         let cw = HeroWidths {
-            open: [0.0; DISC_SLOTS],
+            open: [0.0; DISC_SLOTS], widest: 0.0,
             pill: 200.0,
             version: 0.0,
             tracks: 0.0,
@@ -1610,7 +1617,7 @@ mod tests {
             favourite: true,
         };
         let widths = HeroWidths {
-            open: [0.0; DISC_SLOTS],
+            open: [0.0; DISC_SLOTS], widest: 0.0,
             pill: 210.0,
             version: 0.0,
             tracks: 0.0,
@@ -1666,7 +1673,7 @@ mod tests {
                                             n - 1,
                                             0.0,
                                             HeroWidths {
-                                                open: [0.0; DISC_SLOTS],
+                                                open: [0.0; DISC_SLOTS], widest: 0.0,
                                                 pill: PW + 62.0,
                                                 version: 0.0,
                                                 tracks: 0.0,
@@ -1711,7 +1718,7 @@ mod tests {
             n - 1,
             0.0,
             HeroWidths {
-                open: [0.0; DISC_SLOTS],
+                open: [0.0; DISC_SLOTS], widest: 0.0,
                 pill: hero_pill_w(&measure, true),
                 version: 0.0,
                 tracks: 0.0,
@@ -1828,7 +1835,7 @@ mod tests {
             n - 1,
             0.0,
             HeroWidths {
-                open: [0.0; DISC_SLOTS],
+                open: [0.0; DISC_SLOTS], widest: 0.0,
                 pill: PW + 62.0,
                 version: 0.0,
                 tracks: 0.0,
@@ -1878,12 +1885,12 @@ mod tests {
                 for to in from.saturating_sub(1)..(from + 2).min(n) {
                     for e in [0.0, 0.3, 0.6, 1.0] {
                         let mut unfurl = [0.0; DISC_SLOTS];
-                        // the one left closes more slowly than the next one opens
+                        // the one left shuts more slowly than the next one opens; their pops always add up to one
                         let left = (1.2_f32 - e).min(1.0);
                         if let Some(s) = slot(from) { unfurl[s] = left; }
                         if let Some(s) = slot(to) { unfurl[s] = e; }
                         let widths = compact_widths(&measure, set, unfurl, true, true);
-                        let end = drawn_end(set, widths, &[(from, left), (to, e)]);
+                        let end = drawn_end(set, widths, &[(from, 1.0 - e), (to, e)]);
                         assert!(end <= FACTS_R + 0.01, "set={set:?} from {from} to {to} at {e} ends at {end}");
                         opened += usize::from((1..n).any(|i| hero_btn_rect_at(set, i, 0.0, widths).w > CD));
                     }
@@ -1894,6 +1901,48 @@ mod tests {
         let movie = HeroSet { restart: true, playlist: true, tracks: true, favourite: true,
             mark: PosterMark::InProgress, ..Default::default() };
         assert!(row_fits(&measure, movie), "an ordinary Jellyfin movie keeps its wide row");
+    }
+
+    /// **A move of the focus moves only the two controls it is between and what stands between them**, as in
+    /// every line ([`control_line`](crate::ui::control_line)), although a button of this row opens to its
+    /// label with the focus and shuts without it: what is before the two stands still on every frame.
+    #[test]
+    fn a_move_along_the_row_leaves_what_is_before_it_where_it_is() {
+        use crate::ui::widgets::{CtlPop, K_DISC_UNFURL};
+        let measure = crate::ui::fixture::FixtureMeasure;
+        let (mut ordinary, mut compact, mut n_sets) = (0, 0, 0);
+        every_set(|set| {
+            n_sets += 1;
+            if n_sets % 5 != 0 { return; } // a fifth of them has every kind of neighbour
+            let fits = row_fits(&measure, set);
+            *(if fits { &mut ordinary } else { &mut compact }) += 1;
+            let (controls, n) = hero_ctls(set);
+            let slot = |i: usize| (if fits { disc_verb(controls[i], true) } else { compact_verb(controls[i], true, true) }).map(|(slot, _)| slot);
+            for from in 1..n {
+                for to in [from.saturating_sub(1), from + 1].into_iter().filter(|&to| to > 0 && to < n) {
+                    let (mut pop, mut open) = (CtlPop::<MAX_CONTROLS>::new(), [crate::ui::Spring::at(0.0); DISC_SLOTS]);
+                    let mut step = |focus: usize| {
+                        pop.step(Some(focus), 1.0 / 60.0);
+                        for (i, spring) in open.iter_mut().enumerate() {
+                            spring.step(f32::from(slot(focus) == Some(i)), K_DISC_UNFURL, 1.0 / 60.0);
+                        }
+                        let unfurl = open.map(|spring| spring.pos);
+                        let widths = if fits { hero_widths(&measure, set, set.restart, unfurl, true) } else { compact_widths(&measure, set, unfurl, true, true) };
+                        hero_line(set, 0.0, widths, pop.pops(0.0))
+                    };
+                    for _ in 0..150 { step(from); }
+                    let first = step(from);
+                    for frame in 0..60 {
+                        let line = step(to);
+                        for i in 0..from.min(to) {
+                            assert!((line.face(i).x - first.face(i).x).abs() < 0.05, "{set:?}: {i} moves from {} to {} on frame {frame} of {from} to {to}",
+                                first.face(i).x, line.face(i).x);
+                        }
+                    }
+                }
+            }
+        });
+        assert!(ordinary > 0 && compact > 0, "{ordinary} ordinary rows, {compact} compact ones");
     }
 
     /// Everything but Play has a label to open to in a compact row, each in a slot of its own.
