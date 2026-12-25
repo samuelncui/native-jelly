@@ -1,6 +1,7 @@
 //! **What the picture is, read by the demuxer**: the codec profile, the dynamic range, and the
-//! brightness the film was graded for. Two readers: the on-screen diagnostics (`app::diagnostics`), and
-//! `pump`, which tells the television about a VP9 stream's PQ (`vp9_hdr`).
+//! brightness the film was graded for. Three readers: the on-screen diagnostics (`app::diagnostics`), the
+//! Info card (`appkit::info_panel`), and `pump`, which tells the television about a VP9 stream's PQ
+//! (`vp9_hdr`).
 //!
 //! The container is asked first (`ff::container_hdr`). It often says nothing: a Matroska file has no
 //! colour element unless the program that wrote it copied one there. An HEVC stream then says it

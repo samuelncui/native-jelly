@@ -9875,7 +9875,7 @@ pub(crate) fn demux(
                         ));
                     }
                 }
-                // What the picture is, for the diagnostics and for the pump, which writes a VP9 stream's
+                // What the picture is, for the diagnostics, the Info card and the pump, which writes a VP9 stream's
                 // PQ into the sourceInfo envelope ACB is sent. Always replaced, so a previous stream's
                 // colour cannot outlive it. The first keyframe completes it below.
                 let mut picture = crate::player::picture::Picture::of_container(
