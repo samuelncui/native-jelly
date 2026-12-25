@@ -55,6 +55,7 @@ pub(crate) mod threads;
 pub(crate) mod title_art;
 pub(crate) mod video_geometry;
 pub(crate) mod picture; // what the picture is (profile, dynamic range, light levels), read by the demuxer
+pub(crate) mod hdr_light; // how bright the app draws over an HDR picture: the two settings, and whether they apply now
 pub(crate) mod vp9_hdr; // HDR10 for a VP9 stream: the container's PQ tag, written into the sourceInfo envelope ACB is sent
 
 use nj_base::task::MainThread;
