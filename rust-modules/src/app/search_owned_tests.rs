@@ -689,6 +689,59 @@ fn the_pointer_on_its_way_to_the_keyboard_does_not_close_it() {
     assert_eq!(rig.keyboard_calls, [true, false], "and passing over the magnifier does not raise it");
 }
 
+/// A click beside the keyboard is one act: it closes the keyboard and presses what it stands on. The
+/// first row of results is kept clear of the raised keyboard, so that is where the pointer goes.
+#[test]
+fn a_click_beside_the_keyboard_closes_it_and_presses_the_control() {
+    use crate::ui::screen::{Activate, Hover, Stop};
+    let _serial = nj_base::testlock::serial();
+    for (name, query, downs) in [("search-click-card", "ab", 1), ("search-click-clear", "", 2)] {
+        let session = crate::catalog::session::TempSession::new(name);
+        session.watching(name);
+        crate::catalog::reset_servers_for_test();
+        let (mut d, mut rig, mut ms) = (Dispatcher::<AppHost>::new(), Bridge::for_test(|| 0), 0);
+        let mut step = |d: &mut _, rig: &mut _, input: Vec<InputEvent<u32>>| {
+            ms += 16;
+            let input = input.into_iter().map(|event| InputEvent { at: tick(ms), ..event }).collect();
+            super::frame(d, rig, tick(ms), input);
+        };
+        let at = tick(0);
+        let profile = rig.stores.search_snapshot(rig.directory.view()).view().recents().generation();
+        rig.search_run(crate::stores::search::SearchCmd::RememberRecent { profile_generation: profile, term: "harbour".into() });
+        rig.search_run(crate::stores::search::SearchCmd::SetQuery(query.into()));
+        rig.stores.search.publish_shelves_for_test(vec![crate::search::Shelf { kind: crate::search::Kind::Movie,
+            items: vec![crate::search::Item::Media(crate::catalog_fetch::PmsMovie {
+                rk: "clicked".into(), title: "Synthetic result".into(), ..Default::default()
+            })] }]);
+        super::nav_root(&mut d, AppArg::Search);
+        for _ in 0..30 { step(&mut d, &mut rig, vec![]); }
+        let field = d.focus();
+        // The card of the result, or Clear under the one recent term; found with the arrows.
+        for _ in 0..downs { step(&mut d, &mut rig, script_key(Key::Down, at)); }
+        let target = d.focus().unwrap();
+        for _ in 0..downs { step(&mut d, &mut rig, script_key(Key::Up, at)); }
+        assert_eq!(d.focus(), field);
+        step(&mut d, &mut rig, script_key(Key::Ok, at));
+        assert!(d.input.keyboard);
+        assert_eq!(owned_search_probe(&d).contains("recents=1"), query.is_empty(), "{}", owned_search_probe(&d));
+
+        let rect = crate::ui::Rect::new(100.0, 400.0, 250.0, 300.0);
+        d.input.hit.fill(vec![Stop { key: target, rect, rest_rect: rect, clip: crate::ui::Rect::FULL,
+            hover: Hover::Focus, activate: Activate::Press }]);
+        d.input.hit.swap();
+        rig.take_search_reqs();
+        step(&mut d, &mut rig, vec![click_input(200.0, 500.0, at)]);
+        assert_eq!((d.focus(), d.input.keyboard), (Some(target), false));
+        step(&mut d, &mut rig, vec![release_input(at)]);
+        for _ in 0..40 { step(&mut d, &mut rig, vec![]); }
+        assert_eq!(rig.keyboard_calls, [true, false]);
+        let opened = rig.take_search_reqs().iter().any(|(_, request, _)| matches!(request,
+            crate::screens::registry::SearchReq::Detail { rk, .. } if rk == "clicked"));
+        let cleared = owned_search_probe(&d).contains("recents=0");
+        assert!(if query.is_empty() { cleared } else { opened }, "{query:?}: {}", owned_search_probe(&d));
+    }
+}
+
 /// The diagnostics scripts walk the tabs without a press, and leave the keyboard down.
 #[test]
 fn a_script_opens_search_without_the_keyboard() {

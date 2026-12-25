@@ -73,8 +73,10 @@ focus alone. A set with the reopen wedge (§3, trap 3) spends its one raise on t
 to spend it on the first OK on the field.
 
 The remote is a pointer too. While the keyboard is up the pointer moves no focus, because its way to the
-keys leads over the page (and it starts on the magnifier after a click there); a click still does. The
-dispatcher holds this for every page with a text field.
+keys leads over the page (and it starts on the magnifier after a click there). A click still does: it
+closes the keyboard and presses what it stands on. The dispatcher holds this for every page with a text
+field. The television also takes its panel away after an idle spell and tells the app nothing (the note
+at `textinput::adopt`); until the next click or key the page then shows no hover.
 
 A page opened from the bar rests its focus on the pressed tab until the page seats it, so the page sees
 the focus arrive outside the field with the keyboard already up. `FocusMoved` therefore ends the typing

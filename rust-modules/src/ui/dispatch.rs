@@ -1879,7 +1879,12 @@ where
                 if self.input.keyboard != up || self.input.keyboard_owner != owner {
                     self.input.keyboard = up;
                     self.input.keyboard_owner = owner;
-                    self.cancel_keyboard_gestures(report);
+                    // A click beside the keyboard moves the focus and begins a press in one act. The
+                    // page answers the first by closing the keyboard, and the press goes on: it was
+                    // never the keyboard's.
+                    let clicked = !up && self.input.arm.as_ref()
+                        .is_some_and(|arm| arm.from == PressFrom::Pointer && self.focus() == Some(arm.key));
+                    if !clicked { self.cancel_keyboard_gestures(report); }
                 }
                 rig.system_keyboard(up);
             }
