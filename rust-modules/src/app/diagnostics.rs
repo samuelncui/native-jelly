@@ -705,7 +705,7 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     if crate::player::audio_format().is_some() {
         audio.push_str(" · ");
         audio.push_str(crate::appkit::track_menu::audio_output_label(
-            &crate::route::source_acodec(ps),
+            crate::route::source_audio_codec(ps),
             crate::route::stream_track_dts_hd(ps),
             crate::player::audio_output(),
         ));

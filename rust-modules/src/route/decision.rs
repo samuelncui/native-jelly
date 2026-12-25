@@ -4649,20 +4649,21 @@ pub(crate) fn stream_achannels(ps: &PlaybackSession) -> i64 {
 pub(crate) fn source_audio_track(ps: &PlaybackSession) -> Option<(String, u32, u32)> {
     ps.cur_audio.as_ref().map(|t| (source_audio_name(ps), t.channels.max(0) as u32, t.rate.max(0) as u32))
 }
-/// What the source's track is called ([`crate::player::audio_codec_name`]); by its codec alone where
-/// the track's own facts are unknown.
-pub(crate) fn source_audio_name(ps: &PlaybackSession) -> String {
-    match ps.cur_audio.as_ref().filter(|t| !t.codec.is_empty()) {
-        Some(t) => crate::player::audio_codec_name(&t.codec, &t.profile),
-        None => crate::player::audio_codec_name(&ps.src_acodec, ""),
-    }
+/// The codec of the source's track that plays: the picked track's, else the item's own (`src_acodec`, its
+/// default track's). Empty for a picked track that was never read.
+pub(crate) fn source_audio_codec(ps: &PlaybackSession) -> &str {
+    ps.cur_audio.as_ref().map_or(&ps.src_acodec, |t| &t.codec)
 }
-/// What the audio that the server sends is called. It is the source's own profile, unless the server
-/// converted the track and its Atmos did not survive ([`stream_track_atmos`]).
+/// What the source's track is called ([`crate::player::audio_codec_name`]).
+pub(crate) fn source_audio_name(ps: &PlaybackSession) -> String {
+    crate::player::audio_codec_name(source_audio_codec(ps), ps.cur_audio.as_ref().map_or("", |t| &t.profile))
+}
+/// What the audio that the server sends is called: with the source's profile while the codec is the
+/// source's, played or copied. A conversion to another codec keeps neither Atmos nor a DTS extension.
 pub(crate) fn stream_audio_name(ps: &PlaybackSession) -> String {
-    let profile = ps.cur_audio.as_ref().map_or("", |t| t.profile.as_str());
-    let kept = stream_track_atmos(ps) || !crate::metadata::is_atmos_profile(profile);
-    crate::player::audio_codec_name(&ps.stream_acodec, if kept { profile } else { "" })
+    let id = nj_platform::devcaps::audio_codec_id;
+    let track = ps.cur_audio.as_ref().filter(|t| id(&t.codec) == id(&ps.stream_acodec));
+    crate::player::audio_codec_name(&ps.stream_acodec, track.map_or("", |t| &t.profile))
 }
 /// The carried track's sample rate in Hz, under the same codec check as [`stream_achannels`]; 0
 /// when unknown.

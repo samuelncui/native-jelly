@@ -224,24 +224,36 @@ fn a_fixture_that_states_its_profile_puts_dts_on_the_dts_hd_row() {
     assert!(!stream_track_dts_hd(&ps), "no profile: the core");
 }
 
-/// The names the Info card and the diagnostics use: the source by its own profile, and what the server
-/// sends by the same one, but without Atmos where the server converts the track.
+/// The names the Info card and the diagnostics use: the track that plays by its own profile, and what
+/// the server sends by the same one until it converts the track to another codec.
 #[test]
 fn the_source_and_the_stream_are_named_by_the_tracks_profile() {
-    let name = |codec: &str, profile: &str, sent: &str, immersive: bool| {
-        let mut ps = PlaybackSession::IDLE;
+    let session = |codec: &str, profile: &str, sent: &str| {
+        let mut ps = PlaybackSession { src_acodec: "truehd".into(), ..PlaybackSession::IDLE };
         ps.cur_audio = Some(CarriedAudio::from_stream(
             &crate::metadata::Stream { codec: codec.into(), profile: profile.into(), ..Default::default() }, 0));
         ps.stream_acodec = sent.into();
-        ps.stream_immersive = immersive;
-        (source_audio_name(&ps), stream_audio_name(&ps))
+        ps
     };
-    let both = |a: &str, b: &str| (a.to_string(), b.to_string());
-    assert_eq!(name("dts", "dts-hd ma + dts:x", "dts", false), both("DTS:X", "DTS:X"));
-    assert_eq!(name("dts", "dts-hd ma + dts:x", "eac3", false), both("DTS:X", "E-AC-3"));
-    assert_eq!(name("eac3", "dolby digital plus + dolby atmos", "eac3", true), both("E-AC-3 Atmos", "E-AC-3 Atmos"));
-    assert_eq!(name("truehd", "dolby truehd + dolby atmos", "eac3", false), both("Dolby TrueHD Atmos", "E-AC-3"));
-    // no facts about the track: its codec alone
-    let ps = PlaybackSession { src_acodec: "truehd".into(), ..PlaybackSession::IDLE };
+    let (x, joc, thd) = ("dts-hd ma + dts:x", "dolby digital plus + dolby atmos", "dolby truehd + dolby atmos");
+    for (codec, profile, sent, source, stream) in [
+        ("dts", x, "dts", "DTS:X", "DTS:X"),
+        ("dca", x, "dts", "DTS:X", "DTS:X"),
+        ("dts", x, "eac3", "DTS:X", "E-AC-3"),
+        ("truehd", thd, "eac3", "Dolby TrueHD Atmos", "E-AC-3"),
+        // played, copied by the server, or picked in the menu after a track without Atmos
+        ("eac3", joc, "eac3", "E-AC-3 Atmos", "E-AC-3 Atmos"),
+        // the picked track, not the item's default one
+        ("ac3", "", "ac3", "AC-3", "AC-3"),
+    ] {
+        let ps = session(codec, profile, sent);
+        assert_eq!((source_audio_name(&ps).as_str(), stream_audio_name(&ps).as_str()), (source, stream));
+        assert_eq!(source_audio_codec(&ps), codec, "its row in Audio output");
+    }
+    // the server's default track, whose facts are unknown, by its codec alone; a picked track that was
+    // never read has no name rather than the default one's
+    let mut ps = PlaybackSession { src_acodec: "truehd".into(), ..PlaybackSession::IDLE };
     assert_eq!(source_audio_name(&ps), "Dolby TrueHD");
+    ps.cur_audio = Some(CarriedAudio::named(7, 1));
+    assert_eq!(source_audio_name(&ps), "");
 }
