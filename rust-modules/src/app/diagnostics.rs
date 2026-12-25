@@ -687,8 +687,8 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     let past_load = d.load_a != 0
         && crate::player::audio_output().is_some_and(|(_, route)| nj_platform::devcaps::dts_through_tv_output(route));
     let mut payload = if past_load { bypass_output() } else { audio_payload(d, bypass_output) };
-    // The Load names Atmos beside its codec (`contents.immersive`); the bypass's format has it already.
-    if crate::route::stream_immersive(ps) && !d.audio_bypass {
+    // The Load names Atmos beside its codec (`contents.immersive`).
+    if crate::route::stream_immersive(ps) && d.load_a != 0 {
         payload.push_str(" Atmos");
     }
     let mut audio = chain(crate::route::source_audio_name(ps), crate::route::stream_audio_name(ps), &payload);
