@@ -245,7 +245,7 @@ const SAMPLE_MS: u32 = 500;
 /// The schema is fixed across fixed quality, Auto/Original and Auto/HLS.  A mode may say that a
 /// value is inactive, but it may not delete the row and slide unrelated evidence into its place —
 /// photographs from two modes must be directly comparable by y-coordinate.
-const LEFT_ROWS: usize = 13;
+const LEFT_ROWS: usize = 14;
 const RIGHT_ROWS: usize = 9;
 /// Compatibility name for the support-panel budget and its existing host assertions. Playback
 /// uses [`LEFT_ROWS`] as the taller of the two fixed columns; the pre-playback device card uses
@@ -254,7 +254,7 @@ const RIGHT_ROWS: usize = 9;
 /// caller, and it was covering these two.
 #[cfg(test)]
 const PANEL_ROWS: usize = LEFT_ROWS;
-/// The chart occupies the right column's remaining four row pitches.  Naming the budget makes the
+/// The chart occupies the right column's remaining row pitches.  Naming the budget makes the
 /// two columns exactly the same height without a guessed pixel remainder.
 const CHART_ROWS: usize = LEFT_ROWS - RIGHT_ROWS;
 
@@ -698,6 +698,7 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
         nj_platform::i18n::msg::browse_diagnostics_field_picture(),
         picture_line(d, &crate::route::stream_dovi(ps), &crate::route::stream_dv_decision(ps)),
     ));
+    v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_brightness(), brightness_line(d)));
     v.push(Field::new(
         nj_platform::i18n::msg::browse_diagnostics_field_timeline(),
         format!(
@@ -822,49 +823,40 @@ fn video_line(ps: &crate::route::PlaybackSession, d: &crate::player::Diag) -> (S
 /// Two frame rates this close are one: 24 and 23.976 differ by 24, and the pipeline rounds its own.
 const FPS_SAME_MILLI: i64 = 5;
 
-/// `HDR10 · peak 1000 · MaxCLL 1000 · MaxFALL 400 nits`: the picture's dynamic range, and the
-/// brightness it was graded for where the file states it (the mastering display's peak, and
-/// CTA-861.3's two content light levels).
-///
-/// Where the app itself hands on less than the file holds, an arrow says so, as on the codec rows:
-/// `HDR10+ → HDR10` (the app strips HDR10+), `DV P7.6 → P8.1` (the app converts it), `DV P8.1 → HDR10`
-/// (played as its base layer). The row says what is sent
-/// ([`sent_range`](crate::player::picture::sent_range)), not what the panel makes of it, which nothing
-/// in this process can see.
+/// The picture's dynamic range, `<range>`, or `<range in the file> → <range sent>` where the app itself
+/// hands on another one: HDR10+ is stripped, Dolby Vision Profile 7 is converted, and a television
+/// without Dolby Vision gets the base layer. Every range is written by
+/// [`range_label`](crate::player::picture::range_label), so the row has one shape for every film. It says
+/// what is sent ([`sent_range`](crate::player::picture::sent_range)), not what the panel makes of it,
+/// which nothing in this process can see.
 fn picture_line(d: &crate::player::Diag, dv: &crate::metadata::Dovi, decision: &crate::metadata::DvDecision) -> String {
-    use crate::player::picture::{sent_range, Range};
-    let file = d.picture.and_then(|p| p.range());
+    use crate::player::picture::{range_label, sent_range, Range};
+    let Some(picture) = d.picture else { return "—".to_string() };
     let sent = sent_range(d.picture, dv, decision);
-    let mut line = match (file, sent) {
-        _ if dv.present => {
-            let profile = if dv.bl_compat > 0 { format!("P{}.{}", dv.profile, dv.bl_compat) } else { format!("P{}", dv.profile) };
-            match sent {
-                Some(Range::DolbyVision) if dv.converts_to_p81() => format!("DV {profile} → P8.1"),
-                Some(Range::DolbyVision) => format!("{} {profile}", Range::DolbyVision.name()),
-                Some(base) => format!("DV {profile} → {}", base.name()),
-                None => format!("DV {profile} → {}", nj_platform::i18n::msg::browse_diagnostics_unknown()),
-            }
-        }
-        (Some(file), Some(sent)) if file != sent => format!("{} → {}", file.name(), sent.name()),
-        (Some(file), _) => file.name().to_string(),
-        (None, _) => return "—".to_string(),
+    let file = if picture.dovi.is_some() || sent == Some(Range::DolbyVision) { Some(Range::DolbyVision) } else { picture.range() };
+    let profile = picture.dovi.and_then(|r| crate::metadata::dovi_profile(r.profile.into(), r.bl_compat.into()));
+    let sent_profile = if picture.dovi.is_some_and(|r| r.converted) { Some("8.1") } else { profile.as_deref() };
+    let Some(file) = file.map(|range| range_label(range, profile.as_deref())) else { return "—".to_string() };
+    let sent = sent.map_or_else(|| nj_platform::i18n::msg::browse_diagnostics_unknown().to_string(), |range| range_label(range, sent_profile));
+    if file == sent { file } else { format!("{file} → {sent}") }
+}
+
+/// The brightness the film was graded for, three fixed places: the mastering display's peak and
+/// CTA-861.3's two content light levels, "—" for one that the file does not state. A single "—" where the
+/// picture is not graded that way (SDR, HLG, Dolby Vision without an HDR10 base) or states none of them.
+fn brightness_line(d: &crate::player::Diag) -> String {
+    use crate::player::picture::{LightLevels, Range};
+    let light = match d.picture {
+        Some(p) if matches!(p.range(), Some(Range::Hdr10 | Range::Hdr10Plus)) => p.light,
+        _ => LightLevels::default(),
     };
-    // It is the HDR10 picture that is graded, a Dolby Vision file's base layer included.
-    if let Some(p) = d.picture.filter(|_| matches!(file, Some(Range::Hdr10 | Range::Hdr10Plus))) {
-        // Digits without a thousands separator, as every tool and disc label writes them.
-        let levels: Vec<String> = [
-            p.light.peak.map(|n| nj_platform::i18n::msg::browse_diagnostics_mastering_peak(&n.to_string())),
-            p.light.max_cll.map(|n| format!("MaxCLL {n}")),
-            p.light.max_fall.map(|n| format!("MaxFALL {n}")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if !levels.is_empty() {
-            line.push_str(&format!(" · {} nits", levels.join(" · ")));
-        }
+    if light == LightLevels::default() {
+        return "—".to_string();
     }
-    line
+    // Digits without a thousands separator, as every tool and disc label writes them.
+    let level = |nits: Option<u32>| nits.map_or_else(|| "—".to_string(), |n| n.to_string());
+    let peak = nj_platform::i18n::msg::browse_diagnostics_mastering_peak(&level(light.peak));
+    format!("{peak} · MaxCLL {} · MaxFALL {} nits", level(light.max_cll), level(light.max_fall))
 }
 
 /// How far the Load got. The number of callbacks is evidence only until it completes, or beside an
@@ -1641,7 +1633,7 @@ pub(crate) fn panel_rect(&self) -> Rect {
         let lines = FieldList::wrapped_line_count(&self.rows);
         head_h + FieldList::height(lines) + PAD
     } else {
-        // Playback keeps fixed comparable columns. The chart is four row pitches under the
+        // Playback keeps fixed comparable columns. The chart is `CHART_ROWS` pitches under the
         // shorter model column, so both sides share one measured height without clipping.
         let cols = &self.columns;
         let left = FieldList::wrapped_line_count(&cols[0]).max(LEFT_ROWS);
@@ -3261,33 +3253,46 @@ mod tests {
         crate::player::Diag { picture: Some(picture), load_v: 2, video_w: 3_840, video_h: 2_160, ..Default::default() }
     }
 
-    /// What the picture is, in the words a viewer looks for, and what the television is given of it.
+    /// The film with the container's own Dolby Vision record; the feed converts every Profile 7 it can.
+    fn with_record(mut d: crate::player::Diag, profile: u8, bl_compat: u8) -> crate::player::Diag {
+        d.picture.as_mut().unwrap().dovi =
+            Some(crate::player::picture::DoviRecord { profile, bl_compat, converted: (profile, bl_compat) == (7, 6) });
+        d
+    }
+
+    /// The Picture and Brightness rows of every kind of film: one shape each, whatever the file holds.
     #[test]
-    fn the_picture_row_says_which_range_and_how_bright() {
+    fn the_picture_and_brightness_rows_have_one_shape_for_every_film() {
         use nj_platform::devcaps::dv::DvCapability::{Supported, Unsupported};
+        const GRADED: &str = "peak 1000 · MaxCLL 1000 · MaxFALL 400 nits";
         let mut plus = film(16, true);
         plus.picture.as_mut().unwrap().hdr10_plus = true;
         let mut peak_only = film(16, true);
         peak_only.picture.as_mut().unwrap().light.max_cll = None;
         peak_only.picture.as_mut().unwrap().light.max_fall = None;
-        let sdr = crate::metadata::Dovi::NONE;
-        for (d, dv, capability, line) in [
-            (crate::player::Diag::default(), sdr, Supported, "—"),
-            (film(1, false), sdr, Supported, "SDR"),
-            (film(16, false), sdr, Supported, "HDR10"),
-            (film(16, true), sdr, Supported, "HDR10 · peak 1000 · MaxCLL 1000 · MaxFALL 400 nits"),
-            (peak_only, sdr, Supported, "HDR10 · peak 1000 nits"),
-            (plus, sdr, Supported, "HDR10+ → HDR10 · peak 1000 · MaxCLL 1000 · MaxFALL 400 nits"),
-            (film(18, false), sdr, Supported, "HLG"),
-            (film(2, false), dovi(5, 0), Supported, "Dolby Vision P5"),
-            (film(16, true), dovi(8, 1), Supported, "Dolby Vision P8.1 · peak 1000 · MaxCLL 1000 · MaxFALL 400 nits"),
-            (film(16, false), dovi(8, 1), Unsupported, "DV P8.1 → HDR10"),
-            (film(18, false), dovi(8, 4), Unsupported, "DV P8.4 → HLG"),
-            (film(16, false), dovi(7, 6), Supported, "DV P7.6 → P8.1"),
-            (film(16, false), dovi(7, 6), Unsupported, "DV P7.6 → HDR10"),
+        let none = crate::metadata::Dovi::NONE;
+        // What the app keeps of a record that the server calls invalid: Dolby Vision, and no numbers.
+        let invalid = dovi(0, 0);
+        for (d, dv, capability, range, brightness) in [
+            (crate::player::Diag::default(), none, Supported, "—", "—"),
+            (film(1, false), none, Supported, "SDR", "—"),
+            (film(16, false), none, Supported, "HDR10", "—"),
+            (film(16, true), none, Supported, "HDR10", GRADED),
+            (peak_only, none, Supported, "HDR10", "peak 1000 · MaxCLL — · MaxFALL — nits"),
+            (plus, none, Supported, "HDR10+ → HDR10", GRADED),
+            (film(18, false), none, Supported, "HLG", "—"),
+            (with_record(film(2, false), 5, 0), dovi(5, 0), Supported, "Dolby Vision P5", "—"),
+            (with_record(film(16, true), 8, 1), dovi(8, 1), Supported, "Dolby Vision P8.1", GRADED),
+            (with_record(film(16, true), 8, 1), dovi(8, 1), Unsupported, "Dolby Vision P8.1 → HDR10", GRADED),
+            (with_record(film(18, false), 8, 4), dovi(8, 4), Unsupported, "Dolby Vision P8.4 → HLG", "—"),
+            (with_record(film(16, true), 7, 6), dovi(7, 6), Supported, "Dolby Vision P7.6 → Dolby Vision P8.1", GRADED),
+            (with_record(film(16, true), 7, 6), dovi(7, 6), Unsupported, "Dolby Vision P7.6 → HDR10", GRADED),
+            (with_record(film(16, true), 8, 6), invalid, Supported, "Dolby Vision P8.6 → HDR10", GRADED),
+            // Only the server speaks of Dolby Vision: the container has no record that names a profile.
+            (film(2, false), dovi(5, 0), Supported, "Dolby Vision P?", "—"),
         ] {
             let decision = crate::metadata::DvDecision { capability, presentation: dv.presentation_for_codec(true, capability, "hevc") };
-            assert_eq!(picture_line(&d, &dv, &decision), line);
+            assert_eq!((picture_line(&d, &dv, &decision).as_str(), brightness_line(&d).as_str()), (range, brightness));
         }
     }
 
@@ -3295,10 +3300,10 @@ mod tests {
     #[test]
     fn playback_diagnostics_show_the_frozen_dv_presentation() {
         use nj_platform::devcaps::dv::DvCapability::{Supported, Unsupported};
-        for (capability, line) in [(Supported, "Dolby Vision P8.1"), (Unsupported, "DV P8.1 → HDR10")] {
+        for (capability, line) in [(Supported, "Dolby Vision P8.1"), (Unsupported, "Dolby Vision P8.1 → HDR10")] {
             let mut ps = crate::route::PlaybackSession::IDLE;
             assert!(crate::route::set_stream_declaration_for_test(&mut ps, "hevc", "eac3", 23.976, dovi(8, 1), false, capability));
-            let picture = rows(&ps, &film(16, false), (0, 0, 0), 1_000).into_iter().find(|f| f.key == "Picture");
+            let picture = rows(&ps, &with_record(film(16, false), 8, 1), (0, 0, 0), 1_000).into_iter().find(|f| f.key == "Picture");
             assert_eq!(picture.and_then(|f| f.val).as_deref(), Some(line));
         }
     }
@@ -3381,10 +3386,9 @@ mod tests {
         assert!(crate::route::set_stream_declaration_for_test(&mut ps, "hevc", "eac3", 23.976, dovi(7, 6), false, supported));
         let mut avc = crate::route::PlaybackSession::IDLE;
         assert!(crate::route::set_stream_declaration_for_test(&mut avc, "h264", "ac3", 23.976, crate::metadata::Dovi::NONE, false, supported));
-        let graded = |hdr10_plus: bool| {
-            let mut d = film(16, true);
+        let graded = || {
+            let mut d = with_record(film(16, true), 7, 6);
             let p = d.picture.as_mut().unwrap();
-            p.hdr10_plus = hdr10_plus;
             p.light = crate::player::picture::LightLevels { peak: Some(4000), max_cll: Some(4000), max_fall: Some(1000) };
             crate::player::Diag {
                 vp_mode: crate::player::VP_EXPORTED,
@@ -3406,19 +3410,15 @@ mod tests {
         };
         for language in nj_platform::i18n::SHIPPED {
             let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
-            let none = crate::metadata::Dovi::NONE;
-            let mut lines: Vec<(&str, String)> = rows(&ps, &graded(false), (0, 0, 500), 1_500)
+            let mut lines: Vec<(&str, String)> = rows(&ps, &graded(), (0, 0, 500), 1_500)
                 .into_iter()
                 .filter_map(|f| Some((f.key, f.val?)))
                 .collect();
             // The longest codec and profile, with a frame rate in doubt.
-            let mut h264 = graded(false);
+            let mut h264 = graded();
             h264.load_v = 1;
             h264.picture = h264.picture.map(|p| crate::player::picture::Picture::of_container(crate::player::engine::LoadVideo::H264, 578, &[], p.colour));
             lines.push(("H.264", video_line(&avc, &h264).0));
-            lines.push(("HDR10+", picture_line(&graded(true), &none, &crate::metadata::DvDecision::NONE)));
-            lines.push(("P8.1", picture_line(&graded(false), &dovi(8, 1), &crate::route::stream_dv_decision(&ps))));
-            lines.push(("P8.1 base", picture_line(&graded(false), &dovi(8, 1), &crate::metadata::DvDecision::NONE)));
             for (key, line) in lines {
                 let w = measure.width_str(&line, crate::ui::widgets::FIELD_VAL_SZ, false);
                 assert!(w <= crate::ui::widgets::FIELD_VAL_W * crate::ui::fit::HEADROOM, "{} {key}: {line} is {w}", language.tag());

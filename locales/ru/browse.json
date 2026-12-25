@@ -393,6 +393,7 @@
   "browse.diagnostics.field.route": "Маршрут",
   "browse.diagnostics.field.video": "Видео",
   "browse.diagnostics.field.picture": "Картинка",
+  "browse.diagnostics.field.brightness": "Яркость",
   "browse.diagnostics.field.timeline": "Шкала",
   "browse.diagnostics.field.av_sync": "A/V-синхр.",
   "browse.diagnostics.field.video_plane": "Видеослой",

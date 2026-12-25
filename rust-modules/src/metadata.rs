@@ -603,6 +603,12 @@ impl Dovi {
     }
 }
 
+/// A Dolby Vision profile as it is written: `8.1`, with the base layer's compatibility number after the
+/// dot, and `5` where that is 0. `None` for a record that names no profile.
+pub(crate) fn dovi_profile(profile: i64, bl_compat: i64) -> Option<String> {
+    (profile > 0).then(|| if bl_compat > 0 { format!("{profile}.{bl_compat}") } else { profile.to_string() })
+}
+
 /// Only these profile/codec pairs have a supported single-stream Dolby Vision feed.
 pub(crate) fn dv_video_codec(profile: i64, codec: &str) -> bool {
     match profile {

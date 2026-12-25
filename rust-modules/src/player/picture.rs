@@ -50,6 +50,17 @@ pub(crate) struct Picture {
     pub(crate) colour: ContainerHdr,
     pub(crate) light: LightLevels,
     pub(crate) hdr10_plus: bool,
+    pub(crate) dovi: Option<DoviRecord>,
+}
+
+/// The container's own Dolby Vision record, as far as naming the profile goes.
+/// `metadata::Dovi` is no source for the name: it holds none for a record that the server calls invalid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DoviRecord {
+    pub(crate) profile: u8,
+    pub(crate) bl_compat: u8,
+    /// The feed turns the stream into Profile 8.1 on its way (`ff`'s Profile 7 conversion).
+    pub(crate) converted: bool,
 }
 
 /// Peak luminance of the mastering display, MaxCLL and MaxFALL, in cd/m² (nits).
@@ -76,7 +87,7 @@ impl Picture {
             max_cll: stated(max_cll),
             max_fall: stated(max_fall),
         };
-        Self { codec, profile, colour, light, hdr10_plus: false }
+        Self { codec, profile, colour, light, hdr10_plus: false, dovi: None }
     }
 
     /// Fill in what the container left open from the first keyframe as it goes to the television
@@ -154,6 +165,15 @@ impl Picture {
 /// A level of 0 is how both the SEI messages and the container say "unknown".
 fn stated(nits: u32) -> Option<u32> {
     (nits > 0).then_some(nits)
+}
+
+/// **How the interface writes a range**, the same for every film and on both sides of an arrow: its full
+/// name, and for Dolby Vision the profile after it (`metadata::dovi_profile`), `?` where no record states one.
+pub(crate) fn range_label(range: Range, dovi_profile: Option<&str>) -> String {
+    match range {
+        Range::DolbyVision => format!("{} P{}", range.name(), dovi_profile.unwrap_or("?")),
+        _ => range.name().to_string(),
+    }
 }
 
 /// **The dynamic range of the picture that goes to the television now**, `None` while nothing states it.

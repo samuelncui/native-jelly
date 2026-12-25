@@ -393,6 +393,7 @@
   "browse.diagnostics.field.route": "Trasa",
   "browse.diagnostics.field.video": "Video",
   "browse.diagnostics.field.picture": "Obraz",
+  "browse.diagnostics.field.brightness": "Jas",
   "browse.diagnostics.field.timeline": "Časová osa",
   "browse.diagnostics.field.av_sync": "Synchr. A/V",
   "browse.diagnostics.field.video_plane": "Vrstva videa",

@@ -347,6 +347,7 @@
   "browse.diagnostics.field.route": "傳輸路徑",
   "browse.diagnostics.field.video": "視訊",
   "browse.diagnostics.field.picture": "畫面",
+  "browse.diagnostics.field.brightness": "亮度",
   "browse.diagnostics.field.timeline": "時間軸",
   "browse.diagnostics.field.av_sync": "音畫同步",
   "browse.diagnostics.field.video_plane": "視訊層",

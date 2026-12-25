@@ -232,6 +232,12 @@ pub struct AVDOVIDecoderConfigurationRecord {
     pub dv_md_compression: u8,             // +8
 }
 
+impl AVDOVIDecoderConfigurationRecord {
+    fn record(&self, converted: bool) -> crate::player::picture::DoviRecord {
+        crate::player::picture::DoviRecord { profile: self.dv_profile, bl_compat: self.dv_bl_signal_compatibility_id, converted }
+    }
+}
+
 // sizeof = 136
 #[repr(C)]
 pub struct AVCodecParameters {
@@ -4994,8 +5000,9 @@ unsafe fn log_hls_video_change(fmt: *mut AVFormatContext) {
         let (id, w, h) = ((*cp).codec_id, (*cp).width, (*cp).height);
         // For every segment, not only a change: a session that starts has cleared it.
         if let Some(framing) = VideoFraming::of_codec_id(id) {
-            *SHARED.picture.lock().unwrap() =
-                Some(crate::player::picture::Picture::of_container(framing.load_video(), (*cp).profile, &[], container_hdr(cp)));
+            let mut picture = crate::player::picture::Picture::of_container(framing.load_video(), (*cp).profile, &[], container_hdr(cp));
+            picture.dovi = dovi_conf(cp).map(|d| d.record(false));
+            *SHARED.picture.lock().unwrap() = Some(picture);
         }
         // Pack (codec_id, width, height) into one word so the compare-and-store is a single
         // atomic and two threads cannot interleave a half-updated triple.
@@ -9877,6 +9884,7 @@ pub(crate) fn demux(
                     if is_av1 { av1_ed } else { &[] },
                     container_hdr(vcp),
                 );
+                picture.dovi = file_dv.map(|d| d.record(dv_p7));
                 *SHARED.picture.lock().unwrap() = Some(picture);
                 let mut picture_complete = false;
                 let hdr10_plus_before = SEI_STRIPPED.load(Ordering::Relaxed);

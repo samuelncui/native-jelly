@@ -380,6 +380,7 @@
   "browse.diagnostics.field.route": "Rota",
   "browse.diagnostics.field.video": "Vídeo",
   "browse.diagnostics.field.picture": "Imagem",
+  "browse.diagnostics.field.brightness": "Brilho",
   "browse.diagnostics.field.timeline": "Posição",
   "browse.diagnostics.field.av_sync": "Sinc. A/V",
   "browse.diagnostics.field.video_plane": "Camada víd.",
