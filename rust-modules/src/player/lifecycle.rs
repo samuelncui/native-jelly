@@ -112,6 +112,36 @@ pub(crate) enum ForegroundInput {
     PlayKey,
 }
 
+/// The restore a parked session is still owed, because its server may not be asked yet. While one is,
+/// the player says it is loading. It is not part of [`ForegroundLifecycle`], so that every way off
+/// the player can give it up ([`give_up_restore`]).
+pub(crate) fn restore_owed() -> Option<ForegroundInput> {
+    match crate::player::SHARED.restore_owed.load(Relaxed) {
+        1 => Some(ForegroundInput::DidForeground),
+        2 => Some(ForegroundInput::PlayKey),
+        _ => None,
+    }
+}
+
+fn set_owed(input: Option<ForegroundInput>) {
+    let code = match input {
+        None => 0,
+        Some(ForegroundInput::DidForeground) => 1,
+        Some(ForegroundInput::PlayKey) => 2,
+    };
+    crate::player::SHARED.restore_owed.store(code, Relaxed);
+}
+
+/// Owe the parked session a restore for `input`. A Play key outranks the foreground edge: it asks
+/// for a playing clock.
+pub(crate) fn owe_restore(input: ForegroundInput) {
+    set_owed(Some(if restore_owed() == Some(ForegroundInput::PlayKey) { ForegroundInput::PlayKey } else { input }));
+}
+
+pub(crate) fn give_up_restore() {
+    set_owed(None);
+}
+
 /// Viewer clock intent carried independently of the native Engine's current clock state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForegroundClock {
@@ -191,6 +221,16 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
         next_id: 0,
     };
 
+    /// PAUSE while parked: the restore, when it comes, leaves the picture still.
+    pub(crate) fn pause_parked(&mut self) {
+        if let ForegroundState::Suspended { clock, .. } | ForegroundState::Prepared { clock, .. } = &mut self.state {
+            *clock = ForegroundClock::Paused;
+        }
+        if restore_owed().is_some() {
+            set_owed(Some(ForegroundInput::DidForeground));
+        }
+    }
+
     pub(crate) fn suspend(&mut self, saved_ns: i64, clock: ForegroundClock) {
         self.next_id = self.next_id.wrapping_add(1);
         if self.next_id == 0 {
@@ -201,6 +241,7 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
             saved_ns,
             clock,
         };
+        set_owed(None);
     }
 
     /// The physical clock can remain Paused after a refused foreground Play. Preserve the
@@ -267,6 +308,7 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
             return false;
         }
         self.state = ForegroundState::Idle;
+        set_owed(None);
         true
     }
 

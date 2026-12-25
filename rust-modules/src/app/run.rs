@@ -900,29 +900,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             app.library_poll.foregrounded(fr.now);
             // Before the parked session reloads: a timer that ran out in standby must not restart it.
             sleep_timer_tick(app, fr.now);
-            let activation = drive_foreground(
-                &mut app.player.lifecycle,
-                &mut app.player.session,
-                ForegroundInput::DidForeground,
-                &mut PlayerForegroundActuator {
-                    pa: &mut app.adapters.player,
-                    repause_at: &mut app.repause_at,
-                },
-            );
-            if matches!(activation, ForegroundActivation::Launched) {
-                // The park kept the page, so this is ordinarily a no-op; it is written out
-                // because a foreground that finds the player gone has to put it back rather
-                // than resume a session with nothing on screen.
-                super::bridge::show_page(&mut app.pages, AppArg::Player);
-                // A live page pins its own transport from the instant it mounts
-                // (`AppMounter::player_hud_ms`); a live one is re-pinned here, which is the
-                // foreground half of `start_playback`'s two paths.
-                app.bridge.seed_player_hud(HUD_LINGER_MS);
-                if let Some(player) = super::bridge::player_mut(&mut app.pages) {
-                    player.hud.extend(clock::now(), HUD_LINGER_MS);
-                    player.publish();
-                }
-            }
+            restore_session(app, ForegroundInput::DidForeground);
         }
     } else if et == SDL_KEYDOWN || et == SDL_KEYUP {
         let (state, wcode, sym) = decode_key(&app.ev);
@@ -1466,6 +1444,43 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
 /// does not reopen WindowActivity; a parked session must first claim its foreground Load.
 fn playback_may_run(app: &App) -> bool {
     app.window_activity.allow_present(true) && !app.player.lifecycle.awaiting_load()
+}
+
+/// Restore the parked session if its server may be asked, and put its player page back.
+fn restore_session(app: &mut App, input: ForegroundInput) {
+    let activation = super::lifecycle::drive_when_admitted(
+        &mut app.player.lifecycle,
+        &mut app.player.session,
+        input,
+        &mut PlayerForegroundActuator {
+            pa: &mut app.adapters.player,
+            repause_at: &mut app.repause_at,
+        },
+    );
+    if matches!(activation, ForegroundActivation::Launched) {
+        // The park kept the page, so this is ordinarily a no-op; it is written out
+        // because a foreground that finds the player gone has to put it back rather
+        // than resume a session with nothing on screen.
+        super::bridge::show_page(&mut app.pages, AppArg::Player);
+        // A live page pins its own transport from the instant it mounts
+        // (`AppMounter::player_hud_ms`); a live one is re-pinned here, which is the
+        // foreground half of `start_playback`'s two paths.
+        app.bridge.seed_player_hud(HUD_LINGER_MS);
+        if let Some(player) = super::bridge::player_mut(&mut app.pages) {
+            player.hud.extend(clock::now(), HUD_LINGER_MS);
+            player.publish();
+        }
+    }
+}
+
+/// Give a waiting session the restore it is owed.
+fn restore_waiting(app: &mut App) {
+    let Some(input) = super::lifecycle::restore_owed() else { return };
+    if !app.player.lifecycle.awaiting_load() {
+        super::lifecycle::give_up_restore();
+    } else if app.window_activity.allow_present(true) {
+        restore_session(app, input);
+    }
 }
 
 /// Does the end of the item playing start the next episode by itself?
@@ -2481,6 +2496,8 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         } else {
             super::jf_login::step_plaintext(fr.now);
         }
+        // After the server has been proved again: the session that was waiting for it.
+        restore_waiting(app);
         app.bridge.person_pump(dt_us);
         app.bridge.collection_pump(dt_us);
         if let Some(target) = app.bridge.take_detail_refresh() {
@@ -4460,6 +4477,107 @@ mod lifecycle_regression_tests {
             "foreground auto-advance must remain enabled"
         );
         assert!(crate::route::up_next(&rig.app.player.session).is_none());
+    }
+
+    /// The store build's rule, with an empty grant table before and after.
+    struct StoreRule(#[allow(dead_code)] crate::catalog::origin::StorePolicyForTest);
+    impl StoreRule {
+        fn new() -> Self {
+            crate::catalog::grant::reset_for_test();
+            Self(crate::catalog::origin::StorePolicyForTest::new())
+        }
+        /// Prove the rig's unencrypted server, as `jf_login::step_plaintext` does: the grant,
+        /// then the token the registry blanked when the last one ended.
+        fn prove(&self, rig: &Rig, token: &str) {
+            let client = crate::catalog::client_for(rig.sid).expect("the rig's server");
+            crate::catalog::grant::mint_jellyfin(crate::catalog::grant::scope(), "lifecycle", client.origin())
+                .expect("a grant");
+            client.set_token(token);
+        }
+    }
+    impl Drop for StoreRule {
+        fn drop(&mut self) {
+            crate::catalog::grant::reset_for_test();
+        }
+    }
+
+    /// The app is left for Home and opened again.
+    fn switch_away_and_back(app: &mut App) {
+        let mut fr = Frame::begin(&app.player.session, app.bridge.metadata_view());
+        event(app, &mut fr, 0x104);
+        assert!(app.player.lifecycle.awaiting_load());
+        app.ev[..4].copy_from_slice(&0x106u32.to_ne_bytes());
+        unsafe { ingest_sdl_event_with_window(app, &mut fr, |_| {}); }
+    }
+
+    /// Field report (store build, plain-http server): after Home and back the player page showed,
+    /// nothing played and OK did nothing. The way back to the foreground ends the permission to send
+    /// the server its credential, and the Load was asked for before the server had been proved
+    /// again, refused, and never asked again. It now waits, loading, and follows the proof; a
+    /// viewer who leaves meanwhile is not brought back.
+    #[test]
+    fn a_film_from_a_plaintext_server_plays_on_once_the_server_is_proved_again() {
+        let _serial = nj_base::testlock::serial();
+        for leave in [false, true] {
+            let Some(mut rig) = Rig::serving(false) else {
+                eprintln!("SKIPPED a_film_from_a_plaintext_server_plays_on_once_the_server_is_proved_again: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let store = StoreRule::new();
+            let token = crate::catalog::client_for(rig.sid).expect("the rig's server").current_token();
+            store.prove(&rig, &token);
+            let mut t = product_transition(&mut rig.app);
+            settle(&mut rig.app, &mut t);
+            play_with_a_landing_inside_the_dip(&mut rig, &mut t);
+
+            switch_away_and_back(&mut rig.app);
+            settle(&mut rig.app, &mut t);
+            assert!(!rig.app.adapters.player.is_live(), "nothing may be asked of the server yet");
+            assert_eq!(crate::player::state(&rig.app.player.session), crate::player::PlaybackState::Resolving);
+            // leaving: the proof comes while the page is still changing
+            if leave {
+                let back = back_key(t + 16);
+                step(&mut rig.app, &mut t, vec![back]);
+            }
+
+            store.prove(&rig, &token);
+            step(&mut rig.app, &mut t, vec![]);
+            // the fixture serves no media: the Load is judged where it was asked for, before it fails
+            assert_eq!(rig.app.adapters.player.is_live(), !leave, "leave={leave}");
+            assert!(super::super::lifecycle::restore_owed().is_none(), "leave={leave}");
+            if leave {
+                assert!(matches!(rig.app.player.lifecycle.state, ForegroundState::Suspended { .. }),
+                    "the film that was left was asked for: {:?}", rig.app.player.lifecycle.state);
+            }
+        }
+    }
+
+    /// A parked session has no Engine to resume: OK asks for its Load, as the PLAY key does.
+    #[test]
+    fn ok_on_a_parked_session_plays_it() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::serving(false) else {
+            eprintln!("SKIPPED ok_on_a_parked_session_plays_it: lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let mut t = product_transition(&mut rig.app);
+        settle(&mut rig.app, &mut t);
+        play_with_a_landing_inside_the_dip(&mut rig, &mut t);
+        crate::player::lifecycle::set_paused(true); // left while paused
+        switch_away_and_back(&mut rig.app);
+        let failed = rig.app.player.lifecycle.pending_load_attempt().expect("the restore's Load");
+        assert!(crate::route::settle_route_start(&mut rig.app.player.session, failed,
+            crate::route::RouteStartResult::StartFailed));
+        settle(&mut rig.app, &mut t);
+        assert!(matches!(rig.app.player.lifecycle.state, ForegroundState::Prepared { clock: ForegroundClock::Paused, .. }),
+            "premise: parked, paused: {:?}", rig.app.player.lifecycle.state);
+
+        press_ok(&mut rig.app, &mut t);
+        settle(&mut rig.app, &mut t);
+        // the fixture serves no media, so the Load OK asked for fails again; the park keeps what was asked
+        assert!(matches!(rig.app.player.lifecycle.state, ForegroundState::Prepared { clock: ForegroundClock::Playing, .. }),
+            "OK did not ask to play: {:?}", rig.app.player.lifecycle.state);
     }
 
     #[test]

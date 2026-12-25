@@ -657,7 +657,7 @@ pub(crate) fn state(ps: &crate::route::PlaybackSession) -> shared::PlaybackState
     // Resolving is DERIVED here rather than stored: the pump owns `pb_state` but only runs once
     // an engine exists, which is false for the whole resolve window. Deriving in the one reader
     // keeps a single writer instead of poking the state in from the frame loop.
-    if crate::route::play_pending() || SHARED.start_queued.load(Relaxed) {
+    if crate::route::play_pending() || SHARED.start_queued.load(Relaxed) || lifecycle::restore_owed().is_some() {
         return shared::PlaybackState::Resolving;
     }
     // …and so is the PRE-FLIGHT refusal, for exactly the same reason: `/decision` answers before a
