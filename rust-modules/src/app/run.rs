@@ -3471,6 +3471,7 @@ mod lifecycle_regression_tests {
     const LIFECYCLE_NEXT: &str = "0000000000002aaaaaaaaaaaaaaaaaaa";
     const LIFECYCLE_REPLACEMENT: &str = "0000000000003aaaaaaaaaaaaaaaaaaa";
     const LIFECYCLE_SERIES: &str = "00000000000ffaaaaaaaaaaaaaaaaaaa";
+    const LIFECYCLE_PLAYLIST: &str = "00000000000eeaaaaaaaaaaaaaaaaaaa";
 
     /// The part key a Jellyfin item plays from: its static stream, naming its media source.
     fn lifecycle_part(guid: &str) -> String {
@@ -3525,6 +3526,18 @@ mod lifecycle_regression_tests {
         }
         if path.starts_with("/MediaSegments/") {
             return Some(r#"{"Items":[],"TotalRecordCount":0}"#.into());
+        }
+        if path.starts_with("/Items?") && path.contains("IncludeItemTypes=Playlist") {
+            return Some(format!(r#"{{"Items":[{{"Id":"{LIFECYCLE_PLAYLIST}","Name":"List","Type":"Playlist","ChildCount":18}}],"TotalRecordCount":1}}"#));
+        }
+        // Three rows of posters; the film is the first of the third.
+        if path.starts_with(&format!("/Playlists/{LIFECYCLE_PLAYLIST}/Items")) {
+            let items: Vec<String> = (0..18).map(|n| {
+                let row = if n == 12 { lifecycle_item(LIFECYCLE_FIRST, "First", None) }
+                    else { lifecycle_item(LIFECYCLE_REPLACEMENT, "Replacement", None) };
+                format!(r#"{{"PlaylistItemId":"entry-{n}",{}"#, &row[1..])
+            }).collect();
+            return Some(format!(r#"{{"Items":[{}],"TotalRecordCount":18}}"#, items.join(",")));
         }
         if path.starts_with("/Items/") && !path.contains("/Images/") {
             return match guid? {
@@ -4897,39 +4910,137 @@ mod lifecycle_regression_tests {
         }
     }
 
-    /// A title opened from a playlist lies over the playlist's page. *Go to Movie* on a session
-    /// started there shows that same title again; another title gets its own page, and BACK
-    /// from it returns to the title over the playlist.
+    /// The request lines after the first `from` that ask for the playlists or one's entries.
+    fn playlist_reads(rig: &Rig, from: usize) -> usize {
+        rig.requests.lock().unwrap()[from..].iter()
+            .filter(|r| r.contains("IncludeItemTypes=Playlist") || r.contains("/Playlists/")).count()
+    }
+
+    fn front(app: &App) -> nj_machine::machine::EntryId {
+        match app.pages.nav.input_owner() {
+            Some(nj_machine::machine::InputOwner::Entry(entry)) => entry,
+            other => panic!("no page is in front: {other:?}"),
+        }
+    }
+
+    fn press(app: &mut App, t: &mut u32, key: nj_machine::machine::Key) {
+        let press = crate::ui::fixture::key(key, crate::ui::fixture::tick(*t + 16));
+        step(app, t, vec![press]);
+        settle(app, t);
+    }
+
+    /// Step until the fixture has been asked for `what`, and then until the answer is on the page.
+    fn wait_for_read(rig: &mut Rig, t: &mut u32, what: &str) {
+        poll_until("the page never read its items", || {
+            step(&mut rig.app, t, vec![]);
+            rig.requests.lock().unwrap().iter().any(|r| r.contains(what))
+        });
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(5));
+            step(&mut rig.app, t, vec![]);
+        }
+    }
+
+    /// Leave the player by `go_to` (the Info card's *Go to Show/Movie*) or by BACK, and answer what
+    /// the page under it was told to read again: the episode it has to show, if any.
+    fn leave_player(rig: &mut Rig, t: &mut u32, go_to: Option<&str>) -> Option<Option<String>> {
+        match go_to {
+            Some(rk) => {
+                use crate::screens::registry::{AppFx, PlayerReq};
+                rig.app.pages.emit(nj_machine::machine::MachineId::Nav, nj_machine::machine::Fx::App(AppFx::Player(
+                    PlayerReq::Info(crate::appkit::info_panel::InfoAction::GoToDetail(rk.into())))));
+            }
+            None => {
+                let back = back_key(*t + 16);
+                step(&mut rig.app, t, vec![back]);
+            }
+        }
+        let told = (0..24).find_map(|_| {
+            step(&mut rig.app, t, vec![]);
+            rig.app.refresh_detail_after_playback.as_ref().map(|(_, keep)| keep.as_ref().map(|(_, rk)| rk.clone()))
+        });
+        settle(&mut rig.app, t);
+        told
+    }
+
+    /// A title opened from a playlist, and a title opened from its *Also available*, are pages like
+    /// any other: after playback the page reads its item again (the new resume point) and shows the
+    /// episode played last, whichever way the player was left, and BACK finds each page below as it
+    /// was, the playlist with the same list and focus and nothing read again.
     #[test]
-    fn go_to_title_from_one_opened_over_a_playlist_returns_to_it() {
+    fn a_title_from_a_playlist_or_also_available_follows_playback_and_back() {
         let _serial = nj_base::testlock::serial();
-        for (opened, same) in [(TITLE, true), ("1", false)] {
+        for go_to in [false, true] {
             let Some(mut rig) = Rig::serving(false) else {
-                eprintln!("SKIPPED go_to_title_from_one_opened_over_a_playlist_returns_to_it: \
+                eprintln!("SKIPPED a_title_from_a_playlist_or_also_available_follows_playback_and_back: \
                     lifecycle fixture worker thread could not be spawned");
                 return;
             };
+            rig.release.send(()).unwrap(); // nothing here needs the first answer held back
+            // the playlists are read with a signed-in user's own token
+            let client = crate::catalog::client_for(rig.sid).expect("fixture registered");
+            let _signed_in = crate::jf::preferences::LiveSignInForTest::new(&client.origin().server_url(), "lifecycle-user");
+            let mut viewer = crate::jf::store::current().expect("just signed in");
+            viewer.token = client.current_token();
+            crate::jf::store::set_live(Some(viewer));
             let mut t = product_transition(&mut rig.app);
             settle(&mut rig.app, &mut t);
             super::super::bridge::nav_select_tab(&mut rig.app.pages, AppArg::Playlists { sid: rig.sid, item: None });
-            settle(&mut rig.app, &mut t);
-            rig.app.pages.nav.next_style = crate::ui::containers::modal::Style::Opaque { snapshot: false };
-            rig.app.pages.request(nj_machine::machine::MachineId::Nav, nj_machine::machine::NavOp::Present(
-                AppArg::Content(crate::screens::registry::ContentArg::Detail { sid: rig.sid, rk: opened.into() })));
-            settle(&mut rig.app, &mut t);
-            let over = rig.app.pages.nav.input_owner();
-            assert!(rig.app.pages.nav.modals.input_owner().is_some(), "premise: the title lies over the playlist");
-            let below = stack(&rig.app);
+            wait_for_read(&mut rig, &mut t, "IncludeItemTypes=Playlist");
+            press_ok(&mut rig.app, &mut t);
+            wait_for_read(&mut rig, &mut t, "/Playlists/");
+            for _ in 0..3 { press(&mut rig.app, &mut t, nj_machine::machine::Key::Down); }
+            let playlist = front(&rig.app);
+            let body = rig.app.pages.nav.entry(playlist).and_then(|e| e.inst.as_ref()).map(|i| i.id);
+            let focus = rig.app.pages.focus();
+            let opened_at = rig.requests.lock().unwrap().len();
 
-            play_with_a_landing_inside_the_dip(&mut rig, &mut t);
-            go_to_title(&mut rig.app, &mut t);
-            if !same {
-                assert_eq!(stack(&rig.app), [below.clone(), vec!["detail"]].concat());
-                assert!(rig.app.route().same_instance(&title_arg(rig.sid)));
-                press_back(&mut rig.app, &mut t);
-            }
-            assert_eq!(stack(&rig.app), below);
-            assert_eq!(rig.app.pages.nav.input_owner(), over, "the title over the playlist is in front again");
+            press_ok(&mut rig.app, &mut t);
+            settle(&mut rig.app, &mut t);
+            let title = front(&rig.app);
+            assert!(rig.app.pages.nav.entry(title).is_some_and(|e| e.arg.same_instance(&detail_arg(rig.sid))),
+                "premise: OK on the focused entry opens the fixture's film");
+
+            // the film, from the title opened in the playlist
+            play_again(&mut rig, &mut t);
+            let before = rig.requests.lock().unwrap().len();
+            assert!(leave_player(&mut rig, &mut t, go_to.then_some("1")).is_some(), "go_to={go_to}: the page is not told to read again");
+            poll_until("the title never fetched its item again", || {
+                step(&mut rig.app, &mut t, vec![]);
+                rig.requests.lock().unwrap()[before..].iter().any(|r| is_first_item_get(r))
+            });
+            assert_eq!(front(&rig.app), title, "go_to={go_to}");
+
+            // a series, from the title's *Also available*
+            let show = crate::jf::ids::rating_key(LIFECYCLE_SERIES);
+            let instance = rig.app.pages.nav.entry(title).and_then(|e| e.inst.as_ref()).expect("mounted").id;
+            rig.app.pages.emit(nj_machine::machine::MachineId::Nav, nj_machine::machine::Fx::Deliver(
+                nj_machine::machine::MachineId::Instance(instance),
+                nj_machine::machine::Delivery::Screen(crate::ui::screen::ScreenEvent::App(
+                    crate::screens::registry::AppMsg::AltSourceOpen(
+                        crate::screens::registry::ContentArg::Detail { sid: rig.sid, rk: show.clone() })))));
+            settle(&mut rig.app, &mut t);
+            let series = front(&rig.app);
+            assert_ne!(series, title, "premise: the show's page is open");
+            play_again(&mut rig, &mut t);
+            rig.app.bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(Some(
+                crate::metadata::NowPlaying {
+                    is_episode: true, is_real_episode: true, title: "Series".into(), ep_title: "First".into(),
+                    season: 1, index: 1, summary: String::new(), year: 0, dur_ms: 60_000,
+                    rating: String::new(), thumb: String::new(), detail_rk: show.clone(),
+                },
+            )));
+            let told = leave_player(&mut rig, &mut t, go_to.then_some(show.as_str()));
+            assert_eq!(told.flatten().as_deref(), Some("1"), "go_to={go_to}: the episode played last");
+            assert_eq!(front(&rig.app), series, "go_to={go_to}");
+
+            press_back(&mut rig.app, &mut t);
+            assert_eq!(front(&rig.app), title, "go_to={go_to}: BACK from the show");
+            press_back(&mut rig.app, &mut t);
+            assert_eq!(front(&rig.app), playlist, "go_to={go_to}: BACK from the title");
+            assert_eq!(rig.app.pages.nav.entry(playlist).and_then(|e| e.inst.as_ref()).map(|i| i.id), body);
+            assert_eq!(rig.app.pages.focus(), focus, "go_to={go_to}");
+            assert_eq!(playlist_reads(&rig, opened_at), 0, "go_to={go_to}: the playlist is not read again");
         }
     }
 

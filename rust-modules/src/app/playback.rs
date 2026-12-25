@@ -784,8 +784,8 @@ fn leave_player_for_title(
     use crate::ui::screen::ScreenArg;
     let started_on_title = super::bridge::player(pages)
         .and_then(|p| p.origin)
-        .and_then(|origin| super::bridge::front_of_page(pages, origin.entry))
-        .is_some_and(|front| front.same_instance(&title));
+        .and_then(|origin| pages.nav.entry(origin.entry))
+        .is_some_and(|page| page.arg.same_instance(&title));
     if started_on_title {
         return_from_player(pages);
     } else {

@@ -204,14 +204,15 @@ pub(crate) fn execute_session_command(d: &mut Dispatcher<AppHost>, command: crat
 }
 
 /// Tell the stores of content pages which pages there are. The navigation is the one owner of a page's
-/// data, on the stack or over another page (a title opened from a playlist): whatever ends a page
+/// data: whatever ends a page
 /// (Back, a tab, a sign-out, a deletion, the player closing), its data goes in the same frame, and no
 /// page has to ask for that itself.
 pub(crate) fn keep_open_pages(d: &Dispatcher<AppHost>, rig: &mut Bridge) {
     use crate::screens::registry::ContentArg;
-    let any = |shows: &dyn Fn(&ContentArg) -> bool| d.nav.entries()
+    let pages = &d.nav.tabs.stack.entries;
+    let any = |shows: &dyn Fn(&ContentArg) -> bool| pages.iter()
         .any(|entry| matches!(&entry.arg, AppArg::Content(arg) if shows(arg)));
-    let player = d.nav.entries().any(|entry| matches!(entry.arg, AppArg::Player));
+    let player = pages.iter().any(|entry| matches!(entry.arg, AppArg::Player));
     rig.stores.metadata.keep(|sid, rk| any(&|arg| matches!(arg, ContentArg::Detail { sid: s, rk: r } if *s == sid && r == rk)), player);
     rig.stores.person.keep(|sid, key| any(&|arg| matches!(arg, ContentArg::Person { sid: s, key: k, .. } if *s == sid && k == key)));
     rig.stores.collection.keep(|id| any(&|arg| matches!(arg, ContentArg::Collection(c) if c.same_collection(id))));
@@ -2693,19 +2694,6 @@ pub(crate) fn nav_push_with_return(
 /// **Put a page in the top one's place**: the top leaves for good, and BACK goes to what was under it.
 pub(crate) fn nav_replace(d: &mut Dispatcher<AppHost>, arg: AppArg) {
     d.request(MachineId::Nav, NavOp::Replace(arg));
-}
-
-/// **What the user sees on a page of the stack when it is uncovered**: the surface that was open
-/// over it when another page covered it (a title opened over a playlist), or the page itself.
-/// `None` for an entry that is no longer on the stack.
-pub(crate) fn front_of_page(d: &Dispatcher<AppHost>, page: EntryId) -> Option<&AppArg> {
-    let page = d.nav.tabs.stack.entries.iter().find(|e| e.id == page)?;
-    let surface = d.nav.covered_modals.iter().find(|(host, _)| *host == page.id)
-        .and_then(|(_, modals)| match modals.input_owner()? {
-            InputOwner::Entry(id) => modals.entry(id),
-            _ => None,
-        });
-    Some(&surface.unwrap_or(page).arg)
 }
 
 /// **Which PILL of the shared strip a page argument is**, for the pending selection the capsule
