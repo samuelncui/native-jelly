@@ -1055,11 +1055,11 @@
     "description": "Video row, in brackets after the frame rate the television reports when the app declared the file's own, different one: 30 fps (declared 23.976). The word has room for about 9 letters; \"file\" says the same."
   },
   "browse.diagnostics.mastering_peak": {
-    "value": "peak {nits}",
+    "value": "mastering {nits}",
     "args": {
       "nits": "str"
     },
-    "description": "Picture row, the brightest the display could get on which the HDR film was graded, for example peak 1000. The unit, nits, stands once after the last number of the row."
+    "description": "Brightness row, first of three numbers: the peak luminance of the mastering display, the one on which the HDR film was graded, for example mastering 1000, or mastering — where the file does not say. Use the word that MediaInfo and similar tools use for the mastering display. The unit, nits, stands once after the last number of the row."
   },
   "browse.diagnostics.fps_unknown": {
     "value": "{width}×{height} · fps unknown",
@@ -1644,7 +1644,11 @@
   },
   "browse.diagnostics.field.picture": {
     "value": "Picture",
-    "description": "Row label in the playback diagnostics read-out (the dynamic range, and the brightness an HDR film was graded for). It is right-aligned into a narrow gutter at the dense diagnostic size, so it must stay short (about 12 characters)."
+    "description": "Row label in the playback diagnostics read-out (the dynamic range of the picture: SDR, HDR10, Dolby Vision). It is right-aligned into a narrow gutter at the dense diagnostic size, so it must stay short (about 12 characters)."
+  },
+  "browse.diagnostics.field.brightness": {
+    "value": "Brightness",
+    "description": "Row label in the playback diagnostics read-out (how bright the display was on which an HDR film was graded, and the brightest point and frame of the film). It is right-aligned into a narrow gutter at the dense diagnostic size, so it must stay short (about 12 characters)."
   },
   "browse.diagnostics.field.timeline": {
     "value": "Timeline",

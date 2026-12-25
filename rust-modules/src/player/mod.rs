@@ -560,6 +560,11 @@ pub(crate) fn video_raster() -> (i32, i32) {
     SHARED.video_raster()
 }
 
+/// What the opened stream says its picture is; `None` until it has.
+pub(crate) fn picture_now() -> Option<picture::Picture> {
+    *SHARED.picture.lock().unwrap()
+}
+
 /// The picture inside the full-screen video window, including non-square pixels.
 pub(crate) fn video_viewport(width: i32, height: i32) -> video_geometry::Viewport {
     let (w, h) = SHARED.video_raster();
@@ -1591,7 +1596,7 @@ pub(crate) fn diag(ps: &crate::route::PlaybackSession) -> Diag {
         video_w,
         video_h,
         video_fps_milli: SHARED.video_fps_milli.load(Relaxed),
-        picture: *SHARED.picture.lock().unwrap(),
+        picture: picture_now(),
         pos_ns: SHARED.playpos_ns.load(Relaxed),
         dur_ns: SHARED.duration_ns.load(Relaxed),
         source_kbps: crate::route::transport_kbps(ps),

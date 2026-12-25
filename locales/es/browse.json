@@ -263,7 +263,7 @@
   "browse.diagnostics.fps": "{width}×{height} · {rate} fps ({source})",
   "browse.diagnostics.fps_agreed": "{width}×{height} · {rate} fps",
   "browse.diagnostics.declared_rate": "declarado {rate}",
-  "browse.diagnostics.mastering_peak": "pico {nits}",
+  "browse.diagnostics.mastering_peak": "masterización {nits}",
   "browse.diagnostics.fps_unknown": "{width}×{height} · fps desconocidos",
   "browse.diagnostics.received": "HTTP {status} · {amount}",
   "browse.diagnostics.callbacks": {
@@ -381,6 +381,7 @@
   "browse.diagnostics.field.route": "Ruta",
   "browse.diagnostics.field.video": "Vídeo",
   "browse.diagnostics.field.picture": "Imagen",
+  "browse.diagnostics.field.brightness": "Brillo",
   "browse.diagnostics.field.timeline": "Posición",
   "browse.diagnostics.field.av_sync": "Sincr. A/V",
   "browse.diagnostics.field.video_plane": "Capa vídeo",

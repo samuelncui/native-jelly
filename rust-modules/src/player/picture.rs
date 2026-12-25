@@ -50,6 +50,17 @@ pub(crate) struct Picture {
     pub(crate) colour: ContainerHdr,
     pub(crate) light: LightLevels,
     pub(crate) hdr10_plus: bool,
+    pub(crate) dovi: Option<DoviRecord>,
+}
+
+/// The container's own Dolby Vision record, as far as naming the profile goes.
+/// `metadata::Dovi` is no source for the name: it holds none for a record that the server calls invalid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DoviRecord {
+    pub(crate) profile: u8,
+    pub(crate) bl_compat: u8,
+    /// The feed turns the stream into Profile 8.1 on its way (`ff`'s Profile 7 conversion).
+    pub(crate) converted: bool,
 }
 
 /// Peak luminance of the mastering display, MaxCLL and MaxFALL, in cd/m² (nits).
@@ -76,7 +87,7 @@ impl Picture {
             max_cll: stated(max_cll),
             max_fall: stated(max_fall),
         };
-        Self { codec, profile, colour, light, hdr10_plus: false }
+        Self { codec, profile, colour, light, hdr10_plus: false, dovi: None }
     }
 
     /// Fill in what the container left open from the first keyframe as it goes to the television
@@ -156,6 +167,15 @@ fn stated(nits: u32) -> Option<u32> {
     (nits > 0).then_some(nits)
 }
 
+/// **How the interface writes a range**, the same for every film and on both sides of an arrow: its full
+/// name, and for Dolby Vision the profile after it (`metadata::dovi_profile`), `?` where no record states one.
+fn range_label(range: Range, dovi_profile: Option<&str>) -> String {
+    match range {
+        Range::DolbyVision => format!("{} P{}", range.name(), dovi_profile.unwrap_or("?")),
+        _ => range.name().to_string(),
+    }
+}
+
 /// **The dynamic range of the picture that goes to the television now**, `None` while nothing states it.
 ///
 /// It is read from the stream itself, so it holds after a server's conversion too, where the server's
@@ -177,6 +197,18 @@ pub(crate) fn sent_range(picture: Option<Picture>, dv: &Dovi, decision: &DvDecis
         },
         range => range,
     }
+}
+
+/// The range in the stream that was opened, and the one that is sent of it ([`sent_range`]), both as the
+/// interface writes them ([`range_label`]); `None` for one that is not known. They differ where the app
+/// itself hands on another one: HDR10+ is stripped, Dolby Vision Profile 7 is converted, and a television
+/// without Dolby Vision gets the base layer.
+pub(crate) fn range_labels(picture: Picture, dv: &Dovi, decision: &DvDecision) -> (Option<String>, Option<String>) {
+    let sent = sent_range(Some(picture), dv, decision);
+    let opened = if picture.dovi.is_some() || sent == Some(Range::DolbyVision) { Some(Range::DolbyVision) } else { picture.range() };
+    let profile = picture.dovi.and_then(|r| crate::metadata::dovi_profile(r.profile.into(), r.bl_compat.into()));
+    let sent_profile = if picture.dovi.is_some_and(|r| r.converted) { Some("8.1") } else { profile.as_deref() };
+    (opened.map(|range| range_label(range, profile.as_deref())), sent.map(|range| range_label(range, sent_profile)))
 }
 
 /// H.273: 2 is "unspecified", 0 and 3 are reserved.
