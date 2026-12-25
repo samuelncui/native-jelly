@@ -412,6 +412,10 @@ fn try_again_hands_the_focus_to_the_wall_it_brought() {
         fixture.step(&mut page, &mut engine, ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(seat) }));
         let scroll = page.scroll_target;
         assert!(scroll > 0.0, "rig: the listing is below the shelves");
+        let heading = page.target_layout.lone_heading_y(scroll).unwrap();
+        assert!(page.target_layout.bar_lift(scroll) >= crate::ui::widgets::TOP_BAR_BOTTOM && heading >= crate::ui::consts::MARGIN_Y
+            && heading + crate::ui::consts::TITLE_DY < page.target_layout.row_y(0, scroll),
+            "the heading stays above it, where the main bar was");
         fixture.publish(0, items);
         fixture.step(&mut page, &mut engine, ScreenEvent::StoreChanged(StoreId::Browse.ord(), 1));
         if let Outcome::Moved { from, to, by } = engine.reconcile(OWNER, &page, &fixture.cx(&engine)) {

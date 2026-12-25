@@ -213,6 +213,12 @@ impl Layout {
         self.grid_head.then(|| CONTENT_TOP + self.grid_block_top() - scroll)
     }
 
+    /// The grid's heading while there is no toolbar under it, because the listing could not be read: it goes
+    /// no higher than above the first row at rest, where the toolbar would be.
+    pub(super) fn lone_heading_y(&self, scroll: f32) -> Option<f32> {
+        self.grid_heading_y(scroll).map(|y| y.max(self.row_rest_y() - crate::ui::consts::CARD_DY - crate::ui::consts::TITLE_DY))
+    }
+
     pub(super) fn toolbar_y(&self, scroll: f32) -> f32 {
         (CONTENT_TOP + self.grid_top() - crate::ui::consts::CARD_DY - CHIP_H - scroll).max(PIN_Y)
     }

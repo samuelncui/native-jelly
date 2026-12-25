@@ -190,11 +190,13 @@ impl LibraryScreen {
                 }
             }
         });
-        if let Some(y) = self.layout.grid_heading_y(self.scroll.pos)
-            .filter(|&y| document_band_visible(p, y, crate::ui::consts::TITLE_DY, 1.0)) {
-            card_row::draw_heading(p, nj_platform::i18n::msg::browse_library_all(), "", MARGIN_X,
-                y, layout::GRID_RIGHT - MARGIN_X, f.measure);
-        }
+        if self.toolbar_shown() { self.draw_grid_heading(p, self.layout.grid_heading_y(self.scroll.pos), f); }
+    }
+
+    fn draw_grid_heading<H: LibraryLike>(&self, p: crate::ui::Painter, y: Option<f32>, f: &DrawFrame<'_, '_, H>) {
+        let Some(y) = y.filter(|&y| document_band_visible(p, y, crate::ui::consts::TITLE_DY, 1.0)) else { return };
+        card_row::draw_heading(p, nj_platform::i18n::msg::browse_library_all(), "", MARGIN_X,
+            y, layout::GRID_RIGHT - MARGIN_X, f.measure);
     }
 
     /// Everything that scrolls, as it passes under the page's header.
@@ -230,7 +232,9 @@ impl LibraryScreen {
     fn draw_toolbar<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
         let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
         if !self.layout.grid_head { return; }
-        if !self.toolbar_shown() || !document_band_visible(p, self.layout.toolbar_y(self.scroll.pos), layout::CHIP_H, 1.0) { return; }
+        // Without a toolbar the heading stands in its place, over the header as the toolbar does.
+        if !self.toolbar_shown() { return self.draw_grid_heading(p, self.layout.lone_heading_y(self.scroll.pos), f); }
+        if !document_band_visible(p, self.layout.toolbar_y(self.scroll.pos), layout::CHIP_H, 1.0) { return; }
         let env = Env::inert();
         for &elem in self.toolbar_elems() {
             let chip = self.toolbar_chip(elem, f.cx);
