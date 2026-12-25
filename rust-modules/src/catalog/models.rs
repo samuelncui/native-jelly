@@ -613,7 +613,7 @@ pub struct Stream {
     /// The codec profile, lower-case. **On an AUDIO stream this is where Atmos lives** —
     /// `"dolby digital plus + dolby atmos"`, confirmed on the wire 2026-08-21. Neither
     /// `audioChannelLayout` (`"5.1(side)"`) nor `title` (null) carries it, so a client that
-    /// checked those would silently never badge an Atmos track. On a VIDEO stream it is
+    /// checked those would silently never name an Atmos track. On a VIDEO stream it is
     /// `"main 10"` and matches [`Media::video_profile`].
     #[serde(default)]
     pub profile: String,

@@ -2041,9 +2041,10 @@ fn format_offset(ms: i64) -> String {
 use crate::metadata::friendly_codec; // the ONE codec→display-name map (shared with the Info card)
 use crate::metadata::track_label::Kind;
 
-/// "AC-3 5.1", "Dolby TrueHD 7.1", "DTS 5.1" — a compact codec + channel-layout descriptor.
-fn audio_descriptor(s: &metadata::Stream) -> String {
-    let codec = friendly_codec(&s.codec);
+/// "Dolby Digital 5.1", "Dolby TrueHD Atmos 7.1", "DTS:X 7.1" — a compact format + channel-layout
+/// descriptor, for the two lists a viewer picks a track from: this menu and the title page's.
+pub(crate) fn audio_descriptor(s: &metadata::Stream) -> String {
+    let codec = s.audio_name(friendly_codec(&s.codec));
     let ch = if !s.layout.is_empty() {
         channel_short(&s.layout)
     } else if s.channels > 0 {
@@ -2246,7 +2247,7 @@ mod tests {
         assert_eq!(audio_format_label(&crate::player::audio_codec_name("pcm_s24le", ""), 6, 44_100),
             format!("PCM \u{b7} {} \u{b7} 44.1 kHz", ch(6)));
         // Each track by the name of its own profile, in any case (`Stream::profile` is lowercase); a
-        // DTS profile without an extension is DTS, and Atmos belongs to Dolby's two codecs alone.
+        // DTS profile without an extension is DTS, and AC-3 carries no Atmos.
         for (codec, profile, name) in [
             ("ac3", "", "AC-3"),
             ("eac3", "", "E-AC-3"),
@@ -3806,6 +3807,39 @@ mod enhancement_menu_tests {
                 }
             }
         }
+    }
+
+    /// A track without a title is listed by its format, with what only its profile says, and its
+    /// channels; the longest of them fit the panel in every shipped language.
+    #[test]
+    fn every_audio_row_names_its_format_and_fits_the_panel_in_every_language() {
+        use nj_platform::i18n::{language_on_this_thread_for_test, SHIPPED};
+        const FORMATS: [(&str, &str, &str); 8] = [
+            ("truehd", "dolby truehd + dolby atmos", "Dolby TrueHD Atmos 7.1"),
+            ("truehd", "", "Dolby TrueHD 7.1"),
+            ("eac3", "dolby digital plus + dolby atmos", "Dolby Digital Plus Atmos 7.1"),
+            ("ac3", "", "Dolby Digital 7.1"),
+            ("dts", "dts-hd ma + dts:x", "DTS:X 7.1"),
+            ("dts", "dts-hd ma", "DTS-HD MA 7.1"),
+            ("dts", "dts-hd hra", "DTS-HD HRA 7.1"),
+            ("dts", "dts", "DTS 7.1"),
+        ];
+        let _g = nj_base::testlock::serial();
+        let store = super::tests::store_with_audio(FORMATS.iter().enumerate().map(|(i, (codec, profile, _))| crate::metadata::Stream {
+            id: 10 + i as i64, index: i as i64, codec: (*codec).into(), profile: (*profile).into(),
+            layout: "7.1".into(), channels: 8, lang: "Portuguese".into(), default: true, ..Default::default()
+        }).collect());
+        let mut out = Vec::new();
+        for language in SHIPPED {
+            let _guard = language_on_this_thread_for_test(language);
+            let menu = TrackMenuState::new(&crate::route::PlaybackSession::IDLE, store.view(), 0, Vec::new());
+            let details: Vec<_> = flat_rows(&menu).iter().take(FORMATS.len()).map(|r| r.detail.clone()).collect();
+            assert_eq!(details, FORMATS.map(|(_, _, name)| name), "{}", language.tag());
+            out.extend(menu.form.table.menu_cap_failure(&nj_base::fontcov::advances::ShippedMeasure, language.tag()));
+            out.extend(menu.form.table.app_fit_failures(crate::ui::table::MENU_MAX_W, language.tag()));
+            out.extend(menu.form.table.app_fit_failures_hugged(language.tag()));
+        }
+        crate::ui::table::assert_no_fit_failures(&out);
     }
 
     /// **Every enhancement row fits the Audio panel in every shipped language**, same discipline

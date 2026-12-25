@@ -363,6 +363,18 @@ pub(crate) fn is_atmos_profile(profile: &str) -> bool {
     profile.to_ascii_lowercase().contains("atmos")
 }
 
+/// What an audio track is called: `base`, its codec in the words of the place that lists it, and what
+/// only its own `profile` says, "Atmos" behind a Dolby codec that can carry it, or the name of a
+/// DTS extension ("DTS:X", "DTS-HD MA") in place of the codec's. The one place where a profile
+/// becomes part of a name.
+pub(crate) fn audio_track_name(base: String, codec: &str, profile: &str) -> String {
+    match nj_platform::devcaps::audio_codec_id(codec).as_ref() {
+        "dts" => nj_platform::devcaps::dts_hd_name(profile).map_or(base, str::to_owned),
+        "truehd" | "eac3" | "ac4" if is_atmos_profile(profile) => format!("{base} Atmos"),
+        _ => base,
+    }
+}
+
 /// Friendly display name for an audio/subtitle codec id — the ONE codec→name map (the track
 /// menu's section accessory and the Info card's track line both read it, so the same track
 /// can't be named two ways).
@@ -966,17 +978,21 @@ impl Stream {
     /// from the other end — *"It is not possible to derive whether content is branded as Dolby
     /// Atmos by inspecting the channel configuration."*
     ///
-    /// Two consumers, and they are why this lives here rather than in the panel that first needed
-    /// it: the track menu's `EAC3 5.1 + Atmos` detail line, and the Load payload's
-    /// `contents.immersive` node ([`crate::route::stream_immersive`]) — one is a caption and the
-    /// other is a statement to the television's pipeline, so the predicate has to be the data
-    /// layer's, not a screen's.
+    /// Two consumers, and they are why this lives here rather than in a screen: a track's name
+    /// ([`audio_track_name`]), and the Load payload's `contents.immersive` node
+    /// ([`crate::route::stream_immersive`]) — one is a caption and the other is a statement to the
+    /// television's pipeline, so the predicate has to be the data layer's.
     ///
     /// Deliberately a substring test rather than an equality: the field is a human-readable
     /// composition and the codec half of it varies (`"dolby digital plus + dolby atmos"` here,
     /// but TrueHD and AC-4 compose the same way). "atmos" is the part that means Atmos.
     pub(crate) fn has_atmos(&self) -> bool {
         is_atmos_profile(&self.profile)
+    }
+
+    /// [`audio_track_name`] for this track.
+    pub(crate) fn audio_name(&self, base: String) -> String {
+        audio_track_name(base, &self.codec, &self.profile)
     }
 
     /// A DTS track with an HD extension, by its profile (`DTS-HD MA`, `DTS-HD HRA`, `DTS:X`), as

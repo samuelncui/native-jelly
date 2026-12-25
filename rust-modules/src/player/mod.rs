@@ -360,16 +360,14 @@ pub(crate) struct AudioFormat {
 /// track's own, as the server's probe names it; empty for a format that a conversion made.
 pub(crate) fn audio_codec_name(codec: &str, profile: &str) -> String {
     let id = nj_platform::devcaps::audio_codec_id(codec);
-    let name = match id.as_ref() {
+    let base = match id.as_ref() {
         "ac3" => "AC-3".to_owned(),
         "eac3" => "E-AC-3".to_owned(),
-        "truehd" => "Dolby TrueHD".to_owned(),
-        "dts" => nj_platform::devcaps::dts_hd_name(profile).unwrap_or("DTS").to_owned(),
         "alac" => "ALAC".to_owned(),
         pcm if pcm.starts_with("pcm") => "PCM".to_owned(),
         _ => crate::metadata::friendly_codec(codec),
     };
-    if crate::metadata::is_atmos_profile(profile) && matches!(id.as_ref(), "truehd" | "eac3") { format!("{name} Atmos") } else { name }
+    crate::metadata::audio_track_name(base, codec, profile)
 }
 
 static AUDIO_FORMAT: std::sync::Mutex<Option<AudioFormat>> = std::sync::Mutex::new(None);

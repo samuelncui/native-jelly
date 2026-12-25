@@ -157,19 +157,16 @@ pub(crate) struct ChoiceRow {
 /// The key band of the Subtitles section; the Audio section counts up from 0.
 const SUB_KEY_BASE: u32 = 0x1000;
 
-/// "Dolby Digital Plus 5.1", "AAC Stereo" — the codec and channel layout, as the player's own
-/// track menu spells them.
-fn audio_descriptor(s: &Stream) -> String {
-    let codec = crate::metadata::friendly_codec(&s.codec);
-    let base = s.layout.split('(').next().unwrap_or("").trim();
-    let ch = match (base, s.channels) {
-        ("mono", _) | ("", 1) => nj_platform::i18n::msg::widgets_tracks_mono().to_string(),
-        ("stereo", _) | ("", 2) => nj_platform::i18n::msg::widgets_tracks_stereo().to_string(),
-        ("", n) if n > 2 => format!("{}.{}", n - 1, if n >= 6 { 1 } else { 0 }),
-        ("", _) => String::new(),
-        (other, _) => other.to_string(),
-    };
-    [codec, ch].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+/// Does a track's own `title` ("TrueHD Atmos 7.1", "DTS-HD Master Audio 5.1") say its `descriptor`
+/// already? Read without spaces, punctuation and case: the name of the format, TrueHD's also without
+/// "Dolby", and the channels behind it. A title of DTS-HD or DTS:X does not say plain DTS.
+fn title_says(title: &str, descriptor: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let (title, (format, channels)) = (plain(title), descriptor.rsplit_once(' ').unwrap_or((descriptor, "")));
+    let format = plain(format);
+    let format = format.strip_prefix("dolby").filter(|f| f.starts_with("truehd")).unwrap_or(&format);
+    let another = format == "dts" && ["dtshd", "dtsx"].iter().any(|f| title.contains(f));
+    title.contains(format) && !another && title.contains(&plain(channels))
 }
 
 fn language(s: &Stream) -> String {
@@ -199,18 +196,14 @@ pub(crate) fn rows(d: &Detail) -> Vec<ChoiceRow> {
         let lang = language(s);
         let label = if s.default { nj_platform::i18n::msg::widgets_tracks_original(&lang) } else { lang.clone() };
         let name = crate::metadata::track_label::track_name(&s.title, "", &lang);
-        let descriptor = audio_descriptor(s);
-        // A title that already says the codec ("Dolby TrueHD 7.1") is not said twice.
-        let descriptor = if name.eq_ignore_ascii_case(&descriptor) { String::new() } else { descriptor };
+        let descriptor = crate::appkit::track_menu::audio_descriptor(s);
+        let descriptor = if title_says(&name, &descriptor) { String::new() } else { descriptor };
         let detail = [name, descriptor]
             .into_iter()
             .filter(|p| !p.is_empty())
             .collect::<Vec<_>>()
             .join(" \u{b7} ");
         let mut badges = Vec::new();
-        if s.has_atmos() {
-            badges.push("Atmos".to_string());
-        }
         if s.ad {
             badges.push(Badge::Ad.text().to_string());
         }
@@ -767,14 +760,29 @@ mod tests {
         assert_eq!(keys.len(), rows.len(), "every row has its own key");
     }
 
-    /// A track whose title is its codec description reads it once, not twice.
+    /// A title that says the format and the channels is not followed by the same again, however it
+    /// spells them; one that says less, or something else, is.
     #[test]
-    fn a_title_that_names_the_codec_is_not_repeated() {
-        let mut d = film();
-        d.audio[0].title = "Dolby TrueHD 7.1".into();
-        d.audio[0].layout = "7.1".into();
-        let detail = rows(&d)[1].detail.clone().unwrap_or_default();
-        assert_eq!(detail.matches("TrueHD").count(), 1, "{detail}");
+    fn a_title_that_names_the_format_is_not_repeated() {
+        const THD: (&str, &str) = ("truehd", "dolby truehd + dolby atmos");
+        for ((codec, profile), title, detail) in [
+            (THD, "", "Dolby TrueHD Atmos 7.1"),
+            (THD, "TrueHD Atmos 7.1", "TrueHD Atmos 7.1"),
+            (THD, "Dolby TrueHD 7.1", "Dolby TrueHD 7.1 \u{b7} Dolby TrueHD Atmos 7.1"),
+            (("truehd", ""), "Dolby TrueHD 7.1", "Dolby TrueHD 7.1"),
+            (("dts", "dts-hd ma"), "DTS-HD Master Audio / 7.1 / 48 kHz", "DTS-HD Master Audio / 7.1 / 48 kHz"),
+            (("dts", "dts-hd ma + dts:x"), "DTS-X 7.1", "DTS-X 7.1"),
+            (("dts", "dts-hd ma + dts:x"), "Surround 7.1", "Surround 7.1 \u{b7} DTS:X 7.1"),
+            // a core that kept the title of the track it was taken from, and a word that is no format
+            (("dts", "dts"), "DTS-HD MA 7.1", "DTS-HD MA 7.1 \u{b7} DTS 7.1"),
+            (("ac3", ""), "Digitally Remastered 7.1", "Digitally Remastered 7.1 \u{b7} Dolby Digital 7.1"),
+        ] {
+            let mut d = film();
+            d.audio[0] = Stream { codec: codec.into(), profile: profile.into(), title: title.into(), layout: "7.1".into(), ..d.audio[0].clone() };
+            let row = &rows(&d)[1];
+            assert_eq!(row.detail.as_deref(), Some(detail), "{title:?}");
+            assert!(row.badges.is_empty(), "the name has Atmos already: {:?}", row.badges);
+        }
     }
 
     /// A row replaces only its own half of the choice; the tick follows the choice.
@@ -816,7 +824,10 @@ mod tests {
             let _guard = language_on_this_thread_for_test(language);
             let mut form = FormTable::<Pick, Pick, Infallible>::new(crate::ui::table_screen::BAND_BASE);
             form.table.compact = false;
-            form.set(form_for(&rows(&film())), None);
+            let mut film = film();
+            film.audio[0].profile = "dolby truehd + dolby atmos".into();
+            film.audio[1] = Stream { codec: "eac3".into(), profile: "dolby digital plus + dolby atmos".into(), ..film.audio[1].clone() };
+            form.set(form_for(&rows(&film)), None);
             out.extend(form.table.app_fit_failures(crate::ui::table::MENU_MAX_W, language.tag()));
             out.extend(form.table.app_fit_failures_hugged(language.tag()));
         }
