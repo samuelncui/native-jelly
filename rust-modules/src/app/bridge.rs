@@ -663,8 +663,6 @@ impl Bridge {
         Some((item, crate::ui::popover::Opener { rect: Some(rect), ..crate::ui::popover::Opener::NONE }))
     }
 
-    pub(crate) fn strip_destination(&self, index: usize) -> HomeTab { self.chrome.destination(index) }
-
     pub(crate) fn search_tab_available(&self, tab: HomeTab) -> bool {
         match tab {
             HomeTab::Movies => self.directory.view().preferred(crate::browse::SecKind::Movie).is_some(),
@@ -2714,17 +2712,13 @@ fn pill_of_arg(arg: &AppArg, rig: &Bridge) -> Option<usize> {
 /// the viewport within that entry, preserving each section's scroll memory.
 pub(crate) fn nav_tab(
     d: &mut Dispatcher<AppHost>, rig: &mut Bridge, tab: HomeTab,
-    focus_pill: Option<HomeTab>,
     ret: Option<ReturnState<u32, PageMemory>>,
 ) {
     let arg = match tab {
         HomeTab::Home => {
-            // Keep the pill the user was standing on under focus. An IDENTITY, not an index: a
-            // pill can appear or disappear while the dip runs, and `HomeCmd::FocusStrip` is
-            // delivered when Home MOUNTS, not now.
-            if let Some(tab) = focus_pill.filter(|tab| rig.chrome.position(*tab).is_some()) {
-                rig.home_command(HomeCmd::FocusStrip(tab));
-            }
+            // Home was left with the focus on the tab that was pressed there and would come back with
+            // it. It comes back on its own tab, after Back as after a press on that tab.
+            rig.home_command(HomeCmd::FocusStrip(HomeTab::Home));
             AppArg::Home
         }
         HomeTab::Movies => { rig.enter_library(crate::browse::SecKind::Movie); AppArg::Library }
@@ -3415,7 +3409,7 @@ mod library_navigation_tests;
 
 #[cfg(test)]
 #[path = "top_bar_entry_tests.rs"]
-mod top_bar_entry_tests;
+pub(super) mod top_bar_entry_tests;
 
 #[cfg(test)]
 #[path = "library_host_freeze_tests.rs"]

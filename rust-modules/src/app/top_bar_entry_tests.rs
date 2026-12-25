@@ -8,32 +8,24 @@ use crate::catalog::ServerId;
 use crate::stores::browse::BrowseCmd;
 
 /// A signed-in Jellyfin server with a film and a show library, three titles in the billboard and a
-/// channel on now, so that the bar offers every tab there is but Others.
-struct Viewer {
-    d: Dispatcher<AppHost>,
-    rig: Bridge,
-    sid: ServerId,
-    page: AppArg,
-    now: u32,
+/// channel on now, so that the bar offers every tab there is but Others. Its address answers nothing.
+pub(in crate::app) struct SignedIn {
+    pub(in crate::app) sid: ServerId,
+    other: ServerId,
     origin: &'static crate::catalog::Origin,
     _signin: crate::jf::preferences::LiveSignInForTest,
     _session: crate::catalog::session::TempSession,
 }
 
-impl Drop for Viewer {
+impl Drop for SignedIn {
     fn drop(&mut self) {
         crate::jf::seat::forget(self.origin);
         crate::catalog::reset_servers_for_test();
     }
 }
 
-impl Viewer {
-    /// Standing on `page`; `section` is the library a Library page shows.
-    fn on(page: impl FnOnce(ServerId) -> AppArg, section: usize) -> Self {
-        Self::with_shelves(page, section, &["home.continue", "home.recent"])
-    }
-
-    fn with_shelves(page: impl FnOnce(ServerId) -> AppArg, section: usize, shelves: &[&str]) -> Self {
+impl SignedIn {
+    pub(in crate::app) fn new() -> Self {
         let session = crate::catalog::session::TempSession::new("top-bar-entry");
         session.watching("u-top-bar-entry");
         crate::catalog::reset_servers_for_test();
@@ -43,19 +35,43 @@ impl Viewer {
         let origin = crate::catalog::client_for(sid).unwrap().origin();
         crate::jf::seat::register_with(origin, Default::default());
         let signin = crate::jf::preferences::LiveSignInForTest::new(&origin.server_url(), "viewer");
-        let mut rig = Bridge::for_test(|| 0);
-        rig.stores.browse.borrow_mut().seed_registered_table_for_test([sid, other]);
+        Self { sid, other, origin, _signin: signin, _session: session }
+    }
+
+    /// What the server has, as already read. `shelves` are those of `section`, the library on show.
+    pub(in crate::app) fn fill(&self, rig: &mut Bridge, section: usize, shelves: &[&str]) {
+        rig.stores.browse.borrow_mut().seed_registered_table_for_test([self.sid, self.other]);
         rig.refresh_browse_directory();
-        rig.stores.hubs.seed_for_directory_test(sid, 3, crate::catalog_fetch::HubState::Ready, rig.directory.view());
+        rig.stores.hubs.seed_for_directory_test(self.sid, 3, crate::catalog_fetch::HubState::Ready, rig.directory.view());
         rig.stores.hubs.seed_live_shelf_for_test(rig.directory.view());
         rig.browse_run(BrowseCmd::SetCur(section));
-        {
-            let mut browse = rig.stores.browse.borrow_mut();
-            browse.seed_items_for_test(24);
-            browse.seed_shelves_for_test(section, shelves, 12);
-        }
-        let mut viewer = Self { d: Dispatcher::new(), rig, sid, page: page(sid), now: 0, origin,
-            _signin: signin, _session: session };
+        let mut browse = rig.stores.browse.borrow_mut();
+        browse.seed_items_for_test(24);
+        browse.seed_shelves_for_test(section, shelves, 12);
+    }
+}
+
+struct Viewer {
+    d: Dispatcher<AppHost>,
+    rig: Bridge,
+    sid: ServerId,
+    page: AppArg,
+    now: u32,
+    _signed_in: SignedIn,
+}
+
+impl Viewer {
+    /// Standing on `page`; `section` is the library a Library page shows.
+    fn on(page: impl FnOnce(ServerId) -> AppArg, section: usize) -> Self {
+        Self::with_shelves(page, section, &["home.continue", "home.recent"])
+    }
+
+    fn with_shelves(page: impl FnOnce(ServerId) -> AppArg, section: usize, shelves: &[&str]) -> Self {
+        let signed_in = SignedIn::new();
+        let sid = signed_in.sid;
+        let mut rig = Bridge::for_test(|| 0);
+        signed_in.fill(&mut rig, section, shelves);
+        let mut viewer = Self { d: Dispatcher::new(), rig, sid, page: page(sid), now: 0, _signed_in: signed_in };
         viewer.settle();
         viewer
     }
@@ -250,7 +266,7 @@ fn on_the_way_to(tab: HomeTab, frames: u32) -> Viewer {
     let mut viewer = Viewer::on(|_| AppArg::Home, 0);
     assert!(viewer.on_page(), "premise: focus is on the billboard");
     viewer.d.nav.tabs.stack.transition = Box::new(crate::ui::containers::transition::PageDip::new());
-    nav_tab(&mut viewer.d, &mut viewer.rig, tab, None, None);
+    nav_tab(&mut viewer.d, &mut viewer.rig, tab, None);
     for _ in 0..frames { viewer.step(vec![]); }
     viewer
 }

@@ -109,11 +109,13 @@ strip, so entering or leaving one fades the whole screen including the bar.
 ### 2.2 The BACK trail
 
 BACK steps back through a real trail of visited nodes (`ui::trail`), not a hardcoded parent. So
-`Home → Detail → Person → Detail` unwinds in exactly that order. Two consequences worth stating for
+`Home → Detail → Person → Detail` unwinds in exactly that order. Three consequences worth stating for
 QA:
 
 - **Search is a peer, not a page.** BACK from Search returns to Home. What Search *opens* stacks;
   Search itself does not.
+- **BACK from the page of any tab leads to Home, with the focus on Home's pill in the bar.** The way to
+  another tab starts there, not at the pill of the page that was left.
 - **BACK at Home's own root is the end of the chain.** By default it does not quit and it does not
   ask. It hands the screen back to the television's own Home, with the app still running (§5.9).
   Settings → *Back on Home* can make it exit the app or open another app instead (issue #29).
