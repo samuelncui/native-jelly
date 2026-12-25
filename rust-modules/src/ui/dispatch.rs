@@ -911,7 +911,11 @@ where
                                 self.input.cancel_press();
                             }
                         }
-                        if let (Some(e), Some(k)) = (owner_e, res.focus) {
+                        // While the television's keyboard is up, the pointer crosses the page on its way to
+                        // the keys. Passing over a control would take the focus out of the field that is
+                        // being typed into; a click there is a choice.
+                        let crossing = self.input.keyboard && matches!(kind, PointerKind::Move);
+                        if let (Some(e), Some(k)) = (owner_e, res.focus.filter(|_| !crossing)) {
                             let owner = InputOwner::Entry(e);
                             if let Outcome::Moved { from, to, by } =
                                 self.input.engine.set(owner, k, None, super::screen::By::Pointer)
