@@ -4929,16 +4929,15 @@ mod lifecycle_regression_tests {
         settle(app, t);
     }
 
-    /// Step until the fixture has been asked for `what`, and then until the answer is on the page.
-    fn wait_for_read(rig: &mut Rig, t: &mut u32, what: &str) {
-        poll_until("the page never read its items", || {
-            step(&mut rig.app, t, vec![]);
-            rig.requests.lock().unwrap().iter().any(|r| r.contains(what))
+    /// Step until a playlists page has its items on screen: the focus is on a poster of the grid,
+    /// whose keys start above the toolbar's.
+    fn wait_for_posters(app: &mut App, t: &mut u32) {
+        settle(app, t);
+        poll_until("the playlists page never showed its items", || {
+            step(app, t, vec![]);
+            app.pages.focus().is_some_and(|key| (32..crate::ui::dispatch::STRIP_BASE).contains(&key.elem))
         });
-        for _ in 0..20 {
-            std::thread::sleep(Duration::from_millis(5));
-            step(&mut rig.app, t, vec![]);
-        }
+        settle(app, t);
     }
 
     /// Leave the player by `go_to` (the Info card's *Go to Show/Movie*) or by BACK, and answer what
@@ -4986,9 +4985,9 @@ mod lifecycle_regression_tests {
             let mut t = product_transition(&mut rig.app);
             settle(&mut rig.app, &mut t);
             super::super::bridge::nav_select_tab(&mut rig.app.pages, AppArg::Playlists { sid: rig.sid, item: None });
-            wait_for_read(&mut rig, &mut t, "IncludeItemTypes=Playlist");
+            wait_for_posters(&mut rig.app, &mut t);
             press_ok(&mut rig.app, &mut t);
-            wait_for_read(&mut rig, &mut t, "/Playlists/");
+            wait_for_posters(&mut rig.app, &mut t);
             for _ in 0..3 { press(&mut rig.app, &mut t, nj_machine::machine::Key::Down); }
             let playlist = front(&rig.app);
             let body = rig.app.pages.nav.entry(playlist).and_then(|e| e.inst.as_ref()).map(|i| i.id);
@@ -5041,6 +5040,39 @@ mod lifecycle_regression_tests {
             assert_eq!(rig.app.pages.nav.entry(playlist).and_then(|e| e.inst.as_ref()).map(|i| i.id), body);
             assert_eq!(rig.app.pages.focus(), focus, "go_to={go_to}");
             assert_eq!(playlist_reads(&rig, opened_at), 0, "go_to={go_to}: the playlist is not read again");
+        }
+    }
+
+    /// BACK pressed while the page is still changing from the player: the player's page owns the key
+    /// until the change has happened, and its request to leave takes the pending change's place. No
+    /// ended player is left behind, and the viewer is back where the session was started.
+    #[test]
+    fn back_during_the_change_from_the_player_leaves_no_ended_player() {
+        let _serial = nj_base::testlock::serial();
+        for go_to in [false, true] {
+            let Some(mut rig) = Rig::serving(false) else {
+                eprintln!("SKIPPED back_during_the_change_from_the_player_leaves_no_ended_player: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let mut t = product_transition(&mut rig.app);
+            settle(&mut rig.app, &mut t);
+            let below = stack(&rig.app);
+            let origin = play_with_a_landing_inside_the_dip(&mut rig, &mut t);
+            if go_to {
+                use crate::screens::registry::{AppFx, PlayerReq};
+                rig.app.pages.emit(nj_machine::machine::MachineId::Nav, nj_machine::machine::Fx::App(AppFx::Player(
+                    PlayerReq::Info(crate::appkit::info_panel::InfoAction::GoToDetail(TITLE.into())))));
+                step(&mut rig.app, &mut t, vec![]);
+            } else {
+                let back = back_key(t + 16);
+                step(&mut rig.app, &mut t, vec![back]);
+            }
+            assert!(super::super::bridge::player(&rig.app.pages).is_some(), "premise: the page has not changed yet");
+            press_back(&mut rig.app, &mut t);
+            assert!(super::super::bridge::player(&rig.app.pages).is_none(), "go_to={go_to}");
+            assert_eq!(top_entry(&rig.app), origin, "go_to={go_to}");
+            assert_eq!(stack(&rig.app), below, "go_to={go_to}");
         }
     }
 
