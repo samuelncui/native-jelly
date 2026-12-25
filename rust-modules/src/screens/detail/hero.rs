@@ -624,12 +624,11 @@ pub(crate) fn hero_widths(
 }
 
 /// Does `set`'s row fit with nothing unfurled, its pills wide and the playlist and show pills
-/// compacted if they must be: does it end at or before [`FACTS_R`]? A row with Version and Audio &
-/// Subtitles can be too long in some languages. It is then drawn compact ([`compact_widths`]).
+/// compacted if they must be: does it end at or before [`FACTS_R`] with the focus on any control
+/// ([`row_end`])? A row with Version and Audio & Subtitles can be too long in some languages. It is
+/// then drawn compact ([`compact_widths`]).
 pub(crate) fn row_fits(measure: &dyn Measure, set: HeroSet) -> bool {
-    let widths = hero_widths(measure, set, set.restart, [0.0; DISC_SLOTS], false);
-    let last = hero_btn_rect_at(set, hero_ctls(set).1 - 1, 0.0, widths);
-    last.x + last.w <= FACTS_R + 0.01
+    row_end(set, hero_widths(measure, set, set.restart, [0.0; DISC_SLOTS], false)) <= FACTS_R + 0.01
 }
 
 /// The compact row at rest: every control but Play is a disc.
@@ -1905,7 +1904,8 @@ mod tests {
 
     /// **A move of the focus moves only the two controls it is between and what stands between them**, as in
     /// every line ([`control_line`](crate::ui::control_line)), although a button of this row opens to its
-    /// label with the focus and shuts without it: what is before the two stands still on every frame.
+    /// label with the focus and shuts without it: what is before the two stands still on every frame, and
+    /// what is behind them goes one way, by as much as the one label is longer than the other.
     #[test]
     fn a_move_along_the_row_leaves_what_is_before_it_where_it_is() {
         use crate::ui::widgets::{CtlPop, K_DISC_UNFURL};
@@ -1932,11 +1932,20 @@ mod tests {
                     };
                     for _ in 0..150 { step(from); }
                     let first = step(from);
-                    for frame in 0..60 {
+                    let mut films: Vec<Vec<f32>> = Vec::new();
+                    for frame in 0..90 {
                         let line = step(to);
+                        films.push((0..n).map(|i| line.face(i).x).collect());
                         for i in 0..from.min(to) {
                             assert!((line.face(i).x - first.face(i).x).abs() < 0.05, "{set:?}: {i} moves from {} to {} on frame {frame} of {from} to {to}",
                                 first.face(i).x, line.face(i).x);
+                        }
+                    }
+                    for i in from.max(to) + 1..n {
+                        let way = films[89][i] - first.face(i).x;
+                        for pair in films.windows(2) {
+                            assert!((pair[1][i] - pair[0][i]) * way.signum() > -0.05, "{set:?}: {i} turns back, from {} to {} on the way of {way}, {from} to {to}",
+                                pair[0][i], pair[1][i]);
                         }
                     }
                 }

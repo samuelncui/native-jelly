@@ -2,7 +2,8 @@
 //! at through, as [`Shelf`](super::card_row::Shelf) is for cards.
 //!
 //! **A move of the focus moves only the two controls it is between and what stands between them.
-//! Everything outside stands still.**
+//! Everything outside stands still.** One thing is excepted: a control that opens to a label with the focus
+//! gets wider, and what is behind it moves on by just that, one way.
 //!
 //! A focused control grows by [`CTRL_FOCUS_SCALE`]. It stands still, and the others of its line give way by
 //! the rule of the cards ([`give_way`]), so two controls are never closer than [`ControlLine::gap`]. Each
@@ -10,7 +11,7 @@
 //! the other opens, the two together take the same on every frame. Beside a narrower one there is a little
 //! more air than the gap. What a control takes never follows its own width, which can change with the focus
 //! (a title's round buttons open to a label): that moved the first button of a row while the focus went
-//! from one of the others to the next. A control that gets wider still moves what is behind it, by just that.
+//! from one of the others to the next.
 //!
 //! What stands beside the line and cannot move is named by an [`Edge`]: the line then leaves the room to grow
 //! while it rests.
