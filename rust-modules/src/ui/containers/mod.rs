@@ -338,6 +338,12 @@ impl<H: Host> Navigation<H> {
         }).collect();
         let current = self.top_page().map(|e| e.id);
         if previous != current {
+            // A surface already dismissed leaves now: set aside with its page it would come back
+            // with it, still fading.
+            let closing: Vec<EntryId> = self.modals.surfaces.iter()
+                .filter(|s| s.phase == modal::Phase::Closing).map(|s| s.entry.id).collect();
+            for id in closing { self.modals.hide(id); }
+            out.extend(self.modals.prune());
             if let Some(host) = previous {
                 if !self.modals.surfaces.is_empty() || !self.modals.retired.is_empty() {
                     let modal = std::mem::take(&mut self.modals);
