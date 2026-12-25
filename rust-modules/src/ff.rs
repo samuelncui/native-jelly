@@ -9272,6 +9272,7 @@ pub(crate) fn demux(
     dts_iec: bool,
     expected_p7: bool,
     runtime_ns: i64,
+    live: bool,
     abr: Option<(crate::route::HlsAbrControl, crate::route::WorkerTicket)>,
     auto_original: Option<crate::route::AutoOriginalWatch>,
     aq: SendPtr<AuQueue>,
@@ -9881,7 +9882,7 @@ pub(crate) fn demux(
                     );
                 }
                 let mut dv_conversion = DvP7Conversion::new(dv_p7);
-                let mut levels = (is_hevc && size >= 0).then(hdr_levels::HdrLevels::default);
+                let mut levels = (is_hevc && !live).then(hdr_levels::HdrLevels::default);
                 let is_av1 = framing == VideoFraming::Av1;
                 let is_vp9 = framing == VideoFraming::Vp9;
                 let (param_blob, nal_framing) = if is_av1 || is_vp9 {

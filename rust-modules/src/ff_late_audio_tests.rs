@@ -193,6 +193,12 @@ pub(super) struct FileServer {
 
 impl FileServer {
     pub(super) fn start(path: &Path) -> FileServer {
+        Self::start_as(path, true)
+    }
+
+    /// [`start`](Self::start), or without a length and deaf to `Range`, as a server sends a stream that
+    /// it writes while it sends it.
+    fn start_as(path: &Path, sized: bool) -> FileServer {
         let body = std::sync::Arc::new(std::fs::read(path).expect("read the fixture"));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();
@@ -204,7 +210,7 @@ impl FileServer {
                 match nj_base::testnet::accept(&listener) {
                     Ok((mut s, _)) => {
                         let (body, stop) = (body.clone(), accept_stop.clone());
-                        std::thread::spawn(move || serve(&mut s, &body, &stop));
+                        std::thread::spawn(move || if sized { serve(&mut s, &body, &stop) } else { serve_unsized(&mut s, &body) });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(1))
@@ -223,16 +229,31 @@ impl Drop for FileServer {
     }
 }
 
-fn serve(s: &mut std::net::TcpStream, body: &[u8], stop: &AtomicBool) {
+/// The head of one request, or `None` when the client has gone.
+fn request_head(s: &mut std::net::TcpStream) -> Option<Vec<u8>> {
     let _ = s.set_nonblocking(false);
     let mut head = Vec::new();
     let mut tmp = [0u8; 1024];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
         match s.read(&mut tmp) {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => return None,
             Ok(n) => head.extend_from_slice(&tmp[..n]),
         }
     }
+    Some(head)
+}
+
+fn serve_unsized(s: &mut std::net::TcpStream, body: &[u8]) {
+    if request_head(s).is_none() {
+        return;
+    }
+    let _ = write!(s, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n", body.len());
+    let _ = s.write_all(body);
+    let _ = s.write_all(b"\r\n0\r\n\r\n");
+}
+
+fn serve(s: &mut std::net::TcpStream, body: &[u8], stop: &AtomicBool) {
+    let Some(head) = request_head(s) else { return };
     let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
     let n = body.len();
     let range = text.lines().find_map(|l| l.strip_prefix("range: bytes=")).map(|r| {
@@ -294,12 +315,13 @@ impl DemuxRun {
     }
 
     fn start_audio(port: u16, codec: &str, channels: i64) -> DemuxRun {
-        Self::start_capped(port, codec, channels, crate::player::engine::aq_caps().0)
+        Self::start_capped(port, codec, channels, crate::player::engine::aq_caps().0, false)
     }
 
     /// [`start_audio`](Self::start_audio) with a video lane of `video_cap` bytes. A lane of 0 holds one
     /// access unit, so that a short file is still being read when the test acts.
-    fn start_capped(port: u16, codec: &str, channels: i64, video_cap: i64) -> DemuxRun {
+    /// `live` says that the stream is a channel.
+    fn start_capped(port: u16, codec: &str, channels: i64, video_cap: i64, live: bool) -> DemuxRun {
         let codec = codec.to_owned();
         let (_, audio_cap) = crate::player::engine::aq_caps();
         let mut video = crate::aq::aq_new(video_cap as c_long);
@@ -313,7 +335,7 @@ impl DemuxRun {
         let origin = crate::catalog::Origin::http("127.0.0.1", port as i32);
         let thread = std::thread::spawn(move || {
             // `acodec` is the Load payload's audio codec: the demuxer feeds the track that matches.
-            demux(origin, "/library/parts/1/file.mkv".into(), codec, channels, false, false, 0, None, None, vp, ap, hp)
+            demux(origin, "/library/parts/1/file.mkv".into(), codec, channels, false, false, 0, live, None, None, vp, ap, hp)
         });
         DemuxRun { video, audio, thread: Some(thread), hs }
     }
@@ -1228,7 +1250,9 @@ fn a_resumed_film_keeps_the_light_levels_of_its_first_access_unit() {
 
 /// The television knows the brightness of the same film wherever it starts: every keyframe that is fed
 /// carries the two messages of the first access unit, between its parameter sets and its slice, from the
-/// beginning, after a resume and after a seek.
+/// beginning, after a resume, after a seek, and in the stream without a length that a server sends when it
+/// converts the sound and copies the video. A channel is fed as it comes: the next programme may be
+/// another film.
 #[test]
 #[ignore = "needs the host build of the bundled FFmpeg - see the module doc"]
 fn every_keyframe_that_is_fed_states_the_light_levels() {
@@ -1236,15 +1260,17 @@ fn every_keyframe_that_is_fed_states_the_light_levels() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/hevc_levels_in_first_unit.mkv");
     let kind = |nal: &[u8]| nal[0] >> 1;
     let (mut stated, mut wrong) = (Vec::new(), Vec::new());
-    for (case, resume_ns, seek_ns, landings) in [
-        ("from the start", -1, None, vec![0, 2, 4]),
-        ("resumed", 4_000_000_000, None, vec![4]),
-        ("after a seek", -1, Some(4_000_000_000), vec![0, 4]),
+    for (case, resume_ns, seek_ns, sized, live, landings) in [
+        ("from the start", -1, None, true, false, vec![0, 2, 4]),
+        ("resumed", 4_000_000_000, None, true, false, vec![4]),
+        ("after a seek", -1, Some(4_000_000_000), true, false, vec![0, 4]),
+        ("copied by the server", -1, None, false, false, vec![0, 2, 4]),
+        ("a channel", -1, None, false, true, vec![0, 2, 4]),
     ] {
         reset();
         SHARED.seek_to_ns.store(resume_ns, Ordering::Release);
-        let server = FileServer::start(&file);
-        let mut run = DemuxRun::start_capped(server.port, "eac3", 0, 0);
+        let server = FileServer::start_as(&file, sized);
+        let mut run = DemuxRun::start_capped(server.port, "eac3", 0, 0, live);
         let mut keyframes = Vec::new();
         let mut take = |run: &mut DemuxRun| {
             let (pts, key, fed) = next_video_au(run, FIRST_AUDIO_DEADLINE).expect("a video access unit");
@@ -1269,7 +1295,8 @@ fn every_keyframe_that_is_fed_states_the_light_levels() {
                 stated = sei.clone();
             }
             let kinds: Vec<_> = nals.iter().map(|nal| kind(nal)).collect();
-            if sei != stated || kinds[..3] != [32, 33, 34] || kinds.last() != Some(&20) {
+            let expected = if live && at > 0 { Vec::new() } else { stated.clone() };
+            if sei != expected || kinds[..3] != [32, 33, 34] || kinds.last() != Some(&20) {
                 wrong.push(format!("{case}, keyframe at {at} s: {kinds:?}"));
             }
         }

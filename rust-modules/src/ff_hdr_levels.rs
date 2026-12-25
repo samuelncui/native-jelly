@@ -14,8 +14,10 @@
 //! must be the first of all (D.3.1). Only these two payloads are taken over, whatever else shared
 //! their NAL unit, and each is written as an SEI NAL unit of its own, the way encoders write them.
 //!
-//! For a file only (`ff::demux`, a body with a length). A server's conversion is a stream of its own
-//! and a live channel passes from one programme to the next: what they do not state stays unstated.
+//! What a stream states at its beginning holds for that stream, whether it is the file, a copy that a
+//! server sends beside converted sound, or the server's own encode. Two kinds are fed as they come: a
+//! live channel, where another programme follows, and a copy that the server begins in the middle of the
+//! film, whose first access unit is not in it.
 use super::{nal_units, push_escaped, sei_rbsp, NalFraming};
 use crate::player::picture::sei_messages;
 
