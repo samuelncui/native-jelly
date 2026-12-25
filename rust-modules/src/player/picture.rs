@@ -1,11 +1,15 @@
 //! **What the picture is, read by the demuxer**: the codec profile, the dynamic range, and the
-//! brightness the film was graded for. Two readers: the on-screen diagnostics (`app::diagnostics`), and
-//! `pump`, which tells the television about a VP9 stream's PQ (`vp9_hdr`).
+//! brightness the film was graded for. Three readers: the on-screen diagnostics (`app::diagnostics`), the
+//! Info card (`appkit::info_panel`), and `pump`, which tells the television about a VP9 stream's PQ
+//! (`vp9_hdr`).
 //!
 //! The container is asked first (`ff::container_hdr`). It often says nothing: a Matroska file has no
 //! colour element unless the program that wrote it copied one there. An HEVC stream then says it
 //! itself, so [`Picture::read_keyframe`] reads the sequence parameter set and the HDR10 SEI messages of
-//! the first keyframe, once per open and never again while the film plays.
+//! the first keyframe that is played, once per open and never again while the film plays. An encode
+//! that does not repeat its headers at every keyframe has the two messages in the file's first access
+//! unit alone, so a film that is resumed has that one read too, before the seek that leaves it behind
+//! (`ff::demux`).
 //!
 //! Numbers and names: transfer functions are H.273 code points; the mastering display and the light
 //! levels are HEVC SEI messages 137 and 144 (H.265 D.2.28 and D.2.35), which carry SMPTE ST 2086 and
@@ -90,14 +94,14 @@ impl Picture {
         Self { codec, profile, colour, light, hdr10_plus: false, dovi: None }
     }
 
-    /// Fill in what the container left open from the first keyframe as it goes to the television
-    /// (Annex-B for HEVC). What the container stated stays.
-    pub(crate) fn read_keyframe(&mut self, au: &[u8]) {
+    /// Fill in what is still open from a keyframe. What the container, or an earlier keyframe,
+    /// stated stays.
+    pub(crate) fn read_keyframe(&mut self, au: &[u8], framing: NalFraming) {
         match self.codec {
             LoadVideo::H265 => {
                 let kind = |nal: &[u8]| (nal[0] >> 1) & 0x3f;
                 // Both stand before the first slice, the types under 32.
-                for nal in nal_units(au, NalFraming::AnnexB).take_while(|nal| kind(nal) >= 32) {
+                for nal in nal_units(au, framing).take_while(|nal| kind(nal) >= 32) {
                     match (kind(nal), nal.get(2..)) {
                         (33, Some(sps)) => self.read_sps(&sei_rbsp(sps)),
                         (39, Some(sei)) => self.read_sei(&sei_rbsp(sei)),
@@ -477,7 +481,7 @@ mod tests {
 
     fn hevc(trc: i32, nals: &[&str]) -> Picture {
         let mut p = Picture::of_container(LoadVideo::H265, -99, &[], colour(trc));
-        p.read_keyframe(&keyframe(nals));
+        p.read_keyframe(&keyframe(nals), NalFraming::AnnexB);
         p
     }
 
@@ -503,7 +507,7 @@ mod tests {
         let mut stated = colour(18);
         stated.cll = Some((600, 0));
         let mut p = Picture::of_container(LoadVideo::H265, 2, &[], stated);
-        p.read_keyframe(&keyframe(&[SPS_PQ, SEI_LIGHT]));
+        p.read_keyframe(&keyframe(&[SPS_PQ, SEI_LIGHT]), NalFraming::AnnexB);
         assert_eq!(p.range(), Some(Range::Hlg));
         assert_eq!((p.light.max_cll, p.light.max_fall), (Some(600), Some(400)), "only the level it left open is filled in");
     }
@@ -519,11 +523,11 @@ mod tests {
         let whole = keyframe(&[SPS_PQ_LISTS, SEI_MASTERING, SEI_LIGHT, SEI_HLG]);
         for n in 0..whole.len() {
             let mut p = Picture::of_container(LoadVideo::H265, -99, &[], colour(2));
-            p.read_keyframe(&whole[..n]);
+            p.read_keyframe(&whole[..n], NalFraming::AnnexB);
             let mut p = Picture::of_container(LoadVideo::H265, -99, &[], colour(2));
             let mut flipped = whole.clone();
             flipped[n] ^= 0xff;
-            p.read_keyframe(&flipped);
+            p.read_keyframe(&flipped, NalFraming::AnnexB);
         }
     }
 
@@ -534,7 +538,7 @@ mod tests {
         assert_eq!(of(LoadVideo::Av1, -99, &[0x81, 0x0d, 0x4c, 0]).profile, "Main 10-bit");
         assert_eq!(of(LoadVideo::Av1, -99, &[0x81, 0x09, 0x0c, 0]).profile, "Main");
         let mut vp9 = of(LoadVideo::Vp9, -99, &[]);
-        vp9.read_keyframe(&[0b1001_0010, 0x49, 0x83, 0x42]);
+        vp9.read_keyframe(&[0b1001_0010, 0x49, 0x83, 0x42], NalFraming::AnnexB);
         assert_eq!(vp9.profile, "Profile 2");
         assert_eq!(of(LoadVideo::H264, 100, &[]).range(), Some(Range::Sdr));
         assert_eq!(of(LoadVideo::Av1, -99, &[]).range(), None, "its own header states the transfer, and is not read");
