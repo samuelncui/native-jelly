@@ -294,8 +294,14 @@ impl DemuxRun {
     }
 
     fn start_audio(port: u16, codec: &str, channels: i64) -> DemuxRun {
+        Self::start_capped(port, codec, channels, crate::player::engine::aq_caps().0)
+    }
+
+    /// [`start_audio`](Self::start_audio) with a video lane of `video_cap` bytes. A lane of 0 holds one
+    /// access unit, so that a short file is still being read when the test acts.
+    fn start_capped(port: u16, codec: &str, channels: i64, video_cap: i64) -> DemuxRun {
         let codec = codec.to_owned();
-        let (video_cap, audio_cap) = crate::player::engine::aq_caps();
+        let (_, audio_cap) = crate::player::engine::aq_caps();
         let mut video = crate::aq::aq_new(video_cap as c_long);
         let mut audio = crate::aq::aq_new(audio_cap as c_long);
         let mut hs = nj_net::stream::http_stream_boxed();
@@ -748,15 +754,21 @@ fn audio_bytes_before_first_video(path: &Path) -> (u64, f64) {
 
 /// Wait until the video lane holds an AU, then pop it: `(pts_ns, key)`. `None` at the deadline.
 fn first_video_au(run: &mut DemuxRun, deadline: Duration) -> Option<(i64, i32)> {
+    next_video_au(run, deadline).map(|(pts, key, _)| (pts, key))
+}
+
+/// [`first_video_au`] with the bytes that go to the television.
+fn next_video_au(run: &mut DemuxRun, deadline: Duration) -> Option<(i64, i32, Vec<u8>)> {
     let until = Instant::now() + deadline;
     while Instant::now() < until {
         if crate::aq::aq_bytes(&mut *run.video) > 0 {
             let node = crate::aq::aq_pop(&mut *run.video, std::ptr::null_mut());
             if !node.is_null() {
-                let (es, key, pts, _len, _data) = unsafe { crate::aq::au_fields(node) };
+                let (es, key, pts, len, data) = unsafe { crate::aq::au_fields(node) };
+                let fed = unsafe { std::slice::from_raw_parts(data, len as usize) }.to_vec();
                 unsafe { libc::free(node as *mut c_void) };
                 assert_eq!(es, 1, "the video lane carries es=1 AUs");
-                return Some((pts, key));
+                return Some((pts, key, fed));
             }
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -1212,6 +1224,57 @@ fn a_resumed_film_keeps_the_light_levels_of_its_first_access_unit() {
         let stated = crate::player::picture::LightLevels { peak: Some(4000), max_cll: Some(1000), max_fall: Some(400) };
         assert_eq!(light, stated, "resumed at {resume_ns}");
     }
+}
+
+/// The television knows the brightness of the same film wherever it starts: every keyframe that is fed
+/// carries the two messages of the first access unit, between its parameter sets and its slice, from the
+/// beginning, after a resume and after a seek.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg - see the module doc"]
+fn every_keyframe_that_is_fed_states_the_light_levels() {
+    let _g = nj_base::testlock::serial();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/hevc_levels_in_first_unit.mkv");
+    let kind = |nal: &[u8]| nal[0] >> 1;
+    let (mut stated, mut wrong) = (Vec::new(), Vec::new());
+    for (case, resume_ns, seek_ns, landings) in [
+        ("from the start", -1, None, vec![0, 2, 4]),
+        ("resumed", 4_000_000_000, None, vec![4]),
+        ("after a seek", -1, Some(4_000_000_000), vec![0, 4]),
+    ] {
+        reset();
+        SHARED.seek_to_ns.store(resume_ns, Ordering::Release);
+        let server = FileServer::start(&file);
+        let mut run = DemuxRun::start_capped(server.port, "eac3", 0, 0);
+        let mut keyframes = Vec::new();
+        let mut take = |run: &mut DemuxRun| {
+            let (pts, key, fed) = next_video_au(run, FIRST_AUDIO_DEADLINE).expect("a video access unit");
+            if key != 0 {
+                let nals: Vec<_> = nal_units(&fed, NalFraming::AnnexB).map(<[u8]>::to_vec).collect();
+                keyframes.push((pts / 1_000_000_000, nals));
+            }
+            pts
+        };
+        take(&mut run);
+        if let Some(target) = seek_ns {
+            SHARED.seek_to_ns.store(target, Ordering::Release);
+        }
+        // The film ends at 5.8 s.
+        while take(&mut run) < 5_800_000_000 {}
+        assert_eq!(keyframes.iter().map(|k| k.0).collect::<Vec<_>>(), landings, "{case}");
+        for (at, nals) in keyframes {
+            let mut sei: Vec<_> = nals.iter().filter(|nal| kind(nal) == 39).cloned().collect();
+            sei.sort();
+            if stated.is_empty() {
+                assert_eq!(sei.iter().map(|nal| nal[2]).collect::<Vec<_>>(), [137, 144], "the fixture's first access unit");
+                stated = sei.clone();
+            }
+            let kinds: Vec<_> = nals.iter().map(|nal| kind(nal)).collect();
+            if sei != stated || kinds[..3] != [32, 33, 34] || kinds.last() != Some(&20) {
+                wrong.push(format!("{case}, keyframe at {at} s: {kinds:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A quality that is only being tried does not say what the picture is: its first segments are held

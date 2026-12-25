@@ -2056,6 +2056,8 @@ fn arm_active_stall_guard(
 mod acquisition;
 #[path = "ff_audio_convert.rs"]
 mod audio_convert;
+#[path = "ff_hdr_levels.rs"]
+mod hdr_levels;
 use acquisition::{AcquisitionRuntime, Phase, SegmentAcquisition};
 
 /// A rollback-reserve deadline is monotone in one direction: a floor downshift that reaches an
@@ -3746,12 +3748,18 @@ fn strip_hdr10plus_sei(nal: &[u8]) -> SeiStrip {
         out_rbsp.extend_from_slice(&rbsp[s..e]);
     }
     out_rbsp.push(0x80);
-    // Emulation prevention (H.265 7.4.2): 03 after two zeros when the next byte is <= 03. The
-    // RBSP ends in the 0x80 trailing byte, so the "ends in 00" case cannot arise.
     let mut out = Vec::with_capacity(out_rbsp.len() + 4);
     out.extend_from_slice(&nal[..2]);
+    push_escaped(&out_rbsp, &mut out);
+    SeiStrip::Rewrite(out)
+}
+
+/// Append an SEI payload behind its NAL header, with emulation prevention (H.265 7.4.2): 03 after two
+/// zeros when the next byte is <= 03. The payload ends in the 0x80 trailing byte, so the "ends in 00"
+/// case cannot arise.
+fn push_escaped(rbsp: &[u8], out: &mut Vec<u8>) {
     let mut zeros = 0;
-    for b in out_rbsp {
+    for &b in rbsp {
         if zeros >= 2 && b <= 3 {
             out.push(3);
             zeros = 0;
@@ -3759,7 +3767,6 @@ fn strip_hdr10plus_sei(nal: &[u8]) -> SeiStrip {
         out.push(b);
         zeros = if b == 0 { zeros + 1 } else { 0 };
     }
-    SeiStrip::Rewrite(out)
 }
 
 /// An SEI payload with its emulation-prevention bytes removed (`00 00 03` reads as `00 00`), so
@@ -3883,12 +3890,15 @@ impl Keyframe {
 /// ([`dovi_converts_to_p81`]). Every enhancement-layer NAL ([`is_dv_enhancement_layer`]) is
 /// dropped and every RPU is rewritten by [`rewrite_dv_rpu_p7_to_p81`], so what leaves here is the
 /// single-layer stream the Load payload declares (`DolbyHdrInfo profileId 8`).
+///
+/// `levels`: the HDR10 brightness messages an HEVC keyframe is given where it lacks them ([`hdr_levels`]).
 unsafe fn packet_to_annexb(
     data: *const u8,
     size: usize,
     framing: NalFraming,
     is_hevc: bool,
     dv_p7: &mut DvP7Conversion,
+    levels: Option<&mut hdr_levels::HdrLevels>,
     container_key: bool,
     param: &[u8],
     out: &mut Vec<u8>,
@@ -3930,10 +3940,15 @@ unsafe fn packet_to_annexb(
     if is_key.is_key() {
         out.extend_from_slice(param);
     }
+    let mut missing = levels.filter(|_| is_hevc && is_key.is_key()).map(|l| l.missing(d, framing)).unwrap_or_default();
     // pass 2: emit each NAL as 00 00 00 01 + bytes, dropping per-frame HDR10+ SEI (HEVC) and, on a
     // converted Dolby Vision Profile 7, the enhancement layer (its RPUs are rewritten instead)
     let sc = [0u8, 0, 0, 1];
     for nal in nal_units(d, framing) {
+        // The first slice: every SEI of the unit's own is out by now.
+        if !missing.is_empty() && (nal[0] >> 1) & 0x3f < 32 {
+            out.append(&mut missing);
+        }
         let nl = nal.len();
         if is_hevc && dv_p7.enabled {
             if is_dv_enhancement_layer(nal) {
@@ -9866,6 +9881,7 @@ pub(crate) fn demux(
                     );
                 }
                 let mut dv_conversion = DvP7Conversion::new(dv_p7);
+                let mut levels = (is_hevc && size >= 0).then(hdr_levels::HdrLevels::default);
                 let is_av1 = framing == VideoFraming::Av1;
                 let is_vp9 = framing == VideoFraming::Vp9;
                 let (param_blob, nal_framing) = if is_av1 || is_vp9 {
@@ -9937,6 +9953,7 @@ pub(crate) fn demux(
                 let mut headroom = PreAudioHeadroom::default();
                 let mut adts_clock = AdtsClock::default();
                 SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
+                // No video packet has been taken yet: the next one is the film's first access unit.
                 let mut at_start = true;
                 // INNER read loop
                 loop {
@@ -9987,13 +10004,16 @@ pub(crate) fn demux(
                         let ts = av_rescale_q(seek_ns, NS_TB, stream_time_base(vst));
                         // Fence completed renders from the old position before new packets arrive.
                         crate::player::ass_source::seek(ass_generation);
-                        // The light levels describe the whole film and may stand in its first access
-                        // unit alone (`player::picture`), which a resume seeks away from.
-                        if is_hevc && at_start && probed_packet(fmt, vi, &raw const *state, pkt) {
-                            let head = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
-                            picture.read_keyframe(head, nal_framing);
-                            av_packet_unref(pkt);
+                        // The light levels may stand in the film's first access unit alone, which a
+                        // resume seeks away from. The keyframe it lands on is given them.
+                        if let Some(levels) = levels.as_mut().filter(|_| at_start) {
+                            if probed_packet(fmt, vi, &raw const *state, pkt) {
+                                let head = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                                levels.note(head, nal_framing);
+                                av_packet_unref(pkt);
+                            }
                         }
+                        at_start = false;
                         let sr = av_seek_frame(fmt, vi, ts, AVSEEK_FLAG_BACKWARD);
                         crate::player::log(&format!(
                             "ff: seek {}s rv={sr}",
@@ -10009,7 +10029,6 @@ pub(crate) fn demux(
                         adts_clock.reset();
                         crate::player::es_carrier::clear();
                     }
-                    at_start = false;
                     let r = av_read_frame(fmt, pkt);
                     if frame_read_failed(&mut state, r) {
                         // Genuine end of stream, teardown, or an unrecovered I/O error published by
@@ -10019,6 +10038,7 @@ pub(crate) fn demux(
                     }
                     let si = (*pkt).stream_index;
                     if si == vi {
+                        at_start = false;
                         // What kind of keyframe this packet is, if one: only a length-prefixed HEVC
                         // packet can be a non-IDR IRAP ([`Keyframe`]); every other framing answers a bool.
                         let kf = if is_av1 {
@@ -10048,6 +10068,7 @@ pub(crate) fn demux(
                                 nal_framing,
                                 is_hevc,
                                 &mut dv_conversion,
+                                levels.as_mut(),
                                 (*pkt).flags & AV_PKT_FLAG_KEY != 0,
                                 &param_blob,
                                 &mut aubuf,
@@ -10055,7 +10076,7 @@ pub(crate) fn demux(
                         };
                         if !picture_complete && kf.is_key() {
                             picture_complete = true;
-                            picture.read_keyframe(&aubuf, NalFraming::AnnexB);
+                            picture.read_keyframe(&aubuf);
                             picture.hdr10_plus = SEI_STRIPPED.load(Ordering::Relaxed) != hdr10_plus_before;
                             *SHARED.picture.lock().unwrap() = Some(picture);
                         }
@@ -10596,6 +10617,10 @@ mod abr_reject_tests;
 #[cfg(test)]
 #[path = "ff_packet_framing_tests.rs"]
 mod packet_framing_tests;
+
+#[cfg(test)]
+#[path = "ff_hdr_levels_tests.rs"]
+mod hdr_levels_tests;
 
 #[cfg(test)]
 #[path = "ff_aac_timestamp_tests.rs"]
