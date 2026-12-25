@@ -229,9 +229,12 @@ impl Row {
     /// there is no room for anything before it.
     fn fitted_detail(&self, w: f32, measure: &dyn nj_machine::machine::Measure) -> String {
         let width = |t: &str| measure.width_str(t, theme::size::CAPTION, false);
+        if self.detail_end == 0 {
+            return nj_gfx::text::elide_by(&self.detail, w, false, width);
+        }
         let (text, end) = self.detail.split_at(self.detail.len() - self.detail_end);
         let room = w - width(end);
-        if self.detail_end > 0 && room <= width("\u{2026}") {
+        if room <= width("\u{2026}") {
             return nj_gfx::text::elide_by(end.trim_start_matches([' ', '\u{b7}']), w, false, width);
         }
         format!("{}{end}", nj_gfx::text::elide_by(text, room, false, width))
