@@ -34,7 +34,6 @@
   "widgets.playback.direct_play": "Прамое прайграванне",
   "widgets.playback.direct_stream": "Прамы паток",
   "widgets.playback.converting": "Пераўтварэнне",
-  "widgets.playback.converting_codec": "Пераўтварэнне · {codec}",
   "widgets.chapters.number": "Раздзел {number}",
   "widgets.skip.intro": "Прапусціць застаўку",
   "widgets.skip.credits": "Прапусціць цітры",

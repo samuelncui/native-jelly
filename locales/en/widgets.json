@@ -142,13 +142,6 @@
     "value": "Converting",
     "description": "Human-readable description of the active playback delivery mode."
   },
-  "widgets.playback.converting_codec": {
-    "value": "Converting · {codec}",
-    "description": "Human-readable description of the active playback delivery mode.",
-    "args": {
-      "codec": "str"
-    }
-  },
   "widgets.chapters.number": {
     "value": "Chapter {number}",
     "description": "Fallback chapter name when the server supplies no title.",

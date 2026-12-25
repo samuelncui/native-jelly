@@ -264,7 +264,6 @@ impl InfoPanelState {
             crate::route::has_url(ps) && !crate::route::play_pending(),
             crate::route::is_transcoding(ps),
             crate::route::is_remux(ps),
-            &crate::route::stream_vcodec(ps),
         );
         // What is playing, one line for each lane (`line_labels`); nothing before a stream is there.
         let lines: [Option<String>; 1] = [now_fact.as_ref().and_then(|_| lane_line(video_stages(ps, meta.playing())))];
@@ -327,7 +326,7 @@ impl InfoPanelState {
                 if meta_line.is_some() {
                     format!("   \u{b7}   {fact}")
                 } else {
-                    fact.clone()
+                    (*fact).to_owned()
                 }
             });
 
@@ -784,7 +783,7 @@ fn meta_badge(
 /// A VIDEO codec's display name. The sibling of [`metadata::friendly_codec`], which is the one
 /// AUDIO/subtitle map and spells h264 as "H264" — the dotted form is the one everybody else's
 /// player uses for the video lane, and this is the only place the app names a video codec to a
-/// user. An unknown codec is upper-cased rather than dropped: "Converting · AV1" is still the
+/// user. An unknown codec is upper-cased rather than dropped: "AV1" is still the
 /// truth on a set that cannot decode AV1 (the dev set, and every set whose codec table lists no AV1
 /// decoder), and inventing a friendly name for a codec we have never seen would not be.
 pub(crate) fn video_codec_name(codec: &str) -> String {
@@ -800,8 +799,7 @@ pub(crate) fn video_codec_name(codec: &str) -> String {
 ///
 /// That distinction is the whole design of this line. Everything else on the row is a property of
 /// the ITEM (genre, year, runtime), knowable before Play; this is a property of THIS SESSION, and
-/// the only honest source for it is `route`'s own record of what was resolved — `stream_vcodec` is
-/// the codec the `/decision` OUTPUT named, not the one the profile asked for. Predicting it from
+/// the only honest source for it is `route`'s own record of what was resolved. Predicting it from
 /// the source file is how a client ends up telling the user it is direct playing a file the server
 /// quietly re-encoded.
 ///
@@ -809,7 +807,7 @@ pub(crate) fn video_codec_name(codec: &str) -> String {
 /// a direct play (we pull the file), a container-only REMUX (the codecs are copied — Plex's own
 /// "Direct Stream"; the mock has no case for it because its model has only "direct play" and
 /// "converts", but calling a copy a conversion would state that the server re-encoded when it did
-/// not), and a real re-encode, which names the codec it is producing. Hardware vs software is
+/// not), and a real re-encode, whose codec the *Video* line names ([`video_stages`]). Hardware vs software is
 /// deliberately NOT stated: that is the server's runtime choice and it reaches the client only in
 /// the live transcode session, so naming it would be a guess.
 ///
@@ -830,28 +828,14 @@ pub(crate) fn video_codec_name(codec: &str) -> String {
 /// switch — Up Next, or Play from a detail page while a session is live — every one of those three
 /// still describes the PREVIOUS item for the whole resolve. Without the pending test this line
 /// would state the last session's fact as this one's.
-pub(crate) fn playback_now(
-    streaming: bool,
-    transcoding: bool,
-    remux: bool,
-    vcodec: &str,
-) -> Option<String> {
-    if !streaming {
-        return None;
+pub(crate) fn playback_now(streaming: bool, transcoding: bool, remux: bool) -> Option<&'static str> {
+    use nj_platform::i18n::msg;
+    match (streaming, transcoding, remux) {
+        (false, _, _) => None,
+        (true, false, _) => Some(msg::widgets_playback_direct_play()),
+        (true, true, true) => Some(msg::widgets_playback_direct_stream()),
+        (true, true, false) => Some(msg::widgets_playback_converting()),
     }
-    if !transcoding {
-        return Some(nj_platform::i18n::msg::widgets_playback_direct_play().to_string());
-    }
-    if remux {
-        return Some(nj_platform::i18n::msg::widgets_playback_direct_stream().to_string());
-    }
-    let name = video_codec_name(vcodec);
-    // a re-encode whose output codec we somehow do not know still converted — say that much
-    Some(if name.is_empty() {
-        nj_platform::i18n::msg::widgets_playback_converting().to_string()
-    } else {
-        nj_platform::i18n::msg::widgets_playback_converting_codec(&name)
-    })
 }
 
 /// One candidate on the metadata/badge row — see [`chips_that_fit`] for why `draw` measures every
@@ -1033,7 +1017,7 @@ mod tests {
         // CC, SDH, AD — mirroring real measured widths at `size::CAPTION`.
         let items = [
             (400.0, 0.0),  // "Action, Adventure   ·   2019   ·   1h 32m"
-            (170.0, 0.0),  // "   ·   Converting · HEVC" (separator baked in, so gap_before 0)
+            (170.0, 0.0),  // the live playback fact (separator baked in, so gap_before 0)
             (90.0, 18.0),  // rating badge
             (140.0, 12.0), // audio badge ("Dolby Atmos")
             (60.0, 12.0),  // CC
@@ -1099,52 +1083,21 @@ mod tests {
 
     /// The meta line's live fact, arm by arm. It is the one thing on that row the app could get
     /// wrong by GUESSING, so each arm pins a different way of guessing:
-    ///   * a direct play says so and names no codec — there is no conversion to describe;
+    ///   * a direct play says so;
     ///   * a container remux is NOT a conversion (the codecs are copied), and calling it one would
     ///     state that the server touched the pixels when it did not — `route::is_remux`'s own doc
     ///     is that these are different facts;
-    ///   * a re-encode names the codec the server is actually PRODUCING (`route::stream_vcodec` is
-    ///     the `/decision` OUTPUT), spelled the way a viewer reads it, and HEVC output is reachable
-    ///     only on a Pass server — which this function neither knows nor asks, because it reports
-    ///     what happened rather than what was allowed;
+    ///   * a re-encode says that and no more, for the line under it names what it produces;
     ///   * and with no stream resolved there is no fact at all: during the resolve window nothing
     ///     has been sent yet, and stating a fact about it would be exactly the prediction the whole
     ///     line refuses to make.
     #[test]
     fn the_meta_lines_playback_fact_describes_the_stream_that_is_running() {
-        assert_eq!(
-            playback_now(true, false, false, "hevc").as_deref(),
-            Some("Direct Play")
-        );
-        // remux: `vcodec` is the SOURCE codec copied through, and it is still not a conversion
-        assert_eq!(
-            playback_now(true, true, true, "hevc").as_deref(),
-            Some("Direct Stream")
-        );
-        assert_eq!(
-            playback_now(true, true, false, "h264").as_deref(),
-            Some("Converting \u{b7} H.264")
-        );
-        assert_eq!(
-            playback_now(true, true, false, "hevc").as_deref(),
-            Some("Converting \u{b7} HEVC")
-        );
-        // a codec map we have never met is upper-cased, not dropped and not renamed
-        assert_eq!(
-            playback_now(true, true, false, "av1").as_deref(),
-            Some("Converting \u{b7} AV1")
-        );
-        // a re-encode whose output codec never landed still converted
-        assert_eq!(
-            playback_now(true, true, false, "").as_deref(),
-            Some("Converting")
-        );
-        // nothing resolved yet → no fact, on every combination of the flags
-        for (t, r) in [(false, false), (true, false), (true, true)] {
-            assert!(
-                playback_now(false, t, r, "h264").is_none(),
-                "no stream, no fact"
-            );
+        for ((transcoding, remux), fact) in
+            [((false, false), "Direct Play"), ((true, true), "Direct Stream"), ((true, false), "Converting")]
+        {
+            assert_eq!(playback_now(true, transcoding, remux), Some(fact));
+            assert_eq!(playback_now(false, transcoding, remux), None, "no stream, no fact");
         }
     }
 }

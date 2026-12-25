@@ -34,7 +34,6 @@
   "widgets.playback.direct_play": "Reproducción directa",
   "widgets.playback.direct_stream": "Transmisión directa",
   "widgets.playback.converting": "Convirtiendo",
-  "widgets.playback.converting_codec": "Convirtiendo · {codec}",
   "widgets.chapters.number": "Capítulo {number}",
   "widgets.skip.intro": "Saltar introducción",
   "widgets.skip.credits": "Saltar créditos",

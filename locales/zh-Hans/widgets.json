@@ -34,7 +34,6 @@
   "widgets.playback.direct_play": "直接播放",
   "widgets.playback.direct_stream": "直接串流",
   "widgets.playback.converting": "转码",
-  "widgets.playback.converting_codec": "转码 · {codec}",
   "widgets.chapters.number": "第{number}章",
   "widgets.skip.intro": "跳过片头",
   "widgets.skip.credits": "跳过片尾",

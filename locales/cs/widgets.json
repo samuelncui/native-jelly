@@ -34,7 +34,6 @@
   "widgets.playback.direct_play": "Přímé přehrávání",
   "widgets.playback.direct_stream": "Přímý stream",
   "widgets.playback.converting": "Převádí se",
-  "widgets.playback.converting_codec": "Převádí se · {codec}",
   "widgets.chapters.number": "Kapitola {number}",
   "widgets.skip.intro": "Přeskočit úvod",
   "widgets.skip.credits": "Přeskočit závěr",
