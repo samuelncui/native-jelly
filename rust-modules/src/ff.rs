@@ -798,6 +798,21 @@ unsafe fn audio_stream_matching(fmt: *mut AVFormatContext, want: &str) -> Option
     None
 }
 
+/// Take the first packet of stream `vi` among those that the open has read already. Probing keeps
+/// what it reads until `av_read_frame` takes it or a seek drops it, so before the read loop these are
+/// the file's first packets and cost no request. Gives up as soon as libavformat reads on without
+/// returning one.
+unsafe fn probed_packet(fmt: *mut AVFormatContext, vi: c_int, state: *const AvioState, pkt: *mut AVPacket) -> bool {
+    let read_to = (*state).off;
+    while (*state).off == read_to && av_read_frame(fmt, pkt) >= 0 {
+        if (*pkt).stream_index == vi && !(*pkt).data.is_null() {
+            return true;
+        }
+        av_packet_unref(pkt);
+    }
+    false
+}
+
 /// The ffmpeg stream index of the `n`-th audio stream in file order (for native audio-track
 /// selection), or None if there are fewer than n+1 audio streams. metadata.audio is filtered
 /// in the same file order, so the track menu's 0-based audio index maps 1:1 here.
@@ -9915,6 +9930,7 @@ pub(crate) fn demux(
                 let mut headroom = PreAudioHeadroom::default();
                 let mut adts_clock = AdtsClock::default();
                 SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
+                let mut at_start = true;
                 // INNER read loop
                 loop {
                     // Direct-play seek (and the armed resume, which is just a seek published before
@@ -9964,6 +9980,13 @@ pub(crate) fn demux(
                         let ts = av_rescale_q(seek_ns, NS_TB, stream_time_base(vst));
                         // Fence completed renders from the old position before new packets arrive.
                         crate::player::ass_source::seek(ass_generation);
+                        // The light levels describe the whole film and may stand in its first access
+                        // unit alone (`player::picture`), which a resume seeks away from.
+                        if is_hevc && at_start && probed_packet(fmt, vi, &raw const *state, pkt) {
+                            let head = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                            picture.read_keyframe(head, nal_framing);
+                            av_packet_unref(pkt);
+                        }
                         let sr = av_seek_frame(fmt, vi, ts, AVSEEK_FLAG_BACKWARD);
                         crate::player::log(&format!(
                             "ff: seek {}s rv={sr}",
@@ -9979,6 +10002,7 @@ pub(crate) fn demux(
                         adts_clock.reset();
                         crate::player::es_carrier::clear();
                     }
+                    at_start = false;
                     let r = av_read_frame(fmt, pkt);
                     if frame_read_failed(&mut state, r) {
                         // Genuine end of stream, teardown, or an unrecovered I/O error published by
@@ -10024,7 +10048,7 @@ pub(crate) fn demux(
                         };
                         if !picture_complete && kf.is_key() {
                             picture_complete = true;
-                            picture.read_keyframe(&aubuf);
+                            picture.read_keyframe(&aubuf, NalFraming::AnnexB);
                             picture.hdr10_plus = SEI_STRIPPED.load(Ordering::Relaxed) != hdr10_plus_before;
                             *SHARED.picture.lock().unwrap() = Some(picture);
                         }

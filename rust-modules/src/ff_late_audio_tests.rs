@@ -396,6 +396,18 @@ fn prepare(tag: &str, audio_delay_s: f64, video_s: u32) -> Option<Prepared> {
     prepare_with(tag, |dir| generate(dir, audio_delay_s, video_s))
 }
 
+/// The bundled FFmpeg bound, and nothing left of the last session that `demux` reads.
+fn reset() {
+    bind_host_ffmpeg();
+    super::ABI_OK.store(true, Ordering::Relaxed);
+    SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
+    SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
+    SHARED.dg_load_v.store(0, Ordering::Relaxed);
+    SHARED.demux_failed.store(false, Ordering::Relaxed);
+    SHARED.demux_io_failed.store(false, Ordering::Relaxed);
+    FEED_AUDIO.store(true, Ordering::Relaxed);
+}
+
 /// [`prepare`] over a fixture `make` writes into the scratch directory.
 fn prepare_with(tag: &str, make: impl FnOnce(&Path) -> PathBuf) -> Option<Prepared> {
     if !tool_present("ffmpeg") || !tool_present("ffprobe") {
@@ -405,14 +417,7 @@ fn prepare_with(tag: &str, make: impl FnOnce(&Path) -> PathBuf) -> Option<Prepar
         eprintln!("SKIP {tag}: the ffmpeg / ffprobe command line tools are not installed");
         return None;
     }
-    bind_host_ffmpeg();
-    super::ABI_OK.store(true, Ordering::Relaxed);
-    SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
-    SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
-    SHARED.dg_load_v.store(0, Ordering::Relaxed);
-    SHARED.demux_failed.store(false, Ordering::Relaxed);
-    SHARED.demux_io_failed.store(false, Ordering::Relaxed);
-    FEED_AUDIO.store(true, Ordering::Relaxed);
+    reset();
 
     let scratch = Scratch::new(tag);
     let file = make(&scratch.0);
@@ -1183,5 +1188,28 @@ fn opus_raw_packets_and_mismatched_layout_refusal() {
             assert_eq!(crate::aq::aq_bytes(&mut *run.video), 0, "refuse before feeding video too");
         }
         eprintln!("Opus demux: source={codec}/{channels} declared={declared} accepted={accepted} bytes={}", received.len());
+    }
+}
+
+/// A film may state its light levels in its first access unit alone
+/// (`tests/fixtures/hevc_levels_in_first_unit.mkv`: keyframes at 0, 2 and 4 s, and a container that
+/// is silent). Resumed at a later keyframe it states the same levels, and started at 0 it still
+/// feeds that first access unit.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg - see the module doc"]
+fn a_resumed_film_keeps_the_light_levels_of_its_first_access_unit() {
+    let _g = nj_base::testlock::serial();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/hevc_levels_in_first_unit.mkv");
+    for (resume_ns, landed_ns) in [(-1, 0), (4_000_000_000, 4_000_000_000)] {
+        reset();
+        *SHARED.picture.lock().unwrap() = None;
+        SHARED.seek_to_ns.store(resume_ns, Ordering::Release);
+        let server = FileServer::start(&file);
+        let mut run = DemuxRun::start(server.port);
+        let first = first_video_au(&mut run, FIRST_AUDIO_DEADLINE).expect("a video access unit");
+        assert_eq!(first, (landed_ns, crate::aq::AU_KEY), "resumed at {resume_ns}");
+        let light = SHARED.picture.lock().unwrap().expect("the demuxer names the picture").light;
+        let stated = crate::player::picture::LightLevels { peak: Some(4000), max_cll: Some(1000), max_fall: Some(400) };
+        assert_eq!(light, stated, "resumed at {resume_ns}");
     }
 }
