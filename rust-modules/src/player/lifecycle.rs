@@ -119,7 +119,7 @@ pub(crate) fn restore_owed() -> Option<ForegroundInput> {
     match crate::player::SHARED.restore_owed.load(Relaxed) {
         1 => Some(ForegroundInput::DidForeground),
         2 => Some(ForegroundInput::PlayKey),
-        _ => None,
+        _ => None, // 0: nothing is owed; `LEFT`
     }
 }
 
@@ -140,6 +140,17 @@ pub(crate) fn owe_restore(input: ForegroundInput) {
 
 pub(crate) fn give_up_restore() {
     set_owed(None);
+}
+
+/// [`leave_parked`]'s mark, kept with what is owed: neither outlives a new suspend.
+const LEFT: u8 = 3;
+
+/// Playback was left: a session parked for a restore is over, and nothing is owed to it. The exit
+/// has no hold of the [`ForegroundLifecycle`], which ends it on the next frame
+/// ([`ForegroundLifecycle::end_if_left`]). Having no route does not say this: a Home pressed while
+/// a play is still resolving parks a session that has none.
+pub(crate) fn leave_parked() {
+    crate::player::SHARED.restore_owed.store(LEFT, Relaxed);
 }
 
 /// Viewer clock intent carried independently of the native Engine's current clock state.
@@ -250,6 +261,12 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
         };
         self.rewind_ns = if matches!(clock, ForegroundClock::Paused) { 0 } else { RESUME_REWIND_NS };
         set_owed(None);
+    }
+
+    pub(crate) fn end_if_left(&mut self) {
+        if crate::player::SHARED.restore_owed.compare_exchange(LEFT, 0, Relaxed, Relaxed).is_ok() {
+            self.replace_with_new_playback();
+        }
     }
 
     /// A parked session has one place, the one it will start at, returned here (`None` when none

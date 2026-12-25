@@ -11,7 +11,7 @@
 use super::*;
 
 pub(crate) use crate::player::lifecycle::{
-    give_up_restore, owe_restore, restore_owed,
+    give_up_restore, leave_parked, owe_restore, restore_owed,
     clock_for_suspend_now, drive_foreground, paused, poll_foreground_load, resume_if_paused,
     set_paused, set_transport_paused, transport_target, viewer_paused, ForegroundActivation,
     ForegroundActuator, ForegroundClock, ForegroundInput, ForegroundLifecycle, ForegroundLoadStart,

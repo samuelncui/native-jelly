@@ -788,7 +788,7 @@ pub(crate) fn exit_player(
     refresh_hubs_at: &mut u32,
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
 ) {
-    super::lifecycle::give_up_restore(); // a session that was waiting for its server is left too
+    super::lifecycle::leave_parked(); // a session parked, or waiting for its server, is left too
     ps.cinema = None;
     ps.sleep = crate::route::SleepTimer::OFF;
     crate::route::cancel_play(ps); // BACK during a load: supersede, drop the landing

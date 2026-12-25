@@ -1476,12 +1476,7 @@ fn restore_session(app: &mut App, input: ForegroundInput) {
 /// A parked session stands where it will start: what was asked of it moves that place, and the
 /// transport shows it.
 fn settle_parked(app: &mut App) {
-    // A session that was left is not parked: leaving drops the route, a switch away keeps it.
-    if app.player.lifecycle.awaiting_load() && !crate::route::has_url(&app.player.session)
-        && !crate::route::play_pending()
-    {
-        app.player.lifecycle.replace_with_new_playback();
-    }
+    app.player.lifecycle.end_if_left();
     if app.player.lifecycle.parked_at().is_some() {
         // A jump the loading page holds until the picture is there is asked for now.
         if let Some(ns) = super::bridge::player_mut(&mut app.pages).and_then(|player| player.take_queued_jump()) {
