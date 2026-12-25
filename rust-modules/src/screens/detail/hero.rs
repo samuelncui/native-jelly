@@ -49,9 +49,15 @@ pub(crate) const ELEM_SHOW: u32 = 11;
 /// Every control the row can hold at once: Play, Restart, Shuffle, Playlist, Trailer, Version,
 /// Tracks, Alt, the watched toggle, Favourite and Go to Show.
 pub(crate) const MAX_CONTROLS: usize = 11;
-/// The discs that unfurl to a verb, in [`disc_verb`]'s slot order: Restart, Trailer, the watched
-/// toggle, Shuffle.
-pub(crate) const DISC_SLOTS: usize = 4;
+/// The controls that unfurl to a label, by slot: Restart, Trailer, the watched toggle and Shuffle
+/// ([`disc_verb`]), then the ones that do so only in a compact row ([`compact_verb`]).
+pub(crate) const DISC_SLOTS: usize = 10;
+const SLOT_PLAYLIST: usize = 4;
+const SLOT_SHOW: usize = 5;
+const SLOT_VERSION: usize = 6;
+const SLOT_TRACKS: usize = 7;
+const SLOT_ALT: usize = 8;
+const SLOT_FAVOURITE: usize = 9;
 
 /// The hero's one focus group. Local to this screen — nothing outside `screens::detail` ever names
 /// it — so, like `screens::profiles`'s `ROSTER_GROUP`/`FOOTER_GROUP`, any small integer would do;
@@ -70,7 +76,7 @@ const PEOPLE_MAX_LINES: usize = 2;
 const PEOPLE_CAST: usize = 3;
 const PEOPLE_LABEL_INK: [f32; 4] = theme::TEXT_TERTIARY;
 const FACTS_SEP_PAD: f32 = theme::space::SM;
-const FACTS_R: f32 = crate::ui::consts::SCR_W
+pub(super) const FACTS_R: f32 = crate::ui::consts::SCR_W
     - crate::ui::consts::MARGIN_X
     - crate::ui::detail_layout::PEOPLE_W
     - theme::space::SM;
@@ -126,7 +132,8 @@ pub(crate) enum HeroCtl {
     /// the − face of that same toggle — worn once the item IS watched
     MarkUnwatched,
     /// the ☆ disc that marks the item a Jellyfin favourite, or ★ that unmarks it — present once the
-    /// item's mark has been read ([`HeroSet::favourite`]). A plain disc: it unfurls no verb.
+    /// item's mark has been read ([`HeroSet::favourite`]). A plain disc, which unfurls
+    /// a label only in a compact row ([`compact_verb`]).
     Favourite,
     /// the *Go to Show* pill, present only on an episode's own page: the way up to the series and
     /// its other seasons and episodes (#106)
@@ -290,6 +297,7 @@ pub(crate) fn visible_ctls(set: HeroSet, full_trailer: bool) -> ([HeroCtl; MAX_C
 }
 
 /// The control at index `i` in `set`, or `None` for an index the set does not have.
+#[cfg(test)]
 pub(crate) fn ctl_at(set: HeroSet, i: usize) -> Option<HeroCtl> {
     let (v, n) = hero_ctls(set);
     (i < n).then(|| v[i])
@@ -397,6 +405,22 @@ pub(crate) fn disc_verb(ctl: HeroCtl, name_show: bool) -> Option<(usize, &'stati
     }
 }
 
+/// The slot and the label of a control in a COMPACT row, where everything but Play is a disc that
+/// says what it does while a key has the focus on it. `starred` is the item's favourite mark.
+pub(crate) fn compact_verb(ctl: HeroCtl, name_show: bool, starred: bool) -> Option<(usize, &'static CStr)> {
+    use nj_platform::i18n::msg;
+    disc_verb(ctl, name_show).or(match ctl {
+        HeroCtl::AddToPlaylist => Some((SLOT_PLAYLIST, msg::jellyfin_playlist_add_c())),
+        HeroCtl::GoToShow => Some((SLOT_SHOW, show_label())),
+        HeroCtl::Version => Some((SLOT_VERSION, version_label())),
+        HeroCtl::Tracks => Some((SLOT_TRACKS, tracks_label())),
+        HeroCtl::Alt => Some((SLOT_ALT, alt_label())),
+        HeroCtl::Favourite if starred => Some((SLOT_FAVOURITE, msg::jellyfin_favourites_remove_c())),
+        HeroCtl::Favourite => Some((SLOT_FAVOURITE, msg::jellyfin_favourites_add_c())),
+        _ => None,
+    })
+}
+
 /// The Trailer disc's play fields — extra identity and HUD title, always from start.
 /// `None` when the loaded item has no playable trailer (no button, no-op activate).
 pub(crate) fn trailer_play(d: &Detail) -> Option<(&Extra, &str)> {
@@ -464,8 +488,10 @@ pub(crate) struct HeroWidths {
     pub(crate) playlist: f32,
     pub(crate) show: f32,
     pub(crate) alt: f32,
-    /// one width per disc slot ([`DISC_SLOTS`]), in [`disc_verb`]'s slot order, each already unfurled
+    /// one width per disc slot ([`DISC_SLOTS`]), each already unfurled
     pub(crate) disc: [f32; DISC_SLOTS],
+    /// how far each disc is open (0..1), as its width was computed
+    pub(crate) open: [f32; DISC_SLOTS],
 }
 
 /// The accumulation itself, PURE: the drawn frame of control `i` in `set`, given both pills'
@@ -485,7 +511,7 @@ pub(crate) fn hero_btn_rect_at(set: HeroSet, i: usize, y: f32, cw: HeroWidths) -
             HeroCtl::Restart => cw.disc[0],
             HeroCtl::Trailer => cw.disc[1],
             HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => cw.disc[2],
-            HeroCtl::Favourite => CD,
+            HeroCtl::Favourite => cw.disc[SLOT_FAVOURITE],
             HeroCtl::Shuffle => cw.disc[3],
         };
         if k >= i {
@@ -535,11 +561,17 @@ pub(super) fn disc_caps_at(
     pill: f32,
     alt: f32,
     version: f32,
-    unfurl: [f32; DISC_SLOTS],
-    labels: [f32; DISC_SLOTS],
+    unfurl: [f32; 4],
+    labels: [f32; 4],
 ) -> [f32; DISC_SLOTS] {
-    let closed = HeroWidths { pill, alt, version, tracks: 0.0, playlist: CD, show: CD, disc: [CD; DISC_SLOTS] };
-    disc_caps(set, closed, unfurl, labels)
+    let closed = HeroWidths { pill, alt, version, tracks: 0.0, playlist: CD, show: CD, disc: [CD; DISC_SLOTS], open: [0.0; DISC_SLOTS] };
+    disc_caps(set, closed, slots(unfurl), slots(labels))
+}
+
+/// Values for the four discs of an ordinary row, with nothing in the compact row's slots.
+#[cfg(test)]
+pub(super) fn slots(first: [f32; 4]) -> [f32; DISC_SLOTS] {
+    std::array::from_fn(|i| first.get(i).copied().unwrap_or(0.0))
 }
 
 /// The live widths, combining [`hero_pill_w`]/[`alt_pill_w`]/[`disc_caps`] — the one function
@@ -560,6 +592,7 @@ pub(crate) fn hero_widths(
         show: CD,
         alt: alt_pill_w(measure),
         disc: [CD; DISC_SLOTS],
+        open: unfurl,
     };
     let (controls, n) = hero_ctls(set);
     if set.playlist {
@@ -588,15 +621,73 @@ pub(crate) fn hero_widths(
     widths
 }
 
-/// Whether `set`'s row has room for the Favourite disc at its end: with every disc closed and
-/// the playlist pill compacted if it must be, the disc still ends at or before [`FACTS_R`]. A
-/// row with Version, Audio & Subtitles and Also available can be too long for it, and then goes
-/// without, rather than running into the People column.
-pub(crate) fn favourite_fits(measure: &dyn Measure, set: HeroSet, named_show: bool) -> bool {
-    let set = HeroSet { favourite: true, ..set };
-    let widths = hero_widths(measure, set, set.restart, [0.0; DISC_SLOTS], named_show);
+/// Does `set`'s row fit with nothing unfurled, its pills wide and the playlist and show pills
+/// compacted if they must be: does it end at or before [`FACTS_R`]? A row with Version and Audio &
+/// Subtitles can be too long in some languages. It is then drawn compact ([`compact_widths`]).
+pub(crate) fn row_fits(measure: &dyn Measure, set: HeroSet) -> bool {
+    let widths = hero_widths(measure, set, set.restart, [0.0; DISC_SLOTS], false);
     let last = hero_btn_rect_at(set, hero_ctls(set).1 - 1, 0.0, widths);
     last.x + last.w <= FACTS_R + 0.01
+}
+
+/// The compact row at rest: every control but Play is a disc.
+fn compact_rest(measure: &dyn Measure, set: HeroSet) -> HeroWidths {
+    HeroWidths {
+        pill: hero_pill_w(measure, set.restart),
+        version: CD,
+        tracks: CD,
+        playlist: CD,
+        show: CD,
+        alt: CD,
+        disc: [CD; DISC_SLOTS],
+        open: [0.0; DISC_SLOTS],
+    }
+}
+
+/// How much wider the compact row may grow before it reaches the People column.
+pub(crate) fn compact_room(measure: &dyn Measure, set: HeroSet) -> f32 {
+    let last = hero_btn_rect_at(set, hero_ctls(set).1 - 1, 0.0, compact_rest(measure, set));
+    FACTS_R - (last.x + last.w)
+}
+
+/// `label` as a compact row with `room` to spare ([`compact_room`]) can show it: whole, or with its
+/// end cut where it is too long. `only_these_labels_are_cut_in_any_language` lists those that are.
+pub(crate) fn compact_label(measure: &dyn Measure, room: f32, label: &CStr) -> std::rc::Rc<CStr> {
+    let budget = CircleButton::label_budget(CD, room);
+    measure.fit_line(label.to_str().unwrap_or_default(), budget, theme::size::BODY, true)
+}
+
+/// The live widths of the compact row: the way a row that does not fit shows every control. Each
+/// disc opens to its label while a key has the focus on it, as [`disc_verb`]'s do in an ordinary row;
+/// the pointer opens none (`DetailScreen::pointer_focus`). While the focus moves from one to the next
+/// both are partly open, and together they get the room that is there.
+pub(crate) fn compact_widths(
+    measure: &dyn Measure,
+    set: HeroSet,
+    unfurl: [f32; DISC_SLOTS],
+    named_show: bool,
+    starred: bool,
+) -> HeroWidths {
+    let mut widths = compact_rest(measure, set);
+    let room = compact_room(measure, set);
+    let (controls, n) = hero_ctls(set);
+    let mut labels = [0.0; DISC_SLOTS];
+    for &ctl in &controls[..n] {
+        if let Some((slot, label)) = compact_verb(ctl, named_show, starred) {
+            labels[slot] = measure.width(&compact_label(measure, room, label), theme::size::BODY, true);
+        }
+    }
+    let grown = |i: usize, e: f32| CircleButton::cap_w(CD, e, labels[i]) - CD;
+    let wanted: f32 = (0..DISC_SLOTS).map(|i| grown(i, unfurl[i])).sum();
+    let share = if wanted > 0.0 { (room / wanted).clamp(0.0, 1.0) } else { 1.0 };
+    widths.open = unfurl.map(|e| e.clamp(0.0, 1.0) * share);
+    widths.disc = std::array::from_fn(|i| CD + grown(i, widths.open[i]));
+    widths.playlist = widths.disc[SLOT_PLAYLIST];
+    widths.show = widths.disc[SLOT_SHOW];
+    widths.version = widths.disc[SLOT_VERSION];
+    widths.tracks = widths.disc[SLOT_TRACKS];
+    widths.alt = widths.disc[SLOT_ALT];
+    widths
 }
 
 pub(crate) fn hero_credit(d: &Detail) -> Option<(&'static str, Vec<&str>)> {
@@ -1134,6 +1225,7 @@ mod tests {
     #[test]
     fn the_row_s_controls_never_overlap_at_any_set_size() {
         let cw = HeroWidths {
+            open: [0.0; DISC_SLOTS],
             pill: 200.0,
             version: 0.0,
             tracks: 0.0,
@@ -1518,12 +1610,13 @@ mod tests {
             favourite: true,
         };
         let widths = HeroWidths {
+            open: [0.0; DISC_SLOTS],
             pill: 210.0,
             version: 0.0,
             tracks: 0.0,
             playlist: CD, show: CD,
             alt: 300.0,
-            disc: [90.0, 120.0, 120.0, 120.0],
+            disc: slots([90.0, 120.0, 120.0, 120.0]),
         };
         let (controls, n) = hero_ctls(set);
         for i in 1..n {
@@ -1573,6 +1666,7 @@ mod tests {
                                             n - 1,
                                             0.0,
                                             HeroWidths {
+                                                open: [0.0; DISC_SLOTS],
                                                 pill: PW + 62.0,
                                                 version: 0.0,
                                                 tracks: 0.0,
@@ -1617,6 +1711,7 @@ mod tests {
             n - 1,
             0.0,
             HeroWidths {
+                open: [0.0; DISC_SLOTS],
                 pill: hero_pill_w(&measure, true),
                 version: 0.0,
                 tracks: 0.0,
@@ -1733,6 +1828,7 @@ mod tests {
             n - 1,
             0.0,
             HeroWidths {
+                open: [0.0; DISC_SLOTS],
                 pill: PW + 62.0,
                 version: 0.0,
                 tracks: 0.0,
@@ -1744,40 +1840,117 @@ mod tests {
         assert!(last.x + last.w < FACTS_R);
     }
 
-    /// The Favourite disc is offered only where it has room ([`favourite_fits`]), so it never
-    /// pushes a row across the People column: swept over every set the row can take — each
-    /// optional control on or off, every watch state, every disc open — with the real labels.
-    /// A few sets with Version, Audio & Subtitles AND Also available cross it without the disc
-    /// already; the sweep holds the disc to not making any row worse.
-    #[test]
-    fn the_favourite_disc_never_pushes_a_row_across_the_people_column() {
-        let measure = crate::ui::fixture::FixtureMeasure;
-        let (mut offered, mut withheld) = (0, 0);
-        for bits in 0..(1u32 << 7) {
+    /// Every set the row can take: each optional control on or off and every watch state. Trailer is
+    /// left out, as the page never offers its disc.
+    fn every_set(mut visit: impl FnMut(HeroSet)) {
+        for bits in 0..(1u32 << 8) {
             for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
                 let on = |b: u32| bits & (1 << b) != 0;
-                let base = HeroSet { restart: on(0), trailer: on(1), version: on(2), tracks: on(3), playlist: on(4), show: false,
-                    alt: on(5), shuffle: on(6), mark, favourite: false };
-                for named_show in [false, true] {
-                    let end = |set: HeroSet, unfurl: [f32; DISC_SLOTS]| {
-                        let widths = hero_widths(&measure, set, set.restart, unfurl, named_show);
-                        let last = hero_btn_rect_at(set, hero_ctls(set).1 - 1, 0.0, widths);
-                        last.x + last.w
-                    };
-                    let set = HeroSet { favourite: favourite_fits(&measure, base, named_show), ..base };
-                    if set.favourite { offered += 1 } else { withheld += 1 }
-                    for unfurl in [[0.0; DISC_SLOTS], [1.0; DISC_SLOTS]] {
-                        if end(base, unfurl) <= FACTS_R + 0.01 || set.favourite {
-                            assert!(end(set, unfurl) <= FACTS_R + 0.01, "set={set:?} ends at {}", end(set, unfurl));
+                visit(HeroSet { restart: on(0), show: on(1), version: on(2), tracks: on(3), playlist: on(4),
+                    alt: on(5), shuffle: on(6), favourite: on(7), trailer: false, mark });
+            }
+        }
+    }
+
+    /// **No control is ever left out for want of room.** A row that does not fit is drawn compact, and
+    /// then ends before the People column at rest, with any one disc open, and at every phase of the
+    /// focus moving from one disc to another.
+    #[test]
+    fn a_row_that_does_not_fit_shows_every_control_and_never_crosses_the_people_column() {
+        let measure = crate::ui::fixture::FixtureMeasure;
+        let (mut compact, mut opened) = (0, 0);
+        every_set(|set| {
+            if row_fits(&measure, set) { return; }
+            compact += 1;
+            let (controls, n) = hero_ctls(set);
+            let slot = |i: usize| compact_verb(controls[i], true, true).map(|(slot, _)| slot);
+            for from in 0..n {
+                for to in from.saturating_sub(1)..(from + 2).min(n) {
+                    for e in [0.0, 0.3, 0.6, 1.0] {
+                        let mut unfurl = [0.0; DISC_SLOTS];
+                        // the one left closes more slowly than the next one opens
+                        if let Some(s) = slot(from) { unfurl[s] = (1.2_f32 - e).min(1.0); }
+                        if let Some(s) = slot(to) { unfurl[s] = e; }
+                        let widths = compact_widths(&measure, set, unfurl, true, true);
+                        let last = hero_btn_rect_at(set, n - 1, 0.0, widths);
+                        assert!(last.x + last.w <= FACTS_R + 0.01, "set={set:?} ends at {}", last.x + last.w);
+                        opened += usize::from((1..n).any(|i| hero_btn_rect_at(set, i, 0.0, widths).w > CD));
+                    }
+                }
+            }
+        });
+        assert!(compact > 0 && opened > 0, "compact sets {compact}, open rows {opened}");
+        let movie = HeroSet { restart: true, playlist: true, tracks: true, favourite: true,
+            mark: PosterMark::InProgress, ..Default::default() };
+        assert!(row_fits(&measure, movie), "an ordinary Jellyfin movie keeps its wide row");
+    }
+
+    /// Everything but Play has a label to open to in a compact row, each in a slot of its own.
+    #[test]
+    fn every_control_of_a_compact_row_but_play_says_what_it_does() {
+        every_set(|set| {
+            let (controls, n) = hero_ctls(set);
+            let mut taken = std::collections::HashSet::new();
+            for &ctl in &controls[..n] {
+                match compact_verb(ctl, false, false) {
+                    None => assert_eq!(ctl, HeroCtl::Play),
+                    Some((slot, label)) => assert!(taken.insert(slot) && !label.is_empty(), "{ctl:?}"),
+                }
+            }
+        });
+    }
+
+    /// **The rows a page can show, in every language, with the shipped font.** At rest every control
+    /// fits. On a page of one source every label opens whole but one, in the two longest languages;
+    /// *Also available* takes the room of a disc, and a few more are cut. A new string or a new
+    /// control that cuts another label has to be looked at.
+    #[test]
+    fn only_these_labels_are_cut_in_any_language() {
+        use nj_base::fontcov::advances::ShippedMeasure as M;
+        let _serial = nj_base::testlock::serial();
+        let (mut cut, mut cut_with_alt, mut compact) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new(), 0);
+        for language in nj_platform::i18n::SHIPPED {
+            let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
+            let part = |set: HeroSet| [
+                HeroSet { mark: PosterMark::None, ..set },
+                HeroSet { restart: true, mark: PosterMark::InProgress, ..set },
+                HeroSet { mark: PosterMark::Watched, ..set },
+            ];
+            let leaf = HeroSet { version: true, tracks: true, favourite: true, ..Default::default() };
+            let pages = [
+                (part(HeroSet { playlist: true, ..leaf }), false),
+                (part(HeroSet { show: true, ..leaf }), false),
+                (part(HeroSet { shuffle: true, favourite: true, ..Default::default() }), true),
+            ];
+            for (sets, series) in pages {
+                for set in sets.into_iter().flat_map(|set| [set, HeroSet { alt: true, ..set }]) {
+                    if row_fits(&M, set) { continue; }
+                    compact += 1;
+                    let room = compact_room(&M, set);
+                    assert!(room > 0.0, "{} {set:?}: the discs alone fit", language.tag());
+                    let (controls, n) = hero_ctls(set);
+                    for &ctl in &controls[..n] {
+                        for starred in [false, true] {
+                            let Some((_, label)) = compact_verb(ctl, series && set.restart, starred) else { continue };
+                            if &*compact_label(&M, room, label) != label {
+                                let cut = if set.alt { &mut cut_with_alt } else { &mut cut };
+                                cut.insert((language.tag(), ctl.elem()));
+                            }
                         }
                     }
                 }
             }
         }
-        assert!(offered > withheld && withheld > 0, "offered {offered}, withheld {withheld}");
-        let movie = HeroSet { restart: true, playlist: true, tracks: true, mark: PosterMark::InProgress,
-            ..Default::default() };
-        assert!(favourite_fits(&measure, movie, false), "an ordinary Jellyfin movie gets the disc");
+        assert!(compact > 0, "some language needs the compact row");
+        assert_eq!(cut.into_iter().collect::<Vec<_>>(), [("be", ELEM_MARK_WATCHED), ("ru", ELEM_MARK_WATCHED)]);
+        assert_eq!(cut_with_alt.into_iter().collect::<Vec<_>>(), [
+            ("be", ELEM_RESTART), ("be", ELEM_MARK_WATCHED), ("be", ELEM_MARK_UNWATCHED), ("be", ELEM_FAVOURITE), ("be", ELEM_SHOW),
+            ("cs", ELEM_MARK_WATCHED), ("cs", ELEM_FAVOURITE),
+            ("en", ELEM_FAVOURITE),
+            ("es", ELEM_RESTART),
+            ("pt-BR", ELEM_MARK_WATCHED), ("pt-BR", ELEM_FAVOURITE),
+            ("ru", ELEM_RESTART), ("ru", ELEM_MARK_WATCHED), ("ru", ELEM_MARK_UNWATCHED), ("ru", ELEM_FAVOURITE),
+        ]);
     }
 
     /// The Favourite disc is the row's last control, a plain disc with an identity of its own.

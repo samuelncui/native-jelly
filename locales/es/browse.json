@@ -53,6 +53,7 @@
   "browse.detail.tonemap_needs": "el mapeo de tonos requiere",
   "browse.home.continue": "Continuar",
   "browse.home.failed": "No se puede conectar con tu servidor Jellyfin",
+  "browse.home.failed_check": "Comprueba que esté encendido y conectado a tu red.",
   "browse.home.empty": "Aún no hay nada en este servidor",
   "browse.home.refresh": "Actualizar",
   "browse.library.sort_by": "Ordenar por",

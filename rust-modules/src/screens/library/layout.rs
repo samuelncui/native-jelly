@@ -18,6 +18,8 @@ pub(super) const GRID_HEAD_H: f32 = crate::ui::consts::TITLE_DY
     + crate::ui::consts::CARD_DY
     + CHIP_H
     + crate::ui::consts::CARD_DY;
+/// How far the page scrolls past the grid's heading for the toolbar under it to reach [`PIN_Y`].
+const TOOLBAR_DROP: f32 = CONTENT_TOP + GRID_HEAD_H - crate::ui::consts::CARD_DY - CHIP_H - PIN_Y;
 #[cfg(test)]
 pub(super) const GRID_PITCH: f32 = CARD_H
     + crate::ui::card_row::LABEL_BAND_COLLAPSED
@@ -167,21 +169,37 @@ impl Layout {
         self.library_h() + self.pitches[..index.min(self.shelves)].iter().sum::<f32>()
     }
 
+    /// Where the grid's heading starts. With nothing above it the page opens where the toolbar
+    /// rests ([`Self::toolbar_rest`] is the head, 0), its heading already under the main bar.
     pub(super) fn grid_block_top(&self) -> f32 {
+        if self.grid_head && !self.libraries && self.shelves == 0 { return -TOOLBAR_DROP; }
         self.library_h() + self.pitches[..self.shelves].iter().sum::<f32>()
     }
+
+    /// The scroll that puts the toolbar at the top of the page, under the main bar. It is the one
+    /// place the page rests while focus is on the toolbar or the first row, and every row below
+    /// keeps the toolbar there, so the row never moves once focus is on it or under it.
+    pub(super) fn toolbar_rest(&self) -> f32 { self.grid_block_top() + TOOLBAR_DROP }
 
     pub(super) fn grid_top(&self) -> f32 {
         self.grid_block_top() + if self.grid_head { GRID_HEAD_H } else { 0.0 }
     }
 
     pub(super) fn grid_heading_y(&self, scroll: f32) -> Option<f32> {
-        let y = CONTENT_TOP + self.grid_block_top() - scroll;
-        (self.grid_head && y >= crate::ui::widgets::TOP_BAR_BOTTOM).then_some(y)
+        self.grid_head.then(|| CONTENT_TOP + self.grid_block_top() - scroll)
     }
 
     pub(super) fn toolbar_y(&self, scroll: f32) -> f32 {
         (CONTENT_TOP + self.grid_top() - crate::ui::consts::CARD_DY - CHIP_H - scroll).max(PIN_Y)
+    }
+
+    /// How much of the blocks above the toolbar still shows, the grid's own heading included: all of
+    /// it while the page is on them, and nothing by the time the toolbar rests under the main bar.
+    /// They melt away over the last stretch of the toolbar's way, so nothing is cut off at a line and
+    /// nothing is left showing over the bar.
+    pub(super) fn head_alpha(&self, scroll: f32) -> f32 {
+        const MELT: f32 = 64.0;
+        if self.grid_head { ((self.toolbar_y(scroll) - PIN_Y) / MELT).min(1.0) } else { 1.0 }
     }
 
     pub(super) fn grid_clip_top(&self) -> f32 {
@@ -189,7 +207,7 @@ impl Layout {
     }
 
     fn row_rest_y(&self) -> f32 {
-        if self.grid_head { self.grid_clip_top() + crate::ui::consts::CARD_DY } else { CONTENT_TOP }
+        if self.grid_head { PIN_Y + CHIP_H + crate::ui::consts::CARD_DY } else { CONTENT_TOP }
     }
 
     pub(super) fn row_y(&self, row: usize, scroll: f32) -> f32 {
@@ -217,15 +235,17 @@ impl Layout {
         (self.empty && self.grid_head && self.rows == 0).then(|| (self.grid_top(), self.grid_pitch()))
     }
 
+    /// The page scrolls to its end, and always far enough for the toolbar to rest at the top:
+    /// however few titles an answer has, and while one is being read, the room below stays empty
+    /// rather than the page dropping back onto its shelves.
     pub(super) fn max_scroll(&self) -> f32 {
-        (self.doc_h() - (SCR_H - CONTENT_TOP) + MARGIN_Y).max(0.0)
+        let head = if self.grid_head { self.toolbar_rest() } else { 0.0 };
+        (self.doc_h() - (SCR_H - CONTENT_TOP) + MARGIN_Y).max(head)
     }
 
+    /// The scroll that rests row `row` under the toolbar; row 0's is [`Self::toolbar_rest`].
     pub(super) fn row_reveal(&self, row: usize) -> f32 {
-        let top = if row == 0 { self.grid_block_top() } else {
-            self.row_top(row) - (self.row_rest_y() - CONTENT_TOP)
-        };
-        top.clamp(0.0, self.max_scroll())
+        (self.row_top(row) - (self.row_rest_y() - CONTENT_TOP)).clamp(0.0, self.max_scroll())
     }
 
     pub(super) fn shelf_reveal(&self, shelf: usize) -> f32 {
@@ -321,16 +341,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_heading_leaves_before_it_overlaps_the_main_bar() {
-        let layout = Layout::new(false, &[], 3000, true);
-        let last = CONTENT_TOP + layout.grid_block_top() - crate::ui::widgets::TOP_BAR_BOTTOM;
-        assert_eq!(layout.grid_heading_y(last), Some(crate::ui::widgets::TOP_BAR_BOTTOM));
-        assert_eq!(layout.grid_heading_y(last + 1.0), None);
-        assert_eq!(layout.grid_heading_y(layout.max_scroll()), None);
-        assert_eq!(Layout::new(false, &[], 0, false).grid_heading_y(0.0), None);
-    }
-
-    #[test]
     fn all_rows_without_focus_use_the_shared_collapsed_band() {
         for episodes in [false, true] {
             let layout = Layout::new(false, &[], 10_000, true).with_episodes(episodes);
@@ -371,8 +381,9 @@ mod tests {
     #[test]
     fn the_document_stacks_chip_then_shelves_then_the_grid() {
         let bare = posters(false, 0, 40, true);
-        assert_eq!(bare.grid_block_top(), 0.0, "no chip, no shelves: the grid heads the page");
-        assert_eq!(bare.grid_top(), GRID_HEAD_H, "…under its own heading row");
+        assert_eq!(bare.toolbar_rest(), 0.0, "no chip, no shelves: the toolbar heads the page");
+        assert_eq!(bare.toolbar_y(0.0), PIN_Y);
+        assert_eq!(bare.head_alpha(0.0), 0.0, "with nothing above it the grid needs no heading");
 
         let chipped = posters(true, 0, 40, true);
         assert_eq!(chipped.grid_block_top(), LIBRARY_ROW_H, "the chip's block leads");
@@ -446,22 +457,56 @@ mod tests {
         }
     }
 
+    /// The shelves and the *All* heading leave with the toolbar's last stretch, a little a pixel, and
+    /// none of them shows once it rests. A page resting on any of them shows them whole.
+    #[test]
+    fn the_blocks_above_the_toolbar_melt_away_as_it_comes_to_rest() {
+        for (libraries, shelves) in [(true, 0), (false, 1), (true, 3)] {
+            let lay = posters(libraries, shelves, 40, true);
+            let rest = lay.toolbar_rest();
+            assert_eq!(lay.head_alpha(0.0), 1.0);
+            if shelves > 0 { assert_eq!(lay.head_alpha(lay.shelf_reveal(shelves - 1)), 1.0); }
+            let mut last = 1.0;
+            for scroll in 0..=(rest + 300.0) as usize {
+                let now = lay.head_alpha(scroll as f32);
+                assert!(now <= last && last - now < 0.02, "{last} to {now} at {scroll}");
+                last = now;
+            }
+            for past in [0.0, 1.0, 500.0] { assert_eq!(lay.head_alpha(rest + past), 0.0); }
+        }
+    }
+
     /// A focused row rests beneath the pinned controls until the document reaches its end.
     #[test]
     fn row_snapping_targets_the_rows_own_top_edge() {
         let lay = posters(false, 0, 40, true);
-        // **Row 0 is the canvas's own exception**: its target is the grid BLOCK's top, so the
-        // heading and the two chips directly above it stay on screen. Snapping past them would
-        // scroll away the count and the controls the moment focus entered the grid.
-        assert_eq!(lay.row_reveal(0), lay.grid_block_top());
-        assert_ne!(
-            lay.row_reveal(0),
-            lay.grid_top(),
-            "…which is NOT the row's own top edge — every other row is"
-        );
         assert_eq!(lay.row_y(3, lay.row_reveal(3)), lay.row_rest_y());
         // …and the clamp is the document's, so the last rows share one resting scroll
         assert_eq!(lay.row_reveal(39), lay.max_scroll());
+    }
+
+    /// Whatever stands above the grid and however short its answer is, down to none while one is
+    /// being read, the toolbar can rest at the top of the page, and it is at that same height for
+    /// the toolbar, the first row and every row below.
+    #[test]
+    fn the_toolbar_has_one_resting_place_whatever_the_answer() {
+        for (libraries, shelves) in [(false, 0), (true, 0), (false, 3), (true, 12)] {
+            for rows in [0usize, 1, 2, 40] {
+                for empty in [false, true] {
+                    let mut lay = posters(libraries, shelves, rows, true);
+                    lay.empty = empty && rows == 0;
+                    let rest = lay.toolbar_rest();
+                    assert!(rest <= lay.max_scroll(), "{libraries} {shelves} {rows}");
+                    assert_eq!(lay.toolbar_y(rest), PIN_Y);
+                    assert_eq!(lay.row_reveal(0), rest);
+                    for row in 0..rows.max(1) {
+                        let at = lay.row_reveal(row);
+                        assert!(at >= rest, "row {row} of {rows}");
+                        assert_eq!(lay.toolbar_y(at), PIN_Y);
+                    }
+                }
+            }
+        }
     }
 
     // ---- the focus projection ----------------------------------------------------------------

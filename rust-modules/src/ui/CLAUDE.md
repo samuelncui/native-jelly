@@ -280,13 +280,19 @@ presentation in a design pass.
    they may precede Subtitles, Audio and More when an episode has a neighbour, and their setting
    is independent of automatic Up Next. They must not become FF/REW controls.
 
-4. **Failure read-outs are never red — the app does not scold.** A failed verdict is inked bold at
-   `size::TITLE` in `theme::TEXT_SECONDARY`, per the design system's `StatusOverlay` contract.
-   Home, Library, sign-in and the player's failure read-outs share ONE placement: the verdict hangs
-   from `FULL_ANCHOR_TOP` with the reason and action row stacked directly under it, and a 112 px
-   `theme::TEXT_SECONDARY` glyph above the verdict (`StatusOverlay::page`'s `glyph` argument). A
-   read-out centred in its own container instead lands visibly off that verdict line and reads as a
-   different component.
+4. **A page that is loading, empty or could not be read says so with `StatusOverlay`, and never over
+   content.** The app does not scold: a failed verdict is bold in `theme::TEXT_PRIMARY`, never red.
+   - *The page has nothing*: `StatusOverlay::page`. A glyph, the verdict at `FULL_ANCHOR_TOP`, one
+     line under it, *Try again*, which has the focus from the start. Home, Library, sign-in and the
+     player's failures share this one placement. The line `browse.home.failed_check` is for a server
+     that did not answer at all (`appkit::unread::check`), not for one that answered with an error.
+     That it is loading is said only when the wait gets long (`StatusOverlay::due`), so pass `phase` the
+     page's own `PageWait`.
+   - *One part of a page has nothing*: `StatusOverlay::block`, where that part's tiles will be. The
+     same empty frames while it loads and after it failed, so the page never moves. It does not take
+     the focus from the page. When *Try again* brings the part, the focus goes to its first item and the
+     page stays where it is.
+   - *Content is there and only its refresh failed*: say nothing and keep the content.
 
 5. **Read the DS contract before inventing a control state.** Focus, hover and selected treatments
    come from the component's `.d.ts` in the design system, not from a lane's judgement. The Search
@@ -445,7 +451,8 @@ information.
   today. The legacy one is `Painter::clip(rect)` / `clip_clear()` (backed by `gfx::clip_set`/
   `clip_clear`) — **global GL state**, so you MUST pair set/clear inside the same frame (the panels,
   the document reader, the glass cut in `home`/`library`, the card underline are its
-  users). A screen drawing through a `DrawFrame` uses `f.clip(p, rect)` instead: an RAII scope that
+  users). It narrows the scope it is called in, and `clip_clear` returns to that scope's clip. A
+  screen drawing through a `DrawFrame` uses `f.clip(p, rect)` instead: an RAII scope that
   restores the previous scissor when dropped AND narrows the painter's `clip` cascade value, so a
   `stop` registered inside it is intersected with the visible part (spec §7.6). Do NOT reach for either in
   the big scroll flow: `ScrollColumn`/the shelves deliberately **cull** off-frame children by index

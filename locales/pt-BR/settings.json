@@ -105,6 +105,7 @@
   "settings.consent.share_analytics": "Compartilhar",
   "settings.consent.share_reports": "Compartilhar",
   "settings.consent.do_not_share": "Não compartilhar",
+  "settings.consent.deleting": "Apagando todos os dados locais…",
   "settings.consent.delete_question": "Apagar todos os dados locais?",
   "settings.cancel": "Cancelar",
   "settings.delete": "Apagar",

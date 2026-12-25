@@ -404,21 +404,75 @@ fn open_snaps_to_the_initial_id_at_scroll_zero() {
     assert_eq!(t.table.sel, 0);
 }
 
-/// **`refresh` keeps the scroll and the selected id** when the page's data changes under the viewer,
-/// and a vanished selection falls to its neighbour.
+/// The page's rows are derived again while the viewer is on it, at any moment of a glide: nothing
+/// moves. Not the scroll, not the highlight, not the speed either is travelling at.
 #[test]
-fn refresh_keeps_scroll_and_restores_selection_by_id() {
-    let mut t = table(tall_page(&[Id::B, Id::C, Id::D]));
-    t.restore(tall_page(&[Id::B, Id::C, Id::D]), Some(&Id::C), 60.0);
-    // a row appears above the selection
-    t.refresh(tall_page(&[Id::A, Id::B, Id::C, Id::D]));
-    assert_eq!(t.selected_id(), Some(&Id::C), "selection follows its id");
-    assert_eq!(t.table.sel, 2);
-    assert_eq!(t.table.scroll_pos(), 60.0, "refresh does not jump the scroll");
-    // the selected row vanishes: the next survivor takes it
-    t.refresh(tall_page(&[Id::A, Id::B, Id::D]));
-    assert_eq!(t.selected_id(), Some(&Id::D));
-    assert_eq!(t.table.scroll_pos(), 60.0);
+fn rows_derived_again_move_neither_the_scroll_nor_the_highlight() {
+    let ids = [Id::A, Id::B, Id::C, Id::D];
+    let mut t = table(tall_page(&ids));
+    let motion = |t: &T| {
+        let mut c = nj_machine::machine::Canon::new();
+        t.table.write_motion(&mut c); // selection, both highlight edges and the scroll, with speeds
+        c.finish()
+    };
+    t.table.sel = 3;
+    for frame in 0..600 {
+        if [0, 3, 599].contains(&frame) {
+            let before = motion(&t);
+            t.set(tall_page(&ids), Some(&Id::D));
+            assert_eq!(motion(&t), before, "set, frame {frame}");
+            t.set_or_open(tall_page(&ids), Some(&Id::D));
+            assert_eq!(motion(&t), before, "set_or_open, frame {frame}");
+            t.refresh_with(tall_page(&ids), None, None);
+            assert_eq!(motion(&t), before, "refresh_with, frame {frame}");
+        }
+        t.table.update(1.0 / 60.0, 160.0);
+    }
+    assert!(t.table.scroll_pos() > 0.0, "rig: the list scrolls");
+    t.open(tall_page(&ids), Some(&Id::D));
+    assert_eq!(t.table.scroll_pos(), 0.0, "another page opens at its top");
+}
+
+/// The first build has nothing to keep: it opens on its row with the highlight already there.
+#[test]
+fn the_first_build_opens_in_place() {
+    let mut t = T::new(100);
+    t.set(tall_page(&[Id::A, Id::B]), Some(&Id::B));
+    let placed = t.table.highlight_motion();
+    t.table.update(1.0 / 60.0, 600.0);
+    assert_eq!(t.table.highlight_motion(), placed, "nothing glides in");
+}
+
+/// A scrolled page of `rows`, `height` tall, with the cursor resting on C, derived again as `next`: the scroll and
+/// the highlight are where they were on the frame it lands, and glide from there to `on`.
+fn derived_again(rows: &[Id], height: f32, next: F, on: Id) {
+    let mut t = table(tall_page(rows));
+    t.table.sel = t.index_of(&Id::C).unwrap() as i32;
+    for _ in 0..600 { t.table.update(1.0 / 60.0, height); }
+    let before = (t.table.scroll_pos(), t.table.highlight_motion());
+    assert!(before.0 > 0.0, "rig: the list scrolls");
+    t.set(next, Some(&Id::C));
+    assert_eq!((t.table.scroll_pos(), t.table.highlight_motion()), before, "the landing frame");
+    assert_eq!(t.selected_id(), Some(&on));
+    for _ in 0..600 { t.table.update(1.0 / 60.0, height); }
+    let row = t.table.row_frame(crate::ui::Rect::new(0.0, 0.0, 800.0, height), t.table.sel).unwrap();
+    let (top, _, bottom, _) = t.table.highlight_motion();
+    let inset = crate::ui::table::PILL_INSET;
+    assert!((bottom - top - (row.h - 2.0 * inset)).abs() < 0.1, "the highlight takes the row's height");
+    assert!(row.y >= 0.0 && row.y + row.h <= height, "the row is on screen: {row:?}");
+}
+
+#[test]
+fn the_highlight_glides_after_a_row_that_moved() {
+    let all = [Id::A, Id::B, Id::C, Id::D];
+    derived_again(&all[1..], 160.0, tall_page(&all), Id::C); // a row above appeared
+    derived_again(&all, 160.0, tall_page(&all[1..]), Id::C); // a row above went
+    derived_again(&all, 160.0, tall_page(&[Id::A, Id::B, Id::D]), Id::D); // the cursor's own row went
+    let tall = F::new().section([Id::A, Id::B, Id::C, Id::D].into_iter().fold(S::new(""), |s, id| {
+        let row = Row::new("row").detail(if id == Id::C { "a second line" } else { "" });
+        s.item(id, RowKind::Button, Act::A, row)
+    }));
+    derived_again(&all, 215.0, tall, Id::C); // the cursor's row grew
 }
 
 /// **`restore` reinstates a saved selection and scroll** (the pop back to a scrolled page).
@@ -459,25 +513,6 @@ fn a_menu_rebuild_never_slides_onto_a_destructive_neighbour() {
     let mut t = table(menu(true));
     t.set_or_open(menu(true), Some(&Id::C));
     assert_eq!(t.selected_id(), Some(&Id::C), "a surviving keep is kept, destructive or not");
-}
-
-#[test]
-fn set_sliding_keeps_the_pill_gliding_where_set_snaps() {
-    let mut t = table(sample(true));
-    t.table.sel = 5;
-    t.table.move_sel(-1);
-    t.table.update(1.0 / 60.0, 600.0);
-    let moving = t.table.highlight_motion();
-    t.set_sliding(sample(true), Some(&Id::D));
-    assert_eq!(t.table.highlight_motion(), moving, "a sliding rebuild leaves the pill in flight");
-
-    let mut t = table(sample(true));
-    t.table.sel = 5;
-    t.table.move_sel(-1);
-    t.table.update(1.0 / 60.0, 600.0);
-    let moving = t.table.highlight_motion();
-    t.set(sample(true), Some(&Id::D));
-    assert_ne!(t.table.highlight_motion(), moving, "set snaps the pill to its landing");
 }
 
 #[test]

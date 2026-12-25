@@ -880,7 +880,7 @@ impl ControlSlot {
 /// Only a `final` credits marker (one that runs to the end of the item) qualifies: a mid-item
 /// credits segment is followed by more of the episode, so it keeps the Skip Credits pill.
 ///
-/// The Next episode preference only changes the offer for that final-credits-with-a-successor
+/// The mode (`route::next_episode_mode_for`) only changes the offer for that final-credits-with-a-successor
 /// case: `AfterCredits` and `Off` offer nothing there (the discs stay), because the successor is
 /// not announced until the stream ends, if then. The last episode and films keep Skip Credits.
 pub(crate) fn slot_for(marker: Option<crate::metadata::Marker>, has_next: bool, mode: crate::route::NextEpisodeMode) -> ControlSlot {
@@ -906,7 +906,7 @@ pub(crate) fn slot_for(marker: Option<crate::metadata::Marker>, has_next: bool, 
 /// the same frame then declined to draw.
 pub(crate) fn slot(ps: &crate::route::PlaybackSession, meta: crate::metadata::MetadataView<'_>) -> ControlSlot {
     let has_next = crate::route::up_next(ps).is_some();
-    let mode = crate::route::next_episode_mode();
+    let mode = crate::route::next_episode_mode_for(ps);
     // The data layer does not read the player: the playhead is sampled here, once, and handed in.
     let head = crate::metadata::Playhead {
         playing: crate::player::is_playing(ps),
@@ -1195,7 +1195,7 @@ pub(crate) fn draw_readout(
 // **The shared page read-out, not a layout of its own.** A failed playback is a page that failed,
 // exactly as Home's, a Library section's and the sign-in read-out are, so it is the same
 // component at the same placement: `StatusOverlay::page` hangs the verdict from
-// `FULL_ANCHOR_TOP` (540) with its 112 px glyph 44 px above it, the reason in the reserved
+// `FULL_ANCHOR_TOP` with its glyph above it, the reason in the reserved
 // two-line slot, and a row of real controls stacked directly under it. Until 2026-09-28 this was
 // a bespoke composition (a 96 px glyph, a primary-ink verdict, three centred prose lines and key
 // caps drawn into the sentences, a support line at the same weight as the reason); the owner's

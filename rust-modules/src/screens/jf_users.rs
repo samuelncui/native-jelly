@@ -24,7 +24,7 @@ use crate::ui::frame::Budget;
 use crate::ui::label::HAlign;
 use crate::ui::route_screen::RouteGround;
 use crate::ui::screen::{
-    Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusSource, FocusTarget,
+    Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, FocusSource, FocusTarget,
     Focusable, GroupKind, GroupSpec, HitSource, Hover, Placed, RenderStrategy, Screen, ScreenEvent,
     Seat, Step, Stop,
 };
@@ -32,7 +32,7 @@ use crate::ui::text_view::TextView;
 use crate::ui::widgets::CtlPop;
 use crate::ui::{theme, Painter, Rect, View};
 use nj_machine::machine::{
-    Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputKind, Key,
+    Canon, Cx, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputKind, Key,
     LogicalState, Machine, Measure,
 };
 use nj_machine::present::Provenance;
@@ -189,11 +189,7 @@ impl JfUsersScreen {
     }
 
     fn reseat<H: AppLike>(&self, elem: u32, fx: &mut Effects<'_, H>) {
-        let me = fx.from();
-        fx.push(Fx::Deliver(
-            me,
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(self.key(elem)) })),
-        ));
+        fx.seat(FocusTarget::Elem(self.key(elem)));
     }
 
     fn activate<H: AppLike>(&mut self, elem: u32, fx: &mut Effects<'_, H>) {

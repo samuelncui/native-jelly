@@ -53,7 +53,7 @@ fn separate_bridges_do_not_share_any_viewstate_owner_state_or_notice() {
 
     first.stores.viewstate.borrow_mut().seed_ownership_fixture_for_test();
     let before_pump = first.stores.viewstate.borrow().ownership_fixture_for_test();
-    let _ = second.viewstate_pump();
+    let _ = second.viewstate_pump(crate::catalog::retry::FRAME_US);
     let after_pump = first.stores.viewstate.borrow().ownership_fixture_for_test();
 
     let second_notices = second.stores.take_notices();
@@ -80,7 +80,7 @@ fn reset_fences_a_late_old_viewstate_worker_from_the_post_reset_request() {
     assert!(!std::sync::Arc::ptr_eq(&old_adapter, &new_adapter),
         "reset must rotate the ViewState worker adapter");
     finish_old_worker();
-    let _ = bridge.viewstate_pump();
+    let _ = bridge.viewstate_pump(crate::catalog::retry::FRAME_US);
 
     assert_eq!(bridge.stores.viewstate.borrow().ownership_fixture_for_test().sent.as_deref(), Some("post-reset"),
         "a completion from the retired adapter must not satisfy the replacement request");
@@ -131,7 +131,7 @@ fn separate_bridges_do_not_share_any_person_owner_state_or_notice() {
 
     first.stores.person.seed_ownership_fixture_for_test();
     let before_pump = first.stores.person.ownership_fixture_for_test();
-    let _ = second.person_pump();
+    let _ = second.person_pump(crate::catalog::retry::FRAME_US);
     let after_pump = first.stores.person.ownership_fixture_for_test();
 
     assert_eq!((after_reset, after_pump), (before_reset, before_pump),
@@ -161,7 +161,7 @@ fn person_reset_rotates_the_adapter_and_fences_a_late_old_worker() {
     assert!(!std::sync::Arc::ptr_eq(&old_adapter, &new_adapter),
         "reset must rotate the Person worker adapter");
     finish_old_worker();
-    let _ = bridge.person_pump();
+    let _ = bridge.person_pump(crate::catalog::retry::FRAME_US);
 
     let person = bridge.person_view().current().expect("post-reset person remains open");
     assert_eq!(person.name, "post-reset-person");
@@ -295,7 +295,7 @@ fn detail_watch_activation_dispatches_the_addressed_store_effect_in_the_press_fr
                     assert_eq!((*sid, rk.as_str(), *write, detail.as_ref(), guid.as_str()),
                         (self.sid, "movie", crate::viewstate::Write::Watched,
                             Some(&crate::stores::viewstate::DetailRefresh {
-                                sid: self.sid, rk: "movie".into(), keep: None,
+                                sid: self.sid, rk: "movie".into(),
                             }), "plex://movie"));
                     self.app_effects += 1;
                 }
@@ -307,7 +307,7 @@ fn detail_watch_activation_dispatches_the_addressed_store_effect_in_the_press_fr
                     assert_eq!((*sid, rk.as_str(), *write, detail.as_ref(), guid.as_str()),
                         (self.sid, "movie", crate::viewstate::Write::Watched,
                             Some(&crate::stores::viewstate::DetailRefresh {
-                                sid: self.sid, rk: "movie".into(), keep: None,
+                                sid: self.sid, rk: "movie".into(),
                             }), "plex://movie"));
                     self.store_deliveries += 1;
                 }
@@ -621,7 +621,10 @@ fn metadata_reset_rotates_the_adapter_and_fences_a_late_old_worker() {
     assert!(bridge.metadata_view().playing().is_some());
 
     let old_adapter = bridge.stores.metadata.adapter_for_test();
-    let gen = crate::metadata::begin_detail_for_test(&old_adapter, sid, "late-rk");
+    bridge.stores.metadata.begin_detail_for_test(sid, "late-rk");
+    // A second owner on the same adapter: what lands for it proves that the adapter still delivers.
+    let mut witness = crate::metadata::MetadataState::default();
+    let gen = crate::metadata::begin_detail_for_test(&mut witness, &old_adapter, sid, "late-rk");
 
     assert!(bridge.metadata_run(crate::stores::metadata::MetadataCmd::Reset));
 
@@ -643,14 +646,13 @@ fn metadata_reset_rotates_the_adapter_and_fences_a_late_old_worker() {
     // one. Land its completion straight into the retired adapter, at the generation it reserved —
     // a witness state proves the completion is real and deliverable, not silently dropped for some
     // unrelated reason.
-    let mut witness = crate::metadata::MetadataState::default();
     assert!(crate::metadata::land_detail_for_test(&mut witness, &old_adapter, sid, "late-rk", gen,
         Some(crate::metadata::Detail { sid, rk: "late-rk".into(), title: "Late Title".into(), ..Default::default() })),
         "the pre-reset worker really completes onto the adapter it captured");
 
     // The live, post-reset store never touches the retired adapter, so its own pump has nothing
     // to land, and the completion above must not reach it.
-    assert!(!bridge.metadata_pump(), "an idle rotated adapter has nothing to land");
+    assert!(!bridge.metadata_pump(crate::catalog::retry::FRAME_US), "an idle rotated adapter has nothing to land");
     assert!(bridge.metadata_view().current().is_none(),
         "a completion from a worker started before reset must not land in the post-reset store");
 }

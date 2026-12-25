@@ -220,15 +220,8 @@ fn library_sweep_visits_the_whole_document_and_reverses_at_its_ends() {
     }
     let instance = d.nav.top_page().unwrap().inst.as_ref().unwrap().id;
     d.emit(
-        MachineId::Nav,
-        Fx::Deliver(
-            MachineId::Instance(instance),
-            Delivery::Screen(ScreenEvent::Enter(crate::ui::screen::Enter::Fresh {
-                focus: crate::ui::screen::FocusTarget::ContainerGroup(
-                    crate::screens::library::LIBRARY_GROUP,
-                ),
-            })),
-        ),
+        MachineId::Instance(instance),
+        Fx::Seat(crate::ui::screen::FocusTarget::ContainerGroup(crate::screens::library::LIBRARY_GROUP)),
     );
     frame(&mut d, &mut rig, AppArg::Library, tick(80), vec![]);
     let mut visited = std::collections::BTreeSet::new();

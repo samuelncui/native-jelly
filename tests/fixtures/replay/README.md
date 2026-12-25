@@ -382,3 +382,13 @@ Flow 12 with `WSL_DISTRO_NAME=synthetic-recording` `SDL_VIDEODRIVER=x11`) and re
 preserved. The Home, Settings and Filmography flows contain 929, 1414 and 906 frames. All three
 replayed SAME in Targets and Resolve on two consecutive runs of `tests/replay_fixtures.py`. Nothing was
 hand-edited.
+
+**The page read-out on a title (24 December 2026):** the flow opens a title that Home does not hold. Until its
+item is there the page is the shared loading read-out, which asks for its line heights, and no longer the title
+"Loading…" over the controls. `12-person-detail-return` was refused for that (`replay measurement table miss`,
+both modes) while the other two anchors stayed SAME. It was recorded afresh in the Linux simulator with the
+pacing above, outbound network denied. Against the old recording the keys, page lifetimes, focus, resolutions
+and landings are the same, and the measurements differ in those line heights and the old title alone. The shape
+did not move, so it was imported with `tools/nativejelly-rec import` and marked `anchor: true` again. The flow
+contains 876 frames. All three anchors replayed SAME in Targets and Resolve on two consecutive runs of
+`tests/replay_fixtures.py`.

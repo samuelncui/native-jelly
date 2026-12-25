@@ -869,7 +869,23 @@ impl ClipScope {
         Self { prev: None, active: false }
     }
 
-    /// The scissor in force (the innermost open scope), for tests and instruments.
+    /// Scissor to `screen` inside the innermost open scope without opening one: `Painter::clip`.
+    pub(crate) fn narrow(screen: Rect) {
+        apply_scissor(Some(Self::current().map_or(screen, |outer| outer.intersect(screen))));
+    }
+
+    /// Put the innermost open scope's scissor back, or none outside any: `Painter::clip_clear`.
+    pub(crate) fn reapply() {
+        apply_scissor(Self::current());
+    }
+
+    /// The scissor last set, scope or [`Self::narrow`].
+    #[cfg(test)]
+    pub(crate) fn applied() -> Option<Rect> {
+        APPLIED.with(|a| a.get())
+    }
+
+    /// The innermost open scope's scissor.
     pub fn current() -> Option<Rect> {
         CLIP_STACK.with(|c| c.get())
     }
@@ -904,7 +920,11 @@ fn gl_scissor(r: Option<Rect>) {
 }
 
 #[cfg(test)]
-fn gl_scissor(_r: Option<Rect>) {}
+thread_local! {
+    static APPLIED: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(test)]
+fn gl_scissor(r: Option<Rect>) { APPLIED.with(|a| a.set(r)); }
 
 impl<'a, 'views, H: Host> Deref for DrawFrame<'a, 'views, H> {
     type Target = Cx<'views, H>;

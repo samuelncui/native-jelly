@@ -27,8 +27,8 @@ fn a_season_landing_only_installs_while_it_is_still_the_one_being_awaited() {
         "the tab flips optimistically while the fetch is in flight"
     );
     assert!(
-        season_loading(test_adapter()),
-        "a bumped generation with DONE behind it reads as in flight"
+        season_out(),
+        "a season that was asked for reads as in flight"
     );
     land_season(test_adapter(), gen, SRV_A, "show-1".to_string(), 1, prev, None);
     assert!(!pump_season(test_state(), test_adapter()), "a failed fetch is not a new episode list");
@@ -43,7 +43,7 @@ fn a_season_landing_only_installs_while_it_is_still_the_one_being_awaited() {
         "the failed tab is released, so focusing it again refetches"
     );
     assert!(
-        !season_loading(test_adapter()),
+        !season_out(),
         "the episode row must still come out of its loading state"
     );
 
@@ -84,7 +84,7 @@ fn a_season_landing_only_installs_while_it_is_still_the_one_being_awaited() {
     // SUPERSEDED: a blocking `load_season_now`, or a new item's `request_detail`, bumps the
     // generation — the fetch that was in flight for the old tab is dropped, not applied.
     let (old, prev) = begin_switch(1);
-    supersede_season(test_adapter());
+    begin_detail_for_test(test_state(), test_adapter(), SRV_A, "show-1");
     land_season(test_adapter(), 
         old,
         SRV_A,
@@ -131,84 +131,34 @@ fn a_season_landing_only_installs_while_it_is_still_the_one_being_awaited() {
         "the late older landing was refused"
     );
 
-    // A LANDING FOR ANOTHER ITEM: the page can move (Related -> a new detail) while a season
-    // fetch is in flight, and those episodes belong to nobody on screen. It must still settle
-    // the spinner — nothing else is going to.
+    // ANOTHER TITLE's page on top: the season lands on the page that asked for it.
     let (gen, prev) = begin_switch(1);
     install_show("show-2", 0, &["other-e1"]);
-    land_season(test_adapter(), 
-        gen,
-        SRV_A,
-        "show-1".to_string(),
-        1,
-        prev,
-        Some(vec![episode("s2e1")]),
-    );
-    assert!(
-        !pump_season(test_state(), test_adapter()),
-        "a landing for a different item reports no change"
-    );
-    assert_eq!(
-        listed_eps(),
-        ["other-e1"],
-        "and leaves the item now on screen alone"
-    );
-    assert!(!season_loading(test_adapter()), "but it still settles the spinner");
+    land_season(test_adapter(), gen, SRV_A, "show-1".to_string(), 1, prev, Some(vec![episode("s2e1")]));
+    assert!(pump_season(test_state(), test_adapter()));
+    assert_eq!(listed_eps(), ["other-e1"], "the page on top is left alone");
+    let covered = test_state().page(SRV_A, "show-1").unwrap();
+    assert_eq!((covered.season, covered.detail.as_ref().unwrap().episodes[0].rk.as_str()), (0, "s2e1"));
 
     clear(test_state(), test_adapter());
 }
 
-/// The SAME landing, refused because the page moved to the OTHER SERVER's show with the same
-/// ratingKey. Nothing else can see it: the hop bumps no generation that distinguishes them (a
-/// `request_detail` for a different item does, but this is a page mounted from the trail or a
-/// merged shelf, and the rk test — the only ownership test there was — passes.) So the share's
-/// show would have been listing our show's episodes, silently.
+/// Two servers' shows with the same ratingKey, both open: each season lands on its own server's.
 #[test]
-fn a_season_landing_for_another_servers_show_with_the_same_key_is_refused() {
+fn a_season_lands_on_its_own_servers_show() {
     let _serial = nj_base::testlock::serial();
-
-    // our server's show 42, one season switch in flight
     install_show_on(SRV_A, "42", 0, &["ours-e1"]);
     let (gen, prev) = begin_switch(1);
-    // …and while it is out, the user lands on the SHARE's show 42
     install_show_on(SRV_B, "42", 0, &["theirs-e1"]);
-    land_season(test_adapter(), 
-        gen,
-        SRV_A,
-        "42".to_string(),
-        1,
-        prev,
-        Some(vec![episode("ours-s2e1")]),
-    );
-
-    assert!(
-        !pump_season(test_state(), test_adapter()),
-        "our episodes are not news about the share's show"
-    );
-    assert_eq!(
-        listed_eps(),
-        ["theirs-e1"],
-        "the page on screen keeps its own list"
-    );
-    assert!(
-        !season_loading(test_adapter()),
-        "…and the spinner still settles, as for any foreign landing"
-    );
-
-    // the control: the very same landing DOES install when the page is still ours
-    install_show_on(SRV_A, "42", 0, &["ours-e1"]);
-    let (gen, prev) = begin_switch(1);
-    land_season(test_adapter(), 
-        gen,
-        SRV_A,
-        "42".to_string(),
-        1,
-        prev,
-        Some(vec![episode("ours-s2e1")]),
-    );
+    land_season(test_adapter(), gen, SRV_A, "42".to_string(), 1, prev, Some(vec![episode("ours-s2e1")]));
     assert!(pump_season(test_state(), test_adapter()));
-    assert_eq!(listed_eps(), ["ours-s2e1"]);
-
+    assert_eq!(listed_eps(), ["theirs-e1"]);
+    assert_eq!(test_state().page(SRV_A, "42").unwrap().detail.as_ref().unwrap().episodes[0].rk, "ours-s2e1");
+    // a page that is gone takes its season's answer with it
+    let (gen, prev) = begin_switch(1);
+    keep_pages(test_state(), |sid, _| sid == SRV_A, false);
+    land_season(test_adapter(), gen, SRV_B, "42".to_string(), 1, prev, Some(vec![episode("late")]));
+    assert!(!pump_season(test_state(), test_adapter()));
     clear(test_state(), test_adapter());
 }
 
@@ -257,7 +207,7 @@ fn menu_play_season_load_inside_a_frame_still_installs_the_episode_list() {
     install_show_on(sid, "show-1", 1, &["stale"]);
 
     let frame = nj_base::task::FrameScope::enter();
-    load_season_now(test_state(), test_adapter(), 0);
+    load_season_now(test_state(), 0);
     drop(frame);
 
     server.join().unwrap();

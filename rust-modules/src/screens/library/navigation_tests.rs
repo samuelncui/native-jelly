@@ -2,6 +2,7 @@
 use super::*;
 use crate::ui::fixture::{FixtureArg, FixtureMeasure};
 use crate::ui::focus::{FocusEngine, Outcome};
+use crate::ui::screen::Enter;
 use nj_machine::machine::{Host, InputOwner, Tick};
 
 struct TestHost;
@@ -162,6 +163,10 @@ impl Fixture {
                 match effect.fx {
                     Fx::Remember { group, elem } => engine.remember_projected(ENTRY, group, elem),
                     Fx::Deliver(_, Delivery::Screen(event)) => queue.push_back(event),
+                    Fx::Seat(focus) => if let Outcome::Moved { from, to, by } =
+                        engine.enter(OWNER, page, focus, None, &self.cx(engine)) {
+                        queue.push_back(ScreenEvent::FocusMoved { from, to, by });
+                    },
                     Fx::App(app) => apps.push(app),
                     _ => {}
                 }
@@ -363,6 +368,60 @@ fn an_external_sources_selection_reseats_the_library_row_once_not_on_metadata_re
         Some(page.key(MORE)),
         "same-selection refresh must not leash the cursor"
     );
+}
+
+/// With shelves above it the listing is one part of the page. Its place under its heading is the
+/// same while it loads, when it could not be read and once it is there, and none of it is on a shelf.
+#[test]
+fn a_listing_under_shelves_is_read_out_in_its_own_place() {
+    use crate::ui::widgets::StatusKind;
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new(1, 12, 2);
+    let there = fixture.screen();
+    let first = there.layout.row_y(0, 0.0);
+    for (fetch, kind) in [(SecFetch::Loading, StatusKind::Working), (SecFetch::Failed, StatusKind::Failed)] {
+        fixture.publish(0, 0);
+        fixture.listing = fixture.listing.clone().with_fetch(fetch, -1);
+        let page = fixture.screen();
+        let engine = FocusEngine::new();
+        let cx = fixture.cx(&engine);
+        let (caption, reason) = page.status_text(&cx);
+        let overlay = page.status_overlay(&cx, &caption, reason.as_deref());
+        assert_eq!((overlay.kind, overlay.tiles.map(|tiles| tiles.first.y)), (kind, Some(first)));
+        assert!(!page.toolbar_shown(), "there is nothing to order or filter");
+        assert_eq!(page.first_group(), page.shelves[0].group, "the focus stays with the shelves");
+        let retry = page.place(&RETRY, &cx, At::SpringTarget);
+        assert_eq!(retry.is_some(), kind == StatusKind::Failed);
+        assert!(retry.is_none_or(|retry| retry.rect.y > first));
+    }
+}
+
+/// *Try again* that brought the listing hands the focus to its first poster, and the page stays where
+/// it is. An answer with nothing in it hands the focus to the toolbar.
+#[test]
+fn try_again_hands_the_focus_to_the_wall_it_brought() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::new(1, 12, 2);
+    for items in [12, 0] {
+        fixture.publish(0, 0);
+        fixture.listing = fixture.listing.clone().with_fetch(SecFetch::Failed, -1);
+        let mut page = fixture.screen();
+        page.initial = false;
+        let mut engine = FocusEngine::new();
+        let seat = page.key(RETRY);
+        fixture.step(&mut page, &mut engine, ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(seat) }));
+        let scroll = page.scroll_target;
+        assert!(scroll > 0.0, "rig: the listing is below the shelves");
+        fixture.publish(0, items);
+        fixture.step(&mut page, &mut engine, ScreenEvent::StoreChanged(StoreId::Browse.ord(), 1));
+        if let Outcome::Moved { from, to, by } = engine.reconcile(OWNER, &page, &fixture.cx(&engine)) {
+            fixture.step(&mut page, &mut engine, ScreenEvent::FocusMoved { from, to, by });
+        }
+        let focus = engine.current(OWNER).unwrap().elem;
+        if items == 0 { assert_eq!(focus, TYPE); continue; }
+        assert_eq!(page.pair.detail.index_of(focus), Some(0));
+        assert_eq!(page.scroll_target, scroll, "the page does not move");
+    }
 }
 
 #[test]

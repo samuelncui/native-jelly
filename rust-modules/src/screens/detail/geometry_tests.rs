@@ -80,7 +80,6 @@ fn bare(sid: ServerId, rk: &str) -> DetailScreen {
         next_elem: FIRST_ITEM_ELEM,
         key_by_local: Default::default(),
         local_by_key: Default::default(), gone_episodes: Default::default(),
-        return_pending: false,
         pending_season: None,
         season_settle: 0.0,
         preview_dwell: 0.0,
@@ -96,16 +95,12 @@ fn bare(sid: ServerId, rk: &str) -> DetailScreen {
         preview_started_for: None,
         preview_had_picture: false,
         trailer_ctl: super::trailer::Transport::IDLE,
-        restore_intent: None,
-        teardown_cleared: false,
-        refresh: DetailRefreshPhase::None,
-        refresh_gen: 0,
+        drawn_flow: std::cell::Cell::new(None),
+        open_at: None, away: true,
         scroll: Spring::at(0.0),
         scroll_target: 0.0,
-        free: false, episode_scroll: Spring::at(0.0), episode_free: false,
+        free: false, episodes: CardRow::new(), episode_lifts: RowLifts::new(), strip_h: std::cell::Cell::new(None),
         tab_scroll: Spring::at(0.0),
-        episode_scale: [Spring::at(1.0); EP_SCALE_MAX],
-        episode_text_lift: [crate::ui::text_lift::TextLift::new(); EP_SCALE_MAX],
         about_card_lift: crate::ui::text_lift::TextLift::new(),
         about_lang_lift: crate::ui::text_lift::TextLift::new(),
         related: CardRow::new(),
@@ -117,7 +112,7 @@ fn bare(sid: ServerId, rk: &str) -> DetailScreen {
         ctl_pop: CtlPop::new(),
         disc_unfurl: [Spring::at(0.0); hero::DISC_SLOTS],
         favourite: Default::default(),
-        favourite_room: false,
+        row_compact: false, pointer_focus: false,
         season_metrics: season::Metrics::new(),
         about_rows: about::Rows::new(),
         ground: AmbientWash::flat(theme::SURFACE_APP),
@@ -426,7 +421,7 @@ fn detail_focus_places_and_hit_map_agree_for_all_three_scrolled_strips() {
     let cast_elems: Vec<_> = (0..12).map(|i| cast::elem(i).unwrap()).collect();
 
     for scroll in [0.0, 137.0, 1024.0] {
-        screen.episode_scroll.jump(scroll);
+        screen.episodes.restore_scroll(scroll, 12, &episodes::STYLE);
         scroll_to(&mut screen, 2);
         assert_strip_hit_geometry(&screen, &episode_elems, &measure);
     }

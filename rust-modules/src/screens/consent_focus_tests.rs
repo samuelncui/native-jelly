@@ -422,8 +422,8 @@ fn a_hover_over_the_answer_band_parks_without_answering_anything() {
 /// **Toggling a switch must ask the engine for NOTHING.** Reported: "focus immediately jumps
 /// to Done". Legacy's `on_ok` wrote `ACTION_FOCUSED = true` on every flip; the honest
 /// re-proof now that focus lives entirely in the shared `FocusEngine` (never in a field this
-/// screen owns) is that `row_commit`'s switch arms emit no `Fx::Deliver(.., Enter(..))` at
-/// all — the ONLY channel this page has for moving focus anywhere (see `request_band_focus`
+/// screen owns) is that `row_commit`'s switch arms emit no `Fx::Seat(..)` at
+/// all — the ONLY channel this page has for moving focus anywhere (see `first_run`
 /// and the Delete row's own re-seat, above). With nothing asked for, the outer engine's
 /// current key is left exactly where it was: on the row that was toggled. A regression that
 /// reintroduces "ask for the band on every flip" would fail this immediately; a regression
@@ -445,7 +445,7 @@ fn toggling_a_switch_keeps_focus_on_the_row_it_toggled() {
     assert_eq!(handled, Handled::Yes, "OK on the Crash reports switch");
     assert_eq!(page.draft, (true, false), "…flips exactly that switch");
     assert!(
-        !out.iter().any(|s| matches!(&s.fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(_))))),
+        !out.iter().any(|s| matches!(&s.fx, Fx::Seat(_))),
         "a switch flip must ask the engine for NOTHING — not the band, not anywhere else; \
          whatever it asked for is where focus would jump to next, and the legacy bug asked \
          for Done explicitly"
@@ -482,7 +482,7 @@ fn toggling_a_value_back_never_leaves_focus_on_nothing() {
     assert_eq!(page.draft, (false, false), "the draft matches the stored answer again");
     assert!(page.band_labels().is_empty(), "…and Done goes away with it");
     assert!(
-        !out.iter().any(|s| matches!(&s.fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(_))))),
+        !out.iter().any(|s| matches!(&s.fx, Fx::Seat(_))),
         "removing Done must not ask the engine to re-seat anywhere either — with nothing \
          requested on either edit, the engine's own current key never left the table row \
          being toggled, so there is no Done for it to have been stranded on"

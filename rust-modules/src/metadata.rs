@@ -1,7 +1,7 @@
 //! Item detail data layer for the detail page: full metadata (genres, cast, crew,
 //! audio/subtitle streams), the TV season/episode hierarchy, and the related hubs (a member
-//! movie's collection hub split out into its own shelf) — fetched on demand into a single
-//! CURRENT item. Idiomatic Rust (String/Vec), like the browse catalog (pms.rs) — the fixed C
+//! movie's collection hub split out into its own shelf) — fetched on demand, one [`Page`] for each
+//! title that is open. Idiomatic Rust (String/Vec), like the browse catalog (pms.rs) — the fixed C
 //! buffers from the C port are gone.
 use std::os::raw::c_int;
 pub(crate) mod record;
@@ -21,15 +21,19 @@ use std::panic::catch_unwind;
 #[derive(Clone, Copy)]
 pub(crate) struct MetadataView<'a> {
     state: &'a MetadataState,
-    adapter: &'a MetadataAdapter,
 }
 
 impl<'a> MetadataView<'a> {
     pub(crate) fn new(owner: &'a crate::stores::metadata::MetadataStore) -> Self {
-        Self { state: owner.state(), adapter: owner.adapter_ref() }
+        Self { state: owner.state() }
     }
+    /// The item asked for last: the top page's, or the one the player is showing.
     pub(crate) fn current(&self) -> Option<&'a Detail> {
-        self.state.current.as_ref()
+        current(self.state)
+    }
+    /// The item of the page that shows `(sid, rk)`, whether that page is on top or covered.
+    pub(crate) fn of(&self, sid: crate::catalog::ServerId, rk: &str) -> Option<&'a Detail> {
+        self.state.page(sid, rk)?.detail.as_ref()
     }
     pub(crate) fn now_playing(&self) -> Option<&'a NowPlaying> {
         self.state.now.as_ref()
@@ -45,18 +49,25 @@ impl<'a> MetadataView<'a> {
     pub(crate) fn playing_chapters(&self) -> &'a [Chapter] {
         self.playing().map(|p| p.chapters.as_slice()).unwrap_or(&[])
     }
+    /// Is the item asked for last still on its way?
     pub(crate) fn detail_loading(&self) -> bool {
-        detail_loading(self.adapter)
+        detail_loading(self.state)
     }
-    pub(crate) fn season_loading(&self) -> bool {
-        season_loading(self.adapter)
+    /// Are rows of `(sid, rk)` still on their way ([`Detail::pending`])?
+    pub(crate) fn detail_rows_loading(&self, sid: crate::catalog::ServerId, rk: &str) -> bool {
+        self.state.page(sid, rk).is_some_and(|page| page.gen != page.rows_done
+            && page.detail.as_ref().is_some_and(|d| !d.pending.is_none()))
+    }
+    /// Is a season of `(sid, rk)` still on its way?
+    pub(crate) fn season_loading(&self, sid: crate::catalog::ServerId, rk: &str) -> bool {
+        self.state.page(sid, rk).is_some_and(|page| page.season != 0)
+    }
+    /// Has `(sid, rk)` never been read, although it was tried? So it stays while it is tried again.
+    pub(crate) fn detail_unread(&self, sid: crate::catalog::ServerId, rk: &str) -> bool {
+        self.state.page(sid, rk).is_some_and(|page| page.detail.is_none() && page.retry.fails() > 0)
     }
     pub(crate) fn detail_request_status(&self, sid: crate::catalog::ServerId, rk: &str) -> Option<bool> {
-        detail_request_status(self.adapter, sid, rk)
-    }
-    /// See [`detail_generation`] (free fn) for why a bare terminal `bool` is not enough identity.
-    pub(crate) fn detail_generation(&self) -> u32 {
-        detail_generation(self.adapter)
+        detail_request_status(self.state, sid, rk)
     }
     pub(crate) fn cached_playing(&self, sid: crate::catalog::ServerId, rk: &str, part: &str) -> Option<PlayingItem> {
         cached_playing(self.state, sid, rk, part)
@@ -107,14 +118,106 @@ pub(crate) struct Playhead {
 /// [`MetadataAdapter`].
 #[derive(Default)]
 pub(crate) struct MetadataState {
-    current: Option<Detail>,
+    /// One for each title that is open, the one asked for last at the end. A page is here as long
+    /// as the navigation has it ([`keep_pages`]), so Back finds it as it was left.
+    pages: Vec<Page>,
     now: Option<NowPlaying>,
     playing: Option<PlayingItem>,
     /// Segments the user has already skipped in THIS playback — see the retired `SKIPPED` static's
     /// doc.
     skipped: Vec<(MarkerKind, i64)>,
-    alt: AltStore,
 }
+
+/// What the store holds for one open title: the item, and the requests that are out for it. An
+/// answer finds its page by the title and the request it was asked with, so it can never land in
+/// another one.
+#[derive(Default)]
+struct Page {
+    sid: crate::catalog::ServerId,
+    rk: String,
+    detail: Option<Detail>,
+    /// The newest request for the item, 0 before the first.
+    gen: u32,
+    /// The request whose item has landed or failed: the page draws, and Play works.
+    done: u32,
+    /// The request whose rows have all landed or failed: nothing more arrives for it.
+    rows_done: u32,
+    /// The wait before a title whose first read failed is asked for again.
+    retry: crate::catalog::retry::Retry,
+    /// The number of the season the title was opened at, until the title is here: a read that is
+    /// tried again asks for it too.
+    open_at: Option<i64>,
+    /// The season that was open when that request went out.
+    asked_season: Option<String>,
+    /// The season fetch that is out, 0 for none.
+    season: u32,
+    alt: AltStore,
+    /// The newest look for its copies on the other servers, 0 for none.
+    alt_asked: u32,
+    /// Asked for by the player and shown by no page.
+    playing: Option<Playing>,
+}
+
+/// How far the player is with an item it asked for itself
+/// ([`MetadataCmd::RequestPlaying`](crate::stores::metadata::MetadataCmd::RequestPlaying)).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Playing {
+    /// The player opens once the item is here.
+    Starting,
+    /// The player is open; the item goes with it.
+    Open,
+}
+
+impl MetadataState {
+    fn page(&self, sid: crate::catalog::ServerId, rk: &str) -> Option<&Page> {
+        self.pages.iter().find(|page| crate::catalog::same_item((page.sid, &page.rk), (sid, rk)))
+    }
+    fn page_mut(&mut self, sid: crate::catalog::ServerId, rk: &str) -> Option<&mut Page> {
+        self.pages.iter_mut().find(|page| crate::catalog::same_item((page.sid, &page.rk), (sid, rk)))
+    }
+    /// The page of `(sid, rk)` as the current one, opened if there is none.
+    fn bring_forward(&mut self, sid: crate::catalog::ServerId, rk: &str) -> &mut Page {
+        let page = match self.pages.iter().position(|page| crate::catalog::same_item((page.sid, &page.rk), (sid, rk))) {
+            Some(i) => self.pages.remove(i),
+            None => Page { sid, rk: rk.to_string(), ..Page::default() },
+        };
+        self.pages.push(page);
+        self.pages.last_mut().expect("just pushed")
+    }
+    fn current_mut(&mut self) -> Option<&mut Detail> {
+        self.pages.last_mut()?.detail.as_mut()
+    }
+}
+
+/// Let go of every title that no page shows. The navigation is the one owner of what stays: it is
+/// asked every frame (`app::bridge::frame`), so there is no way off a page that forgets to say so.
+/// What only the player asked for goes when the player has closed.
+pub(crate) fn keep_pages(state: &mut MetadataState, shown: impl Fn(crate::catalog::ServerId, &str) -> bool, player: bool) {
+    state.pages.retain_mut(|page| {
+        if shown(page.sid, &page.rk) {
+            page.playing = None; // a page shows it now, and that one decides
+            return true;
+        }
+        if player && page.playing.is_some() {
+            page.playing = Some(Playing::Open);
+        }
+        page.playing == Some(Playing::Starting) || player && page.playing.is_some()
+    });
+}
+
+/// A detail fetch parked by a test: server, item, open season, generation.
+#[cfg(test)]
+type HeldDetail = (crate::catalog::ServerId, String, Option<OpenSeason>, u32);
+
+/// Detail requests out at once, superseded ones included: a superseded worker keeps its place until
+/// its own requests answer. A page shows before its slowest row is there, so a viewer can open and
+/// leave several while the first one's similar titles are still being computed, and a request past
+/// this bound leaves its page empty.
+const DETAIL_INFLIGHT: u32 = 8;
+
+/// Landings that may be queued before a pump: the item and its three rows for every request
+/// that may be out.
+const DETAIL_LANDINGS: usize = 4 * DETAIL_INFLIGHT as usize;
 
 /// The `Arc`'d worker half of one Metadata owner: the detail/season/alt-sources landing mailboxes,
 /// their generation counters, and (D3) the replay recorder's admission ledger over the detail
@@ -122,37 +225,31 @@ pub(crate) struct MetadataState {
 /// spawns; the adapter is never rotated (D3), so an old worker can always land into it.
 pub(crate) struct MetadataAdapter {
     detail_gen: std::sync::atomic::AtomicU32,
-    detail_done: std::sync::atomic::AtomicU32,
     detail_landing: nj_machine::landing::Landing<DetailKey, Option<Detail>>,
-    detail_want: std::sync::Mutex<Option<DetailKey>>,
     alt_gen: std::sync::atomic::AtomicU32,
     alt_roster_gen: std::sync::atomic::AtomicU32,
     alt_facts_gen: std::sync::atomic::AtomicU32,
-    alt_slot: std::sync::Mutex<Option<AltResult>>,
+    alt_results: std::sync::Mutex<Vec<AltResult>>,
     season_gen: std::sync::atomic::AtomicU32,
-    season_done: std::sync::atomic::AtomicU32,
-    season_result: std::sync::Mutex<Option<SeasonResult>>,
+    season_results: std::sync::Mutex<Vec<SeasonResult>>,
     tracker: std::sync::Mutex<record::Tracker>,
     /// TEST ONLY: the detail fetches [`request_detail`] admitted, parked here instead of on a
     /// worker thread — see [`MetadataAdapter::run_held_detail_fetches_for_test`].
     #[cfg(test)]
-    held_detail: std::sync::Mutex<Vec<(crate::catalog::ServerId, String, u32)>>,
+    held_detail: std::sync::Mutex<Vec<HeldDetail>>,
 }
 
 impl Default for MetadataAdapter {
     fn default() -> Self {
         Self {
             detail_gen: std::sync::atomic::AtomicU32::new(0),
-            detail_done: std::sync::atomic::AtomicU32::new(0),
-            detail_landing: nj_machine::landing::Landing::with_inflight(2, 4),
-            detail_want: std::sync::Mutex::new(None),
+            detail_landing: nj_machine::landing::Landing::with_inflight(DETAIL_LANDINGS, DETAIL_INFLIGHT),
             alt_gen: std::sync::atomic::AtomicU32::new(0),
             alt_roster_gen: std::sync::atomic::AtomicU32::new(0),
             alt_facts_gen: std::sync::atomic::AtomicU32::new(0),
-            alt_slot: std::sync::Mutex::new(None),
+            alt_results: std::sync::Mutex::new(Vec::new()),
             season_gen: std::sync::atomic::AtomicU32::new(0),
-            season_done: std::sync::atomic::AtomicU32::new(0),
-            season_result: std::sync::Mutex::new(None),
+            season_results: std::sync::Mutex::new(Vec::new()),
             tracker: std::sync::Mutex::new(record::Tracker::new(false)),
             #[cfg(test)]
             held_detail: std::sync::Mutex::new(Vec::new()),
@@ -178,26 +275,23 @@ impl MetadataAdapter {
         self.run_held_detail_fetches(|_| true)
     }
 
-    /// The superseded half only: fetches whose generation is no longer current, whose landings
+    /// The superseded half only: fetches whose generation is no page's any more, whose landings
     /// `pump_detail` discards anyway. [`begin_detail_request`] runs these right after it
-    /// supersedes them, BEFORE admitting the new request, so a superseded fetch hands back its
-    /// admission reservation — as the thread it replaces did, well inside a test's next step —
-    /// instead of holding one of the landing's four in-flight slots until a test drains it.
-    fn run_superseded_detail_fetches(&self) -> usize {
-        let current = self.detail_gen.load(std::sync::atomic::Ordering::SeqCst);
-        self.run_held_detail_fetches(|gen| gen != current)
+    /// supersedes them, BEFORE admitting the new request.
+    fn run_superseded_detail_fetches(&self, state: &MetadataState) -> usize {
+        self.run_held_detail_fetches(|gen| state.pages.iter().all(|page| page.gen != gen))
     }
 
     fn run_held_detail_fetches(&self, pick: impl Fn(u32) -> bool) -> usize {
         let run: Vec<_> = {
             let mut held = self.held_detail.lock().unwrap_or_else(|e| e.into_inner());
-            let (run, keep) = std::mem::take(&mut *held).into_iter().partition(|(_, _, gen)| pick(*gen));
+            let (run, keep) = std::mem::take(&mut *held).into_iter().partition(|(.., gen)| pick(*gen));
             *held = keep;
             run
         };
         let n = run.len();
-        for (sid, rk, gen) in run {
-            finish_detail_fetch(self, sid, &rk, gen, || fetch_full(sid, &rk));
+        for (sid, rk, season, gen) in run {
+            finish_detail_fetch(self, sid, &rk, gen, |land| fetch_full(sid, &rk, season.as_ref(), land));
         }
         n
     }
@@ -1445,6 +1539,35 @@ fn convert_ratings(it: &crate::catalog::Metadata) -> Vec<Rating> {
     out
 }
 
+/// A set of the parts of a [`Detail`] that answer on requests of their own.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Parts {
+    pub(crate) extras: bool,
+    pub(crate) collection: bool,
+    pub(crate) related: bool,
+    /// A show's season list, and with it the episodes.
+    pub(crate) seasons: bool,
+    pub(crate) episodes: bool,
+    /// The tracks and technical fields a show borrows from an episode.
+    pub(crate) streams: bool,
+}
+
+impl Parts {
+    fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+    fn or(self, more: Self) -> Self {
+        Self {
+            extras: self.extras || more.extras,
+            collection: self.collection || more.collection,
+            related: self.related || more.related,
+            seasons: self.seasons || more.seasons,
+            episodes: self.episodes || more.episodes,
+            streams: self.streams || more.streams,
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Detail {
@@ -1600,6 +1723,81 @@ pub(crate) struct Detail {
     /// when unset, like `versions`, so a recording from before the field still round-trips.
     #[serde(default, skip_serializing_if = "TrackChoice::is_unset")]
     pub(crate) tracks: TrackChoice,
+    /// The rows still on their way. Kept off the wire when there is none, like
+    /// `versions`.
+    #[serde(default, skip_serializing_if = "Parts::is_none")]
+    pub(crate) pending: Parts,
+    /// The parts whose request failed: empty on a first opening, what the page had on a refresh. A
+    /// part that is empty and in neither set is empty on the server.
+    #[serde(default, skip_serializing_if = "Parts::is_none")]
+    pub(crate) refused: Parts,
+    /// The season (`Season::rk`) that `episodes` lists, which `cur_season` is ahead of while a season
+    /// switch is out. Empty in a recording from before the field, where it is the current one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) listed: String,
+}
+
+impl Detail {
+    /// Take `parts` from `from`, an earlier or a later answer for the same item.
+    fn take(&mut self, parts: Parts, from: Detail) {
+        if parts.extras {
+            self.extras = from.extras;
+            self.trailer_rk = from.trailer_rk;
+        }
+        if parts.collection {
+            self.collection = from.collection;
+        }
+        if parts.related {
+            self.related = from.related;
+        }
+        if parts.streams {
+            self.apply_technicals(&VersionFacts {
+                part: String::new(),
+                vcodec: String::new(),
+                acodec: String::new(),
+                video_fps: from.video_fps,
+                video_resolution: from.video_resolution,
+                width: from.width,
+                height: from.height,
+                bitrate: from.bitrate,
+                container: from.container,
+                file: from.file,
+                size: from.size,
+                aspect_ratio: from.aspect_ratio,
+                video: from.video,
+                hdr: from.hdr,
+                dovi: from.dovi,
+                audio: from.audio,
+                subs: from.subs,
+            });
+        }
+        if parts.seasons || parts.episodes {
+            let listed = from.seasons.get(from.cur_season).map(|s| s.rk.clone()).filter(|_| from.listed.is_empty());
+            if parts.seasons {
+                self.seasons = from.seasons;
+            }
+            self.list_season(&listed.unwrap_or(from.listed), from.episodes);
+        }
+        // The two rows can now come from different answers: no title is in both.
+        if let Some(shelf) = &self.collection {
+            self.related.retain(|tile| shelf.members.iter().all(|member| member.rk != tile.rk));
+        }
+    }
+
+    /// Open the season `rk` with its `episodes`: the tab and the strip under it always change
+    /// together. `false`, and nothing changes, when the show has no such season.
+    fn list_season(&mut self, rk: &str, episodes: Vec<Episode>) -> bool {
+        let Some(i) = self.seasons.iter().position(|s| s.rk == rk) else { return false };
+        self.cur_season = i;
+        self.listed = rk.to_string();
+        self.episodes = episodes;
+        true
+    }
+
+    /// The season the viewer has open.
+    fn open_season(&self) -> Option<&str> {
+        self.seasons.get(self.cur_season).map(|season| season.rk.as_str())
+    }
 }
 
 /// **The audio and subtitle a viewer chose on the Detail page before pressing Play.** Each half is
@@ -1816,16 +2014,15 @@ impl Detail {
 
 /// the currently-loaded detail item, or None
 fn current(state: &MetadataState) -> Option<&Detail> {
-    state.current.as_ref()
+    state.pages.last()?.detail.as_ref()
 }
 /// TEST-ONLY installer for the loaded item. The UI's layout tests need a `Detail` on screen with
-/// no PMS behind them; every other writer of `CURRENT` goes through the landing mailbox, which is
+/// no PMS behind them; every other writer of a page goes through the landing mailbox, which is
 /// exactly the invariant those tests must not have to fake. Crate-global, so callers hold
 /// [`nj_base::testlock::serial`].
 #[cfg(test)]
 pub(crate) fn install_for_test(state: &mut MetadataState, d: Option<Detail>) {
-    nj_base::testlock::assert_held("the detail store (install_for_test)");
-    state.current = d;
+    set_current_for_test(state, d);
 }
 
 /// **OPTIMISTIC**, MAIN THREAD: flip what the LOADED item says about `(sid, rk)`'s watch state,
@@ -1854,12 +2051,17 @@ pub(crate) fn install_for_test(state: &mut MetadataState, d: Option<Detail>) {
 /// still's own resolver (`ui::detail::ep_state`) reads progress ahead of the watched mark, so an
 /// episode keeping its old `viewOffset` would still draw its resume bar and no check.
 ///
+/// Every open page is asked, the covered ones too: a title can be the item of one and a tile of
+/// another, and Back must not show it as it was before.
+///
 /// The landed refresh is the truth and silently corrects any of this; see [`crate::viewstate`].
 fn set_watched_local(state: &mut MetadataState, sid: crate::catalog::ServerId, rk: &str, on: bool) -> bool {
+    state.pages.iter_mut().filter_map(|page| page.detail.as_mut())
+        .fold(false, |hit, d| set_watched_on(d, sid, rk, on) || hit)
+}
+
+fn set_watched_on(d: &mut Detail, sid: crate::catalog::ServerId, rk: &str, on: bool) -> bool {
     {
-        let Some(d) = state.current.as_mut() else {
-            return false;
-        };
         // The RELATED shelf first, and unconditionally — it is the one store here whose rows are
         // OTHER items, so it is neither the loaded item nor one of its episodes and must not be
         // reached through either of their early returns below. A related tile is also the one the
@@ -1915,17 +2117,11 @@ fn set_watched_local(state: &mut MetadataState, sid: crate::catalog::ServerId, r
     }
 }
 
-/// drop the loaded detail (on leaving the detail page). Also supersedes any in-flight async
-/// fetch — otherwise a load requested on the way in lands after the page closed and silently
-/// repopulates CURRENT (and NOW, via `sync_now_playing`) behind whatever screen is now mounted.
+/// Drop every open item and every request that is out.
 fn clear(state: &mut MetadataState, adapter: &MetadataAdapter) {
-    supersede_detail(adapter);
-    state.current = None;
-    // The *Also available* copies describe the item that is going, so they go with it. Nothing
-    // reads them afterwards — the store is addressed and no page's pair can match an empty one —
-    // but a departing page should not leave another item's list in memory for the next one to be
-    // handed if it ever happened to share both halves of the address.
-    alt_clear(state);
+    record::cancel_all(adapter);
+    adapter.season_results.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    state.pages.clear();
 }
 
 /// The server/profile switch: unlike `clear()`, this drops the COMPLETE owned state — the `now`
@@ -1933,15 +2129,12 @@ fn clear(state: &mut MetadataState, adapter: &MetadataAdapter) {
 /// down and reopened mid-playback) do not belong to the NEXT profile. Adapter rotation is done by
 /// the caller (`stores::metadata::MetadataStore::run`, mirroring `PersonStore`/`SearchStore`),
 /// and it rotates BEFORE this runs, so `adapter` here is already the fresh one and nothing still
-/// targeting the retired `Arc` can land into this state. `supersede_detail` is still called, for
-/// symmetry with `clear()`, but rotation alone is what fences the old adapter's in-flight work.
+/// targeting the retired `Arc` can land into this state.
 fn reset(state: &mut MetadataState, adapter: &MetadataAdapter) {
-    supersede_detail(adapter);
-    state.current = None;
+    clear(state, adapter);
     state.now = None;
     state.playing = None;
     state.skipped.clear();
-    alt_clear(state);
 }
 
 /// TEST ONLY — install `d` as the loaded item, bypassing the fetch and its mailbox. The screens'
@@ -1955,7 +2148,12 @@ fn reset(state: &mut MetadataState, adapter: &MetadataAdapter) {
 #[cfg(test)]
 pub(crate) fn set_current_for_test(state: &mut MetadataState, d: Option<Detail>) {
     nj_base::testlock::assert_held("the detail store (set_current_for_test)");
-    state.current = d;
+    let Some(d) = d else {
+        state.pages.clear();
+        return;
+    };
+    let page = state.bring_forward(d.sid, &d.rk);
+    page.detail = Some(d);
 }
 
 /// TEST-ONLY installer for the playing item's markers: lets a rig put a segment under the playhead
@@ -2000,10 +2198,11 @@ pub(crate) struct NowPlaying {
 fn set_now_playing(state: &mut MetadataState, np: Option<NowPlaying>) {
     state.now = np;
 }
-/// Refresh `now_playing` from `current()` — call after a leaf `load_detail` (Continue-Watching /
+/// Refresh `now_playing` from the item `(sid, rk)` that just landed — call after a leaf `load_detail` (Continue-Watching /
 /// off-catalog play, where `current()` becomes the played leaf). A show/season load leaves it None.
-fn sync_now_playing(state: &mut MetadataState) {
-    let np = current(state).and_then(|d| match d.kind.as_str() {
+fn sync_now_playing(state: &mut MetadataState, sid: crate::catalog::ServerId, rk: &str) {
+    let landed = state.page(sid, rk).and_then(|page| page.detail.as_ref());
+    let np = landed.and_then(|d| match d.kind.as_str() {
         "episode" => Some(NowPlaying {
             is_episode: true,
             is_real_episode: true,
@@ -2176,6 +2375,9 @@ fn fetch_detail(sid: crate::catalog::ServerId, rk: &str) -> Option<(Detail, Stri
             Vec::new()
         },
         tracks: TrackChoice::default(),
+        pending: Parts::default(),
+        refused: Parts::default(),
+        listed: String::new(),
     };
     // audio/subtitle streams (movies carry Media/Part/Stream; a show does not — its
     // episodes do, so load_detail backfills a show's streams from its first episode).
@@ -2490,8 +2692,9 @@ impl PlayingItem {
 /// version's: playing version 0 from Home while the page shows version 2 is a miss. An empty `part`
 /// names no version and matches whichever the page holds.
 fn cached_playing(state: &MetadataState, sid: crate::catalog::ServerId, rk: &str, part: &str) -> Option<PlayingItem> {
-    current(state)
-        .filter(|d| crate::catalog::same_item((d.sid, &d.rk), (sid, rk)) && !d.audio.is_empty())
+    state.page(sid, rk)
+        .and_then(|page| page.detail.as_ref())
+        .filter(|d| !d.audio.is_empty())
         .filter(|d| part.is_empty() || d.part == part)
         .map(|d| PlayingItem {
             sid,
@@ -2927,24 +3130,25 @@ mod lang_matches_tests {
 /// fetch one item's full metadata and parse its streams into `d` — used to borrow a
 /// show's first-episode audio/subtitle tracks (the show container carries none).
 fn fetch_item_streams(sid: crate::catalog::ServerId, rk: &str, d: &mut Detail) {
-    if let Some(it) = crate::catalog::client_for(sid).and_then(|c| c.metadata(rk)) {
-        parse_streams(&it, d);
+    match crate::catalog::client_for(sid).and_then(|c| c.metadata(rk)) {
+        Some(it) => parse_streams(&it, d),
+        None => d.refused.streams = true,
     }
 }
 
-fn fetch_seasons(sid: crate::catalog::ServerId, rk: &str) -> Vec<Season> {
+/// `None` when the request failed, which is not a show without seasons ([`fetch_episodes`]' rule).
+fn fetch_seasons(sid: crate::catalog::ServerId, rk: &str) -> Option<Vec<Season>> {
     let mc = match crate::catalog::client_for(sid).and_then(|c| c.children(rk)) {
         Some(m) => m,
         None => {
-            // The empty Vec is the deliberate degrade (see `fetch_episodes`'s note), but by the
-            // time `fetch_full` prints `seasons=` the refusal and a show that genuinely has no
-            // seasons are the same zero — so the refusal has to say so HERE, or the log records a
+            // On a first opening `fetch_full` prints `seasons=0` for the refusal and for a show that
+            // genuinely has no seasons — so the refusal has to say so HERE, or the log records a
             // failed GET as a fact about the library.
             nj_base::eventlog::log(&format!("detail: rk={rk} — no season list (server unresolved, or it refused); the seasons= below is that, not a count"));
-            return Vec::new();
+            return None;
         }
     };
-    mc.metadata
+    Some(mc.metadata
         .iter()
         .filter(|x| x.kind == "season")
         .map(|x| Season {
@@ -2954,7 +3158,7 @@ fn fetch_seasons(sid: crate::catalog::ServerId, rk: &str) -> Vec<Season> {
             leaf_count: x.leaf_count,
             viewed_leaf_count: x.viewed_leaf_count,
         })
-        .collect()
+        .collect())
 }
 
 /// A season's episode list, or **None when the `/children` GET failed**. The failure has to stay
@@ -2962,10 +3166,6 @@ fn fetch_seasons(sid: crate::catalog::ServerId, rk: &str) -> Vec<Season> {
 /// for both is what let one transient GET blank a populated episode row, with no spinner, no error
 /// and no way to ask the tab again. Same rule browse.rs's page fetch carries with its `total < 0`
 /// sentinel ("a wiped-to-empty store here was a review-confirmed bug").
-///
-/// NB its siblings `fetch_seasons`/`fetch_related` deliberately KEEP the degrade-to-empty: both are
-/// only ever called from `fetch_full`, which builds a Detail from nothing — there is no previous
-/// list there to protect, and neither is worth failing the whole page over.
 fn fetch_episodes(sid: crate::catalog::ServerId, season_rk: &str) -> Option<Vec<Episode>> {
     let mc = crate::catalog::client_for(sid)?.children(season_rk)?;
     Some(mc.metadata.iter().map(convert_episode).collect())
@@ -3146,27 +3346,41 @@ fn project_extras(
     d.trailer_rk = winner.rk;
 }
 
-fn fetch_related(sid: crate::catalog::ServerId, rk: &str) -> RelatedRows {
-    // Same shape as `fetch_seasons` above: the degrade is deliberate, the silence is not —
-    // an item with no related hub and a refused GET both reach `fetch_full`'s `related=0`.
-    let refused = || nj_base::eventlog::log(&format!(
-        "detail: rk={rk} /related did not answer — the related= below is that refusal"
-    ));
+/// The collection the item is in and its similar titles, asked together. The collection goes to
+/// `collection` as soon as it answers; the similar titles, which the server computes and which never
+/// repeat one of its members, are the return value. Either is `None` when its request failed, which
+/// is not a title without any, and neither depends on the other's success.
+fn fetch_related(
+    sid: crate::catalog::ServerId,
+    rk: &str,
+    collection: impl FnOnce(Option<Option<CollectionShelf>>) + Send,
+) -> Option<Vec<Related>> {
     let client = crate::catalog::client_for(sid);
-    if let Some(j) = client.and_then(|c| c.jf()) {
-        // Asked together, the page waits for the slower of the two, which is normally the similar
-        // titles: the server computes those, and looks a collection up. Both land with the page,
-        // so no shelf moves what is already on screen. Neither depends on the other's success.
-        return std::thread::scope(|s| {
-            let collection = nj_base::task::beside(s, "detail-collection", || fetch_collection_jf(sid, rk));
-            let similar = j.similar_items(rk).unwrap_or_else(|| { refused(); Vec::new() });
-            related_rows_jf(&similar, collection.finish(), sid, rk)
-        });
+    let related = if let Some(j) = client.and_then(|c| c.jf()) {
+        std::thread::scope(|s| {
+            let members = nj_base::task::beside(s, "detail-collection", || {
+                let shelf = fetch_collection_jf(sid, rk);
+                let members: Vec<String> = shelf.iter().flatten().flat_map(|c| &c.members).map(|m| m.rk.clone()).collect();
+                collection(shelf);
+                members
+            });
+            let similar = j.similar_items(rk);
+            let members = members.finish();
+            similar.map(|items| related_rows_jf(&items, members, sid, rk))
+        })
+    } else {
+        let rows = client.and_then(|c| c.related(rk)).map(|mc| related_rows(&mc, sid, rk));
+        let (shelf, related) = rows.map_or((None, None), |rows| (Some(rows.collection), Some(rows.related)));
+        collection(shelf);
+        related
+    };
+    if related.is_none() {
+        // An item with no related hub and a refused GET both reach `fetch_full`'s `related=0`.
+        nj_base::eventlog::log(&format!(
+            "detail: rk={rk} /related did not answer — the related= below is that refusal"
+        ));
     }
-    client.and_then(|c| c.related(rk)).map(|mc| related_rows(&mc, sid, rk)).unwrap_or_else(|| {
-        refused();
-        RelatedRows::default()
-    })
+    related
 }
 
 /// How many of an item's collections are read for one with another member. The first nearly always
@@ -3176,16 +3390,16 @@ const COLLECTIONS_READ: usize = 3;
 /// The collection shelf of a Jellyfin item: of the collections it was added to, the first by name
 /// that shows the user another title. One request for the list, then one per collection tried.
 ///
-/// `None` also when a read fails, or on a server older than the route: the page is whole without
-/// the shelf. The log tells the three apart, and names no title.
-fn fetch_collection_jf(sid: crate::catalog::ServerId, rk: &str) -> Option<CollectionShelf> {
+/// The outer `None` is a failed read. No shelf is the answer for an item in none, and on a server
+/// older than the route. The log tells the three apart, and names no title.
+fn fetch_collection_jf(sid: crate::catalog::ServerId, rk: &str) -> Option<Option<CollectionShelf>> {
     use crate::catalog::collections::CollectionOutcome;
     let j = crate::catalog::client_for(sid)?.jf()?;
     let mut found = match j.collections_of(rk) {
         CollectionOutcome::Ok(page) => page.items,
         CollectionOutcome::Missing => {
             nj_base::eventlog::log(&format!("detail: rk={rk} — no collection list for it (an older server, or an item it does not have)"));
-            return None;
+            return Some(None);
         }
         CollectionOutcome::Denied | CollectionOutcome::Transport => {
             nj_base::eventlog::log(&format!("detail: rk={rk} — its collections did not answer"));
@@ -3202,10 +3416,10 @@ fn fetch_collection_jf(sid: crate::catalog::ServerId, rk: &str) -> Option<Collec
         };
         let shelf = collection_shelf_jf(of, &page, sid, rk);
         if shelf.is_some() {
-            return shelf;
+            return Some(shelf);
         }
     }
-    None
+    Some(None)
 }
 
 /// One collection and the first page of its members → the shelf, or `None` when the page shows no
@@ -3240,21 +3454,20 @@ fn collection_shelf_jf(
 /// capped at [`RELATED_MAX`].
 fn related_rows_jf(
     items: &[crate::jf::models::BaseItemDto],
-    collection: Option<CollectionShelf>,
+    members: Vec<String>,
     sid: crate::catalog::ServerId,
     rk: &str,
-) -> RelatedRows {
+) -> Vec<Related> {
     let mut seen = std::collections::HashSet::new();
     seen.insert(rk.to_string());
-    seen.extend(collection.iter().flat_map(|c| &c.members).map(|m| m.rk.clone()));
-    let related = items
+    seen.extend(members);
+    items
         .iter()
         .filter(|it| crate::catalog_fetch::jf_row::listable(it))
         .map(|it| crate::catalog_fetch::jf_row::row(it, sid, 0))
         .filter(|m| !m.rk.is_empty() && seen.insert(m.rk.clone()))
         .take(RELATED_MAX)
-        .collect();
-    RelatedRows { collection, related }
+        .collect()
 }
 
 /// Related tiles this shelf holds at most. PMS answers `/related` with several titled hubs and we
@@ -3341,111 +3554,181 @@ fn collection_shelf(
     Some(CollectionShelf { title: h.title.clone(), rk: String::new(), section, tag, members, count })
 }
 
-/// The full detail fetch for `rk` (movie or show): item metadata + cast + streams, plus — for
-/// shows — seasons, the first season's episodes and its stream backfill, plus the related hub.
-/// 2 PMS round-trips for a movie, 5 for a show.
+/// The extras row and the picker winner's rating key, with the word the log line names their source
+/// by. `None` when neither the list nor the trailer the item names answered.
+fn fetch_extras(sid: crate::catalog::ServerId, rk: &str, primary: &str) -> Option<(Vec<Extra>, String, &'static str)> {
+    match fetch_extras_rows(sid, rk) {
+        Some(rows) => {
+            let mut d = Detail::default();
+            project_extras(&mut d, sid, &rows, primary);
+            Some((d.extras, d.trailer_rk, "extras"))
+        }
+        // Refused extras GET: still try the parent's `primaryExtraKey` (one metadata GET)
+        // so a blip on `/extras` does not hide a trailer the parent already named.
+        // An empty extras *list* is a real answer and must not do this. The filled
+        // trailer is also the shelf's one tile.
+        None => fetch_primary_trailer(sid, primary).map(|e| {
+            let trailer_rk = e.rk.clone();
+            (vec![e], trailer_rk, "primary")
+        }),
+    }
+}
+
+/// One detail fetch on its way to the page: the item, and the rows that land after it. A row may
+/// answer before the item does; it then lands with it.
+struct Filling<'a> {
+    land: &'a (dyn Fn(Detail) + Sync),
+    inner: std::sync::Mutex<FillingInner>,
+}
+
+/// Writes a row's answer, or its failure, into the item.
+type FillRow = Box<dyn FnOnce(&mut Detail) + Send>;
+
+#[derive(Default)]
+struct FillingInner {
+    item: Option<Detail>,
+    /// Row answers that came before the item.
+    early: Vec<FillRow>,
+    /// Rows whose request is still out.
+    out: u32,
+}
+
+impl<'a> Filling<'a> {
+    fn new(land: &'a (dyn Fn(Detail) + Sync)) -> Self {
+        Self { land, inner: Default::default() }
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, FillingInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// A row's request goes out.
+    fn asked(&self) {
+        self.lock().out += 1;
+    }
+    /// A row's request is over. What the last row completes is not landed here; it is the fetch's
+    /// own result.
+    fn row(&self, fill: impl FnOnce(&mut Detail) + Send + 'static) {
+        let mut g = self.lock();
+        g.out -= 1;
+        let out = g.out;
+        match g.item.as_mut() {
+            Some(d) => {
+                fill(d);
+                if out > 0 {
+                    (self.land)(d.clone());
+                }
+            }
+            None => g.early.push(Box::new(fill)),
+        }
+    }
+    /// The item is complete: the page can draw it and play it.
+    fn item(&self, mut d: Detail) {
+        let mut g = self.lock();
+        for fill in g.early.drain(..) {
+            fill(&mut d);
+        }
+        if g.out > 0 {
+            (self.land)(d.clone());
+        }
+        g.item = Some(d);
+    }
+    fn finish(self) -> Option<Detail> {
+        self.inner.into_inner().unwrap_or_else(|e| e.into_inner()).item
+    }
+}
+
+/// The full detail fetch for `rk` (movie or show), in the order the page shows it. `land` gets the
+/// ITEM first — its metadata, cast and streams, and for a show its seasons, the episodes of `season`
+/// (the one the page has open; the first when it names none the show has) and the streams of the
+/// episode Play starts, because those rows sit directly under the hero and a show nobody has started
+/// has nothing to play without them. The rows below are asked beside it and land as
+/// each answers: a server can take seconds to compute similar titles. The complete `Detail` is the
+/// return value; what failed is in [`Detail::refused`].
 ///
 /// PURE NETWORK + PARSING — it touches no `static mut`, which is what let it run either on the
 /// main thread or on a worker ([`request_detail`]) while a synchronous caller still existed
 /// (phase 12/D7 deleted the last one, `load_detail_now`; see that deletion's note below). Keep it
 /// that way: installing the result is the caller's job, and on the async path that must happen on
 /// the main thread (see the `DETAIL_LANDING`/`land_detail` note).
-fn fetch_full(sid: crate::catalog::ServerId, rk: &str) -> Option<Detail> {
-    // `ms=` is the whole chain's wall clock. It is the exact cost `request_detail` moves off the
-    // SDL loop, so it is the number to read when judging whether a call site can afford to block
-    // — note the framedrop breakdown CANNOT show it (fd_pc0 starts after event handling).
+fn fetch_full(sid: crate::catalog::ServerId, rk: &str, season: Option<&OpenSeason>, land: &(dyn Fn(Detail) + Sync)) -> Option<Detail> {
+    // The log line's clocks: `item_ms=` is what the viewer waited for the page, `extras_ms=` and
+    // `related_ms=` when each row was there, `ms=` the whole fetch — note the framedrop breakdown
+    // CANNOT show any of it (fd_pc0 starts after event handling).
     let t0 = std::time::Instant::now();
-    // The ONE line that says a detail page was asked for and got nothing — the summary at the end
-    // of this function prints on success only, and nothing downstream can speak for the failure.
-    // Its worst shape is the page opened through `detail::open_rk`, which clears before requesting:
-    // `current()` is then None, `detail_loading()` settles the moment this lands so the spinner
-    // GOES, and the page sits on the catalog row's hero art with an empty body that nothing
-    // re-requests. The other request sites keep whatever was loaded, so they degrade more quietly —
-    // but all four are equally silent in the log without this, and byte-identical to the user
-    // never having pressed OK.
-    //
-    // Worded as "no metadata" rather than "the GET failed": `fetch_detail` is
-    // `client_for(sid)?.metadata(rk)?`, so this arm is also taken when the server id resolves to no
-    // client at all and no request was ever issued. One line for both is right — the page is equally
-    // empty either way — but it must not assert a round trip that may not have happened.
+    let filling = Filling::new(land);
     // `/related` needs only the key, so it goes beside the item; the scope joins it on every exit.
-    let (d, extras_src) = std::thread::scope(|s| {
-        let related = nj_base::task::beside(s, "detail-related", || fetch_related(sid, rk));
+    let (item_ms, extras_ms, related_ms, extras_src) = std::thread::scope(|s| {
+        filling.asked();
+        filling.asked();
+        let related = nj_base::task::beside(s, "detail-related", || {
+            let answer = fetch_related(sid, rk, |answer| filling.row(move |d| {
+                d.pending.collection = false;
+                match answer {
+                    Some(shelf) => d.collection = shelf,
+                    None => d.refused.collection = true,
+                }
+            }));
+            let ms = t0.elapsed().as_millis();
+            filling.row(move |d| {
+                d.pending.related = false;
+                match answer {
+                    Some(rows) => d.related = rows,
+                    None => d.refused.related = true,
+                }
+            });
+            ms
+        });
+        // The ONE line that says a detail page was asked for and got nothing — the summary at the end
+        // of this function prints on success only, and nothing downstream can speak for the failure.
+        // Its worst shape is the page opened through `detail::open_rk`, which clears before requesting:
+        // `current()` is then None, `detail_loading()` settles the moment this lands so the spinner
+        // GOES, and the page sits on the catalog row's hero art with an empty body that nothing
+        // re-requests. The other request sites keep whatever was loaded, so they degrade more quietly —
+        // but all four are equally silent in the log without this, and byte-identical to the user
+        // never having pressed OK.
+        //
+        // Worded as "no metadata" rather than "the GET failed": `fetch_detail` is
+        // `client_for(sid)?.metadata(rk)?`, so this arm is also taken when the server id resolves to no
+        // client at all and no request was ever issued. One line for both is right — the page is equally
+        // empty either way — but it must not assert a round trip that may not have happened.
         let Some((mut d, primary_extra_key)) = fetch_detail(sid, rk) else {
             nj_base::eventlog::log(&format!(
                 "detail: rk={rk} sid={sid:?} — no metadata (server unresolved, or it refused)"
             ));
             return None;
         };
-        if d.is_show {
-            // The seasons and the on-deck episode's streams need nothing from each other: asked together.
-            let hero_ep = d.on_deck.as_ref().map(|e| e.rk.clone());
-            std::thread::scope(|s| {
-                let seasons = nj_base::task::beside(s, "detail-seasons", || fetch_seasons(sid, rk));
-                if let Some(ep_rk) = &hero_ep {
-                    fetch_item_streams(sid, ep_rk, &mut d);
-                }
-                d.seasons = seasons.finish();
-            });
-            if let Some(s0) = d.seasons.first() {
-                // a first-season failure is not worth failing the whole page over — the hero, cast
-                // and Related still load, and there is no previous list here to protect. It is still
-                // named, because the `eps=` below cannot tell it from a season with no episodes.
-                d.episodes = fetch_episodes(sid, &s0.rk).unwrap_or_else(|| {
-                    nj_base::eventlog::log(&format!(
-                        "detail: rk={rk} season rk={} /children did not answer — the eps= below is that refusal",
-                        s0.rk));
-                    Vec::new()
-                });
-            }
-            // A show carries no streams itself — backfill from ONE episode: the one the hero is
-            // about, which is the one Play starts (`on_deck` when the show has been started, else
-            // its first). Everything downstream reads this as "the show's" media, so borrowing from
-            // a different episode than the button plays would have the chips, the About footer and
-            // "how this plays" describing a file the user is not about to watch.
-            if let Some(ep_rk) = d.episodes.first().map(|e| e.rk.clone()).filter(|_| hero_ep.is_none()) {
-                fetch_item_streams(sid, &ep_rk, &mut d);
-                // NB `part`/`vcodec`/`acodec` are deliberately NOT backfilled. They are the item's OWN
-                // playable file, and "a show has an empty part" is load-bearing elsewhere — `app.rs`'s
-                // play trigger reads it as "this is a show, take the episode's resume point instead",
-                // so filling it here would silently hand a show's duration to an episode's playback.
-                // A consumer that wants to know how the HERO's episode will play asks the episode
-                // (`ui::detail::draw_play_mode`), which is also the only place that knows which
-                // episode the button would start.
-            }
-        }
-        // Movie/show: the extras GET overlaps `/related`, already in flight. Episode/season pages never
-        // show the Trailer control, so they must not pay extras I/O. A refused thread asks on this one.
-        let extras_src: &'static str;
-        if extras_wanted(&d.kind) {
-            let extras = nj_base::task::beside(s, "detail-extras", || fetch_extras_rows(sid, rk)).finish();
-            match extras {
-                Some(rows) => {
-                    extras_src = "extras";
-                    project_extras(&mut d, sid, &rows, &primary_extra_key);
-                }
-                None => {
-                    // Refused extras GET: still try the parent's `primaryExtraKey` (one metadata GET)
-                    // so a blip on `/extras` does not hide a trailer the parent already named.
-                    // An empty extras *list* is a real answer and must not do this. The filled
-                    // trailer is also the shelf's one tile.
-                    if let Some(e) = fetch_primary_trailer(sid, &primary_extra_key) {
-                        d.trailer_rk = e.rk.clone();
-                        d.extras = vec![e];
-                        extras_src = "primary";
-                    } else {
-                        extras_src = "none";
+        d.pending.collection = true;
+        d.pending.related = true;
+        // Episode/season pages never show the Trailer control, so they must not pay extras I/O.
+        let extras = extras_wanted(&d.kind).then(|| {
+            d.pending.extras = true;
+            filling.asked();
+            let filling = &filling;
+            nj_base::task::beside(s, "detail-extras", move || {
+                let answer = fetch_extras(sid, rk, &primary_extra_key);
+                let ms = t0.elapsed().as_millis();
+                let src = answer.as_ref().map_or("none", |(_, _, src)| *src);
+                filling.row(move |d| {
+                    d.pending.extras = false;
+                    match answer {
+                        Some((extras, trailer_rk, _)) => {
+                            d.extras = extras;
+                            d.trailer_rk = trailer_rk;
+                        }
+                        None => d.refused.extras = true,
                     }
-                }
-            }
-        } else {
-            extras_src = "skip";
+                });
+                (ms, src)
+            })
+        });
+        if d.is_show {
+            fetch_show(sid, rk, season, &mut d);
         }
-        let related = related.finish();
-        d.related = related.related;
-        d.collection = related.collection;
-        Some((d, extras_src))
+        filling.item(d);
+        let item_ms = t0.elapsed().as_millis();
+        let (extras_ms, extras_src) = extras.map_or((0, "skip"), |extras| extras.finish());
+        Some((item_ms, extras_ms, related.finish(), extras_src))
     })?;
+    let d = filling.finish()?;
     // The item's IDENTITY and the SHAPE of what came back — never its title. `scrub_local` runs
     // on every line in every build, but nothing in a line distinguishes a programme title from
     // ordinary prose (`eventlog::scrub`'s `a_bare_quoted_title_is_explicitly_out_of_scope_for_the_scrubber`),
@@ -3453,11 +3736,76 @@ fn fetch_full(sid: crate::catalog::ServerId, rk: &str) -> Option<Detail> {
     // from the day it was added until phase 11 — `'{}'` with `d.title` in it, on every detail
     // open, in a log the maintainer routinely pastes into a public issue.
     nj_base::eventlog::log(&format!(
-        "detail: sid={} rk={} show={} genres={} cast={} crew={} seasons={} eps={} related={} collection={} audio={} subs={} trailer={} extras={} ms={}",
+        "detail: sid={} rk={} show={} genres={} cast={} crew={} seasons={} eps={} related={} collection={} audio={} subs={} trailer={} extras={} item_ms={item_ms} extras_ms={extras_ms} related_ms={related_ms} ms={}",
         d.sid.raw(), d.rk, d.is_show, d.genres.len(), d.cast.len(), d.crew.len(), d.seasons.len(), d.episodes.len(),
         d.related.len(), d.collection.as_ref().map_or(0, |c| c.members.len()), d.audio.len(), d.subs.len(), u8::from(d.trailer().is_some()), extras_src, t0.elapsed().as_millis()
     ));
     Some(d)
+}
+
+/// The season a show's page has open or goes back to.
+#[derive(Clone)]
+enum OpenSeason {
+    Key(String),
+    Number(i64),
+}
+
+impl OpenSeason {
+    fn is(&self, season: &Season) -> bool {
+        match self {
+            Self::Key(rk) => season.rk == *rk,
+            Self::Number(n) => season.index == *n,
+        }
+    }
+}
+
+/// What a show's page needs beyond its own metadata before it can stand: the seasons, the episodes
+/// of the open one and one episode's streams. What did not answer is in [`Detail::refused`]: a
+/// refresh then keeps what the page has, and a first opening goes without it rather than failing the
+/// whole page.
+fn fetch_show(sid: crate::catalog::ServerId, rk: &str, season: Option<&OpenSeason>, d: &mut Detail) {
+    // The seasons and the on-deck episode's streams need nothing from each other: asked together.
+    let hero_ep = d.on_deck.as_ref().map(|e| e.rk.clone());
+    std::thread::scope(|s| {
+        let seasons = nj_base::task::beside(s, "detail-seasons", || fetch_seasons(sid, rk));
+        if let Some(ep_rk) = &hero_ep {
+            fetch_item_streams(sid, ep_rk, d);
+        }
+        match seasons.finish() {
+            Some(seasons) => d.seasons = seasons,
+            None => d.refused.seasons = true,
+        }
+    });
+    let open = d.seasons.iter().find(|s| season.is_some_and(|open| open.is(s))).or_else(|| d.seasons.first()).map(|s| s.rk.clone());
+    if let Some(open) = open {
+        match fetch_episodes(sid, &open) {
+            Some(episodes) => { d.list_season(&open, episodes); }
+            None => {
+                // Named here, because the `eps=` below cannot tell it from a season with no episodes.
+                nj_base::eventlog::log(&format!(
+                    "detail: rk={rk} season rk={} /children did not answer — the eps= below is that refusal",
+                    open));
+                d.refused.episodes = true;
+            }
+        }
+    }
+    // A show carries no streams itself — backfill from ONE episode: the one the hero is
+    // about, which is the one Play starts (`on_deck` when the show has been started, else
+    // its first). Everything downstream reads this as "the show's" media, so borrowing from
+    // a different episode than the button plays would have the chips, the About footer and
+    // "how this plays" describing a file the user is not about to watch.
+    if let Some(ep_rk) = d.episodes.first().map(|e| e.rk.clone()).filter(|_| hero_ep.is_none()) {
+        fetch_item_streams(sid, &ep_rk, d);
+        // NB `part`/`vcodec`/`acodec` are deliberately NOT backfilled. They are the item's OWN
+        // playable file, and "a show has an empty part" is load-bearing elsewhere — `app.rs`'s
+        // play trigger reads it as "this is a show, take the episode's resume point instead",
+        // so filling it here would silently hand a show's duration to an episode's playback.
+        // A consumer that wants to know how the HERO's episode will play asks the episode
+        // (`ui::detail::draw_play_mode`), which is also the only place that knows which
+        // episode the button would start.
+    } else if hero_ep.is_none() && (d.refused.seasons || d.refused.episodes) {
+        d.refused.streams = true;
+    }
 }
 
 // `load_detail_now` — `request_detail` but BLOCKING, `pub(crate) fn load_detail_now(sid, rk)` —
@@ -3469,7 +3817,7 @@ fn fetch_full(sid: crate::catalog::ServerId, rk: &str) -> Option<Detail> {
 // `open_rk_season` nor the headless triggers named it either — `grep -rn load_detail_now` found
 // exactly one call site left, `stores/metadata.rs`'s `MetadataCmd::LoadDetailNow` arm, itself
 // called only by `app/input.rs`'s `activate_card`'s show/season Play. That conversion (D7: the
-// press now issues `RequestDetail` and defers play-vs-open to a landing-driven continuation,
+// press now issues `RequestPlaying` and defers play-vs-open to a landing-driven continuation,
 // `app::input::menu_play_tick`) removed the last caller, so the function — and the `MetadataCmd`
 // variant that wrapped it — are gone rather than left as unreachable dead code.
 
@@ -3477,36 +3825,25 @@ fn fetch_full(sid: crate::catalog::ServerId, rk: &str) -> Option<Detail> {
 // Opening a detail page used to block the SDL loop on 2 (movie) to 5 (show) sequential PMS
 // round-trips, straight off the key handler. `request_detail` spawns the fetch and `pump_detail`
 // installs the result — the page mounts THIS frame on the catalog row's art/title/summary and
-// fills in a beat later. Same shape as the season mailbox below and route.rs's play resolve.
+// fills in a beat later: the item in one landing, then the rows whose own requests take longer.
 //
-// The worker MUST NOT write CURRENT. `current()` (via `MetadataView`) hands out a `&'a Detail`,
+// The worker MUST NOT write a page. `current()` (via `MetadataView`) hands out a `&'a Detail`,
 // borrowed from the owner, that ~25 draw sites read within a frame, so a background store would
 // drop the old `Detail` under a live reference — a use-after-free, not a lint. Keeping the main
 // thread the sole writer is precisely what makes that borrow sound, so the worker's only output
 // is the mailbox.
 type DetailKey = (crate::catalog::ServerId, String);
 
-/// The addressed request's status: None means another item (or no request), true means
-/// in flight, false means the matching request settled, including failure/refusal.
-fn detail_request_status(adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str) -> Option<bool> {
-    let want = adapter.detail_want.lock().unwrap_or_else(|e| e.into_inner());
-    want.as_ref().filter(|(wanted_sid, wanted_rk)| *wanted_sid == sid && wanted_rk == rk)
-        .map(|_| detail_loading(adapter))
-}
-
-/// Generation of the most recently admitted detail request (bumped once, synchronously, by
-/// [`begin_detail_request`]). A bare `Option<bool>` from [`detail_request_status`] answers
-/// "settled?" with no identity — it cannot distinguish "MY request settled" from "an older
-/// request for the same address settled". Callers that need to pin an obligation to their own
-/// request read this generation before admission and require a later read to be strictly newer.
-fn detail_generation(adapter: &MetadataAdapter) -> u32 {
-    adapter.detail_gen.load(std::sync::atomic::Ordering::SeqCst)
+/// The addressed request's status: None means the item is not open (or was never asked for), true
+/// means in flight, false means its newest request settled, including failure/refusal.
+fn detail_request_status(state: &MetadataState, sid: crate::catalog::ServerId, rk: &str) -> Option<bool> {
+    state.page(sid, rk).filter(|page| page.gen != 0).map(|page| page.gen != page.done)
 }
 
 #[cfg(test)]
-pub(crate) fn begin_detail_for_test(adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str) -> u32 {
+pub(crate) fn begin_detail_for_test(state: &mut MetadataState, adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str) -> u32 {
     nj_base::testlock::assert_held("the detail store (begin_detail_for_test)");
-    let (gen, _, admission) = begin_detail_request(adapter, sid, rk);
+    let (gen, _, admission) = begin_detail_request(state, adapter, sid, rk);
     admission.expect("synthetic detail request must have a reserved completion");
     gen
 }
@@ -3523,6 +3860,15 @@ pub(crate) fn land_detail_for_test(state: &mut MetadataState, adapter: &std::syn
     pump_detail(state, adapter)
 }
 
+/// The first landing of a request whose rows are still out, through the production path.
+#[cfg(test)]
+pub(crate) fn land_detail_so_far_for_test(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, gen: u32, detail: Detail) -> bool {
+    nj_base::testlock::assert_held("the detail store (land_detail_so_far_for_test)");
+    let (sid, rk) = (detail.sid, detail.rk.clone());
+    land_detail_so_far(adapter, sid, &rk, gen, detail);
+    pump_detail(state, adapter)
+}
+
 fn detail_addr(gen: u32) -> nj_machine::machine::Addr {
     nj_machine::machine::Addr {
         to: nj_machine::machine::MachineId::Store(crate::stores::StoreId::Metadata.ord()),
@@ -3530,21 +3876,9 @@ fn detail_addr(gen: u32) -> nj_machine::machine::Addr {
     }
 }
 
-/// Invalidate any in-flight/pending detail fetch and mark the mailbox settled: bump the
-/// generation (so a late landing is discarded by `pump_detail`), catch DETAIL_DONE up to it
-/// (`detail_loading()` → false), and clear the landing. Returns the fresh generation.
-fn supersede_detail(adapter: &MetadataAdapter) -> u32 {
-    use std::sync::atomic::Ordering;
-    let gen = adapter.detail_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    adapter.detail_done.store(gen, Ordering::SeqCst);
-    record::cancel_all(adapter);
-    *adapter.detail_want.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    gen
-}
-
 /// Post a finished fetch to the landing, addressed by the generation the request minted and
-/// keyed by the item it fetched. An older fetch landing late is refused by [`pump_detail`]'s
-/// generation check, so ordering in the queue is never what protects a newer result. Called from
+/// keyed by the item it fetched. An older fetch landing late, or one for a title that is no longer
+/// open, is refused by [`pump_detail`], so ordering in the queue is never what protects a newer result. Called from
 /// the worker (and from the tests, which is the point of it being a named function).
 fn land_detail(adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str, gen: u32, d: Option<Detail>) {
     let addr = detail_addr(gen);
@@ -3553,40 +3887,58 @@ fn land_detail(adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &st
     record::put(adapter, addr, (sid, rk.to_string()), d);
 }
 
-/// Mint the request: supersede the season, bump the generation, record what the page awaits
-/// and admit the request. The spawn is the caller's; a refused one is `refused` back.
-fn begin_detail_request(adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str) -> (
+/// Post what a running fetch has so far; [`land_detail`] still ends the request.
+fn land_detail_so_far(adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str, gen: u32, d: Detail) {
+    record::progress(adapter, detail_addr(gen), (sid, rk.to_string()), Some(d));
+}
+
+/// Mint the request: bring the title's page forward, supersede what is out for it and admit the
+/// request. Requests for other titles go on. The spawn is the caller's; a refused one is `refused`
+/// back.
+fn begin_detail_request(state: &mut MetadataState, adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str) -> (
     u32, nj_machine::machine::Addr, Result<(), nj_machine::landing::AdmissionError>,
 ) {
-    use std::sync::atomic::Ordering;
-    // drop any season fetch in flight for the OLD item — its landing would patch the new one
-    supersede_season(adapter);
-    // NOT supersede_detail(): the generation must move (a stale landing is discarded) but
-    // DETAIL_DONE must stay behind so `detail_loading()` reports this fetch as in flight
-    let gen = adapter.detail_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    record::cancel_all(adapter);
+    let gen = adapter.detail_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let page = state.bring_forward(sid, rk);
+    page.asked_season = page.detail.as_ref().and_then(|d| d.open_season().map(str::to_owned));
+    // the item brings its episodes along; a season fetch still out would patch the new list
+    page.season = 0;
+    page.gen = gen;
     #[cfg(test)]
-    adapter.run_superseded_detail_fetches();
-    *adapter.detail_want.lock().unwrap_or_else(|e| e.into_inner()) = Some((sid, rk.to_string()));
+    adapter.run_superseded_detail_fetches(state);
     let addr = detail_addr(gen);
     let admission = record::admit(adapter, addr);
     if admission.is_err() {
         // Rejected admission owns no queued terminal: settle this new generation synchronously.
-        // clear() cancelled previous workers but kept their reservations until acknowledgement.
-        adapter.detail_done.store(gen, Ordering::SeqCst);
+        let page = state.bring_forward(sid, rk);
+        (page.done, page.rows_done) = (gen, gen);
+        if page.detail.is_none() { page.retry.failed(); }
         nj_base::eventlog::log(&format!("detail: request rk={rk} REFUSED — {} in flight", adapter.detail_landing_ref().inflight(addr.to)));
     }
     (gen, addr, admission)
 }
 
-/// MAIN THREAD, NON-BLOCKING. Supersedes any in-flight load and spawns the fetch; the result
-/// lands via [`pump_detail`]. The caller mounts the detail page this same frame.
+/// MAIN THREAD, NON-BLOCKING. Spawns the fetch, in place of one still out for the same title; the
+/// result lands via [`pump_detail`]. The caller mounts the detail page this same frame.
 ///
 /// `sid` names the server to ask and is captured by the CALLER, on the main thread — the worker
 /// must not read the current server (see the fetch block's note), and the page being opened may
 /// belong to a machine that is not the current one at all.
-fn request_detail(adapter: &std::sync::Arc<MetadataAdapter>, sid: crate::catalog::ServerId, rk: &str) {
-    request_detail_with_spawn(adapter, sid, rk, |gen| {
+///
+/// `open_at` is the number of the season a show is to be shown at. Without one, a title that is not
+/// here yet is asked for at the season it was opened at, and a refresh asks for the season the page
+/// has open, so the landing changes neither the tab nor the strip under it.
+fn request_detail(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, sid: crate::catalog::ServerId, rk: &str, open_at: Option<i64>) {
+    let page = state.bring_forward(sid, rk);
+    let season = match &page.detail {
+        None => {
+            page.open_at = open_at.or(page.open_at);
+            page.open_at.map(OpenSeason::Number)
+        }
+        Some(d) => open_at.map(OpenSeason::Number)
+            .or_else(|| d.open_season().map(|rk| OpenSeason::Key(rk.to_owned()))),
+    };
+    request_detail_with_spawn(state, adapter, sid, rk, |gen| {
         let rk = rk.to_string();
         let adapter = std::sync::Arc::clone(adapter);
         crate::stores::tape::admit(serde_json::json!({"store":"metadata",
@@ -3596,20 +3948,25 @@ fn request_detail(adapter: &std::sync::Arc<MetadataAdapter>, sid: crate::catalog
             // when it chooses, never on a thread racing its assertions.
             #[cfg(test)]
             {
-                adapter.held_detail.lock().unwrap_or_else(|e| e.into_inner()).push((sid, rk, gen));
+                adapter.held_detail.lock().unwrap_or_else(|e| e.into_inner()).push((sid, rk, season, gen));
                 true
             }
             #[cfg(not(test))]
             nj_base::task::spawn_small("detail", move || {
-                finish_detail_fetch(&adapter, sid, &rk, gen, || fetch_full(sid, &rk));
+                finish_detail_fetch(&adapter, sid, &rk, gen, |land| fetch_full(sid, &rk, season.as_ref(), land));
             })
         })
     });
 }
 
+#[cfg(test)]
+fn request_detail_for_test(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, sid: crate::catalog::ServerId, rk: &str) {
+    run(state, adapter, crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.to_string(), season: None });
+}
+
 /// Shared admission/spawn path; tests inject a spawn outcome without starting network workers.
-fn request_detail_with_spawn(adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str, spawn: impl FnOnce(u32) -> bool) {
-    let (gen, addr, admission) = begin_detail_request(adapter, sid, rk);
+fn request_detail_with_spawn(state: &mut MetadataState, adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str, spawn: impl FnOnce(u32) -> bool) {
+    let (gen, addr, admission) = begin_detail_request(state, adapter, sid, rk);
     if admission.is_err() { return; }
     if !spawn(gen) {
         // no worker means nothing will ever land on its own: the refusal record is what settles
@@ -3620,10 +3977,12 @@ fn request_detail_with_spawn(adapter: &MetadataAdapter, sid: crate::catalog::Ser
 
 fn finish_detail_fetch(
     adapter: &MetadataAdapter, sid: crate::catalog::ServerId, rk: &str, gen: u32,
-    fetch: impl FnOnce() -> Option<Detail> + std::panic::UnwindSafe,
+    fetch: impl FnOnce(&(dyn Fn(Detail) + Sync)) -> Option<Detail> + std::panic::UnwindSafe,
 ) {
     // Publish outside the catch so fetch failure/unwind still acknowledges this reservation.
-    let d = catch_unwind(fetch).unwrap_or(None);
+    let d = catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fetch(&|so_far| land_detail_so_far(adapter, sid, rk, gen, so_far))
+    })).unwrap_or(None);
     land_detail(adapter, sid, rk, gen, d);
 }
 
@@ -3636,8 +3995,25 @@ fn finish_detail_fetch(
 pub(crate) fn run(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, cmd: crate::stores::metadata::MetadataCmd) -> bool {
     use crate::stores::metadata::MetadataCmd;
     match cmd {
-        MetadataCmd::RequestDetail { sid, rk } => {
-            request_detail(adapter, sid, &rk);
+        MetadataCmd::Open { sid, rk, season } => {
+            let page = state.bring_forward(sid, &rk);
+            page.playing = None;
+            if page.gen == page.rows_done || season.is_some() {
+                request_detail(state, adapter, sid, &rk, season);
+            }
+            true
+        }
+        MetadataCmd::RequestDetail { sid, rk, season } => {
+            request_detail(state, adapter, sid, &rk, season);
+            state.bring_forward(sid, &rk).playing = None;
+            true
+        }
+        MetadataCmd::RequestPlaying { sid, rk } => {
+            // one at a time: the title it asked for before is over
+            let playing = state.page(sid, &rk).map_or(Some(Playing::Starting), |page| page.playing);
+            state.pages.retain(|page| page.playing.is_none() || crate::catalog::same_item((page.sid, &page.rk), (sid, &rk)));
+            request_detail(state, adapter, sid, &rk, None);
+            state.bring_forward(sid, &rk).playing = playing;
             true
         }
         MetadataCmd::Clear => {
@@ -3648,12 +4024,12 @@ pub(crate) fn run(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAd
             reset(state, adapter);
             true
         }
-        MetadataCmd::LoadSeason(i) => {
-            load_season(state, adapter, i);
+        MetadataCmd::LoadSeason { sid, rk, index } => {
+            load_season(state, adapter, sid, &rk, index);
             true
         }
         MetadataCmd::LoadSeasonNow(i) => {
-            load_season_now(state, adapter, i);
+            load_season_now(state, i);
             true
         }
         MetadataCmd::SetNowPlaying(np) => {
@@ -3662,14 +4038,12 @@ pub(crate) fn run(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAd
         }
         MetadataCmd::SetWatchedLocal { sid, rk, on } => set_watched_local(state, sid, &rk, on),
         MetadataCmd::SelectVersion { sid, rk, part } => state
-            .current
-            .as_mut()
-            .filter(|d| crate::catalog::same_item((d.sid, &d.rk), (sid, &rk)))
+            .page_mut(sid, &rk)
+            .and_then(|page| page.detail.as_mut())
             .is_some_and(|d| d.select_version(&part)),
         MetadataCmd::SelectTracks { sid, rk, part, choice } => state
-            .current
-            .as_mut()
-            .filter(|d| crate::catalog::same_item((d.sid, &d.rk), (sid, &rk)))
+            .page_mut(sid, &rk)
+            .and_then(|page| page.detail.as_mut())
             .is_some_and(|d| d.select_tracks(&part, choice)),
         MetadataCmd::InstallPlaying(p) => {
             install_playing(state, p);
@@ -3688,7 +4062,13 @@ pub(crate) fn run(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAd
             true
         }
         #[cfg(test)]
-        MetadataCmd::AltInstall { sid, rk, copies } => alt_install(state, sid, &rk, copies),
+        MetadataCmd::AltInstall { sid, rk, copies } => {
+            // a resolve is asked for an open page: one the test has not opened is opened behind the others
+            if state.page(sid, &rk).is_none() {
+                state.pages.insert(0, Page { sid, rk: rk.clone(), ..Page::default() });
+            }
+            alt_install(state, sid, &rk, copies)
+        }
         #[cfg(test)]
         MetadataCmd::AltRestampOwners => alt_restamp_owners(state),
     }
@@ -3696,14 +4076,13 @@ pub(crate) fn run(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAd
 
 /// MAIN THREAD, once a frame, ROUTE-UNCONDITIONAL (a landing must never depend on which screen is
 /// mounted — the play paths request a detail from Home and flip straight to the player). Installs
-/// a landed fetch into CURRENT and returns true when a fresh item was published. A stale landing —
-/// superseded by a newer request, by a blocking load, or by `clear()` when the page closed — is
-/// dropped.
+/// a landed fetch into its page, the item first and its rows after it, and returns true when anything
+/// was published. A landing whose title is no longer open, or was asked for again since, is dropped.
 pub(crate) fn pump_detail_with_gate(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>,
-    gate: &nj_machine::landgate::Gate) -> bool {
+    gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
     use nj_machine::landing::Lane;
-    use std::sync::atomic::Ordering;
-    let want = adapter.detail_want.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let pages = &state.pages;
+    let want = |key: &DetailKey| pages.iter().any(|page| page.sid == key.0 && page.rk == key.1);
     // Under a replay this drains on the frame the recording drained it on (§3.3 step 3,
     // `nj_machine::landgate`); off one it is the same call. The gate wraps the QUEUE drain and not the
     // supersede/install below, so a held frame leaves the record in the landing untouched.
@@ -3716,31 +4095,67 @@ pub(crate) fn pump_detail_with_gate(state: &mut MetadataState, adapter: &std::sy
     } else {
         crate::stores::take_landings(gate, crate::stores::StoreId::Metadata, || {
             let mut out = Vec::new();
-            adapter.detail_landing_ref().take_for(&|_| true, &|key| want.as_ref().is_none_or(|wanted| key == wanted), &mut out);
+            adapter.detail_landing_ref().take_for(&|_| true, &want, &mut out);
             out
         })
     };
     let mut fresh = false;
     for rec in out {
         let gen = rec.addr.req.0;
-        if gen != adapter.detail_gen.load(Ordering::SeqCst) {
-            continue; // superseded while in flight
+        let Some(page) = state.pages.iter_mut().find(|page| page.gen == gen) else {
+            continue; // superseded while in flight, or its page is gone
+        };
+        // The first landing is the item; what follows it under the same generation is its rows.
+        let rows = std::mem::replace(&mut page.done, gen) == gen;
+        if rec.terminal {
+            page.rows_done = gen;
         }
-        adapter.detail_done.store(gen, Ordering::SeqCst);
         let d = match rec.lane {
             Lane::Data(_, d) => d,
             // nothing arrived and nothing will: the spinner is settled, the page keeps its item
             Lane::Dropped(_) | Lane::Refused(_) => None,
         };
-        fresh |= install_landed_detail(state, adapter, d);
+        if !rows && d.is_none() && page.detail.is_none() {
+            page.retry.failed();
+            nj_machine::idle::invalidate();
+        }
+        fresh |= if rows { install_landed_rows(state, d) } else { install_landed_detail(state, adapter, d) };
     }
+    retry_unread(state, adapter, dt_us);
     fresh
+}
+
+/// Ask again for the title on top when its first read failed. A title that was read once keeps what
+/// it has, and the player asks for its own itself.
+fn retry_unread(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, dt_us: u32) {
+    let Some(page) = state.pages.last_mut() else { return };
+    page.retry.tick(dt_us);
+    let due = page.detail.is_none() && page.playing.is_none() && page.gen == page.rows_done
+        && page.retry.fails() > 0 && !page.retry.waiting();
+    if due {
+        let (sid, rk) = (page.sid, page.rk.clone());
+        request_detail(state, adapter, sid, &rk, None);
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn pump_detail(state: &mut MetadataState,
     adapter: &std::sync::Arc<MetadataAdapter>) -> bool {
-    pump_detail_with_gate(state, adapter, nj_machine::landgate::fixture_gate())
+    pump_detail_with_gate(state, adapter, nj_machine::landgate::fixture_gate(), crate::catalog::retry::FRAME_US)
+}
+
+/// Install the rows that arrived after their item. Only rows the page is still waiting for are
+/// written, so a season, version or track chosen since the item landed stays.
+fn install_landed_rows(state: &mut MetadataState, d: Option<Detail>) -> bool {
+    let Some(d) = d else { return false };
+    let Some(held) = state.page_mut(d.sid, &d.rk).and_then(|page| page.detail.as_mut()) else {
+        return false;
+    };
+    let done = |row: fn(Parts) -> bool| row(held.pending) && !row(d.pending) && !row(d.refused);
+    let arrived = Parts { extras: done(|p| p.extras), collection: done(|p| p.collection), related: done(|p| p.related), ..Parts::default() };
+    (held.pending, held.refused) = (d.pending, d.refused);
+    held.take(arrived, d);
+    true
 }
 
 /// Install a landed fetch: a `None` (the fetch failed or panicked) keeps the previously loaded
@@ -3752,26 +4167,48 @@ pub(crate) fn pump_detail(state: &mut MetadataState,
 /// `detail:` line above it is that case.
 fn install_landed_detail(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, d: Option<Detail>) -> bool {
     let Some(d) = d else { return false };
-    // The LANDING is what defines which show's episodes are current, so the season supersede has
-    // to happen here as well as at request time: a tab hop issued while this load was in flight
-    // spawned a fetch against the OLD item, and its landing would patch these fresh episodes.
-    supersede_season(adapter);
+    let (sid, rk) = (d.sid, d.rk.clone());
+    let Some(page) = state.page_mut(sid, &rk) else { return false };
+    // A season opened since the request went out: its own fetch would patch these fresh episodes,
+    // so it ends here and is asked again below when it was still out.
+    let season_out = std::mem::take(&mut page.season) != 0;
     // Ask the other sources about this item BEFORE the move: the resolve needs the item's own
     // server and its portable guid, and this is the one place both are known on the main thread.
     // A page with no guid, or a one-server install, spawns nothing.
-    request_alt_sources(state, adapter, d.sid, &d.rk, &d.guid);
+    page.alt_asked = request_alt_sources(adapter, d.sid, &d.rk, &d.guid);
     let mut d = d;
+    let mut reopen = None;
     // A refresh of the same item (back from playback, a watch-state write) keeps the version the
     // viewer chose, while the server still lists it.
-    if let Some(held) = state.current.as_ref().filter(|c| crate::catalog::same_item((c.sid, &c.rk), (d.sid, &d.rk))) {
+    if let Some(held) = &page.detail {
         d.select_version(&held.part);
         // …and the tracks chosen for it, while that version still lists them.
         let part = d.part.clone();
         d.select_tracks(&part, held.tracks);
+        // …and what this fetch has no answer for, or not yet.
+        let held = held.clone();
+        let open = held.open_season().map(str::to_owned).filter(|open| page.asked_season.as_ref() != Some(open));
+        let newer = (held.listed.is_empty() || held.open_season() == Some(&held.listed)).then(|| held.episodes.clone());
+        d.take(d.pending.or(d.refused), held);
+        // …and the season opened since the request went out: its own fetch again when that is still
+        // out, because the supersede above ended it, and otherwise the episodes it brought.
+        if let Some(open) = open.filter(|open| d.open_season() != Some(open)) {
+            if season_out {
+                reopen = d.seasons.iter().position(|s| s.rk == open);
+            } else if let Some(episodes) = newer {
+                d.list_season(&open, episodes);
+            }
+        }
     }
-    state.current = Some(d);
-    // if this load is a playing leaf (episode/movie), refresh the Info card's descriptor from it
-    sync_now_playing(state);
+    page.detail = Some(d);
+    if let Some(opened) = reopen {
+        load_season(state, adapter, sid, &rk, opened);
+    }
+    // if this load is a playing leaf (episode/movie), refresh the Info card's descriptor from it; a
+    // covered page's own refresh says nothing about what is playing
+    if state.pages.last().is_some_and(|page| crate::catalog::same_item((page.sid, &page.rk), (sid, &rk))) {
+        sync_now_playing(state, sid, &rk);
+    }
     true
 }
 
@@ -3796,13 +4233,11 @@ struct AltResult {
     /// The SERVER the resolve was asked for — the other half of `rk`, and carried for exactly the
     /// reason [`SeasonResult::sid`] is. A `ratingKey` is a server-local integer dense from 1
     /// (docs/shared-servers.md §1), so leaving OUR film 4 and opening the SHARE's film 4 while a
-    /// resolve is out passes an rk-only test — and the generation guard cannot see that hop either,
-    /// since it only moves when a DETAIL lands and the new page's is still in flight. The panel
-    /// would then list the other machine's copies, and OK on one would open a different film.
+    /// resolve is out passes an rk-only test. The panel would then list the other machine's copies,
+    /// and OK on one would open a different film.
     sid: crate::catalog::ServerId,
-    /// The rk the resolve was asked FOR, carried so the landing can be matched against the page
-    /// that is mounted now — the ADDRESSED store files it under that pair and a reader on another page
-    /// sees nothing.
+    /// The rk the resolve was asked FOR, carried so the landing reaches the page that
+    /// asked, on top or covered.
     rk: String,
     list: Vec<AltCopy>,
 }
@@ -3855,7 +4290,7 @@ pub(crate) struct AltCopy {
 
 /// **The copies resolved for ONE item, held ADDRESSED.**
 ///
-/// The pair `(sid, rk)` is stored WITH the list and every read supplies its own — so a reader gets
+/// The list hangs on the [`Page`] of `(sid, rk)` and every read supplies its own pair — so a reader gets
 /// the copies for the item it asked about, or nothing at all. That is the whole design, and it
 /// replaces a MAILBOX KEY (`FOR_SID`/`FOR_RK`) that a page had to stamp on every mount before a
 /// landing could be accepted.
@@ -3873,26 +4308,19 @@ pub(crate) struct AltCopy {
 /// (`docs/shared-servers.md` §1) — is enforced by the READER, which always knows which page it is.
 #[derive(Default)]
 struct AltStore {
-    sid: crate::catalog::ServerId,
-    rk: String,
     copies: Vec<AltCopy>,
     /// Does the headless stand-in own `copies`? Set where [`alt_dev_stand_in`] writes them, cleared
     /// by a real landing. Always `false` in a release build, where the stand-in is compiled out.
     stand_in: bool,
-    /// Which item the stand-in has already had its one chance at, so it is built ONCE per item
-    /// rather than on every frame.
-    stand_in_rk: String,
+    /// The stand-in has had its one chance at this item, so it is built ONCE rather than on every
+    /// frame.
+    stand_in_tried: bool,
 }
 
-/// The copies held for `(sid, rk)` — EMPTY for any other item, and for an item nothing has landed
-/// for yet.
+/// The copies held for `(sid, rk)` — EMPTY for an item that is not open, and for one nothing has
+/// landed for yet.
 fn alt_copies<'a>(state: &'a MetadataState, sid: crate::catalog::ServerId, rk: &str) -> &'a [AltCopy] {
-    let held = &state.alt;
-    if crate::catalog::same_item((held.sid, held.rk.as_str()), (sid, rk)) {
-        &held.copies
-    } else {
-        &[]
-    }
+    state.page(sid, rk).map_or(&[], |page| &page.alt.copies)
 }
 
 /// How many distinct SOURCES hold this item. The gate is stated in sources rather than in copies
@@ -3930,12 +4358,8 @@ fn alt_install(
     // it — past `pump_alt_sources`' facts epoch, which it has already consumed. Regrading here is
     // the only point that sees both the list and the current answer.
     alt_regrade(&mut list, false);
-    let held = &mut state.alt;
-    let same = crate::catalog::same_item((held.sid, held.rk.as_str()), (item_sid, item_rk))
-        && held.copies == list
-        && !held.stand_in;
-    held.sid = item_sid;
-    held.rk = item_rk.to_string();
+    let Some(held) = state.page_mut(item_sid, item_rk).map(|page| &mut page.alt) else { return false };
+    let same = held.copies == list && !held.stand_in;
     held.copies = list;
     // A real resolve replaces whatever was there, the stand-in's list included.
     held.stand_in = false;
@@ -3958,9 +4382,10 @@ fn alt_install(
 /// only caller and runs on the SDL loop. The workers in this chain touch the mutex-protected
 /// result slot and never the store.
 fn alt_restamp_owners(state: &mut MetadataState) -> bool {
-    let held = &mut state.alt;
-    let stand_in = held.stand_in;
-    alt_regrade(&mut held.copies, stand_in)
+    state.pages.iter_mut().fold(false, |moved, page| {
+        let stand_in = page.alt.stand_in;
+        alt_regrade(&mut page.alt.copies, stand_in) || moved
+    })
 }
 
 /// **Re-read a copy list's CREDITS from the registry**, `true` when any of them moved.
@@ -4003,21 +4428,11 @@ fn alt_regrade(list: &mut [AltCopy], stand_in_owns: bool) -> bool {
 /// Drop copies whose grant left the live registry while the page holding them stayed mounted.
 /// Called only when the registry generation moves, so the ordinary per-frame path pays nothing.
 fn alt_prune_inactive(state: &mut MetadataState) -> bool {
-    let held = &mut state.alt;
-    let before = held.copies.len();
-    held.copies
-        .retain(|c| crate::catalog::client_for(c.sid).is_some());
-    held.copies.len() != before
-}
-
-/// Forget the whole store — paired with [`clear`], whose caller is a page being torn down.
-fn alt_clear(state: &mut MetadataState) {
-    let held = &mut state.alt;
-    held.sid = crate::catalog::ServerId::UNSET;
-    held.rk = String::new();
-    held.copies = Vec::new();
-    held.stand_in = false;
-    held.stand_in_rk = String::new();
+    state.pages.iter_mut().fold(false, |gone, page| {
+        let before = page.alt.copies.len();
+        page.alt.copies.retain(|c| crate::catalog::client_for(c.sid).is_some());
+        page.alt.copies.len() != before || gone
+    })
 }
 
 /// MAIN THREAD. Ask EVERY registered source whether it holds this guid — the item's own included.
@@ -4040,23 +4455,21 @@ fn alt_clear(state: &mut MetadataState) {
 /// whatever page holds the same ratingKey when it finally answers, which across two servers is the
 /// ordinary case rather than an exotic one.
 fn request_alt_sources(
-    _state: &mut MetadataState,
     adapter: &std::sync::Arc<MetadataAdapter>,
     sid: crate::catalog::ServerId,
     rk: &str,
     guid: &str,
-) {
+) -> u32 {
     use std::sync::atomic::Ordering;
     let gen = adapter.alt_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let roster_gen = crate::catalog::server_roster_gen();
     adapter.alt_roster_gen.store(roster_gen, Ordering::SeqCst);
-    *adapter.alt_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
     if guid.is_empty() {
-        return; // nothing portable to match on; the panel stays absent
+        return 0; // nothing portable to match on; the panel stays absent
     }
     let others: Vec<crate::catalog::ServerId> = crate::catalog::server_ids().collect();
     if others.len() < 2 {
-        return; // a one-server install pays nothing: no worker, no query, no control
+        return 0; // a one-server install pays nothing: no worker, no query, no control
     }
     let (rk, guid) = (rk.to_string(), guid.to_string());
     let n = others.len();
@@ -4074,14 +4487,10 @@ fn request_alt_sources(
             "altsrc: asked {n} source(s) for {guid} -> {} copy(ies)",
             list.len()
         ));
-        *adapter.alt_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(AltResult {
-            gen,
-            roster_gen,
-            sid,
-            rk,
-            list,
-        });
+        adapter.alt_results.lock().unwrap_or_else(|e| e.into_inner())
+            .push(AltResult { gen, roster_gen, sid, rk, list });
     });
+    gen
 }
 
 /// WORKER. One `find_by_guid` per source, projected into rows. Pure of app state apart from the
@@ -4167,8 +4576,7 @@ fn pump_alt_sources_with_library(
     let mut changed = false;
     let roster_gen = crate::catalog::server_roster_gen();
     if adapter.alt_roster_gen.swap(roster_gen, Ordering::SeqCst) != roster_gen {
-        adapter.alt_gen.fetch_add(1, Ordering::SeqCst);
-        *adapter.alt_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        adapter.alt_results.lock().unwrap_or_else(|e| e.into_inner()).clear();
         changed |= alt_prune_inactive(state);
     }
     // A source being RE-DESCRIBED is not the server set changing, and answering it the same way
@@ -4184,18 +4592,17 @@ fn pump_alt_sources_with_library(
     // the landing GATE (§3.3 step 3): a replay takes this on its recorded frame. The roster and
     // facts re-stamps above are NOT gated — they follow other stores' landings, which are gated
     // where those land.
-    let taken = crate::stores::take_landing(gate, crate::stores::StoreId::Metadata, || {
-        adapter.alt_slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+    let landed = crate::stores::take_landing(gate, crate::stores::StoreId::Metadata, || {
+        let mut results = adapter.alt_results.lock().unwrap_or_else(|e| e.into_inner());
+        (!results.is_empty()).then(|| std::mem::take(&mut *results))
     });
-    let Some(r) = taken else { return changed };
-    if r.gen != adapter.alt_gen.load(Ordering::SeqCst) || r.roster_gen != roster_gen {
-        return changed; // superseded: the page moved on while this was in flight
-    }
-    // The store is ADDRESSED, so this landing is filed under the PAIR it was asked for and a reader
-    // on another page sees nothing — the generation test alone cannot see a page that was opened,
-    // left and re-opened between spawn and landing, and the rk alone cannot see the two servers'
-    // keys colliding, which they do by default.
-    changed | alt_install(state, r.sid, &r.rk, r.list)
+    // Each goes to the page that asked, by the (server, key) PAIR and the look it was: the rk alone
+    // cannot see the two servers' keys colliding, which they do by default.
+    landed.into_iter().flatten().fold(changed, |changed, r| {
+        let awaited = r.roster_gen == roster_gen
+            && state.page(r.sid, &r.rk).is_some_and(|page| page.alt_asked == r.gen);
+        awaited && alt_install(state, r.sid, &r.rk, r.list) || changed
+    })
 }
 
 // ---- the headless stand-in ---------------------------------------------------------------------
@@ -4205,29 +4612,21 @@ fn pump_alt_sources_with_library(
 // `/tmp/nativejelly-shared`, spelled here for the catalog grep in `docs/agent-reference.md`.
 
 /// Build the headless stand-in once the item has LANDED — called every frame by
-/// [`pump_alt_sources`], and doing nothing at all in the ordinary case (two string compares, no
-/// allocation).
+/// [`pump_alt_sources`], and doing nothing at all in the ordinary case (one flag).
 ///
 /// It cannot be built when the fetch is dispatched: a mount deliberately clears [`current`] for the
 /// whole 2-5 round-trip window, so at that moment there is no runtime, no resolution class and no
 /// title to build a copy of the item FROM.
 fn alt_pump_stand_in(state: &mut MetadataState, library: Option<&str>) -> bool {
     if crate::stores::tape::active() { return false; }
-    let Some(d) = state.current.as_ref() else { return false };
-    if d.rk == state.alt.stand_in_rk {
-        return false; // this item has already had its chance — one string compare
-    }
+    let Some(page) = state.pages.last_mut() else { return false };
+    let Some(d) = page.detail.as_ref().filter(|_| !page.alt.stand_in_tried) else { return false };
     // Marked whatever the outcome, so the ordinary build — where the trigger is not armed at all —
     // opens the `/tmp` file ONCE per item rather than on every frame of it.
-    state.alt.stand_in_rk = d.rk.clone();
-    let d = state.current.as_ref().unwrap();
+    page.alt.stand_in_tried = true;
     let Some(list) = alt_dev_stand_in(d, library) else { return false };
-    let d = state.current.as_ref().unwrap();
-    let held = &mut state.alt;
-    held.sid = d.sid;
-    held.rk = d.rk.clone();
-    held.copies = list;
-    held.stand_in = true;
+    page.alt.copies = list;
+    page.alt.stand_in = true;
     true
 }
 
@@ -4298,8 +4697,8 @@ fn alt_dev_stand_in(_d: &Detail, _library: Option<&str>) -> Option<Vec<AltCopy>>
 #[cfg(not(test))]
 fn alt_stand_in_slot() -> Option<crate::catalog::ServerId> {
     let here = crate::catalog::current_server();
-    // `server_ids`, never `0..server_count()`: slot numbers are permanent and a sign-out retires
-    // the ones below the registry's floor, so the live roster is a window and not a prefix.
+    // `server_ids`, never `0..server_count()`: slot numbers are permanent and a sign-out hides
+    // every slot until its server is registered again, so the live roster is not a prefix.
     let other =
         crate::catalog::server_ids().find(|&id| id != here && crate::catalog::client_for(id).is_some());
     if let Some(id) = other {
@@ -4367,10 +4766,8 @@ fn alt_one_class_better(res: &str) -> String {
 }
 
 /// True while a detail fetch is in flight — drives the detail page's loading spinner.
-pub(crate) fn detail_loading(adapter: &MetadataAdapter) -> bool {
-    use std::sync::atomic::Ordering;
-    let gen = adapter.detail_gen.load(Ordering::SeqCst);
-    gen != 0 && gen != adapter.detail_done.load(Ordering::SeqCst)
+pub(crate) fn detail_loading(state: &MetadataState) -> bool {
+    state.pages.last().is_some_and(|page| page.gen != page.done)
 }
 
 // ---- season switching ----------------------------------------------------------------------
@@ -4392,11 +4789,8 @@ struct SeasonResult {
     eps: Option<Vec<Episode>>, // None = the fetch failed or panicked — the row keeps its episodes
 }
 
-/// Post a finished season fetch to the mailbox. MONOTONE: an older fetch landing late must never
-/// clobber a newer result the pump hasn't consumed yet — that lost the newest season forever, and
-/// with it the SEASON_DONE catch-up, wedging the loading spinner on. Named rather than inlined in
-/// the worker closure for the same reason as `land_detail`: the guard is the one piece of this
-/// machinery a test cannot reach through `load_season`.
+/// Post a finished season fetch to the mailbox. Named rather than inlined in the worker closure for
+/// the same reason as `land_detail`: a test cannot reach it through `load_season`.
 fn land_season(
     adapter: &MetadataAdapter,
     gen: u32,
@@ -4406,55 +4800,23 @@ fn land_season(
     prev: usize,
     eps: Option<Vec<Episode>>,
 ) {
-    let mut slot = adapter.season_result.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.as_ref().map(|r| r.gen < gen).unwrap_or(true) {
-        *slot = Some(SeasonResult {
-            gen,
-            sid,
-            rk,
-            idx,
-            prev,
-            eps,
-        });
-    }
-}
-
-/// Invalidate any in-flight/pending season fetch and mark the mailbox settled: bump the generation
-/// (so a late async landing is discarded), catch SEASON_DONE up to it (season_loading() → false),
-/// and clear the slot. Returns the fresh generation. The ONE place the three season atomics move
-/// together — used by the blocking `load_season_now`, and by both detail entry points (a new item
-/// supersedes the old show's pending fetch): `request_detail` (dropping the OLD item's fetch) and
-/// `pump_detail` (dropping one issued WHILE the load was in flight). A third caller,
-/// `load_detail_now`, was deleted in phase 12/D7 — see its old definition site's note.
-fn supersede_season(adapter: &MetadataAdapter) -> u32 {
-    use std::sync::atomic::Ordering;
-    let gen = adapter.season_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    adapter.season_done.store(gen, Ordering::SeqCst);
-    *adapter.season_result.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    gen
+    adapter.season_results.lock().unwrap_or_else(|e| e.into_inner())
+        .push(SeasonResult { gen, sid, rk, idx, prev, eps });
 }
 
 /// Switch the loaded show to season `idx` (the season tabs): `cur_season` flips immediately, the
-/// episodes arrive via [`pump_season`]. Main-thread only (touches `state.current`).
-fn load_season(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, idx: usize) {
-    use std::sync::atomic::Ordering;
+/// episodes arrive via [`pump_season`]. Main-thread only.
+fn load_season(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapter>, sid: crate::catalog::ServerId, rk: &str, idx: usize) {
     // `prev` rides along so a FAILED fetch can put the tab back on the season whose episodes are
     // still listed (see `pump_season`) — the optimistic flip below is what has to be undone.
-    // the loaded show's own server, read here on the MAIN thread — a season belongs to the item it
-    // hangs off, so this is the one honest source for it (never `plex::current_server()`, which the
-    // user may have moved since the page was opened)
-    let (sid, rk, season_rk, prev) = match state.current.as_ref().and_then(|d| {
-        d.seasons
-            .get(idx)
-            .map(|s| (d.sid, d.rk.clone(), s.rk.clone(), d.cur_season))
-    }) {
-        Some(t) => t,
-        None => return,
-    };
-    if let Some(d) = state.current.as_mut() {
-        d.cur_season = idx;
-    }
-    let gen = adapter.season_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let Some(page) = state.page_mut(sid, rk) else { return };
+    let Some(d) = page.detail.as_mut() else { return };
+    let Some(season_rk) = d.seasons.get(idx).map(|s| s.rk.clone()) else { return };
+    let prev = d.seasons.iter().position(|s| s.rk == d.listed).unwrap_or(d.cur_season);
+    d.cur_season = idx;
+    let gen = adapter.season_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    page.season = gen;
+    let rk = rk.to_string();
     let adapter_worker = std::sync::Arc::clone(adapter);
     let spawned = nj_base::task::spawn_small("season", move || {
         // the mailbox is filled OUTSIDE the guard so a panicking fetch still lands — as a
@@ -4464,20 +4826,20 @@ fn load_season(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAdapt
         land_season(&adapter_worker, gen, sid, rk, idx, prev, eps);
     });
     if !spawned {
-        // no worker means nothing will ever land: catch DONE up or the episode row keeps its
+        // no worker means nothing will ever land: settle it or the episode row keeps its
         // loading dim + spinner for the rest of the session. `cur_season` already moved, so the
         // tab highlight stays where the user put it and the old episodes stay listed.
-        adapter.season_done.store(gen, Ordering::SeqCst);
+        page.season = 0;
     }
 }
 
 /// [`load_season`] but BLOCKING — for the page-open paths (`open_rk_season`, and any caller that
 /// plays `episodes[0]` right after) where the episode list must be right before the next line
 /// runs. Invalidates any in-flight async fetch so a stale landing can't overwrite this one.
-fn load_season_now(state: &mut MetadataState, adapter: &MetadataAdapter, idx: usize) {
+fn load_season_now(state: &mut MetadataState, idx: usize) {
     let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
         let (sid, season_rk) =
-            match state.current.as_ref().and_then(|d| d.seasons.get(idx).map(|s| (d.sid, s.rk.clone()))) {
+            match current(state).and_then(|d| d.seasons.get(idx).map(|s| (d.sid, s.rk.clone()))) {
                 Some(t) => t,
                 None => return,
             };
@@ -4495,57 +4857,47 @@ fn load_season_now(state: &mut MetadataState, adapter: &MetadataAdapter, idx: us
             fetch_episodes(sid, &season_rk)
         }
         .unwrap_or_default();
-        supersede_season(adapter); // drop any async fetch in flight; this synchronous list wins
-        if let Some(d) = state.current.as_mut() {
+        if let Some(page) = state.pages.last_mut() {
+            page.season = 0; // drop any async fetch in flight; this synchronous list wins
+        }
+        if let Some(d) = state.current_mut() {
             d.episodes = eps;
             d.cur_season = idx;
+            d.listed = d.seasons.get(idx).map(|s| s.rk.clone()).unwrap_or_default();
         }
     }));
 }
 
-/// True while a season fetch is in flight — drives the episode row's loading dim + spinner.
-pub(crate) fn season_loading(adapter: &MetadataAdapter) -> bool {
-    use std::sync::atomic::Ordering;
-    let gen = adapter.season_gen.load(Ordering::SeqCst);
-    gen != 0 && gen != adapter.season_done.load(Ordering::SeqCst)
-}
-
-/// Main-thread pump: apply a landed season fetch to `state.current`, discarding stale generations
-/// (a newer request is in flight) and results for a different item. Returns true when the episode
-/// list just changed — the detail page resets its episode focus/scroll on it.
+/// Main-thread pump: apply the landed season fetches to their pages, discarding those a newer request
+/// replaced and those whose page is gone. Returns true when an episode list just changed — the detail
+/// page resets its episode focus/scroll on it.
 pub(crate) fn pump_season_with_gate(state: &mut MetadataState, adapter: &MetadataAdapter,
     gate: &nj_machine::landgate::Gate) -> bool {
-    use std::sync::atomic::Ordering;
     // the landing GATE (§3.3 step 3): a replay takes this on its recorded frame
-    let res = crate::stores::take_landing(gate, crate::stores::StoreId::Metadata, || {
-        adapter.season_result
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+    let landed = crate::stores::take_landing(gate, crate::stores::StoreId::Metadata, || {
+        let mut results = adapter.season_results.lock().unwrap_or_else(|e| e.into_inner());
+        (!results.is_empty()).then(|| std::mem::take(&mut *results))
     });
-    let Some(r) = res else { return false };
-    if r.gen != adapter.season_gen.load(Ordering::SeqCst) {
-        return false; // superseded — the newer fetch will land after this
-    }
+    landed.into_iter().flatten().fold(false, |changed, r| install_season(state, r) || changed)
+}
+
+fn install_season(state: &mut MetadataState, r: SeasonResult) -> bool {
+    // OWNERSHIP, as the (server, key) PAIR and the request. The rk alone was enough while one machine
+    // was reachable; with a share registered, two shows can have the same one.
+    let Some(page) = state.page_mut(r.sid, &r.rk).filter(|page| page.season == r.gen) else {
+        return false;
+    };
     // SETTLE THE SPINNER FIRST — on failure as much as on success. `season_loading()` drives the
     // episode row's loading dim + spinner AND gates `play_episode_at`, so a failure that returned
     // before this store would spin that row and refuse every episode press for the rest of the
     // session.
-    adapter.season_done.store(r.gen, Ordering::SeqCst);
-    let Some(d) = state.current.as_mut() else {
-        return false;
-    };
-    // OWNERSHIP, as the (server, key) PAIR. The rk alone was enough while one machine was
-    // reachable; with a share registered, hopping from A's show to B's show with the same rk
-    // while a `/children` is in flight passes an rk-only test and installs A's episodes onto
-    // B's page.
-    if !crate::catalog::same_item((d.sid, &d.rk), (r.sid, &r.rk)) {
-        return false; // the page moved to another item — not ours to patch
-    }
+    page.season = 0;
+    let Some(d) = page.detail.as_mut() else { return false };
     match r.eps {
         Some(eps) => {
             d.episodes = eps;
             d.cur_season = r.idx;
+            d.listed = d.seasons.get(r.idx).map(|s| s.rk.clone()).unwrap_or_default();
             true
         }
         None => {
@@ -5303,6 +5655,12 @@ mod beside_tests {
     const G: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const EP: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    /// A server of its own in an empty registry: the registry is the whole suite's and holds sixteen.
+    fn serve(pairs: &'static [(&'static str, &'static str)], answer: fn(&str) -> String) -> Rendezvous {
+        crate::catalog::reset_servers_for_test();
+        Rendezvous::start(pairs, answer)
+    }
+
     fn answer(path: &str) -> String {
         if path.starts_with(&format!("/Items/{G}?")) {
             return format!(r#"{{"Id":"{G}","Name":"t","Type":"Movie"}}"#);
@@ -5317,9 +5675,222 @@ mod beside_tests {
         let _g = nj_base::testlock::serial();
         assert!(nj_net::net::global_init());
         let server = Rendezvous::start(&[("/Similar", "/MediaSegments/")], answer);
-        let d = super::fetch_full(server.sid, &crate::jf::ids::rating_key(G));
+        let d = super::fetch_full(server.sid, &crate::jf::ids::rating_key(G), None, &|_| {});
         assert!(d.is_some(), "the fixture item must load: {:?}", server.seen());
         assert_eq!(server.missed(), Vec::<String>::new(), "asked one after another: {:?}", server.seen());
+    }
+
+    /// The page is handed over while its rows are still out: the extras and the similar titles are
+    /// held here until the item has landed. The result still carries both.
+    #[test]
+    fn the_item_lands_without_waiting_for_its_rows() {
+        let _g = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        let server = serve(&[("/Similar", "/landed"), ("/SpecialFeatures", "/landed")], |path| {
+            if path.contains("/Similar") {
+                return format!(r#"{{"Items":[{{"Id":"{EP}","Name":"s","Type":"Movie"}}],"TotalRecordCount":1}}"#);
+            }
+            if path.contains("/SpecialFeatures") || path.contains("/LocalTrailers") { return "[]".into(); }
+            answer(path)
+        });
+        let landed = std::sync::Mutex::new(Vec::new());
+        let d = super::fetch_full(server.sid, &crate::jf::ids::rating_key(G), None, &|d| {
+            landed.lock().unwrap().push((d.title.clone(), d.pending.related, d.related.len()));
+            let jf = crate::catalog::client_for(server.sid).and_then(|c| c.jf()).expect("a Jellyfin client");
+            let _: Option<serde_json::Value> = jf.get("/landed");
+        }).expect("the fixture item must load");
+        assert_eq!(server.missed(), Vec::<String>::new(), "the item waited: {:?}", server.seen());
+        assert_eq!(landed.lock().unwrap().first(), Some(&("t".to_string(), true, 0)));
+        assert_eq!(d.related.len(), 1);
+        assert_eq!(d.pending, super::Parts::default());
+    }
+
+    /// A failed row costs the page that row alone, and stays marked as unanswered.
+    #[test]
+    fn a_failed_row_leaves_the_item_and_the_other_row() {
+        let _g = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        let server = serve(&[], |path| {
+            if path.contains("/Similar") { return "not json".into(); }
+            if path.contains("/SpecialFeatures") {
+                return format!(r#"[{{"Id":"{EP}","Name":"x","Type":"Video"}}]"#);
+            }
+            answer(path)
+        });
+        let d = super::fetch_full(server.sid, &crate::jf::ids::rating_key(G), None, &|_| {}).expect("the item must load");
+        assert_eq!(d.extras.len(), 1);
+        assert_eq!(d.pending, super::Parts::default());
+        assert_eq!(d.refused, super::Parts { related: true, ..Default::default() });
+    }
+
+    const S1: &str = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
+    const S2: &str = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2";
+    /// Path fragments the show's server refuses, comma-separated.
+    static REFUSED: std::sync::Mutex<&str> = std::sync::Mutex::new("");
+
+    fn episode(n: u8) -> String {
+        format!(r#"{{"Id":"e{n}{}","Name":"e","Type":"Episode","IndexNumber":1,"ParentIndexNumber":{n},
+            "MediaSources":[{{"Id":"m{n}","Container":"mkv","MediaStreams":[
+                {{"Type":"Video","Index":0,"Codec":"h264"}},{{"Type":"Audio","Index":1,"Codec":"aac","Language":"eng"}}]}}]}}"#, "e".repeat(30))
+    }
+
+    /// A show of two seasons, an episode each.
+    fn show(path: &str) -> String {
+        if REFUSED.lock().unwrap().split(',').any(|part| !part.is_empty() && path.contains(part)) {
+            return "not json".into();
+        }
+        let list = |rows: &[String]| format!(r#"{{"Items":[{}],"TotalRecordCount":{}}}"#, rows.join(","), rows.len());
+        let season = |id: &str, n: u8| format!(r#"{{"Id":"{id}","Name":"s","Type":"Season","SeriesId":"{G}","IndexNumber":{n}}}"#);
+        if path.contains("/Seasons") {
+            return list(&[season(S1, 1), season(S2, 2)]);
+        }
+        if path.contains("/Episodes") {
+            let n = if path.contains(S2) { 2 } else { 1 };
+            return list(&[episode(n)]);
+        }
+        if path.contains("/Similar") {
+            return list(&[format!(r#"{{"Id":"{EP}","Name":"r","Type":"Series"}}"#)]);
+        }
+        for (id, n) in [(S1, 1), (S2, 2)] {
+            if path.starts_with(&format!("/Items/{id}?")) { return season(id, n); }
+        }
+        for n in [1, 2] {
+            if path.starts_with(&format!("/Items/e{n}")) { return episode(n); }
+        }
+        if path.starts_with(&format!("/Items/{G}?")) {
+            return format!(r#"{{"Id":"{G}","Name":"t","Type":"Series"}}"#);
+        }
+        if path.contains("/SpecialFeatures") || path.contains("/LocalTrailers") { return "[]".into(); }
+        list(&[])
+    }
+
+    /// What the page shows of the show: the selected season, the seasons of the listed episodes, and
+    /// how many tiles Related and how many audio tracks it has.
+    fn shown(state: &super::MetadataState) -> (usize, Vec<i64>, usize, usize) {
+        let d = super::current(state).expect("the show is loaded");
+        (d.cur_season, d.episodes.iter().map(|e| e.season).collect(), d.related.len(), d.audio.len())
+    }
+
+    /// A page with its second season open is refreshed (an episode was watched): first with every
+    /// answer, then with each part refused in turn. It keeps the season and what it shows.
+    #[test]
+    fn a_refresh_keeps_the_open_season_and_what_a_refused_part_showed() {
+        let _g = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        *REFUSED.lock().unwrap() = "";
+        let server = serve(&[], show);
+        let (mut state, adapter) = (super::MetadataState::default(), std::sync::Arc::new(super::MetadataAdapter::default()));
+        let refresh = |state: &mut super::MetadataState| {
+            super::request_detail_for_test(state, &adapter, server.sid, &crate::jf::ids::rating_key(G));
+            assert_eq!(adapter.run_held_detail_fetches_for_test(), 1);
+            assert!(super::pump_detail(state, &adapter));
+        };
+        refresh(&mut state);
+        assert_eq!(shown(&state), (0, vec![1], 1, 1), "a first opening shows the first season");
+        super::load_season_now(&mut state, 1);
+        let mut moved = Vec::new();
+        for refused in ["", "/Seasons", "/Episodes", "/Similar", "/Items/e2", "/Seasons,/Episodes,/Similar"] {
+            *REFUSED.lock().unwrap() = refused;
+            refresh(&mut state);
+            if shown(&state) != (1, vec![2], 1, 1) { moved.push((refused, shown(&state))); }
+        }
+        *REFUSED.lock().unwrap() = "";
+        assert_eq!(moved, []);
+    }
+
+    /// A page that goes back to its second season, after another title or the next episode took the
+    /// show's place, opens there at once. A season the show no longer has gives the first.
+    #[test]
+    fn a_return_opens_the_season_it_left() {
+        let _g = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        *REFUSED.lock().unwrap() = "";
+        let server = serve(&[], show);
+        for (left, opened) in [(Some(2), (1, vec![2], 1, 1)), (Some(9), (0, vec![1], 1, 1)), (None, (0, vec![1], 1, 1))] {
+            let (mut state, adapter) = (super::MetadataState::default(), std::sync::Arc::new(super::MetadataAdapter::default()));
+            super::run(&mut state, &adapter, crate::stores::metadata::MetadataCmd::RequestDetail {
+                sid: server.sid, rk: crate::jf::ids::rating_key(G), season: left });
+            adapter.run_held_detail_fetches_for_test();
+            assert!(super::pump_detail(&mut state, &adapter));
+            assert_eq!(shown(&state), opened, "back to {left:?}");
+        }
+    }
+
+    /// A show opened at its second season whose first read failed is there at that season when it is
+    /// read again, by itself or with *Try again*.
+    #[test]
+    fn a_retried_title_opens_at_the_season_it_was_opened_at() {
+        use crate::stores::metadata::MetadataCmd;
+        let _g = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        let server = serve(&[], show);
+        let rk = crate::jf::ids::rating_key(G);
+        for pressed in [false, true] {
+            let (mut state, adapter) = (super::MetadataState::default(), std::sync::Arc::new(super::MetadataAdapter::default()));
+            *REFUSED.lock().unwrap() = "/Items/";
+            super::run(&mut state, &adapter, MetadataCmd::Open { sid: server.sid, rk: rk.clone(), season: Some(2) });
+            assert_eq!(adapter.run_held_detail_fetches_for_test(), 1);
+            super::pump_detail(&mut state, &adapter);
+            *REFUSED.lock().unwrap() = "";
+            assert!(super::current(&state).is_none());
+            if pressed {
+                super::run(&mut state, &adapter, MetadataCmd::Open { sid: server.sid, rk: rk.clone(), season: None });
+            } else {
+                super::pump_detail_with_gate(&mut state, &adapter, nj_machine::landgate::fixture_gate(), 2_000_000);
+            }
+            assert_eq!(adapter.run_held_detail_fetches_for_test(), 1, "pressed: {pressed}");
+            assert!(super::pump_detail(&mut state, &adapter));
+            assert_eq!(shown(&state), (1, vec![2], 1, 1), "pressed: {pressed}");
+        }
+    }
+
+    /// A refresh ends a season switch that is still out. When it cannot read that season's episodes
+    /// either, the tab goes back to the season whose episodes are listed.
+    #[test]
+    fn a_tab_never_stands_over_another_seasons_episodes() {
+        let _g = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        *REFUSED.lock().unwrap() = "";
+        let server = serve(&[], show);
+        let (mut state, adapter) = (super::MetadataState::default(), std::sync::Arc::new(super::MetadataAdapter::default()));
+        let mut moved = Vec::new();
+        for refused in ["", "/Episodes", "/Seasons"] {
+            super::run(&mut state, &adapter, crate::stores::metadata::MetadataCmd::Clear);
+            super::request_detail_for_test(&mut state, &adapter, server.sid, &crate::jf::ids::rating_key(G));
+            adapter.run_held_detail_fetches_for_test();
+            assert!(super::pump_detail(&mut state, &adapter));
+            // the optimistic half of `load_season`, whose fetch the refresh supersedes
+            state.current_mut().unwrap().cur_season = 1;
+            *REFUSED.lock().unwrap() = refused;
+            super::request_detail_for_test(&mut state, &adapter, server.sid, &crate::jf::ids::rating_key(G));
+            adapter.run_held_detail_fetches_for_test();
+            assert!(super::pump_detail(&mut state, &adapter));
+            *REFUSED.lock().unwrap() = "";
+            let (tab, listed, ..) = shown(&state);
+            if listed != [tab as i64 + 1] || (tab == 1) != refused.is_empty() { moved.push((refused, tab, listed)); }
+        }
+        assert_eq!(moved, []);
+    }
+
+    /// A season opened while a refresh is out is the one the page keeps.
+    #[test]
+    fn a_season_opened_during_a_refresh_stays_open() {
+        let _g = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        *REFUSED.lock().unwrap() = "";
+        let server = serve(&[], show);
+        let (mut state, adapter) = (super::MetadataState::default(), std::sync::Arc::new(super::MetadataAdapter::default()));
+        let request = |state: &mut super::MetadataState| {
+            super::request_detail_for_test(state, &adapter, server.sid, &crate::jf::ids::rating_key(G));
+        };
+        request(&mut state);
+        adapter.run_held_detail_fetches_for_test();
+        assert!(super::pump_detail(&mut state, &adapter));
+        request(&mut state);
+        super::load_season_now(&mut state, 1);
+        adapter.run_held_detail_fetches_for_test();
+        assert!(super::pump_detail(&mut state, &adapter));
+        assert_eq!(shown(&state), (1, vec![2], 1, 1));
     }
 
     /// A refused item still ends the page cleanly: the sibling is joined, nothing lands.
@@ -5329,6 +5900,6 @@ mod beside_tests {
         assert!(nj_net::net::global_init());
         fn refuse(_: &str) -> String { "not json".into() }
         let server = Rendezvous::start(&[], refuse);
-        assert!(super::fetch_full(server.sid, &crate::jf::ids::rating_key(EP)).is_none());
+        assert!(super::fetch_full(server.sid, &crate::jf::ids::rating_key(EP), None, &|_| {}).is_none());
     }
 }

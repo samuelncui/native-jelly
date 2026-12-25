@@ -79,6 +79,7 @@ impl nj_machine::machine::Measure for StatusMetrics {
         match size {
             STATUS_FAILED_VERDICT_SZ => 52.0,
             STATUS_CAP_SZ => 40.0,
+            theme::size::HEADLINE => 44.0,
             STATUS_REASON_SZ => 28.0,
             _ => panic!("no status rung is {size}"),
         }

@@ -12,17 +12,17 @@ use crate::ui::card_row::{self, TileLabel};
 use crate::ui::consts::*;
 use crate::ui::label::{Label, VAlign};
 use nj_machine::machine::{Canon, Cx, Edge, Effects, EntryId, GroupId, Handled, InputEvent,
-    InputKind, Key, Leave, LogicalState, Machine, Tick};
+    InputKind, Key, LogicalState, Machine, Tick};
 use nj_machine::present::{PresentEvent, Provenance};
 use crate::ui::screen::{Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind,
     FocusSource, Focusable, GroupKind, GroupSpec, HitSource, Hover, Link, Placed,
     RenderStrategy, Screen, ScreenEvent, Seat, Step, Stop};
 use crate::ui::text_view::TextView;
 use crate::ui::theme;
-use crate::ui::widgets::{self, Art, PageGround, StatusKind, StatusOverlay};
+use crate::ui::widgets::{self, Art, PageGround, StatusKind, StatusOverlay, StatusTiles};
 use crate::ui::{Env, Painter, Rect, Spring};
 
-use super::registry::{tile_facts, AppFx, CardKeys, CardPageMemory, CollectionLike, ContentArg,
+use super::registry::{hold_card, tile_facts, AppFx, CardKeys, CardPageMemory, CollectionLike, ContentArg,
     ContentLike, ContentPanel, ContentReq, PageMemory};
 
 const HEADER_ELEM: u32 = 0;
@@ -150,8 +150,7 @@ pub(crate) struct CollectionScreen {
     /// The header's meta line and the `(count, kind-only)` it was built for ([`meta_line`]).
     /// Derived, not logical state.
     meta: ((i64, bool), CString),
-    return_pending: bool,
-    teardown_closed: bool,
+    wait: widgets::PageWait,
     scroll: Spring,
     scroll_target: f32,
     ground: PageGround,
@@ -165,6 +164,8 @@ pub(crate) struct CollectionScreen {
     /// motion (`ui::poster_grid::GridBands`), so a focused member's caption opens room under its
     /// row rather than drawing over the posters below. Presentation, not logical state.
     bands: crate::ui::poster_grid::GridBands,
+    /// The members' focus pop, as every wall's. Presentation, not logical state.
+    pops: crate::ui::poster_grid::CardPops,
     /// The header summary's focus lift ([`Self::summary_marked`]). Presentation, not logical state.
     summary_lift: crate::ui::text_lift::TextLift,
 }
@@ -173,26 +174,25 @@ impl LogicalState for CollectionScreen {
     fn write(&self, c: &mut Canon) {
         c.u32(self.entry.0).u32(self.id.sid.raw() as u32).str(&self.id.rk)
             .u64(self.id.sec as u64).u64(self.id.tag as u64).str(&self.id.name)
-            .bool(self.header_marked).bool(self.return_pending)
+            .bool(self.header_marked)
             .u32(self.cards.next).seq(self.cards.len());
         for key in &self.cards.keys { c.u32(key.sid.raw() as u32).str(&key.rk).u32(key.elem); }
     }
     fn probe(&self, out: &mut String) {
-        out.push_str(&format!("collection sid={} rk={} sec={} tag={} cards={} next={} return_pending={}",
-            self.id.sid.raw(), self.id.rk, self.id.sec, self.id.tag, self.cards.len(), self.cards.next,
-            self.return_pending));
+        out.push_str(&format!("collection sid={} rk={} sec={} tag={} cards={} next={}",
+            self.id.sid.raw(), self.id.rk, self.id.sec, self.id.tag, self.cards.len(), self.cards.next));
     }
 }
 
 impl CollectionScreen {
-    pub(crate) const SHAPE: &'static str = "CollectionScreen{entry:u32,sid:u32,rk:String,sec:i64,tag:i64,name:String,header_marked:bool,return_pending:bool,next_elem:u32,card_keys:[{sid:u32,rk:String,elem:u32}]}";
+    pub(crate) const SHAPE: &'static str = "CollectionScreen{entry:u32,sid:u32,rk:String,sec:i64,tag:i64,name:String,header_marked:bool,next_elem:u32,card_keys:[{sid:u32,rk:String,elem:u32}]}";
 
     pub(crate) fn new(entry: EntryId, id: CollectionRef) -> Self {
         Self { entry, id, header_marked: false, cards: CardKeys::new(FIRST_CARD_ELEM),
-            elems: Vec::new(), labels: Vec::new(), meta: ((0, true), CString::default()), return_pending: false, teardown_closed: false,
-            scroll: Spring::default(), scroll_target: 0.0, ground: PageGround::new(),
+            elems: Vec::new(), labels: Vec::new(), meta: ((0, true), CString::default()),
+            wait: Default::default(), scroll: Spring::default(), scroll_target: 0.0, ground: PageGround::new(),
             ground_seeded: false, summary_more: false, links_c: Vec::new(), synced: None,
-            bands: crate::ui::poster_grid::GridBands::new(),
+            bands: crate::ui::poster_grid::GridBands::new(), pops: crate::ui::poster_grid::CardPops::new(),
             summary_lift: crate::ui::text_lift::TextLift::new() }
     }
 
@@ -214,7 +214,7 @@ impl CollectionScreen {
     }
 
     fn collection<'a, H: CollectionLike>(&self, cx: &Cx<'a, H>) -> Option<&'a Collection> {
-        H::collection(cx).current().filter(|c| c.id.same_collection(&self.id))
+        H::collection(cx).of(&self.id)
     }
 
     fn sync(&mut self, collection: &Collection, measure: &dyn nj_machine::machine::Measure) {
@@ -226,9 +226,12 @@ impl CollectionScreen {
         self.meta = (meta_key(collection), meta_line(collection));
         self.summary_more = !collection.summary.is_empty() && summary_view(&collection.summary, measure).truncates(TEXT_W);
         self.links_c.clear();
-        if self.summary_more && !collection.items.is_empty() {
-            self.links_c.push(Link { from: HEADER_GROUP, dir: Dir::Down, to: GRID_GROUP });
-            self.links_c.push(Link { from: GRID_GROUP, dir: Dir::Up, to: HEADER_GROUP });
+        let below = if !collection.items.is_empty() { Some(GRID_GROUP) }
+            else if collection.status == CollectionStatus::Failed { Some(STATUS_GROUP) }
+            else { None };
+        if let Some(below) = below.filter(|_| self.summary_more) {
+            self.links_c.push(Link { from: HEADER_GROUP, dir: Dir::Down, to: below });
+            self.links_c.push(Link { from: below, dir: Dir::Up, to: HEADER_GROUP });
         }
     }
 
@@ -239,24 +242,6 @@ impl CollectionScreen {
 
     fn memory(&self) -> CardPageMemory {
         CardPageMemory { cards: self.cards.clone(), header_marked: self.header_marked }
-    }
-
-    /// **A Back whose member has not landed yet.** The remembered member may sit past the pages
-    /// loaded so far (a page rebuilt after its store was superseded reloads from the first page),
-    /// so focus is held on it while the model is still loading or still has pages below the
-    /// member's remembered position — `cards` is interned in server order, so that position
-    /// is the member's index when the page was left.
-    fn awaiting_restore(&self, collection: &Collection, elem: u32) -> bool {
-        if !self.return_pending || self.item_index(collection, elem).is_some() { return false; }
-        let Some(position) = self.cards.position(elem) else { return false };
-        matches!(collection.status, CollectionStatus::Loading | CollectionStatus::Failed)
-            || (collection.more && collection.items.len() <= position)
-    }
-
-    /// The member count a page entry asks the store for: one page, or — returning to a page
-    /// that remembers members — every member it knew, so the remembered one can be reached.
-    fn entry_want(&self) -> usize {
-        if self.return_pending { PAGE_SIZE.max(self.cards.len()) } else { PAGE_SIZE }
     }
 
     /// Is [`Self::elems`] the index of `collection` as it stands? Items only append between
@@ -289,9 +274,12 @@ impl CollectionScreen {
             elem: self.elem_at(collection, index).unwrap_or(HEADER_ELEM) }
     }
 
+    fn card_scale(&self, index: usize, focused: bool, press: f32) -> f32 {
+        self.pops.scale(self.elems.get(index).copied(), index, focused, press, &crate::ui::poster_grid::STYLE)
+    }
+
     fn card_rect(&self, index: usize, focused: bool, press: f32) -> Rect {
-        let scale = if focused { crate::ui::poster_grid::STYLE.focus_scale * if press > 0.0 { press } else { 1.0 } } else { 1.0 };
-        self.cell(index).scaled(scale)
+        self.cell(index).scaled(self.card_scale(index, focused, press))
     }
 
     /// Member `index`'s resting cell at the live scroll and live caption bands — the ONE rect
@@ -331,15 +319,29 @@ impl CollectionScreen {
         summary_y + summary_view(&collection.summary, measure).measure_h(TEXT_W)
     }
 
-    /// The page's read-out, one per non-Ready status. Loading and Empty are quiet answers centred
+    /// The members are one part of the page once its head is known: on their way, or not read.
+    fn members_missing(collection: &Collection) -> bool {
+        collection.header_ready() && matches!(collection.status, CollectionStatus::Loading | CollectionStatus::Failed)
+    }
+
+    /// The page's read-out, one per non-Ready status. Under a head that is known, loading and a
+    /// failure stand in the place of the first row of members. Empty is a quiet answer centred
     /// in the grid's region (C4a); an unavailable collection (refused, not shared with this
-    /// profile, or gone) fills the page with the shared `Failed` verdict and its reason at the 540
-    /// anchor and no header (C4b) — BACK is the way out, so it offers no action; a transport
+    /// profile, or gone) fills the page with the shared `Failed` verdict and its reason
+    /// and no header (C4b) — BACK is the way out, so it offers no action; a transport
     /// failure is the page-placed `Failed` read-out every page shares (`StatusOverlay::page`,
     /// `ui/CLAUDE.md` rule 4) — Home's and the Library's untyped "can't reach" verdict, so their
     /// glyph too — with its glyph shrunk under the live header rather than drawn over it.
     fn status_overlay<'a>(collection: Option<&Collection>, tick: u32,
         measure: &dyn nj_machine::machine::Measure) -> StatusOverlay<'a> {
+        if let Some(c) = collection.filter(|c| Self::members_missing(c)) {
+            let cell = crate::ui::poster_grid::cell(0, GRID_TOP, 0.0, &[]);
+            let tiles = StatusTiles::row(cell, crate::ui::poster_grid::GAP, crate::ui::poster_grid::COLS);
+            let kind = if c.status == CollectionStatus::Failed { StatusKind::Failed } else { StatusKind::Working };
+            let overlay = StatusOverlay::new(Self::status_frame(), nj_platform::i18n::msg::browse_home_failed_c(), kind)
+                .block(crate::appkit::unread::GLYPH, tiles).phase(tick);
+            return if kind == StatusKind::Failed { overlay.action(nj_platform::i18n::msg::browse_action_retry_c()) } else { overlay };
+        }
         match collection.map(|c| c.status).unwrap_or(CollectionStatus::Loading) {
             CollectionStatus::Loading => StatusOverlay::new(Self::status_frame(), nj_platform::i18n::msg::browse_collection_loading_c(), StatusKind::Working).phase(tick),
             CollectionStatus::Empty => StatusOverlay::new(Self::status_frame(), nj_platform::i18n::msg::browse_collection_empty_c(), StatusKind::Empty),
@@ -347,12 +349,13 @@ impl CollectionScreen {
                 .page(crate::ui::icons::Icon::PersonBadgeXmark)
                 .reason(nj_platform::i18n::msg::browse_collection_unavailable_reason_c()),
             CollectionStatus::Failed => {
-                let overlay = StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
-                    .page(crate::ui::icons::Icon::ServerBadgeMinus).action(nj_platform::i18n::msg::browse_action_retry_c());
-                match collection {
-                    Some(c) => overlay.glyph_ceiling(Self::header_text_bottom(c, measure)),
-                    None => overlay,
+                let mut overlay = StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
+                    .page(crate::appkit::unread::GLYPH).action(nj_platform::i18n::msg::browse_action_retry_c());
+                if let Some(c) = collection {
+                    overlay = overlay.glyph_ceiling(Self::header_text_bottom(c, measure));
+                    if let Some(check) = crate::appkit::unread::check(c.id.sid) { overlay = overlay.reason(check); }
                 }
+                overlay
             }
             CollectionStatus::Ready => StatusOverlay::new(Self::status_frame(), c"", StatusKind::Empty),
         }
@@ -369,6 +372,11 @@ impl CollectionScreen {
         }
     }
 
+    fn follow_cards(&mut self) {
+        let elems = &self.elems;
+        self.pops.follow(|index| elems.get(index).copied(), |elem| elems.iter().position(|&e| e == elem));
+    }
+
     fn maybe_page<H: ContentLike + CollectionLike>(&mut self, collection: &Collection, index: usize, fx: &mut Effects<'_, H>) {
         if collection.more && index.saturating_add(LOAD_AHEAD) >= collection.items.len() {
             self.request_store(collection.items.len().saturating_add(PAGE_SIZE), fx);
@@ -376,6 +384,7 @@ impl CollectionScreen {
     }
 
     fn tick<H: ContentLike + CollectionLike>(&mut self, t: Tick, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
+        self.wait.tick(self.collection(cx).is_none_or(|c| c.status == CollectionStatus::Loading), t, &mut fx.present());
         let Some(collection) = self.collection(cx) else { return };
         // `sync` walks every member against every key and measures the summary — per landing, not
         // per frame (a few hundred members would otherwise cost a quadratic walk every tick).
@@ -387,10 +396,14 @@ impl CollectionScreen {
             self.scroll_target = crate::ui::poster_grid::snap_row(self.scroll.pos,
                 index / crate::ui::poster_grid::COLS, collection.items.len(), GRID_TOP, CONTENT_TOP);
         } else { self.scroll_target = 0.0; }
-        // A focus the reader did not move (a restore, a landing) adopts its band settled; a D-pad
-        // move opens it with motion from `FocusMoved`, as the Library grid does.
+        // A focus the reader did not move (a restore, a landing) adopts its band and its card's size
+        // settled; a D-pad move starts both from `FocusMoved`, as the Library grid does.
         self.bands.focus(self.focused_row(collection, cx), false);
         self.bands.tick(crate::ui::poster_grid::STYLE.k_scroll, t.dt());
+        let card = cx.focus.current.filter(|key| key.entry == self.entry)
+            .and_then(|key| self.item_index(collection, key.elem).map(|index| (key.elem, index)));
+        self.follow_cards();
+        self.pops.tick(card, &crate::ui::poster_grid::STYLE, t.dt());
         self.scroll.step(self.scroll_target, K_SCROLL, t.dt());
         let header_focused = cx.focus.current
             .is_some_and(|key| key.entry == self.entry && key.elem == HEADER_ELEM);
@@ -413,12 +426,6 @@ impl CollectionScreen {
         let index = focus.filter(|key| key.entry == self.entry)
             .and_then(|key| self.item_index(collection, key.elem))?;
         collection.items.get(index)
-    }
-
-    pub(crate) fn focused_rect<H: ContentLike + CollectionLike>(&self,
-        focus: Option<nj_machine::machine::FocusKey<u32>>, cx: &Cx<'_, H>, at: At) -> Option<Rect> {
-        let key = focus.filter(|key| key.entry == self.entry)?;
-        Focusable::<H>::place(self, &key.elem, cx, at).map(|placed| placed.rect)
     }
 
     pub(crate) fn redraw_focused<H: ContentLike + CollectionLike>(&self,
@@ -459,7 +466,7 @@ impl CollectionScreen {
                 Art::Thumb { sid: collection.id.sid.raw(), key: &collection.thumb, res: ART_RES },
                 theme::CARD_RING_RAD, false, 1.0, 0.0);
         }
-        if collection.status == CollectionStatus::Ready {
+        if collection.status == CollectionStatus::Ready || Self::members_missing(collection) {
             card_row::draw_heading(p, nj_platform::i18n::msg::browse_collection_items(), order_note(collection),
                 MARGIN_X, ITEMS_HEADING_Y + dy, SCR_W - 2.0 * MARGIN_X, measure);
         }
@@ -502,7 +509,7 @@ impl CollectionScreen {
     fn draw_card(&self, p: Painter, item: &PmsMovie, persistent: &str, index: usize, focused: bool,
         press: f32, measure: &dyn nj_machine::machine::Measure) {
         let rect = self.card_rect(index, focused, press);
-        let scale = rect.w / CARD_W;
+        let scale = self.card_scale(index, focused, press);
         if !card_row::paint_visible(p, rect, scale, focused) { return; }
         let resume = item.resume_frac();
         if focused {
@@ -575,10 +582,11 @@ impl<H: ContentLike + CollectionLike> Focusable<H> for CollectionScreen {
                 extent: self.header_rect(), len: 1, elem: ElemKind::Bare });
         }
         if collection.status == CollectionStatus::Failed {
-            let rect = Self::status_overlay(Some(collection), cx.tick.ms, cx.measure).action_frame_measured(cx.measure)
+            let rect = Self::status_overlay(Some(collection), self.wait.ms(), cx.measure).action_frame_measured(cx.measure)
                 .unwrap_or(Self::status_frame());
             out.push(GroupSpec { id: STATUS_GROUP, kind: GroupKind::Free, seat: Seat::First,
-                reachable: AxisMask::BOTH, edge: [EdgeRule::Stop; 4], extent: rect, len: 1, elem: ElemKind::Bare });
+                reachable: AxisMask::BOTH, edge: [EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Stop],
+                extent: rect, len: 1, elem: ElemKind::Bare });
         }
     }
 
@@ -605,7 +613,7 @@ impl<H: ContentLike + CollectionLike> Focusable<H> for CollectionScreen {
                 Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
             }
             Located::Retry => {
-                let rect = Self::status_overlay(Some(collection), cx.tick.ms, cx.measure).action_frame_measured(cx.measure)?;
+                let rect = Self::status_overlay(Some(collection), self.wait.ms(), cx.measure).action_frame_measured(cx.measure)?;
                 Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) })
             }
             Located::Card(index) => {
@@ -618,11 +626,9 @@ impl<H: ContentLike + CollectionLike> Focusable<H> for CollectionScreen {
 
     fn reconcile(&self, want: nj_machine::machine::FocusKey<u32>, cx: &Cx<'_, H>) -> nj_machine::machine::FocusKey<u32> {
         let Some(collection) = self.collection(cx) else {
-            return if self.return_pending && self.cards.get(want.elem).is_some() { want }
-                else { nj_machine::machine::FocusKey { entry: self.entry, elem: HEADER_ELEM } };
+            return nj_machine::machine::FocusKey { entry: self.entry, elem: HEADER_ELEM };
         };
         if self.locate(collection, want.elem).is_some() { return nj_machine::machine::FocusKey { entry: self.entry, elem: want.elem }; }
-        if self.awaiting_restore(collection, want.elem) { return want; }
         if !collection.items.is_empty() { return self.key_at(collection, 0); }
         if collection.status == CollectionStatus::Failed {
             return nj_machine::machine::FocusKey { entry: self.entry, elem: RETRY_ELEM };
@@ -647,18 +653,21 @@ impl<H: ContentLike + CollectionLike> Machine<H> for CollectionScreen {
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
         match ev {
             ScreenEvent::RestoreMemory(PageMemory::Collection(memory)) => {
-                self.restore(memory); self.return_pending = true; Handled::Yes
+                self.restore(memory); Handled::Yes
             }
             ScreenEvent::Tick(t) => { self.tick(*t, cx, fx); Handled::Yes }
             ScreenEvent::Enter(_) | ScreenEvent::Uncover => {
-                self.request_store(self.entry_want(), fx); fx.invalidate(Provenance::Nav); Handled::Yes
+                self.request_store(PAGE_SIZE, fx); fx.invalidate(Provenance::Nav); Handled::Yes
             }
             ScreenEvent::FocusMoved { to, by, .. } => {
-                if matches!(by, By::Dir | By::Pointer) { self.return_pending = false; }
                 if let Some(collection) = self.collection(cx) {
-                    let row = self.item_index(collection, to.elem).map(|index| index / crate::ui::poster_grid::COLS);
-                    self.bands.focus(row, matches!(by, By::Dir | By::Pointer));
-                    if let Some(index) = self.item_index(collection, to.elem) { self.maybe_page(collection, index, fx); }
+                    let index = self.item_index(collection, to.elem);
+                    let moved = matches!(by, By::Dir | By::Pointer);
+                    self.bands.focus(index.map(|index| index / crate::ui::poster_grid::COLS), moved);
+                    if let Some(index) = index {
+                        if moved { self.follow_cards(); self.pops.lift(to.elem, index); }
+                        self.maybe_page(collection, index, fx);
+                    }
                     if to.elem == HEADER_ELEM && matches!(by, By::Dir | By::Pointer) { self.header_marked = true; }
                 }
                 fx.invalidate(Provenance::Input); Handled::Yes
@@ -676,37 +685,12 @@ impl<H: ContentLike + CollectionLike> Machine<H> for CollectionScreen {
                 }
                 Handled::Yes
             }
-            ScreenEvent::PressHold(_) => {
-                if self.focused_item(cx.focus.current, cx).is_some() {
-                    fx.push(nj_machine::machine::Fx::App(AppFx::Content(ContentReq::ItemMenu)));
-                    Handled::Yes
-                } else { Handled::No }
-            }
+            ScreenEvent::PressHold(_) => hold_card(self, self.focused_item(cx.focus.current, cx), cx, fx),
             ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Back, edge: Edge::Down, .. }, .. }) => {
                 fx.push(nj_machine::machine::Fx::App(AppFx::Content(ContentReq::Back))); Handled::Yes
             }
-            ScreenEvent::Input(InputEvent { kind: InputKind::Key { key, edge: Edge::Down, .. }, .. })
-                if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) => {
-                    self.return_pending = false; Handled::No
-                }
-            ScreenEvent::Input(InputEvent { kind: InputKind::Click { .. }, .. }) => {
-                self.return_pending = false; Handled::No
-            }
             ScreenEvent::StoreChanged(ord, _) if *ord == crate::stores::StoreId::Collection.ord() => {
                 if let Some(collection) = self.collection(cx) { self.sync(collection, cx.measure); }
-                if self.return_pending {
-                    let settled = cx.focus.current.filter(|key| key.entry == self.entry)
-                        .is_some_and(|key| self.collection(cx).is_some_and(|c| !self.awaiting_restore(c, key.elem)));
-                    if settled { self.return_pending = false; }
-                }
-                Handled::Yes
-            }
-            ScreenEvent::WillLeave(Leave::ForGood) | ScreenEvent::Unmount => {
-                if self.collection(cx).is_some() && !self.teardown_closed {
-                    self.teardown_closed = true;
-                    fx.push(nj_machine::machine::Fx::App(AppFx::Store(crate::stores::StoreId::Collection,
-                        crate::stores::StoreCmd::Collection(CollectionCmd::Close))));
-                }
                 Handled::Yes
             }
             _ => Handled::No,
@@ -738,7 +722,7 @@ impl<H: ContentLike + CollectionLike> Screen<H> for CollectionScreen {
             }
             if collection.status == CollectionStatus::Ready { self.draw_grid(f, collection); }
             else {
-                let overlay = Self::status_overlay(Some(collection), f.cx.tick.ms, f.measure)
+                let overlay = Self::status_overlay(Some(collection), self.wait.ms(), f.measure)
                     .focused(f.focus.current.is_some_and(|key| key.entry == self.entry && key.elem == RETRY_ELEM));
                 overlay.draw_measured(&Env::inert(), p, f.measure);
                 if let Some(rect) = overlay.action_frame_measured(f.measure) {
@@ -747,7 +731,7 @@ impl<H: ContentLike + CollectionLike> Screen<H> for CollectionScreen {
                 }
             }
         } else {
-            Self::status_overlay(None, f.cx.tick.ms, f.measure).draw_measured(&Env::inert(), p, f.measure);
+            Self::status_overlay(None, self.wait.ms(), f.measure).draw_measured(&Env::inert(), p, f.measure);
         }
     }
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }
@@ -797,6 +781,52 @@ mod tests {
         Cx { views: view, tick: Tick::default(), measure: &FixtureMeasure,
             press: PressRead::default(), focus: FocusRead { current: focus, ..Default::default() },
             owner: InputOwner::Entry(EntryId(9)) }
+    }
+
+    /// **A held DOWN never runs ahead of the wall.** Five seconds of a real hold over 240 titles, its
+    /// steps taken the way the loop takes them (`Dispatcher::held_card_step`). Every frame, the
+    /// focused card or the one above it is on screen. This page answers `At::SpringTarget` with its
+    /// live scroll, so a check that asked it whether the scroll was at rest let every step through.
+    #[test]
+    fn a_held_down_never_runs_ahead_of_the_wall() {
+        use crate::ui::focus::{card_step_ready, scrolls_cards, shown, FocusEngine};
+        use crate::ui::hold::{GridPending, Pacer};
+        let _guard = nj_base::testlock::serial();
+        let (mut store, mut screen) = seeded();
+        store.edit_for_test(|c| c.items = (0..240).map(|i| item(&format!("m{i}"))).collect());
+        screen.sync(store.view().current().unwrap(), &FixtureMeasure);
+        let owner = InputOwner::Entry(EntryId(9));
+        let view = Rect::new(0.0, 0.0, SCR_W, crate::ui::consts::SCR_H);
+        let first = screen.key_at(store.view().current().unwrap(), 0);
+        let mut groups = Vec::new();
+        Focusable::<CollectionHost>::groups(&screen, &cx(store.view(), Some(first)), &mut groups);
+        assert!(groups.iter().any(|g| g.id == GRID_GROUP && scrolls_cards(g)), "the wall is held to its scroll");
+        let mut engine = FocusEngine::new();
+        engine.set(owner, first, Some(GRID_GROUP), By::Restore);
+        let mut links = Vec::new();
+        Screen::<CollectionHost>::links(&screen, &mut links);
+        let (mut pacer, mut pending, mut stood) = (Pacer::IDLE, GridPending::IDLE, None);
+        pacer.press();
+        for f in 0..313u32 {
+            let focus = engine.current(owner).unwrap();
+            let at = cx(store.view(), Some(focus));
+            let place = |key: &nj_machine::machine::FocusKey<u32>| Focusable::<CollectionHost>::place(&screen, &key.elem, &at, At::Drawn);
+            let drawn = place(&focus);
+            let stands = drawn.as_ref().map(|p| (focus, p.rest_rect));
+            let still = stands.is_some() && std::mem::replace(&mut stood, stands) == stands;
+            let to = engine.probe_dir(owner, &screen, &links, Dir::Down, &at).map(|key| place(&key));
+            let above = engine.probe_dir(owner, &screen, &links, Dir::Up, &at).and_then(|key| place(&key));
+            assert!(drawn.as_ref().is_some_and(|p| shown(p, view)) || above.is_some_and(|p| shown(&p, view)),
+                "frame {f}: the focused card and the one above it are both off screen");
+            pending.add(pacer.due(true, 16 * f));
+            if pending.take(card_step_ready(still, drawn, to, view)) {
+                let _ = engine.move_dir(owner, &screen, &links, Dir::Down, &at);
+            }
+            let focus = engine.current(owner);
+            let _ = step(&mut screen, ScreenEvent::Tick(Tick { ms: 16 * f, dt_us: 16_000 }), &cx(store.view(), focus));
+        }
+        let reached = screen.item_index(store.view().current().unwrap(), engine.current(owner).unwrap().elem).unwrap();
+        assert!(reached >= 60, "the hold walked down the wall: title {reached}");
     }
 
     #[test]
@@ -863,6 +893,35 @@ mod tests {
             "a fully loaded collection asks for nothing");
     }
 
+    /// A member the user moves to grows over the following frames while the one before it shrinks, as
+    /// on every wall; a member focus is put back on is drawn at its full size at once.
+    #[test]
+    fn a_focused_member_grows_and_a_restored_one_is_whole() {
+        let (store, mut screen) = seeded();
+        let full = crate::ui::poster_grid::STYLE.focus_scale;
+        let key = |index| screen_key(&screen, &store, index);
+        let (a, b) = (key(0), key(1));
+        let frame = Tick { ms: 0, dt_us: 16_667 };
+        step(&mut screen, ScreenEvent::FocusMoved { from: None, to: a, by: By::Restore }, &cx(store.view(), Some(a)));
+        assert_eq!(screen.card_rect(0, true, 1.0).w, CARD_W * full, "before its first frame");
+        step(&mut screen, ScreenEvent::Tick(frame), &cx(store.view(), Some(a)));
+        assert_eq!(screen.card_rect(0, true, 1.0).w, CARD_W * full, "and after it");
+
+        step(&mut screen, ScreenEvent::FocusMoved { from: Some(a), to: b, by: By::Dir }, &cx(store.view(), Some(b)));
+        step(&mut screen, ScreenEvent::Tick(frame), &cx(store.view(), Some(b)));
+        let (old, new) = (screen.card_scale(0, false, 1.0), screen.card_scale(1, true, 1.0));
+        assert!(old > 1.0 && old < full, "the old member lets go: {old}");
+        assert!(new > 1.0 && new < full, "the new one grows: {new}");
+        for _ in 0..180 { step(&mut screen, ScreenEvent::Tick(frame), &cx(store.view(), Some(b))); }
+        assert_eq!(screen.card_scale(0, false, 1.0), 1.0);
+        assert!((screen.card_scale(1, true, 1.0) - full).abs() < 0.001);
+    }
+
+    fn screen_key(screen: &CollectionScreen, store: &crate::stores::collection::CollectionStore, index: usize)
+        -> nj_machine::machine::FocusKey<u32> {
+        screen.key_at(store.view().current().unwrap(), index)
+    }
+
     #[test]
     fn a_member_ok_pushes_its_detail_page() {
         let (store, mut screen) = seeded();
@@ -872,33 +931,45 @@ mod tests {
             ContentReq::Push(ContentArg::Detail { rk, .. }))) if rk == "b")));
     }
 
-    /// The failed page's read-out is the shared page read-out (#268): page-placed, the untyped
-    /// "can't reach" glyph Home and the Library carry, and never drawn over the live header —
-    /// with a three-line summary the glyph shrinks or drops, without one it keeps its full size.
+    /// Under its head a collection is one part of the page: the members' first row holds its place
+    /// while they load and when they could not be read, clear of the summary however long it is.
     /// The quiet Empty answer stays in the grid's region and carries no glyph.
     #[test]
-    fn a_failed_page_reads_out_with_the_shared_glyph_below_the_header() {
-        let (mut store, _) = seeded();
-        store.edit_for_test(|c| { c.items.clear(); c.summary.clear(); c.status = CollectionStatus::Failed; });
+    fn members_that_were_not_read_are_said_in_their_own_place() {
+        let (mut store, screen) = seeded();
+        store.edit_for_test(|c| { c.items.clear(); c.status = CollectionStatus::Loading; c.summary = "A long collection summary that runs on. ".repeat(40); });
         let c = store.view().current().unwrap();
-        let overlay = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
-        assert_eq!(overlay.glyph, Some(crate::ui::icons::Icon::ServerBadgeMinus));
-        let glyph = overlay.glyph_frame().expect("a bare header leaves room for the full glyph");
-        assert_eq!(glyph.h, StatusOverlay::GLYPH_SIZE);
-        assert!(glyph.y >= CollectionScreen::header_text_bottom(c, &FixtureMeasure));
+        let loading = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
+        assert_eq!((loading.kind, loading.tiles.map(|t| t.first.y)), (StatusKind::Working, Some(screen.cell(0).y)));
 
-        store.edit_for_test(|c| c.summary = "A long collection summary that runs on. ".repeat(40));
+        store.edit_for_test(|c| c.status = CollectionStatus::Failed);
         let c = store.view().current().unwrap();
-        let bottom = CollectionScreen::header_text_bottom(c, &FixtureMeasure);
-        let overlay = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
-        if let Some(glyph) = overlay.glyph_frame() {
-            assert!(glyph.y >= bottom, "glyph top {} is above the summary's bottom {bottom}", glyph.y);
-        }
+        let failed = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
+        assert_eq!((failed.kind, failed.tiles), (StatusKind::Failed, loading.tiles), "nothing moves");
+        let glyph = failed.glyph_frame().expect("a failure has its glyph");
+        assert!(glyph.y >= CollectionScreen::header_text_bottom(c, &FixtureMeasure));
+        assert!(failed.action_frame_measured(&FixtureMeasure).is_some() && failed.reason.is_none());
 
         store.edit_for_test(|c| c.status = CollectionStatus::Empty);
         let overlay = CollectionScreen::status_overlay(store.view().current(), 0, &FixtureMeasure);
         assert!(overlay.glyph_frame().is_none() && overlay.kind == StatusKind::Empty,
             "an empty collection is a quiet answer, not a failure");
+    }
+
+    /// *Try again* that brought the members hands the focus to the first one, and the page stays.
+    #[test]
+    fn try_again_hands_the_focus_to_the_members_it_brought() {
+        let (mut store, mut screen) = seeded();
+        store.edit_for_test(|c| { c.items.clear(); c.status = CollectionStatus::Failed; });
+        screen.sync(store.view().current().unwrap(), &FixtureMeasure);
+        let retry = nj_machine::machine::FocusKey { entry: EntryId(9), elem: RETRY_ELEM };
+        assert_eq!(Focusable::<CollectionHost>::reconcile(&screen, retry, &cx(store.view(), Some(retry))), retry);
+        store.install_for_test(vec![item("a"), item("b")], CollectionStatus::Ready);
+        screen.sync(store.view().current().unwrap(), &FixtureMeasure);
+        let first = Focusable::<CollectionHost>::reconcile(&screen, retry, &cx(store.view(), Some(retry)));
+        assert_eq!(first, screen.key_at(store.view().current().unwrap(), 0));
+        step(&mut screen, ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }), &cx(store.view(), Some(first)));
+        assert_eq!(screen.scroll_target, 0.0, "the page does not move");
     }
 
     /// C4a: an empty collection keeps its header — the kind alone on the meta line, not
@@ -980,39 +1051,6 @@ mod tests {
             &cx(store.view(), Some(from))), Step::Edge), "the last row has nothing below");
     }
 
-    /// Back onto a page rebuilt from its first page holds the remembered member while the pages
-    /// above it load, and the entry asks for every member the page knew.
-    #[test]
-    fn a_restore_past_the_first_page_waits_for_its_member() {
-        let (mut store, original) = seeded();
-        let many: Vec<PmsMovie> = (0..PAGE_SIZE + 10).map(|i| item(&format!("m{i}"))).collect();
-        store.edit_for_test(|c| c.items = many.clone());
-        let mut original = original;
-        original.sync(store.view().current().unwrap(), &FixtureMeasure);
-        let focus = original.key_at(store.view().current().unwrap(), PAGE_SIZE + 5);
-        let PageMemory::Collection(memory) = Screen::<CollectionHost>::memory_at(&original, Some(focus)) else { panic!() };
-
-        store.edit_for_test(|c| { c.items = many[..PAGE_SIZE].to_vec(); c.more = true; });
-        let mut restored = CollectionScreen::new(EntryId(9), set());
-        let _ = step(&mut restored, ScreenEvent::RestoreMemory(PageMemory::Collection(memory)), &cx(store.view(), None));
-        let out = step(&mut restored, ScreenEvent::Enter(crate::ui::screen::Enter::Restored), &cx(store.view(), None));
-        let want = out.iter().find_map(|e| match &e.fx {
-            nj_machine::machine::Fx::App(AppFx::Store(_, crate::stores::StoreCmd::Collection(
-                CollectionCmd::Open { target, .. }))) => Some(target.want),
-            _ => None,
-        });
-        assert!(want.is_some_and(|w| w > PAGE_SIZE + 5), "the entry asks for the remembered member's page: {want:?}");
-        restored.sync(store.view().current().unwrap(), &FixtureMeasure);
-        let got = Focusable::<CollectionHost>::reconcile(&restored, focus, &cx(store.view(), Some(focus)));
-        assert_eq!(got, focus, "focus waits on the member rather than falling to the first card");
-
-        store.edit_for_test(|c| { c.items = many.clone(); c.more = false; });
-        restored.sync(store.view().current().unwrap(), &FixtureMeasure);
-        let got = Focusable::<CollectionHost>::reconcile(&restored, focus, &cx(store.view(), Some(focus)));
-        assert_eq!(restored.focused_item(Some(got), &cx(store.view(), Some(got))).unwrap().rk,
-            format!("m{}", PAGE_SIZE + 5));
-    }
-
     #[test]
     fn page_memory_restores_the_same_member_after_detail() {
         let (store, original) = seeded();
@@ -1020,7 +1058,6 @@ mod tests {
         let PageMemory::Collection(memory) = Screen::<CollectionHost>::memory_at(&original, Some(focus)) else { panic!() };
         let mut restored = CollectionScreen::new(EntryId(9), set());
         restored.restore(&memory);
-        restored.return_pending = true;
         restored.sync(store.view().current().unwrap(), &FixtureMeasure);
         let got = Focusable::<CollectionHost>::reconcile(&restored, focus, &cx(store.view(), Some(focus)));
         assert_eq!(got, focus);

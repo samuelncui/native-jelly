@@ -120,6 +120,76 @@ fn owned_recording_files_are_erased_after_quiescence_and_leftovers_are_acked() {
     }
 }
 
+/// Everything stored is still here, the answer about an unencrypted server with it, until the server
+/// has answered the sign-out; one that never answers does not keep it past its time.
+#[test]
+fn nothing_is_erased_before_the_server_was_told_or_had_its_time() {
+    use std::io::{Read, Write};
+    let _serial = nj_base::testlock::serial();
+    let mt = unsafe { nj_base::task::MainThread::assume() };
+    for answers in [true, false] {
+        let temp = session::TempSession::new("erase-after-sign-out");
+        session::save(&Session { client_id: "synthetic-erasure".into(), ..Default::default() });
+        let file = temp.path().to_path_buf();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = crate::catalog::Origin::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let (asked, was_asked) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let n = c.read(&mut request).unwrap();
+            asked.send(String::from_utf8_lossy(&request[..n]).lines().next().unwrap_or("").to_owned()).unwrap();
+            released.recv().unwrap();
+            let _ = c.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        crate::jf::store::set_live(Some(crate::jf::store::Stored::new(&origin, &crate::jf::auth::SignedIn {
+            token: "token".into(), user_id: "a".repeat(32), user_name: "person".into(), server_id: "b".repeat(32),
+            server_name: "server".into(), server_version: "10.11".into(), device_user: "person".into(), image_tag: String::new(),
+        })));
+        crate::jf::store::set_plaintext(&"b".repeat(32), "server", &origin, true);
+        let mut bridge = Bridge::for_session_test(crate::auth::SessionInit::captured(Session {
+            client_id: "synthetic-erasure".into(), ..Default::default() }));
+        bridge.session_adapter = super::super::adapters::session::SessionAdapter::live_recording_resources_for_test(
+            &mt, file.parent().unwrap().to_path_buf());
+        let mut pages = Dispatcher::<AppHost>::new();
+        let mut rec = recorder::Recplay::Off;
+        assert!(run::request_local_erasure(&mut rec, &mut bridge, &mut pages));
+        assert_eq!(was_asked.recv_timeout(std::time::Duration::from_secs(20)).unwrap(), "POST /Sessions/Logout HTTP/1.1");
+        for _ in 0..3 {
+            run::step_local_erasure(&mut bridge, &mut pages);
+            pages.frame_with(&mut bridge, Tick::default(), Vec::new(), Vec::new(), &mut rec, false);
+            nj_base::storage_worker::drain_for_test();
+        }
+        assert!(bridge.session.snapshot_init().pending_erase.is_none(), "the erasure waits for the server");
+        assert!(file.exists());
+        assert_eq!(crate::jf::store::plaintext_answers().len(), 1);
+        assert!(crate::jf::store::current().is_some(), "a write of the kept users meanwhile stores them as they were");
+        assert!(crate::catalog::client_opt().is_none(), "no request of the app is sent with the old sign-in");
+
+        if answers {
+            release.send(()).unwrap();
+            while !crate::app::jf_login::everyone_signed_out() { std::thread::yield_now(); }
+        } else {
+            crate::app::jf_login::age_sign_outs_for_test();
+        }
+        run::step_local_erasure(&mut bridge, &mut pages);
+        assert!(crate::jf::store::plaintext_answers().is_empty() && crate::jf::store::current().is_none());
+        pages.frame_with(&mut bridge, Tick::default(), Vec::new(), Vec::new(), &mut rec, false);
+        bridge.settle_session_io_for_test(&mut pages);
+        assert_eq!(bridge.auth_read().0.phase, crate::auth::Phase::Deleted);
+        assert!(!file.exists());
+        if !answers {
+            assert!(crate::app::jf_login::exit_wait_for_test().is_zero(), "the exit does not wait a second time");
+            release.send(()).unwrap();
+        }
+        server.join().unwrap();
+        while !crate::app::jf_login::sign_outs_ended_for_test() { std::thread::yield_now(); }
+        session::ProfilePublisher::new(&mt).publish(None, 0);
+        crate::catalog::reset_servers_for_test();
+    }
+}
+
 /// A credential that survives the clear keeps it retrying: no completion, so no restart.
 #[test]
 fn a_clear_that_did_not_land_neither_completes_nor_restarts() {

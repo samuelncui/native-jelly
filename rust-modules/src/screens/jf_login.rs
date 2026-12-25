@@ -41,7 +41,7 @@ use crate::ui::frame::Budget;
 use crate::ui::label::{HAlign, Label, VAlign};
 use crate::ui::route_screen::{RouteGround, RouteLayout};
 use crate::ui::screen::{
-    Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusSource, FocusTarget,
+    Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, FocusSource, FocusTarget,
     Focusable, GroupKind, GroupSpec, HitSource, Hover, Placed, RenderStrategy, Screen, ScreenEvent,
     Seat, Step, Stop,
 };
@@ -468,11 +468,7 @@ impl JfLoginScreen {
     }
 
     fn reseat<H: AppLike>(&self, elem: u32, fx: &mut Effects<'_, H>) {
-        let me = fx.from();
-        fx.push(Fx::Deliver(
-            me,
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(self.key(elem)) })),
-        ));
+        fx.seat(FocusTarget::Elem(self.key(elem)));
     }
 
     fn keyboard<H: AppLike>(&self, up: bool, fx: &mut Effects<'_, H>) {

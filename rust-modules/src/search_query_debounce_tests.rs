@@ -252,8 +252,8 @@ fn a_landing_from_the_previous_query_is_discarded_but_still_releases_the_fetch()
     );
     // …and it must not arm a backoff either, which would delay the CURRENT query's first answer
     assert_eq!(
-        owner.state.src[0].retry_cd,
-        RETRY_FRAMES - 1,
+        owner.state.src[0].retry.fails(),
+        1,
         "only the sentinel ticked"
     );
 
@@ -308,7 +308,7 @@ fn reset_clears_every_claim_backoff_and_answer() {
         owner.adapter.fetch[i].claim();
         let s = &mut owner.state.src[i];
         *s = answered(0, vec![media("A Close Shave")]);
-        s.retry_cd = RETRY_FRAMES;
+        s.retry = Retry::after(1);
     }
 
     owner.reset();
@@ -318,7 +318,7 @@ fn reset_clears_every_claim_backoff_and_answer() {
             !owner.adapter.fetch[i].busy(),
             "source {i} stayed latched — the screen wedges"
         );
-        assert_eq!(owner.state.src[i].retry_cd, 0);
+        assert_eq!(owner.state.src[i].retry, Retry::READY);
         assert_eq!(
             owner.state.src[i].status,
             Status::Pending,

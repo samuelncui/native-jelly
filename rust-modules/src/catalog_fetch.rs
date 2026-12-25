@@ -740,11 +740,13 @@ struct Shelf {
 struct SourceBuild {
     cw: Vec<CwItem>,
     shelves: Vec<Shelf>,
-    /// The Jellyfin Live TV channel request failed while the rest of Home answered, so this build
-    /// cannot say whether the server still has an On Now shelf: [`landed_ok`] keeps the previous
-    /// one. Never persisted; a landing consumes it.
+    /// Shelves whose own request failed while the rest of Home answered: this build cannot say what
+    /// is on them, so [`landed_ok`] keeps the previous ones. Never persisted; a landing consumes it.
     #[serde(skip)]
-    live_unanswered: bool,
+    unanswered: Vec<crate::jf::Unanswered>,
+    /// Next Up failed, so `cw` lacks its episodes: [`landed_ok`] keeps the previous ones. As above.
+    #[serde(skip)]
+    cw_partial: bool,
 }
 
 /// GET one source's hubs and project them. `None` = the request failed (transport, HTTP, or
@@ -763,9 +765,9 @@ fn fetch_source(c: &crate::catalog::Client, sid: ServerId) -> Option<SourceBuild
             let cw = nj_base::task::beside(s, "home-continue", || j.continue_watching_items(HUB_FETCH_COUNT));
             (j.home_shelves(HUB_FETCH_COUNT), cw.finish())
         });
-        let home = shelves?;
-        let mut build = project_jf(&home.shelves, &cw?, sid);
-        build.live_unanswered = !home.live_answered;
+        let (cw, whole) = cw?;
+        let mut build = project_jf(&shelves?, &cw, sid);
+        build.cw_partial = !whole;
         return Some(build);
     }
     let mc = c.home_hubs(HUB_FETCH_COUNT)?;
@@ -892,7 +894,15 @@ fn project_jf(
         .filter_map(|it| keep(it, 0).map(|m| CwItem { last_viewed_at: jf_row::last_played(it), m }))
         .collect();
     for shelf in shelves {
-        let items: Vec<PmsMovie> = shelf.items.iter().filter_map(|it| keep(it, shelf.section)).collect();
+        let Some(items) = &shelf.items else {
+            out.unanswered.push(crate::jf::Unanswered {
+                at: out.shelves.len() + out.unanswered.len(),
+                identifier: shelf.identifier.clone(),
+                key: shelf.key.clone(),
+            });
+            continue;
+        };
+        let items: Vec<PmsMovie> = items.iter().filter_map(|it| keep(it, shelf.section)).collect();
         if items.is_empty() {
             continue;
         }
@@ -1603,19 +1613,31 @@ fn commit(state: &mut PmsState, build: HubBuild) -> c_int {
     n as c_int
 }
 
+/// The Next Up episodes of the deck `before`: unwatched, not started, and of no series that `now`
+/// already lists.
+fn next_up_beside(before: &[CwItem], now: &[CwItem]) -> Vec<CwItem> {
+    let listed = |m: &PmsMovie| now.iter().any(|c| c.m.rk == m.rk || (!m.show_rk.is_empty() && c.m.show_rk == m.show_rk));
+    before.iter().filter(|c| c.m.resume_ms == 0 && !c.m.watched && !listed(&c.m)).cloned().collect()
+}
+
 /// Record one source's success: it answers with this build from now on, and the backoff retires so
 /// its next failure starts at the bottom of the ladder instead of inheriting a 30 s wait.
 fn landed_ok(s: &mut Src, mut b: SourceBuild) {
-    // A failed Live TV channel request is not a server without channels: keep the On Now shelf the
-    // source last answered with. Dropping it withdrew the Live TV tab for one refresh, while that
-    // very tab was open, and sent focus to the account chip.
-    if std::mem::take(&mut b.live_unanswered) {
-        let kept = s.last.as_ref()
-            .and_then(|last| last.shelves.iter().find(|shelf| shelf.hub_id == crate::jf::LIVE_SHELF));
-        if let Some(shelf) = kept.filter(|_| !b.shelves.iter().any(|shelf| shelf.hub_id == crate::jf::LIVE_SHELF)) {
-            nj_base::eventlog::log(&format!("hubs: source {} kept On Now (channels unanswered)", s.sid.raw()));
-            b.shelves.insert(0, shelf.clone());
+    // A failed request is not an empty shelf: keep what the source last answered with. Dropping On
+    // Now withdrew the Live TV tab for one refresh, while that very tab was open, and sent focus to
+    // the account chip.
+    let unanswered = std::mem::take(&mut b.unanswered);
+    let partial = std::mem::take(&mut b.cw_partial);
+    if let Some(last) = &s.last {
+        let kept = crate::jf::keep_unanswered(&mut b.shelves, &last.shelves, &unanswered,
+            // two libraries of one type share an identifier
+            |had, shelf| had.hub_id == shelf.identifier && had.key == shelf.key);
+        let next_up = if partial { next_up_beside(&last.cw, &b.cw) } else { Vec::new() };
+        if kept + next_up.len() > 0 {
+            nj_base::eventlog::log(&format!("hubs: source {} kept {kept} unanswered shelves, {} next up",
+                s.sid.raw(), next_up.len()));
         }
+        b.cw.extend(next_up);
     }
     // The success twin of `landed_fail`'s line. Without it a source that fetched and answered was
     // indistinguishable in the log from one still in flight — "hubs: source 1 fetching" with
@@ -2027,7 +2049,7 @@ fn step_landings_with_scope(state: &mut PmsState, adapter: &PmsAdapter, dt: Opti
 /// that cannot express the app's ordinary state quietly limits what can be tested through it.
 #[cfg(test)]
 fn build_test(n: usize) -> SourceBuild {
-    SourceBuild { live_unanswered: false,
+    SourceBuild { unanswered: Vec::new(), cw_partial: false,
         cw: Vec::new(),
         shelves: vec![Shelf {
             title: "Continue Watching".into(),
@@ -2097,7 +2119,7 @@ pub(crate) fn seed_two_library_home_for_test(
     };
     let mut source = Src::new(sid, String::new());
     source.state = HubState::Ready;
-    source.last = Some(SourceBuild { live_unanswered: false,
+    source.last = Some(SourceBuild { unanswered: Vec::new(), cw_partial: false,
         cw: Vec::new(),
         shelves: vec![Shelf {
             title: "Recent".into(),

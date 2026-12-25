@@ -1,4 +1,4 @@
-//! Migration inventory for the 70 remaining legacy `ui/detail.rs` regressions.
+//! Migration inventory for the 64 remaining legacy `ui/detail.rs` regressions.
 //!
 //! Geometry entries marked `ui/detail_layout.rs` are intentionally owned by Luna's shared-helper
 //! port because Home and diagnostics consume the same contract. Every other entry remains in this
@@ -92,7 +92,7 @@ fn bare(_guard: &nj_base::testlock::Serial, sid: ServerId, rk: &str) -> DetailSc
         sid,
         rk: rk.into(),
         keys: vec![], next_elem: FIRST_ITEM_ELEM, key_by_local: Default::default(),
-        local_by_key: Default::default(), gone_episodes: Default::default(), return_pending: false,
+        local_by_key: Default::default(), gone_episodes: Default::default(),
         pending_season: None,
         season_settle: 0.0,
         preview_dwell: 0.0,
@@ -108,16 +108,12 @@ fn bare(_guard: &nj_base::testlock::Serial, sid: ServerId, rk: &str) -> DetailSc
         preview_started_for: None,
         preview_had_picture: false,
         trailer_ctl: trailer::Transport::IDLE,
-        refresh: DetailRefreshPhase::None,
-        refresh_gen: 0,
-        restore_intent: None,
-        teardown_cleared: false,
+        drawn_flow: std::cell::Cell::new(None),
+        open_at: None, away: true,
         scroll: Spring::at(0.0),
         scroll_target: 0.0,
-        free: false, episode_scroll: Spring::at(0.0), episode_free: false,
+        free: false, episodes: CardRow::new(), episode_lifts: RowLifts::new(), strip_h: std::cell::Cell::new(None),
         tab_scroll: Spring::at(0.0),
-        episode_scale: [Spring::at(1.0); EP_SCALE_MAX],
-        episode_text_lift: [crate::ui::text_lift::TextLift::new(); EP_SCALE_MAX],
         about_card_lift: crate::ui::text_lift::TextLift::new(),
         about_lang_lift: crate::ui::text_lift::TextLift::new(),
         related: CardRow::new(),
@@ -129,7 +125,7 @@ fn bare(_guard: &nj_base::testlock::Serial, sid: ServerId, rk: &str) -> DetailSc
         ctl_pop: CtlPop::new(),
         disc_unfurl: [Spring::at(0.0); hero::DISC_SLOTS],
         favourite: Default::default(),
-        favourite_room: false,
+        row_compact: false, pointer_focus: false,
         season_metrics: season::Metrics::new(),
         about_rows: about::Rows::new(),
         ground: AmbientWash::flat(theme::SURFACE_APP),
@@ -267,35 +263,154 @@ fn a_movie_details_playlist_button_presents_the_picker_for_that_movie() {
     crate::catalog::reset_servers_for_test();
 }
 
+/// **A season is as long as the server says.** Every episode of 300 can be reached along both rows of
+/// the strip, the ones looked at stand on screen with their focus fully drawn, and the last answers
+/// OK. The strip had one spring for each of the first 40 episodes, so from the 41st on nothing showed
+/// the focus, and no place for an episode after the 256th.
+#[test]
+fn every_episode_of_a_season_of_300_is_reached_shows_its_focus_and_answers_ok() {
+    const EPISODES: usize = 300;
+    let sid = ServerId::UNSET;
+    let mut show = detail(sid, "show");
+    show.episodes = (1..=EPISODES as i64).map(|i| episode(&format!("e{i}"), i)).collect();
+    let _guard = install(show);
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let owner = nj_machine::machine::InputOwner::Entry(EntryId(7));
+    let mut ms = 0;
+    for row in [episodes::Row::Still, episodes::Row::Text] {
+        let mut screen = bare(&_guard, sid, "show");
+        screen.sync_keys(test_store().view());
+        let mut engine = crate::ui::focus::FocusEngine::new();
+        let first = screen.engine_key(episodes::elem(0, row).unwrap()).unwrap();
+        engine.set(owner, FocusKey { entry: EntryId(7), elem: first }, Some(episodes::EPISODES_GROUP), By::Restore);
+        for i in 0..EPISODES {
+            let elem = engine.current(owner).unwrap().elem;
+            assert!(screen.locate(elem, test_store().view()) == Some(Located::Episode(i, row)),
+                "{row:?}: RIGHT reached episode {} of {EPISODES}", i + 1);
+            // the walk goes at one episode a frame, a held key's fastest, and rests at these
+            let looked_at = [0, 1, 39, 40, 41, 100, 254, 255, 256, 257, EPISODES - 1].contains(&i);
+            let frames = if looked_at { 60 } else { 1 };
+            for _ in 0..frames {
+                ms += 16;
+                step(&mut screen, &ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }), Some(elem));
+            }
+            if i + 1 < EPISODES {
+                moved_to(collection_move(&screen, &mut engine, Dir::Right), "RIGHT along the season");
+            }
+            if !looked_at { continue; }
+            let placed = Focusable::<TestHost>::place(&screen, &elem, &cx(&measure, Some(elem)), At::Drawn).unwrap();
+            assert!((placed.rect.w - placed.rest_rect.w).abs() < 1.0,
+                "{row:?}: episode {} shows its focus ({} wide, {} when focused)", i + 1, placed.rect.w, placed.rest_rect.w);
+            assert!(placed.rect.x >= 0.0 && placed.rect.x + placed.rect.w <= crate::ui::consts::SCR_W,
+                "{row:?}: episode {} is on screen", i + 1);
+        }
+        let last = engine.current(owner).unwrap().elem;
+        let effects = match row {
+            episodes::Row::Still => step(&mut screen, &ScreenEvent::Activate(last), Some(last)).1,
+            episodes::Row::Text => step(&mut screen, &ScreenEvent::Input(InputEvent {
+                at: Default::default(), source: nj_machine::machine::Source::Script,
+                kind: InputKind::Key { key: Key::Ok, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
+            }), Some(last)).1,
+        };
+        assert!(effects.iter().any(|e| match (&e.fx, row) {
+            (Fx::App(AppFx::Content(ContentReq::Play { play: PlayIntent::Item { rk, .. }, .. })), episodes::Row::Still) => rk == "e300",
+            (Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Detail { rk, .. }))), episodes::Row::Text) => rk == "e300",
+            _ => false,
+        }), "{row:?}: OK answers for the last episode");
+    }
+    clear();
+}
+
+/// **A frame of a long season costs what a frame of a short one does.** The strip shows the same few
+/// episodes either way. Each frame measured the whole season's labels, for the strip's height and
+/// for a pointer target under every episode; past some 250 episodes their titles and synopses no
+/// longer fit the text wrap memo (512 entries), and every one was wrapped again on every frame.
+#[test]
+fn a_frame_of_a_long_season_measures_no_more_text_than_one_of_a_short_season() {
+    struct CountingLive(Cell<u32>);
+    impl nj_machine::machine::Measure for CountingLive {
+        fn width(&self, s: &std::ffi::CStr, sz: i32, _: bool) -> f32 {
+            self.0.set(self.0.get() + 1);
+            s.to_bytes().len() as f32 * sz as f32 * 0.5
+        }
+        fn cap_h(&self, sz: i32) -> f32 { sz as f32 * 0.7 }
+        fn line_h(&self, sz: i32) -> f32 { sz as f32 * 1.2 }
+        fn live_font(&self) -> bool { true }
+    }
+    let sid = ServerId::UNSET;
+    let settled_frame = |episodes: i64| {
+        let mut show = detail(sid, "show");
+        show.episodes = (1..=episodes).map(|i| crate::metadata::Episode {
+            summary: format!("zq-long-season {episodes}/{i} a synopsis that wraps onto a few lines of the strip"),
+            aired: "2024-03-14".into(),
+            ..episode(&format!("e{i}"), i)
+        }).collect();
+        let _guard = install(show);
+        let mut screen = bare(&_guard, sid, "show");
+        screen.sync_keys(test_store().view());
+        let font = CountingLive(Cell::new(0));
+        let mut frame = |ms: u32| {
+            let before = font.0.get();
+            let context = cx(&font, None);
+            let (mut effects, mut present) = (Vec::new(), nj_machine::present::Present::new());
+            let mut sink = Effects::new(&mut effects,
+                nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(1)), &mut present);
+            Machine::<TestHost>::step(&mut screen, &ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }), &context, &mut sink);
+            let mut f = DrawFrame::new(&context, crate::ui::Painter::recording());
+            nj_gfx::gfx::without_frame_clear(|| Screen::<TestHost>::draw(&mut screen, &mut f));
+            let mut f = DrawFrame::new(&context, crate::ui::Painter::root());
+            screen.record_stops(&mut f);
+            font.0.get() - before
+        };
+        for i in 1..=3 { frame(i * 16); }
+        let calls = frame(64);
+        clear();
+        calls
+    };
+    let (short, long) = (settled_frame(12), settled_frame(300));
+    assert!(long <= short, "a settled frame measured {long} runs for 300 episodes, {short} for 12");
+}
+
+/// A season shorter than the place the strip was left at comes in with its last episodes in view, not
+/// scrolled past them.
+#[test]
+fn a_shorter_season_is_not_left_scrolled_past_its_end() {
+    let sid = ServerId::UNSET;
+    let season_of = |n: i64| {
+        let mut show = detail(sid, "show");
+        show.episodes = (1..=n).map(|i| episode(&format!("s{n}e{i}"), i)).collect();
+        show
+    };
+    let _guard = install(season_of(30));
+    let mut screen = bare(&_guard, sid, "show");
+    let ticks = |screen: &mut DetailScreen, elem: u32| for i in 1..=120 {
+        step(screen, &ScreenEvent::Tick(Tick { ms: i * 16, dt_us: 16_667 }), Some(elem));
+    };
+    ticks(&mut screen, episodes::elem(29, episodes::Row::Still).unwrap());
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(season_of(3)));
+    ticks(&mut screen, season::elem(1).unwrap());
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let first = screen.engine_key(episodes::elem(0, episodes::Row::Still).unwrap()).unwrap();
+    let placed = Focusable::<TestHost>::place(&screen, &first, &cx(&measure, None), At::Drawn).unwrap();
+    assert_eq!(placed.rect.x, crate::ui::consts::MARGIN_X, "three episodes fit, so the strip stands at its start");
+    clear();
+}
+
 #[test]
 fn released_episode_cards_land_at_exact_rest() {
     let guard = install(detail(ServerId::UNSET, "show"));
     let mut screen = bare(&guard, ServerId::UNSET, "show");
-    screen.episode_scale[0] = Spring::at(crate::ui::theme::EP_CARD_FOCUS_SCALE);
-    screen.episode_scale[1] = Spring::at(crate::ui::theme::EP_CARD_FOCUS_SCALE);
+    for i in [0, 1] {
+        for _ in 0..180 { screen.episodes.update(2, Some(i), &episodes::STYLE, 1.0 / 60.0); }
+    }
+    assert!(screen.episodes.scale(1) > 1.0);
     for frame in 1..=180 {
         step(&mut screen, &ScreenEvent::Tick(nj_machine::machine::Tick {
             ms: frame * 17, dt_us: 16_667,
         }), None);
     }
-    for spring in &screen.episode_scale {
-        assert_eq!((spring.pos, spring.vel), (1.0, 0.0));
-    }
+    assert_eq!((screen.episodes.scale(0), screen.episodes.scale(1)), (1.0, 1.0));
     clear();
-}
-
-/// `DetailScreen::pump_restore` now takes the same `fx: &mut Effects<'_, H>` every other
-/// dispatch path does; this test file drives it with a throwaway sink, mirroring `step`'s own
-/// scaffold, since none of the call sites below inspect the pushed effects.
-fn pump_restore(screen: &mut DetailScreen) {
-    let mut effects = Vec::new();
-    let mut present = nj_machine::present::Present::new();
-    let mut sink = Effects::new(
-        &mut effects,
-        nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(1)),
-        &mut present,
-    );
-    screen.pump_restore::<TestHost>(test_store().view(), &mut sink);
 }
 
 #[test]
@@ -305,28 +420,6 @@ fn logical_hash_names_the_mounted_item() {
         bare(&_guard, ServerId::UNSET, "a").hash(),
         bare(&_guard, ServerId::UNSET, "b").hash()
     );
-}
-
-#[test]
-fn logical_hash_names_the_full_restore_target() {
-    let _guard = nj_base::testlock::serial();
-    let mut a = bare(&_guard, ServerId::UNSET, "show");
-    let mut b = bare(&_guard, ServerId::UNSET, "show");
-    let mut left = Spot {
-        section: 2,
-        col: 1,
-        ep_text: true,
-        saved_col: [0, 1, 2, 3, 4, 5, 0, 0],
-        season: Some(2),
-    };
-    let right = left.clone();
-    left.col = 0;
-    a.restore_episode(&left, Some("e1"), test_store().view());
-    b.restore_episode(&right, Some("e2"), test_store().view());
-    assert_ne!(a.hash(), b.hash());
-    let settled = b.hash();
-    b.refresh = DetailRefreshPhase::Deferred;
-    assert_ne!(settled, b.hash(), "a future reconciliation request is logical state");
 }
 
 #[test]
@@ -342,204 +435,7 @@ fn logical_hash_names_the_debounce_deadline() {
 }
 
 #[test]
-fn refresh_obligation_is_logical_state_without_a_restore_intent() {
-    let guard = nj_base::testlock::serial();
-    let mut screen = bare(&guard, ServerId::UNSET, "show");
-    let none = screen.hash();
-    screen.refresh = DetailRefreshPhase::Deferred;
-    let deferred = screen.hash();
-    screen.refresh = DetailRefreshPhase::Requested;
-    let requested = screen.hash();
-    assert_ne!(none, deferred);
-    assert_ne!(none, requested);
-    assert_ne!(deferred, requested);
-    let mut probe = String::new();
-    screen.probe(&mut probe);
-    assert!(probe.contains("restore=false") && probe.contains("refresh=Requested"));
-}
-
-#[test]
-fn detail_enter_preserves_the_refresh_truth_table_without_focus_restoration() {
-    let guard = nj_base::testlock::serial();
-    let sid = ServerId::UNSET;
-    for cached in [false, true] {
-        for phase in [DetailRefreshPhase::None, DetailRefreshPhase::Deferred, DetailRefreshPhase::Requested] {
-            for status in [None, Some(true), Some(false)] {
-                test_store().run(MetadataCmd::Clear);
-                crate::metadata::set_current_for_test(test_store().state_mut(), cached.then(|| detail(sid, "show")));
-                let pending = status.and_then(|loading| {
-                    let generation = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), sid, "show");
-                    if !loading {
-                        let (__s, __a) = test_store().split_for_test();
-                        crate::metadata::land_detail_for_test(__s, __a, sid, "show", generation, None);
-                    }
-                    loading.then_some(generation)
-                });
-                assert_eq!(test_store().view().detail_request_status(sid, "show"), status);
-                let mut screen = bare(&guard, sid, "show");
-                screen.refresh = phase;
-                let generation = crate::metadata::detail_generation_for_test(test_store().adapter_ref());
-                let (_, entered) = step(&mut screen, &ScreenEvent::Enter(crate::ui::screen::Enter::Restored), None);
-                // Both request paths (the direct RequestDetail push and start_reconciliation's
-                // own) only ENQUEUE the command; a real Bridge applies it on its next dispatch
-                // turn. This file drives no dispatcher, so it must apply it itself before reading
-                // the generation the request is expected to have minted.
-                apply_metadata_effects(&entered);
-                let requests = match phase {
-                    DetailRefreshPhase::Deferred => 1,
-                    DetailRefreshPhase::Requested => u32::from(status.is_none()),
-                    DetailRefreshPhase::None => u32::from(!cached && status != Some(true)),
-                };
-                assert_eq!(crate::metadata::detail_generation_for_test(test_store().adapter_ref()), generation + requests,
-                    "cached={cached} phase={phase:?} status={status:?}");
-                pump_restore(&mut screen);
-                let expected = match (phase, status) {
-                    (DetailRefreshPhase::None, _) | (DetailRefreshPhase::Requested, Some(false)) => DetailRefreshPhase::None,
-                    _ => DetailRefreshPhase::Requested,
-                };
-                assert_eq!(screen.refresh, expected,
-                    "cached={cached} phase={phase:?} status={status:?} after={:?}",
-                    test_store().view().detail_request_status(sid, "show"));
-                assert!(screen.restore_intent.is_none());
-                // Synthetic workers still owe a terminal acknowledgment after supersession;
-                // otherwise this matrix exhausts the production reservation budget itself.
-                if let Some(generation) = pending {
-                    let (__s, __a) = test_store().split_for_test();
-                    crate::metadata::land_detail_for_test(__s, __a, sid, "show", generation, None);
-                }
-                if requests > 0 {
-                    let (__s, __a) = test_store().split_for_test();
-                    crate::metadata::land_detail_for_test(__s, __a, sid, "show", generation + requests, None);
-                }
-                test_store().pump_detail();
-            }
-        }
-    }
-    test_store().run(MetadataCmd::Clear);
-    clear();
-}
-
-/// **T2 pin.** `start_reconciliation` (`Enter(Restored)`'s promotion of a `Deferred` obligation)
-/// pushes `RequestDetail` onto the deferred `AppFx::Store` queue and flips `self.refresh` to
-/// `Requested` in the SAME synchronous step — but the store only admits that command on a later
-/// drain iteration (`Bridge::app_fx` -> `Fx::Deliver` to the store machine, several queue pops
-/// later; see `ui/dispatch.rs::drain`/`absorb`). If a `StoreChanged` or `Tick` reaches this
-/// screen's `pump_restore` inside that window, the store still answers with the STALE terminal
-/// (`Some(false)`) left by the PREVIOUS reconciliation at this exact `(sid, rk)` address.
-///
-/// Closed by IDENTITY, not synchrony: `DetailScreen::step` has no same-turn boundary the way
-/// `app::content::refresh_content` does for `DetailRestore` (see C1fix, `3b628b23`) — `Cx`
-/// publishes stores as read-only views, so there is no `&mut Stores` here by construction. Rather
-/// than widen `Cx`/`Rig`, `start_reconciliation` now records `self.refresh_gen =
-/// meta.detail_generation()` — the generation that already existed BEFORE this promotion's own
-/// request is admitted — and `pump_restore`'s `(Requested, Some(false))` arm only retires the
-/// obligation once `meta.detail_generation() > self.refresh_gen`, mirroring the generation check
-/// completions already use for T3 (`metadata.rs`'s `if gen != adapter.detail_gen...`).
-#[test]
-fn enter_restored_promotion_survives_a_stale_terminal_before_admission_t2() {
-    let guard = install(detail(ServerId::UNSET, "show"));
-    // Seed a stale, already-completed reconciliation at this exact address so the store answers
-    // `Some(false)` (a completed reconciliation to consume) before the NEW request is admitted.
-    let generation = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), ServerId::UNSET, "show");
-    {
-        let (__s, __a) = test_store().split_for_test();
-        crate::metadata::land_detail_for_test(__s, __a, ServerId::UNSET, "show", generation, None);
-    }
-    assert_eq!(test_store().view().detail_request_status(ServerId::UNSET, "show"), Some(false));
-
-    let mut screen = bare(&guard, ServerId::UNSET, "show");
-    screen.refresh = DetailRefreshPhase::Deferred; // obligation carried while this page was covered
-
-    // Enter(Restored) promotes Deferred -> Requested and pushes RequestDetail, synchronously with
-    // the phase flip, but the pushed effect is not yet admitted to the store.
-    let (_, entered) = step(&mut screen, &ScreenEvent::Enter(crate::ui::screen::Enter::Restored), None);
-    assert_eq!(screen.refresh, DetailRefreshPhase::Requested, "Enter(Restored) must promote the obligation");
-    assert!(
-        entered.iter().any(|e| matches!(
-            &e.fx,
-            Fx::App(AppFx::Store(StoreId::Metadata, StoreCmd::Metadata(MetadataCmd::RequestDetail { .. })))
-        )),
-        "Enter(Restored) must have queued the reconciliation request"
-    );
-
-    // Simulate a StoreChanged/Tick landing BEFORE the drain admits that queued command:
-    // deliberately do NOT run `apply_metadata_effects` first, unlike every other test in this file.
-    pump_restore(&mut screen);
-
-    assert_ne!(
-        screen.refresh,
-        DetailRefreshPhase::None,
-        "T2: a freshly promoted reconciliation obligation must survive a stale terminal result that \
-         predates the request which is still only queued, not yet admitted to the owning store"
-    );
-    test_store().run(MetadataCmd::Clear);
-    clear();
-}
-
-#[test]
-fn restore_memory_cannot_rewind_a_newer_refresh_obligation() {
-    let guard = install(detail(ServerId::UNSET, "show"));
-    for phase in [DetailRefreshPhase::Deferred, DetailRefreshPhase::Requested] {
-        for cancelled in [false, true] {
-            let mut screen = bare(&guard, ServerId::UNSET, "show");
-            let PageMemory::Detail(memory) = Screen::<TestHost>::memory_at(&screen, None) else { unreachable!() };
-            let spot = Spot { section: 2, season: Some(2), ..Default::default() };
-            screen.restore_episode(&spot, Some("e2"), test_store().view());
-            screen.refresh = phase;
-            if cancelled { screen.restore_intent = None; }
-            step(&mut screen, &ScreenEvent::RestoreMemory(PageMemory::Detail(memory)), None);
-            assert_eq!(screen.refresh, phase, "old navigation memory cannot discharge the write");
-            if !cancelled {
-                let intent = screen.restore_intent.as_ref().unwrap();
-                assert_eq!(intent.spot, spot);
-                assert_eq!(intent.episode.as_deref(), Some("e2"));
-            }
-        }
-    }
-    clear();
-}
-
-/// **T1 pin (contract).** A refresh/reconciliation obligation must survive a CANCELLED
-/// focus-restore intent: directional input cancels `restore_intent` (the `ScreenEvent::Input`
-/// arm below, `mod.rs`'s `Key::Up|Down|Left|Right` guard), but it must leave `self.refresh` alone
-/// — the two are independent obligations, and only the store's own terminal landing may retire
-/// the server one. Checked red by mutation: making that same guard also zero `self.refresh`
-/// (simulating the T1 defect — an obligation folded into the cancellable intent) turns the first
-/// assertion below red (`left: None, right: Requested`); reverted before commit, not left in the
-/// tree. This test predates Stage C2 (landed with ViewState's own refactor, `4b390cdd`) but was
-/// not labelled as the T1 pin the contract calls for until now.
-#[test]
-fn cancelled_focus_restoration_still_terminates_reconciliation_on_success_or_failure() {
-    let guard = nj_base::testlock::serial();
-    let sid = ServerId::UNSET;
-    for success in [false, true] {
-        test_store().run(MetadataCmd::Clear);
-        crate::metadata::set_current_for_test(test_store().state_mut(), Some(detail(sid, "show")));
-        let generation = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), sid, "show");
-        let mut screen = bare(&guard, sid, "show");
-        screen.restore_episode(&Spot::default(), Some("e2"), test_store().view());
-        screen.refresh = DetailRefreshPhase::Requested;
-        step(&mut screen, &ScreenEvent::Input(nj_machine::machine::InputEvent {
-            at: Default::default(), source: nj_machine::machine::Source::Script,
-            kind: InputKind::Key { key: Key::Down, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
-        }), None);
-        assert!(screen.restore_intent.is_none());
-        assert_eq!(screen.refresh, DetailRefreshPhase::Requested);
-        let (__s, __a) = test_store().split_for_test();
-        assert_eq!(crate::metadata::land_detail_for_test(__s, __a, sid, "show", generation,
-            success.then(|| detail(sid, "show"))), success);
-        step(&mut screen, &ScreenEvent::StoreChanged(StoreId::Metadata.ord(), generation), None);
-        assert_eq!(screen.refresh, DetailRefreshPhase::None);
-        assert!(screen.restore_intent.is_none());
-        pump_restore(&mut screen);
-        assert_eq!(crate::metadata::detail_generation_for_test(test_store().adapter_ref()), generation);
-    }
-    test_store().run(MetadataCmd::Clear);
-    clear();
-}
-
-#[test]
-fn a_spot_round_trips_through_the_page_it_describes() {
+fn a_spot_describes_the_page_and_its_key_stays() {
     let sid = ServerId::UNSET;
     let mut d = detail(sid, "show");
     d.cur_season = 1;
@@ -551,7 +447,7 @@ fn a_spot_round_trips_through_the_page_it_describes() {
         })
         .collect();
     let _guard = install(d);
-    let mut screen = bare(&_guard, sid, "show");
+    let screen = bare(&_guard, sid, "show");
     let measure = crate::ui::fixture::FixtureMeasure;
     for (elem, section, col, text) in [
         (hero::ELEM_PLAY, 0, 0, false),
@@ -574,17 +470,8 @@ fn a_spot_round_trips_through_the_page_it_describes() {
             elem,
         }), SpotFacts::of(&screen, test_store().view()));
         assert_eq!((spot.section, spot.col, spot.ep_text), (section, col, text));
-        screen.restore(&spot, test_store().view());
-        let restored = Focusable::<TestHost>::reconcile(
-            &screen,
-            FocusKey {
-                entry: EntryId(7),
-                elem: hero::ELEM_PLAY,
-            },
-            &cx(&measure, None),
-        );
-        assert_eq!(restored.elem, elem);
-        screen.restore_intent = None;
+        let kept = FocusKey { entry: EntryId(7), elem };
+        assert_eq!(Focusable::<TestHost>::reconcile(&screen, kept, &cx(&measure, None)), kept);
     }
     crate::metadata::set_current_for_test(test_store().state_mut(), Some(Detail {
         sid,
@@ -599,83 +486,6 @@ fn a_spot_round_trips_through_the_page_it_describes() {
         elem: about::LANGUAGES_ELEM,
     }), SpotFacts::of(&movie, test_store().view()));
     assert_eq!((languages.section, languages.col), (5, 2));
-    clear();
-}
-
-#[test]
-fn a_restored_spot_clamps_onto_an_item_whose_lists_shrank() {
-    let sid = ServerId::UNSET;
-    let _guard = nj_base::testlock::serial();
-    crate::metadata::set_current_for_test(test_store().state_mut(), None);
-    let mut screen = bare(&_guard, sid, "show");
-    let measure = crate::ui::fixture::FixtureMeasure;
-    let want = FocusKey {
-        entry: EntryId(7),
-        elem: hero::ELEM_PLAY,
-    };
-    let spot = Spot {
-        section: 3,
-        col: 5,
-        season: Some(1),
-        ..Default::default()
-    };
-    screen.restore(&spot, test_store().view());
-    assert_eq!(
-        Focusable::<TestHost>::reconcile(&screen, want, &cx(&measure, None)).elem,
-        hero::ELEM_PLAY,
-        "a restore with no Detail yet stays on the safe hero fallback"
-    );
-
-    let mut d = detail(sid, "show");
-    d.related = vec![Default::default(), Default::default()];
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(d));
-    screen.restore(&spot, test_store().view());
-    assert_eq!(
-        Focusable::<TestHost>::reconcile(&screen, want, &cx(&measure, None)).elem,
-        screen.engine_key(related::elem(1).unwrap()).unwrap(),
-        "a remembered column clamps to the last item in the surviving row"
-    );
-    let mut no_related = detail(sid, "show");
-    no_related.related.clear();
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(no_related));
-    screen.restore(&spot, test_store().view());
-    assert_eq!(
-        Focusable::<TestHost>::reconcile(&screen, want, &cx(&measure, None)).elem,
-        hero::ELEM_PLAY,
-        "a missing remembered row falls back to the always-present hero"
-    );
-    clear();
-}
-
-#[test]
-fn a_movie_spot_does_not_wait_for_a_season_that_will_never_land() {
-    let sid = ServerId::UNSET;
-    let _guard = install(Detail {
-        sid,
-        rk: "movie".into(),
-        kind: "movie".into(),
-        ..Default::default()
-    });
-    let mut screen = bare(&_guard, sid, "movie");
-    screen.restore(&Spot {
-        section: 5,
-        season: None,
-        ..Default::default()
-    }, test_store().view());
-    let measure = crate::ui::fixture::FixtureMeasure;
-    let restored = Focusable::<TestHost>::reconcile(
-        &screen,
-        FocusKey {
-            entry: EntryId(7),
-            elem: hero::ELEM_PLAY,
-        },
-        &cx(&measure, None),
-    );
-    assert_eq!(restored.elem, about::CARD_ELEM);
-    assert!(screen
-        .restore_intent
-        .as_ref()
-        .is_some_and(|r| !r.season_requested));
     clear();
 }
 
@@ -758,12 +568,9 @@ fn an_open_request_does_not_outlive_its_page() {
             .any(|effect| matches!(&effect.fx, Fx::App(AppFx::Content(ContentReq::Push(_))))),
         "a replacement page cannot inherit an earlier instance's action"
     );
-    // Unmount only ENQUEUES its `MetadataCmd::Clear` (a real Bridge applies it on the next
-    // dispatch turn); this test drives no dispatcher, so it must apply that effect itself before
-    // asking whether the page still answers a press — otherwise `test_store()` still holds the
-    // Detail this page unmounted from, and the assertion below would prove nothing.
-    let (_, unmount_effects) = step(&mut screen, &ScreenEvent::Unmount, None);
-    apply_metadata_effects(&unmount_effects);
+    // The page leaves the stack and its item goes with it.
+    step(&mut screen, &ScreenEvent::Unmount, None);
+    test_store().keep(|_, _| false, false);
     let (_, after) = step(&mut screen, &press, Some(related::elem(0).unwrap()));
     assert!(!after
         .iter()
@@ -951,6 +758,52 @@ fn tracks_availability_is_detail_state_not_surface_state() {
     test_store().run(MetadataCmd::Clear);
 }
 
+/// A title opened from its id alone, on a server that does not answer: the page says so in place of
+/// everything else, asks again by itself and at once on a press, and the focus never moves.
+#[test]
+fn a_title_that_could_not_be_read_says_so_and_is_asked_for_again() {
+    let guard = nj_base::testlock::serial();
+    let sid = ServerId::UNSET;
+    test_store().run(MetadataCmd::Clear);
+    let screen = &mut bare(&guard, sid, "9");
+    let generation = || crate::metadata::detail_generation_for_test(test_store().adapter_ref());
+    let fail = || {
+        let gen = generation();
+        let (state, adapter) = test_store().split_for_test();
+        crate::metadata::land_detail_for_test(state, adapter, sid, "9", gen, None);
+    };
+    test_store().run(MetadataCmd::Open { sid, rk: "9".into(), season: None });
+    let kind = |screen: &DetailScreen| screen.readout(test_store().view()).map(|readout| readout.kind);
+    assert_eq!(kind(screen), Some(StatusKind::Working));
+    let play = Some(hero::ELEM_PLAY);
+    let measure = crate::ui::fixture::FixtureMeasure;
+    assert!(screen.place(&hero::ELEM_PLAY, &cx(&measure, play), At::Drawn).is_some(), "the focus is on Play from the start");
+
+    fail();
+    assert_eq!(kind(screen), Some(StatusKind::Failed));
+    let mut groups = Vec::new();
+    screen.groups(&cx(&measure, play), &mut groups);
+    assert_eq!(groups.iter().map(|g| (g.id, g.len)).collect::<Vec<_>>(), [(hero::HERO_GROUP, 1)]);
+    let retry = screen.place(&hero::ELEM_PLAY, &cx(&measure, play), At::Drawn).unwrap().rect;
+    assert_eq!(retry.cx(), Rect::FULL.cx(), "Play's place in the focus is Try again");
+    screen.open_at = Some(OpenAt { season: Some(2), episode: Some("e".into()) });
+    step(screen, &ScreenEvent::Tick(Default::default()), play);
+    assert!(screen.open_at.is_some(), "where it was to be shown is kept for the next answer");
+    let failed_at = generation();
+    let (_, pressed) = step(screen, &ScreenEvent::Activate(hero::ELEM_PLAY), play);
+    apply_metadata_effects(&pressed);
+    assert_eq!(generation(), failed_at + 1, "a press asks at once");
+    assert_eq!(kind(screen), Some(StatusKind::Failed), "and the page stays as it is meanwhile");
+
+    fail();
+    let before = generation();
+    for _ in 0..300 { test_store().pump_detail(); }
+    assert_eq!(generation(), before + 1, "it asks again by itself, and once");
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(detail(sid, "9")));
+    assert_eq!(kind(screen), None);
+    test_store().run(MetadataCmd::Clear);
+}
+
 #[test]
 fn opening_a_catalog_row_mounts_on_it_without_blocking_on_the_fetch() {
     let _guard = nj_base::testlock::serial();
@@ -976,7 +829,7 @@ fn opening_a_catalog_row_mounts_on_it_without_blocking_on_the_fetch() {
     }), None);
     apply_metadata_effects(&entered);
     assert!(
-        crate::metadata::detail_loading(test_store().adapter_ref()),
+        test_store().view().detail_loading(),
         "the asynchronous request is in flight"
     );
     test_store().run(MetadataCmd::Clear);
@@ -1096,122 +949,6 @@ fn restart_drops_the_resume_both_play_paths_bake_in() {
 }
 
 #[test]
-fn a_watched_toggle_holds_the_filmstrips_place_and_a_stale_latch_never_steers_a_tab_switch() {
-    let sid = ServerId::UNSET;
-    let mut d = detail(sid, "show");
-    d.cur_season = 1;
-    d.episodes.push(episode("e3", 3));
-    let _guard = install(d);
-    let measure = crate::ui::fixture::FixtureMeasure;
-    let want = FocusKey {
-        entry: EntryId(7),
-        elem: episodes::elem(0, episodes::Row::Still).unwrap(),
-    };
-
-    let mut screen = bare(&_guard, sid, "show");
-    let spot = Spot {
-        section: 2,
-        col: 2,
-        season: Some(2),
-        ..Default::default()
-    };
-    screen.restore_episode(&spot, Some("e3"), test_store().view());
-    let kept = Focusable::<TestHost>::reconcile(&screen, want, &cx(&measure, None));
-    assert_eq!(screen.locate(kept.elem, test_store().view()).and_then(Located::local_key).and_then(episodes::locate), Some((2, episodes::Row::Still)));
-
-    let mut changed_season = detail(sid, "show");
-    changed_season.cur_season = 0;
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(changed_season));
-    screen.restore_intent = Some(RestoreIntent {
-        spot: Spot {
-            season: Some(2),
-            ..spot.clone()
-        },
-        episode: Some("e3".into()),
-        season_requested: true,
-    });
-    pump_restore(&mut screen);
-    assert!(
-        screen.restore_intent.is_none(),
-        "a different-season landing retires the latch"
-    );
-
-    let mut removed = detail(sid, "show");
-    removed.cur_season = 1;
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(removed));
-    screen.restore_episode(&spot, Some("gone"), test_store().view());
-    let fallback = Focusable::<TestHost>::reconcile(&screen, want, &cx(&measure, None));
-    assert_eq!(
-        screen.locate(fallback.elem, test_store().view()).and_then(Located::local_key).and_then(episodes::locate),
-        Some((0, episodes::Row::Still))
-    );
-    assert!(
-        bare(&_guard, sid, "replacement").restore_intent.is_none(),
-        "a replacement page inherits no latch"
-    );
-    clear();
-}
-
-#[test]
-fn a_landed_view_state_refresh_puts_the_browsed_season_back_and_never_steers_another_page() {
-    let sid = ServerId::UNSET;
-    let mut landed = detail(sid, "show");
-    landed.cur_season = 1;
-    let _guard = install(landed);
-    let mut screen = bare(&_guard, sid, "show");
-    screen.restore_episode(
-        &Spot {
-            section: 2,
-            season: Some(2),
-            ..Default::default()
-        },
-        Some("e2"),
-        test_store().view(),
-    );
-    let measure = crate::ui::fixture::FixtureMeasure;
-    let got = Focusable::<TestHost>::reconcile(
-        &screen,
-        FocusKey {
-            entry: EntryId(7),
-            elem: episodes::elem(0, episodes::Row::Still).unwrap(),
-        },
-        &cx(&measure, None),
-    );
-    assert_eq!(screen.locate(got.elem, test_store().view()).and_then(Located::local_key).and_then(episodes::locate), Some((1, episodes::Row::Still)));
-
-    crate::metadata::set_current_for_test(test_store().state_mut(), Some(Detail {
-        sid,
-        rk: "other".into(),
-        ..Default::default()
-    }));
-    let before = screen.hash();
-    let unchanged = Focusable::<TestHost>::reconcile(
-        &screen,
-        FocusKey {
-            entry: EntryId(7),
-            elem: hero::ELEM_PLAY,
-        },
-        &cx(&measure, None),
-    );
-    assert_eq!(
-        unchanged.elem,
-        hero::ELEM_PLAY,
-        "another page's item is never steered"
-    );
-    assert_eq!(
-        screen.hash(),
-        before,
-        "reconcile is pure and cannot consume the latch"
-    );
-
-    screen.pending_season = Some(1);
-    step(&mut screen, &ScreenEvent::Unmount, None);
-    assert!(screen.restore_intent.is_none());
-    assert!(screen.pending_season.is_none());
-    clear();
-}
-
-#[test]
 fn a_pointer_lands_on_the_capsule_the_unfurl_drew() {
     let y = 812.0;
     let set = hero::HeroSet {
@@ -1230,6 +967,7 @@ fn a_pointer_lands_on_the_capsule_the_unfurl_drew() {
     for unfurl in [0.2, 0.6, 1.0] {
         let disc = hero::disc_caps_at(set, 230.0, 0.0, 0.0, [0.0, 0.0, unfurl, 0.0], [201.0, 0.0, 267.0, 0.0]);
         let widths = hero::HeroWidths {
+            open: [0.0; hero::DISC_SLOTS],
             pill: 230.0,
             version: 0.0,
             tracks: 0.0,
@@ -1314,6 +1052,7 @@ fn hero_action_row_hit_matches_the_drawn_controls_at_every_set_size() {
                         [0.0, 0.0, 0.0, 1.0],
                         [0.4, 0.0, 0.0, 0.6],
                     ] {
+                        let unfurl = hero::slots(unfurl);
                         screen.disc_unfurl = unfurl.map(Spring::at);
                         for scroll in [0.0, 48.0] {
                             screen.scroll = Spring::at(scroll);
@@ -1360,6 +1099,179 @@ fn hero_action_row_hit_matches_the_drawn_controls_at_every_set_size() {
     }
     assert_eq!(sizes.into_iter().collect::<Vec<_>>(), vec![2, 3, 4]);
     assert_eq!(cases, 384);
+    clear();
+    crate::catalog::reset_servers_for_test();
+}
+
+/// The row turns compact when a control arrives that it has no room for, places every control by the
+/// compact widths, and stays compact when that control goes away again.
+#[test]
+fn a_control_that_arrives_late_makes_the_row_compact_and_it_stays_so() {
+    use nj_machine::machine::Measure;
+    /// `Also available` alone is long.
+    struct LongAlt;
+    impl Measure for LongAlt {
+        fn width(&self, s: &std::ffi::CStr, sz: i32, bold: bool) -> f32 {
+            if s == hero::alt_label() { 1200.0 } else { crate::ui::fixture::FixtureMeasure.width(s, sz, bold) }
+        }
+        fn cap_h(&self, sz: i32) -> f32 { crate::ui::fixture::FixtureMeasure.cap_h(sz) }
+        fn line_h(&self, sz: i32) -> f32 { crate::ui::fixture::FixtureMeasure.line_h(sz) }
+    }
+    let _guard = nj_base::testlock::serial();
+    crate::catalog::reset_servers_for_test();
+    let sid = crate::catalog::register_for_test("hero-late-own", "127.0.0.1", 1, "t", "c1");
+    let other = crate::catalog::register_for_test("hero-late-other", "127.0.0.1", 2, "t", "c2");
+    let copies = |alt: bool| crate::stores::metadata::MetadataCmd::AltInstall {
+        sid,
+        rk: "hero-late".into(),
+        copies: if alt {
+            vec![
+                crate::metadata::AltCopy { sid, rk: "hero-late".into(), ..Default::default() },
+                crate::metadata::AltCopy { sid: other, rk: "hero-copy".into(), ..Default::default() },
+            ]
+        } else {
+            Vec::new()
+        },
+    };
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(Detail {
+        sid, rk: "hero-late".into(), kind: "movie".into(), resume_ms: 30_000, dur_ms: 120_000,
+        ..Default::default()
+    }));
+    let context = cx(&LongAlt, None);
+    let mut screen = bare(&_guard, sid, "hero-late");
+    test_store().run(copies(false));
+    screen.settle_row(&LongAlt, test_store().view());
+    assert!(!screen.row_compact, "the row fits without the other source");
+
+    test_store().run(copies(true));
+    screen.settle_row(&LongAlt, test_store().view());
+    assert!(screen.row_compact);
+    let set = screen.hero_set(test_store().view());
+    let (controls, n) = hero::hero_ctls(set);
+    for &focused in &controls[..n] {
+        screen.disc_unfurl = [Spring::at(0.0); hero::DISC_SLOTS];
+        let slot = screen.row_verb(focused, test_store().view()).map(|(slot, _)| slot);
+        assert_eq!(slot.is_none(), focused == hero::HeroCtl::Play);
+        if let Some(slot) = slot { screen.disc_unfurl[slot] = Spring::at(1.0); }
+        for &control in &controls[..n] {
+            let placed = Focusable::<TestHost>::place(&screen, &control.elem(), &context, At::Drawn).expect("every control places");
+            assert!(placed.rect.x + placed.rect.w <= hero::FACTS_R + 0.01, "{control:?} with {focused:?} open");
+            if control != hero::HeroCtl::Play {
+                assert_eq!(placed.rect.w > hero::CD, control == focused, "{control:?} with {focused:?} open");
+            }
+        }
+    }
+
+    test_store().run(copies(false));
+    screen.settle_row(&LongAlt, test_store().view());
+    assert!(screen.row_compact, "the row keeps the shape it has");
+    clear();
+    crate::catalog::reset_servers_for_test();
+}
+
+/// **What the pointer is on is what has the focus.** A pointer that crosses the hero row from
+/// control to control never changes the row's shape, whether every disc is closed or a key had opened
+/// one, so a click acts on the highlighted control. Before, Restart closed when the pointer went on to
+/// Shuffle, the row slid to the left, and the click marked the whole show as watched. A key opens the
+/// control it lands on, and the one that has the focus when there is none further on.
+#[test]
+fn a_pointer_that_crosses_the_hero_row_never_moves_a_control() {
+    use crate::ui::hit::{HitMap, PointerKind};
+    let _guard = nj_base::testlock::serial();
+    crate::catalog::reset_servers_for_test();
+    let sid = crate::catalog::register_for_test("hero-cross-own", "127.0.0.1", 1, "t", "c1");
+    let other = crate::catalog::register_for_test("hero-cross-other", "127.0.0.1", 2, "t", "c2");
+    for compact in [true, false] {
+        // a resumed movie with another source, drawn compact; a series whose next episode is resumed, as it fits
+        crate::metadata::set_current_for_test(test_store().state_mut(), Some(if compact {
+            Detail { sid, rk: "hero-cross".into(), kind: "movie".into(), resume_ms: 30_000, dur_ms: 120_000, ..Default::default() }
+        } else {
+            Detail { sid, rk: "hero-cross".into(), kind: "show".into(), is_show: true,
+                on_deck: Some(crate::metadata::Episode { rk: "next".into(), resume_ms: 30_000, dur_ms: 120_000, ..Default::default() }),
+                ..Default::default() }
+        }));
+        test_store().run(crate::stores::metadata::MetadataCmd::AltInstall {
+            sid,
+            rk: "hero-cross".into(),
+            copies: if compact {
+                vec![
+                    crate::metadata::AltCopy { sid, rk: "hero-cross".into(), ..Default::default() },
+                    crate::metadata::AltCopy { sid: other, rk: "hero-copy".into(), ..Default::default() },
+                ]
+            } else {
+                Vec::new()
+            },
+        });
+        let mut screen = bare(&_guard, sid, "hero-cross");
+        screen.row_compact = compact;
+        let entry = screen.entry;
+        let set = screen.hero_set(test_store().view());
+        let (controls, n) = hero::hero_ctls(set);
+        let third = if compact { hero::HeroCtl::Alt } else { hero::HeroCtl::Shuffle };
+        assert_eq!(&controls[..n], &[hero::HeroCtl::Play, hero::HeroCtl::Restart, third, hero::HeroCtl::MarkWatched]);
+        let settle = |screen: &mut DetailScreen, elem: u32| {
+            for ms in 1..=60 {
+                step(screen, &ScreenEvent::Tick(nj_machine::machine::Tick { ms: ms * 16, dt_us: 16_667 }), Some(elem));
+            }
+        };
+        let focus = |screen: &mut DetailScreen, from: u32, to: u32, by: By| {
+            step(screen, &ScreenEvent::FocusMoved { from: Some(FocusKey { entry, elem: from }), to: FocusKey { entry, elem: to }, by }, Some(to));
+            settle(screen, to);
+        };
+        let shape = |screen: &DetailScreen| -> Vec<(f32, f32)> {
+            let widths = screen.row_widths(set, &crate::ui::fixture::FixtureMeasure, test_store().view());
+            (0..n).map(|i| hero::hero_btn_rect_at(set, i, 0.0, widths)).map(|r| (r.x, r.w)).collect()
+        };
+        let same = |a: &[(f32, f32)], b: &[(f32, f32)]| a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1);
+        let play = hero::HeroCtl::Play.elem();
+        let restart = hero::HeroCtl::Restart.elem();
+        settle(&mut screen, play);
+        for opened_by_key in [false, true] {
+            let mut at = play;
+            if opened_by_key {
+                focus(&mut screen, at, restart, By::Dir);
+                at = restart;
+            }
+            let before = shape(&screen);
+            assert_eq!(before.iter().skip(1).filter(|(_, w)| *w > hero::CD + 1.0).count(), usize::from(opened_by_key));
+            for i in (0..n).chain((0..n).rev()) {
+                let elem = controls[i].elem();
+                let x = before[i].0 + before[i].1 * 0.5;
+                if elem != at { focus(&mut screen, at, elem, By::Pointer); }
+                at = elem;
+                let now = shape(&screen);
+                assert!(same(&now, &before), "over {:?}: {now:?}, was {before:?}", controls[i]);
+                let context = cx(&crate::ui::fixture::FixtureMeasure, Some(elem));
+                let mut y = 0.0;
+                let mut hit = HitMap::new();
+                hit.fill(controls[..n].iter().map(|control| {
+                    let key = FocusKey { entry, elem: control.elem() };
+                    let placed = Focusable::<TestHost>::place(&screen, &key.elem, &context, At::Drawn).expect("every control places");
+                    y = placed.rect.cy();
+                    Stop { key, rect: placed.rect, rest_rect: placed.rest_rect, clip: placed.clip, hover: Hover::Focus, activate: Activate::Press }
+                }).collect::<Vec<_>>());
+                hit.swap();
+                let clicked = hit.resolve(Some(entry), PointerKind::Click, x, y, None).activate.map(|(key, _)| key.elem);
+                assert_eq!(clicked, Some(elem), "a click acts on the control that has the focus");
+            }
+        }
+
+        // a key moves on and opens what it lands on, and Restart closes
+        let last = controls[n - 1].elem();
+        focus(&mut screen, play, last, By::Pointer);
+        let next_to_last = controls[n - 2].elem();
+        focus(&mut screen, last, next_to_last, By::Dir);
+        let open = |screen: &DetailScreen| shape(screen).iter().enumerate().skip(1).filter(|(_, (_, w))| *w > hero::CD + 1.0).map(|(i, _)| i).collect::<Vec<_>>();
+        assert_eq!(open(&screen), [n - 2]);
+        // Right on the last control moves no focus; the control still opens
+        focus(&mut screen, next_to_last, last, By::Pointer);
+        assert_eq!(open(&screen), [n - 2], "held for the pointer");
+        step(&mut screen, &ScreenEvent::Input(InputEvent { at: Default::default(), source: nj_machine::machine::Source::Script,
+            kind: InputKind::Key { key: Key::Right, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 } }), Some(last));
+        settle(&mut screen, last);
+        assert_eq!(open(&screen), [n - 1]);
+        assert_eq!(screen.row_compact, compact);
+    }
     clear();
     crate::catalog::reset_servers_for_test();
 }
@@ -1684,7 +1596,7 @@ fn the_hero_chain_is_identical_whether_or_not_the_trailer_preview_has_faded_its_
 fn only_holdable_media_and_season_cards_request_the_item_menu() {
     let sid = ServerId::UNSET;
     let mut d = detail(sid, "show");
-    d.related = vec![Default::default()];
+    d.related = vec![crate::catalog_fetch::PmsMovie { rk: "other".into(), ..Default::default() }];
     d.cast.push(crate::metadata::Cast {
         tag: "Actor".into(),
         role: "Role".into(),
@@ -1695,22 +1607,20 @@ fn only_holdable_media_and_season_cards_request_the_item_menu() {
     let _guard = install(d);
     let event = ScreenEvent::PressHold(nj_machine::machine::PressId(9));
     for (elem, expected) in [
-        (season::elem(0).unwrap(), true),
-        (episodes::elem(0, episodes::Row::Still).unwrap(), true),
-        (episodes::elem(0, episodes::Row::Text).unwrap(), false),
-        (related::elem(0).unwrap(), true),
-        (cast::elem(0).unwrap(), false),
+        (season::elem(0).unwrap(), Some(("season-1", false))),
+        (episodes::elem(0, episodes::Row::Still).unwrap(), Some(("e1", true))),
+        (episodes::elem(0, episodes::Row::Text).unwrap(), None),
+        (related::elem(0).unwrap(), Some(("other", false))),
+        (cast::elem(0).unwrap(), None),
     ] {
         let mut screen = bare(&_guard, sid, "show");
         let (handled, effects) = step(&mut screen, &event, Some(elem));
-        assert_eq!(handled == Handled::Yes, expected, "elem={elem}");
-        assert_eq!(
-            effects
-                .iter()
-                .any(|effect| matches!(effect.fx, Fx::App(AppFx::Content(ContentReq::ItemMenu)))),
-            expected,
-            "elem={elem}"
-        );
+        assert_eq!(handled == Handled::Yes, expected.is_some(), "elem={elem}");
+        let menus: Vec<_> = effects.iter().filter_map(|effect| match &effect.fx {
+            Fx::App(AppFx::Content(ContentReq::ItemMenu(arg))) => Some((arg.rk.as_str(), arg.focus.map(|key| key.elem), arg.loaded_episode)),
+            _ => None,
+        }).collect();
+        assert_eq!(menus, expected.map(|(rk, leaf)| (rk, screen.engine_key(elem), leaf)).into_iter().collect::<Vec<_>>());
     }
     clear();
 }
@@ -2218,7 +2128,7 @@ fn a_watch_disc_press_emits_an_addressed_viewstate_effect_without_global_apply()
     }).collect();
     assert_eq!(addressed, [(sid, "movie", crate::viewstate::Write::Watched,
         Some(&crate::stores::viewstate::DetailRefresh {
-            sid, rk: "movie".into(), keep: None,
+            sid, rk: "movie".into(),
         }), "")],
         "Detail must address the typed ViewState command to its owning Bridge");
     assert!(!test_store().view().current().unwrap().watched,
@@ -2928,11 +2838,8 @@ fn extras_sit_after_cast_and_crew_and_do_not_move_the_compact_title() {
     assert_eq!(super::compact_title_alpha(hide_at, first_top, 0.0), 1.0);
     assert_eq!(super::compact_title_alpha(hide_at + 400.0, first_top, 0.0), 0.0);
 
-    let mut spot = crate::metadata::Spot::default();
-    spot.section = 6;
-    spot.col = 1;
-    screen.restore(&spot, test_store().view());
-    let key = screen.restore_focus(test_store().view()).expect("extras column restores");
+    screen.sync_keys(test_store().view());
+    let key = screen.key_of(Located::Extras(1)).expect("an extra has a key");
     assert!(matches!(screen.locate(key, test_store().view()), Some(Located::Extras(1))));
 
     let movie = Detail {
@@ -3038,14 +2945,6 @@ const LEGACY_TEST_MAP: &[(&str, &str)] = &[
     ),
     (
         "the_latch_waits_for_the_show_then_asks_once_and_retires_on_the_season",
-        "screens/detail/season.rs",
-    ),
-    (
-        "a_failed_season_fetch_retires_the_latch_instead_of_asking_again",
-        "screens/detail/season.rs",
-    ),
-    (
-        "a_superseding_open_and_a_missing_season_both_retire_it",
         "screens/detail/season.rs",
     ),
     (
@@ -3233,14 +3132,6 @@ const LEGACY_TEST_MAP: &[(&str, &str)] = &[
         "screens/detail/mod.rs",
     ),
     (
-        "a_watched_toggle_holds_the_filmstrips_place_and_a_stale_latch_never_steers_a_tab_switch",
-        "screens/detail/mod.rs",
-    ),
-    (
-        "a_landed_view_state_refresh_puts_the_browsed_season_back_and_never_steers_another_page",
-        "screens/detail/mod.rs",
-    ),
-    (
         "an_episode_still_resolves_its_three_states_into_one_mark",
         "screens/detail/episodes.rs",
     ),
@@ -3285,15 +3176,7 @@ const LEGACY_TEST_MAP: &[(&str, &str)] = &[
         "screens/detail/tests.rs",
     ),
     (
-        "a_spot_round_trips_through_the_page_it_describes",
-        "screens/detail/tests.rs",
-    ),
-    (
-        "a_restored_spot_clamps_onto_an_item_whose_lists_shrank",
-        "screens/detail/tests.rs",
-    ),
-    (
-        "a_movie_spot_does_not_wait_for_a_season_that_will_never_land",
+        "a_spot_describes_the_page_and_its_key_stays",
         "screens/detail/tests.rs",
     ),
     (
@@ -3311,12 +3194,12 @@ const LEGACY_TEST_MAP: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn legacy_detail_inventory_has_70_unique_source_names() {
-    assert_eq!(LEGACY_TEST_MAP.len(), 70);
+fn legacy_detail_inventory_has_64_unique_source_names() {
+    assert_eq!(LEGACY_TEST_MAP.len(), 64);
     let mut names: Vec<&str> = LEGACY_TEST_MAP.iter().map(|(name, _)| *name).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 70, "every legacy test is mapped exactly once");
+    assert_eq!(names.len(), 64, "every legacy test is mapped exactly once");
     assert!(LEGACY_TEST_MAP
         .iter()
         .all(|(_, destination)| !destination.is_empty()));
@@ -3522,37 +3405,8 @@ fn the_heading_is_a_hover_focus_stop_that_wins_over_the_member_cards() {
     clear();
 }
 
-/// Back to an episode of another season: the page is there, its season is still being read. OK then
-/// must not arm a press on the card, which the landing would complete as a play.
 #[test]
-fn ok_on_a_card_the_page_still_waits_for_is_taken_by_the_page() {
-    let sid = ServerId::UNSET;
-    let guard = install(detail(sid, "show"));
-    let mut screen = bare(&guard, sid, "show");
-    screen.sync_keys(test_store().view());
-    let elem = screen.next_elem;
-    screen.keys.push(DetailKey {
-        identity: DetailIdentity::Episode { sid, rk: "another season's".into(), text: false },
-        elem,
-    });
-    screen.restore_intent = Some(RestoreIntent { spot: Spot::default(), episode: None, season_requested: true });
-    screen.refresh = DetailRefreshPhase::Requested;
-    let press = |edge| ScreenEvent::Input(InputEvent {
-        at: Default::default(), source: nj_machine::machine::Source::Script,
-        kind: InputKind::Key { key: Key::Ok, edge, sym: 0, wcode: 0, at_edge: false, held_ms: 0 },
-    });
-    for edge in [Edge::Down, Edge::Repeat] {
-        let (handled, effects) = step(&mut screen, &press(edge), Some(elem));
-        assert!(handled == Handled::Yes && effects.is_empty(), "{edge:?}");
-    }
-    let listed = screen.engine_key(episodes::elem(0, episodes::Row::Still).unwrap()).unwrap();
-    let (handled, _) = step(&mut screen, &press(Edge::Down), Some(listed));
-    assert!(handled == Handled::No, "a card that is there is the engine's to press");
-    clear();
-}
-
-#[test]
-fn member_keys_follow_the_member_and_the_heading_spot_restores_the_heading() {
+fn member_keys_follow_the_member_and_the_heading_keeps_the_focus() {
     let sid = ServerId::UNSET;
     let _guard = install(collection_movie(sid));
     let mut screen = bare(&_guard, sid, "m1");
@@ -3567,11 +3421,10 @@ fn member_keys_follow_the_member_and_the_heading_spot_restores_the_heading() {
     let spot = screen.spot(Some(FocusKey { entry: EntryId(7), elem: collection::HEADING_ELEM }),
         SpotFacts::of(&screen, test_store().view()));
     assert_eq!((spot.section, spot.col), (7, -1));
-    screen.restore(&spot, test_store().view());
     let measure = crate::ui::fixture::FixtureMeasure;
-    let restored = Focusable::<TestHost>::reconcile(&screen,
-        FocusKey { entry: EntryId(7), elem: hero::ELEM_PLAY }, &cx(&measure, None));
-    assert_eq!(restored.elem, collection::HEADING_ELEM, "Back from the collection page lands on the heading");
+    let heading = FocusKey { entry: EntryId(7), elem: collection::HEADING_ELEM };
+    assert_eq!(Focusable::<TestHost>::reconcile(&screen, heading, &cx(&measure, None)), heading,
+        "Back from the collection page lands on the heading");
     clear();
 }
 
@@ -3608,7 +3461,8 @@ fn a_show_walk_derives_the_layout_identity_once_not_once_per_stop() {
     let bare_walk = stamped(&mut || {
         let mut f = DrawFrame::new(&context, crate::ui::Painter::root());
         screen.record_stops(&mut f);
-        assert!(f.stops().len() >= 2 * EPISODES, "the fixture must register a stop per episode row");
+        assert!(f.stops().len() >= 2 * episodes::on_screen(EPISODES, 0.0).len(),
+            "the fixture must register a stop per row of each episode on screen");
     });
     assert!(bare_walk <= EPISODES, "record_stops hashed {bare_walk} episodes for a {EPISODES}-episode season");
 
@@ -3644,7 +3498,8 @@ fn record_stops_places_nothing_outside_the_visible_walk() {
         (f.stops().len(), STAMPED_EPISODES.with(|n| n.get()))
     };
     let (visible, _) = walk(crate::ui::Painter::root());
-    assert!(visible >= 2 * EPISODES, "the visible walk registers every episode row ({visible})");
+    assert!(visible >= 2 * episodes::on_screen(EPISODES, 0.0).len(),
+        "the visible walk registers both rows of every episode on screen ({visible})");
     let sources = std::rc::Rc::new(std::cell::RefCell::new(backdrop::Sources::default()));
     {
         let _discovery = backdrop::discover(sources.clone());
@@ -3689,63 +3544,6 @@ fn play_from_a_shelf_card_without_a_part_plays_the_loaded_items_file() {
     };
     assert_eq!(part, "/Videos/movie/stream.mkv?static=true&MediaSourceId=v2");
     assert_eq!((vcodec.as_str(), acodec.as_str()), ("hevc", "eac3"));
-    clear();
-}
-
-/// Back from a cast member's page: the covered body is live and still scrolled to the Cast row.
-/// `restore_memory` must not send it to the top while the re-read is owed (`reveal_focus` skips a
-/// waiting return, so the page would run to 0 and back once the refetch lands). Upstream #1099.
-#[test]
-fn a_restore_memory_keeps_the_scroll_of_a_live_body_while_the_re_read_is_owed() {
-    let sid = ServerId::UNSET;
-    let guard = install(detail(sid, "show"));
-    let mut screen = bare(&guard, sid, "show");
-    screen.sync_keys(test_store().view());
-    screen.scroll_target = 839.0;
-    screen.scroll.pos = 839.0;
-    screen.refresh = DetailRefreshPhase::Deferred;
-    let memory = crate::screens::registry::DetailMemory {
-        spot: crate::metadata::Spot { section: 4, col: 0, ..Default::default() },
-        keys: screen.keys.clone(),
-        next_elem: screen.next_elem,
-    };
-    screen.restore_memory(&memory, test_store().view());
-    assert!(screen.return_pending && screen.restore_intent.is_some(), "the return still waits for its card");
-    assert_eq!(screen.scroll_target, 839.0, "the live body stays where it was");
-    clear();
-}
-
-/// The same return with the detail gone from the store and its re-read FAILING: nothing moves the
-/// scroll after that (`reveal_focus` returns early without a detail) and the hero, the only thing
-/// drawn without one, is faded out, so the page must go back to the top where the hero is.
-#[test]
-fn a_return_whose_re_read_fails_puts_the_page_back_at_the_top() {
-    let guard = nj_base::testlock::serial();
-    let sid = ServerId::UNSET;
-    test_store().run(MetadataCmd::Clear);
-    crate::metadata::set_current_for_test(test_store().state_mut(), None);
-    let mut screen = bare(&guard, sid, "show");
-    screen.sync_keys(test_store().view());
-    screen.scroll_target = 839.0;
-    screen.scroll.pos = 839.0;
-    screen.refresh = DetailRefreshPhase::Requested;
-    let memory = crate::screens::registry::DetailMemory {
-        spot: crate::metadata::Spot { section: 4, col: 0, ..Default::default() },
-        keys: screen.keys.clone(),
-        next_elem: screen.next_elem,
-    };
-    screen.restore_memory(&memory, test_store().view());
-    assert_eq!(screen.scroll_target, 839.0, "the return waits for its re-read where the body was left");
-    let generation = crate::metadata::begin_detail_for_test(test_store().adapter_ref(), sid, "show");
-    {
-        let (state, adapter) = test_store().split_for_test();
-        assert!(!crate::metadata::land_detail_for_test(state, adapter, sid, "show", generation, None));
-    }
-    assert!(screen.detail(test_store().view()).is_none());
-    pump_restore(&mut screen);
-    assert!(screen.restore_intent.is_none() && !screen.return_pending, "the return gave up");
-    assert_eq!(screen.scroll_target, 0.0, "a page with no detail shows only the hero, so it goes back to it");
-    test_store().run(MetadataCmd::Clear);
     clear();
 }
 
@@ -3917,18 +3715,121 @@ fn the_sideways_glide_moves_the_related_shelf_and_the_episode_strip() {
     let y = row_y(&screen, section::SectionId::Related);
     for _ in 0..10 { step(&mut screen, &pan(y), None); }
     assert_eq!(screen.related.scroll_x(), 200.0, "the Related shelf glides");
-    assert_eq!(screen.episode_scroll.pos, 0.0, "the episode strip stays");
+    assert_eq!(screen.episodes.scroll_x(), 0.0, "the episode strip stays");
     let y = row_y(&screen, section::SectionId::Episode);
     let ep = screen.engine_key(episodes::elem(0, episodes::Row::Still).unwrap()).unwrap();
     for _ in 0..10 { step(&mut screen, &pan(y), Some(ep)); }
-    assert_eq!(screen.episode_scroll.pos, 200.0, "the episode strip glides");
+    assert_eq!(screen.episodes.scroll_x(), 200.0, "the episode strip glides");
     for i in 1..=60 { step(&mut screen, &ScreenEvent::Tick(Tick { ms: i * 16, dt_us: 16_667 }), Some(ep)); }
-    assert_eq!(screen.episode_scroll.pos, 200.0, "its focused episode does not pull it back");
+    assert_eq!(screen.episodes.scroll_x(), 200.0, "its focused episode does not pull it back");
     let entry = screen.entry;
     // a key's move to the first episode (off screen to the left now) brings the strip back to it
     step(&mut screen, &ScreenEvent::FocusMoved { from: Some(FocusKey { entry, elem: ep }),
         to: FocusKey { entry, elem: ep }, by: By::Dir }, Some(ep));
     for i in 61..=200 { step(&mut screen, &ScreenEvent::Tick(Tick { ms: i * 16, dt_us: 16_667 }), Some(ep)); }
-    assert!(screen.episode_scroll.pos < 1.0, "a key's move brings the strip back to its focus: {}", screen.episode_scroll.pos);
+    assert!(screen.episodes.scroll_x() < 1.0, "a key's move brings the strip back to its focus: {}", screen.episodes.scroll_x());
+    clear();
+}
+
+/// Extras and similar titles land above About, and similar titles below a focused Cast card. The
+/// section the viewer is in stays where it is drawn, with the scroll and with its target.
+#[test]
+fn a_row_landing_above_the_focus_does_not_move_what_is_on_screen() {
+    use crate::ui::fixture::FixtureMeasure;
+    let mut item = detail(ServerId::UNSET, "m");
+    item.is_show = false;
+    item.cast = vec![crate::metadata::Cast {
+        tag: "p".into(), role: String::new(), thumb: String::new(), id: 1, tag_key: String::new(),
+    }];
+    let guard = install(item.clone());
+    let mut screen = bare(&guard, ServerId::UNSET, "m");
+    screen.sync_keys(test_store().view());
+    let landing = ScreenEvent::StoreChanged(StoreId::Metadata.ord(), 1);
+    for (elem, section, free) in [
+        (Some(about::CARD_ELEM), section::SectionId::About, false),
+        (screen.key_of(Located::Cast(0)), section::SectionId::Cast, false),
+        // the pointer moved the page down to About; the focus is still on the hero
+        (Some(hero::ELEM_PLAY), section::SectionId::About, true),
+        // a panel over the page has the focus
+        (None, section::SectionId::About, false),
+    ] {
+        crate::metadata::set_current_for_test(test_store().state_mut(), Some(item.clone()));
+        let before = screen.ensure_layout(&item, &FixtureMeasure);
+        screen.free = free;
+        screen.scroll_target = before.top[section as usize] - crate::ui::detail_layout::TOP_MARGIN;
+        screen.scroll = Spring::at(screen.scroll_target);
+        screen.drawn_flow.set(Some(before));
+        let drawn_at = before.top[section as usize] - screen.scroll.pos;
+
+        let mut landed = item.clone();
+        landed.related = vec![crate::metadata::Related { rk: "r".into(), ..Default::default() }];
+        landed.extras = vec![crate::metadata::Extra { rk: "x".into(), ..Default::default() }];
+        crate::metadata::set_current_for_test(test_store().state_mut(), Some(landed.clone()));
+        step(&mut screen, &landing, elem);
+        let after = screen.ensure_layout(&landed, &FixtureMeasure);
+        assert_eq!(after.top[section as usize] - screen.scroll.pos, drawn_at, "{section:?} moved");
+        assert_eq!(screen.scroll_target, screen.scroll.pos, "{section:?} would scroll");
+    }
+    clear();
+}
+
+/// Opening the page and going back to it from another page read its item; a panel that closes over it
+/// does not, so a mark made in that panel is not overtaken by an older answer.
+#[test]
+fn only_coming_back_from_another_page_reads_the_item_again() {
+    let guard = install(detail(ServerId::UNSET, "show"));
+    let mut screen = bare(&guard, ServerId::UNSET, "show");
+    let mut opens = |event: ScreenEvent<TestHost>| step(&mut screen, &event, None).1.iter().filter(|e| matches!(
+        &e.fx,
+        Fx::App(AppFx::Store(StoreId::Metadata, StoreCmd::Metadata(MetadataCmd::Open { .. })))
+    )).count();
+    let restored = || ScreenEvent::Enter(crate::ui::screen::Enter::Restored);
+    assert_eq!(opens(restored()), 1, "a new body");
+    assert_eq!(opens(ScreenEvent::Cover) + opens(ScreenEvent::Uncover) + opens(restored()), 0, "a panel closed");
+    assert_eq!(opens(ScreenEvent::WillLeave(nj_machine::machine::Leave::Deeper)), 0);
+    assert_eq!(opens(restored()), 1, "back from another page");
+    clear();
+}
+
+/// The read behind a page brings a shorter row than the one it was left on: focus goes to a card that
+/// is there.
+#[test]
+fn a_row_that_comes_back_shorter_keeps_focus_on_the_page() {
+    let sid = ServerId::UNSET;
+    let show = |names: &[&str]| {
+        let mut d = detail(sid, "show");
+        d.related = names.iter().map(|rk| crate::metadata::Related { rk: (*rk).into(), ..Default::default() }).collect();
+        d
+    };
+    let guard = install(show(&["a", "b", "c"]));
+    let mut screen = bare(&guard, sid, "show");
+    screen.sync_keys(test_store().view());
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let want = FocusKey { entry: EntryId(7), elem: screen.engine_key(related::elem(2).unwrap()).unwrap() };
+    crate::metadata::set_current_for_test(test_store().state_mut(), Some(show(&["a"])));
+    screen.sync_keys(test_store().view());
+    let got = Focusable::<TestHost>::reconcile(&screen, want, &cx(&measure, None));
+    assert!(Focusable::<TestHost>::group_of(&screen, &got.elem, &cx(&measure, None)).is_some());
+    clear();
+}
+
+/// A series opened from a season's card, and a page that was covered before it had its item, name
+/// their season with the read. A page that has its item keeps what it shows and asks for no other.
+#[test]
+fn a_page_without_its_item_asks_for_the_season_it_is_opened_at() {
+    let guard = install(detail(ServerId::UNSET, "loaded"));
+    let memory = crate::screens::registry::DetailMemory {
+        spot: Spot { season: Some(2), ..Default::default() }, keys: vec![], next_elem: FIRST_ITEM_ELEM,
+    };
+    for (rk, asked) in [("show", Some(2)), ("loaded", None)] {
+        let mut screen = bare(&guard, ServerId::UNSET, rk);
+        screen.restore_memory(&memory, test_store().view());
+        let (_, entered) = step(&mut screen, &ScreenEvent::Enter(crate::ui::screen::Enter::Restored), None);
+        let season = entered.iter().find_map(|e| match &e.fx {
+            Fx::App(AppFx::Store(StoreId::Metadata, StoreCmd::Metadata(MetadataCmd::Open { season, .. }))) => Some(*season),
+            _ => None,
+        });
+        assert_eq!(season, Some(asked), "{rk}");
+    }
     clear();
 }

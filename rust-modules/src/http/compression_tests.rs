@@ -318,3 +318,24 @@ fn writes_refusals_and_lost_connections_are_not_sent_again() {
         assert_eq!(seen.len(), 1, "{seen:?}");
     }
 }
+
+/// A server or proxy that damages compressed answers does it to all of them: one is enough to stop
+/// asking it, for the rest of the run. Another server is asked as before.
+#[test]
+fn a_server_whose_compressed_answer_was_damaged_is_not_asked_for_another() {
+    let _g = nj_base::testlock::serial();
+    let _session = crate::catalog::session::TempSession::new("gzip-refused");
+    let _ = crate::catalog::session::load();
+    let read = |o: &Origin| {
+        crate::catalog::unregistered_client(o.clone(), "tok", "cid").jf_send("/Items", Method::Get, &[], None)
+            .map(|r| (r.status, r.body))
+    };
+    let good = || sized("200 OK", "", JSON);
+    for bad in undecodable() {
+        let seen = replies_in_turn(vec![bad, good(), good(), good()], |o| {
+            for _ in 0..3 { assert_eq!(read(o), Some((200, JSON.to_vec()))); }
+        });
+        let asked: Vec<bool> = seen.iter().map(|r| r.contains(ASK)).collect();
+        assert_eq!(asked, [true, false, false, false], "{seen:?}");
+    }
+}

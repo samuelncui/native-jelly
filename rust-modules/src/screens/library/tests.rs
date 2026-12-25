@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::fixture::FixtureMeasure;
 use crate::ui::focus::{FocusEngine, Outcome};
+use crate::ui::screen::Enter;
 use nj_machine::machine::{Host, InputOwner, FocusRead, PressRead, Tick};
 use crate::ui::screen::ScreenArg;
 
@@ -456,7 +457,7 @@ fn retry_stop_matches_the_shared_measured_status_action_with_and_without_reason(
 /// from `StatusOverlay::FULL_ANCHOR_TOP` exactly where Home's failed hub read-out puts its own
 /// (`screens/home`'s `status_overlay`: the full frame, `.page()`, *Try again*, no reason); its own
 /// server's read-out carries no reason, so its *Try again* is Home's too, word for word, while a
-/// borrowed source's reason stacks the row lower by the reason slot and the read-out's drop, on the same column.
+/// borrowed source's reason stacks the row lower by the reason slot, on the same column.
 #[test]
 fn a_failed_library_section_and_a_failed_home_share_the_verdict_and_the_row() {
     use crate::ui::widgets::{StatusKind, StatusOverlay};
@@ -529,8 +530,8 @@ fn owned_card_stops_clip_pointer_hits_and_hold_the_engine_item() {
     let fixture = Fixture::new();
     let mut page = fixture.screen();
     page.initial = false;
-    page.scroll.jump(400.0);
-    page.scroll_target = 400.0;
+    page.scroll.jump(324.0);
+    page.scroll_target = 324.0;
     let first = page.key(page.pair.detail.elems[0]);
     let chosen = page.key(page.pair.detail.elems[1]);
     page.relayout(Some(first));
@@ -1098,7 +1099,7 @@ fn strip_effects(page: &mut LibraryScreen, engine: &FocusEngine<u32>, fixture: &
         match effect.fx {
             Fx::App(AppFx::Store(_, StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::Jump(letter), .. }))) => asked.push(letter),
             Fx::Remember { group, elem } if group == grid => remembered = Some(elem),
-            Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::ContainerGroup(group) })))
+            Fx::Seat(FocusTarget::ContainerGroup(group))
                 => seated |= group == grid,
             _ => {}
         }
@@ -1410,13 +1411,13 @@ fn shelf_publication_request_distinguishes_page_fade_from_grid_fade_and_head_foc
 /// **The page glyph and the Library's own live tab strip never overlap.** They used to (measured
 /// 254-216 = 38px, `status.rs`'s own comment: "the Library keeps its chrome live ABOVE the
 /// read-out" while the glyph box sat fixed at 216..328, anchor 372) whenever a failed section's
-/// page still carried other, populated tabs; with the anchor at 540 the natural box starts at 384,
+/// page still carried other, populated tabs; the natural box now starts
 /// clear of the strip with room to spare. `status_overlay` still passes `glyph_ceiling` at the tab strip's
 /// bottom (`CONTENT_TOP..CONTENT_TOP+CTRL_H` = library/layout's `CONTENT_TOP` =
 /// `ui::consts::GRID_TOP_Y` = 194, height `StatusOverlay::CTRL_H` = 60, so screen y 194..254)
 /// whenever `self.libraries` — the tabs — is non-empty, and `StatusOverlay::glyph_rect` would shrink
 /// the glyph box to clear it rather than let the two overlap. At this anchor it never has to: with
-/// or without a live strip the glyph draws at its natural, unshrunk 384..496 box.
+/// or without a live strip the glyph draws at its natural, unshrunk box.
 #[test]
 fn the_page_glyph_and_the_librarys_live_tab_strip_never_overlap() {
     use crate::ui::widgets::StatusOverlay;
@@ -1663,7 +1664,7 @@ fn clear_through(page: &mut LibraryScreen, fixture: &mut Fixture, stores: &crate
     for effect in output {
         match effect.fx {
             Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(cmd))) => { stores.browse_run(cmd); }
-            Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(key) }))) =>
+            Fx::Seat(FocusTarget::Elem(key)) =>
                 focus = Some(key.elem),
             _ => {}
         }
@@ -1768,4 +1769,42 @@ fn a_long_filter_value_gives_way_so_the_clear_control_stays_on_the_screen() {
     let clear = page.place(&CLEAR, &cx, At::SpringTarget).unwrap().rect;
     assert!(clear.x + clear.w <= layout::GRID_RIGHT + 0.5, "{clear:?}");
     assert!(page.toolbar_chip(FILTER, &cx).value.to_str().unwrap().ends_with('\u{2026}'));
+}
+
+/// The Filter menu's lists are asked for once the first page is on screen: not while the page or its
+/// grid is fading, not for a type that value filters do not apply to, and not when they are here.
+#[test]
+fn value_lists_are_preloaded_once_the_grid_has_settled() {
+    let _guard = nj_base::testlock::serial();
+    let asks = |page: &mut LibraryScreen, fixture: &Fixture| {
+        let mut out = Vec::new();
+        page.step(&ScreenEvent::Tick(Tick { ms: 20, dt_us: 20_000 }), &fixture.cx(None),
+            &mut Effects::new(&mut out, MachineId::Instance(InstanceId(19)), &mut nj_machine::present::Present::new()));
+        out.iter().any(|effect| matches!(&effect.fx, Fx::App(AppFx::Store(StoreId::Browse,
+            StoreCmd::Browse(BrowseCmd::Addressed { work: LibraryWork::PreloadValues { .. }, .. })))))
+    };
+    let mut fixture = Fixture::new();
+    let loaded = fixture.listing.clone();
+    fixture.listing = loaded.clone().with_fetch(SecFetch::Loading, -1);
+    let mut page = fixture.screen();
+    page.page_fade.mount();
+    assert!((0..10).all(|_| !asks(&mut page, &fixture)), "no first page yet");
+    fixture.listing = loaded.clone();
+    for _ in 0..100 {
+        let asked = asks(&mut page, &fixture);
+        assert_eq!(asked, !page.page_fade.is_swapping());
+        if asked { break; }
+    }
+    assert!(!page.page_fade.is_swapping(), "the page settled");
+    assert!(asks(&mut page, &fixture), "asked until the lists are here: the store sends one request");
+    page.grid_fade.reload();
+    assert!(!asks(&mut page, &fixture), "a new query comes first");
+
+    let mut page = fixture.screen();
+    fixture.listing = crate::browse::FilterDim::ALL.into_iter()
+        .fold(loaded.clone(), |listing, dim| listing.with_values(dim, Vec::new()));
+    assert!((0..3).all(|_| !asks(&mut page, &fixture)), "an empty list is an answer");
+    fixture.listing = loaded.with_library_type(crate::browse::LibraryType::Collections);
+    let mut page = fixture.screen();
+    assert!((0..60).all(|_| !asks(&mut page, &fixture)), "collections have no value filters");
 }

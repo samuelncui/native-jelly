@@ -105,6 +105,10 @@ pub(crate) fn is_started() -> bool {
 pub(crate) fn apply_more_action(ps: &mut crate::route::PlaybackSession, pa: &mut crate::player::adapter::PlayerAdapter, bridge: &mut super::bridge::Bridge, a: crate::appkit::more_menu::Action) {
     match a {
         crate::appkit::more_menu::Action::ToggleStats => crate::app::diagnostics::toggle(),
+        crate::appkit::more_menu::Action::SetSleep(choice) => {
+            log(&format!("sleep timer: set to {choice:?}"));
+            ps.sleep = crate::route::SleepTimer::start(choice, clock::uptime_ms(), crate::dev::scenarios::sleep_minute_ms());
+        }
         // A rung of the playback-quality ladder — a routing POLICY, not a number handed to a
         // running stream. Not deferred either: `route::set_quality` re-asks the routing question
         // for the playback on screen and reloads only when the answer changed.
@@ -336,7 +340,7 @@ impl PlaybackResources for LivePlaybackResources {
     fn describe_movie(&mut self, meta: &mut crate::stores::metadata::MetadataStore,
         sid: crate::catalog::ServerId, rk: &str) {
         meta.run(crate::stores::metadata::MetadataCmd::SetNowPlaying(None));
-        meta.run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.to_string() });
+        meta.run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk: rk.to_string() });
     }
     fn prepare_start(&mut self, ps: &mut crate::route::PlaybackSession,
         pa: &mut crate::player::adapter::PlayerAdapter, resume_ns: i64) -> bool {
@@ -736,7 +740,7 @@ fn channel_row(row: crate::catalog::QueueRow) -> crate::catalog_fetch::PmsMovie 
 // spellings are retired with D1;
 // are `NavOp::PopTo(origin.entry)` now, so the question has no consumer: the REVEAL itself was
 // always `content::restore_played_entry`'s, which addresses the uncovered entry and delivers
-// `AppMsg::DetailRestore`.)
+// `AppMsg::DetailReveal`.)
 
 /// Shared return decision after playback ends; resource teardown belongs to `end_playback`.
 pub(super) fn return_from_player(
@@ -826,6 +830,7 @@ fn end_playback(
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
 ) {
     ps.cinema = None;
+    ps.sleep = crate::route::SleepTimer::OFF;
     crate::route::cancel_play(ps); // BACK during a load: supersede, drop the landing
     close_player_overlays(pages);
     crate::player::stop_bufferfeed(ps, pa);
@@ -843,7 +848,8 @@ fn end_playback(
 /// The episode is OVER — drained to EOS, or the user skipped a `final` credits marker.
 /// Starts the queued episode when the show has one, else leaves the player exactly as
 /// `exit_player` would. There is no interstitial: "always the next episode" — except under the
-/// Next episode preference `Off`, which leaves the player here like a film.
+/// Next episode preference `Off` or a sleep timer set to the end of the video, which leave the
+/// player here like a film.
 ///
 /// Returns whether playback was handed off to Up Next (`true`) or the player was left (`false`).
 /// `exit_player`'s `PopTo` only PARKS the navigation (`Dispatcher::request`, applied at the next
@@ -868,7 +874,7 @@ pub(crate) fn finish_playback(
         exit_player(ps, pa, refresh_hubs_at, pages);
         return false;
     }
-    if crate::route::next_episode_mode() != crate::route::NextEpisodeMode::Off
+    if crate::route::next_episode_mode_for(ps) != crate::route::NextEpisodeMode::Off
         && play_up_next(ps, pa, HUD_LINGER_MS, pages, bridge)
     {
         return true;
@@ -1023,7 +1029,7 @@ pub(super) fn request_cinema_item(
 /// the loop.
 pub(super) fn follow_new_playing(meta: &mut crate::stores::metadata::MetadataStore, sid: crate::catalog::ServerId, rk: String) {
     meta.run(crate::stores::metadata::MetadataCmd::RetirePlaying);
-    meta.run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk });
+    meta.run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk });
 }
 
 /// Shared hand-off for automatic Up Next and explicit episode navigation. The owned descriptor
@@ -1693,6 +1699,10 @@ mod player_return_tests {
         let mut p = Pages::new();
         p.stand_on(AppArg::Home);
         p.stand_on(detail(A, "7"));
+        // Before its item is here a detail page has nowhere to move to.
+        crate::metadata::set_current_for_test(p.rig.metadata_mut().state_mut(), Some(crate::metadata::Detail {
+            sid: A, rk: "7".into(), kind: "movie".into(), title: "Movie".into(), ..Default::default() }));
+        p.settle();
         let page = p.top_entry();
         p.press(nj_machine::machine::Key::Right);
         let left_on = p.d.focus().expect("the detail page holds the cursor");

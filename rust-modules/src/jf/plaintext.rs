@@ -10,26 +10,20 @@
 //! * **consent** — the person's answer for this server's own id at this exact origin, kept in the
 //!   Jellyfin record (`super::store::PlaintextAllow`) and shown in Settings;
 //! * **identity** — the anonymous `/System/Info/Public` at that origin, which carries no
-//!   credential, answering with that same server id, under the generations the grant is bound to.
+//!   credential, answering with that same server id, on the network the grant is bound to.
 //!
-//! The grant is memory only and dies with the identity (a sign-out, a switch) or the network (the
-//! app returning to the foreground). [`admit`] re-proves identity over the network; [`remint`]
-//! re-mints without asking the server again when it was proved on this same network generation
-//! (a user switch changes who is signed in, not which machine answers at the address).
+//! The grant is memory only. It dies with the network (the app returning to the foreground) and with
+//! the answer ([`withdraw`], [`withdraw_all`]), and is no matter of who is signed in. [`admit`]
+//! proves the server again.
 //! A developer build allows plaintext anyway and needs none of this ([`needs_consent`]).
 use super::auth::AuthError;
 use crate::catalog::origin::CredentialPolicy;
 use crate::catalog::Origin;
 use std::sync::Mutex;
 
-/// The last proof that `server_id` answered at `origin`, and the generations it was made under.
-struct Proved {
-    server_id: String,
-    origin: Origin,
-    scope: crate::catalog::grant::GrantScope,
-}
-
-static PROVED: Mutex<Vec<Proved>> = Mutex::new(Vec::new());
+/// Held while a grant is minted from the answer and while one is withdrawn after the answer changed,
+/// so the two cannot cross.
+static ANSWER: Mutex<()> = Mutex::new(());
 
 /// How long the identity probe may take — it sits in front of a boot, so a server that is off must
 /// not hold the app for a full request timeout.
@@ -100,21 +94,6 @@ fn prove(origin: &Origin, server_id: &str) -> Result<(), AuthError> {
     mint_allowed(scope, server_id, origin)
 }
 
-/// **One last request to a server the person had allowed** — the sign-out that revokes a token,
-/// sent after Delete all local data has already erased the answer. The answer is passed in, read
-/// before it was erased; the server is proved again first, as for any grant.
-pub fn admit_for_sign_out(origin: &Origin, server_id: &str, allowed: bool) -> Result<(), AuthError> {
-    if !needs_consent(origin) || granted(origin) {
-        return Ok(());
-    }
-    if !allowed {
-        return Err(AuthError::NeedsConsent);
-    }
-    let scope = crate::catalog::grant::scope();
-    verify(origin, server_id)?;
-    mint(scope, server_id, origin)
-}
-
 /// [`admit`] for an answer the caller has JUST proved — the sign-in's own probe of `origin`
 /// returned `server_id` under `scope`, captured before it asked.
 pub(crate) fn admit_proved(scope: crate::catalog::grant::GrantScope, origin: &Origin, server_id: &str) -> Result<(), AuthError> {
@@ -124,60 +103,35 @@ pub(crate) fn admit_proved(scope: crate::catalog::grant::GrantScope, origin: &Or
     mint_allowed(scope, server_id, origin)
 }
 
-/// [`mint`], if the person's answer still allows it NOW (all but [`admit_for_sign_out`], whose answer
-/// is erased already): a proof takes up to [`PROBE_TIMEOUT_S`],
+/// Mint the grant, if the person's answer still allows it NOW: a proof takes up to [`PROBE_TIMEOUT_S`],
 /// and the switch in Settings may have been turned off meanwhile. The answer is read under the lock
 /// [`withdraw`] takes after it has changed, so a grant is either refused here or withdrawn there.
 fn mint_allowed(scope: crate::catalog::grant::GrantScope, server_id: &str, origin: &Origin) -> Result<(), AuthError> {
-    let mut proved = PROVED.lock().unwrap_or_else(|e| e.into_inner());
+    let _answer = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
     if super::store::plaintext_choice(server_id, origin) != Some(true) {
         return Err(AuthError::NeedsConsent);
     }
-    mint_into(&mut proved, scope, server_id, origin)
-}
-
-fn mint(scope: crate::catalog::grant::GrantScope, server_id: &str, origin: &Origin) -> Result<(), AuthError> {
-    mint_into(&mut PROVED.lock().unwrap_or_else(|e| e.into_inner()), scope, server_id, origin)
-}
-
-fn mint_into(proved: &mut Vec<Proved>, scope: crate::catalog::grant::GrantScope, server_id: &str, origin: &Origin) -> Result<(), AuthError> {
-    crate::catalog::grant::mint_jellyfin(scope, server_id, origin).map_err(|_| AuthError::NeedsConsent)?;
-    proved.retain(|p| !(p.server_id == server_id && p.origin == *origin));
-    proved.push(Proved { server_id: server_id.to_owned(), origin: origin.clone(), scope });
-    Ok(())
+    crate::catalog::grant::mint_jellyfin(scope, server_id, origin).map_err(|_| AuthError::NeedsConsent)
 }
 
 /// What [`admit_proved`] does in a build that needs the person's consent; a dev build admits a
 /// plaintext origin without a grant, so a test of one asks for it here.
 #[cfg(test)]
 pub(crate) fn mint_for_test(server_id: &str, origin: &Origin) {
-    mint(crate::catalog::grant::scope(), server_id, origin).expect("a plaintext origin and a named server");
-}
-
-/// After the identity moved (a sign-out: `catalog::revoke_all`; a user switched to or added:
-/// `catalog::revoke_for_user_switch`), mint again every grant whose server was proved on THIS
-/// network generation and is still allowed. No network: the machine at the address was proved
-/// already; only who is signed in changed.
-pub fn remint() {
-    let now = crate::catalog::grant::scope();
-    let proved: Vec<(String, Origin)> = PROVED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|p| p.scope.same_network(now))
-        .map(|p| (p.server_id.clone(), p.origin.clone()))
-        .collect();
-    for (server_id, origin) in proved {
-        let _ = mint_allowed(now, &server_id, &origin);
-    }
+    crate::catalog::grant::mint_jellyfin(crate::catalog::grant::scope(), server_id, origin).expect("a plaintext origin and a named server");
 }
 
 /// Withdraw `server_id`'s grant now — the person turned it off in Settings, and the answer is
 /// already recorded ([`mint_allowed`]).
 pub fn withdraw(server_id: &str) {
-    let mut proved = PROVED.lock().unwrap_or_else(|e| e.into_inner());
-    proved.retain(|p| p.server_id != server_id);
+    let _answer = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
     crate::catalog::grant::revoke(&crate::catalog::grant::jellyfin_machine(server_id));
+}
+
+/// [`withdraw`] for every server, once every answer is erased (Delete all local data).
+pub(crate) fn withdraw_all() {
+    let _answer = ANSWER.lock().unwrap_or_else(|e| e.into_inner());
+    crate::catalog::grant::revoke_jellyfin();
 }
 
 /// Is `origin` credentialed right now?
@@ -210,7 +164,6 @@ mod tests {
         let _g = nj_base::testlock::serial();
         crate::catalog::grant::reset_for_test();
         super::super::store::forget_everything();
-        PROVED.lock().unwrap().clear();
         let id = "a".repeat(32);
         let machine = crate::catalog::grant::jellyfin_machine(&id);
         // Off while the server is asked, or left on: the second shows that the proof itself works.
@@ -301,7 +254,6 @@ mod tests {
         crate::catalog::grant::reset_for_test();
         super::super::seat::reset_for_test();
         super::super::store::forget_everything();
-        PROVED.lock().unwrap().clear();
         let (port, seen) = server_under_a_path();
         let server = Origin::parse_server(&format!("http://127.0.0.1:{port}/jellyfin")).unwrap();
         let id = "a".repeat(32);
@@ -346,32 +298,29 @@ mod tests {
         crate::catalog::reset_servers_for_test();
         crate::catalog::grant::reset_for_test();
         super::super::seat::reset_for_test();
-        PROVED.lock().unwrap().clear();
     }
 
-    /// The re-mint after a sign-out or a switch needs the person's answer AND a proof on this same
-    /// network generation; it never proves anything itself.
+    /// Who is signed in says nothing about which machine answers at an address: a sign-out, a user
+    /// switch or a user added leaves the permission alone. Another network, or the person, ends it.
     #[test]
-    fn remint_needs_the_answer_and_a_proof_on_this_network() {
+    fn a_permission_outlives_who_is_signed_in_but_not_the_network() {
         let _g = nj_base::testlock::serial();
+        crate::catalog::reset_servers_for_test();
         crate::catalog::grant::reset_for_test();
         super::super::store::forget_everything();
-        PROVED.lock().unwrap().clear();
         let origin = Origin::parse("http://192.168.1.20:8096").unwrap();
-        let machine = crate::catalog::grant::jellyfin_machine("abc");
-        mint(crate::catalog::grant::scope(), "abc", &origin).unwrap();
-        crate::catalog::grant::identity_changed();
-        remint();
-        assert!(crate::catalog::grant::granted_origin(&machine).is_none(), "no answer recorded: nothing minted");
+        let granted = || crate::catalog::grant::granted_origin(&crate::catalog::grant::jellyfin_machine("abc"));
         super::super::store::set_plaintext("abc", "Living Room", &origin, true);
-        remint();
-        assert_eq!(crate::catalog::grant::granted_origin(&machine), Some(origin.clone()), "allowed and proved on this network");
+        mint_for_test("abc", &origin);
+        crate::catalog::revoke_all();
+        assert_eq!(granted(), Some(origin.clone()), "nobody signed in, or somebody else");
         crate::catalog::grant::network_changed();
-        remint();
-        assert!(crate::catalog::grant::granted_origin(&machine).is_none(), "a new network needs a new proof");
+        assert_eq!(granted(), None, "a new network needs a new proof");
+        mint_for_test("abc", &origin);
         withdraw("abc");
+        assert_eq!(granted(), None);
         super::super::store::forget_everything();
         crate::catalog::grant::reset_for_test();
-        PROVED.lock().unwrap().clear();
+        crate::catalog::reset_servers_for_test();
     }
 }

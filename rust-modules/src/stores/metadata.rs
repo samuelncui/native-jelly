@@ -13,7 +13,9 @@
 //!
 //! Off a `MetadataView` (`store.view()`, borrowing the owner as `&'a`) unless marked otherwise —
 //! unqualified free-function names below are `crate::metadata::*`:
-//! - `current() -> Option<&'a Detail>` — the loaded item, if any.
+//! - `of(sid, rk) -> Option<&'a Detail>` — the item of the open page that shows `(sid, rk)`, on top or
+//!   covered. A page reads its own through this.
+//! - `current() -> Option<&'a Detail>` — the item asked for last: the top page's, or the player's.
 //! - `now_playing() -> Option<&'a NowPlaying>` — the HUD/Info-card descriptor of what is
 //!   actually playing (may differ from `current()`: a show/season load leaves it untouched).
 //! - `playing() -> Option<&'a PlayingItem>` — the playing leaf's own streams/markers/chapters
@@ -21,11 +23,13 @@
 //! - `playing_markers() -> &'a [Marker]`, `playing_chapters() -> &'a [Chapter]` — the
 //!   playing item's own lists, unqualified by anything else.
 //! - `cached_playing(sid: ServerId, rk: &str, part: &str) -> Option<PlayingItem>` — an in-memory-only lookup
-//!   (checks `current()` alone; never touches the network). Its `fetch_playing_item` NEIGHBOUR
+//!   (checks the open pages; never touches the network). Its `fetch_playing_item` NEIGHBOUR
 //!   below looks similar and is not this: see the WRITE surface's note on it.
-//! - `detail_loading() -> bool`, `season_loading() -> bool` — status flags for a spinner/read-out.
-//! - `detail_request_status(sid, rk) -> Option<bool>` — the addressed detail request: `None` for
-//!   another target, `Some(true)` while pending, `Some(false)` after success or failure settles.
+//! - `detail_loading() -> bool` — is the item asked for last still on its way.
+//! - `detail_request_status(sid, rk) -> Option<bool>` — the addressed detail request: `None` for an
+//!   item that is not open, `Some(true)` while pending, `Some(false)` after success or failure settles.
+//! - `detail_rows_loading(sid, rk) -> bool`, `season_loading(sid, rk) -> bool` — the rows that land
+//!   after the item, and a season the viewer switched to.
 //! - `active_marker(head: Playhead) -> Option<Marker>`,
 //!   `synthesized_tail_marker(head: Playhead, has_next: bool) -> Option<Marker>` — the
 //!   skip-segment/Up-Next window logic; both take the playhead (`is_playing`, `playpos_ns`,
@@ -47,16 +51,21 @@
 //! to; it is internal machinery of the async detail landing, not a third thing a screen names.
 //! (Phase 12/D7: `MetadataCmd::LoadDetailNow`/`metadata::load_detail_now` — a synchronous
 //! `sync_now_playing` caller of their own — were deleted here. `app/input.rs`'s `activate_card`
-//! was the last direct caller; it now issues `RequestDetail` and defers its play-vs-open decision
+//! was the last direct caller; it now issues `RequestPlaying` and defers its play-vs-open decision
 //! to a landing-driven continuation (`input::menu_play_tick`), so the blocking load has no
 //! caller left at all.)
 //!
 //! ## 2. The WRITE surface — every [`MetadataCmd`] variant, and what it wraps
 //!
-//! - `RequestDetail{sid, rk}` → `metadata::request_detail` — supersede any in-flight load, fetch
-//!   off-thread; lands through the identity-keyed `DETAIL_LANDING` and `pump_detail`.
-//! - `Clear` → `metadata::clear` — drop the loaded item, supersede everything in flight.
-//! - `LoadSeason(usize)` → `metadata::load_season` — flip the season strip optimistically, fetch
+//! - `Open{sid, rk, season}` → the page came on top: it is `current()`, and is read as by
+//!   `RequestDetail` unless a read of it is still out.
+//! - `RequestDetail{sid, rk, season}` → `metadata::request_detail` — fetch a page's item off-thread, in
+//!   place of a fetch still out for the same item; lands through the identity-keyed detail landing and
+//!   `pump_detail`. A series opens at `season`, or stays at the one it has open.
+//! - `RequestPlaying{sid, rk}` → the same for the player, which no page shows.
+//! - `Clear` → `metadata::clear` — drop every open item. What leaves with a page is not a command: the
+//!   navigation decides it (`MetadataStore::keep`, `docs/stores-as-machines.md` §2).
+//! - `LoadSeason{sid, rk, index}` → `metadata::load_season` — flip the season strip optimistically, fetch
 //!   the episodes off-thread (debounced landing through `pump_season`).
 //! - `LoadSeasonNow(usize)` → `metadata::load_season_now` — the BLOCKING season load.
 //! - `SetNowPlaying(Option<NowPlaying>)` → `metadata::set_now_playing`.
@@ -154,9 +163,17 @@ use super::StoreEv;
 
 #[derive(Clone)]
 pub(crate) enum MetadataCmd {
-    /// Supersede any in-flight load and fetch `(sid, rk)` off-thread; lands through `pump_detail`.
-    RequestDetail { sid: ServerId, rk: String },
-    /// Close the page: drop the item and supersede everything in flight.
+    /// The page of `(sid, rk)` is on top now: it is the current item, and it is read (again) unless a
+    /// read of it, its rows included, is still out and no `season` is named (as for `RequestDetail`).
+    Open { sid: ServerId, rk: String, season: Option<i64> },
+    /// Fetch `(sid, rk)` for its page off-thread; lands through `pump_detail`. `season` is the number
+    /// of the season to show a series at; without it a loaded one keeps the season it has open.
+    RequestDetail { sid: ServerId, rk: String, season: Option<i64> },
+    /// Fetch `(sid, rk)` for the player, which no page shows: the next episode, a card played from
+    /// Home. There is one such item at a time and it goes with the player ([`MetadataStore::keep`]).
+    RequestPlaying { sid: ServerId, rk: String },
+    /// Drop every open item and everything in flight. Leaving a page is not this: what stays open
+    /// is the navigation's to say ([`MetadataStore::keep`]).
     Clear,
     /// The server/profile switch: drop the COMPLETE owned state — including the `now`/`playing`
     /// that `Clear` deliberately spares (D3) — and rotate the worker adapter, so a worker spawned
@@ -165,7 +182,7 @@ pub(crate) enum MetadataCmd {
     /// store reachable from the next profile's Bridge.
     Reset,
     /// The season strip: flip optimistically, fetch the episodes off-thread.
-    LoadSeason(usize),
+    LoadSeason { sid: ServerId, rk: String, index: usize },
     /// The BLOCKING season load, for a caller that indexes the episodes in the same frame.
     LoadSeasonNow(usize),
     SetNowPlaying(Option<crate::metadata::NowPlaying>),
@@ -251,6 +268,11 @@ impl MetadataStore {
     #[cfg(test)]
     pub(crate) fn state_mut(&mut self) -> &mut crate::metadata::MetadataState { &mut self.state }
 
+    #[cfg(test)]
+    pub(crate) fn begin_detail_for_test(&mut self, sid: ServerId, rk: &str) -> u32 {
+        crate::metadata::begin_detail_for_test(&mut self.state, &self.adapter, sid, rk)
+    }
+
     /// Test seam: state and the OWNING `Arc<MetadataAdapter>` borrowed together, for `_for_test`
     /// helpers (e.g. `crate::metadata::land_detail_for_test`, which forwards into
     /// `pump_detail`'s `install_landed_detail` -> `request_alt_sources`, and that last one
@@ -261,6 +283,7 @@ impl MetadataStore {
         (&mut self.state, &self.adapter)
     }
 
+    #[cfg(test)]
     pub(crate) fn adapter_ref(&self) -> &crate::metadata::MetadataAdapter { &self.adapter }
 
     /// Arms this owner's replay-tracking `Tracker` for controlled-content recording/replay. Call
@@ -284,6 +307,11 @@ impl MetadataStore {
         changed
     }
 
+    /// Let go of every item no page shows ([`crate::metadata::keep_pages`]).
+    pub(crate) fn keep(&mut self, shown: impl Fn(ServerId, &str) -> bool, player: bool) {
+        crate::metadata::keep_pages(&mut self.state, shown, player);
+    }
+
     #[cfg(test)]
     pub(crate) fn adapter_for_test(&self) -> Arc<crate::metadata::MetadataAdapter> {
         self.adapter.clone()
@@ -291,8 +319,8 @@ impl MetadataStore {
 
     /// Route-unconditional landing/spawn pass across detail, season and alt-sources — the same
     /// three pumps `Machine::step`'s `StoreEv::Pump` arm already drives.
-    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate) -> bool {
-        let detail = self.pump_detail_with_gate(gate);
+    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
+        let detail = self.pump_detail_with_gate(gate, dt_us);
         let season = self.pump_season_with_gate(gate);
         let alt = crate::metadata::pump_alt_sources_with_gate(&mut self.state, &self.adapter, gate);
         if alt { self.bump(); }
@@ -300,8 +328,8 @@ impl MetadataStore {
     }
 
     /// The async detail landing alone — `app/run.rs`'s own call site, pumped before season.
-    pub(crate) fn pump_detail_with_gate(&mut self, gate: &nj_machine::landgate::Gate) -> bool {
-        let detail = crate::metadata::pump_detail_with_gate(&mut self.state, &self.adapter, gate);
+    pub(crate) fn pump_detail_with_gate(&mut self, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
+        let detail = crate::metadata::pump_detail_with_gate(&mut self.state, &self.adapter, gate, dt_us);
         let changed = crate::metadata::subtitle_download::pump(&mut self.subtitle_updates, &mut self.state) || detail;
         if changed { self.bump(); }
         changed
@@ -309,7 +337,7 @@ impl MetadataStore {
 
     #[cfg(test)]
     pub(crate) fn pump_detail(&mut self) -> bool {
-        self.pump_detail_with_gate(nj_machine::landgate::fixture_gate())
+        self.pump_detail_with_gate(nj_machine::landgate::fixture_gate(), crate::catalog::retry::FRAME_US)
     }
 
     /// The async season landing alone — `app/run.rs`'s own call site, pumped after detail.
@@ -344,8 +372,8 @@ impl<H: Host> Machine<H> for MetadataStore {
             StoreEv::Cmd(c) => {
                 self.run(c.clone());
             }
-            StoreEv::Pump { .. } => {
-                self.pump(&nj_machine::landgate::Gate::default());
+            StoreEv::Pump { dt_us } => {
+                self.pump(&nj_machine::landgate::Gate::default(), *dt_us);
             }
         }
         Handled::Yes
@@ -380,7 +408,7 @@ mod pump_wiring_tests {
         // crate-global dispatcher to a per-`Bridge` owner in Stage B, and `run.rs`'s call site
         // moved with it. The pin exists to catch exactly that kind of silent drop, so it must
         // track the real call shape rather than the pre-ownership one.
-        const DETAIL_STMT: &str = "        if app.bridge.metadata_pump_detail() {";
+        const DETAIL_STMT: &str = "        if app.bridge.metadata_pump_detail(dt_us) {";
         const SEASON_STMT: &str = "        if app.bridge.metadata_pump_season() {";
         let line_index = |needle: &str| {
             src.lines().position(|line| line == needle)
@@ -398,8 +426,8 @@ mod pump_wiring_tests {
             )
         });
         // metadata_pump_detail() must run FIRST: a landed detail's `install_landed_detail` calls
-        // `supersede_season()`, invalidating any season fetch for the item being replaced.
-        // Pumping season first could apply a stale season landing to CURRENT in the one frame
+        // ends any season fetch for the item being replaced.
+        // Pumping season first could apply a stale season landing to the page in the one frame
         // before metadata_pump_detail() replaces it.
         assert!(
             season_at > detail_at,
@@ -430,16 +458,6 @@ mod two_owner_tests {
     /// its landing is applied into a `MetadataState` the caller supplies (`land_detail_for_test`).
     /// Two independently-owned `MetadataStore`s (as two `Bridge`s would be, one per signed-in
     /// session) must not observe each other's requests, landings or notice generations.
-    ///
-    /// This is deliberately NOT an assertion that would also pass against a shared adapter:
-    /// checked by hand (simulated red, not left in the tree — a real historical pre-ownership
-    /// commit predates this test harness and no longer builds against it) by routing B's
-    /// `begin_detail_for_test` through A's `adapter_ref()` instead of its own, reproducing the
-    /// shape a process-wide static or a shared `Arc` would have had before this layer's ownership
-    /// port. With that single substitution the very first cross-owner assertion below
-    /// (`a.view().detail_request_status(sid, a_rk)`) goes from `Some(true)` to `None`, because B's
-    /// `begin` on the shared mailbox silently supersedes A's — this test could not have passed
-    /// against the broken shape.
     #[test]
     fn a_landing_reaches_only_the_owner_whose_adapter_it_was_minted_from() {
         let _guard = nj_base::testlock::serial();
@@ -450,8 +468,8 @@ mod two_owner_tests {
         let mut a = MetadataStore::default();
         let mut b = MetadataStore::default();
 
-        let a_gen = crate::metadata::begin_detail_for_test(a.adapter_ref(), sid, a_rk);
-        let b_gen = crate::metadata::begin_detail_for_test(b.adapter_ref(), sid, b_rk);
+        let a_gen = a.begin_detail_for_test(sid, a_rk);
+        let b_gen = b.begin_detail_for_test(sid, b_rk);
 
         // Each owner's own mailbox sees only the request it minted.
         assert_eq!(a.view().detail_request_status(sid, a_rk), Some(true));

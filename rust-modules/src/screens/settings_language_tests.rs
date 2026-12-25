@@ -90,7 +90,7 @@ fn language_entry_seats_the_engine_on_the_saved_preference() {
         for effect in effects {
             match effect.fx {
                 Fx::Remember { group, elem } => engine.remember_projected(entry, group, elem),
-                Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus }))) => {
+                Fx::Seat(focus) => {
                     engine.enter(owner, &surface, focus, None, &cx(None));
                 }
                 _ => {}
@@ -207,8 +207,7 @@ fn a_saved_language_change_offers_to_restart() {
     let (page, effects) = page_with_restart_offer();
     assert!(page.alert.is_open(), "the receipt of a different language asks about restarting");
     assert!(page.state.restart_offered);
-    assert!(effects.iter().any(|e| matches!(e.fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(
-        Enter::Fresh { focus: FocusTarget::ContainerGroup(g) }))) if g == ALERT_GROUP)), "focus moves to the alert");
+    assert!(effects.iter().any(|e| matches!(e.fx, Fx::Seat(FocusTarget::ContainerGroup(g)) if g == ALERT_GROUP)), "focus moves to the alert");
     assert!(!restart_requested(&effects), "the offer itself restarts nothing");
 }
 
@@ -248,7 +247,6 @@ fn later_or_back_dismisses_without_restarting() {
         assert!(!restart_requested(&effects));
         assert!(!page.alert.is_open() && !page.state.restart_offered);
         assert!(page.pending(), "the change still applies at the next start");
-        assert!(effects.iter().any(|e| matches!(e.fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(
-            Enter::Fresh { focus: FocusTarget::Elem(_) }))))), "focus returns to the list");
+        assert!(effects.iter().any(|e| matches!(e.fx, Fx::Seat(FocusTarget::Elem(_)))), "focus returns to the list");
     }
 }

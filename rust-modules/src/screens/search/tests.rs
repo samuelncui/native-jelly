@@ -263,6 +263,36 @@ fn a_query_below_the_stores_own_threshold_keeps_the_remembered_terms() {
     drop(session);
 }
 
+/// A failed search has one control under the field: ▼ reaches it, ▲ returns, one press asks again,
+/// and results that arrive take the focus from it without moving the page.
+#[test]
+fn a_failed_search_offers_try_again_under_the_field() {
+    let _serial = nj_base::testlock::serial();
+    // A roster with nobody to ask is a search that failed.
+    crate::catalog::reset_servers_for_test();
+    let mut fixture = Fixture::new();
+    fixture.query("wallace");
+    fixture.store.pump(0.0);
+    fixture.capture();
+    let mut screen = fixture.screen();
+    let mut engine = seated(&screen, &fixture);
+    let retry = screen.key(RETRY);
+    assert_eq!(step_dir(&mut screen, &fixture, &mut engine, Dir::Down), Some(retry));
+    assert_eq!(step_dir(&mut screen, &fixture, &mut engine, Dir::Up), Some(screen.key(FIELD)));
+
+    let (_, out, _) = deliver(&mut screen, &fixture, Some(retry), ScreenEvent::Activate(RETRY));
+    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::App(AppFx::Store(StoreId::Search,
+        StoreCmd::Search(SearchCmd::Retry))))));
+
+    fixture.shelves(vec![shelf(Kind::Movie, "back", 2)]);
+    deliver(&mut screen, &fixture, Some(retry), ScreenEvent::StoreChanged(StoreId::Search.ord(), 0));
+    let scroll = screen.scroll_target;
+    let to = <SearchScreen as Focusable<HostFixture>>::reconcile(&screen, retry, &fixture.cx(Some(retry)));
+    assert_eq!(to, screen.key(screen.rows[0].elems[0]));
+    deliver(&mut screen, &fixture, Some(to), ScreenEvent::FocusMoved { from: Some(retry), to, by: By::Reconcile });
+    assert_eq!(screen.scroll_target, scroll, "the page does not move");
+}
+
 // ---- the shelves: visual column, ragged rows, and a set that empties -------------------------
 
 /// Legacy `a_vertical_step_between_shelves_keeps_the_visual_column`: two shelves at different
@@ -420,8 +450,7 @@ fn the_recents_cursor_stops_on_the_clear_control() {
     let (_, out, _) = deliver(&mut screen, &fixture, Some(clear_key), ScreenEvent::Activate(CLEAR));
     assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::App(AppFx::Store(StoreId::Search,
         StoreCmd::Search(SearchCmd::ClearRecents { .. }))))));
-    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::Deliver(_, Delivery::Screen(
-        ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(key) }))) if key.elem == FIELD)));
+    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::Seat(FocusTarget::Elem(key)) if key.elem == FIELD)));
     assert!(screen.recents.is_empty(), "the list goes now, not when the disk answers");
     assert!(<SearchScreen as Focusable<HostFixture>>::place(&screen, &CLEAR,
         &fixture.cx(None), At::Drawn).is_none(), "…and Clear is no longer a stop at all");
@@ -638,8 +667,7 @@ fn a_mount_seats_the_field_and_parks_every_cursor_without_replacing_the_search()
     let (_, out, _) = deliver(&mut screen, &fixture, None, ScreenEvent::Mount);
     assert_eq!(fixture.store.query(), "wallace", "a mount must not wipe the term still on screen");
     assert_eq!(fixture.store.query_gen(), generation, "…nor supersede the answer under it");
-    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::Deliver(_, Delivery::Screen(
-        ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(key) }))) if key.elem == FIELD)),
+    assert!(out.iter().any(|effect| matches!(&effect.fx, Fx::Seat(FocusTarget::Elem(key)) if key.elem == FIELD)),
         "a mount opens on the field, whatever the last visit left");
     assert!(!screen.editing, "…and does NOT raise the keyboard: an arrival has nothing to type");
 

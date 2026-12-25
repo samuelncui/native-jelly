@@ -173,10 +173,9 @@ impl PickerPage {
             self.state.field.title(), &self.copy), &self.form.table, GroupId(0), self.entry).keyed(&self.form)
     }
     fn focus(&self, fx: &mut Effects<'_, InnerHost>, group: GroupId) {
-        fx.push(Fx::Deliver(MachineId::Instance(InstanceId(0)),
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: if group == GroupId(0) {
-                FocusTarget::Elem(FocusKey { entry: self.entry, elem: self.state.selected })
-            } else { FocusTarget::ContainerGroup(group) } }))));
+        fx.seat(if group == GroupId(0) {
+            FocusTarget::Elem(FocusKey { entry: self.entry, elem: self.state.selected })
+        } else { FocusTarget::ContainerGroup(group) });
     }
     fn account(&self) -> bool { self.state.field.kind() == Kind::AudioSubtitles }
     fn start_initial_load(&mut self, fx: &mut Effects<'_, InnerHost>) -> bool {
@@ -221,7 +220,7 @@ impl PickerPage {
         let keep = if seat_current { OptionId::Choice(current.clone()) } else {
             self.form.selected_id().cloned().unwrap_or_else(|| OptionId::Choice(current.clone())) };
         self.form.table.compact = false; self.form.table.header_ink = theme::TEXT_READING; self.form.table.list_focused = true;
-        if seat_current { self.form.set(form, Some(&keep)); } else { self.form.set_sliding(form, Some(&keep)); }
+        if seat_current { self.form.open(form, Some(&keep)); } else { self.form.set(form, Some(&keep)); }
         self.state.selected = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
         true
     }
@@ -407,7 +406,7 @@ impl Focusable<InnerHost> for PickerPage {
         match self.alert.seat(g, self.entry) {
             Some(key) => key,
             // A list is entered on its CHECKED option (the cursor the page opened on), wherever the
-            // entry comes from — the push's `FirstInGroup` included, which a page-emitted Enter
+            // entry comes from — the push's `FirstInGroup` included, which a page's own seat
             // cannot outrun (the surface queues its own after the page's mount effects).
             None if g == GroupId(0) && self.form.table.n_rows() > 0 =>
                 FocusKey { entry: self.entry, elem: self.state.selected },

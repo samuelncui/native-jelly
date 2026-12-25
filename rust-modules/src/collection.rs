@@ -4,13 +4,13 @@
 //! finish. All network work runs off the frame thread; landings are applied by [`CollectionState::pump_with_gate`].
 
 use crate::catalog::collections::{resolve_tag, CollectionOutcome, CollectionRef};
+use crate::catalog::retry::Retry;
 use crate::catalog::ServerId;
 use crate::catalog_fetch::{parse_item, PmsMovie};
 use std::panic::catch_unwind;
 use std::sync::Arc;
 
 pub(crate) const PAGE_SIZE: usize = 60;
-const RETRY_FRAMES: u32 = 120;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CollectionTarget {
@@ -87,61 +87,83 @@ impl Collection {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct CollectionView<'a> { current: Option<&'a Collection> }
+pub(crate) struct CollectionView<'a> { pages: &'a [Collection] }
 
 impl<'a> CollectionView<'a> {
-    pub(crate) fn current(self) -> Option<&'a Collection> { self.current }
+    /// The top page's collection.
+    pub(crate) fn current(self) -> Option<&'a Collection> { self.pages.last() }
+    /// The collection of the page that shows `id`, whether that page is on top or covered.
+    pub(crate) fn of(self, id: &CollectionRef) -> Option<&'a Collection> {
+        self.pages.iter().find(|c| c.id.same_collection(id))
+    }
 }
 
 pub(crate) struct CollectionState {
-    current: Option<Collection>,
+    /// One for each open page, the top one at the end. A collection is here as long as the navigation
+    /// stack has a page for it ([`Self::keep`]); only the top one asks the server for anything.
+    pages: Vec<Collection>,
     generation: u32,
-    retry_cd: u32,
+    retry: Retry,
 }
 
 impl Default for CollectionState {
-    fn default() -> Self { Self { current: None, generation: 0, retry_cd: 0 } }
+    fn default() -> Self { Self { pages: Vec::new(), generation: 0, retry: Retry::READY } }
 }
 
 impl CollectionState {
-    pub(crate) fn view(&self) -> CollectionView<'_> { CollectionView { current: self.current.as_ref() } }
+    pub(crate) fn view(&self) -> CollectionView<'_> { CollectionView { pages: &self.pages } }
+
+    /// Let go of every collection no page shows. The navigation is asked every frame, so there is no
+    /// way off a page that forgets to say so.
+    pub(crate) fn keep(&mut self, adapter: &CollectionAdapter, shown: impl Fn(&CollectionRef) -> bool) {
+        if self.pages.last().is_some_and(|c| !shown(&c.id)) {
+            self.supersede(adapter);
+        }
+        self.pages.retain(|c| shown(&c.id));
+    }
 
     fn supersede(&mut self, adapter: &CollectionAdapter) {
         self.generation = self.generation.checked_add(1).expect("collection generation exhausted");
         adapter.fetch.clear();
-        self.retry_cd = 0;
+        self.retry = Retry::READY;
     }
 
     pub(crate) fn run(&mut self, adapter: &Arc<CollectionAdapter>, cmd: crate::stores::collection::CollectionCmd) -> bool {
         use crate::stores::collection::CollectionCmd;
         match cmd {
             CollectionCmd::Open { target } => {
-                if let Some(current) = self.current.as_mut().filter(|c| c.id.same_collection(&target.id)) {
+                if let Some(i) = self.pages.iter().position(|c| c.id.same_collection(&target.id)) {
+                    let covered = i + 1 != self.pages.len();
+                    if covered {
+                        // Back to a page another collection covered: it is as it was, and the next
+                        // pump goes on with whatever it had not got yet.
+                        self.supersede(adapter);
+                        let c = self.pages.remove(i);
+                        self.pages.push(c);
+                    }
+                    let current = self.pages.last_mut().expect("just found");
                     let old = current.want;
                     current.want = current.want.max(target.want);
-                    let retry = current.status == CollectionStatus::Failed;
-                    if retry {
-                        current.status = CollectionStatus::Loading;
-                        self.retry_cd = 0;
-                    }
-                    return current.want != old || retry;
+                    // Asked for again: at once. The page keeps saying that it could not be read until an
+                    // answer changes that.
+                    if current.status == CollectionStatus::Failed { self.retry = Retry::READY; }
+                    return current.want != old || covered;
                 }
                 self.supersede(adapter);
                 let client_key = crate::catalog::client_for(target.id.sid).map(|c| (c.instance_gen(), c.token_gen()));
-                self.current = Some(Collection::loading(target.id, target.want.max(PAGE_SIZE), client_key));
+                self.pages.push(Collection::loading(target.id, target.want.max(PAGE_SIZE), client_key));
                 true
             }
-            CollectionCmd::Close | CollectionCmd::Reset => {
+            CollectionCmd::Reset => {
                 self.supersede(adapter);
-                self.current.take().is_some()
+                !std::mem::take(&mut self.pages).is_empty()
             }
             // The item menu's Mark watched/unwatched reaches every store that can be drawing the
             // item (`viewstate`'s fan-out); a member's disc must flip on this page too, not one
             // refetch later.
             CollectionCmd::SetWatchedLocal { sid, rk, on } => {
-                let Some(c) = self.current.as_mut() else { return false };
                 let mut hit = false;
-                for item in c.items.iter_mut()
+                for item in self.pages.iter_mut().flat_map(|c| c.items.iter_mut())
                     .filter(|item| crate::catalog::same_item((item.sid, &item.rk), (sid, &rk))) {
                     crate::catalog_fetch::set_watched(item, on);
                     hit = true;
@@ -152,18 +174,19 @@ impl CollectionState {
     }
 
     fn refresh_if_client_changed(&mut self, adapter: &CollectionAdapter) -> bool {
-        let Some(c) = self.current.as_ref() else { return false };
+        let Some(c) = self.pages.last() else { return false };
         let now = crate::catalog::client_for(c.id.sid).map(|x| (x.instance_gen(), x.token_gen()));
         if now == c.client_key { return false; }
         let (id, want) = (c.id.clone(), c.want);
         self.supersede(adapter);
-        self.current = Some(Collection::loading(id, want, now));
+        self.pages.pop();
+        self.pages.push(Collection::loading(id, want, now));
         true
     }
 
-    pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<CollectionAdapter>, gate: &nj_machine::landgate::Gate) -> bool {
+    pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<CollectionAdapter>, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
         let mut changed = self.refresh_if_client_changed(adapter);
-        if self.retry_cd > 0 { self.retry_cd -= 1; }
+        self.retry.tick(dt_us);
         let reply = crate::stores::tape::take_store_landing(
             gate, crate::stores::StoreId::Collection, "collection", 0, &adapter.fetch);
         if let Some(reply) = reply {
@@ -175,7 +198,7 @@ impl CollectionState {
     }
 
     fn job(&self) -> Option<Job> {
-        let c = self.current.as_ref()?;
+        let c = self.pages.last()?;
         if c.status == CollectionStatus::Unavailable || c.status == CollectionStatus::Empty { return None; }
         if c.id.rk.is_empty() {
             return (c.id.sec != 0 && c.id.tag != 0).then(|| Job::Resolve {
@@ -190,12 +213,12 @@ impl CollectionState {
     }
 
     fn maybe_spawn(&mut self, adapter: &Arc<CollectionAdapter>) {
-        if adapter.fetch.busy() || self.retry_cd > 0 { return; }
+        if adapter.fetch.busy() || self.retry.waiting() { return; }
         let Some(job) = self.job() else { return };
-        let Some(c) = self.current.as_ref() else { return };
+        let Some(c) = self.pages.last() else { return };
         let Some(client) = crate::catalog::client_for(c.id.sid) else {
-            self.retry_cd = RETRY_FRAMES;
-            if c.items.is_empty() { self.current.as_mut().unwrap().status = CollectionStatus::Failed; }
+            self.retry.failed();
+            if c.items.is_empty() { self.pages.last_mut().unwrap().status = CollectionStatus::Failed; }
             return;
         };
         let generation = self.generation;
@@ -212,7 +235,8 @@ impl CollectionState {
     }
 
     fn apply(&mut self, landing: Landing) -> bool {
-        let Some(c) = self.current.as_mut() else { return false };
+        let Some(c) = self.pages.last_mut() else { return false };
+        if !matches!(landing, Landing::Transport) { self.retry.answered(); }
         match landing {
             Landing::Header { rk, head } => {
                 // A tag route's resolution arrives with the row it was resolved from, which IS the
@@ -246,7 +270,7 @@ impl CollectionState {
                 true
             }
             Landing::Transport => {
-                self.retry_cd = RETRY_FRAMES;
+                self.retry.failed();
                 if c.items.is_empty() { c.status = CollectionStatus::Failed; }
                 true
             }
@@ -258,7 +282,7 @@ impl CollectionState {
 
     #[cfg(test)]
     pub(crate) fn install_for_test(&mut self, items: Vec<PmsMovie>, status: CollectionStatus) {
-        let Some(c) = self.current.as_mut() else { return };
+        let Some(c) = self.pages.last_mut() else { return };
         c.title = if c.id.name.is_empty() { "Collection".into() } else { c.id.name.clone() };
         c.summary = "A collection summary long enough for screen layout tests.".into();
         c.child_count = items.len();
@@ -272,7 +296,7 @@ impl CollectionState {
 
     #[cfg(test)]
     pub(crate) fn edit_for_test(&mut self, edit: impl FnOnce(&mut Collection)) {
-        if let Some(c) = self.current.as_mut() { edit(c); }
+        if let Some(c) = self.pages.last_mut() { edit(c); }
     }
 
     #[cfg(test)]
@@ -510,6 +534,34 @@ mod tests {
         assert!(matches!(state.job(), Some(Job::Children { start, .. }) if start == PAGE_SIZE));
         adapter.land(generation, Landing::Page { start: 0, got: 0, items: Vec::new(), total: 130 });
         assert!(!state.take_landing_for_test(&adapter), "a page for the wrong offset is dropped");
+    }
+
+    /// Another collection's page on top, and Back: the first is there with what it had, goes on with
+    /// what it had not, and an answer for the other one reaches neither.
+    #[test]
+    fn a_covered_collection_keeps_its_members_and_goes_on_when_it_is_back() {
+        let adapter = Arc::new(CollectionAdapter::default());
+        let mut state = CollectionState::default();
+        let target = CollectionTarget { want: 2 * PAGE_SIZE, ..set_target("50001", 7, "Set") };
+        state.run(&adapter, CollectionCmd::Open { target: target.clone() });
+        adapter.land(state.generation(), Landing::Header { rk: None, head: header("Set", 130) });
+        assert!(state.take_landing_for_test(&adapter));
+        let page = (0..PAGE_SIZE).map(|i| PmsMovie { rk: i.to_string(), ..Default::default() }).collect();
+        adapter.land(state.generation(), Landing::Page { start: 0, got: PAGE_SIZE, items: page, total: 130 });
+        assert!(state.take_landing_for_test(&adapter));
+        state.run(&adapter, CollectionCmd::Open { target: set_target("50002", 8, "Other") });
+        let other = state.generation();
+        assert!(state.run(&adapter, CollectionCmd::SetWatchedLocal { sid: target.id.sid, rk: "3".into(), on: true }));
+        let covered = state.view().of(&target.id).expect("the covered page keeps its collection");
+        assert_eq!((covered.items.len(), covered.items[3].watched), (PAGE_SIZE, true));
+        state.run(&adapter, CollectionCmd::Open { target: CollectionTarget { want: PAGE_SIZE, ..target.clone() } });
+        state.keep(&adapter, |id| id.same_collection(&target.id));
+        assert!(matches!(state.job(), Some(Job::Children { start, .. }) if start == PAGE_SIZE));
+        adapter.land(other, Landing::Header { rk: None, head: header("Other", 1) });
+        assert!(!state.take_landing_for_test(&adapter));
+        assert_eq!(state.view().current().map(|c| c.title.as_str()), Some("Set"));
+        state.keep(&adapter, |_| false);
+        assert!(state.view().current().is_none());
     }
 
     /// Regression: paging used `items.len()` as the next server offset, so a page whose rows were

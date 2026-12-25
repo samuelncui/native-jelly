@@ -19,7 +19,7 @@ mod tests {
     }
 
     /// Entering a library asks nothing about letters; one press is one count, under the listing's
-    /// own filters; a newer query or a failure leaves the grid where it is.
+    /// own filters; a newer query, or a count that keeps failing, leaves the grid where it is.
     #[test]
     #[cfg(feature = "devtriggers")]
     fn a_letter_is_counted_only_when_pressed_and_under_the_listings_filters() {
@@ -36,10 +36,10 @@ mod tests {
         let settle = |state: &mut BrowseState| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             // Not `pump_needs_work`: the seeded sources keep asking for their discovery.
-            while state.states[0].total < 0 || state.jump_to_ask().is_some()
+            while state.states[0].total < 0 || state.jump_waiting().is_some()
                 || adapter.fetching.load(Ordering::SeqCst) || adapter.jump_fetching.load(Ordering::SeqCst)
                 || adapter.jump_result.lock().unwrap().is_some() {
-                let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate());
+                let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate(), nj_machine::machine::Tick { dt_us: 100_000, ..Default::default() });
                 assert!(std::time::Instant::now() < deadline, "the store never settled");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -66,17 +66,17 @@ mod tests {
 
         // A new filter: the old place is not this listing's, nor is an answer still on the way.
         press(&mut state, 'N');
-        let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate());
+        let _ = state.pump_owned_with_gate(&adapter, nj_machine::landgate::fixture_gate(), nj_machine::machine::Tick::default());
         state.set_unwatched(false);
         assert_eq!(state.listing_snapshot().view().jump(), None);
         settle(&mut state);
         assert_eq!(state.listing_snapshot().view().jump(), None);
 
-        // A failed count is not asked again.
+        // A failed count is asked again a little later, and a server that keeps failing is let go.
         press(&mut state, 'Q');
         settle(&mut state);
         assert_eq!(state.listing_snapshot().view().jump(), None);
-        assert_eq!(counts().iter().filter(|p| p.contains("NameLessThan=q")).count(), 1);
+        assert_eq!(counts().iter().filter(|p| p.contains("NameLessThan=q")).count(), JUMP_TRIES as usize);
     }
 
     #[test]
@@ -197,7 +197,7 @@ mod tests {
         }]);
         current.sort_desc = true;
         current.dims[FilterDim::Genre].chosen = vec![Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() })];
-        current.dims[FilterDim::Genre].done = true;
+        current.dims[FilterDim::Genre].fetch = SecFetch::Ready;
         current.cursor = Some(Arc::new(Cursor { at: CursorAt::SlotIndex(0), scroll: 12.0 }));
         current.unwatched = true;
 
@@ -216,7 +216,7 @@ mod tests {
         assert!(listing.view().genre().is_none());
         assert!(listing.view().cursor().is_none());
         assert!(listing.view().unwatched());
-        assert!(!state.states[1].dims[FilterDim::Genre].done);
+        assert_eq!(state.states[1].dims[FilterDim::Genre].fetch, SecFetch::Loading);
         assert!(!state.set_pick_by_id(FilterDim::Genre, Some("7")));
         assert_eq!(state.states[1].query_filters(SecKind::Show),
             vec![("type".into(), "4".into()), ("unwatched".into(), "1".into())]);
@@ -289,16 +289,16 @@ mod tests {
         assert!(browse.state.set_library_type(LibraryType::Episodes));
         let mail = Mutex::new(Some(DirectoryResult {
             epoch: browse.state.table_epoch(), sec: 0, client, token_gen: client.token_gen(),
-            library_type: captured_type, list: vec![FilterEntry { id: "7".into(), title: "Drama".into() }],
+            library_type: captured_type, asked_at: 0, list: Some(vec![FilterEntry { id: "7".into(), title: "Drama".into() }]),
             runs: Vec::new(),
         }));
         let fetching = AtomicBool::new(true);
         assert!(!browse.state.land_directory_owned(&fetching, &mail, |state, list| {
-            state.land_values(FilterDim::Genre, list, Vec::new());
+            state.land_values_answer(FilterDim::Genre, list, Vec::new(), 0);
         }));
         assert!(!fetching.load(Ordering::SeqCst));
         assert!(browse.state.states[0].dims[FilterDim::Genre].values.is_empty());
-        assert!(!browse.state.states[0].dims[FilterDim::Genre].done);
+        assert_eq!(browse.state.states[0].dims[FilterDim::Genre].fetch, SecFetch::Loading);
     }
 
     #[cfg(feature = "devtriggers")]
@@ -441,7 +441,7 @@ mod tests {
         state.states[0].land_values(FilterDim::Genre, vec![FilterEntry { id: "7".into(), title: "Drama".into() }], Vec::new());
         let tags: Vec<_> = state.listing_snapshot().view().values(FilterDim::Tag).iter().map(|t| t.id.clone()).collect();
         assert_eq!(tags, ["4K", "Marvel"], "a tag with a `|` cannot be sent, so it is not offered");
-        assert!(state.states[0].dims[FilterDim::Tag].done);
+        assert_eq!(state.states[0].dims[FilterDim::Tag].fetch, SecFetch::Ready);
 
         assert!(!state.set_pick_by_id(FilterDim::Tag, Some("a|b")));
         assert!(state.set_pick_by_id(FilterDim::Genre, Some("7")));
@@ -463,7 +463,7 @@ mod tests {
         assert_eq!(state.states[0].query_filters(SecKind::Movie), vec![("type".into(), "18".into())]);
         let listing = state.listing_snapshot();
         assert!(listing.view().chosen(FilterDim::Tag).is_none() && listing.view().values(FilterDim::Tag).is_empty());
-        assert!(!state.states[0].dims[FilterDim::Tag].done, "the next type fetches its own tags");
+        assert_eq!(state.states[0].dims[FilterDim::Tag].fetch, SecFetch::Loading, "the next type fetches its own tags");
         assert!(!state.set_pick_by_id(FilterDim::Tag, Some("Marvel")), "tags are the primary listing's");
     }
 }

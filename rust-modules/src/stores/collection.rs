@@ -11,7 +11,6 @@ use super::StoreEv;
 #[derive(Clone, Debug)]
 pub(crate) enum CollectionCmd {
     Open { target: CollectionTarget },
-    Close,
     Reset,
     /// Optimistic watched-state edit from the view-state fan-out (see `viewstate::fan_out`).
     SetWatchedLocal { sid: ServerId, rk: String, on: bool },
@@ -47,10 +46,15 @@ impl CollectionStore {
         if changed { self.bump(); }
         changed
     }
-    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate) -> bool {
-        let changed = self.state.pump_with_gate(&self.adapter, gate);
+    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
+        let changed = self.state.pump_with_gate(&self.adapter, gate, dt_us);
         if changed { self.bump(); }
         changed
+    }
+
+    /// Let go of every collection no page shows ([`CollectionState::keep`]).
+    pub(crate) fn keep(&mut self, shown: impl Fn(&crate::catalog::collections::CollectionRef) -> bool) {
+        self.state.keep(&self.adapter, shown);
     }
 
     #[cfg(test)]
@@ -80,7 +84,7 @@ impl<H: Host> Machine<H> for CollectionStore {
     fn step(&mut self, ev: &Self::Ev, _cx: &Cx<'_, H>, _fx: &mut Effects<'_, H>) -> Handled {
         match ev {
             StoreEv::Cmd(cmd) => { self.run(cmd.clone()); }
-            StoreEv::Pump { .. } => { self.pump(&nj_machine::landgate::Gate::default()); }
+            StoreEv::Pump { dt_us } => { self.pump(&nj_machine::landgate::Gate::default(), *dt_us); }
         }
         Handled::Yes
     }

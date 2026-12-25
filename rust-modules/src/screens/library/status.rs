@@ -1,7 +1,8 @@
 //! Retained-view prose for the existing Library status surface.
 use std::ffi::{CStr, CString};
 use super::*;
-use crate::ui::widgets::{StatusKind, StatusOverlay};
+use crate::appkit::unread;
+use crate::ui::widgets::{StatusKind, StatusOverlay, StatusTiles};
 
 impl LibraryScreen {
     pub(super) fn status_overlay<'a, H: LibraryLike>(&self, cx: &Cx<'_, H>, caption: &'a CStr, reason: Option<&'a CStr>) -> StatusOverlay<'a> {
@@ -9,14 +10,15 @@ impl LibraryScreen {
             Readout::Failed => StatusKind::Failed, Readout::Loading => StatusKind::Working,
             Readout::Empty | Readout::Grid => StatusKind::Empty,
         };
-        // A failed source fills the page under the live chrome, so it stands on the shared page
-        // lines (`StatusOverlay::page`) — level with Home's and the sign-in failure's — rather than
-        // centring in the content region, which dropped it well below them. Loading and the
-        // empty answer keep the region.
-        // Same untyped "can't reach" verdict as Home's — no typed cause here either, so the two
-        // pages share the glyph.
-        let mut overlay = StatusOverlay::new(self.status_frame(), caption, kind)
-            .page(crate::ui::icons::Icon::ServerBadgeMinus).phase(cx.tick.ms)
+        // With shelves above it the listing is one part of the page, and is read out in its own place.
+        // Without, a failed source fills the page under the live chrome, on the lines Home's and the
+        // sign-in failure's stand on; loading and the empty answer keep the content region.
+        let part = self.part_tiles();
+        let overlay = StatusOverlay::new(self.status_frame(), caption, kind);
+        let mut overlay = match part {
+            Some(tiles) => overlay.block(unread::GLYPH, tiles),
+            None => overlay.page(unread::GLYPH),
+        }.phase(self.wait.ms())
             .focused(self.status_elem().is_some_and(|elem| cx.focus.current == Some(self.key(elem))));
         // The tab strip (`draw_library_controls`) stays live above a failed section's read-out —
         // a section failing is not the app failing — so the glyph is told where that chrome's
@@ -26,13 +28,26 @@ impl LibraryScreen {
         if !self.libraries.is_empty() {
             overlay = overlay.glyph_ceiling(CONTENT_TOP + StatusOverlay::CTRL_H);
         }
-        if let Some(reason) = reason { overlay = overlay.reason(reason); }
+        if let Some(reason) = reason.filter(|_| part.is_none()) { overlay = overlay.reason(reason); }
         match self.status_elem() {
             Some(RETRY) => overlay = overlay.action(nj_platform::i18n::msg::browse_action_retry_c()),
             Some(_) => overlay = overlay.action(nj_platform::i18n::msg::browse_library_clear_filters_c()),
             None => {}
         }
         overlay
+    }
+
+    /// The listing is on its way, or could not be read, on a page that has shelves to show.
+    pub(super) fn listing_is_a_part(&self) -> bool {
+        !self.shelves.is_empty() && self.section.is_some() && self.wanted_kind.is_none()
+            && matches!(self.readout, Readout::Loading | Readout::Failed)
+    }
+
+    /// The first row of the wall, for the frames that stand in for it.
+    fn part_tiles(&self) -> Option<StatusTiles> {
+        let first = Rect::new(self.layout.cell_x(0), CONTENT_TOP + self.layout.grid_top() - self.scroll.pos,
+            self.layout.card_w(), self.layout.card_h());
+        self.listing_is_a_part().then(|| StatusTiles::row(first, self.layout.style().gap, self.layout.cols()))
     }
 
     /// The read-out's one control: *Try again* on a failed source, *Clear filters* on a listing the
@@ -70,7 +85,8 @@ impl LibraryScreen {
             Readout::Failed => {
                 let owner = directory.source().map(|(_, source)| source.handle.as_str()).filter(|owner| !owner.is_empty());
                 let caption = self.failed_caption(cx);
-                let reason = owner.map(|owner| nj_platform::i18n::msg::browse_library_shared_unreachable(owner));
+                let reason = owner.map(|owner| nj_platform::i18n::msg::browse_library_shared_unreachable(owner))
+                    .or_else(|| directory.source().and_then(|&(sid, _)| unread::check(sid)).map(|check| check.to_string_lossy().into_owned()));
                 (caption, reason)
             }
             Readout::Empty => {

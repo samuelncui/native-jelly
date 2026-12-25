@@ -153,8 +153,7 @@ pub(crate) enum AppFx {
         id: String,
         reply: std::sync::mpsc::Sender<Option<bool>>,
     },
-    /// Read the Favourites tab of `sid` ([`crate::jf::favourites::list`]) off the loop; `None`
-    /// when it cannot be read.
+    /// Read the Favourites tab of `sid` ([`crate::jf::favourites::list`]) off the loop.
     Favourites {
         sid: crate::catalog::ServerId,
         reply: std::sync::mpsc::Sender<Option<crate::jf::favourites::Favourites>>,
@@ -596,6 +595,64 @@ impl PartialEq for ItemMenuArg {
 }
 impl Eq for ItemMenuArg {}
 
+impl ItemMenuArg {
+    /// The menu about `rk` on `sid`, beside the element `focus` drawn at `rect`. A page without one (a
+    /// headless trigger) gets the panel's own centred place HERE, once, rather than every frame inside
+    /// the screen.
+    fn new(sid: crate::catalog::ServerId, rk: &str, kind: ItemMenuKind, host: nj_machine::machine::EntryId,
+        focus: Option<nj_machine::machine::FocusKey<u32>>, rect: Option<crate::ui::Rect>) -> Self
+    {
+        let r = rect.unwrap_or_else(crate::screens::item_menu::fallback_anchor);
+        Self {
+            sid,
+            rk: rk.to_string(),
+            // the filmstrip's still is the one item that is a leaf of the season its page has loaded, so
+            // Play from Start and the watched marks go through that page's own episode path
+            loaded_episode: matches!(kind, ItemMenuKind::Episode { .. }),
+            kind,
+            host,
+            focus,
+            anchor: [r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()],
+            from_home: false,
+        }
+    }
+
+    /// The menu of a card, which carries its row.
+    pub(crate) fn card(item: &crate::catalog_fetch::PmsMovie, from_deck: bool, host: nj_machine::machine::EntryId,
+        focus: Option<nj_machine::machine::FocusKey<u32>>, rect: Option<crate::ui::Rect>) -> Self
+    {
+        // the ROW's server, not the current one
+        Self::new(item.sid, &item.rk, ItemMenuKind::Card { row: Box::new(item.clone()), from_deck }, host, focus, rect)
+    }
+}
+
+/// **A page's answer to a hold: the menu of its focused element.** The page says what the element is;
+/// where it is drawn comes from the page's own `place`. The loop only presents what arrives, so a page
+/// needs no entry anywhere to have the menu.
+pub(crate) fn hold_menu<H: AppLike>(page: &impl crate::ui::screen::Focusable<H>, sid: crate::catalog::ServerId,
+    rk: &str, kind: ItemMenuKind, cx: &nj_machine::machine::Cx<'_, H>, fx: &mut nj_machine::machine::Effects<'_, H>)
+    -> nj_machine::machine::Handled
+{
+    let Some(key) = cx.focus.current else { return nj_machine::machine::Handled::No };
+    let rect = page.place(&key.elem, cx, crate::ui::screen::At::Drawn).map(|placed| placed.rect);
+    let arg = ItemMenuArg::new(sid, rk, kind, key.entry, Some(key), rect);
+    fx.push(nj_machine::machine::Fx::App(AppFx::Content(ContentReq::ItemMenu(Box::new(arg)))));
+    fx.invalidate(nj_machine::present::Provenance::Input);
+    nj_machine::machine::Handled::Yes
+}
+
+/// [`hold_menu`] for a card: `item` is the focused one, `None` when focus is on something else. An item
+/// the menu has nothing to offer for (a collection) is not taken, so its release opens it as OK does.
+pub(crate) fn hold_card<H: AppLike>(page: &impl crate::ui::screen::Focusable<H>,
+    item: Option<&crate::catalog_fetch::PmsMovie>, cx: &nj_machine::machine::Cx<'_, H>,
+    fx: &mut nj_machine::machine::Effects<'_, H>) -> nj_machine::machine::Handled
+{
+    let Some(item) = item.filter(|item| crate::screens::item_menu::has_actions(item)) else {
+        return nj_machine::machine::Handled::No;
+    };
+    hold_menu(page, item.sid, &item.rk, ItemMenuKind::Card { row: Box::new(item.clone()), from_deck: false }, cx, fx)
+}
+
 impl nj_machine::machine::LogicalState for ItemMenuArg {
     fn write(&self, c: &mut nj_machine::machine::Canon) {
         c.u32(u32::from(self.sid.raw())).str(&self.rk);
@@ -814,11 +871,6 @@ impl CardKeys {
     /// The identity that owns `elem`.
     pub(crate) fn get(&self, elem: u32) -> Option<&CardIdentity> {
         self.keys.iter().find(|k| k.elem == elem)
-    }
-
-    /// Where `elem` was interned — the card's order of first sight.
-    pub(crate) fn position(&self, elem: u32) -> Option<usize> {
-        self.keys.iter().position(|k| k.elem == elem)
     }
 
     pub(crate) fn len(&self) -> usize { self.keys.len() }
@@ -1089,7 +1141,8 @@ pub(crate) enum ContentReq {
     /// Play a series in a random order. The loop draws the order (`route::draw_shuffle`) and
     /// plays it for the page that asked, if that page still holds the input when it lands.
     Shuffle { sid: crate::catalog::ServerId, rk: String },
-    ItemMenu,
+    /// Present the item menu a hold asked for ([`hold_menu`]).
+    ItemMenu(Box<ItemMenuArg>),
     /// **Present one of the Detail page's own panels** on the container tree (spec §6.2's
     /// "page-owned panels"). The page names WHICH and supplies whatever the panel needs to place
     /// itself; the loop knows the style and the page's identity, so neither is on this request.
@@ -1285,15 +1338,6 @@ pub(crate) trait AuthLike: AppLike + Sized {
     fn auth<'a>(cx: &Cx<'a, Self>) -> crate::auth::SessionRead<'a>;
 }
 
-/// An item's server reconciliation obligation. Detail owns this independently of its cancellable
-/// focus/episode restore intent; visibility retries a superseded Requested obligation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DetailRefreshPhase {
-    None,
-    Deferred,
-    Requested,
-}
-
 /// The application's messages (spec §3.1).
 pub(crate) enum AppMsg {
     Session(crate::auth::owner::SessionEvent),
@@ -1308,13 +1352,8 @@ pub(crate) enum AppMsg {
     Library(LibraryCmd),
     LibraryEdit { target: crate::stores::browse::SectionAddress, edit: crate::stores::browse::QueryEdit },
     LibrarySelect(crate::stores::browse::SectionAddress),
-    DetailRestore {
-        spot: crate::metadata::Spot,
-        episode: Option<String>,
-        /// Deferred retains the obligation while covered; Requested tells the visible Detail to
-        /// synchronously start the request before publishing that phase as logical state.
-        refresh: DetailRefreshPhase,
-    },
+    /// Playback ended on this episode of the page's series: show its season with the focus on it.
+    DetailReveal { season: i64, episode: String },
     /// The *Also available* surface committed a row: open that copy's own page. The SURFACE names
     /// the destination and the PAGE navigates, which is `LibraryMenu`'s shape (`LibrarySelect`) and
     /// what keeps "what a press means on the Detail page" in one place instead of two.
@@ -1926,8 +1965,8 @@ where
                 let mut page = crate::screens::detail::DetailScreen::new(entry, *sid, rk.clone(), H::hubs(cx));
                 // No `RequestDetail` push here: `DetailScreen`'s own `Enter(Fresh)` handler (fired
                 // this same frame, right after mount) already decides whether the freshly mounted
-                // page needs a fetch (`refresh == None && request_status != Some(true)` — a fresh
-                // open always refetches unless one is already in flight) — a mount-time push here
+                // page needs a fetch (every way onto the page reads it again, unless a read is
+                // still out) — a mount-time push here
                 // raced that decision every time, because the admission it queued had not yet been
                 // drained when Enter read `detail_request_status`, so Enter always saw no fetch in
                 // flight and queued a second one. Mount and Enter now have exactly one owner of the
@@ -1935,7 +1974,7 @@ where
                 if let PageMemory::Detail(spot) = &ret.memory {
                     page.restore_memory(spot, H::metadata(cx));
                 } else if let Some(seed) = self.seed.take() {
-                    if seed.sid == *sid && seed.rk == *rk { page.restore(&seed.spot, H::metadata(cx)); }
+                    if seed.sid == *sid && seed.rk == *rk { page.open_at_season(seed.spot.season); }
                 }
                 Box::new(page)
             }
@@ -1975,7 +2014,7 @@ where
                 Box::new(crate::screens::jf_users::JfUsersScreen::new(entry))
             }
             AppArg::Home => {
-                let mut page = crate::screens::home::HomeScreen::new(entry, id);
+                let mut page = crate::screens::home::HomeScreen::new(entry);
                 if let PageMemory::Home(memory) = &ret.memory { page.restore(memory); }
                 Box::new(page)
             }
@@ -2349,7 +2388,11 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0xdedfd8e1404ef63b.
 // Search no longer records a source annotation beside a shelf heading.
 // Previous pin: 0x3973d05f2696b226.
-const SCREEN_SHAPES_PIN: u64 = 0x4634c5009fe21e42;
+// A content page no longer waits for its data on the way back, so it records neither that wait nor
+// what it was to restore; the detail page records the season and episode it is to be opened at, and
+// whether another page was on top.
+// Previous pin: 0x4634c5009fe21e42.
+const SCREEN_SHAPES_PIN: u64 = 0x50c61dd10460e53d;
 
 #[cfg(test)]
 mod arg_tests {

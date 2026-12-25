@@ -17,7 +17,7 @@
 //! people who would report the bug, and the alternative to THAT is a fourth disc for a control most
 //! users touch once. Overflow is what a `…` means.
 //!
-//! # A root with a Quality row, a Quality page, and the two row idioms they are drawn in
+//! # A root of drill-in rows and options, and the two row idioms they are drawn in
 //!
 //! **Quality leads.** It is the primary playback control this popover exists to reach — a rung
 //! picked here re-routes the picture that is on screen right now (see below). On the ROOT it is one
@@ -49,6 +49,13 @@
 //! overlay appearing behind the dismissed panel — or, for a rung, the next play routing differently
 //! — is.
 //!
+//! # The Sleep timer page
+//!
+//! [`crate::route::SleepTimer`]'s only control: a second drill-in row under Quality, whose value is
+//! the time left. Its page lists Off, the timed choices, and End of current video where the end of the item
+//! would start another ([`crate::route::sleep_at_episode_end_offered`]). Picking the running choice
+//! again starts it over.
+//!
 //! # What a picked rung does, and what it deliberately does not
 //!
 //! It is a ROUTING policy, not a number handed to the transcoder: over-ceiling content loses direct
@@ -76,6 +83,7 @@ use crate::ui::page_stack::{
 use crate::ui::panel_motion::PanelMotion;
 use crate::ui::table::Row;
 use crate::ui::{theme, Rect};
+use crate::route::{SleepChoice, SleepTimer, SLEEP_MINUTES};
 
 /// What the highlighted row does on OK.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,6 +93,8 @@ pub enum Action {
     ToggleStats,
     /// select a rung of the playback-quality ladder ([`crate::route::set_quality`])
     SetQuality(crate::route::Quality),
+    /// set, restart or turn off the sleep timer ([`crate::route::SleepTimer`])
+    SetSleep(SleepChoice),
     /// **Lab builds only** — snapshot and upload the diagnostic ring (`crate::lab`). Here as well
     /// as in `account_menu` because the account menu is unreachable during playback, and playback
     /// is what a Cloud Test Lab session is usually reproducing.
@@ -98,6 +108,8 @@ pub(crate) enum MorePage {
     /// The playback-quality ladder: one checked-rung row per rung ([`MoreRow::Act`] of a
     /// [`Action::SetQuality`]).
     Quality,
+    /// The sleep timer's choices, the active one checked ([`Action::SetSleep`]).
+    Sleep,
 }
 
 impl MorePage {
@@ -105,6 +117,7 @@ impl MorePage {
     fn title(self) -> String {
         match self {
             Self::Quality => nj_platform::i18n::msg::widgets_menu_quality().to_string(),
+            Self::Sleep => nj_platform::i18n::msg::widgets_menu_sleep_timer().to_string(),
         }
     }
 
@@ -112,24 +125,27 @@ impl MorePage {
     fn code(self) -> u32 {
         match self {
             Self::Quality => 1,
+            Self::Sleep => 3,
         }
     }
 }
 
-/// A row's identity on either page: the Quality drill-in on the root, or a row that commits an
-/// [`Action`] (a rung on the Quality page, an Options switch on the root).
+/// A row's identity on any page: a drill-in on the root, or a row that commits an [`Action`] (a
+/// choice on a page, an Options switch on the root).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MoreRow {
     /// The root's Quality row ([`MorePage::Quality`]): reads out the current rung.
     OpenQuality,
+    /// The root's Sleep timer row ([`MorePage::Sleep`]): reads out the time left.
+    OpenSleep,
     Act(Action),
 }
 
 /// What OK on the highlighted row did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MoreOk {
-    /// Perform this action; the container dismisses the panel (a rung pick and the Options rows
-    /// close it, exactly as before the Quality page existed).
+    /// Perform this action; the container dismisses the panel (a page's choices and the
+    /// Options rows close it).
     Action(Action),
     /// A Nav row opened a page: the panel stays, with its rows replaced.
     Navigated,
@@ -159,6 +175,8 @@ pub(crate) struct MoreMenuState {
     forced: bool,
     /// The rung the root's Quality row reads out and the Quality page checks, as of the last build.
     current: crate::route::Quality,
+    /// The sleep timer, and whether its page offers End of current video, as of the last build.
+    sleep: (SleepTimer, bool),
     /// The pages pushed above the root, outermost first (empty = the root): each remembers the row
     /// that opened it and the scroll it was left at ([`page_stack`]).
     pages: PageStack<MorePage, MoreRow>,
@@ -185,6 +203,9 @@ impl FormId for Action {
             Action::SetQuality(Quality::P720) => 14,
             Action::SetQuality(Quality::P720Low) => 15,
             Action::SetQuality(Quality::P480) => 16,
+            Action::SetSleep(SleepChoice::Off) => 23,
+            Action::SetSleep(SleepChoice::EndOfEpisode) => 24,
+            Action::SetSleep(SleepChoice::Minutes(m)) => 100 + m,
         })
     }
 }
@@ -192,8 +213,9 @@ impl FormId for Action {
 impl FormId for MoreRow {
     fn key(&self) -> RowKey {
         match self {
-            // free in `Action`'s key space (0..=2 and 10..=16)
+            // free in `Action`'s key space (0..=2, 10..=16, 23..=24 and 100 up)
             MoreRow::OpenQuality => RowKey(3),
+            MoreRow::OpenSleep => RowKey(5),
             MoreRow::Act(a) => a.key(),
         }
     }
@@ -206,8 +228,8 @@ fn quality_offered(rows: &[Action], forced: bool) -> bool {
     !forced && rows.iter().any(|a| matches!(a, Action::SetQuality(_)))
 }
 
-/// The ROOT as a pure form: the Quality drill-in (headerless, like the Subtitles root's Style —
-/// it reads out the current rung as its value), then Options.
+/// The ROOT as a pure form: the Quality and Sleep timer drill-ins (headerless, like the Subtitles
+/// root's Style — each reads out its current setting as its value), then Options.
 fn root_form(
     ps: &crate::route::PlaybackSession,
     rows: &[Action],
@@ -218,14 +240,46 @@ fn root_form(
     for a in rows.iter().copied().filter(|a| !matches!(a, Action::SetQuality(_))) {
         options = options.item(MoreRow::Act(a), RowKind::Button, a, row_for(ps, a));
     }
-    let quality = FormSection::new("").item_if(
+    let pages = FormSection::new("").item_if(
         quality_offered(rows, forced),
         MoreRow::OpenQuality,
         RowKind::Nav(MorePage::Quality),
         Action::None,
         Row::new(nj_platform::i18n::msg::widgets_menu_quality()).value(current.label()),
+    ).item(
+        MoreRow::OpenSleep,
+        RowKind::Nav(MorePage::Sleep),
+        Action::None,
+        Row::new(nj_platform::i18n::msg::widgets_menu_sleep_timer()).value(sleep_value(ps.sleep)),
     );
-    Form::new().section(quality).section(options)
+    Form::new().section(pages).section(options)
+}
+
+/// The sleep timer's read-out on the root: the time left, or the choice itself where there is none.
+fn sleep_value(timer: SleepTimer) -> String {
+    match timer.choice() {
+        SleepChoice::Minutes(_) => crate::ui::fmt::time_left(i64::from(timer.left_min()) * 60_000),
+        choice => label(Action::SetSleep(choice)).into_owned(),
+    }
+}
+
+/// What the menu shows of the sleep timer ([`MoreMenuState::sleep`]).
+fn sleep_of(ps: &crate::route::PlaybackSession) -> (SleepTimer, bool) {
+    (ps.sleep, crate::route::sleep_at_episode_end_offered(ps))
+}
+
+/// The Sleep timer PAGE: every choice, the active one checked.
+fn sleep_form(ps: &crate::route::PlaybackSession, (timer, episode_end): (SleepTimer, bool)) -> MoreForm {
+    let active = timer.choice();
+    let mut choices = vec![SleepChoice::Off];
+    choices.extend(SLEEP_MINUTES.map(SleepChoice::Minutes));
+    if episode_end || active == SleepChoice::EndOfEpisode {
+        choices.push(SleepChoice::EndOfEpisode);
+    }
+    let sec = choices.into_iter().map(Action::SetSleep).fold(FormSection::new(""), |sec, a| {
+        sec.choice(MoreRow::Act(a), a, row_for(ps, a), |id| *id == MoreRow::Act(Action::SetSleep(active)))
+    });
+    Form::new().section(sec)
 }
 
 /// The Quality PAGE: one checked-rung row per rung of `rows`, the current one checked.
@@ -254,7 +308,7 @@ impl MoreMenuState {
         form.table.compact = true; // a short action list — BODY labels, like the profile menu
         form.table.min_panel_w = theme::layout::PLAYER_MENU_MIN_W;
         form.set_or_open(root_form(ps, &rows, forced, current), None);
-        let mut st = MoreMenuState { form, rows, forced, current, pages: PageStack::new(), motion: PanelMotion::new() };
+        let mut st = MoreMenuState { form, rows, forced, current, sleep: sleep_of(ps), pages: PageStack::new(), motion: PanelMotion::new() };
         // A quality entry (the failure screen's OK) opens straight on the Quality page with the
         // active rung focused, no slide: the viewer is fixing a bad decision, not browsing. Under
         // Force Direct Play there is no ladder, so it is the ordinary root.
@@ -281,14 +335,15 @@ impl MoreMenuState {
     fn page_form(&self, ps: &crate::route::PlaybackSession, page: MorePage) -> MoreForm {
         match page {
             MorePage::Quality => quality_form(ps, &self.rows, self.current),
+            MorePage::Sleep => sleep_form(ps, self.sleep),
         }
     }
 
-    /// The explicit initial focus of a pushed page: the Quality page opens on its checked rung
-    /// (else the first row, [`FormTable::open`]'s fallback).
+    /// The explicit initial focus of a pushed page: its checked row (else the first row, [`FormTable::open`]'s fallback).
     fn page_initial(&self, page: MorePage) -> Option<MoreRow> {
         match page {
             MorePage::Quality => Some(MoreRow::Act(Action::SetQuality(self.current))),
+            MorePage::Sleep => Some(MoreRow::Act(Action::SetSleep(self.sleep.0.choice()))),
         }
     }
 
@@ -341,9 +396,9 @@ impl MoreMenuState {
         self.pages.len()
     }
 
-    /// **Follow a live change of the row set or the current rung**: rebuild the page that is
-    /// showing when [`rows_for`], Force Direct Play or the current rung no longer answer what it
-    /// was built from. On the root the form is rebuilt keeping the focused row by identity; on the
+    /// **Follow a live change of the row set, the current rung or the sleep timer**: rebuild the page
+    /// that is showing when [`rows_for`], Force Direct Play, the current rung or [`sleep_of`] no longer
+    /// answer what it was built from (the timer's minutes left change once a minute). On the root the form is rebuilt keeping the focused row by identity; on the
     /// Quality page it is refreshed IN PLACE (focus kept by id, the checked rung following the
     /// pick), and the page pops to the root when Quality stops being offered. The panel's height
     /// follows, and the card animates to it ([`Self::update`]). Returns whether it rebuilt.
@@ -361,15 +416,17 @@ impl MoreMenuState {
         rows: Vec<Action>,
         current: crate::route::Quality,
     ) -> bool {
-        if forced == self.forced && rows == self.rows && current == self.current {
+        let sleep = sleep_of(ps);
+        if forced == self.forced && rows == self.rows && current == self.current && sleep == self.sleep {
             return false;
         }
         self.rows = rows;
         self.forced = forced;
         self.current = current;
+        self.sleep = sleep;
         if let Some(first) = self.pages.first().copied() {
-            if quality_offered(&self.rows, self.forced) {
-                let page = self.pages.top().unwrap_or(MorePage::Quality);
+            let page = self.pages.top().unwrap_or(MorePage::Quality);
+            if page == MorePage::Sleep || quality_offered(&self.rows, self.forced) {
                 let fallback = self.page_initial(page);
                 let form = self.page_form(ps, page);
                 self.form.refresh_with(form, None, fallback.as_ref());
@@ -640,6 +697,9 @@ fn label(a: Action) -> std::borrow::Cow<'static, str> {
         // the picker's leading mark (see this module's doc)
         Action::SetQuality(q) => q.label().into(),
         Action::SendDiagnostics => nj_platform::i18n::msg::widgets_menu_diagnostics().into(),
+        Action::SetSleep(SleepChoice::Off) => nj_platform::i18n::msg::widgets_toggle_off().into(),
+        Action::SetSleep(SleepChoice::Minutes(m)) => nj_platform::i18n::msg::core_duration_long_minutes(i64::from(m)).into(),
+        Action::SetSleep(SleepChoice::EndOfEpisode) => nj_platform::i18n::msg::widgets_menu_sleep_timer_episode().into(),
         Action::None => "".into(),
     }
 }
@@ -670,8 +730,8 @@ fn stats_on() -> bool {
 fn is_on(a: Action) -> bool {
     match a {
         Action::ToggleStats => stats_on(),
-        // a rung is not a switch — see `row_for`, which gives it the leading mark instead
-        Action::SetQuality(_) | Action::SendDiagnostics | Action::None => false,
+        // a page's choice is not a switch — see `row_for`: it takes the leading mark instead
+        Action::SetQuality(_) | Action::SetSleep(_) | Action::SendDiagnostics | Action::None => false,
     }
 }
 
@@ -712,6 +772,7 @@ fn quality_detail(q: crate::route::Quality, source_decodable: bool) -> &'static 
 fn row_for(ps: &crate::route::PlaybackSession, a: Action) -> Row {
     match a {
         Action::SetQuality(q) => Row::new(label(a)).detail(quality_detail(q, crate::route::source_decodable(ps))),
+        Action::SetSleep(_) => Row::new(label(a)),
         _ => Row::new(label(a)).toggle(is_on(a)),
     }
 }
@@ -725,6 +786,13 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
         "… overflow menu panel",
         Rect::new(crate::appkit::player_hud::CTRL_RIGHT - pw, bottom - ph, pw, ph),
     ));
+}
+
+#[cfg(test)]
+fn with_sleep(choice: SleepChoice) -> crate::route::PlaybackSession {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    ps.sleep = SleepTimer::start(choice, 0, 60_000);
+    ps
 }
 
 /// The index→action mapping, which is the only part of a popover that is testable off the main
@@ -816,7 +884,7 @@ mod tests {
         let mut form = FormTable::new(crate::ui::table_screen::BAND_BASE);
         form.table.compact = true;
         form.set_or_open(root_form(&ps, &rows, forced, current), None);
-        MoreMenuState { form, rows, forced, current, pages: PageStack::new(), motion: PanelMotion::new() }
+        MoreMenuState { form, rows, forced, current, sleep: (SleepTimer::OFF, false), pages: PageStack::new(), motion: PanelMotion::new() }
     }
 
     /// The same menu with the Quality page pushed (and its slide skipped).
@@ -987,6 +1055,7 @@ mod tests {
             rows: rows.clone(),
             forced: false,
             current: Quality::Auto,
+            sleep: (SleepTimer::OFF, false),
             pages: PageStack::new(),
             motion: PanelMotion::new(),
         };
@@ -1021,10 +1090,9 @@ mod tests {
     }
 
     /// **Force Direct Play leaves no Quality row and no page**: no rung can change what plays under
-    /// it, so none is offered and a quality entry lands on the first Options row.
+    /// it, so none is offered and a quality entry lands on the first row there is.
     #[test]
-    fn forced_direct_play_offers_no_quality_row_and_lands_on_the_first_option() {
-        let ps = crate::route::PlaybackSession::default();
+    fn forced_direct_play_offers_no_quality_row_and_lands_on_the_first_row() {
         let forced = rows_for(true);
         assert!(
             !forced.iter().any(|a| matches!(a, Action::SetQuality(_))),
@@ -1037,8 +1105,8 @@ mod tests {
         for q in crate::route::QUALITY_LADDER {
             let mut st = menu(true, q);
             assert!(st.form.index_of(&MoreRow::OpenQuality).is_none());
-            assert_eq!(st.on_ok(&ps), MoreOk::Action(Action::ToggleStats), "a vanished rung opens on the first option");
-            assert_eq!(st.sel(), 0);
+            st.focus_key(Action::SetQuality(q).key().0);
+            assert_eq!(st.form.selected_id(), Some(&MoreRow::OpenSleep), "a vanished rung opens on the first row");
         }
         // not forced: the ladder is unchanged, in order, ahead of Options
         let open = rows_for(false);
@@ -1094,7 +1162,56 @@ mod tests {
         assert_eq!(st.form.table.title(), None);
         assert!(!st.transitioning(), "a page that vanished does not slide away");
         assert!(st.form.index_of(&MoreRow::OpenQuality).is_none());
-        assert_eq!(st.form.selected_id(), Some(&MoreRow::Act(Action::ToggleStats)));
+        assert_eq!(st.form.selected_id(), Some(&MoreRow::OpenSleep));
+    }
+
+    /// The sleep timer's page: Off and the timed choices everywhere, the end of the video only where
+    /// another one would follow; each commits itself, and the active one is checked and focused.
+    #[test]
+    fn the_sleep_page_lists_the_choices_and_checks_the_active_one() {
+        let _serial = nj_base::testlock::serial();
+        let mut timed = vec![Action::SetSleep(SleepChoice::Off)];
+        timed.extend(SLEEP_MINUTES.map(|m| Action::SetSleep(SleepChoice::Minutes(m))));
+        let live = crate::route::live_session_for_test(&[("1", "1"), ("2", "2")], "1");
+        for ps in [&crate::route::PlaybackSession::default(), &live] {
+            let mut st = MoreMenuState::new(ps);
+            st.focus_key(MoreRow::OpenSleep.key().0);
+            assert_eq!(st.on_ok(ps), MoreOk::Navigated);
+            assert_eq!(st.page(), Some(MorePage::Sleep));
+            assert_eq!(order(&st), timed, "nothing follows this item");
+            assert_eq!(st.sel_id(), Some(MoreRow::Act(Action::SetSleep(SleepChoice::Off))));
+            for a in &timed {
+                st.focus_key(a.key().0);
+                assert_eq!(st.on_ok(ps), MoreOk::Action(*a));
+            }
+        }
+        let mut ps = with_sleep(SleepChoice::EndOfEpisode);
+        let mut st = MoreMenuState::new(&ps);
+        assert_eq!(value_of(&mut st, MoreRow::OpenSleep).as_deref(), Some("End of current video"));
+        st.push(&ps, MorePage::Sleep);
+        let end = MoreRow::Act(Action::SetSleep(SleepChoice::EndOfEpisode));
+        assert_eq!(st.sel_id(), Some(end));
+        assert!(checked(&mut st, end), "the active choice stays listed whatever follows the item");
+        ps.sleep = SleepTimer::OFF;
+        assert!(st.refresh(&ps));
+        assert_eq!(st.page(), Some(MorePage::Sleep), "a refresh keeps the page");
+        assert_eq!(order(&st), timed);
+    }
+
+    /// The root reads out the time left and is rebuilt only when that text changes.
+    #[test]
+    fn the_sleep_row_reads_the_time_left_and_moves_once_a_minute() {
+        let _serial = nj_base::testlock::serial();
+        let mut ps = with_sleep(SleepChoice::Minutes(90));
+        let mut st = MoreMenuState::new(&ps);
+        assert_eq!(value_of(&mut st, MoreRow::OpenSleep).as_deref(), Some("1 hr 30 min left"));
+        let mut rebuilt = 0;
+        for ms in (0..90_000).step_by(16) {
+            ps.sleep.tick(ms);
+            rebuilt += u32::from(st.refresh(&ps));
+        }
+        assert_eq!(rebuilt, 1);
+        assert_eq!(value_of(&mut st, MoreRow::OpenSleep).as_deref(), Some("1 hr 29 min left"));
     }
 
     /// A key that names no row commits nothing, never a neighbour's action.
@@ -1113,6 +1230,9 @@ mod tests {
     fn every_key_is_distinct_and_below_the_band() {
         let mut all: Vec<MoreRow> = crate::route::QUALITY_LADDER.iter().map(|q| MoreRow::Act(Action::SetQuality(*q))).collect();
         all.extend([MoreRow::OpenQuality, MoreRow::Act(Action::ToggleStats), MoreRow::Act(Action::SendDiagnostics)]);
+        all.extend([SleepChoice::Off, SleepChoice::EndOfEpisode].into_iter().chain(SLEEP_MINUTES.map(SleepChoice::Minutes))
+            .map(|c| MoreRow::Act(Action::SetSleep(c))));
+        all.push(MoreRow::OpenSleep);
         let mut keys: Vec<u32> = all.iter().map(|a| a.key().0).collect();
         keys.sort_unstable();
         keys.dedup();
@@ -1274,6 +1394,7 @@ mod focus_tests {
             rows: Vec::new(),
             forced: false,
             current: crate::route::Quality::Auto,
+            sleep: (SleepTimer::OFF, false),
             pages: PageStack::new(),
             motion: PanelMotion::new(),
         }
@@ -1384,7 +1505,15 @@ mod focus_tests {
                 page.push(&ps, MorePage::Quality);
                 check(language.tag(), &page.form);
             }
-            // the forced root (Options only)
+            for choice in SLEEP_MINUTES.map(SleepChoice::Minutes).into_iter().chain([SleepChoice::Off, SleepChoice::EndOfEpisode]) {
+                let ps = with_sleep(choice);
+                let mut root = MoreMenuState::new(&ps);
+                check(language.tag(), &root.form);
+                root.focus_key(MoreRow::OpenSleep.key().0);
+                root.push(&ps, MorePage::Sleep);
+                check(language.tag(), &root.form);
+            }
+            // the forced root (no Quality row)
             let forced = MoreMenuState::new(&ps);
             check(language.tag(), &forced.form);
         }

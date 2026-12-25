@@ -52,6 +52,27 @@ struct PageWithStrip<'a, H: Host> {
     entry: EntryId,
 }
 
+impl<H: Host> PageWithStrip<'_, H>
+where
+    H::Elem: IndexElem,
+{
+    /// Where an arrival that names a group seats focus. A page opened from the strip may not have that
+    /// group: its content is still being read, or its groups have other ids. The strip would then take
+    /// the focus as the first group there is, and a seat with no place to come from lands on its head,
+    /// the account chip: focus stays on `pressed`, the pill that opened the page, instead.
+    fn arrival(&self, target: FocusTarget<H::Elem>, pressed: Option<H::Elem>, cx: &Cx<'_, H>) -> FocusTarget<H::Elem> {
+        let (Some((_, members)), Some(pill)) = (&self.strip, pressed) else { return target };
+        let named = match target {
+            FocusTarget::Elem(_) => return target,
+            FocusTarget::ContainerGroup(g) | FocusTarget::FirstInGroup(g) | FocusTarget::FirstInGroupAnimated(g) => g,
+        };
+        let mut groups = Vec::new();
+        self.page.groups(cx, &mut groups);
+        if groups.iter().any(|group| group.id == named) || !members.iter().any(|m| m.elem == pill) { return target; }
+        FocusTarget::Elem(FocusKey { entry: self.entry, elem: pill })
+    }
+}
+
 impl<H: Host> Focusable<H> for PageWithStrip<'_, H>
 where
     H::Elem: IndexElem,
@@ -366,6 +387,11 @@ pub struct Dispatcher<H: Host> {
     render_breach_logged: bool,
     /// The input owner answered `Handled::No` to a BACK: resolve it over its stack at commit.
     pending_back: bool,
+    /// The strip pill the last press was on; `None` when that press was on something else. The page it
+    /// was pressed on may be gone by the time the page it opens is entered.
+    pressed_pill: Option<H::Elem>,
+    /// The focused card and its place when [`Self::held_card_step`] was last asked.
+    held_at: Option<(FocusKey<H::Elem>, Rect)>,
     /// The tick of the last `frame_with`, for a `draw` the caller runs later in its own frame.
     last_tick: Tick,
     /// This frame's prepare pass ran (a `draw` after a non-presenting frame runs it itself).
@@ -373,6 +399,17 @@ pub struct Dispatcher<H: Host> {
     /// The previous frame's page-owned motion/resource verdict, retained past `Present::take` so
     /// the held transition image can wait for the destination's visual quiescence.
     page_quiescent: bool,
+}
+
+/// Does this input ask the page to move? The release of a key does not (the one that opened the page
+/// arrives on the new page), nor does a held OK or a pointer that only passes over the page or rests
+/// at its side.
+fn presses<K>(kind: &InputKind<K>) -> bool {
+    match kind {
+        InputKind::Key { edge: Edge::Down, .. } | InputKind::Click { .. } | InputKind::Wheel { .. } => true,
+        InputKind::Key { edge: Edge::Repeat, key, .. } => *key != Key::Ok,
+        _ => false,
+    }
 }
 
 impl<H: Host> Default for Dispatcher<H>
@@ -416,6 +453,8 @@ where
             cold: Default::default(),
             render_breach_logged: false,
             pending_back: false,
+            pressed_pill: None,
+            held_at: None,
             last_tick: Tick::default(),
             prepared: false,
             page_quiescent: false,
@@ -486,13 +525,15 @@ where
         }
     }
 
-    /// **May a held direction take its next step on the owner's grid now?**
-    /// ([`super::focus::grid_step_ready`], Leanback's pending-move rule.) The move is resolved on a
-    /// scratch engine ([`super::focus::FocusEngine::probe_dir`]), so nothing is committed; the
-    /// destination and the current focus are placed as drawn. `view` is the visible frame.
-    pub fn held_grid_step_ready(&self, rig: &mut dyn Rig<H>, dir: Dir, view: Rect) -> bool {
-        let Some(entry) = self.owner_entry() else { return true };
-        let Some(page) = Self::owner_view(&self.nav, entry) else { return true };
+    /// **May a held direction take its next step now?** `None` unless focus is on a wall or a shelf
+    /// ([`super::focus::scrolls_cards`]), whichever page or panel that is on. There the step waits for
+    /// the scroll ([`super::focus::card_step_ready`], Leanback's pending-move rule). The move is
+    /// resolved on a scratch engine ([`super::focus::FocusEngine::probe_dir`]), so nothing is
+    /// committed. `view` is the visible frame. Asked once a frame: whether the scroll has come to rest
+    /// is read from where the focused card stood when it was last asked, so no page has to tell.
+    pub fn held_card_step(&mut self, rig: &mut dyn Rig<H>, dir: Dir, view: Rect) -> Option<bool> {
+        let entry = self.owner_entry()?;
+        let page = Self::owner_view(&self.nav, entry)?;
         let owner = InputOwner::Entry(entry);
         let parts = CxParts {
             tick: Tick::default(),
@@ -502,14 +543,23 @@ where
         };
         let Split { views, measure, .. } = rig.split();
         let cx = parts.cx::<H>(views, measure);
+        let cur = self.input.engine.current(owner)?;
+        let group = page.group_of(&cur.elem, &cx)?;
+        let mut groups = Vec::new();
+        page.groups(&cx, &mut groups);
+        if !groups.iter().any(|spec| spec.id == group && super::focus::scrolls_cards(spec)) { return None; }
         let mut links = Vec::new();
         page.page.links(&mut links);
-        let cur = self.input.engine.current(owner);
-        let drawn = cur.and_then(|k| page.place(&k.elem, &cx, At::Drawn));
-        let target = cur.and_then(|k| page.place(&k.elem, &cx, At::SpringTarget));
+        let drawn = page.place(&cur.elem, &cx, At::Drawn);
         let to = self.input.engine.probe_dir(owner, &page, &links, dir, &cx)
             .map(|k| page.place(&k.elem, &cx, At::Drawn));
-        super::focus::grid_step_ready(drawn, target, to, view)
+        let stands = drawn.as_ref().map(|p| (cur, p.rest_rect));
+        let still = match (self.held_at, stands) {
+            (Some((was, a)), Some((now, b))) => was == now && (a.x - b.x).abs() < 0.25 && (a.y - b.y).abs() < 0.25,
+            _ => false,
+        };
+        self.held_at = stands;
+        Some(super::focus::card_step_ready(still, drawn, to, view))
     }
 
     /// Is the owner's focused element drawn on screen? For the dev build's hold log only
@@ -818,6 +868,7 @@ where
         //    (external_events_are_drained_before_effect_results).
         let mut head: Vec<Stamped<H>> = Vec::new();
         for mut ev in inputs {
+            if presses(&ev.kind) { self.page_image.touch(); }
             // the Input machine's own half first (§3.4): keyboard ownership, the press edges,
             // dpad mode, the pointer resolved against the hit map
             let pointer = match ev.kind {
@@ -1341,6 +1392,11 @@ where
                     page_quiescent))
         } else { super::containers::transition::PagePaint::Live };
         if !source_pass && (pages || host_render != HostRender::Live || video_plane) {
+            // For a dev build's log: how long a page that has just opened stayed behind its image.
+            #[cfg(feature = "devtriggers")]
+            if matches!(paint, super::containers::transition::PagePaint::Live) {
+                if let Some(held) = self.page_image.held_ms(tick.ms) { rig.log(&format!("page: live after {held} ms")); }
+            }
             self.page_image = image;
             if matches!(paint, super::containers::transition::PagePaint::Live) {
                 self.page_snapshot.release();
@@ -1723,6 +1779,23 @@ where
                         report.dropped_deliveries += 1;
                     }
                 }
+                Fx::Seat(target) => {
+                    steps += 1;
+                    // Only the page that has the input can move its focus: one that was covered or
+                    // left since it asked is seated by what brings it back.
+                    let asked = match item.from {
+                        MachineId::Instance(id) => self.nav.entry_of_instance(id).map(|entry| (id, entry)),
+                        other => { debug_assert!(false, "{other:?} has no page to seat focus on"); None }
+                    };
+                    if let Some((id, entry)) = asked.filter(|(_, entry)| self.owner_entry() == Some(*entry) && self.engine_page()) {
+                        let mut addressed = parts.clone();
+                        addressed.owner = self.owner();
+                        addressed.focus = self.input.engine.read(InputOwner::Entry(entry));
+                        let mut out: Vec<Stamped<H>> = Vec::new();
+                        self.seat(rig, &addressed, id, entry, target, None, None, &mut out, tap);
+                        self.absorb(out);
+                    }
+                }
                 Fx::Log(line) => rig.log(&line.0),
                 Fx::App(app_fx) => {
                     steps += 1;
@@ -1886,6 +1959,15 @@ where
                     addressed.owner = if self.owner_entry() == Some(entry) { self.owner() } else { entry_owner };
                     addressed.focus = self.input.engine.read(entry_owner);
                 }
+                // A press commits on the focused element; a click may name a pill that focus is not on.
+                let pressed = match &ev {
+                    ScreenEvent::Activate(elem) => Some(Some(*elem)),
+                    ScreenEvent::PressCommit(_) => Some(addressed.focus.current.map(|key| key.elem)),
+                    _ => None,
+                };
+                if let Some(elem) = pressed {
+                    self.pressed_pill = elem.filter(|elem| elem.index().is_some_and(|i| i >= STRIP_BASE));
+                }
                 let Dispatcher { nav, present, .. } = self;
                 // a surface's springs report under their own scope (§4.4 MotionScope)
                 let is_surface = nav
@@ -1960,6 +2042,32 @@ where
         report.dropped_deliveries += (before - self.queue.len()) as u32;
     }
 
+    /// Seat focus on `entry`'s page and tell the page where it went: an arrival, or the page's own
+    /// request (`Fx::Seat`). Only an arrival has a `pressed` pill ([`PageWithStrip::arrival`]).
+    #[allow(clippy::too_many_arguments)]
+    fn seat(
+        &mut self,
+        rig: &mut dyn Rig<H>,
+        parts: &CxParts<H::Elem>,
+        id: InstanceId,
+        entry: EntryId,
+        target: FocusTarget<H::Elem>,
+        pressed: Option<H::Elem>,
+        restored: Option<FocusKey<H::Elem>>,
+        out: &mut Vec<Stamped<H>>,
+        tap: &mut dyn Tap<H>,
+    ) {
+        let owner = InputOwner::Entry(entry);
+        let outcome = self.focus_resolution(rig, parts, entry, 0, tap,
+            |engine, view, cx| engine.enter(owner, view, view.arrival(target, pressed, cx), restored, cx));
+        if let Outcome::Moved { from, to, by } = outcome {
+            out.push(Stamped {
+                from: MachineId::Input,
+                fx: Fx::Deliver(MachineId::Instance(id), Delivery::Screen(ScreenEvent::FocusMoved { from, to, by })),
+            });
+        }
+    }
+
     /// The engine's half of a delivery (§7.3): a direction the owner declined goes to the
     /// engine; an OK it declined arms a press by the element's kind (or activates a bare
     /// element on the down edge); an `Enter` seats focus; a handled `PressHold` cancels the press.
@@ -1996,14 +2104,8 @@ where
                         self.nav.entry(entry).and_then(|e| e.ret.focus),
                     ),
                 };
-                let outcome = self.focus_resolution(rig, parts, entry, 0, tap,
-                    |engine, view, cx| engine.enter(owner, view, target, restored, cx));
-                if let Outcome::Moved { from, to, by } = outcome {
-                    out.push(Stamped {
-                        from: MachineId::Input,
-                        fx: Fx::Deliver(MachineId::Instance(id), Delivery::Screen(ScreenEvent::FocusMoved { from, to, by })),
-                    });
-                }
+                let pressed = self.pressed_pill;
+                self.seat(rig, parts, id, entry, target, pressed, restored, out, tap);
             }
             ScreenEvent::Input(InputEvent {
                 kind: InputKind::Key { key, edge, at_edge, .. },
@@ -2611,6 +2713,25 @@ mod cold_open_tests {
     use crate::ui::fixture::{tick, FixtureArg, FixtureHost, FixtureRig};
     use nj_machine::machine::MachineId;
 
+    /// **A hold waits for the scroll by what is focused, not by which page it is on**: a shelf of cards
+    /// does, one of cells that are opened at once too, a row of controls does not. The scroll is at
+    /// rest once the focused card has stood still between two frames.
+    #[test]
+    fn a_hold_waits_on_any_shelf_and_not_on_a_row_of_controls() {
+        let _g = nj_base::testlock::serial();
+        let far = super::super::Rect::new(-9000.0, -9000.0, 10.0, 10.0);     // a frame that shows no cell
+        for (page, waits) in [(700, true), (500, true), (600, false)] {
+            let mut d: Dispatcher<FixtureHost> = Dispatcher::new();
+            let mut rig = FixtureRig::new();
+            d.request(MachineId::Nav, NavOp::Root(FixtureArg::Page(page)));
+            d.frame(&mut rig, tick(0), vec![], vec![], &mut NoTap);
+            d.frame(&mut rig, tick(16), vec![], vec![], &mut NoTap);
+            assert!(d.focus().is_some(), "premise: page {page} has focus");
+            let asked = [(); 2].map(|()| d.held_card_step(&mut rig, Dir::Right, far));
+            assert_eq!(asked, if waits { [Some(false), Some(true)] } else { [None, None] }, "page {page}");
+        }
+    }
+
     #[test]
     fn one_mount_produces_exactly_one_cold_open_line_naming_that_screen() {
         let _g = nj_base::testlock::serial();
@@ -2668,6 +2789,8 @@ mod edge_back_tests {
     const G: GroupId = GroupId(11);
     /// `FixtureArg::Page(DEPTH_BASE + n)` mounts a screen with an inner depth of `n`.
     const DEPTH_BASE: u32 = 900;
+    /// `FixtureArg::Page(n)` in here mounts a screen that has nothing to focus.
+    const EMPTY: std::ops::Range<u32> = 880..890;
 
     #[derive(Default)]
     struct EdgeBackState {
@@ -2697,6 +2820,7 @@ mod edge_back_tests {
 
     struct EdgeBackScreen {
         entry: EntryId,
+        empty: bool,
         state: EdgeBackState,
     }
 
@@ -2704,6 +2828,7 @@ mod edge_back_tests {
 
     impl Focusable<FixtureHost> for EdgeBackScreen {
         fn groups(&self, _cx: &Cx<'_, FixtureHost>, out: &mut Vec<GroupSpec>) {
+            if self.empty { return; }
             out.push(GroupSpec {
                 id: G,
                 kind: GroupKind::Column,
@@ -2826,6 +2951,7 @@ mod edge_back_tests {
             };
             Box::new(EdgeBackScreen {
                 entry,
+                empty: matches!(arg, FixtureArg::Page(n) if EMPTY.contains(n)),
                 state: EdgeBackState {
                     depth,
                     ..EdgeBackState::default()
@@ -2908,6 +3034,39 @@ mod edge_back_tests {
         d.request(MachineId::Nav, NavOp::Root(FixtureArg::Home));
         d.frame(&mut rig, tick(0), vec![], vec![], &mut NoTap);
         (d, rig)
+    }
+
+    /// **A tab whose page has nothing to focus yet keeps the focus on its pill**, from the root and from
+    /// another tab, whose page is gone by the time the new one is entered; and it stays there. So does
+    /// one whose page does not have the group the arrival names, and one opened by a click on a pill
+    /// that focus was not on.
+    #[test]
+    fn a_tab_still_reading_keeps_focus_on_the_pressed_pill() {
+        use crate::ui::containers::tabs::StripMember;
+        let _guard = nj_base::testlock::serial();
+        let (mut d, mut rig) = booted();
+        let (chip, first, second) = (STRIP_BASE + 4, STRIP_BASE + 7, STRIP_BASE + 8);
+        d.nav.tabs.strip = [chip, first, second].iter().enumerate()
+            .map(|(i, &elem)| StripMember::new(elem, Rect::new(200.0 * i as f32, 40.0, 180.0, 60.0))).collect();
+        let press = |d: &mut Dispatcher<FixtureHost>, rig: &mut EdgeBackRig, focus: u32, pressed: ScreenEvent<FixtureHost>, page: u32, ms: u32| {
+            let entry = d.nav.top_page().unwrap().id;
+            let id = d.nav.instance_of(entry).unwrap();
+            d.input.engine.set(InputOwner::Entry(entry), FocusKey { entry, elem: focus }, None, crate::ui::screen::By::Dir);
+            d.emit(MachineId::Input, Fx::Deliver(MachineId::Instance(id), Delivery::Screen(pressed)));
+            d.request(MachineId::Nav, NavOp::SelectTab(FixtureArg::Page(page)));
+            for i in 0..3 {
+                let report = d.frame(rig, tick(ms + i * 16), vec![], vec![], &mut NoTap);
+                d.prune(&report.unmounted);
+            }
+            let top = d.nav.top_page().unwrap().id;
+            assert_ne!(top, entry, "the tab's page is up");
+            d.focus().map(|key| (key.entry == top, key.elem))
+        };
+        let ok = || ScreenEvent::PressCommit(nj_machine::machine::PressId(1));
+        assert_eq!(press(&mut d, &mut rig, first, ok(), EMPTY.start, 16), Some((true, first)), "from the root");
+        assert_eq!(press(&mut d, &mut rig, second, ok(), EMPTY.start + 1, 80), Some((true, second)), "from another tab");
+        assert_eq!(press(&mut d, &mut rig, first, ok(), DEPTH_BASE + 1, 160), Some((true, first)), "a page without the named group");
+        assert_eq!(press(&mut d, &mut rig, 0, ScreenEvent::Activate(second), EMPTY.start + 2, 240), Some((true, second)), "a click, focus on the page");
     }
 
     #[test]

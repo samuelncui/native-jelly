@@ -22,7 +22,7 @@ use crate::ui::consts::*;
 use crate::ui::label::{Label, VAlign};
 use crate::ui::linked_heading::LinkedHeading;
 use nj_machine::machine::{
-    Canon, Cx, Edge, Effects, EntryId, GroupId, Handled, InputEvent, InputKind, Key, Leave,
+    Canon, Cx, Edge, Effects, EntryId, GroupId, Handled, InputEvent, InputKind, Key,
     LogicalState, Machine, Measure, Tick,
 };
 use nj_machine::present::{PresentEvent, Provenance};
@@ -36,19 +36,23 @@ use crate::ui::screen::Enter;
 use crate::ui::text_view::TextView;
 use crate::ui::theme;
 use crate::ui::icons::Icon;
-use crate::ui::widgets::{Art, PageGround, StatusKind, StatusOverlay};
+use crate::ui::widgets::{Art, PageGround, StatusKind, StatusOverlay, StatusTiles};
 use crate::ui::{Column, Env, Painter, Rect, ScrollColumn, View};
 
 use super::registry::{
+    hold_card,
     tile_facts, AppFx, CardIdentity, CardKeys, CardPageMemory, ContentArg, ContentLike, ContentReq, PageMemory,
     PersonLike,
 };
+use crate::appkit::unread::GLYPH;
 
 // -------------------------------------------------------------------------------------------
 // element-key + group-id namespace (module doc: "Element-key namespace")
 // -------------------------------------------------------------------------------------------
 
 const HEADER_ELEM: u32 = 0;
+/// *Try again*, while the shelves could not be read.
+const RETRY_ELEM: u32 = 1;
 /// The Favourite action, on a Jellyfin person.
 const FAV_ELEM: u32 = 2;
 const FIRST_CARD_ELEM: u32 = 0x1000;
@@ -56,6 +60,7 @@ const FIRST_CARD_ELEM: u32 = 0x1000;
 const HEADER_GROUP: GroupId = GroupId(1);
 const SHELF_GROUP: [GroupId; NSHELF] = [GroupId(2), GroupId(3)];
 const FAV_GROUP: GroupId = GroupId(4);
+const STATUS_GROUP: GroupId = GroupId(5);
 
 /// Where an element key falls in this screen's own row model — the one place the `u32` namespace
 /// is decoded, so `on_header`/`focus_pos`'s legacy jobs (deriving "which row" from a struct field)
@@ -64,6 +69,7 @@ const FAV_GROUP: GroupId = GroupId(4);
 enum Located {
     Header,
     Favourite,
+    Retry,
     Shelf(usize, usize),
 }
 
@@ -245,7 +251,8 @@ fn reveal_block(cur: f32, top: f32, h: f32, content: f32) -> f32 {
 // is the engine's rather than a `Scene` field (module doc)
 // -------------------------------------------------------------------------------------------
 
-/// Flow child 0 = the band (header + action line); 1.. = the present shelves — mirrors
+/// Flow child 0 = the band (header + action line); 1.. = the present shelves, or with none the
+/// place of the first one ([`PersonScreen::shelf_state`]) — mirrors
 /// `ui/person.rs`'s `impl Column for Scene`, with the live-vs-destination band split retained as
 /// the `settled` flag (`Settled` there, folded into one type here since the only thing that ever
 /// differed between them was which `under_band` a shelf reports).
@@ -266,7 +273,7 @@ struct Flow<'a> {
 
 impl Column for Flow<'_> {
     fn len(&self) -> usize {
-        1 + nshelves(self.person)
+        1 + nshelves(self.person).max(1)
     }
     fn height(&self, i: usize) -> f32 {
         if i == 0 {
@@ -468,18 +475,6 @@ pub(crate) struct PersonScreen {
     /// Stable item-key interning. This maps identities to engine elements; it never stores which
     /// element is focused.
     cards: CardKeys,
-    /// One-shot return hydration. While set, a known engine card key may remain unpublished until
-    /// that card's own source answers; the engine remains the sole owner of the key itself.
-    return_pending: bool,
-    /// This page has already asked the Person store to close the slot it owned. §3.4's
-    /// `pop_sequence` delivers `WillLeave(ForGood)` AND `Unmount` to the same body, and both land
-    /// in the teardown arm below; an un-latched `self.person(cx).is_some()` guard there reads a
-    /// slot this page has already disclaimed by the time the second event arrives, because the
-    /// first `Close` crosses `AppFx::Store` and is still queued rather than applied — and so
-    /// emits a SECOND non-idempotent `Close`. Not hashed: it is teardown bookkeeping for one
-    /// event pair, never a property of the page's logical shape. Mirrors
-    /// `screens/detail/mod.rs`'s `teardown_cleared` exactly (#119, #126).
-    teardown_closed: bool,
 
     // ---- render cache: animation (never hashed; a spring position is not logical state) ----
     shelves: [CardRow; NSHELF],
@@ -521,7 +516,6 @@ impl LogicalState for PersonScreen {
             .str(&self.name)
             .str(&self.thumb)
             .bool(self.header_marked)
-            .bool(self.return_pending)
             .u32(self.cards.next)
             .u32(self.cards.len() as u32);
         for card in &self.cards.keys {
@@ -531,11 +525,10 @@ impl LogicalState for PersonScreen {
 
     fn probe(&self, out: &mut String) {
         out.push_str(&format!(
-            "person sid={} key={} marked={} return_pending={} card_keys={} next_elem={}",
+            "person sid={} key={} marked={} card_keys={} next_elem={}",
             self.sid.raw(),
             self.key,
             self.header_marked,
-            self.return_pending,
             self.cards.len(),
             self.cards.next
         ));
@@ -543,12 +536,10 @@ impl LogicalState for PersonScreen {
 }
 
 impl PersonScreen {
-    pub(crate) const SHAPE: &'static str = "PersonScreen{entry:EntryId,sid:ServerId,key:String,guid:String,name:String,thumb:String,header_marked:bool,return_pending:bool,next_card_elem:u32,card_keys:[{sid:ServerId,rk:String,elem:u32}]}";
+    pub(crate) const SHAPE: &'static str = "PersonScreen{entry:EntryId,sid:ServerId,key:String,guid:String,name:String,thumb:String,header_marked:bool,next_card_elem:u32,card_keys:[{sid:ServerId,rk:String,elem:u32}]}";
 
     /// Mount a person from the header a cast row handed in —
-    /// mirrors `PersonCmd::Open`'s fields exactly. Issues the store command directly; see the
-    /// module doc for why an `Enter` (fresh OR restored) does so again rather than assuming the
-    /// single-slot store still holds this instance's data.
+    /// mirrors `PersonCmd::Open`'s fields exactly.
     pub(crate) fn new(
         entry: EntryId,
         sid: ServerId,
@@ -566,8 +557,6 @@ impl PersonScreen {
             thumb,
             header_marked: false,
             cards: CardKeys::new(FIRST_CARD_ELEM),
-            return_pending: false,
-            teardown_closed: false,
             shelves: [CardRow::new(); NSHELF],
             scroll: ScrollColumn::new(HEADER_TOP, TOP_MARGIN),
             amb: PageGround::new(),
@@ -603,9 +592,7 @@ impl PersonScreen {
     }
 
     fn person<'a, H: PersonLike>(&self, cx: &Cx<'a, H>) -> Option<&'a Person> {
-        H::person(cx).current().filter(|p| {
-            crate::catalog::same_item((p.sid, p.key.as_str()), (self.sid, self.key.as_str()))
-        })
+        H::person(cx).of(self.sid, &self.key)
     }
 
     fn sync_card_keys<H: PersonLike>(&mut self, cx: &Cx<'_, H>) {
@@ -621,9 +608,12 @@ impl PersonScreen {
         self.links_c.clear();
         self.covered_ready_c = false;
         let Some(person) = self.person(cx) else { return };
-        self.covered_ready_c = !H::person(cx).loading();
+        self.covered_ready_c = !H::person(cx).loading(self.sid, &self.key);
         let (kinds, n) = present(person);
-        let first = kinds[..n].first().map(|&kind| SHELF_GROUP[kind]);
+        let first = kinds[..n]
+            .first()
+            .map(|&kind| SHELF_GROUP[kind])
+            .or(person.unread.then_some(STATUS_GROUP));
         // The action line: the Favourite, between the header and the shelves.
         let action = self.favourite_offered().then_some(FAV_GROUP);
         let mut pair = |a: GroupId, b: GroupId, down: Dir, up: Dir| {
@@ -661,39 +651,15 @@ impl PersonScreen {
         self.cards.get(elem)
     }
 
-    /// Retire return hydration only after the engine's saved card has an answer from its own
-    /// source. A page-level `landed` is intentionally not consulted: another server may already
-    /// have populated a shelf while this card's server is still resolving or retrying.
-    fn settle_return_pending<H: ContentLike + PersonLike>(&mut self, cx: &Cx<'_, H>) {
-        if !self.return_pending {
-            return;
-        }
-        let Some(elem) = cx
-            .focus
-            .current
-            .filter(|focus| focus.entry == self.entry)
-            .map(|focus| focus.elem)
-        else {
-            return;
-        };
-        let Some(sid) = self.card_for_elem(elem).map(|card| card.sid) else {
-            self.return_pending = false;
-            return;
-        };
-        let Some(person) = self.person(cx) else {
-            return;
-        };
-        if self.locate(person, elem).is_some() || !crate::person::media_resolving(person, sid) {
-            self.return_pending = false;
-        }
-    }
-
     fn locate(&self, p: &Person, elem: u32) -> Option<Located> {
         if elem == HEADER_ELEM {
             return Some(Located::Header);
         }
         if elem == FAV_ELEM {
             return Some(Located::Favourite);
+        }
+        if elem == RETRY_ELEM {
+            return p.unread.then_some(Located::Retry);
         }
         let id = self.cards.get(elem)?;
         for kind in 0..NSHELF {
@@ -765,6 +731,7 @@ impl PersonScreen {
     fn flow_child(&self, p: &Person, elem: Option<u32>) -> Option<usize> {
         match elem.and_then(|e| self.locate(p, e))? {
             Located::Header | Located::Favourite => Some(0),
+            Located::Retry => Some(1),
             Located::Shelf(kind, _) => {
                 let (kinds, n) = present(p);
                 kinds[..n]
@@ -806,6 +773,39 @@ impl PersonScreen {
             SCR_W - 2.0 * MARGIN_X,
             self.header.exp_h.max(1.0),
         )
+    }
+
+    /// The first shelf's place while the page has no shelf: empty frames while it loads and after it
+    /// failed, so the page does not move, and the words of a failure or an empty answer.
+    fn shelf_state(&self, p: &Person, ms: u32) -> StatusOverlay<'static> {
+        let first = Rect::new(SHELF_STYLE.margin_x, self.shelf_row_y(p, 0), SHELF_STYLE.w, SHELF_STYLE.h);
+        let tiles = StatusTiles::row(first, SHELF_STYLE.gap, (SCR_W / SHELF_STYLE.w).ceil() as usize);
+        let read_out = if p.unread {
+            StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
+                .action(nj_platform::i18n::msg::browse_action_retry_c())
+        } else if !p.landed {
+            StatusOverlay::new(Rect::FULL, c"", StatusKind::Working).phase(ms)
+        } else {
+            StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_person_empty_c(), StatusKind::Empty)
+        };
+        read_out.block(GLYPH, tiles)
+    }
+
+    /// The *Try again* control, while the page offers it.
+    fn retry_rect(&self, p: &Person, measure: &dyn Measure) -> Option<Rect> {
+        p.unread.then(|| self.shelf_state(p, 0).action_frame_measured(measure)).flatten()
+    }
+
+    /// Whether the header is somewhere focus can be. Beside *Try again* it has to show something for
+    /// that: the Favourite, or a biography to open. Otherwise *Try again* is the page's one control.
+    fn header_focusable(&self, p: &Person) -> bool {
+        !p.unread || self.favourite_offered() || self.header.bio_truncated
+    }
+
+    /// Where focus rests when what it named is not there.
+    fn home_key(&self, p: &Person) -> nj_machine::machine::FocusKey<u32> {
+        let elem = if self.header_focusable(p) { HEADER_ELEM } else { RETRY_ELEM };
+        nj_machine::machine::FocusKey { entry: self.entry, elem }
     }
 
     /// Whether the Favourite action is offered: the person's mark has been read, which happens
@@ -938,7 +938,8 @@ impl PersonScreen {
 
         let settling =
             (self.scroll.scroll.pos - want).abs() > 0.25 || self.scroll.scroll.vel.abs() > 0.5;
-        if crate::person::facts_pending(p) || H::person(cx).loading() {
+        // A failed page is still loading in the store's sense, and has nothing that moves.
+        if crate::person::facts_pending(p) || (H::person(cx).loading(self.sid, &self.key) && !p.unread) {
             self.spin_ms = self.spin_phase.advance(t, &mut fx.present());
         }
         if settling {
@@ -975,9 +976,7 @@ impl PersonScreen {
     /// The scenario has no frame capability; it reads the header's last measured answer and
     /// waits for the next measure after a store invalidation, just as the painted header does.
     pub(crate) fn bio_available(&self, view: crate::person::PersonView<'_>) -> bool {
-        view.current().is_some_and(|person| crate::catalog::same_item(
-            (person.sid, person.key.as_str()), (self.sid, self.key.as_str())))
-            && self.bio_more()
+        view.of(self.sid, &self.key).is_some() && self.bio_more()
     }
 
     /// **Is there more biography than the header shows?** The one predicate the `MORE` mark, the
@@ -1004,17 +1003,6 @@ impl PersonScreen {
                 }),
             )));
         }
-    }
-
-    pub(crate) fn focused_rect<H: ContentLike + PersonLike>(
-        &self,
-        focus: Option<nj_machine::machine::FocusKey<u32>>,
-        cx: &Cx<'_, H>,
-        at: At,
-    ) -> Option<Rect> {
-        let key = focus.filter(|k| k.entry == self.entry)?;
-        self.focused_item(Some(key), cx)?;
-        Focusable::<H>::place(self, &key.elem, cx, at).map(|p| p.rect)
     }
 
     /// Repaint the focused poster above an item-menu scrim. The current engine key is an explicit
@@ -1226,37 +1214,23 @@ impl PersonScreen {
         );
     }
 
-    fn draw_shelf_state(&self, p: Painter, env: &Env, person: &Person) {
+    fn draw_shelf_state(&self, p: Painter, env: &Env, person: &Person, focus_elem: Option<u32>, measure: &dyn Measure) {
         if present(person).1 > 0 {
             return;
         }
-        let y = self.scroll.child_top(&self.live_flow(person, None), 1) - self.scroll.scroll.pos;
-        let band = Rect::new(0.0, y, SCR_W, CARD_H);
-        if !person.landed {
-            let phase = crate::ui::widgets::skeleton_phase(self.spin_ms as u32);
+        let ms = self.spin_ms as u32;
+        if !person.landed && !person.unread {
+            // The heading that has not arrived either.
+            let y = self.shelf_row_y(person, 0) - SHELF_LABEL_H;
             crate::ui::widgets::skeleton_bar(
                 p,
                 Rect::new(MARGIN_X, y + TITLE_DY - 32.0, 214.0, 32.0),
-                phase,
+                crate::ui::widgets::skeleton_phase(ms),
             );
-            let cy = y + TITLE_DY + CARD_DY;
-            for i in 0..5 {
-                let cx_ = MARGIN_X + i as f32 * (CARD_W + GAP);
-                crate::ui::widgets::skeleton_sheet(
-                    p,
-                    Rect::new(cx_, cy, CARD_W, CARD_H),
-                    theme::CARD_RING_RAD,
-                    phase,
-                );
-            }
-            return;
         }
-        StatusOverlay::new(
-            band,
-            nj_platform::i18n::msg::browse_person_empty_c(),
-            StatusKind::Empty,
-        )
-        .draw(env, p);
+        self.shelf_state(person, ms)
+            .focused(focus_elem == Some(RETRY_ELEM))
+            .draw_measured(env, p, measure);
     }
 
 }
@@ -1273,23 +1247,25 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
         let Some(p) = self.person(cx) else {
             return;
         };
-        out.push(GroupSpec {
-            id: HEADER_GROUP,
-            kind: GroupKind::Free,
-            seat: Seat::First,
-            reachable: AxisMask::VERTICAL,
-            edge: [
-                EdgeRule::Stop,
-                EdgeRule::Geometric,
-                EdgeRule::Stop,
-                EdgeRule::Stop,
-            ],
-            extent: self.header_anchor(),
-            len: 1,
-            elem: ElemKind::Bare,
-        });
+        if self.header_focusable(p) {
+            out.push(GroupSpec {
+                id: HEADER_GROUP,
+                kind: GroupKind::Free,
+                seat: Seat::First,
+                reachable: AxisMask::VERTICAL,
+                edge: [
+                    EdgeRule::Stop,
+                    EdgeRule::Geometric,
+                    EdgeRule::Stop,
+                    EdgeRule::Stop,
+                ],
+                extent: self.header_anchor(),
+                len: 1,
+                elem: ElemKind::Bare,
+            });
+        }
         if let Some(rect) = self.favourite_rect(cx.measure) {
-            let down = if nshelves(p) > 0 { EdgeRule::Geometric } else { EdgeRule::Stop };
+            let down = if nshelves(p) > 0 || p.unread { EdgeRule::Geometric } else { EdgeRule::Stop };
             out.push(GroupSpec {
                 id: FAV_GROUP,
                 kind: GroupKind::Free,
@@ -1297,6 +1273,18 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 reachable: AxisMask::BOTH,
                 edge: [EdgeRule::Geometric, down, EdgeRule::Stop, EdgeRule::Stop],
                 extent: rect,
+                len: 1,
+                elem: ElemKind::Bare,
+            });
+        }
+        if let Some(extent) = self.retry_rect(p, cx.measure) {
+            out.push(GroupSpec {
+                id: STATUS_GROUP,
+                kind: GroupKind::Free,
+                seat: Seat::First,
+                reachable: AxisMask::BOTH,
+                edge: [EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Stop],
+                extent,
                 len: 1,
                 elem: ElemKind::Bare,
             });
@@ -1311,7 +1299,8 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
     fn group_of(&self, key: &u32, cx: &Cx<'_, H>) -> Option<GroupId> {
         let p = self.person(cx)?;
         match self.locate(p, *key)? {
-            Located::Header => Some(HEADER_GROUP),
+            Located::Header => self.header_focusable(p).then_some(HEADER_GROUP),
+            Located::Retry => Some(STATUS_GROUP),
             Located::Favourite => self.favourite_offered().then_some(FAV_GROUP),
             Located::Shelf(kind, _) => self
                 .offset_shelf(p, kind)
@@ -1353,6 +1342,10 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 let r = self.favourite_rect(cx.measure)?;
                 Some(Placed { rect: r, rest_rect: r, clip: Rect::FULL, index: Some(0) })
             }
+            Located::Retry => {
+                let r = self.retry_rect(p, cx.measure)?;
+                Some(Placed { rect: r, rest_rect: r, clip: Rect::FULL, index: Some(0) })
+            }
             Located::Shelf(kind, _) => self
                 .offset_shelf(p, kind)
                 .and_then(|s| Focusable::<H>::place(&s, key, cx, at)),
@@ -1371,22 +1364,14 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
             entry: self.entry,
             elem: HEADER_ELEM,
         };
-        let returning_card = if self.return_pending {
-            self.card_for_elem(want.elem)
-        } else {
-            None
-        };
         let Some(p) = self.person(cx) else {
-            return if returning_card.is_some() {
-                want
-            } else {
-                header_key
-            };
+            return header_key;
         };
         match self.locate(p, want.elem) {
-            Some(Located::Header) => nj_machine::machine::FocusKey {
+            Some(Located::Header) => self.home_key(p),
+            Some(Located::Retry) => nj_machine::machine::FocusKey {
                 entry: self.entry,
-                elem: HEADER_ELEM,
+                elem: RETRY_ELEM,
             },
             Some(Located::Favourite) if self.favourite_offered() => nj_machine::machine::FocusKey {
                 entry: self.entry,
@@ -1397,13 +1382,9 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
                 entry: self.entry,
                 elem: want.elem,
             },
-            None if returning_card
-                .is_some_and(|card| crate::person::media_resolving(p, card.sid)) =>
-            {
-                want
-            }
-            None if self.card_for_elem(want.elem).is_some() => self.fallback(p),
-            None => header_key,
+            // A *Try again* that something landed on gives way to what landed, like a gone card.
+            None if want.elem == RETRY_ELEM || self.card_for_elem(want.elem).is_some() => self.fallback(p),
+            None => self.home_key(p),
         }
     }
 
@@ -1422,6 +1403,9 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
         }
         if g == FAV_GROUP {
             return nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM };
+        }
+        if g == STATUS_GROUP {
+            return nj_machine::machine::FocusKey { entry: self.entry, elem: RETRY_ELEM };
         }
         for kind in 0..NSHELF {
             if SHELF_GROUP[kind] == g {
@@ -1442,8 +1426,8 @@ impl<H: ContentLike + PersonLike> Focusable<H> for PersonScreen {
 }
 
 impl PersonScreen {
-    /// The control-gone-under-focus fallback: the first PRESENT shelf's own head, else the
-    /// header. Mirrors `clamp_focus`'s observed behaviour exactly — legacy's own comment claimed
+    /// The control-gone-under-focus fallback: the first PRESENT shelf's own head, else
+    /// [`Self::home_key`]. Mirrors `clamp_focus`'s observed behaviour exactly — legacy's own comment claimed
     /// "the last shelf", which the code it sat above never actually did; this states what the code
     /// does, not what the comment said it did.
     fn fallback(&self, p: &Person) -> nj_machine::machine::FocusKey<u32> {
@@ -1452,10 +1436,7 @@ impl PersonScreen {
                 return self.shelf_key(p, kind, 0);
             }
         }
-        nj_machine::machine::FocusKey {
-            entry: self.entry,
-            elem: HEADER_ELEM,
-        }
+        self.home_key(p)
     }
 }
 
@@ -1465,7 +1446,6 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
         match ev {
             ScreenEvent::RestoreMemory(PageMemory::Person(memory)) => {
                 self.restore(memory);
-                self.return_pending = true;
                 Handled::Yes
             }
             ScreenEvent::Tick(t) => {
@@ -1477,18 +1457,7 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                 Handled::Yes
             }
             ScreenEvent::Enter(_) | ScreenEvent::Uncover => {
-                // Unconditional, not gated on `self.person(cx).is_none()` (review round 1, P1):
-                // `Close` and `Open` are both deferred `AppFx::Store` effects applied AFTER this
-                // event is delivered, so a same-identity `Close` queued by an evicted/left body
-                // earlier in this SAME drain (e.g. a stack eviction's `Unmount`, or a `PopTo`
-                // that leaves a same-identity page) can land after this `Enter`/`Uncover` — and a
-                // guard reading the store NOW would see the about-to-be-closed identity and skip
-                // `Open`, leaving the store empty under a page with no pending re-request.
-                // `person::open` is idempotent on the identity it already holds (an early return
-                // before any generation bump / fetch-claim clear / rebuild — see its doc), so
-                // requesting it every time is a genuine no-op whenever the store is already
-                // correctly settled on `(self.sid, self.key)`, and issues the real request
-                // whenever it is not.
+                // Opening a person the store has is no request: it puts this page's one on top again.
                 self.request_store(fx);
                 // A Jellyfin person can be a favourite: read the mark the action shows.
                 if !self.guid.is_empty() && crate::catalog::client_for(self.sid).is_some_and(|c| c.jf().is_some()) {
@@ -1497,17 +1466,9 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                     }
                 }
                 fx.invalidate(Provenance::Nav);
-                self.settle_return_pending(cx);
                 Handled::Yes
             }
             ScreenEvent::FocusMoved { to, by, .. } => {
-                if matches!(by, By::Dir | By::Pointer)
-                    || self
-                        .person(cx)
-                        .is_some_and(|person| self.locate(person, to.elem).is_some())
-                {
-                    self.return_pending = false;
-                }
                 if matches!(
                     self.person(cx).and_then(|p| self.locate(p, to.elem)),
                     Some(Located::Header)
@@ -1522,6 +1483,13 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                 match self.person(cx).and_then(|p| self.locate(p, *e)) {
                     Some(Located::Header) => self.activate_header(cx, fx),
                     Some(Located::Favourite) => self.activate_favourite(fx),
+                    Some(Located::Retry) => {
+                        fx.push(nj_machine::machine::Fx::App(AppFx::Store(
+                            crate::stores::StoreId::Person,
+                            crate::stores::StoreCmd::Person(PersonCmd::Retry),
+                        )));
+                        fx.invalidate(Provenance::Input);
+                    }
                     _ => {}
                 }
                 Handled::Yes
@@ -1531,13 +1499,7 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                 Handled::Yes
             }
             ScreenEvent::PressHold(_) => {
-                if self.focused_item(cx.focus.current, cx).is_some() {
-                    fx.push(nj_machine::machine::Fx::App(AppFx::Content(
-                        ContentReq::ItemMenu,
-                    )));
-                    return Handled::Yes;
-                }
-                Handled::No
+                hold_card(self, self.focused_item(cx.focus.current, cx), cx, fx)
             }
             ScreenEvent::Input(InputEvent {
                 kind:
@@ -1548,22 +1510,12 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                     },
                 ..
             }) => {
-                if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) {
-                    self.return_pending = false;
-                }
                 if *key == Key::Back {
                     fx.push(nj_machine::machine::Fx::App(AppFx::Content(
                         ContentReq::Back,
                     )));
                     return Handled::Yes;
                 }
-                Handled::No
-            }
-            ScreenEvent::Input(InputEvent {
-                kind: InputKind::Click { .. },
-                ..
-            }) => {
-                self.return_pending = false;
                 Handled::No
             }
             ScreenEvent::Input(InputEvent {
@@ -1575,19 +1527,6 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
             ScreenEvent::StoreChanged(ord, _) if *ord == crate::stores::StoreId::Person.ord() => {
                 self.header_dirty = true;
                 self.refresh_store_cache(cx);
-                self.settle_return_pending(cx);
-                Handled::Yes
-            }
-            ScreenEvent::WillLeave(Leave::ForGood) | ScreenEvent::Unmount => {
-                // `&& !self.teardown_closed`: see the field. One teardown, one `Close`, even
-                // though §3.4 delivers this arm twice and the queued command has not run yet.
-                if self.person(cx).is_some() && !self.teardown_closed {
-                    self.teardown_closed = true;
-                    fx.push(nj_machine::machine::Fx::App(AppFx::Store(
-                        crate::stores::StoreId::Person,
-                        crate::stores::StoreCmd::Person(PersonCmd::Close),
-                    )));
-                }
                 Handled::Yes
             }
             _ => Handled::No,
@@ -1620,7 +1559,7 @@ impl<H: ContentLike + PersonLike> Screen<H> for PersonScreen {
         let col = self.scroll;
         let live = self.live_flow(person, cur);
         col.draw(&live, &env, p, f.measure);
-        self.draw_shelf_state(p, &env, person);
+        self.draw_shelf_state(p, &env, person, cur, f.measure);
 
         self.record_stops(f, person, cur);
     }
@@ -1663,20 +1602,22 @@ impl PersonScreen {
     ) {
         if !f.records_stops() { return; }
         let hp = f.painter;
-        f.stop(
-            hp,
-            Stop {
-                key: nj_machine::machine::FocusKey {
-                    entry: self.entry,
-                    elem: HEADER_ELEM,
+        if self.header_focusable(person) {
+            f.stop(
+                hp,
+                Stop {
+                    key: nj_machine::machine::FocusKey {
+                        entry: self.entry,
+                        elem: HEADER_ELEM,
+                    },
+                    rect: self.header_rect(),
+                    rest_rect: self.header_rect(),
+                    clip: Rect::FULL,
+                    hover: Hover::Focus,
+                    activate: Activate::Direct,
                 },
-                rect: self.header_rect(),
-                rest_rect: self.header_rect(),
-                clip: Rect::FULL,
-                hover: Hover::Focus,
-                activate: Activate::Direct,
-            },
-        );
+            );
+        }
         for kind in 0..NSHELF {
             let Some(shelf) = self.offset_shelf(person, kind) else {
                 continue;
@@ -1705,6 +1646,16 @@ impl PersonScreen {
             let hp = f.painter;
             f.stop(hp, Stop {
                 key: nj_machine::machine::FocusKey { entry: self.entry, elem: FAV_ELEM },
+                rect: r,
+                rest_rect: r,
+                clip: Rect::FULL,
+                hover: Hover::Focus,
+                activate: Activate::Direct,
+            });
+        }
+        if let Some(r) = self.retry_rect(person, f.measure).filter(|r| crate::ui::on_axis(r.y, r.h, SCR_H, 0.0)) {
+            f.stop(hp, Stop {
+                key: nj_machine::machine::FocusKey { entry: self.entry, elem: RETRY_ELEM },
                 rect: r,
                 rest_rect: r,
                 clip: Rect::FULL,
@@ -1758,15 +1709,6 @@ mod tests {
             press: PressRead::default(),
             focus: FocusRead::default(),
             owner: InputOwner::Entry(EntryId(0)),
-        }
-    }
-
-    fn cx_at<'a>(m: &'a FixtureMeasure, person: crate::person::PersonView<'a>, focus: nj_machine::machine::FocusKey<u32>) -> Cx<'a, PersonHost> {
-        Cx {
-            focus: FocusRead {
-                current: Some(focus),
-            ..Default::default() },
-            ..cx(m, person)
         }
     }
 
@@ -1831,7 +1773,7 @@ mod tests {
             }
             bits
         });
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// **The frozen-animator regression class, closed for the header skeleton's spinner (phase 12
@@ -1885,7 +1827,7 @@ mod tests {
                 "a pending header skeleton must present every frame it is on screen (ms={ms})"
             );
         }
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
         crate::jf::seat::reset_for_test();
         crate::catalog::reset_servers_for_test();
     }
@@ -1910,83 +1852,6 @@ mod tests {
                 crate::stores::StoreCmd::Person(PersonCmd::Open { sid, key, guid, name, thumb })))
                 if *sid == ServerId::from_raw(2) && key == "161" && guid == "person-guid"
                     && name == "Person Name" && thumb == "thumb"));
-
-        let mut store = crate::stores::person::PersonStore::default();
-        store.run(PersonCmd::Open { sid: ServerId::from_raw(2), key: "161".into(),
-            guid: "person-guid".into(), name: "Person Name".into(), thumb: "thumb".into() });
-        out.clear();
-        {
-            let context = cx(&measure, store.view());
-            let mut fx = Effects::new(&mut out, nj_machine::machine::MachineId::Instance(
-                nj_machine::machine::InstanceId(0)), &mut present);
-            Machine::<PersonHost>::step(
-                &mut screen, &ScreenEvent::WillLeave(Leave::ForGood), &context, &mut fx);
-        }
-        assert!(matches!(&out[0].fx,
-            nj_machine::machine::Fx::App(AppFx::Store(crate::stores::StoreId::Person,
-                crate::stores::StoreCmd::Person(PersonCmd::Close)))));
-        assert!(store.view().current().is_some(),
-            "the screen emits; only the addressed Bridge is allowed to apply the command");
-    }
-
-    /// §3.4's `pop_sequence` delivers `WillLeave(ForGood)` AND `Unmount` to the same body before
-    /// either event's queued effects have run (`AppFx::Store` is deferred to the addressed
-    /// Bridge). Mirrors the `#119`/`teardown_cleared` regression in `screens/detail/mod.rs`: an
-    /// un-latched `self.person(cx).is_some()` guard reads the store as still populated on the
-    /// second event and emits a SECOND non-idempotent `Close` (#126).
-    #[test]
-    fn teardown_closes_the_person_store_exactly_once() {
-        let mut screen = PersonScreen::new(
-            EntryId(0), ServerId::from_raw(2), "161".into(), "person-guid".into(),
-            "Person Name".into(), "thumb".into());
-        let measure = FixtureMeasure;
-        let mut store = crate::stores::person::PersonStore::default();
-        store.run(PersonCmd::Open { sid: ServerId::from_raw(2), key: "161".into(),
-            guid: "person-guid".into(), name: "Person Name".into(), thumb: "thumb".into() });
-        let mut present = nj_machine::present::Present::new();
-        let mut out = Vec::new();
-        let context = cx(&measure, store.view());
-        {
-            let mut fx = Effects::new(&mut out, nj_machine::machine::MachineId::Instance(
-                nj_machine::machine::InstanceId(0)), &mut present);
-            Machine::<PersonHost>::step(
-                &mut screen, &ScreenEvent::WillLeave(Leave::ForGood), &context, &mut fx);
-            // The queued Close has not been applied to `store` yet — it is still populated when
-            // Unmount arrives, exactly as `pop_sequence` delivers it.
-            Machine::<PersonHost>::step(
-                &mut screen, &ScreenEvent::Unmount, &context, &mut fx);
-        }
-        let closes = out.iter().filter(|s| matches!(&s.fx,
-            nj_machine::machine::Fx::App(AppFx::Store(crate::stores::StoreId::Person,
-                crate::stores::StoreCmd::Person(PersonCmd::Close))))).count();
-        assert_eq!(closes, 1,
-            "WillLeave(ForGood) then Unmount must close the Person store exactly once, not twice");
-    }
-
-    /// A bare `Unmount` (no preceding `WillLeave`) must also close the store exactly once — the
-    /// latch must not suppress the only teardown event when there is no pair.
-    #[test]
-    fn unmount_alone_closes_the_person_store_once() {
-        let mut screen = PersonScreen::new(
-            EntryId(0), ServerId::from_raw(2), "161".into(), "person-guid".into(),
-            "Person Name".into(), "thumb".into());
-        let measure = FixtureMeasure;
-        let mut store = crate::stores::person::PersonStore::default();
-        store.run(PersonCmd::Open { sid: ServerId::from_raw(2), key: "161".into(),
-            guid: "person-guid".into(), name: "Person Name".into(), thumb: "thumb".into() });
-        let mut present = nj_machine::present::Present::new();
-        let mut out = Vec::new();
-        let context = cx(&measure, store.view());
-        {
-            let mut fx = Effects::new(&mut out, nj_machine::machine::MachineId::Instance(
-                nj_machine::machine::InstanceId(0)), &mut present);
-            Machine::<PersonHost>::step(
-                &mut screen, &ScreenEvent::Unmount, &context, &mut fx);
-        }
-        let closes = out.iter().filter(|s| matches!(&s.fx,
-            nj_machine::machine::Fx::App(AppFx::Store(crate::stores::StoreId::Person,
-                crate::stores::StoreCmd::Person(PersonCmd::Close))))).count();
-        assert_eq!(closes, 1, "a bare Unmount must close the Person store exactly once");
     }
 
     /// Focus left on a Favourite action that is not offered goes to the first present shelf.
@@ -2005,7 +1870,7 @@ mod tests {
             focus_of(&s, &store, 0, 0),
             "falls to the first present shelf's own head"
         );
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// **`focused_item`/`focused_target` split** — mining `ui/person.rs`'s own regression: the
@@ -2038,7 +1903,7 @@ mod tests {
             Some("m1")
         );
         let _ = &mut s;
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// A shelf that has vanished under the focus re-seats by IDENTITY first (the merge-redivide
@@ -2071,7 +1936,7 @@ mod tests {
         let got = Focusable::<PersonHost>::reconcile(&s, want, &cx(&m, store.view()));
         assert_eq!(got, focus_of(&s, &store, 0, 0));
         let _ = &mut s;
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// A shelf that disappears ENTIRELY (not merely shrinks) hands focus to the other present
@@ -2090,7 +1955,7 @@ mod tests {
             "movies is the only present shelf left"
         );
         let _ = &mut s;
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// The action line follows the biography's text column, and in the compact header with no
@@ -2139,6 +2004,62 @@ mod tests {
         }
     }
 
+    /// Shelves that cannot be read: the read-out stands where the tiles would, its *Try again* is
+    /// the page's focus when the header offers nothing, one press asks again, and what lands takes
+    /// the control's place.
+    #[test]
+    fn a_person_whose_shelves_fail_offers_try_again_in_the_tiles_place() {
+        let _serial = nj_base::testlock::serial();
+        crate::catalog::reset_servers_for_test();
+        // A slot with no server behind it: its fetch fails as soon as it is pumped.
+        let sid = ServerId::from_raw(0);
+        let mut store = crate::stores::person::PersonStore::default();
+        store.run(PersonCmd::Open { sid, key: "161".into(), guid: String::new(), name: "Ada".into(),
+            thumb: String::new() });
+        let mut s = PersonScreen::new(EntryId(0), sid, "161".into(), String::new(), "Ada".into(), String::new());
+        store.pump(&nj_machine::landgate::Gate::default(), 0);
+        let measure = FixtureMeasure;
+        s.refresh_store_cache(&cx(&measure, store.view()));
+        let person = store.view().current().unwrap();
+        assert!(person.unread);
+        s.remeasure_header(person, &measure);
+
+        let at = |elem| nj_machine::machine::FocusKey { entry: EntryId(0), elem };
+        let tiles_y = s.shelf_row_y(person, 0);
+        let action = s.retry_rect(person, &measure).expect("Try again");
+        assert!(action.y > tiles_y && action.y + action.h < tiles_y + CARD_H);
+        let mut groups = Vec::new();
+        Focusable::<PersonHost>::groups(&s, &cx(&measure, store.view()), &mut groups);
+        assert_eq!(groups.iter().map(|g| g.id).collect::<Vec<_>>(), [STATUS_GROUP]);
+        assert_eq!(Focusable::<PersonHost>::reconcile(&s, at(HEADER_ELEM), &cx(&measure, store.view())), at(RETRY_ELEM));
+
+        let mut present = nj_machine::present::Present::new();
+        let mut out = Vec::new();
+        {
+            let context = cx(&measure, store.view());
+            let mut fx = Effects::new(&mut out, nj_machine::machine::MachineId::Instance(
+                nj_machine::machine::InstanceId(0)), &mut present);
+            Machine::<PersonHost>::step(&mut s, &ScreenEvent::Activate(RETRY_ELEM), &context, &mut fx);
+        }
+        assert!(out.iter().any(|st| matches!(&st.fx, nj_machine::machine::Fx::App(AppFx::Store(
+            crate::stores::StoreId::Person, crate::stores::StoreCmd::Person(PersonCmd::Retry))))));
+
+        // With a Favourite the header keeps the focus, and Down walks to Try again.
+        s.favourite = super::super::registry::FavouriteMark::known_for_test(false);
+        s.refresh_store_cache(&cx(&measure, store.view()));
+        assert_eq!(Focusable::<PersonHost>::reconcile(&s, at(HEADER_ELEM), &cx(&measure, store.view())), at(HEADER_ELEM));
+        assert!(s.links_c.iter().any(|l| l.from == FAV_GROUP && l.dir == Dir::Down && l.to == STATUS_GROUP));
+
+        let place = s.shelf_row_y(store.view().current().unwrap(), 0);
+        store.install_for_test(vec![item("m0")], Vec::new());
+        s.refresh_store_cache(&cx(&measure, store.view()));
+        assert_eq!(s.shelf_row_y(store.view().current().unwrap(), 0), place, "the shelf comes where the read-out was");
+        assert!(s.retry_rect(store.view().current().unwrap(), &measure).is_none());
+        assert_eq!(Focusable::<PersonHost>::reconcile(&s, at(RETRY_ELEM), &cx(&measure, store.view())),
+            focus_of(&s, &store, 0, 0));
+        store.run(PersonCmd::Reset);
+    }
+
     /// A Jellyfin person's action line is the Favourite, and Down from the header lands on it.
     #[test]
     fn a_jellyfin_person_s_action_line_is_the_favourite_alone() {
@@ -2163,7 +2084,7 @@ mod tests {
             "Down from the header lands on the Favourite");
         assert!(s.links_c.iter().all(|l| l.from != FAV_GROUP || l.dir != Dir::Left), "nothing to its left");
         assert_eq!(s.favourite_rect(&measure).unwrap().x, col_x(s.header.exp_d));
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
         crate::jf::seat::reset_for_test();
         crate::catalog::reset_servers_for_test();
     }
@@ -2192,7 +2113,7 @@ mod tests {
             if id == "5d77682aeb5d26001f1de4b0")));
         assert_eq!(s.favourite.known(), Some(true));
         assert_eq!(s.favourite_label(), nj_platform::i18n::msg::jellyfin_favourites_remove_c());
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// The Favourite stop is appended after the shelf stops, so a stale unscrolled pill rectangle
@@ -2245,7 +2166,7 @@ mod tests {
         s.record_stops(&mut frame, store.view().current().unwrap(), None);
         assert!(frame.stops().iter().all(|stop| stop.key.elem != FAV_ELEM),
             "an action wholly above the viewport registers no pointer stop");
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// **Header pending vs answered-with-nothing vs answered-fully** — `header_flow`'s three
@@ -2295,7 +2216,7 @@ mod tests {
         s.header = header_flow(false, &long, false, false, &m);
         s.header_dirty = true;
         assert!(!s.bio_more(), "a header awaiting its remeasure offers no panel yet");
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// A page with NO shelves at all still walks header ↔ Favourite, and OK on either does nothing to
@@ -2323,7 +2244,7 @@ mod tests {
             }), &cx(&FixtureMeasure, store.view()))
             .is_none());
         let _ = &s;
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// `PressCommit` leaves immediately through the content contract; there is no pending latch.
@@ -2368,7 +2289,7 @@ mod tests {
             nj_machine::machine::Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Detail { sid, rk })))
                 if *sid == ServerId::UNSET && rk == "m0"
         )));
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// An explicit D-pad/pointer arrival on the header marks it (the bio truncation mark may show
@@ -2420,7 +2341,7 @@ mod tests {
             s.header_marked,
             "an explicit D-pad press onto the header marks it"
         );
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     fn hash(s: &PersonScreen) -> u64 {
@@ -2434,7 +2355,7 @@ mod tests {
     #[test]
     fn logical_state_hash_includes_the_full_card_registry_and_counter() {
         let _serial = nj_base::testlock::serial();
-        let (mut store, mut a) = seed(1, 0);
+        let (mut store, a) = seed(1, 0);
         let mut b = PersonScreen::new(
             EntryId(0),
             ServerId::UNSET,
@@ -2455,15 +2376,7 @@ mod tests {
         b.cards.next = a.cards.next;
         b.cards.keys[0].elem += 1;
         assert_ne!(hash(&a), hash(&b), "the identity registry is part of state");
-        b.cards = a.cards.clone();
-        b.return_pending = true;
-        assert_ne!(
-            hash(&a),
-            hash(&b),
-            "return hydration changes future reconciliation even when the page draws identically"
-        );
-        let _ = &mut a;
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     /// Entry eviction preserves the identity interner in PageMemory. A reordered landing after
@@ -2507,7 +2420,7 @@ mod tests {
                 .map(|m| m.rk.as_str()),
             Some("m1")
         );
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     #[test]
@@ -2530,510 +2443,28 @@ mod tests {
             "request-time memory merges into a live interner instead of replacing it"
         );
         assert_eq!(screen.cards.next, live_next);
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
-    fn pending_share_return(
-        measure: &FixtureMeasure,
-    ) -> (
-        crate::stores::person::PersonStore,
-        PersonScreen,
-        nj_machine::machine::FocusKey<u32>,
-        ServerId,
-        ServerId,
-    ) {
-        crate::catalog::reset_servers_for_test();
-        let origin =
-            crate::catalog::register_for_test("person-pending-origin", "127.0.0.1", 1, "a", "cid");
-        let share =
-            crate::catalog::register_for_test("person-pending-share", "127.0.0.1", 2, "b", "cid");
-        let mut store = crate::stores::person::PersonStore::default();
-        store.run(PersonCmd::Open { sid: origin, key: "161".into(),
-            guid: "5d77682aeb5d26001f1de4b0".into(), name: "Idina Menzel".into(),
-            thumb: String::new() });
-        let mut original = PersonScreen::new(
-            EntryId(0),
-            origin,
-            "161".to_string(),
-            "5d77682aeb5d26001f1de4b0".to_string(),
-            "Idina Menzel".to_string(),
-            String::new(),
-        );
-        store.install_source_for_test(share, vec![item_on(share, "wanted")], Vec::new());
-        original.sync_card_keys(&cx(measure, store.view()));
-        let old_focus = focus_of(&original, &store, 0, 0);
-        let PageMemory::Person(memory) =
-            Screen::<PersonHost>::memory_at(&original, Some(old_focus))
-        else {
-            panic!("Person must persist its interner through PageMemory::Person");
-        };
-
-        store.run(PersonCmd::Close);
-        let mut returned = PersonScreen::new(
-            EntryId(0),
-            origin,
-            "161".to_string(),
-            "5d77682aeb5d26001f1de4b0".to_string(),
-            "Idina Menzel".to_string(),
-            String::new(),
-        );
-        returned.restore(&memory);
-        let mut present = nj_machine::present::Present::new();
-        let mut out = Vec::new();
-        let mut fx = Effects::new(
-            &mut out,
-            nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)),
-            &mut present,
-        );
-        Machine::<PersonHost>::step(
-            &mut returned,
-            &ScreenEvent::RestoreMemory(PageMemory::Person(memory)),
-            &cx_at(measure, store.view(), old_focus),
-            &mut fx,
-        );
-        Machine::<PersonHost>::step(
-            &mut returned,
-            &ScreenEvent::Enter(Enter::Restored),
-            &cx_at(measure, store.view(), old_focus),
-            &mut fx,
-        );
-        store.run(PersonCmd::Open { sid: origin, key: "161".into(),
-            guid: "5d77682aeb5d26001f1de4b0".into(), name: "Idina Menzel".into(),
-            thumb: String::new() });
-        store.install_source_for_test(
-            origin,
-            vec![item_on(origin, "available")],
-            Vec::new(),
-        );
-        Machine::<PersonHost>::step(
-            &mut returned,
-            &ScreenEvent::StoreChanged(crate::stores::StoreId::Person.ord(), 1),
-            &cx_at(measure, store.view(), old_focus),
-            &mut fx,
-        );
-        assert!(returned.return_pending);
-        assert_eq!(
-            Focusable::<PersonHost>::reconcile(&returned, old_focus, &cx_at(measure, store.view(), old_focus)),
-            old_focus
-        );
-        (store, returned, old_focus, origin, share)
-    }
-
+    /// Another person's page on top, and Back: the first page has its titles, its card and its scroll
+    /// at once, without a request having run.
     #[test]
-    fn a_direction_abandons_an_unavailable_return_card_and_allows_fallback() {
+    fn a_covered_page_keeps_its_person() {
         let _serial = nj_base::testlock::serial();
-        let measure = FixtureMeasure;
-        let (mut store, mut returned, old_focus, _origin, _share) = pending_share_return(&measure);
-        let mut present = nj_machine::present::Present::new();
-        let mut out = Vec::new();
-        let mut fx = Effects::new(
-            &mut out,
-            nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)),
-            &mut present,
-        );
-        let right = ScreenEvent::Input(InputEvent {
-            at: Tick::default(),
-            source: nj_machine::machine::Source::Replay,
-            kind: InputKind::Key {
-                key: Key::Right,
-                sym: 0,
-                wcode: 0,
-                edge: Edge::Down,
-                at_edge: false,
-                held_ms: 0,
-            },
-        });
-        assert_eq!(
-            Machine::<PersonHost>::step(
-                &mut returned,
-                &right,
-                &cx_at(&measure, store.view(), old_focus),
-                &mut fx,
-            ),
-            Handled::No,
-            "the engine still owns directional movement"
-        );
-        assert!(!returned.return_pending);
-        assert_eq!(
-            Focusable::<PersonHost>::reconcile(&returned, old_focus, &cx_at(&measure, store.view(), old_focus)),
-            focus_of(&returned, &store, 0, 0),
-            "the same frame's dispatcher reconcile can seat the available card"
-        );
-        store.run(PersonCmd::Close);
-        crate::catalog::reset_servers_for_test();
-    }
-
-    #[test]
-    fn a_click_abandons_an_unavailable_return_card() {
-        let _serial = nj_base::testlock::serial();
-        let measure = FixtureMeasure;
-        let (mut store, mut returned, old_focus, _origin, _share) = pending_share_return(&measure);
-        let available = focus_of(&returned, &store, 0, 0);
-        let mut present = nj_machine::present::Present::new();
-        let mut out = Vec::new();
-        let mut fx = Effects::new(
-            &mut out,
-            nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)),
-            &mut present,
-        );
-        let click = ScreenEvent::Input(InputEvent {
-            at: Tick::default(),
-            source: nj_machine::machine::Source::Replay,
-            kind: InputKind::Click {
-                x: 0.0,
-                y: 0.0,
-                hit: Some(available.elem),
-            },
-        });
-        assert_eq!(
-            Machine::<PersonHost>::step(
-                &mut returned,
-                &click,
-                &cx_at(&measure, store.view(), old_focus),
-                &mut fx,
-            ),
-            Handled::No
-        );
-        assert!(!returned.return_pending);
-        store.run(PersonCmd::Close);
-        crate::catalog::reset_servers_for_test();
-    }
-
-    #[test]
-    fn a_successful_empty_source_answer_releases_the_return_card_to_fallback() {
-        let _serial = nj_base::testlock::serial();
-        let measure = FixtureMeasure;
-        let (mut store, mut returned, old_focus, _origin, share) = pending_share_return(&measure);
-        store.install_source_for_test(share, Vec::new(), Vec::new());
-        let mut present = nj_machine::present::Present::new();
-        let mut out = Vec::new();
-        let mut fx = Effects::new(
-            &mut out,
-            nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)),
-            &mut present,
-        );
-        Machine::<PersonHost>::step(
-            &mut returned,
-            &ScreenEvent::StoreChanged(crate::stores::StoreId::Person.ord(), 2),
-            &cx_at(&measure, store.view(), old_focus),
-            &mut fx,
-        );
-        assert!(
-            !returned.return_pending,
-            "a successful empty media answer is terminal for this saved source"
-        );
-        assert_eq!(
-            Focusable::<PersonHost>::reconcile(&returned, old_focus, &cx_at(&measure, store.view(), old_focus)),
-            focus_of(&returned, &store, 0, 0)
-        );
-        store.run(PersonCmd::Close);
-        crate::catalog::reset_servers_for_test();
-    }
-
-    /// Returning to a retained Person A first reclaims the single-slot store from Person B. That
-    /// request is asynchronous: until A's own shelves land, the old engine key is deliberately
-    /// absent from the published rows. Reconciliation must hold that known identity instead of
-    /// rewriting the engine cursor to Header; the reordered landing can then resolve the same key
-    /// back to the same movie without a screen-local focus copy.
-    #[test]
-    fn retained_back_holds_the_known_card_key_until_the_requested_person_lands() {
-        let _serial = nj_base::testlock::serial();
-        crate::catalog::reset_servers_for_test();
-        let origin =
-            crate::catalog::register_for_test("person-return-origin", "127.0.0.1", 1, "a", "cid");
-        let share =
-            crate::catalog::register_for_test("person-return-share", "127.0.0.1", 2, "b", "cid");
-        let mut store = crate::stores::person::PersonStore::default();
-        store.run(PersonCmd::Open { sid: origin, key: "161".into(),
-            guid: "5d77682aeb5d26001f1de4b0".into(), name: "Idina Menzel".into(),
-            thumb: String::new() });
-        let mut first = PersonScreen::new(
-            EntryId(0),
-            origin,
-            "161".to_string(),
-            "5d77682aeb5d26001f1de4b0".to_string(),
-            "Idina Menzel".to_string(),
-            String::new(),
-        );
-        store.install_source_for_test(
-            share,
-            vec![item_on(share, "m0"), item_on(share, "m1")],
-            Vec::new(),
-        );
-        first.sync_card_keys(&cx(&FixtureMeasure, store.view()));
-        let old_focus = focus_of(&first, &store, 0, 1);
-        assert_eq!(
-            first
-                .focused_item(Some(old_focus), &cx(&FixtureMeasure, store.view()))
-                .map(|movie| movie.rk.as_str()),
-            Some("m1")
-        );
-        let PageMemory::Person(memory) = Screen::<PersonHost>::memory_at(&first, Some(old_focus))
-        else {
-            panic!("Person must persist its interner through PageMemory::Person");
-        };
-
-        let _other = PersonScreen::new(
-            EntryId(8),
-            origin,
-            "other".to_string(),
-            "other-guid".to_string(),
-            "Other Person".to_string(),
-            String::new(),
-        );
-        store.run(PersonCmd::Open { sid: origin, key: "other".into(), guid: "other-guid".into(),
-            name: "Other Person".into(), thumb: String::new() });
-        assert!(first.person(&cx(&FixtureMeasure, store.view())).is_none(), "Person B displaced Person A");
-
-        let measure = FixtureMeasure;
-        let mut present = nj_machine::present::Present::new();
-        let mut out = Vec::new();
-        let mut fx = Effects::new(
-            &mut out,
-            nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)),
-            &mut present,
-        );
-        Machine::<PersonHost>::step(
-            &mut first,
-            &ScreenEvent::RestoreMemory(PageMemory::Person(memory)),
-            &cx_at(&measure, store.view(), old_focus),
-            &mut fx,
-        );
-        Machine::<PersonHost>::step(
-            &mut first,
-            &ScreenEvent::StoreChanged(crate::stores::StoreId::Person.ord(), 1),
-            &cx_at(&measure, store.view(), old_focus),
-            &mut fx,
-        );
-        assert!(
-            first.return_pending,
-            "Person B's store notice is not an answer about A"
-        );
-        assert_eq!(
-            Focusable::<PersonHost>::reconcile(&first, old_focus, &cx_at(&measure, store.view(), old_focus)),
-            old_focus,
-            "a wrong-person notice cannot consume return hydration"
-        );
-        Machine::<PersonHost>::step(
-            &mut first,
-            &ScreenEvent::Enter(Enter::Restored),
-            &cx_at(&measure, store.view(), old_focus),
-            &mut fx,
-        );
-        store.run(PersonCmd::Open { sid: origin, key: "161".into(),
-            guid: "5d77682aeb5d26001f1de4b0".into(), name: "Idina Menzel".into(),
-            thumb: String::new() });
-        assert!(first.person(&cx(&FixtureMeasure, store.view())).is_some(), "return reclaims Person A's store");
-        assert!(
-            first.person(&cx(&FixtureMeasure, store.view())).unwrap().shelf(0).is_empty(),
-            "the addressed shelves have not landed yet"
-        );
-        assert_eq!(
-            Focusable::<PersonHost>::reconcile(&first, old_focus, &cx_at(&measure, store.view(), old_focus)),
-            old_focus,
-            "a known return identity must survive the empty resolving interval"
-        );
-
-        store.install_source_for_test(
-            origin,
-            vec![item_on(origin, "other-source-card")],
-            Vec::new(),
-        );
-        Machine::<PersonHost>::step(
-            &mut first,
-            &ScreenEvent::StoreChanged(crate::stores::StoreId::Person.ord(), 2),
-            &cx_at(&measure, store.view(), old_focus),
-            &mut fx,
-        );
-        assert!(
-            first.person(&cx(&FixtureMeasure, store.view())).unwrap().landed,
-            "another source has enough content to settle the page-level spinner"
-        );
-        assert_eq!(
-            Focusable::<PersonHost>::reconcile(&first, old_focus, &cx_at(&measure, store.view(), old_focus)),
-            old_focus,
-            "page-level landed must not settle the saved card's still-resolving source"
-        );
-
-        store.install_source_for_test(
-            share,
-            vec![item_on(share, "m1"), item_on(share, "m0")],
-            Vec::new(),
-        );
-        Machine::<PersonHost>::step(
-            &mut first,
-            &ScreenEvent::StoreChanged(crate::stores::StoreId::Person.ord(), 3),
-            &cx_at(&measure, store.view(), old_focus),
-            &mut fx,
-        );
-        assert!(
-            !first.return_pending,
-            "the matching card landing retires hydration"
-        );
-        let restored =
-            Focusable::<PersonHost>::reconcile(&first, old_focus, &cx_at(&measure, store.view(), old_focus));
-        assert_eq!(restored, old_focus);
-        assert_eq!(
-            first
-                .focused_item(Some(restored), &cx(&FixtureMeasure, store.view()))
-                .map(|movie| movie.rk.as_str()),
-            Some("m1"),
-            "the reordered landing resolves the preserved identity"
-        );
-        store.run(PersonCmd::Close);
-        crate::catalog::reset_servers_for_test();
-    }
-
-    /// The same delayed interval exists after the dispatcher's body cap evicts the Person screen:
-    /// PageMemory restores the interner before `Enter(Restored)`, while the new body has already
-    /// opened an empty A store. The saved engine key must remain intact until A's shelves arrive.
-    #[test]
-    fn cold_remount_holds_the_memory_interner_key_until_reordered_shelves_land() {
-        let _serial = nj_base::testlock::serial();
-        crate::catalog::reset_servers_for_test();
-        let sid = crate::catalog::register_for_test("person-cold-return", "127.0.0.1", 1, "a", "cid");
-        let mut store = crate::stores::person::PersonStore::default();
-        store.run(PersonCmd::Open { sid, key: "161".into(),
-            guid: "5d77682aeb5d26001f1de4b0".into(), name: "Idina Menzel".into(),
-            thumb: String::new() });
-        let mut original = PersonScreen::new(
-            EntryId(0),
-            sid,
-            "161".to_string(),
-            "5d77682aeb5d26001f1de4b0".to_string(),
-            "Idina Menzel".to_string(),
-            String::new(),
-        );
-        store.install_source_for_test(
-            sid,
-            vec![item_on(sid, "m0"), item_on(sid, "m1")],
-            Vec::new(),
-        );
-        original.sync_card_keys(&cx(&FixtureMeasure, store.view()));
-        let old_focus = focus_of(&original, &store, 0, 1);
-        let PageMemory::Person(memory) =
-            Screen::<PersonHost>::memory_at(&original, Some(old_focus))
-        else {
-            panic!("Person must persist its interner through PageMemory::Person");
-        };
-
-        store.run(PersonCmd::Close);
-        let mut remounted = PersonScreen::new(
-            EntryId(0),
-            sid,
-            "161".to_string(),
-            "5d77682aeb5d26001f1de4b0".to_string(),
-            "Idina Menzel".to_string(),
-            String::new(),
-        );
-        remounted.restore(&memory);
-
-        let measure = FixtureMeasure;
-        let mut present = nj_machine::present::Present::new();
-        let mut out = Vec::new();
-        let mut fx = Effects::new(
-            &mut out,
-            nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)),
-            &mut present,
-        );
-        Machine::<PersonHost>::step(
-            &mut remounted,
-            &ScreenEvent::RestoreMemory(PageMemory::Person(memory)),
-            &cx_at(&measure, store.view(), old_focus),
-            &mut fx,
-        );
-        Machine::<PersonHost>::step(
-            &mut remounted,
-            &ScreenEvent::Enter(Enter::Restored),
-            &cx_at(&measure, store.view(), old_focus),
-            &mut fx,
-        );
-        store.run(PersonCmd::Open { sid, key: "161".into(),
-            guid: "5d77682aeb5d26001f1de4b0".into(), name: "Idina Menzel".into(),
-            thumb: String::new() });
-        assert!(remounted.person(&cx(&FixtureMeasure, store.view())).unwrap().shelf(0).is_empty());
-        assert_eq!(
-            Focusable::<PersonHost>::reconcile(&remounted, old_focus, &cx_at(&measure, store.view(), old_focus)),
-            old_focus,
-            "CAP eviction must not turn the saved card identity into Header while A reloads"
-        );
-
-        store.install_source_for_test(
-            sid,
-            vec![item_on(sid, "m1"), item_on(sid, "m0")],
-            Vec::new(),
-        );
-        Machine::<PersonHost>::step(
-            &mut remounted,
-            &ScreenEvent::StoreChanged(crate::stores::StoreId::Person.ord(), 2),
-            &cx_at(&measure, store.view(), old_focus),
-            &mut fx,
-        );
-        assert!(!remounted.return_pending);
-        let restored =
-            Focusable::<PersonHost>::reconcile(&remounted, old_focus, &cx_at(&measure, store.view(), old_focus));
-        assert_eq!(restored, old_focus);
-        assert_eq!(
-            remounted
-                .focused_item(Some(restored), &cx(&FixtureMeasure, store.view()))
-                .map(|movie| movie.rk.as_str()),
-            Some("m1")
-        );
-        store.run(PersonCmd::Close);
-        crate::catalog::reset_servers_for_test();
-    }
-
-    #[test]
-    fn restore_reclaims_only_a_displaced_store_and_preserves_shell_scroll() {
-        let _serial = nj_base::testlock::serial();
-        let (mut store, mut first) = seed(2, 0);
+        let (mut store, mut first) = seed(3, 0);
         first.scroll.scroll.jump(173.0);
-        let _other = PersonScreen::new(
-            EntryId(8),
-            ServerId::UNSET,
-            "other".to_string(),
-            "other-guid".to_string(),
-            "Other Person".to_string(),
-            String::new(),
-        );
+        first.sync_card_keys(&cx(&FixtureMeasure, store.view()));
+        let focus = focus_of(&first, &store, 0, 2);
         store.run(PersonCmd::Open { sid: ServerId::UNSET, key: "other".into(),
             guid: "other-guid".into(), name: "Other Person".into(), thumb: String::new() });
-        assert!(first.person(&cx(&FixtureMeasure, store.view())).is_none());
-
-        let measure = FixtureMeasure;
-        let mut present = nj_machine::present::Present::new();
-        let mut out = Vec::new();
-        let mut fx = Effects::new(
-            &mut out,
-            nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)),
-            &mut present,
-        );
-        Machine::<PersonHost>::step(
-            &mut first,
-            &ScreenEvent::Enter(Enter::Restored),
-            &cx(&measure, store.view()),
-            &mut fx,
-        );
-        store.run(PersonCmd::Open { sid: ServerId::UNSET, key: "161".into(),
-            guid: "5d77682aeb5d26001f1de4b0".into(), name: "Idina Menzel".into(),
-            thumb: String::new() });
-        assert!(first.person(&cx(&FixtureMeasure, store.view())).is_some());
+        assert_eq!(store.view().current().map(|p| p.key.as_str()), Some("other"));
+        assert_eq!(Focusable::<PersonHost>::reconcile(&first, focus, &cx(&FixtureMeasure, store.view())), focus);
+        assert_eq!(first.focused_item(Some(focus), &cx(&FixtureMeasure, store.view())).map(|m| m.rk.as_str()), Some("m2"));
+        // the upper page leaves the stack
+        store.keep(|_, key| key != "other");
+        assert_eq!(store.view().current().map(|p| p.key.as_str()), Some("161"));
         assert_eq!(first.scroll.scroll.pos, 173.0);
-
-        // A second restore while the matching store is already current is a true no-op.
-        let before_gen = store.gen();
-        Machine::<PersonHost>::step(
-            &mut first,
-            &ScreenEvent::Enter(Enter::Restored),
-            &cx(&measure, store.view()),
-            &mut fx,
-        );
-        assert_eq!(
-            store.gen(),
-            before_gen
-        );
-        assert_eq!(first.scroll.scroll.pos, 173.0);
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     #[test]
@@ -3089,13 +2520,13 @@ mod tests {
 
         assert!(out.iter().any(|st| matches!(
             &st.fx,
-            nj_machine::machine::Fx::App(AppFx::Content(ContentReq::ItemMenu))
+            nj_machine::machine::Fx::App(AppFx::Content(ContentReq::ItemMenu(_)))
         )));
         assert!(out.iter().any(|st| matches!(
             &st.fx,
             nj_machine::machine::Fx::App(AppFx::Content(ContentReq::Back))
         )));
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     #[test]
@@ -3120,7 +2551,7 @@ mod tests {
             (hit.x, hit.y, hit.w, hit.h),
             "place and the recorded stop share the hit geometry"
         );
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     #[test]
@@ -3138,7 +2569,7 @@ mod tests {
             Focusable::<PersonHost>::neighbour(&s, last, Dir::Right, &context),
             Step::Edge
         ));
-        store.run(PersonCmd::Close);
+        store.run(PersonCmd::Reset);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::screens::registry::{AppFx, AppLike, ContentArg, ContentReq, HomeTab, 
 use crate::ui::form::{Form, FormSection, FormTable, RowKey, RowKind};
 use crate::ui::frame::Budget;
 use crate::ui::route_screen::{RouteGround, RouteLayout};
-use crate::ui::screen::{At, Dir, DrawFrame, Enter, FocusTarget, Focusable, GroupSpec, Link, Part,
+use crate::ui::screen::{At, By, Dir, DrawFrame, FocusTarget, Focusable, GroupSpec, Link, Part,
     Placed, RenderStrategy, Screen, ScreenEvent, Step};
 use crate::ui::table::{Row, Section};
 use crate::ui::table_screen::{Header, TableScreen};
@@ -55,8 +55,6 @@ enum Notice { None, Failed, Forbidden, AlreadyPresent }
 struct Pending {
     request: Request,
     receipt: Receiver<Result<Reply, Error>>,
-    /// The server regenerates position-based occurrence IDs when order changes.
-    moved: Option<(usize, String)>,
 }
 
 pub(crate) struct PlaylistsScreen {
@@ -75,9 +73,16 @@ pub(crate) struct PlaylistsScreen {
     notice: Notice,
     pending: Option<Pending>,
     form: FormTable<Action, (), Infallible>,
+    /// The page `form` was last built for, and where the Edit page's list stood when it was left
+    /// for one of its entries: BACK, or the entry's own command, comes back to it.
+    built: Option<Page>,
+    edit_scroll: f32,
     ground: RouteGround,
     ground_ready: bool,
     scroll: crate::ui::Spring,
+    /// The cards' focus pop, as every wall's. Presentation, not logical state.
+    pops: crate::ui::poster_grid::CardPops,
+    wait: crate::ui::widgets::PageWait,
     preview: Option<browse::Preview>,
     /// The grid's stable element keys: each playlist's and entry's id, interned in the order it
     /// first appeared, so focus follows the item rather than its position.
@@ -90,14 +95,26 @@ fn sort_playlists(lists: &mut [crate::jf::playlists::Playlist]) {
     nj_platform::i18n::sort_by_name(lists, |p| &p.name);
 }
 
+/// The id `id`'s entry has in `now`, the same playlist as `shown` read again. An id that names a
+/// position (`#`, a playlist holding a video twice) is new on every read: the entry is the one at the
+/// same place, if it is the same video.
+fn same_entry(shown: &[Entry], now: &[Entry], id: &str) -> Option<String> {
+    let placed = || {
+        let at = shown.iter().position(|e| e.id == id)?;
+        now.get(at).filter(|e| e.rating_key == shown[at].rating_key)
+    };
+    let kept = || now.iter().find(|e| e.id == id);
+    if id.starts_with('#') { placed().or_else(kept) } else { kept() }.map(|e| e.id.clone())
+}
+
 impl PlaylistsScreen {
     pub(crate) fn new(entry: EntryId, instance: InstanceId, sid: ServerId, item: Option<String>) -> Self {
         Self { entry, instance, sid, item, page: Page::Lists, lists: Vec::new(),
             member_covers: HashMap::new(), list: None,
             entries: Vec::new(), selected: None, draft: TextBuffer::new(String::new(), 0),
             editing: false, notice: Notice::None, pending: None,
-            form: FormTable::new(BAND), ground: RouteGround::new(), ground_ready: false,
-            scroll: crate::ui::Spring::at(0.0), preview: None, keys: browse::GridKeys::default() }
+            form: FormTable::new(BAND), built: None, edit_scroll: 0.0, ground: RouteGround::new(), ground_ready: false,
+            scroll: crate::ui::Spring::at(0.0), pops: crate::ui::poster_grid::CardPops::new(), wait: Default::default(), preview: None, keys: browse::GridKeys::default() }
     }
 
     /// An item's element key; [`Self::form_rows`] interned every item before building the rows.
@@ -173,7 +190,8 @@ impl PlaylistsScreen {
                 rows = command(rows, Action::Done, 11, msg::settings_done());
             }
         }
-        if self.notice != Notice::None && matches!(self.page, Page::Lists | Page::Entries | Page::Edit) {
+        // A browsing page has no such row: its Try again is the read-out's (`browse`).
+        if self.notice != Notice::None && !self.browsing() && matches!(self.page, Page::Lists | Page::Edit) {
             rows = command(rows, Action::Retry, 12, msg::settings_retry());
         }
         Form::new().section(rows)
@@ -222,11 +240,22 @@ impl PlaylistsScreen {
 
     fn rebuild<H: AppLike>(&mut self, prefer: Option<Action>, fx: &mut Effects<'_, H>) {
         let rows = self.form_rows();
-        self.form.set_or_open(rows, prefer.as_ref());
+        let from = self.built.replace(self.page);
+        if from == Some(Page::Edit) && self.page != Page::Edit { self.edit_scroll = self.form.table.scroll_pos(); }
+        if from == Some(self.page) {
+            self.form.set_or_open(rows, prefer.as_ref());
+        } else if self.page == Page::Edit && matches!(from, Some(Page::Actions | Page::ConfirmRemove | Page::Rename)) {
+            self.form.restore(rows, prefer.as_ref(), self.edit_scroll);
+        } else {
+            self.form.open(rows, prefer.as_ref());
+        }
         self.form.table.list_focused = true;
-        if let Some(key) = self.form.selected_key() {
-            fx.push(Fx::Deliver(MachineId::Instance(self.instance), Delivery::Screen(
-                ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(FocusKey { entry: self.entry, elem: key.0 }) }))));
+        // A whole page that could not be read puts the focus on its Try again; a playlist's page
+        // keeps it on the toolbar, above the part that failed.
+        let seat = if self.page == Page::Lists && self.unread() { Some(browse::RETRY) }
+            else { self.form.selected_key().map(|key| key.0) };
+        if let Some(elem) = seat {
+            fx.seat(FocusTarget::Elem(FocusKey { entry: self.entry, elem }));
         }
         fx.invalidate(Provenance::Input);
     }
@@ -234,14 +263,36 @@ impl PlaylistsScreen {
     fn request<H: AppLike>(&mut self, request: Request, fx: &mut Effects<'_, H>) {
         if self.pending.is_some() { return; }
         let (reply, receipt) = mpsc::channel();
-        self.pending = Some(Pending { request: request.clone(), receipt, moved: None });
-        self.notice = Notice::None;
+        // A page asked again from its read-out keeps the failure until the answer, so that its
+        // Try again and the focus on it stay.
+        if !self.unread() { self.notice = Notice::None; }
+        self.pending = Some(Pending { request: request.clone(), receipt });
         fx.push(Fx::App(AppFx::Playlist { sid: self.sid, request, reply }));
         fx.invalidate(Provenance::Input);
     }
 
+    /// Read the page's list again.
+    fn reload<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
+        if matches!(self.page, Page::Edit | Page::Entries) { self.load_entries(fx); }
+        else { self.request(Request::List, fx); }
+    }
+
     fn load_entries<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
         if let Some(p) = &self.list { self.request(Request::Entries { playlist: p.id.clone() }, fx); }
+    }
+
+    /// The playlist's own count and stand-in cover follow its entries.
+    fn entries_changed(&mut self) {
+        let Some(list) = &mut self.list else { return };
+        list.count = Some(self.entries.len() as u32);
+        if list.thumb.is_empty() {
+            if let Some(e) = self.entries.iter().find(|e| !e.thumb.is_empty()) {
+                self.member_covers.insert(list.id.clone(), e.thumb.clone());
+            } else { self.member_covers.remove(&list.id); }
+        }
+        if let Some(root) = self.lists.iter_mut().find(|p| p.id == list.id) {
+            root.count = list.count;
+        }
     }
 
     /// Land a reply if one arrived; the grid's keys follow whatever it changed.
@@ -257,8 +308,10 @@ impl PlaylistsScreen {
             Err(TryRecvError::Disconnected) => Err(Error::Failed),
             Err(TryRecvError::Empty) => return,
         };
+        let was_unread = self.unread();
         let Some(pending) = self.pending.take() else { return };
         self.preview = None;
+        self.notice = Notice::None;
         let mut seat = self.form.selected_id().cloned();
         match (pending.request, result) {
             (Request::List, Ok(Reply::Lists(lists))) => {
@@ -268,23 +321,22 @@ impl PlaylistsScreen {
                 if self.browsing() { seat = self.lists.first().map(|p| Action::List(p.id.clone())); }
             }
             (Request::Entries { .. }, Ok(Reply::Entries(entries))) => {
-                if let Some((index, rating_key)) = pending.moved {
-                    self.selected = entries.get(index).filter(|e| e.rating_key == rating_key)
-                        .map(|e| e.id.clone());
+                let shown = std::mem::replace(&mut self.entries, entries);
+                if let Some(id) = self.selected.take() {
+                    self.selected = Some(same_entry(&shown, &self.entries, &id).unwrap_or(id));
                 }
-                self.entries = entries;
-                if let Some(list) = &mut self.list {
-                    list.count = Some(self.entries.len() as u32);
-                    if list.thumb.is_empty() {
-                        if let Some(e) = self.entries.iter().find(|e| !e.thumb.is_empty()) {
-                            self.member_covers.insert(list.id.clone(), e.thumb.clone());
-                        } else { self.member_covers.remove(&list.id); }
-                    }
-                    if let Some(root) = self.lists.iter_mut().find(|p| p.id == list.id) {
-                        root.count = list.count;
-                    }
-                }
-                if self.member().is_some() {
+                self.entries_changed();
+                if !shown.is_empty() {
+                    // read again under the viewer: the cursor stays on what it is on now
+                    seat = match seat {
+                        Some(Action::Entry(id)) => same_entry(&shown, &self.entries, &id).or_else(|| {
+                            let at = shown.iter().position(|e| e.id == id)?.min(self.entries.len().checked_sub(1)?);
+                            Some(self.entries[at].id.clone())
+                        }).map(Action::Entry),
+                        Some(Action::Retry) => self.member().map(|(_, e)| Action::Entry(e.id.clone())),
+                        other => other,
+                    };
+                } else if self.member().is_some() {
                     seat = self.selected.clone().map(Action::Entry);
                 } else if self.browsing() {
                     seat = self.entries.first().map(|e| Action::Entry(e.id.clone()));
@@ -312,34 +364,37 @@ impl PlaylistsScreen {
                 seat = Some(Action::Rename);
             }
             (request @ (Request::Move { .. } | Request::Remove { .. }), Ok(Reply::Saved)) => {
-                // Read the server's order again, including changes made from another client.
-                let moved = match request {
-                    Request::Move { entry, index, .. } if entry.starts_with('#') =>
-                        self.member().map(|(_, e)| (index, e.rating_key.clone())),
-                    Request::Remove { .. } if self.page == Page::QuickRemove => {
-                        let neighbour = self.member().and_then(|(i, _)| {
-                            self.entries.get(i + 1).map(|e| (i, e))
-                                .or_else(|| i.checked_sub(1).map(|j| (j, &self.entries[j])))
-                        });
-                        let moved = neighbour.filter(|(_, e)| e.id.starts_with('#'))
-                            .map(|(index, e)| (index, e.rating_key.clone()));
-                        self.selected = neighbour.map(|(_, e)| e.id.clone());
-                        moved
-                    }
-                    Request::Remove { .. } => { self.selected = None; None }
-                    _ => None,
-                };
+                // The saved change shows at once, on the entries already here. The server's order is
+                // read again behind it, including changes made from another client. If that read fails,
+                // copies of one video that share an id refuse further edits until the playlist is
+                // opened again: their ids name the order before the change.
+                if matches!(request, Request::Remove { .. }) {
+                    self.selected = self.member().and_then(|(i, _)| self.entries.get(i + 1)
+                        .or_else(|| self.entries.get(i.checked_sub(1)?))).map(|e| e.id.clone());
+                }
                 self.page = if self.page == Page::QuickRemove { Page::Entries } else { Page::Edit };
-                self.entries.clear();
+                match request {
+                    Request::Move { entry, index, .. } => {
+                        if let Some(from) = self.entries.iter().position(|e| e.id == entry) {
+                            let entry = self.entries.remove(from);
+                            self.entries.insert(index.min(self.entries.len()), entry);
+                        }
+                    }
+                    Request::Remove { entry, .. } => self.entries.retain(|e| e.id != entry),
+                    _ => {}
+                }
+                self.entries_changed();
                 self.load_entries(fx);
-                if let Some(load) = &mut self.pending { load.moved = moved; }
-                seat = None;
+                seat = self.member().map(|(_, e)| Action::Entry(e.id.clone()));
             }
             (_, Err(Error::Forbidden)) => self.notice = Notice::Forbidden,
             _ => self.notice = Notice::Failed,
         }
-        if strip_focused && self.browsing() {
+        // Focus is not taken from the tab strip, nor moved by a page that failed once more: its
+        // Try again is where it was.
+        if self.browsing() && (strip_focused || (was_unread && self.unread())) {
             let rows = self.form_rows();
+            self.built = Some(self.page);
             self.form.set_or_open(rows, seat.as_ref());
             fx.invalidate(Provenance::Input);
         } else { self.rebuild(seat, fx); }
@@ -357,6 +412,9 @@ impl PlaylistsScreen {
             return Handled::Yes;
         }
         match self.pending.as_ref().map(|pending| &pending.request) {
+            // Entries already shown are being read again behind the page: going back to them waits
+            // for nothing and stops nothing.
+            Some(Request::Entries { .. }) if self.page != Page::Entries && !self.entries.is_empty() => {}
             Some(Request::List | Request::Entries { .. }) => self.pending = None,
             // Keep this operation's destination and draft until its receipt arrives.
             Some(_) => return Handled::Yes,
@@ -378,6 +436,8 @@ impl PlaylistsScreen {
         };
         self.page = page;
         self.notice = Notice::None;
+        // A page left with nothing on it may have been one that could not be read.
+        if self.browsing() && self.len() == 0 { self.reload(fx); }
         self.rebuild(seat, fx);
         Handled::Yes
     }
@@ -400,6 +460,7 @@ impl PlaylistsScreen {
             return;
         }
         if self.pending.is_some() { return; }
+        if elem == browse::RETRY && self.browsing() { return self.reload(fx); }
         let Some(index) = self.form.index_of_key(RowKey(elem)) else { return };
         if self.form.activate(index).is_none() { return; }
         let Some(action) = self.form.id_at(index).cloned() else { return };
@@ -478,9 +539,7 @@ impl PlaylistsScreen {
                 self.rebuild(Some(Action::Cancel), fx);
             }
             Action::Cancel => { self.back(fx); }
-            Action::Retry => {
-                if matches!(self.page, Page::Edit | Page::Entries) { self.load_entries(fx); } else { self.request(Request::List, fx); }
-            }
+            Action::Retry => self.reload(fx),
             Action::Done => fx.push(Fx::Nav(NavOp::Dismiss(self.entry))),
         }
     }
@@ -532,6 +591,7 @@ impl PlaylistsScreen {
             ScreenEvent::Tick(t) => {
                 let focus = cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
                 self.poll(focus.is_some_and(|e| e >= crate::ui::dispatch::STRIP_BASE), fx);
+                self.wait.tick(self.browsing() && self.len() == 0 && self.pending.is_some(), *t, &mut fx.present());
                 if self.browsing() { self.tick_grid(focus, t.dt(), fx); }
                 else { self.form.table.update(t.dt(), self.layout().sectioned_table().h); }
             }
@@ -546,8 +606,9 @@ impl PlaylistsScreen {
                     self.activate(key.elem, fx);
                 }
             }
-            ScreenEvent::FocusMoved { to, .. } => {
+            ScreenEvent::FocusMoved { to, by, .. } => {
                 super::family::form_focus(&mut self.form, to.elem);
+                if matches!(by, By::Dir | By::Pointer) && self.browsing() { self.lift_card(to.elem); }
                 fx.invalidate(Provenance::Input);
             }
             ScreenEvent::WillLeave(_) | ScreenEvent::Cover | ScreenEvent::Suspend | ScreenEvent::Unmount if self.editing => {
@@ -557,8 +618,7 @@ impl PlaylistsScreen {
                 InputKind::Wheel { dy } if self.browsing() => {
                     let focus = cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
                     if let Some(target) = self.wheel_destination(focus, *dy) {
-                        fx.push(Fx::Deliver(MachineId::Instance(self.instance), Delivery::Screen(
-                            ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(target) }))));
+                        fx.seat(FocusTarget::Elem(target));
                     }
                 }
                 InputKind::SystemKeyboard(false) if self.editing => {
@@ -727,7 +787,7 @@ mod tests {
         let _ru = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::Ru);
         let mut s = PlaylistsScreen::new(EntryId(3), InstanceId(4), ServerId::UNSET, None);
         let (reply, receipt) = mpsc::channel();
-        s.pending = Some(Pending { request: Request::List, receipt, moved: None });
+        s.pending = Some(Pending { request: Request::List, receipt });
         let list = |id: &str, name: &str| Playlist { id: id.into(), name: name.into(), ..Default::default() };
         reply.send(Ok(Reply::Lists(vec![list("2", "Фантастика"), list("1", "Комедии")]))).unwrap();
         effects(&mut s, |s, fx| s.poll(false, fx));
@@ -752,6 +812,108 @@ mod tests {
         let row = s.form.index_of(&action).unwrap();
         let key = s.form.key_at(row).unwrap().0;
         effects(s, |s, fx| s.activate(key, fx))
+    }
+
+    /// Moving, removing, or only looking at an entry far down the Edit page: the list never empties,
+    /// and comes back where it stood.
+    #[test]
+    fn an_entry_command_returns_to_the_edit_list_where_it_stood() {
+        let _lock = nj_base::testlock::serial();
+        for command in [None, Some(Action::Up), Some(Action::Down), Some(Action::Remove)] {
+            let mut s = screen();
+            s.entries = (0..40).map(|i| Entry { id: format!("e{i}"), name: format!("Film {i:02}"), rating_key: format!("{i}"),
+                ..Default::default() }).collect();
+            s.selected = None;
+            s.page = Page::Edit;
+            effects(&mut s, |s, fx| s.rebuild(None, fx));
+            s.form.table.sel = s.form.index_of(&Action::Entry("e30".into())).unwrap() as i32;
+            let settle = |s: &mut PlaylistsScreen| for _ in 0..600 { s.form.table.update(1.0 / 60.0, 600.0); };
+            settle(&mut s);
+            let scroll = s.form.table.scroll_pos();
+            assert!(scroll > 0.0, "rig: the list has scrolled");
+            press(&mut s, Action::Entry("e30".into()));
+            assert_eq!(s.page, Page::Actions);
+            settle(&mut s);
+            let expect = match &command {
+                None => { effects(&mut s, |s, fx| { s.back(fx); }); "e30" }
+                Some(action) => {
+                    let mut sent = press(&mut s, action.clone());
+                    if *action == Action::Remove { sent = press(&mut s, Action::Confirm); }
+                    let reply = sent.into_iter().find_map(|fx| match fx {
+                        Fx::App(AppFx::Playlist { request: Request::Move { .. } | Request::Remove { .. }, reply, .. }) => Some(reply),
+                        _ => None,
+                    }).unwrap();
+                    reply.send(Ok(Reply::Saved)).unwrap();
+                    let fetch = effects(&mut s, |s, fx| s.poll(false, fx));
+                    let rows = s.form.table.n_rows();
+                    assert!(rows > 38, "{action:?}: the list emptied to {rows} rows");
+                    assert_eq!(s.form.table.scroll_pos(), scroll, "{action:?}: on the reply");
+                    assert_eq!(s.list.as_ref().unwrap().count, Some(s.entries.len() as u32));
+                    let entries = s.entries.clone();
+                    let reply = fetch.into_iter().find_map(|fx| match fx {
+                        Fx::App(AppFx::Playlist { request: Request::Entries { .. }, reply, .. }) => Some(reply), _ => None,
+                    }).unwrap();
+                    reply.send(Ok(Reply::Entries(entries))).unwrap();
+                    effects(&mut s, |s, fx| s.poll(false, fx));
+                    if *action == Action::Remove { "e31" } else { "e30" }
+                }
+            };
+            assert_eq!((s.page, s.form.table.scroll_pos()), (Page::Edit, scroll), "{command:?}");
+            assert_eq!(s.form.selected_id(), Some(&Action::Entry(expect.into())), "{command:?}");
+        }
+    }
+
+    /// Focus lands a step after the page or its ids change. Until then it names an element this wall
+    /// does not have, which is no reason to set off for the top.
+    #[test]
+    fn a_wall_does_not_move_for_an_element_it_does_not_have() {
+        let _lock = nj_base::testlock::serial();
+        for (elem, stays) in [(8, true), (crate::ui::dispatch::STRIP_BASE, false)] {
+            let mut s = screen();
+            s.entries = (0..40).map(|i| Entry { id: format!("e{i}"), name: format!("Film {i:02}"), rating_key: format!("{i}"),
+                ..Default::default() }).collect();
+            s.page = Page::Entries;
+            s.keys.sync(&s.lists, &s.entries);
+            s.scroll = crate::ui::Spring::at(900.0);
+            for _ in 0..30 { effects(&mut s, |s, fx| s.tick_grid(Some(elem), 1.0 / 60.0, fx)); }
+            assert_eq!(s.scroll.pos == 900.0, stays, "{elem}: {}", s.scroll.pos);
+        }
+    }
+
+    /// The viewer walks on while the saved order is read again, over entries whose ids name their
+    /// position and so all change: the cursor stays on the entry they walked to. BACK in the
+    /// meantime does not stop the read.
+    #[test]
+    fn the_cursor_is_not_pulled_back_when_the_order_lands() {
+        let _lock = nj_base::testlock::serial();
+        for back in [false, true] {
+            let mut s = screen();
+            let entry = |i: usize, stamp: &str| Entry { id: format!("#{i}:{stamp}"), name: format!("Film {i:02}"),
+                rating_key: format!("{}", i % 5), ..Default::default() };
+            s.entries = (0..10).map(|i| entry(i, "old")).collect();
+            s.selected = Some("#4:old".into());
+            install(&mut s, Page::Actions);
+            let sent = press(&mut s, Action::Up);
+            let reply = sent.into_iter().find_map(|fx| match fx {
+                Fx::App(AppFx::Playlist { request: Request::Move { .. }, reply, .. }) => Some(reply), _ => None }).unwrap();
+            reply.send(Ok(Reply::Saved)).unwrap();
+            let fetch = effects(&mut s, |s, fx| s.poll(false, fx));
+            let on = Action::Entry(s.entries[7].id.clone());
+            s.form.table.sel = s.form.index_of(&on).unwrap() as i32;
+            if back {
+                effects(&mut s, |s, fx| { s.back(fx); });
+                assert_eq!(s.page, Page::Entries);
+                s.form.table.sel = s.form.index_of(&on).unwrap() as i32;
+            }
+            let now: Vec<Entry> = s.entries.iter().enumerate()
+                .map(|(i, e)| Entry { id: format!("#{i}:new"), ..e.clone() }).collect();
+            let reply = fetch.into_iter().find_map(|fx| match fx {
+                Fx::App(AppFx::Playlist { request: Request::Entries { .. }, reply, .. }) => Some(reply), _ => None }).unwrap();
+            reply.send(Ok(Reply::Entries(now))).unwrap();
+            effects(&mut s, |s, fx| s.poll(false, fx));
+            assert_eq!(s.form.selected_id(), Some(&Action::Entry("#7:new".into())), "back: {back}");
+            assert_eq!(s.selected.as_deref(), Some("#3:new"), "the moved entry, at its new place");
+        }
     }
 
     #[test]
@@ -846,7 +1008,7 @@ mod tests {
 
         // a reload without "b": the same key still names "e"
         let (reply, receipt) = std::sync::mpsc::channel();
-        s.pending = Some(Pending { request: Request::Entries { playlist: "p".into() }, receipt, moved: None });
+        s.pending = Some(Pending { request: Request::Entries { playlist: "p".into() }, receipt });
         reply.send(Ok(Reply::Entries(entries(&["a", "c", "d", "e", "f"])))).unwrap();
         effects(&mut s, |s, fx| s.poll(false, fx));
         assert_eq!(at(&s, focused.elem).as_deref(), Some("e"), "focus stays on the entry, now fourth");
@@ -854,7 +1016,7 @@ mod tests {
 
         // "e" itself leaves: its key names nothing, and the fallback is what now sits at index 3
         let (reply, receipt) = std::sync::mpsc::channel();
-        s.pending = Some(Pending { request: Request::Entries { playlist: "p".into() }, receipt, moved: None });
+        s.pending = Some(Pending { request: Request::Entries { playlist: "p".into() }, receipt });
         reply.send(Ok(Reply::Entries(entries(&["a", "c", "d", "f"])))).unwrap();
         effects(&mut s, |s, fx| s.poll(false, fx));
         assert_eq!(s.index(focused.elem), None, "the removed entry's key names nothing here");
@@ -912,6 +1074,7 @@ mod tests {
         reply.send(Err(Error::Forbidden)).unwrap();
         effects(&mut s, |s, fx| s.poll(false, fx));
         assert_eq!(s.notice, Notice::Forbidden);
+        assert_eq!(s.status(), msg::jellyfin_playlist_denied(), "a refused edit is said");
         assert_eq!(s.entries.len(), 3);
         assert_eq!(s.page, Page::ConfirmRemove);
     }
@@ -1019,8 +1182,74 @@ mod tests {
         }).unwrap();
         reply.send(Ok(Reply::Lists(s.lists.clone()))).unwrap();
         let out = effects(&mut s, |s, fx| s.poll(true, fx));
-        assert!(!out.iter().any(|fx| matches!(fx, Fx::Deliver(_, Delivery::Screen(ScreenEvent::Enter(_))))));
+        assert!(!out.iter().any(|fx| matches!(fx, Fx::Seat(_))));
         assert_eq!(s.form.selected_id(), Some(&Action::List("p".into())));
+    }
+
+    #[test]
+    fn a_page_that_could_not_be_read_focuses_try_again_and_asks_once() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = PlaylistsScreen::new(EntryId(3), InstanceId(4), ServerId::UNSET, None);
+        let fail = |s: &mut PlaylistsScreen, sent: Vec<Fx<InnerHost>>| {
+            let reply = sent.into_iter().find_map(|fx| match fx {
+                Fx::App(AppFx::Playlist { request: Request::List, reply, .. }) => Some(reply), _ => None,
+            }).unwrap();
+            reply.send(Err(Error::Failed)).unwrap();
+            effects(s, |s, fx| s.poll(false, fx))
+        };
+        let seated = |out: &[Fx<InnerHost>]| out.iter().find_map(|fx| match fx {
+            Fx::Seat(FocusTarget::Elem(key)) => Some(key.elem),
+            _ => None,
+        });
+        let sent = effects(&mut s, |s, fx| s.request(Request::List, fx));
+        let out = fail(&mut s, sent);
+        assert_eq!(seated(&out), Some(browse::RETRY));
+        let sent = effects(&mut s, |s, fx| s.activate(browse::RETRY, fx));
+        assert!(s.unread(), "the control stays while the page is read again");
+        assert!(effects(&mut s, |s, fx| s.activate(browse::RETRY, fx)).is_empty(), "one read at a time");
+        let out = fail(&mut s, sent);
+        assert_eq!(seated(&out), None, "a second failure moves no focus");
+    }
+
+    /// *Try again* that brought a playlist's entries hands the focus to the first one, whose poster
+    /// stands where the read-out's first frame did.
+    #[test]
+    fn try_again_hands_the_focus_to_the_entries_it_brought() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        let entries = std::mem::take(&mut s.entries);
+        s.selected = None;
+        install(&mut s, Page::Entries);
+        let mut sent = effects(&mut s, |s, fx| s.load_entries(fx));
+        for answer in [Err(Error::Failed), Ok(Reply::Entries(entries))] {
+            let reply = sent.into_iter().find_map(|fx| match fx {
+                Fx::App(AppFx::Playlist { reply, .. }) => Some(reply), _ => None,
+            }).unwrap();
+            reply.send(answer).unwrap();
+            let out = effects(&mut s, |s, fx| s.poll(false, fx));
+            if !s.unread() {
+                assert_eq!(s.form.selected_id(), Some(&Action::Entry("a".into())));
+                assert!(out.iter().any(|fx| matches!(fx, Fx::Seat(_))));
+                return;
+            }
+            sent = effects(&mut s, |s, fx| s.activate(browse::RETRY, fx));
+        }
+        panic!("the entries never arrived");
+    }
+
+    #[test]
+    fn a_failed_refresh_leaves_a_page_with_items_as_it_is() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        install(&mut s, Page::Entries);
+        let reply = effects(&mut s, |s, fx| s.load_entries(fx)).into_iter().find_map(|fx| match fx {
+            Fx::App(AppFx::Playlist { reply, .. }) => Some(reply), _ => None,
+        }).unwrap();
+        reply.send(Err(Error::Failed)).unwrap();
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        assert!(s.read_out(0).is_none());
+        assert!(s.grid_group(browse::RETRY).is_none());
+        assert!(s.form.index_of(&Action::Retry).is_none());
     }
 
     #[test]
@@ -1049,5 +1278,42 @@ mod tests {
                 crate::ui::table::assert_no_fit_failures(&issues);
             }
         }
+    }
+
+    /// A card the user moves to grows over the following frames while the one before it shrinks, as
+    /// on every wall, and the motion stays with the entry when the list is read again in another order.
+    #[test]
+    fn a_focused_card_grows_and_its_motion_follows_the_entry() {
+        let _lock = nj_base::testlock::serial();
+        let mut s = screen();
+        install(&mut s, Page::Entries);
+        let full = crate::ui::poster_grid::STYLE.focus_scale;
+        let (a, b) = (s.elem(0).unwrap(), s.elem(1).unwrap());
+        let run = |s: &mut PlaylistsScreen, ev: ScreenEvent<InnerHost>, on: u32| {
+            let cx = Cx {
+                views: crate::stores::browse::DirectoryView::empty_for_test(),
+                tick: Default::default(),
+                measure: &crate::ui::fixture::FixtureMeasure,
+                press: Default::default(),
+                focus: nj_machine::machine::FocusRead { current: Some(s.key(on)), ..Default::default() },
+                owner: nj_machine::machine::InputOwner::Entry(EntryId(3)),
+            };
+            effects(s, |s, fx| { s.step(&ev, &cx, fx); });
+        };
+        let frame = nj_machine::machine::Tick { ms: 0, dt_us: 16_667 };
+        run(&mut s, ScreenEvent::Tick(frame), a);
+        assert_eq!(s.card_scale(0, true, 1.0), full, "a focus nobody moved is whole at once");
+
+        let to = s.key(b);
+        run(&mut s, ScreenEvent::FocusMoved { from: None, to, by: By::Dir }, b);
+        run(&mut s, ScreenEvent::Tick(frame), b);
+        let (old, new) = (s.card_scale(0, false, 1.0), s.card_scale(1, true, 1.0));
+        assert!(old > 1.0 && old < full, "the old card lets go: {old}");
+        assert!(new > 1.0 && new < full, "the new one grows: {new}");
+
+        s.entries.reverse();
+        run(&mut s, ScreenEvent::Tick(frame), b);
+        assert!(s.card_scale(2, false, 1.0) > 1.0, "the entry that lets go is last now");
+        assert_eq!(s.card_scale(0, false, 1.0), 1.0, "and the one in its old place is at rest");
     }
 }

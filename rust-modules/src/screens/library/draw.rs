@@ -130,8 +130,41 @@ impl LibraryScreen {
     }
 
     fn draw_document<H: LibraryLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
-        let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
         let env = Env::inert();
+        let shown = self.layout.head_alpha(self.scroll.pos);
+        if shown > 0.0 {
+            let parent = f.page_alpha;
+            f.page_alpha = parent * shown;
+            self.draw_blocks_above_the_toolbar(f);
+            f.page_alpha = parent;
+        }
+        self.draw_toolbar(f);
+        self.draw_more(f);
+        // A whole page on its way in is dark, and a changed order or filter keeps the wall's place at
+        // whatever depth the reader is: neither has a first row on screen to show frames in.
+        let part = self.listing_is_a_part() && !self.page_fade.is_swapping() && !self.grid_fade.is_swapping();
+        if self.readout == Readout::Loading && !part {
+            // Preserve the Library's standalone loading spinner, outside either content fade.
+            if crate::ui::widgets::StatusOverlay::due(self.wait.ms()) {
+                crate::ui::widgets::Spinner::new(SCR_W * 0.5, SCR_H * 0.52, 26.0)
+                    .phase(self.wait.ms()).draw(&env, f.painter.alpha(f.page_alpha));
+            }
+        } else if self.readout != Readout::Grid {
+            let (text, reason) = self.status_text(f.cx);
+            let status = self.status_overlay(f.cx, &text, reason.as_deref());
+            let alpha = match self.readout {
+                Readout::Empty => self.page_fade.alpha() * self.grid_fade.alpha(),
+                _ if self.listing_is_a_part() => self.page_fade.alpha(),
+                _ => 1.0,
+            };
+            status.draw_measured(&env, f.painter.alpha(f.page_alpha * alpha), f.cx.measure);
+        }
+        self.record_document_stops(f);
+    }
+
+    /// The library strip, the shelves and the grid's own heading.
+    fn draw_blocks_above_the_toolbar<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
+        let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
         self.draw_library_controls(f);
         crate::ui::profile::phase("lb.shelves", || {
             for (index, row) in self.shelves.iter().enumerate() {
@@ -151,19 +184,11 @@ impl LibraryScreen {
                 }
             }
         });
-        self.draw_grid_header(f);
-        self.draw_more(f);
-        if self.readout == Readout::Loading {
-            // Preserve the Library's standalone loading spinner, outside either content fade.
-            crate::ui::widgets::Spinner::new(SCR_W * 0.5, SCR_H * 0.52, 26.0)
-                .phase(f.cx.tick.ms).draw(&env, f.painter.alpha(f.page_alpha));
-        } else if self.readout != Readout::Grid {
-            let (text, reason) = self.status_text(f.cx);
-            let status = self.status_overlay(f.cx, &text, reason.as_deref());
-            let alpha = if self.readout == Readout::Empty { self.page_fade.alpha() * self.grid_fade.alpha() } else { 1.0 };
-            status.draw_measured(&env, f.painter.alpha(f.page_alpha * alpha), f.cx.measure);
+        if let Some(y) = self.layout.grid_heading_y(self.scroll.pos)
+            .filter(|&y| document_band_visible(p, y, crate::ui::consts::TITLE_DY, 1.0)) {
+            card_row::draw_heading(p, nj_platform::i18n::msg::browse_library_all(), "", MARGIN_X,
+                y, layout::GRID_RIGHT - MARGIN_X, f.measure);
         }
-        self.record_document_stops(f);
     }
 
     fn draw_more<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
@@ -190,15 +215,10 @@ impl LibraryScreen {
             crate::ui::widgets::TabGround::Plated { pop });
     }
 
-    fn draw_grid_header<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
+    fn draw_toolbar<H: LibraryLike>(&self, f: &DrawFrame<'_, '_, H>) {
         let p = f.painter.alpha(f.page_alpha * self.page_fade.alpha());
         if !self.layout.grid_head { return; }
-        if let Some(y) = self.layout.grid_heading_y(self.scroll.pos)
-            .filter(|&y| document_band_visible(p, y, crate::ui::consts::TITLE_DY, 1.0)) {
-            card_row::draw_heading(p, nj_platform::i18n::msg::browse_library_all(), "", MARGIN_X,
-                y, layout::GRID_RIGHT - MARGIN_X, f.measure);
-        }
-        if !document_band_visible(p, self.layout.toolbar_y(self.scroll.pos), layout::CHIP_H, 1.0) { return; }
+        if !self.toolbar_shown() || !document_band_visible(p, self.layout.toolbar_y(self.scroll.pos), layout::CHIP_H, 1.0) { return; }
         let env = Env::inert();
         for &elem in self.toolbar_elems() {
             let chip = self.toolbar_chip(elem, f.cx);
@@ -225,7 +245,7 @@ impl LibraryScreen {
             for &elem in row.elems.iter().filter(|elem| Some(**elem) != focused) { self.stop(elem, f); }
             if let Some(elem) = focused.filter(|elem| row.elems.contains(elem)) { self.stop(elem, f); }
         }
-        if self.layout.grid_head { for &elem in self.toolbar_elems() { self.stop(elem, f); } }
+        if self.toolbar_shown() { for &elem in self.toolbar_elems() { self.stop(elem, f); } }
         if let Some(elem) = self.status_elem() { self.stop(elem, f); }
     }
 

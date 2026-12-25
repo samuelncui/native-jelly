@@ -2,6 +2,7 @@
 use super::*;
 use crate::ui::fixture::{FixtureArg, FixtureMeasure};
 use crate::ui::focus::{FocusEngine, Outcome};
+use crate::ui::screen::Enter;
 use nj_machine::machine::{Host, InputOwner, Tick};
 
 struct TestHost;
@@ -116,6 +117,10 @@ impl Publication {
                 match effect.fx {
                     Fx::Remember { group, elem } => engine.remember_projected(ENTRY, group, elem),
                     Fx::Deliver(_, Delivery::Screen(event)) => queue.push_back(event),
+                    Fx::Seat(focus) => if let Outcome::Moved { from, to, by } =
+                        engine.enter(OWNER, page, focus, None, &self.cx(engine)) {
+                        queue.push_back(ScreenEvent::FocusMoved { from, to, by });
+                    },
                     Fx::App(app) => apps.push(app),
                     _ => {}
                 }

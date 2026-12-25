@@ -832,6 +832,9 @@ pub const INK_ON_RESUME: [f32; 4] = NEUTRAL_850;
 /// [`TEXT_SECONDARY`] (and [`TEXT_TERTIARY`] when quietened), which need no token of their own,
 /// and [`ROW_VALUE_INK_DIM`] on a dim row.
 pub const ROW_VALUE_INK_ON: [f32; 4] = with_a(BLACK, 0.60);
+/// The quiet text of a list — a row's detail sub-line, a section header, a note — where the sliding
+/// pill lies under it. Off the pill each keeps its own grey.
+pub const ROW_QUIET_INK_ON: [f32; 4] = with_a(BLACK, 0.60);
 /// The same read-out a further step back — see [`ROW_VALUE_INK_ON`]. Derived from [`ACCENT_INK`]
 /// rather than black: at .38 the ink is thin enough that its HUE starts to show, and the pill's own
 /// near-black is the one this must not look tinted against.

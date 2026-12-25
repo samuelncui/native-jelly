@@ -2271,6 +2271,20 @@ pub(crate) fn stop_bufferfeed(ps: &mut crate::route::PlaybackSession, pa: &mut s
     teardown(ps, pa, false);
 }
 
+/// Report the end of a playback whose Engine is already gone: the session's telemetry, and the stop
+/// at `pos_ns` that makes the server keep the position and close the session. The item's duration
+/// outlives the Engine (`Shared::reset_session_for_reload`). `presented`: a picture is known to have
+/// been on screen. Without that knowledge the stop goes out only when the start of the session it
+/// names (a new encoder is a new session) was reported
+/// ([`TimelineReport::presented`](crate::catalog::TimelineReport::presented)).
+pub(crate) fn report_stop_without_engine(ps: &mut crate::route::PlaybackSession, pos_ns: i64, presented: bool) {
+    let dur = SHARED.duration_ns.load(Ordering::Relaxed);
+    crate::player::report::ended(ps, pos_ns, dur);
+    let rk = crate::route::cur_rk(ps);
+    let final_report = (!rk.is_empty() && dur > 0).then(|| (rk, pos_ns / 1_000_000, dur / 1_000_000));
+    crate::route::scrobble_stop(ps, final_report, None, presented);
+}
+
 /// Suspend for an app-switch: tear the pipeline down (webOS reclaims the video plane while we're
 /// backgrounded) but PRESERVE the playback session — keep the URL + transcode session, and
 /// don't scrobble "stopped". This makes the foreground restore a clean same-item reload
@@ -2330,16 +2344,11 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
     if !pa.is_live() {
         if !for_reload {
             let failed = crate::route::take_engine_failure(ps).is_some();
-            let final_report = if failed {
-                let pos = crate::route::unpresented_resume_ns(ps);
-                let dur = SHARED.duration_ns.load(Ordering::Relaxed);
-                crate::player::report::ended(ps, pos, dur);
-                let rk = crate::route::cur_rk(ps);
-                (!rk.is_empty() && dur > 0).then(|| (rk, pos / 1_000_000, dur / 1_000_000))
+            if failed {
+                report_stop_without_engine(ps, crate::route::unpresented_resume_ns(ps), true);
             } else {
-                None
-            };
-            crate::route::scrobble_stop(ps, final_report, None, failed);
+                crate::route::scrobble_stop(ps, None, None, false);
+            }
             crate::route::begin_engine_teardown(false);
             crate::route::drop_original_recovery(ps);
             crate::route::clear_url(ps);

@@ -8,7 +8,26 @@ use std::time::{Duration, Instant};
 use nj_net::coding::ContentCoding;
 use serde::de::DeserializeOwned;
 
-use super::Reply;
+use super::{Origin, Reply};
+
+/// The servers that have sent a compressed answer nobody can decode, for the rest of this run. What
+/// gets one wrong, a server or a proxy, gets them all wrong.
+static DAMAGED: std::sync::Mutex<Vec<Origin>> = std::sync::Mutex::new(Vec::new());
+
+/// May a request to `origin` ask for a compressed answer?
+pub(crate) fn worth_asking(origin: &Origin) -> bool {
+    !DAMAGED.lock().unwrap_or_else(|e| e.into_inner()).contains(origin)
+}
+
+/// `origin` has just sent one that cannot be decoded. Said once in the log.
+pub(super) fn give_up_on(origin: &Origin) {
+    let mut damaged = DAMAGED.lock().unwrap_or_else(|e| e.into_inner());
+    if !damaged.contains(origin) {
+        damaged.push(origin.clone());
+        nj_base::eventlog::log(&format!(
+            "http: the compressed answers of {} cannot be read — no longer asking it for them", origin.log_form()));
+    }
+}
 
 /// The most an API answer may decompress to. Uncompressed API answers carry no limit of their own;
 /// this one keeps a small compressed answer from expanding without bound.

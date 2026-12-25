@@ -358,7 +358,7 @@ const PIPELINE_END_OF_STREAM: c_int = 28;
 
 pub(crate) use engine::{
     acb_init, resume_at, start_bufferfeed, start_bufferfeed_tracked, stop_bufferfeed,
-    suspend_bufferfeed, suspend_bufferfeed_if_attempt, BufferfeedStartOutcome, ResumeOutcome,
+    report_stop_without_engine, suspend_bufferfeed, suspend_bufferfeed_if_attempt, BufferfeedStartOutcome, ResumeOutcome,
 };
 
 pub(crate) use pump::{pump, recover_failed_foreground_original, ForegroundOriginalRecovery};

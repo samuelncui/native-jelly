@@ -4,6 +4,8 @@
   "widgets.diagnostics.failed": "Не ўдалося даслаць дыягностыку",
   "widgets.menu.options": "Параметры",
   "widgets.menu.quality": "Якасць",
+  "widgets.menu.sleep_timer": "Таймер сну",
+  "widgets.menu.sleep_timer.episode": "Канец бягучага відэа",
   "widgets.menu.stats": "Статыстыка",
   "widgets.menu.diagnostics": "Даслаць дыягностыку",
   "widgets.badge.forced": "ПРЫМУСОВЫЯ",

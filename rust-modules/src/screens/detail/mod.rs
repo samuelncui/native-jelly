@@ -29,7 +29,7 @@ use crate::catalog::ServerId;
 use crate::stores::metadata::MetadataCmd;
 use crate::stores::viewstate::ViewStateCmd;
 use crate::stores::{StoreCmd, StoreId};
-use crate::ui::card_row::{self, CardRow, RowStyle};
+use crate::ui::card_row::{self, CardRow, RowLifts, RowStyle};
 use crate::ui::frame::Budget;
 use crate::ui::hero_logo::{HeroLogo, LogoRung};
 use crate::ui::label::HAlign;
@@ -40,18 +40,19 @@ use nj_machine::machine::{
 use nj_machine::present::{PresentEvent, Provenance};
 use crate::ui::text_lift::{lifted, TextLift, TEXT_LIFT_SCALE, TOP_CENTRE};
 use crate::ui::screen::{
-    Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusSource, Focusable,
+    Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, FocusSource, Focusable,
     GroupKind, GroupSpec, HitSource, Hover, Placed, RenderStrategy, Screen, ScreenEvent, Seat,
     Step, Stop,
 };
 use crate::ui::widgets::{
-    AmbientWash, Button, CircleButton, ControlGround, ControlPalette, CtlPop, PosterMark, TabStrip,
+    AmbientWash, Button, CircleButton, ControlGround, ControlPalette, CtlPop, PosterMark, StatusKind,
+    StatusOverlay, TabStrip,
 };
 use crate::ui::{hero_alpha, theme, Env, Painter, Rect, Spring, View};
 use std::borrow::Cow;
 use std::cell::Cell;
 
-use super::registry::{AppFx, AppMsg, ContentArg, ContentLike, ContentReq, PageMemory, DetailIdentity, DetailKey, DetailMemory, ContentPanel, DetailRefreshPhase};
+use super::registry::{hold_card, hold_menu, ItemMenuKind, AppFx, AppMsg, ContentArg, ContentLike, ContentReq, PageMemory, DetailIdentity, DetailKey, DetailMemory, ContentPanel};
 
 const FIRST_ITEM_ELEM: u32 = 2048;
 
@@ -76,26 +77,26 @@ const HERO_FADE: f32 = 400.0;
 /// travel. Half the hero's own fade: the title is chrome the page has already handed over, so it
 /// should be gone by the time the block above it is properly on its way.
 const COMPACT_TITLE_FADE: f32 = 200.0;
-const EP_SCALE_MAX: usize = 40;
 const K_SCROLL: f32 = crate::ui::consts::K_SCROLL;
-const K_STRIP_SCROLL: f32 = 240.0;
+const K_TAB_SCROLL: f32 = 240.0;
 
-pub(crate) const SHAPE: &str = "DetailScreen{return_pending:bool,next_elem:u32,keys:[DetailKey{identity:DetailIdentity,elem:u32}],sid:u32,rk:str,pending_season:opt<u32>,season_settle:f32,refresh:u32,restore:opt<RestoreIntent{spot:Spot{section:u32,col:u32,ep_text:bool,saved_col:[u32;8],season:opt<u64>},episode:opt<str>,season_requested:bool}>}";
+pub(crate) const SHAPE: &str = "DetailScreen{next_elem:u32,keys:[DetailKey{identity:DetailIdentity,elem:u32}],sid:u32,rk:str,pending_season:opt<u32>,season_settle:f32,open_at:opt<OpenAt{season:opt<u64>,episode:opt<str>}>,away:bool}";
 
 const _: () = assert!(hero::HERO_ELEM_RANGE_END == season::SEASON_ELEM_RANGE_START);
-const _: () = assert!(season::SEASON_ELEM_RANGE_END == episodes::EPISODES_ELEM_RANGE_START);
-const _: () = assert!(episodes::EPISODES_ELEM_RANGE_END == related::RELATED_ELEM_RANGE_START);
+const _: () = assert!(season::SEASON_ELEM_RANGE_END <= related::RELATED_ELEM_RANGE_START);
 const _: () = assert!(related::RELATED_ELEM_RANGE_END == cast::CAST_ELEM_RANGE_START);
 const _: () = assert!(cast::CAST_ELEM_RANGE_END == about::ABOUT_ELEM_RANGE_START);
 const _: () = assert!(about::ABOUT_ELEM_RANGE_END == extras::EXTRAS_ELEM_RANGE_START);
 const _: () = assert!(extras::EXTRAS_ELEM_RANGE_END == collection::COLLECTION_ELEM_RANGE_START);
 const _: () = assert!(collection::COLLECTION_ELEM_RANGE_END <= FIRST_ITEM_ELEM);
+const _: () = assert!(collection::COLLECTION_ELEM_RANGE_END <= episodes::EPISODES_ELEM_RANGE_START);
 
+/// Where a series is to be shown once its item is here: the season a card opened it at, or the
+/// episode playback ended on.
 #[derive(Clone)]
-struct RestoreIntent {
-    spot: Spot,
+struct OpenAt {
+    season: Option<i64>,
     episode: Option<String>,
-    season_requested: bool,
 }
 
 pub(crate) struct DetailScreen {
@@ -111,7 +112,6 @@ pub(crate) struct DetailScreen {
     /// can keep focus at the same place in the strip; dropped if the episode returns. Not logical
     /// state: a projection of past publications, like the two maps above.
     gone_episodes: std::collections::HashMap<u32, u32>,
-    return_pending: bool,
 
     // Logical decisions. None is a focus cursor.
     pending_season: Option<usize>,
@@ -166,29 +166,11 @@ pub(crate) struct DetailScreen {
     /// UP hint that leads to it — [`trailer`]. Presentation only, like the `preview_*` scalars
     /// above, so it is not hashed into `SHAPE`.
     trailer_ctl: trailer::Transport,
-    /// Server reconciliation owed by this item, independent of cancellable focus restoration.
-    /// Navigation memory cannot rewind it; only a new refresh or its terminal request changes it.
-    refresh: DetailRefreshPhase,
-    /// The detail-store generation (`MetadataView::detail_generation`) observed the instant
-    /// BEFORE `refresh` was last promoted to `Requested` — i.e. the newest generation that
-    /// already existed and so cannot be OUR request's own terminal. T2: `pump_restore` may only
-    /// retire the obligation on a terminal whose current generation is strictly newer than this,
-    /// never on a bare `Some(false)`, which carries no identity and can belong to a stale request
-    /// for the same (sid, rk) that predates this promotion's own admission.
-    refresh_gen: u32,
-    restore_intent: Option<RestoreIntent>,
-    /// This page has already asked the Metadata store to drop the slot it owned. §3.4's
-    /// `pop_sequence` delivers `WillLeave(ForGood)` AND `Unmount` to the same body, and both land
-    /// in the teardown arm below; the `self.detail(meta).is_some()` guard there used to disarm
-    /// itself because the first `Clear` had already run against the process-wide slot by the time
-    /// the second event arrived. With the store owned per `Bridge` the `Clear` crosses
-    /// `AppFx::Store` and is still queued, so the guard reads a slot this page has already
-    /// disclaimed and emits a SECOND non-idempotent `Clear` — a second `supersede_detail`
-    /// generation against an item nobody is looking at. Not hashed: it is teardown bookkeeping for
-    /// one event pair, never a property of the page's logical shape.
-    /// (`screens/person.rs`'s `PersonCmd::Close` has the identical un-latched shape; reported
-    /// separately rather than fixed here.)
-    teardown_cleared: bool,
+    /// Held until the item or the episode is here, or until the viewer moves.
+    open_at: Option<OpenAt>,
+    /// Another page was on top, or this body has shown nothing yet: coming on top reads the item
+    /// again. A panel that closes over the page changes nothing about it.
+    away: bool,
 
     // Render state.
     scroll: Spring,
@@ -199,16 +181,13 @@ pub(crate) struct DetailScreen {
     /// shelves land AS the glide reaches them, and each landing would snap the page back. Not in
     /// the canon: what it decides is `scroll_target`, which is.
     free: bool,
-    episode_scroll: Spring,
-    /// The episode strip is where the pointer's sideways glide put it (`InputKind::Pan`): the tick
-    /// stops steering it to the focused episode until a key's move or a click. Like `free`, not in
-    /// the canon.
-    episode_free: bool,
+    episodes: CardRow,
+    /// The episodes' label blocks, earned by the TEXT stop alone (the plate also shows for the
+    /// still's pop — see `episodes::draw_cell`).
+    episode_lifts: RowLifts,
+    /// [`Self::strip_block_h`]'s last answer and the season text it is for.
+    strip_h: Cell<Option<(u64, f32)>>,
     tab_scroll: Spring,
-    episode_scale: [Spring; EP_SCALE_MAX],
-    /// Each episode label block's focus lift, earned by the TEXT stop alone (the plate also shows
-    /// for the still's pop — see `episodes::draw_cell`). Slots past the episode count stay at rest.
-    episode_text_lift: [TextLift; EP_SCALE_MAX],
     /// The About card's and the Languages column's focus lifts (`Located::About(0)` / `(1)`).
     about_card_lift: TextLift,
     about_lang_lift: TextLift,
@@ -223,9 +202,13 @@ pub(crate) struct DetailScreen {
     /// The page item's Jellyfin favourite mark, behind the hero's Favourite disc. Read when the
     /// page is entered; not logical state (see [`FavouriteMark`](crate::screens::registry::FavouriteMark)).
     favourite: crate::screens::registry::FavouriteMark,
-    /// Whether the hero row has room for the Favourite disc ([`hero::favourite_fits`]), measured
-    /// each tick. Presentation, not logical state.
-    favourite_room: bool,
+    /// The hero row did not fit at rest ([`hero::row_fits`]) and is drawn compact. Once set it
+    /// is kept for this page. Only a control that arrives later, such as *Also available*, can still
+    /// set it; moving the focus never does ([`Self::settle_row`]). Presentation, not logical state.
+    row_compact: bool,
+    /// The pointer brought the focus where it is ([`By::Pointer`]), not a key. The hero row then
+    /// keeps its shape: a disc that opened or closed would slide another control under the pointer.
+    pointer_focus: bool,
     season_metrics: season::Metrics,
     about_rows: about::Rows,
     /// The page's own keyed ground. Deliberately a bare [`AmbientWash`] and not the shared
@@ -259,6 +242,9 @@ pub(crate) struct DetailScreen {
     /// walk cost O(episodes²) (issue 18: a one-season show held the TV at 27 fps, and the frame
     /// walks the page up to three times: backdrop discovery, blur sources, visible). Never hashed.
     layout_pinned: Cell<bool>,
+    /// The section geometry the last drawn frame stood on: what a landing is measured against to
+    /// keep the page still ([`hold_ground`](Self::hold_ground)). Never hashed.
+    drawn_flow: Cell<Option<LayoutCache>>,
     /// Cached answer to every metadata read `spot()` needs, refreshed only where a real
     /// [`crate::metadata::MetadataView`] is in hand (`tick`, `draw`, end of `sync_keys`). See
     /// Opus decision D7: `memory_at` runs with no store in reach at all, so this is the only way
@@ -407,7 +393,6 @@ impl DetailScreen {
             key_by_local: Default::default(),
             local_by_key: Default::default(),
             gone_episodes: Default::default(),
-            return_pending: false,
             pending_season: None,
             season_settle: 0.0,
             preview_dwell: 0.0,
@@ -423,18 +408,15 @@ impl DetailScreen {
             preview_started_for: None,
             preview_had_picture: false,
             trailer_ctl: trailer::Transport::IDLE,
-            refresh: DetailRefreshPhase::None,
-            refresh_gen: 0,
-            restore_intent: None,
-            teardown_cleared: false,
+            open_at: None,
+            away: true,
             scroll: Spring::at(0.0),
             scroll_target: 0.0,
             free: false,
-            episode_scroll: Spring::at(0.0),
-            episode_free: false,
+            episodes: CardRow::new(),
+            episode_lifts: RowLifts::new(),
+            strip_h: Cell::new(None),
             tab_scroll: Spring::at(0.0),
-            episode_scale: [Spring::at(1.0); EP_SCALE_MAX],
-            episode_text_lift: [TextLift::new(); EP_SCALE_MAX],
             about_card_lift: TextLift::new(),
             about_lang_lift: TextLift::new(),
             related: CardRow::new(),
@@ -446,7 +428,8 @@ impl DetailScreen {
             ctl_pop: CtlPop::new(),
             disc_unfurl: [Spring::at(0.0); hero::DISC_SLOTS],
             favourite: Default::default(),
-            favourite_room: false,
+            row_compact: false,
+            pointer_focus: false,
             season_metrics: season::Metrics::new(),
             about_rows: about::Rows::new(),
             ground,
@@ -455,6 +438,7 @@ impl DetailScreen {
             spin_phase: nj_machine::motion::Phase::default(),
             layout: Cell::new(None),
             layout_pinned: Cell::new(false),
+            drawn_flow: Cell::new(None),
             spot_facts: SpotFacts::default(),
         }
     }
@@ -470,27 +454,12 @@ impl DetailScreen {
         }
         self.next_elem = self.next_elem.max(memory.next_elem).max(FIRST_ITEM_ELEM).max(
             self.keys.iter().map(|key| key.elem).max().and_then(|n| n.checked_add(1)).unwrap_or(FIRST_ITEM_ELEM));
-        let newer_restore = self.restore_intent.take()
-            .filter(|_| self.refresh != DetailRefreshPhase::None);
-        // A covered live body keeps the scroll it was left at: `restore` sends a page to the top,
-        // and `reveal_focus` holds off while the return waits, so the page would run to the top
-        // and back once the re-read lands (Back from a cast member's page). A rebuilt body starts
-        // at 0 anyway.
-        let scroll_target = self.scroll_target;
-        self.restore(&memory.spot, meta);
-        self.scroll_target = scroll_target;
-        if let Some(newer_restore) = newer_restore {
-            // The entry memory is the request-time navigation snapshot. A ViewState completion
-            // delivered while covered is newer and carries the episode whose write just settled.
-            self.restore_intent = Some(newer_restore);
+        // A page the store has is as it was left. Without one this is an opening, or a return to a
+        // page that was covered before it had anything to show: the season is asked for with it.
+        if self.detail(meta).is_none() {
+            self.open_at_season(memory.spot.season);
         }
-        self.return_pending = true;
         self.sync_keys(meta);
-    }
-
-    /// Episode `i`'s label-block lift; at rest for a slot with no state.
-    fn episode_lift(&self, i: usize) -> TextLift {
-        self.episode_text_lift.get(i).copied().unwrap_or_default()
     }
 
     fn engine_key(&self, local: u32) -> Option<u32> {
@@ -509,7 +478,7 @@ impl DetailScreen {
     /// strip, which fall to the page's own fallback.
     fn episode_recovery(&self, elem: u32, meta: crate::metadata::MetadataView<'_>) -> Option<u32> {
         let (index, row) = episodes::locate(*self.gone_episodes.get(&elem)?)?;
-        let last = self.detail(meta)?.episodes.len().min(episodes::MAX_ITEMS).checked_sub(1)?;
+        let last = self.detail(meta)?.episodes.len().checked_sub(1)?;
         self.engine_key(episodes::elem(index.min(last), row)?)
     }
 
@@ -586,19 +555,9 @@ impl DetailScreen {
         self.spot_facts = SpotFacts::of(self, meta);
     }
 
-    pub(crate) fn restore(&mut self, spot: &Spot, meta: crate::metadata::MetadataView<'_>) {
-        self.restore_episode(spot, None, meta);
-    }
-
-    pub(crate) fn restore_episode(&mut self, spot: &Spot, episode: Option<&str>, meta: crate::metadata::MetadataView<'_>) {
-        self.sync_keys(meta);
-        self.return_pending = false;
-        self.restore_intent = Some(RestoreIntent {
-            spot: spot.clone(),
-            episode: episode.map(str::to_owned),
-            season_requested: false,
-        });
-        self.scroll_target = 0.0;
+    /// Show the series at the season a card opened it at.
+    pub(crate) fn open_at_season(&mut self, season: Option<i64>) {
+        self.open_at = season.map(|season| OpenAt { season: Some(season), episode: None });
     }
 
     pub(crate) fn spot(&self, focus: Option<FocusKey<u32>>, facts: SpotFacts) -> Spot {
@@ -635,7 +594,7 @@ impl DetailScreen {
         focus: Option<FocusKey<u32>>,
         meta: crate::metadata::MetadataView<'_>,
     ) -> Option<(String, PosterMark)> {
-        if meta.season_loading() {
+        if meta.season_loading(self.sid, &self.rk) {
             return None;
         }
         let (i, row) = self.focused_episode_index(focus, meta)?;
@@ -651,7 +610,7 @@ impl DetailScreen {
         focus: Option<FocusKey<u32>>,
         meta: crate::metadata::MetadataView<'_>,
     ) -> Option<(String, PosterMark)> {
-        if meta.season_loading() {
+        if meta.season_loading(self.sid, &self.rk) {
             return None;
         }
         let i = self.focused_index(focus, season::SEASON_GROUP, meta)?;
@@ -675,14 +634,16 @@ impl DetailScreen {
         }
     }
 
-    pub(crate) fn focused_rect<H: ContentLike + crate::screens::registry::MetadataLike>(
-        &self,
-        focus: Option<FocusKey<u32>>,
-        cx: &Cx<'_, H>,
-        at: At,
-    ) -> Option<Rect> {
-        let key = focus.filter(|k| k.entry == self.entry)?;
-        self.place(&key.elem, cx, at).map(|p| p.rect)
+    /// The menu of what is held: a season tab, an episode's still, or a card that is some other item.
+    fn hold<H: ContentLike + crate::screens::registry::MetadataLike>(&self, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
+        let (focus, meta) = (cx.focus.current, H::metadata(cx));
+        if let Some((rk, mark)) = self.focused_season(focus, meta) {
+            hold_menu(self, self.sid, &rk, ItemMenuKind::Season { mark }, cx, fx)
+        } else if let Some((rk, mark)) = self.focused_episode(focus, meta) {
+            hold_menu(self, self.sid, &rk, ItemMenuKind::Episode { mark }, cx, fx)
+        } else {
+            hold_card(self, self.focused_related(focus, meta), cx, fx)
+        }
     }
 
     pub(crate) fn redraw_focused<H: ContentLike + crate::screens::registry::MetadataLike>(
@@ -710,9 +671,9 @@ impl DetailScreen {
                 i,
                 row,
                 self.section_top(2, d, measure) - self.scroll.pos,
-                self.episode_scroll.pos,
-                self.episode_scale.get(i).map(|s| s.pos).unwrap_or(1.0) * f.press.scale,
-                &self.episode_lift(i),
+                self.episodes.scroll_x(),
+                self.episodes.scale(i) * f.press.scale,
+                &self.episode_lifts.lift(i),
                 f.measure,
                 meta,
             ),
@@ -749,13 +710,34 @@ impl DetailScreen {
     }
 
     fn detail<'a>(&self, meta: crate::metadata::MetadataView<'a>) -> Option<&'a Detail> {
-        meta.current().filter(|d| {
-            crate::catalog::same_item((d.sid, d.rk.as_str()), (self.sid, self.rk.as_str()))
-        })
+        meta.of(self.sid, &self.rk)
     }
 
     fn selected(&self) -> Option<&crate::catalog_fetch::PmsMovie> {
         self.selected.as_ref()
+    }
+
+    /// What the page says in place of a title it knows nothing about, before its first answer. Only a
+    /// title that Home holds has words and a picture by then ([`Self::selected`]); it is asked for
+    /// again behind them.
+    fn readout(&self, meta: crate::metadata::MetadataView<'_>) -> Option<StatusOverlay<'static>> {
+        if self.detail(meta).is_some() || self.selected().is_some() { return None; }
+        if !meta.detail_unread(self.sid, &self.rk) {
+            return Some(StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_library_loading_c(), StatusKind::Working)
+                .phase(self.spin_ms as u32));
+        }
+        let overlay = StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
+            .page(crate::appkit::unread::GLYPH).action(nj_platform::i18n::msg::browse_action_retry_c());
+        Some(match crate::appkit::unread::check(self.sid) {
+            Some(check) => overlay.reason(check),
+            None => overlay,
+        })
+    }
+
+    /// The *Try again* of a title that could not be read. It is the Play control's place in the focus:
+    /// the page has nothing else, and the focus is on Play when the title arrives.
+    fn retry_rect(&self, meta: crate::metadata::MetadataView<'_>, measure: &dyn nj_machine::machine::Measure) -> Option<Rect> {
+        self.readout(meta)?.action_frame_measured(measure)
     }
 
     fn hero_chain(&self, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) -> crate::ui::detail_layout::HeroChain {
@@ -876,6 +858,22 @@ impl DetailScreen {
         }
     }
 
+    /// The strip's block for the season whose text `content` names ([`LayoutStamp::content_hash`]):
+    /// its tallest label block, so every episode's label is wrapped for it. Kept past the tick that
+    /// drops [`Self::layout`], because a long season's labels do not fit the wrap memo and would be
+    /// wrapped again on every frame. Only for the live font, on that memo's own terms.
+    fn strip_block_h(&self, d: &Detail, measure: &dyn nj_machine::machine::Measure, content: u64) -> f32 {
+        if !measure.live_font() {
+            return episodes::block_h(d, measure);
+        }
+        if let Some((_, h)) = self.strip_h.get().filter(|(of, _)| *of == content) {
+            return h;
+        }
+        let h = episodes::block_h(d, measure);
+        self.strip_h.set(Some((content, h)));
+        h
+    }
+
     fn build_layout(
         &self,
         d: &Detail,
@@ -896,7 +894,10 @@ impl DetailScreen {
                 top[si] = y;
                 seen |= 1 << si;
             }
-            let h = Self::section_block_h(sec, d, measure);
+            let h = match sec {
+                2 => self.strip_block_h(d, measure, stamp.content_hash),
+                _ => Self::section_block_h(sec, d, measure),
+            };
             if si < section::SLOTS {
                 block[si] = h;
             }
@@ -1073,65 +1074,11 @@ impl DetailScreen {
         }
     }
 
-    fn restore_focus(&self, meta: crate::metadata::MetadataView<'_>) -> Option<u32> {
-        if self.return_pending { return None; }
-        let intent = self.restore_intent.as_ref()?;
-        let d = self.detail(meta)?;
-        if season::restore_step(
-            Some(d),
-            intent.spot.season,
-            intent.season_requested,
-            meta.season_loading(),
-        ) != season::RestoreStep::Ready
-        {
-            return None;
-        }
-        let clamp = |col: i32, len: usize| (col.max(0) as usize).min(len.saturating_sub(1));
-        let local = match intent.spot.section {
-            0 => {
-                let set = self.hero_set(meta);
-                let (_, n) = hero::hero_ctls(set);
-                hero::ctl_at(set, clamp(intent.spot.col, n)).map(hero::HeroCtl::elem)
-            }
-            1 if !d.seasons.is_empty() => season::elem(d.cur_season.min(d.seasons.len() - 1)),
-            2 if !d.episodes.is_empty() => {
-                let index = match &intent.episode {
-                    Some(rk) => d
-                        .episodes
-                        .iter()
-                        .position(|episode| &episode.rk == rk)
-                        .unwrap_or(0),
-                    None => clamp(intent.spot.col, d.episodes.len()),
-                };
-                episodes::elem(
-                    index,
-                    if intent.spot.ep_text {
-                        episodes::Row::Text
-                    } else {
-                        episodes::Row::Still
-                    },
-                )
-            }
-            3 if !d.related.is_empty() => related::elem(clamp(intent.spot.col, d.related.len())),
-            6 if !d.extras.is_empty() => extras::elem(clamp(intent.spot.col, extras::len(d))),
-            7 if collection::len(d) > 0 => {
-                if intent.spot.col < 0 {
-                    Some(collection::HEADING_ELEM)
-                } else {
-                    collection::elem(clamp(intent.spot.col, collection::len(d)))
-                }
-            }
-            4 if d.credits_len() > 0 => cast::elem(clamp(intent.spot.col, d.credits_len())),
-            5 => Some(
-                if intent.spot.col > 0 && self.tracks_available(meta) {
-                    about::LANGUAGES_ELEM
-                } else {
-                    about::CARD_ELEM
-                },
-            ),
-            _ => Some(hero::ELEM_PLAY),
-        }?;
-        self.engine_key(local)
+    /// The episode the page was asked to show, once it is listed.
+    fn sought_episode(&self, meta: crate::metadata::MetadataView<'_>) -> Option<u32> {
+        let rk = self.open_at.as_ref()?.episode.as_ref()?;
+        let index = self.detail(meta)?.episodes.iter().position(|episode| episode.rk == *rk)?;
+        self.engine_key(episodes::elem(index, episodes::Row::Still)?)
     }
 }
 
@@ -1140,16 +1087,15 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
         let meta = H::metadata(cx);
         let measure = cx.measure;
         let set = self.hero_set(meta);
-        let widths = hero::hero_widths(
-            cx.measure,
-            set,
-            set.restart,
-            self.disc_unfurl.map(|s| s.pos),
-            self.named_show(meta),
-        );
+        let widths = self.row_widths(set, cx.measure, meta);
         let (_, hero_n) = hero::visible_ctls(set, self.full_trailer());
         let hero_y = self.hero_chain(measure, meta).btn_y;
         let hero_last = hero::hero_btn_rect_at(set, hero_n.saturating_sub(1), hero_y, widths);
+        if let Some(extent) = self.retry_rect(meta, measure) {
+            out.push(GroupSpec { id: hero::HERO_GROUP, kind: GroupKind::Free, seat: Seat::First, reachable: AxisMask::BOTH,
+                edge: [EdgeRule::Stop; 4], extent, len: 1, elem: ElemKind::Control });
+            return;
+        }
         out.push(GroupSpec {
             id: hero::HERO_GROUP,
             kind: GroupKind::Row { wrap: false },
@@ -1194,7 +1140,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 2 => out.push(GroupSpec {
                     id: episodes::EPISODES_GROUP,
                     kind: GroupKind::Grid {
-                        cols: d.episodes.len().min(episodes::MAX_ITEMS).max(1),
+                        cols: d.episodes.len().max(1),
                         holes: &[],
                     },
                     seat: Seat::Nearest,
@@ -1206,7 +1152,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                         crate::ui::consts::SCR_W - 2.0 * crate::ui::consts::MARGIN_X,
                         self.block_h(2, d, measure),
                     ),
-                    len: d.episodes.len().min(episodes::MAX_ITEMS) * 2,
+                    len: d.episodes.len() * 2,
                     elem: ElemKind::Card,
                 }),
                 6 => out.push(GroupSpec {
@@ -1310,10 +1256,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
 
     fn group_of(&self, key: &u32, cx: &Cx<'_, H>) -> Option<GroupId> {
         let meta = H::metadata(cx);
-        match self.locate(*key, meta) {
-            Some(located) if self.valid(located, meta) => Some(located.group()),
-            _ => self.held_group(*key, meta),
-        }
+        let located = self.locate(*key, meta)?;
+        self.valid(located, meta).then(|| located.group())
     }
 
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, H>) -> Step<u32> {
@@ -1322,6 +1266,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             return Step::Edge;
         };
         let moved = match located {
+            Located::Hero(_) if self.readout(meta).is_some() => None,
             Located::Hero(ctl) => {
                 let set = self.hero_set(meta);
                 let Some(i) = hero::index_of(set, ctl) else {
@@ -1385,16 +1330,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
     fn place(&self, key: &u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
         let meta = H::metadata(cx);
         let measure = cx.measure;
-        let Some(located) = self.locate(*key, meta).filter(|l| self.valid(*l, meta)) else {
-            // The card of a held key is not laid out before the data is back, and nothing else
-            // takes the focus meanwhile: the page is where it stands.
-            return self.held_group(*key, meta).map(|_| Placed {
-                rect: Rect::FULL,
-                rest_rect: Rect::FULL,
-                clip: Rect::FULL,
-                index: None,
-            });
-        };
+        let located = self.locate(*key, meta).filter(|l| self.valid(*l, meta))?;
+        if let Some(rect) = self.retry_rect(meta, measure) {
+            return (located == Located::Hero(hero::HeroCtl::Play)).then_some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: Some(0) });
+        }
         let d = self.detail(meta);
         let vertical = if at == At::Drawn {
             self.scroll.pos
@@ -1405,13 +1344,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             Located::Hero(ctl) => {
                 let set = self.hero_set(meta);
                 let i = hero::index_of(set, ctl)?;
-                let widths = hero::hero_widths(
-                    cx.measure,
-                    set,
-                    set.restart,
-                    self.disc_unfurl.map(|s| s.pos),
-                    self.named_show(meta),
-                );
+                let widths = self.row_widths(set, cx.measure, meta);
                 let base =
                     hero::hero_btn_rect_at(set, i, self.hero_chain(measure, meta).btn_y - vertical, widths);
                 (
@@ -1436,16 +1369,16 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 let d = d?;
                 let top = self.section_top_at(2, d, measure, at) - vertical;
                 let base = match row {
-                    episodes::Row::Still => episodes::still_rect(i, top, self.episode_scroll.pos),
+                    episodes::Row::Still => episodes::still_rect(i, top, self.episodes.scroll_x()),
                     episodes::Row::Text => {
-                        episodes::meta_rect(d.episodes.get(i)?, i, top, self.episode_scroll.pos, measure)
+                        episodes::meta_rect(d.episodes.get(i)?, i, top, self.episodes.scroll_x(), measure)
                     }
                 };
                 let drawn = if row == episodes::Row::Still {
-                    base.scaled(self.episode_scale.get(i).map(|s| s.pos).unwrap_or(1.0))
+                    base.scaled(self.episodes.scale(i))
                 } else {
                     // Grows from its top edge, like `episodes::draw_cell`'s block.
-                    lifted(base, TOP_CENTRE, self.episode_lift(i).scale())
+                    lifted(base, TOP_CENTRE, self.episode_lifts.lift(i).scale())
                 };
                 let rest = if row == episodes::Row::Still {
                     base.scaled(crate::ui::theme::EP_CARD_FOCUS_SCALE)
@@ -1519,10 +1452,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
     fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, H>) -> FocusKey<u32> {
         let meta = H::metadata(cx);
         // Full-trailer mode narrows the hero row to its Play anchor, and this must be the
-        // FIRST check in the function: the return_pending/restore_intent short-circuit below and
-        // restore_focus() can each hand back a hero elem without knowing about full-trailer mode,
-        // so gating only the dedicated hero branch further down let a restored or
-        // return-pending focus land on a control the row no longer offers.
+        // FIRST check in the function: gating only the dedicated hero branch further down let a
+        // restored focus land on a control the row no longer offers.
         if self.full_trailer() {
             if let Some(Located::Hero(ctl)) = self.locate(want.elem, meta) {
                 if !hero::focusable(ctl, true) {
@@ -1533,9 +1464,6 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 }
             }
         }
-        if self.holds(want.elem, meta) {
-            return want;
-        }
         if self.detail(meta).is_some() {
             if let Some(DetailIdentity::Slot(local)) = self.keys.iter().find(|key| key.elem == want.elem).map(|key| &key.identity) {
                 if let Some(elem) = self.engine_key(*local) {
@@ -1543,11 +1471,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
                 }
             }
         }
-        if let Some(elem) = self.restore_focus(meta) {
-            return FocusKey {
-                entry: want.entry,
-                elem,
-            };
+        if let Some(elem) = self.sought_episode(meta) {
+            return FocusKey { entry: want.entry, elem };
         }
         // Full-trailer mode narrows the row to its Play anchor (`hero::visible_ctls`) — a
         // control that was focused the instant UP promoted must not be reconciled back onto
@@ -1599,16 +1524,13 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Focusable<H> for D
             let i = d.map(|d| d.cur_season.min(n.saturating_sub(1)));
             i.and_then(season::elem).unwrap_or(season::SEASON_ELEM_RANGE_START)
         } else if group == episodes::EPISODES_GROUP {
-            let n = d
-                .map(|d| d.episodes.len())
-                .unwrap_or(0)
-                .min(episodes::MAX_ITEMS);
+            let n = d.map_or(0, |d| d.episodes.len());
             let i = card_row::column_near_x(
                 from.rect.cx(),
                 crate::ui::consts::MARGIN_X,
                 episodes::W + episodes::GAP,
                 episodes::W,
-                self.episode_scroll.pos,
+                self.episodes.scroll_x(),
                 n,
                 from_i,
             );
@@ -1693,9 +1615,7 @@ impl DetailScreen {
                 hero::focusable(c, self.full_trailer()) && hero::index_of(self.hero_set(meta), c).is_some()
             }
             Located::Season(i) => d.is_some_and(|d| i < d.seasons.len().min(64)),
-            Located::Episode(i, _) => {
-                d.is_some_and(|d| i < d.episodes.len().min(episodes::MAX_ITEMS))
-            }
+            Located::Episode(i, _) => d.is_some_and(|d| i < d.episodes.len()),
             Located::Related(i) => d.is_some_and(|d| i < d.related.len().min(512)),
             Located::Extras(i) => d.is_some_and(|d| i < extras::len(d)),
             Located::Collection(i) => d.is_some_and(|d| i < collection::len(d)),
@@ -1732,52 +1652,31 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
             }
             ScreenEvent::Tick(t) => {
                 self.tick(*t, cx, fx);
-                let base = hero::HeroSet { favourite: false, ..self.hero_set(meta) };
-                let room = hero::favourite_fits(cx.measure, base, self.named_show(meta));
-                if self.favourite.poll() || room != self.favourite_room {
-                    self.favourite_room = room;
+                self.settle_row(cx.measure, meta);
+                if self.favourite.poll() {
                     fx.invalidate(Provenance::Landing(fx.from()));
                 }
                 Handled::Yes
             }
-            ScreenEvent::Enter(kind) => {
+            ScreenEvent::Enter(_) => {
                 if self.jellyfin() {
                     if let Some(read) = self.favourite.read(self.sid, &self.rk) {
                         fx.push(Fx::App(read));
                     }
                 }
-                let refresh = self.refresh;
-                let request_status = meta.detail_request_status(self.sid, &self.rk);
-                // Deferred is newer than every request that could already occupy this address:
-                // it was armed only after the ViewState write completed. Always supersede that
-                // pre-write generation when the page becomes visible. Requested normally reuses
-                // its live reconciliation, but another Detail may have superseded that shared
-                // request while this page was covered; that is the None case. Some(false) is a
-                // completed reconciliation to consume, not a request to repeat.
-                // A fresh open (a new push, not a restore-on-uncover) always refetches so Back
-                // then reopening the same item picks up whatever changed while it was away —
-                // watched state, progress — instead of showing the stale store entry the item's
-                // identity still matches. The only thing that suppresses it is a fetch for this
-                // item already in flight. Restored enters (and every other case) keep reusing the
-                // cached detail instead of duplicating a request.
-                let fresh_open = matches!(kind, Enter::Fresh { .. });
-                let request = refresh == DetailRefreshPhase::Deferred
-                    || refresh == DetailRefreshPhase::Requested && request_status.is_none()
-                    || refresh == DetailRefreshPhase::None
-                        && request_status != Some(true)
-                        && (fresh_open || self.detail(meta).is_none());
-                if request && refresh == DetailRefreshPhase::None {
+                // Every way back onto the page reads the item again: watched state and progress move
+                // while it is away. What the store has of it stays on screen meanwhile.
+                if std::mem::take(&mut self.away) {
                     fx.push(Fx::App(AppFx::Store(
                         StoreId::Metadata,
-                        StoreCmd::Metadata(MetadataCmd::RequestDetail {
+                        StoreCmd::Metadata(MetadataCmd::Open {
                             sid: self.sid,
                             rk: self.rk.clone(),
+                            season: self.open_at.as_ref().and_then(|at| at.season),
                         }),
                     )));
                 }
-                if request && refresh != DetailRefreshPhase::None {
-                    self.start_reconciliation(fx, meta);
-                }
+                self.settle_row(cx.measure, meta);
                 self.reveal_focus(cx.focus.current, cx.measure, meta);
                 fx.invalidate(Provenance::Input);
                 Handled::Yes
@@ -1793,7 +1692,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                         self.about_rows.update(detail);
                     }
                 }
-                self.pump_restore(meta, fx);
+                self.settle_row(cx.measure, meta);
+                self.hold_ground(cx.focus.current, cx.measure, meta);
                 if self.free {
                     // the page stays where the pointer put it, inside what the landing left
                     self.scroll_target = self.scroll_target.clamp(0.0, self.max_scroll(meta, cx.measure));
@@ -1805,8 +1705,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
             }
             ScreenEvent::FocusMoved { to, by, .. } => {
                 if matches!(by, By::Dir | By::Pointer) {
-                    self.return_pending = false;
-                    self.restore_intent = None;
+                    self.open_at = None;
                 }
                 // A hover moves focus, never the page: the pointer scrolls by the screen's edges
                 // (and a click by what it clicked, the `Input` arm).
@@ -1823,6 +1722,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                             self.season_settle = 0.0;
                         }
                     }
+                }
+                // a restore or a reconcile leaves the pointer where it was
+                if matches!(by, By::Dir | By::Pointer) {
+                    self.pointer_focus = *by == By::Pointer;
                 }
                 fx.invalidate(Provenance::Input);
                 Handled::Yes
@@ -1842,29 +1745,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 self.activate(*elem, cx, fx);
                 Handled::Yes
             }
-            ScreenEvent::PressHold(_) => {
-                let supported = cx
-                    .focus
-                    .current
-                    .filter(|k| k.entry == self.entry)
-                    .and_then(|k| self.locate(k.elem, meta))
-                    .is_some_and(|located| {
-                        matches!(
-                            located,
-                            Located::Season(_)
-                                | Located::Episode(_, episodes::Row::Still)
-                                | Located::Related(_)
-                                | Located::Collection(_)
-                        )
-                    });
-                if supported {
-                    self.content(fx, ContentReq::ItemMenu);
-                    fx.invalidate(Provenance::Input);
-                    Handled::Yes
-                } else {
-                    Handled::No
-                }
-            }
+            ScreenEvent::PressHold(_) => self.hold(cx, fx),
             ScreenEvent::Input(input) => {
                 // **Full-trailer mode answers the keys itself, before every arm below.** The page
                 // is not on screen in that state — its chrome is at zero and the trailer's own
@@ -1883,6 +1764,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                             return Handled::Yes;
                         }
                     }
+                }
+                // A direction takes over from the pointer even at the row's end, where no focus moves.
+                if matches!(input.kind, InputKind::Key { key: Key::Up | Key::Down | Key::Left | Key::Right, edge: Edge::Down, .. }) {
+                    self.pointer_focus = false;
                 }
                 // A click brings the page to what it clicked, the way a key's move does.
                 if let InputKind::Click { hit: Some(hit), .. } = input.kind {
@@ -1907,8 +1792,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                     if !dy.is_finite() || self.full_trailer() {
                         return Handled::Yes;
                     }
-                    self.restore_intent = None;
-                    self.return_pending = false;
+                    self.open_at = None;
                     self.free = true;
                     let max = self.max_scroll(meta, cx.measure);
                     let to = self.scroll_target - dy * card_row::ROW_PITCH_FIXED;
@@ -1916,19 +1800,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                     fx.invalidate(Provenance::Input);
                     return Handled::Yes;
                 }
-                let on_held = cx.focus.current.filter(|k| k.entry == self.entry)
-                    .is_some_and(|k| self.locate(k.elem, meta).is_none() && self.holds(k.elem, meta));
                 if matches!(input.kind, InputKind::Key { key: Key::Up | Key::Down | Key::Left | Key::Right, edge: Edge::Down, .. }) {
-                    self.restore_intent = None;
-                    self.return_pending = false;
-                }
-                // A held key's card is not on the page. A direction only ends the wait, and
-                // `reconcile` seats the focus; OK must not arm a press that the card's landing
-                // would complete.
-                if on_held && matches!(input.kind, InputKind::Key {
-                    key: Key::Up | Key::Down | Key::Left | Key::Right | Key::Ok, edge: Edge::Down | Edge::Repeat, .. })
-                {
-                    return Handled::Yes;
+                    self.open_at = None;
                 }
                 if matches!(
                     input.kind,
@@ -2010,30 +1883,8 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 }
                 Handled::No
             }
-            ScreenEvent::App(AppMsg::DetailRestore { spot, episode, refresh }) => {
-                self.restore_episode(spot, episode.as_deref(), meta);
-                // A focus-only restore (including navigation memory) cannot discharge a newer
-                // write's server obligation. `Requested` on this message means the sender ALREADY
-                // admitted the request: `app::content::refresh_content` runs `RequestDetail`
-                // through `Bridge::metadata_run` in the same synchronous step that emits this
-                // effect, so recording the phase here is a pure observation, not a start. Issuing
-                // the command again from this arm would run the non-idempotent request twice — a
-                // second `begin_detail_request` generation — and reopen the very T2 window the
-                // caller closed. A covered page keeps Deferred until Enter gives it ownership of
-                // the shared Metadata slot.
-                match refresh {
-                    DetailRefreshPhase::None => {}
-                    DetailRefreshPhase::Deferred => self.refresh = DetailRefreshPhase::Deferred,
-                    DetailRefreshPhase::Requested => {
-                        // T2: the sender already admitted this request synchronously (see the
-                        // comment above), so `meta.detail_generation()` here IS our own request's
-                        // generation. The threshold must be the generation that existed before
-                        // that admission, or our own real terminal (landing at this same,
-                        // unchanged generation number) would never look "newer" than itself.
-                        self.refresh_gen = meta.detail_generation().saturating_sub(1);
-                        self.refresh = DetailRefreshPhase::Requested;
-                    }
-                }
+            ScreenEvent::App(AppMsg::DetailReveal { season, episode }) => {
+                self.open_at = Some(OpenAt { season: Some(*season), episode: Some(episode.clone()) });
                 fx.invalidate(Provenance::Landing(fx.from()));
                 Handled::Yes
             }
@@ -2076,6 +1927,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 }
                 Handled::Yes
             }
+            ScreenEvent::WillLeave(Leave::Deeper) => {
+                self.away = true;
+                Handled::Yes
+            }
             ScreenEvent::WillLeave(Leave::ForGood) | ScreenEvent::Unmount => {
                 self.pending_season = None;
                 self.season_settle = 0.0;
@@ -2085,63 +1940,11 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 self.preview_played_for = None;
                 self.preview_started_for = None;
                 self.content(fx, ContentReq::PreviewStop);
-                self.restore_intent = None;
-                self.refresh = DetailRefreshPhase::None;
-                self.return_pending = false;
-                // `&& !self.teardown_cleared`: see the field. One teardown, one `Clear`, even
-                // though §3.4 delivers this arm twice and the queued command has not run yet.
-                if self.detail(meta).is_some() && !self.teardown_cleared {
-                    self.teardown_cleared = true;
-                    fx.push(Fx::App(AppFx::Store(
-                        StoreId::Metadata,
-                        StoreCmd::Metadata(MetadataCmd::Clear),
-                    )));
-                }
+                self.open_at = None;
                 Handled::Yes
             }
             _ => Handled::No,
         }
-    }
-}
-
-impl DetailScreen {
-    /// **T2**: the addressed Metadata request must be (re)admitted in the same step that
-    /// publishes `Requested` — never announce the phase before the command that backs it has
-    /// been queued. Metadata crosses the same `AppFx::Store` boundary every other owned store's
-    /// commands do (compare `ViewStateCmd::Request` a few hundred lines below), so the admission
-    /// itself happens when Bridge drains this frame's effects, not inline here; this function's
-    /// obligation is only ever to enqueue the request before flipping the phase, so the two can
-    /// never observably reorder.
-    ///
-    /// **A screen cannot close that window itself**: `Cx` publishes stores as VIEWS, so there is
-    /// no `&mut` here by construction, and the engine's `after_step` reconcile runs before the
-    /// drain reaches this effect. The one caller that IS a same-turn application boundary —
-    /// `app::content::refresh_content`, which holds the `Bridge` — therefore does not come
-    /// through here at all: it runs `RequestDetail` through `Bridge::metadata_run` and hands this
-    /// screen an already-backed `Requested` (see the `DetailRestore` arm). What is left on this
-    /// path is the `Enter` promotion of an obligation the page has carried while covered, whose
-    /// one observable consequence — the restored focus key — `reconcile` holds on `self.refresh`.
-    fn start_reconciliation<H: crate::screens::registry::MetadataLike>(
-        &mut self,
-        fx: &mut Effects<'_, H>,
-        meta: crate::metadata::MetadataView<'_>,
-    ) {
-        // T2: record the generation that already exists BEFORE this request is admitted (the
-        // queued `RequestDetail` below is only admitted later, when the drain reaches it). Any
-        // terminal `pump_restore` observes at this generation or older is not ours to consume.
-        self.refresh_gen = meta.detail_generation();
-        fx.push(Fx::App(AppFx::Store(
-            StoreId::Metadata,
-            StoreCmd::Metadata(MetadataCmd::RequestDetail {
-                sid: self.sid,
-                rk: self.rk.clone(),
-            }),
-        )));
-        self.refresh = DetailRefreshPhase::Requested;
-    }
-
-    fn restore_target_matches(&self, located: Located, meta: crate::metadata::MetadataView<'_>) -> bool {
-        self.restore_focus(meta).and_then(|elem| self.locate(elem, meta)) == Some(located)
     }
 }
 
@@ -2169,6 +1972,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
         self.spot_facts = SpotFacts::of(self, meta);
         let measure = f.cx.measure;
         let _layout = self.pin_layout(meta, measure);
+        self.drawn_flow.set(self.layout.get());
         let preview = crate::player::preview::view();
         if preview_punch_through(preview.picture) {
             nj_gfx::gfx::frame_clear_through();
@@ -2180,7 +1984,12 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
         let d = self.detail(meta);
         self.draw_backdrop(p, d, f.measure, preview, meta);
         let hero_vis = hero_alpha(self.scroll.pos, HERO_FADE);
-        if hero_vis > 0.01 {
+        let readout = self.readout(meta);
+        let bare = readout.is_some();
+        if let Some(readout) = readout {
+            let play = FocusKey { entry: self.entry, elem: hero::ELEM_PLAY };
+            readout.focused(f.focus.current == Some(play)).draw_measured(&Env::inert(), p, f.measure);
+        } else if hero_vis > 0.01 {
             self.draw_hero(p.translate(0.0, -self.scroll.pos).alpha(hero_vis), f, d, nav_page_alpha);
         }
         if let Some(d) = d {
@@ -2221,17 +2030,16 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                             below_hero,
                             d,
                             top,
-                            self.episode_scroll.pos,
+                            &self.episodes,
+                            &self.episode_lifts,
                             match focus {
                                 Some(Located::Episode(i, row)) => Some((i, row)),
                                 _ => None,
                             },
-                            |i| self.episode_scale.get(i).map(|s| s.pos).unwrap_or(1.0),
-                            |i| self.episode_lift(i),
                             f.measure,
                             meta,
                         );
-                        if meta.season_loading() {
+                        if meta.season_loading(self.sid, &self.rk) {
                             crate::ui::widgets::Spinner::new(
                                 crate::ui::consts::SCR_W * 0.5,
                                 top + episodes::H * 0.5,
@@ -2299,7 +2107,7 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
                     _ => {}
                 }
             }
-        } else if meta.detail_loading() {
+        } else if !bare && meta.detail_request_status(self.sid, &self.rk) == Some(true) {
             crate::ui::widgets::Spinner::new(
                 crate::ui::consts::SCR_W * 0.5,
                 (self.content_top(measure, meta) + crate::ui::consts::SCR_H) * 0.5 - self.scroll.pos,
@@ -2360,8 +2168,10 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
         // instead (Opus decision D7): it is refreshed everywhere a real view is in hand and
         // answers for an arbitrary elem exactly, since every metadata read behind `spot()` is
         // elem-independent.
+        let mut spot = self.spot(focus, self.spot_facts);
+        spot.season = spot.season.or(self.open_at.as_ref().and_then(|at| at.season));
         PageMemory::Detail(DetailMemory {
-            spot: self.restore_intent.as_ref().filter(|_| self.return_pending).map(|intent| intent.spot.clone()).unwrap_or_else(|| self.spot(focus, self.spot_facts)),
+            spot,
             keys: self.keys.clone(), next_elem: self.next_elem,
         })
     }
@@ -2376,24 +2186,6 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Screen<H> for Deta
 }
 
 impl DetailScreen {
-    #[cfg(test)]
-    pub(crate) fn restore_target_for_test(&self) -> Option<(Spot, Option<String>)> {
-        self.restore_intent.as_ref().map(|intent| (
-            intent.spot.clone(),
-            intent.episode.clone(),
-        ))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn refresh_for_test(&self) -> DetailRefreshPhase {
-        self.refresh
-    }
-
-    #[cfg(test)]
-    pub(crate) fn return_waiting_for_test(&self) -> bool {
-        self.return_waiting(crate::stores::metadata::MetadataStore::default().view())
-    }
-
     fn art_identity(&self, d: Option<&Detail>) -> (ServerId, String, String) {
         if let Some(d) = d {
             let path = if d.is_show {
@@ -2495,7 +2287,7 @@ impl DetailScreen {
         let title = d
             .map(|d| d.title.as_str())
             .or_else(|| self.selected().map(|m| m.title.as_str()))
-            .unwrap_or(nj_platform::i18n::msg::browse_library_loading());
+            .unwrap_or_default();
         let chrome = p.alpha(self.preview_chrome);
         // NOT `self.preview_chrome * self.preview_synopsis`: synopsis_target already tracks
         // chrome_target exactly (both states — background autoplay, full-trailer — target the
@@ -2673,13 +2465,7 @@ impl DetailScreen {
     fn draw_buttons<H: ContentLike + crate::screens::registry::MetadataLike>(&self, p: Painter, cx: &Cx<'_, H>, y: f32, nav_page_alpha: f32) {
         let meta = H::metadata(cx);
         let set = self.hero_set(meta);
-        let widths = hero::hero_widths(
-            cx.measure,
-            set,
-            set.restart,
-            self.disc_unfurl.map(|s| s.pos),
-            self.named_show(meta),
-        );
+        let widths = self.row_widths(set, cx.measure, meta);
         let current = cx.focus.current.map(|k| k.elem);
         // Deliberately `hero_ctls`, not `hero::visible_ctls`: the row's FOCUSABLE extent narrows
         // to Play the instant `full_trailer()` flips (that gate lives in `valid`/`focusable` and
@@ -2728,7 +2514,7 @@ impl DetailScreen {
                 .ground(ground)
                 .scale(scale)
                 .draw(&Env::inert(), p),
-                hero::HeroCtl::GoToShow if rect.w > hero::CD => {
+                hero::HeroCtl::GoToShow if !self.row_compact && rect.w > hero::CD => {
                     Button::new(hero::show_label().as_ptr(), theme::size::BODY, rect)
                         .icon(crate::ui::icons::Icon::Show)
                         .focused(focused)
@@ -2737,7 +2523,7 @@ impl DetailScreen {
                         .scale(scale)
                         .draw(&Env::inert(), p)
                 }
-                hero::HeroCtl::AddToPlaylist if rect.w > hero::CD => {
+                hero::HeroCtl::AddToPlaylist if !self.row_compact && rect.w > hero::CD => {
                     Button::new(nj_platform::i18n::msg::jellyfin_playlist_add_c().as_ptr(), theme::size::BODY, rect)
                         .icon(crate::ui::icons::Icon::Plus)
                         .focused(focused)
@@ -2746,7 +2532,7 @@ impl DetailScreen {
                         .scale(scale)
                         .draw(&Env::inert(), p)
                 }
-                hero::HeroCtl::Alt | hero::HeroCtl::Version | hero::HeroCtl::Tracks => {
+                hero::HeroCtl::Alt | hero::HeroCtl::Version | hero::HeroCtl::Tracks if !self.row_compact => {
                     let label = match ctl {
                         hero::HeroCtl::Alt => hero::alt_label(),
                         hero::HeroCtl::Version => hero::version_label(),
@@ -2771,7 +2557,10 @@ impl DetailScreen {
                         hero::HeroCtl::MarkUnwatched => crate::ui::icons::Icon::Minus,
                         hero::HeroCtl::Favourite if self.favourite.known() == Some(true) => crate::ui::icons::Icon::Star,
                         hero::HeroCtl::Favourite => crate::ui::icons::Icon::StarOutline,
-                        _ => unreachable!(),
+                        hero::HeroCtl::Version => crate::ui::icons::Icon::Collection,
+                        hero::HeroCtl::Tracks => crate::ui::icons::Icon::Cc,
+                        hero::HeroCtl::Alt => crate::ui::icons::Icon::Server,
+                        hero::HeroCtl::Play => unreachable!(),
                     };
                     let mut button = CircleButton::new(c"".as_ptr())
                         .icon(icon)
@@ -2780,8 +2569,12 @@ impl DetailScreen {
                         .palette(palette)
                         .ground(ground)
                         .scale(scale);
-                    if let Some((slot, label)) = hero::disc_verb(ctl, self.named_show(meta)) {
-                        button = button.label(label.as_ptr(), self.disc_unfurl[slot].pos);
+                    let verb = self.row_verb(ctl, meta);
+                    let fitted = verb.filter(|_| self.row_compact)
+                        .map(|(_, label)| hero::compact_label(cx.measure, hero::compact_room(cx.measure, set), label));
+                    if let Some((slot, label)) = verb {
+                        let text = fitted.as_deref().unwrap_or(label);
+                        button = button.label(text.as_ptr(), widths.open[slot]);
                     }
                     button.draw(&Env::inert(), p);
                 }
@@ -2829,7 +2622,7 @@ impl DetailScreen {
     fn record_stops<H: ContentLike + crate::screens::registry::MetadataLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
         if !f.records_stops() { return; }
         let meta = H::metadata(f.cx);
-        // Two placements per episode, each reading the section flow: one validation for all.
+        // Two placements per episode on screen, each reading the section flow: one validation for all.
         let _layout = self.pin_layout(meta, f.cx.measure);
         let mut elems = Vec::new();
         let set = self.hero_set(meta);
@@ -2839,8 +2632,9 @@ impl DetailScreen {
         // Stop is a hit-testable rect, so registering Play's here would let a magic-remote click
         // land on a pill nobody can see and start the FEATURE from a screen showing only a
         // trailer. Skip the whole hero group rather than filtering by `valid()`/`focusable`, so
-        // hover and click both go away together.
-        if !self.full_trailer() {
+        // hover and click both go away together. A title that is only on its way has no pill either.
+        let loading = self.readout(meta).is_some_and(|readout| readout.kind == StatusKind::Working);
+        if !self.full_trailer() && !loading {
             let (controls, n) = hero::hero_ctls(set);
             elems.extend(controls[..n].iter().map(|c| (c.elem(), Activate::Press)));
         }
@@ -2849,7 +2643,7 @@ impl DetailScreen {
                 (0..d.seasons.len().min(64))
                     .filter_map(|i| season::elem(i).map(|e| (e, Activate::Press))),
             );
-            for i in 0..d.episodes.len().min(episodes::MAX_ITEMS) {
+            for i in episodes::on_screen(d.episodes.len(), self.episodes.scroll_x()) {
                 if let Some(e) = episodes::elem(i, episodes::Row::Still) {
                     elems.push((e, Activate::Press));
                 }
@@ -3138,7 +2932,7 @@ impl Located {
 impl LogicalState for DetailScreen {
     fn write(&self, w: &mut Canon) {
         debug_assert!(!SHAPE.is_empty());
-        w.bool(self.return_pending).u32(self.next_elem).seq(self.keys.len());
+        w.u32(self.next_elem).seq(self.keys.len());
         for key in &self.keys { key.identity.write(w); w.u32(key.elem); }
         w.u32(u32::from(self.sid.raw())).str(&self.rk);
         match self.pending_season {
@@ -3150,42 +2944,17 @@ impl LogicalState for DetailScreen {
             }
         }
         w.f32(self.season_settle);
-        w.u32(match self.refresh {
-            DetailRefreshPhase::None => 0,
-            DetailRefreshPhase::Deferred => 1,
-            DetailRefreshPhase::Requested => 2,
-        });
-        match &self.restore_intent {
-            Some(intent) => {
+        match &self.open_at {
+            Some(at) => {
                 w.bool(true)
-                    .u32(intent.spot.section as u32)
-                    .u32(intent.spot.col as u32)
-                    .bool(intent.spot.ep_text);
-                for col in intent.spot.saved_col {
-                    w.u32(col as u32);
-                }
-                match intent.spot.season {
-                    Some(number) => {
-                        w.bool(true).u64(number as u64);
-                    }
-                    None => {
-                        w.bool(false).u64(0);
-                    }
-                }
-                match &intent.episode {
-                    Some(rk) => {
-                        w.bool(true).str(rk);
-                    }
-                    None => {
-                        w.bool(false).str("");
-                    }
-                }
-                w.bool(intent.season_requested);
+                    .bool(at.season.is_some()).u64(at.season.unwrap_or(0) as u64)
+                    .bool(at.episode.is_some()).str(at.episode.as_deref().unwrap_or(""));
             }
             None => {
                 w.bool(false);
             }
         }
+        w.bool(self.away);
         // **No panel byte at all any more.** All three of this page's panels are `ModalStack`
         // surfaces since phase 10, so which one is up — its argument, its `Phase` and its own
         // instance's hash — is written by `Navigation::write` for the whole tree, and a second
@@ -3195,20 +2964,16 @@ impl LogicalState for DetailScreen {
 
     fn probe(&self, out: &mut String) {
         out.push_str(&format!(
-            "detail sid={} pending_season={} settle_us={} restore={} restore_season_sent={} refresh={:?}",
+            "detail sid={} pending_season={} settle_us={} open_at={}",
             self.sid.raw(),
             self.pending_season
                 .map(|index| index.to_string())
                 .unwrap_or_else(|| "-".into()),
             (self.season_settle * 1_000_000.0).round() as u64,
-            self.restore_intent.is_some(),
+            self.open_at.is_some(),
             // No `panel=` field: every surface names itself through `Screen::name` (the
             // heartbeat's `overlay=` and `Dispatcher::top_surface_name`), and this page owns the
             // phase of none of them.
-            self.restore_intent
-                .as_ref()
-                .is_some_and(|intent| intent.season_requested),
-            self.refresh,
         ));
     }
 }
@@ -3217,8 +2982,7 @@ impl DetailScreen {
     /// A key's move or a click takes the page and its rows back from the pointer.
     fn release_glides(&mut self) {
         self.free = false;
-        self.episode_free = false;
-        for row in [&mut self.related, &mut self.collection, &mut self.extras, &mut self.cast] {
+        for row in [&mut self.episodes, &mut self.related, &mut self.collection, &mut self.extras, &mut self.cast] {
             row.unfree();
         }
     }
@@ -3243,10 +3007,7 @@ impl DetailScreen {
         } else if sec == SectionId::Cast.raw() {
             self.cast.glide(dx, d.credits_len(), &RowStyle::CAST);
         } else if sec == SectionId::Episode.raw() {
-            let viewport = crate::ui::consts::SCR_W - 2.0 * crate::ui::consts::MARGIN_X;
-            let span = d.episodes.len() as f32 * (episodes::W + episodes::GAP) - episodes::GAP;
-            self.episode_scroll.jump((self.episode_scroll.pos + dx).clamp(0.0, (span - viewport).max(0.0)));
-            self.episode_free = true;
+            self.episodes.glide(dx, d.episodes.len(), &episodes::STYLE);
         }
     }
 
@@ -3261,7 +3022,6 @@ impl DetailScreen {
     }
 
     fn reveal_focus(&mut self, focus: Option<FocusKey<u32>>, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) {
-        if self.return_waiting(meta) { return; }
         let Some(located) = focus.filter(|key| key.entry == self.entry).and_then(|key| self.locate(key.elem, meta)) else { return };
         let Some(detail) = self.detail(meta) else { return };
         self.scroll_target = if located.section() == 0 { 0.0 } else {
@@ -3271,116 +3031,28 @@ impl DetailScreen {
         };
     }
 
-    fn return_waiting(&self, meta: crate::metadata::MetadataView<'_>) -> bool {
-        self.return_pending && self.restore_intent.as_ref().is_some_and(|intent| {
-            self.refresh != DetailRefreshPhase::None || self.detail(meta).is_none()
-                || season::restore_step(self.detail(meta), intent.spot.season,
-                intent.season_requested, meta.season_loading()) != season::RestoreStep::Ready
-        })
-    }
-
-    /// Does this returning page keep its focus on `elem` until its own data is back?
-    ///
-    /// `self.refresh != None` is the page's OWN outstanding server obligation, and it belongs
-    /// beside the store's answer rather than behind it. The store's `Some(true)` only reports a
-    /// request that has already been ADMITTED; a reconciliation this page started on the
-    /// `Enter(Restored)` that Back just delivered has not been, because the command crosses
-    /// `AppFx::Store` and the engine's `after_step` runs before the drain reaches that effect
-    /// (`ui/dispatch.rs`: `execute_deliver` calls `after_step` immediately after `screen.step`,
-    /// and `absorb` queues `Fx::App` at the BACK). Reading the store alone there answers "no
-    /// request" for a page that is holding one, and the restored episode key, still in
-    /// `self.keys`, loses to the hero fallback of `reconcile` for exactly one frame, after which
-    /// the wanted element is 0 and unrecoverable. This is not the phase standing in for the store
-    /// (trap T2): T2 forbids treating an unadmitted `Requested` as a COMPLETED or in-flight
-    /// request, which [`Self::pump_restore`] still asks the store about. Here the only question is
-    /// whether this page is still waiting for something, and an obligation it has not discharged
-    /// is precisely that.
-    fn holds(&self, elem: u32, meta: crate::metadata::MetadataView<'_>) -> bool {
-        (self.return_pending || self.restore_intent.is_some())
-            && self.keys.iter().any(|key| key.elem == elem)
-            && (self.refresh != DetailRefreshPhase::None
-                || meta.detail_request_status(self.sid, &self.rk) == Some(true)
-                // Back from another item's page took this one's detail out of the store, and the
-                // `Enter(Restored)` read that replaces it is queued the same way.
-                || self.return_waiting(meta)
-                || self.detail(meta).is_some() && meta.season_loading())
-    }
-
-    /// The group of a key this page [`Self::holds`]: the row its card was left in. The engine
-    /// remembers the key with that group, and moves nothing from it: the page takes the directions
-    /// and OK itself while the card is missing.
-    fn held_group(&self, elem: u32, meta: crate::metadata::MetadataView<'_>) -> Option<GroupId> {
-        if !self.holds(elem, meta) {
-            return None;
-        }
-        Some(match &self.keys.iter().find(|key| key.elem == elem)?.identity {
-            DetailIdentity::Slot(local) => Self::locate_local(*local, false)?.group(),
-            DetailIdentity::Season { .. } => season::SEASON_GROUP,
-            DetailIdentity::Episode { .. } => episodes::EPISODES_GROUP,
-            DetailIdentity::Related { .. } => related::RELATED_GROUP,
-            DetailIdentity::Cast { .. } => cast::CAST_GROUP,
-            DetailIdentity::Extra { .. } => extras::EXTRAS_GROUP,
-            DetailIdentity::CollectionMember { .. } => collection::COLLECTION_GROUP,
-        })
-    }
-
-    fn pump_restore<H: crate::screens::registry::MetadataLike>(
-        &mut self,
-        meta: crate::metadata::MetadataView<'_>,
-        fx: &mut Effects<'_, H>,
-    ) {
-        // Consume terminal reconciliation even after directional input cancelled restoration.
-        match (self.refresh, meta.detail_request_status(self.sid, &self.rk)) {
-            (DetailRefreshPhase::Deferred, _) | (DetailRefreshPhase::Requested, None | Some(true)) => return,
-            (DetailRefreshPhase::Requested, Some(false)) => {
-                // T2: a bare `Some(false)` has no identity — it may be a stale terminal for an
-                // OLDER request at this same (sid, rk) that predates the admission of the
-                // request this promotion queued. Only retire once the store's generation counter
-                // has moved past what existed when `refresh` was promoted to `Requested`.
-                if meta.detail_generation() > self.refresh_gen {
-                    self.refresh = DetailRefreshPhase::None;
-                }
-            }
-            (DetailRefreshPhase::None, _) => {}
-        }
-        if self.detail(meta).is_none() && meta.detail_request_status(self.sid, &self.rk) == Some(false) {
-            self.restore_intent = None;
-            self.return_pending = false;
-            // Nothing draws without a detail but the hero, which is faded out once scrolled, and
-            // `reveal_focus` holds off without one: a body that kept its scroll through
-            // `restore_memory` would sit on the backdrop alone.
-            self.scroll_target = 0.0;
-            return;
-        }
-        let Some(d) = self.detail(meta) else { return };
-        let step = self
-            .restore_intent
-            .as_ref()
-            .map(|intent| {
-                season::restore_step(
-                    Some(d),
-                    intent.spot.season,
-                    intent.season_requested,
-                    meta.season_loading(),
-                )
-            })
-            .unwrap_or(season::RestoreStep::Ready);
-        match step {
-            season::RestoreStep::Request(index) => {
-                if let Some(intent) = self.restore_intent.as_mut() {
-                    intent.season_requested = true;
-                }
-                fx.push(Fx::App(AppFx::Store(
-                    StoreId::Metadata,
-                    StoreCmd::Metadata(MetadataCmd::LoadSeason(index)),
-                )));
-            }
-            season::RestoreStep::Retire => {
-                self.restore_intent = None;
-                self.return_pending = false;
-            }
-            season::RestoreStep::Wait | season::RestoreStep::Ready => {}
-        }
+    /// A row that lands above what the viewer is looking at takes its room from the page, not from
+    /// them: the scroll moves by as much as their section did, so it stays where it is drawn. Their
+    /// section is the focused one. Where the pointer has moved the page away from the focus, or a
+    /// surface over the page has it, it is the one under the top of the screen.
+    fn hold_ground(&mut self, focus: Option<FocusKey<u32>>, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) {
+        let (Some(was), Some(d)) = (self.drawn_flow.get(), self.detail(meta)) else { return };
+        let now = self.ensure_layout(d, measure);
+        let at = |flow: &LayoutCache, section: usize| (flow.seen & (1 << section) != 0).then(|| flow.top[section]);
+        let focused = focus.filter(|key| key.entry == self.entry && !self.free)
+            .and_then(|key| self.locate(key.elem, meta))
+            .map(|located| located.section() as usize);
+        let edge = self.scroll_target + crate::ui::detail_layout::TOP_MARGIN;
+        let under_the_top = || (1..section::SLOTS)
+            .filter_map(|section| Some((section, at(&was, section)?)))
+            .filter(|(_, top)| *top <= edge + 0.5)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(section, _)| section);
+        let section = focused.or_else(under_the_top);
+        let Some(moved) = section.and_then(|section| Some(at(&now, section)? - at(&was, section)?)) else { return };
+        self.scroll.pos += moved;
+        self.scroll_target += moved;
+        self.drawn_flow.set(Some(now));
     }
 
     fn tick<H: ContentLike + crate::screens::registry::MetadataLike>(&mut self, t: Tick, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
@@ -3388,7 +3060,6 @@ impl DetailScreen {
         self.spot_facts = SpotFacts::of(self, meta);
         self.layout.set(None);
         let dt = t.dt();
-        self.pump_restore(meta, fx);
         let d = self.detail(meta);
         let loaded = d.is_some();
         if let Some(d) = d {
@@ -3410,45 +3081,19 @@ impl DetailScreen {
         self.season_pop
             .step(matches!(focused, Some(Located::Season(_))).then_some(0), dt);
         let disc = match focused {
-            Some(Located::Hero(c)) => hero::disc_verb(c, self.named_show(meta)).map(|(i, _)| i),
+            Some(Located::Hero(c)) => self.row_verb(c, meta).map(|(i, _)| i),
             _ => None,
         };
+        let hold_shape = self.pointer_focus && hero_index.is_some();
         for (i, spring) in self.disc_unfurl.iter_mut().enumerate() {
+            let open = if hold_shape { spring.pos > 0.5 } else { disc == Some(i) };
             spring.step(
-                f32::from(disc == Some(i)),
+                f32::from(open),
                 crate::ui::widgets::K_DISC_UNFURL,
                 dt,
             );
         }
 
-        let episode_focus = match focused {
-            Some(Located::Episode(i, episodes::Row::Still)) => Some(i),
-            _ => None,
-        };
-        for (i, spring) in self.episode_scale.iter_mut().enumerate() {
-            spring.step(
-                if episode_focus == Some(i) {
-                    crate::ui::theme::EP_CARD_FOCUS_SCALE
-                } else {
-                    1.0
-                },
-                300.0,
-                dt,
-            );
-            if episode_focus != Some(i) { spring.land(1.0, dt); }
-        }
-        let text_focus = match focused {
-            Some(Located::Episode(i, episodes::Row::Text)) => Some(i),
-            _ => None,
-        };
-        let n_episodes = d.map_or(0, |d| d.episodes.len());
-        for (i, lift) in self.episode_text_lift.iter_mut().enumerate() {
-            if i < n_episodes {
-                lift.step(text_focus == Some(i), dt);
-            } else {
-                lift.reset(); // a slot with no episode holds no lift over from a longer season
-            }
-        }
         self.about_card_lift.step(focused == Some(Located::About(0)), dt);
         self.about_lang_lift.step(focused == Some(Located::About(1)), dt);
 
@@ -3478,27 +3123,23 @@ impl DetailScreen {
             self.cast
                 .update(d.credits_len(), cast_focus, &RowStyle::CAST, dt);
 
-            if let Some(i) = match focused {
-                Some(Located::Episode(i, _)) => Some(i),
-                _ => None,
-            }.filter(|_| !self.episode_free) {
-                let target = card_row::scroll_into_view(
-                    self.episode_scroll.pos,
-                    i,
-                    d.episodes.len(),
-                    episodes::W,
-                    episodes::GAP,
-                    crate::ui::consts::SCR_W - 2.0 * crate::ui::consts::MARGIN_X,
-                );
-                self.episode_scroll.step(target, K_STRIP_SCROLL, dt);
+            let (still, label) = match focused {
+                Some(Located::Episode(i, episodes::Row::Still)) => (Some(i), None),
+                Some(Located::Episode(i, episodes::Row::Text)) => (None, Some(i)),
+                _ => (None, None),
+            };
+            self.episodes.update(d.episodes.len(), still, &episodes::STYLE, dt);
+            if let Some(i) = label {
+                self.episodes.follow(d.episodes.len(), i, &episodes::STYLE, dt);
             }
+            self.episode_lifts.update(&self.episodes, label, &episodes::STYLE, dt);
             let tab_focus = match focused {
                 Some(Located::Season(i)) => Some(i),
                 _ => None,
             };
             if let Some(i) = tab_focus {
                 let target = self.season_metrics.scroll_target(self.tab_scroll.pos, i);
-                self.tab_scroll.step(target, K_STRIP_SCROLL, dt);
+                self.tab_scroll.step(target, K_TAB_SCROLL, dt);
             }
             season::update_tabs(
                 &mut self.tabs,
@@ -3539,27 +3180,27 @@ impl DetailScreen {
                 {
                     fx.push(Fx::App(AppFx::Store(
                         StoreId::Metadata,
-                        StoreCmd::Metadata(MetadataCmd::LoadSeason(index)),
+                        StoreCmd::Metadata(MetadataCmd::LoadSeason { sid: self.sid, rk: self.rk.clone(), index }),
                     )));
                 }
             }
         }
 
         let moving = self.scroll.vel.abs() > 0.01
-            || self.episode_scroll.vel.abs() > 0.01
+            || self.episodes.scroll_velocity().abs() > 0.01
             || self.tab_scroll.vel.abs() > 0.01
             || self.disc_unfurl.iter().any(|s| s.vel.abs() > 0.01);
-        if !meta.detail_loading()
-            && !meta.season_loading()
-            && focused.is_some_and(|located| self.return_pending && !self.return_waiting(meta) || self.restore_target_matches(located, meta))
-        {
-            self.restore_intent = None;
-            self.return_pending = false;
+        // A title that could not be read is still to be shown there.
+        if self.open_at.is_some() && self.detail(meta).is_some() && meta.detail_request_status(self.sid, &self.rk) == Some(false) {
+            let sought = self.sought_episode(meta);
+            if sought.is_none() || cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem) == sought {
+                self.open_at = None;
+            }
         }
         if !loaded {
             self.spin_ms = self.spin_phase.advance(t, &mut fx.present());
         }
-        if moving || meta.season_loading() {
+        if moving || meta.season_loading(self.sid, &self.rk) {
             fx.note(PresentEvent::Motion);
         }
         self.preview_tick(t.ms, dt, focused, fx, meta);
@@ -3875,9 +3516,42 @@ impl DetailScreen {
             show: self.detail(meta).is_some_and(|d| hero::offers_show(d)),
             alt: self.alt_available(meta),
             mark,
-            favourite: self.favourite_room
-                && self.favourite.known().is_some()
-                && self.detail(meta).is_some_and(|d| matches!(d.kind.as_str(), "movie" | "show" | "episode")),
+            favourite: self.favourite.known().is_some() && self.can_be_favourite(meta),
+        }
+    }
+
+    /// Is the page's item of a kind that Jellyfin keeps among the favourites?
+    fn can_be_favourite(&self, meta: crate::metadata::MetadataView<'_>) -> bool {
+        self.detail(meta).is_some_and(|d| matches!(d.kind.as_str(), "movie" | "show" | "episode"))
+    }
+
+    /// Make the row compact once it does not fit at rest. It is measured with the Favourite disc even
+    /// before the item's mark is read, or the row would change when the answer comes.
+    fn settle_row(&mut self, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) {
+        if self.row_compact || self.detail(meta).is_none() {
+            return;
+        }
+        let set = self.hero_set(meta);
+        let favourite = set.favourite || self.jellyfin() && self.can_be_favourite(meta);
+        self.row_compact = !hero::row_fits(measure, hero::HeroSet { favourite, ..set });
+    }
+
+    /// The hero row's live widths, for the shape the page settled on.
+    fn row_widths(&self, set: hero::HeroSet, measure: &dyn nj_machine::machine::Measure, meta: crate::metadata::MetadataView<'_>) -> hero::HeroWidths {
+        let unfurl = self.disc_unfurl.map(|s| s.pos);
+        if self.row_compact {
+            hero::compact_widths(measure, set, unfurl, self.named_show(meta), self.favourite.known() == Some(true))
+        } else {
+            hero::hero_widths(measure, set, set.restart, unfurl, self.named_show(meta))
+        }
+    }
+
+    /// The slot and the label `ctl` unfurls to in this page's row, if it does.
+    fn row_verb(&self, ctl: hero::HeroCtl, meta: crate::metadata::MetadataView<'_>) -> Option<(usize, &'static std::ffi::CStr)> {
+        if self.row_compact {
+            hero::compact_verb(ctl, self.named_show(meta), self.favourite.known() == Some(true))
+        } else {
+            hero::disc_verb(ctl, self.named_show(meta))
         }
     }
 
@@ -3936,7 +3610,7 @@ impl DetailScreen {
             Some(Located::Episode(_, _)) => {
                 let action = self
                     .detail(meta)
-                    .map(|d| episodes::action(d, local, meta.season_loading()))
+                    .map(|d| episodes::action(d, local, meta.season_loading(self.sid, &self.rk)))
                     .unwrap_or(episodes::Action::None);
                 match action {
                     episodes::Action::Play(i) => {
@@ -4019,6 +3693,10 @@ impl DetailScreen {
     ) {
         let measure = cx.measure;
         match ctl {
+            hero::HeroCtl::Play if self.retry_rect(meta, measure).is_some() => {
+                fx.push(Fx::App(AppFx::Store(StoreId::Metadata, StoreCmd::Metadata(MetadataCmd::Open {
+                    sid: self.sid, rk: self.rk.clone(), season: self.open_at.as_ref().and_then(|at| at.season) }))));
+            }
             hero::HeroCtl::Play => {
                 self.play_hero(false, fx, meta);
             }
@@ -4068,13 +3746,7 @@ impl DetailScreen {
             hero::HeroCtl::Alt | hero::HeroCtl::Version | hero::HeroCtl::Tracks => {
                 let set = self.hero_set(meta);
                 if let Some(i) = hero::index_of(set, ctl) {
-                    let widths = hero::hero_widths(
-                        cx.measure,
-                        set,
-                        set.restart,
-                        self.disc_unfurl.map(|s| s.pos),
-                        self.named_show(meta),
-                    );
+                    let widths = self.row_widths(set, cx.measure, meta);
                     let mut rect = hero::hero_btn_rect_at(set, i, self.hero_chain(measure, meta).btn_y, widths);
                     rect.y -= self.scroll.pos;
                     // The ANCHOR travels on the argument, bit for bit, so the surface places
@@ -4103,7 +3775,6 @@ impl DetailScreen {
                             detail: Some(crate::stores::viewstate::DetailRefresh {
                                 sid: d.sid,
                                 rk: d.rk.clone(),
-                                keep: None,
                             }),
                             guid: d.guid.clone(),
                         }),
@@ -4168,7 +3839,7 @@ impl DetailScreen {
         fx: &mut Effects<'_, H>,
         meta: crate::metadata::MetadataView<'_>,
     ) -> bool {
-        if meta.season_loading() {
+        if meta.season_loading(self.sid, &self.rk) {
             return false;
         }
         let Some(d) = self.detail(meta) else { return false };

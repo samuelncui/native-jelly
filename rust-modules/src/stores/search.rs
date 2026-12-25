@@ -16,6 +16,8 @@ pub(crate) enum SearchCmd {
     /// A submitted search, not each keystroke; history is scoped to the active profile.
     RememberRecent { profile_generation: u32, term: String },
     ClearRecents { profile_generation: u32 },
+    /// *Try again*: every source that failed for this query is asked at once.
+    Retry,
     /// Sign-out / profile switch: drop the query and every shelf.
     Reset,
     /// The optimistic half of a view-state write, on the result shelves.

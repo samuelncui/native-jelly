@@ -20,8 +20,8 @@
 //! to the ordinary transport arms. A surface cannot fall through — the dispatcher hands it the key
 //! and the ladder never sees it — so it FORWARDS instead: `PlayerReq::Transport`, which the loop
 //! spends on the same toggle, leaving this panel untouched. `More` keeps the old
-//! swallow-everything answer for the same reason it always did. `More`'s Quality row is a page
-//! (`ui::page_stack`): BACK, LEFT at the edge and a title click pop it, RIGHT and OK push it, and
+//! swallow-everything answer for the same reason it always did. `More`'s Quality and Sleep timer rows are
+//! pages (`ui::page_stack`): BACK, LEFT at the edge and a title click pop it, RIGHT and OK push it, and
 //! only BACK at the root dismisses; its replay canon carries the page path like Tracks'.
 //!
 //! **The `Focusable` half is real now (restructure phase 12, D2).** Each panel's own
@@ -545,7 +545,7 @@ impl PlayerOverlayScreen {
                     Self::ask(fx, PlayerReq::More(action));
                     self.closing(fx);
                 }
-                // the Quality row opened its page: the panel stays with its rows replaced
+                // a Nav row opened its page: the panel stays with its rows replaced
                 MoreOk::Navigated => self.moved(fx),
             },
             Panel::Info(p) => {
@@ -575,7 +575,7 @@ impl PlayerOverlayScreen {
     /// scope, because it moves focus OFF this screen (Chapters'/Info's DOWN) or re-addresses the
     /// panel entirely (Tracks' LEFT/RIGHT: LEFT pops a sub-page, else switches tab
     /// (`TrackMenuState::focus_tab`); RIGHT enters a Nav row, else switches tab). More's LEFT/RIGHT
-    /// are `Screen` edges too, for its Quality page: LEFT pops it, RIGHT enters the Quality row,
+    /// are `Screen` edges too, for its pages: LEFT pops one, RIGHT enters a Nav row,
     /// and either does nothing otherwise (no tabs to switch).
     fn edge_key<H: AppLike + crate::screens::registry::MetadataLike>(
         &mut self,
@@ -596,7 +596,7 @@ impl PlayerOverlayScreen {
                 p.on_right(ps, H::metadata(cx));
                 self.moved(fx);
             }
-            // More's one drill-in page: LEFT pops it (nothing at the root), RIGHT enters a Nav row
+            // More's drill-in pages: LEFT pops one (nothing at the root), RIGHT enters a Nav row
             (Panel::More(p), Key::Left { .. }) => {
                 p.pop(ps);
                 self.moved(fx);

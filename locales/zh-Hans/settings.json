@@ -93,6 +93,7 @@
   "settings.consent.share_analytics": "分享",
   "settings.consent.share_reports": "分享",
   "settings.consent.do_not_share": "不分享",
+  "settings.consent.deleting": "正在删除所有本地数据…",
   "settings.consent.delete_question": "删除所有本地数据？",
   "settings.cancel": "取消",
   "settings.delete": "删除",

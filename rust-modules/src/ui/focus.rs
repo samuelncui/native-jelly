@@ -811,29 +811,30 @@ pub fn shown(p: &Placed, view: Rect) -> bool {
     within(&view) && within(&p.clip)
 }
 
-/// **May a held direction take its next step on a grid now?** AndroidX Leanback's rule
+/// Is this group a wall or a shelf: cells in rows that a scroll brings into view as focus walks them?
+/// A row of controls is not (its buttons are all on screen), nor is a list ([`GroupKind::Column`]),
+/// whose rows the hold is meant to run through.
+pub fn scrolls_cards(spec: &GroupSpec) -> bool {
+    spec.elem != ElemKind::Control && matches!(spec.kind, GroupKind::Row { .. } | GroupKind::Grid { .. })
+}
+
+/// **May a held direction take its next step on a wall or a shelf now?** AndroidX Leanback's rule
 /// (`GridLayoutManager`'s pending moves): focus moves only onto a cell already laid out, and the
 /// moves waiting for the scroll to catch up are held back. Here: the step goes when the cell it
-/// lands on (`to`, placed as drawn) shows inside `view`, or when the scroll has caught up with the
-/// current focus — its drawn place (`drawn`) is within a pixel of where the scroll is taking it
-/// (`target`, placed at the spring target). The second is what lets a hold step onto a cell that
-/// lies wholly off screen, as a single press does, without running ahead of the scroll: where a
-/// page's spring target names where its scroll is going (the Library's grid and shelves, Home's
-/// rows top to bottom) the focus is at most one step past the visible cells. Home's shelf places
-/// its spring target at the live sideways scroll, so along a shelf the first test carries it: the
-/// next card is already partly on screen. **A step UP also goes while the current focus shows**:
-/// the row above is wholly under the Library's pinned toolbar, so waiting for the scroll to come to
-/// rest would hold a climb to about two rows a second, and the bound is the same one step. No
-/// destination (an edge) always goes; the move itself answers it as usual.
-pub fn grid_step_ready(drawn: Option<Placed>, target: Option<Placed>, to: Option<Option<Placed>>, view: Rect) -> bool {
+/// lands on (`to`, placed as drawn) shows inside `view`, or when the scroll is at rest (`still`: the
+/// focused cell, `drawn`, has not moved since the last frame). The second is what lets a hold step
+/// onto a cell that lies wholly off screen, as a single press does, without running ahead of the
+/// scroll. It is measured on the cell itself and not asked of the page: a page that answers
+/// [`At::SpringTarget`] with its live scroll would always seem to be at rest, and one that scales
+/// the two differently never would. **A step UP also goes while the current focus shows**: the row
+/// above is wholly under the Library's pinned toolbar, so waiting for the scroll to come to rest
+/// would hold a climb to about two rows a second, and focus is still at most one row past the
+/// visible cells. No destination (an edge) always goes; the move itself answers it as usual.
+pub fn card_step_ready(still: bool, drawn: Option<Placed>, to: Option<Option<Placed>>, view: Rect) -> bool {
     let Some(to) = to else { return true };
     let shows = |p: &Placed| shown(p, view);
-    let settled = match (drawn, target) {
-        (Some(d), Some(t)) => (d.rect.x - t.rect.x).abs() <= 1.0 && (d.rect.y - t.rect.y).abs() <= 1.0,
-        _ => false,
-    };
     let climbs = |d: &Placed| to.as_ref().is_some_and(|t| t.rect.y + t.rect.h <= d.rect.y) && shows(d);
-    to.as_ref().is_some_and(shows) || drawn.as_ref().is_some_and(climbs) || settled
+    to.as_ref().is_some_and(shows) || drawn.as_ref().is_some_and(climbs) || still
 }
 
 #[cfg(test)]

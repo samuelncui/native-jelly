@@ -324,7 +324,17 @@ fn recents<H: SearchLike>(screen: &SearchScreen, f: &mut DrawFrame<'_, '_, H>, p
     stop(screen, CLEAR, ElemKind::Control, f, p);
 }
 
-fn empty<H: SearchLike>(screen: &SearchScreen, f: &DrawFrame<'_, '_, H>, p: Painter) {
+/// The read-out of a failed search, in the band under the field. The one expression the draw, the
+/// focus and the hit stop read.
+pub(super) fn failed_read_out(screen: &SearchScreen) -> StatusOverlay<'static> {
+    let mut rect = layout::empty_band(screen.editing);
+    rect.y -= screen.scroll.pos;
+    StatusOverlay::new(rect, nj_platform::i18n::msg::browse_search_failed_c(), StatusKind::Failed)
+        .reason(nj_platform::i18n::msg::browse_search_failed_detail_c())
+        .action(nj_platform::i18n::msg::browse_action_retry_c())
+}
+
+fn empty<H: SearchLike>(screen: &SearchScreen, f: &mut DrawFrame<'_, '_, H>, p: Painter) {
     let state = H::search(f.cx).state();
     if screen.draft.pending() {
         return;
@@ -332,14 +342,15 @@ fn empty<H: SearchLike>(screen: &SearchScreen, f: &DrawFrame<'_, '_, H>, p: Pain
     let Some(empty) = empty_state(state, false) else {
         return;
     };
-    let mut rect = layout::empty_band(screen.editing);
-    rect.y -= screen.scroll.pos;
     if empty == EmptyState::Fault {
-        StatusOverlay::new(rect, nj_platform::i18n::msg::browse_search_failed_c(), StatusKind::Failed)
-            .reason(nj_platform::i18n::msg::browse_search_failed_detail_c())
-            .draw(&Env::inert(), p);
+        failed_read_out(screen)
+            .focused(f.cx.focus.current == Some(screen.key(RETRY)))
+            .draw_measured(&Env::inert(), p, f.cx.measure);
+        stop(screen, RETRY, ElemKind::Bare, f, p);
         return;
     }
+    let mut rect = layout::empty_band(screen.editing);
+    rect.y -= screen.scroll.pos;
     let header = header_of(empty);
     let statement = if empty == EmptyState::NoResults {
         let shell =

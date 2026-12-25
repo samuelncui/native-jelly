@@ -24,9 +24,9 @@ use crate::route::{DirectPlayMode, NextEpisodeMode, StillWatching, Quality, Skip
 use crate::catalog::session::PlayerTitle;
 use crate::ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
 use crate::ui::frame::Budget;
-use nj_machine::machine::{Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId,
-    Handled, InputEvent, InputKind, InstanceId, Key, LogicalState, Machine, MachineId};
-use crate::ui::screen::{DrawFrame, Enter, FocusSource, FocusTarget, HitSource, RenderStrategy,
+use nj_machine::machine::{Canon, Cx, Edge, Effects, EntryId, FocusKey, Fx, GroupId,
+    Handled, InputEvent, InputKind, Key, LogicalState, Machine, MachineId};
+use crate::ui::screen::{DrawFrame, FocusSource, FocusTarget, HitSource, RenderStrategy,
     Screen, ScreenEvent};
 use crate::ui::table::Row;
 use crate::ui::table_screen::{Header, TableScreen};
@@ -405,8 +405,7 @@ impl PreferencesPage {
     }
     fn focus(&self, fx: &mut Effects<'_, InnerHost>) {
         let key = self.form.key_at(self.form.table.sel.max(0) as usize).map_or(0, |k| k.0);
-        fx.push(Fx::Deliver(MachineId::Instance(InstanceId(0)),
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(FocusKey { entry: self.entry, elem: key }) }))));
+        fx.seat(FocusTarget::Elem(FocusKey { entry: self.entry, elem: key }));
     }
     fn start_initial_load(&mut self, fx: &mut Effects<'_, InnerHost>) -> bool {
         if self.state.kind == Kind::AudioSubtitles && self.txn.request.is_none()

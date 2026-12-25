@@ -31,6 +31,10 @@ struct ListingData {
     sorts: Arc<Vec<SortEntry>>,
     /// each value filter's menu values
     values: Dims<Arc<Vec<FilterEntry>>>,
+    /// what the last fetch of each value list did
+    values_fetch: Dims<SecFetch>,
+    /// the library changed since each value list was read
+    values_stale: Dims<bool>,
     /// each value list's [`super::LetterRuns`]
     runs: Dims<Arc<super::LetterRuns>>,
     jump: Option<(char, usize)>,
@@ -94,6 +98,7 @@ impl ListingSnapshot {
     pub(crate) fn with_values(mut self, dim: FilterDim, values: Vec<FilterEntry>) -> Self {
         if let Some(data) = &mut self.data {
             data.values[dim] = Arc::new(values);
+            data.values_fetch[dim] = SecFetch::Ready;
         }
         self
     }
@@ -183,6 +188,8 @@ impl ListingSnapshot {
                     default_desc: false,
                 }]),
                 values: Dims::default(),
+                values_fetch: Dims::default(),
+                values_stale: Dims::default(),
                 runs: Dims::default(),
                 jump: None,
                 sort_idx: 0,
@@ -275,6 +282,14 @@ impl<'a> ListingView<'a> {
     /// [`Self::values`]' shared list itself; see [`Self::sorts_shared`].
     pub(crate) fn values_shared(self, dim: FilterDim) -> Option<Arc<Vec<FilterEntry>>> {
         self.0.data.as_ref().map(|s| s.values[dim].clone())
+    }
+    /// What the last fetch of [`Self::values`] did.
+    pub(crate) fn values_fetch(self, dim: FilterDim) -> SecFetch {
+        self.0.data.as_ref().map_or(SecFetch::Loading, |s| s.values_fetch[dim])
+    }
+    /// Has the library changed since [`Self::values`] were read?
+    pub(crate) fn values_stale(self, dim: FilterDim) -> bool {
+        self.0.data.as_ref().is_some_and(|s| s.values_stale[dim])
     }
     /// Where each index letter starts in [`Self::values`].
     pub(crate) fn value_runs(self, dim: FilterDim) -> &'a [(char, usize)] {
@@ -386,6 +401,8 @@ impl super::BrowseState {
                     items: state.items.clone(),
                     sorts: state.sorts.clone(),
                     values: Dims(FilterDim::ALL.map(|dim| state.dims[dim].values.clone())),
+                    values_fetch: Dims(FilterDim::ALL.map(|dim| state.dims[dim].fetch)),
+                    values_stale: Dims(FilterDim::ALL.map(|dim| state.values_stale(dim))),
                     runs: Dims(FilterDim::ALL.map(|dim| state.dims[dim].runs.clone())),
                     jump: self.jump.filter(|jump| jump.gen == self.query_gen())
                         .and_then(|jump| Some((jump.letter, jump.at?))),

@@ -58,7 +58,7 @@ impl Owner {
         supersede(&mut self.state, &self.adapter);
     }
     pub(super) fn land(&self, i: usize, gen: u32, what: Option<Projection>) {
-        land(&self.adapter, i, gen, what);
+        land(&self.adapter, i, gen, what, false);
     }
     pub(super) fn pump(&mut self, dt: f32) -> bool {
         self.state.pump(&self.adapter, dt)
@@ -81,8 +81,8 @@ impl Owner {
 /// about IT needs resetting here.
 ///
 /// It empties on the way OUT as well, `servers.rs`' own `Fresh` discipline and for a sharper
-/// reason since [`slots`] became a window: a test that signs out leaves the registry's FLOOR
-/// raised, and the next module to register a server without resetting first would find its own
+/// reason since [`slots`] became a set of ids: a test that signs out leaves its slots taken but
+/// hidden, and the next module to register a server without resetting first would find its own
 /// slot numbering shifted under it.
 pub(super) struct Fresh(#[allow(dead_code)] nj_base::testlock::Serial);
 
@@ -103,7 +103,7 @@ pub(super) fn fresh() -> Fresh {
 /// count `stream.rs`'s tests assert on. Call it before every `pump()`.
 pub(super) fn hold_off(owner: &mut Owner) {
     for s in &mut owner.state.src {
-        s.retry_cd = RETRY_FRAMES;
+        s.retry = Retry::after(1);
     }
     owner.state.armed = false;
 }

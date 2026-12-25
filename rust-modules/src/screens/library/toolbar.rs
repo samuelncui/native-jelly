@@ -15,6 +15,16 @@ impl Chip {
 }
 
 impl LibraryScreen {
+    /// The toolbar stands while there is a listing to order or filter, or an empty one to leave. While
+    /// the first one is read, and when it could not be, only the heading holds its place.
+    pub(super) fn toolbar_shown(&self) -> bool {
+        self.layout.grid_head && match self.readout {
+            Readout::Grid | Readout::Empty => true,
+            Readout::Loading => self.layout.rows > 0 || self.grid_fade.is_swapping(),
+            Readout::Failed => false,
+        }
+    }
+
     /// Every library lists more than one type ([`crate::browse::LibraryType::offered`]), so TYPE
     /// always leads; FILTER goes while the listed type takes no filters (collections), and CLEAR
     /// follows it while one is on.

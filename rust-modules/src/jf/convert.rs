@@ -520,7 +520,7 @@ pub fn item(it: &BaseItemDto, section_id: i64) -> Metadata {
             end_time_offset: it.chapters.get(i + 1).map(|n| ticks::to_ms(n.start_position_ticks))
                 .unwrap_or(duration).max(ticks::to_ms(c.start_position_ticks)),
             tag: c.name.clone().filter(|_| n > 0).unwrap_or_default(),
-            thumb: String::new(),
+            thumb: images::chapter(&it.id, i, c.image_tag.as_deref()),
         }).collect()
     };
     let (extra_type_num, subtype) = match it.extra_type.as_deref() {
@@ -692,6 +692,31 @@ mod tests {
         }"#).unwrap()
     }
 
+    /// The player's Chapters strip draws each chapter's own still. Jellyfin addresses it by the
+    /// chapter's position in the item's list, so a chapter without one must not shift the rest.
+    #[test]
+    fn a_chapter_card_requests_that_chapters_image() {
+        let it: BaseItemDto = serde_json::from_str(r#"{
+            "Id":"36edf81507b5c8eda566778b2a316c29","Name":"Synthetic Film","Type":"Movie",
+            "Chapters":[{"StartPositionTicks":0,"Name":"One","ImageTag":"c0"},
+                        {"StartPositionTicks":3000000000,"Name":"Two"},
+                        {"StartPositionTicks":6000000000,"Name":"Three","ImageTag":"c2"}]
+        }"#).unwrap();
+        let m = item(&it, 7);
+        let request = |i: usize| jf_image_path(&m.chapter[i].thumb, 480, 270, false);
+        let base = "/Items/36edf81507b5c8eda566778b2a316c29/Images/Chapter";
+        assert_eq!(request(0), Some(format!("{base}/0?maxWidth=480&maxHeight=270&quality=90&tag=c0")));
+        assert_eq!(m.chapter[1].thumb, "", "no image was extracted: the card keeps its placeholder");
+        assert_eq!(request(2), Some(format!("{base}/2?maxWidth=480&maxHeight=270&quality=90&tag=c2")));
+        assert_ne!(m.chapter[0].thumb, m.chapter[2].thumb);
+        let origin = crate::catalog::Origin::http("127.0.0.1", 8096);
+        assert!(crate::jf::images::artwork_cache_key(&origin, &request(0).unwrap()).is_some(), "kept on disk like other artwork");
+        // A slot that only resembles a chapter's is not an image.
+        for slot in ["chapter", "chapterx", "chapter-1", "chapter+1"] {
+            assert_eq!(jf_image_path(&format!("/library/metadata/1/{slot}/36edf81507b5c8eda566778b2a316c29-c0"), 1, 1, false), None);
+        }
+    }
+
     #[test]
     fn a_movie_becomes_the_plex_record_every_screen_reads() {
         let m = item(&movie(), 7);
@@ -861,7 +886,7 @@ mod tests {
         assert_eq!(lists(&view("CollectionFolder", Some("homevideos"))), "Video");
         assert_eq!(lists(&view("CollectionFolder", Some("musicvideos"))), "MusicVideo");
         assert_eq!(lists(&view("CollectionFolder", None)), "Movie,Series,Video");
-        assert_eq!(listing_item_types(None, None), "Movie", "an unread view is not a mixed library");
+        assert_eq!(listing_item_types(None, None), "Movie", "a view no longer listed is not a mixed library");
         assert_eq!(listing_item_types(Some("Episode"), Some(&view("CollectionFolder", None))), "Episode",
             "an explicit type filter wins");
     }

@@ -2,6 +2,7 @@
 //! `ui::widgets::Glass`: the walk itself moved to `gfx::backdrop` (module-layers step L5), and a
 //! test of the `gfx` layer may not name `ui`, so these live with the layer that owns all of their
 //! parts. The tests that need nothing above `gfx` stayed in `gfx/backdrop.rs`.
+use crate::ui::screen::ClipScope;
 use nj_gfx::gfx::backdrop::*;
 use nj_gfx::gfx::Rect;
 use std::{cell::RefCell, rc::Rc};
@@ -525,7 +526,7 @@ fn a_clip_scope_clips_the_discovery_walk_and_restores_it() {
             let _walk = discover(sources.clone());
             let p = crate::ui::Painter::root();
             if scoped {
-                let _clip = crate::ui::screen::ClipScope::open_in(p, Rect::new(0.0, 0.0, 5.0, 5.0));
+                let _clip = ClipScope::open_in(p, Rect::new(0.0, 0.0, 5.0, 5.0));
                 declare_glass(p, rect(100.0));
             } else {
                 declare_glass(p, rect(100.0));
@@ -535,4 +536,26 @@ fn a_clip_scope_clips_the_discovery_walk_and_restores_it() {
         assert_eq!(sources.borrow().entries.is_empty(), scoped, "scoped={scoped}");
         commit(&sources);
     }
+}
+
+/// A widget's own clip narrows the list it is drawn in and then gives the list's clip back: a
+/// part-watched poster's progress bar used to free every poster drawn after it, which then showed
+/// above the wall's top edge.
+#[test]
+fn a_clip_inside_a_scope_narrows_it_and_hands_it_back() {
+    let _guard = nj_base::testlock::serial();
+    let p = crate::ui::Painter::root();
+    let wall = Rect::new(0.0, 200.0, 1920.0, 880.0);
+    {
+        let _list = ClipScope::open_in(p, wall);
+        p.clip(Rect::new(100.0, 150.0, 50.0, 100.0));
+        assert_eq!(ClipScope::applied(), Some(Rect::new(100.0, 200.0, 50.0, 50.0)), "cut at the wall's edge");
+        p.clip_clear();
+        assert_eq!(ClipScope::applied(), Some(wall), "the wall's clip is back");
+    }
+    assert_eq!(ClipScope::applied(), None);
+    p.clip(wall);
+    assert_eq!(ClipScope::applied(), Some(wall));
+    p.clip_clear();
+    assert_eq!(ClipScope::applied(), None, "outside any scope it clears");
 }

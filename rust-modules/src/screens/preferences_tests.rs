@@ -2,7 +2,8 @@
 //! (`preferences/picker_tests.rs`); this file also owns the fixtures both share.
 use super::*;
 use crate::jf::preferences::PreferenceRequest;
-use nj_machine::machine::{FocusRead, InputOwner, PressRead, Stamped, Tick};
+use crate::ui::screen::Enter;
+use nj_machine::machine::{FocusRead, InputOwner, InstanceId, PressRead, Stamped, Tick};
 use nj_machine::present::Present;
 use crate::ui::fixture::FixtureMeasure;
 

@@ -141,16 +141,17 @@ leaves the user stuck, and every other focus stop in the app acts.
 **A long press is its own gesture.** Holding OK for ≥500 ms on a card opens that card's context
 menu (§5.6); releasing before then is an ordinary activation. Nothing else in the app uses a held OK.
 
-**A held direction speeds up with the time it has been held**, counted from the press. The app
-steps it on its own clock, so the remote's repeat rate does not matter. Every held direction takes
-one step at a time (a row, a poster, a Skip interval on the seek bar, a subtitle-timing
-increment): one at the press, the next 0.4 s later, then 8 steps a second, rising to 2, 4, 6, 8
-and 10 times that at 2, 4, 6, 8 and 10 s. A poster grid keeps at most ten steps waiting for its
-scroll. Settings > Hold acceleration (on by default) turns the speed-up off, leaving 8 steps a
-second. The key counts as released at its key-up; if the television drops the key-up, at the later
-of 0.8 s after the press and 0.4 s after the remote's last repeat. So a key-up dropped before the
-remote's first repeat costs at most four steps, one dropped later costs 0.4 s of steps at the
-hold's rate, and a remote whose first repeat comes after 0.8 s (or that never repeats) walks four repeat steps per hold (five including the initial press) and stops.
+**A held direction speeds up with the time it has been held**, counted from the press. The app steps
+it on its own clock, so the remote's repeat rate does not matter. Every held direction takes one
+step at a time (a row, a poster, a Skip interval on the seek bar, a subtitle-timing increment): one
+at the press, the next 0.4 s later, then 8 steps a second, rising to 2, 4, 6, 8 and 10 times that at
+2, 4, 6, 8 and 10 s. A poster grid or shelf keeps at most ten steps waiting for its scroll, and a
+shelf scrolls as fast as the steps come. Settings > Hold acceleration (on by default) turns the
+speed-up off, leaving 8 steps a second. The key counts as released at its key-up; if the television
+drops the key-up, at the later of 0.8 s after the press and 0.4 s after the remote's last repeat. So
+a key-up dropped before the remote's first repeat costs at most four steps, one dropped later costs
+0.4 s of steps at the hold's rate, and a remote whose first repeat comes after 0.8 s (or that never
+repeats) walks four repeat steps per hold (five including the initial press) and stops.
 
 **Text entry uses the television's own keyboard**, raised by `SDL_StartTextInput`. The app draws no
 keyboard of its own. This is the system VKB in LG's Wayland driver; it opens and re-opens correctly
@@ -695,10 +696,17 @@ full-screen sheet. All three are modal while open: they take every key, and BACK
   closes. Subtitles offers the item's subtitle tracks plus *Off*; both text and image (PGS/VobSub)
   subtitles render. Audio offers the item's audio tracks. Switching is a **server-side** selection,
   so it persists as the item's preference rather than lasting only this session.
-- **More** opens a popover led by the **Quality** ladder — Auto plus the fixed rungs — with an
-  *Options* section beneath it: **Stats for nerds**, an On/Off toggle that overlays live playback
-  statistics, plus **Send diagnostics** when that row is enabled. LEFT/RIGHT are deliberately
-  swallowed here: it is one column.
+- **More** opens a popover led by **Quality** and **Sleep timer**, two rows that each read out the
+  current setting and open a page of choices, with an *Options* section beneath them: **Stats for
+  nerds**, an On/Off toggle that overlays live playback statistics, plus **Send diagnostics** when
+  that row is enabled. It is one column: RIGHT opens a row's page and LEFT goes back.
+  - **Quality** is the ladder: Auto plus the fixed rungs.
+  - **Sleep timer** stops playback after 15, 30, 45, 60 or 90 minutes, or at the end of the video
+    playing (*End of current video*, listed only when another one would start by itself). When the
+    time is up the player closes as it does for Stop: the position is saved, the page playback
+    started from comes back and no next episode starts. The time runs on while paused, across
+    episodes and channels, and while the television is in another app or in standby. Picking a time
+    again starts it over; leaving the player turns it off, and it is never saved.
 
 The app exposes **no subtitle appearance settings**, and its client-rendered subtitles do not read
 the television's own subtitle settings — stated here because that is what makes the second half of
@@ -731,8 +739,8 @@ is held up, so the countdown is never invisible.
 
 Only a credits marker that runs to the end of the item qualifies (a mid-item credits marker keeps
 the Skip Credits pill), and only under the default *Next episode* setting, *Up Next countdown*:
-under *After credits* and *Off* the discs stay through the credits, with no tile, countdown or HUD
-raise.
+under *After credits* and *Off*, and with the sleep timer at *End of current video*, the discs stay
+through the credits, with no tile, countdown or HUD raise.
 
 Up Next deliberately outranks Skip Credits: with somewhere to go, "next episode" is the better
 offer.
@@ -744,8 +752,8 @@ raises Up Next and can never raise a Skip pill: a movie's tail must not grow a *
 pointing nowhere. The practical consequence for a bench test is that on a Pass-less server **Skip
 Credits is unreachable**, and only *Skip Intro* and *Up Next* can be exercised.
 
-At the end of an item with nothing queued — or with *Next episode* set to *Off* — the player simply
-exits to the page it came from. **There
+At the end of an item with nothing queued — or with *Next episode* set to *Off* or the sleep
+timer at *End of current video* — the player simply exits to the page it came from. **There
 is no full-screen post-play interstitial** — one was built and is deliberately not shipped.
 
 ### 6.8 Info and Chapters

@@ -26,12 +26,12 @@ use crate::ui::landing_hero::{
     TEXT_BOTTOM as HERO_TEXT_BOTTOM,
 };
 use nj_machine::machine::{
-    Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent,
-    InputKind, InstanceId, Key, LogicalState, Machine, MachineId, Measure, Tick,
+    Canon, Cx, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent,
+    InputKind, Key, LogicalState, Machine, Measure, Tick,
 };
 use nj_machine::present::{PresentEvent, Provenance};
 use crate::ui::screen::{
-    Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusTarget, Focusable,
+    Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, FocusTarget, Focusable,
     GroupKind, GroupSpec, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step,
     Stop,
 };
@@ -233,7 +233,7 @@ impl Backdrop {
         dt: f32,
     ) {
         self.bind(hero, outgoing, selected, snap);
-        // decorative hero-art reveal dissolve (same reason as the wash below)
+        // The hero art's own dissolve is decoration, as the wash's is (`AmbientWash::step`).
         nj_machine::idle::decorative(|| {
             if self.tex.0 != 0 {
                 self.art.step(1.0, AmbientWash::K, dt);
@@ -245,14 +245,11 @@ impl Backdrop {
         if let Some(item) = grid_item.filter(|m| m.has_blur) {
             self.grid_target = AmbientWash::keyed(item.blur, PageGround::CARD_W);
         }
-        // decorative colour dissolve under the page — must not hold the page-freeze snapshot
-        nj_machine::idle::decorative(|| {
-            self.wash.step(
-                wash_corners(hero.map(|h| h.item), self.grid_target, snap),
-                AmbientWash::K,
-                dt,
-            )
-        });
+        self.wash.step(
+            wash_corners(hero.map(|h| h.item), self.grid_target, snap),
+            AmbientWash::K,
+            dt,
+        );
     }
 
     fn draw(&self, p: Painter, env: &Env, slide: Option<(f32, f32)>) {
@@ -345,7 +342,6 @@ impl HubKeys {
 
 pub(crate) struct HomeScreen {
     entry: EntryId,
-    instance: InstanceId,
 
     groups: Vec<HomeGroupKey>,
     /// Shared with `memory()`: an unchanged republication leaves it shared, and only a real
@@ -406,17 +402,16 @@ pub(crate) struct HomeScreen {
     cta_available: bool,
     strip_chosen: bool,
     snap: Spring,
-    status_ms: f32,
+    wait: crate::ui::widgets::PageWait,
     hero_pop: CtlPop<HERO_NBTN>,
     backdrop: Backdrop,
     grid: Grid,
 }
 
 impl HomeScreen {
-    pub(crate) fn new(entry: EntryId, id: InstanceId) -> Self {
+    pub(crate) fn new(entry: EntryId) -> Self {
         Self {
             entry,
-            instance: id,
             groups: Vec::new(),
             items: Arc::default(),
             next_group: FIRST_HUB_GROUP,
@@ -445,7 +440,7 @@ impl HomeScreen {
             cta_available: false,
             strip_chosen: false,
             snap: Spring::at(0.0),
-            status_ms: 0.0,
+            wait: Default::default(),
             hero_pop: CtlPop::new(),
             backdrop: Backdrop::new(),
             grid: Grid::new(),
@@ -967,8 +962,7 @@ impl HomeScreen {
             self.snap_target = 0.0;
             self.snap.jump(0.0);
         }
-        self.status_ms = (self.status_ms + dt * 1000.0)
-            % (crate::ui::widgets::Spinner::PERIOD_MS as f32 * 1000.0);
+        self.wait.tick(matches!(status_read(view), Some((_, StatusKind::Working, _))), t, &mut fx.present());
         self.hero_flip_cd = (self.hero_flip_cd - dt).max(0.0);
         if self.outgoing.is_some() {
             self.hero_slide.step(1.0, K_SLIDE, dt);
@@ -1027,9 +1021,7 @@ impl HomeScreen {
             Some(Located::Hero(i)) if status_read(view).is_none() => Some(i),
             _ => None,
         };
-        // decorative: an in-place scale of the focused control, no layout — must not hold the
-        // page-freeze snapshot (`idle::decorative`)
-        nj_machine::idle::decorative(|| self.hero_pop.step(hero_focus, dt));
+        self.hero_pop.step(hero_focus, dt);
         let visible_cx: Cx<'_, H> = Cx {
             views: cx.views,
             tick: cx.tick,
@@ -1057,9 +1049,7 @@ impl HomeScreen {
         );
         self.prefetch(view);
 
-        let moving = self.outgoing.is_some()
-            || snap_moving
-            || matches!(status_read(view), Some((_, StatusKind::Working, _)));
+        let moving = self.outgoing.is_some() || snap_moving;
         if moving {
             fx.note(PresentEvent::Motion);
         }
@@ -1122,14 +1112,11 @@ impl HomeScreen {
     }
 
     fn reseat<H: HomeLike>(&mut self, focus: FocusTarget<u32>, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
-        // Enter is queued behind this frame's Tick. Consume the CTA availability observed by
+        // The seat is queued behind this frame's Tick. Consume the CTA availability observed by
         // this seating request now, so that Tick cannot queue an implicit initial Hero seat
         // over the accepted target while the engine still holds its previous focus.
         self.cta_available = hero_group_len(H::hubs(cx)) > 0;
-        fx.push(Fx::Deliver(
-            MachineId::Instance(self.instance),
-            Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus })),
-        ));
+        fx.seat(focus);
     }
 
     fn emit_item_menu<H: HomeLike>(&self, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
@@ -1555,7 +1542,7 @@ impl HomeScreen {
             return;
         };
         overlay
-            .phase(self.status_ms as u32)
+            .phase(self.wait.ms())
             .focused(focus == Some(Located::Hero(0)))
             .draw(env, p);
     }
@@ -1731,7 +1718,7 @@ impl LogicalState for HomeScreen {
         // Exhaustive field census. Entry/instance identity is encoded by Navigation; spinner
         // phase and backdrop resources only paint. Every motion value queried by input/reveal
         // is encoded below, including velocities that determine the next Tick's answer.
-        let Self { entry: _, instance: _, groups: _, items: _, next_group: _, next_elem: _,
+        let Self { entry: _, groups: _, items: _, next_group: _, next_elem: _,
             // `elem_at` is derived from `rows`, which the census already covers via its elems.
             // `item_index` / `group_index` are caches of `items` / `groups`, which are covered.
             rows: _, elem_at: _, item_index: _, group_index: _, projected_generation: _, projection_stale: _, volatile_keys: _, restored_scroll: _, restore_reveal: _, carousel: _,
@@ -1742,7 +1729,7 @@ impl LogicalState for HomeScreen {
             free: _,
             // A press hand-off from a click to its commit, like `free`.
             reveal_press: _,
-            visible_activation: _, cta_available: _, strip_chosen: _, snap: _, status_ms: _,
+            visible_activation: _, cta_available: _, strip_chosen: _, snap: _, wait: _,
             hero_pop: _, backdrop: _, grid: _ } = self;
         c.f32(self.snap_target)
             .f32(self.snap.pos).f32(self.snap.vel)
@@ -2477,7 +2464,10 @@ fn status_overlay<'a>(view: HubsView<'_>) -> Option<StatusOverlay<'a>> {
     // Home's hub failure carries no typed cause of its own — it is the same untyped "can't reach
     // the server" verdict as the Library's own, so the two share the glyph rather than one
     // inventing a cause the other doesn't have.
-    let overlay = StatusOverlay::new(Rect::FULL, caption, kind).page(crate::ui::icons::Icon::ServerBadgeMinus);
+    let mut overlay = StatusOverlay::new(Rect::FULL, caption, kind).page(crate::appkit::unread::GLYPH);
+    if let Some(check) = crate::appkit::unread::check(crate::catalog::current_server()).filter(|_| kind == StatusKind::Failed) {
+        overlay = overlay.reason(check);
+    }
     Some(match action {
         Some(label) => overlay.action(label),
         None => overlay,

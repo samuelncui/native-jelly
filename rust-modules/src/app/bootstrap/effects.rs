@@ -6,6 +6,25 @@ use crate::ui::screen::ScreenEvent;
 use serde_json::{json, Value};
 
 fn focus(key: nj_machine::machine::FocusKey<u32>) -> Value { json!([key.entry.0,key.elem]) }
+fn focus_target(target: &crate::ui::screen::FocusTarget<u32>) -> Value {
+    match target {
+        crate::ui::screen::FocusTarget::Elem(key) => json!({"elem":focus(*key)}),
+        crate::ui::screen::FocusTarget::ContainerGroup(group) => json!({"group":group.0}),
+        // Distinct from `ContainerGroup`'s encoding on purpose: the two
+        // resolve differently against the SAME remembered cursor (a
+        // never-seen page vs. a plain re-entry), so a replay that could
+        // not tell them apart from the recording would silently grade the
+        // wrong seat — `FocusTarget`'s doc on `machine.rs` has the incident.
+        crate::ui::screen::FocusTarget::FirstInGroup(group) => json!({"first_in_group":group.0}),
+        // A strip pill's cover-and-mint (`stack.rs`'s `SelectTab` arm) —
+        // same seat as `FirstInGroup`, distinct only in the `By` it
+        // reports (`machine.rs`'s doc on the variant), so it gets its own
+        // tag for the same reason `FirstInGroup` does: a replay that
+        // could not tell the two apart from the recording would grade the
+        // wrong arrival animation.
+        crate::ui::screen::FocusTarget::FirstInGroupAnimated(group) => json!({"first_in_group_animated":group.0}),
+    }
+}
 fn content(arg: &crate::screens::registry::ContentArg) -> Value {
     use crate::screens::registry::ContentArg;
     match arg {
@@ -188,7 +207,7 @@ fn content_request(request: &crate::screens::registry::ContentReq) -> Result<Val
         ContentReq::PreviewTransport(play) => json!({"preview_transport":play}),
         ContentReq::PreviewSeek(position) => json!({"preview_seek":position}),
         ContentReq::Shuffle { sid, rk } => json!({"shuffle":{"sid":sid.raw(),"rk":rk}}),
-        ContentReq::ItemMenu => json!("itemmenu"),
+        ContentReq::ItemMenu(_) => json!("itemmenu"),
         ContentReq::Panel(panel) => json!({"panel":match panel {
             ContentPanel::AltSources { anchor } => json!({"alt_sources":anchor}),
             ContentPanel::Versions { anchor } => json!({"versions":anchor}),
@@ -240,8 +259,9 @@ fn store(command: &crate::stores::StoreCmd) -> Result<Value, &'static str> {
         StoreCmd::Metadata(cmd) => {
             use crate::stores::metadata::MetadataCmd;
             json!({"metadata":match cmd {
-                MetadataCmd::RequestDetail { sid, rk } => json!({"request_detail":[sid.raw(),rk]}),
-                MetadataCmd::Clear => json!("clear"),
+                // the season is the page's own memory, which the recording holds
+                MetadataCmd::Open { sid, rk, season: _ } => json!({"open_detail":[sid.raw(),rk]}),
+                MetadataCmd::RequestDetail { sid, rk, season: _ } => json!({"request_detail":[sid.raw(),rk]}),
                 _ => return Err("unsupported controlled metadata command"),
             }})
         }
@@ -249,7 +269,6 @@ fn store(command: &crate::stores::StoreCmd) -> Result<Value, &'static str> {
             use crate::stores::person::PersonCmd;
             json!({"person":match cmd {
                 PersonCmd::Open { sid,key,guid,name,thumb } => json!({"open":[sid.raw(),key,guid,name,thumb]}),
-                PersonCmd::Close => json!("close"),
                 PersonCmd::Reset => json!("reset"),
                 _ => return Err("unsupported controlled person command"),
             }})
@@ -258,7 +277,6 @@ fn store(command: &crate::stores::StoreCmd) -> Result<Value, &'static str> {
             use crate::stores::collection::CollectionCmd;
             json!({"collection":match cmd {
                 CollectionCmd::Open { target } => json!({"open":[target.id.sid.raw(),target.id.rk,target.id.sec,target.id.tag,target.id.name,target.want]}),
-                CollectionCmd::Close => json!("close"),
                 CollectionCmd::Reset => json!("reset"),
                 CollectionCmd::SetWatchedLocal { .. } => return Err("unsupported controlled collection command"),
             }})
@@ -307,6 +325,7 @@ pub(crate) fn encode(effect: &Fx<super::super::bridge::AppHost>) -> Result<Value
         Fx::Timer { id, after_ms } => json!({"timer":id.0,"after_ms":after_ms}),
         Fx::CancelTimer(id) => json!({"cancel_timer":id.0}),
         Fx::Remember { group, elem } => json!({"group":group.0,"elem":elem}),
+        Fx::Seat(target) => focus_target(target),
         Fx::Press(arm) => json!({"press":{"key":focus(arm.key),"from":match arm.from {
             nj_machine::machine::PressFrom::Key => "key", nj_machine::machine::PressFrom::Pointer => "pointer" },"holdable":arm.holdable}}),
         Fx::Log(line) => json!({"log":line.0}),
@@ -322,23 +341,7 @@ pub(crate) fn encode(effect: &Fx<super::super::bridge::AppHost>) -> Result<Value
                         ScreenEvent::RestoreMemory(memory) => page_memory(memory)?,
                         ScreenEvent::Enter(enter) => match enter {
                             crate::ui::screen::Enter::Restored => json!("restored"),
-                            crate::ui::screen::Enter::Fresh { focus:target } => json!({"fresh":match target {
-                                crate::ui::screen::FocusTarget::Elem(key) => json!({"elem":focus(*key)}),
-                                crate::ui::screen::FocusTarget::ContainerGroup(group) => json!({"group":group.0}),
-                                // Distinct from `ContainerGroup`'s encoding on purpose: the two
-                                // resolve differently against the SAME remembered cursor (a
-                                // never-seen page vs. a plain re-entry), so a replay that could
-                                // not tell them apart from the recording would silently grade the
-                                // wrong seat — `FocusTarget`'s doc on `machine.rs` has the incident.
-                                crate::ui::screen::FocusTarget::FirstInGroup(group) => json!({"first_in_group":group.0}),
-                                // A strip pill's cover-and-mint (`stack.rs`'s `SelectTab` arm) —
-                                // same seat as `FirstInGroup`, distinct only in the `By` it
-                                // reports (`machine.rs`'s doc on the variant), so it gets its own
-                                // tag for the same reason `FirstInGroup` does: a replay that
-                                // could not tell the two apart from the recording would grade the
-                                // wrong arrival animation.
-                                crate::ui::screen::FocusTarget::FirstInGroupAnimated(group) => json!({"first_in_group_animated":group.0}),
-                            }}),
+                            crate::ui::screen::Enter::Fresh { focus:target } => json!({"fresh":focus_target(target)}),
                         },
                         ScreenEvent::WillLeave(leave) => json!(match leave {
                             nj_machine::machine::Leave::ForGood => "for_good",
@@ -392,7 +395,8 @@ mod tests {
             (ContentReq::PreviewTransport(Some(false)), json!({"preview_transport":false})),
             (ContentReq::PreviewSeek(i64::MAX), json!({"preview_seek":i64::MAX})),
             (ContentReq::PreviewSeek(i64::MIN), json!({"preview_seek":i64::MIN})),
-            (ContentReq::ItemMenu, json!("itemmenu")),
+            (ContentReq::ItemMenu(Box::new(crate::screens::registry::ItemMenuArg::card(&Default::default(), false,
+                nj_machine::machine::EntryId(1), None, None))), json!("itemmenu")),
             (ContentReq::Panel(ContentPanel::AltSources { anchor: [0, 1, u32::MAX, 0x80000000] }),
                 json!({"panel":{"alt_sources":[0,1,u32::MAX,0x80000000_u32]}})),
             (ContentReq::Panel(ContentPanel::Tracks { page: -1 }), json!({"panel":{"tracks":-1}})),

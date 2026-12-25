@@ -366,7 +366,8 @@ impl<H: Host> NavStack<H> {
     /// placement, or after a boot with no prior focus to glide from — this mint's origin is
     /// always the strip's own currently-focused pill, so `FocusTarget::FirstInGroupAnimated`
     /// reports the same seat as a deliberate directional move (`By::Dir`) rather than a restore
-    /// snap. See the variant's doc on `machine.rs` for the bug this replaced.
+    /// snap. See the variant's doc on `machine.rs` for the bug this replaced. A page without this group
+    /// is seated on the pressed pill instead, as a restore (`PageWithStrip::arrival`).
     fn fresh_tab(focus_group: GroupId) -> Enter<H::Elem> {
         Enter::Fresh {
             focus: FocusTarget::FirstInGroupAnimated(focus_group),

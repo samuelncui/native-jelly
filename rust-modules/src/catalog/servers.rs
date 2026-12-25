@@ -40,30 +40,22 @@
 //! a user is switched or a server is re-pointed (a household has a handful of servers, and none of
 //! these happens per frame), so "never freed" is cheaper than the refcount it replaces.
 //!
-//! ## Signing out: slots are REVOKED, never freed and never reused
+//! ## Signing out or changing user: slots are REVOKED, never freed
 //!
-//! Because nothing is freed, a sign-out cannot remove a server from the table — and until
-//! [`revoke_all`] existed nothing tried, so the account that signed out stayed in the table with
-//! its live per-server tokens and the next account browsed, searched and built Home from BOTH.
-//! [`revoke_all`] raises a [`FLOOR`]: every slot below it is dead — invisible to [`ids`], resolved
-//! to `None` by [`client_for`], and blanked to an empty token so a `&'static Client` grabbed before
-//! the sign-out cannot dial with the old one either. [`revoke_for_profile_switch`] uses the same
-//! token blanking without raising the floor: it temporarily deactivates this account's slots, then
-//! the newly granted roster reactivates only the machines that profile may use.
+//! Because nothing is freed, a sign-out cannot remove a server from the table. [`revoke_all`] hides
+//! every slot instead — invisible to [`ids`], resolved to `None` by [`client_for`] — and gives each a
+//! fresh tokenless client, so a `&'static Client` grabbed before cannot dial with the old token, nor
+//! follow the slot to the next person's. [`revoke_for_profile_switch`] uses the same token blanking
+//! but keeps the current slot visible: the newly granted roster reactivates only the machines that
+//! profile may use.
 //!
-//! **A revoked slot number is never handed out again**, not even to the same `machineIdentifier`.
-//! [`ServerId`]'s whole contract is that it names one server for the life of the process — it sits
-//! in UI state, in routes, in queued jobs — and every per-server store in the app (`search`'s
-//! mailboxes, `serverinfo`, `person`'s per-source records) is a flat array indexed by
-//! [`ServerId::raw`]. Reusing a number would file the previous account's results under the new
-//! account's server, which is the very leak this exists to close. The cost is that sign-out /
-//! sign-in cycles consume slots: past [`MAX_SERVERS`] registration is refused and says so in the
-//! log, which for a table of 16 and a household of one or two servers is a great many sign-outs
-//! inside one process.
-//!
-//! **Switching to another user, or adding one, is not a sign-out** ([`revoke_for_user_switch`]). It
-//! happens many times a day in a process that lives for days, so it keeps each server's slot and
-//! replaces the client in it.
+//! **A slot number names one server for the life of the process**: [`ServerId`] sits in UI state, in
+//! routes, in queued jobs, and every per-server store in the app (`search`'s mailboxes, `serverinfo`,
+//! `person`'s per-source records) is a flat array indexed by [`ServerId::raw`]. A server that is
+//! registered again gets its own slot back, whoever signs in, so any number of sign-outs and switches
+//! in a process that lives for days costs one slot per server and not one each time; the table holds
+//! [`MAX_SERVERS`]. The rows the previous person's requests filed under that number are dropped when
+//! their stores are reset for the next one (`app::boot::activate_server_owned`).
 
 use super::client::Client;
 use super::origin::{CredentialPolicy, Origin, ResolvePin};
@@ -420,12 +412,6 @@ static ROSTER_GEN: AtomicU32 = AtomicU32::new(1);
 /// cross-source resolve — which read `ROSTER_GEN` to discard work aimed at a server set that has
 /// since changed — that their in-flight requests are stale when they are not.
 static FACTS_GEN: AtomicU32 = AtomicU32::new(1);
-/// The first slot that still belongs to the signed-in account. Raised to [`COUNT`] by
-/// [`revoke_all`]; everything below it is a credential of an account that has left.
-///
-/// A sign-out raises this past the whole account window. Profile visibility is separate in
-/// [`ACTIVE`], because a managed user may be granted only a subset of the owner's servers.
-static FLOOR: AtomicUsize = AtomicUsize::new(0);
 /// The current/primary server as a raw `ServerId` — what `client()` answers with.
 static CURRENT: AtomicU32 = AtomicU32::new(ServerId::UNSET.0 as u32);
 /// Writers only (register / re-point / reset). Readers never take it — that is the whole point.
@@ -457,17 +443,15 @@ fn probe_of_code(code: u8) -> Option<Outcome> {
 // ---- reads: the hot path ----
 
 /// The `Client` for one slot, `None` for [`ServerId::UNSET`], an unpopulated slot, or one
-/// [`revoke_all`] has retired.
+/// [`revoke_all`] has hidden.
 ///
 /// The revoked case is the reason this is the ONE door: ~30 call sites resolve a stored `ServerId`
 /// through it, they all already handle `None` (that is the contract for an unpopulated slot), and
 /// answering `None` here is what stops every one of them dialling the previous account's server
-/// with the previous account's token. `Relaxed` on the floor: it is a lone `usize` publishing
-/// nothing, and a reader that raced a sign-out by a microsecond would have read the old value a
-/// microsecond earlier anyway.
+/// with the previous account's token.
 pub fn client_for(id: ServerId) -> Option<&'static Client> {
     let i = id.index()?;
-    if i < FLOOR.load(Ordering::Relaxed) || ACTIVE.load(Ordering::Acquire) & (1u32 << i) == 0 {
+    if ACTIVE.load(Ordering::Acquire) & (1u32 << i) == 0 {
         return None;
     }
     let p = SLOTS.get(i)?.load(Ordering::Acquire);
@@ -555,13 +539,10 @@ pub fn facts_gen() -> u32 {
 /// registered once the account was granted it, and only while that account is signed in.
 /// Registration order matters to the one caller (`browse`'s section table appends in it, and the
 /// session server registers first), so this is an ordered walk and not a set.
-///
-/// The walk starts at [`FLOOR`], not at 0: a sign-out retires the slots below it without
-/// renumbering anything registered after (the module doc says why numbers are never reused).
 pub fn ids() -> impl Iterator<Item = ServerId> {
     let hi = COUNT.load(Ordering::Acquire);
     let active = ACTIVE.load(Ordering::Acquire);
-    (FLOOR.load(Ordering::Acquire).min(hi)..hi)
+    (0..hi)
         .filter(move |&i| active & (1u32 << i) != 0)
         .map(|i| ServerId(i as u16))
 }
@@ -575,7 +556,7 @@ pub(crate) fn id_of_machine(machine_id: &str) -> Option<ServerId> {
 }
 
 /// What the roster says about one server, `None` until something has described it — and `None`
-/// again once [`revoke_all`] has retired it, on the same floor [`client_for`] applies. The pair has
+/// again once [`revoke_all`] has hidden it, by the same test [`client_for`] applies. The pair has
 /// to answer alike or a stale `ServerId` held past a sign-out would still put the previous account's
 /// machine name and the person who shared it on screen, off a slot nothing can dial.
 pub fn facts(id: ServerId) -> Option<&'static ServerFacts> {
@@ -838,8 +819,7 @@ fn publish(id: ServerId, c: Client) {
 
 /// Read a populated slot without applying profile visibility. Writers use this only while holding
 /// [`WRITE`] so a profile-switch re-registration can find and reactivate the same machine id after
-/// its old token was blanked. Slots below [`FLOOR`] are never searched: those belong to an account
-/// that signed out and must never be adopted by the next one.
+/// its old token was blanked.
 fn populated(id: ServerId) -> Option<&'static Client> {
     let i = id.index()?;
     let p = SLOTS.get(i)?.load(Ordering::Acquire);
@@ -1072,11 +1052,9 @@ fn register_lazy(
     };
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let n = COUNT.load(Ordering::Acquire);
-    let floor = FLOOR.load(Ordering::Acquire).min(n);
-    // Search every populated slot in THIS account's window, including one deactivated by a profile
-    // switch. Reusing that machine's stable id is how repeated profile changes avoid consuming the
-    // 16-slot table; a sign-out raises FLOOR, so a previous account's slot is never considered.
-    let found = (floor..n)
+    // Search every populated slot, including one a sign-out or a switch has hidden: reusing the
+    // server's stable id is what keeps them from consuming the 16-slot table.
+    let found = (0..n)
         .map(|i| ServerId(i as u16))
         .find(|&id| populated(id).is_some_and(|c| same_server(c, machine_id, origin)));
     // THE authority (`super::grant`): TLS, a developer build, or a live consented grant for this
@@ -1114,7 +1092,9 @@ fn register_lazy(
         // table already knew the answer. A pin never goes away (same origin ⇒ same pin), so this
         // is a one-way upgrade and cannot churn.
         let pin_arrived = pin.is_some() && c.resolve_pin() != pin;
-        if c.origin() != origin || c.machine_id() != mid || pin_arrived {
+        // The device id is immutable on the `Client` too: a sign-in made under a new one must not go
+        // out as the device the previous sign-in was.
+        if c.origin() != origin || c.machine_id() != mid || pin_arrived || c.client_id() != client_id {
             // Re-point. The old `Client` stays alive and merely stale for anyone mid-request
             // with it; the fresh one also gets a fresh token generation, so token-baked caches
             // flush without a special case.
@@ -1218,8 +1198,8 @@ pub fn install(origin: &Origin, token: &str, pin: Option<&ResolvePin>, connectio
 }
 
 /// **Profile switch.** Blank every live token and hide every non-current slot before the new
-/// profile's grants are registered. Unlike [`revoke_all`], this does not raise [`FLOOR`]:
-/// registering a machine the new profile may use reactivates its stable slot, while an omitted
+/// profile's grants are registered. Registering a machine the new profile may use
+/// reactivates its stable slot, while an omitted
 /// share stays invisible and its previously handed-out `Client` stays tokenless.
 ///
 /// The current slot remains visible but tokenless until its new grant is installed. Keeping that
@@ -1323,12 +1303,11 @@ pub(crate) fn revoke_before_foreign_retoken(machine_id: &str, token: &str) {
 /// becomes the authoritative roster, and `current` moves to its first eligible survivor when the
 /// old one is not among them. Caller holds [`WRITE`].
 fn commit_installed_roster(installed: &[ServerId]) {
-    let floor = FLOOR.load(Ordering::Acquire);
     let mut exact = 0u32;
     let mut first = ServerId::UNSET;
     for &id in installed {
         let Some(i) = id.index() else { continue };
-        if i < floor || populated(id).is_none() {
+        if populated(id).is_none() {
             continue;
         }
         exact |= 1u32 << i;
@@ -1355,32 +1334,33 @@ fn commit_installed_roster(installed: &[ServerId]) {
     }
 }
 
-/// **Another person takes over** — a user switch, or a sign-in over whoever was installed. Every
-/// server registered so far is hidden, and `client()` answers with nothing until the caller
-/// registers the new person's server.
+/// **Whoever was signed in no longer is** — a sign-out, a user switch, or a sign-in over whoever was
+/// installed. Every server registered so far is hidden: `client()` answers with nothing and [`ids`]
+/// walks nothing until the next person's server is registered, which takes its own slot back (module
+/// doc).
 ///
-/// The slots stay this process's: registering a server that has one reuses it, so switching any
-/// number of times costs one slot per server and not one per switch ([`revoke_all`] costs one each
-/// time, and the table holds [`MAX_SERVERS`]). What must not carry over is the credential. Every
-/// slot gets a FRESH tokenless client, so a worker still holding the previous person's client keeps
-/// a blank token for good instead of following the slot to the next person's; the stores drop its
-/// late answer when they are reset for the new person (`app::boot::activate_server_owned`). A worker
-/// that kept only the id and asks [`client_for`] late gets the new person's client, so its request
-/// goes out as the new person, never as the previous one.
-pub(crate) fn revoke_for_user_switch() {
+/// What must not carry over is the credential. ~30 call sites take a `&'static Client` and hold it
+/// across a spawn, so every slot's client is blanked in place, and the slot gets a FRESH tokenless one:
+/// a worker still holding the previous person's client keeps a blank token for good, and the worst it
+/// can do is send a tokenless request and get a 401. A worker that kept only the id and asks
+/// [`client_for`] late gets the next person's client, so its request goes out as that person, never as
+/// the previous one.
+pub(crate) fn revoke_all() {
+    // Same crate-global registry `register_lazy`/`set_current` guard — see `lib.rs::testlock`.
     #[cfg(test)]
-    nj_base::testlock::assert_held("the plex server registry (revoke_for_user_switch)");
-    // As in `revoke_all`: the grants die with the identity, first and outside WRITE.
+    nj_base::testlock::assert_held("the server registry (revoke_all)");
+    // Every plaintext grant bound to the identity dies with it. First, and outside WRITE: its
+    // re-grade takes the same lock.
     super::grant::identity_changed();
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let live = ids().count();
-    // CURRENT first, for the reason `revoke_all` gives.
+    // CURRENT first: for the instant between these stores a reader must never see an id whose slot
+    // is already hidden, which is the one state `client()`'s `expect` would take.
     CURRENT.store(ServerId::UNSET.0 as u32, Ordering::Release);
     ACTIVE.store(0, Ordering::Release);
     CREDENTIAL_ELIGIBLE.store(0, Ordering::Release);
     ON_GRANT.store(0, Ordering::Release);
-    let n = COUNT.load(Ordering::Acquire);
-    for i in FLOOR.load(Ordering::Acquire).min(n)..n {
+    for i in 0..COUNT.load(Ordering::Acquire) {
         let id = ServerId(i as u16);
         let Some(old) = populated(id) else { continue };
         old.set_token("");
@@ -1393,54 +1373,7 @@ pub(crate) fn revoke_for_user_switch() {
     }
     ROSTER_GEN.fetch_add(1, Ordering::AcqRel);
     if live > 0 {
-        nj_base::eventlog::log(&format!("catalog: {live} server(s) revoked — another user takes over"));
-    }
-    nj_machine::idle::invalidate();
-}
-
-/// **Sign-out.** Retire every registered server: `client()` answers with nothing again, [`ids`]
-/// walks nothing, and each slot's token is blanked in place.
-///
-/// The blanking is the half that is easy to leave out and the half that matters most. Raising the
-/// floor stops anything RESOLVING a `ServerId` — but ~30 call sites take a `&'static Client` and
-/// hold it across a spawn (that is the whole reason the clients are leaked), so a worker already
-/// out when the user signed out still has a reference with a live per-(user, server) token on it.
-/// [`Client::set_token`] is in-place and every reference already handed out follows along, so after
-/// this the worst that reference can do is send a tokenless request and get a 401.
-///
-/// It does NOT free anything and does not lower [`COUNT`] — see the module doc on why a slot number
-/// is never handed out twice.
-pub(crate) fn revoke_all() {
-    // Same crate-global registry `register_lazy`/`set_current` guard — see `lib.rs::testlock`.
-    #[cfg(test)]
-    nj_base::testlock::assert_held("the server registry (revoke_all)");
-    // Every plaintext grant dies with the identity that consented. First, and outside WRITE: its
-    // re-grade takes the same lock.
-    super::grant::identity_changed();
-    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let n = COUNT.load(Ordering::Acquire);
-    let floor = FLOOR.load(Ordering::Acquire);
-    for id in ids() {
-        if let Some(c) = client_for(id) {
-            c.set_token("");
-        }
-        if let Some(i) = id.index() {
-            PROBES[i].store(PROBE_UNKNOWN, Ordering::Release);
-        }
-    }
-    // CURRENT first: for the instant between these two stores a reader must never see an id whose
-    // slot the floor has already killed, which is the one state `client()`'s `expect` would take.
-    CURRENT.store(ServerId::UNSET.0 as u32, Ordering::Release);
-    ACTIVE.store(0, Ordering::Release);
-    CREDENTIAL_ELIGIBLE.store(0, Ordering::Release);
-    ON_GRANT.store(0, Ordering::Release);
-    FLOOR.store(n, Ordering::Release);
-    ROSTER_GEN.fetch_add(1, Ordering::AcqRel);
-    if n > floor {
-        nj_base::eventlog::log(&format!(
-            "catalog: {} server(s) revoked — signed out",
-            n - floor
-        ));
+        nj_base::eventlog::log(&format!("catalog: {live} server(s) revoked — nobody is signed in"));
     }
     // The Sources list, the Search scope line and every shelf heading are drawn from this table,
     // and `nj_machine::idle` gates the whole present on detected motion — it cannot see a `static` being
@@ -1510,9 +1443,6 @@ pub(crate) fn reset_for_test() {
     ON_GRANT.store(0, Ordering::Release);
     ROSTER_GEN.store(1, Ordering::Release);
     FACTS_GEN.store(1, Ordering::Release);
-    // The floor goes back with the count, or every test after one that signed out would register
-    // into slots the walk starts above — a table that reads as empty however much is in it.
-    FLOOR.store(0, Ordering::Release);
     CURRENT.store(ServerId::UNSET.0 as u32, Ordering::Release);
 }
 
@@ -2099,7 +2029,7 @@ mod tests {
     /// `browse::sync_roster`, `search`'s fan-out, the Sources list) is one of the two accessors
     /// asserted here.
     #[test]
-    fn signing_out_retires_every_slot_and_defangs_the_references_already_handed_out() {
+    fn signing_out_hides_every_slot_and_defangs_the_references_already_handed_out() {
         let _g = fresh();
         let a = reg("mach-A", "10.0.0.1", "tok-a");
         let b = reg("mach-B", "10.0.0.2", "tok-b");
@@ -2233,7 +2163,7 @@ mod tests {
         let first = current();
         for n in 0..3 * MAX_SERVERS {
             for (origin, token) in [(&b, format!("tok-b{n}")), (&a, format!("tok-a{n}"))] {
-                revoke_for_user_switch();
+                revoke_all();
                 assert_eq!(ids().count(), 0, "nobody is installed between two people");
                 install_user(origin, &token);
                 assert_eq!(ids().count(), 1, "switch {n}: exactly the chosen server is installed");
@@ -2251,7 +2181,7 @@ mod tests {
         let origin = Origin::http("10.0.0.1", 8096);
         install_user(&origin, "tok-first");
         let held: &'static Client = client();
-        revoke_for_user_switch();
+        revoke_all();
         assert_eq!(token_of(held), "");
         install_user(&origin, "tok-second");
         assert_eq!(token_of(client()), "tok-second");
@@ -2259,36 +2189,15 @@ mod tests {
         assert_ne!(held.instance_gen(), client().instance_gen(), "and landings can tell the two apart");
     }
 
-    /// The account that signs in next gets FRESH slot numbers, even for a machine the previous
-    /// account was also granted. `ServerId` names one server for the life of the process — it sits
-    /// in UI state, in routes, in queued jobs, and every per-server store in the app is a flat
-    /// array indexed by one — so re-adopting a revoked slot would file the new account's results
-    /// under the old account's rows.
+    /// A sign-in after the install id was replaced is a new device to the server, though the server
+    /// takes its old slot back.
     #[test]
-    fn a_revoked_slot_is_never_resurrected_even_for_the_same_machine() {
+    fn a_server_registered_again_goes_by_the_new_device_id() {
         let _g = fresh();
-        let before = reg("mach-A", "10.0.0.1", "tok-old");
+        let id = register_with_client_id("mach-A", "10.0.0.1", 32400, "tok-old", "device-old");
         revoke_all();
-
-        let after = reg("mach-A", "10.0.0.1", "tok-new");
-        assert_ne!(after, before, "the same machine, a new account, a new slot");
-        assert_eq!(count(), 1, "…and exactly one server is registered");
-        assert_eq!(
-            ids().collect::<Vec<_>>(),
-            vec![after],
-            "the walk starts above the floor"
-        );
-        assert_eq!(token_of(client_for(after).unwrap()), "tok-new");
-        assert!(
-            client_for(before).is_none(),
-            "the retired slot stays retired"
-        );
-        // the first registration after a sign-out becomes current, exactly as it does at boot
-        assert!(std::ptr::eq(client(), client_for(after).unwrap()));
-
-        // and a description of the retired slot is still refused — it dials nothing
-        describe(before, "ghost", "nobody", GrantEvidence::outside());
-        assert!(facts(before).is_none());
+        assert_eq!(register_with_client_id("mach-A", "10.0.0.1", 32400, "tok-new", "device-new"), id);
+        assert_eq!((client().client_id(), token_of(client()).as_str()), ("device-new", "tok-new"));
     }
 
     /// **A full table answers with a SENTINEL, not with `current()`.** The caller's next line is a

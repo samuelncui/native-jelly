@@ -56,10 +56,16 @@ fn an_all_grid_tile_and_its_rows_animate_back_when_focus_leaves() {
 /// scrolled to its heading. The grid fades out, the store empties on the commit, and the answer
 /// lands some frames later. Across that wait the chrome around the dark grid — shelves, heading,
 /// TYPE chip — must not move, and the incoming cards must first draw where they settle.
+/// So it is for an answer of a few titles, too short to scroll by itself: the page dropped back onto
+/// its shelves the moment it landed.
 #[test]
 fn a_type_switch_never_draws_the_empty_interim_layout() {
-    use crate::browse::LibraryType;
     let _guard = nj_base::testlock::serial();
+    for titles in [30, 4] { type_switch_keeps_the_page_still(titles); }
+}
+
+fn type_switch_keeps_the_page_still(titles: usize) {
+    use crate::browse::LibraryType;
     let mut fixture = Fixture::shelves(&["movie.inprogress.1", "movie.recentlyadded.1"], 12);
     let mut page = fixture.screen();
     page.initial = false;
@@ -91,7 +97,7 @@ fn a_type_switch_never_draws_the_empty_interim_layout() {
     }
     assert!(page.pending.grid().is_none(), "the transaction committed");
     fixture.listing = old.with_query(99).with_library_type(LibraryType::Seasons)
-        .with_fetch(SecFetch::Ready, 30).with_total(30);
+        .with_fetch(SecFetch::Ready, titles as i64).with_total(titles);
     let mut first = Vec::new();
     for _ in 0..30 {
         frame(&mut page, &mut engine, &fixture, ms);
@@ -198,12 +204,12 @@ fn a_section_switch_restores_its_bookmark_against_the_settled_document() {
 
 /// **A held direction down the All grid never runs ahead of its scroll.** The real Library layout
 /// and scroll spring, a 120-title grid held DOWN at 80 steps a second, the steps taken the way the
-/// loop takes them (`ui::hold::GridPending`, one only when `ui::focus::grid_step_ready` allows it,
+/// loop takes them (`ui::hold::GridPending`, one only when `ui::focus::card_step_ready` allows it,
 /// judged from the engine's own probe of the move). A single press already moves focus onto a row
 /// below the screen and lets the scroll glide it up, so the hold is held to the same bound: every
 /// frame, the focused tile or the tile one row above it is on screen. Written before the fix and
-/// observed failing: the at-rest test compared two placements of the live scroll, so the hold ran
-/// row after row below the screen.
+/// observed failing: whether the scroll was at rest was asked of the page, which answered with its
+/// live scroll twice, so the hold ran row after row below the screen.
 #[test]
 fn a_held_grid_never_runs_ahead_of_its_scroll() {
     use crate::ui::hold::{GridPending, Pacer};
@@ -222,16 +228,17 @@ fn a_held_grid_never_runs_ahead_of_its_scroll() {
     pacer.press();
     let mut links = Vec::new();
     <LibraryScreen as Screen<HostFixture>>::links(&page, &mut links);
-    let mut reached = 0;
+    let (mut reached, mut stood) = (0, None);
     for f in 0..300u32 {
         let now = 4_000 + 16 * f;
         let focus = engine.current(OWNER);
         let cx = fixture.cx(focus);
         let drawn = focus.and_then(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::Drawn));
-        let target = focus.and_then(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::SpringTarget));
+        let stands = focus.zip(drawn.as_ref().map(|p| p.rest_rect));
+        let still = stands.is_some() && std::mem::replace(&mut stood, stands) == stands;
         let to = engine.probe_dir(OWNER, &page, &links, Dir::Down, &cx)
             .map(|k| Focusable::<HostFixture>::place(&page, &k.elem, &cx, At::Drawn));
-        let ready = crate::ui::focus::grid_step_ready(drawn, target, to, screen_rect);
+        let ready = crate::ui::focus::card_step_ready(still, drawn, to, screen_rect);
         grid.add(pacer.due(true, 10_000 + 16 * f));
         if grid.take(ready) {
             direction(&mut page, &mut engine, &fixture, Dir::Down);
@@ -275,7 +282,7 @@ fn a_held_up_climbs_at_the_holds_own_pace() {
     <LibraryScreen as Screen<HostFixture>>::links(&page, &mut links);
     let mut row = last / page.layout.cols();
     let on_screen = |p: &Placed| crate::ui::focus::shown(p, view);
-    let mut took = 0;
+    let (mut took, mut stood) = (0, None);
     for f in 0..900u32 {
         let focus = engine.current(OWNER);
         let Some(index) = focus.and_then(|k| page.pair.detail.index_of(k.elem)) else { row = 0; break };
@@ -283,9 +290,11 @@ fn a_held_up_climbs_at_the_holds_own_pace() {
         if row == 0 { break; }
         let cx = fixture.cx(focus);
         let place = |k: &FocusKey<u32>, at| Focusable::<HostFixture>::place(&page, &k.elem, &cx, at);
-        let (drawn, target) = (focus.and_then(|k| place(&k, At::Drawn)), focus.and_then(|k| place(&k, At::SpringTarget)));
+        let drawn = focus.and_then(|k| place(&k, At::Drawn));
+        let stands = focus.zip(drawn.as_ref().map(|p| p.rest_rect));
+        let still = stands.is_some() && std::mem::replace(&mut stood, stands) == stands;
         let to = engine.probe_dir(OWNER, &page, &links, Dir::Up, &cx).map(|k| place(&k, At::Drawn));
-        let ready = crate::ui::focus::grid_step_ready(drawn, target, to, view);
+        let ready = crate::ui::focus::card_step_ready(still, drawn, to, view);
         grid.add(pacer.due(true, 16 * f));
         if grid.take(ready) { direction(&mut page, &mut engine, &fixture, Dir::Up); }
         frame(&mut page, &mut engine, &fixture, 4_000 + 16 * f);
@@ -301,4 +310,29 @@ fn a_held_up_climbs_at_the_holds_own_pace() {
     assert_eq!(row, 0, "the hold stopped at row {row}");
     // Five rows are owed 0.4 s + 4 x 125 ms in; a quarter second more is the scroll's.
     assert!(took <= 1_150, "five rows took {took} ms of hold");
+}
+
+/// A value picked with the pointer while the toolbar stands lower on the page (hover never scrolls):
+/// the answer lands without moving the page.
+#[test]
+fn a_pick_from_a_page_not_scrolled_to_the_toolbar_leaves_it_there() {
+    let _guard = nj_base::testlock::serial();
+    let mut fixture = Fixture::shelves(&["movie.inprogress.1", "movie.recentlyadded.1"], 12);
+    let mut page = fixture.screen();
+    page.initial = false;
+    let mut engine = FocusEngine::new();
+    settle(&mut page, &mut engine, &fixture, 0);
+    let chip = page.key(FILTER);
+    engine.set(OWNER, chip, Some(page.toolbar), By::Pointer);
+    deliver(&mut page, &mut engine, &fixture, ScreenEvent::FocusMoved { from: None, to: chip, by: By::Pointer });
+    let at = page.scroll.pos;
+    assert!(at < page.layout.toolbar_rest(), "rig: the toolbar is below its resting place");
+    let old = fixture.listing.clone();
+    fixture.listing = old.clone().with_query(99).with_fetch(SecFetch::Loading, -1).with_total(0);
+    for ms in 0..12 { frame(&mut page, &mut engine, &fixture, 4000 + ms * 16); }
+    fixture.listing = old.with_query(99).with_fetch(SecFetch::Ready, 4).with_total(4);
+    for ms in 0..60 {
+        frame(&mut page, &mut engine, &fixture, 5000 + ms * 16);
+        assert!((page.scroll.pos - at).abs() < 0.5, "{at} to {}", page.scroll.pos);
+    }
 }

@@ -41,7 +41,7 @@ pub mod ticks;
 pub(crate) mod trickplay;
 pub(crate) mod url;
 
-pub use api::{Jf, JfPage, JfSearch, JfShelf, PersonProfile, LIVE_SHELF, SEARCH_GROUPS};
+pub use api::{keep_unanswered, Jf, JfPage, JfSearch, JfShelf, PersonProfile, Unanswered, LIVE_SHELF, SEARCH_GROUPS};
 pub use listing::{Keep, KeepField};
 
 #[cfg(test)]

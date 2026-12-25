@@ -1218,6 +1218,13 @@ pub(crate) fn jellyfin_sign_in(s: &Session) -> Option<&Value> {
     s.extensions.0.get(JELLYFIN_EXTENSION)
 }
 
+/// Does the record hold somebody's sign-in, on plex.tv or on a Jellyfin server? The Jellyfin value alone
+/// does not say so: after a sign-out it still names the server for *Recent*.
+fn holds_sign_in(s: &Session) -> bool {
+    !s.account_token.is_empty()
+        || jellyfin_sign_in(s).and_then(|v| v.get("token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty())
+}
+
 /// Keep (`Some`) or forget (`None`) the Jellyfin sign-in in the record, read-modify-write under
 /// [`IO`] like [`update`]. Keeping one is a fresh sign-in and takes that authority: a routine
 /// write on newer firmware demands Keymanager and fails closed, and a sign-in nobody can read
@@ -5765,7 +5772,8 @@ fn retry_pending_revocation_removals_locked() -> bool {
 
 fn end_fallback_revocation_locked(s: &Session, authority: SaveAuthority, generation: u64, fallback_written: bool) {
     let tenure = REVOCATION_GENERATION.load(std::sync::atomic::Ordering::Acquire);
-    if authority != SaveAuthority::FreshReauthentication || s.account_token.is_empty()
+    if authority != SaveAuthority::FreshReauthentication
+        || !holds_sign_in(s)
         || CACHE_GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation { return; }
     for path in auth_paths() {
         let marker = fallback_revocation_path(&path);

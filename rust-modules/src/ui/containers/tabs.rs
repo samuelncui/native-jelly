@@ -14,7 +14,7 @@
 //! fixed 2026-09-28). `NavStack::apply`'s `SelectTab` "cover-and-mint" arm — a peer pill pressed
 //! while a DIFFERENT root is up, e.g. Home or Search → TV Shows — used `Self::fresh`
 //! (`FocusTarget::FirstInGroup`, `By::Restore`) exactly like a `Push`/`Root` mint, which several
-//! screens (`library::LibraryScreen`'s `pop_from_rest`) treat as "restored to where it was" and
+//! screens (`library::LibraryScreen`'s `CardPops::lift`) treat as "restored to where it was" and
 //! do not animate. A tab press always arrives FROM the visible strip, so that read was never
 //! right the first time a tab is visited this session, and it produced a hard snap onto the
 //! first content tile with no transition. `Self::fresh_tab` (`FocusTarget::

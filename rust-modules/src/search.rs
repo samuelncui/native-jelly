@@ -87,6 +87,7 @@
 //! a worker spawned before the reset can only ever complete into the retired mailbox it captured.
 #![allow(dead_code)]
 
+use crate::catalog::retry::Retry;
 use crate::catalog::ServerId;
 use crate::catalog_fetch::{parse_item, PmsMovie};
 use std::panic::catch_unwind;
@@ -450,6 +451,8 @@ const NSRC: usize = crate::catalog::MAX_SERVERS;
 struct Mail {
     gen: u32,
     what: Option<Projection>,
+    /// `what` lacks the people, whose own request failed.
+    partial: bool,
 }
 
 /// One source's results, keyed by [`KINDS`] index. The worker builds this, so no wire DTO ever
@@ -475,10 +478,6 @@ impl Default for SearchAdapter {
     }
 }
 
-/// ~2 s at 60 fps — the same backoff `person.rs`/`browse.rs` use for a failed fetch. Counted down in
-/// [`Source::retry_cd`].
-const RETRY_FRAMES: u32 = 120;
-
 /// What the current generation's attempt at source `i` has come to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Status {
@@ -487,27 +486,38 @@ enum Status {
     /// answered — possibly with nothing, which is an ANSWER. A source in this state is not asked
     /// again for this generation, which is why it can never regress to [`Status::Failed`].
     Answered,
-    /// the attempt failed; [`Source::retry_cd`] is counting down to the next one
+    /// answered without the people: what came is shown, and the source is asked again once
+    /// [`Source::retry`] lets it
+    Partial,
+    /// the attempt failed; [`Source::retry`] holds the next one back
     Failed,
+}
+
+impl Source {
+    /// Does this source have a say about the query? "No titles, and the people did not load" is none:
+    /// it is no ground for "No results".
+    fn answered(&self) -> bool {
+        self.status == Status::Answered
+            || self.status == Status::Partial && self.items.iter().any(|shelf| !shelf.is_empty())
+    }
 }
 
 /// One source's contribution to the merge, plus what its last attempt did. **Main thread only, in
 /// full.**
 struct Source {
     status: Status,
-    /// Frames left before this source may be asked again after a FAILED attempt (`pump`
-    /// decrements, `record` arms it at [`RETRY_FRAMES`]). PER SOURCE on purpose: a friend's server
-    /// that is off must not hold our own library's results off for two seconds a go.
-    retry_cd: u32,
+    /// The wait before this source is asked again after a FAILED attempt. PER SOURCE on purpose: a
+    /// friend's server that is off must not hold our own library's results off.
+    retry: Retry,
     /// The last successful answer for the CURRENT generation. Meaningful only while `status` is
-    /// [`Status::Answered`], which is what [`merge`] filters on.
+    /// [`Status::Answered`] or [`Status::Partial`], which is what [`merge`] filters on.
     items: Projection,
 }
 
 impl Source {
     const EMPTY: Source = Source {
         status: Status::Pending,
-        retry_cd: 0,
+        retry: Retry::READY,
         items: [const { Vec::new() }; NKIND],
     };
 }
@@ -516,9 +526,9 @@ impl Source {
 /// into `SearchState::src` / [`SearchAdapter`]** (see [`NSRC`]).
 ///
 /// **Exact ids, not a prefix or a range.** Slot
-/// numbers are permanent and a sign-out RETIRES the departing account's slots without renumbering
+/// numbers are permanent and a sign-out HIDES the departing account's slots without renumbering
 /// what registers after them (`plex::servers`' module doc), so after signing into a second account
-/// the live roster is `2..3` and not `0..1`: a prefix would have asked the revoked slots (which
+/// on another server the live roster is `2..3` and not `0..1`: a prefix would have asked the revoked slots (which
 /// resolve to no client at all) and never asked the server the user is actually signed in to.
 /// A profile switch can additionally deactivate only the middle slot, so even that post-sign-out
 /// window is not necessarily contiguous. Collecting at most 16 indices is the honest shape.
@@ -825,15 +835,15 @@ fn set_watched_local(state: &mut SearchState, sid: ServerId, rk: &str, on: bool)
 /// newer result the pump has not consumed yet. Named (not inlined in the worker closure) because
 /// the guard is the one piece of this machinery a test cannot reach through `set_query` —
 /// reaching it needs two overlapping real fetches.
-fn land(adapter: &SearchAdapter, i: usize, gen: u32, what: Option<Projection>) {
+fn land(adapter: &SearchAdapter, i: usize, gen: u32, what: Option<Projection>, partial: bool) {
     let fresh = what.is_some();
-    adapter.fetch[i].post(Mail { gen, what }, |old| match old {
+    adapter.fetch[i].post(Mail { gen, what, partial }, |old| match old {
         // A newer generation always wins — the monotone rule this mailbox exists for.
         m if m.gen != gen => m.gen < gen,
         // …but at the SAME generation an ANSWER beats a failure. The in-flight claim bounds spawns
         // and is not a hard interlock, so two workers can be out for one source at one generation;
         // with the loser's `None` arriving first, the real response was dropped and the source then
-        // sat out a ~2 s backoff holding a good answer. `record` already encodes this preference on
+        // sat out the wait holding a good answer. `record` already encodes this preference on
         // the other side of the pump — "a late failure cannot unsay an answer" — and `land` is what
         // decides which mail survives to be read at all.
         m => m.what.is_none() && fresh,
@@ -958,12 +968,12 @@ fn pump_with_optional_directory(
             }
         }
     }
+    // Realistic per-frame deltas (tens of milliseconds) round-trip through `f32` exactly,
+    // so converting once here and accumulating the whole-microsecond integer is exact —
+    // see `SearchState::settle_us`'s doc for why that, and not a summed `f32`, is what this
+    // reads.
+    let dt_us = (dt * 1_000_000.0).round() as u32;
     if state.armed {
-        // Realistic per-frame deltas (tens of milliseconds) round-trip through `f32` exactly,
-        // so converting once here and accumulating the whole-microsecond integer is exact —
-        // see `SearchState::settle_us`'s doc for why that, and not a summed `f32`, is what this
-        // reads.
-        let dt_us = (dt * 1_000_000.0).round() as u32;
         state.settle_us = state.settle_us.saturating_add(dt_us);
         if state.settle_us >= SETTLE_US_TARGET {
             state.armed = false;
@@ -978,9 +988,7 @@ fn pump_with_optional_directory(
     }
     let mut landed = false;
     for i in live.iter().copied() {
-        if state.src[i].retry_cd > 0 {
-            state.src[i].retry_cd -= 1;
-        }
+        state.src[i].retry.tick(dt_us);
         // the landing GATE (§3.3 step 3, `nj_machine::landgate`): under a replay a source's answer is
         // taken on the frame the recording took it on. The debounce above and `maybe_spawn` below
         // are outside it, so the query still goes out when it went out.
@@ -991,12 +999,18 @@ fn pump_with_optional_directory(
         });
         if let Some(m) = taken {
             if m.gen == state.gen {
+                let answered = m.what.is_some();
                 record(state, i, m.what);
+                if answered && m.partial {
+                    let source = &mut state.src[i];
+                    source.status = Status::Partial;
+                    source.retry.failed();
+                }
                 landed = true;
             }
             // else superseded: this is news about a query that is no longer on screen. The FAILURE
             // arm is skipped with it on purpose — a stale failure that armed the backoff would
-            // delay the current query's first answer by ~2 s for an error that was never about it.
+            // delay the current query's first answer for an error that was never about it.
         }
         maybe_spawn(state, adapter, i);
     }
@@ -1038,18 +1052,20 @@ fn record(state: &mut SearchState, i: usize, what: Option<Projection>) {
         // duplicate-spawn race `Fetch` documents is what makes this reachable: two workers can
         // briefly be out for one source at one generation, and if the loser's `None` arrived after
         // the winner's answer, `Status::Answered` would regress to `Failed` — dropping that
-        // source's already-drawn results out of the merge for a two-second backoff, over an error
+        // source's already-drawn results out of the merge for a whole wait, over an error
         // about a request whose answer we are holding.
         None if state.src[i].status == Status::Answered => {
             nj_base::eventlog::log(&format!(
                 "search: q[{qlen}ch] sid={i} late failure ignored — already answered"
             ));
         }
+        // Asked again for the people, and nothing came at all: what came before stands.
+        None if state.src[i].status == Status::Partial => state.src[i].retry.failed(),
         None => {
             let s = &mut state.src[i];
             s.status = Status::Failed;
-            s.retry_cd = RETRY_FRAMES;
-            nj_base::eventlog::log(&format!("search: q[{qlen}ch] sid={i} FAILED, retry in {RETRY_FRAMES}f"));
+            s.retry.failed();
+            nj_base::eventlog::log(&format!("search: q[{qlen}ch] sid={i} FAILED ({} in a row)", s.retry.fails()));
         }
         Some(items) => {
             let counts: Vec<String> = KINDS
@@ -1058,7 +1074,7 @@ fn record(state: &mut SearchState, i: usize, what: Option<Projection>) {
                 .map(|(k, kind)| format!("{}={}", kind.hubs()[0], items[k].len()))
                 .collect();
             nj_base::eventlog::log(&format!("search: q[{qlen}ch] sid={i} hubs {}", counts.join(" ")));
-            // The two fields an answer decides, and `retry_cd` is deliberately not one of them: a
+            // The two fields an answer decides, and `retry` is deliberately not one of them: a
             // source that has answered is refused by `maybe_spawn` on `status` alone, and the next
             // query resets the whole record through `Source::EMPTY`.
             let s = &mut state.src[i];
@@ -1117,7 +1133,7 @@ fn merge_refs(sources: &[&Source], favs: &[(ServerId, i64, bool)]) -> Vec<Shelf>
         // one that failed has nothing to say at all
         let live: Vec<&Vec<Item>> = sources
             .iter()
-            .filter(|s| s.status == Status::Answered)
+            .filter(|s| s.answered())
             .map(|s| &s.items[k])
             .collect();
         let deepest = live.iter().map(|v| v.len()).max().unwrap_or(0);
@@ -1187,7 +1203,7 @@ fn state_from_refs(sources: &[&Source], asking: bool) -> State {
     if !asking {
         return State::Idle;
     }
-    let is_answered = |s: &Source| s.status == Status::Answered;
+    let is_answered = Source::answered;
     if sources.iter().any(|s| s.status == Status::Pending) {
         // something is still out: only an answer with CONTENT is worth showing ahead of it
         let has_items = sources
@@ -1215,7 +1231,7 @@ fn maybe_spawn(state: &mut SearchState, adapter: &Arc<SearchAdapter>, i: usize) 
         return; // still settling — the keystroke burst is not over
     }
     let src = &state.src[i];
-    if adapter.fetch[i].busy() || src.retry_cd > 0 {
+    if adapter.fetch[i].busy() || src.retry.waiting() {
         return;
     }
     if src.status == Status::Answered {
@@ -1244,13 +1260,15 @@ fn maybe_spawn(state: &mut SearchState, adapter: &Arc<SearchAdapter>, i: usize) 
             // section's rows still come back), so it could not scope this even if we wanted it to.
             let client = crate::catalog::client_for(sid)?;
             if let Some(j) = client.jf() {
-                return Some(project_jf(&j.search_results(&q, LIMIT)?, sid, &favs));
+                let found = j.search_results(&q, LIMIT)?;
+                return Some((project_jf(&found, sid, &favs), found.people.is_none()));
             }
             let mc = client.search(&q, LIMIT, 0)?;
-            Some(project(&mc, sid, &favs))
+            Some((project(&mc, sid, &favs), false))
         })
         .unwrap_or(None);
-        land(&worker_adapter, i, gen, what);
+        let (what, partial) = what.unzip();
+        land(&worker_adapter, i, gen, what, partial.unwrap_or(false));
     });
     if !spawned {
         // nothing will ever fill the mailbox, and the claim is cleared only by a take — release it
@@ -1346,7 +1364,7 @@ fn project_jf(found: &crate::jf::JfSearch, sid: ServerId, favs: &[(ServerId, i64
         }
     }
     if let Some(k) = KINDS.iter().position(|x| *x == Kind::Person) {
-        for p in &found.people {
+        for p in found.people.iter().flatten() {
             let id = crate::jf::ids::intern(&p.id);
             out[k].push(Item::Tag(TagHit {
                 sid,
@@ -1454,6 +1472,13 @@ fn run_with_optional_directory(
         SearchCmd::ClearRecents { profile_generation } => {
             crate::search::recents::clear(profile_generation)
         }
+        // The status stays, so the verdict stands until an answer changes it.
+        SearchCmd::Retry => {
+            for source in state.src.iter_mut().filter(|s| s.status == Status::Failed) {
+                source.retry = Retry::READY;
+            }
+            true
+        }
         SearchCmd::Reset => {
             reset(state, adapter);
             true
@@ -1502,7 +1527,7 @@ pub(crate) fn rebuild_for_test(state: &mut SearchState) {
 pub(crate) fn land_for_test(adapter: &SearchAdapter, i: usize, gen: u32, item: Item) {
     let mut projection: Projection = [const { Vec::new() }; NKIND];
     projection[0].push(item);
-    land(adapter, i, gen, Some(projection));
+    land(adapter, i, gen, Some(projection), false);
 }
 
 // ---------------------------------------------------------------------------------------

@@ -49,7 +49,7 @@ worker is still spawned through `task::spawn_small`, with generation atomics tha
 landing and a once-a-frame pump in its existing callers — only WHERE its state/adapter/notice live
 changed, not that shape.
 
-Collection follows the same ownership contract: one open model, generation and retry ladder live
+Collection follows the same ownership contract: a model for each open page, one generation and retry ladder live
 beside a rotated `Arc<CollectionAdapter>` mailbox, and `AppViews` lends `CollectionView` only to
 the mounted Collection screen.
 
@@ -63,9 +63,9 @@ exactly these (file: callers):
 | browse | `StoreWork::{BrowseDiscovery,Browse}` | Onboard schedules the roster-only owned pass; Library schedules the full owned landing pass; `app/bridge.rs` delivers both to the addressed Bridge's `BrowseStore` |
 | browse::section_hubs | `kick`, `commit_staged`, `invalidate_all`, `set_watched_local`, `left_the_deck` | Library mutations are carried by `StoreCmd::Browse`; the BrowseStore owns the section-hub adapter and its per-section state |
 | viewstate | `ViewStateCmd::{Request,Reset}` | owned Detail emits `AppFx::Store`; `app/bridge.rs` delivers to its `ViewStateStore`; synchronous item-menu/boot boundaries call that Bridge; run pumps and drains addressed Detail refreshes through the same owner |
-| person | `PersonCmd::{Open,Close,Reset,SetWatchedLocal}` + owner pump | Person emits addressed Open/Close effects; Bridge boot/run and ViewState call the same aggregate's `PersonStore` |
-| collection | `CollectionCmd::{Open,Close,Reset,SetWatchedLocal}` + owner pump | Collection emits addressed Open/Close effects; Bridge boot/run and ViewState call the same aggregate's `CollectionStore` |
-| metadata | `MetadataCmd::{RequestDetail,Clear,Reset,LoadSeason,LoadSeasonNow,SetNowPlaying,SetWatchedLocal,InstallPlaying,MarkSkipped}` — the private `request_detail`/`clear`/`load_season`/`set_now_playing`/`set_watched_local`/`install_playing`/`mark_skipped` functions behind them are not reachable directly | Detail emits `AppFx::Store` (the mount-time `RequestDetail` `screens/registry.rs` used to queue for a fresh Detail page raced `DetailScreen`'s own `Enter(Fresh)` decision and issued it twice; `registry.rs` no longer queues one, so `Enter` is the one owner of "does this page need a fetch"); `app/bridge.rs` delivers to that Bridge's `MetadataStore`; `app/boot.rs` and `app/content.rs` call `Bridge::metadata_run` directly (`load_detail_now` is deleted, D7) |
+| person | `PersonCmd::{Open,Reset,SetWatchedLocal}` + owner pump | Person emits an addressed Open effect; Bridge boot/run and ViewState call the same aggregate's `PersonStore` |
+| collection | `CollectionCmd::{Open,Reset,SetWatchedLocal}` + owner pump | Collection emits an addressed Open effect; Bridge boot/run and ViewState call the same aggregate's `CollectionStore` |
+| metadata | `MetadataCmd::{Open,RequestDetail,RequestPlaying,Clear,Reset,LoadSeason,LoadSeasonNow,SetNowPlaying,SetWatchedLocal,InstallPlaying,MarkSkipped}` — the private `request_detail`/`clear`/`load_season`/`set_now_playing`/`set_watched_local`/`install_playing`/`mark_skipped` functions behind them are not reachable directly | Detail emits `AppFx::Store` (the mount-time `RequestDetail` `screens/registry.rs` used to queue for a fresh Detail page raced `DetailScreen`'s own `Enter(Fresh)` decision and issued it twice; `registry.rs` no longer queues one, so `Enter` is the one owner of "does this page need a fetch"); `app/bridge.rs` delivers to that Bridge's `MetadataStore`; `app/boot.rs` and `app/content.rs` call `Bridge::metadata_run` directly (`load_detail_now` is deleted, D7) |
 | metadata | `pump_detail`, `pump_season`, `pump_alt_sources` | PUMP doors, `pub(crate)` by design — stepped by the store's own `run`/pump path, not called by a screen |
 | search | `set_query`, `reset`, `pump` | none direct — reached only through `StoreCmd::Search` from the owned `screens/search/mod.rs` (`ui/search/mod.rs` and `ui/search/recents.rs` are both deleted) |
 | pms | `request_refetch_hubs`, `request_retry`, `reset` (`#[cfg(test)]`-only since D3's follow-up) | none direct — reached only through `HubsCmd::{RefetchHubs,Retry,Reset}` via `Bridge::hubs_run`, called from `app/{boot,run}.rs` (`ui/home.rs` is deleted; the owned Home emits `StoreCmd::Hubs(..)` and never a mutator — see the Phase 8 note below) |
@@ -147,7 +147,9 @@ about to establish. That fact is what decides §3 below.
    once, while an explicit terminal already queued/consumed makes guard drop a no-op. The caller
    still answers OS spawn refusal, because no worker guard exists when the closure never starts.
    This clarifies §5.2's one-answer rule for §2.3's multievent login protocol as one terminal per
-   admitted stream, with progress explicitly nonterminal. Metadata remains strictly one-shot.
+   admitted stream, with progress explicitly nonterminal. A Metadata detail request is such a
+   stream: the item lands first and settles the spinner, its rows follow as each
+   answers, and the terminal carries the whole item with the last of them.
    The bounds count records/reservations, not bytes of unconstrained payloads: Session integration
    must enforce QR/HTTP/result payload limits. Session adapter wiring and full queued-payload
    canonical replay hashing remain mandatory subsequent work.
@@ -163,6 +165,17 @@ about to establish. That fact is what decides §3 below.
    item in the library, allocated in the drain. The store is chunked by PAGE now (`SecItems`): the
    outer vector is one slot per page, a page is allocated when its items land, and the
    missing-page scan is over pages rather than items.
+7. **A content page's data lives as long as the page.** The Metadata, Person and Collection stores
+   hold one item for each title, person or collection that is open, and a page reads its own by its
+   identity (`MetadataView::of`, `PersonView::of`, `CollectionView::of`). The navigation is the
+   owner of what stays, the page stack and the surfaces over its pages alike
+   (`Navigation::entries`): `app::bridge::keep_open_pages` asks it every frame and the stores let
+   the rest go, so no page sends a command when it is left, and Back shows a page as it was. The one
+   exception is a title that is open twice: both pages read one item, so the lower one shows the
+   season, version or tracks chosen on the upper one. A detail page that comes back is read again
+   behind what it shows; a person and a collection only go on with what they had not got yet.
+   `current()` is the item asked for last. What the player asks for itself
+   (`MetadataCmd::RequestPlaying`) is one item beside the pages, and goes when the player closes.
 
 ## 3. The decision the spec's §14 sentence hides: explicit owner calls apply NOW
 
@@ -180,7 +193,7 @@ an ownership slice.
 
 - **The mailbox shapes stay — only where they live moved.** `metadata`'s mailboxes are now fields
   of its per-`MetadataStore` `Arc<MetadataAdapter>` (`DETAIL_LANDING`/`SEASON_LANDING`/
-  `ALT_LANDING`/`NOW`/`CURRENT`/`TRACKER`/`NOTICES`, not process-wide statics), with the same
+  `ALT_LANDING`/`NOW`/the open pages/`TRACKER`/`NOTICES`, not process-wide statics), with the same
   worker/generation/supersede shape this section describes. Search's `SLOT[NSRC]` shape is now
   `SearchAdapter`'s per-slot fetch claims/mailboxes, owned per Bridge without changing slot
   ordinals or record fields. Person's `FETCH[]` shape is now `PersonAdapter::fetch`, owned per

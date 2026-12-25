@@ -318,41 +318,71 @@ fn a_stale_or_superseded_landing_is_dropped_whole() {
     reset(&mut o.state, &o.adapter);
 }
 
-fn live_build(on_now: bool, live_unanswered: bool) -> SourceBuild {
-    let shelf = |id: &str| Shelf { title: id.into(), hub_id: id.into(), key: String::new(),
-        items: vec![PmsMovie { title: "item".into(), ..Default::default() }] };
-    let mut shelves = vec![shelf("home.movies.recent")];
-    if on_now { shelves.insert(0, shelf(crate::jf::LIVE_SHELF)); }
-    SourceBuild { shelves, live_unanswered, ..Default::default() }
+fn shelf_row(id: &str, key: &str) -> Shelf {
+    Shelf { title: id.into(), hub_id: id.into(), key: key.into(),
+        items: vec![PmsMovie { title: "item".into(), ..Default::default() }] }
 }
 
-fn hub_ids(s: &Src) -> Vec<String> {
-    s.last.as_ref().map(|b| b.shelves.iter().map(|h| h.hub_id.clone()).collect()).unwrap_or_default()
+/// Home as a server with these shelves answers it; a name after `!` is one whose request failed.
+fn answered(names: &[&str]) -> SourceBuild {
+    let mut b = SourceBuild::default();
+    for (at, name) in names.iter().enumerate() {
+        match name.strip_prefix('!') {
+            Some(name) => b.unanswered.push(crate::jf::Unanswered { at, identifier: "home".into(), key: name.into() }),
+            None => b.shelves.push(shelf_row("home", name)),
+        }
+    }
+    b
+}
+
+fn shelf_keys(s: &Src) -> Vec<&str> {
+    s.last.iter().flat_map(|b| b.shelves.iter().map(|h| h.key.as_str())).collect()
 }
 
 /// Seen on the TV: a Home refresh whose `/LiveTv/Channels` side request failed landed without the
 /// On Now shelf, the tab bar withdrew the Live TV pill while that very tab was open, and focus fell
-/// to the account chip. A failed channel request says nothing about the server: keep the shelf.
+/// to the account chip. A library's Recently Added is a side request of the same kind. A failed
+/// request says nothing about the server: keep the shelf, where it stood.
 #[test]
-fn a_refresh_whose_channel_request_failed_keeps_the_on_now_shelf() {
-    let mut s = Src::new(sid(0), String::new());
-    landed_ok(&mut s, live_build(true, false));
-    landed_ok(&mut s, live_build(false, true));
-    assert_eq!(hub_ids(&s), [crate::jf::LIVE_SHELF, "home.movies.recent"]);
-    assert!(!s.last.as_ref().unwrap().live_unanswered, "the kept shelf is the build's own now");
+fn a_refresh_keeps_each_shelf_whose_request_failed_in_its_place() {
+    for (next, shown) in [
+        (vec!["!live", "films", "shows"], vec!["live", "films", "shows"]),
+        (vec!["live", "!films", "shows"], vec!["live", "films", "shows"]),
+        (vec!["!live", "films", "!shows"], vec!["live", "films", "shows"]),
+        (vec!["!live", "!films", "!shows"], vec!["live", "films", "shows"]),
+        // The answer moved on around the gap: a library is gone, and one that never answered is new.
+        (vec!["!new", "!films", "shows"], vec!["films", "shows"]),
+        (vec!["shows", "!new", "!films"], vec!["shows", "films"]),
+        // An answer without the shelf is not a failure.
+        (vec!["films"], vec!["films"]),
+    ] {
+        let mut s = Src::new(sid(0), String::new());
+        landed_ok(&mut s, answered(&["live", "films", "shows"]));
+        landed_ok(&mut s, answered(&next));
+        assert_eq!(shelf_keys(&s), shown, "{next:?}");
+        assert!(s.last.as_ref().unwrap().unanswered.is_empty(), "the kept shelf is the build's own now");
+    }
 }
 
 #[test]
-fn a_server_that_answers_with_no_channels_drops_the_on_now_shelf() {
+fn a_failed_shelf_with_nothing_to_keep_is_not_shown() {
     let mut s = Src::new(sid(0), String::new());
-    landed_ok(&mut s, live_build(true, false));
-    landed_ok(&mut s, live_build(false, false));
-    assert_eq!(hub_ids(&s), ["home.movies.recent"]);
+    landed_ok(&mut s, answered(&["!live", "films"]));
+    assert_eq!(shelf_keys(&s), ["films"]);
 }
 
+/// Continue Watching is in-progress titles, then Next Up. When only Next Up fails, the titles in
+/// progress are the new ones and the next episodes are kept, but none of a series now in progress.
 #[test]
-fn a_failed_channel_request_with_nothing_to_keep_shows_no_shelf() {
+fn a_failed_next_up_keeps_the_next_episodes_and_nothing_else() {
+    let item = |rk: &str, show: &str, resume_ms: i64| CwItem { last_viewed_at: 0,
+        m: PmsMovie { rk: rk.into(), show_rk: show.into(), resume_ms, ..Default::default() } };
+    let deck = |cw: Vec<CwItem>, cw_partial: bool| SourceBuild { cw, cw_partial, ..Default::default() };
+    let rks = |s: &Src| s.last.as_ref().unwrap().cw.iter().map(|c| c.m.rk.clone()).collect::<Vec<_>>();
     let mut s = Src::new(sid(0), String::new());
-    landed_ok(&mut s, live_build(false, true));
-    assert_eq!(hub_ids(&s), ["home.movies.recent"]);
+    landed_ok(&mut s, deck(vec![item("film", "", 9), item("a2", "a", 0), item("b5", "b", 0)], false));
+    landed_ok(&mut s, deck(vec![item("other", "", 9), item("b5", "b", 9)], true));
+    assert_eq!(rks(&s), ["other", "b5", "a2"], "the finished film left, the started episode is listed once");
+    landed_ok(&mut s, deck(vec![item("other", "", 9)], false));
+    assert_eq!(rks(&s), ["other"], "an answer without next episodes is an answer");
 }

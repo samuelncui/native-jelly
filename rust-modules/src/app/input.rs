@@ -99,8 +99,20 @@ const EDGE_MIN_SHARE: f32 = 0.35;
 /// While a glide runs, the pointer's moves inside the band are not hover ([`moved`](Self::moved)
 /// says so), so the card under it does not take focus as the page slides; leaving the band ends
 /// the glide and hands the pointer back to hover.
+///
+/// The glide is asked for on the page it moves. When another page comes, by a click or by Back, the
+/// pointer still rests where it was used on the last one, often in a band: it glides nothing until it
+/// has left the bands or travelled ([`page`](Self::page)). Otherwise a page that was just opened, or
+/// gone back to, would roll away by itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EdgeScroll {
+    /// The page on top, `None` before the first.
+    page: Option<nj_machine::machine::EntryId>,
+    /// Another page came under a pointer in a band, or one not seen since, and it has neither left the
+    /// bands nor travelled.
+    waits: bool,
+    /// Where the pointer was when that page came, or where it was first seen after that.
+    from: Option<(f32, f32)>,
     /// The pointer's last position, `None` once it is hidden (LG's auto-hide or a D-pad press).
     at: Option<(f32, f32)>,
     /// The glide under way: its direction (+1 up, -1 down) and when the pointer came to the band.
@@ -118,7 +130,7 @@ pub(crate) struct EdgeScroll {
 }
 
 impl EdgeScroll {
-    pub(crate) const IDLE: EdgeScroll = EdgeScroll { at: None, glide: None, last: None, pan: None, pan_last: None };
+    pub(crate) const IDLE: EdgeScroll = EdgeScroll { page: None, waits: false, from: None, at: None, glide: None, last: None, pan: None, pan_last: None };
 
     fn band(y: f32) -> Option<i32> {
         if y < EDGE_BAND {
@@ -130,20 +142,53 @@ impl EdgeScroll {
         }
     }
 
+    /// The side band `x` is in and how far from that edge it is: +1 right, -1 left.
+    fn side(x: f32) -> Option<(i32, f32)> {
+        if x < EDGE_SIDE_BAND {
+            Some((-1, x))
+        } else if x >= crate::ui::consts::SCR_W - EDGE_SIDE_BAND {
+            Some((1, crate::ui::consts::SCR_W - x))
+        } else {
+            None
+        }
+    }
+
+    fn at_an_edge((x, y): (f32, f32)) -> bool {
+        Self::band(y).is_some() || Self::side(x).is_some()
+    }
+
     /// The pointer moved to `(x, y)`, over a button of the navigation bar when `on_bar`. `true`
     /// while a glide holds it, so the move is not hover; a move onto the bar stops the glide and
     /// is the bar's hover.
     pub(crate) fn moved(&mut self, x: f32, y: f32, on_bar: bool) -> bool {
         self.at = Some((x, y));
+        if self.waits {
+            // a pointer in the hand is never quite still
+            let (from_x, from_y) = *self.from.get_or_insert((x, y));
+            let (dx, dy) = (x - from_x, y - from_y);
+            if Self::at_an_edge((x, y)) && (dx * dx + dy * dy).sqrt() < crate::ui::hit::DPAD_TRAVEL_PX {
+                return false;
+            }
+            self.waits = false;
+        }
         if on_bar || self.glide.is_some_and(|(dir, _)| Self::band(y) != Some(dir)) {
             self.glide = None;
         }
         self.glide.is_some()
     }
 
+    /// The page on top, told every frame: when it is another one, the glide ends and waits for the
+    /// pointer to leave the bands or to travel.
+    pub(crate) fn page(&mut self, page: Option<nj_machine::machine::EntryId>) {
+        let was = std::mem::replace(&mut self.page, page);
+        if was.is_some() && was != page {
+            *self = EdgeScroll { page, waits: self.at.is_none_or(Self::at_an_edge), from: self.at, at: self.at, ..Self::IDLE };
+        }
+    }
+
     /// The pointer is gone (hidden, or the D-pad took over): no glide until it moves again.
     pub(crate) fn stop(&mut self) {
-        *self = Self::IDLE;
+        *self = EdgeScroll { page: self.page, waits: self.waits, from: self.from, ..Self::IDLE };
     }
 
     /// Where the pointer rests now, for the caller's hit test.
@@ -158,7 +203,7 @@ impl EdgeScroll {
     pub(crate) fn step(&mut self, on_bar: bool, now: u32) -> Option<f32> {
         let dt = self.last.map_or(0.0, |last| now.wrapping_sub(last).min(100) as f32 / 1000.0);
         self.last = Some(now);
-        let Some((_, y)) = self.at else {
+        let Some((_, y)) = self.at.filter(|_| !self.waits) else {
             self.glide = None;
             return None;
         };
@@ -201,16 +246,8 @@ impl EdgeScroll {
     pub(crate) fn pan(&mut self, on_bar: bool, now: u32) -> Option<f32> {
         let dt = self.pan_last.map_or(0.0, |last| now.wrapping_sub(last).min(100) as f32 / 1000.0);
         self.pan_last = Some(now);
-        let side = self.at.filter(|_| !on_bar).and_then(|(x, y)| {
-            if Self::band(y).is_some() {
-                None
-            } else if x < EDGE_SIDE_BAND {
-                Some((-1, x))
-            } else if x >= crate::ui::consts::SCR_W - EDGE_SIDE_BAND {
-                Some((1, crate::ui::consts::SCR_W - x))
-            } else {
-                None
-            }
+        let side = self.at.filter(|_| !on_bar && !self.waits).and_then(|(x, y)| {
+            if Self::band(y).is_some() { None } else { Self::side(x) }
         });
         let Some((dir, from_edge)) = side else {
             self.pan = None;
@@ -249,7 +286,7 @@ impl EdgeScroll {
 /// D7: this used to be `MetadataCmd::LoadDetailNow` — a BLOCKING fetch run on the press frame —
 /// followed immediately by a read of `crate::metadata::current()`, which only worked BECAUSE the
 /// load had already finished by the next statement (`load_detail_now`'s own doc: "every remaining
-/// call of this is a deliberate freeze"). `activate_card` now fires `MetadataCmd::RequestDetail`
+/// call of this is a deliberate freeze"). `activate_card` now fires `MetadataCmd::RequestPlaying`
 /// (non-blocking) and arms one of these; [`menu_play_tick`] is the continuation, run every frame
 /// from the same site `app/run.rs` already pumps the detail landing from, never on the press frame
 /// itself.
@@ -265,6 +302,9 @@ pub(crate) struct MenuPlayAwait {
     /// blocking arm's, which read whatever `crate::metadata::current()` happened to hold even
     /// when the fetch had failed and it was a stale, unrelated show).
     season_index: Option<i64>,
+    /// The page that was on top at the press. The wait is for the viewer who stayed there: once
+    /// another page is up, neither the player nor this item's page may come over it.
+    page: Option<nj_machine::machine::EntryId>,
     hud_ms: u32,
     /// The frame clock past which the wait gives up and lands on the page anyway — the same
     /// shape and the same 12s ceiling `dev::scenarios::play_arm`'s own `play_await` uses for
@@ -333,11 +373,12 @@ pub(crate) unsafe fn activate_card(
                 };
                 // a show/season row's parent lives on the SAME server as the row itself
                 let sid = mm.sid;
-                bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: expect.clone() });
+                bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk: expect.clone() });
                 *menu_play_await = Some(MenuPlayAwait {
                     sid,
                     expect,
                     season_index: (mm.kind == 2).then_some(mm.season_index as i64),
+                    page: pages.nav.top_page().map(|page| page.id),
                     hud_ms,
                     deadline: now.wrapping_add(12_000),
                 });
@@ -381,15 +422,18 @@ pub(crate) unsafe fn menu_play_tick(
     menu_play_await: &mut Option<MenuPlayAwait>,
     now: u32,
 ) {
-    let Some(MenuPlayAwait { sid, expect, season_index, hud_ms, deadline }) = menu_play_await.clone() else {
+    let Some(MenuPlayAwait { sid, expect, season_index, page, hud_ms, deadline }) = menu_play_await.clone() else {
         return;
     };
     // Something else already moved the app onto the player this frame (a different press, an
-    // auto-advance) — the wait is moot and must not fire a second Play on top of it.
-    if super::bridge::player(pages).is_some() {
+    // auto-advance), or the viewer went on to another page — the wait is moot and must not fire a
+    // Play, or open this item's page, on top of it.
+    if super::bridge::player(pages).is_some() || pages.nav.top_page().map(|top| top.id) != page {
         *menu_play_await = None;
         return;
     }
+    // The viewer has asked for a page that is not up yet: once it is, the test above decides.
+    if pages.has_pending_navigation() { return; }
     let landed = bridge.metadata_view().current()
         .map(|d| crate::catalog::same_item((d.sid, &d.rk), (sid, &expect)))
         .unwrap_or(false);
@@ -457,7 +501,7 @@ mod activate_card_tests {
     use super::*;
 
     /// A show/season Play must not decide play-vs-open on the press frame: it fires an ASYNC
-    /// `RequestDetail` and arms [`MenuPlayAwait`], leaving `metadata::detail_loading()` `true`
+    /// `RequestPlaying` and arms [`MenuPlayAwait`], leaving `metadata::detail_loading()` `true`
     /// until [`menu_play_tick`] is driven by a subsequent frame's landing (or its settled
     /// failure, or the ceiling) — see this function's own doc for the pre-fix run that motivated
     /// it.
@@ -491,7 +535,7 @@ mod activate_card_tests {
         }
 
         assert!(
-            crate::metadata::detail_loading(bridge.metadata_mut().adapter_ref()),
+            bridge.metadata_view().detail_loading(),
             "the parent detail must still be IN FLIGHT right after the press — the play/open \
              decision must wait for menu_play_tick, not run on this call"
         );
@@ -518,6 +562,24 @@ mod activate_card_tests {
             "…and land on the page rather than leaving the press with no effect at all");
     }
 
+    /// A show's Play is dropped once the viewer has gone to another page: its answer, or its ceiling,
+    /// opens nothing over the page they are on.
+    #[test]
+    fn a_show_play_is_dropped_when_another_page_is_up() {
+        let _guard = nj_base::testlock::serial();
+        let mut ps = crate::route::PlaybackSession::default();
+        let mt = unsafe { nj_base::task::MainThread::assume() };
+        let mut pa = crate::player::adapter::PlayerAdapter::new(mt);
+        let mut pages = crate::ui::dispatch::Dispatcher::<super::super::bridge::AppHost>::new();
+        let mut bridge = super::super::bridge::Bridge::for_test(|| 0);
+        // pressed on a page that is not the one on top now
+        let mut menu_play_await = Some(MenuPlayAwait { sid: crate::catalog::ServerId::UNSET, expect: "show-1".into(),
+            season_index: None, page: Some(nj_machine::machine::EntryId(99)), hud_ms: 1000, deadline: 12_000 });
+        unsafe { menu_play_tick(&mut ps, &mut pa, &mut pages, &mut bridge, &mut menu_play_await, 12_001); }
+        assert!(menu_play_await.is_none(), "the wait is over");
+        assert!(!pages.has_pending_navigation(), "and opens nothing");
+    }
+
     #[test]
     fn a_collection_card_opens_the_collection_page() {
         let _guard = nj_base::testlock::serial();
@@ -536,7 +598,7 @@ mod activate_card_tests {
             crate::screens::registry::ContentArg::Collection(id)
                 if id.rk == "50001" && id.sec == 0 && id.tag == 0 && id.name.is_empty()));
         assert!(menu_play_await.is_none(), "a collection must not arm playback");
-        assert!(!crate::metadata::detail_loading(bridge.metadata_mut().adapter_ref()),
+        assert!(!bridge.metadata_view().detail_loading(),
             "a collection must not request movie metadata");
     }
 }
@@ -664,7 +726,6 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
                 Some(crate::stores::viewstate::DetailRefresh {
                     sid: *sid,
                     rk: detail_rk.clone(),
-                    keep: Some(rk.clone()),
                 })
             });
             // NO GUID from here, and deliberately: a catalog row carries none, and the guid the
@@ -820,8 +881,8 @@ mod item_menu_player_return_tests;
 /// it is held, [`KeyHold::tick`] lengthens the hold by the frame's time (at most
 /// `ui::hold::MAX_TICK_MS`, so a stalled frame cannot jump it up a tier), asks `ui::hold` how many
 /// steps it is owed by now, and the loop delivers the difference as `Edge::Repeat` events of
-/// [`Source::Hold`], each carrying the hold time. On a poster grid the steps wait in
-/// `ui::hold::GridPending` until the grid is ready for each (`ui::focus::grid_step_ready`). The
+/// [`Source::Hold`], each carrying the hold time. On a wall or a shelf the steps wait
+/// in `ui::hold::GridPending` until the scroll is ready for each (`ui::focus::card_step_ready`). The
 /// steps never wait for the remote: every remote walks the same distance in the same time, and the
 /// gap between two steps of a hold is at most `ui::hold::FIRST_REPEAT_MS` (the press to the first
 /// step), shorter than the scrub's settle time, so — while frames last at most
@@ -911,6 +972,17 @@ impl KeyHold {
         }
     }
 
+    /// The rate a shelf's scroll has to keep up with this frame (`ui::hold::shelf_pace`), after
+    /// [`tick`](Self::tick): the hold's own while it walks a wall or a shelf (`on_cards`) sideways, 0
+    /// otherwise.
+    pub(crate) fn shelf_pace(&self, accelerate: bool, on_cards: bool) -> u32 {
+        use crate::ui::screen::Dir;
+        let sideways = matches!(self.dir(), Some(Dir::Left | Dir::Right));
+        self.held
+            .filter(|held| on_cards && sideways && held.held_ms >= crate::ui::hold::FIRST_REPEAT_MS)
+            .map_or(0, |held| crate::ui::hold::steps_per_s(accelerate, held.held_ms))
+    }
+
     /// The app left the foreground (or the key came up): no step is owed any more.
     pub(crate) fn clear(&mut self) {
         self.end("clear");
@@ -930,7 +1002,7 @@ impl KeyHold {
 
     /// The steps to deliver this frame, as the repeat event to deliver that many times.
     /// `accelerate` is the Hold acceleration setting; `grid` is `Some(ready)` when focus is on a
-    /// poster grid, `ready` saying whether it can take a step now.
+    /// wall or a shelf, `ready` saying whether it can take a step now.
     pub(crate) fn tick(&mut self, now: u32, accelerate: bool, grid: Option<bool>)
         -> Option<(nj_machine::machine::InputEvent<u32>, u32)> {
         use crate::ui::hold::{FIRST_REPEAT_MS, MAX_REPEAT_GAP_MS, MAX_TICK_MS};
@@ -949,7 +1021,8 @@ impl KeyHold {
         let (sym, wcode, held_ms) = (held.sym, held.wcode, held.held_ms);
         let earned = self.pacer.due(accelerate, held_ms);
         let steps = match grid {
-            None => earned,
+            // What was waiting belonged to the wall or shelf that focus has left.
+            None => { self.grid = crate::ui::hold::GridPending::IDLE; earned }
             Some(ready) => {
                 self.grid.add(earned);
                 u32::from(self.grid.take(ready))
@@ -1734,7 +1807,8 @@ pub(crate) fn hand_screen_back() {
 }
 
 /// **Delete all local data, confirmed** — `LoopReq::DeleteAllLocalData`, the one Settings
-/// operation that outlives the screen that asked for it.
+/// operation that outlives the screen that asked for it. The servers have been told by now
+/// (`run::step_local_erasure`).
 ///
 /// It was `commit_consent`'s tail: the legacy consent screen latched a delete REQUEST and the key
 /// ladder collected it on the next press, because the press and the sweep had no other way to meet.
@@ -1745,7 +1819,7 @@ pub(crate) fn hand_screen_back() {
 /// The SURFACE is dismissed by the caller, not here: the screen under it is going, and there is no
 /// host left for a fade to run over (what `settings::hide()` used to say).
 pub(crate) fn delete_all_local_data_and_sign_out(pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>) {
-    super::jf_login::sign_out_and_forget_server();
+    super::jf_login::forget_everything();
     super::bridge::execute_session_command(pages, crate::auth::SessionCmd::EraseLocal);
 }
 
@@ -1753,6 +1827,48 @@ pub(crate) fn delete_all_local_data_and_sign_out(pages: &mut crate::ui::dispatch
 mod edge_scroll_tests {
     use super::{EdgeScroll, EDGE_BAND, EDGE_DWELL_MS, EDGE_RAMP_MS, EDGE_SIDE_BAND};
     use crate::ui::consts::SCR_H;
+
+    /// Another page comes while the pointer rests in a band, where it clicked or where it was at Back:
+    /// that page stays where it is, also when the button's press had made the pointer unknown, until
+    /// the pointer has travelled.
+    #[test]
+    fn a_page_that_comes_under_a_resting_pointer_stays_where_it_is() {
+        let page = |n| Some(nj_machine::machine::EntryId(n));
+        for pressed in [false, true] {
+            let mut e = EdgeScroll::IDLE;
+            e.page(page(1));
+            e.moved(220.0, 60.0, false);
+            assert!(!run(&mut e, false, 0, 1000).is_empty(), "on the first page the pointer glides");
+            if pressed { e.stop(); }
+            e.page(page(2));
+            if pressed { e.stop(); }
+            assert!(run(&mut e, false, 2000, 1000).is_empty(), "the page that was opened");
+            for (i, x) in [221.0, 219.0, 222.0].into_iter().enumerate() {
+                assert!(!e.moved(x, 60.0, false), "a waiting glide does not keep the pointer from its hover");
+                assert!(run(&mut e, false, 3000 + i as u32 * 1000, 900).is_empty(), "a hand is never quite still");
+            }
+            e.page(page(1));
+            assert!(run(&mut e, false, 7000, 1000).is_empty(), "the page that was gone back to");
+            e.moved(222.0 + crate::ui::hit::DPAD_TRAVEL_PX, 60.0, false);
+            assert!(!run(&mut e, false, 9000, 1000).is_empty(), "it has travelled");
+        }
+        let mut e = EdgeScroll::IDLE;
+        e.page(page(1));
+        e.moved(960.0, SCR_H - EDGE_BAND - 20.0, false);
+        e.page(page(2));
+        e.moved(960.0, SCR_H - 1.0, false);
+        assert!(!run(&mut e, false, 0, 1000).is_empty(), "it was brought to the edge on this page");
+        e.page(page(3));
+        e.moved(960.0, SCR_H - EDGE_BAND - 20.0, false);
+        e.moved(960.0, SCR_H - 1.0, false);
+        assert!(!run(&mut e, false, 2000, 1000).is_empty(), "it left the edge and was brought back");
+        let mut e = EdgeScroll::IDLE;
+        e.page(page(1));
+        e.moved(1900.0, 500.0, false);
+        e.page(page(2));
+        e.moved(1890.0, 500.0, false);
+        assert!((0..60).all(|i| e.pan(false, i * 16).is_none()), "nor does a row glide sideways");
+    }
 
     /// The `dy` an `EdgeScroll` hands out on every 16 ms frame of `ms` from `t0`.
     fn run(e: &mut EdgeScroll, on_control: bool, t0: u32, ms: u32) -> Vec<(u32, f32)> {
@@ -1865,7 +1981,7 @@ mod edge_scroll_tests {
 #[cfg(test)]
 mod key_hold_tests {
     use super::KeyHold;
-    use crate::ui::consts::{SDLK_DOWN, SDLK_RETURN};
+    use crate::ui::consts::{SDLK_DOWN, SDLK_RETURN, SDLK_RIGHT};
     use crate::ui::hold::{owed, GRID_MAX_PENDING, MAX_REPEAT_GAP_MS, MAX_TICK_MS};
     use nj_machine::machine::{Edge, InputKind, Source};
 
@@ -1946,6 +2062,30 @@ mod key_hold_tests {
         assert!(!hold.holding(), "past the deadline the key counts as released");
     }
 
+    /// **A shelf's scroll is asked to keep up only with a hold that walks cards sideways**: not with a
+    /// press on its way to its first repeat, a hold up or down, one on a row of controls, or a key
+    /// that has come up.
+    #[test]
+    fn only_a_sideways_hold_on_cards_sets_the_pace_of_a_shelf() {
+        let after = |sym: u32, ms: u32| {
+            let mut hold = KeyHold::IDLE;
+            hold.press(sym, 0, 0);
+            for now in (20..=ms).step_by(20) {
+                hold.beat(sym, now);
+                hold.tick(now, true, Some(true));
+            }
+            hold
+        };
+        assert_eq!(after(SDLK_RIGHT, 380).shelf_pace(true, true), 0, "still a single press");
+        assert_eq!(after(SDLK_RIGHT, 400).shelf_pace(true, true), 8);
+        let mut held = after(SDLK_RIGHT, 10_000);
+        assert_eq!((held.shelf_pace(true, true), held.shelf_pace(false, true)), (80, 8));
+        assert_eq!(held.shelf_pace(true, false), 0, "a row of controls");
+        assert_eq!(after(SDLK_DOWN, 10_000).shelf_pace(true, true), 0, "a hold down a page");
+        held.release(SDLK_RIGHT);
+        assert_eq!(held.shelf_pace(true, true), 0, "released");
+    }
+
     /// A hold whose repeats stop without a key-up stops stepping within `MAX_REPEAT_GAP_MS` of the
     /// last repeat.
     #[test]
@@ -1999,9 +2139,9 @@ mod key_hold_tests {
         assert!(!hold.holding(), "OK is not a held direction");
     }
 
-    /// **On a poster grid the steps wait for the grid** (Leanback's pending moves): at most one per
-    /// ready frame, never more than ten waiting, nothing while the grid is not ready, and nothing
-    /// left over after the key comes up.
+    /// **On a wall or a shelf the steps wait for it** (Leanback's pending moves): at most one per
+    /// ready frame, never more than ten waiting, nothing while it is not ready, and nothing left over
+    /// after focus has left it or the key comes up.
     #[test]
     fn a_grid_takes_one_waiting_step_per_ready_frame() {
         let mut hold = KeyHold::IDLE;
@@ -2017,6 +2157,10 @@ mod key_hold_tests {
         assert_eq!(hold.grid.pending(), GRID_MAX_PENDING);
         hold.beat(SDLK_DOWN, 6_016);
         assert_eq!(hold.tick(6_016, true, Some(true)).map(|(_, n)| n), Some(1), "one per ready frame");
+        assert!(hold.grid.pending() > 0);
+        hold.beat(SDLK_DOWN, 6_032);
+        let _ = hold.tick(6_032, true, None);
+        assert_eq!(hold.grid.pending(), 0, "nothing waits for a wall that focus has left");
         hold.release(SDLK_DOWN);
         assert_eq!(hold.grid.pending(), 0, "a released key drops what was waiting");
     }

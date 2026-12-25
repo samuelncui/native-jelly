@@ -31,7 +31,7 @@
 //! * the exact plaintext origin — scheme, NUMERIC private host and port — that verified; a name is
 //!   never granted, because a resolver could answer it with anything;
 //! * the **identity generation** it was minted under ([`identity_changed`]: sign-out, a sign-in
-//!   starting). A roster replacement — a profile switch's commit, a roster refresh — moves no
+//!   starting), which a Jellyfin grant (below) does not depend on. A roster replacement — a profile switch's commit, a roster refresh — moves no
 //!   generation; it keeps only the grants for the exact `(server, origin)` pairs the new roster
 //!   installs ([`roster_replaced`]);
 //! * the **network generation** it was minted under ([`network_changed`]: the app returning to the
@@ -71,9 +71,10 @@
 //! A Jellyfin server is not discovered through plex.tv, so none of the evidence above exists for
 //! it. Its grant ([`mint_jellyfin`]) rests on what the sign-in can prove instead: the person
 //! consented to that server (by its own id) at that exact origin, and the anonymous
-//! `/System/Info/Public` at that origin answered with that id under the current generations
-//! (`crate::jf::plaintext`). It is bound to the same identity and network generations as every
-//! grant, and dies the same ways. Unlike a Plex grant it admits its origin for the client the
+//! `/System/Info/Public` at that origin answered with that id on the current network
+//! (`crate::jf::plaintext`). It is bound to the server and the network generation, not to who is
+//! signed in: a sign-out, a user switch or a user added changes nothing about which machine answers
+//! there, or about what the person said of it. Unlike a Plex grant it admits its origin for the client the
 //! registry holds there whatever machine id that slot carries — a Jellyfin install registers by
 //! address, with no machine id — because the origin itself is what was verified. Such a grant is
 //! never queued for plex.tv rediscovery: the Jellyfin side re-verifies and re-mints it.
@@ -99,13 +100,6 @@ pub(crate) struct GrantScope {
     network: u64,
 }
 
-impl GrantScope {
-    /// Is `other` on the same network generation — nothing since suggests the television moved?
-    pub(crate) fn same_network(self, other: GrantScope) -> bool {
-        self.network == other.network
-    }
-}
-
 /// One consented plaintext origin. Never persisted; see the module doc.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlaintextGrant {
@@ -115,6 +109,14 @@ pub(crate) struct PlaintextGrant {
     /// A Jellyfin grant ([`mint_jellyfin`]): it admits its origin for whatever machine id the
     /// registry's slot there carries.
     by_origin: bool,
+}
+
+impl PlaintextGrant {
+    /// Does it still hold at `now`? A Jellyfin grant asks for the same network only (module doc,
+    /// *Jellyfin grants*).
+    fn live(&self, now: GrantScope) -> bool {
+        self.scope.network == now.network && (self.by_origin || self.scope.identity == now.identity)
+    }
 }
 
 static GRANTS: Mutex<Vec<PlaintextGrant>> = Mutex::new(Vec::new());
@@ -264,7 +266,7 @@ pub(crate) fn request_allowed_under(policy: CredentialPolicy, origin: &Origin, p
     }
     let now = scope();
     let grants = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
-    grants.iter().any(|g| g.scope == now && g.origin.root() == *origin && g.origin.relative(path).len() < path.len())
+    grants.iter().any(|g| g.live(now) && g.origin.root() == *origin && g.origin.relative(path).len() < path.len())
 }
 
 /// **May `machine_id`'s credential go to `origin`** — the question for whoever is about to put a
@@ -313,13 +315,13 @@ fn granted(machine_id: Option<&str>, origin: &Origin) -> bool {
 }
 
 /// Pure: does any grant in `grants` admit `origin` at `now` — for `machine_id` when one is named?
-/// Only a grant minted under the current generations counts, and only for its exact origin —
+/// Only a grant that is [live](PlaintextGrant::live) counts, and only for its exact origin —
 /// scheme, host and port.
 /// A Plex grant admits only its own server, and an empty `machine_id` names no server; a Jellyfin
 /// grant admits its verified origin for whichever slot holds it.
 fn admits(grants: &[PlaintextGrant], now: GrantScope, machine_id: Option<&str>, origin: &Origin) -> bool {
     grants.iter().any(|g| {
-        g.scope == now
+        g.live(now)
             && g.origin == *origin
             && machine_id.is_none_or(|m| g.by_origin || (!m.is_empty() && g.machine_id == m))
     })
@@ -403,7 +405,7 @@ fn mint_consented(
     let fresh = PlaintextGrant { scope, machine_id: machine_id.to_owned(), origin: origin.clone(), by_origin: false };
     let already = grants.contains(&fresh);
     let before = grants.len();
-    grants.retain(|g| g.machine_id != machine_id && g.scope == scope);
+    grants.retain(|g| g.machine_id != machine_id && g.live(scope));
     let replaced = grants.len() != before && !already;
     grants.push(fresh);
     COUNT.store(grants.len(), Ordering::Release);
@@ -444,13 +446,14 @@ pub(crate) fn mint_jellyfin(scope: GrantScope, server_id: &str, origin: &Origin)
     }
     let machine_id = jellyfin_machine(server_id);
     let mut grants = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
-    if scope != self::scope() {
+    let now = self::scope();
+    if scope.network != now.network {
         return Err(MintRefusal::Stale);
     }
-    let fresh = PlaintextGrant { scope, machine_id: machine_id.clone(), origin: origin.clone(), by_origin: true };
-    let already = grants.contains(&fresh);
+    let fresh = PlaintextGrant { scope: now, machine_id: machine_id.clone(), origin: origin.clone(), by_origin: true };
+    let already = grants.iter().any(|g| g.live(now) && g.machine_id == machine_id && g.origin == *origin);
     let before = grants.len();
-    grants.retain(|g| g.machine_id != machine_id && g.scope == scope);
+    grants.retain(|g| g.machine_id != machine_id && g.live(now));
     let replaced = grants.len() != before && !already;
     grants.push(fresh);
     COUNT.store(grants.len(), Ordering::Release);
@@ -476,7 +479,7 @@ pub(crate) fn granted_origin(machine_id: &str) -> Option<Origin> {
     }
     let now = scope();
     let grants = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
-    grants.iter().find(|g| g.scope == now && g.machine_id == machine_id).map(|g| g.origin.clone())
+    grants.iter().find(|g| g.live(now) && g.machine_id == machine_id).map(|g| g.origin.clone())
 }
 
 /// The machines holding a live grant — the servers the upgrade retry is watching.
@@ -487,7 +490,7 @@ pub(crate) fn granted_machines() -> Vec<String> {
     let now = scope();
     let grants = GRANTS.lock().unwrap_or_else(|e| e.into_inner());
     // A Jellyfin grant is the Jellyfin side's to re-prove, never plex.tv discovery's.
-    grants.iter().filter(|g| g.scope == now && !g.by_origin).map(|g| g.machine_id.clone()).collect()
+    grants.iter().filter(|g| g.live(now) && !g.by_origin).map(|g| g.machine_id.clone()).collect()
 }
 
 /// **Revoke `machine_id`'s grant now** — consent withdrawn in Settings, or the server verified
@@ -500,8 +503,15 @@ pub(crate) fn revoke(machine_id: &str) -> bool {
     removed
 }
 
-/// The signed-in identity changed (sign-out, a sign-in starting): every grant and every offer is
-/// dead from this instant. A profile switch is [`roster_replaced`], at its commit.
+/// Withdraw every Jellyfin server's grant: the answers they rest on are gone (Delete all local data).
+pub(crate) fn revoke_jellyfin() {
+    if retain(|g| !g.by_origin) {
+        nj_base::eventlog::log("security: plaintext credentials withdrawn — the answers were deleted");
+    }
+}
+
+/// The signed-in identity changed (sign-out, a sign-in starting): every Plex grant and every offer is
+/// dead from this instant; a Jellyfin grant is no matter of who is signed in. A profile switch is [`roster_replaced`], at its commit.
 ///
 /// This launch's answers go with it — [`UNSAVED`] refusals too: a refusal is the account's that
 /// gave it, and one written after this would land in whatever session follows (the next account's,
@@ -520,7 +530,7 @@ pub(crate) fn identity_changed() {
     }
     take_stranded();
     clear_offers();
-    if retain(|_| false) {
+    if retain(|g| g.by_origin) {
         nj_base::eventlog::log("security: plaintext credentials withdrawn — identity changed");
     }
     moved();

@@ -40,7 +40,7 @@ use std::ffi::CStr;
 
 use crate::screens::family::SettingsPage;
 use crate::screens::player::HudPolicy;
-use crate::screens::registry::{AppArg, AppFx, AppMounter, AppMsg, ConsentCmd, ContentArg, ContentReq, HomeCmd, HomeLike, HomeReq, HomeTab, ItemMenuKind, LibraryReq, LoopReq, PageMemory};
+use crate::screens::registry::{AppArg, AppFx, AppMounter, AppMsg, ConsentCmd, ContentArg, ContentReq, HomeCmd, HomeLike, HomeReq, HomeTab, LibraryReq, LoopReq, PageMemory};
 use crate::stores::{StoreCmd, StoreEv, StoreId};
 use crate::ui::containers::modal::{HostRender, HostUpdate, Phase, Style};
 use crate::ui::dispatch::{CxParts, Dispatcher, FrameReport, Rig, Split};
@@ -203,6 +203,20 @@ pub(crate) fn execute_session_command(d: &mut Dispatcher<AppHost>, command: crat
         Delivery::Machine(AppMsg::Session(crate::auth::owner::SessionEvent::Command(command)))));
 }
 
+/// Tell the stores of content pages which pages there are. The navigation is the one owner of a page's
+/// data, on the stack or over another page (a title opened from a playlist): whatever ends a page
+/// (Back, a tab, a sign-out, a deletion, the player closing), its data goes in the same frame, and no
+/// page has to ask for that itself.
+pub(crate) fn keep_open_pages(d: &Dispatcher<AppHost>, rig: &mut Bridge) {
+    use crate::screens::registry::ContentArg;
+    let any = |shows: &dyn Fn(&ContentArg) -> bool| d.nav.entries()
+        .any(|entry| matches!(&entry.arg, AppArg::Content(arg) if shows(arg)));
+    let player = d.nav.entries().any(|entry| matches!(entry.arg, AppArg::Player));
+    rig.stores.metadata.keep(|sid, rk| any(&|arg| matches!(arg, ContentArg::Detail { sid: s, rk: r } if *s == sid && r == rk)), player);
+    rig.stores.person.keep(|sid, key| any(&|arg| matches!(arg, ContentArg::Person { sid: s, key: k, .. } if *s == sid && k == key)));
+    rig.stores.collection.keep(|id| any(&|arg| matches!(arg, ContentArg::Collection(c) if c.same_collection(id))));
+}
+
 pub(crate) fn execute_endpoint_outcomes(d: &mut Dispatcher<AppHost>, endpoints: crate::stores::EndpointRefreshSet) {
     execute_endpoint_outcomes_with(endpoints, |command| execute_session_command(d, command));
 }
@@ -302,6 +316,8 @@ pub(crate) struct Bridge {
     initial_subhash: u64,
     session: crate::auth::SessionMachine,
     session_adapter: super::adapters::session::SessionAdapter,
+    /// Delete all local data was confirmed and waits for its sign-outs (`run::step_local_erasure`).
+    pub(super) erase_after_sign_outs: bool,
     session_ready: Option<(u64, crate::auth::owner::ProfileScope, crate::catalog::session::ServerRef, String, crate::auth::owner::ReadyInstall)>,
     /// A Jellyfin sign-in the login screen just adopted (`app::jf_login::adopt`), waiting for the
     /// same landing a Session handoff takes. It never passes through the Session owner, which
@@ -536,6 +552,7 @@ impl Bridge {
             session: crate::auth::SessionMachine::from_init(init),
             session_adapter,
             session_ready: None,
+            erase_after_sign_outs: false,
             jf_ready: None,
             consent_adapter,
             stores,
@@ -926,50 +943,6 @@ impl Bridge {
         self.home_command(HomeCmd::ItemMenu)
     }
 
-    /// **What a CONTENT page's hold is a menu about** — the detail page's season tabs, its episode
-    /// filmstrip and its Related shelf, and a person page's filmography — as the argument that
-    /// presents it. It used to CALL the three `ui::item_menu::open*` entry points and answer with
-    /// a `MenuHost` for the loop to put on `app.route`; the surface's argument carries all of it
-    /// now, including the two bits that variant existed to say.
-    pub(crate) fn content_menu_arg(&self, d: &Dispatcher<AppHost>, entry: EntryId, ret: &ReturnState<u32, PageMemory>)
-        -> Option<crate::screens::registry::ItemMenuArg> {
-        let e = d.nav.entry(entry)?;
-        let screen = e.inst.as_ref()?.screen.as_any()?;
-        let mut parts = CxParts { tick: Tick { ms: 0, dt_us: 0 },
-            press: nj_machine::machine::PressRead { scale: 1.0, is_long: false },
-            focus: nj_machine::machine::FocusRead { current: None , ..Default::default() },
-            owner: nj_machine::machine::InputOwner::Entry(entry) };
-        parts.owner = nj_machine::machine::InputOwner::Entry(entry);
-        parts.focus.current = ret.focus;
-        let cx = parts.cx::<AppHost>(self.views(), &self.measure);
-        if let Some(page) = screen.downcast_ref::<crate::screens::detail::DetailScreen>() {
-            let sid = match &e.arg { AppArg::Content(ContentArg::Detail { sid, .. }) => *sid, _ => return None };
-            let rect = page.focused_rect::<AppHost>(ret.focus, &cx, At::Drawn);
-            let meta = <AppHost as crate::screens::registry::MetadataLike>::metadata(&cx);
-            if let Some((rk, mark)) = page.focused_season(ret.focus, meta) {
-                Some(strip_menu_arg(sid, &rk, ItemMenuKind::Season { mark }, entry, ret.focus, rect))
-            } else if let Some((rk, mark)) = page.focused_episode(ret.focus, meta) {
-                // the ONE entry point whose item is a leaf of the season this page has loaded
-                Some(strip_menu_arg(sid, &rk, ItemMenuKind::Episode { mark }, entry, ret.focus, rect))
-            } else {
-                // …a RELATED tile is a DIFFERENT item standing on the same page: an ordinary card
-                // row, which is exactly what `MenuHost::Related` existed to say.
-                let item = page.focused_related(ret.focus, meta).filter(|m| crate::screens::item_menu::has_actions(m))?;
-                Some(card_menu_arg(item, false, false, entry, ret.focus, rect))
-            }
-        } else {
-            // A card page — Person or Collection — answers its focused card and where it sits.
-            let (item, rect) = if let Some(page) = screen.downcast_ref::<crate::screens::person::PersonScreen>() {
-                (page.focused_item(ret.focus, &cx), page.focused_rect::<AppHost>(ret.focus, &cx, At::Drawn))
-            } else {
-                let page = screen.downcast_ref::<crate::screens::collection::CollectionScreen>()?;
-                (page.focused_item(ret.focus, &cx), page.focused_rect::<AppHost>(ret.focus, &cx, At::Drawn))
-            };
-            let item = item.filter(|m| crate::screens::item_menu::has_actions(m))?;
-            Some(card_menu_arg(item, false, false, entry, ret.focus, rect))
-        }
-    }
-
     /// **The opener LIFT: the focused tile repainted above the modal dim.** Render-only, and the
     /// pair it works from is the SURFACE's own argument (`ItemMenuScreen::opener`) — it was
     /// `Bridge::menu_opener`, a second copy of the same `(entry, focus)` kept on the side and
@@ -1084,8 +1057,8 @@ impl Bridge {
         self.stores.person_run(cmd)
     }
 
-    pub(crate) fn person_pump(&mut self) -> bool {
-        self.stores.person_pump()
+    pub(crate) fn person_pump(&mut self, dt_us: u32) -> bool {
+        self.stores.person_pump(dt_us)
     }
 
     pub(crate) fn person_view(&self) -> crate::person::PersonView<'_> {
@@ -1096,7 +1069,7 @@ impl Bridge {
         self.stores.collection_run(cmd)
     }
 
-    pub(crate) fn collection_pump(&mut self) -> bool { self.stores.collection_pump() }
+    pub(crate) fn collection_pump(&mut self, dt_us: u32) -> bool { self.stores.collection_pump(dt_us) }
 
     pub(crate) fn metadata_mut(&mut self) -> &mut crate::stores::metadata::MetadataStore {
         &mut self.stores.metadata
@@ -1117,16 +1090,16 @@ impl Bridge {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn metadata_pump(&mut self) -> bool {
-        self.stores.metadata_pump()
+    pub(crate) fn metadata_pump(&mut self, dt_us: u32) -> bool {
+        self.stores.metadata_pump(dt_us)
     }
 
     pub(crate) fn viewstate_run(&mut self, cmd: crate::stores::viewstate::ViewStateCmd) -> bool {
         self.stores.viewstate_run(cmd, self.directory.view())
     }
 
-    pub(crate) fn viewstate_pump(&mut self) -> crate::stores::EndpointRefreshSet {
-        self.stores.viewstate_pump(self.directory.view())
+    pub(crate) fn viewstate_pump(&mut self, dt_us: u32) -> crate::stores::EndpointRefreshSet {
+        self.stores.viewstate_pump(self.directory.view(), dt_us)
     }
 
     pub(crate) fn take_detail_refresh(&self) -> Option<crate::stores::viewstate::DetailRefresh> {
@@ -1166,8 +1139,8 @@ impl Bridge {
     pub(crate) fn landgate(&self) -> &nj_machine::landgate::Gate { &self.stores.landgate }
 
     /// The `MetadataStore`'s own async detail landing — `app/run.rs`'s route-unconditional pump.
-    pub(crate) fn metadata_pump_detail(&mut self) -> bool {
-        self.stores.metadata.pump_detail_with_gate(&self.stores.landgate)
+    pub(crate) fn metadata_pump_detail(&mut self, dt_us: u32) -> bool {
+        self.stores.metadata.pump_detail_with_gate(&self.stores.landgate, dt_us)
     }
 
     /// The `MetadataStore`'s own async season landing — `app/run.rs`'s route-unconditional pump.
@@ -1435,7 +1408,7 @@ impl Rig<AppHost> for Bridge {
                     return Handled::Yes;
                 }
                 AppMsg::StoreWork(crate::stores::StoreWork::BrowseDiscovery) => {
-                    io.discovery_owned(&self.stores);
+                    io.discovery_owned(&self.stores, parts.tick);
                     return Handled::Yes;
                 }
                 _ => {}
@@ -1489,11 +1462,11 @@ impl Rig<AppHost> for Bridge {
                 Handled::Yes
             }
             AppMsg::StoreWork(crate::stores::StoreWork::BrowseDiscovery) => {
-                self.stores.browse.borrow_mut().discover_pump_with_gate(&self.stores.landgate).endpoints.emit(fx);
+                self.stores.browse.borrow_mut().discover_pump_with_gate(&self.stores.landgate, parts.tick).endpoints.emit(fx);
                 Handled::Yes
             }
             AppMsg::StoreWork(crate::stores::StoreWork::Browse) => {
-                self.stores.browse.borrow_mut().pump_with_gate(&self.stores.landgate).endpoints.emit(fx);
+                self.stores.browse.borrow_mut().pump_with_gate(&self.stores.landgate, parts.tick).endpoints.emit(fx);
                 Handled::Yes
             }
             AppMsg::StoreWork(crate::stores::StoreWork::Search { dt_us }) => {
@@ -1950,6 +1923,7 @@ fn frame_ingest(
         .expect("Session ingest requires an exactly addressed, admitted transfer batch");
     let report = nj_base::diag::spans::span("dframe", || d.frame_with(rig, tick, inputs, results, tap, false));
     d.prune(&report.unmounted);
+    keep_open_pages(d, rig);
     nj_base::diag::spans::span("dsync", || rig.sync_host(d));
     // On the simulator, a frame the video plane alone presented is not reported as damage: the
     // loop's gate presents it on its own video-plane term anyway, and the report would keep the
@@ -2393,19 +2367,9 @@ pub(crate) fn open_content_panel(
     d.request(MachineId::Nav, NavOp::Present(arg));
 }
 
-/// A rect as the bit-preserving anchor an argument carries — `LibraryMenuArg::anchor`'s rule, so
-/// a canonical argument needs no float equality. `None` (a host with nothing focused, or the
-/// headless trigger) resolves to the panel's own centred fallback HERE, once, rather than every
-/// frame inside the screen.
-fn anchor_bits(rect: Option<crate::ui::Rect>) -> [u32; 4] {
-    let r = rect.unwrap_or_else(crate::screens::item_menu::fallback_anchor);
-    [r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()]
-}
-
-/// The argument for a hold on a CARD — a home shelf, the Library grid, a Search result shelf, a
-/// person's filmography, the detail page's Related shelf. All five were `MenuHost` variants and
-/// all five are the same arm: the row rides in the argument instead of being looked up in the hub
-/// catalog, which only Home's cards are ever in.
+/// The argument for a hold on a CARD of Home, the Library or Search, whose request names the card and
+/// not the menu. The row rides in it instead of being looked up in the hub catalog, which only Home's
+/// cards are ever in. Every other page sends the whole argument (`registry::hold_card`).
 pub(crate) fn card_menu_arg(
     item: &crate::catalog_fetch::PmsMovie,
     from_deck: bool,
@@ -2415,37 +2379,8 @@ pub(crate) fn card_menu_arg(
     rect: Option<crate::ui::Rect>,
 ) -> crate::screens::registry::ItemMenuArg {
     crate::screens::registry::ItemMenuArg {
-        sid: item.sid, // the ROW's server, not the current one
-        rk: item.rk.clone(),
-        kind: ItemMenuKind::Card { row: Box::new(item.clone()), from_deck },
-        host,
-        focus,
-        anchor: anchor_bits(rect),
-        loaded_episode: false,
         from_home,
-    }
-}
-
-/// …and for the detail page's two strips, whose item is a child of the show the page has loaded
-/// rather than a catalog row: no row to carry, and `loaded_episode` set for the filmstrip so the
-/// dispatch routes Play from Start and the scrobble through that page's own episode path.
-fn strip_menu_arg(
-    sid: crate::catalog::ServerId,
-    rk: &str,
-    kind: ItemMenuKind,
-    host: EntryId,
-    focus: Option<FocusKey<u32>>,
-    rect: Option<crate::ui::Rect>,
-) -> crate::screens::registry::ItemMenuArg {
-    crate::screens::registry::ItemMenuArg {
-        sid,
-        rk: rk.to_string(),
-        loaded_episode: matches!(kind, ItemMenuKind::Episode { .. }),
-        kind,
-        host,
-        focus,
-        anchor: anchor_bits(rect),
-        from_home: false,
+        ..crate::screens::registry::ItemMenuArg::card(item, from_deck, host, focus, rect)
     }
 }
 

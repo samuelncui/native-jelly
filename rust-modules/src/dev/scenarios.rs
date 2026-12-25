@@ -514,6 +514,11 @@ fn parse_bench_n(v: &str) -> u32 {
         v.parse().ok().filter(|n: &u32| *n > 0).unwrap_or(bench::DEFAULT_BENCH_N)
     }
 }
+/// `/tmp/nativejelly-sleepminute=<ms>` — how long one minute of the player's sleep timer lasts, so
+/// a timed choice can be watched running out. A real minute when unarmed or not a positive number.
+pub(crate) fn sleep_minute_ms() -> u64 {
+    nj_base::devtrig::read("sleepminute").and_then(|v| v.trim().parse().ok()).filter(|ms| *ms > 0).unwrap_or(60_000)
+}
 /// `/tmp/nativejelly-framedrop[=<ms>]`.
 pub(crate) fn framedrop_value() -> Option<String> {
     nj_base::devtrig::read("framedrop")
@@ -621,7 +626,9 @@ pub(crate) fn advance_content_boot(app: &mut App, fr: &Frame) {
         let loaded = meta.current().map(|d|
             (d.sid, d.rk.as_str(), d.seasons.get(d.cur_season).map(|s| s.index)));
         boot.is_top(&app.pages)
-            && detail_boot_ready(boot.sid, &boot.rk, boot.season, loaded, meta.detail_loading(), meta.season_loading())
+            && detail_boot_ready(boot.sid, &boot.rk, boot.season, loaded,
+                meta.detail_loading() || meta.detail_rows_loading(boot.sid, &boot.rk),
+                meta.season_loading(boot.sid, &boot.rk))
     };
     // A complete landing must have passed through the screen's StoreChanged step first.
     if !boot.admit_landing(ready) {
@@ -893,7 +900,7 @@ fn autoplay_arm(app: &mut App, fr: &mut Frame) {
                         // `install_landed_detail` calls the same `sync_now_playing` the blocking
                         // load did. So there is nothing to wait for, and no reason to spend two
                         // PMS round trips of the SDL thread on the frame that starts a playback.
-                        app.bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestDetail { sid: pmm.sid, rk: pmm.rk.to_string() });
+                        app.bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid: pmm.sid, rk: pmm.rk.to_string() });
                     }
                     requested
                 } else {
@@ -1077,7 +1084,7 @@ fn itemmenu_arm(app: &mut App, fr: &mut Frame) {
 /// PMS round trips plus the `Detail` build, on the SDL thread, from inside `each_frame`, i.e.
 /// inside the frame's `results` phase. `fps:cold-open` was therefore measuring a synchronous
 /// double GET that the PRODUCT does not perform: an OK on a card raises
-/// `MetadataCmd::RequestDetail` and mounts the page empty (`metadata::request_detail`,
+/// `MetadataCmd::Open` and mounts the page empty (`metadata::request_detail`,
 /// `pump_detail`). The measured cost of the difference was `results=50 ms` of a 62 ms frame,
 /// filed in TV session 5 as "async landings" — it was the one call in the frame that was not.
 ///
@@ -1099,7 +1106,7 @@ fn detail_arm(app: &mut App, fr: &mut Frame) -> bool {
                         return false;
                     }
                 };
-                app.bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.to_string() });
+                app.bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk: rk.to_string() });
                 #[cfg(feature = "devtriggers")]
                 nj_base::eventlog::log(&format!("nativejelly-detail: rk={rk} server={} start", sid.raw()));
                 // A HARD CUT onto the page: at boot there is no outgoing screen to replace, so a
@@ -1173,7 +1180,7 @@ fn play_arm(app: &mut App, fr: &mut Frame) -> bool {
                         return false;
                     }
                 };
-                app.bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.to_string() });
+                app.bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk: rk.to_string() });
                 #[cfg(feature = "devtriggers")]
                 nj_base::eventlog::log(&format!("nativejelly-play: rk={rk} server={} request", sid.raw()));
                 app.scenarios.play_await = Some((sid, rk.to_string(), fr.now.wrapping_add(12_000)));

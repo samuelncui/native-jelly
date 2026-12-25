@@ -48,8 +48,8 @@
 //!   Jellyfin server; a person of any other has no profile, settled at [`open`].
 //!
 //! Every fetch's plumbing is indexed by ONE flat key ([`fx`]/[`un_fx`]): its mailbox and its
-//! single-flight claim as one [`Fetch`] ([`FETCH`]), its retry countdown beside them ([`RETRY_CD`],
-//! whose doc says why that one cannot join the struct). The key is the registry **slot** rather
+//! single-flight claim as one [`Fetch`] ([`FETCH`]), its retry wait beside them
+//! ([`PersonState::retry`]). The key is the registry **slot** rather
 //! than a position in [`Person::srcs`]: a slot is stable for the life of the process, so a landing
 //! can never be applied to a different server because the source list moved under it.
 //!
@@ -65,6 +65,7 @@
 //! addresses `/media` **on `Person::sid` only**; [`Src::local`] is the same thing for every other
 //! source, resolved rather than given; [`Person::guid`] is the `tagKey` (on Jellyfin, the person
 //! item's id) and is what the profile is asked by. Keep all three; do not collapse them.
+use crate::catalog::retry::Retry;
 use crate::catalog::{ServerId, Tag};
 use crate::catalog_fetch::{parse_item, PmsMovie};
 use std::panic::catch_unwind;
@@ -219,6 +220,9 @@ pub(crate) struct Person {
     /// has_content`] — an episodes-only credit lands exactly like that), must neither of them draw
     /// "nothing in your libraries" over a fetch still out on the server that does have them.
     pub(crate) landed: bool,
+    /// The shelves could not be read: nothing has landed, and every source still owed an answer has
+    /// failed at least once ([`judge_unread`]). It stays through the retries until something lands.
+    pub(crate) unread: bool,
     /// the profile fetch has ANSWERED at least once — including "the server has nothing", which
     /// arrives as an all-empty profile. Its only job is to stop the retry; the page never renders a
     /// "loading" state for the header, because a header that is complete without a biography must
@@ -260,45 +264,65 @@ impl Person {
 /// step/draw. It carries no selector and cannot outlive the owner borrow that produced it.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PersonView<'a> {
-    current: Option<&'a Person>,
+    pages: &'a [Person],
 }
 
 impl<'a> PersonView<'a> {
+    /// The top page's person.
     pub(crate) fn current(self) -> Option<&'a Person> {
-        self.current
+        self.pages.last()
+    }
+    /// The person of the page that shows `(sid, key)`, whether that page is on top or covered.
+    pub(crate) fn of(self, sid: ServerId, key: &str) -> Option<&'a Person> {
+        self.pages.iter().find(|p| crate::catalog::same_item((p.sid, &p.key), (sid, key)))
     }
 
-    pub(crate) fn loading(self) -> bool {
+    pub(crate) fn loading(self, sid: ServerId, key: &str) -> bool {
         // A failed fetch remains pending because the owner retries it after the backoff.
-        self.current.is_some_and(|person| !person.landed)
+        self.of(sid, key).is_some_and(|person| !person.landed)
     }
 }
 
 /// Main-thread logical state for one Person owner. Generation and retry ladders move with the
 /// model instead of selecting process state.
 pub(crate) struct PersonState {
-    current: Option<Person>,
+    /// One for each open page, the top one at the end. A person is here as long as the navigation
+    /// stack has a page for them ([`Self::keep`]); only the top one asks the server for anything.
+    pages: Vec<Person>,
     generation: u32,
-    retry_cd: [u32; NFETCH],
+    /// The wait of each fetch after a FAILED attempt. PER FETCH AND PER SOURCE on purpose, which is the
+    /// third of `pms.rs`'s three multi-source lessons: a biography request that keeps failing must not
+    /// hold the shelves off, and a share that takes eight seconds to time out must not put the server
+    /// that IS answering on its ladder.
+    retry: [Retry; NFETCH],
 }
 
 impl Default for PersonState {
     fn default() -> Self {
         Self {
-            current: None,
+            pages: Vec::new(),
             generation: 0,
-            retry_cd: [0; NFETCH],
+            retry: [Retry::READY; NFETCH],
         }
     }
 }
 
 impl PersonState {
     pub(crate) fn view(&self) -> PersonView<'_> {
-        PersonView { current: self.current.as_ref() }
+        PersonView { pages: &self.pages }
     }
 
     fn current(&self) -> Option<&Person> {
-        self.current.as_ref()
+        self.pages.last()
+    }
+
+    /// Let go of every person no page shows. The navigation is asked every frame, so there is no way
+    /// off a page that forgets to say so.
+    pub(crate) fn keep(&mut self, adapter: &PersonAdapter, shown: impl Fn(ServerId, &str) -> bool) {
+        if self.current().is_some_and(|p| !shown(p.sid, &p.key)) {
+            self.supersede(adapter);
+        }
+        self.pages.retain(|p| shown(p.sid, &p.key));
     }
 }
 
@@ -331,7 +355,7 @@ pub(crate) fn facts_pending(p: &Person) -> bool {
 
 // ---- fetch plumbing (generation + single-flight + mailbox + retry backoff) -------------------
 
-/// Bumped by every [`open`]/[`close`]/[`reset`]: a landing whose generation no longer matches is
+/// Bumped by every [`open`] of another person, by [`PersonState::keep`] and by [`reset`]: a landing whose generation no longer matches is
 /// discarded by [`PersonState::pump`], so a slow fetch for the actor you just left can never repopulate the
 /// one you are looking at now.
 /// The three requests this page makes OF ONE SERVER. Adding one is a constant, one arm in
@@ -367,24 +391,6 @@ fn fx(sid: ServerId, k: usize) -> Option<usize> {
 fn un_fx(i: usize) -> Option<(ServerId, usize)> {
     (i < F_PROFILE).then(|| (ServerId::from_raw((i / NKIND) as u16), i % NKIND))
 }
-
-/// Frames left before fetch `i` may spawn again after a FAILED attempt (main-thread; [`PersonState::pump`]
-/// decrements). Stops a fast-failing network from spawning a worker every frame. PER FETCH AND PER
-/// SOURCE on purpose, which is the third of `pms.rs`'s three multi-source lessons: a biography
-/// request that keeps failing must not hold the shelves off for two seconds a go, and a share that
-/// takes eight seconds to time out must not put the server that IS answering on its ladder.
-///
-/// **The one piece of a fetch that stays its own array, and both halves of that are deliberate.**
-/// It is written by the main thread alone, which a static the workers share cannot express — a
-/// `Cell` is not `Sync`, and a `static mut` [`FETCH`] would put these writes inside an object
-/// worker threads hold references into. And unlike `search.rs`'s `Source::retry_cd`, which its doc
-/// records as never moving independently of the `status` beside it, this countdown genuinely moves
-/// on its own: [`PersonState::pump`] ticks it every frame whether or not the fetch is claimed,
-/// [`apply_landing`] arms it
-/// for a landing whose claim the take has already released, and [`maybe_spawn`] arms it for a
-/// source with no client — a fetch it never claimed at all.
-/// ~2s at 60fps — the same backoff `browse.rs` uses for a failed page.
-const RETRY_FRAMES: u32 = 120;
 
 /// What a finished fetch delivers. Every arm carries an `Option`, and in ALL of them the `None`
 /// means the same thing: the fetch FAILED (transport, parse, or a panicking worker) and must be
@@ -445,8 +451,8 @@ pub(crate) fn validate_record(slot: u32, value: &serde_json::Value) -> Result<()
 }
 
 /// The single-flight mailbox the Person, Search and Collection stores share; see
-/// [`crate::stores::Fetch`] for the claim/take/clear rules. The retry countdown is NOT a third
-/// field there; [`RETRY_CD`] documents why it cannot be.
+/// [`crate::stores::Fetch`] for the claim/take/clear rules. The retry wait is NOT a third
+/// field there: only the main thread writes it, and it runs whether or not the fetch is claimed.
 type Fetch = crate::stores::Fetch<Mail>;
 
 /// Cross-thread transport for one physical owner. Every worker captures this exact `Arc`; reset
@@ -486,7 +492,7 @@ impl PersonState {
         for fetch in &adapter.fetch {
             fetch.clear();
         }
-        self.retry_cd.fill(0);
+        self.retry.fill(Retry::READY);
     }
 }
 
@@ -638,6 +644,22 @@ fn merge_shelves(srcs: &[Src]) -> [Shelf; NSHELF] {
 fn resettle(p: &mut Person) {
     p.shelves = merge_shelves(&p.srcs);
     p.landed = p.srcs.iter().any(Src::has_content) || p.srcs.iter().all(Src::settled);
+    p.unread &= !p.landed;
+}
+
+/// Set [`Person::unread`] on the open page. Returns whether it has just become true.
+fn judge_unread(state: &mut PersonState) -> bool {
+    let Some(p) = state.pages.last_mut() else {
+        return false;
+    };
+    if p.landed || p.unread {
+        return false;
+    }
+    p.unread = p.srcs.iter().filter(|s| !s.settled()).all(|s| {
+        let owed = if s.resolved { K_MEDIA } else { K_RESOLVE };
+        fx(s.sid, owed).is_some_and(|i| state.retry[i].fails() > 0)
+    });
+    p.unread
 }
 
 /// Flip `(sid, rk)`'s watched state on this person's shelves — the optimistic half of a view-state
@@ -651,9 +673,10 @@ fn resettle(p: &mut Person) {
 ///
 /// Returns whether anything matched. **MAIN THREAD.**
 fn set_watched_local(state: &mut PersonState, sid: ServerId, rk: &str, on: bool) -> bool {
-    let Some(p) = state.current.as_mut() else {
-        return false;
-    };
+    state.pages.iter_mut().fold(false, |hit, p| set_watched_on(p, sid, rk, on) || hit)
+}
+
+fn set_watched_on(p: &mut Person, sid: ServerId, rk: &str, on: bool) -> bool {
     let mut hit = false;
     for m in p
         .srcs
@@ -684,11 +707,9 @@ fn set_watched_local(state: &mut PersonState, sid: ServerId, rk: &str, on: bool)
 /// takes the whole roster, and every other entry resolves its own id from `guid` first.
 ///
 /// **Idempotent on the identity already held** (review round 1, P1): a redundant `Open` for the
-/// `(sid, key)` the store already holds is a no-op — no generation bump, no fetch-claim clear, no
-/// rebuilt `Person`. This is what lets `screens::person`'s `Enter(_) | Uncover` arm call
-/// `request_store` unconditionally rather than only when its own `person(cx)` read is `None`: the
-/// two-phase `AppFx::Store` queue can deliver a same-identity `Close` (an evicted covered/stacked
-/// body's `Unmount`) ahead of a fresh page's `Open` in the same drain, and the guard below is what
+/// `(sid, key)` already on top is a no-op — no generation bump, no fetch-claim clear, no rebuilt
+/// `Person`. This is what lets `screens::person`'s `Enter(_) | Uncover` arm call `request_store`
+/// unconditionally: the guard below is what
 /// keeps a *genuinely* redundant Open — the store already correctly settled on this identity —
 /// from refetching or dropping in-flight work for a page that never actually lost it.
 fn open(
@@ -700,19 +721,23 @@ fn open(
     name: &str,
     thumb: &str,
 ) {
-    if state
-        .current
-        .as_ref()
-        .is_some_and(|p| crate::catalog::same_item((p.sid, p.key.as_str()), (sid, key)))
-    {
-        return;
+    match state.pages.iter().position(|p| crate::catalog::same_item((p.sid, p.key.as_str()), (sid, key))) {
+        Some(i) if i + 1 == state.pages.len() => return,
+        // Back to a page that was covered by another person's: it is as it was, and the next pump
+        // asks for whatever it had not got yet.
+        Some(i) => {
+            state.supersede(adapter);
+            let p = state.pages.remove(i);
+            state.pages.push(p);
+            return;
+        }
+        None => state.supersede(adapter),
     }
-    state.supersede(adapter);
     let srcs = sources(sid, key, name);
     // Only a Jellyfin server has a person record to read.
     let ask_profile = !guid.is_empty()
         && crate::catalog::client_for(sid).is_some_and(|c| c.jf().is_some());
-    state.current = Some(Person {
+    state.pages.push(Person {
         sid,
         key: key.to_string(),
         guid: guid.to_string(),
@@ -725,6 +750,7 @@ fn open(
         shelves: Default::default(),
         srcs,
         landed: false,
+        unread: false,
         // Nothing to ask is an answer: no profile, settled now.
         profiled: !ask_profile,
         profile_tried: !ask_profile,
@@ -732,17 +758,9 @@ fn open(
     });
     // A page with NO source at all has already answered — see `resettle`'s fold. Deriving it
     // here rather than hardcoding `landed: false` is what keeps that rule in one place.
-    if let Some(p) = state.current.as_mut() {
+    if let Some(p) = state.pages.last_mut() {
         resettle(p);
     }
-}
-
-/// Drop the open person and supersede any fetch for it — on leaving the page. Without the
-/// supersede, a landing arriving after the page closed would repopulate the owner's model behind whatever
-/// screen is now mounted (the bug `metadata::clear` carries the same guard for).
-fn close(state: &mut PersonState, adapter: &PersonAdapter) {
-    state.supersede(adapter);
-    state.current = None;
 }
 
 /// Wipe the store on a profile/account switch — the browse/pms twin of `install_pms`'s reset. A
@@ -750,7 +768,8 @@ fn close(state: &mut PersonState, adapter: &PersonAdapter) {
 /// It is also what makes [`sources`]' read-once safe: the roster only changes on the paths that
 /// call this.
 fn reset(state: &mut PersonState, adapter: &PersonAdapter) {
-    close(state, adapter);
+    state.supersede(adapter);
+    state.pages.clear();
 }
 
 /// `stores::person`'s one door onto every [`PersonCmd`](crate::stores::person::PersonCmd) (D3):
@@ -775,10 +794,6 @@ impl PersonState {
                 open(self, adapter, sid, &key, &guid, &name, &thumb);
                 true
             }
-            PersonCmd::Close => {
-                close(self, adapter);
-                true
-            }
             PersonCmd::Reset => {
                 reset(self, adapter);
                 true
@@ -786,35 +801,26 @@ impl PersonState {
             PersonCmd::SetWatchedLocal { sid, rk, on } => {
                 set_watched_local(self, sid, &rk, on)
             }
+            // The waits are the open person's alone ([`Self::supersede`]).
+            PersonCmd::Retry => {
+                self.retry.fill(Retry::READY);
+                true
+            }
         }
     }
-}
-
-/// Whether one server's contribution to this person's shelves is still unresolved.
-///
-/// This is deliberately narrower than [`PersonView::loading`]: the page may stop its global spinner as soon
-/// as any source contributes content, while a saved card from another source still needs its own
-/// `/media` answer before the screen may decide that identity is gone. A failed resolve or media
-/// request remains pending here because [`maybe_spawn`] retries it after backoff. An absent source
-/// is not pending (the roster no longer offers a way for that card to return), and a successful
-/// empty media answer or resolved "no record" is settled through [`Src::settled`].
-pub(crate) fn media_resolving(p: &Person, sid: ServerId) -> bool {
-    p.srcs
-        .iter()
-        .find(|source| source.sid == sid)
-        .is_some_and(|source| !source.settled())
 }
 
 /// MAIN THREAD, once a frame while the page is up: apply every landed fetch and schedule the next.
 /// Returns true when the store just changed — the screen re-clamps its focus and rebuilds its
 /// cached header strings on it.
 impl PersonState {
-    pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<PersonAdapter>, gate: &nj_machine::landgate::Gate) -> bool {
+    pub(crate) fn pump_with_gate(&mut self, adapter: &Arc<PersonAdapter>, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
         let mut changed = sync_roster(self, adapter);
+        // A shelf fetch that answered, failed or could not start may settle that the page is unread.
+        let failures = self.shelf_failures();
+        let mut heard = false;
         for i in 0..NFETCH {
-            if self.retry_cd[i] > 0 {
-                self.retry_cd[i] -= 1;
-            }
+            self.retry[i].tick(dt_us);
             // The take releases the single-flight claim with the mail, whatever the landing turns
             // out to be. Under replay it happens on the recorded frame; spawning remains outside
             // that gate so the request still leaves on time.
@@ -826,6 +832,7 @@ impl PersonState {
                 // wait for the next keypress to become visible.
                 nj_machine::idle::invalidate();
                 if reply.gen == self.generation {
+                    heard |= i != F_PROFILE;
                     changed |= apply_landing(self, i, reply.what);
                 }
                 // A superseded landing is news about neither person. In particular, its failure
@@ -833,12 +840,21 @@ impl PersonState {
             }
             maybe_spawn(self, adapter, i);
         }
+        if (heard || self.shelf_failures() > failures) && judge_unread(self) {
+            nj_machine::idle::invalidate();
+            changed = true;
+        }
         changed
+    }
+
+    /// Failures in a row, over every per-source fetch.
+    fn shelf_failures(&self) -> u32 {
+        self.retry[..F_PROFILE].iter().map(Retry::fails).sum()
     }
 
     #[cfg(test)]
     pub(crate) fn pump(&mut self, adapter: &Arc<PersonAdapter>) -> bool {
-        self.pump_with_gate(adapter, nj_machine::landgate::fixture_gate())
+        self.pump_with_gate(adapter, nj_machine::landgate::fixture_gate(), crate::catalog::retry::FRAME_US)
     }
 }
 
@@ -856,12 +872,13 @@ fn sync_roster(state: &mut PersonState, adapter: &PersonAdapter) -> bool {
     }
     state.supersede(adapter);
     let srcs = sources(sid, &key, &name);
-    let Some(p) = state.current.as_mut() else {
+    let Some(p) = state.pages.last_mut() else {
         return false;
     };
     p.srcs = srcs;
     p.shelves = Default::default();
     p.landed = false;
+    p.unread = false; // the new sources have not been asked
     p.roster_gen = gen;
     resettle(p);
     nj_machine::idle::invalidate();
@@ -878,7 +895,7 @@ fn src_of(p: &Person, i: usize) -> Option<(ServerId, usize)> {
 
 /// Install ONE landing on the open person. Returns whether anything actually changed.
 fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
-    let Some(p) = state.current.as_mut() else {
+    let Some(p) = state.pages.last_mut() else {
         return false;
     };
     match what {
@@ -889,7 +906,7 @@ fn apply_landing(state: &mut PersonState, i: usize, what: Landing) -> bool {
         | Landing::Media(None)
         | Landing::Profile(None)
         | Landing::Roles(None) => {
-            state.retry_cd[i] = RETRY_FRAMES;
+            state.retry[i].failed();
             // The retry still stands; what ends here is the PLACEHOLDER's licence to keep sweeping.
             // See [`facts_pending`] — a wait nothing can end is not a wait, it is a repaint loop.
             // The first failure ends the wait, so the header is laid out again without it.
@@ -1037,7 +1054,7 @@ fn address(i: usize, p: &Person) -> Option<Vec<String>> {
 /// (the device's thread ceiling) or a transient network error simply retries after the backoff
 /// instead of latching the page on a spinner forever.
 fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) {
-    if adapter.fetch[i].busy() || state.retry_cd[i] > 0 {
+    if adapter.fetch[i].busy() || state.retry[i].waiting() {
         return;
     }
     let Some(p) = state.current() else { return };
@@ -1052,9 +1069,9 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
             None
         } else {
             let Some(c) = crate::catalog::client_for(p.sid) else {
-                state.retry_cd[i] = RETRY_FRAMES;
+                state.retry[i].failed();
                 // The server has left the registry: nothing to wait for ([`facts_pending`]).
-                if let Some(p) = state.current.as_mut() { p.profile_tried = true; }
+                if let Some(p) = state.pages.last_mut() { p.profile_tried = true; }
                 return;
             };
             Some(c)
@@ -1083,7 +1100,7 @@ fn maybe_spawn(state: &mut PersonState, adapter: &Arc<PersonAdapter>, i: usize) 
     let Some(c) = crate::catalog::client_for(sid) else {
         // a source whose slot holds no client has nothing to contribute right now — back off rather
         // than re-asking every frame; `pump` retries by itself
-        state.retry_cd[i] = RETRY_FRAMES;
+        state.retry[i].failed();
         return;
     };
     // …and the SOURCE's own local id, for the roles worker's credit filter. The origin's `key` is
@@ -1228,7 +1245,7 @@ impl PersonState {
 /// `ui::person`'s tests open in) and then re-derives the merge, so what the screen reads came
 /// through the same projection a real landing does.
 pub(crate) fn install_for_test(&mut self, movies: Vec<PmsMovie>, shows: Vec<PmsMovie>) {
-    let Some(p) = self.current.as_mut() else {
+    let Some(p) = self.pages.last_mut() else {
         return;
     };
     if p.srcs.is_empty() {
@@ -1251,33 +1268,13 @@ pub(crate) fn install_for_test(&mut self, movies: Vec<PmsMovie>, shows: Vec<PmsM
     resettle(p);
 }
 
-/// TEST ONLY: land one named source's shelves through the same per-source ownership and merge
-/// projection as [`apply_landing`]'s successful media arm. It touches no other source and therefore
-/// supports multi-source pending-return tests.
-pub(crate) fn install_source_for_test(&mut self, sid: ServerId, movies: Vec<PmsMovie>, shows: Vec<PmsMovie>) {
-    let Some(p) = self.current.as_mut() else {
-        return;
-    };
-    let Some(source) = p.srcs.iter_mut().find(|source| source.sid == sid) else {
-        return;
-    };
-    source.shelves = [movies, shows].map(|items| Shelf {
-        total: items.len(),
-        items,
-        roles: Vec::new(),
-    });
-    source.landed = true;
-    source.roled = false;
-    resettle(p);
-}
-
 /// TEST ONLY: land a profile as a successful request would.
 pub(crate) fn install_profile_for_test(&mut self, profile: crate::jf::PersonProfile) {
     apply_landing(self, F_PROFILE, Landing::Profile(Some(profile)));
 }
 
 pub(crate) fn seed_ownership_fixture_for_test(&mut self, adapter: &Arc<PersonAdapter>) {
-    self.retry_cd[0] = 17;
+    self.retry[0] = Retry::after(1);
     adapter.fetch[1].claim();
     adapter.land(1, self.generation.max(1), Landing::Media(None));
 }
@@ -1286,7 +1283,7 @@ pub(crate) fn ownership_fixture_for_test(&self, adapter: &Arc<PersonAdapter>) ->
     OwnershipFixture {
         name: self.current().map(|person| person.name.clone()),
         generation: self.generation,
-        retry_cd: self.retry_cd,
+        retry: self.retry,
         flights: std::array::from_fn(|i| adapter.fetch[i].busy()),
         mail: std::array::from_fn(|i| adapter.fetch[i].has_mail()),
     }
@@ -1312,7 +1309,7 @@ pub(crate) fn late_completion_for_test(
 pub(crate) struct OwnershipFixture {
     name: Option<String>,
     generation: u32,
-    retry_cd: [u32; NFETCH],
+    retry: [Retry; NFETCH],
     flights: [bool; NFETCH],
     mail: [bool; NFETCH],
 }
@@ -1365,7 +1362,8 @@ mod tests {
         fn open(&mut self, sid: ServerId, key: &str, guid: &str, name: &str, thumb: &str) {
             open(&mut self.state, &self.adapter, sid, key, guid, name, thumb);
         }
-        fn close(&mut self) { close(&mut self.state, &self.adapter); }
+        /// Every page is gone from the stack.
+        fn close(&mut self) { self.state.keep(&self.adapter, |_, _| false); }
         fn reset(&mut self) {
             self.adapter = Arc::new(Default::default());
             reset(&mut self.state, &self.adapter);
@@ -1378,13 +1376,13 @@ mod tests {
         }
         fn pump(&mut self) -> bool { self.state.pump(&self.adapter) }
         fn sync_roster(&mut self) -> bool { sync_roster(&mut self.state, &self.adapter) }
-        fn loading(&self) -> bool { self.state.view().loading() }
+        fn loading(&self) -> bool { self.current().is_some_and(|person| !person.landed) }
         /// Park EVERY fetch, so a take's RELEASE of a single-flight flag is observable rather than
         /// immediately masked by the next fetch claiming it — and, more importantly, so the host
         /// suite spawns NO worker: one would reach for a PMS client that isn't installed, and a
         /// stray background thread also perturbs the process-wide fd count `stream.rs`'s tests
         /// assert on. Call it before every `owner.pump()` of a page with something left to ask.
-        fn hold_off(&mut self) { self.state.retry_cd = [RETRY_FRAMES; NFETCH]; }
+        fn hold_off(&mut self) { self.state.retry = [Retry::after(1); NFETCH]; }
         fn supersede(&mut self) { self.state.supersede(&self.adapter); }
     }
 
@@ -1494,7 +1492,7 @@ mod tests {
             let mut owner = Owner::default();
             owner.open(server.sid, PERSON_GUID, PERSON_GUID, "Ada", "");
             pump_until(&mut owner, "the profile and the shelves", |p| p.profiled && p.landed);
-            for _ in 0..2 * RETRY_FRAMES {
+            for _ in 0..300 {
                 owner.pump();
             }
             let p = owner.current().unwrap();
@@ -1519,7 +1517,7 @@ mod tests {
         pump_until(&mut owner, "the failure", |p| p.profile_tried);
         let p = owner.current().unwrap();
         assert!(!p.profiled && !facts_pending(p), "one failed attempt ends the wait");
-        assert!(owner.state.retry_cd[F_PROFILE] > 0, "a failure backs off");
+        assert!(owner.state.retry[F_PROFILE].waiting(), "a failure backs off");
         pump_until(&mut owner, "the retry", |p| p.profiled && p.landed);
         assert_eq!(owner.current().unwrap().bio, "Later.");
         assert_eq!(server.profile_requests().len(), 2);
@@ -1534,7 +1532,7 @@ mod tests {
         let mut owner = Owner::default();
         let _isolated = mailbox_fixture();
         owner.open(S0, "7", "guid-7", "Ada", "");
-        let p = owner.state.current.as_mut().unwrap();
+        let p = owner.state.pages.last_mut().unwrap();
         (p.profiled, p.profile_tried) = (false, false);
         assert!(owner.apply(F_PROFILE, Landing::Profile(None)));
         assert!(!facts_pending(owner.current().unwrap()));
@@ -1673,35 +1671,6 @@ mod tests {
             tag_key: guid.into(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn per_source_media_resolution_stays_pending_across_failure_until_an_answer() {
-        let mut owner = Owner::default();
-        let _isolated = mailbox_fixture();
-        owner.reset();
-        owner.open(S0, "6059", "guid", "Somebody", "");
-        assert!(media_resolving(owner.current().unwrap(), S0));
-
-        assert!(
-            !owner.apply(at(S0, K_MEDIA), Landing::Media(None)),
-            "a transport failure changes no published shelves"
-        );
-        assert!(
-            media_resolving(owner.current().unwrap(), S0),
-            "failure backs off and retries; it is not a terminal missing answer"
-        );
-
-        assert!(owner.apply(at(S0, K_MEDIA), media(Vec::new(), Vec::new())));
-        assert!(
-            !media_resolving(owner.current().unwrap(), S0),
-            "a successful empty media response is a terminal answer for this source"
-        );
-        assert!(
-            !media_resolving(owner.current().unwrap(), S1),
-            "a source absent from the current roster cannot restore a card"
-        );
-        owner.reset();
     }
 
     /// The shelves are filled from each ROW's `type`, never from the container's `viewGroup` —
@@ -2082,8 +2051,8 @@ mod tests {
             "the failure wiped a populated shelf"
         );
         assert_eq!(
-            owner.state.retry_cd[at(S0, K_MEDIA)],
-            RETRY_FRAMES,
+            owner.state.retry[at(S0, K_MEDIA)],
+            Retry::after(2),
             "a failure must back off before retrying"
         );
         owner.close();
@@ -2100,7 +2069,7 @@ mod tests {
         owner.open(S0, "161", "5d776", "Idina Menzel", "");
         for i in 0..NFETCH {
             owner.adapter.fetch[i].claim();
-            owner.state.retry_cd[i] = RETRY_FRAMES;
+            owner.state.retry[i] = Retry::after(1);
         }
 
         owner.reset();
@@ -2110,7 +2079,7 @@ mod tests {
                 !owner.adapter.fetch[i].busy(),
                 "fetch {i} stayed latched — the page wedges"
             );
-            assert_eq!(owner.state.retry_cd[i], 0);
+            assert_eq!(owner.state.retry[i], Retry::READY);
         }
         assert!(owner.current().is_none());
     }
@@ -2124,7 +2093,7 @@ mod tests {
         let _isolated = mailbox_fixture();
         owner.open(S0, "6059", "5d7768268718ba001e311be6", "Peter Sallis", "");
         // S0 holds no client, so `open` settled the profile; put the page back in its wait.
-        owner.state.current.as_mut().unwrap().profiled = false;
+        owner.state.pages.last_mut().unwrap().profiled = false;
         let gen = owner.gen();
         owner.land(
             at(S0, K_MEDIA),
@@ -2176,7 +2145,7 @@ mod tests {
         let _serial = mailbox_fixture();
         owner.open(S0, "6059", "0000000000000000000000ff", "Nobody", "");
         // S0 holds no client, so `open` settled the profile; put the page back in its wait.
-        owner.state.current.as_mut().unwrap().profiled = false;
+        owner.state.pages.last_mut().unwrap().profiled = false;
         let gen = owner.gen();
         owner.hold_off();
 
@@ -2196,7 +2165,7 @@ mod tests {
             "nothing may be invented for an unknown person"
         );
         assert!(
-            owner.state.retry_cd[F_PROFILE] < RETRY_FRAMES,
+            owner.state.retry[F_PROFILE].fails() < 2,
             "an ANSWER must not arm the failure backoff"
         );
 
@@ -2204,8 +2173,8 @@ mod tests {
         owner.hold_off();
         assert!(!owner.pump());
         assert_eq!(
-            owner.state.retry_cd[F_PROFILE],
-            RETRY_FRAMES,
+            owner.state.retry[F_PROFILE],
+            Retry::after(2),
             "a failure must back off before retrying"
         );
         owner.close();
@@ -2284,15 +2253,13 @@ mod tests {
 
         // a landing addressed to keys the store no longer holds must be REFUSED — and without the
         // failure backoff: it is stale, not broken, and the re-ask must be free to go at once. The
-        // sentinel countdown still parks the spawn (see `hold_off`), but is small enough that a
-        // wrongly-armed RETRY_FRAMES would overwrite it visibly.
+        // wait `hold_off` arms still parks the spawn, and a wrongly counted failure would lengthen it.
         let stale = RolesLanding {
             keys: vec!["9999".to_string()],
             pairs: vec![("9999".to_string(), "Nobody".to_string())],
         };
         owner.land(fr, gen, Landing::Roles(Some(stale)));
         owner.hold_off();
-        owner.state.retry_cd[fr] = 5;
         assert!(!owner.pump(), "a mis-addressed caption landing published");
         assert_eq!(
             owner.current().unwrap().role(0, 0),
@@ -2300,9 +2267,9 @@ mod tests {
             "a stale landing captioned the CURRENT list"
         );
         assert_eq!(
-            owner.state.retry_cd[fr],
-            4,
-            "staleness is not a failure — no backoff armed (the sentinel just ticked)"
+            owner.state.retry[fr].fails(),
+            1,
+            "staleness is not a failure: only the one `hold_off` counted"
         );
 
         // pairs arrive REVERSED relative to the shelves — the match is by rk, so it must not matter
@@ -2461,8 +2428,8 @@ mod tests {
             "an empty answer must not settle a page still fetching"
         );
         assert_eq!(
-            owner.state.retry_cd[at(friend, K_RESOLVE)],
-            RETRY_FRAMES - 1,
+            owner.state.retry[at(friend, K_RESOLVE)].fails(),
+            1,
             "an ANSWER is not a failure"
         );
         assert!(
@@ -2536,6 +2503,53 @@ mod tests {
         owner.close();
     }
 
+    /// Nothing on the page and nobody left to hear from for the first time is a page that could not
+    /// be read. Try again cuts the waits short and keeps the verdict until something lands.
+    #[test]
+    fn a_page_whose_shelves_fail_is_unread_until_something_lands_and_retry_asks_at_once() {
+        let mut owner = Owner::default();
+        let _isolated = mailbox_fixture();
+        owner.open(S0, "161", "5d776", "Idina Menzel", "");
+        let gen = owner.gen();
+        owner.hold_off();
+        owner.land(at(S0, K_MEDIA), gen, Landing::Media(None));
+        assert!(owner.pump(), "the screen must hear of the failure");
+        assert!(owner.current().unwrap().unread);
+
+        assert!(owner.state.run(&owner.adapter, crate::stores::person::PersonCmd::Retry));
+        assert_eq!(owner.state.retry, [Retry::READY; NFETCH]);
+        assert!(owner.current().unwrap().unread, "the verdict stands while it tries");
+
+        owner.land(at(S0, K_MEDIA), gen, media(vec![PmsMovie::default()], Vec::new()));
+        owner.hold_off();
+        assert!(owner.pump());
+        assert!(!owner.current().unwrap().unread);
+        owner.close();
+    }
+
+    #[test]
+    fn a_page_with_a_shelf_says_nothing_about_a_source_that_failed() {
+        let mut owner = Owner::default();
+        let _g = fresh_registry();
+        let own =
+            crate::catalog::register_for_test("mach-own", "10.0.0.1", 32400, "tok", "cid-person-test");
+        let friend = crate::catalog::register_for_test(
+            "mach-friend",
+            "10.0.0.2",
+            32400,
+            "tok",
+            "cid-person-test",
+        );
+        owner.open(own, "161", "5d77682a", "Idina Menzel", "");
+        let gen = owner.gen();
+        owner.hold_off();
+        owner.land(at(own, K_MEDIA), gen, media(vec![movie_on(own, "1")], Vec::new()));
+        owner.land(at(friend, K_RESOLVE), gen, Landing::Resolve(None));
+        assert!(owner.pump());
+        assert!(!owner.current().unwrap().unread);
+        owner.close();
+    }
+
     /// The same flash from the other side. A `/media` response can SUCCEED and still put no tile on
     /// the page — `split_by_type` keeps only `movie` and `show` rows, so a person credited here in
     /// episodes alone lands exactly like that. Read as "we have something to show", it draws the
@@ -2601,7 +2615,7 @@ mod tests {
         let sid = crate::catalog::register_for_test("person-waiting", "127.0.0.1", 1, "jf", "cid");
         crate::jf::seat::register(crate::catalog::client_for(sid).unwrap().origin());
         owner.open(sid, "1", "guid", "Somebody", "");
-        let p = owner.state.current.as_mut().expect("open mounts a person");
+        let p = owner.state.pages.last_mut().expect("open mounts a person");
         assert!(facts_pending(p), "before any attempt, the band is genuinely waiting");
         p.profile_tried = true;
         assert!(

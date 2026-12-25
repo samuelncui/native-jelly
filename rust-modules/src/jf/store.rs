@@ -676,6 +676,23 @@ mod tests {
         assert!(on_disk.get("jellyfin").is_none());
     }
 
+    /// Deleting leaves a mark beside the record that makes every later start skip the copy it falls back
+    /// to when the television's storage service does not answer. A Jellyfin sign-in takes the mark away,
+    /// or it would be lost at such a start; a record that only names the last server does not.
+    #[test]
+    fn a_sign_in_ends_the_mark_a_deletion_left() {
+        use crate::catalog::session;
+        let _g = nj_base::testlock::serial();
+        let t = session::TempSession::new("jf-store-revoked");
+        let mark = t.path().with_extension("session-revoked");
+        std::fs::write(&mark, b"revoked\n").unwrap();
+        assert!(session::set_jellyfin_sign_in(Some(serde_json::json!({"version": 2, "recent_server": {}}))));
+        assert!(mark.exists(), "nobody has signed in");
+        let s = Stored::new(&Origin::parse("http://10.0.0.2:8096").unwrap(), &signed_in());
+        assert!(session::set_jellyfin_sign_in(Some(serde_json::to_value(&s).unwrap())));
+        assert!(!mark.exists());
+    }
+
     #[test]
     fn a_record_with_nothing_readable_does_not_take_a_sign_in() {
         use crate::catalog::session;

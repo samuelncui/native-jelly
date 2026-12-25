@@ -183,7 +183,7 @@
     "Nav",
     "Motion",
     "Resource(Texture)", "Resource(Text)",
-    "Mount", "Unmount", "Deliver", "Timer", "CancelTimer", "Press", "Remember", "Log", "App",
+    "Mount", "Unmount", "Deliver", "Timer", "CancelTimer", "Press", "Remember", "Seat", "Log", "App",
     "Session", "Consent", "Present", "Player", "Cache",
     "hostsim",
     "devtools",

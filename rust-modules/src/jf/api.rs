@@ -29,7 +29,35 @@ pub struct JfShelf {
     /// The library the shelf lists, 0 for none; and that library's name.
     pub section: i64,
     pub library: String,
-    pub items: Vec<BaseItemDto>,
+    /// `None`: the request failed, which says nothing about what is on the shelf, so whoever holds
+    /// the last answer keeps the shelf it had ([`keep_unanswered`]).
+    pub items: Option<Vec<BaseItemDto>>,
+}
+
+/// A shelf whose request failed: what names it, and its place among the answer's shelves, the
+/// unanswered ones counted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unanswered {
+    pub at: usize,
+    pub identifier: String,
+    pub key: String,
+}
+
+/// Put back into `new` each shelf of `unanswered` that `old` had, in its place. `same` tells whether a
+/// held shelf is the unanswered one, by what its holder keeps of the names. Answers how many were kept.
+pub fn keep_unanswered<T: Clone>(new: &mut Vec<T>, old: &[T], unanswered: &[Unanswered],
+    same: impl Fn(&T, &Unanswered) -> bool) -> usize
+{
+    let mut kept = 0;
+    for (n, shelf) in unanswered.iter().enumerate() {
+        // the unanswered ones before it that stayed out
+        let gone = n - kept;
+        if let Some(had) = old.iter().find(|had| same(had, shelf)) {
+            new.insert((shelf.at - gone).min(new.len()), had.clone());
+            kept += 1;
+        }
+    }
+    kept
 }
 
 /// Home's Live TV shelf: the server's channels with what each has on now ([`live_shelf`]).
@@ -45,15 +73,8 @@ pub fn live_shelf(channels: Vec<BaseItemDto>) -> Option<JfShelf> {
         key: String::new(),
         section: 0,
         library: String::new(),
-        items: channels,
+        items: Some(channels),
     })
-}
-
-/// Home's shelves, and whether the Live TV channel request answered at all: a failed one is not a
-/// server without channels, so Home keeps the On Now shelf it had (`catalog_fetch::landed_ok`).
-pub struct JfHome {
-    pub shelves: Vec<JfShelf>,
-    pub live_answered: bool,
 }
 
 /// One page of a library listing.
@@ -75,7 +96,8 @@ pub struct JfPage {
 #[derive(Debug, Default, Clone)]
 pub struct JfSearch {
     pub groups: Vec<(&'static str, Vec<BaseItemDto>)>,
-    pub people: Vec<BaseItemDto>,
+    /// `None`: the request for them failed.
+    pub people: Option<Vec<BaseItemDto>>,
 }
 
 /// `(Jellyfin Type, shelf kind, heading)` for each title group a search returns.
@@ -443,22 +465,23 @@ impl<'a> Jf<'a> {
     }
 
     /// Which `IncludeItemTypes` a section listing names: the explicit `type=` filter, else the
-    /// section's primary type (Movie for a movie library, Series for TV).
-    fn section_type(&self, section_guid: &str, filters: &[(String, String)]) -> &'static str {
+    /// section's primary type (Movie for a movie library, Series for TV). `None`: that could not be
+    /// read, and any guess would list something else than the library holds.
+    fn section_type(&self, section_guid: &str, filters: &[(String, String)]) -> Option<&'static str> {
         let filter = filters.iter().find(|(k, _)| k == "type").and_then(|(_, v)| v.parse().ok())
             .and_then(convert::jf_type_of_number);
-        if let Some(t) = filter {
-            return t;
+        if filter.is_some() {
+            return filter;
         }
-        convert::listing_item_types(None, self.view(section_guid).as_ref())
+        Some(convert::listing_item_types(None, self.view(section_guid)?.as_ref()))
     }
 
-    /// The library view `section_guid` names, or `None` when `/UserViews` could not be read or no
-    /// longer lists it.
-    fn view(&self, section_guid: &str) -> Option<BaseItemDto> {
+    /// The library view `section_guid` names, `Some(None)` when `/UserViews` no longer lists it.
+    /// `None`: that request failed.
+    fn view(&self, section_guid: &str) -> Option<Option<BaseItemDto>> {
         let uid = self.user_id()?;
         let views: QueryResult<BaseItemDto> = self.get(&Q::new("/UserViews").s("userId", &uid).build())?;
-        views.items.into_iter().find(|v| ids::normalize(&v.id) == section_guid)
+        Some(views.items.into_iter().find(|v| ids::normalize(&v.id) == section_guid))
     }
 
     /// One page of a library grid: `/Items` under the library, typed, sorted, filtered, and then
@@ -472,7 +495,7 @@ impl<'a> Jf<'a> {
     /// `None` when a request fails, or once `alive` says nobody wants the answer any more.
     pub fn section_page(&self, q: &SectionQuery, keep: &[Keep], alive: &dyn Fn() -> bool) -> Option<JfPage> {
         let section_guid = ids::guid_of(q.section_key)?;
-        let jf_type = self.section_type(&section_guid, q.filters);
+        let jf_type = self.section_type(&section_guid, q.filters)?;
         let (sort, order) = sort_by(if q.sort.is_empty() {
             match jf_type { "Episode" => "showOrder", "Season" => "seasonOrder", _ => "titleSort" }
         } else {
@@ -579,7 +602,7 @@ impl<'a> Jf<'a> {
     /// `None` when one fails, or once `alive` says nobody wants the answer any more.
     pub fn filter_sizes(&self, section_key: i64, terms: &[(String, String)], alive: &dyn Fn() -> bool) -> Option<Vec<i64>> {
         let section_guid = ids::guid_of(section_key)?;
-        let jf_type = self.section_type(&section_guid, &[]);
+        let jf_type = self.section_type(&section_guid, &[])?;
         let mut sizes = Vec::with_capacity(terms.len());
         for wave in terms.chunks(COUNT_REQUESTS) {
             if !alive() {
@@ -613,8 +636,10 @@ impl<'a> Jf<'a> {
 
     pub fn section_directory(&self, section_key: i64, directory: &str, metadata_type: Option<i64>) -> Option<MediaContainer> {
         let section_guid = ids::guid_of(section_key)?;
-        let jf_type = metadata_type.and_then(convert::jf_type_of_number)
-            .unwrap_or_else(|| self.section_type(&section_guid, &[]));
+        let jf_type = match metadata_type.and_then(convert::jf_type_of_number) {
+            Some(jf_type) => jf_type,
+            None => self.section_type(&section_guid, &[])?,
+        };
         let rows: Vec<LibrarySection> = match directory {
             "genre" => {
                 let f: QueryFilters = self.get(&Q::new("/Items/Filters2")
@@ -848,8 +873,8 @@ impl<'a> Jf<'a> {
     // ---- shelves ---------------------------------------------------------------------------
 
     /// Home's library shelves: one "Recently Added" per library (`/Items/Latest`, grouped), in
-    /// the user's view order.
-    pub fn home_shelves(&self, count: i64) -> Option<JfHome> {
+    /// the user's view order. An empty shelf is dropped, one whose request failed is not.
+    pub fn home_shelves(&self, count: i64) -> Option<Vec<JfShelf>> {
         let uid = self.user_id()?;
         let views: QueryResult<BaseItemDto> = self.get(&Q::new("/UserViews").s("userId", &uid).build())?;
         // One `/Items/Latest` per library, asked together; the shelves keep the libraries' order.
@@ -877,27 +902,28 @@ impl<'a> Jf<'a> {
         });
         // On Now leads the shelves: it is what is on now, and the libraries' newest are still there
         // below it.
-        let live_answered = channels.is_some();
-        let mut out: Vec<JfShelf> = live_shelf(channels.map(|r| r.items).unwrap_or_default()).into_iter().collect();
+        let mut out: Vec<JfShelf> = match channels {
+            Some(channels) => live_shelf(channels.items).into_iter().collect(),
+            None => vec![JfShelf { identifier: LIVE_SHELF.into(), ..Default::default() }],
+        };
         for (sec, latest) in latest {
             let section: i64 = sec.key.parse().unwrap_or(0);
             let (identifier, type_num) = match sec.kind.as_str() {
                 "show" => ("home.television.recent", 2),
                 _ => ("home.movies.recent", 1),
             };
-            let items = latest.unwrap_or_default();
-            if !items.is_empty() {
+            if latest.as_ref().is_none_or(|items| !items.is_empty()) {
                 out.push(JfShelf {
                     identifier: identifier.into(),
                     title: format!("Recently Added in {}", sec.title),
                     key: format!("/hubs/home/recentlyAdded?type={type_num}&sectionID={section}"),
                     section,
                     library: sec.title,
-                    items,
+                    items: latest,
                 });
             }
         }
-        Some(JfHome { shelves: out, live_answered })
+        Some(out)
     }
 
     /// What the viewer's whole library looks like right now: its size and its newest item, the two
@@ -910,46 +936,48 @@ impl<'a> Jf<'a> {
     }
 
     /// One library's shelves: Continue Watching (`/UserItems/Resume`), Next Up for TV
-    /// (`/Shows/NextUp`) and Recently Added (`/Items/Latest`), empty ones dropped.
+    /// (`/Shows/NextUp`) and Recently Added (`/Items/Latest`). An empty shelf is dropped, one whose
+    /// request failed is not; `None` when all of them failed, or the library's type could not be read.
     pub fn library_shelves(&self, section_key: i64, count: i64) -> Option<Vec<JfShelf>> {
         let guid = ids::guid_of(section_key)?;
         let uid = self.user_id()?;
-        let tv = self.view(&guid).is_some_and(|v| v.collection_type.as_deref() == Some("tvshows"));
+        let tv = self.view(&guid)?.is_some_and(|v| v.collection_type.as_deref() == Some("tvshows"));
         let family = if tv { "tv" } else { "movie" };
-        let shelf = |identifier: String, title: &str, key: String, items: Vec<BaseItemDto>| JfShelf {
+        let shelf = |identifier: String, title: &str, key: String, items: Option<Vec<BaseItemDto>>| JfShelf {
             identifier, title: title.into(), key, section: section_key, library: String::new(), items,
         };
         let mut out = Vec::new();
-        if let Some(r) = self.items(Q::new("/UserItems/Resume").s("ParentId", &guid).i("Limit", count)
-            .s("Fields", PLAYABLE_FIELDS).s("MediaTypes", "Video"))
-        {
-            out.push(shelf(format!("{family}.inprogress.{section_key}"), "Continue Watching",
-                format!("/hubs/sections/{section_key}/continueWatching/items"), r.items));
-        }
+        let resume = self.items(Q::new("/UserItems/Resume").s("ParentId", &guid).i("Limit", count)
+            .s("Fields", PLAYABLE_FIELDS).s("MediaTypes", "Video"));
+        out.push(shelf(format!("{family}.inprogress.{section_key}"), "Continue Watching",
+            format!("/hubs/sections/{section_key}/continueWatching/items"), resume.map(|r| r.items)));
         if tv {
-            if let Some(r) = self.items(Q::new("/Shows/NextUp").s("ParentId", &guid).i("Limit", count).s("Fields", PLAYABLE_FIELDS)) {
-                out.push(shelf(format!("tv.ondeck.{section_key}"), "Next Up", String::new(), r.items));
-            }
+            let next = self.items(Q::new("/Shows/NextUp").s("ParentId", &guid).i("Limit", count).s("Fields", PLAYABLE_FIELDS));
+            out.push(shelf(format!("tv.ondeck.{section_key}"), "Next Up", String::new(), next.map(|r| r.items)));
         }
         let latest: Option<Vec<BaseItemDto>> = self.get(&Q::new("/Items/Latest").s("userId", &uid)
             .s("ParentId", &guid).i("Limit", count).b("GroupItems", true).s("Fields", LIST_FIELDS).build());
-        out.push(shelf(format!("{family}.recentlyadded.{section_key}"), "Recently Added", String::new(),
-            latest.unwrap_or_default()));
-        out.retain(|s| !s.items.is_empty());
+        out.push(shelf(format!("{family}.recentlyadded.{section_key}"), "Recently Added", String::new(), latest));
+        if out.iter().all(|s| s.items.is_none()) {
+            return None;
+        }
+        out.retain(|s| s.items.as_ref().is_none_or(|items| !items.is_empty()));
         Some(out)
     }
 
     /// Continue Watching: in-progress items (newest first) followed by the Next Up episode of each
-    /// series that has none in progress.
-    pub fn continue_watching_items(&self, count: i64) -> Option<Vec<BaseItemDto>> {
+    /// series that has none in progress. The flag is false when Next Up did not answer, so its
+    /// episodes are missing from the rows.
+    pub fn continue_watching_items(&self, count: i64) -> Option<(Vec<BaseItemDto>, bool)> {
         let resume = self.items(Q::new("/UserItems/Resume").i("Limit", count).s("Fields", PLAYABLE_FIELDS)
             .s("MediaTypes", "Video").s("ImageTypeLimit", "1").s("EnableImageTypes", "Primary,Backdrop,Logo,Thumb"))?;
         let next = self.items(Q::new("/Shows/NextUp").i("Limit", count).s("Fields", PLAYABLE_FIELDS)
-            .b("EnableResumable", false).b("EnableRewatching", false)).unwrap_or_default();
+            .b("EnableResumable", false).b("EnableRewatching", false));
+        let whole = next.is_some();
         let in_progress_series: std::collections::HashSet<String> = resume.items.iter()
             .filter_map(|i| i.series_id.as_deref().map(ids::normalize)).collect();
         let mut rows = self.without_hidden(resume.items);
-        for it in self.without_hidden(next.items) {
+        for it in self.without_hidden(next.unwrap_or_default().items) {
             if rows.len() as i64 >= count {
                 break;
             }
@@ -958,7 +986,7 @@ impl<'a> Jf<'a> {
             }
             rows.push(it);
         }
-        Some(rows)
+        Some((rows, whole))
     }
 
     // ---- search ---------------------------------------------------------------------------
@@ -979,16 +1007,18 @@ impl<'a> Jf<'a> {
         }
         let people: Option<QueryResult<BaseItemDto>> = self.get(&Q::new("/Persons").s("searchTerm", query)
             .i("Limit", limit).s("userId", &self.user_id().unwrap_or_default()).build());
-        Some(JfSearch { groups, people: people.map(|p| p.items).unwrap_or_default() })
+        Some(JfSearch { groups, people: people.map(|p| p.items) })
     }
 
-    /// [`Self::search_results`] in the hub shape the person page's identity resolution reads.
+    /// [`Self::search_results`] in the hub shape the person page's identity resolution reads: no answer
+    /// without the people, whom it is after.
     pub fn search(&self, query: &str, limit: i64, _section_id: i64) -> Option<MediaContainer> {
         let found = self.search_results(query, limit)?;
+        let people = found.people?;
         let mut hubs: Vec<Hub> = found.groups.iter().zip(SEARCH_GROUPS).map(|((_, rows), (_, kind, title))| {
             convert::hub(kind, title, kind, "", rows.iter().map(|i| convert::item(i, 0)).collect())
         }).collect();
-        let tags: Vec<Tag> = found.people.iter().map(person_hit).collect();
+        let tags: Vec<Tag> = people.iter().map(person_hit).collect();
         hubs.push(Hub {
             kind: "actor".into(),
             hub_identifier: "actor".into(),
@@ -1211,7 +1241,7 @@ mod tests {
         let shelf = live_shelf(vec![ch]).expect("a shelf");
         assert_eq!(shelf.identifier, LIVE_SHELF);
         assert_eq!(shelf.title, "On Now");
-        assert_eq!((shelf.items.len(), shelf.section), (1, 0));
+        assert_eq!((shelf.items.as_ref().map(Vec::len), shelf.section), (Some(1), 0));
     }
 
     fn deck_item(id: &str, series: Option<&str>, last: Option<&str>) -> BaseItemDto {
@@ -1320,5 +1350,76 @@ mod tests {
         let rows: Vec<_> = tag_values(&legacy).into_iter().map(|t| (t.key, t.title, t.kind)).collect();
         assert_eq!(rows, [("4K".into(), "4K".into(), "tag".into()), ("Marvel".into(), "Marvel".into(), "tag".into())]
             as [(String, String, String); 2]);
+    }
+
+    /// One failed side request marks its own part of the answer as unanswered, never as empty; an
+    /// empty answer drops its shelf, and only a library whose every request failed has no answer.
+    #[test]
+    #[cfg(feature = "devtriggers")]
+    fn a_failed_side_request_is_told_apart_from_an_empty_shelf() {
+        use std::sync::Mutex;
+        const VIEW: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        static FAILING: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+        fn answer(path: &str) -> String {
+            if FAILING.lock().unwrap().iter().any(|part| path.starts_with(part)) {
+                return "not json".into();
+            }
+            let film = r#"{"Id":"cccccccccccccccccccccccccccccccc","Name":"Alpha","Type":"Movie"}"#;
+            match path {
+                p if p.starts_with("/UserViews") =>
+                    format!(r#"{{"Items":[{{"Id":"{VIEW}","Name":"Shows","Type":"CollectionFolder","CollectionType":"tvshows"}}],"TotalRecordCount":1}}"#),
+                p if p.starts_with("/Items/Latest") => format!("[{film}]"),
+                p if p.starts_with("/Shows/NextUp") => r#"{"Items":[],"TotalRecordCount":0}"#.into(),
+                _ => format!(r#"{{"Items":[{film}],"TotalRecordCount":1}}"#),
+            }
+        }
+        let _guard = nj_base::testlock::serial();
+        assert!(nj_net::net::global_init());
+        let server = crate::catalog::rendezvous_test_support::Rendezvous::start(&[], answer);
+        let client = crate::catalog::client_for(server.sid).unwrap();
+        let jf = client.jf().expect("a Jellyfin seat");
+        // The guide is read by the kept sign-in, and only for the current server.
+        let url = client.origin().server_url();
+        let _signed_in = crate::jf::preferences::LiveSignInForTest::new(&url, "user-rendezvous");
+        let kept = crate::jf::store::current().unwrap();
+        crate::jf::store::set_live(Some(crate::jf::store::Stored { token: client.current_token(), ..kept }));
+        let before = crate::catalog::current_server();
+        assert!(crate::catalog::set_current(server.sid));
+        let section = ids::intern(VIEW);
+        let fail = |parts: &[&'static str]| *FAILING.lock().unwrap() = parts.to_vec();
+        let states = |shelves: Vec<JfShelf>| shelves.into_iter()
+            .map(|s| (s.identifier.split('.').nth(1).unwrap().to_owned(), s.items.map(|items| items.len()))).collect::<Vec<_>>();
+        let row = |name: &str, items| (name.to_owned(), items);
+
+        fail(&[]);
+        assert_eq!(states(jf.home_shelves(12).unwrap()), [row("livetv", Some(1)), row("television", Some(1))]);
+        assert_eq!(states(jf.library_shelves(section, 12).unwrap()), [row("inprogress", Some(1)), row("recentlyadded", Some(1))]);
+        assert!(jf.continue_watching_items(12).unwrap().1);
+        assert!(!crate::jf::livetv::guide(server.sid).unwrap().schedule_missing);
+
+        fail(&["/Items/Latest", "/LiveTv", "/Shows/NextUp"]);
+        assert_eq!(states(jf.home_shelves(12).unwrap()), [row("livetv", None), row("television", None)]);
+        assert_eq!(states(jf.library_shelves(section, 12).unwrap()),
+            [row("inprogress", Some(1)), row("ondeck", None), row("recentlyadded", None)]);
+        let (deck, whole) = jf.continue_watching_items(12).unwrap();
+        assert_eq!((deck.len(), whole), (1, false));
+
+        fail(&["/LiveTv/Programs"]);
+        let guide = crate::jf::livetv::guide(server.sid).unwrap();
+        assert_eq!((guide.channels.len(), guide.schedule_missing), (1, true));
+
+        fail(&["/Items/Latest", "/UserItems/Resume", "/Shows/NextUp"]);
+        assert!(jf.library_shelves(section, 12).is_none());
+
+        // Without the library's type the shelves would be a film library's, and the grid an empty one.
+        let grid = || jf.section_page(&SectionQuery { section_key: section, sort: "", filters: &[], start: 0, size: 60,
+            include_meta: false }, &[], &|| true).map(|page| page.item_types);
+        fail(&[]);
+        assert_eq!(grid(), Some("Series"));
+        fail(&["/UserViews"]);
+        assert!(jf.library_shelves(section, 12).is_none());
+        assert_eq!(grid(), None);
+        fail(&[]);
+        crate::catalog::set_current(before);
     }
 }

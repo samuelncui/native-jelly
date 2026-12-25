@@ -73,13 +73,13 @@ impl HomeIo {
                 "req":req, "sid":sid, "client":client, "token_gen":token_gen}), || launch(request))
         })
     }
-    pub(crate) fn discovery_owned(&mut self, stores: &crate::stores::Stores) {
-        self.discovery_owned_with(stores, &mut crate::browse::execute_discovery);
+    pub(crate) fn discovery_owned(&mut self, stores: &crate::stores::Stores, tick: nj_machine::machine::Tick) {
+        self.discovery_owned_with(stores, tick, &mut crate::browse::execute_discovery);
     }
 
-    pub(crate) fn discovery_owned_with(&mut self, stores: &crate::stores::Stores,
+    pub(crate) fn discovery_owned_with(&mut self, stores: &crate::stores::Stores, tick: nj_machine::machine::Tick,
         launch: &mut dyn FnMut(crate::browse::DiscoveryRequest) -> bool) {
-        stores.browse_controlled_discover(&mut |request| {
+        stores.browse_controlled_discover(tick, &mut |request| {
             self.admit(request.descriptor(), || launch(request))
         });
     }

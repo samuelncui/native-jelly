@@ -342,6 +342,7 @@ fn a_refreshed_page_keeps_the_chosen_version() {
     assert_eq!(current(test_state()).unwrap().part, "/p/1");
 
     let other = Detail { rk: "43".into(), ..two_versions() };
+    test_state().bring_forward(other.sid, &other.rk);
     assert!(install_landed_detail(test_state(), test_adapter(), Some(other)));
     assert_eq!(current(test_state()).unwrap().part, "/p/0");
     clear(test_state(), test_adapter());

@@ -35,19 +35,12 @@ fn a_detail_panel_parks_across_a_push_and_returns_with_the_same_instance() {
     let here = crate::catalog::register_for_test("park-here", "127.0.0.1", 1, "t", "c1");
     let other = crate::catalog::register_for_test("park-other", "127.0.0.2", 2, "t", "c2");
 
+    let detail_arg = |rk: &str| AppArg::Content(crate::screens::registry::ContentArg::Detail { sid: here, rk: rk.into() });
     // Naming the page IS naming the item since the fold: the argument carries the identity, so
     // a frame on `detail_arg("m1")` mounts that detail page and a frame on `person_arg("p1")`
     // stacks the person page over it — which is the shape the loop really produces.
     let mut d = Dispatcher::<AppHost>::new();
     let mut rig = Bridge::for_test(|| 0);
-    rig.stores.metadata.run(crate::stores::metadata::MetadataCmd::AltInstall {
-        sid: here,
-        rk: "m1".into(),
-        copies: vec![
-            crate::metadata::AltCopy { sid: here, rk: "m1".into(), library: "Movies".into(), ..Default::default() },
-            crate::metadata::AltCopy { sid: other, rk: "copy".into(), library: "Shared".into(), ..Default::default() },
-        ],
-    });
     let mut t = 0u32;
     let run = |d: &mut Dispatcher<AppHost>,
                rig: &mut Bridge,
@@ -60,6 +53,14 @@ fn a_detail_panel_parks_across_a_push_and_returns_with_the_same_instance() {
         }
     };
     run(&mut d, &mut rig, &mut t, detail_arg("m1"), 4);
+    rig.stores.metadata.run(crate::stores::metadata::MetadataCmd::AltInstall {
+        sid: here,
+        rk: "m1".into(),
+        copies: vec![
+            crate::metadata::AltCopy { sid: here, rk: "m1".into(), library: "Movies".into(), ..Default::default() },
+            crate::metadata::AltCopy { sid: other, rk: "copy".into(), library: "Shared".into(), ..Default::default() },
+        ],
+    });
     let host = d.nav.top_page().and_then(|e| e.inst.as_ref()).expect("the page mounted").id;
 
     // the panel, presented the way the page asks for it

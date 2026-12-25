@@ -18,9 +18,10 @@ pub(crate) enum PersonCmd {
         name: String,
         thumb: String,
     },
-    Close,
     /// The profile/account switch.
     Reset,
+    /// *Try again* on a page whose shelves could not be read: ask at once.
+    Retry,
     /// The optimistic half of a view-state write, on the person's shelves.
     SetWatchedLocal { sid: ServerId, rk: String, on: bool },
 }
@@ -76,12 +77,17 @@ impl PersonStore {
     }
 
     /// Route-unconditional landing/spawn pass for this owner's adapter.
-    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate) -> bool {
-        let changed = self.state.pump_with_gate(&self.adapter, gate);
+    pub(crate) fn pump(&mut self, gate: &nj_machine::landgate::Gate, dt_us: u32) -> bool {
+        let changed = self.state.pump_with_gate(&self.adapter, gate, dt_us);
         if changed {
             self.bump();
         }
         changed
+    }
+
+    /// Let go of every person no page shows ([`crate::person::PersonState::keep`]).
+    pub(crate) fn keep(&mut self, shown: impl Fn(ServerId, &str) -> bool) {
+        self.state.keep(&self.adapter, shown);
     }
 
     #[cfg(test)]
@@ -91,17 +97,6 @@ impl PersonStore {
         shows: Vec<crate::catalog_fetch::PmsMovie>,
     ) {
         self.state.install_for_test(movies, shows);
-        self.bump();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn install_source_for_test(
-        &mut self,
-        sid: ServerId,
-        movies: Vec<crate::catalog_fetch::PmsMovie>,
-        shows: Vec<crate::catalog_fetch::PmsMovie>,
-    ) {
-        self.state.install_source_for_test(sid, movies, shows);
         self.bump();
     }
 
@@ -140,8 +135,8 @@ impl<H: Host> Machine<H> for PersonStore {
             StoreEv::Cmd(command) => {
                 self.run(command.clone());
             }
-            StoreEv::Pump { .. } => {
-                self.pump(&nj_machine::landgate::Gate::default());
+            StoreEv::Pump { dt_us } => {
+                self.pump(&nj_machine::landgate::Gate::default(), *dt_us);
             }
         }
         Handled::Yes

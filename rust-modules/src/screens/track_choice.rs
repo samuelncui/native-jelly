@@ -381,11 +381,18 @@ impl TrackChoiceScreen {
     }
 
     fn refresh(&mut self, meta: crate::metadata::MetadataView<'_>) -> bool {
+        let part = self.part.clone();
         if !self.take(meta) {
             return false;
         }
         let held = self.form.selected_id().cloned();
-        self.rebuild(held.as_ref());
+        let form = self.downloads.as_ref().map_or_else(|| form_for(&self.rows), |d| d.form());
+        if part == self.part {
+            self.form.set(form, held.as_ref());
+        } else {
+            // another file's tracks: another list
+            self.form.open(form, held.as_ref());
+        }
         true
     }
 
@@ -421,7 +428,7 @@ impl TrackChoiceScreen {
                 self.dismiss(fx);
             } else {
                 self.downloads = None;
-                self.rebuild(Some(&Pick::Remote(Button::Open)));
+                self.form.open(form_for(&self.rows), Some(&Pick::Remote(Button::Open)));
             }
             fx.invalidate(nj_machine::present::Provenance::Input);
         } else {
@@ -469,7 +476,7 @@ impl TrackChoiceScreen {
                 let pick = Pick::Subtitle(stream_id);
                 self.choose(pick, fx);
                 self.downloads = None;
-                self.rebuild(Some(&pick));
+                self.form.open(form_for(&self.rows), Some(&pick));
             }
             fx.invalidate(nj_machine::present::Provenance::Input);
             return;

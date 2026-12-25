@@ -58,6 +58,27 @@ pub(crate) struct Guide {
     pub channels: Vec<Channel>,
     /// The moment the guide was read, in Unix seconds: programme time 0.
     pub read_unix_s: i64,
+    /// The schedule request failed: the channels carry at most the programme on now.
+    pub schedule_missing: bool,
+}
+
+impl Guide {
+    /// Fill a missing schedule from the guide read before, at `read_unix_s`: what it listed for each
+    /// channel, has not ended yet and does not clash with what this one did read.
+    pub(crate) fn keep_schedule<'a>(&mut self, before: impl Iterator<Item = &'a Channel>, read_unix_s: i64) {
+        let shift = (read_unix_s - self.read_unix_s) * 1000;
+        let before: std::collections::HashMap<&str, &Channel> =
+            before.map(|channel| (channel.item.id.as_str(), channel)).collect();
+        for channel in &mut self.channels {
+            let Some(had) = before.get(channel.item.id.as_str()) else { continue };
+            let fresh = std::mem::take(&mut channel.programmes);
+            let kept: Vec<Programme> = had.programmes.iter().cloned()
+                .map(|p| Programme { start_ms: p.start_ms + shift, end_ms: p.end_ms + shift, ..p })
+                .filter(|p| fresh.iter().all(|f| p.end_ms <= f.start_ms || f.end_ms <= p.start_ms))
+                .collect();
+            channel.programmes = in_order(fresh.into_iter().chain(kept));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,20 +117,31 @@ pub(crate) fn guide(sid: ServerId) -> Result<Guide, Error> {
     let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     // The schedule is a nicety: a guide that will not say leaves the programmes out, not the
-    // channels, and each keeps the one on now that the channel list carried.
-    let upcoming = if channels.is_empty() { Vec::new() } else {
+    // channels, and each keeps the one on now that the channel list carried. A page that already
+    // had a schedule keeps that ([`Guide::keep_schedule`]).
+    let upcoming = if channels.is_empty() { Ok(Vec::new()) } else {
         read(Q::new("/LiveTv/Programs").s("UserId", &session.user)
             .s("MinEndDate", &iso(now_s)).s("MaxStartDate", &iso(now_s + HORIZON_S))
             .s("SortBy", "StartDate").s("Fields", "Overview").b("EnableImages", false)
             .b("EnableUserData", false).i("Limit", PER_CHANNEL * channels.len() as i64).build())
-            .unwrap_or_default()
     };
-    Ok(Guide { channels: assemble(channels, &upcoming, now_s), read_unix_s: now_s })
+    let schedule_missing = upcoming.is_err();
+    Ok(Guide { channels: assemble(channels, &upcoming.unwrap_or_default(), now_s), read_unix_s: now_s, schedule_missing })
 }
 
-/// The channels, each with its programmes of `upcoming` and its `CurrentProgram`, in start order:
-/// none that has ended by `now_s`, and none overlapping one that starts before it (a guide that
-/// lists two at once keeps the earlier).
+/// One channel's programmes in start order: none that has ended by the read, and none overlapping
+/// one that starts before it (a guide that lists two at once keeps the earlier).
+fn in_order(programmes: impl Iterator<Item = Programme>) -> Vec<Programme> {
+    let mut all: Vec<Programme> = programmes.filter(|p| p.end_ms > 0).collect();
+    all.sort_by_key(|p| (p.start_ms, p.end_ms));
+    let mut kept: Vec<Programme> = Vec::with_capacity(all.len());
+    for p in all {
+        if kept.last().is_none_or(|last| p.start_ms >= last.end_ms) { kept.push(p); }
+    }
+    kept
+}
+
+/// The channels, each with its programmes of `upcoming` and its `CurrentProgram` ([`in_order`]).
 fn assemble(channels: Vec<BaseItemDto>, upcoming: &[BaseItemDto], now_s: i64) -> Vec<Channel> {
     let programme = |p: &BaseItemDto| -> Option<Programme> {
         let start = iso_to_unix(p.start_date.as_deref()?);
@@ -123,16 +155,9 @@ fn assemble(channels: Vec<BaseItemDto>, upcoming: &[BaseItemDto], now_s: i64) ->
     };
     let numbers = super::convert::lineup_numbers(&channels);
     channels.into_iter().zip(numbers).map(|(mut item, number)| {
-        let mut all: Vec<Programme> = item.current_program.take().and_then(|p| programme(&p)).into_iter()
+        let programmes = in_order(item.current_program.take().and_then(|p| programme(&p)).into_iter()
             .chain(upcoming.iter().filter(|p| p.channel_id.as_deref() == Some(item.id.as_str()))
-                .filter_map(programme))
-            .filter(|p| p.end_ms > 0)
-            .collect();
-        all.sort_by_key(|p| (p.start_ms, p.end_ms));
-        let mut programmes: Vec<Programme> = Vec::with_capacity(all.len());
-        for p in all {
-            if programmes.last().is_none_or(|last| p.start_ms >= last.end_ms) { programmes.push(p); }
-        }
+                .filter_map(programme)));
         let favourite = item.user_data.as_ref().is_some_and(|data| data.is_favorite);
         Channel { number, favourite, item, programmes }
     }).collect()
@@ -217,5 +242,27 @@ mod tests {
         let mut one = BaseItemDto { id: "c1".into(), ..Default::default() };
         one.current_program = Some(Box::new(programme("c1", "Over", "2026-12-07T04:00:00Z", "2026-12-07T05:00:00Z")));
         assert!(assemble(vec![one], &[], now)[0].programmes.is_empty());
+    }
+
+    /// A refresh whose schedule failed keeps what the guide read before listed, on the new clock: what
+    /// has ended is gone, the programme on now is the fresh one, and a new channel has no more than that.
+    #[test]
+    fn a_missing_schedule_is_filled_from_the_guide_read_before() {
+        let then = iso_to_unix("2026-12-07T04:40:00Z");
+        let now = then + 30 * 60;
+        let channel = |id: &str| BaseItemDto { id: id.into(), ..Default::default() };
+        let listed = [
+            programme("c1", "Over", "2026-12-07T04:00:00Z", "2026-12-07T05:00:00Z"),
+            programme("c1", "Moved aside", "2026-12-07T05:00:00Z", "2026-12-07T05:30:00Z"),
+            programme("c1", "Next", "2026-12-07T05:30:00Z", "2026-12-07T06:00:00Z"),
+        ];
+        let before = assemble(vec![channel("c1"), channel("gone")], &listed, then);
+        let mut on = channel("c1");
+        on.current_program = Some(Box::new(programme("c1", "On now", "2026-12-07T05:05:00Z", "2026-12-07T05:30:00Z")));
+        let mut guide = Guide { channels: assemble(vec![on, channel("new")], &[], now), read_unix_s: now, schedule_missing: true };
+        guide.keep_schedule(before.iter(), then);
+        let shown: Vec<_> = guide.channels[0].programmes.iter().map(|p| (p.name.as_str(), p.start_ms / 60_000)).collect();
+        assert_eq!(shown, [("On now", -5), ("Next", 20)]);
+        assert!(guide.channels[1].programmes.is_empty());
     }
 }

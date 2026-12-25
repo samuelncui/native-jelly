@@ -87,8 +87,8 @@ pub(crate) fn pump(pending: &mut Vec<Pending>, state: &mut super::MetadataState)
 fn publish(target: &Target, update: &TrackUpdate, state: &mut super::MetadataState) -> bool {
     let subs = super::convert_streams(&update.rows).subs;
     let mut changed = false;
-    if let Some(d) = &mut state.current {
-        if d.sid == target.sid && d.rk == target.rk {
+    if let Some(d) = state.page_mut(target.sid, &target.rk).and_then(|page| page.detail.as_mut()) {
+        {
             if let Some(v) = d.versions.iter_mut().find(|v| v.facts.part == target.part) {
                 v.facts.subs = subs.clone();
                 changed = true;
@@ -143,7 +143,7 @@ mod tests {
             part: "file".into(),
         };
         let mut state = MetadataState::default();
-        state.current = Some(crate::metadata::Detail {
+        state.bring_forward(target.sid, &target.rk).detail = Some(crate::metadata::Detail {
             sid: target.sid,
             rk: target.rk.clone(),
             part: target.part.clone(),
@@ -170,7 +170,7 @@ mod tests {
             remap: vec![(1, Some(2))],
         };
         assert!(publish(&target, &update, &mut state));
-        assert_eq!(state.current.as_ref().unwrap().tracks.subtitle, Some(2));
+        assert_eq!(super::super::current(&state).unwrap().tracks.subtitle, Some(2));
     }
 
     #[test]

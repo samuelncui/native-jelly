@@ -1,11 +1,12 @@
-//! Uniform portrait-grid geometry and caption motion shared by the grids of the application.
+//! Uniform portrait-grid geometry, caption motion and focus motion, shared by the grids of the
+//! application.
 //!
 //! [`GridBands`] is the collapsing caption band every grid row uses (lifted from the Library's
 //! All grid, which still owns its own rail-aware layout and reads the bands through
 //! [`GridBand`]): only the focused row reserves `card_row::UNDER_LABEL_H` under its posters, and
-//! rows below it move down by what that row grows. The free functions are the six-column grid
-//! of a page without an alphabet rail (the Collection page) — row pitch, band-aware cell
-//! placement, culling window and reveal arithmetic, so draw, focus placement, scrolling and
+//! rows below it move down by what that row grows. [`CardPops`] is the focus pop of the cards of
+//! every wall. The free functions are the six-column grid of a page without an alphabet rail (the
+//! Collection page and the playlists) — row pitch, band-aware cell placement, culling window and reveal arithmetic, so draw, focus placement, scrolling and
 //! paging all describe the same cells. [`neighbour`], [`settled`] and [`growth_before`] are
 //! column-count agnostic, and the Library's rail-aware layout uses them too.
 
@@ -83,6 +84,112 @@ impl GridBands {
             if let Some(row) = row { c.u32(*row as u32).f32(spring.pos).f32(spring.vel); }
         }
     }
+}
+
+/// A card that lost focus and is still shrinking back to rest.
+struct Released {
+    elem: u32,
+    index: usize,
+    spring: Spring,
+}
+
+/// **The focus pop of a wall's cards**: the focused card grows, and every card it left shrinks on a
+/// spring of its own until it rests, so a held key leaves a trail that lets go card by card. A card
+/// focused again on the way down grows from the size it has. This is Leanback's focus highlight
+/// (`FocusHighlightHelper.FocusAnimator`: one animator per card, started from its current level, with
+/// an `immediate` switch for a card that comes up already in its state).
+///
+/// Only a move by the user is animated, and the page says so with [`lift`](Self::lift). Any other
+/// focus (a page that comes back, a list that changed under it) is taken over at full size by
+/// [`tick`](Self::tick), so a page returns as it was left.
+///
+/// A card is known by its element key, so its motion follows it when the list is published again;
+/// `index` is where it was last, resolved once per publication and never by a search during draw.
+pub(crate) struct CardPops {
+    focus: Option<(u32, usize)>,
+    spring: Spring,
+    released: Vec<Released>,
+}
+
+impl CardPops {
+    pub(crate) const fn new() -> Self {
+        Self { focus: None, spring: Spring::at(1.0), released: Vec::new() }
+    }
+
+    /// The user moved focus to the card `elem` at `index`: it grows from the size it has.
+    pub(crate) fn lift(&mut self, elem: u32, index: usize) {
+        if self.focus.is_some_and(|(old, _)| old == elem) { return; }
+        self.release();
+        let spring = self.released.iter().position(|card| card.elem == elem)
+            .map_or(Spring::at(1.0), |at| self.released.remove(at).spring);
+        self.focus = Some((elem, index));
+        self.spring = spring;
+    }
+
+    fn release(&mut self) {
+        let Some((elem, index)) = self.focus else { return };
+        self.released.retain(|card| card.elem != elem);
+        if self.spring.pos != 1.0 || self.spring.vel != 0.0 {
+            self.released.push(Released { elem, index, spring: self.spring });
+        }
+    }
+
+    /// The list may have changed: `elem_at` answers which card is at a place, and `index_of` where a
+    /// card is; the second is asked only for a card that moved. A card that left takes its motion with
+    /// it, so what replaced it starts at rest.
+    pub(crate) fn follow(&mut self, elem_at: impl Fn(usize) -> Option<u32>, index_of: impl Fn(u32) -> Option<usize>) {
+        let locate = |elem, index| if elem_at(index) == Some(elem) { Some(index) } else { index_of(elem) };
+        self.released.retain_mut(|card| match locate(card.elem, card.index) {
+            Some(index) => { card.index = index; true }
+            None => false,
+        });
+        self.focus = self.focus.and_then(|(elem, index)| locate(elem, index).map(|index| (elem, index)));
+    }
+
+    /// One frame. `focused` is the key and place of the card that holds focus.
+    pub(crate) fn tick(&mut self, focused: Option<(u32, usize)>, sty: &RowStyle, dt: f32) {
+        let target = if focused.is_some() { sty.focus_scale } else { 1.0 };
+        if focused != self.focus {
+            self.release();
+            if let Some((elem, _)) = focused { self.released.retain(|card| card.elem != elem); }
+            self.focus = focused;
+            self.spring = Spring::at(target);
+        }
+        self.spring.step(target, sty.k_scale, dt);
+        self.released.retain_mut(|card| {
+            card.spring.step(1.0, sty.k_scale, dt);
+            !card.spring.land(1.0, dt)
+        });
+    }
+
+    /// **The one scale a card is drawn at**: its rectangle, its corner radius, its shadow and its
+    /// label's anchor (`card_row::draw_focused` and `draw_tile` derive the last three from the scale
+    /// they are handed, so it has to be the scale the rectangle was made with). `press` is the live
+    /// press, 0 for none; it only dips the focused card.
+    ///
+    /// A focused card this motion has not heard of yet is drawn at full size: that is a focus it
+    /// takes over on its next [`tick`](Self::tick), and at rest it would collapse for one frame.
+    pub(crate) fn scale(&self, elem: Option<u32>, index: usize, focused: bool, press: f32, sty: &RowStyle) -> f32 {
+        if !focused {
+            return self.released.iter().find(|card| card.index == index).map_or(1.0, |card| card.spring.pos);
+        }
+        let pop = if self.focus.is_some_and(|(held, _)| elem == Some(held)) { self.spring.pos } else { sty.focus_scale };
+        pop * if press > 0.0 { press } else { 1.0 }
+    }
+
+    /// Canonical animation state: a spring mid-flight decides the next frames even when two walls
+    /// draw the same rectangles.
+    pub(crate) fn write(&self, c: &mut nj_machine::machine::Canon) {
+        c.option(self.focus, |c, (elem, index)| { c.u32(elem).u32(index as u32); });
+        c.f32(self.spring.pos).f32(self.spring.vel);
+        c.seq(self.released.len());
+        for card in &self.released {
+            c.u32(card.elem).u32(card.index as u32).f32(card.spring.pos).f32(card.spring.vel);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn releasing(&self) -> usize { self.released.len() }
 }
 
 /// The SETTLED bands of a grid whose focus is `row` — every reveal and scroll bound is computed
