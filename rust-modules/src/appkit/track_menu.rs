@@ -1372,21 +1372,16 @@ impl TrackMenuState {
                 lang.to_string()
             };
             let mut row = Row::new(label).checked(i as c_int == self.active_audio());
-            // a per-track descriptor so sibling tracks in the same language are distinguishable
-            // (e.g. two Russian tracks: "Дубляж" vs "AC-3 5.1"). Prefer the stream title, else the
-            // codec + channel layout.
+            // the track's own title and its format, so that sibling tracks in the same language are
+            // distinguishable ("Дубляж · Dolby Digital 5.1") and Atmos and DTS:X are named
             let name = track_label::track_name(
                 &s.title,
                 names.audio(crate::metadata::audio_ordinal(&d.audio, i)),
                 lang,
             );
-            let sub = if name.is_empty() {
-                audio_descriptor(s)
-            } else {
-                name
-            };
+            let (sub, end) = audio_sub_line(&name, s);
             if !sub.is_empty() {
-                row = row.detail(sub);
+                row = row.detail(sub).keep_end(end);
             }
             if s.ad {
                 row = row.badge(Badge::Ad);
@@ -2043,7 +2038,7 @@ use crate::metadata::track_label::Kind;
 
 /// "Dolby Digital 5.1", "Dolby TrueHD Atmos 7.1", "DTS:X 7.1" — a compact format + channel-layout
 /// descriptor, for the two lists a viewer picks a track from: this menu and the title page's.
-pub(crate) fn audio_descriptor(s: &metadata::Stream) -> String {
+fn audio_descriptor(s: &metadata::Stream) -> String {
     let codec = s.audio_name(friendly_codec(&s.codec));
     let ch = if !s.layout.is_empty() {
         channel_short(&s.layout)
@@ -2062,6 +2057,36 @@ pub(crate) fn audio_descriptor(s: &metadata::Stream) -> String {
         (true, false) => ch,
         _ => String::new(),
     }
+}
+
+/// Does a track's own `title` ("TrueHD Atmos 7.1", "DTS-HD Master Audio 5.1") say its `descriptor`
+/// already? The name of the format is read without spaces, punctuation and case, TrueHD's also without
+/// "Dolby", and not as the beginning of another format's; the channels as they are written.
+fn title_says(title: &str, descriptor: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let (format, channels) = descriptor.rsplit_once(' ').unwrap_or((descriptor, ""));
+    let (title, format, words) = (title.to_lowercase(), plain(format), plain(title));
+    let format = format.strip_prefix("dolby").filter(|f| f.starts_with("truehd")).unwrap_or(&format);
+    let longer: &[&str] = match format {
+        "dts" => &["dtshd", "dtsx"],
+        "dolbydigital" => &["dolbydigitalplus"],
+        _ => &[],
+    };
+    words.contains(format) && !longer.iter().any(|f| words.contains(f)) && title.contains(&channels.to_lowercase())
+}
+
+/// The sub-line of a track in those two lists, and how much of its end is never cut
+/// ([`Row::keep_end`]): its own `title`, then its format unless the title says it.
+pub(crate) fn audio_sub_line(title: &str, s: &metadata::Stream) -> (String, usize) {
+    let format = audio_descriptor(s);
+    if title.is_empty() {
+        return (format, 0);
+    }
+    if title_says(title, &format) {
+        return (title.to_owned(), 0);
+    }
+    let end = format!(" \u{b7} {format}");
+    (format!("{title}{end}"), end.len())
 }
 
 /// map a Plex audioChannelLayout ("5.1(side)", "7.1") to a short "5.1"/"7.1"/"Stereo"
@@ -3809,8 +3834,8 @@ mod enhancement_menu_tests {
         }
     }
 
-    /// A track without a title is listed by its format, with what only its profile says, and its
-    /// channels; the longest of them fit the panel in every shipped language.
+    /// A track is listed by its own title and its format, with what only its profile says, and its
+    /// channels; the format fits the panel whole in every shipped language, however long the title.
     #[test]
     fn every_audio_row_names_its_format_and_fits_the_panel_in_every_language() {
         use nj_platform::i18n::{language_on_this_thread_for_test, SHIPPED};
@@ -3825,19 +3850,25 @@ mod enhancement_menu_tests {
             ("dts", "dts", "DTS 7.1"),
         ];
         let _g = nj_base::testlock::serial();
-        let store = super::tests::store_with_audio(FORMATS.iter().enumerate().map(|(i, (codec, profile, _))| crate::metadata::Stream {
-            id: 10 + i as i64, index: i as i64, codec: (*codec).into(), profile: (*profile).into(),
-            layout: "7.1".into(), channels: 8, lang: "Portuguese".into(), default: true, ..Default::default()
+        const TITLE: &str = "Commentary by the director, the two writers and the leading actors";
+        let store = |title: &str| super::tests::store_with_audio(FORMATS.iter().enumerate().map(|(i, (codec, profile, _))| crate::metadata::Stream {
+            id: 10 + i as i64, index: i as i64, codec: (*codec).into(), profile: (*profile).into(), title: title.into(),
+            layout: "7.1".into(), channels: 8, lang: "Portuguese".into(), default: true, ad: true, ..Default::default()
         }).collect());
+        let (plain, titled) = (store(""), store(TITLE));
         let mut out = Vec::new();
         for language in SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
-            let menu = TrackMenuState::new(&crate::route::PlaybackSession::IDLE, store.view(), 0, Vec::new());
+            let menu = TrackMenuState::new(&crate::route::PlaybackSession::IDLE, plain.view(), 0, Vec::new());
             let details: Vec<_> = flat_rows(&menu).iter().take(FORMATS.len()).map(|r| r.detail.clone()).collect();
             assert_eq!(details, FORMATS.map(|(_, _, name)| name), "{}", language.tag());
             out.extend(menu.form.table.menu_cap_failure(&nj_base::fontcov::advances::ShippedMeasure, language.tag()));
             out.extend(menu.form.table.app_fit_failures(crate::ui::table::MENU_MAX_W, language.tag()));
             out.extend(menu.form.table.app_fit_failures_hugged(language.tag()));
+            let menu = TrackMenuState::new(&crate::route::PlaybackSession::IDLE, titled.view(), 0, Vec::new());
+            let details: Vec<_> = flat_rows(&menu).iter().take(FORMATS.len()).map(|r| r.detail.clone()).collect();
+            assert_eq!(details, FORMATS.map(|(_, _, name)| format!("{TITLE} \u{b7} {name}")), "{}", language.tag());
+            out.extend(menu.form.table.app_fit_failures(crate::ui::table::MENU_MAX_W, language.tag()));
         }
         crate::ui::table::assert_no_fit_failures(&out);
     }

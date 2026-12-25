@@ -149,6 +149,8 @@ pub(crate) struct ChoiceRow {
     /// `label` (or `detail`) came from the file rather than the app's catalog
     pub(crate) server_text: bool,
     pub(crate) detail: Option<String>,
+    /// how much of `detail`'s end is never cut (`Row::keep_end`)
+    pub(crate) detail_end: usize,
     pub(crate) value: Option<String>,
     pub(crate) badges: Vec<String>,
     pub(crate) checked: bool,
@@ -156,18 +158,6 @@ pub(crate) struct ChoiceRow {
 
 /// The key band of the Subtitles section; the Audio section counts up from 0.
 const SUB_KEY_BASE: u32 = 0x1000;
-
-/// Does a track's own `title` ("TrueHD Atmos 7.1", "DTS-HD Master Audio 5.1") say its `descriptor`
-/// already? Read without spaces, punctuation and case: the name of the format, TrueHD's also without
-/// "Dolby", and the channels behind it. A title of DTS-HD or DTS:X does not say plain DTS.
-fn title_says(title: &str, descriptor: &str) -> bool {
-    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let (title, (format, channels)) = (plain(title), descriptor.rsplit_once(' ').unwrap_or((descriptor, "")));
-    let format = plain(format);
-    let format = format.strip_prefix("dolby").filter(|f| f.starts_with("truehd")).unwrap_or(&format);
-    let another = format == "dts" && ["dtshd", "dtsx"].iter().any(|f| title.contains(f));
-    title.contains(format) && !another && title.contains(&plain(channels))
-}
 
 fn language(s: &Stream) -> String {
     if s.lang.is_empty() {
@@ -188,6 +178,7 @@ pub(crate) fn rows(d: &Detail) -> Vec<ChoiceRow> {
         label: msg().to_string(),
         server_text: false,
         detail: None,
+        detail_end: 0,
         value: None,
         badges: Vec::new(),
         checked: choice.audio.is_none(),
@@ -196,13 +187,7 @@ pub(crate) fn rows(d: &Detail) -> Vec<ChoiceRow> {
         let lang = language(s);
         let label = if s.default { nj_platform::i18n::msg::widgets_tracks_original(&lang) } else { lang.clone() };
         let name = crate::metadata::track_label::track_name(&s.title, "", &lang);
-        let descriptor = crate::appkit::track_menu::audio_descriptor(s);
-        let descriptor = if title_says(&name, &descriptor) { String::new() } else { descriptor };
-        let detail = [name, descriptor]
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>()
-            .join(" \u{b7} ");
+        let (detail, detail_end) = crate::appkit::track_menu::audio_sub_line(&name, s);
         let mut badges = Vec::new();
         if s.ad {
             badges.push(Badge::Ad.text().to_string());
@@ -213,6 +198,7 @@ pub(crate) fn rows(d: &Detail) -> Vec<ChoiceRow> {
             label,
             server_text: true,
             detail: (!detail.is_empty()).then_some(detail),
+            detail_end,
             value: (!crate::catalog::is_dp_audio_track(&s.codec, s.is_dts_hd(), s.channels))
                 .then(|| nj_platform::i18n::msg::browse_detail_tracks_converts().to_string()),
             badges,
@@ -225,6 +211,7 @@ pub(crate) fn rows(d: &Detail) -> Vec<ChoiceRow> {
         label: msg().to_string(),
         server_text: false,
         detail: None,
+        detail_end: 0,
         value: None,
         badges: Vec::new(),
         checked: choice.subtitle.is_none(),
@@ -235,6 +222,7 @@ pub(crate) fn rows(d: &Detail) -> Vec<ChoiceRow> {
         label: nj_platform::i18n::msg::widgets_tracks_off().to_string(),
         server_text: false,
         detail: None,
+        detail_end: 0,
         value: None,
         badges: Vec::new(),
         checked: choice.subtitle == Some(0),
@@ -264,6 +252,7 @@ pub(crate) fn rows(d: &Detail) -> Vec<ChoiceRow> {
             label: lang,
             server_text: true,
             detail: (!detail.is_empty()).then_some(detail),
+            detail_end: 0,
             value: None,
             badges,
             checked: choice.subtitle == Some(s.id),
@@ -273,7 +262,7 @@ pub(crate) fn rows(d: &Detail) -> Vec<ChoiceRow> {
         out.push(ChoiceRow {
             pick: Pick::Remote(Button::Open), key: Button::Open.key(),
             label: nj_platform::i18n::msg::jellyfin_subtitles_title().into(),
-            server_text: false, detail: None, value: None, badges: Vec::new(), checked: false,
+            server_text: false, detail: None, detail_end: 0, value: None, badges: Vec::new(), checked: false,
         });
     }
     out
@@ -285,7 +274,7 @@ fn row_for(r: &ChoiceRow) -> Row {
         row = row.server_label();
     }
     if let Some(d) = &r.detail {
-        row = row.detail(d.clone()).server_detail();
+        row = row.detail(d.clone()).server_detail().keep_end(r.detail_end);
     }
     if let Some(v) = &r.value {
         row = row.value(v.clone()).value_dim(true);
@@ -776,6 +765,9 @@ mod tests {
             // a core that kept the title of the track it was taken from, and a word that is no format
             (("dts", "dts"), "DTS-HD MA 7.1", "DTS-HD MA 7.1 \u{b7} DTS 7.1"),
             (("ac3", ""), "Digitally Remastered 7.1", "Digitally Remastered 7.1 \u{b7} Dolby Digital 7.1"),
+            (("ac3", ""), "Dolby Digital Plus 7.1", "Dolby Digital Plus 7.1 \u{b7} Dolby Digital 7.1"),
+            (("aac", ""), "AAC, mono of 1971", "AAC, mono of 1971 \u{b7} AAC 7.1"),
+            (("aac", ""), "AAC7.1", "AAC7.1"),
         ] {
             let mut d = film();
             d.audio[0] = Stream { codec: codec.into(), profile: profile.into(), title: title.into(), layout: "7.1".into(), ..d.audio[0].clone() };
@@ -826,10 +818,17 @@ mod tests {
             form.table.compact = false;
             let mut film = film();
             film.audio[0].profile = "dolby truehd + dolby atmos".into();
-            film.audio[1] = Stream { codec: "eac3".into(), profile: "dolby digital plus + dolby atmos".into(), ..film.audio[1].clone() };
+            film.audio[0].title = "Commentary by the director, the two writers and the leading actors".into();
+            film.audio[1] = Stream {
+                codec: "eac3".into(), profile: "dolby digital plus + dolby atmos".into(), title: film.audio[0].title.clone(), ad: true,
+                ..film.audio[1].clone()
+            };
             form.set(form_for(&rows(&film)), None);
             out.extend(form.table.app_fit_failures(crate::ui::table::MENU_MAX_W, language.tag()));
             out.extend(form.table.app_fit_failures_hugged(language.tag()));
+            // of a line with a title only the title may be cut
+            out.extend(form.table.fit_report(crate::ui::table::MENU_MAX_W, &nj_base::fontcov::advances::ShippedMeasure, crate::ui::fit::HEADROOM)
+                .iter().filter(|issue| issue.role == crate::ui::table::FitRole::Detail).map(|issue| format!("{}: {}", language.tag(), issue.text)));
         }
         crate::ui::table::assert_no_fit_failures(&out);
     }

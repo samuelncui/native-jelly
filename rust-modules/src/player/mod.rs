@@ -132,8 +132,8 @@ pub(crate) fn seed_dev_track_names() {
     };
     // The real subtitle names of a nine-track MP4 whose PMS record carries none — the file this
     // whole path was written against. Audio is left empty on purpose: one list is enough to
-    // demonstrate, and seeding audio too would hide the `audio_descriptor` fallback the real menu
-    // still uses for a track the container does not name.
+    // demonstrate, and seeding audio too would hide the format that the real menu
+    // shows alone for a track the container does not name.
     const SAMPLE: &str = ";Форс. iTunes|Форс. Jaskier песни|Форс. Red Head Sound песни|Полные iTunes|Полные Jaskier|Полные stirloo|Full|Full SDH|Повнi iTunes";
     let spec = spec.trim().to_string();
     let spec = if spec.is_empty() {
