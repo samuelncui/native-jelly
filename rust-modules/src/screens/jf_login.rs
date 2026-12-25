@@ -45,7 +45,7 @@ use crate::ui::label::{HAlign, Label, VAlign};
 use crate::ui::poster_grid::{self, CardPops, Wall};
 use crate::ui::route_screen::{RouteGround, RouteLayout};
 use crate::ui::screen::{
-    Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, Enter, FocusSource, FocusTarget,
+    Activate, At, AxisMask, By, Dir, DrawFrame, EdgeRule, ElemKind, FocusSource, FocusTarget,
     Focusable, GroupKind, GroupSpec, HitSource, Hover, Link, Placed, RenderStrategy, Screen, ScreenEvent,
     Seat, Step, Stop,
 };
@@ -891,10 +891,10 @@ impl JfLoginScreen {
         let px = layout.content.x;
         let pw = layout.content.w;
         let x = px + PANEL_SIDE;
-        let w = pw - 2.0 * PANEL_SIDE;
+        let w = content_w();
         let middle = LineEdge::Middle(x + w * 0.5);
         let wide = |y: f32, button: u32| self.line(Way::Column, middle, y, theme::space::MD, &[(button, (w, WIDE_H))]);
-        let pill_w = |button: u32| Button::pill_w_measured(&self.label_of(button), BUTTON_SZ, false, false, measure);
+        let pill_w = |button: u32| Button::pill_w_measured(&self.label_of(button, measure), BUTTON_SZ, false, false, measure);
         let mut y = PANEL_PAD;
         let mut form = Form {
             panel: Rect::new(px, 0.0, pw, 0.0),
@@ -1030,10 +1030,15 @@ impl JfLoginScreen {
     }
 
     /// A button's words: [`button_label`], except that adding a user, the way back from the
-    /// password step is *Not name?*.
-    fn label_of(&self, button: u32) -> CString {
+    /// password step is *Not name?*. The server gives the name, of any length: it is cut where the
+    /// button would take more than half of the card it stands on.
+    fn label_of(&self, button: u32, measure: &dyn Measure) -> CString {
         match (button, &self.picked) {
-            (CHANGE, Some(person)) => cstring(&msg::jellyfin_login_not_user(&person.name)),
+            (CHANGE, Some(person)) => {
+                let around = Button::pill_w_measured(&cstring(&msg::jellyfin_login_not_user("")), BUTTON_SZ, false, false, measure);
+                let name = measure.fit_line(&person.name, content_w() * 0.5 - around, BUTTON_SZ, true);
+                cstring(&msg::jellyfin_login_not_user(&name.to_string_lossy()))
+            }
             _ => button_label(button).to_owned(),
         }
     }
@@ -1536,6 +1541,9 @@ fn bullets(measure: &dyn Measure) -> [(crate::ui::icons::Icon, TextView<'_>); 3]
     .map(|(icon, text)| (icon, TextView::new(text, theme::size::LABEL, theme::TEXT_READING).with_measure(measure).max_lines(2)))
 }
 
+/// The width of the panel's content.
+fn content_w() -> f32 { RouteLayout::screen().content.w - 2.0 * PANEL_SIDE }
+
 fn button_label(button: u32) -> &'static CStr {
     match button {
         CONNECT => msg::jellyfin_login_connect_c(),
@@ -1844,7 +1852,7 @@ impl<H: AppLike> Screen<H> for JfLoginScreen {
                 self.draw_recent(p, rect, focus == Some(button), scale);
                 continue;
             }
-            let label = self.label_of(button);
+            let label = self.label_of(button, f.measure);
             let mut b = Button::new(label.as_ptr(), BUTTON_SZ, rect)
                 .focused(focus == Some(button))
                 .scale(scale);
@@ -2099,7 +2107,7 @@ mod tests {
         assert_eq!(s.order(), [CHANGE, PASS, SIGN_IN, QUICK], "only the password is asked");
         assert_eq!(s.first(), PASS);
         assert_eq!(s.editing, Some(PASS), "the keyboard is up for it");
-        assert_eq!(s.label_of(CHANGE).to_str().unwrap(), "Not Sam?");
+        assert_eq!(s.label_of(CHANGE, &crate::ui::fixture::FixtureMeasure).to_str().unwrap(), "Not Sam?");
         assert_eq!(s.user.text(), "Sam");
 
         let (loops, _) = effects(&mut s, |s, fx| s.back(fx));
@@ -2142,7 +2150,27 @@ mod tests {
     const STAGES: [Stage; 5] = [Stage::Server, Stage::Credentials, Stage::QuickConnect, Stage::Pick, Stage::Consent];
 
     #[test]
+    fn a_long_name_leaves_the_way_back_on_its_card_in_every_language() {
+        use nj_base::fontcov::advances::ShippedMeasure as M;
+        let _serial = nj_base::testlock::serial();
+        let long = "Bartholomew Featherstonehaugh-Cholmondeley of the Upper Meadow";
+        for language in nj_platform::i18n::SHIPPED {
+            let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
+            for (name, whole) in [("Sam", true), (long, false)] {
+                let mut s = adding(Vec::new());
+                s.stage = Stage::Credentials;
+                s.picked = Some(person(name, true, None));
+                let form = s.form(&M);
+                let (_, line, i) = form.buttons().find(|(button, ..)| *button == CHANGE).unwrap();
+                assert!(line.rest(i).w <= form.card.unwrap().w * 0.5 + 0.01, "{} {name}: {}", language.tag(), line.rest(i).w);
+                assert_eq!(s.label_of(CHANGE, &M).to_str().unwrap().contains(name), whole, "{}", language.tag());
+            }
+        }
+    }
+
+    #[test]
     fn a_button_places_where_its_line_shows_it() {
+        let _serial = nj_base::testlock::serial();
         let mut s = JfLoginScreen::new(EntryId(1), InstanceId(1));
         s.recent = Some(Recent { name: "Home".into(), address: "192.0.2.1:8096".into() });
         let session = crate::auth::SessionMachine::from_init(crate::auth::SessionInit::captured(Default::default()));
@@ -2182,7 +2210,7 @@ mod tests {
                     let reach = line.reach();
                     let (left, right) = (reach.x - form.panel.x, form.panel.x + form.panel.w - reach.x - reach.w);
                     assert!(left >= 28.0 && right >= 28.0, "{} {stage:?} {button}: {left} and {right}", language.tag());
-                    let label = Button::pill_w_measured(&s.label_of(button), BUTTON_SZ, button == QUICK, false, &M);
+                    let label = Button::pill_w_measured(&s.label_of(button, &M), BUTTON_SZ, button == QUICK, false, &M);
                     assert!(button == RECENT || label <= line.rest(i).w + 0.01, "{} {stage:?} {button}: {label}", language.tag());
                 }
                 if let Some(hint) = form.hint {
