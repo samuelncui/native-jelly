@@ -229,6 +229,9 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
     pub(crate) fn pause_parked(&mut self) {
         if let ForegroundState::Suspended { clock, .. } | ForegroundState::Prepared { clock, .. } = &mut self.state {
             *clock = ForegroundClock::Paused;
+            // The transport too: the preroll that shows the frame, and the pause after it, read it,
+            // and there is no Engine to ask for the pause.
+            set_paused(true);
         }
         if restore_owed().is_some() {
             set_owed(Some(ForegroundInput::DidForeground));
