@@ -1051,11 +1051,11 @@
     "description": "Video row, in brackets after the frame rate the television reports when the app declared the file's own, different one: 30 fps (declared 23.976). The word has room for about 9 letters; \"file\" says the same."
   },
   "browse.diagnostics.mastering_peak": {
-    "value": "peak {nits}",
+    "value": "mastering {nits}",
     "args": {
       "nits": "str"
     },
-    "description": "Brightness row, the brightest the display could get on which the HDR film was graded, for example peak 1000, or peak — where the file does not say. The unit, nits, stands once after the last number of the row."
+    "description": "Brightness row, first of three numbers: the peak luminance of the mastering display, the one on which the HDR film was graded, for example mastering 1000, or mastering — where the file does not say. Use the word that MediaInfo and similar tools use for the mastering display. The unit, nits, stands once after the last number of the row."
   },
   "browse.diagnostics.fps_unknown": {
     "value": "{width}×{height} · fps unknown",

@@ -262,7 +262,7 @@
   "browse.diagnostics.fps": "{width}×{height} · {rate} fps ({source})",
   "browse.diagnostics.fps_agreed": "{width}×{height} · {rate} fps",
   "browse.diagnostics.declared_rate": "declarado {rate}",
-  "browse.diagnostics.mastering_peak": "pico {nits}",
+  "browse.diagnostics.mastering_peak": "masterización {nits}",
   "browse.diagnostics.fps_unknown": "{width}×{height} · fps desconocidos",
   "browse.diagnostics.received": "HTTP {status} · {amount}",
   "browse.diagnostics.callbacks": {

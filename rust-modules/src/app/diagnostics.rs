@@ -3264,7 +3264,7 @@ mod tests {
     #[test]
     fn the_picture_and_brightness_rows_have_one_shape_for_every_film() {
         use nj_platform::devcaps::dv::DvCapability::{Supported, Unsupported};
-        const GRADED: &str = "peak 1000 · MaxCLL 1000 · MaxFALL 400 nits";
+        const GRADED: &str = "mastering 1000 · MaxCLL 1000 · MaxFALL 400 nits";
         let mut plus = film(16, true);
         plus.picture.as_mut().unwrap().hdr10_plus = true;
         let mut peak_only = film(16, true);
@@ -3278,7 +3278,7 @@ mod tests {
             (film(1, false), none, Supported, "SDR", "—"),
             (film(16, false), none, Supported, "HDR10", "—"),
             (film(16, true), none, Supported, "HDR10", GRADED),
-            (peak_only, none, Supported, "HDR10", "peak 1000 · MaxCLL — · MaxFALL — nits"),
+            (peak_only, none, Supported, "HDR10", "mastering 1000 · MaxCLL — · MaxFALL — nits"),
             (plus, none, Supported, "HDR10+ → HDR10", GRADED),
             (film(18, false), none, Supported, "HLG", "—"),
             (with_record(film(2, false), 5, 0), dovi(5, 0), Supported, "Dolby Vision P5", "—"),

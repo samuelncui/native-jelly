@@ -237,7 +237,7 @@
   "browse.diagnostics.fps": "{width}×{height} · {rate} fps（{source}）",
   "browse.diagnostics.fps_agreed": "{width}×{height} · {rate} fps",
   "browse.diagnostics.declared_rate": "宣告值 {rate}",
-  "browse.diagnostics.mastering_peak": "峰值 {nits}",
+  "browse.diagnostics.mastering_peak": "母帶 {nits}",
   "browse.diagnostics.fps_unknown": "{width}×{height} · fps 未知",
   "browse.diagnostics.received": "HTTP {status} · {amount}",
   "browse.diagnostics.callbacks": {
