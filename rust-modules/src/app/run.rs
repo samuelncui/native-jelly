@@ -1473,6 +1473,20 @@ fn restore_session(app: &mut App, input: ForegroundInput) {
     }
 }
 
+/// A parked session stands where it will start: what was asked of it moves that place, and the
+/// transport shows it.
+fn settle_parked(app: &mut App) {
+    if app.player.lifecycle.parked_at().is_some() {
+        // A jump the loading page holds until the picture is there is asked for now.
+        if let Some(ns) = super::bridge::player_mut(&mut app.pages).and_then(|player| player.take_queued_jump()) {
+            crate::player::request_seek(ns);
+        }
+    }
+    if let Some(ns) = app.player.lifecycle.settle_parked_place() {
+        crate::player::show_parked_at(ns);
+    }
+}
+
 /// Give a waiting session the restore it is owed.
 fn restore_waiting(app: &mut App) {
     let Some(input) = super::lifecycle::restore_owed() else { return };
@@ -2496,11 +2510,10 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         } else {
             super::jf_login::step_plaintext(fr.now);
         }
+        // Before the restore, which starts where this leaves the parked session.
+        settle_parked(app);
         // After the server has been proved again: the session that was waiting for it.
         restore_waiting(app);
-        if let Some(ns) = app.player.lifecycle.parked_at() {
-            crate::player::show_parked_at(ns);
-        }
         app.bridge.person_pump(dt_us);
         app.bridge.collection_pump(dt_us);
         if let Some(target) = app.bridge.take_detail_refresh() {
@@ -4555,39 +4568,53 @@ mod lifecycle_regression_tests {
         }
     }
 
-    /// A parked session has no Engine to publish a playhead: the place it will be restored to is
-    /// shown meanwhile, and a jump asked for then starts from that place, not from the beginning.
+    /// A parked session has one place, the one it will start at. The transport shows it, and a seek
+    /// asked for meanwhile moves it instead of waiting for the new Engine.
     #[test]
-    fn a_parked_session_stands_where_it_will_be_restored() {
+    fn a_parked_session_stands_where_it_will_start() {
         let _serial = nj_base::testlock::serial();
-        let Some(mut rig) = Rig::serving(false) else {
-            eprintln!("SKIPPED a_parked_session_stands_where_it_will_be_restored: lifecycle fixture worker thread could not be spawned");
-            return;
-        };
-        let store = StoreRule::new();
-        let token = crate::catalog::client_for(rig.sid).expect("the rig's server").current_token();
-        store.prove(&rig, &token); // until the app is left; the restore then waits for a new proof
-        let mut t = product_transition(&mut rig.app);
-        settle(&mut rig.app, &mut t);
-        play_with_a_landing_inside_the_dip(&mut rig, &mut t);
         const PLACE: i64 = 90_000_000_000;
-        crate::player::SHARED.duration_ns.store(3 * PLACE, std::sync::atomic::Ordering::Relaxed);
-        crate::player::SHARED.playpos_ns.store(PLACE, std::sync::atomic::Ordering::Relaxed);
+        const CHOSEN: i64 = 120_000_000_000;
+        for (paused, choose) in [(false, false), (true, false), (false, true), (true, true)] {
+            let Some(mut rig) = Rig::serving(false) else {
+                eprintln!("SKIPPED a_parked_session_stands_where_it_will_start: lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let store = StoreRule::new();
+            let token = crate::catalog::client_for(rig.sid).expect("the rig's server").current_token();
+            store.prove(&rig, &token); // until the app is left; the restore then waits for a new proof
+            let mut t = product_transition(&mut rig.app);
+            settle(&mut rig.app, &mut t);
+            play_with_a_landing_inside_the_dip(&mut rig, &mut t);
+            crate::player::lifecycle::set_paused(paused);
+            crate::player::SHARED.duration_ns.store(3 * PLACE, std::sync::atomic::Ordering::Relaxed);
+            crate::player::SHARED.playpos_ns.store(PLACE, std::sync::atomic::Ordering::Relaxed);
 
-        switch_away_and_back(&mut rig.app);
-        settle(&mut rig.app, &mut t);
-        assert!(super::super::lifecycle::restore_owed().is_some(), "premise: waiting for its server");
-        assert_eq!(crate::player::playpos_ns(), PLACE, "the transport left the place");
+            switch_away_and_back(&mut rig.app);
+            settle(&mut rig.app, &mut t);
+            assert!(super::super::lifecycle::restore_owed().is_some(), "premise: waiting for its server");
+            let shown = if paused { PLACE } else { PLACE - 5_000_000_000 };
+            assert_eq!(crate::player::playpos_ns(), shown, "paused={paused}: not the place it will start at");
 
-        // RIGHT, the key still down: the preview a jump moves on from stands on the place too.
-        let mut right = crate::ui::fixture::key(nj_machine::machine::Key::Right, crate::ui::fixture::tick(t + 16));
-        if let nj_machine::machine::InputKind::Key { sym, .. } = &mut right.kind {
-            *sym = crate::ui::consts::SDLK_RIGHT;
+            if choose {
+                crate::app::playback::commit_seek(CHOSEN, &mut rig.app.repause_at);
+                step(&mut rig.app, &mut t, vec![]);
+                assert_eq!(crate::player::playpos_ns(), CHOSEN, "paused={paused}: the transport did not move there");
+                assert_eq!(crate::player::seek_pending(), -1, "paused={paused}: a seek was left for the new Engine");
+            }
+            let want = if choose { CHOSEN } else { shown };
+            store.prove(&rig, &token);
+            step(&mut rig.app, &mut t, vec![]);
+            let state = rig.app.player.lifecycle.state;
+            let asked = match state {
+                ForegroundState::LoadPending { resume_ns, .. } | ForegroundState::Prepared { resume_ns, .. } => Some(resume_ns),
+                _ => None,
+            };
+            // The fixture's Load may have ended already; the playhead then still says where it was asked to start.
+            assert_eq!(asked.unwrap_or_else(crate::player::playpos_ns), want, "paused={paused} choose={choose}: {state:?}");
+            assert_eq!(crate::player::seek_pending(), -1, "paused={paused} choose={choose}");
+            crate::player::stop_bufferfeed(&mut rig.app.player.session, &mut rig.app.adapters.player); // nothing is left for the next rig
         }
-        step(&mut rig.app, &mut t, vec![right]);
-        assert_eq!(crate::player::TX.scrub_ns.load(std::sync::atomic::Ordering::Relaxed), PLACE, "a jump would start elsewhere");
-        super::super::lifecycle::give_up_restore();
-        crate::player::stop_bufferfeed(&mut rig.app.player.session, &mut rig.app.adapters.player); // nothing is left for the next rig
     }
 
     /// A parked session has no Engine to resume: OK asks for its Load, as the PLAY key does.

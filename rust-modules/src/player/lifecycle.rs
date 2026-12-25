@@ -213,12 +213,16 @@ pub(crate) enum ForegroundState<Attempt = crate::route::RouteStartAttempt> {
 pub(crate) struct ForegroundLifecycle<Attempt = crate::route::RouteStartAttempt> {
     pub(crate) state: ForegroundState<Attempt>,
     pub(crate) next_id: u64,
+    /// How far before the parked position the restore starts: a film left playing is replayed a
+    /// little, one left paused or a place the viewer chose while parked is not.
+    rewind_ns: i64,
 }
 
 impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
     pub(crate) const IDLE: Self = Self {
         state: ForegroundState::Idle,
         next_id: 0,
+        rewind_ns: 0,
     };
 
     /// PAUSE while parked: the restore, when it comes, leaves the picture still.
@@ -241,7 +245,30 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
             saved_ns,
             clock,
         };
+        self.rewind_ns = if matches!(clock, ForegroundClock::Paused) { 0 } else { RESUME_REWIND_NS };
         set_owed(None);
+    }
+
+    /// A parked session has one place, the one it will start at, returned here (`None` when none
+    /// is parked). A seek asked for meanwhile (a jump, a scrub, a chapter, a skip) has no Engine
+    /// to go to: it moves that place, and is not left pending for the Engine the restore brings.
+    pub(crate) fn settle_parked_place(&mut self) -> Option<i64> {
+        let (id, clock) = match self.state {
+            ForegroundState::Suspended { id, clock, .. } | ForegroundState::Prepared { id, clock, .. } => (id, clock),
+            _ => return None,
+        };
+        let asked = crate::player::TX.seek_to_ns.swap(-1, Relaxed);
+        if asked >= 0 {
+            crate::player::abandon_seek();
+            // Back to `Suspended`, also from `Prepared`: the Load must be prepared for this place.
+            self.state = ForegroundState::Suspended { id, saved_ns: asked, clock };
+            self.rewind_ns = 0;
+        }
+        match self.state {
+            ForegroundState::Suspended { saved_ns, .. } => Some(saved_ns.saturating_sub(self.rewind_ns).max(0)),
+            ForegroundState::Prepared { resume_ns, .. } => Some(resume_ns),
+            _ => None,
+        }
     }
 
     /// The physical clock can remain Paused after a refused foreground Play. Preserve the
@@ -326,11 +353,7 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
                 } else {
                     saved_clock
                 };
-                let resume_ns = if matches!(saved_clock, ForegroundClock::Paused) {
-                    saved_ns
-                } else {
-                    saved_ns.saturating_sub(RESUME_REWIND_NS).max(0)
-                };
+                let resume_ns = saved_ns.saturating_sub(self.rewind_ns).max(0);
                 self.state = ForegroundState::Claimed {
                     id,
                     claim: ForegroundClaim::Prepare {
