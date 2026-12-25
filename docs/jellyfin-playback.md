@@ -191,10 +191,10 @@ Reported exactly as the server and web decide it:
 
 The answer does not state whether a lane is copied. A `TranscodeReasons` entry about a lane means
 it is encoded, but none about the video proves nothing: the server compares the video's size, depth
-and range with the profile only when it considers direct play, and its stream endpoint decides
-again (`EncodingHelper.CanStreamCopyVideo`). `jf::playback::url_admits_video_copy` applies that
-function's rule to the limits the profile put into the URL, and a subtitle that was asked for and is
-burned counts as an encode. The answer does not show everything the server decides by: for an
+and range with the profile only when it considers direct play, before 12.0 its codec too, and its
+stream endpoint decides again (`EncodingHelper.CanStreamCopyVideo`).
+`jf::playback::url_admits_video_copy` applies that function's rule to the codecs and limits the
+profile put into the URL, and a subtitle that was asked for and is burned counts as an encode. The answer does not show everything the server decides by: for an
 account whose administrator forbids converting video, it copies the video whatever the URL asks for
 (`EncodingHelper.TryStreamCopy`), and it never copies H.264 without AVC framing out of an AVI file.
 

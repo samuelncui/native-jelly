@@ -574,7 +574,10 @@ fn audio_reason(r: &str) -> bool {
 /// profile (`StreamBuilder.BuildVideoItem`), so a 4K HEVC film asked for at 1080p was answered
 /// `DirectPlayError` alone and arrived as H.264 on a pipeline loaded for HEVC.
 ///
-/// Checked are the limits `device_profile` puts into the URL, and the copy the server itself forbids
+/// A codec off the URL's list is named on every conversion from 12.0 on (`VideoCodecNotSupported`);
+/// 10.10 and 10.11 answer a VC-1 film without a video reason too.
+///
+/// Checked are the codecs and limits `device_profile` puts into the URL, and the copy the server itself forbids
 /// for a remote source of an account that must convert those. Size and bitrate must be known, except
 /// for a live stream's bitrate; an unknown bit depth passes.
 fn url_admits_video_copy(url: &str, v: Option<&MediaStream>) -> bool {
@@ -586,7 +589,10 @@ fn url_admits_video_copy(url: &str, v: Option<&MediaStream>) -> bool {
         limit(key).is_none_or(|max| value.map_or(unknown_passes, |n| n <= max))
     };
     let live = query_param(url, "LiveStreamId").is_some_and(|id| !id.is_empty());
-    !query_param(url, "allowVideoStreamCopy").is_some_and(|a| a.eq_ignore_ascii_case("false"))
+    let listed = query_param(url, "VideoCodec")
+        .is_none_or(|list| list.replace("%2C", ",").split(',').any(|c| c.eq_ignore_ascii_case(codec)));
+    listed
+        && !query_param(url, "allowVideoStreamCopy").is_some_and(|a| a.eq_ignore_ascii_case("false"))
         && within("VideoBitrate", v.bit_rate, live)
         && within("MaxWidth", v.width, false)
         && within("MaxHeight", v.height, false)
@@ -1967,6 +1973,9 @@ mod tests {
             ("LiveStreamId=a_b&VideoBitrate=3808000", sized(None, None), true, "a live stream's may be unknown"),
             ("LiveStreamId=a_b&VideoBitrate=3808000", sized(None, Some(3_808_001)), false, "a known one counts there too"),
             ("VideoCodec=hevc", sized(None, None), true, "no limit, nothing to fit"),
+            ("VideoCodec=h264,hevc", video("vc1", None, None, None, None), false, "VC-1 is not among the targets"),
+            ("VideoCodec=h264,hevc", video("mpeg2video", None, None, None, None), false, "nor is MPEG-2"),
+            ("VideoCodec=h264,hevc", video("HEVC", None, None, None, None), true, "a codec's case does not matter"),
             ("VideoCodec=hevc&allowVideoStreamCopy=false", sized(None, None), false, "the server forbids the copy"),
             ("hevc-videobitdepth=10", video("hevc", None, None, Some(12), None), false, "12 bits over 10"),
             ("hevc-videobitdepth=10", video("hevc", None, None, None, None), true, "an unknown depth passes"),
