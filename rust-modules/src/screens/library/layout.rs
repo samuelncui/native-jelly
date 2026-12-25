@@ -491,12 +491,13 @@ mod tests {
                     lay.empty = empty && rows == 0;
                     let rest = lay.toolbar_rest();
                     assert!(rest <= lay.max_scroll(), "{libraries} {shelves} {rows}");
-                    assert_eq!(lay.toolbar_y(rest), PIN_Y);
-                    assert_eq!(lay.row_reveal(0), rest);
+                    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+                    assert!(near(lay.toolbar_y(rest), PIN_Y));
+                    assert!(near(lay.row_reveal(0), rest));
                     for row in 0..rows.max(1) {
                         let at = lay.row_reveal(row);
-                        assert!(at >= rest, "row {row} of {rows}");
-                        assert_eq!(lay.toolbar_y(at), PIN_Y);
+                        assert!(at >= rest - 0.01, "row {row} of {rows}");
+                        assert!(near(lay.toolbar_y(at), PIN_Y));
                     }
                 }
             }

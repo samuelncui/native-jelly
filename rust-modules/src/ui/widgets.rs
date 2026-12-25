@@ -2748,6 +2748,18 @@ impl CircleButton {
         DISC_LABEL_LEAD + (d * DISC_ICON_RATIO).round() + DISC_LABEL_GAP + label_w + DISC_LABEL_TAIL
     }
 
+    /// The widest label a disc of diameter `d` may unfurl when its row can spare only `room`
+    /// beyond the bare disc — i.e. `cap_w(d, 1.0, label_budget(d, room)) - d == room`.
+    ///
+    /// The INVERSE of [`cap_w`](Self::cap_w), for a caller that has a fixed bound to respect and a
+    /// label to decide about (`detail::hero::compact_label`). Having it here rather than re-derived at
+    /// the call site is the same rule the width itself follows: the open geometry is written down
+    /// once, so a budget and the shape it is a budget FOR cannot drift apart. Can come back
+    /// negative, which means the disc cannot afford a label of any width at all.
+    pub(crate) fn label_budget(d: f32, room: f32) -> f32 {
+        room - (Self::cap_open_w(d, 0.0) - d)
+    }
+
     /// The label width a capsule of DRAWN width `w` was sized for — the exact inverse of
     /// [`cap_w`](Self::cap_w) at the same `e`, so the widget can recover what its caller measured
     /// without being handed it a second time (two numbers that must agree are two numbers that can

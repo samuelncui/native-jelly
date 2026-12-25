@@ -333,7 +333,7 @@ impl FavouritesScreen {
         })
     }
 
-    fn draw_row<H: AppLike>(&self, row: usize, focus: Option<(usize, usize)>, f: &mut DrawFrame<'_, '_, H>, p: Painter) {
+    fn draw_row<H: AppLike>(&self, row: usize, alone: bool, focus: Option<(usize, usize)>, f: &mut DrawFrame<'_, '_, H>, p: Painter) {
         let model = &self.rows[row];
         let shelf = self.cards(row, At::Drawn, focus, f.press.scale);
         let label = |col: usize| match &model.cards[col] {
@@ -341,7 +341,7 @@ impl FavouritesScreen {
             // The name is always there.
             Card::Person(_) => TileLabel::default(),
         };
-        shelf.draw(p, f.measure, |col| self.face(row, col), label, |p, col, at, focused| {
+        let over = |p, col: usize, at: &card_row::CardAt, focused| {
             match &model.cards[col] {
                 Card::Media(m) if model.kind == Kind::Episode => widgets::still_overlay(p, &tile_facts::of(m), at.rect(),
                     shelf.sty.tile_radius(at.rect(), at.scale), false, f.measure),
@@ -349,7 +349,10 @@ impl FavouritesScreen {
                 Card::Person(person) => card_row::draw_name_under(p, &person.name, at, &shelf.sty, theme::size::LABEL,
                     focused, f.measure),
             }
-        });
+        };
+        let face = |col| self.face(row, col);
+        if alone { return shelf.draw_focused(p, f.measure, face, label, over); }
+        shelf.draw(p, f.measure, face, label, over);
         if !f.records_stops() { return; }
         let targets = Shelf { press: 1.0, ..shelf };
         for col in (0..shelf.n).filter(|&col| Some(col) != shelf.focus).chain(shelf.focus) {
@@ -488,14 +491,14 @@ impl<H: AppLike> Screen<H> for FavouritesScreen {
             if !crate::ui::on_axis(shelf - up, up + row.kind.style().row_h() + down, SCR_H, 0.0) { continue; }
             card_row::draw_heading(p, row.kind.title(), "", MARGIN_X, shelf - up, f32::INFINITY,
                 f.measure);
-            self.draw_row(i, focus, f, p);
+            self.draw_row(i, false, focus, f, p);
         }
     }
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }
     fn redraw_focused(&self, f: &mut DrawFrame<'_, '_, H>, focus: Option<FocusKey<u32>>) {
         let Some((row, col)) = focus.filter(|key| key.entry == self.entry).and_then(|key| self.locate(key.elem)) else { return };
         let p = f.painter.alpha(f.page_alpha);
-        self.tile(row, col, true, f, p);
+        self.draw_row(row, true, Some((row, col)), f, p);
     }
     fn links(&self, out: &mut Vec<Link>) {
         use crate::ui::containers::tabs::STRIP;

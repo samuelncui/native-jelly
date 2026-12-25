@@ -2393,7 +2393,7 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // lift and its band, and so do the rows of the library's wall. A playlist and its entries no longer record
 // a synopsis.
 // Previous pin: 0x50c61dd10460e53d.
-const SCREEN_SHAPES_PIN: u64 = 0;
+const SCREEN_SHAPES_PIN: u64 = 0xeb5d54ec3834b0fb;
 
 #[cfg(test)]
 mod arg_tests {

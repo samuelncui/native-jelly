@@ -318,8 +318,8 @@ impl CollectionScreen {
     fn status_overlay<'a>(collection: Option<&Collection>, tick: u32,
         measure: &dyn nj_machine::machine::Measure) -> StatusOverlay<'a> {
         if let Some(c) = collection.filter(|c| Self::members_missing(c)) {
-            let cell = crate::ui::poster_grid::cell(0, GRID_TOP, 0.0, &[]);
-            let tiles = StatusTiles::row(cell, crate::ui::poster_grid::GAP, crate::ui::poster_grid::COLS);
+            let cell = Rect::new(STYLE.margin_x, GRID_TOP, STYLE.w, STYLE.h);
+            let tiles = StatusTiles::row(cell, STYLE.gap(), COLS);
             let kind = if c.status == CollectionStatus::Failed { StatusKind::Failed } else { StatusKind::Working };
             let overlay = StatusOverlay::new(Self::status_frame(), nj_platform::i18n::msg::browse_home_failed_c(), kind)
                 .block(crate::appkit::unread::GLYPH, tiles).phase(tick);
@@ -888,7 +888,7 @@ mod tests {
         store.edit_for_test(|c| { c.items.clear(); c.status = CollectionStatus::Loading; c.summary = "A long collection summary that runs on. ".repeat(40); });
         let c = store.view().current().unwrap();
         let loading = CollectionScreen::status_overlay(Some(c), 0, &FixtureMeasure);
-        assert_eq!((loading.kind, loading.tiles.map(|t| t.first.y)), (StatusKind::Working, Some(screen.cell(0).y)));
+        assert_eq!((loading.kind, loading.tiles.map(|t| t.first.y)), (StatusKind::Working, Some(screen.wall(c, None, 1.0).at(0).rest.y)));
 
         store.edit_for_test(|c| c.status = CollectionStatus::Failed);
         let c = store.view().current().unwrap();

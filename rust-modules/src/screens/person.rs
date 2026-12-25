@@ -651,7 +651,7 @@ impl PersonScreen {
     /// failed, so the page does not move, and the words of a failure or an empty answer.
     fn shelf_state(&self, p: &Person, ms: u32) -> StatusOverlay<'static> {
         let first = Rect::new(SHELF_STYLE.margin_x, self.shelf_row_y(p, 0), SHELF_STYLE.w, SHELF_STYLE.h);
-        let tiles = StatusTiles::row(first, SHELF_STYLE.gap, (SCR_W / SHELF_STYLE.w).ceil() as usize);
+        let tiles = StatusTiles::row(first, SHELF_STYLE.gap(), (SCR_W / SHELF_STYLE.w).ceil() as usize);
         let read_out = if p.unread {
             StatusOverlay::new(Rect::FULL, nj_platform::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
                 .action(nj_platform::i18n::msg::browse_action_retry_c())
@@ -1036,7 +1036,7 @@ impl PersonScreen {
         let ms = self.spin_ms as u32;
         if !person.landed && !person.unread {
             // The heading that has not arrived either.
-            let y = self.shelf_row_y(person, 0) - SHELF_LABEL_H;
+            let y = self.shelf_row_y(person, 0) - HEADING_H;
             crate::ui::widgets::skeleton_bar(
                 p,
                 Rect::new(MARGIN_X, y, 214.0, TITLE_DY),

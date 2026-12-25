@@ -45,9 +45,9 @@ impl LibraryScreen {
 
     /// The first row of the wall, for the frames that stand in for it.
     fn part_tiles(&self) -> Option<StatusTiles> {
-        let first = Rect::new(self.layout.cell_x(0), CONTENT_TOP + self.layout.grid_top() - self.scroll.pos,
-            self.layout.card_w(), self.layout.card_h());
-        self.listing_is_a_part().then(|| StatusTiles::row(first, self.layout.style().gap, self.layout.cols()))
+        let style = self.layout.style();
+        let first = Rect::new(style.margin_x, CONTENT_TOP + self.layout.grid_top() - self.scroll.pos, style.w, style.h);
+        self.listing_is_a_part().then(|| StatusTiles::row(first, style.gap(), self.layout.cols()))
     }
 
     /// The read-out's one control: *Try again* on a failed source, *Clear filters* on a listing the

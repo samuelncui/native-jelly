@@ -453,6 +453,7 @@ impl PlaylistsScreen {
                     clip: Rect::FULL, hover: Hover::Focus, activate: Activate::Direct }); }
             }
         } else {
+            let width = SCR_W - 2.0 * MARGIN_X;
             let empty = TextView::new(msg::jellyfin_playlist_empty(), size::BODY, theme::TEXT_READING)
                 .with_measure(f.measure).h(HAlign::Center).max_lines(3);
             let h = empty.measure_h(width);

@@ -1962,11 +1962,10 @@ mod tests {
         assert_eq!(cut.into_iter().collect::<Vec<_>>(), [("be", ELEM_MARK_WATCHED), ("ru", ELEM_MARK_WATCHED)]);
         assert_eq!(cut_with_alt.into_iter().collect::<Vec<_>>(), [
             ("be", ELEM_RESTART), ("be", ELEM_MARK_WATCHED), ("be", ELEM_MARK_UNWATCHED), ("be", ELEM_FAVOURITE), ("be", ELEM_SHOW),
-            ("cs", ELEM_MARK_WATCHED), ("cs", ELEM_FAVOURITE),
-            ("en", ELEM_FAVOURITE),
+            ("cs", ELEM_MARK_WATCHED),
             ("es", ELEM_RESTART),
-            ("pt-BR", ELEM_MARK_WATCHED), ("pt-BR", ELEM_FAVOURITE),
-            ("ru", ELEM_RESTART), ("ru", ELEM_MARK_WATCHED), ("ru", ELEM_MARK_UNWATCHED), ("ru", ELEM_FAVOURITE),
+            ("pt-BR", ELEM_FAVOURITE),
+            ("ru", ELEM_MARK_WATCHED), ("ru", ELEM_MARK_UNWATCHED), ("ru", ELEM_FAVOURITE),
         ]);
     }
 
