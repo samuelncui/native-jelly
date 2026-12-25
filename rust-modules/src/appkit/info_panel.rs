@@ -511,16 +511,17 @@ type Stage = [String; 3];
 
 /// A lane's line: the format in the file, then the one the server converts it to and the one that is
 /// played, each only where it differs from the one before it and with only the parts that changed. A
-/// part that a stage does not state is no difference; the next stage that states it fills it in.
-/// `None` without a first stage.
-fn lane_line([file, server, played]: [Option<Stage>; 3]) -> Option<String> {
-    let mut stages = vec![file?];
-    for next in [server, played].into_iter().flatten() {
-        let last = stages.last_mut()?;
-        if last.iter().zip(&next).any(|(a, b)| !a.is_empty() && !b.is_empty() && a != b) {
-            stages.push(next);
-        } else {
-            last.iter_mut().zip(next).filter(|(part, _)| part.is_empty()).for_each(|(part, stated)| *part = stated);
+/// part that a stage does not state is no difference; the next stage that states it fills it in. The
+/// line begins with the first stage that is known, `None` without any: of a live channel nothing says
+/// what the server receives, only what it sends.
+fn lane_line(lane: [Option<Stage>; 3]) -> Option<String> {
+    let mut stages: Vec<Stage> = Vec::new();
+    for next in lane.into_iter().flatten().filter(|stage| stage.iter().any(|part| !part.is_empty())) {
+        match stages.last_mut() {
+            Some(last) if !last.iter().zip(&next).any(|(a, b)| !a.is_empty() && !b.is_empty() && a != b) => {
+                last.iter_mut().zip(next).filter(|(part, _)| part.is_empty()).for_each(|(part, stated)| *part = stated);
+            }
+            _ => stages.push(next),
         }
     }
     let mut shown = Stage::default();
@@ -534,7 +535,8 @@ fn lane_line([file, server, played]: [Option<Stage>; 3]) -> Option<String> {
         }
         changed.join(" \u{b7} ")
     };
-    Some(stages.into_iter().map(&mut text).collect::<Vec<_>>().join(" \u{2192} "))
+    let line = stages.into_iter().map(&mut text).collect::<Vec<_>>().join(" \u{2192} ");
+    (!line.is_empty()).then_some(line)
 }
 
 /// One line's advance.
@@ -946,7 +948,9 @@ mod tests {
         let f = |codec: &str, channels, rate| Some(crate::appkit::track_menu::audio_format_parts(codec, channels, rate));
         const THD: &str = "Dolby TrueHD Atmos";
         for (stages, line) in [
-            ([None, f("AC-3", 0, 0), None], None),
+            // no audio at all, and a live channel, whose source nothing describes
+            ([None, f("", 0, 0), None], None),
+            ([None, f("AC-3", 0, 0), f("AC-3", 2, 48_000)], Some("AC-3 \u{b7} 2 ch \u{b7} 48 kHz")),
             ([f(THD, 8, 48_000), f(THD, 0, 0), None], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz")),
             ([f(THD, 8, 48_000), f(THD, 0, 0), f(THD, 8, 48_000)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz")),
             ([f("E-AC-3", 6, 0), f("E-AC-3", 0, 0), f("E-AC-3", 6, 48_000)], Some("E-AC-3 · 6 ch · 48 kHz")),
