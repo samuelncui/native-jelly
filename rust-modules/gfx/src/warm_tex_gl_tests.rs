@@ -144,6 +144,13 @@ fn a_cleared_window_has_round_corners_and_leaves_the_page_around_it() {
         }
         draw_rrect(700.0, 350.0, 100.0, 100.0, 0.0, 0.0, [1.0f32, 0.0, 0.0, 1.0].as_ptr());
         assert_eq!(at(&pixels(), 750, 400), [255, 0, 0, 255], "the next draw paints again");
+        // Half-transparent red over nothing, and again over itself: with an opaque colour a wrong factor
+        // for the alpha would not show.
+        for want in [128u8, 191] {
+            draw_rrect(850.0, 350.0, 100.0, 100.0, 0.0, 0.0, [1.0f32, 0.0, 0.0, 0.5].as_ptr());
+            let got = at(&pixels(), 900, 400);
+            assert!([got[0], got[3]].iter().all(|v| v.abs_diff(want) <= 1), "half red over the window: {got:?}, not {want}");
+        }
     }
 }
 
