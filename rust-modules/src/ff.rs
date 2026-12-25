@@ -646,7 +646,8 @@ unsafe fn dovi_conf(cp: *const AVCodecParameters) -> Option<AVDOVIDecoderConfigu
 /// What the container said about a stream's colour: the three H.273 code points from
 /// `AVCodecParameters`, plus the mastering display and content light level from the stream's coded
 /// side data when the demuxer found them (Matroska's `Colour` element fills them; each only when the
-/// file states it). Read for VP9, whose bitstream cannot carry the transfer function.
+/// file states it). `player::picture` reads the rest from the bitstream where one carries it; VP9's
+/// cannot, so there this is all there is.
 unsafe fn container_hdr(cp: *const AVCodecParameters) -> crate::player::vp9_hdr::ContainerHdr {
     use crate::player::vp9_hdr::{parse_cll, parse_mastering, ContainerHdr};
     let mut h = ContainerHdr {
@@ -3546,7 +3547,7 @@ fn annexb_parameter_sets(bytes: &[u8], is_hevc: bool) -> Vec<u8> {
 /// length that runs past the packet ends the walk ([`nal_end`]); Annex-B bytes ahead of the first
 /// start code are not a NAL, and the zero bytes that pad a NAL before the next start code are not
 /// part of it.
-fn nal_units(d: &[u8], framing: NalFraming) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn nal_units(d: &[u8], framing: NalFraming) -> impl Iterator<Item = &[u8]> {
     let mut i = match framing {
         NalFraming::Length(_) => 0,
         NalFraming::AnnexB => annexb_start(d, 0).map_or(d.len(), |(at, prefix)| at + prefix),
@@ -3742,7 +3743,7 @@ fn strip_hdr10plus_sei(nal: &[u8]) -> SeiStrip {
 
 /// An SEI payload with its emulation-prevention bytes removed (`00 00 03` reads as `00 00`), so
 /// message sizes count the bytes they describe.
-fn sei_rbsp(ebsp: &[u8]) -> Vec<u8> {
+pub(crate) fn sei_rbsp(ebsp: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(ebsp.len());
     let mut zeros = 0;
     for &b in ebsp {
@@ -4991,6 +4992,11 @@ unsafe fn log_hls_video_change(fmt: *mut AVFormatContext) {
             continue;
         }
         let (id, w, h) = ((*cp).codec_id, (*cp).width, (*cp).height);
+        // For every segment, not only a change: a session that starts has cleared it.
+        if let Some(framing) = VideoFraming::of_codec_id(id) {
+            *SHARED.picture.lock().unwrap() =
+                Some(crate::player::picture::Picture::of_container(framing.load_video(), (*cp).profile, &[], container_hdr(cp)));
+        }
         // Pack (codec_id, width, height) into one word so the compare-and-store is a single
         // atomic and two threads cannot interleave a half-updated triple.
         let key =
@@ -9862,10 +9868,18 @@ pub(crate) fn demux(
                         ));
                     }
                 }
-                // A VP9 stream's PQ is in the container only; hand it to the pump, which writes it into
-                // the sourceInfo envelope ACB is sent. Always replaced, so a previous stream's colour
-                // cannot outlive it.
-                *SHARED.container_hdr.lock().unwrap() = if is_vp9 { Some(container_hdr(vcp)) } else { None };
+                // What the picture is, for the diagnostics and for the pump, which writes a VP9 stream's
+                // PQ into the sourceInfo envelope ACB is sent. Always replaced, so a previous stream's
+                // colour cannot outlive it. The first keyframe completes it below.
+                let mut picture = crate::player::picture::Picture::of_container(
+                    framing.load_video(),
+                    (*vcp).profile,
+                    if is_av1 { av1_ed } else { &[] },
+                    container_hdr(vcp),
+                );
+                *SHARED.picture.lock().unwrap() = Some(picture);
+                let mut picture_complete = false;
+                let hdr10_plus_before = SEI_STRIPPED.load(Ordering::Relaxed);
                 crate::player::log(&format!(
                     "ff: param_sets={} bytes nal_framing={:?} is_hevc={} is_av1={} is_vp9={} av1_cfg={}B",
                     param_blob.len(),
@@ -10000,6 +10014,12 @@ pub(crate) fn demux(
                                 &mut aubuf,
                             )
                         };
+                        if !picture_complete && kf.is_key() {
+                            picture_complete = true;
+                            picture.read_keyframe(&aubuf);
+                            picture.hdr10_plus = SEI_STRIPPED.load(Ordering::Relaxed) != hdr10_plus_before;
+                            *SHARED.picture.lock().unwrap() = Some(picture);
+                        }
                         let pts = pts_ns(pkt, vst);
                         if DIAG_FIRST.swap(false, Ordering::Relaxed) {
                             let n = aubuf.len().min(40);
