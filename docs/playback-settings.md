@@ -186,9 +186,10 @@ choose a liblxa route by hand. Off is the default. The PCM row never reads them.
 row does not offer reads as unset.
 
 **What the owner sees and the log.** During playback the Info card follows the sound in one line,
-*Audio*, under its tag row: the track's codec, channels and rate, what the server transcodes it to
+*Audio*, under its tag row: the track's format, channels and rate, what the server transcodes it to
 if it does, and what is played, each only where it differs from the one before, and with only the
-numbers that changed: `Dolby TrueHD Atmos · 8 ch · 48 kHz → AC-3 · 6 ch`. The last comes from the
+parts that changed: `Dolby TrueHD Atmos · 8 ch · 48 kHz → AC-3 · 6 ch`. A DTS track is named by its
+profile, *DTS:X*, *DTS-HD MA*, *DTS-HD HRA* or *DTS*. The last comes from the
 pipeline's own state (`player::audio_format`): the converter's output, a DTS core's own header, or
 the demuxed stream as it is. The *Audio* row of the playback diagnostics ends with the route, by its
 row's label (*System* for a track no row covers). The event log has, at boot,

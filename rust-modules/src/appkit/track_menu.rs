@@ -2240,16 +2240,30 @@ mod tests {
     fn the_track_the_route_and_what_goes_out_are_named_the_same_way() {
         use nj_platform::devcaps::{AudioRoute, AudioRow};
         let ch = |n| nj_platform::i18n::msg::widgets_tracks_channels(n);
-        assert_eq!(audio_format_label(&crate::player::audio_codec_name("truehd", true, false), 8, 48_000),
+        assert_eq!(audio_format_label(&crate::player::audio_codec_name("truehd", "Dolby TrueHD + Dolby Atmos"), 8, 48_000),
             format!("Dolby TrueHD Atmos \u{b7} {} \u{b7} 48 kHz", ch(8)));
         // The values the converter, the DTS core and the stream as it is give.
-        assert_eq!(audio_format_label(&crate::player::audio_codec_name("pcm_s24le", false, false), 6, 44_100),
+        assert_eq!(audio_format_label(&crate::player::audio_codec_name("pcm_s24le", ""), 6, 44_100),
             format!("PCM \u{b7} {} \u{b7} 44.1 kHz", ch(6)));
-        assert_eq!(crate::player::audio_codec_name("ac3", false, false), "AC-3");
-        assert_eq!(crate::player::audio_codec_name("eac3", false, false), "E-AC-3");
-        assert_eq!(crate::player::audio_codec_name("dca", false, false), "DTS");
-        assert_eq!(crate::player::audio_codec_name("dts", false, true), "DTS-HD");
-        assert_eq!(crate::player::audio_codec_name("flac", false, false), "FLAC");
+        // Each track by the name of its own profile, in any case (`Stream::profile` is lowercase); a
+        // DTS profile without an extension is DTS, and Atmos belongs to Dolby's two codecs alone.
+        for (codec, profile, name) in [
+            ("ac3", "", "AC-3"),
+            ("eac3", "", "E-AC-3"),
+            ("eac3", "dolby digital plus + dolby atmos", "E-AC-3 Atmos"),
+            ("truehd", "", "Dolby TrueHD"),
+            ("ac3", "dolby truehd + dolby atmos", "AC-3"),
+            ("dts", "", "DTS"),
+            ("dca", "dts-es", "DTS"),
+            ("dts", "dts-hd ma", "DTS-HD MA"),
+            ("dts", "dts-hd hra", "DTS-HD HRA"),
+            ("dts", "dts-hd ma + dts:x", "DTS:X"),
+            ("dca", "DTS-HD MA + DTS:X IMAX", "DTS:X"),
+            ("eac3", "dts-hd ma + dts:x", "E-AC-3"),
+            ("flac", "", "FLAC"),
+        ] {
+            assert_eq!(crate::player::audio_codec_name(codec, profile), name, "{codec} {profile:?}");
+        }
         assert_eq!(audio_format_label("AC-3", 0, 0), "AC-3", "nothing unknown is shown");
         assert_eq!(audio_output_label("truehd", false, Some((AudioRow::Truehd, AudioRoute::GstLpcm))),
             audio_route_label(AudioRow::Truehd, AudioRoute::GstLpcm), "the route that was taken");
@@ -2877,7 +2891,7 @@ mod tests {
                     rate: 0,
                     can_normalize_loudness: true,
                     immersive: true,
-                    dts_hd: false,
+                    profile: String::new(),
                 }),
                 keep_open: false,
             }

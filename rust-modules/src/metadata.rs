@@ -358,6 +358,11 @@ pub(crate) fn resume_ns(resume_ms: i64, dur_ms: i64) -> i64 {
     }
 }
 
+/// Does an audio track's `profile` say Dolby Atmos? The rule is [`Stream::has_atmos`]'s.
+pub(crate) fn is_atmos_profile(profile: &str) -> bool {
+    profile.to_ascii_lowercase().contains("atmos")
+}
+
 /// Friendly display name for an audio/subtitle codec id — the ONE codec→name map (the track
 /// menu's section accessory and the Info card's track line both read it, so the same track
 /// can't be named two ways).
@@ -971,7 +976,7 @@ impl Stream {
     /// composition and the codec half of it varies (`"dolby digital plus + dolby atmos"` here,
     /// but TrueHD and AC-4 compose the same way). "atmos" is the part that means Atmos.
     pub(crate) fn has_atmos(&self) -> bool {
-        self.profile.to_ascii_lowercase().contains("atmos")
+        is_atmos_profile(&self.profile)
     }
 
     /// A DTS track with an HD extension, by its profile (`DTS-HD MA`, `DTS-HD HRA`, `DTS:X`), as

@@ -267,7 +267,7 @@ impl InfoPanelState {
             &crate::route::stream_vcodec(ps),
         );
         // What is playing, one line for each lane (`line_labels`); nothing before a stream is there.
-        let lines: [Option<String>; 1] = [now_fact.as_ref().and_then(|_| lane_line(audio_stages(ps, audio)))];
+        let lines: [Option<String>; 1] = [now_fact.as_ref().and_then(|_| lane_line(audio_stages(ps)))];
         let n_lines = lines.iter().flatten().count();
         // metadata line (genres · year · duration) + capability badges. Built and FIT here, before the
         // title/synopsis layout below, rather than inside its own draw block further down — see
@@ -559,20 +559,12 @@ fn text_column(measure: &dyn nj_machine::machine::Measure) -> (f32, f32) {
 }
 
 /// The audio lane (`lane_line`): the track as the source has it, what the server sends by the route,
-/// and what goes out by the pipeline. `listed` are the item's own tracks.
-fn audio_stages(ps: &crate::route::PlaybackSession, listed: &[metadata::Stream]) -> [Option<Stage>; 3] {
+/// and what goes out by the pipeline.
+fn audio_stages(ps: &crate::route::PlaybackSession) -> [Option<Stage>; 3] {
     use crate::appkit::track_menu::audio_format_parts;
-    use crate::player::audio_codec_name;
-    use crate::route::{stream_track_atmos, stream_track_dts_hd};
-    let dts_hd = stream_track_dts_hd(ps);
-    let source = crate::route::source_audio_track(ps).map(|(codec, channels, rate)| {
-        // The source's own profile: what the route knows of Atmos is what it feeds, which a
-        // transcode does not carry.
-        let track = listed.iter().find(|s| s.id != 0 && s.id == crate::route::cur_audio_sid(ps));
-        let atmos = track.map_or_else(|| stream_track_atmos(ps), |s| s.has_atmos());
-        audio_format_parts(&audio_codec_name(&codec, atmos, dts_hd), channels, rate)
-    });
-    let server = audio_format_parts(&audio_codec_name(&crate::route::stream_acodec(ps), stream_track_atmos(ps), dts_hd), 0, 0);
+    let source = crate::route::source_audio_track(ps)
+        .map(|(name, channels, rate)| audio_format_parts(&name, channels, rate));
+    let server = audio_format_parts(&crate::route::stream_audio_name(ps), 0, 0);
     let played = crate::player::audio_format().map(|f| audio_format_parts(&f.codec, f.channels, f.rate));
     [source, Some(server), played]
 }
@@ -959,7 +951,10 @@ mod tests {
             ([f(THD, 8, 48_000), f(THD, 0, 0), f(THD, 8, 48_000)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz")),
             ([f("E-AC-3", 6, 0), f("E-AC-3", 0, 0), f("E-AC-3", 6, 48_000)], Some("E-AC-3 · 6 ch · 48 kHz")),
             ([f(THD, 8, 48_000), f(THD, 0, 0), f("AC-3", 6, 48_000)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz → AC-3 · 6 ch")),
-            ([f("DTS-HD", 8, 96_000), f("DTS-HD", 0, 0), f("DTS", 6, 48_000)], Some("DTS-HD · 8 ch · 96 kHz → DTS · 6 ch · 48 kHz")),
+            ([f("DTS:X", 8, 48_000), f("DTS:X", 0, 0), f("DTS:X", 8, 48_000)], Some("DTS:X · 8 ch · 48 kHz")),
+            ([f("DTS:X", 8, 48_000), f("DTS:X", 0, 0), f("DTS", 6, 48_000)], Some("DTS:X · 8 ch · 48 kHz → DTS · 6 ch")),
+            ([f("DTS-HD MA", 8, 96_000), f("DTS-HD MA", 0, 0), f("DTS", 6, 48_000)], Some("DTS-HD MA · 8 ch · 96 kHz → DTS · 6 ch · 48 kHz")),
+            ([f(THD, 8, 48_000), f(THD, 0, 0), f("PCM", 8, 48_000)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz → PCM")),
             ([f("FLAC", 2, 48_000), f("FLAC", 0, 0), f("PCM", 2, 48_000)], Some("FLAC · 2 ch · 48 kHz → PCM")),
             ([f("PCM", 2, 44_100), f("PCM", 0, 0), f("PCM", 2, 48_000)], Some("PCM · 2 ch · 44.1 kHz → 48 kHz")),
             ([f(THD, 8, 48_000), f("E-AC-3", 0, 0), f("E-AC-3", 0, 0)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz → E-AC-3")),

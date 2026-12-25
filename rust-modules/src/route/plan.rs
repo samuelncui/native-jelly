@@ -153,9 +153,9 @@ pub(crate) struct CarriedAudio {
     pub(crate) can_normalize_loudness: bool,
     /// Dolby Atmos (`metadata::Stream::has_atmos`) — the Load payload's `contents.immersive`.
     pub(crate) immersive: bool,
-    /// A DTS track with an HD extension (DTS-HD MA, DTS-HD HRA, DTS:X), by its profile: the DTS-HD
-    /// row of Settings → Audio output, not the DTS one.
-    pub(crate) dts_hd: bool,
+    /// The source track's profile as the server's probe names it (`metadata::Stream::profile`), empty
+    /// when unknown: what the track is called, and [`dts_hd`](Self::dts_hd).
+    pub(crate) profile: String,
 }
 
 impl CarriedAudio {
@@ -174,8 +174,14 @@ impl CarriedAudio {
             rate: s.sample_rate,
             can_normalize_loudness: s.can_normalize_loudness,
             immersive: s.has_atmos(),
-            dts_hd: s.is_dts_hd(),
+            profile: s.profile.clone(),
         }
+    }
+
+    /// A DTS track with an HD extension (DTS-HD MA, DTS-HD HRA, DTS:X), by its profile: the DTS-HD
+    /// row of Settings → Audio output, not the DTS one.
+    pub(crate) fn dts_hd(&self) -> bool {
+        nj_platform::devcaps::is_dts_hd_profile(&self.profile)
     }
 
     /// A track the route NAMES (`sid`, e.g. a retry's or the session's earlier pick) whose stream
@@ -192,7 +198,7 @@ impl CarriedAudio {
             rate: 0,
             can_normalize_loudness: false,
             immersive: false,
-            dts_hd: false,
+            profile: String::new(),
         }
     }
 }

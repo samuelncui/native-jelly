@@ -4644,10 +4644,25 @@ pub(crate) fn stream_achannels(ps: &PlaybackSession) -> i64 {
             == nj_platform::devcaps::audio_codec_id(&ps.stream_acodec)
     }).map_or(0, |track| track.channels)
 }
-/// The playing audio track as the source has it (codec, channels, rate in Hz; 0 when unknown),
+/// The playing audio track as the source has it (name, channels, rate in Hz; 0 when unknown),
 /// whatever the server sends: the start of the Info card's audio line. `None` with no audio track.
 pub(crate) fn source_audio_track(ps: &PlaybackSession) -> Option<(String, u32, u32)> {
-    ps.cur_audio.as_ref().map(|t| (t.codec.clone(), t.channels.max(0) as u32, t.rate.max(0) as u32))
+    ps.cur_audio.as_ref().map(|t| (source_audio_name(ps), t.channels.max(0) as u32, t.rate.max(0) as u32))
+}
+/// What the source's track is called ([`crate::player::audio_codec_name`]); by its codec alone where
+/// the track's own facts are unknown.
+pub(crate) fn source_audio_name(ps: &PlaybackSession) -> String {
+    match ps.cur_audio.as_ref().filter(|t| !t.codec.is_empty()) {
+        Some(t) => crate::player::audio_codec_name(&t.codec, &t.profile),
+        None => crate::player::audio_codec_name(&ps.src_acodec, ""),
+    }
+}
+/// What the audio that the server sends is called. It is the source's own profile, unless the server
+/// converted the track and its Atmos did not survive ([`stream_track_atmos`]).
+pub(crate) fn stream_audio_name(ps: &PlaybackSession) -> String {
+    let profile = ps.cur_audio.as_ref().map_or("", |t| t.profile.as_str());
+    let kept = stream_track_atmos(ps) || !crate::metadata::is_atmos_profile(profile);
+    crate::player::audio_codec_name(&ps.stream_acodec, if kept { profile } else { "" })
 }
 /// The carried track's sample rate in Hz, under the same codec check as [`stream_achannels`]; 0
 /// when unknown.
@@ -4815,7 +4830,7 @@ pub(crate) fn stream_track_atmos(ps: &PlaybackSession) -> bool {
 /// Settings → Audio output's DTS-HD row decides its route, not the DTS one. An unknown track is
 /// the core alone.
 pub(crate) fn stream_track_dts_hd(ps: &PlaybackSession) -> bool {
-    ps.cur_audio.as_ref().is_some_and(|a| a.dts_hd)
+    ps.cur_audio.as_ref().is_some_and(CarriedAudio::dts_hd)
 }
 /// Override the audio codec used to build the Load payload — set by a native audio-track
 /// switch to the chosen track's codec before the direct-play reload.
@@ -8362,7 +8377,7 @@ pub(crate) enum LegacyAction {
 
 pub(crate) fn legacy_action(ps: &PlaybackSession) -> LegacyAction {
     match (live_family(ps), ps.cur_audio.as_ref()) {
-        (RouteFamily::Direct, Some(a)) if audio_track_direct_plays(ps, &a.codec, a.dts_hd, a.channels) => {
+        (RouteFamily::Direct, Some(a)) if audio_track_direct_plays(ps, &a.codec, a.dts_hd(), a.channels) => {
             LegacyAction::Native {
                 ordinal: a.ordinal,
                 codec: a.codec.clone(),
@@ -9057,7 +9072,7 @@ pub(crate) fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSessio
         rate: 0,
         can_normalize_loudness: capable,
         immersive: false,
-        dts_hd: false,
+        profile: String::new(),
     });
     ps.auto_original = route.base_present.then(|| AutoOriginalCandidate {
         direct: route.remux.is_none(),
@@ -9101,7 +9116,7 @@ pub(crate) fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSessio
 /// CONTAINER audio ordinal (the menu converts its row via metadata::audio_ordinal); `audio` itself
 /// is the frozen `CarriedAudio` snapshot (issue #266) the menu built via `CarriedAudio::from_stream`.
 pub(crate) fn commit_audio_selection(ps: &mut PlaybackSession, audio: CarriedAudio) {
-    if forced_direct_play(ps) && !audio_track_direct_plays(ps, &audio.codec, audio.dts_hd, audio.channels) {
+    if forced_direct_play(ps) && !audio_track_direct_plays(ps, &audio.codec, audio.dts_hd(), audio.channels) {
         ps.play_verdict = Some(PlayVerdict::Forced(ForcedFailure::AudioNeedsConversion));
         return;
     }
@@ -9122,7 +9137,7 @@ pub(crate) fn commit_audio_selection(ps: &mut PlaybackSession, audio: CarriedAud
     // Original candidate; the queued reload below crosses its own action boundary afterwards.
     let _edit = begin_user_contract_boundary();
     let family = live_family(ps);
-    let direct_plays = audio_track_direct_plays(ps, &audio.codec, audio.dts_hd, audio.channels);
+    let direct_plays = audio_track_direct_plays(ps, &audio.codec, audio.dts_hd(), audio.channels);
     match family {
         // The recovery declaration captures one exact source/audio pairing. Once the user changes
         // that pairing while HLS is live, do not later resurrect the old track behind their back.

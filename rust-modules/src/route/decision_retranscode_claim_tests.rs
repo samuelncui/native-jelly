@@ -46,7 +46,7 @@ fn install(ps: &mut PlaybackSession, lb: &JfLoopback) {
                 rate: 0,
                 can_normalize_loudness: false,
                 immersive: false,
-                dts_hd: false,
+                profile: String::new(),
             }),
             ..Default::default()
         },

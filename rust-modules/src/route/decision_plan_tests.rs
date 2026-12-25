@@ -90,7 +90,7 @@ fn apply_plan_installs_contract_outcome_audio() {
         rate: 0,
         can_normalize_loudness: true,
         immersive: false,
-        dts_hd: false,
+        profile: String::new(),
     };
     let audio = crate::catalog::AudioEnhancements { boost_dialog: true, normalize_loudness: false };
     apply_plan(

@@ -683,11 +683,15 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     }
     v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_video(), video));
 
-    let mut audio = chain(crate::route::source_acodec(ps), crate::route::stream_acodec(ps), &audio_payload(d, bypass_output));
-    // Under the bypass the output format names Atmos itself.
+    // Through the TV's own sound output the Load may name a carrier (liblxa's): the row names what is in it.
+    let past_load = d.load_a != 0
+        && crate::player::audio_output().is_some_and(|(_, route)| nj_platform::devcaps::dts_through_tv_output(route));
+    let mut payload = if past_load { bypass_output() } else { audio_payload(d, bypass_output) };
+    // The Load names Atmos beside its codec (`contents.immersive`); the bypass's format has it already.
     if crate::route::stream_immersive(ps) && !d.audio_bypass {
-        audio.push_str(" · Dolby Atmos");
+        payload.push_str(" Atmos");
     }
+    let mut audio = chain(crate::route::source_audio_name(ps), crate::route::stream_audio_name(ps), &payload);
     // Issue #266: only when the server DEMONSTRABLY applied the DSP — `Unverified`/`Refused`/`Off`
     // say nothing was provably added to this stream, so the row must not claim it.
     let applied = crate::route::applied_audio_enhancements(ps);
@@ -1502,12 +1506,14 @@ fn audio_payload(d: &crate::player::Diag, bypass_output: impl FnOnce() -> String
     } else if d.load_a == 0 {
         nj_platform::i18n::msg::browse_diagnostics_no_audio_payload().to_string()
     } else {
-        d.load_a_str().to_string()
+        // Starfish's own name for E-AC-3 is "AC3 PLUS".
+        let declared = if d.load_a_str() == "AC3 PLUS" { "eac3" } else { d.load_a_str() };
+        crate::player::audio_codec_name(declared, "")
     }
 }
 
-/// What the audio bypass sends (`player::audio_format`), written as on the Info card; "—" before the
-/// format is known.
+/// What goes out where the Load does not say it (`player::audio_format`), written as on the Info card;
+/// "—" before the format is known.
 fn bypass_output() -> String {
     match crate::player::audio_format().filter(|f| f.channels > 0 || f.rate > 0) {
         Some(f) => crate::appkit::track_menu::audio_format_label(&f.codec, f.channels, f.rate),
@@ -1529,7 +1535,8 @@ fn no_audio_sent(d: &crate::player::Diag) -> bool {
 /// H264` is the payload lying to the decoder, which is this repo's documented silent-audio /
 /// stalled-video bug. `hevc → h264 → H265` is the same mistake the other way. The middle stage is
 /// collapsed when it equals the source, so a direct play reads `h264 → H264` and only a real
-/// server-side transform costs the extra arrow.
+/// server-side transform costs the extra arrow. A payload that repeats the name of the stage before
+/// it, alone or with its format (`DTS:X · 8 ch`), takes that stage's place.
 fn chain(src: String, sent: String, payload: &str) -> String {
     let src = if src.is_empty() {
         "—".to_string()
@@ -1541,7 +1548,10 @@ fn chain(src: String, sent: String, payload: &str) -> String {
     } else {
         sent
     };
-    if src == sent {
+    let named = payload.strip_prefix(sent.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(" · "));
+    if src == sent && named {
+        payload.to_string()
+    } else if src == sent || named {
         format!("{src} → {payload}")
     } else {
         format!("{src} → {sent} → {payload}")
@@ -2635,7 +2645,9 @@ mod tests {
         assert_ne!(t, crate::ui::widgets::Tone::Fault, "the attached bypass sends the sound: not a fault");
         assert!(!val.contains(none), "{val}");
         assert_eq!(audio_payload(&bypass, || "DTS · 6 ch · 48 kHz".into()), "DTS · 6 ch · 48 kHz");
-        assert_eq!(audio_payload(&diag(false, false, 4), || unreachable!()), "DTS");
+        for (load_a, name) in [(1, "AC-3"), (2, "E-AC-3"), (3, "AAC"), (4, "DTS"), (5, "PCM"), (6, "Opus")] {
+            assert_eq!(audio_payload(&diag(false, false, load_a), || unreachable!()), name);
+        }
         for key in ["A/V sync", "Feed", "Queues"] {
             assert_eq!(row(&bypass, key), row(&base, key), "{key} does not depend on the audio route");
         }
@@ -2649,6 +2661,8 @@ mod tests {
         use crate::appkit::track_menu::{audio_format_label, audio_output_label};
         // Renamed because `Route::` stands for a page in this layer (ci/check-deps.sh).
         use nj_platform::devcaps::{AudioRoute as Output, AudioRow};
+        use crate::ui::widgets::{FIELD_VAL_SZ, FIELD_VAL_W};
+        use nj_machine::machine::Measure;
         let _serial = nj_base::testlock::serial();
         let bypass = crate::player::Diag { audio_bypass: true, bypass_attached: true, ..Default::default() };
         for language in nj_platform::i18n::SHIPPED {
@@ -2656,15 +2670,16 @@ mod tests {
             for row in AudioRow::ALL {
                 for &route in row.choices() {
                     let sent = |codec: &str| audio_payload(&bypass, || audio_format_label(codec, 8, 192_000));
+                    let chain = |sent: &str, payload: &str| chain("Dolby TrueHD Atmos".into(), sent.into(), payload);
                     let way = match route {
-                        Output::GstPassthrough => chain("truehd".into(), "truehd".into(), &sent("Dolby TrueHD Atmos")),
-                        Output::GstLpcm => chain("truehd".into(), "truehd".into(), &sent("PCM")),
-                        Output::ServerTranscode => chain("truehd".into(), "eac3".into(), "AC3 PLUS"),
-                        _ => chain("truehd".into(), "truehd".into(), "AC3 PLUS"),
+                        Output::GstPassthrough => chain("Dolby TrueHD Atmos", &sent("Dolby TrueHD Atmos")),
+                        Output::GstLpcm => chain("Dolby TrueHD Atmos", &sent("PCM")),
+                        Output::ServerTranscode => chain("E-AC-3", "E-AC-3"),
+                        _ => chain("Dolby TrueHD Atmos", "E-AC-3"),
                     };
                     let val = format!("{way} · {}", audio_output_label("truehd", false, Some((row, route))));
-                    let lines = crate::ui::widgets::value_lines(&val, FIELD_COL_W);
-                    assert_eq!(lines.len(), 1, "{}: {val} wraps", language.tag());
+                    let w = nj_base::fontcov::advances::ShippedMeasure.width_str(&val, FIELD_VAL_SZ, false);
+                    assert!(w <= FIELD_VAL_W * crate::ui::fit::HEADROOM, "{}: {val} is {w}px", language.tag());
                 }
             }
         }
@@ -3278,8 +3293,17 @@ mod tests {
             chain("hevc".into(), "h264".into(), "H265"),
             "hevc → h264 → H265"
         );
+        // the audio lane names the Load's codec as the track's: a payload that repeats a name adds no stage
+        assert_eq!(chain("E-AC-3 Atmos".into(), "E-AC-3 Atmos".into(), "E-AC-3 Atmos"), "E-AC-3 Atmos");
+        assert_eq!(chain("DTS:X".into(), "DTS:X".into(), "DTS"), "DTS:X → DTS");
+        assert_eq!(chain("Dolby TrueHD Atmos".into(), "E-AC-3".into(), "E-AC-3"), "Dolby TrueHD Atmos → E-AC-3");
+        assert_eq!(chain("Dolby TrueHD Atmos".into(), "E-AC-3".into(), "AC-3"), "Dolby TrueHD Atmos → E-AC-3 → AC-3");
+        // and so does the bypass's format, for the stage it names and no other
+        assert_eq!(chain("DTS:X".into(), "DTS:X".into(), "DTS:X · 8 ch · 48 kHz"), "DTS:X · 8 ch · 48 kHz");
+        assert_eq!(chain("DTS:X".into(), "DTS:X".into(), "DTS · 6 ch · 48 kHz"), "DTS:X → DTS · 6 ch · 48 kHz");
+        assert_eq!(chain("DTS-HD MA".into(), "DTS-HD MA".into(), "PCM · 8 ch · 48 kHz"), "DTS-HD MA → PCM · 8 ch · 48 kHz");
         // and nothing known yet must not render as blank gaps around arrows
-        assert_eq!(chain(String::new(), String::new(), "—"), "— → —");
+        assert_eq!(chain(String::new(), String::new(), "—"), "—");
     }
 
     /// The Server row's three arms (issue #22's blind spot made visible). A free server is a FACT

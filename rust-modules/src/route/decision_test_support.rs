@@ -68,7 +68,7 @@ pub(super) fn test_original_candidate(subtitle_ordinal: Option<i32>) -> AutoOrig
             rate: 0,
             can_normalize_loudness: false,
             immersive: true,
-            dts_hd: false,
+            profile: String::new(),
         }),
         subtitle_ordinal,
     }

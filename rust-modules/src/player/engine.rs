@@ -1803,7 +1803,7 @@ fn start_bufferfeed_inner(
             // The track as it is, until the demuxer fills in its channels and rate or the
             // converter or the DTS core says what goes out instead.
             crate::player::set_audio_format(Some(crate::player::AudioFormat {
-                codec: crate::player::audio_codec_name(&codec, crate::route::stream_track_atmos(ps), crate::route::stream_track_dts_hd(ps)),
+                codec: crate::route::stream_audio_name(ps),
                 channels: 0,
                 rate: 0,
             }));

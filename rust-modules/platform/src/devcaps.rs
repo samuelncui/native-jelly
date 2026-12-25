@@ -180,6 +180,13 @@ impl AudioRow {
 /// (`libavcodec/profiles.c`), which Jellyfin reports as the stream's `AudioProfile`.
 pub const DTS_HD_PROFILES: [&str; 4] = ["DTS-HD MA", "DTS-HD HRA", "DTS-HD MA + DTS:X", "DTS-HD MA + DTS:X IMAX"];
 
+/// What a DTS track with an HD extension is called, by its profile (any case): "DTS:X" for every
+/// profile that carries it, "DTS-HD MA" or "DTS-HD HRA" otherwise; `None` for another profile.
+pub fn dts_hd_name(profile: &str) -> Option<&'static str> {
+    let known = DTS_HD_PROFILES.iter().find(|p| p.eq_ignore_ascii_case(profile.trim()))?;
+    Some(if known.contains("DTS:X") { "DTS:X" } else { known })
+}
+
 /// Which tracks of its codecs an [`AudioFormat`] covers, by Jellyfin's `AudioProfile`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profiles {
