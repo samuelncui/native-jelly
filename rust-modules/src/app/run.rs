@@ -4543,13 +4543,12 @@ mod lifecycle_regression_tests {
 
             store.prove(&rig, &token);
             step(&mut rig.app, &mut t, vec![]);
-            // the fixture serves no media: the Load is judged where it was asked for, before it fails
-            assert_eq!(rig.app.adapters.player.is_live(), !leave, "leave={leave}");
+            // Judged by whether the restore claimed the park, not by how the fixture's Load ends: that is
+            // a worker's answer, and may be in by now.
+            let state = rig.app.player.lifecycle.state;
+            assert_eq!(!matches!(state, ForegroundState::Suspended { .. }), !leave, "leave={leave}: {state:?}");
             assert!(super::super::lifecycle::restore_owed().is_none(), "leave={leave}");
-            if leave {
-                assert!(matches!(rig.app.player.lifecycle.state, ForegroundState::Suspended { .. }),
-                    "the film that was left was asked for: {:?}", rig.app.player.lifecycle.state);
-            }
+            crate::player::stop_bufferfeed(&mut rig.app.player.session, &mut rig.app.adapters.player); // nothing is left for the next rig
         }
     }
 
@@ -4565,19 +4564,31 @@ mod lifecycle_regression_tests {
         settle(&mut rig.app, &mut t);
         play_with_a_landing_inside_the_dip(&mut rig, &mut t);
         crate::player::lifecycle::set_paused(true); // left while paused
-        switch_away_and_back(&mut rig.app);
-        let failed = rig.app.player.lifecycle.pending_load_attempt().expect("the restore's Load");
-        assert!(crate::route::settle_route_start(&mut rig.app.player.session, failed,
-            crate::route::RouteStartResult::StartFailed));
-        settle(&mut rig.app, &mut t);
-        assert!(matches!(rig.app.player.lifecycle.state, ForegroundState::Prepared { clock: ForegroundClock::Paused, .. }),
+        // Parked, with no Load asked for yet: the app is back in front, and nothing has restored it.
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+        event(&mut rig.app, &mut fr, 0x104);
+        rig.app.window_activity.event(0x106);
+        super::super::bridge::foreground(&mut rig.app.pages);
+        assert!(matches!(rig.app.player.lifecycle.state, ForegroundState::Suspended { clock: ForegroundClock::Paused, .. }),
             "premise: parked, paused: {:?}", rig.app.player.lifecycle.state);
 
-        press_ok(&mut rig.app, &mut t);
-        settle(&mut rig.app, &mut t);
-        // the fixture serves no media, so the Load OK asked for fails again; the park keeps what was asked
-        assert!(matches!(rig.app.player.lifecycle.state, ForegroundState::Prepared { clock: ForegroundClock::Playing, .. }),
+        // OK, through the player's own page and the loop's requests. The playback tick is not run, so
+        // the Load it asks for is still unanswered here, however soon its worker is done.
+        for edge in [nj_machine::machine::Edge::Down, nj_machine::machine::Edge::Up] {
+            let mut ok = crate::ui::fixture::key(nj_machine::machine::Key::Ok, crate::ui::fixture::tick(t + 16));
+            if let nj_machine::machine::InputKind::Key { sym, edge: e, .. } = &mut ok.kind {
+                *sym = crate::ui::consts::SDLK_RETURN;
+                *e = edge;
+            }
+            t += 16;
+            super::super::bridge::frame(&mut rig.app.pages, &mut rig.app.bridge,
+                nj_machine::machine::Tick { ms: t, dt_us: 16_000 }, vec![ok]);
+            let fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+            content_requests(&mut rig.app, &fr);
+        }
+        assert!(matches!(rig.app.player.lifecycle.state, ForegroundState::LoadPending { clock: ForegroundClock::Playing, .. }),
             "OK did not ask to play: {:?}", rig.app.player.lifecycle.state);
+        crate::player::stop_bufferfeed(&mut rig.app.player.session, &mut rig.app.adapters.player); // the Load asked for is not left running
     }
 
     #[test]
