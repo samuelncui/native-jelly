@@ -286,8 +286,7 @@ impl InfoPanelState {
             || d.map(|x| !x.genres.is_empty()).unwrap_or(false)
             || !subs.is_empty()
             || audio.iter().any(|s| s.ad)
-            || now_fact.is_some()
-            || audio.first().and_then(|s| audio_badge(&s.codec)).is_some();
+            || now_fact.is_some();
 
         // `has_tags` is the cheap pre-filter (a handful of comparisons, no allocation) that skips this
         // entirely for the common "nothing at all to report" case; once it's true the row still might
@@ -372,12 +371,10 @@ impl InfoPanelState {
                     },
                 );
             }
-            // badges: rating (from the leaf), top-audio Dolby tag, CC/SDH/AD (from the loaded streams)
+            // badges: rating (from the leaf), CC/SDH/AD (from the loaded streams); the audio format has
+            // a line of its own
             if !rating.is_empty() {
                 push(rating.clone(), ChipKind::Badge);
-            }
-            if let Some(tag) = audio.first().and_then(|s| audio_badge(&s.codec)) {
-                push(tag, ChipKind::Badge);
             }
             if !subs.is_empty() {
                 push(nj_platform::i18n::msg::widgets_badge_cc().to_string(), ChipKind::Badge);
@@ -445,14 +442,14 @@ impl InfoPanelState {
         // `chips`/`n` were already measured and fit above, so this is draw-only.
         //
         // **Issue #26.** This row used to draw every candidate unconditionally and let `mx` run past
-        // the action column whenever an item had enough facts — a rating, a premium audio tag, CC, SDH
+        // the action column whenever an item had enough facts — a rating, CC, SDH
         // and AD can all be true of one stream at once — so the chips drew straight under "From
         // Beginning"/"Go to Show". The fix constrains the row to `tw`, the SAME right edge the title
         // and synopsis above it already respect, and decides what fits by measuring every candidate
         // BEFORE drawing any of it, in a fixed priority order: the item's own facts (genres/year/
         // duration) first, then the live playback fact (what the server is actually sending — the
         // technical heart of this panel, and the one thing here that can surprise a viewer), then the
-        // rating badge, then the premium-audio badge, then the accessibility badges CC/SDH/AD — each
+        // rating badge, then the accessibility badges CC/SDH/AD — each
         // rarer, and each a smaller part of why this panel got opened, than the one before it. Dropped
         // chips are hidden outright rather than faded: each one is a discrete fact (a word, a bordered
         // badge), and a badge sliced in half by a fade band reads as a rendering bug, not as "there was
@@ -743,16 +740,6 @@ fn button_rect(i: usize, measure: &dyn nj_machine::machine::Measure) -> Rect {
 
 // ---- helpers ----
 
-/// A premium audio format worth badging on the meta line, named by the ONE codec map
-/// ([`metadata::friendly_codec`]); everyday codecs (AAC/MP3/…) get no badge.
-fn audio_badge(codec: &str) -> Option<String> {
-    matches!(
-        codec.to_ascii_lowercase().as_str(),
-        "truehd" | "eac3" | "ec-3" | "ac3" | "dts" | "dca"
-    )
-    .then(|| metadata::friendly_codec(codec))
-}
-
 /// the shared outlined chip in this panel's colours (TEXT_HEADING border/label over the card)
 fn meta_badge(
     p: Painter,
@@ -898,7 +885,7 @@ fn chip_gap(prev: Option<ChipKind>, cur: ChipKind) -> f32 {
 /// `nj_gfx::text::text_width` — that needs a live SDL2_ttf font the host test binary never loads
 /// (see `text.rs::text_width`'s own doc on why measurement is the "impure half"). `draw` measures
 /// every candidate chip FIRST — meta text (genres/year/duration), then the live playback fact,
-/// then the rating/audio/CC/SDH/AD badges, in that fixed priority order (see the call site for why
+/// then the rating/CC/SDH/AD badges, in that fixed priority order (see the call site for why
 /// that order) — and hands the resulting `(width, gap_before)` pairs here, still in priority order,
 /// as an ITERATOR rather than a collected slice: this card sits on the one route exempt from the
 /// idle present gate (see `now_fact`'s own doc), so `draw` runs at ~60/s, and a temporary `Vec`
@@ -1012,7 +999,8 @@ mod tests {
     /// **Issue #26, reproduced.** The exact geometry `draw` computes for a real card: `bx` (the
     /// action column's left edge) at 1460, this panel's own 34px gutter in front of it, and the
     /// text column starting (`tx`) at 462 — so `avail_w` below is the literal `tw` a real frame
-    /// would pass to [`chips_that_fit`]. The chip list is what the issue names: an item with a
+    /// would pass to [`chips_that_fit`]. The chip list is what the issue names, from when the row
+    /// still had a badge for the audio format: an item with a
     /// meta line, a live playback fact, a rating, a premium audio tag and all three of CC/SDH/AD —
     /// "enough chips/actions... that they overlap the main CTA." Before this fix `draw` had no
     /// bound at all here, so every one of these drew and the row reached roughly 1060px into a
@@ -1026,7 +1014,7 @@ mod tests {
         let avail_w = (cta_x - gutter) - text_x; // == `tw`, 964.0
         assert_eq!(avail_w, 964.0);
 
-        // (width, gap_before) in this row's fixed priority order — meta, fact, rating, audio,
+        // (width, gap_before) in the row's fixed priority order — meta, fact, rating, audio,
         // CC, SDH, AD — mirroring real measured widths at `size::CAPTION`.
         let items = [
             (400.0, 0.0),  // "Action, Adventure   ·   2019   ·   1h 32m"
