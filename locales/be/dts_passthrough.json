@@ -94,7 +94,5 @@
   "settings.audio.hbr_panel_skip": "Без плагіна «liblxa + HBR Plugin» недаступны.",
   "settings.audio.hbr_key_install": "OK: спампаваць і ўсталяваць",
   "settings.audio.hbr_key_remove": "OK: выдаліць",
-  "widgets.info.audio_track": "Аўдыядарожка",
-  "widgets.info.audio_output": "Аўдыявыхад",
-  "widgets.info.output_format": "Фармат вываду"
+  "widgets.info.audio": "Аўдыя"
 }

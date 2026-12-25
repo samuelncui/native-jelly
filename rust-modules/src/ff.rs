@@ -4154,7 +4154,7 @@ fn dts_iec61937<'a>(core: &[u8], rate: u32, out: &'a mut Vec<u8>) -> Option<&'a 
 mod dts_core_tests {
     use super::{dts_core_channels, dts_core_format, dts_core_packet};
 
-    /// A core sent alone is shown as what its header says: the Info card's *Output format*.
+    /// A core sent alone is shown as what its header says, on the Info card.
     #[test]
     fn a_core_sent_alone_reads_its_channels_and_rate_from_its_header() {
         let frame = include_bytes!("../../tests/fixtures/dts-core-frame.dts");
@@ -9732,7 +9732,7 @@ pub(crate) fn demux(
                         }
                     }
                 }
-                // What goes out (the Info card's *Output format*): the converter's output, or the
+                // What goes out (the Info card's audio line): the converter's output, or the
                 // stream as it is. A DTS core sent alone replaces it at its first frame.
                 if ai >= 0 {
                     match &converter {

@@ -185,11 +185,13 @@ Passthrough* on DTS-HD) and TrueHD On *Convert to AC-3*, as they played before, 
 choose a liblxa route by hand. Off is the default. The PCM row never reads them. A stored route the
 row does not offer reads as unset.
 
-**What the owner sees and the log.** During playback the Info card shows three lines under its
-tag row: *Audio track* (the source's codec, channels and rate), *Audio output* (the route by its
-row's label; *System* for a track no row covers) and *Output format*, written like the track, from
-the pipeline's own state (`player::audio_format`): the converter's output, a DTS core's own header,
-or the demuxed stream as it is, the server's transcode included. The event log has, at boot,
+**What the owner sees and the log.** During playback the Info card follows the sound in one line,
+*Audio*, under its tag row: the track's codec, channels and rate, what the server transcodes it to
+if it does, and what is played, each only where it differs from the one before, and with only the
+numbers that changed: `Dolby TrueHD Atmos · 8 ch · 48 kHz → AC-3 · 6 ch`. The last comes from the
+pipeline's own state (`player::audio_format`): the converter's output, a DTS core's own header, or
+the demuxed stream as it is. The *Audio* row of the playback diagnostics ends with the route, by its
+row's label (*System* for a track no row covers). The event log has, at boot,
 `audio routes: truehd=… dts=… dtshd=… lpcm=… eac3_rate=… earc_rates=…` by the stored names, a
 `settings: audio routes migrated` line with each moved row's value before and after, and for each
 playback `start_bufferfeed: audio route …` and `audio out: <codec> <channels> ch <rate> Hz`.

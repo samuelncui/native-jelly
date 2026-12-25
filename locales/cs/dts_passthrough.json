@@ -94,7 +94,5 @@
   "settings.audio.hbr_panel_skip": "Bez pluginu není volba „liblxa + HBR Plugin“ dostupná.",
   "settings.audio.hbr_key_install": "OK: stáhnout a nainstalovat",
   "settings.audio.hbr_key_remove": "OK: odebrat",
-  "widgets.info.audio_track": "Zvuková stopa",
-  "widgets.info.audio_output": "Zvukový výstup",
-  "widgets.info.output_format": "Výstupní formát"
+  "widgets.info.audio": "Zvuk"
 }

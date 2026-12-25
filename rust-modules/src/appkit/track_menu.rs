@@ -1888,7 +1888,7 @@ fn tone_label(tone: SubtitleTone) -> &'static str {
 }
 
 /// The name of an audio route on its row — the one place Settings → Audio output and the
-/// player's Info card read it. Sent as it is, a route is named by its path (GStreamer, liblxa,
+/// diagnostics' Audio row read it. Sent as it is, a route is named by its path (GStreamer, liblxa,
 /// System, Passthrough); changed first, by what the track becomes ("PCM via …", "Core via …",
 /// "Convert to …").
 pub(crate) fn audio_route_label(row: nj_platform::devcaps::AudioRow, route: nj_platform::devcaps::AudioRoute) -> &'static str {
@@ -1940,29 +1940,37 @@ pub(crate) fn audio_route_note(row: nj_platform::devcaps::AudioRow, route: nj_pl
     }
 }
 
-/// The Info card's *Audio output*: the route this playback took, by its row's name, or "System"
-/// for a track no Audio output row covers (the TV decodes it, as Dolby Digital's only choice).
-pub(crate) fn audio_output_label(out: Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>) -> &'static str {
-    match out {
-        Some((row, route)) => audio_route_label(row, route),
-        None => nj_platform::i18n::msg::settings_audio_route_system(),
+/// The route the sound of a playback takes, by its row's name: the one it `took`, or "System" for a
+/// track no Audio output row covers (the TV decodes it, as Dolby Digital's only choice). A `source`
+/// of a row that no route of the row took came as the server's transcode: what was opened is the
+/// server's format, which has no row.
+pub(crate) fn audio_output_label(
+    source: &str,
+    dts_hd: bool,
+    took: Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>,
+) -> &'static str {
+    use nj_platform::devcaps::{audio_format_named, AudioRoute};
+    match (took, audio_format_named(source, dts_hd).and_then(|f| f.row)) {
+        (Some((row, route)), _) => audio_route_label(row, route),
+        (None, Some(row)) => audio_route_label(row, AudioRoute::ServerTranscode),
+        (None, None) => nj_platform::i18n::msg::settings_audio_route_system(),
     }
 }
 
-/// One of the Info card's audio values: "Dolby TrueHD Atmos · 8 ch · 48 kHz". The track and the
-/// output are written the same way, so the two lines show any decode or conversion. A channel
-/// count or rate not known is left out.
+/// An audio format's parts as the Info card and the diagnostics write them: "Dolby TrueHD Atmos",
+/// "8 ch", "48 kHz". A channel count or rate of 0 is not known, and its part is empty.
+pub(crate) fn audio_format_parts(codec: &str, channels: u32, rate: u32) -> [String; 3] {
+    [
+        codec.to_owned(),
+        if channels > 0 { nj_platform::i18n::msg::widgets_tracks_channels(i64::from(channels)) } else { String::new() },
+        if rate > 0 { khz_label(&[rate]) } else { String::new() },
+    ]
+}
+
+/// The known parts in one text: "Dolby TrueHD Atmos · 8 ch · 48 kHz".
 pub(crate) fn audio_format_label(codec: &str, channels: u32, rate: u32) -> String {
-    let mut out = codec.to_owned();
-    if channels > 0 {
-        out.push_str(" \u{b7} ");
-        out.push_str(&nj_platform::i18n::msg::widgets_tracks_channels(i64::from(channels)));
-    }
-    if rate > 0 {
-        out.push_str(" \u{b7} ");
-        out.push_str(&khz_label(&[rate]));
-    }
-    out
+    let parts = audio_format_parts(codec, channels, rate);
+    parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
 /// A sample rate's number in kilohertz: "48", "44.1".
@@ -1980,7 +1988,7 @@ fn khz_numbers(rates: &[u32]) -> String {
 }
 
 /// Sample rates in kilohertz, "48, 96, 192 kHz", or *None* for none: Settings → eARC
-/// multichannel rates and the info panel's *Audio output*.
+/// multichannel rates and an audio format's own rate.
 pub(crate) fn khz_label(rates: &[u32]) -> String {
     if rates.is_empty() {
         return nj_platform::i18n::msg::settings_playback_earc_rates_none().into();
@@ -2229,7 +2237,7 @@ mod tests {
     use crate::ui::table::TableView;
 
     #[test]
-    fn the_info_card_names_the_track_the_route_and_what_goes_out_the_same_way() {
+    fn the_track_the_route_and_what_goes_out_are_named_the_same_way() {
         use nj_platform::devcaps::{AudioRoute, AudioRow};
         let ch = |n| nj_platform::i18n::msg::widgets_tracks_channels(n);
         assert_eq!(audio_format_label(&crate::player::audio_codec_name("truehd", true, false), 8, 48_000),
@@ -2243,9 +2251,12 @@ mod tests {
         assert_eq!(crate::player::audio_codec_name("dts", false, true), "DTS-HD");
         assert_eq!(crate::player::audio_codec_name("flac", false, false), "FLAC");
         assert_eq!(audio_format_label("AC-3", 0, 0), "AC-3", "nothing unknown is shown");
-        assert_eq!(audio_output_label(Some((AudioRow::Truehd, AudioRoute::ServerTranscode))),
-            audio_route_label(AudioRow::Truehd, AudioRoute::ServerTranscode));
-        assert_eq!(audio_output_label(None), nj_platform::i18n::msg::settings_audio_route_system(), "a track no row covers");
+        assert_eq!(audio_output_label("truehd", false, Some((AudioRow::Truehd, AudioRoute::GstLpcm))),
+            audio_route_label(AudioRow::Truehd, AudioRoute::GstLpcm), "the route that was taken");
+        for (source, dts_hd) in [("truehd", false), ("dca", true), ("dca", false), ("flac", false)] {
+            assert_eq!(audio_output_label(source, dts_hd, None), nj_platform::i18n::msg::settings_audio_route_server_transcode(), "{source}");
+        }
+        assert_eq!(audio_output_label("eac3", false, None), nj_platform::i18n::msg::settings_audio_route_system(), "a track no row covers");
         // The same way under its own name on each row.
         assert_eq!(audio_route_label(AudioRow::Lpcm, AudioRoute::GstLpcm), audio_route_label(AudioRow::Truehd, AudioRoute::GstPassthrough));
         assert_ne!(audio_route_label(AudioRow::Truehd, AudioRoute::GstLpcm), audio_route_label(AudioRow::Lpcm, AudioRoute::GstLpcm));

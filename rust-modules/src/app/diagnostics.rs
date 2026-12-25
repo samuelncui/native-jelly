@@ -697,6 +697,15 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     if applied.normalize_loudness {
         audio.push_str(" · loudness");
     }
+    // The way of the sound ends with the route it takes.
+    if crate::player::audio_format().is_some() {
+        audio.push_str(" · ");
+        audio.push_str(crate::appkit::track_menu::audio_output_label(
+            &crate::route::source_acodec(ps),
+            crate::route::stream_track_dts_hd(ps),
+            crate::player::audio_output(),
+        ));
+    }
     v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_audio(), audio).fault(no_audio_sent(d)));
 
     // **The frame rate here is a CLAIM, and the row says whose.** `video_fps_milli` is what LG's
@@ -1485,9 +1494,8 @@ fn skew_bad(d: &crate::player::Diag) -> bool {
 
 /// The Audio row's last stage: what the app sends. Under the audio bypass the Load declares no
 /// audio and the sound goes through the app's own GStreamer pipeline: once the bypass has attached
-/// to the Load's pipeline it reads the Info card's *Output format* and where it goes
-/// (`bypass_output`); otherwise, an armed bypass that has not attached included, what the Load
-/// declared to Starfish.
+/// to the Load's pipeline it reads the format that is sent (`bypass_output`); otherwise, an armed
+/// bypass that has not attached included, what the Load declared to Starfish.
 fn audio_payload(d: &crate::player::Diag, bypass_output: impl FnOnce() -> String) -> String {
     if d.audio_bypass && d.bypass_attached {
         bypass_output()
@@ -1498,13 +1506,12 @@ fn audio_payload(d: &crate::player::Diag, bypass_output: impl FnOnce() -> String
     }
 }
 
-/// What the audio bypass sends: the Info card's *Output format* (`player::audio_format`, the same
-/// label), through GStreamer; GStreamer alone before the format is known. Every bypass route is a
-/// GStreamer one, and the format already says whether it is PCM or the bitstream.
+/// What the audio bypass sends (`player::audio_format`), written as on the Info card; "—" before the
+/// format is known.
 fn bypass_output() -> String {
     match crate::player::audio_format().filter(|f| f.channels > 0 || f.rate > 0) {
-        Some(f) => format!("{} · GStreamer", crate::appkit::track_menu::audio_format_label(&f.codec, f.channels, f.rate)),
-        None => "GStreamer".to_owned(),
+        Some(f) => crate::appkit::track_menu::audio_format_label(&f.codec, f.channels, f.rate),
+        None => "—".to_owned(),
     }
 }
 
@@ -2627,8 +2634,7 @@ mod tests {
         let (t, val) = row(&bypass, audio);
         assert_ne!(t, crate::ui::widgets::Tone::Fault, "the attached bypass sends the sound: not a fault");
         assert!(!val.contains(none), "{val}");
-        assert_eq!(audio_payload(&bypass, || "DTS · 6 ch · 48 kHz · GStreamer".into()), "DTS · 6 ch · 48 kHz · GStreamer",
-            "what the Info card reads");
+        assert_eq!(audio_payload(&bypass, || "DTS · 6 ch · 48 kHz".into()), "DTS · 6 ch · 48 kHz");
         assert_eq!(audio_payload(&diag(false, false, 4), || unreachable!()), "DTS");
         for key in ["A/V sync", "Feed", "Queues"] {
             assert_eq!(row(&bypass, key), row(&base, key), "{key} does not depend on the audio route");
@@ -2636,17 +2642,31 @@ mod tests {
         assert_eq!(row(&bypass, "A/V sync").1, "video fed 0.1 s ahead");
     }
 
-    /// The widest Audio row the bypass writes fits one line in every shipped language.
+    /// The Audio row fits one line in every shipped language, for every route: its name behind the
+    /// longest format that takes it.
     #[test]
-    fn the_bypass_audio_row_fits_one_line_in_every_language() {
+    fn the_audio_row_fits_one_line_in_every_language() {
+        use crate::appkit::track_menu::{audio_format_label, audio_output_label};
+        // Renamed because `Route::` stands for a page in this layer (ci/check-deps.sh).
+        use nj_platform::devcaps::{AudioRoute as Output, AudioRow};
         let _serial = nj_base::testlock::serial();
-        let d = crate::player::Diag { audio_bypass: true, bypass_attached: true, ..Default::default() };
+        let bypass = crate::player::Diag { audio_bypass: true, bypass_attached: true, ..Default::default() };
         for language in nj_platform::i18n::SHIPPED {
             let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
-            let out = format!("{} · GStreamer", crate::appkit::track_menu::audio_format_label("Dolby TrueHD Atmos", 8, 192_000));
-            let val = chain("truehd".into(), "truehd".into(), &audio_payload(&d, || out.clone()));
-            let lines = crate::ui::widgets::value_lines(&val, FIELD_COL_W);
-            assert_eq!(lines.len(), 1, "{}: {val} wraps", language.tag());
+            for row in AudioRow::ALL {
+                for &route in row.choices() {
+                    let sent = |codec: &str| audio_payload(&bypass, || audio_format_label(codec, 8, 192_000));
+                    let way = match route {
+                        Output::GstPassthrough => chain("truehd".into(), "truehd".into(), &sent("Dolby TrueHD Atmos")),
+                        Output::GstLpcm => chain("truehd".into(), "truehd".into(), &sent("PCM")),
+                        Output::ServerTranscode => chain("truehd".into(), "eac3".into(), "AC3 PLUS"),
+                        _ => chain("truehd".into(), "truehd".into(), "AC3 PLUS"),
+                    };
+                    let val = format!("{way} · {}", audio_output_label("truehd", false, Some((row, route))));
+                    let lines = crate::ui::widgets::value_lines(&val, FIELD_COL_W);
+                    assert_eq!(lines.len(), 1, "{}: {val} wraps", language.tag());
+                }
+            }
         }
     }
 

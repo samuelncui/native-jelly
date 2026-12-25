@@ -332,7 +332,7 @@ pub(crate) fn set_native_seek_refused(refused: bool) {
 }
 
 /// The audio route this playback took (`None` for a track no Audio output row covers, and
-/// between playbacks): the Info card's *Audio output*.
+/// between playbacks): the route in the diagnostics' Audio row.
 static AUDIO_OUTPUT: std::sync::Mutex<Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>> = std::sync::Mutex::new(None);
 
 pub(crate) fn audio_output() -> Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)> {
@@ -345,7 +345,7 @@ pub(crate) fn set_audio_output(route: Option<(nj_platform::devcaps::AudioRow, nj
 
 /// What the app actually sends the TV for the playing track, as the pipeline set it up: the
 /// converter's output, the DTS core's own header, or the demuxed stream as it is (the server's
-/// transcode included). The Info card's *Output format*.
+/// transcode included). The last stage of the Info card's audio line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AudioFormat {
     /// The name the Info card shows: "PCM", "AC-3", "E-AC-3", "DTS", "Dolby TrueHD Atmos".
@@ -355,7 +355,7 @@ pub(crate) struct AudioFormat {
     pub(crate) rate: u32,
 }
 
-/// A codec as the Info card's audio lines name it, in the words Settings uses: "AC-3",
+/// A codec as the Info card's audio line names it, in the words Settings uses: "AC-3",
 /// "E-AC-3", "Dolby TrueHD Atmos", "DTS-HD", "PCM". `atmos` and `dts_hd` are the track's own.
 pub(crate) fn audio_codec_name(codec: &str, atmos: bool, dts_hd: bool) -> String {
     let id = nj_platform::devcaps::audio_codec_id(codec);

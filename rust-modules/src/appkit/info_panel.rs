@@ -266,23 +266,9 @@ impl InfoPanelState {
             crate::route::is_remux(ps),
             &crate::route::stream_vcodec(ps),
         );
-        // The playing track's sound: the track, the route Settings → Audio output took for it,
-        // and what the pipeline actually sends (`audio_lines`).
-        let audio_rows = if now_fact.is_some() {
-            audio_lines(
-                crate::route::source_audio_track(ps).map(|(codec, channels, rate)| {
-                    // The source's own profile from the item's track list: what the route knows of
-                    // Atmos is what it feeds, which a transcode does not carry.
-                    let listed = audio.iter().find(|s| s.id != 0 && s.id == crate::route::cur_audio_sid(ps));
-                    let atmos = listed.map_or_else(|| crate::route::stream_track_atmos(ps), |s| s.has_atmos());
-                    SourceAudio { codec, atmos, dts_hd: crate::route::stream_track_dts_hd(ps), channels, rate }
-                }),
-                crate::player::audio_output(),
-                crate::player::audio_format(),
-            )
-        } else {
-            None
-        };
+        // What is playing, one line for each lane (`line_labels`); nothing before a stream is there.
+        let lines: [Option<String>; 1] = [now_fact.as_ref().and_then(|_| lane_line(audio_stages(ps, audio)))];
+        let n_lines = lines.iter().flatten().count();
         // metadata line (genres · year · duration) + capability badges. Built and FIT here, before the
         // title/synopsis layout below, rather than inside its own draw block further down — see
         // `chips_that_fit`'s doc for issue #26 itself; the reason this part specifically has to happen
@@ -446,7 +432,7 @@ impl InfoPanelState {
         let span = title_h
             + if syn_h > 0.0 { gap_title + syn_h } else { 0.0 }
             + if n > 0 { gap_tags + tag_h } else { 0.0 }
-            + if audio_rows.is_some() { AUDIO_BLOCK_H } else { 0.0 };
+            + if n_lines > 0 { lines_h(n_lines) } else { 0.0 };
         let mut ty = cyt + (ch - span) * 0.5;
         title_v.draw(p, Rect::new(tx, ty, tw, 0.0));
         ty += title_h;
@@ -496,20 +482,20 @@ impl InfoPanelState {
             }
             ty += tag_h;
         }
-        // The audio lines, label and value, under the tag row.
-        if let Some(rows) = &audio_rows {
+        // What is playing, label and value, under the tag row.
+        if n_lines > 0 {
             ty += theme::space::SM;
-            let label_w = audio_label_w(measure);
-            for (label, value) in rows {
-                let my = ty + AUDIO_LINE_H * 0.5;
-                let y = nj_gfx::text::text_vcenter_y(theme::size::CAPTION, 0, my);
+            let label_w = line_label_w(measure);
+            for (label, value) in line_labels().iter().zip(&lines) {
+                let Some(value) = value else { continue };
+                let y = nj_gfx::text::text_vcenter_y(theme::size::CAPTION, 0, ty + LINE_H * 0.5);
                 if let Ok(cs) = CString::new(*label) {
                     p.text(cs.as_ptr(), tx, y, theme::size::CAPTION, theme::TEXT_TERTIARY, 0, 0);
                 }
                 if let Ok(cs) = CString::new(value.as_str()) {
                     p.text(cs.as_ptr(), tx + label_w, y, theme::size::CAPTION, dim, 0, 0);
                 }
-                ty += AUDIO_LINE_H;
+                ty += LINE_H;
             }
         }
     }
@@ -518,60 +504,54 @@ impl InfoPanelState {
 /// The still's width (16:9 at 180 high).
 const STILL_W: f32 = 320.0;
 
-/// One audio line's advance on the Info card, and the block of three under the tag row with the
-/// gap before it. The card is that much taller than it was without them.
-const AUDIO_LINE_H: f32 = 32.0;
-const AUDIO_BLOCK_H: f32 = theme::space::SM + 3.0 * AUDIO_LINE_H;
-
-/// The playing audio track as the source has it, for the Info card.
-#[derive(Clone, Debug, Default)]
-struct SourceAudio {
-    codec: String,
-    atmos: bool,
-    /// Its profile is a DTS-HD one.
-    dts_hd: bool,
-    channels: u32,
-    rate: u32,
+/// The labels of the lines under the tag row, one line for each lane of what is playing.
+fn line_labels() -> [&'static str; 1] {
+    [nj_platform::i18n::msg::widgets_info_audio()]
 }
 
-/// The Info card's audio lines while a track plays: *Audio track* (as the source has it), *Audio
-/// output* (the route, by its Settings name) and *Output format* (what the pipeline sends, written
-/// as the track is, so the two show any decode or conversion). `None` with no audio track. An
-/// output not known yet (before the stream opens) reads as a dash. A track of an Audio output row
-/// that no route of the row took (`route` is `None`) came as the server's transcode: what was
-/// opened is the server's format, which has no row.
-fn audio_lines(
-    track: Option<SourceAudio>,
-    route: Option<(nj_platform::devcaps::AudioRow, nj_platform::devcaps::AudioRoute)>,
-    out: Option<crate::player::AudioFormat>,
-) -> Option<[(&'static str, String); 3]> {
-    use crate::appkit::track_menu::{audio_format_label, audio_output_label};
-    use nj_platform::i18n::msg;
-    let track = track?;
-    let out = out.filter(|f| f.channels > 0 || f.rate > 0);
-    let row = nj_platform::devcaps::audio_format_named(&track.codec, track.dts_hd).and_then(|f| f.row);
-    let took = match (route, row) {
-        (None, Some(row)) if out.is_some() => audio_output_label(Some((row, nj_platform::devcaps::AudioRoute::ServerTranscode))),
-        (None, Some(_)) => "\u{2013}",
-        _ => audio_output_label(route),
+/// One format of a lane, in three parts; a part that is not known is empty.
+type Stage = [String; 3];
+
+/// A lane's line: the format in the file, then the one the server converts it to and the one that is
+/// played, each only where it differs from the one before it and with only the parts that changed. A
+/// part that a stage does not state is no difference; the next stage that states it fills it in.
+/// `None` without a first stage.
+fn lane_line([file, server, played]: [Option<Stage>; 3]) -> Option<String> {
+    let mut stages = vec![file?];
+    for next in [server, played].into_iter().flatten() {
+        let last = stages.last_mut()?;
+        if last.iter().zip(&next).any(|(a, b)| !a.is_empty() && !b.is_empty() && a != b) {
+            stages.push(next);
+        } else {
+            last.iter_mut().zip(next).filter(|(part, _)| part.is_empty()).for_each(|(part, stated)| *part = stated);
+        }
+    }
+    let mut shown = Stage::default();
+    let mut text = |stage: Stage| {
+        let mut changed = Vec::new();
+        for (part, shown) in stage.into_iter().zip(&mut shown) {
+            if !part.is_empty() && part != *shown {
+                changed.push(part.clone());
+                *shown = part;
+            }
+        }
+        changed.join(" \u{b7} ")
     };
-    let out = out.map_or_else(|| "\u{2013}".to_owned(), |f| audio_format_label(&f.codec, f.channels, f.rate));
-    let name = crate::player::audio_codec_name(&track.codec, track.atmos, track.dts_hd);
-    Some([
-        (msg::widgets_info_audio_track(), audio_format_label(&name, track.channels, track.rate)),
-        (msg::widgets_info_audio_output(), took.to_owned()),
-        (msg::widgets_info_output_format(), out),
-    ])
+    Some(stages.into_iter().map(&mut text).collect::<Vec<_>>().join(" \u{2192} "))
 }
 
-/// The label column of the audio lines: the widest label, then the gap to its value.
-fn audio_label_w(measure: &dyn nj_machine::machine::Measure) -> f32 {
-    use nj_platform::i18n::msg;
-    [msg::widgets_info_audio_track(), msg::widgets_info_audio_output(), msg::widgets_info_output_format()]
-        .iter()
-        .map(|l| measure.width_str(l, theme::size::CAPTION, false))
-        .fold(0.0f32, f32::max)
-        + theme::space::MD
+/// One line's advance.
+const LINE_H: f32 = 32.0;
+
+/// The height of `n` lines with the gap before them.
+fn lines_h(n: usize) -> f32 {
+    theme::space::SM + n as f32 * LINE_H
+}
+
+/// The lines' label column: the widest label, then the gap to its value.
+fn line_label_w(measure: &dyn nj_machine::machine::Measure) -> f32 {
+    let widest = line_labels().iter().map(|l| measure.width_str(l, theme::size::CAPTION, false)).fold(0.0f32, f32::max);
+    widest + theme::space::MD
 }
 
 /// The text column's left edge and width: between the still and the action buttons.
@@ -579,6 +559,25 @@ fn text_column(measure: &dyn nj_machine::machine::Measure) -> (f32, f32) {
     let (card, pad) = card_geometry();
     let tx = card.x + pad + STILL_W + 34.0;
     (tx, button_rect(0, measure).x - 34.0 - tx)
+}
+
+/// The audio lane (`lane_line`): the track as the source has it, what the server sends by the route,
+/// and what goes out by the pipeline. `listed` are the item's own tracks.
+fn audio_stages(ps: &crate::route::PlaybackSession, listed: &[metadata::Stream]) -> [Option<Stage>; 3] {
+    use crate::appkit::track_menu::audio_format_parts;
+    use crate::player::audio_codec_name;
+    use crate::route::{stream_track_atmos, stream_track_dts_hd};
+    let dts_hd = stream_track_dts_hd(ps);
+    let source = crate::route::source_audio_track(ps).map(|(codec, channels, rate)| {
+        // The source's own profile: what the route knows of Atmos is what it feeds, which a
+        // transcode does not carry.
+        let track = listed.iter().find(|s| s.id != 0 && s.id == crate::route::cur_audio_sid(ps));
+        let atmos = track.map_or_else(|| stream_track_atmos(ps), |s| s.has_atmos());
+        audio_format_parts(&audio_codec_name(&codec, atmos, dts_hd), channels, rate)
+    });
+    let server = audio_format_parts(&audio_codec_name(&crate::route::stream_acodec(ps), stream_track_atmos(ps), dts_hd), 0, 0);
+    let played = crate::player::audio_format().map(|f| audio_format_parts(&f.codec, f.channels, f.rate));
+    [source, Some(server), played]
 }
 
 /// **The Engine-shaped view of this card** (restructure phase 12): one `Column` focus group over
@@ -715,7 +714,8 @@ fn actions(meta: metadata::MetadataView<'_>) -> [&'static str; 2] {
 fn card_geometry() -> (Rect, f32) {
     let cx = 80.0f32;
     let cw = SCR_W - 160.0;
-    let ch = 236.0f32 + AUDIO_BLOCK_H;
+    // Room for every line from the start, so that the card keeps its size when a value arrives.
+    let ch = 236.0f32 + lines_h(line_labels().len());
     let cyt = SCR_H - 176.0 - ch; // sit just above the Info/Chapters tabs (tabs at SCR_H-128)
     (Rect::new(cx, cyt, cw, ch), 28.0f32)
 }
@@ -935,73 +935,52 @@ fn chips_that_fit(items: impl Iterator<Item = (f32, f32)>, avail_w: f32) -> usiz
 
 #[cfg(test)]
 mod tests {
-    /// The audio lines fit the text column beside their label column in every shipped language,
-    /// with the longest values the card shows.
+    /// The audio line fits the text column beside its label in every shipped language: the longest
+    /// track with everything changed, and with three stages.
     #[test]
-    fn the_audio_lines_fit_the_text_column_in_every_language() {
-        use super::{audio_label_w, audio_lines, text_column, theme, SourceAudio};
-        use crate::player::AudioFormat;
+    fn the_audio_line_fits_the_text_column_in_every_language() {
+        use super::{lane_line, line_label_w, text_column, theme};
+        use crate::appkit::track_menu::audio_format_parts;
         use nj_base::fontcov::advances::ShippedMeasure;
         use nj_machine::machine::Measure;
-        use nj_platform::devcaps::AudioRow;
         let _serial = nj_base::testlock::serial();
-        let mut out = Vec::new();
         for language in nj_platform::i18n::SHIPPED {
             let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
-            let (_, tw) = text_column(&ShippedMeasure);
-            let label_w = audio_label_w(&ShippedMeasure);
-            let track = Some(SourceAudio { codec: "truehd".into(), atmos: true, dts_hd: false, channels: 8, rate: 192_000 });
-            let format = Some(AudioFormat { codec: "Dolby TrueHD Atmos".into(), channels: 8, rate: 192_000 });
-            for row in AudioRow::ALL {
-                for route in row.choices() {
-                    let lines = audio_lines(track.clone(), Some((row, *route)), format.clone()).unwrap();
-                    for (_, value) in lines {
-                        let w = ShippedMeasure.width_str(&value, theme::size::CAPTION, false);
-                        if label_w + w > tw {
-                            out.push(format!("{}: {value:?} is {w}px beside a {label_w}px label in {tw}px", language.tag()));
-                        }
-                    }
-                }
+            let room = text_column(&ShippedMeasure).1 - line_label_w(&ShippedMeasure);
+            let f = |codec: &str, channels, rate| Some(audio_format_parts(codec, channels, rate));
+            for stages in [
+                [f("Dolby TrueHD Atmos", 8, 192_000), None, f("E-AC-3", 6, 48_000)],
+                [f("Dolby TrueHD Atmos", 8, 48_000), f("E-AC-3", 6, 48_000), f("PCM", 6, 48_000)],
+            ] {
+                let line = lane_line(stages).unwrap();
+                let w = ShippedMeasure.width_str(&line, theme::size::CAPTION, false);
+                assert!(w <= room, "{}: {line:?} is {w}px in {room}px", language.tag());
             }
         }
-        assert!(out.is_empty(), "{out:#?}");
     }
 
-    /// The three lines say what the track is, the route it took, and what the pipeline sends;
-    /// nothing is shown with no audio track, and an output not known yet is a dash.
+    /// One line, each stage of the sound once: the track of the file, the server's transcode, and
+    /// what the app sends, with only the parts that changed.
     #[test]
-    fn the_audio_lines_name_the_track_the_route_and_the_output() {
-        use super::{audio_lines, SourceAudio};
-        use crate::player::AudioFormat;
-        use nj_platform::devcaps::{AudioRoute, AudioRow};
-        assert!(audio_lines(None, None, None).is_none());
-        let lines = audio_lines(Some(SourceAudio { codec: "truehd".into(), atmos: true, dts_hd: false, channels: 8, rate: 48_000 }), Some((AudioRow::Truehd, AudioRoute::GstLpcm)),
-            Some(AudioFormat { codec: "PCM".into(), channels: 6, rate: 48_000 })).unwrap();
-        let ch = |n| nj_platform::i18n::msg::widgets_tracks_channels(n);
-        assert_eq!(lines[0].1, format!("Dolby TrueHD Atmos \u{b7} {} \u{b7} 48 kHz", ch(8)));
-        assert_eq!(lines[1].1, crate::appkit::track_menu::audio_route_label(AudioRow::Truehd, AudioRoute::GstLpcm));
-        assert_eq!(lines[2].1, format!("PCM \u{b7} {} \u{b7} 48 kHz", ch(6)));
-        let waiting = audio_lines(Some(SourceAudio { codec: "dca".into(), channels: 6, rate: 48_000, ..Default::default() }), None,
-            Some(AudioFormat { codec: "DTS".into(), channels: 0, rate: 0 })).unwrap();
-        assert_eq!((waiting[1].1.as_str(), waiting[2].1.as_str()), ("\u{2013}", "\u{2013}"));
-    }
-
-    /// A track the server transcodes: the card still names the source as it is, and the route its
-    /// row's *Server transcode*. A track no row covers stays the TV's.
-    #[test]
-    fn the_audio_lines_of_a_server_transcode_name_the_source_and_the_server() {
-        use super::{audio_lines, SourceAudio};
-        use nj_platform::i18n::msg;
-        let sent = || Some(crate::player::AudioFormat { codec: "AC-3".into(), channels: 6, rate: 48_000 });
-        for (codec, atmos, dts_hd, name) in [("truehd", true, false, "Dolby TrueHD Atmos"), ("dca", false, true, "DTS-HD"), ("dca", false, false, "DTS"), ("flac", false, false, "FLAC")] {
-            let lines = audio_lines(Some(SourceAudio { codec: codec.into(), atmos, dts_hd, channels: 8, rate: 48_000 }), None, sent()).unwrap();
-            assert!(lines[0].1.starts_with(&format!("{name} \u{b7}")), "{}", lines[0].1);
-            assert_eq!(lines[1].1, msg::settings_audio_route_server_transcode(), "{name}");
-            assert!(lines[2].1.starts_with("AC-3"));
+    fn the_audio_line_names_each_stage_that_differs_from_the_one_before() {
+        use super::lane_line;
+        let f = |codec: &str, channels, rate| Some(crate::appkit::track_menu::audio_format_parts(codec, channels, rate));
+        const THD: &str = "Dolby TrueHD Atmos";
+        for (stages, line) in [
+            ([None, f("AC-3", 0, 0), None], None),
+            ([f(THD, 8, 48_000), f(THD, 0, 0), None], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz")),
+            ([f(THD, 8, 48_000), f(THD, 0, 0), f(THD, 8, 48_000)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz")),
+            ([f("E-AC-3", 6, 0), f("E-AC-3", 0, 0), f("E-AC-3", 6, 48_000)], Some("E-AC-3 · 6 ch · 48 kHz")),
+            ([f(THD, 8, 48_000), f(THD, 0, 0), f("AC-3", 6, 48_000)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz → AC-3 · 6 ch")),
+            ([f("DTS-HD", 8, 96_000), f("DTS-HD", 0, 0), f("DTS", 6, 48_000)], Some("DTS-HD · 8 ch · 96 kHz → DTS · 6 ch · 48 kHz")),
+            ([f("FLAC", 2, 48_000), f("FLAC", 0, 0), f("PCM", 2, 48_000)], Some("FLAC · 2 ch · 48 kHz → PCM")),
+            ([f("PCM", 2, 44_100), f("PCM", 0, 0), f("PCM", 2, 48_000)], Some("PCM · 2 ch · 44.1 kHz → 48 kHz")),
+            ([f(THD, 8, 48_000), f("E-AC-3", 0, 0), f("E-AC-3", 0, 0)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz → E-AC-3")),
+            ([f(THD, 8, 48_000), f("E-AC-3", 0, 0), f("E-AC-3", 6, 48_000)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz → E-AC-3 · 6 ch")),
+            ([f(THD, 8, 48_000), f("E-AC-3", 6, 48_000), f("PCM", 6, 48_000)], Some("Dolby TrueHD Atmos · 8 ch · 48 kHz → E-AC-3 · 6 ch → PCM")),
+        ] {
+            assert_eq!(lane_line(stages).as_deref(), line);
         }
-        let dolby = audio_lines(Some(SourceAudio { codec: "eac3".into(), atmos: true, channels: 6, rate: 48_000, ..Default::default() }), None, sent()).unwrap();
-        assert!(dolby[0].1.starts_with("E-AC-3 Atmos"));
-        assert_eq!(dolby[1].1, msg::settings_audio_route_system());
     }
 
     use super::{chip_gap, chips_that_fit, playback_now, ChipKind};

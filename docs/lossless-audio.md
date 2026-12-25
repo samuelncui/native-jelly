@@ -66,8 +66,8 @@ multichannel rates*) sets the sample rates at which PCM with more than two chann
 eARC; some TVs and receivers play other rates silent (an LG G6 with an S80TR plays only 48, 96 and
 192 kHz, the default).
 
-During playback the Info card shows the soundtrack, the choice it took and the format the app
-actually sends.
+During playback the Info card shows the soundtrack and, after an arrow, the format that is played
+where it is another one. The playback diagnostics also show the choice it took.
 
 **What reaches the receiver**
 

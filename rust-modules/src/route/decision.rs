@@ -4645,7 +4645,7 @@ pub(crate) fn stream_achannels(ps: &PlaybackSession) -> i64 {
     }).map_or(0, |track| track.channels)
 }
 /// The playing audio track as the source has it (codec, channels, rate in Hz; 0 when unknown),
-/// whatever the server sends: the Info card's *Audio track*. `None` with no audio track.
+/// whatever the server sends: the start of the Info card's audio line. `None` with no audio track.
 pub(crate) fn source_audio_track(ps: &PlaybackSession) -> Option<(String, u32, u32)> {
     ps.cur_audio.as_ref().map(|t| (t.codec.clone(), t.channels.max(0) as u32, t.rate.max(0) as u32))
 }

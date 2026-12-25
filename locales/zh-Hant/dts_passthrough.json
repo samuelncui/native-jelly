@@ -94,7 +94,5 @@
   "settings.audio.hbr_panel_skip": "不安裝時，「liblxa + HBR Plugin」無法使用。",
   "settings.audio.hbr_key_install": "OK：下載並安裝",
   "settings.audio.hbr_key_remove": "OK：移除",
-  "widgets.info.audio_track": "音軌",
-  "widgets.info.audio_output": "音訊輸出",
-  "widgets.info.output_format": "輸出格式"
+  "widgets.info.audio": "音訊"
 }
