@@ -712,6 +712,31 @@ mod held_feature_tests {
         }
     }
 
+    /// Play on a show starts its Next Up, on its page as on its card, and that one can be in a season
+    /// that is not open.
+    #[test]
+    fn a_next_up_of_a_season_that_is_not_open_is_described_by_its_show() {
+        let _g = nj_base::testlock::serial();
+        let episode = |rk: &str, season| crate::metadata::Episode { rk: rk.into(), part: "/p".into(), title: rk.into(),
+            season, index: 1, resume_ms: 60_000, dur_ms: 1_800_000, ..Default::default() };
+        let show = || crate::metadata::Detail { rk: "started".into(), kind: "show".into(), is_show: true, title: "Started".into(),
+            episodes: vec![episode("opening", 1)], on_deck: Some(episode("next up", 3)), ..Default::default() };
+        let of_its_show = |described: Option<crate::metadata::NowPlaying>| {
+            let seen = described.map(|n| (n.is_real_episode, n.title, n.season, n.ep_title, n.dur_ms, n.detail_rk));
+            assert_eq!(seen, Some((true, "Started".into(), 3, "next up".into(), 1_800_000, "started".into())));
+        };
+        let from_the_page = PlayIntent::Item { sid: crate::catalog::ServerId::UNSET, rk: "next up".into(), part: "/p".into(),
+            vcodec: String::new(), acodec: String::new(), title: "next up".into(), context: String::new() };
+        of_its_show(asked_after_an_episode(Some(show()), from_the_page).0);
+
+        crate::metadata::set_current_for_test(test_store().state_mut(), Some(show()));
+        let mut session = crate::route::PlaybackSession::default();
+        assert!(crate::app::playback::request_loaded_hero(&mut session, test_store()).is_some());
+        crate::route::cancel_play(&mut session);
+        of_its_show(test_store().view().now_playing().cloned());
+        test_store().run(crate::stores::metadata::MetadataCmd::Reset);
+    }
+
     /// [`HeldFeature::ret`] widened to `Option<ReturnState<..>>` so `app::input::apply_item_action`
     /// (which has no captured return spot — an item-menu play, unlike a page's own `ContentReq::Play`,
     /// never had one) can hold a play too, alongside a page navigation's real captured `Some(ret)`.
