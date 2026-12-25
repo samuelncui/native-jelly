@@ -570,6 +570,11 @@ pub(crate) fn video_viewport(width: i32, height: i32) -> video_geometry::Viewpor
 pub(crate) fn playpos_ns() -> i64 {
     SHARED.playpos_ns.load(Relaxed)
 }
+/// A parked session has no Engine to publish its playhead, and the teardown zeroed it: show the
+/// place it will be restored to, so the transport, and a jump asked for meanwhile, go from there.
+pub(crate) fn show_parked_at(ns: i64) {
+    SHARED.playpos_ns.store(ns, Relaxed);
+}
 pub(crate) fn frames() -> i32 {
     SHARED.frames.load(Relaxed)
 }
