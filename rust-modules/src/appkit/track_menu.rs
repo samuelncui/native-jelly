@@ -2891,7 +2891,7 @@ mod tests {
                     rate: 0,
                     can_normalize_loudness: true,
                     immersive: true,
-                    profile: String::new(),
+                    profile: "dolby digital plus + dolby atmos".into(), // names it "E-AC-3 Atmos"
                 }),
                 keep_open: false,
             }
