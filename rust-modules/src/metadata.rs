@@ -2226,7 +2226,7 @@ fn describe(state: &MetadataState, sid: crate::catalog::ServerId, rk: &str) -> O
         if d.rk == rk {
             return as_playing(d);
         }
-        let episode = d.episodes.iter().find(|ep| ep.rk == rk).map(|ep| NowPlaying::episode_of(d, ep));
+        let episode = d.listed_episodes().find(|ep| ep.rk == rk).map(|ep| NowPlaying::episode_of(d, ep));
         episode.or_else(|| trailer_of(d, sid, rk))
     })
 }
@@ -2238,10 +2238,15 @@ fn same_leaf(a: (crate::catalog::ServerId, &str), b: (crate::catalog::ServerId, 
 }
 
 impl Detail {
+    /// The episodes this title can start: the open season's, and its Next Up, which can be in another.
+    fn listed_episodes(&self) -> impl Iterator<Item = &Episode> {
+        self.episodes.iter().chain(&self.on_deck)
+    }
+
     /// Is `(sid, rk)` this item, or an episode or an extra of it?
     fn describes(&self, sid: crate::catalog::ServerId, rk: &str) -> bool {
         std::iter::once(&self.rk)
-            .chain(self.episodes.iter().map(|ep| &ep.rk))
+            .chain(self.listed_episodes().map(|ep| &ep.rk))
             .chain(self.extras.iter().map(|extra| &extra.rk))
             .any(|own| same_leaf((self.sid, own), (sid, rk)))
     }
