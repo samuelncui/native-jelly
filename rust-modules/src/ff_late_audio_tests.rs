@@ -1213,3 +1213,62 @@ fn a_resumed_film_keeps_the_light_levels_of_its_first_access_unit() {
         assert_eq!(light, stated, "resumed at {resume_ns}");
     }
 }
+
+/// A quality that is only being tried does not say what the picture is: its first segments are held
+/// back and may still be rejected. What a segment is gets published when it is fed, with its raster.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI - see the module doc"]
+fn an_hls_segment_names_the_picture_when_it_is_fed_and_not_before() {
+    let _g = nj_base::testlock::serial();
+    if !tool_present("ffmpeg") {
+        assert!(std::env::var_os("CI").is_none(), "ffmpeg is missing under CI");
+        eprintln!("SKIP HLS picture: the ffmpeg command line tool is not installed");
+        return;
+    }
+    reset();
+    let scratch = Scratch::new("hls-picture");
+    let file = scratch.0.join("0.ts");
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "color=s=320x240:r=25:d=2"])
+        .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=2"])
+        .args(["-c:v", "libx264", "-profile:v", "main", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+        .arg(&file)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg could not write the segment");
+    let server = FileServer::start(&file);
+    let resource = |path: &str| crate::hls::Resource {
+        origin: crate::catalog::Origin::http("127.0.0.1", i32::from(server.port)),
+        path: path.to_string(),
+    };
+    let auth = crate::hls::InheritedAuth::capture(&resource("/hls/main.m3u8?ApiKey=fixture")).expect("fixture credential");
+    let segment = crate::hls::Segment { sequence: 0, duration: Duration::from_secs(2), resource: resource("/hls/0.ts") };
+    let mut clock = crate::hls::SegmentTimeline::default().begin(segment.duration).expect("fixture clock");
+    let (mut aq, mut aqa) = (crate::aq::aq_new(1 << 20), crate::aq::aq_new(1 << 20));
+    let mut hs = nj_net::stream::http_stream_boxed();
+    let mut net = HlsNet { hs: &mut *hs, curl: None };
+
+    let playing = crate::player::picture::Picture::of_container(
+        crate::player::engine::LoadVideo::H264,
+        100,
+        &[],
+        crate::player::vp9_hdr::ContainerHdr { trc: 1, pri: 1, mc: 1, mastering: None, cll: None },
+    );
+    *SHARED.picture.lock().unwrap() = Some(playing);
+    let staged = unsafe {
+        hls_demux_segment(&segment, &auth, &mut clock, &mut *aq, &mut net, "aac", SegmentAcquisition::for_cursor(None))
+    }
+    .expect("the segment");
+    let while_staged = *SHARED.picture.lock().unwrap();
+    let fed = hls_feed_segment(&staged, &mut *aq, &mut *aqa);
+    let after = *SHARED.picture.lock().unwrap();
+    nj_net::stream::http_close(&mut *hs);
+    crate::aq::aq_destroy(&mut *aq);
+    crate::aq::aq_destroy(&mut *aqa);
+    SHARED.reset_session();
+
+    assert_eq!(while_staged, Some(playing), "the segment may still be rejected");
+    assert!(fed.is_ok(), "the lanes take the segment");
+    assert_eq!(after.map(|p| p.profile), Some("Main"));
+}

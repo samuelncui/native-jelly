@@ -5013,12 +5013,6 @@ unsafe fn log_hls_video_change(fmt: *mut AVFormatContext) {
             continue;
         }
         let (id, w, h) = ((*cp).codec_id, (*cp).width, (*cp).height);
-        // For every segment, not only a change: a session that starts has cleared it.
-        if let Some(framing) = VideoFraming::of_codec_id(id) {
-            let mut picture = crate::player::picture::Picture::of_container(framing.load_video(), (*cp).profile, &[], container_hdr(cp));
-            picture.dovi = dovi_conf(cp).map(|d| d.record(false));
-            *SHARED.picture.lock().unwrap() = Some(picture);
-        }
         // Pack (codec_id, width, height) into one word so the compare-and-store is a single
         // atomic and two threads cannot interleave a half-updated triple.
         let key =
@@ -5220,6 +5214,8 @@ struct HlsSegmentOutput {
     transfer: SegmentTransfer,
     video_width: i32,
     video_height: i32,
+    /// `None` for a fetch that was given up.
+    picture: Option<crate::player::picture::Picture>,
     video_tail_ns: i64,
     audio_tail_ns: Option<i64>,
 }
@@ -5411,6 +5407,13 @@ unsafe fn hls_demux_segment(
     if video_width <= 0 || video_height <= 0 {
         return Err(HlsExit::Failed("HLS segment has invalid video dimensions"));
     }
+    let mut picture = crate::player::picture::Picture::of_container(
+        crate::player::engine::LoadVideo::H264,
+        (*vcp).profile,
+        &[],
+        container_hdr(vcp),
+    );
+    picture.dovi = dovi_conf(vcp).map(|d| d.record(false));
     let mut params = H264ParamSets::default();
     let mut aubuf = Vec::with_capacity(4 * 1024 * 1024);
     let mut video_packets = 0usize;
@@ -5597,6 +5600,7 @@ unsafe fn hls_demux_segment(
         transfer,
         video_width,
         video_height,
+        picture: Some(picture),
         video_tail_ns,
         audio_tail_ns,
     })
@@ -5623,9 +5627,10 @@ fn hls_feed_segment(
     SHARED
         .hls_prime_runway_ms
         .fetch_max(acquisition_ms, Ordering::AcqRel);
-    // A candidate is demuxed before it owns playback. Publish one coherent raster only after its
-    // first video AU is accepted by the active queue; a rejected candidate and a failed first push
-    // must remain invisible to the video-plane actuator.
+    // A candidate is demuxed before it owns playback. Publish one coherent raster, and what the
+    // picture is, only after its first video AU is accepted by the active queue; a rejected candidate
+    // and a failed first push must remain invisible to the video-plane actuator and to the readers of
+    // the picture.
     let mut raster_published = false;
     for au in &output.aus {
         let queue = if au.es == 1 { aq } else { aqa };
@@ -5643,6 +5648,7 @@ fn hls_feed_segment(
         if au.es == 1 {
             if !raster_published {
                 SHARED.publish_video_raster(output.video_width, output.video_height);
+                *SHARED.picture.lock().unwrap() = output.picture;
                 raster_published = true;
             }
             PUSHED_ANY.store(true, Ordering::Relaxed);
@@ -7040,6 +7046,7 @@ fn hls_stall_abort_outcome(
             transfer,
             video_width: 0,
             video_height: 0,
+            picture: None,
             video_tail_ns: -1,
             audio_tail_ns: None,
         },
