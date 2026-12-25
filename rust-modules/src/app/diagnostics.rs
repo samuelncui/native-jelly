@@ -824,20 +824,12 @@ fn video_line(ps: &crate::route::PlaybackSession, d: &crate::player::Diag) -> (S
 const FPS_SAME_MILLI: i64 = 5;
 
 /// The picture's dynamic range, `<range>`, or `<range in the file> → <range sent>` where the app itself
-/// hands on another one: HDR10+ is stripped, Dolby Vision Profile 7 is converted, and a television
-/// without Dolby Vision gets the base layer. Every range is written by
-/// [`range_label`](crate::player::picture::range_label), so the row has one shape for every film. It says
-/// what is sent ([`sent_range`](crate::player::picture::sent_range)), not what the panel makes of it,
-/// which nothing in this process can see.
+/// hands on another one ([`range_labels`](crate::player::picture::range_labels)). The row says what is
+/// sent, not what the panel makes of it, which nothing in this process can see.
 fn picture_line(d: &crate::player::Diag, dv: &crate::metadata::Dovi, decision: &crate::metadata::DvDecision) -> String {
-    use crate::player::picture::{range_label, sent_range, Range};
-    let Some(picture) = d.picture else { return "—".to_string() };
-    let sent = sent_range(d.picture, dv, decision);
-    let file = if picture.dovi.is_some() || sent == Some(Range::DolbyVision) { Some(Range::DolbyVision) } else { picture.range() };
-    let profile = picture.dovi.and_then(|r| crate::metadata::dovi_profile(r.profile.into(), r.bl_compat.into()));
-    let sent_profile = if picture.dovi.is_some_and(|r| r.converted) { Some("8.1") } else { profile.as_deref() };
-    let Some(file) = file.map(|range| range_label(range, profile.as_deref())) else { return "—".to_string() };
-    let sent = sent.map_or_else(|| nj_platform::i18n::msg::browse_diagnostics_unknown().to_string(), |range| range_label(range, sent_profile));
+    let (file, sent) = d.picture.map_or((None, None), |p| crate::player::picture::range_labels(p, dv, decision));
+    let Some(file) = file else { return "—".to_string() };
+    let sent = sent.unwrap_or_else(|| nj_platform::i18n::msg::browse_diagnostics_unknown().to_string());
     if file == sent { file } else { format!("{file} → {sent}") }
 }
 

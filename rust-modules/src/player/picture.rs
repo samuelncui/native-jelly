@@ -169,7 +169,7 @@ fn stated(nits: u32) -> Option<u32> {
 
 /// **How the interface writes a range**, the same for every film and on both sides of an arrow: its full
 /// name, and for Dolby Vision the profile after it (`metadata::dovi_profile`), `?` where no record states one.
-pub(crate) fn range_label(range: Range, dovi_profile: Option<&str>) -> String {
+fn range_label(range: Range, dovi_profile: Option<&str>) -> String {
     match range {
         Range::DolbyVision => format!("{} P{}", range.name(), dovi_profile.unwrap_or("?")),
         _ => range.name().to_string(),
@@ -197,6 +197,18 @@ pub(crate) fn sent_range(picture: Option<Picture>, dv: &Dovi, decision: &DvDecis
         },
         range => range,
     }
+}
+
+/// The range in the stream that was opened, and the one that is sent of it ([`sent_range`]), both as the
+/// interface writes them ([`range_label`]); `None` for one that is not known. They differ where the app
+/// itself hands on another one: HDR10+ is stripped, Dolby Vision Profile 7 is converted, and a television
+/// without Dolby Vision gets the base layer.
+pub(crate) fn range_labels(picture: Picture, dv: &Dovi, decision: &DvDecision) -> (Option<String>, Option<String>) {
+    let sent = sent_range(Some(picture), dv, decision);
+    let opened = if picture.dovi.is_some() || sent == Some(Range::DolbyVision) { Some(Range::DolbyVision) } else { picture.range() };
+    let profile = picture.dovi.and_then(|r| crate::metadata::dovi_profile(r.profile.into(), r.bl_compat.into()));
+    let sent_profile = if picture.dovi.is_some_and(|r| r.converted) { Some("8.1") } else { profile.as_deref() };
+    (opened.map(|range| range_label(range, profile.as_deref())), sent.map(|range| range_label(range, sent_profile)))
 }
 
 /// H.273: 2 is "unspecified", 0 and 3 are reserved.

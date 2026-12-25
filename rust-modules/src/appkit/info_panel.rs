@@ -191,7 +191,7 @@ impl InfoPanelState {
 
         // still (16:9), left — the *episode's* thumbnail (or the movie's landscape art). `ch` is sized
         // so (ch - sh)/2 == pad, giving the still an equal `pad` margin on every side.
-        let sw = 320.0f32;
+        let sw = STILL_W;
         let sh = 180.0f32;
         let sx = cx + pad;
         let sy = cyt + (ch - sh) * 0.5;
@@ -245,10 +245,8 @@ impl InfoPanelState {
         // text block (between the still and the buttons): title + synopsis + tags, cap-band centred as a
         // group. Title is the playing leaf's own name (episode name / movie title) — the show-title +
         // SxEy treatment lives on the transport HUD under the playbar, not this card.
-        let bx = button_rect(0, measure).x; // the action column's own left edge, every row shares it
-        let tx = sx + sw + 34.0;
-        let tright = bx - 34.0;
-        let tw = tright - tx;
+        // between the still and the action column's own left edge, which every row shares
+        let (tx, tw) = text_column(measure);
         let white = theme::TEXT_PRIMARY;
         let dim = theme::TEXT_SECONDARY;
 
@@ -268,6 +266,9 @@ impl InfoPanelState {
             crate::route::is_remux(ps),
             &crate::route::stream_vcodec(ps),
         );
+        // What is playing, one line for each lane (`line_labels`); nothing before a stream is there.
+        let lines: [Option<String>; 1] = [now_fact.as_ref().and_then(|_| lane_line(video_stages(ps, meta.playing())))];
+        let n_lines = lines.iter().flatten().count();
         // metadata line (genres · year · duration) + capability badges. Built and FIT here, before the
         // title/synopsis layout below, rather than inside its own draw block further down — see
         // `chips_that_fit`'s doc for issue #26 itself; the reason this part specifically has to happen
@@ -430,7 +431,8 @@ impl InfoPanelState {
         // different questions once a fit can drop every candidate.
         let span = title_h
             + if syn_h > 0.0 { gap_title + syn_h } else { 0.0 }
-            + if n > 0 { gap_tags + tag_h } else { 0.0 };
+            + if n > 0 { gap_tags + tag_h } else { 0.0 }
+            + if n_lines > 0 { lines_h(n_lines) } else { 0.0 };
         let mut ty = cyt + (ch - span) * 0.5;
         title_v.draw(p, Rect::new(tx, ty, tw, 0.0));
         ty += title_h;
@@ -478,8 +480,109 @@ impl InfoPanelState {
                 }
                 mx += chip.w;
             }
+            ty += tag_h;
+        }
+        // What is playing, label and value, under the tag row.
+        if n_lines > 0 {
+            ty += theme::space::SM;
+            let label_w = line_label_w(measure);
+            for (label, value) in line_labels().iter().zip(&lines) {
+                let Some(value) = value else { continue };
+                let y = nj_gfx::text::text_vcenter_y(theme::size::CAPTION, 0, ty + LINE_H * 0.5);
+                if let Ok(cs) = CString::new(*label) {
+                    p.text(cs.as_ptr(), tx, y, theme::size::CAPTION, theme::TEXT_TERTIARY, 0, 0);
+                }
+                if let Ok(cs) = CString::new(value.as_str()) {
+                    p.text(cs.as_ptr(), tx + label_w, y, theme::size::CAPTION, dim, 0, 0);
+                }
+                ty += LINE_H;
+            }
         }
     }
+}
+
+/// The still's width (16:9 at 180 high).
+const STILL_W: f32 = 320.0;
+
+/// The labels of the lines under the tag row, one line for each lane of what is playing.
+fn line_labels() -> [&'static str; 1] {
+    [nj_platform::i18n::msg::widgets_info_video()]
+}
+
+/// One format of a lane, in three parts; a part that is not known is empty.
+type Stage = [String; 3];
+
+/// A lane's line: the format in the file, then the one the server converts it to and the one that is
+/// played, each only where it differs from the one before it and with only the parts that changed. A
+/// part that a stage does not state is no difference; the next stage that states it fills it in.
+/// `None` without a first stage.
+fn lane_line([file, server, played]: [Option<Stage>; 3]) -> Option<String> {
+    let mut stages = vec![file?];
+    for next in [server, played].into_iter().flatten() {
+        let last = stages.last_mut()?;
+        if last.iter().zip(&next).any(|(a, b)| !a.is_empty() && !b.is_empty() && a != b) {
+            stages.push(next);
+        } else {
+            last.iter_mut().zip(next).filter(|(part, _)| part.is_empty()).for_each(|(part, stated)| *part = stated);
+        }
+    }
+    let mut shown = Stage::default();
+    let mut text = |stage: Stage| {
+        let mut changed = Vec::new();
+        for (part, shown) in stage.into_iter().zip(&mut shown) {
+            if !part.is_empty() && part != *shown {
+                changed.push(part.clone());
+                *shown = part;
+            }
+        }
+        changed.join(" \u{b7} ")
+    };
+    Some(stages.into_iter().map(&mut text).collect::<Vec<_>>().join(" \u{2192} "))
+}
+
+/// One line's advance.
+const LINE_H: f32 = 32.0;
+
+/// The height of `n` lines with the gap before them.
+fn lines_h(n: usize) -> f32 {
+    theme::space::SM + n as f32 * LINE_H
+}
+
+/// The lines' label column: the widest label, then the gap to its value.
+fn line_label_w(measure: &dyn nj_machine::machine::Measure) -> f32 {
+    let widest = line_labels().iter().map(|l| measure.width_str(l, theme::size::CAPTION, false)).fold(0.0f32, f32::max);
+    widest + theme::space::MD
+}
+
+/// The text column's left edge and width: between the still and the action buttons.
+fn text_column(measure: &dyn nj_machine::machine::Measure) -> (f32, f32) {
+    let (card, pad) = card_geometry();
+    let tx = card.x + pad + STILL_W + 34.0;
+    (tx, button_rect(0, measure).x - 34.0 - tx)
+}
+
+/// The video lane (`lane_line`): codec, size and dynamic range. The stream that was opened is the file,
+/// unless the server makes it: then the file stands before it, by the size its item states, and its
+/// range is not known. What the app sends on differs from the stream in the range alone. Nothing
+/// before the stream has said what its picture is.
+fn video_stages(ps: &crate::route::PlaybackSession, item: Option<&metadata::PlayingItem>) -> [Option<Stage>; 3] {
+    let Some(picture) = crate::player::picture_now() else { return [None, None, None] };
+    let size = |w: i64, h: i64| if w > 0 && h > 0 { format!("{w}\u{d7}{h}") } else { String::new() };
+    let (w, h) = crate::player::video_raster();
+    let (opened, sent) =
+        crate::player::picture::range_labels(picture, &crate::route::stream_dovi(ps), &crate::route::stream_dv_decision(ps));
+    let stream = |range: Option<String>| {
+        Some([video_codec_name(&crate::route::stream_vcodec(ps)), size(w.into(), h.into()), range.unwrap_or_default()])
+    };
+    if !crate::route::is_transcoding(ps) {
+        return [stream(opened), None, stream(sent)];
+    }
+    let file = [
+        video_codec_name(&crate::route::source_vcodec(ps)),
+        item.map_or_else(String::new, |i| size(i.width, i.height)),
+        String::new(),
+    ];
+    [Some(file), stream(opened), stream(sent)]
 }
 
 /// **The Engine-shaped view of this card** (restructure phase 12): one `Column` focus group over
@@ -616,7 +719,8 @@ fn actions(meta: metadata::MetadataView<'_>) -> [&'static str; 2] {
 fn card_geometry() -> (Rect, f32) {
     let cx = 80.0f32;
     let cw = SCR_W - 160.0;
-    let ch = 236.0f32;
+    // Room for every line from the start, so that the card keeps its size when a value arrives.
+    let ch = 236.0f32 + lines_h(line_labels().len());
     let cyt = SCR_H - 176.0 - ch; // sit just above the Info/Chapters tabs (tabs at SCR_H-128)
     (Rect::new(cx, cyt, cw, ch), 28.0f32)
 }
@@ -836,6 +940,52 @@ fn chips_that_fit(items: impl Iterator<Item = (f32, f32)>, avail_w: f32) -> usiz
 
 #[cfg(test)]
 mod tests {
+    /// The video line fits the text column beside its label in every shipped language: the longest
+    /// ranges, the longest codec converted, and three stages.
+    #[test]
+    fn the_video_line_fits_the_text_column_in_every_language() {
+        use super::{lane_line, line_label_w, text_column, theme};
+        use nj_base::fontcov::advances::ShippedMeasure;
+        use nj_machine::machine::Measure;
+        let _serial = nj_base::testlock::serial();
+        let s = |codec: &str, size: &str, range: &str| Some([codec.to_owned(), size.to_owned(), range.to_owned()]);
+        for language in nj_platform::i18n::SHIPPED {
+            let _guard = nj_platform::i18n::language_on_this_thread_for_test(language);
+            let room = text_column(&ShippedMeasure).1 - line_label_w(&ShippedMeasure);
+            for stages in [
+                [s("HEVC", "3840×2160", "Dolby Vision P7.6"), None, s("HEVC", "3840×2160", "Dolby Vision P8.1")],
+                [s("MPEG2VIDEO", "1920×1080", ""), s("H.264", "1280×720", "SDR"), s("H.264", "1280×720", "SDR")],
+                [s("HEVC", "3840×2160", ""), s("H.264", "1920×1080", "HDR10+"), s("H.264", "1920×1080", "HDR10")],
+            ] {
+                let line = lane_line(stages).unwrap();
+                let w = ShippedMeasure.width_str(&line, theme::size::CAPTION, false);
+                assert!(w <= room, "{}: {line:?} is {w}px in {room}px", language.tag());
+            }
+        }
+    }
+
+    /// One line, each stage of the picture once: the file, the server's conversion, and what the app
+    /// sends, with only the parts that changed.
+    #[test]
+    fn the_video_line_names_each_stage_that_differs_from_the_one_before() {
+        use super::lane_line;
+        let s = |codec: &str, size: &str, range: &str| Some([codec.to_owned(), size.to_owned(), range.to_owned()]);
+        const UHD: &str = "3840×2160";
+        for (stages, line) in [
+            ([None, None, None], None),
+            ([s("HEVC", UHD, "HDR10"), None, s("HEVC", UHD, "HDR10")], Some("HEVC · 3840×2160 · HDR10")),
+            ([s("HEVC", UHD, "Dolby Vision P8.1"), None, s("HEVC", UHD, "Dolby Vision P8.1")], Some("HEVC · 3840×2160 · Dolby Vision P8.1")),
+            ([s("HEVC", UHD, "Dolby Vision P7.6"), None, s("HEVC", UHD, "Dolby Vision P8.1")], Some("HEVC · 3840×2160 · Dolby Vision P7.6 → Dolby Vision P8.1")),
+            ([s("HEVC", UHD, "HDR10+"), None, s("HEVC", UHD, "HDR10")], Some("HEVC · 3840×2160 · HDR10+ → HDR10")),
+            ([s("HEVC", UHD, ""), None, s("HEVC", UHD, "")], Some("HEVC · 3840×2160")),
+            ([s("HEVC", UHD, ""), s("H.264", "1920×1080", "SDR"), s("H.264", "1920×1080", "SDR")], Some("HEVC · 3840×2160 → H.264 · 1920×1080 · SDR")),
+            ([s("HEVC", UHD, ""), s("HEVC", "1920×1080", "HDR10"), s("HEVC", "1920×1080", "HDR10")], Some("HEVC · 3840×2160 → 1920×1080 · HDR10")),
+            ([s("VC1", "1920×1080", ""), s("H.264", "1920×1080", "SDR"), s("H.264", "1920×1080", "SDR")], Some("VC1 · 1920×1080 → H.264 · SDR")),
+        ] {
+            assert_eq!(lane_line(stages).as_deref(), line);
+        }
+    }
+
     use super::{chip_gap, chips_that_fit, playback_now, ChipKind};
 
     /// The row's spacing rule, checked directly rather than only through [`chips_that_fit`]'s
