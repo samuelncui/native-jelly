@@ -1077,8 +1077,9 @@ pub(crate) struct Plan {
     pub no_answer: Option<crate::catalog::NoAnswer>,
     /// the episode queued after this one, straight off the `continuous=1` PlayQueue
     pub up_next: Option<UpNext>,
-    /// that same PlayQueue's whole returned window, projected on the worker (see `queue`)
-    pub queue: Vec<crate::catalog::QueueRow>,
+    /// that same PlayQueue's whole returned window, projected on the worker (see `queue`);
+    /// `None` when it was not read
+    pub queue: Option<Vec<crate::catalog::QueueRow>>,
 }
 
 
@@ -1088,7 +1089,7 @@ fn queue_and_playing(
     rk: &str,
     part: &str,
     env: &ResolveEnv,
-) -> (Option<super::decision::QueueInfo>, Option<crate::metadata::PlayingItem>) {
+) -> (Option<super::decision::QueueInfo>, Result<Option<crate::metadata::PlayingItem>, crate::catalog::NoAnswer>) {
     std::thread::scope(|s| {
         let queue = (!rk.is_empty() && !env.preview).then(|| {
             nj_base::task::beside(s, "play-queue", || {
@@ -1096,9 +1097,21 @@ fn queue_and_playing(
                     env.queue_order.as_deref().unwrap_or_default())
             })
         });
-        let playing = env.cached_item.clone().or_else(|| crate::metadata::fetch_playing_item(env.sid, rk, part));
+        let playing = match env.cached_item.clone() {
+            Some(item) => Ok(Some(item)),
+            None => crate::metadata::fetch_playing_item(env.sid, rk, part),
+        };
         (queue.map(|q| q.finish()), playing)
     })
+}
+
+/// The server gave no usable answer: the plan fails with it, or with the forced play's own words.
+fn unanswered(plan: &mut Plan, why: crate::catalog::NoAnswer, forced: bool) {
+    if forced {
+        plan.verdict = Some(PlayVerdict::Forced(ForcedFailure::OpenFailed));
+    } else {
+        plan.no_answer = Some(why);
+    }
 }
 
 /// Pick the stream for an item with ONE Jellyfin negotiation (`POST /Items/{id}/PlaybackInfo`):
@@ -1154,10 +1167,21 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         plan.up_next = q.up_next;
         plan.queue = q.rows;
     }
-    plan.playing = playing;
+    plan.playing = match playing {
+        Ok(item) => item,
+        // Without its tracks, size, Dolby Vision and segments this is not the item to play.
+        Err(why) => {
+            crate::player::log(&format!("route: the item could not be read ({})", why.describe()));
+            unanswered(&mut plan, why, forced);
+            return plan;
+        }
+    };
     // The signed-in user's own language preferences (Jellyfin keeps them per user, not per show),
     // ranked the way the server's MediaStreamSelector ranks them.
     let user_prefs = if rk.is_empty() { None } else { client.language_prefs() };
+    if user_prefs.is_none() && !rk.is_empty() {
+        crate::player::log("route: the account's settings could not be read, now or before; using the defaults");
+    }
     let audio_prefs = AudioLangPrefs {
         language: user_prefs.as_ref().and_then(|p| p.audio.as_deref()),
         prefer_default: user_prefs.as_ref().is_none_or(|p| p.play_default_audio_track),
@@ -1428,11 +1452,7 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         }
         crate::catalog::Negotiation::Unreachable(why) => {
             crate::player::log(&format!("playbackinfo: no usable answer ({})", why.describe()));
-            if forced {
-                plan.verdict = Some(PlayVerdict::Forced(ForcedFailure::OpenFailed));
-            } else {
-                plan.no_answer = Some(why);
-            }
+            unanswered(&mut plan, why, forced);
             return plan;
         }
     };
@@ -2445,7 +2465,7 @@ mod beside_tests {
         let rk = crate::jf::ids::rating_key(G);
         let env = super::ResolveEnv { sid: server.sid, ..Default::default() };
         let (queue, playing) = super::queue_and_playing(client, &rk, "", &env);
-        assert!(queue.is_some() && playing.is_some(), "{:?}", server.seen());
+        assert!(queue.is_some() && matches!(playing, Ok(Some(_))), "{:?}", server.seen());
         assert_eq!(server.missed(), Vec::<String>::new(), "asked one after another: {:?}", server.seen());
     }
 }

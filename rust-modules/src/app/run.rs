@@ -1652,6 +1652,11 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // failure there is. It observes the value the HUD renders and reports only transitions,
         // so the steady-state cost is one atomic load.
         crate::player::report::tick(&mut app.player.session);
+        // Before the end-of-stream hand-off, which reads the queue.
+        if playback_may_run(app) {
+            crate::app::playback::follow_queue(&mut app.player.session, &mut app.adapters.player,
+                &mut app.pages, &mut app.bridge, fr.now);
+        }
         // Before every automatic hand-off: when the time is up, nothing is started and nothing asked.
         if !sleep_timer_tick(app, fr.now) {
             hand_off(app, fr);

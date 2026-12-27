@@ -239,6 +239,29 @@ dashboard derives "Remux"/"Direct Stream" from. `DirectStream` (a static stream 
 server marks `SupportsDirectStream` only) never occurs on 10.10–12: `MediaInfoHelper` forces
 `EnableDirectStream` off and sets `SupportsDirectStream = SupportsDirectPlay`.
 
+## When a read at the start fails
+
+A failed read is never taken for an answer of "there is none".
+
+* **The item** (`GET /Items/{id}`): its tracks, size, Dolby Vision and chapters decide how it
+  plays, so the start fails with the failure read-out and *Try again* (`Jf::playing_metadata`). An
+  open title page stands in for the request.
+* **Its segments** (`GET /MediaSegments/{id}`) only give Skip Intro and the credits marker, so the
+  title plays without them and the event log says so (`Jf::segments`). They are not asked again. A
+  404 is a server without that route.
+* **The account's settings** (`GET /Users/Me`): the ones read or saved last for this user on this
+  server stand, kept in memory while the app runs (`jf::preferences`). If none were, the defaults
+  apply and the event log says so. The report then names the tracks that played, which the server
+  keeps as this user's choice for the title if the account remembers selections (see below), and
+  later starts take that over the language preference.
+* **The play queue** (an episode's neighbours, the places around it in a shuffle, the channel
+  list): the title plays with no queue, which is not a queue of one (`Jf::create_play_queue`). It
+  is read again when something needs it: the row of controls is shown, playback reaches the
+  closing credits or the tail, a channel key or number is pressed (`route::note_queue_needs`,
+  `route::press_for_queue`). There is no timer. A repeat that fails changes nothing. A CH▲ / CH▼
+  or previous-channel press is applied when the list arrives; a number is matched against the list
+  if it arrives while the badge is up.
+
 ## Session lifecycle
 
 One *playback* may use several *encoders*: a seek, a track switch, a quality change and every
@@ -313,7 +336,7 @@ resume percentages, `docs/jf-spikes.md`).
 | any other `ErrorCode` | `Refused(Unrecognized(code))` | `server_refused` |
 | no media source | `Refused(NoMediaSource)` | `server_no_media_source` |
 | neither direct play nor `TranscodingUrl` | `Refused(NoDeliveryMethod)` | `server_no_delivery` |
-| transport failure, unknown item, malformed body | `Unreachable` | the existing network failure read-out |
+| transport failure, unknown item, malformed body, or the same from the read of the item | `Unreachable` | the existing network failure read-out |
 | Force Direct Play could not play the original | — | `forced_*` (unchanged) |
 
 The technical code goes to the event log (`jf: playbackinfo refused item=… code=…`); the failure

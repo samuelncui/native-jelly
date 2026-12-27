@@ -213,7 +213,8 @@ pub(super) fn user_config(audio: Option<&str>, play_default: bool, subtitle: Opt
 }
 
 /// A loopback Jellyfin registered in the server table: answers `/Users/Me`, `PlaybackInfo` and
-/// `/Playback/BitrateTest`, 404s the item reads a PlayQueue would make, and 204s every report.
+/// `/Playback/BitrateTest`, answers the read of the playing item with one that has no tracks,
+/// 404s the other item reads a PlayQueue would make, and 204s every report.
 /// [`JfLoopback::finish`] stops it and yields every request it saw.
 pub(super) struct JfLoopback {
     pub sid: ServerId,
@@ -224,6 +225,7 @@ pub(super) struct JfLoopback {
     converted: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     by_request: std::sync::Arc<std::sync::Mutex<Option<fn(&serde_json::Value) -> String>>>,
     items: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    refused: std::sync::Arc<std::sync::Mutex<Vec<(String, u32)>>>,
     me: std::sync::Arc<std::sync::Mutex<String>>,
 }
 
@@ -250,6 +252,8 @@ impl JfLoopback {
         let by_request_answer = by_request.clone();
         let items = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
         let item_answers = items.clone();
+        let refused = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, u32)>::new()));
+        let refusals = refused.clone();
         let me = std::sync::Arc::new(std::sync::Mutex::new(me));
         let me_answer = me.clone();
         let handle = std::thread::spawn(move || {
@@ -281,7 +285,16 @@ impl JfLoopback {
                             body: String::from_utf8_lossy(&body).into_owned(),
                             at: std::time::Instant::now(),
                         });
-                        if path.starts_with("/Users/Me") {
+                        // `true` = this request is refused.
+                        let refuse = refusals.lock().unwrap_or_else(|e| e.into_inner()).iter_mut()
+                            .find(|(needle, left)| *left > 0 && line.contains(needle.as_str()))
+                            .map(|(_, left)| *left -= 1)
+                            .is_some();
+                        let known = item_answers.lock().unwrap_or_else(|e| e.into_inner()).iter()
+                            .find(|(needle, _)| line.contains(needle.as_str())).map(|(_, body)| body.clone());
+                        if refuse {
+                            let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        } else if path.starts_with("/Users/Me") {
                             write_json(&mut socket, me_answer.lock().unwrap_or_else(|e| e.into_inner()).as_bytes());
                         } else if path.contains("/PlaybackInfo") {
                             std::thread::sleep(delay);
@@ -310,10 +323,10 @@ impl JfLoopback {
                                 left -= k;
                                 std::thread::sleep(std::time::Duration::from_millis(40));
                             }
-                        } else if let Some(item) = item_answers.lock().unwrap_or_else(|e| e.into_inner()).iter()
-                            .find(|(guid, _)| path.starts_with(&format!("/Items/{guid}?"))).map(|(_, item)| item.clone())
-                        {
-                            write_json(&mut socket, item.as_bytes());
+                        } else if let Some(body) = known {
+                            write_json(&mut socket, body.as_bytes());
+                        } else if line.starts_with("GET /Items/") && path.ends_with("?userId=user-loopback") {
+                            write_json(&mut socket, br#"{"Id":"0123456789abcdef0123456789abcdef"}"#);
                         } else if line.starts_with("GET ") {
                             let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         } else {
@@ -339,7 +352,7 @@ impl JfLoopback {
             ..Default::default()
         });
         let _ = jf_rk();
-        JfLoopback { sid, done, handle, log, info, converted, by_request, items, me }
+        JfLoopback { sid, done, handle, log, info, converted, by_request, items, refused, me }
     }
 
     /// Answer every later `/Users/Me` with `me`.
@@ -349,9 +362,21 @@ impl JfLoopback {
 
     /// Answer every later read of the item `guid` with `item` (a `BaseItemDto`).
     pub(super) fn answer_item(&self, guid: &str, item: &str) {
+        self.answer(&format!("GET /Items/{guid}?"), item);
+    }
+
+    /// Answer every later request whose line holds `needle` with `body`.
+    pub(super) fn answer(&self, needle: &str, body: &str) {
         let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
-        items.retain(|(known, _)| known != guid);
-        items.push((guid.to_owned(), item.to_owned()));
+        items.retain(|(known, _)| known != needle);
+        items.push((needle.to_owned(), body.to_owned()));
+    }
+
+    /// Refuse the next `times` requests whose line holds `needle`, with a 500.
+    pub(super) fn refuse(&self, needle: &str, times: u32) {
+        let mut refused = self.refused.lock().unwrap_or_else(|e| e.into_inner());
+        refused.retain(|(known, _)| known != needle);
+        refused.push((needle.to_owned(), times));
     }
 
     /// Answer every later `PlaybackInfo` with `info`.

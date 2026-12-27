@@ -387,7 +387,7 @@ pub(crate) struct PlaybackSession {
     title: [c_char; 128],
     ctxline: [c_char; 96],
     /// The next episode of the item now playing, or None (a movie, the last episode, or a queue
-    /// that failed). Installed by [`apply_plan`]; [`request_play`] retires it the moment a new item
+    /// that was not read). Installed by [`apply_plan`]; [`request_play`] retires it the moment a new item
     /// resolves. Read through [`up_next`], which lends a `&'static`.
     up_next: Option<UpNext>,
     /// The whole queue behind the item now playing — the playing row included, in queue order,
@@ -403,6 +403,8 @@ pub(crate) struct PlaybackSession {
     /// Shared, so [`PlaybackSession::publication`] can hand it to a screen every frame for the price
     /// of a pointer: the player's channel-number entry types against it.
     queue: SharedQueue,
+    /// Asking again for a queue the start could not read.
+    repeat: QueueRepeat,
     /// **This frame's millisecond stamp, mirrored from [`crate::player::machine::Player::now_ms`]**
     /// (spec §4.1), whose `set_now` is its ONLY writer — the loop calls it once per iteration from
     /// the same `fr.now` every other phase of the frame reads.
@@ -514,7 +516,8 @@ impl PlaybackSession {
         title: [0; 128],
         ctxline: [0; 96],
         up_next: None,
-        queue: SharedQueue::EMPTY,
+        queue: SharedQueue::UNREAD,
+        repeat: QueueRepeat::NONE,
         now_ms: 0,
         preview: false,
         resolved_as_preview: false,
@@ -523,12 +526,54 @@ impl PlaybackSession {
     };
 }
 
-/// A play queue's rows behind one pointer; reads as a slice.
+/// A play queue's rows behind one pointer; reads as a slice. A queue that was not read has no
+/// rows either, and [`SharedQueue::is_unread`] tells it from one that was.
 #[derive(Clone, Default)]
 pub(super) struct SharedQueue(Option<std::sync::Arc<[crate::catalog::QueueRow]>>);
 
 impl SharedQueue {
-    const EMPTY: Self = Self(None);
+    const UNREAD: Self = Self(None);
+
+    fn is_unread(&self) -> bool { self.0.is_none() }
+}
+
+/// What on screen needs the queue at a frame ([`note_queue_needs`]).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct QueueNeeds {
+    /// The transport's row of controls is shown.
+    pub(crate) controls: bool,
+    /// Up Next would be offered here.
+    pub(crate) up_next: bool,
+    /// A channel number is being typed.
+    pub(crate) channel_entry: bool,
+}
+
+/// A channel key's press, kept while the channel list it needs is being read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ChannelPress {
+    /// CH▲ (`up`) or CH▼.
+    Step { up: bool },
+    /// A channel named by number, or the previous channel.
+    Named { rk: String },
+}
+
+/// A queue the start could not read is asked for again when something needs it, and by nothing
+/// else: no timer and no polling. A new play starts from [`QueueRepeat::NONE`], so an answer for
+/// the title before is dropped with it.
+#[derive(Clone)]
+struct QueueRepeat {
+    needs: QueueNeeds,
+    /// The read in flight.
+    answer: Option<std::sync::Arc<std::sync::OnceLock<QueueInfo>>>,
+    press: Option<ChannelPress>,
+}
+
+impl QueueRepeat {
+    const NONE: Self = Self {
+        needs: QueueNeeds { controls: false, up_next: false, channel_entry: false },
+        answer: None,
+        press: None,
+    };
 }
 
 impl std::ops::Deref for SharedQueue {
@@ -537,7 +582,7 @@ impl std::ops::Deref for SharedQueue {
 }
 
 impl From<Vec<crate::catalog::QueueRow>> for SharedQueue {
-    fn from(rows: Vec<crate::catalog::QueueRow>) -> Self { Self((!rows.is_empty()).then(|| rows.into())) }
+    fn from(rows: Vec<crate::catalog::QueueRow>) -> Self { Self(Some(rows.into())) }
 }
 
 impl PlaybackSession {
@@ -616,6 +661,7 @@ impl PlaybackSession {
             up_next,
             now_ms,
             queue,
+            repeat,
             preview: _,
             resolved_as_preview,
             attempt_caps,
@@ -680,6 +726,7 @@ impl PlaybackSession {
             up_next: up_next.clone(),
             now_ms: *now_ms,
             queue: queue.clone(),
+            repeat: repeat.clone(),
             // A screen copy is not the live preview. The loop reads the real session.
             preview: false,
             resolved_as_preview: *resolved_as_preview,
@@ -6180,14 +6227,14 @@ pub(super) fn forget_auto_bitrate() {
 }
 
 /// What the queue told us, as owned data for `apply_plan` to install. `machine_id` is `""` when
-/// the cached one is still good.
-#[derive(Default)]
+/// the cached one is still good; `rows` is `None` when the queue could not be read.
+#[derive(Clone, Default)]
 pub(super) struct QueueInfo {
     pub(super) machine_id: String,
     pub(super) id: String,
     pub(super) item_id: String,
     pub(super) up_next: Option<UpNext>,
-    pub(super) rows: Vec<crate::catalog::QueueRow>,
+    pub(super) rows: Option<Vec<crate::catalog::QueueRow>>,
 }
 
 /// The queued next episode. Main-thread only, and — like `metadata::playing()` (via
@@ -6202,7 +6249,7 @@ pub(crate) fn up_next(ps: &PlaybackSession) -> Option<&UpNext> {
 /// The current playback's queue rows, in queue order, the row now playing among them — locate it
 /// with `plex::queue_index_of(rows, pq_item_id().parse().unwrap_or(0), &cur_rk())`, which is the
 /// ONE implementation of the identity rule (item id, rating key as the fallback). Empty until a
-/// plan lands, and whenever the queue POST failed.
+/// plan lands, and while the queue could not be read.
 ///
 /// MAIN THREAD ONLY. Unlike [`up_next`] this lends the rows to a closure instead of handing out a
 /// `&'static`, and that is deliberate: `request_play` FREES this Vec as its first act, so a
@@ -6260,15 +6307,94 @@ pub(super) fn resolve_playqueue(
                     String::new()
                 },
                 up_next,
-                rows: q.items,
+                rows: Some(q.items),
             }
         }
         None => {
-            crate::player::log("playqueue: no queue for this item");
+            crate::player::log("playqueue: could not be read");
             QueueInfo {
                 machine_id: mid,
                 ..Default::default()
             }
+        }
+    }
+}
+
+/// The queue is needed now. Asks again for one the start could not read, unless that is already
+/// under way; `true` while an answer is awaited.
+fn read_queue(ps: &mut PlaybackSession) -> bool {
+    if !ps.queue.is_unread() || play_pending() || !has_url(ps) || ps.preview || ps.cinema.is_some() {
+        return false;
+    }
+    if ps.repeat.answer.is_some() {
+        return true;
+    }
+    let (Some(request), Some(client)) = (ps.request.as_ref(), crate::catalog::client_for(ps.cur_sid)) else {
+        return false;
+    };
+    let rk = ps.cur_rk.clone();
+    if rk.is_empty() {
+        return false;
+    }
+    let cached = if ps.machine_sid == ps.cur_sid { ps.machine_id.clone() } else { String::new() };
+    let continuous = !crate::metadata::context_omits_queue_continuous(&request.ctx);
+    let order = request.order.clone();
+    let answer = std::sync::Arc::new(std::sync::OnceLock::new());
+    let landing = answer.clone();
+    let asked = nj_base::task::spawn_small("play-queue", move || {
+        let _ = landing.set(resolve_playqueue(client, &rk, &cached, continuous, order.as_deref().unwrap_or_default()));
+    });
+    ps.repeat.answer = asked.then_some(answer);
+    asked
+}
+
+/// MAIN THREAD, once a frame: what needs the queue now. Each need that was not there the frame
+/// before asks once for a queue that is still unread.
+pub(crate) fn note_queue_needs(ps: &mut PlaybackSession, needs: QueueNeeds) {
+    let before = std::mem::replace(&mut ps.repeat.needs, needs);
+    if (needs.controls && !before.controls) || (needs.up_next && !before.up_next)
+        || (needs.channel_entry && !before.channel_entry)
+    {
+        read_queue(ps);
+    }
+}
+
+/// A channel key found nothing to tune. If that is because the channel list was not read, ask for
+/// it and keep the press for [`pump_queue`].
+pub(crate) fn press_for_queue(ps: &mut PlaybackSession, press: ChannelPress) {
+    if read_queue(ps) {
+        ps.repeat.press = Some(press);
+    }
+}
+
+/// MAIN THREAD, once a frame: install a repeated read that has answered. `Some` once a queue is in,
+/// with the press that waited for it; a read that failed again changes nothing.
+pub(crate) fn pump_queue(ps: &mut PlaybackSession) -> Option<Option<ChannelPress>> {
+    let info = ps.repeat.answer.as_ref()?.get()?.clone();
+    ps.repeat.answer = None;
+    // A press belongs to a channel that is still playing: a viewer who left is not tuned back in.
+    let press = ps.repeat.press.take().filter(|_| has_url(ps));
+    ps.queue = info.rows?.into();
+    ps.up_next = info.up_next;
+    ps.pq_id = info.id;
+    ps.pq_item_id = info.item_id;
+    if !info.machine_id.is_empty() {
+        ps.machine_id = info.machine_id;
+        ps.machine_sid = ps.cur_sid;
+    }
+    nj_machine::idle::invalidate();
+    warm_up_next(ps);
+    Some(press)
+}
+
+/// Fetch the next episode's still before the control that shows it appears.
+fn warm_up_next(_ps: &PlaybackSession) {
+    // The host test binary has no GL symbols; this prefetch is visual-only and production-only.
+    // Keeping it out of cfg(test) makes the landings testable without the poster texture path.
+    #[cfg(not(test))]
+    if let Some(u) = up_next(_ps) {
+        if let Some(warm) = UP_NEXT_STILL_WARM.get() {
+            warm(item_sid(cur_sid(_ps)), &u.thumb);
         }
     }
 }
@@ -6718,7 +6844,8 @@ fn request_play_inner(
         // very episode from here, the one now on screen. The retained rows go with it, for the
         // same reason and because a fresh `Vec` also hands their strings back to the allocator.
         s.up_next = None;
-        s.queue = SharedQueue::EMPTY;
+        s.queue = SharedQueue::UNREAD;
+        s.repeat = QueueRepeat::NONE;
         // …and the PREVIOUS item's refusal, for the same reason and one more: `player::state()`
         // derives `Error` from it, so a verdict left standing would put the failure read-out over
         // the item now being resolved. `play_pending()` outranks it for this frame either way, but
@@ -7310,15 +7437,7 @@ pub(crate) fn pump_play(ps: &mut PlaybackSession, meta: &mut crate::stores::meta
     // contract is that it is the sole WRITER OF THE SESSION, and a texture prefetch is not part of
     // it. Keeping the two apart also keeps the install reachable from the host suite —
     // the warm pulls in the poster cache and, through it, a GL call the dev Mac cannot link.
-    // The host test binary has no GL symbols; this prefetch is visual-only and production-only.
-    // Keeping it out of cfg(test) makes the generation/resource transaction above testable
-    // without pretending a desktop unit test can exercise the poster texture path.
-    #[cfg(not(test))]
-    if let Some(u) = up_next(ps) {
-        if let Some(warm) = UP_NEXT_STILL_WARM.get() {
-            warm(item_sid(cur_sid(ps)), &u.thumb);
-        }
-    }
+    warm_up_next(ps);
     ok.then_some(resume_ns)
 }
 
@@ -7465,7 +7584,8 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
             title,
             ctxline,
             up_next: plan.up_next,
-            queue: plan.queue.into(),
+            queue: plan.queue.map_or(SharedQueue::UNREAD, SharedQueue::from),
+            repeat: QueueRepeat::NONE,
             // The frame tick is the MACHINE's, not the plan's: a landing replaces the session's
             // contents and must not rewind the stamp `Player::set_now` wrote this iteration.
             now_ms,
@@ -9451,6 +9571,10 @@ mod retranscode_claim_tests;
 #[cfg(test)]
 #[path = "decision_subtitle_style_tests.rs"]
 mod subtitle_style_tests;
+
+#[cfg(test)]
+#[path = "decision_unread_reads_tests.rs"]
+mod unread_reads_tests;
 
 #[cfg(test)]
 #[path = "decision_carried_tracks_tests.rs"]

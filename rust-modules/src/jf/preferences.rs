@@ -5,7 +5,7 @@
 //! `PlayDefaultAudioTrack`, `SubtitleLanguagePreference`, `SubtitleMode`, `RememberAudioSelections`
 //! and `RememberSubtitleSelections` (the last two on when the server does not send them). Playback
 //! already ranks tracks against the same fields (`Jf::language_prefs`, read per play), so a save takes effect from
-//! the next playback without anything cached here. They live on the server, per user, so every
+//! the next playback; what was read or saved last is kept here for a start that cannot read them. They live on the server, per user, so every
 //! Jellyfin client of that user shares them.
 //!
 //! Languages are the server's own list (`GET /Localization/Cultures`), keyed by
@@ -21,10 +21,33 @@
 //! Blocking; runs on a worker (`app::preferences`). Every request is bound to the sign-in that was
 //! active when it was captured, and the server's `/Users/Me` must name that same user before
 //! anything is read or written.
+use super::playback::LanguagePrefs;
 use crate::http::Method;
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+
+/// The settings read last for each sign-in (server, user id), by a playback start or by the
+/// settings page: what a start that cannot read them goes by. Kept while the app runs.
+static LAST_READ: Mutex<Vec<((String, String), LanguagePrefs)>> = Mutex::new(Vec::new());
+
+pub(super) fn keep_read(server: &str, user_id: &str, prefs: LanguagePrefs) {
+    let key = (server.to_string(), super::ids::normalize(user_id));
+    let mut read = LAST_READ.lock().unwrap_or_else(|e| e.into_inner());
+    read.retain(|(known, _)| *known != key);
+    read.push((key, prefs));
+}
+
+pub(super) fn last_read(server: &str, user_id: &str) -> Option<LanguagePrefs> {
+    let user_id = super::ids::normalize(user_id);
+    let read = LAST_READ.lock().unwrap_or_else(|e| e.into_inner());
+    read.iter().find(|((s, u), _)| s == server && *u == user_id).map(|(_, prefs)| prefs.clone())
+}
+
+#[cfg(test)]
+pub(crate) fn forget_last_read_for_test() {
+    LAST_READ.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 
 /// One settings read or write at a time, so a save never interleaves with a reload.
 static PREFERENCE_IO: Mutex<()> = Mutex::new(());
@@ -268,6 +291,14 @@ impl PreferenceRequest {
     }
 
     fn snapshot(&self, preferences: AudioPreferences) -> PreferenceSnapshot {
+        keep_read(&self.server, &self.user_id, LanguagePrefs {
+            audio: preferences.audio_language.clone(),
+            subtitle: preferences.subtitle_language.clone(),
+            subtitle_mode: preferences.subtitle_mode.as_str().into(),
+            play_default_audio_track: preferences.play_default_audio_track,
+            remember_audio: preferences.remember_audio_selections,
+            remember_subtitles: preferences.remember_subtitle_selections,
+        });
         PreferenceSnapshot { preferences, owner: self.clone() }
     }
 }
