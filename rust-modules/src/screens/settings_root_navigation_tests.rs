@@ -697,9 +697,30 @@ fn the_show_clock_switch_saves_on_and_off() {
     }
 }
 
+/// …and so does the one that lets another client control the playback, which the loop reads every
+/// frame (`app::remote_control`).
+#[test]
+fn the_remote_control_switch_saves_on_and_off() {
+    let _g = nj_base::testlock::serial();
+    let _sess = multi_user_session("root-remote-control");
+    let mut root = RootPage::new(EntryId(0), cx(None).views);
+    assert!(!crate::catalog::session::peek().remote_control, "off until asked for");
+    for want in [true, false] {
+        let mut out = Vec::new();
+        let mut present = Present::new();
+        let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+        root.activate(root_key(RootId::RemoteControl), cx(None).views, &mut fx);
+        assert_eq!(root.state.remote_control, want, "shown at once");
+        nj_base::storage_worker::drain_for_test();
+        assert_eq!(crate::catalog::session::peek().remote_control, want, "and saved");
+        root.pending_remote = None;
+        root.rebuild(cx(None).views);
+    }
+}
+
 fn inputs_for(signed_in: bool) -> RootInputs {
     RootInputs {
-        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, cinema_mode: false, compress_library: false, show_clock: false, hold_acceleration: true,
+        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, cinema_mode: false, compress_library: false, remote_control: false, show_clock: false, hold_acceleration: true,
         language: nj_platform::i18n::Preference::System, plaintext: Vec::new(),
     }
 }

@@ -71,6 +71,14 @@
     "value": "Smaller lists and details. Video and images unchanged.",
     "description": "Library compression switch in Settings: detail"
   },
+  "settings.remote_control.title": {
+    "value": "Allow control from other devices",
+    "description": "Settings root, System section: the switch that lets another Jellyfin client control the playback on this television"
+  },
+  "settings.remote_control.detail": {
+    "value": "Use Jellyfin on a phone or computer as a remote.",
+    "description": "Settings root, System section: the line under the Allow control from other devices switch"
+  },
   "settings.trailers.title": {
     "value": "Play trailers automatically",
     "description": "Settings, account, onboarding or privacy UI: settings.trailers.title"

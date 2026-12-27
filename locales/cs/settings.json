@@ -311,6 +311,8 @@
   "settings.clock.detail": "Čas v pravém horním rohu obrazovky.",
   "settings.compression.title": "Komprimovat data knihovny",
   "settings.compression.detail": "Menší seznamy a detaily. Video a obrázky beze změny.",
+  "settings.remote_control.title": "Ovládání z jiných zařízení",
+  "settings.remote_control.detail": "Jellyfin v telefonu nebo počítači jako ovladač.",
   "settings.hold_acceleration.title": "Zrychlený posun",
   "settings.hold_acceleration.detail": "Při držení šipky se posun postupně zrychluje."
 }

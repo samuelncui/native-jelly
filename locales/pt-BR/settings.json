@@ -17,6 +17,8 @@
   "settings.clock.detail": "A hora no canto superior direito da tela.",
   "settings.compression.title": "Compactar dados da biblioteca",
   "settings.compression.detail": "Listas menores. Vídeo e imagens não mudam.",
+  "settings.remote_control.title": "Controle por outros dispositivos",
+  "settings.remote_control.detail": "Use o Jellyfin no celular ou PC como controle.",
   "settings.trailers.title": "Trailers automáticos",
   "settings.trailers.detail": "Reproduz o trailer com som após um instante.",
   "settings.hold_acceleration.title": "Aceleração ao manter",

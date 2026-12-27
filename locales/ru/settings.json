@@ -17,6 +17,8 @@
   "settings.clock.detail": "Время в правом верхнем углу экрана.",
   "settings.compression.title": "Сжимать данные библиотеки",
   "settings.compression.detail": "Списки меньше. Видео и картинки без изменений.",
+  "settings.remote_control.title": "Управление с других устройств",
+  "settings.remote_control.detail": "Jellyfin на телефоне или компьютере как пульт.",
   "settings.trailers.title": "Показывать трейлеры автоматически",
   "settings.trailers.detail": "Трейлер со звуком через некоторое время.",
   "settings.hold_acceleration.title": "Ускорение при удержании",

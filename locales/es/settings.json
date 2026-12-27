@@ -17,6 +17,8 @@
   "settings.clock.detail": "La hora en la esquina superior derecha.",
   "settings.compression.title": "Comprimir datos de la biblioteca",
   "settings.compression.detail": "Listas más ligeras. Vídeo e imágenes sin cambios.",
+  "settings.remote_control.title": "Control desde otros dispositivos",
+  "settings.remote_control.detail": "Usa Jellyfin en el móvil o el PC como mando.",
   "settings.trailers.title": "Tráileres automáticos",
   "settings.trailers.detail": "Reproduce el tráiler con sonido tras un momento.",
   "settings.hold_acceleration.title": "Aceleración al mantener",

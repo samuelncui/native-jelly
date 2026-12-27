@@ -712,6 +712,7 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
     // loop the same way every other owned screen's decision does — as requests, drained here,
     // after the dispatcher and before the frame's own arms (`playback::player_requests`).
     let mut player_reqs = app.bridge.take_player_reqs();
+    super::remote_control::step(app, fr.now);
     if remove_replayed_repairs(&mut player_reqs,
         matches!(app.rec, super::recorder::Recplay::Replaying(_)), app.bridge.is_controlled_replay()) {
         app.rec.refuse("replay cannot authorize sandbox repair");

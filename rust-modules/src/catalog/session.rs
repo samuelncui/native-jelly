@@ -608,6 +608,10 @@ pub struct Session {
     /// [`COMPRESS_LIBRARY_DATA_DEFAULT`] decides ([`Session::compress_library_data`]).
     #[serde(default, deserialize_with = "de_soft_opt_bool", skip_serializing_if = "Option::is_none")]
     pub(crate) compress_library_data: Option<bool>,
+    /// **Let another Jellyfin client control the playback here** (`stores::remote_control`).
+    /// Install-wide, off unless asked for: off, nothing of it is connected or sent.
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) remote_control: bool,
     /// **How bright the client-rendered subtitles are drawn** — white, or a rung of the grey
     /// ladder under it. Install-wide like [`Session::playback_quality`], because it answers a fact
     /// about the PANEL (an HDR picture maps graphics white to a searing level) rather than about
@@ -788,6 +792,8 @@ struct CanonicalSessionPreferences {
     show_clock: bool,
     #[serde(default, deserialize_with = "de_soft_opt_bool", skip_serializing_if = "Option::is_none")]
     compress_library_data: Option<bool>,
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    remote_control: bool,
     #[serde(default, deserialize_with = "de_soft_subtitle_tone")]
     subtitle_tone: SubtitleTone,
     #[serde(default, deserialize_with = "de_soft_subtitle_size", skip_serializing_if = "is_default_subtitle_size")]
@@ -855,6 +861,7 @@ impl Default for CanonicalSessionPreferences {
             cinema_mode: false,
             show_clock: false,
             compress_library_data: None,
+            remote_control: false,
             subtitle_tone: SubtitleTone::White,
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
@@ -930,6 +937,7 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         cinema_mode: session.cinema_mode,
         show_clock: session.show_clock,
         compress_library_data: session.compress_library_data,
+        remote_control: session.remote_control,
         subtitle_tone: session.subtitle_tone,
         subtitle_size: session.subtitle_size,
         subtitle_position: session.subtitle_position,
@@ -1017,6 +1025,7 @@ pub(crate) fn join_canonical(
         cinema_mode: preferences.cinema_mode,
         show_clock: preferences.show_clock,
         compress_library_data: preferences.compress_library_data,
+        remote_control: preferences.remote_control,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -1063,6 +1072,7 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         cinema_mode: preferences.cinema_mode,
         show_clock: preferences.show_clock,
         compress_library_data: preferences.compress_library_data,
+        remote_control: preferences.remote_control,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
@@ -6654,6 +6664,21 @@ mod playback_navigation_preferences_tests {
         let session = Session { cinema_mode: true, ..Default::default() };
         let saved = serde_json::to_string(&session).unwrap();
         assert!(serde_json::from_str::<Session>(&saved).unwrap().cinema_mode);
+    }
+
+    #[test]
+    fn remote_control_is_opt_in_and_round_trips() {
+        for json in ["{}", r#"{"remote_control":"yes"}"#, r#"{"remote_control":null}"#] {
+            let session: Session = serde_json::from_str(json).unwrap();
+            assert!(!session.remote_control);
+            assert!(!serde_json::to_string(&session).unwrap().contains("remote_control"));
+        }
+        let session = Session { remote_control: true, ..Default::default() };
+        let (public, protected) = split_canonical(&session).unwrap();
+        for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap()] {
+            assert!(restored.remote_control);
+        }
     }
 
     #[test]

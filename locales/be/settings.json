@@ -17,6 +17,8 @@
   "settings.clock.detail": "Час у правым верхнім куце экрана.",
   "settings.compression.title": "Сціскаць даныя бібліятэкі",
   "settings.compression.detail": "Меншыя спісы і звесткі. Відэа і выявы без змен.",
+  "settings.remote_control.title": "Кіраванне з іншых прылад",
+  "settings.remote_control.detail": "Jellyfin на тэлефоне ці камп’ютары як пульт.",
   "settings.trailers.title": "Аўтаматычна паказваць трэйлеры",
   "settings.trailers.detail": "Прайграваць трэйлер з гукам на старонцы твора.",
   "settings.hold_acceleration.title": "Паскарэнне пры ўтрыманні",

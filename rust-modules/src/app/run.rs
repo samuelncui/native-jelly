@@ -3571,6 +3571,7 @@ mod lifecycle_regression_tests {
             refresh_hubs_at: Default::default(),
             refresh_detail_after_playback: None,
             library_poll: Default::default(),
+            remote_control: Default::default(),
             plaintext_upgrade: Default::default(),
             ev: [0; 128],
             remote: Default::default(),
@@ -4990,6 +4991,31 @@ mod lifecycle_regression_tests {
             event(&mut app, &mut fr, et);
             assert!(app.last_input.wrapping_sub(now) < 60_000, "event {et:#x} is somebody being there");
         }
+    }
+
+    /// The connection is wanted only while the switch is on and the app is on screen.
+    #[test]
+    fn remote_control_is_connected_only_while_it_is_allowed_and_on_screen() {
+        use super::super::remote_control::wanted;
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED remote_control_is_connected_only_while_it_is_allowed_and_on_screen: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _session = crate::catalog::session::TempSession::new("remote-control");
+        crate::catalog::set_current(rig.sid);
+        let allow = |on| crate::catalog::session::save(&crate::catalog::session::Session { client_id: "c".into(), remote_control: on, ..Default::default() });
+        allow(false);
+        assert_eq!(wanted(&rig.app), None, "off is the default");
+        allow(true);
+        assert!(wanted(&rig.app).is_some());
+        super::super::bridge::background(&mut rig.app.pages);
+        assert_eq!(wanted(&rig.app), None, "in the background");
+        super::super::bridge::foreground(&mut rig.app.pages);
+        assert!(wanted(&rig.app).is_some());
+        allow(false);
+        assert_eq!(wanted(&rig.app), None);
     }
 
     /// The question waits for its answer while the app is in the background, instead of ending a

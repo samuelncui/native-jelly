@@ -31,6 +31,14 @@ signs you in, that the same server answers there. The answers are stored on this
 any user name or token. They are kept when you sign out. Settings › Unencrypted connections lists
 them and turns each one off, and Delete all local data removes them.
 
+Settings › Allow control from other devices is off until you turn it on. While it is on, you are
+signed in and Native Jelly is on screen, it keeps one connection to your Jellyfin server open and
+tells the server that this television takes playback commands: pause, seek, next, previous, stop, and
+the choice of audio and subtitle track. The server then lists the television, under its device name,
+to your other Jellyfin clients and to whoever else it allows to control your devices, and passes
+their commands on. Turning the switch off, signing out or leaving Native Jelly closes the
+connection. While the switch is off there is no such connection and nothing is sent for it.
+
 ## Data stored on this television
 
 Native Jelly has a developer-only input/frame recorder used to reproduce and test bugs. It is not
@@ -50,7 +58,8 @@ artwork (posters, backdrops, cast images and the profile pictures of the people 
 bounded files for reuse across restarts);
 for each person their Home library choices, recent searches, last library, sort choices and
 subtitle timing adjustments, kept apart from everyone else's; your playback quality, Direct Play
-and app language preferences, which the whole television shares; and local technical
+and app language preferences and whether other devices may control it, which the whole television
+shares; and local technical
 logs: a small rotating event log and a bounded storage status snapshot. It also stores your answers
 to the two optional-reporting questions, the random Crash report ID if you turned crash reports on,
 the random Analytics ID if you turned product analytics on, any report waiting to be sent, and a
