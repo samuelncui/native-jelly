@@ -237,6 +237,13 @@ fn what_the_writer_cannot_take_is_not_written() {
     // A Profile 7 RPU with a minimal enhancement layer keeps its curves in 8.1, so it is dropped.
     let mel = with_mixed_mapping(&rpu_fixture_nal(include_bytes!("../../tests/fixtures/dovi-p7-mel-rpu.bin")));
     assert_eq!(rewrite_dv_rpu_p7_to_p81(&mel, &mut ActiveArea::default()), None);
+    // The same with data behind the metadata, which the conversion writes back first to see where it lands.
+    let rbsp = sei_rbsp(&mel[2..]);
+    let end = rbsp.iter().rposition(|byte| *byte == 0x80).unwrap();
+    let extended = sealed([&rbsp[..end - 4], &[0xff, 0, 0, 0, 0, 0x80]].concat());
+    let rpu = parse(&extended);
+    assert!(rpu.dovi_profile == 7 && rpu.remaining.is_some() && rpu.vdr_dm_data.is_some(), "what the test is about");
+    assert_eq!(rewrite_dv_rpu_p7_to_p81(&extended, &mut ActiveArea::default()), None);
     // Data behind the metadata that the writer would put elsewhere: the conversion would leave it unreadable.
     // One damaged byte of the header makes the rest of a real RPU such data.
     let rbsp = sei_rbsp(&p7()[2..]);
