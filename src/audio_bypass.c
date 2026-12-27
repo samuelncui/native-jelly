@@ -478,6 +478,7 @@ static struct {
     int played;          /* our pipeline has been PLAYING this session */
     unsigned stale_seqnum; /* Starfish's video segment from before a flush: wait for a newer one */
     int stale_seqnum_valid;
+    int dropping; /* a chunk was dropped, and the log says so */
     unsigned buffers; /* reached the sink (streaming thread only) */
     int64_t ahead_min, ahead_max; /* this window's buffer lead over the clock (streaming thread) */
     unsigned ahead_count;
@@ -596,6 +597,7 @@ int nj_bypass_attach(void) {
     B.pad_lookups = 0;
     B.played = 0;
     B.stale_seqnum_valid = 0;
+    B.dropping = 0;
     B.sf_state = B.sf_pending = -1;
     B.control_fd = open(CONTROL_DEVICE, O_RDONLY | O_CLOEXEC);
     B.ipc_fd = open(IPC_DEVICE, O_RDWR | O_CLOEXEC);
@@ -748,8 +750,8 @@ static void *video_segment(unsigned *seqnum) {
 static char push_in(void *segment, unsigned seqnum, const uint8_t *data, unsigned size, int64_t pts) {
     if (B.stale_seqnum_valid && seqnum == B.stale_seqnum)
         return 'B'; /* the segment from before the flush: wait for Starfish's new one */
-    if (!B.pipeline && !create_pipeline())
-        return 'E';
+    if (!B.pipeline && (B.dropping || !create_pipeline()))
+        return 'E'; /* a pipeline that could not be made is not tried again for every chunk */
     uint64_t level = 0;
     gst.object_get(B.source, "current-level-bytes", &level, NULL);
     if (level >= LIMIT)
@@ -766,8 +768,20 @@ static char push_in(void *segment, unsigned seqnum, const uint8_t *data, unsigne
     gst.signal_emit_by_name(B.source, "push-buffer", buffer, &flow);
     gst.mini_object_unref(buffer);
     if (flow < 0) {
-        LOG("push-buffer: flow %d", flow);
+        if (!B.dropping)
+            LOG("push-buffer: flow %d", flow);
         return 'E';
+    }
+    return 'O';
+}
+
+/* The reply for a chunk that failed: taken, and dropped. Only 'B', a sink with no room yet, holds a
+ * chunk back: the demuxer reads picture and sound in one thread, so a chunk held for good stops the
+ * picture too. */
+static char dropped(void) {
+    if (!B.dropping) {
+        B.dropping = 1;
+        LOG("a chunk of sound could not be played; such chunks are dropped and the picture goes on");
     }
     return 'O';
 }
@@ -781,7 +795,7 @@ char nj_bypass_push(const uint8_t *data, unsigned size, int64_t pts) {
         return 'B';
     char reply = push_in(segment, seqnum, data, size, pts);
     gst.segment_free(segment);
-    return reply;
+    return reply == 'E' ? dropped() : reply;
 }
 
 void nj_bypass_tick(void) {
@@ -838,8 +852,6 @@ void nj_bypass_tick(void) {
             return;
         B.stale_seqnum_valid = 0;
     }
-    if (!F.pcm && earc_mixing(B.control_fd) == 1)
-        return; /* not yet switched to the bitstream: on_buffer's connect has not taken effect */
     void *clock = gst.get_clock(B.starfish);
     if (!clock)
         return;

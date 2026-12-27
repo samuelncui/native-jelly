@@ -1369,6 +1369,7 @@ check:
 CRASHFMT_TEST_BIN := $(or $(TMPDIR),/tmp/)plx-crashfmt-test
 CRASHTRACE_TEST_BIN := $(or $(TMPDIR),/tmp/)plx-crashtrace-test
 PRIVATE_LOG_TEST_BIN := $(or $(TMPDIR),/tmp/)plx-private-log-test
+AUDIO_BYPASS_TEST_BIN := $(or $(TMPDIR),/tmp/)plx-audio-bypass-test
 
 # Catalog completeness is checked by the Rust build; this checks UI text entry points too.
 .PHONY: check-localization
@@ -1594,6 +1595,10 @@ check-python: check-localization
 	@# handler, so `raise()` returned and the `_exit(128+sig)` beneath it ran every time.
 	cc -O1 -Wall -Wextra -Werror -Isrc -o $(CRASHTRACE_TEST_BIN) ci/crashtrace-test.c src/crashtrace.c && $(CRASHTRACE_TEST_BIN)
 	cc -O1 -Wall -Wextra -Werror -Isrc -o $(PRIVATE_LOG_TEST_BIN) ci/private-log-test.c && $(PRIVATE_LOG_TEST_BIN)
+	@# The audio bypass against stand-ins for GStreamer and the eARC control: sound that cannot be put
+	@# out is never held for good, which would stop the demuxer and with it the picture. Linux only: the
+	@# file it compiles reads ALSA's headers.
+	if [ "$$(uname -s)" = Linux ]; then cc -O1 -Wall -Wextra -Werror -Isrc -o $(AUDIO_BYPASS_TEST_BIN) ci/audio-bypass-test.c -ldl -pthread && $(AUDIO_BYPASS_TEST_BIN); fi
 	@# The harness's own host unit tests (tests/test_harness.py, stdlib unittest). THE MOST
 	@# EXPENSIVE STEP IN `check` BY FAR — 661 s of a 1100 s run, measured 2026-10-01 on a cold lane
 	@# at load ~5, and 630 s of that is the `DepGates` class running the whole of

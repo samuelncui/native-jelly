@@ -163,11 +163,7 @@ pub(crate) fn push(mt: &MainThread, au: &[u8], pts: i64) -> u8 {
             log(&format!("bypass: PCM {channels} channels at {rate} Hz, S32LE"));
         }
         // SAFETY: main thread; `au` is readable for the call, which copies it.
-        let reply = unsafe { sink().audio_bypass_push(mt, au.as_ptr(), au.len() as u32, pts) } as u8;
-        if reply == b'E' {
-            log("bypass: the audio pipeline refused a PCM chunk");
-        }
-        return reply;
+        return unsafe { sink().audio_bypass_push(mt, au.as_ptr(), au.len() as u32, pts) } as u8;
     }
     if !FORMAT_SET.swap(true, Ordering::AcqRel) {
         // SAFETY: main thread, before the first push makes the pipeline.
@@ -182,11 +178,7 @@ pub(crate) fn push(mt: &MainThread, au: &[u8], pts: i64) -> u8 {
             chunk.resize(super::es_carrier::bypass_chunk(), 0);
         }
         // SAFETY: main thread; `chunk` is readable for the call, which copies it.
-        let reply = unsafe { sink().audio_bypass_push(mt, chunk.as_ptr(), chunk.len() as u32, pts) } as u8;
-        if reply == b'E' {
-            log("bypass: the audio pipeline refused a chunk");
-        }
-        reply
+        unsafe { sink().audio_bypass_push(mt, chunk.as_ptr(), chunk.len() as u32, pts) as u8 }
     })
 }
 

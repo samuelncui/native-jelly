@@ -78,12 +78,30 @@ When the first buffer reaches the sink, the bypass:
    whose profile names Atmos, without which the soundbar shows Dolby Audio), then `UMI/connect`,
    all in the `default.permission` group.
 
-Buffers are silenced until the eARC output stops mixing. At the end of the stream the bypass calls
-`UMI/disconnect` and `UMI/unregister`.
+The pipeline then plays as soon as Starfish's does, without waiting for the eARC output to switch:
+with Pass Through the connect alone switches it, while our pipeline is still paused (an LG G6).
+A bitstream's buffers after the first are silenced for as long as the output mixes; the first one is
+passed on as it is (on an LG G6 under WOW Orchestra the carrier stayed silent in the mix even with no
+buffer silenced). At the end of the stream the bypass calls `UMI/disconnect` and `UMI/unregister`.
 
 The calls go through one bus client under a name in `com.webos.avconnector.*`, kept until the
 unregister. On an LG G6 the audio service aborts on a nameless caller, and drops a pipeline as soon
 as the client that registered it leaves the bus.
+
+## Sound that cannot be played
+
+Sound that cannot be played is not meant to hold back the picture. The demuxer reads picture and
+sound in one thread, so a chunk of sound that is never taken stops the picture once the audio queue
+is full.
+
+- While the eARC output mixes, the pipeline plays like any other and a bitstream's buffers are
+  silenced.
+- A chunk that the pipeline refuses, or that has no pipeline because it could not be made, is dropped
+  and the event log says so once.
+
+`ci/audio-bypass-test.c` holds `src/audio_bypass.c` to these two on the host. The bypass still waits
+while libpf's pipeline or its video sink pad is not found, and behind a sink that stops draining its
+queue.
 
 ## The exported hooks
 

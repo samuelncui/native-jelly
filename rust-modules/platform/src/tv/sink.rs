@@ -127,7 +127,7 @@ pub trait VideoSink: Sync {
     /// Attach to the newest pipeline libpf made (the first call may start GStreamer). 1 on success.
     unsafe fn audio_bypass_attach(&self, mt: &MainThread) -> c_int;
     /// One chunk of the carrier at `pts`, the timestamp the same audio would have been fed to
-    /// Starfish with. `'O'` taken, `'B'` not now (retry), `'E'` failed. `p`/`size` a readable buffer.
+    /// Starfish with. `'O'` taken (or dropped, when the pipeline fails), `'B'` not now (retry), `'E'` not attached. `p`/`size` a readable buffer.
     unsafe fn audio_bypass_push(&self, mt: &MainThread, p: *const u8, size: c_uint, pts: i64) -> c_char;
     /// Follow Starfish's pipeline: pause with it, and take its clock and base time when it plays.
     unsafe fn audio_bypass_tick(&self, mt: &MainThread);
