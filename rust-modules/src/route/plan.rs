@@ -1438,7 +1438,7 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
     // no container duration to read, and a direct play whose header lacks one is no better off.
     plan.runtime_ns = n.runtime_ns;
     if forced && !direct {
-        let _ = client.transcode_stop(&session);
+        let _ = client.release(&session);
         plan.verdict = Some(PlayVerdict::Forced(ForcedFailure::Unauthorized));
         return plan;
     }
@@ -1447,7 +1447,7 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
     // Its stop ends that conversion and the tuner (`decision::release_preview`).
     if env.preview && !env.live && !crate::player::preview::accepts_direct_play(direct, !part.is_empty(), false) {
         crate::player::log("preview: refused — not a direct play");
-        let _ = client.transcode_stop(&session);
+        let _ = client.release(&session);
         return plan;
     }
     if direct {

@@ -5087,7 +5087,7 @@ impl ScrobbleWork {
         if !self.transcode_session.is_empty() {
             let ok = self
                 .client
-                .is_some_and(|c| c.transcode_stop(&self.transcode_session));
+                .is_some_and(|c| c.release(&self.transcode_session));
             nj_base::eventlog::log(&format!("transcode stopped ok={}", ok as i32));
         }
     }
@@ -6348,7 +6348,7 @@ fn retire_plan_resources(resources: AbandonedPlanResources) {
     let worker_ids = resources.identities.clone();
     if !nj_base::task::spawn_small("resolve-abandoned-stop", move || {
         for identity in worker_ids {
-            let _ = client.transcode_stop(&identity);
+            let _ = client.release(&identity);
         }
     }) {
         // Thread creation failure is rarer than cancellation and must not turn into a permanent
@@ -6357,7 +6357,7 @@ fn retire_plan_resources(resources: AbandonedPlanResources) {
             const { &nj_base::task::BlockingLabel::new("abandoned plan stop (worker thread refused)") },
         );
         for identity in resources.identities {
-            let _ = client.transcode_stop(&identity);
+            let _ = client.release(&identity);
         }
     }
 }
@@ -6491,32 +6491,19 @@ fn request_new(
 
 /// **A preview's stop writes nothing to the account, but a Live TV preview still holds the server.**
 /// Its channel was opened for it (`AutoOpenLiveStream`), and an iptv channel plays through a
-/// conversion: both are this client's to end, or the tuner and the encoder outlive the preview.
-/// `transcode_stop` ends exactly those two and reports nothing ([`crate::jf`]'s doc on it). A
-/// trailer preview is a direct play that opened nothing, so nothing is sent for one.
+/// conversion: both are this client's to end, or the tuner and the encoder outlive the preview. What
+/// plays holds both, also after its conversion was replaced. A trailer preview is a direct play that
+/// opened nothing, so nothing is sent for one.
 fn release_preview(ps: &mut PlaybackSession) {
-    let encoder = if is_live(ps) { take_active_encoder() } else { String::new() };
     ps.tsession.clear();
-    let identities = preview_release_identities(is_live(ps), &sess(ps), &encoder);
-    if !identities.is_empty() {
+    if !is_live(ps) {
+        return;
+    }
+    let playing = take_active_encoder();
+    if !playing.is_empty() {
         crate::player::log("preview: releasing the live channel's tuner and conversion");
-        retire_plan_resources(super::plan::AbandonedPlanResources { sid: cur_sid(ps), identities });
+        retire_plan_resources(super::plan::AbandonedPlanResources { sid: cur_sid(ps), identities: vec![playing] });
     }
-}
-
-/// The server identities a preview's stop ends: none for a trailer; a live channel's playback
-/// session, under which its tuner and any conversion are filed, and the encoder's own when it differs.
-fn preview_release_identities(live: bool, session: &str, encoder: &str) -> Vec<String> {
-    if !live {
-        return Vec::new();
-    }
-    let mut out = Vec::with_capacity(2);
-    for id in [session, encoder] {
-        if !id.is_empty() && !out.iter().any(|o| o == id) {
-            out.push(id.to_owned());
-        }
-    }
-    out
 }
 
 /// Common async request transaction. A retry waits for the real stop's PMS work on THIS worker

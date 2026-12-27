@@ -856,6 +856,11 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             }
             close_player_overlays(&mut app.pages);
             crate::player::suspend_bufferfeed(&mut app.player.session, &mut app.adapters.player, saved_ns);
+            if crate::route::is_live(&app.player.session) {
+                // A channel has no place to come back to, and the server keeps a tuner busy for it as long as its
+                // stream is open. So the playback ends here, and `lifecycle::restore_parked` asks for it again.
+                crate::player::stop_bufferfeed(&mut app.player.session, &mut app.adapters.player);
+            }
             // Also retire the resolve generation: its worker may finish after backgrounding,
             // including before the accepted start's Player page has ever mounted.
             crate::route::cancel_play(&mut app.player.session);
@@ -900,9 +905,11 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             app.library_poll.foregrounded(fr.now);
             // Before the parked session reloads: a timer that ran out in standby must not restart it.
             sleep_timer_tick(app, fr.now);
-            let activation = drive_foreground(
+            let activation = super::lifecycle::restore_parked(
                 &mut app.player.lifecycle,
                 &mut app.player.session,
+                app.bridge.metadata_mut(),
+                super::bridge::player(&app.pages).is_some(),
                 ForegroundInput::DidForeground,
                 &mut PlayerForegroundActuator {
                     pa: &mut app.adapters.player,
@@ -3453,6 +3460,7 @@ mod lifecycle_regression_tests {
         mpsc, Arc, Mutex,
     };
     use std::time::Duration;
+    use crate::jf::live_stream_fixture::LiveStream;
 
     fn poll_until(reason: &str, mut ready: impl FnMut() -> bool) {
         for _ in 0..5000 {
@@ -4069,6 +4077,7 @@ mod lifecycle_regression_tests {
         release: mpsc::Sender<()>,
         entered: mpsc::Receiver<()>,
         requests: Arc<Mutex<Vec<String>>>,
+        live: Arc<Mutex<LiveStream>>,
         stop: Arc<AtomicBool>,
         worker: Option<std::thread::JoinHandle<()>>,
     }
@@ -4127,6 +4136,8 @@ mod lifecycle_regression_tests {
             let (arrived, entered) = mpsc::channel();
             let requests = Arc::new(Mutex::new(Vec::new()));
             let log = requests.clone();
+            let live = Arc::new(Mutex::new(LiveStream::default()));
+            let stream = live.clone();
             let stop = Arc::new(AtomicBool::new(false));
             let stopping = stop.clone();
             let worker = match nj_base::task::spawn_small_keeping("lifecycle-fixture", move || {
@@ -4170,7 +4181,10 @@ mod lifecycle_regression_tests {
                     }
                     let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
                     let body = lifecycle_answer(&request, &path, successor, convert);
+                    let opens = body.as_ref().is_some_and(|b| b.contains("LiveStreamId"));
+                    let taken = stream.lock().unwrap().take(&request, &String::from_utf8_lossy(&sent), opens);
                     let _ = match body {
+                        _ if taken.is_err() => write!(socket, "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", taken.unwrap_err()),
                         Some(body) => write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
                         None if request.starts_with("GET ") => write!(socket, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                         None => write!(socket, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
@@ -4206,6 +4220,7 @@ mod lifecycle_regression_tests {
                 release,
                 entered,
                 requests,
+                live,
                 stop,
                 worker: Some(worker),
             })
@@ -4673,6 +4688,13 @@ mod lifecycle_regression_tests {
         start(rig, item)
     }
 
+    /// The plan has landed, and a pipeline took its stream, which the rig does not have.
+    fn await_engine(rig: &mut Rig, t: &mut u32) {
+        poll_until("the playback did not start", || { step(&mut rig.app, t, vec![]); rig.app.adapters.player.is_live() });
+        let start = rig.app.adapters.player.engine().unwrap().route_start;
+        assert!(crate::route::settle_route_start(&mut rig.app.player.session, start, crate::route::RouteStartResult::Started));
+    }
+
     /// [`started`], for any item.
     fn start(rig: &mut Rig, item: PlayItem) -> u32 {
         let mut t = product_transition(&mut rig.app);
@@ -4680,10 +4702,7 @@ mod lifecycle_regression_tests {
         assert!(crate::route::request_play(&mut rig.app.player.session, rig.app.bridge.metadata_mut(), item, 0, None));
         rig.accept_start();
         rig.release.send(()).unwrap();
-        poll_until("the playback did not start", || { step(&mut rig.app, &mut t, vec![]); rig.app.adapters.player.is_live() });
-        // The rig has no pipeline: from here on this is one that took the stream.
-        let start = rig.app.adapters.player.engine().unwrap().route_start;
-        assert!(crate::route::settle_route_start(&mut rig.app.player.session, start, crate::route::RouteStartResult::Started));
+        await_engine(rig, &mut t);
         // The pages alone, because the player's own step would find that nothing arrives.
         while super::super::bridge::player(&rig.app.pages).is_none() {
             t += 16;
@@ -4704,6 +4723,19 @@ mod lifecycle_regression_tests {
     /// The live streams the client closed itself.
     fn live_closes(rig: &Rig) -> usize {
         rig.requests.lock().unwrap().iter().filter(|r| r.starts_with("POST /LiveStreams/Close")).count()
+    }
+
+    /// Home, and the app again. Meanwhile the server closes by itself what it still thinks is played.
+    fn leave_and_return(rig: &mut Rig) {
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+        event(&mut rig.app, &mut fr, 0x104);
+        crate::route::drain_scrobble();
+        rig.live.lock().unwrap().closed_by_the_server();
+        rig.app.ev[..4].copy_from_slice(&0x106u32.to_ne_bytes());
+        unsafe { ingest_sdl_event_with_window(&mut rig.app, &mut fr, |_| {}); }
+        if crate::route::play_pending() {
+            await_engine(rig, &mut fr.now);
+        }
     }
 
     /// What one kind of playback does, from its start to its end.
@@ -4756,11 +4788,15 @@ mod lifecycle_regression_tests {
         if told { poll_until("the server was not told of the pause", || reports(rig).len() == 2); }
 
         at(9);
-        let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
-        event(&mut rig.app, &mut fr, 0x104);
-        rig.app.ev[..4].copy_from_slice(&0x106u32.to_ne_bytes());
-        unsafe { ingest_sdl_event_with_window(&mut rig.app, &mut fr, |_| {}); }
+        leave_and_return(rig);
         assert!(rig.app.adapters.player.is_live(), "it goes on after the app switch");
+        if live {
+            assert_eq!(rig.live.lock().unwrap().left_open(), 1, "the channel's stream is open");
+            at(20);
+            SHARED.seen_frame.store(true, Ordering::Relaxed);
+            poll_until("the server was not told of the channel's return", || reports(rig).len() == 4);
+            at(22);
+        }
         let begins_again_at = if crate::route::is_transcoding(&rig.app.player.session) {
             let asked = rig.requests.lock().unwrap().iter().rfind(|r| r.contains("/PlaybackInfo")).cloned().unwrap();
             let ask: serde_json::Value = serde_json::from_str(asked.split_once('\n').unwrap().1).unwrap();
@@ -4771,6 +4807,7 @@ mod lifecycle_regression_tests {
 
         exit_player(&mut rig.app.player.session, &mut rig.app.adapters.player, &mut rig.app.refresh_hubs_at, &mut rig.app.pages);
         crate::route::drain_scrobble();
+        assert_eq!(rig.live.lock().unwrap().left_open(), 0, "nothing is left open");
         let sent = reports(rig);
         for (_, r) in sent.iter().filter(|_| live) {
             assert_eq!((r["ItemId"].as_str(), r["MediaSourceId"].as_str()), (Some(LIFECYCLE_CHANNEL), Some("live-source")));
@@ -4794,9 +4831,10 @@ mod lifecycle_regression_tests {
     /// does, belongs in this table.
     ///
     /// A channel has no length and no place in it. Its clock is the stream's own, so its position counts from
-    /// its first picture, and it begins again where the broadcast is. The server closes the live stream that
-    /// the stop names. Viewers of one channel share that stream, so the client closes only the one of a
-    /// conversion that it has replaced: a second close would take the picture from another viewer.
+    /// its first picture, and it begins again where the broadcast is. An app switch ends it, so that the server
+    /// keeps no stream open for an app that shows nothing, and it is opened again on the way back. The server
+    /// closes the live stream that the stop names. Viewers of one channel share that stream, so the client closes
+    /// none itself: a second close would take the picture from another viewer.
     #[test]
     fn every_kind_of_playback_goes_the_same_way() {
         use crate::appkit::info_panel::InfoAction::{GoToDetail, LiveTv};
@@ -4815,15 +4853,15 @@ mod lifecycle_regression_tests {
             closes: 0,
         };
         let film_line = ["2019 \u{b7} PG \u{b7} 1m", "First"];
-        let on_channel = |closes| Played {
+        let on_channel = || Played {
             transport: ["Live TV \u{b7} News", "Channel"].map(Into::into),
             leads_to: LiveTv,
             length: Length::Endless,
-            told: told(0),
+            told: [told(0), vec![("Playing".into(), 0, false), ("Stopped".into(), 2, false)]].concat(),
             can_seek: Some(false),
             live_stream: Some("live-lifecycle"),
             begins_again_at: None,
-            closes,
+            closes: 0,
         };
         let card = |sid| PmsMovie { sid, rk: "1".into(), title: "First".into(), part: lifecycle_part(LIFECYCLE_FIRST), year: 2019,
             rating: "PG".into(), dur_ns: 60_000_000_000, ..Default::default() };
@@ -4843,8 +4881,8 @@ mod lifecycle_regression_tests {
             ("film of unknown length", &film, false, None, Played { told: vec![], can_seek: None, ..on_demand(film_line, "1") }),
             ("episode", &episode, false, length, on_demand(["S1, E1 \u{b7} First", "Series"], &crate::jf::ids::rating_key(LIFECYCLE_SERIES))),
             ("extra", &extra, false, length, on_demand(["Trailer", "First Look"], "film")),
-            ("channel", &channel, false, None, on_channel(0)),
-            ("converted channel", &channel, true, None, on_channel(1)),
+            ("channel", &channel, false, None, on_channel()),
+            ("converted channel", &channel, true, None, on_channel()),
         ] {
             let Some(mut rig) = Rig::fixture(kind == "episode", converted) else {
                 eprintln!("SKIPPED every_kind_of_playback_goes_the_same_way: lifecycle fixture worker thread could not be spawned");
@@ -4969,7 +5007,9 @@ mod lifecycle_regression_tests {
         }
         assert!(!rig.app.adapters.player.is_live(), "{lost:?}: premise: the Engine is gone");
         crate::route::drain_scrobble();
-        assert!(!reports(rig).iter().any(|(path, _)| path.ends_with("/Stopped")), "{lost:?}: losing the Engine is not the end");
+        // Only the app switch ends a channel (`every_kind_of_playback_goes_the_same_way`).
+        assert_eq!(reports(rig).iter().any(|(path, _)| path.ends_with("/Stopped")), channel && lost == Lost::Parked,
+            "{lost:?}: losing the Engine is not the end");
     }
 
     /// The remote's Stop key.
@@ -5057,15 +5097,21 @@ mod lifecycle_regression_tests {
     /// **A channel goes on where its broadcast is.** The player's clock on one is the stream's own, which
     /// is no place in it: sent as the offset of a conversion it would make the server skip that much,
     /// up to a broadcast's 26 hours, and there is nothing to seek in the endless body of a direct play.
-    /// So whatever starts a channel again asks for no place, and its clock goes on, because the reports
-    /// count on it.
+    /// So whatever starts a channel again asks for no place. A reload goes on with the clock, because the
+    /// reports count on it.
+    ///
+    /// The server has one stream open for it afterwards, and none when it was left, also when the server had
+    /// closed it by itself meanwhile.
     #[test]
     fn a_channel_started_again_asks_for_no_place_in_it() {
         let _serial = nj_base::testlock::serial();
         let (mut asked, mut expected) = (Vec::new(), Vec::new());
         for converted in [false, true] {
-            for again in ["app switch", "Try again", "reload"] {
-                let case = format!("{} channel, {again}", if converted { "converted" } else { "direct" });
+            for (again, closed) in [("app switch", true), ("Try again", false), ("Try again", true), ("reload", false), ("reload", true)] {
+                let case = format!("{} channel, {again}, closed by the server {closed}", if converted { "converted" } else { "direct" });
+                if (converted, again, closed) == (false, "reload", true) {
+                    continue; // the stream it plays is the one that ended: that is a failure, and Try again
+                }
                 let Some(mut rig) = Rig::fixture(false, converted) else {
                     eprintln!("SKIPPED a_channel_started_again_asks_for_no_place_in_it: \
                         lifecycle fixture worker thread could not be spawned");
@@ -5076,13 +5122,9 @@ mod lifecycle_regression_tests {
                 let clock = first_picture_ns(true) + 60_000_000_000;
                 crate::player::SHARED.playpos_ns.store(clock, Ordering::Relaxed);
                 rig.requests.lock().unwrap().clear();
-                let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+                if closed && again != "app switch" { rig.live.lock().unwrap().closed_by_the_server(); }
                 match again {
-                    "app switch" => {
-                        event(&mut rig.app, &mut fr, 0x104);
-                        rig.app.ev[..4].copy_from_slice(&0x106u32.to_ne_bytes());
-                        unsafe { ingest_sdl_event_with_window(&mut rig.app, &mut fr, |_| {}); }
-                    }
+                    "app switch" => leave_and_return(&mut rig),
                     "Try again" => {
                         assert!(retry_failed_playback(&mut rig.app.player.session, &mut rig.app.adapters.player,
                             rig.app.bridge.metadata_mut(), None));
@@ -5107,13 +5149,18 @@ mod lifecycle_regression_tests {
                     .map(|r| serde_json::from_str::<serde_json::Value>(r.split_once('\n').unwrap().1).unwrap()["StartTimeTicks"].as_i64().unwrap())
                     .collect();
                 let went_on = (clock - crate::player::playpos_ns()).abs() <= 10_000_000_000;
-                asked.push((case.clone(), offsets.iter().filter(|ticks| **ticks != 0).count(),
-                    crate::route::url(&rig.app.player.session).contains("StartTimeTicks"),
-                    crate::player::SHARED.seek_to_ns.load(Ordering::Relaxed), went_on || again == "Try again"));
-                expected.push((case, 0, false, -1, true));
+                let url = crate::route::url(&rig.app.player.session);
+                let seek = crate::player::SHARED.seek_to_ns.load(Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(50)); // the encoder that was replaced is ended on a worker
+                let while_it_plays = rig.live.lock().unwrap().left_open();
+                exit_player(&mut rig.app.player.session, &mut rig.app.adapters.player, &mut rig.app.refresh_hubs_at, &mut rig.app.pages);
+                crate::route::drain_scrobble();
+                asked.push((case.clone(), offsets.iter().filter(|ticks| **ticks != 0).count(), url.contains("StartTimeTicks"),
+                    seek, went_on || again != "reload", while_it_plays, rig.live.lock().unwrap().left_open()));
+                expected.push((case, 0, false, -1, true, 1, 0));
             }
         }
-        assert_eq!(asked, expected, "(case, conversions asked at a place, place on the URL, seek armed, the clock goes on)");
+        assert_eq!(asked, expected, "(case, conversions asked at a place, place on the URL, seek armed, the clock goes on, streams open while it plays, and after)");
     }
 
     /// BACK as the remote spells it (ESC — the dev remote's own spelling of BACK in the field

@@ -62,7 +62,7 @@ stop ─► ScrobbleWork: join reporter, /Sessions/Playing/Stopped with the real
 Fields sent (all in `PlaybackInfoDto`): `UserId`, `MaxStreamingBitrate`, `MaxAudioChannels`,
 `StartTimeTicks`, `MediaSourceId`, `AudioStreamIndex`, `SubtitleStreamIndex` (`-1` = off),
 `DeviceProfile`, `EnableDirectPlay`, `EnableDirectStream`, `EnableTranscoding`,
-`AllowVideoStreamCopy`, `AllowAudioStreamCopy`, `AutoOpenLiveStream: false`,
+`AllowVideoStreamCopy`, `AllowAudioStreamCopy`, `AutoOpenLiveStream: true`, `LiveStreamId`,
 `AlwaysBurnInSubtitleWhenTranscoding`.
 
 * **`MediaSourceId` is required for track picks to apply.** Server: `SetDeviceSpecificData`
@@ -242,16 +242,12 @@ resumed conversion re-negotiate under a new `PlaySessionId` (web does the same i
   failed load, BACK while loading — `TimelineReport::presented`) reports neither: only its encoder
   is ended, because its stop's position would overwrite the resume point.
 * The stop is the playback's, not the Engine's (`player::engine::teardown`). The Engine can be gone
-  before: released after a failure, parked by an app switch, or refused at a reload. Where the viewer
+  before: released after a failure, parked by an app switch (which ends a channel, see "The live stream
+  of a channel"), or refused at a reload. Where the viewer
   was, the length and whether a picture was shown outlive it, so every way of leaving sends the same
   one `Stopped`. The server ends a playback it no longer hears of by itself, but only after five to
   ten minutes, at the last position it was told (`SessionManager.CheckForIdlePlayback`); until then it
   shows the title as playing and offers the old resume point.
-* A `Stopped` closes the live stream it names on the server (`SessionManager.OnPlaybackStopped`; from
-  10.11 on for a session whose start or progress named it too). All viewers of a channel share one
-  stream, which the server closes when as many closes as opens have come, and not before. So the
-  client sends `POST /LiveStreams/Close` only where no `Stopped` has done it: for a playback that
-  never presented a picture, a preview, a replaced negotiation, and a stop the server did not take.
 * `IsMuted`/`VolumeLevel` are the television's: the player renders at full level, so the set's
   volume is what the viewer hears. Each progress report nudges one long-lived worker to read
   `luna://com.webos.service.audio/getVolume`, and the report carries the last answer. While
@@ -259,6 +255,39 @@ resumed conversion re-negotiate under a new `PlaySessionId` (web does the same i
   logged once and the worker stops asking.
 * The table holds at most 64 entries and evicts the least recently written; the playing session
   is rewritten by every report, so it is never the one evicted.
+
+## The live stream of a channel
+
+All who watch a channel share one stream on the server, under one id. The server counts them
+(`MediaSourceManager`, the same from 10.10 to 12.4): an open adds one, a close takes one away, and the
+last close ends the stream and frees the tuner. One open too many keeps a tuner busy until the server is
+started again, and one close too many takes the picture from another viewer. So one playback of a channel
+opens its stream once and closes it once.
+
+* **It is opened by the first `PlaybackInfo`** (`AutoOpenLiveStream`), which names no media source. An ask
+  that is repeated for another subtitle delivery names the stream just opened, and a refusal closes it.
+* **What goes on names it.** A change of quality, audio or subtitle asks with the `LiveStreamId` and its
+  `MediaSourceId`, as the web client's `changeStream` does, and nothing is opened or closed. When the server
+  no longer has the stream, it answers with an error (404 up to 10.10; 500 from 10.11 to 12.4, where
+  `MediaInfoHelper` reads from the source it did not find), and the same change opens the channel as at the
+  start (`Jf::transcode`).
+* **Its end closes it**, by the `Stopped` that names it (`SessionManager.OnPlaybackStopped`; from 10.11 on
+  only for a session that reported playing it, while the server knows of any). The client sends
+  `POST /LiveStreams/Close` itself only where no `Stopped` has done it (`Jf::release`): for a plan that was
+  refused or given up, a preview, a playback that never presented a picture, and a stop the server did not take.
+* **Leaving the app ends the playback**, and coming back asks for the channel again, like *Try again*
+  (`app::lifecycle::restore_parked`). It plays then, also when it was paused. Jellyfin's Android TV client
+  stops when it is left, too (`CustomPlaybackOverlayFragment.onStop`).
+
+The stream could not be kept while the app is away, because the server also closes it by itself: ten seconds
+after a progressive conversion lost its reader (`TranscodeManager.OnTranscodeKillTimerStopped`), and when
+the session that plays it ends, which happens to a client that holds a WebSocket as soon as that closes
+(`SessionManager.CloseIfNeededAsync`). If somebody else watches the channel, its stream stays open then
+without counting this app any more, and nothing in an answer says so.
+
+That remains where it happens while the channel plays: the connection breaks, or, up to 10.10, the
+conversion fails and the viewer leaves later than ten seconds after that. With another viewer on the same
+channel the server then counts one too few until both have left.
 
 ## Resume
 
@@ -271,9 +300,9 @@ else than the resolve asked for. Positions are reported in ticks
 (`jf::ticks`). The server decides when a position counts as a resume point (its minimum and maximum
 resume percentages, `docs/jf-spikes.md`).
 
-A Live TV channel has no place to resume at (`player::Length::Endless`). Whatever starts it again, an
-app switch, a retry or a change of track or quality, starts where the broadcast is: no `StartTimeTicks`
-is sent, because the server bounds it by the item's length only (`EncodingHelper.GetFastSeekCommandLineParameter`),
+A Live TV channel has no place to resume at (`player::Length::Endless`). Whatever starts it again, the
+way back into the app, a retry or a change of track or quality, starts where the broadcast is: no
+`StartTimeTicks` is sent, because the server bounds it by the item's length only (`EncodingHelper.GetFastSeekCommandLineParameter`),
 and a direct play is not sought. Jellyfin serves a live stream from its newest bytes once it has been
 open for ten seconds (`LiveStream.GetStream`), so its first keyframe can carry any time, and the
 player always rebases it (`engine::first_keyframe_rebase`).
@@ -357,10 +386,12 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | A short playback reports its start before its stop | `jf_session_tests::a_short_playback_reports_its_start_before_its_stop` |
 | Each kind of playback (film, episode, extra and channel; a film and a channel converted too) from its first picture to its stop: its description, its reports, and where it goes on after an app switch | `app::run::lifecycle_regression_tests::every_kind_of_playback_goes_the_same_way` |
 | A channel's stream closed once, by its stop | `jf_session_tests::stopping_a_live_channel_closes_its_live_stream_once`, `a_live_channel_whose_stop_is_refused_…` |
+| One stream for a channel that goes on, also when the server closed it or somebody else watches | `jf_session_tests::a_channel_that_goes_on_keeps_its_one_live_stream` |
+| Nothing left open by a preview or a refusal | `jf_session_tests::a_preview_and_its_playback_each_close_their_own_live_stream`, `a_channel_that_is_refused_leaves_no_live_stream_open` |
 | A converted channel | `jf_session_tests::a_converted_channel_reports_through_a_replacement` |
 | A channel stays one, whatever its source says of itself | `jf_session_tests::a_channel_stays_one_whatever_its_source_says` |
 | What is on air on a channel, and when it is asked again | `app::run::lifecycle_regression_tests::a_channel_says_what_is_on_air_and_leads_to_live_tv`, `metadata::on_air::tests::the_programme_follows_the_guide` |
-| A channel started again asks for no place in it | `app::run::lifecycle_regression_tests::a_channel_started_again_asks_for_no_place_in_it` |
+| A channel started again asks for no place in it, and has one stream open | `app::run::lifecycle_regression_tests::a_channel_started_again_asks_for_no_place_in_it` |
 | One stop for a playback whose Engine is gone, by every way out | `app::run::lifecycle_regression_tests::a_playback_that_lost_its_engine_reports_its_stop_once_when_it_is_left`, `a_sleep_timer_that_ran_out_in_the_background_…` |
 | Nothing for one that failed before its first picture | `app::run::lifecycle_regression_tests::a_playback_that_failed_before_its_first_picture_reports_nothing` |
 | No picture, no report; encoder ended | `jf_session_tests::a_playback_that_never_showed_a_picture_reports_nothing_and_ends_its_encoder` |
@@ -381,8 +412,7 @@ the server's resume point; next episode; a user without transcoding permission (
 * HDR10 support and the volume read are verified from the platform's own tools and replies, not
   yet from the jailed app on a set. Whether the app may call `com.webos.service.audio/getVolume` is
   unmeasured; if it may not, the fields stay omitted.
-* `ETag` on media sources is not modelled. Live TV opens its stream with `AutoOpenLiveStream`, plays
-  the answer's `LiveStreamId`, and its stop report closes it.
+* `ETag` on media sources is not modelled.
 * HLS is asked for only by an HLS contract, which is Auto mid-play and its rung candidates. A first
   play under Auto is still progressive, bounded by the bitrate test. The HLS exchange is measured
   against a live 12.0 server (`docs/jf-spikes.md` S5). The player's segment loop on Jellyfin

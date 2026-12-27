@@ -292,8 +292,8 @@ struct Session {
     /// tuner's or the age of the stream, and says nothing by itself, so a channel's position is the
     /// time since then.
     channel_from_ms: Option<i64>,
-    /// The live stream this playback opened (Live TV), closed when the playback stops or is
-    /// replaced: the server counts a live stream's consumers and holds the tuner while any remain.
+    /// The live stream this playback opened (Live TV). It has one for as long as it goes on: whatever
+    /// replaces its conversion names this one, and its end closes it.
     live_stream_id: Option<String>,
     /// A Live TV channel, as this playback was asked for ([`Ask::live`]).
     live: bool,
@@ -336,12 +336,9 @@ fn put_session(key: &str, mut s: Session) {
     }
 }
 
-fn update_session(key: &str, f: impl FnOnce(&mut Session)) {
-    if let Ok(mut t) = sessions().lock() {
-        if let Some(s) = t.get_mut(key) {
-            f(s);
-        }
-    }
+/// Whether there is such a session.
+fn update_session(key: &str, f: impl FnOnce(&mut Session)) -> bool {
+    sessions().lock().is_ok_and(|mut t| t.get_mut(key).map(f).is_some())
 }
 
 fn drop_session(key: &str) -> Option<Session> {
@@ -819,7 +816,7 @@ fn delivery_label(method: PlayMethod, video: &Lane, audio: &Lane) -> &'static st
 }
 
 /// What one PlaybackInfo request asks for, beside the profile.
-struct InfoAsk {
+struct InfoAsk<'a> {
     direct_play: bool,
     /// `EnableDirectStream`. Defaults to true on the server and is the documented middle rung
     /// between direct play and a re-encode; withdrawing it collapses every container mismatch into
@@ -830,6 +827,7 @@ struct InfoAsk {
     media_source_id: Option<String>,
     audio_index: Option<i64>,
     subtitle_index: Option<i64>,
+    live_stream_id: Option<&'a str>,
     /// `AlwaysBurnInSubtitleWhenTranscoding` — overrides the subtitle profiles and forces `Encode`.
     burn_subtitle: bool,
 }
@@ -857,8 +855,9 @@ impl Jf<'_> {
             // A Live TV channel's source `RequiresOpening`: the server opens a tuner for it only when
             // asked, and answers with the `LiveStreamId` it opened. Every other source ignores this
             // (the server opens only a source that requires it), so it is asked unconditionally,
-            // as the web client does. Whoever opens closes: `close_live_stream`.
+            // as the web client does. Whoever opens closes. An ask that names an open stream opens none.
             "AutoOpenLiveStream": true,
+            "LiveStreamId": ask.live_stream_id,
             "AlwaysBurnInSubtitleWhenTranscoding": ask.burn_subtitle,
         });
         let path = format!("/Items/{guid}/PlaybackInfo");
@@ -886,12 +885,18 @@ impl Jf<'_> {
     /// to open and the codecs each lane will arrive in. The PlaySessionId is filed under
     /// `ask.session` for the reports that follow.
     pub fn negotiate(&self, ask: &Ask) -> Negotiation {
-        self.negotiate_offering(ask, true)
+        let mut opened = None;
+        let negotiation = self.negotiate_offering(ask, true, &mut opened);
+        if let (Negotiation::Refused(_) | Negotiation::Unreachable(_), Some(id)) = (&negotiation, opened) {
+            self.close_live_stream(&id); // nobody will play it
+        }
+        negotiation
     }
 
     /// [`Self::negotiate`], offering a conversion the bitmap `Embed` profiles or not
-    /// ([`ProfileAsk::embed_bitmap`]).
-    fn negotiate_offering(&self, ask: &Ask, embed_bitmap: bool) -> Negotiation {
+    /// ([`ProfileAsk::embed_bitmap`]). `live_stream` is the open stream to go on with, and then the one that
+    /// the answer plays from.
+    fn negotiate_offering(&self, ask: &Ask, embed_bitmap: bool, live_stream: &mut Option<String>) -> Negotiation {
         let Some(guid) = self.guid(ask.rk) else { return Negotiation::Unreachable(NoAnswer::UnknownItem) };
         // The player's clock on a channel is the stream's own, up to a broadcast's 26 hours. Sent as an
         // offset it would make the server skip that much: it bounds a start by the item's length, and a
@@ -916,7 +921,7 @@ impl Jf<'_> {
             allow_video_copy: ask.video_copy,
             start_ticks,
             // Without it the server applies neither track index, so "subtitles off" goes unheard.
-            media_source_id: if ask.live {
+            media_source_id: if ask.live && live_stream.is_none() {
                 None
             } else {
                 Some(
@@ -925,6 +930,7 @@ impl Jf<'_> {
             },
             audio_index: ask.audio_index,
             subtitle_index: ask.subtitle_index,
+            live_stream_id: live_stream.as_deref(),
             burn_subtitle: ask.burn,
         }) {
             Ok(r) => r,
@@ -943,6 +949,9 @@ impl Jf<'_> {
         let Some(src) = select_source(&r.media_sources, ask.media_source_id) else {
             return refuse(Refusal::NoMediaSource);
         };
+        *live_stream = src.live_stream_id.clone().filter(|id| !id.is_empty());
+        // Asked once more, it is the same source, with the stream that is open now.
+        let again = Ask { media_source_id: Some(&src.id), ..*ask };
         let dropped = headers_the_static_proxy_drops(src);
         if ask.direct_play && !ask.forced && src.supports_direct_play && !dropped.is_empty() {
             nj_base::eventlog::log(&format!(
@@ -950,7 +959,7 @@ impl Jf<'_> {
                 ids::normalize(&src.id),
                 dropped.join(","),
             ));
-            return self.negotiate_offering(&Ask { direct_play: false, ..*ask }, embed_bitmap);
+            return self.negotiate_offering(&Ask { direct_play: false, ..again }, embed_bitmap, live_stream);
         }
         let play_session_id = r.play_session_id.clone().unwrap_or_default();
         let v = pick(src, "Video", None);
@@ -1013,11 +1022,11 @@ impl Jf<'_> {
                 Ok(subtitle) => subtitle,
                 Err(Reask::Sidecar(why)) if embed_bitmap => {
                     nj_base::eventlog::log(&format!("jf: subtitle #{index} is {why}; asking for it without the bitmap formats"));
-                    return self.negotiate_offering(ask, false);
+                    return self.negotiate_offering(&again, false, live_stream);
                 }
                 Err(Reask::Burn(why) | Reask::Sidecar(why)) => {
                     nj_base::eventlog::log(&format!("jf: subtitle #{index} is {why}; asking for it burned"));
-                    return self.negotiate_offering(&Ask { burn: true, ..*ask }, embed_bitmap);
+                    return self.negotiate_offering(&Ask { burn: true, ..again }, embed_bitmap, live_stream);
                 }
             }
         };
@@ -1055,7 +1064,7 @@ impl Jf<'_> {
             started: false,
             start_time_ticks: 0,
             channel_from_ms: None,
-            live_stream_id: src.live_stream_id.clone().filter(|id| !id.is_empty()),
+            live_stream_id: live_stream.clone(),
             live: ask.live,
             seq: 0,
         });
@@ -1078,7 +1087,7 @@ impl Jf<'_> {
     /// switch or a quality change re-negotiates with direct play withdrawn.
     ///
     /// The replacement continues the playback it replaces (see the module doc): same media source,
-    /// same start. Only the encoder — and so the `PlaySessionId` — is new.
+    /// same live stream, same start. Only the encoder — and so the `PlaySessionId` — is new.
     pub fn transcode(&self, spec: &TranscodeSpec) -> Negotiation {
         let c = spec.contract;
         let start_ticks = match spec.offset {
@@ -1091,7 +1100,7 @@ impl Jf<'_> {
             TranscodeDelivery::FixedHls { seconds_per_segment } => Some(seconds_per_segment),
             TranscodeDelivery::ProgressiveMkv => None,
         };
-        let negotiation = self.negotiate(&Ask {
+        let ask = Ask {
             rk: spec.rating_key,
             session: spec.session,
             media_source_id: prior.as_ref().map(|p| p.media_source_id.as_str()).filter(|id| !id.is_empty()),
@@ -1102,7 +1111,6 @@ impl Jf<'_> {
             start_ticks,
             ceiling: c.ceiling,
             direct_play: false,
-            // A conversion of a channel stays a channel's ask: no media source named.
             live: prior.as_ref().is_some_and(|p| p.live),
             // A re-negotiation of a conversion already playing: never a fallback to the file.
             direct_unproven: false,
@@ -1114,6 +1122,23 @@ impl Jf<'_> {
             burn: false,
             hls_segment_secs,
             caps: spec.caps,
+        };
+        let going_on = prior.as_ref().and_then(|p| p.live_stream_id.clone())
+            .map(|id| self.negotiate_offering(&ask, true, &mut Some(id)))
+            // The server can close a stream by itself, and answers an ask that names a stream it no longer has with an
+            // error: 404 up to 10.10, 500 from 10.11 to 12.4, which read from it without looking. Then the channel is
+            // opened as at the start. Another status, such as a proxy's 502, says nothing about the stream.
+            .filter(|n| !matches!(n, Negotiation::Unreachable(NoAnswer::Status(404 | 500))));
+        let negotiation = going_on.unwrap_or_else(|| {
+            let negotiation = self.negotiate(&ask);
+            // What was opened belongs to the playback, whichever of its conversions goes on. One that was left
+            // meanwhile has nobody to close it.
+            if let Some(id) = session(spec.session).and_then(|s| s.live_stream_id) {
+                if !spec.continues.is_empty() && !update_session(spec.continues, |p| p.live_stream_id = Some(id)) {
+                    self.release(spec.session);
+                }
+            }
+            negotiation
         });
         if let (Negotiation::Playable(_), Some(p)) = (&negotiation, prior) {
             update_session(spec.session, |s| {
@@ -1161,15 +1186,10 @@ impl Jf<'_> {
     /// The final stop of a playback is the timeline's `Stopped` with the real position; it already
     /// ends that playback's job and drops the entry, so this answers true without a request.
     ///
-    /// A live playback's replacement opened its own consumer of the channel, so the one it
-    /// replaced is closed here too, whatever its method: a direct play has no encoder to end, but
-    /// it holds the tuner all the same.
+    /// The live stream of a channel stays open, because the playback goes on with it. So the report above does
+    /// not name it either.
     pub fn transcode_stop(&self, session_key: &str) -> bool {
-        let Some(mut s) = session(session_key) else { return true };
-        if let Some(id) = s.live_stream_id.take() {
-            self.close_live_stream(&id);
-            put_session(session_key, s.clone());
-        }
+        let Some(s) = session(session_key).map(|s| Session { live_stream_id: None, ..s }) else { return true };
         if s.play_method != PlayMethod::Transcode || s.play_session_id.is_empty() {
             return true;
         }
@@ -1192,6 +1212,17 @@ impl Jf<'_> {
                 false
             }
         }
+    }
+
+    /// End what `session` holds when nothing was reported of it, so that no stop will: a plan that was refused
+    /// or given up, a preview, a start that never showed a picture. Its encoder ends, and the live stream it
+    /// opened is closed.
+    pub fn release(&self, session_key: &str) -> bool {
+        let ended = self.transcode_stop(session_key);
+        if let Some(id) = drop_session(session_key).and_then(|s| s.live_stream_id) {
+            self.close_live_stream(&id);
+        }
+        ended
     }
 
     /// Release this client's consumer of an opened live stream (`POST /LiveStreams/Close`, 204;
@@ -1243,12 +1274,7 @@ impl Jf<'_> {
             // A playback that never put a picture on the panel is no playback: end its encoder and
             // report nothing — its stop's position (0, or wherever the load stopped) would
             // otherwise overwrite the resume point.
-            TimelineState::Stopped if !s.started && !r.presented => {
-                // `transcode_stop` also closes the live stream this playback opened.
-                let ended = self.transcode_stop(r.session);
-                drop_session(r.session);
-                ended
-            }
+            TimelineState::Stopped if !s.started && !r.presented => self.release(r.session),
             TimelineState::Stopped => {
                 // A playback stopped before its first report was ever taken still STARTED as far
                 // as the server is concerned: say so first, or the stop arrives for a session it

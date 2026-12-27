@@ -1029,7 +1029,7 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
 - **App-switch lifecycle (was a black-screen bug), handled in `app/run.rs` (the `0x103`–`0x106` arms of the frame loop):** the TV sends SDL app
   events — `0x103`/`0x104` (will/did enter **background**) and `0x105`/`0x106` (will/did enter
   **foreground**). On background during playback the loop **suspends the buffer-feed** (preserving the
-  session) and **PARKS the page stack**: `Dispatcher::suspend`, which sends `ScreenEvent::Suspend`
+  session; a channel's ends, `docs/jellyfin-playback.md`) and **PARKS the page stack**: `Dispatcher::suspend`, which sends `ScreenEvent::Suspend`
   down every mounted body and moves nothing. **It used to drop to Home and that was a bug**, fixed
   by restructure phase 12 (D1): writing `route = Home` turned into a `Root(Home)` that RETIRED the
   player entry and the page it was launched from, so `0x106` minted a fresh player over a stack
