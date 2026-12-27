@@ -268,6 +268,11 @@ something.
   A transcode seek instead
   restarts the encode at `&offset` with a full fresh `Load`. The rebase machinery
   (`pts_shift`/`rebase_pending` in `shared.rs`) keeps Starfish from ever seeing a PTS jump.
+- **A channel (`Length::Endless`) has no place in it.** `arm_seek` arms nothing for one, the pump gives up a
+  seek asked of one, and `jf::playback` sends no `StartTimeTicks`. Its first keyframe is always rebased:
+  it is joined wherever its stream is, and one past the feed-ahead budget would never be fed. The sound
+  before that keyframe is dropped. The three cases of a length are `player/length.rs`; do not turn one
+  into a number that a reader compares with 0.
 - **`frames` is SEEK-scoped, `seen_frame` is SESSION-scoped.** `pump` zeroes `SHARED.frames` as
   *part of applying* an in-place seek (it counts only post-seek frames, for the rebind + resume
   re-pause gate), so `frames == 0` does **not** mean "we have never shown a picture" — it is true

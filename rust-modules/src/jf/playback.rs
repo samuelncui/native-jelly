@@ -88,7 +88,8 @@ pub struct Ask<'a> {
     pub audio_index: Option<i64>,
     /// `SubtitleStreamIndex`; `None` sends `-1` (off).
     pub subtitle_index: Option<i64>,
-    /// Where playback begins, so a conversion is primed at the resume point rather than at zero.
+    /// Where playback begins, so a conversion is primed at the resume point rather than at zero. A
+    /// channel begins where its broadcast is, whatever is asked for ([`Ask::live`]).
     pub start_ticks: i64,
     /// The bound this playback may not exceed; `None` advertises no bound (see [`UNBOUNDED_BPS`]).
     pub ceiling: Option<Ceiling>,
@@ -290,8 +291,9 @@ struct Session {
     /// `PlaybackStartTimeTicks` — UTC of the first report for this playback, held so every later
     /// report states the same start rather than re-deriving a drifting one.
     start_time_ticks: i64,
-    /// Where the player's clock stood at a channel's first report. That clock is the broadcast's
-    /// and says nothing by itself, so a channel's position is the time since then.
+    /// Where the player's clock stood at a channel's first report. That clock is the stream's own, a
+    /// tuner's or the age of the stream, and says nothing by itself, so a channel's position is the
+    /// time since then.
     channel_from_ms: Option<i64>,
     /// The live stream this playback opened (Live TV), closed when the playback stops or is
     /// replaced: the server counts a live stream's consumers and holds the tuner while any remain.
@@ -894,6 +896,10 @@ impl Jf<'_> {
     /// ([`ProfileAsk::embed_bitmap`]).
     fn negotiate_offering(&self, ask: &Ask, embed_bitmap: bool) -> Negotiation {
         let Some(guid) = self.guid(ask.rk) else { return Negotiation::Unreachable(NoAnswer::UnknownItem) };
+        // The player's clock on a channel is the stream's own, up to a broadcast's 26 hours. Sent as an
+        // offset it would make the server skip that much: it bounds a start by the item's length, and a
+        // channel has none.
+        let start_ticks = if ask.live { 0 } else { ask.start_ticks };
         let caps = crate::catalog::capabilities::Capabilities::for_attempt(ask.caps);
         static LOGGED: std::sync::Once = std::sync::Once::new();
         LOGGED.call_once(|| nj_base::eventlog::log(&format!("jf: capabilities {}", caps.summary())));
@@ -911,7 +917,7 @@ impl Jf<'_> {
             // Strict Original means the file as it is or nothing, so it never offers the copy.
             direct_stream: ask.video_copy && !ask.forced,
             allow_video_copy: ask.video_copy,
-            start_ticks: ask.start_ticks,
+            start_ticks,
             // Without it the server applies neither track index, so "subtitles off" goes unheard.
             media_source_id: if ask.live {
                 None
@@ -991,8 +997,8 @@ impl Jf<'_> {
             // An HLS master lists the whole film from zero and the player starts on the segment
             // covering the offset; the server refuses a segment request carrying StartTimeTicks.
             let hls = url.split('?').next().is_some_and(|p| p.ends_with(".m3u8"));
-            if ask.start_ticks > 0 && !hls && query_param(&url, "StartTimeTicks").is_none() {
-                url.push_str(&format!("&StartTimeTicks={}", ask.start_ticks));
+            if start_ticks > 0 && !hls && query_param(&url, "StartTimeTicks").is_none() {
+                url.push_str(&format!("&StartTimeTicks={start_ticks}"));
             }
             let video = Lane { source: source_codec(v), output: lane_codec(&url, "VideoCodec", v, video_copy), copied: video_copy };
             let audio = Lane { source: source_codec(a), output: lane_codec(&url, "AudioCodec", a, audio_copy), copied: audio_copy };
@@ -1038,7 +1044,7 @@ impl Jf<'_> {
             audio.source,
             audio.output,
             subtitle_label(ask.subtitle_index, subtitle.as_ref()),
-            ask.start_ticks / 10_000_000,
+            start_ticks / 10_000_000,
             if reasons.is_empty() { "-".to_string() } else { reasons.join(",") },
             if play_session_id.is_empty() { "-" } else { play_session_id.as_str() },
         ));

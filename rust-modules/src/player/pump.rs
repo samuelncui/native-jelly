@@ -1555,7 +1555,13 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
         }
     }
     // ---------- pending seek: flush, drop queued AUs, re-point the demux ----------
-    let t = TX.seek_to_ns.load(Relaxed);
+    let mut t = TX.seek_to_ns.load(Relaxed);
+    if t >= 0 && SHARED.length.load() == Length::Endless {
+        // A broadcast has no place to go to, whoever asked for one.
+        TX.seek_to_ns.store(-1, Relaxed);
+        super::abandon_seek();
+        t = -1;
+    }
     // A live transcode has NO Content-Length (file_size stays -1), so gate it on duration
     // only and seek by RESTARTING the transcode at a time &offset (below). Direct-play
     // seeks in place via av_seek.
@@ -2508,6 +2514,24 @@ mod native_seek_pump_tests {
         assert_eq!(ffi_host::seek_log_for_test(), vec![TARGET_NS / 1_000_000]);
         assert!(!rig.eng().rebase_pending);
         assert!(reloads().is_empty());
+    }
+
+    /// There is no place in a broadcast to go to, so a seek asked of a channel (From Beginning on its
+    /// Info card, a press while it was still connecting) is given up. It used to wait for a length for
+    /// good, with the spinner over the running picture and no more reports to the server.
+    #[test]
+    fn a_seek_asked_of_a_channel_is_given_up() {
+        let _serial = nj_base::testlock::serial();
+        let mut rig = Rig::new(None);
+        SHARED.length.store(Length::Endless);
+        SHARED.frames.store(10, Relaxed);
+        crate::player::request_seek(0);
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Seeking, "premise");
+        rig.frame();
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Playing);
+        assert_eq!((crate::player::seek_pending(), crate::player::seek_display_ns()), (-1, -1));
+        assert_eq!(SHARED.playpos_ns.load(Relaxed), 60_000_000_000, "the clock goes on");
+        assert!(!rig.eng().flushed && reloads().is_empty());
     }
 
     #[test]

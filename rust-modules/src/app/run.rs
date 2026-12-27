@@ -3496,7 +3496,14 @@ mod lifecycle_regression_tests {
             return Some(r#"{"Id":"lifecycle-user","Name":"lifecycle","Configuration":{"PlayDefaultAudioTrack":true,"SubtitleMode":"Default"}}"#.into());
         }
         if path.contains(LIFECYCLE_CHANNEL) && path.contains("/PlaybackInfo") {
-            return Some(r#"{"MediaSources":[{"Id":"live-source","Container":"ts","Protocol":"Http","IsInfiniteStream":true,"LiveStreamId":"live-lifecycle","SupportsDirectPlay":true,"SupportsDirectStream":true,"SupportsTranscoding":true,"MediaStreams":[{"Type":"Video","Codec":"h264","Index":0},{"Type":"Audio","Codec":"aac","Index":1,"Channels":2,"IsDefault":true}]}],"PlaySessionId":"ps-lifecycle"}"#.into());
+            let delivery = if convert {
+                format!(
+                    r#""SupportsDirectPlay":false,"SupportsDirectStream":false,"SupportsTranscoding":true,"TranscodingUrl":"/videos/{LIFECYCLE_CHANNEL}/stream.ts?VideoCodec=h264&AudioCodec=aac&LiveStreamId=live-lifecycle&TranscodeReasons=VideoCodecNotSupported&PlaySessionId=ps-lifecycle""#
+                )
+            } else {
+                r#""SupportsDirectPlay":true,"SupportsDirectStream":true,"SupportsTranscoding":true"#.into()
+            };
+            return Some(r#"{"MediaSources":[{"Id":"live-source","Container":"ts","Protocol":"Http","IsInfiniteStream":true,"LiveStreamId":"live-lifecycle",DELIVERY,"MediaStreams":[{"Type":"Video","Codec":"h264","Index":0},{"Type":"Audio","Codec":"aac","Index":1,"Channels":2,"IsDefault":true}]}],"PlaySessionId":"ps-lifecycle"}"#.replace("DELIVERY", &delivery));
         }
         if path.contains("/PlaybackInfo") {
             let guid = guid?;
@@ -4085,7 +4092,7 @@ mod lifecycle_regression_tests {
             Self::fixture(successor, false)
         }
 
-        /// The first item as a CONVERSION: PlaybackInfo refuses direct play and answers a
+        /// The first item, and the channel, as a CONVERSION: PlaybackInfo refuses direct play and answers a
         /// `TranscodingUrl`, so the plan owns a server encoder that an abandoned plan must end.
         fn converting() -> Option<Rig> {
             Self::fixture(true, true)
@@ -4853,6 +4860,68 @@ mod lifecycle_regression_tests {
             assert!(reports(&rig).is_empty(), "{case}: {:?}", reports(&rig));
             assert_eq!(live_closes(&rig), usize::from(channel), "{case}");
         }
+    }
+
+    /// **A channel goes on where its broadcast is.** The player's clock on one is the stream's own, which
+    /// is no place in it: sent as the offset of a conversion it would make the server skip that much,
+    /// up to a broadcast's 26 hours, and there is nothing to seek in the endless body of a direct play.
+    /// So whatever starts a channel again asks for no place, and its clock goes on, because the reports
+    /// count on it.
+    #[test]
+    fn a_channel_started_again_asks_for_no_place_in_it() {
+        let _serial = nj_base::testlock::serial();
+        let (mut asked, mut expected) = (Vec::new(), Vec::new());
+        for converted in [false, true] {
+            for again in ["app switch", "Try again", "reload"] {
+                let case = format!("{} channel, {again}", if converted { "converted" } else { "direct" });
+                let Some(mut rig) = Rig::fixture(false, converted) else {
+                    eprintln!("SKIPPED a_channel_started_again_asks_for_no_place_in_it: \
+                        lifecycle fixture worker thread could not be spawned");
+                    return;
+                };
+                let mut t = playing(&mut rig, true);
+                assert_eq!(crate::route::is_transcoding(&rig.app.player.session), converted, "{case}: premise");
+                let clock = first_picture_ns(true) + 60_000_000_000;
+                crate::player::SHARED.playpos_ns.store(clock, Ordering::Relaxed);
+                rig.requests.lock().unwrap().clear();
+                let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+                match again {
+                    "app switch" => {
+                        event(&mut rig.app, &mut fr, 0x104);
+                        rig.app.ev[..4].copy_from_slice(&0x106u32.to_ne_bytes());
+                        unsafe { ingest_sdl_event_with_window(&mut rig.app, &mut fr, |_| {}); }
+                    }
+                    "Try again" => {
+                        assert!(retry_failed_playback(&mut rig.app.player.session, &mut rig.app.adapters.player,
+                            rig.app.bridge.metadata_mut(), None));
+                        poll_until("the channel did not start again", || {
+                            step(&mut rig.app, &mut t, vec![]);
+                            rig.app.adapters.player.is_live()
+                        });
+                    }
+                    _ => {
+                        let (ps, pa) = (&mut rig.app.player.session, &mut rig.app.adapters.player);
+                        let reloaded = if converted {
+                            assert!(crate::route::transcode_seek(ps, clock / 1_000_000_000).is_some());
+                            crate::player::engine::reload_transcode(ps, pa, clock)
+                        } else {
+                            crate::player::engine::reload_at(ps, pa, clock)
+                        };
+                        assert_eq!(reloaded, crate::player::engine::ReloadOutcome::Started);
+                    }
+                }
+                assert!(rig.app.adapters.player.is_live(), "{case}: the channel is started again");
+                let offsets: Vec<i64> = rig.requests.lock().unwrap().iter().filter(|r| r.contains("/PlaybackInfo"))
+                    .map(|r| serde_json::from_str::<serde_json::Value>(r.split_once('\n').unwrap().1).unwrap()["StartTimeTicks"].as_i64().unwrap())
+                    .collect();
+                let went_on = (clock - crate::player::playpos_ns()).abs() <= 10_000_000_000;
+                asked.push((case.clone(), offsets.iter().filter(|ticks| **ticks != 0).count(),
+                    crate::route::url(&rig.app.player.session).contains("StartTimeTicks"),
+                    crate::player::SHARED.seek_to_ns.load(Ordering::Relaxed), went_on || again == "Try again"));
+                expected.push((case, 0, false, -1, true));
+            }
+        }
+        assert_eq!(asked, expected, "(case, conversions asked at a place, place on the URL, seek armed, the clock goes on)");
     }
 
     /// BACK as the remote spells it (ESC — the dev remote's own spelling of BACK in the field

@@ -737,14 +737,15 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
     );
     v.push(Field::new(
         nj_platform::i18n::msg::browse_diagnostics_field_timeline(),
-        format!(
-            "{} / {}",
-            crate::ui::fmt::clock(d.pos_ns / 1_000_000),
+        {
+            let at = crate::ui::fmt::clock(d.pos_ns / 1_000_000);
             match d.length {
-                crate::player::Length::Known(ns) => crate::ui::fmt::clock(ns / 1_000_000),
-                crate::player::Length::Unknown | crate::player::Length::Endless => "?".into(),
-            },
-        ),
+                crate::player::Length::Known(ns) => format!("{at} / {}", crate::ui::fmt::clock(ns / 1_000_000)),
+                crate::player::Length::Unknown => format!("{at} / ?"),
+                // the clock is the broadcast's, or the age of its stream
+                crate::player::Length::Endless => nj_platform::i18n::msg::widgets_player_live().to_owned(),
+            }
+        },
     ));
     v.push(Field::new(nj_platform::i18n::msg::browse_diagnostics_field_av_sync(), skew(d)).fault(skew_bad(d)));
 

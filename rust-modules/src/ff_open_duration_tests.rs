@@ -62,3 +62,19 @@ fn a_resumed_transcode_publishes_the_whole_film_and_a_reload_keeps_it() {
     assert_eq!(kept_after_reload, crate::player::Length::Known(FILM_NS), "a reload keeps the total");
     assert_eq!(republished, Some(FILM_NS));
 }
+
+/// A switch of quality has to pay off within what is left to play: nothing is known to be left before
+/// the open, and all of a broadcast is always left.
+#[test]
+fn what_is_left_to_play_follows_the_length() {
+    use crate::player::Length;
+    let _g = nj_base::testlock::serial();
+    SHARED.reset_session();
+    SHARED.playpos_ns.store(60_000_000_000, Ordering::Relaxed);
+    let left = [Length::Unknown, Length::Known(90_000_000_000), Length::Known(30_000_000_000), Length::Endless].map(|length| {
+        SHARED.length.store(length);
+        remaining_playback_ms()
+    });
+    SHARED.reset_session();
+    assert_eq!(left, [0, 30_000, 0, i64::MAX]);
+}

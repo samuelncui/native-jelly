@@ -2048,10 +2048,13 @@ fn install_synthetic_playurl(
 /// Arm the demuxer to open+seek to `target_ns` on the NEXT Load, displaying honest content
 /// time. disp_base=0 and (via start_bufferfeed) rebase_pending=true, so feed_stream rebases
 /// the landed keyframe K to fed-pts 0 and the presented position reads as num+K = content
-/// time. Call BEFORE start_bufferfeed (resume) or via reload_at (mid-play seek).
+/// time. Call BEFORE start_bufferfeed (resume) or via reload_at (mid-play seek). A channel only keeps
+/// its clock: its stream goes on where the broadcast is, and nothing in it can be sought.
 pub(crate) fn arm_seek(target_ns: i64) {
     let t = target_ns.max(0);
-    SHARED.seek_to_ns.store(t, Ordering::Release);
+    if SHARED.length.load() != Length::Endless {
+        SHARED.seek_to_ns.store(t, Ordering::Release);
+    }
     SHARED.disp_base.store(0, Ordering::Relaxed);
     SHARED.playpos_ns.store(t, Ordering::Relaxed); // instant HUD feedback until frames land
 }
@@ -2073,9 +2076,15 @@ pub(crate) fn arm_offset_rebase(offset_ns: i64) {
 /// for the FIRST open (resume, or reload_at), or a conversion started at an offset
 /// ([`arm_offset_rebase`], taken here once), rebases it to fed-pts 0 so the pipeline sees a 0-based
 /// timeline identical to fresh play. Plain fresh play does not (its first keyframe is already ~0).
+///
+/// A channel always does. It is joined wherever its broadcast is: Jellyfin serves a live stream from its
+/// newest bytes once it has been open for ten seconds, for another viewer too, and hands a tuner's own
+/// timestamps on. So its first keyframe can carry any time, and one past the feed-ahead budget was
+/// never fed.
 fn first_keyframe_rebase() -> (bool, bool) {
     let anchor = SHARED.offset_rebase.swap(false, Ordering::Relaxed);
-    (SHARED.seek_to_ns.load(Ordering::Relaxed) >= 0 || anchor, anchor)
+    let joined = SHARED.length.load() == Length::Endless;
+    (SHARED.seek_to_ns.load(Ordering::Relaxed) >= 0 || anchor || joined, anchor)
 }
 
 /// Resume/seek AT the first Load. A direct-play item seeks the demuxer (av_seek via arm_seek).
@@ -3584,6 +3593,12 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine) {
         let n = eng.pending_audio.as_ref().unwrap().0;
         let (es, _key, pts, len, data) = unsafe { crate::aq::au_fields(n) };
         let mut fp = pts + shift;
+        if fp < 0 && SHARED.length.load() == Length::Endless {
+            // A channel is joined in the middle of a group of pictures. The sound before its first
+            // keyframe has no picture to go with, and at 0 it would push all the sound after it back.
+            eng.pending_audio = None;
+            continue;
+        }
         let first_pts = SHARED.first_audio_pts.load(Ordering::Acquire);
         let opens = first_pts != i64::MIN && pts == first_pts;
         let lead_in = audio_lead_in(fp, opens, eng.audio_start_fp);
@@ -5324,6 +5339,15 @@ mod offset_reload_tests {
     /// Reload a conversion at [`OFFSET_NS`] whose first keyframe carries `first_key_ns`, feed one
     /// tick, and answer the position the last fed AU reads as (`playpos`'s formula).
     fn reload_and_feed(first_key_ns: i64) -> i64 {
+        start_and_feed(first_key_ns, || arm_offset_rebase(OFFSET_NS))
+    }
+
+    /// Start an Engine as `arm` prepares it.
+    fn start_and_feed(first_key_ns: i64, arm: impl FnOnce()) -> i64 {
+        start_and_feed_with(first_key_ns, arm, feed_both_lanes)
+    }
+
+    fn start_and_feed_with(first_key_ns: i64, arm: impl FnOnce(), feed: impl FnOnce(&MainThread, &mut Engine)) -> i64 {
         // Process-global state this test writes, put back panic or not: the feed and the prime move
         // the clock, and a later test reading it would fail for this one.
         struct Restore {
@@ -5339,6 +5363,7 @@ mod offset_reload_tests {
                 SHARED.disp_base.store(self.disp_base, Ordering::Relaxed);
                 SHARED.playpos_ns.store(self.playpos, Ordering::Relaxed);
                 SHARED.offset_rebase.store(false, Ordering::Relaxed);
+                SHARED.length.store(Length::Unknown);
                 SHARED.reset_hls_clock_for_test();
                 crate::player::ffi_host::force_clocksink_for_test(false);
             }
@@ -5353,12 +5378,13 @@ mod offset_reload_tests {
         SHARED.reset_hls_clock_for_test();
         let mt = unsafe { nj_base::task::MainThread::assume() };
 
-        // What `reload_transcode_start` leaves behind: the reset's presented position, no seek armed,
-        // and the conversion's offset armed.
+        // What a start finds: the reset's presented position and no seek armed. `reload_transcode_start`
+        // arms the conversion's offset beside it.
         SHARED.pres_fed.store(0, Ordering::Relaxed);
         SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
         SHARED.pts_shift.store(0, Ordering::Relaxed);
-        arm_offset_rebase(OFFSET_NS);
+        SHARED.disp_base.store(0, Ordering::Relaxed);
+        arm();
         let mut eng = super::prime_livelock_tests::engine_after_reload();
         // As `start_bufferfeed` builds the Engine for this Load, and as the pump's loadCompleted arm
         // then primes it (`pump::prime_before_play`: a rebase primes before Play).
@@ -5371,7 +5397,7 @@ mod offset_reload_tests {
         for i in 0..AUS {
             crate::aq::aq_push(qv, au.as_ptr(), au.len() as c_int, first_key_ns + i * STEP_NS, c_int::from(i == 0), 1);
         }
-        feed_both_lanes(&mt, &mut eng);
+        feed(&mt, &mut eng);
 
         assert!(eng.max_fed_video_pts > 0, "nothing was fed: the reload sat on its first keyframe");
         eng.max_fed_video_pts - SHARED.pts_shift.load(Ordering::Relaxed) + SHARED.disp_base.load(Ordering::Relaxed)
@@ -5397,6 +5423,42 @@ mod offset_reload_tests {
         let shown = reload_and_feed(0);
         let last = OFFSET_NS + (AUS - 1) * STEP_NS;
         assert!((shown - last).abs() < 5_000_000, "position reads {last}, got {shown}");
+    }
+
+    /// **A channel is joined where its broadcast is.** Jellyfin serves a live stream that has been open
+    /// for more than ten seconds from its newest bytes, and hands a tuner's own timestamps on: the
+    /// first keyframe is as far in as the stream is old, or anywhere within the broadcast's 26 hours. A
+    /// start that took it for "about 0" never fed it. Another viewer of the channel is enough for that.
+    #[test]
+    fn a_channel_joined_in_the_middle_of_its_stream_is_fed() {
+        let _serial = nj_base::testlock::serial();
+        for first_key in [300_000_000_000, 95_443_000_000_000] {
+            let shown = start_and_feed(first_key, || SHARED.length.store(Length::Endless));
+            let last = first_key + (AUS - 1) * STEP_NS;
+            assert!((shown - last).abs() < 5_000_000, "the clock is the stream's own, {last}, got {shown}");
+        }
+    }
+
+    /// Joined in the middle of a group of pictures, a channel sends sound before its first keyframe. It
+    /// has no picture to go with, and moved to the start it would put all the sound after it out of step.
+    #[test]
+    fn the_sound_before_a_channels_first_keyframe_is_not_fed() {
+        const FIRST_KEY_NS: i64 = 300_000_000_000;
+        const SOUND_NS: i64 = 32_000_000;
+        let _serial = nj_base::testlock::serial();
+        let mut heard = 0;
+        start_and_feed_with(FIRST_KEY_NS, || SHARED.length.store(Length::Endless), |mt, eng| {
+            let qa = &mut **eng.aq_audio.as_mut().unwrap() as *mut crate::aq::AuQueue;
+            let au = [0u8; 64];
+            for i in -50..10 {
+                crate::aq::aq_push(qa, au.as_ptr(), au.len() as c_int, FIRST_KEY_NS + i * SOUND_NS, 1, 2);
+            }
+            let before = ATOT.load(Ordering::Relaxed);
+            feed_both_lanes(mt, eng);
+            heard = ATOT.load(Ordering::Relaxed) - before;
+            assert_eq!(eng.max_fed_audio_pts, 9 * SOUND_NS);
+        });
+        assert_eq!(heard, 10, "from the keyframe on");
     }
 }
 

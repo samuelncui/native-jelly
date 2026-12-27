@@ -6266,10 +6266,13 @@ fn abr_why_code(reason: Option<crate::abr::DecisionReason>) -> u8 {
 
 /// Content still to play, from the one published duration and position. Feeds the utility model's
 /// benefit scaling: a visible mode switch has to earn back its cost out of what is LEFT, which is
-/// why "twenty seconds remaining" needs no special case anywhere below.
+/// why "twenty seconds remaining" needs no special case anywhere below. Of a broadcast everything is.
 fn remaining_playback_ms() -> i64 {
-    let crate::player::Length::Known(duration) = SHARED.length.load() else { return 0 };
-    (duration - SHARED.playpos_ns.load(Ordering::Relaxed).max(0)).max(0) / 1_000_000
+    match SHARED.length.load() {
+        crate::player::Length::Known(ns) => (ns - SHARED.playpos_ns.load(Ordering::Relaxed).max(0)).max(0) / 1_000_000,
+        crate::player::Length::Unknown => 0,
+        crate::player::Length::Endless => i64::MAX,
+    }
 }
 
 fn publish_hls_abr_action(

@@ -220,8 +220,9 @@ resumed conversion re-negotiate under a new `PlaySessionId` (web does the same i
   one report. A report the route cannot take yet (resolving, applying, starting) is retried, not
   dropped (`route::TimelineTick::Deferred`).
 * A Live TV channel is reported the same way, without waiting for a length, which it does not have.
-  Its reports name the `LiveStreamId` and `CanSeek: false`. The player's clock is the broadcast's
-  there, so `PositionTicks` is the time since the first report, as in the web client. The server
+  Its reports name the `LiveStreamId` and `CanSeek: false`. The player's clock is the stream's own
+  there (a tuner's timestamps, or the age of the stream), so `PositionTicks` is the time since the
+  first report, as in the web client. The server
   counts the play, and keeps neither a position nor a watched mark for a channel.
 * No `EventName` is sent: the 12.0 `PlaybackProgressInfo` has no such field
   (`docs/jf-api/jellyfin-openapi-12.0.json`); `IsPaused` carries the transport state.
@@ -269,6 +270,13 @@ the landing keeps that encoder. It replaces the encoder only when the landing re
 else than the resolve asked for. Positions are reported in ticks
 (`jf::ticks`). The server decides when a position counts as a resume point (its minimum and maximum
 resume percentages, `docs/jf-spikes.md`).
+
+A Live TV channel has no place to resume at (`player::Length::Endless`). Whatever starts it again, an
+app switch, a retry or a change of track or quality, starts where the broadcast is: no `StartTimeTicks`
+is sent, because the server bounds it by the item's length only (`EncodingHelper.GetFastSeekCommandLineParameter`),
+and a direct play is not sought. Jellyfin serves a live stream from its newest bytes once it has been
+open for ten seconds (`LiveStream.GetStream`), so its first keyframe can carry any time, and the
+player always rebases it (`engine::first_keyframe_rebase`).
 
 ## Refusals and errors
 
@@ -350,6 +358,7 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | A channel's reports, from its first picture to its stop | `app::run::lifecycle_regression_tests::a_channel_is_reported_from_its_first_picture_to_its_end` |
 | A channel's stream closed once, by its stop | `jf_session_tests::stopping_a_live_channel_closes_its_live_stream_once`, `a_live_channel_whose_stop_is_refused_…` |
 | A converted channel | `jf_session_tests::a_converted_channel_reports_through_a_replacement` |
+| A channel started again asks for no place in it | `app::run::lifecycle_regression_tests::a_channel_started_again_asks_for_no_place_in_it` |
 | One stop for a playback whose Engine is gone, by every way out | `app::run::lifecycle_regression_tests::a_playback_that_lost_its_engine_reports_its_stop_once_when_it_is_left`, `a_sleep_timer_that_ran_out_in_the_background_…` |
 | Nothing for one that failed before its first picture | `app::run::lifecycle_regression_tests::a_playback_that_failed_before_its_first_picture_reports_nothing` |
 | No picture, no report; encoder ended | `jf_session_tests::a_playback_that_never_showed_a_picture_reports_nothing_and_ends_its_encoder` |
