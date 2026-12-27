@@ -822,6 +822,22 @@
     "value": "On this TV, text files in your language or untagged come first.",
     "description": "One line under the Prefer external subtitles switch, whatever its state. On this television, a text file beside the video that is in the subtitle language, or that names no language, starts before the subtitle tracks inside the video. The rest of the page is saved to the Jellyfin user; this is not."
   },
+  "settings.audio.remember_subtitles": {
+    "value": "Keep the last subtitle track",
+    "description": "Settings: the row for the Jellyfin user setting RememberSubtitleSelections. A switch."
+  },
+  "settings.audio.remember_subtitles.detail": {
+    "value": "Next episode or replay: the closest to last time.",
+    "description": "One line under the Keep the last subtitle track switch: from one title to the next, and when a title is played again, the subtitle track most like the last one starts."
+  },
+  "settings.audio.remember_audio": {
+    "value": "Keep the last audio track",
+    "description": "Settings: the row for the Jellyfin user setting RememberAudioSelections. A switch."
+  },
+  "settings.audio.remember_audio.detail": {
+    "value": "Next episode or replay: the closest to last time.",
+    "description": "One line under the Keep the last audio track switch: the same for the audio track."
+  },
   "settings.audio.default_track": {
     "value": "Default audio track",
     "description": "Settings, Audio & subtitle languages: row title for Jellyfin's PlayDefaultAudioTrack (play the track the file marks as default even when it is not in the preferred audio language)"

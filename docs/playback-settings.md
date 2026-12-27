@@ -111,7 +111,7 @@ LG soundbar on eARC.
 
 ## Jellyfin user preferences
 
-**Audio & subtitle languages** edits the four playback fields of the signed-in user's Jellyfin
+**Audio & subtitle languages** edits six playback fields of the signed-in user's Jellyfin
 `UserConfiguration` (`jf/preferences.rs`, issue #41):
 
 | Row | Field | Options |
@@ -119,9 +119,15 @@ LG soundbar on eARC.
 | Preferred audio language | `AudioLanguagePreference` | No preference, or one of the server's languages |
 | Subtitles | `SubtitleMode` | External files and marked tracks (`Default`), When audio isn't in the subtitle language (`Smart`), Always, Only forced subtitles (`OnlyForced`), Off (`None`) |
 | Subtitle language | `SubtitleLanguagePreference` | No preference, or one of the server's languages |
+| Keep the last subtitle track | `RememberSubtitleSelections` | On, Off (a switch) |
 | Default audio track | `PlayDefaultAudioTrack` | Play the file's default track, or Prefer my audio language |
+| Keep the last audio track | `RememberAudioSelections` | On, Off (a switch) |
 
-These four values live on the server, per user, so every Jellyfin client of that user shares them,
+The two "keep the last" switches are the web client's "Set audio/subtitle track based on previous
+item", on when the server does not send them; what they do is under "Which tracks start" in
+`docs/jellyfin-playback.md`.
+
+These six values live on the server, per user, so every Jellyfin client of that user shares them,
 and none of them is stored on the television. Playback reads them from `/Users/Me` at each start
 (`Jf::language_prefs`), so a save applies from the next playback.
 
@@ -133,7 +139,7 @@ visible and selected.
 
 `POST /Users/Configuration?userId=` replaces the WHOLE configuration, so a save reads
 `/Users/Me` again, changes only the field picked, and sends every other field back as the server
-gave it. If the four fields no longer match what the page showed (another client changed them),
+gave it. If the six fields no longer match what the page showed (another client changed them),
 the save is refused as stale and the page reloads instead of overwriting a change nobody saw. A
 pick of the value already checked sends nothing. Confirmed values stay authoritative if a save
 fails; the page offers Retry. A request captured under one sign-in cannot be saved under another.

@@ -166,7 +166,7 @@ For audio and for subtitles, the first of these that names a track
 4. The rule: the audio preferences (`route::plan::audio_intents`), and "Subtitles" below.
 
 1 and 3 obey the user's `RememberAudioSelections` and `RememberSubtitleSelections`, on when the
-server does not send them. A subtitle the client cannot draw takes no part. An audio track the
+server does not send them; both are rows in Settings (`docs/playback-settings.md`). A subtitle the client cannot draw takes no part. An audio track the
 television cannot play is carried only into a conversion that happens anyway: unlike a pick on the
 title's page it never causes one, and direct play takes the track the rule would take.
 
