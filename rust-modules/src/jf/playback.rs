@@ -1212,9 +1212,9 @@ impl Jf<'_> {
         if r.audio_stream_id > 0 {
             s.audio_index = Some(ids::stream_index(r.audio_stream_id));
         }
-        if r.subtitle_stream_id > 0 {
-            s.subtitle_index = Some(ids::stream_index(r.subtitle_stream_id));
-        }
+        // Off is said as -1, as the web and Android TV clients say it: the server keeps the last
+        // choice for the next time, and 12.x takes a missing field for no news.
+        s.subtitle_index = Some(ids::stream_index(r.subtitle_stream_id));
         // Stamped once, on the first report, and carried by every later one. Taken here rather
         // than at the negotiation because one that never reaches the engine (a refusal, a
         // superseded resolve) never starts a playback to attribute time to.

@@ -247,7 +247,11 @@ resumed conversion re-negotiate under a new `PlaySessionId` (web does the same i
   session key, `started = false`.
 * The first timeline report sends `/Sessions/Playing` and stamps `PlaybackStartTimeTicks`; later
   ones send `/Progress` with the same stamp, `IsPaused`, positions in ticks, the indexes,
-  `PlaylistItemId` when the queue has one.
+  `PlaylistItemId` when the queue has one. `SubtitleStreamIndex` is `-1` while no subtitle is on.
+  While the user's settings remember subtitle selections, the server keeps the index from each
+  `/Progress` as the choice for that title (`UpdatePlaybackSettings`) and offers it to every client
+  as `DefaultSubtitleStreamIndex`; a report without the field leaves the choice as it is on 12.x and
+  clears it on 10.10 and 10.11.
 * When the reporter reports (`player::threads::timeline_thread`): `/Sessions/Playing` as soon as
   the Engine has presented its first picture (`SHARED.seen_frame`) and knows the duration — not
   after a first 10-second wait. A direct play reads the duration from the file and an HLS
