@@ -2093,6 +2093,7 @@ pub(crate) enum ResumeOutcome {
 
 pub(crate) fn resume_at(ps: &mut crate::route::PlaybackSession, resume_ns: i64) -> ResumeOutcome {
     if resume_ns <= 0 {
+        SHARED.playpos_ns.store(0, Ordering::Relaxed); // from the start, wherever a parked session stood
         return ResumeOutcome::Prepared;
     }
     if crate::route::url(ps).is_empty() {
@@ -2272,32 +2273,23 @@ pub(crate) fn stop_bufferfeed(ps: &mut crate::route::PlaybackSession, pa: &mut s
 }
 
 /// What the server is told at the end of the playback the route holds: its item, `pos_ns` and the
-/// length, both in ms. `None` for one that was never opened far enough to know its length, which
-/// has no position to save. A channel has no length, and is reported without.
+/// length, both in ms. `None` where no playback is left to end, and for one that was never opened far
+/// enough to know its length, which has no position to save. A channel has no length, and is reported
+/// without.
 fn final_report(ps: &crate::route::PlaybackSession, pos_ns: i64) -> Option<(String, i64, i64)> {
     let (rk, dur) = (crate::route::cur_rk(ps), SHARED.duration_ns.load(Ordering::Relaxed));
-    (!rk.is_empty() && (dur > 0 || crate::route::is_live(ps))).then(|| (rk, pos_ns / 1_000_000, dur / 1_000_000))
-}
-
-/// Report the end of a playback whose Engine is already gone: the session's telemetry, and the stop
-/// at `pos_ns` that makes the server keep the position and close the session. The item's duration
-/// outlives the Engine (`Shared::reset_session_for_reload`). `presented`: a picture is known to have
-/// been on screen. Without that knowledge the stop goes out only when the start of the session it
-/// names (a new encoder is a new session) was reported
-/// ([`TimelineReport::presented`](crate::catalog::TimelineReport::presented)).
-pub(crate) fn report_stop_without_engine(ps: &mut crate::route::PlaybackSession, pos_ns: i64, presented: bool) {
-    let dur = SHARED.duration_ns.load(Ordering::Relaxed);
-    crate::player::report::ended(ps, pos_ns, dur);
-    let report = final_report(ps, pos_ns);
-    crate::route::scrobble_stop(ps, report, None, presented);
+    let over = rk.is_empty() || !crate::route::has_url(ps); // a real stop clears the URL
+    (!over && (dur > 0 || crate::route::is_live(ps))).then(|| (rk, pos_ns / 1_000_000, dur / 1_000_000))
 }
 
 /// Suspend for an app-switch: tear the pipeline down (webOS reclaims the video plane while we're
 /// backgrounded) but PRESERVE the playback session — keep the URL + transcode session, and
 /// don't scrobble "stopped". This makes the foreground restore a clean same-item reload
 /// (resume_at + start_bufferfeed), the known-good path, instead of resurrecting a stopped session.
-pub(crate) fn suspend_bufferfeed(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter) {
+/// `at_ns` is where that restore is to start, which is also where the playback stands until then.
+pub(crate) fn suspend_bufferfeed(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter, at_ns: i64) {
     teardown(ps, pa, true);
+    SHARED.playpos_ns.store(at_ns, Ordering::Relaxed);
 }
 
 /// Release the failed video pipeline while preserving the error readout and retry position.
@@ -2311,9 +2303,9 @@ pub(super) fn release_failed_engine(ps: &mut crate::route::PlaybackSession, pa: 
         return false;
     }
     let cause = super::live_runtime_failure(ps);
-    crate::route::note_engine_failure(ps, cause, super::intended_pos_ns(ps));
     log("player: releasing the failed pipeline under the error readout");
-    teardown(ps, pa, true);
+    teardown(ps, pa, true); // before the failure is noted: a seek still in flight says where the viewer is
+    crate::route::note_engine_failure(ps, cause, super::playpos_ns());
     true
 }
 
@@ -2337,6 +2329,12 @@ pub(crate) fn suspend_bufferfeed_if_attempt(
 /// The teardown body. `for_reload` = this is a direct-play seek reload (reload_at), NOT a real
 /// stop: preserve the playback session so start_bufferfeed can restart the SAME item — skip
 /// the "stopped" timeline scrobble, the server transcode stop, and the URL clear.
+///
+/// **A playback has one end, a real stop, whatever became of its Engine before.** The Engine can be
+/// gone already: released after a failure, parked by an app switch, or refused at a reload. What the
+/// end reports is the playback's, so it outlives the Engine: the length
+/// (`Shared::reset_session_for_reload`), where the viewer was, and whether a picture was shown
+/// (`PlaybackSession::presented`).
 fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::PlayerAdapter, for_reload: bool) {
     // Lossless audio: release the earc_route lease and stop swapping as soon as playback ends, so the
     // HBR hooks never outlive the title (a reload re-arms them in start_bufferfeed).
@@ -2350,12 +2348,13 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
     // returning here used to leak the candidate forever while the reducer remained Failed.
     if !pa.is_live() {
         if !for_reload {
-            let failed = crate::route::take_engine_failure(ps).is_some();
-            if failed {
-                report_stop_without_engine(ps, crate::route::unpresented_resume_ns(ps), true);
-            } else {
-                crate::route::scrobble_stop(ps, None, None, false);
+            let (pos_ns, presented) = (SHARED.playpos_ns.load(Ordering::Relaxed), std::mem::take(&mut ps.presented));
+            let report = final_report(ps, pos_ns);
+            if report.is_some() {
+                crate::player::report::ended(ps, pos_ns, SHARED.duration_ns.load(Ordering::Relaxed));
             }
+            crate::route::scrobble_stop(ps, report, None, presented);
+            crate::route::clear_engine_failure(ps);
             crate::route::begin_engine_teardown(false);
             crate::route::drop_original_recovery(ps);
             crate::route::clear_url(ps);
@@ -2407,9 +2406,15 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
             SHARED.duration_ns.load(Ordering::Relaxed),
         );
     }
-    // Read before teardown clears it with the session, like the position below.
-    let presented = SHARED.seen_frame.load(Ordering::Relaxed);
-    let final_report = if for_reload { None } else { final_report(ps, SHARED.playpos_ns.load(Ordering::Relaxed)) };
+    // Read before teardown clears them with the session. A reload keeps both for the end.
+    let presented = std::mem::take(&mut ps.presented) || SHARED.seen_frame.load(Ordering::Relaxed);
+    let kept_at_ns = super::intended_pos_ns(ps);
+    let final_report = if for_reload {
+        ps.presented = presented;
+        None
+    } else {
+        final_report(ps, SHARED.playpos_ns.load(Ordering::Relaxed))
+    };
 
     // 1. unblock every thread (abort queues, close the demux socket)
     if let Some(st) = eng.report_stop.take() {
@@ -2531,6 +2536,7 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
     // a new file.
     if for_reload {
         SHARED.reset_session_for_reload();
+        SHARED.playpos_ns.store(kept_at_ns, Ordering::Relaxed); // the next Load, or the end, takes it from here
         TX.reset_for_reload();
     } else {
         SHARED.reset_session();

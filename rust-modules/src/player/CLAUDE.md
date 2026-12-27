@@ -297,9 +297,12 @@ Both have hard bounds, teardown/seek handling and real-demux fixtures in
 `ff_late_audio_tests` (`make check-ffmpeg`; requires the ffmpeg and ffprobe CLIs).
 
 A terminal Engine that has presented video releases its pipeline on the next pump frame.
-The session retains its failure cause and retry position; a real stop consumes that error
-once and sends Jellyfin the retained position. The deferred flag belongs to the Engine,
-so a replacement Engine cannot inherit a previous one's pending release.
+The session retains its failure cause and retry position until a real stop. The deferred flag
+belongs to the Engine, so a replacement Engine cannot inherit a previous one's pending release.
+
+A playback has one end, `engine::stop_bufferfeed`, whether an Engine is left or not. A teardown that
+keeps the playback (a reload, an app switch, a failure) leaves what that end reports: the position in
+`SHARED.playpos_ns`, the length, and `PlaybackSession::presented`. A way out never reports by itself.
 
 **Start with `make check`** — the host unit suite (`cargo test --lib`, ~28 s for 3,639 tests,
 measured 2026-09-17; do not re-quote that number, `time` it) covers a real

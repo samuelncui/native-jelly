@@ -240,6 +240,12 @@ resumed conversion re-negotiate under a new `PlaySessionId` (web does the same i
   never sees a stop for a session it did not see start. One that never presented a picture (a
   failed load, BACK while loading — `TimelineReport::presented`) reports neither: only its encoder
   is ended, because its stop's position would overwrite the resume point.
+* The stop is the playback's, not the Engine's (`player::engine::teardown`). The Engine can be gone
+  before: released after a failure, parked by an app switch, or refused at a reload. Where the viewer
+  was, the length and whether a picture was shown outlive it, so every way of leaving sends the same
+  one `Stopped`. The server ends a playback it no longer hears of by itself, but only after five to
+  ten minutes, at the last position it was told (`SessionManager.CheckForIdlePlayback`); until then it
+  shows the title as playing and offers the old resume point.
 * A `Stopped` closes the live stream it names on the server (`SessionManager.OnPlaybackStopped`; from
   10.11 on for a session whose start or progress named it too). All viewers of a channel share one
   stream, which the server closes when as many closes as opens have come, and not before. So the
@@ -343,7 +349,9 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | A short playback reports its start before its stop | `jf_session_tests::a_short_playback_reports_its_start_before_its_stop` |
 | A channel's reports, from its first picture to its stop | `app::run::lifecycle_regression_tests::a_channel_is_reported_from_its_first_picture_to_its_end` |
 | A channel's stream closed once, by its stop | `jf_session_tests::stopping_a_live_channel_closes_its_live_stream_once`, `a_live_channel_whose_stop_is_refused_…` |
-| A converted channel, and one whose Engine is gone | `jf_session_tests::a_converted_channel_reports_through_a_replacement`, `leaving_a_failed_channel_reports_its_stop` |
+| A converted channel | `jf_session_tests::a_converted_channel_reports_through_a_replacement` |
+| One stop for a playback whose Engine is gone, by every way out | `app::run::lifecycle_regression_tests::a_playback_that_lost_its_engine_reports_its_stop_once_when_it_is_left`, `a_sleep_timer_that_ran_out_in_the_background_…` |
+| Nothing for one that failed before its first picture | `app::run::lifecycle_regression_tests::a_playback_that_failed_before_its_first_picture_reports_nothing` |
 | No picture, no report; encoder ended | `jf_session_tests::a_playback_that_never_showed_a_picture_reports_nothing_and_ends_its_encoder` |
 
 Live (`jf::live_tests`, `--ignored`, needs a test server): negotiation, ranged direct-play GET,

@@ -855,7 +855,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
                 player.transport_reset(true);
             }
             close_player_overlays(&mut app.pages);
-            crate::player::suspend_bufferfeed(&mut app.player.session, &mut app.adapters.player);
+            crate::player::suspend_bufferfeed(&mut app.player.session, &mut app.adapters.player, saved_ns);
             // Also retire the resolve generation: its worker may finish after backgrounding,
             // including before the accepted start's Player page has ever mounted.
             crate::route::cancel_play(&mut app.player.session);
@@ -1540,12 +1540,6 @@ fn sleep_timer_tick(app: &mut App, now: u32) -> bool {
         app.player.session.finished = true;
     }
     player.up_next.cancel();
-    // A parked session has no Engine to report its stop. Zero is no position to save: the server
-    // keeps its own. The switch may have come before the first picture, and the Engine that knew is
-    // gone.
-    if let Some(ns) = app.player.lifecycle.parked_at().filter(|ns| *ns > 0) {
-        crate::player::report_stop_without_engine(&mut app.player.session, ns, false);
-    }
     app.player.lifecycle.replace_with_new_playback(); // nothing is left to reload
     exit_player(&mut app.player.session, &mut app.adapters.player, &mut app.refresh_hubs_at, &mut app.pages);
     true
@@ -3096,9 +3090,8 @@ pub(crate) unsafe fn shutdown(
     pa: &mut crate::player::adapter::PlayerAdapter,
 ) -> Teardown {
     crate::player::report::abandon_pending(ps);
-    if is_started() {
-        crate::player::stop_bufferfeed(ps, pa);
-    }
+    // Also with no Engine running: a playback that failed or was parked has not ended yet.
+    crate::player::stop_bufferfeed(ps, pa);
     // The stop scrobble is posted off-thread now, and this process is about to die with any
     // worker still running — so THIS is the one place its result has to be waited for, or the
     // resume point the user just earned is silently dropped. Same cost the old inline call
@@ -4642,6 +4635,64 @@ mod lifecycle_regression_tests {
         origin
     }
 
+    /// Where [`playing`] puts the playhead for its first report: a film at a place in it, a channel on
+    /// the broadcast's clock.
+    fn first_picture_ns(channel: bool) -> i64 {
+        if channel { 95_443_000_000_000 } else { 300_000_000_000 }
+    }
+
+    /// The film, or the channel, playing with its first picture on the screen, and the server told so.
+    fn playing(rig: &mut Rig, channel: bool) -> u32 {
+        let mut t = started(rig, channel);
+        if !channel {
+            crate::player::SHARED.duration_ns.store(600_000_000_000, Ordering::Relaxed);
+        }
+        crate::player::SHARED.playpos_ns.store(first_picture_ns(channel), Ordering::Relaxed);
+        crate::player::SHARED.seen_frame.store(true, Ordering::Relaxed);
+        poll_until("the server was not told of the playback", || reports(rig).len() == 1);
+        t += 16;
+        t
+    }
+
+    /// The film, or the channel, with an Engine and a pipeline that took it, and no picture yet.
+    fn started(rig: &mut Rig, channel: bool) -> u32 {
+        let mut t = product_transition(&mut rig.app);
+        settle(&mut rig.app, &mut t);
+        let (rk, part) = if channel {
+            (crate::jf::ids::rating_key(LIFECYCLE_CHANNEL), crate::jf::convert::live_part(LIFECYCLE_CHANNEL))
+        } else {
+            ("1".to_owned(), lifecycle_part(LIFECYCLE_FIRST))
+        };
+        assert!(crate::route::request_play(&mut rig.app.player.session, rig.app.bridge.metadata_mut(), rig.sid, &rk,
+            &part, "", "", "First", "", 0));
+        rig.accept_start();
+        rig.release.send(()).unwrap();
+        poll_until("the playback did not start", || { step(&mut rig.app, &mut t, vec![]); rig.app.adapters.player.is_live() });
+        // The rig has no pipeline: from here on this is one that took the stream.
+        let start = rig.app.adapters.player.engine().unwrap().route_start;
+        assert!(crate::route::settle_route_start(&mut rig.app.player.session, start, crate::route::RouteStartResult::Started));
+        // The pages alone, because the player's own step would find that nothing arrives.
+        while super::super::bridge::player(&rig.app.pages).is_none() {
+            t += 16;
+            assert!(t < 5_000, "the player's page did not come up");
+            frame(&mut rig.app, t);
+        }
+        t
+    }
+
+    /// What the server was told of the playback, in order: the path and the body.
+    fn reports(rig: &Rig) -> Vec<(String, serde_json::Value)> {
+        rig.requests.lock().unwrap().iter().filter(|r| r.starts_with("POST /Sessions/Playing")).map(|r| {
+            let (line, body) = r.split_once('\n').unwrap();
+            (line.split(' ').nth(1).unwrap().to_owned(), serde_json::from_str(body).unwrap())
+        }).collect()
+    }
+
+    /// The live streams the client closed itself.
+    fn live_closes(rig: &Rig) -> usize {
+        rig.requests.lock().unwrap().iter().filter(|r| r.starts_with("POST /LiveStreams/Close")).count()
+    }
+
     /// **A channel is a playback to the server like any other**, though it has no length: the start
     /// goes with its first picture, a pause at once, and the stop with its end. Without them the
     /// server, and every client that asks it what this television plays, goes on without a word of
@@ -4655,27 +4706,8 @@ mod lifecycle_regression_tests {
                 lifecycle fixture worker thread could not be spawned");
             return;
         };
-        let mut t = product_transition(&mut rig.app);
-        settle(&mut rig.app, &mut t);
-        let channel = crate::jf::ids::rating_key(LIFECYCLE_CHANNEL);
-        assert!(crate::route::request_play(&mut rig.app.player.session, rig.app.bridge.metadata_mut(), rig.sid, &channel,
-            &crate::jf::convert::live_part(LIFECYCLE_CHANNEL), "", "", "Channel", "", 0));
-        rig.accept_start();
-        rig.release.send(()).unwrap();
-        poll_until("the channel did not start", || { step(&mut rig.app, &mut t, vec![]); rig.app.adapters.player.is_live() });
-        // The rig has no pipeline: from here on this is one that took the channel.
-        let start = rig.app.adapters.player.engine().unwrap().route_start;
-        assert!(crate::route::settle_route_start(&mut rig.app.player.session, start, crate::route::RouteStartResult::Started));
-        let reports = |rig: &Rig| -> Vec<(String, serde_json::Value)> {
-            rig.requests.lock().unwrap().iter().filter(|r| r.starts_with("POST /Sessions/Playing")).map(|r| {
-                let (line, body) = r.split_once('\n').unwrap();
-                (line.split(' ').nth(1).unwrap().to_owned(), serde_json::from_str(body).unwrap())
-            }).collect()
-        };
-        let at = |s: i64| crate::player::SHARED.playpos_ns.store((95_443 + s) * 1_000_000_000, std::sync::atomic::Ordering::Relaxed);
-        at(0);
-        crate::player::SHARED.seen_frame.store(true, std::sync::atomic::Ordering::Relaxed);
-        poll_until("the server was not told of the channel", || reports(&rig).len() == 1);
+        playing(&mut rig, true);
+        let at = |s: i64| crate::player::SHARED.playpos_ns.store(first_picture_ns(true) + s * 1_000_000_000, Ordering::Relaxed);
         at(7);
         set_paused(true);
         crate::player::report_now();
@@ -4696,7 +4728,131 @@ mod lifecycle_regression_tests {
         }
         // The server closes the stream that the stop names; a second close would take it from
         // another viewer of the same channel, who shares it.
-        assert!(!rig.requests.lock().unwrap().iter().any(|r| r.starts_with("POST /LiveStreams/Close")));
+        assert_eq!(live_closes(&rig), 0);
+    }
+
+    /// What became of the Engine before the player was left.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Lost {
+        /// The stream broke off, and the failed pipeline was released under the read-out.
+        Failed,
+        /// The app went to the background and has not restored the playback yet.
+        Parked,
+        /// A reload took the Engine down and its start was refused.
+        ReloadRefused,
+    }
+
+    /// Take the Engine from the playback the way it happens, seven seconds after its first report.
+    fn lose_the_engine(rig: &mut Rig, t: &mut u32, channel: bool, lost: Lost) {
+        let at = first_picture_ns(channel) + 7_000_000_000;
+        crate::player::SHARED.playpos_ns.store(at, Ordering::Relaxed);
+        match lost {
+            Lost::Failed => {
+                crate::player::SHARED.demux_io_failed.store(true, Ordering::Release);
+                poll_until("the failed pipeline was not released", || {
+                    step(&mut rig.app, t, vec![]);
+                    !rig.app.adapters.player.is_live()
+                });
+                assert_eq!(crate::player::state(&rig.app.player.session), crate::player::PlaybackState::Error);
+            }
+            Lost::Parked => {
+                let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+                event(&mut rig.app, &mut fr, 0x104);
+                assert!(rig.app.player.lifecycle.awaiting_load(), "premise: the playback is parked");
+                // WILL foreground: the pages take keys again, and the playback is not restored yet.
+                event(&mut rig.app, &mut fr, 0x105);
+            }
+            Lost::ReloadRefused => {
+                crate::route::feed_native_audio_for_test(&mut rig.app.player.session, "no such codec", 2);
+                assert_eq!(crate::player::engine::reload_at(&mut rig.app.player.session, &mut rig.app.adapters.player, at),
+                    crate::player::engine::ReloadOutcome::StartFailed);
+            }
+        }
+        assert!(!rig.app.adapters.player.is_live(), "{lost:?}: premise: the Engine is gone");
+        crate::route::drain_scrobble();
+        assert!(!reports(rig).iter().any(|(path, _)| path.ends_with("/Stopped")), "{lost:?}: losing the Engine is not the end");
+    }
+
+    /// The remote's Stop key.
+    fn stop_key(ms: u32) -> nj_machine::machine::InputEvent<u32> {
+        let mut event = crate::ui::fixture::key(nj_machine::machine::Key::Other, crate::ui::fixture::tick(ms));
+        if let nj_machine::machine::InputKind::Key { wcode, .. } = &mut event.kind {
+            *wcode = crate::ui::consts::WCODE_STOP;
+        }
+        event
+    }
+
+    /// **A playback has one end, whatever became of its Engine.** Leaving the player tells the server
+    /// once, with the position the viewer was at: without that a film has no resume point, and a
+    /// channel's live stream stays open on the server, which goes on showing it as playing.
+    #[test]
+    fn a_playback_that_lost_its_engine_reports_its_stop_once_when_it_is_left() {
+        let _serial = nj_base::testlock::serial();
+        let (mut told, mut expected) = (Vec::new(), Vec::new());
+        for channel in [false, true] {
+            for (lost, stop) in [(Lost::Failed, false), (Lost::Failed, true), (Lost::Parked, false), (Lost::ReloadRefused, false)] {
+                let case = format!("{} {lost:?}, {}", if channel { "channel" } else { "film" }, if stop { "Stop" } else { "BACK" });
+                let Some(mut rig) = Rig::serving(false) else {
+                    eprintln!("SKIPPED a_playback_that_lost_its_engine_reports_its_stop_once_when_it_is_left: \
+                        lifecycle fixture worker thread could not be spawned");
+                    return;
+                };
+                let mut t = playing(&mut rig, channel);
+                lose_the_engine(&mut rig, &mut t, channel, lost);
+                let key = if stop { stop_key(t + 16) } else { back_key(t + 16) };
+                step(&mut rig.app, &mut t, vec![key]);
+                settle(&mut rig.app, &mut t);
+                assert!(super::super::bridge::player(&rig.app.pages).is_none(), "{case}: the player was left");
+                // Asked again, as at the end of the app, there is nothing left to end.
+                crate::player::stop_bufferfeed(&mut rig.app.player.session, &mut rig.app.adapters.player);
+                crate::route::drain_scrobble();
+
+                let stops: Vec<_> = reports(&rig).into_iter().filter(|(path, _)| path.ends_with("/Stopped"))
+                    .map(|(_, r)| (r["PositionTicks"].as_i64(), r["LiveStreamId"].as_str().map(str::to_owned))).collect();
+                told.push((case, stops, live_closes(&rig)));
+                // Once, at the place it was left at: a channel's is the time since its first report. The
+                // server closes the stream that the stop names, so a close beside it would take the
+                // channel from another viewer.
+                let at = if channel { 70_000_000 } else { 3_070_000_000 };
+                expected.push((told.last().unwrap().0.clone(), vec![(Some(at), channel.then(|| "live-lifecycle".to_owned()))], 0));
+            }
+        }
+        assert_eq!(told, expected);
+    }
+
+    /// A playback that fails before its first picture was never watched: its stop reports nothing,
+    /// because its position would overwrite the resume point. The live stream that a channel opened
+    /// is closed all the same, also where its start was refused before there was an Engine.
+    #[test]
+    fn a_playback_that_failed_before_its_first_picture_reports_nothing() {
+        let _serial = nj_base::testlock::serial();
+        for (channel, refused) in [(false, false), (true, false), (false, true), (true, true)] {
+            let case = format!("channel={channel} refused={refused}");
+            let Some(mut rig) = Rig::serving(false) else {
+                eprintln!("SKIPPED a_playback_that_failed_before_its_first_picture_reports_nothing: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let mut t = started(&mut rig, channel);
+            if !channel {
+                crate::player::SHARED.duration_ns.store(600_000_000_000, Ordering::Relaxed);
+            }
+            if refused {
+                crate::route::feed_native_audio_for_test(&mut rig.app.player.session, "no such codec", 2);
+                assert_eq!(crate::player::engine::reload_at(&mut rig.app.player.session, &mut rig.app.adapters.player, 0),
+                    crate::player::engine::ReloadOutcome::StartFailed);
+            } else {
+                crate::player::SHARED.demux_failed.store(true, Ordering::Release);
+                step(&mut rig.app, &mut t, vec![]);
+            }
+            let back = back_key(t + 16);
+            step(&mut rig.app, &mut t, vec![back]);
+            settle(&mut rig.app, &mut t);
+            assert!(super::super::bridge::player(&rig.app.pages).is_none(), "{case}: the player was left");
+            crate::route::drain_scrobble();
+            assert!(reports(&rig).is_empty(), "{case}: {:?}", reports(&rig));
+            assert_eq!(live_closes(&rig), usize::from(channel), "{case}");
+        }
     }
 
     /// BACK as the remote spells it (ESC — the dev remote's own spelling of BACK in the field

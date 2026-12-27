@@ -119,6 +119,10 @@ pub(crate) struct PlaybackSession {
     /// 12.0: 89 % stays unwatched, 91 % is played) and long credits start before that, so a stop below
     /// [`past_watched_threshold`] then marks it played explicitly. Read and cleared by [`scrobble_stop`].
     pub(crate) finished: bool,
+    /// An Engine of this playback that is gone had a picture on the screen. Its stop is reported then,
+    /// and otherwise only if its start was ([`crate::catalog::TimelineReport::presented`]). Written and
+    /// taken by `player::engine::teardown`.
+    pub(crate) presented: bool,
     /// Error retained after releasing a terminal Engine; retired by a new request or stop.
     engine_failure: Option<crate::player::RuntimeFailure>,
     /// Read-only publication of Player.repair for the HUD. Never authorizes a resource effect.
@@ -456,6 +460,7 @@ impl PlaybackSession {
         jail_load_blocked: false,
         native_start_refused: None,
         finished: false,
+        presented: false,
         engine_failure: None,
         repair_status: nj_platform::tv::sandbox::State::Idle,
         request: None,
@@ -554,6 +559,7 @@ impl PlaybackSession {
             jail_load_blocked,
             native_start_refused,
             finished,
+            presented,
             engine_failure,
             repair_status,
             request,
@@ -616,6 +622,7 @@ impl PlaybackSession {
             jail_load_blocked: *jail_load_blocked,
             native_start_refused: *native_start_refused,
             finished: *finished,
+            presented: *presented,
             engine_failure: *engine_failure,
             repair_status: *repair_status,
             request: request.clone(),
@@ -4439,9 +4446,9 @@ pub(crate) fn engine_failure(ps: &PlaybackSession) -> Option<crate::player::Runt
     ps.engine_failure
 }
 
-/// A real stop consumes the retained failure once, even if teardown is asked again.
-pub(crate) fn take_engine_failure(ps: &mut PlaybackSession) -> Option<crate::player::RuntimeFailure> {
-    ps.engine_failure.take()
+/// The playback that failed is over: a real stop ends its read-out too.
+pub(crate) fn clear_engine_failure(ps: &mut PlaybackSession) {
+    ps.engine_failure = None;
 }
 
 /// Keep the failed playback's cause and exact retry position after its native Engine is gone.
@@ -7364,6 +7371,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
             jail_load_blocked: false,
             native_start_refused: None,
             finished: false,
+            presented: false,
             engine_failure: None,
             repair_status: nj_platform::tv::sandbox::State::Idle,
             request,
