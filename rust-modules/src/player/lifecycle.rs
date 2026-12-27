@@ -227,6 +227,9 @@ pub(crate) struct ForegroundLifecycle<Attempt = crate::route::RouteStartAttempt>
     /// How far before the parked position the restore starts: a film left playing is replayed a
     /// little, one left paused or a place the viewer chose while parked is not.
     rewind_ns: i64,
+    /// Set when the session was parked while its play was still being resolved: it has no route
+    /// to restore, and the restore asks for the play again.
+    unanswered: Option<crate::route::UnansweredPlay>,
 }
 
 impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
@@ -234,6 +237,7 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
         state: ForegroundState::Idle,
         next_id: 0,
         rewind_ns: 0,
+        unanswered: None,
     };
 
     /// PAUSE while parked: the restore, when it comes, leaves the picture still.
@@ -260,7 +264,19 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
             clock,
         };
         self.rewind_ns = if matches!(clock, ForegroundClock::Paused) { 0 } else { RESUME_REWIND_NS };
+        self.unanswered = None;
         set_owed(None);
+    }
+
+    /// The session just suspended was still being resolved. Its place is the one asked for, which
+    /// nothing has played yet, so it is not wound back.
+    pub(crate) fn park_unanswered(&mut self, play: crate::route::UnansweredPlay) {
+        self.unanswered = Some(play);
+        self.rewind_ns = 0;
+    }
+
+    pub(crate) fn unanswered(&self) -> Option<&crate::route::UnansweredPlay> {
+        self.unanswered.as_ref()
     }
 
     pub(crate) fn end_if_left(&mut self) {
@@ -355,6 +371,7 @@ impl<Attempt: Copy + PartialEq> ForegroundLifecycle<Attempt> {
             return false;
         }
         self.state = ForegroundState::Idle;
+        self.unanswered = None;
         set_owed(None);
         true
     }

@@ -282,7 +282,10 @@ something.
   asked: foreground ends every plaintext grant, so an unencrypted server is proved again first
   (`lifecycle::restore_owed`). A parked session has one place, the one it will start at, and the
   playhead shows it; a seek asked for meanwhile moves it (`settle_parked_place`), since a seek left
-  pending would run on top of the restore's own. Foreground then tracks one exact Load
+  pending would run on top of the restore's own. What the server has not answered when the app is
+  left is thrown away and asked again: a play still being resolved
+  (`ForegroundLifecycle::park_unanswered`), and a quality or track claim
+  (`claim_hold::withdraw_for_park`). Foreground then tracks one exact Load
   attempt at a time, follows reducer-approved superseding or rollback attempts, retries an exact
   failure without repeating route preparation, and applies the saved clock only after `Started`.
   Preserve the suspend/reload pairing if you touch playback.

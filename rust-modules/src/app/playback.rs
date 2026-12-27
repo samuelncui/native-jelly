@@ -1304,6 +1304,7 @@ pub(crate) unsafe fn key_play(
     let activation = super::lifecycle::drive_when_admitted(
         foreground,
         ps,
+        bridge.metadata_mut(),
         ForegroundInput::PlayKey,
         &mut PlayerForegroundActuator { pa, repause_at },
     );

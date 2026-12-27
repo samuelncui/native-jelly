@@ -25,25 +25,40 @@ pub(crate) use crate::player::lifecycle::ForegroundState;
 /// May the server the parked session plays from be sent its credential? An unencrypted server's
 /// permission ends on the way back to the foreground, and returns once the server has been proved
 /// again (`jf_login::step_plaintext`), which also puts its token back.
-fn server_admitted(ps: &crate::route::PlaybackSession) -> bool {
+fn server_admitted(sid: crate::catalog::ServerId) -> bool {
     use crate::catalog::{grant, CredentialPolicy};
-    crate::catalog::client_for(crate::route::cur_sid(ps)).is_none_or(|client|
+    crate::catalog::client_for(sid).is_none_or(|client|
         grant::allowed_under(CredentialPolicy::build(), client.origin()) && !client.current_token().is_empty())
 }
 
 /// [`drive_foreground`], once the server may be asked. Until then a parked session waits, showing
-/// that it is loading: a Load asked for now would be refused, and nothing would ask again.
+/// that it is loading: a Load asked for now would be refused, and nothing would ask again. A session
+/// parked during its resolve asks for the play again instead.
 pub(super) fn drive_when_admitted(
     lifecycle: &mut ForegroundLifecycle,
     ps: &mut crate::route::PlaybackSession,
+    meta: &mut crate::stores::metadata::MetadataStore,
     input: ForegroundInput,
     actuator: &mut PlayerForegroundActuator<'_>,
 ) -> ForegroundActivation {
-    if lifecycle.awaiting_load() && !server_admitted(ps) {
+    // A play asked for while the app was away (by a remote control) replaces the parked one.
+    if crate::route::play_pending() && lifecycle.replace_with_new_playback() {
+        return ForegroundActivation::Handled;
+    }
+    let sid = lifecycle.unanswered().map_or_else(|| crate::route::cur_sid(ps), |play| play.sid());
+    if lifecycle.awaiting_load() && !server_admitted(sid) {
         owe_restore(input);
         return ForegroundActivation::Handled;
     }
     give_up_restore();
+    if let (Some(play), Some(place)) = (lifecycle.unanswered(), lifecycle.parked_at()) {
+        if input == ForegroundInput::PlayKey {
+            set_paused(false);
+        }
+        let asked = crate::route::ask_again(ps, meta, play, place);
+        lifecycle.replace_with_new_playback();
+        return if asked { ForegroundActivation::Launched } else { ForegroundActivation::Handled };
+    }
     drive_foreground(lifecycle, ps, input, actuator)
 }
 
