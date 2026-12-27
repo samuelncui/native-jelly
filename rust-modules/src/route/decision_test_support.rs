@@ -224,6 +224,7 @@ pub(super) struct JfLoopback {
     converted: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     by_request: std::sync::Arc<std::sync::Mutex<Option<fn(&serde_json::Value) -> String>>>,
     items: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    me: std::sync::Arc<std::sync::Mutex<String>>,
 }
 
 impl JfLoopback {
@@ -249,6 +250,8 @@ impl JfLoopback {
         let by_request_answer = by_request.clone();
         let items = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
         let item_answers = items.clone();
+        let me = std::sync::Arc::new(std::sync::Mutex::new(me));
+        let me_answer = me.clone();
         let handle = std::thread::spawn(move || {
             loop {
                 match nj_base::testnet::accept(&listener) {
@@ -279,7 +282,7 @@ impl JfLoopback {
                             at: std::time::Instant::now(),
                         });
                         if path.starts_with("/Users/Me") {
-                            write_json(&mut socket, me.as_bytes());
+                            write_json(&mut socket, me_answer.lock().unwrap_or_else(|e| e.into_inner()).as_bytes());
                         } else if path.contains("/PlaybackInfo") {
                             std::thread::sleep(delay);
                             let ask = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
@@ -336,7 +339,12 @@ impl JfLoopback {
             ..Default::default()
         });
         let _ = jf_rk();
-        JfLoopback { sid, done, handle, log, info, converted, by_request, items }
+        JfLoopback { sid, done, handle, log, info, converted, by_request, items, me }
+    }
+
+    /// Answer every later `/Users/Me` with `me`.
+    pub(super) fn answer_me(&self, me: &str) {
+        *self.me.lock().unwrap_or_else(|e| e.into_inner()) = me.to_string();
     }
 
     /// Answer every later read of the item `guid` with `item` (a `BaseItemDto`).

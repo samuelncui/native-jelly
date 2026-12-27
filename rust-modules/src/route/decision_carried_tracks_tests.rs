@@ -45,13 +45,16 @@ impl Show {
         reset_player_control_for_test(&ps);
         assert!(nj_net::net::global_init() && crate::curlio::available());
         restore_quality(Quality::Original);
-        let me = user_config(None, true, None, "Default")
-            .replacen(r#""SubtitleMode""#, &format!(r#"{configuration}"SubtitleMode""#), 1);
-        let lb = JfLoopback::start(playback_info(true, "mkv", STREAMS, None), me);
+        let lb = JfLoopback::start(playback_info(true, "mkv", STREAMS, None), Self::me(configuration));
         lb.answer_item(FIRST, &episode(FIRST, first.0, first.1));
         lb.answer_item(SECOND, &episode(SECOND, second.0, second.1));
         crate::jf::ids::rating_key(SECOND);
         Show { lb, ps, meta: Default::default(), _serial: serial }
+    }
+
+    fn me(configuration: &str) -> String {
+        user_config(None, true, None, "Default")
+            .replacen(r#""SubtitleMode""#, &format!(r#"{configuration}"SubtitleMode""#), 1)
     }
 
     fn part(guid: &str) -> String {
@@ -216,5 +219,43 @@ fn going_on_from_a_title_that_never_started_still_keeps_the_tracks() {
     let mut show = Show::refused_second();
     show.play_first_again_as_next();
     assert_eq!(show.tracks().1, CHINESE_SUB);
+    show.finish();
+}
+
+/// The configuration is read for every title, so a switch turned off here or on another device
+/// holds for the next one, without a restart.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_remember_setting_turned_off_holds_for_the_next_title() {
+    let mut show = Show::new("", (1, 3), (1, 3));
+    show.play_first();
+    show.pick_subtitle(CHINESE_SUB);
+    show.lb.answer_me(&Show::me(r#""RememberSubtitleSelections":false,"#));
+    show.play_second();
+    assert_eq!(show.tracks().1, ENGLISH_SUB);
+    show.finish();
+}
+
+/// Off turned by hand is told to the server, which names it again when the title is played anew.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_subtitle_turned_off_stays_off_when_the_same_title_is_played_again() {
+    let mut show = Show::new("", (1, 3), (1, 3));
+    show.play_first();
+    show.pick_subtitle(0);
+    // Leaving: the real stop report.
+    let report = Some((jf_rk(), 1_000, 7_200_000));
+    scrobble_stop(&mut show.ps, report, None, true);
+    drain_scrobble();
+    let stored = show.lb.seen().iter().rev()
+        .find(|r| r.line.starts_with("POST /Sessions/Playing/Stopped"))
+        .and_then(|r| r.json()["SubtitleStreamIndex"].as_i64())
+        .expect("a stop report naming the subtitle");
+    assert_eq!(stored, -1);
+    // The server keeps what it was told and names it as the title's default.
+    show.lb.answer_item(FIRST, &episode(FIRST, 1, stored));
+    clear_url(&mut show.ps);
+    show.play_first();
+    assert_eq!(show.tracks().1, 0);
     show.finish();
 }

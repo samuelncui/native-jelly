@@ -161,7 +161,8 @@ For audio and for subtitles, the first of these that names a track
    server's rule to the same tracks, without *Prefer external subtitles*: a different answer is a
    remembered one, and an equal one is left to the rule below. Where the two rules differ for
    another reason (Jellyfin 10.10), the client starts what the server names, as the web client
-   does. A remembered Off is on the server only if the client that played the title reported it.
+   does. This app reports `-1` whenever no subtitle is on, so a title played
+   here without one is remembered as off, also when nobody chose that.
 4. The rule: the audio preferences (`route::plan::audio_intents`), and "Subtitles" below.
 
 1 and 3 obey the user's `RememberAudioSelections` and `RememberSubtitleSelections`, on when the
