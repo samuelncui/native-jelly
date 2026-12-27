@@ -542,19 +542,17 @@ mod held_feature_tests {
 
     fn leftover_episode_now_playing() -> crate::metadata::NowPlaying {
         crate::metadata::NowPlaying {
-            is_episode: true,
-            is_real_episode: true,
+            what: crate::metadata::What::Episode { name: "Pilot".into(), season: 1, index: 1 },
             title: "Show".into(),
-            ep_title: "Pilot".into(),
-            season: 1,
-            index: 1,
-            summary: String::new(),
             year: 2020,
             dur_ms: 1_800_000,
-            rating: String::new(),
-            thumb: String::new(),
-            detail_rk: "show".into(),
+            page: Some("show".into()),
+            ..Default::default()
         }
+    }
+
+    fn official_trailer(of_show: bool) -> crate::metadata::What {
+        crate::metadata::What::Extra { name: "Official Trailer".into(), of_show }
     }
 
     fn trailer_play(context: &str) -> PlayIntent {
@@ -595,11 +593,10 @@ mod held_feature_tests {
         install_held(trailer_play(crate::metadata::TRAILER_CONTEXT));
         drain_held_play_now_playing();
         let np = test_store().view().now_playing().expect("held trailer Play must install NowPlaying");
-        assert!(!np.is_episode);
+        assert_eq!(np.what, official_trailer(false));
         assert_eq!(np.title, "Movie");
-        assert_eq!(np.ep_title, "Official Trailer");
         assert_eq!(np.dur_ms, 120_000);
-        assert_eq!(np.detail_rk, "movie");
+        assert_eq!(np.page.as_deref(), Some("movie"));
         test_store().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(None));
         crate::metadata::set_current_for_test(test_store().state_mut(), None);
     }
@@ -626,9 +623,8 @@ mod held_feature_tests {
         install_held(trailer_play(crate::metadata::TRAILER_CONTEXT));
         drain_held_play_now_playing();
         let np = test_store().view().now_playing().expect("held show trailer Play must install NowPlaying");
-        assert!(np.is_episode, "a show parent labels Go to Show");
+        assert_eq!(np.what, official_trailer(true), "a show parent labels Go to Show");
         assert_eq!(np.title, "Show");
-        assert_eq!(np.ep_title, "Official Trailer");
         assert_eq!(np.dur_ms, 90_000);
         test_store().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(None));
         crate::metadata::set_current_for_test(test_store().state_mut(), None);
@@ -642,8 +638,8 @@ mod held_feature_tests {
         install_held(trailer_play(crate::metadata::EXTRA_CONTEXT));
         drain_held_play_now_playing();
         assert_eq!(
-            test_store().view().now_playing().map(|n| n.ep_title.as_str()),
-            Some("Official Trailer"),
+            test_store().view().now_playing().map(|n| n.what.clone()),
+            Some(official_trailer(false)),
         );
         test_store().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(None));
         crate::metadata::set_current_for_test(test_store().state_mut(), None);
@@ -700,9 +696,9 @@ mod held_feature_tests {
         let go = |rk: &str| crate::appkit::info_panel::InfoAction::GoToDetail(rk.into());
 
         let (described, go_to, _) = asked_after_an_episode(Some(film()), trailer_play(crate::metadata::TRAILER_CONTEXT));
-        assert_eq!((described.map(|n| (n.ep_title, n.dur_ms)), go_to), (Some(("Official Trailer".into(), 120_000)), go("movie")));
+        assert_eq!((described.map(|n| (n.what, n.dur_ms)), go_to), (Some((official_trailer(false), 120_000)), go("movie")));
         let (described, go_to, _) = asked_after_an_episode(Some(film()), play());
-        assert_eq!((described.map(|n| (n.ep_title, n.dur_ms)), go_to), (Some((String::new(), 5_400_000)), go("movie")));
+        assert_eq!((described.map(|n| (n.what, n.dur_ms)), go_to), (Some((crate::metadata::What::Film, 5_400_000)), go("movie")));
 
         let another = || crate::metadata::Detail { rk: "another".into(), kind: "movie".into(), title: "Another".into(), ..Default::default() };
         for play in [play(), trailer_play(crate::metadata::TRAILER_CONTEXT)] {
@@ -722,8 +718,10 @@ mod held_feature_tests {
         let show = || crate::metadata::Detail { rk: "started".into(), kind: "show".into(), is_show: true, title: "Started".into(),
             episodes: vec![episode("opening", 1)], on_deck: Some(episode("next up", 3)), ..Default::default() };
         let of_its_show = |described: Option<crate::metadata::NowPlaying>| {
-            let seen = described.map(|n| (n.is_real_episode, n.title, n.season, n.ep_title, n.dur_ms, n.detail_rk));
-            assert_eq!(seen, Some((true, "Started".into(), 3, "next up".into(), 1_800_000, "started".into())));
+            assert_eq!(described, Some(crate::metadata::NowPlaying {
+                what: crate::metadata::What::Episode { name: "next up".into(), season: 3, index: 1 },
+                title: "Started".into(), dur_ms: 1_800_000, page: Some("started".into()), ..Default::default()
+            }));
         };
         let from_the_page = PlayIntent::Item { sid: crate::catalog::ServerId::UNSET, rk: "next up".into(), part: "/p".into(),
             vcodec: String::new(), acodec: String::new(), title: "next up".into(), context: String::new() };
@@ -1663,12 +1661,13 @@ pub(crate) fn restore_played_entry(app: &mut App, next_held: bool) {
     let Some(entry) = app.pages.nav.top_page() else { return };
     let AppArg::Content(ContentArg::Detail { sid, rk }) = &entry.arg else { return };
     let meta = app.bridge.metadata_view();
-    let played_episode = meta.playing().filter(|p| p.sid == *sid)
+    let played_season = meta.playing().filter(|p| p.sid == *sid)
         .and_then(|_| meta.now_playing())
-        .filter(|n| n.is_episode && n.detail_rk == *rk);
+        .filter(|n| n.page.as_ref() == Some(rk))
+        .and_then(|n| if let crate::metadata::What::Episode { season, .. } = n.what { Some(season) } else { None });
     let next = crate::route::up_next(&app.player.session).filter(|_| next_held);
-    let reveal = played_episode.map(|played| next.map_or_else(
-        || (played.season, crate::route::cur_rk(&app.player.session)),
+    let reveal = played_season.map(|season| next.map_or_else(
+        || (season, crate::route::cur_rk(&app.player.session)),
         |next| (next.season, next.rk.clone())));
     // The page's item was fetched before the playback that just ended: its resume point (the
     // Play button's offset) and watch state are the ones it was opened with. Fetch it again —

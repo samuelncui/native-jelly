@@ -5339,9 +5339,8 @@ mod lifecycle_regression_tests {
             play_with_a_landing_inside_the_dip(&mut rig, &mut t);
             rig.app.bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(Some(
                 crate::metadata::NowPlaying {
-                    is_episode: true, is_real_episode: true, title: "Series".into(), ep_title: "First".into(),
-                    season: 1, index: 1, summary: String::new(), year: 0, dur_ms: 60_000,
-                    rating: String::new(), thumb: String::new(), detail_rk: show.clone(),
+                    what: crate::metadata::What::Episode { name: "First".into(), season: 1, index: 1 },
+                    title: "Series".into(), dur_ms: 60_000, page: Some(show.clone()), ..Default::default()
                 },
             )));
             an_hour_without_input(&mut rig.app, t);
@@ -5390,6 +5389,37 @@ mod lifecycle_regression_tests {
             rig.app.refresh_detail_after_playback.as_ref().map(|(_, reveal)| reveal.clone())
         });
         assert_eq!(revealed, Some(Some((3, "1".into()))));
+    }
+
+    /// A show's trailer is no episode of it: the page that is gone back to stays on the season it was
+    /// on. It was read again at season 0 before, so it came back on the specials, or on the first season.
+    #[test]
+    fn the_shows_page_keeps_its_season_after_the_shows_trailer() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::serving(false) else {
+            eprintln!("SKIPPED the_shows_page_keeps_its_season_after_the_shows_trailer: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let show = crate::jf::ids::rating_key(LIFECYCLE_SERIES);
+        let mut t = product_transition(&mut rig.app);
+        settle(&mut rig.app, &mut t);
+        super::super::bridge::open_detail(&mut rig.app.pages, &mut rig.app.bridge, rig.sid, &show, None, None);
+        settle(&mut rig.app, &mut t);
+        crate::metadata::set_current_for_test(rig.app.bridge.metadata_mut().state_mut(), Some(crate::metadata::Detail {
+            sid: rig.sid, rk: show, kind: "show".into(), is_show: true,
+            episodes: vec![crate::metadata::Episode { rk: "9".into(), season: 3, index: 1, ..Default::default() }],
+            extras: vec![crate::metadata::Extra { rk: "1".into(), part: "/p".into(), ..Default::default() }],
+            ..Default::default()
+        }));
+        play_with_a_landing_inside_the_dip(&mut rig, &mut t);
+        let back = back_key(t + 16);
+        step(&mut rig.app, &mut t, vec![back]);
+        let revealed = (0..24).find_map(|_| {
+            step(&mut rig.app, &mut t, vec![]);
+            rig.app.refresh_detail_after_playback.as_ref().map(|(_, reveal)| reveal.clone())
+        });
+        assert_eq!(revealed, Some(None), "the page is read again, and reveals no episode");
     }
 
     fn press_ok(app: &mut App, t: &mut u32) {

@@ -3,7 +3,7 @@
 //! column of action buttons. Opened from the HUD's "Info" tab; app.rs routes D-pad/OK/BACK here
 //! while it's open and hides the normal transport middle behind it. Data from crate::metadata.
 #![allow(dead_code)]
-use crate::metadata;
+use crate::metadata::{self, What};
 use crate::ui::consts::{SCR_H, SCR_W};
 use crate::ui::frame::Budget;
 use crate::ui::geom::IndexElem;
@@ -21,7 +21,7 @@ use std::ffi::CString;
 use std::os::raw::c_int;
 
 /// [`actions`]'s fixed length: it always returns two labels, only their TEXT depends on
-/// `is_episode`. Every caller that only needs the count (focus bounds, group sizing) uses this
+/// `of_show`. Every caller that only needs the count (focus bounds, group sizing) uses this
 /// constant instead of building the whole array, which is what lets those call sites avoid
 /// needing a `MetadataView` at all.
 const N_ACTIONS: usize = 2;
@@ -82,8 +82,7 @@ impl InfoPanelState {
         // second action opens the show (episode) or the movie
         let rk = meta
             .now_playing()
-            .map(|n| n.detail_rk.clone())
-            .filter(|s| !s.is_empty())
+            .and_then(|n| n.page.clone())
             .or_else(|| meta.current_playing().map(|d| d.rk.clone()))
             .unwrap_or_default();
         if rk.is_empty() {
@@ -132,12 +131,15 @@ impl InfoPanelState {
 
         // Resolve the playing leaf's fields: `now_playing` describes the episode (show title + SxEy
         // + its still) or the movie; the loaded `Detail` backs the capability badges + genres.
-        let is_ep = np.map(|n| n.is_episode).unwrap_or(false);
         let big_title = np
             .map(|n| n.title.clone())
             .or_else(|| d.map(|x| x.title.clone()))
             .unwrap_or_else(|| crate::route::play_title(ps));
-        let ep_name = np.map(|n| n.ep_title.clone()).unwrap_or_default();
+        // An episode, and an extra of a show, stand here with their own name.
+        let own_name = np.and_then(|n| match &n.what {
+            What::Episode { name, .. } | What::Extra { name, of_show: true } => Some(name.clone()),
+            What::Film | What::Extra { .. } => None,
+        });
         let summary = np
             .map(|n| n.summary.clone())
             .filter(|s| !s.is_empty())
@@ -249,11 +251,7 @@ impl InfoPanelState {
         let white = theme::TEXT_PRIMARY;
         let dim = theme::TEXT_SECONDARY;
 
-        let info_title = if is_ep {
-            ep_name.clone()
-        } else {
-            big_title.clone()
-        };
+        let info_title = own_name.unwrap_or_else(|| big_title.clone());
         // What the server is actually sending, straight off the resolved route — see `playback_now`.
         // `has_url`, not `!url().is_empty()`: this card sits on the one route exempt from the idle
         // present gate, so it draws at ~60/s, and `url()` clones the longest string in the app (a
@@ -582,11 +580,11 @@ where
     }
 }
 
-/// whether the playing item is an episode (→ "Go to Show") rather than a movie ("Go to Movie").
+/// whether the playing item belongs to a show (→ "Go to Show") rather than to a movie ("Go to Movie").
 /// Without a `now_playing` the page on top answers, where it is about what plays.
-fn is_episode(meta: metadata::MetadataView<'_>) -> bool {
+fn of_show(meta: metadata::MetadataView<'_>) -> bool {
     meta.now_playing()
-        .map(|n| n.is_episode)
+        .map(|n| matches!(n.what, What::Episode { .. } | What::Extra { of_show: true, .. }))
         .unwrap_or_else(|| meta.current_playing().is_some_and(|d| d.is_show))
 }
 
@@ -597,7 +595,7 @@ fn is_episode(meta: metadata::MetadataView<'_>) -> bool {
 fn actions(meta: metadata::MetadataView<'_>) -> [&'static str; 2] {
     [
         nj_platform::i18n::msg::widgets_info_from_beginning(),
-        if is_episode(meta) {
+        if of_show(meta) {
             nj_platform::i18n::msg::widgets_info_go_show()
         } else {
             nj_platform::i18n::msg::widgets_info_go_movie()
@@ -1001,7 +999,7 @@ mod focus_tests {
     use nj_machine::machine::{FocusRead, InputOwner, PressRead, Tick};
 
     // TEST ONLY: a thread-confined store, so `set_current_for_test`/`apply` and the `view()`
-    // this test's `on_ok`/`is_episode` calls read from are the SAME owner, not two disconnected
+    // this test's `on_ok`/`of_show` calls read from are the SAME owner, not two disconnected
     // `MetadataStore::default()`s (same pattern as `screens::detail::tests`'s `TEST_METADATA`).
     thread_local! {
         static TEST_METADATA: std::cell::UnsafeCell<crate::stores::metadata::MetadataStore> =
@@ -1120,7 +1118,7 @@ mod focus_tests {
             movie.on_ok(test_store().view()),
             InfoAction::GoToDetail("parent-movie".into())
         );
-        assert!(!is_episode(test_store().view()), "a movie parent labels Go to Movie");
+        assert!(!of_show(test_store().view()), "a movie parent labels Go to Movie");
 
         crate::metadata::set_current_for_test(test_store().state_mut(), Some(crate::metadata::Detail {
             rk: "parent-show".into(),
@@ -1131,7 +1129,7 @@ mod focus_tests {
         let mut show = InfoPanelState::new();
         show.set_focus(1);
         assert_eq!(show.on_ok(test_store().view()), InfoAction::GoToDetail("parent-show".into()));
-        assert!(is_episode(test_store().view()), "a show parent labels Go to Show");
+        assert!(of_show(test_store().view()), "a show parent labels Go to Show");
 
         crate::metadata::set_current_for_test(test_store().state_mut(), Some(crate::metadata::Detail {
             sid: crate::catalog::ServerId::UNSET,
@@ -1152,7 +1150,7 @@ mod focus_tests {
         let mut playing = InfoPanelState::new();
         playing.set_focus(1);
         assert_eq!(playing.on_ok(test_store().view()), InfoAction::GoToDetail("parent-show".into()));
-        assert!(is_episode(test_store().view()), "an installed show-trailer card still says Go to Show");
+        assert!(of_show(test_store().view()), "an installed show-trailer card still says Go to Show");
         assert_eq!(
             test_store().view().now_playing().map(|n| n.dur_ms),
             Some(120_000),

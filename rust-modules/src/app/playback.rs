@@ -1141,7 +1141,7 @@ fn apply_info_action(
             // real difference: the Info card's "Go to Show/Movie" always lands on THIS rk's page,
             // whatever origin route the ritual would otherwise have chosen.
             if !rk.is_empty() {
-                // The played leaf's server, read BEFORE the exit ritual — `detail_rk` is that
+                // The played leaf's server, read BEFORE the exit ritual — `NowPlaying::page` is that
                 // item's own show, so it is on the same machine, and the store this reads is torn
                 // down below.
                 let sid = bridge.metadata_view().playing()

@@ -2332,18 +2332,10 @@ fn a_movie_trailer_disc_plays_the_extra_from_the_start() {
     });
     test_store().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(Some(
         crate::metadata::NowPlaying {
-            is_episode: true,
-            is_real_episode: true,
+            what: crate::metadata::What::Episode { name: "Pilot".into(), season: 1, index: 1 },
             title: "Show".into(),
-            ep_title: "Pilot".into(),
-            season: 1,
-            index: 1,
-            summary: String::new(),
-            year: 2020,
-            dur_ms: 1_800_000,
-            rating: String::new(),
-            thumb: String::new(),
-            detail_rk: "show".into(),
+            page: Some("show".into()),
+            ..Default::default()
         },
     )));
     let mut screen = bare(&_guard, ServerId::UNSET, "movie");
@@ -2372,7 +2364,7 @@ fn a_movie_trailer_disc_plays_the_extra_from_the_start() {
     assert_eq!(resume_ns, 0);
     assert_eq!(test_store().view().current().unwrap().rk, "movie");
     assert!(
-        test_store().view().now_playing().is_some_and(|n| n.detail_rk == "show"),
+        test_store().view().now_playing().is_some_and(|n| n.page.as_deref() == Some("show")),
         "activate queues Play; NowPlaying is installed only after request_play accepts"
     );
     test_store().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(None));
@@ -2462,18 +2454,10 @@ fn a_trailer_disc_requires_both_rk_and_part() {
     ];
     test_store().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(Some(
         crate::metadata::NowPlaying {
-            is_episode: true,
-            is_real_episode: true,
+            what: crate::metadata::What::Episode { name: "Pilot".into(), season: 1, index: 1 },
             title: "Show".into(),
-            ep_title: "Pilot".into(),
-            season: 1,
-            index: 1,
-            summary: String::new(),
-            year: 2020,
-            dur_ms: 1_800_000,
-            rating: String::new(),
-            thumb: String::new(),
-            detail_rk: "show".into(),
+            page: Some("show".into()),
+            ..Default::default()
         },
     )));
     for extra in cases {
@@ -2501,7 +2485,7 @@ fn a_trailer_disc_requires_both_rk_and_part() {
             "an unplayable extra must not emit Play"
         );
         assert!(
-            test_store().view().now_playing().is_some_and(|n| n.detail_rk == "show"),
+            test_store().view().now_playing().is_some_and(|n| n.page.as_deref() == Some("show")),
             "a Trailer no-op must not wipe a leftover episode NowPlaying"
         );
     }

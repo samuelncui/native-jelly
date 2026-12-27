@@ -5,7 +5,7 @@
 //! buffers from the C port are gone.
 use std::os::raw::c_int;
 mod now_playing;
-pub(crate) use now_playing::NowPlaying;
+pub(crate) use now_playing::{NowPlaying, What};
 use now_playing::{ask_for, sync_now_playing};
 #[cfg(test)]
 use now_playing::set_now_playing;
