@@ -2421,7 +2421,7 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
             |app| crate::player::report::tick(&app.player.session),
         );
         // Async detail load: install the worker's item into its page. Route-unconditional for
-        // the same reason as pump_play — play_item_now requests a detail from Home and flips
+        // the same reason as pump_play — a card played from Home asks for its detail and flips
         // straight to the player, so a Detail-gated pump would never land it.
         let dt_us = (fr.dt * 1_000_000.0) as u32;
         if app.bridge.metadata_pump_detail(dt_us) {
@@ -3288,6 +3288,7 @@ fn hold_tick(app: &mut App, now: u32) {
 #[cfg(all(test, feature = "hostsim"))]
 mod lifecycle_regression_tests {
     use super::*;
+    use crate::metadata::PlayItem;
 
     /// **The pointer resting at Home's top edge glides the page, through the real loop.** The
     /// glide runs in `playback_tick`, before the loop has worked out `Frame::dt`; a glide that took
@@ -3466,6 +3467,10 @@ mod lifecycle_regression_tests {
     const LIFECYCLE_SERIES: &str = "00000000000ffaaaaaaaaaaaaaaaaaaa";
     /// A Live TV channel, played from the live stream its negotiation opens.
     const LIFECYCLE_CHANNEL: &str = "0000000000004aaaaaaaaaaaaaaaaaaa";
+
+    fn film(sid: crate::catalog::ServerId, rk: &str, guid: &str) -> PlayItem {
+        PlayItem::for_test(sid, rk, &lifecycle_part(guid))
+    }
 
     /// The part key a Jellyfin item plays from: its static stream, naming its media source.
     fn lifecycle_part(guid: &str) -> String {
@@ -4203,14 +4208,9 @@ mod lifecycle_regression_tests {
             assert!(crate::route::request_play(
                 &mut self.app.player.session,
                 self.app.bridge.metadata_mut(),
-                self.sid,
-                "1",
-                &lifecycle_part(LIFECYCLE_FIRST),
-                "h264",
-                "aac",
-                "First",
-                "",
-                0
+                film(self.sid, "1", LIFECYCLE_FIRST),
+                0,
+                None,
             ));
             self.entered.recv_timeout(Duration::from_secs(3)).unwrap();
         }
@@ -4546,14 +4546,9 @@ mod lifecycle_regression_tests {
         assert!(crate::route::request_play(
             &mut rig.app.player.session,
             rig.app.bridge.metadata_mut(),
-            rig.sid,
-            "3",
-            &lifecycle_part(LIFECYCLE_REPLACEMENT),
-            "h264",
-            "aac",
-            "Replacement",
-            "",
-            0
+            film(rig.sid, "3", LIFECYCLE_REPLACEMENT),
+            0,
+            None,
         ));
         rig.accept_start();
         assert!(crate::route::play_pending());
@@ -4665,13 +4660,12 @@ mod lifecycle_regression_tests {
     fn started(rig: &mut Rig, channel: bool) -> u32 {
         let mut t = product_transition(&mut rig.app);
         settle(&mut rig.app, &mut t);
-        let (rk, part) = if channel {
-            (crate::jf::ids::rating_key(LIFECYCLE_CHANNEL), crate::jf::convert::live_part(LIFECYCLE_CHANNEL))
+        let item = if channel {
+            PlayItem { rk: crate::jf::ids::rating_key(LIFECYCLE_CHANNEL), ..PlayItem::channel_for_test(rig.sid, LIFECYCLE_CHANNEL) }
         } else {
-            ("1".to_owned(), lifecycle_part(LIFECYCLE_FIRST))
+            film(rig.sid, "1", LIFECYCLE_FIRST)
         };
-        assert!(crate::route::request_play(&mut rig.app.player.session, rig.app.bridge.metadata_mut(), rig.sid, &rk,
-            &part, "", "", "First", "", 0));
+        assert!(crate::route::request_play(&mut rig.app.player.session, rig.app.bridge.metadata_mut(), item, 0, None));
         rig.accept_start();
         rig.release.send(()).unwrap();
         poll_until("the playback did not start", || { step(&mut rig.app, &mut t, vec![]); rig.app.adapters.player.is_live() });

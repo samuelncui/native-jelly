@@ -327,18 +327,8 @@ fn a_session_resolved_for_a_preview_never_reports_a_timeline() {
     let _g = nj_base::testlock::serial();
     reset_player_control_for_test(&ps);
     reset_session(&mut ps);
-    ps.request = Some(PlaybackRequest {
-        sid: ServerId::from_raw(0),
-        rk: "trailer".into(),
-        part: "/library/parts/1/file.mp4".into(),
-        vcodec: "h264".into(),
-        acodec: "aac".into(),
-        title: "Trailer".into(),
-        ctx: crate::metadata::TRAILER_CONTEXT.into(),
-        preview: true,
-        tracks: None,
-        order: None,
-    });
+    let trailer = PlayItem::for_test(ServerId::from_raw(0), "trailer", "/library/parts/1/file.mp4");
+    ps.request = Some(PlaybackRequest { item: trailer.into(), preview: true, ..Default::default() });
     apply_plan(
         &mut ps,
         Plan {
@@ -415,7 +405,7 @@ fn a_play_request_clears_a_stale_finished_flag() {
     reset_session(&mut ps);
     ps.finished = true;
     let mut meta = crate::stores::metadata::MetadataStore::default();
-    let _ = request_play(&mut ps, &mut meta, ServerId::from_raw(0), "1", "", "", "", "", "", 0);
+    let _ = request_play(&mut ps, &mut meta, PlayItem::for_test(ServerId::from_raw(0), "1", "/p/1"), 0, None);
     assert!(!ps.finished);
     // The request is live and its pending flag is process-global: a later test would read Resolving.
     cancel_play(&mut ps);
@@ -432,16 +422,17 @@ fn a_shuffled_episodes_up_next_keeps_the_shuffle() {
     reset_session(&mut ps);
     let mut meta = crate::stores::metadata::MetadataStore::default();
     let order: std::sync::Arc<[String]> = ["3".to_string(), "1".into(), "2".into()].into();
-    let row = |rk: &str| UpNext { rk: rk.into(), part: format!("/p/{rk}"), ..Default::default() };
+    let row = |rk: &str| UpNext { rk: rk.into(), part: format!("/p/{rk}"), show_rk: "show".into(), ..Default::default() };
     let shuffle = crate::route::Shuffle { sid: ServerId::from_raw(0), first: row("3"), order: order.clone() };
-    assert!(request_play_shuffled(&mut ps, &mut meta, &shuffle, "", 0));
+    assert!(request_play_shuffled(&mut ps, &mut meta, &shuffle, 0));
     assert_eq!(ps.request.as_ref().and_then(|r| r.order.clone()), Some(order.clone()));
     cancel_play(&mut ps);
-    assert!(request_play_up_next(&mut ps, &mut meta, row("1"), "", 0));
-    assert_eq!(ps.request.as_ref().map(|r| r.rk.as_str()), Some("1"));
+    assert!(request_play_up_next(&mut ps, &mut meta, row("1"), 0));
+    assert_eq!(ps.request.as_ref().map(|r| r.item.rk.as_str()), Some("1"));
     assert_eq!(ps.request.as_ref().and_then(|r| r.order.clone()), Some(order), "the order travels to the neighbour");
+    assert_eq!(ps.request.as_ref().and_then(|r| r.item.now.page.as_deref()), Some("show"), "its show can be opened at once");
     cancel_play(&mut ps);
-    assert!(request_play(&mut ps, &mut meta, ServerId::from_raw(0), "2", "/p/2", "", "", "", "", 0));
+    assert!(request_play(&mut ps, &mut meta, PlayItem::for_test(ServerId::from_raw(0), "2", "/p/2"), 0, None));
     assert!(ps.request.as_ref().is_some_and(|r| r.order.is_none()), "a page's play is not part of the shuffle");
     cancel_play(&mut ps);
     assert!(!play_pending());
@@ -451,25 +442,14 @@ fn a_shuffled_episodes_up_next_keeps_the_shuffle() {
 /// **Only a Live TV channel's session is live.** The transport draws a live one full at the live
 /// edge, with a LIVE label for its clocks (`player::Length::Endless`); a film is not.
 #[test]
-fn a_channel_part_makes_the_session_live() {
+fn a_channel_makes_the_session_live() {
     let mut ps = crate::route::PlaybackSession::IDLE;
     let _g = nj_base::testlock::serial();
     assert!(!crate::route::is_live(&ps), "nothing requested");
-    let request = |part: String| PlaybackRequest {
-        sid: ServerId::from_raw(0),
-        rk: "1".into(),
-        part,
-        vcodec: String::new(),
-        acodec: String::new(),
-        title: "NJ Test One".into(),
-        ctx: String::new(),
-        preview: false,
-        tracks: None,
-        order: None,
-    };
-    ps.request = Some(request(crate::jf::convert::live_part("b963cb586628f3ccfd11cad3df04d119")));
+    let request = |item: PlayItem| Some(PlaybackRequest { item: item.into(), ..Default::default() });
+    ps.request = request(PlayItem::channel_for_test(ServerId::from_raw(0), "1"));
     assert!(crate::route::is_live(&ps));
-    ps.request = Some(request("/library/parts/1/file.mkv".into()));
+    ps.request = request(PlayItem::for_test(ServerId::from_raw(0), "1", "/library/parts/1/file.mkv"));
     assert!(!crate::route::is_live(&ps));
 }
 
@@ -488,18 +468,7 @@ fn the_channel_rocker_tunes_the_queue_neighbours() {
         part: crate::jf::convert::live_part(&format!("{rk:0>32}")),
         ..Default::default()
     };
-    ps.request = Some(PlaybackRequest {
-        sid: ServerId::from_raw(0),
-        rk: "2".into(),
-        part: crate::jf::convert::live_part(&format!("{:0>32}", 2)),
-        vcodec: String::new(),
-        acodec: String::new(),
-        title: "Two".into(),
-        ctx: String::new(),
-        preview: false,
-        tracks: None,
-        order: None,
-    });
+    ps.request = Some(PlaybackRequest { item: PlayItem::channel_for_test(ServerId::from_raw(0), "2").into(), ..Default::default() });
     ps.cur_sid = ServerId::from_raw(0);
     ps.cur_rk = "2".into();
     ps.pq_item_id = "2".into();
@@ -514,7 +483,7 @@ fn the_channel_rocker_tunes_the_queue_neighbours() {
     ps.queue = vec![channel("3")].into();
     assert_eq!((rk(&ps, true), rk(&ps, false)), (None, None), "one channel tunes nothing");
     ps.queue = vec![channel("3"), channel("1")].into();
-    ps.request.as_mut().unwrap().part = "/library/parts/1/file.mkv".into();
+    ps.request.as_mut().unwrap().item = PlayItem::for_test(ServerId::from_raw(0), "2", "/library/parts/1/file.mkv").into();
     assert_eq!((rk(&ps, true), rk(&ps, false)), (None, None), "a film is not tuned");
 }
 
@@ -531,25 +500,14 @@ fn a_typed_channel_is_tuned_from_the_queue() {
         part: crate::jf::convert::live_part(&format!("{rk:0>32}")),
         ..Default::default()
     };
-    ps.request = Some(PlaybackRequest {
-        sid: ServerId::from_raw(0),
-        rk: "2".into(),
-        part: crate::jf::convert::live_part(&format!("{:0>32}", 2)),
-        vcodec: String::new(),
-        acodec: String::new(),
-        title: "Two".into(),
-        ctx: String::new(),
-        preview: false,
-        tracks: None,
-        order: None,
-    });
+    ps.request = Some(PlaybackRequest { item: PlayItem::channel_for_test(ServerId::from_raw(0), "2").into(), ..Default::default() });
     ps.cur_sid = ServerId::from_raw(0);
     ps.cur_rk = "2".into();
     ps.queue = vec![channel("1"), channel("2"), channel("3")].into();
     assert_eq!(crate::route::queued_channel(&ps, "3").map(|r| r.rk), Some("3".into()));
     assert!(crate::route::queued_channel(&ps, "2").is_none(), "the channel playing");
     assert!(crate::route::queued_channel(&ps, "9").is_none(), "not in the queue");
-    ps.request.as_mut().unwrap().part = "/library/parts/1/file.mkv".into();
+    ps.request.as_mut().unwrap().item = PlayItem::for_test(ServerId::from_raw(0), "2", "/library/parts/1/file.mkv").into();
     assert!(crate::route::queued_channel(&ps, "3").is_none(), "a film tunes nothing");
 }
 

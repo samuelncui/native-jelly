@@ -23,8 +23,7 @@ mod geometry_tests;
 #[cfg(test)]
 mod identity_tests;
 
-use crate::metadata::{Detail, Extra, Spot};
-use crate::screens::registry::PlayIntent;
+use crate::metadata::{Detail, Extra, PlayItem, Spot};
 use crate::catalog::ServerId;
 use crate::stores::metadata::MetadataCmd;
 use crate::stores::viewstate::ViewStateCmd;
@@ -3342,30 +3341,11 @@ impl DetailScreen {
     fn request_preview<H: ContentLike>(&mut self, fx: &mut Effects<'_, H>, meta: crate::metadata::MetadataView<'_>) {
         self.preview_started_for = Some(self.preview_cache_rk(meta));
         let extra = self.preview_extra(meta);
-        let (rk, part, vcodec, acodec, title) = match extra {
-            Some(e) => (
-                e.rk.clone(),
-                e.part.clone(),
-                e.vcodec.clone(),
-                e.acodec.clone(),
-                e.title.clone(),
-            ),
-            None => (self.rk.clone(), String::new(), String::new(), String::new(), String::new()),
+        let item = match (extra, self.detail(meta)) {
+            (Some(e), Some(d)) => PlayItem::extra(d, e),
+            _ => PlayItem { sid: self.sid, rk: self.rk.clone(), ..Default::default() },
         };
-        self.content(
-            fx,
-            ContentReq::PreviewStart {
-                // Normalized the same way every other play path in this file resolves the
-                // server (mod.rs's hero/related/extras presses): `item_sid` falls back to the
-                // browsed surface whenever `self.sid` is still `ServerId::UNSET`.
-                sid: crate::route::item_sid(self.sid),
-                rk,
-                part,
-                vcodec,
-                acodec,
-                title,
-            },
-        );
+        self.content(fx, ContentReq::PreviewStart(item));
     }
 
     /// Is full-trailer mode (UP-promoted, trailer picture up) running right now? The one
@@ -3726,21 +3706,7 @@ impl DetailScreen {
                 }
             }
             hero::HeroCtl::Trailer => {
-                // Do not touch `NowPlaying` here. Extra/Detail live in `current()`, and a
-                // no-op (no playable extra) or a later `request_play` refusal must not wipe a
-                // leftover episode descriptor. The Play drain installs the trailer card after
-                // the session is accepted.
-                let Some(d) = self.detail(meta) else { return };
-                let Some((extra, title)) = hero::trailer_play(d) else { return };
-                let play = PlayIntent::Item {
-                    sid: crate::route::item_sid(d.sid),
-                    rk: extra.rk.clone(),
-                    part: extra.part.clone(),
-                    vcodec: extra.vcodec.clone(),
-                    acodec: extra.acodec.clone(),
-                    title: title.to_string(),
-                    context: crate::metadata::TRAILER_CONTEXT.into(),
-                };
+                let Some(play) = self.detail(meta).and_then(hero::trailer_play) else { return };
                 self.content(fx, ContentReq::Play { play, resume_ns: 0, tracks: None });
             }
             hero::HeroCtl::Alt | hero::HeroCtl::Version | hero::HeroCtl::Tracks => {
@@ -3802,28 +3768,10 @@ impl DetailScreen {
                 ),
             }
         } else {
-            let play = self.selected().map_or_else(
-                || PlayIntent::Item {
-                    sid: crate::route::item_sid(d.sid),
-                    rk: d.rk.clone(),
-                    part: d.part.clone(),
-                    vcodec: d.vcodec.clone(),
-                    acodec: d.acodec.clone(),
-                    title: d.title.clone(),
-                    context: String::new(),
-                },
-                // The card the page was opened from names the item; the LOADED item names its file.
-                // A shelf row is a list read without `MediaSources` (`jf::api` `LIST_FIELDS`), so
-                // its `part` is empty and `request_play_movie` refuses it silently; and even a row
-                // that has one names version 0, not the version the page describes.
-                |m| {
-                    let mut m = m.clone();
-                    m.part = d.part.clone();
-                    m.vcodec = d.vcodec.clone();
-                    m.acodec = d.acodec.clone();
-                    PlayIntent::Movie(m)
-                },
-            );
+            // The LOADED item, not the card the page was opened from: a shelf row is a list read without
+            // `MediaSources` (`jf::api` `LIST_FIELDS`), and even a row that has a part names version 0,
+            // not the version the page describes.
+            let play = PlayItem::page(d);
             let resume_ns = play_resume_ns(from_start, d.resume_ms, d.dur_ms);
             // The tracks chosen on this page (`track_choice`), for the version it describes.
             let tracks = Some(d.tracks).filter(|t| !t.is_unset());
@@ -3854,29 +3802,8 @@ impl DetailScreen {
         fx: &mut Effects<'_, H>,
     ) -> bool {
         let Some(ep) = episode else { return false };
-        // The request owns its payload: `Detail` and `Episode` live in the metadata store's
-        // replaceable slot, and no borrow of either may cross a mutation.
-        let sid = d.sid;
-        let play_rk = ep.rk.clone();
-        let part = ep.part.clone();
-        let vcodec = ep.vcodec.clone();
-        let acodec = ep.acodec.clone();
-        let title = if ep.title.is_empty() {
-            d.title.clone()
-        } else {
-            ep.title.clone()
-        };
-        let context = format!("{}  \u{b7}  {}", d.title, crate::ui::fmt::episode_ordinal(ep.season, ep.index));
         let resume_ns = play_resume_ns(from_start, ep.resume_ms, ep.dur_ms);
-        let play = PlayIntent::Item {
-            sid: crate::route::item_sid(sid),
-            rk: play_rk,
-            part,
-            vcodec,
-            acodec,
-            title,
-            context,
-        };
+        let play = PlayItem::episode(d, ep);
         self.content(fx, ContentReq::Play { play, resume_ns, tracks: None });
         true
     }

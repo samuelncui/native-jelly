@@ -1,7 +1,7 @@
 //! The player transport HUD. Composed from retui widgets (Spinner / TransportButton / TabPill /
 //! ProgressBar-style scrubber) drawn through a `Painter`, reading the live playback state via
-//! crate::player (TX + playpos_ns/length) and the route HUD strings via
-//! route::title_cptr/ctxline_cptr. The video-overlay subtitle draws below stay on the raw text/tex
+//! crate::player (TX + playpos_ns/length) and what plays via
+//! `metadata::NowPlaying` ([`title_block`]). The video-overlay subtitle draws below stay on the raw text/tex
 //! primitives (they composite directly over the video plane, outside the transport HUD).
 #![allow(dead_code)]
 mod seek_jump;
@@ -14,7 +14,7 @@ use crate::ui::widgets::{
     ControlGround, Spinner, StatusKind, StatusOverlay, TabPill, TransportButton,
 };
 use crate::catalog::session::PlayerTitle;
-use crate::metadata::What;
+use crate::metadata::{NowPlaying, What};
 use crate::player::Length;
 use crate::ui::hero_logo::LogoRung;
 use crate::ui::{Env, Painter, Rect, View};
@@ -1673,15 +1673,48 @@ fn draw_title_art(p: Painter, ps: &crate::route::PlaybackSession) -> bool {
 }
 
 /// The line over a transport's display title. Non-owning `*const c_char`, the `Label` rule
-/// (`ui/CLAUDE.md`): keep the `CString` (or the session's fixed buffer) alive across the draw.
+/// (`ui/CLAUDE.md`): keep the `CString` alive across the draw.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kicker {
     /// an episode's own address and name ("S1, E1 · Pilot"): primary ink, bold — it IS the
     /// episode's title, with the show's name as the display title under it
     Episode(*const std::os::raw::c_char),
-    /// a context label (`metadata::context_label`: an extra's kind, a movie's route ctxline):
-    /// secondary ink, regular — it only says what the display title is
+    /// an extra's kind, a film's year, rating and length, Live TV: secondary ink, regular — it only says
+    /// what the display title is
     Context(*const std::os::raw::c_char),
+}
+
+/// The transport's title block for what plays: the line over the title, and the title. What is not known
+/// is left out, a film of which nothing is known has no line, and text that cannot be drawn is none.
+pub(crate) fn title_block(now: &NowPlaying) -> (CString, CString) {
+    use crate::ui::fmt;
+    use nj_platform::i18n::msg;
+    let (line, title) = match &now.what {
+        What::Film => (film_line(now), &now.title),
+        // `fmt::episode_kicker` outright: the Up Next caption reads the same words.
+        What::Episode { name, season, index } =>
+            (fmt::episode_kicker(*season, *index, name), if now.title.is_empty() { name } else { &now.title }),
+        What::Extra { name, trailer: true, .. } => (msg::browse_detail_trailer().to_owned(), name),
+        What::Extra { name, .. } => (msg::browse_extra_extra().to_owned(), name),
+        What::Channel { on_air } => {
+            let live = msg::widgets_player_live_tv();
+            (on_air.as_ref().map_or_else(|| live.to_owned(), |on_air| format!("{live} \u{b7} {on_air}")), &now.title)
+        }
+    };
+    (CString::new(line).unwrap_or_default(), CString::new(title.as_str()).unwrap_or_default())
+}
+
+/// "2019 · PG-13 · 2h 15m", and "NR" for a film without a rating.
+fn film_line(film: &NowPlaying) -> String {
+    let known = [
+        (film.year > 0).then(|| film.year.to_string()),
+        (!film.rating.is_empty()).then(|| film.rating.clone()),
+        (film.dur_ms > 0).then(|| crate::ui::fmt::dur_short(film.dur_ms)),
+    ];
+    if known.iter().all(Option::is_none) { return String::new(); }
+    let [year, rating, length] = known;
+    let rating = rating.unwrap_or_else(|| "NR".to_owned());
+    [year, Some(rating), length].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
 /// The trailer title block: it has no player control row to reserve space for.
@@ -2102,35 +2135,14 @@ pub(crate) fn draw_hud(
             if !art { draw_top_scrim(p, 0.0); }
             super::wall_clock::draw_on_scrim(p);
         }
-        // title block under the playbar: for an episode, "S1, E1 · Episode Name" (white) sits above the
-        // SHOW title; for a movie (or any extra, trailers included), the route ctxline over the movie
-        // title. (Apple-TV layout.)
-        if let Some((n, What::Episode { name, season, index })) = meta.now_playing().map(|n| (n, &n.what)) {
-            // `fmt::episode_kicker` outright — this line was a byte-identical hand-spelling of it, which
-            // is the drift that formatter exists to prevent (the pre-roll ctx line and the Up Next
-            // caption already read it, and the whole point is that all three say the same thing).
-            let kicker = CString::new(crate::ui::fmt::episode_kicker(
-                *season,
-                *index,
-                name,
-            ))
-            .unwrap_or_default();
-            // `if let Ok`, not `.unwrap_or_default()`: before this function was factored out, an
-            // interior-NUL title (the one CString::new can fail on) simply drew nothing — the
-            // refactor was supposed to be visual-no-op, and an `unwrap_or_default()` here draws an
-            // EMPTY title line instead of skipping it, which is a real (if rare) behavior change.
-            if let Ok(title) = CString::new(n.title.clone()) {
-                draw_player_title(p, Kicker::Episode(kicker.as_ptr()), title.as_ptr(),
-                    right, measure, paused, &row.title_clock, art);
-            }
+        // title block under the playbar (Apple-TV layout)
+        let (line, title) = meta.now_playing().map(title_block).unwrap_or_default();
+        let kicker = if meta.now_playing().is_some_and(|n| matches!(n.what, What::Episode { .. })) {
+            Kicker::Episode(line.as_ptr())
         } else {
-            draw_player_title(
-                p,
-                Kicker::Context(crate::route::ctxline_cptr(ps)),
-                crate::route::title_cptr(ps),
-                right, measure, paused, &row.title_clock, art,
-            );
-        }
+            Kicker::Context(line.as_ptr())
+        };
+        draw_player_title(p, kicker, title.as_ptr(), right, measure, paused, &row.title_clock, art);
 
         // The right control row, from the slot the CALLER resolved — so what is drawn and what a
         // keypress activates are the same value, not two derivations of it.

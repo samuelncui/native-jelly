@@ -288,19 +288,31 @@ fn negotiate_direct(lb: &JfLoopback) -> crate::catalog::Negotiated {
     }
 }
 
+/// The ask for a Live TV channel, under `session`.
+fn channel(lb: &JfLoopback, session: &str, direct_play: bool) -> crate::catalog::Negotiated {
+    match ask_for(lb, session, direct_play, true, false) {
+        crate::catalog::Negotiation::Playable(n) => n,
+        _ => panic!("the loopback negotiates"),
+    }
+}
+
 fn ask_with(lb: &JfLoopback, direct_play: bool, direct_unproven: bool) -> crate::catalog::Negotiation {
+    ask_for(lb, "jf-remote", direct_play, false, direct_unproven)
+}
+
+fn ask_for(lb: &JfLoopback, session: &str, direct_play: bool, live: bool, direct_unproven: bool) -> crate::catalog::Negotiation {
     let client = crate::catalog::client_for(lb.sid).expect("loopback registered");
     let rk = jf_rk();
     client.negotiate(&crate::catalog::PlaybackAsk {
         rk: &rk,
-        session: "jf-remote",
+        session,
         media_source_id: None,
         audio_index: None,
         subtitle_index: None,
         start_ticks: 0,
         ceiling: None,
         direct_play,
-        live: false,
+        live,
         direct_unproven,
         video_copy: true,
         forced: false,
@@ -615,18 +627,7 @@ fn a_playback_that_never_showed_a_picture_reports_nothing_and_ends_its_encoder()
 // ---- Live TV ---------------------------------------------------------------------------------
 
 fn channel_request(lb: &JfLoopback, preview: bool) -> PlaybackRequest {
-    PlaybackRequest {
-        sid: lb.sid,
-        rk: jf_rk(),
-        part: "/LiveTv/Channels/ch1".into(),
-        vcodec: String::new(),
-        acodec: String::new(),
-        title: "Channel".into(),
-        ctx: String::new(),
-        preview,
-        tracks: None,
-        order: None,
-    }
+    PlaybackRequest { item: PlayItem { sid: lb.sid, rk: jf_rk(), ..PlayItem::channel_for_test(lb.sid, "ch1") }.into(), preview, ..Default::default() }
 }
 
 fn live_closes(seen: &[JfRequest]) -> Vec<&JfRequest> {
@@ -650,7 +651,6 @@ fn a_live_channel_is_opened_and_played_from_its_live_stream() {
     assert_eq!(n.method, crate::catalog::PlayMethod::DirectPlay, "{}", n.url);
     assert!(n.url.contains("static=true"), "{}", n.url);
     assert!(n.url.contains(&format!("LiveStreamId={LIVE_STREAM_ID}")), "{}", n.url);
-    assert!(n.live, "an infinite source is live");
     assert_eq!(n.runtime_ns, 0);
 }
 
@@ -685,7 +685,7 @@ fn a_converted_channel_reports_through_a_replacement() {
         "/videos/{JF_GUID}/stream.ts?VideoCodec=h264&AudioCodec=aac&LiveStreamId={LIVE_STREAM_ID}&TranscodeReasons=VideoCodecNotSupported&PlaySessionId=ps-loopback"
     ))));
     let contract = crate::catalog::EncodeContract { no_video_copy: true, ..Default::default() };
-    encode(&lb, "jf-live-1", "", 0, contract);
+    channel(&lb, "jf-live-1", false);
     report(&lb, "jf-live-1", crate::catalog::TimelineState::Playing, 95_443_000);
     encode(&lb, "jf-live-2", "jf-live-1", 0, contract);
     report(&lb, "jf-live-2", crate::catalog::TimelineState::Playing, 95_463_000);
@@ -699,6 +699,33 @@ fn a_converted_channel_reports_through_a_replacement() {
     }).collect();
     assert_eq!(sent, [("/Sessions/Playing", 0), ("/Sessions/Playing/Progress", 20), ("/Sessions/Playing/Stopped", 30)]);
     assert!(live_closes(&seen).is_empty(), "{seen:?}");
+}
+
+/// **What was asked for says that a channel plays, not the server's answer.** A source that is not
+/// marked endless, or that names no live stream, is a channel's all the same: it can not be sought, its
+/// position counts from where it started, and a conversion of it names no media source.
+#[test]
+fn a_channel_stays_one_whatever_its_source_says() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let info = live_info_answering(false, Some(&format!("/videos/{JF_GUID}/stream.ts?VideoCodec=h264&AudioCodec=aac&PlaySessionId=ps-loopback")))
+        .replace(r#""IsInfiniteStream":true"#, r#""IsInfiniteStream":false"#)
+        .replace(&format!(r#""LiveStreamId":"{LIVE_STREAM_ID}","#), "");
+    assert!(!info.contains("LiveStreamId") && info.contains(r#""IsInfiniteStream":false"#), "{info}");
+    let lb = loopback(info);
+    channel(&lb, "jf-live-1", false);
+    report(&lb, "jf-live-1", crate::catalog::TimelineState::Playing, 95_443_000);
+    encode(&lb, "jf-live-2", "jf-live-1", 0, crate::catalog::EncodeContract { no_video_copy: true, ..Default::default() });
+    report(&lb, "jf-live-2", crate::catalog::TimelineState::Playing, 95_463_000);
+    let seen = lb.finish();
+
+    let asked: Vec<_> = seen.iter().filter(|r| r.line.contains("/PlaybackInfo")).map(|r| r.json()["MediaSourceId"].clone()).collect();
+    assert_eq!(asked, [serde_json::Value::Null, serde_json::Value::Null], "a channel names no media source");
+    let sent: Vec<_> = seen.iter().filter(|r| r.line.starts_with("POST /Sessions/Playing")).map(|r| {
+        let body = r.json();
+        (body["CanSeek"].as_bool().unwrap(), body["PositionTicks"].as_i64().unwrap() / 10_000_000)
+    }).collect();
+    assert_eq!(sent, [(false, 0), (false, 20)]);
 }
 
 /// A server that did not take the stop has closed nothing: the client closes the stream itself.
@@ -793,6 +820,6 @@ fn a_file_has_no_live_stream_to_name_or_close() {
     stop(&lb, "jf-remote", 5_000, true);
     let seen = lb.finish();
 
-    assert!(!n.live && !n.url.contains("LiveStreamId"), "{}", n.url);
+    assert!(!n.url.contains("LiveStreamId"), "{}", n.url);
     assert!(live_closes(&seen).is_empty(), "{seen:?}");
 }

@@ -5,7 +5,7 @@
 //! buffers from the C port are gone.
 use std::os::raw::c_int;
 mod now_playing;
-pub(crate) use now_playing::{NowPlaying, What};
+pub(crate) use now_playing::{NowPlaying, PlayItem, What};
 use now_playing::{ask_for, sync_now_playing};
 #[cfg(test)]
 use now_playing::set_now_playing;
@@ -46,8 +46,8 @@ impl<'a> MetadataView<'a> {
     /// The current item where it is what plays: the item itself, the show of the episode, the title of
     /// the extra. A page of another title can lie under the player, and that one says nothing about it.
     pub(crate) fn current_playing(&self) -> Option<&'a Detail> {
-        let Some((sid, rk)) = &self.state.asked else { return self.current() };
-        self.current().filter(|d| d.describes(*sid, rk))
+        let Some(item) = &self.state.asked else { return self.current() };
+        self.current().filter(|d| d.describes(item.sid, &item.rk))
     }
     pub(crate) fn playing(&self) -> Option<&'a PlayingItem> {
         self.state.playing.as_ref()
@@ -133,7 +133,7 @@ pub(crate) struct MetadataState {
     /// as the navigation has it ([`keep_pages`]), so Back finds it as it was left.
     pages: Vec<Page>,
     /// The leaf the player was asked for last ([`ask_for`]). `now` is about this one.
-    asked: Option<(crate::catalog::ServerId, String)>,
+    asked: Option<std::sync::Arc<PlayItem>>,
     now: Option<NowPlaying>,
     playing: Option<PlayingItem>,
     /// Segments the user has already skipped in THIS playback — see the retired `SKIPPED` static's
@@ -1052,78 +1052,9 @@ impl Extra {
                 1 => msg::browse_detail_trailer(),
                 5 => msg::browse_extra_behind_the_scenes(),
                 6 => msg::browse_extra_scene(),
-                _ => ExtraContext::Extra.label(),
+                _ => msg::browse_extra_extra(),
             },
         }
-    }
-
-    /// HUD / PlayIntent title: the extra's own name, or the parent item's if PMS sent none.
-    pub(crate) fn hud_title<'a>(&'a self, parent: &'a str) -> &'a str {
-        if self.title.is_empty() {
-            parent
-        } else {
-            &self.title
-        }
-    }
-}
-
-/// **What an extra's playback request carries as its context**, typed so the comparison and the
-/// words cannot be the same string. [`ExtraContext::key`] is the stable value a request carries
-/// and [`crate::route::request_play`] compares — it omits `continuous` for both kinds, so EOS
-/// cannot Up-Next into a sibling extra — and it is never drawn; [`ExtraContext::label`] is what the
-/// HUD prints in its place ([`context_label`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ExtraContext {
-    Trailer,
-    /// Any non-trailer extra.
-    Extra,
-}
-
-impl ExtraContext {
-    /// The comparison key. Deliberately not a word, so no display text can be mistaken for it.
-    pub(crate) const fn key(self) -> &'static str {
-        match self {
-            Self::Trailer => "plx:context/trailer",
-            Self::Extra => "plx:context/extra",
-        }
-    }
-
-    pub(crate) fn of(ctx: &str) -> Option<Self> {
-        [Self::Trailer, Self::Extra].into_iter().find(|kind| kind.key() == ctx)
-    }
-
-    /// The HUD's word for this kind, in the UI language.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Trailer => nj_platform::i18n::msg::browse_detail_trailer(),
-            Self::Extra => nj_platform::i18n::msg::browse_extra_extra(),
-        }
-    }
-}
-
-/// The trailer's request context: see [`ExtraContext::key`].
-pub(crate) const TRAILER_CONTEXT: &str = ExtraContext::Trailer.key();
-/// Non-trailer extras. Same queue rule as a trailer: omit `continuous` so EOS cannot Up-Next.
-pub(crate) const EXTRA_CONTEXT: &str = ExtraContext::Extra.key();
-
-pub(crate) fn context_omits_queue_continuous(ctx: &str) -> bool {
-    ExtraContext::of(ctx).is_some()
-}
-
-/// The HUD context line for a request context: an extra's kind in the UI language, and any other
-/// context unchanged — a feature's context line is already display text.
-pub(crate) fn context_label(ctx: &str) -> &str {
-    match ExtraContext::of(ctx) {
-        Some(kind) => kind.label(),
-        None => ctx,
-    }
-}
-
-pub(crate) fn extra_play_context(extra: &Extra) -> &'static str {
-    if extra.is_trailer() {
-        TRAILER_CONTEXT
-    } else {
-        EXTRA_CONTEXT
     }
 }
 
@@ -3942,8 +3873,11 @@ pub(crate) fn run(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAd
             mark_skipped(state, m);
             true
         }
-        MetadataCmd::AskFor { sid, rk } => {
-            ask_for(state, sid, rk);
+        MetadataCmd::AskFor(item) => {
+            let out = |page: &Page| page.gen != page.rows_done;
+            if ask_for(state, &item) && !state.page(item.sid, &item.rk).is_some_and(out) {
+                run(state, adapter, MetadataCmd::RequestPlaying { sid: item.sid, rk: item.rk.clone() });
+            }
             true
         }
         #[cfg(test)]
@@ -5426,20 +5360,6 @@ mod trailer_tests {
         assert_eq!(extra_key_tail("/library/metadata/9"), "9");
         assert_eq!(extra_key_tail("9"), "9");
         assert_eq!(extra_key_tail(""), "");
-    }
-
-    #[test]
-    fn hud_title_falls_back_to_the_parent() {
-        let named = Extra {
-            title: "Official Trailer".into(),
-            ..Default::default()
-        };
-        assert_eq!(named.hud_title("Movie"), "Official Trailer");
-        let untitled = Extra {
-            title: String::new(),
-            ..Default::default()
-        };
-        assert_eq!(untitled.hud_title("Movie"), "Movie");
     }
 }
 

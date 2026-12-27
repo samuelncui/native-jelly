@@ -95,7 +95,7 @@ pub struct Ask<'a> {
     pub ceiling: Option<Ceiling>,
     /// `EnableDirectPlay` — offer the file's own bytes.
     pub direct_play: bool,
-    /// A Live TV channel ([`convert::is_live_part`]): the ask names no media source, so the server
+    /// A Live TV channel, which the caller knows from the item it plays: the ask names no media source, so the server
     /// takes the channel's one source rather than the item id (which a channel's source is not).
     pub live: bool,
     /// Direct play was withheld ONLY for want of facts: the source states no codec for its video
@@ -164,9 +164,6 @@ pub struct Negotiated {
     /// when the server did not say. A live progressive conversion is Matroska written to a pipe,
     /// which cannot carry its own Segment Duration, so this is the only total that playback has.
     pub runtime_ns: i64,
-    /// A Live TV channel (`IsInfiniteStream`): no length, no runtime, no seeking, and an open live
-    /// stream that the playback's stop closes.
-    pub live: bool,
 }
 
 /// Why the server answered and still offered nothing to play.
@@ -298,7 +295,7 @@ struct Session {
     /// The live stream this playback opened (Live TV), closed when the playback stops or is
     /// replaced: the server counts a live stream's consumers and holds the tuner while any remain.
     live_stream_id: Option<String>,
-    /// A Live TV channel ([`Negotiated::live`]).
+    /// A Live TV channel, as this playback was asked for ([`Ask::live`]).
     live: bool,
     /// When this entry was last written, in table order: the eviction key.
     seq: u64,
@@ -1059,7 +1056,7 @@ impl Jf<'_> {
             start_time_ticks: 0,
             channel_from_ms: None,
             live_stream_id: src.live_stream_id.clone().filter(|id| !id.is_empty()),
-            live: src.is_infinite_stream,
+            live: ask.live,
             seq: 0,
         });
         let path = if super::url::has_api_key(&path) { path } else { super::url::with_api_key(&path, &self.token()) };
@@ -1074,7 +1071,6 @@ impl Jf<'_> {
             media_source_id: src.id.clone(),
             play_session_id,
             runtime_ns: ticks::to_ns(src.run_time_ticks.unwrap_or(0)),
-            live: src.is_infinite_stream,
         })
     }
 
@@ -1107,7 +1103,7 @@ impl Jf<'_> {
             ceiling: c.ceiling,
             direct_play: false,
             // A conversion of a channel stays a channel's ask: no media source named.
-            live: prior.as_ref().is_some_and(|p| p.live_stream_id.is_some()),
+            live: prior.as_ref().is_some_and(|p| p.live),
             // A re-negotiation of a conversion already playing: never a fallback to the file.
             direct_unproven: false,
             // A copied video is cut at the source's keyframes, and the playlist's durations follow

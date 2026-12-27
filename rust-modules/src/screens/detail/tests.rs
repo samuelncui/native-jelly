@@ -313,7 +313,7 @@ fn every_episode_of_a_season_of_300_is_reached_shows_its_focus_and_answers_ok() 
             }), Some(last)).1,
         };
         assert!(effects.iter().any(|e| match (&e.fx, row) {
-            (Fx::App(AppFx::Content(ContentReq::Play { play: PlayIntent::Item { rk, .. }, .. })), episodes::Row::Still) => rk == "e300",
+            (Fx::App(AppFx::Content(ContentReq::Play { play, .. })), episodes::Row::Still) => play.rk == "e300",
             (Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Detail { rk, .. }))), episodes::Row::Text) => rk == "e300",
             _ => false,
         }), "{row:?}: OK answers for the last episode");
@@ -2281,7 +2281,7 @@ fn trailer_extra() -> crate::metadata::Extra {
     }
 }
 
-fn play_item(effects: &[nj_machine::machine::Stamped<TestHost>]) -> Option<(&PlayIntent, i64)> {
+fn play_item(effects: &[nj_machine::machine::Stamped<TestHost>]) -> Option<(&PlayItem, i64)> {
     effects.iter().find_map(|effect| match &effect.fx {
         Fx::App(AppFx::Content(ContentReq::Play { play, resume_ns, .. })) => Some((play, *resume_ns)),
         _ => None,
@@ -2345,23 +2345,8 @@ fn a_movie_trailer_disc_plays_the_extra_from_the_start() {
         &ScreenEvent::Activate(hero::ELEM_TRAILER),
         Some(hero::ELEM_TRAILER),
     );
-    let (play, resume_ns) = play_item(&effects).expect("Trailer activate emits Play");
-    match play {
-        PlayIntent::Item {
-            rk,
-            part,
-            context,
-            title,
-            ..
-        } => {
-            assert_eq!(rk, "9");
-            assert_eq!(part, "/library/parts/trailer");
-            assert_eq!(context, crate::metadata::TRAILER_CONTEXT);
-            assert_eq!(title, "Official Trailer");
-        }
-        _ => panic!("expected PlayIntent::Item for Trailer"),
-    }
-    assert_eq!(resume_ns, 0);
+    let film = test_store().view().current().unwrap();
+    assert_eq!(play_item(&effects), Some((&PlayItem::extra(film, &extra), 0)));
     assert_eq!(test_store().view().current().unwrap().rk, "movie");
     assert!(
         test_store().view().now_playing().is_some_and(|n| n.page.as_deref() == Some("show")),
@@ -2391,35 +2376,16 @@ fn a_show_trailer_disc_plays_the_extra_not_the_on_deck_episode() {
         &ScreenEvent::Activate(hero::ELEM_TRAILER),
         Some(hero::ELEM_TRAILER),
     );
-    match play_item(&trailer_fx).unwrap() {
-        (
-            PlayIntent::Item {
-                rk,
-                part,
-                context,
-                ..
-            },
-            0,
-        ) => {
-            assert_eq!(rk, "9");
-            assert_eq!(part, "/library/parts/trailer");
-            assert_eq!(context, crate::metadata::TRAILER_CONTEXT);
-        }
-        _ => panic!("show Trailer must play the extra"),
-    }
+    let show = test_store().view().current().unwrap();
+    assert_eq!(play_item(&trailer_fx), Some((&PlayItem::extra(show, &show.extras[0]), 0)));
     let (_, play_fx) = step(
         &mut screen,
         &ScreenEvent::Activate(hero::ELEM_PLAY),
         Some(hero::ELEM_PLAY),
     );
-    match play_item(&play_fx).unwrap() {
-        (PlayIntent::Item { rk, part, context, .. }, _) => {
-            assert_ne!(rk.as_str(), "9");
-            assert_ne!(part.as_str(), "/library/parts/trailer");
-            assert_ne!(context.as_str(), crate::metadata::TRAILER_CONTEXT);
-        }
-        (PlayIntent::Movie(_), _) => {}
-    }
+    let (play, _) = play_item(&play_fx).unwrap();
+    assert_ne!(play.rk, "9");
+    assert!(matches!(play.now.what, crate::metadata::What::Episode { .. }), "{play:?}");
     clear();
 }
 
@@ -3499,8 +3465,8 @@ fn record_stops_places_nothing_outside_the_visible_walk() {
 
 /// **A page opened from a shelf card must still play.** The card's row is a list read
 /// (`jf::api` `LIST_FIELDS`, no `MediaSources`), so its `part` is empty; the page's own loaded
-/// item carries the file. Play used to hand the CARD to `route::request_play_movie`, which refuses
-/// an empty part without a word — the page simply sat there. It must play the loaded item's file,
+/// item carries the file. Play used to hand over the CARD, and a play without a part is refused
+/// without a word — the page simply sat there. It must play the loaded item's file,
 /// and the version the page describes rather than the card's.
 #[test]
 fn play_from_a_shelf_card_without_a_part_plays_the_loaded_items_file() {
@@ -3522,12 +3488,9 @@ fn play_from_a_shelf_card_without_a_part_plays_the_loaded_items_file() {
         ..Default::default()
     });
     let (_, fx) = step(&mut screen, &ScreenEvent::Activate(hero::ELEM_PLAY), Some(hero::ELEM_PLAY));
-    let (part, vcodec, acodec) = match play_item(&fx).expect("Play must request playback") {
-        (PlayIntent::Movie(m), _) => (m.part.clone(), m.vcodec.clone(), m.acodec.clone()),
-        (PlayIntent::Item { part, vcodec, acodec, .. }, _) => (part.clone(), vcodec.clone(), acodec.clone()),
-    };
-    assert_eq!(part, "/Videos/movie/stream.mkv?static=true&MediaSourceId=v2");
-    assert_eq!((vcodec.as_str(), acodec.as_str()), ("hevc", "eac3"));
+    let (play, _) = play_item(&fx).expect("Play must request playback");
+    assert_eq!(play.part, "/Videos/movie/stream.mkv?static=true&MediaSourceId=v2");
+    assert_eq!((play.vcodec.as_str(), play.acodec.as_str()), ("hevc", "eac3"));
     clear();
 }
 

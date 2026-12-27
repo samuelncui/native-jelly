@@ -20,6 +20,7 @@
 //! through a `PlayerReq`.
 
 use super::*;
+use crate::metadata::PlayItem;
 // The list is what the LOOP still spells, and phase 12 (PX-PLAYER) is why it is short: the scrub
 // gesture's constants and its two pure policies (`scrub_press`, `failed_key_action`) are read by
 // `screens::player` alone now, so re-exporting them here would be this module claiming a
@@ -282,33 +283,13 @@ pub(crate) fn start_playback(
 /// Resource effects below launch policy. Implementations receive no navigation, origin, or
 /// return state: acceptance cannot invent where a session returns to.
 pub(super) trait PlaybackResources {
-    fn request_movie(&mut self, ps: &mut crate::route::PlaybackSession,
-        meta: &mut crate::stores::metadata::MetadataStore, item: &crate::catalog_fetch::PmsMovie,
+    fn request_item(&mut self, ps: &mut crate::route::PlaybackSession,
+        meta: &mut crate::stores::metadata::MetadataStore, item: PlayItem,
         resume_ns: i64) -> bool;
     fn request_episode(&mut self, ps: &mut crate::route::PlaybackSession,
         meta: &mut crate::stores::metadata::MetadataStore, rk: &str, resume_ns: i64) -> bool;
-    fn describe_movie(&mut self, meta: &mut crate::stores::metadata::MetadataStore,
-        sid: crate::catalog::ServerId, rk: &str);
     fn prepare_start(&mut self, ps: &mut crate::route::PlaybackSession,
         pa: &mut crate::player::adapter::PlayerAdapter, resume_ns: i64) -> bool;
-}
-
-/// The HUD's context line for a catalog movie, `"2019 · PG-13 · 2h 15m"` — what
-/// `route::request_play_movie` takes as its `ctx`. Formatted here rather than in `route` because
-/// the runtime is `ui::fmt`'s and `route` may not name `ui`. A Live TV channel has no year, rating
-/// or runtime: its line is `"Live TV · <the programme on air>"`, or `"Live TV"` with no guide.
-pub(crate) fn movie_ctx(m: &crate::catalog_fetch::PmsMovie) -> String {
-    if m.kind == crate::catalog_fetch::KIND_CHANNEL {
-        let live = nj_platform::i18n::msg::widgets_player_live_tv();
-        return if m.summary.is_empty() { live.to_string() } else { format!("{live} \u{b7} {}", m.summary) };
-    }
-    let rating = if m.rating.is_empty() { "NR" } else { &m.rating };
-    format!(
-        "{} \u{b7} {} \u{b7} {}",
-        m.year,
-        rating,
-        crate::ui::fmt::dur_short(m.dur_ns / 1_000_000)
-    )
 }
 
 /// Start the fetch of the Up Next tile's still, which `route::pump_play` asks for the moment the
@@ -324,18 +305,14 @@ pub(crate) fn warm_up_next_still(sid: crate::catalog::ServerId, thumb: &str) {
 pub(super) struct LivePlaybackResources;
 
 impl PlaybackResources for LivePlaybackResources {
-    fn request_movie(&mut self, ps: &mut crate::route::PlaybackSession,
-        meta: &mut crate::stores::metadata::MetadataStore, item: &crate::catalog_fetch::PmsMovie,
+    fn request_item(&mut self, ps: &mut crate::route::PlaybackSession,
+        meta: &mut crate::stores::metadata::MetadataStore, item: PlayItem,
         resume_ns: i64) -> bool {
-        crate::route::request_play_movie(ps, meta, item, &movie_ctx(item), resume_ns)
+        crate::route::request_play(ps, meta, item, resume_ns, None)
     }
     fn request_episode(&mut self, ps: &mut crate::route::PlaybackSession,
         meta: &mut crate::stores::metadata::MetadataStore, rk: &str, resume_ns: i64) -> bool {
         request_loaded_episode(ps, meta, rk, resume_ns)
-    }
-    fn describe_movie(&mut self, meta: &mut crate::stores::metadata::MetadataStore,
-        sid: crate::catalog::ServerId, rk: &str) {
-        meta.run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk: rk.to_string() });
     }
     fn prepare_start(&mut self, ps: &mut crate::route::PlaybackSession,
         pa: &mut crate::player::adapter::PlayerAdapter, resume_ns: i64) -> bool {
@@ -431,26 +408,17 @@ pub(crate) fn request_loaded_hero(ps: &mut crate::route::PlaybackSession, meta: 
             .or_else(|| d.episodes.first())?
             .clone();
         let resume = crate::metadata::resume_ns(ep.resume_ms, ep.dur_ms);
-        request_episode(ps, meta, &d, &ep, resume).then_some(resume)
+        crate::route::request_play(ps, meta, PlayItem::episode(&d, &ep), resume, None).then_some(resume)
     } else {
         let resume = crate::metadata::resume_ns(d.resume_ms, d.dur_ms);
-        crate::route::request_play(ps, meta, crate::route::item_sid(d.sid), &d.rk, &d.part,
-            &d.vcodec, &d.acodec, &d.title, "", resume)
-            .then_some(resume)
+        crate::route::request_play(ps, meta, PlayItem::page(&d), resume, None).then_some(resume)
     }
 }
 
 pub(crate) fn request_loaded_episode(ps: &mut crate::route::PlaybackSession, meta: &mut crate::stores::metadata::MetadataStore, rk: &str, resume_ns: i64) -> bool {
-    let Some(d) = meta.view().current().cloned() else { return false };
-    let Some(ep) = d.episodes.iter().find(|e| e.rk == rk).cloned() else { return false };
-    request_episode(ps, meta, &d, &ep, resume_ns)
-}
-
-fn request_episode(ps: &mut crate::route::PlaybackSession, meta: &mut crate::stores::metadata::MetadataStore, d: &crate::metadata::Detail, ep: &crate::metadata::Episode, resume_ns: i64) -> bool {
-    let title = if ep.title.is_empty() { &d.title } else { &ep.title };
-    let context = format!("{}  ·  {}", d.title, crate::ui::fmt::episode_ordinal(ep.season, ep.index));
-    crate::route::request_play(ps, meta, crate::route::item_sid(d.sid), &ep.rk, &ep.part,
-        &ep.vcodec, &ep.acodec, title, &context, resume_ns)
+    let item = meta.view().current()
+        .and_then(|d| d.episodes.iter().find(|e| e.rk == rk).map(|ep| PlayItem::episode(d, ep)));
+    item.is_some_and(|item| crate::route::request_play(ps, meta, item, resume_ns, None))
 }
 
 /// Leaving playback (Stop / BACK / EOS / Info's jump-to-detail): retire every in-player panel.
@@ -702,25 +670,10 @@ fn tune_channel(
     row: crate::catalog::QueueRow,
 ) {
     log(&format!("tune: rk={}", row.rk));
-    let channel = channel_row(row);
+    let channel = PlayItem::queued_channel(&row);
     close_player_overlays(pages);
     crate::player::stop_bufferfeed(ps, pa);
-    play_item_now_with(ps, pa, &channel, true, Origin::Unchanged, HUD_LINGER_MS, None, pages, bridge, &mut LivePlaybackResources);
-}
-
-/// A channel's queue row as the catalog row a Home card would have handed the player: the same
-/// part, title, logo and programme caption, so its transport reads the same.
-fn channel_row(row: crate::catalog::QueueRow) -> crate::catalog_fetch::PmsMovie {
-    crate::catalog_fetch::PmsMovie {
-        sid: row.sid,
-        rk: row.rk,
-        title: row.title,
-        summary: row.summary,
-        thumb: row.thumb,
-        part: row.part,
-        kind: crate::catalog_fetch::KIND_CHANNEL,
-        ..Default::default()
-    }
+    play_item_now_with(ps, pa, channel, 0, Origin::Unchanged, HUD_LINGER_MS, None, pages, bridge, &mut LivePlaybackResources);
 }
 
 // (`reveal_played_episode` stood here. It answered one question — "is the page this session was
@@ -933,7 +886,7 @@ pub(crate) fn play_up_next(
     play_queue_episode(ps, pa, hud_ms, pages, bridge, u)
 }
 
-fn cinema_item(cinema: &crate::route::Cinema) -> (&crate::catalog_fetch::PmsMovie, Option<crate::metadata::TrackChoice>) {
+fn cinema_item(cinema: &crate::route::Cinema) -> (&PlayItem, Option<crate::metadata::TrackChoice>) {
     match cinema.clips.get(cinema.index) {
         Some(clip) => (clip, None),
         None => (&cinema.movie, cinema.tracks),
@@ -944,12 +897,9 @@ fn cinema_item(cinema: &crate::route::Cinema) -> (&crate::catalog_fetch::PmsMovi
 fn cinema_restores_the_selected_version_and_tracks_only_for_the_feature() {
     let tracks = crate::metadata::TrackChoice { audio: Some(2), subtitle: Some(0) };
     let mut cinema = crate::route::Cinema {
-        movie: std::sync::Arc::new(crate::catalog_fetch::PmsMovie {
-            rk: "movie".into(), part: "version-2".into(), ..Default::default()
-        }),
-        clips: ["intro", "trailer"].map(|rk| crate::catalog_fetch::PmsMovie {
-            rk: rk.into(), ..Default::default()
-        }).into(), index: 0, tracks: Some(tracks),
+        movie: PlayItem { rk: "movie".into(), part: "version-2".into(), ..Default::default() }.into(),
+        clips: ["intro", "trailer"].map(|rk| PlayItem { rk: rk.into(), ..Default::default() }).into(),
+        index: 0, tracks: Some(tracks),
     };
     for rk in ["intro", "trailer"] {
         let (item, choice) = cinema_item(&cinema);
@@ -963,27 +913,18 @@ fn cinema_restores_the_selected_version_and_tracks_only_for_the_feature() {
     assert_eq!(choice, Some(tracks));
 }
 
-/// Use the ordinary movie resolver for each clip. Only the feature gets the selected tracks.
+/// Use the ordinary resolver for each clip. Only the feature gets the selected tracks.
 pub(super) fn request_cinema_item(
     ps: &mut crate::route::PlaybackSession,
     bridge: &mut super::bridge::Bridge,
     cinema: crate::route::Cinema,
 ) -> bool {
-    let sid = cinema.movie.sid;
     let (item, tracks) = cinema_item(&cinema);
-    let context = if cinema.index < cinema.clips.len() { String::new() } else { movie_ctx(item) };
-    if !crate::route::request_play_movie_with(ps, bridge.metadata_mut(), item, &context, 0, tracks) {
+    if !crate::route::request_play(ps, bridge.metadata_mut(), item.clone(), 0, tracks) {
         return false;
     }
-    follow_new_playing(bridge.metadata_mut(), sid, item.rk.clone());
     ps.cinema = (cinema.index < cinema.clips.len()).then_some(cinema);
     true
-}
-
-/// Fetch the detail of a playback that replaces the one playing off the loop, for the HUD caption and
-/// the Info card.
-pub(super) fn follow_new_playing(meta: &mut crate::stores::metadata::MetadataStore, sid: crate::catalog::ServerId, rk: String) {
-    meta.run(crate::stores::metadata::MetadataCmd::RequestPlaying { sid, rk });
 }
 
 /// Shared hand-off for automatic Up Next and explicit episode navigation. The owned descriptor
@@ -1001,22 +942,12 @@ fn play_queue_episode(
     // category this app's Data Safety declaration answers "Not collected" to. `eventlog::scrub` is a
     // backstop for shapes like this; not writing it is the mechanism.
     log(&format!("up next: S{}E{} rk={}", u.season, u.index, u.rk));
-    let (rk, resume) = (
-        u.rk.clone(),
-        crate::metadata::resume_ns(u.resume_ms, u.dur_ms),
-    );
-    // Read BEFORE the request drops the store: the successor is a row of the queue
-    // the finished episode created, so it lives on that episode's server.
-    let sid = bridge.metadata_view().playing()
-        .map(|p| p.sid)
-        .unwrap_or_else(crate::catalog::current_server);
+    let resume = crate::metadata::resume_ns(u.resume_ms, u.dur_ms);
     close_player_overlays(pages);
     crate::player::stop_bufferfeed(ps, pa);
-    let ctx = crate::ui::fmt::episode_kicker(u.season, u.index, &u.ep_title);
-    if !crate::route::request_play_up_next(ps, bridge.metadata_mut(), u, &ctx, resume) {
+    if !crate::route::request_play_up_next(ps, bridge.metadata_mut(), u, resume) {
         return false;
     }
-    follow_new_playing(bridge.metadata_mut(), sid, rk.to_string());
     start_playback(
         ps,
         pa,
@@ -1030,33 +961,28 @@ fn play_queue_episode(
     true
 }
 
-/// Direct-play a LEAF catalog item (movie or episode) — the hero-pill / Continue-Watching
-/// "play now" ritual: route cfg + streams metadata + the shared start ritual.
-/// `from_start` ignores the item's resume point — the item menu's "Play from Start", which is
-/// the ONLY difference between restarting a Continue Watching tile and resuming it. Taking it
-/// as a flag (rather than a resume_ns the caller computes) keeps Plex's resume rule
-/// (`metadata::resume_ns`, which also refuses to resume the last few percent) in one place.
-pub(crate) unsafe fn play_item_now(
+/// Play a card's film, episode or channel where the viewer left it — the hero-pill /
+/// Continue-Watching "play now" ritual: route cfg + the shared start ritual.
+pub(crate) unsafe fn play_card_now(
     ps: &mut crate::route::PlaybackSession,
     pa: &mut crate::player::adapter::PlayerAdapter,
     mm: &crate::catalog_fetch::PmsMovie,
-    from_start: bool,
     from: Origin,
     hud_ms: u32,
     ret: Option<crate::ui::screen::ReturnState<u32, crate::screens::registry::PageMemory>>,
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
     bridge: &mut super::bridge::Bridge,
 ) {
-    play_item_now_with(ps, pa, mm, from_start, from, hud_ms, ret, pages, bridge, &mut LivePlaybackResources);
+    let resume = crate::metadata::resume_ns(mm.resume_ms, mm.dur_ns / 1_000_000);
+    play_item_now_with(ps, pa, PlayItem::card(mm), resume, from, hud_ms, ret, pages, bridge, &mut LivePlaybackResources);
 }
 
-/// Shared captured-row launch, including the empty/request guards, metadata scheduling,
-/// restart-versus-resume choice, and origin forwarding to the start policy.
+/// Shared launch of an item: the request, and origin forwarding to the start policy.
 pub(super) fn play_item_now_with<R: PlaybackResources>(
     ps: &mut crate::route::PlaybackSession,
     pa: &mut crate::player::adapter::PlayerAdapter,
-    mm: &crate::catalog_fetch::PmsMovie,
-    from_start: bool,
+    item: PlayItem,
+    resume: i64,
     from: Origin,
     hud_ms: u32,
     ret: Option<crate::ui::screen::ReturnState<u32, crate::screens::registry::PageMemory>>,
@@ -1064,24 +990,10 @@ pub(super) fn play_item_now_with<R: PlaybackResources>(
     bridge: &mut super::bridge::Bridge,
     resources: &mut R,
 ) {
-    if mm.rk.is_empty() {
-        return;
-    }
-    let resume = if from_start {
-        0
-    } else {
-        crate::metadata::resume_ns(mm.resume_ms, mm.dur_ns / 1_000_000)
-    };
-    if !resources.request_movie(ps, bridge.metadata_mut(), mm, resume) {
-        return;
-    }
     // resolve OFF the SDL loop — pump_play starts it
-    // Fetch OFF the loop too — pump_detail lands it. Nothing here reads current(): every
-    // start_playback argument comes from `mm` (the catalog row), and the in-player track
-    // menu reads metadata::playing(), which the resolve worker installs. The one consumer
-    // is sync_now_playing()'s descriptor for the HUD caption and Info card, so a landing a
-    // beat later costs a few frames of missing caption, never a wrong play.
-    resources.describe_movie(bridge.metadata_mut(), mm.sid, &mm.rk);
+    if !resources.request_item(ps, bridge.metadata_mut(), item, resume) {
+        return;
+    }
     start_playback_with(
         ps,
         pa,
@@ -1845,23 +1757,5 @@ mod player_return_tests {
             assert!(matches!(p.top(), AppArg::Home));
         }
         crate::catalog::reset_servers_for_test();
-    }
-}
-
-#[cfg(test)]
-mod context_line_tests {
-    use super::movie_ctx;
-    use crate::catalog_fetch::{PmsMovie, KIND_CHANNEL};
-
-    /// A film's line is its year, rating and runtime; a Live TV channel has none of the three and
-    /// was drawn as `"0 · NR · 0m"`. It reads as Live TV, with the programme on air when the guide
-    /// has one.
-    #[test]
-    fn a_channel_reads_as_live_tv_with_the_programme_on_air() {
-        let channel = |summary: &str| PmsMovie { kind: KIND_CHANNEL, title: "NJ Test One".into(), summary: summary.into(), ..Default::default() };
-        assert_eq!(movie_ctx(&channel("Test Card Hour")), "Live TV \u{b7} Test Card Hour");
-        assert_eq!(movie_ctx(&channel("")), "Live TV");
-        let film = PmsMovie { year: 2019, rating: "PG-13".into(), dur_ns: 8_100_000_000_000, ..Default::default() };
-        assert!(movie_ctx(&film).starts_with("2019 \u{b7} PG-13 \u{b7} "), "{}", movie_ctx(&film));
     }
 }

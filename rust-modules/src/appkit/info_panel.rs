@@ -134,11 +134,11 @@ impl InfoPanelState {
         let big_title = np
             .map(|n| n.title.clone())
             .or_else(|| d.map(|x| x.title.clone()))
-            .unwrap_or_else(|| crate::route::play_title(ps));
+            .unwrap_or_default();
         // An episode, and an extra of a show, stand here with their own name.
         let own_name = np.and_then(|n| match &n.what {
-            What::Episode { name, .. } | What::Extra { name, of_show: true } => Some(name.clone()),
-            What::Film | What::Extra { .. } => None,
+            What::Episode { name, .. } | What::Extra { name, of_show: true, .. } => Some(name.clone()),
+            What::Film | What::Extra { .. } | What::Channel { .. } => None,
         });
         let summary = np
             .map(|n| n.summary.clone())
@@ -1146,7 +1146,8 @@ mod focus_tests {
             }],
             ..Default::default()
         }));
-        test_store().run(crate::stores::metadata::MetadataCmd::AskFor { sid: crate::catalog::ServerId::UNSET, rk: "9".into() });
+        let trailer = metadata::PlayItem::for_test(crate::catalog::ServerId::UNSET, "9", "/p");
+        test_store().run(crate::stores::metadata::MetadataCmd::AskFor(trailer.into()));
         let mut playing = InfoPanelState::new();
         playing.set_focus(1);
         assert_eq!(playing.on_ok(test_store().view()), InfoAction::GoToDetail("parent-show".into()));

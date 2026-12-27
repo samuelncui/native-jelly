@@ -306,18 +306,10 @@ pub fn part_key(item_guid: &str, source: &MediaSourceInfo) -> String {
 
 /// The part a Live TV channel plays from. It names no media source, because a channel's source id
 /// is not its item id (Jellyfin 12 answers that id with `NoCompatibleStream`) and the server picks
-/// the channel's one source itself once the tuner is open ([`is_live_part`]).
+/// the channel's one source itself once the tuner is open.
 pub fn live_part(channel_guid: &str) -> String {
-    format!("{LIVE_PART}{}", ids::normalize(channel_guid))
+    format!("/LiveTv/Channels/{}", ids::normalize(channel_guid))
 }
-
-/// Whether `part` is a channel's ([`live_part`]): the playback is live, so the route offers direct
-/// play and lets the server decide, and the negotiation names no media source.
-pub fn is_live_part(part: &str) -> bool {
-    part.starts_with(LIVE_PART)
-}
-
-const LIVE_PART: &str = "/LiveTv/Channels/";
 
 /// The queue kind of a Live TV channel ([`channel`]): CH▲ / CH▼ tune its queue neighbours.
 pub const CHANNEL_KIND: &str = "channel";

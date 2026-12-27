@@ -77,8 +77,9 @@
 //! - `InstallPlaying(Option<PlayingItem>)` → `metadata::install_playing` — the playback plan's leaf
 //!   (`route.rs`).
 //! - `MarkSkipped(Marker)` → `metadata::mark_skipped`.
-//! - `AskFor{sid, rk}` → `metadata::ask_for` — every play request: `now_playing()` is about this item
-//!   from here on, and the track store of the one before is gone.
+//! - `AskFor(PlayItem)` → `metadata::ask_for` — every play request: `now_playing()` is about this item
+//!   from here on, and the track store of the one before is gone. An item that no open page describes is
+//!   read, as by `RequestPlaying`.
 //!
 //! Two route-unconditional per-frame landings sit beside `MetadataCmd` rather than inside it,
 //! because they are PUMPS (drain a mailbox, install what has landed) rather than requests a screen
@@ -196,8 +197,8 @@ pub(crate) enum MetadataCmd {
     /// The playback plan's leaf (`route.rs`).
     InstallPlaying(Option<crate::metadata::PlayingItem>),
     MarkSkipped(crate::metadata::Marker),
-    /// The player was asked for `(sid, rk)`: describe that one and forget the one before.
-    AskFor { sid: ServerId, rk: String },
+    /// The player was asked for this item: describe it and forget the one before.
+    AskFor(Arc<crate::metadata::PlayItem>),
     /// Install the copies resolved for `(sid, rk)` by the alt-sources worker — the Also-Available
     /// panel's own store, addressed separately from the loaded item because a resolve lands one
     /// round trip later than the page mounts (D3: `metadata::alt_install` had no `Cmd` at all

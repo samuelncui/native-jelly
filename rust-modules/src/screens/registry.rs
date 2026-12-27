@@ -286,7 +286,7 @@ pub(crate) enum PreferenceCmd {
 ///   Continue Watching shelf merged across servers, Play from Start on a friend's episode found
 ///   OUR row with the same key and played a different film under the friend's title.
 /// * `item` — the catalog ROW the menu was opened on, for the one action a key cannot perform.
-///   `route::request_play_movie` needs the part id, duration, resume offset and media flags, and
+///   Playing it takes the part, what it is and its codecs (`metadata::PlayItem::card`), and
 ///   the only way back from a bare key used to be `pms::index_of_rk`, which walks the HOME hub
 ///   catalog alone — so on a Library, Search or person tile the press silently did nothing.
 ///   `None` for the detail page's filmstrip and season menus, which play through the loaded season.
@@ -1100,22 +1100,20 @@ pub(crate) enum ContentReq {
     Push(ContentArg),
     Present(ContentArg),
     Back,
+    /// The play a page decided on, for the loop to start: `route::request_play` takes the playback
+    /// session's `&mut`, and a page only sees the frame's publication (`AppViews::session`). When the
+    /// request is refused (a PMS/native route transition still owns the reducer), the page stays.
+    ///
     /// `tracks` is the Detail page's pre-play audio/subtitle choice (`metadata::TrackChoice`);
     /// `None` for every other play, which follows the automatic pick.
-    Play { play: PlayIntent, resume_ns: i64, tracks: Option<crate::metadata::TrackChoice> },
-    /// Start a hero preview. Does not push the player route.
-    PreviewStart {
-        sid: crate::catalog::ServerId,
-        rk: String,
-        part: String,
-        vcodec: String,
-        acodec: String,
-        title: String,
-    },
+    Play { play: crate::metadata::PlayItem, resume_ns: i64, tracks: Option<crate::metadata::TrackChoice> },
+    /// Start a hero preview. Does not push the player route. An item without a part says that the title
+    /// has no trailer.
+    PreviewStart(crate::metadata::PlayItem),
     /// Preview a Live TV channel in `window`, the box beside the channel list: the same preview
     /// machine as a hero's trailer (`player::preview`), shown in a window instead of the whole
     /// screen. Does not push the player route; [`ContentReq::PreviewStop`] ends it.
-    LivePreview { channel: crate::catalog_fetch::PmsMovie, window: crate::player::preview::Window },
+    LivePreview { channel: crate::metadata::PlayItem, window: crate::player::preview::Window },
     /// Stop a hero preview and stay on the page.
     PreviewStop,
     /// **Pause or resume the live hero preview** — full-trailer mode's OK/PLAY/PAUSE. `Some(true)`
@@ -1248,32 +1246,6 @@ impl ContentPanel {
             Self::CollectionAbout => (Style::Alert, AppArg::CollectionAbout),
         })
     }
-}
-
-/// **The play a content page decided on, for the loop to start** (spec §2.2, phase 9).
-///
-/// `route::request_play` takes the playback session's `&mut`, and an owned screen is only ever
-/// shown the frame's publication (`AppViews::session`) — so Detail names the item and the loop
-/// performs the request, exactly as Home's [`HomeReq::Play`] already did. The loop also owns what
-/// happens when the request is REFUSED (a PMS/native route transition still owns the reducer):
-/// the page's navigation is skipped, which is what the page's own discarded `started` bool used
-/// to decide.
-pub(crate) enum PlayIntent {
-    /// An item off this page's own metadata.
-    Item {
-        sid: crate::catalog::ServerId,
-        rk: String,
-        part: String,
-        vcodec: String,
-        acodec: String,
-        title: String,
-        context: String,
-    },
-    /// The alternative source the page had selected (`route::request_play_movie`). Owned rather
-    /// than a `&'static` catalog borrow: it is held inside `PageAction`/`AppFx` across a frame
-    /// boundary, and once Detail's `selected` becomes an owned per-page snapshot (rather than a
-    /// process-wide catalog read) there is no `'static` row left to borrow.
-    Movie(crate::catalog_fetch::PmsMovie),
 }
 
 pub(crate) trait ContentLike: AppLike<Memory = PageMemory> {}

@@ -33,7 +33,8 @@ use crate::catalog::ServerId;
 use crate::catalog_fetch::PmsMovie;
 use crate::jf::livetv::{Channel, Error, Guide, Programme};
 use crate::appkit::channel_entry::{self, NumberEntry};
-use crate::screens::registry::{tile_facts, AppFx, AppLike, ContentReq, HomeTab, PlayIntent};
+use crate::metadata::PlayItem;
+use crate::screens::registry::{tile_facts, AppFx, AppLike, ContentReq, HomeTab};
 use crate::ui::card_row;
 use crate::ui::consts::{MARGIN_X, MARGIN_Y, SCR_H, SCR_W};
 use crate::ui::frame::Budget;
@@ -830,7 +831,7 @@ impl LiveTvScreen {
                 let window = crate::player::preview::Window {
                     x: VIDEO.x as i32, y: VIDEO.y as i32, w: VIDEO.w as i32, h: VIDEO.h as i32,
                 };
-                fx.push(Fx::App(AppFx::Content(ContentReq::LivePreview { channel: row.movie.clone(), window })));
+                fx.push(Fx::App(AppFx::Content(ContentReq::LivePreview { channel: PlayItem::card(&row.movie), window })));
             }
         }
     }
@@ -865,7 +866,7 @@ impl LiveTvScreen {
         let Some(row) = channel.and_then(|c| self.rows.get(c)) else { return };
         if row.movie.part.is_empty() { return; }
         fx.push(Fx::App(AppFx::Content(ContentReq::Play {
-            play: PlayIntent::Movie(row.movie.clone()), resume_ns: 0, tracks: None,
+            play: PlayItem::card(&row.movie), resume_ns: 0, tracks: None,
         })));
     }
 

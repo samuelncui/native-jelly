@@ -226,8 +226,6 @@ pub struct MediaSourceInfo {
     /// The opened live stream this source is read from (Live TV): set once `AutoOpenLiveStream`
     /// has opened a tuner, and named again by the stream URL and by `POST /LiveStreams/Close`.
     pub live_stream_id: Option<String>,
-    /// A channel: no length, no runtime, never ends.
-    pub is_infinite_stream: bool,
 }
 
 /// One item of any type. `Type` is the discriminator: `Movie | Series | Season | Episode |
