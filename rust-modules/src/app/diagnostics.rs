@@ -839,7 +839,7 @@ fn fps_milli_str(fps_milli: i64) -> String {
 }
 
 fn connection_line(ps: &crate::route::PlaybackSession) -> String {
-    let sid = crate::route::cur_sid(ps);
+    let (sid, _) = crate::route::asked_for(ps);
     let Some(client) = crate::catalog::client_for(sid) else {
         return nj_platform::i18n::msg::browse_diagnostics_standalone().to_string();
     };

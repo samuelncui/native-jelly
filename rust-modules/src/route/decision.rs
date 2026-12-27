@@ -4575,6 +4575,12 @@ pub(crate) fn cur_rk(ps: &PlaybackSession) -> String {
 pub(crate) fn cur_sid(ps: &PlaybackSession) -> ServerId {
     ps.cur_sid
 }
+/// The server and the key of what plays, from the moment it is asked for: what its description
+/// (`metadata::NowPlaying`) is about. [`cur_sid`] and [`cur_rk`] name it only once its plan has landed, and
+/// the item before it until then.
+pub(crate) fn asked_for(ps: &PlaybackSession) -> (ServerId, &str) {
+    ps.request.as_ref().map_or((ps.cur_sid, &ps.cur_rk), |r| (r.item.sid, &r.item.rk))
+}
 /// Test-only: install the playing item's server directly, returning the previous value to restore.
 ///
 /// In production [`PlaybackSession::cur_sid`] has exactly one writer — `apply_plan` — and a `Plan` cannot

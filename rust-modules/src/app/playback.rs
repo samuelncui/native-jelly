@@ -446,7 +446,6 @@ pub(crate) unsafe fn commit_info_press(
     pa: &mut crate::player::adapter::PlayerAdapter,
     refresh_hubs_at: &mut u32,
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
-    bridge: &mut super::bridge::Bridge,
 ) {
     let Some(action) = super::bridge::player_overlay_mut(pages)
         .and_then(|o| o.info_press_action())
@@ -454,7 +453,7 @@ pub(crate) unsafe fn commit_info_press(
         return;
     };
     close_player_overlays(pages);
-    apply_info_action(ps, pa, action, refresh_hubs_at, pages, bridge);
+    apply_info_action(ps, pa, action, refresh_hubs_at, pages);
 }
 
 /// **Perform what a player overlay decided** (§14): the panel owns its own state and its own
@@ -610,7 +609,7 @@ pub(crate) fn player_requests(
                 arm_ctl_press(press, ok_armed, now, ok_held);
             }
             PlayerReq::Info(action) => {
-                apply_info_action(ps, pa, action, refresh_hubs_at, pages, bridge)
+                apply_info_action(ps, pa, action, refresh_hubs_at, pages)
             }
             // The old `key_ok`'s tabs-row (`focus == 2`) and failure-read-out (`ChooseQuality`)
             // arms, both of which presented a panel immediately rather than through the deferred
@@ -1035,7 +1034,6 @@ fn apply_info_action(
     action: crate::appkit::info_panel::InfoAction,
     refresh_hubs_at: &mut u32,
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
-    bridge: &mut super::bridge::Bridge,
 ) {
     match action {
         crate::appkit::info_panel::InfoAction::FromBeginning => {
@@ -1053,11 +1051,8 @@ fn apply_info_action(
             // real difference: the Info card's "Go to Show/Movie" always lands on THIS rk's page,
             // whatever origin route the ritual would otherwise have chosen.
             // The played leaf's server, read BEFORE the exit ritual — `NowPlaying::page` is that
-            // item's own show, so it is on the same machine, and the store this reads is torn
-            // down below.
-            let sid = bridge.metadata_view().playing()
-                .map(|p| p.sid)
-                .unwrap_or_else(crate::catalog::current_server);
+            // item's own show, so it is on the same machine.
+            let (sid, _) = crate::route::asked_for(ps);
             exit_player(ps, pa, refresh_hubs_at, pages);
             // A LANDING, not a navigation, so the page is SHOWN rather than pushed blindly:
             // the exit above has usually already put this very page on top (the show playback
@@ -1070,7 +1065,7 @@ fn apply_info_action(
         }
         crate::appkit::info_panel::InfoAction::LiveTv => {
             // The page a channel is on, of its own server, from wherever it was started.
-            let sid = crate::route::item_sid(crate::route::cur_sid(ps));
+            let (sid, _) = crate::route::asked_for(ps);
             exit_player(ps, pa, refresh_hubs_at, pages);
             super::bridge::nav_select_tab(pages, AppArg::LiveTv { sid });
         }

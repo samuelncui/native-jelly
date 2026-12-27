@@ -1958,7 +1958,6 @@ pub(crate) unsafe fn land_results(app: &mut App, fr: &mut Frame) {
                             &mut app.adapters.player,
                             &mut app.refresh_hubs_at,
                             &mut app.pages,
-                            &mut app.bridge,
                         )
                     }
                     AppArg::Player => activate_player_row(&mut app.player.session,
@@ -4882,11 +4881,52 @@ mod lifecycle_regression_tests {
             crate::screens::player::overlay::OverlayKind::Info);
         settle(&mut rig.app, &mut t);
         unsafe { crate::app::playback::commit_info_press(&mut rig.app.player.session, &mut rig.app.adapters.player,
-            &mut rig.app.refresh_hubs_at, &mut rig.app.pages, &mut rig.app.bridge); }
+            &mut rig.app.refresh_hubs_at, &mut rig.app.pages); }
         settle(&mut rig.app, &mut t);
         assert!(matches!(rig.app.route(), AppArg::LiveTv { sid } if sid == rig.sid));
         assert!(!rig.app.adapters.player.is_live(), "the channel has been left");
         crate::route::drain_scrobble();
+    }
+
+    /// The Info card describes an item from the moment it is asked for, so its last button can be pressed
+    /// before the item has been resolved. It leads to the page on the item's own server, which here is not
+    /// the one in use.
+    #[test]
+    fn the_cards_button_leads_to_the_items_server_before_it_is_resolved() {
+        let _serial = nj_base::testlock::serial();
+        let (mut led, mut expected) = (Vec::new(), Vec::new());
+        for live in [false, true] {
+            let Some(mut rig) = Rig::serving(false) else {
+                eprintln!("SKIPPED the_cards_button_leads_to_the_items_server_before_it_is_resolved: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let in_use = crate::catalog::register_for_test("another-server", "127.0.0.1", 1, "synthetic", "lifecycle-fixture");
+            crate::catalog::set_current(in_use);
+            let mut t = product_transition(&mut rig.app);
+            settle(&mut rig.app, &mut t);
+            let item = if live { channel(rig.sid) } else {
+                PlayItem::card(&crate::catalog_fetch::PmsMovie { sid: rig.sid, rk: "1".into(), part: lifecycle_part(LIFECYCLE_FIRST), ..Default::default() })
+            };
+            assert!(crate::route::request_play(&mut rig.app.player.session, rig.app.bridge.metadata_mut(), item, 0, None));
+            rig.accept_start();
+            settle(&mut rig.app, &mut t);
+            assert!(super::super::bridge::player(&rig.app.pages).is_some() && crate::route::play_pending(), "premise: still being resolved");
+
+            let mut card = crate::appkit::info_panel::InfoPanelState::new(rig.app.bridge.metadata_view().now_playing());
+            while !card.at_last() { card.set_focus(card.sel() + 1); }
+            rig.app.pages.emit(nj_machine::machine::MachineId::Nav, nj_machine::machine::Fx::App(crate::screens::registry::AppFx::Player(
+                crate::screens::registry::PlayerReq::Info(card.on_ok().unwrap()))));
+            settle(&mut rig.app, &mut t);
+            led.push(match rig.app.route() {
+                AppArg::LiveTv { sid } => ("Live TV", sid),
+                AppArg::Content(crate::screens::registry::ContentArg::Detail { sid, .. }) => ("title", sid),
+                _ => ("elsewhere", crate::catalog::ServerId::UNSET),
+            });
+            expected.push((if live { "Live TV" } else { "title" }, rig.sid));
+            rig.release.send(()).unwrap();
+        }
+        assert_eq!(led, expected);
     }
 
     /// What became of the Engine before the player was left.

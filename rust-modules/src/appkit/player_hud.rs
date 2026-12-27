@@ -1664,8 +1664,8 @@ fn draw_top_scrim(p: Painter, bottom: f32) {
 /// item has none), and the caller keeps the text title.
 fn draw_title_art(p: Painter, ps: &crate::route::PlaybackSession) -> bool {
     let Some(rung) = art_rung(crate::player::title_art::title()) else { return false };
-    let (sid, rk) = (crate::route::cur_sid(ps), crate::route::cur_rk(ps));
-    let Some((tex, sw, sh)) = crate::ui::tex::logo_src(sid.raw(), &rk) else { return false };
+    let (sid, rk) = crate::route::asked_for(ps);
+    let Some((tex, sw, sh)) = crate::ui::tex::logo_src(sid.raw(), rk) else { return false };
     let (w, h) = crate::ui::hero_logo::fit(rung, sw, sh, ART_MAX_W);
     draw_top_scrim(p, ART_TOP + h);
     p.tex(tex, Rect::new(SB_X, ART_TOP, w, h), 0.0, theme::TEXT_PRIMARY);
