@@ -239,17 +239,69 @@ fn replacement_timeline_waits_for_the_announced_old_stop_boundary() {
     reset_player_control_for_test(&ps);
 }
 
+/// **A stop never waits for an earlier one on the calling thread** (the SDL thread): a server slow to
+/// answer one playback's stop would freeze the app at the next one's, as channel changes in quick
+/// succession did. The second stop still reports after the first.
 #[test]
-fn every_concurrent_scrobble_drain_waits_for_the_same_taken_handle() {
+#[cfg(feature = "devtriggers")]
+fn a_stop_returns_while_the_previous_one_is_in_flight_and_reports_after_it() {
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    use std::time::Duration;
+
+    let _g = fresh_registry(&mut ps);
+    assert!(nj_net::net::global_init() && crate::curlio::available());
+    drain_scrobble();
+    reset_session(&mut ps);
+    reset_player_control_for_test(&ps);
+    let server = jf_loopback();
+    let rk_first = jf_rk();
+    let rk_second = crate::jf::ids::rating_key(OTHER_GUID);
+    apply_plan(&mut ps, Plan { sid: server.sid, sess: "logical-first".into(), ..Default::default() }, &rk_first);
+    install_active_encoder("");
+
+    // The first stop stays in flight until this is released. A helper releases it after a while, so
+    // that a second stop which waits for it fails the test instead of hanging it.
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let reporter = std::thread::spawn(move || {
+        let _ = release_rx.recv();
+    });
+    let (returned_tx, returned_rx) = std::sync::mpsc::channel::<()>();
+    let helper = std::thread::spawn(move || {
+        let waited_out = returned_rx.recv_timeout(Duration::from_secs(3)).is_err();
+        let _ = release_tx.send(());
+        waited_out
+    });
+    scrobble_stop(&mut ps, Some((rk_first.clone(), 11_000, 20_000)), Some(reporter), true);
+    apply_plan(&mut ps, Plan { sid: server.sid, sess: "logical-second".into(), ..Default::default() }, &rk_second);
+    install_active_encoder("");
+    scrobble_stop(&mut ps, Some((rk_second, 12_000, 20_000)), None, true);
+    // Time for the second stop's worker to overtake, while the first is still held.
+    std::thread::sleep(Duration::from_millis(250));
+    let overtook = reports(&server.seen());
+    let _ = returned_tx.send(());
+    assert!(!helper.join().unwrap(), "the second stop waited for the first on the calling thread");
+    assert!(overtook.is_empty(), "the second stop reported before the first: {overtook:?}");
+    drain_scrobble();
+
+    let stopped: Vec<_> = reports(&server.seen()).into_iter().filter(|(path, _)| path.ends_with("/Stopped")).map(|(_, item)| item).collect();
+    assert_eq!(stopped, [JF_GUID.to_string(), OTHER_GUID.to_string()], "both are reported, in their order");
+    let _ = server.finish();
+    reset_session(&mut ps);
+}
+
+#[test]
+fn every_concurrent_scrobble_drain_waits_for_the_stops_in_flight() {
     use std::time::Duration;
 
     let join = std::sync::Arc::new(ScrobbleJoin::new());
-    let generation = join.reserve();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let turn = join.reserve();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let worker_join = join.clone();
     let worker = std::thread::spawn(move || {
-        let _ = release_rx.recv();
+        worker_join.in_turn(turn, || {
+            let _ = release_rx.recv();
+        })
     });
-    join.install(generation, worker);
 
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let first_join = join.clone();
@@ -266,7 +318,7 @@ fn every_concurrent_scrobble_drain_waits_for_the_same_taken_handle() {
 
     assert!(
         done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
-        "a drainer escaped after another thread took the JoinHandle",
+        "a drainer escaped with a stop in flight",
     );
     release_tx.send(()).unwrap();
     let mut completed = [
@@ -275,6 +327,7 @@ fn every_concurrent_scrobble_drain_waits_for_the_same_taken_handle() {
     ];
     completed.sort_unstable();
     assert_eq!(completed, [1, 2]);
+    worker.join().unwrap();
     first.join().unwrap();
     second.join().unwrap();
 }

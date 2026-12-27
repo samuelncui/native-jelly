@@ -5135,10 +5135,6 @@ pub(crate) fn scrobble_stop(
     // transcode session both live there, and by the time a stop runs the user may well have walked
     // back to a different source's Home.
     let client = cur_client(ps);
-    // Serialise against a previous stop still in flight: these carry a position for a specific
-    // item, and letting two race would let an older one land last. Normally free — the measured
-    // baseline for a finished worker is 0 ms.
-    drain_scrobble();
     let timeline_stop =
         (final_report.is_some() || report_th.is_some()).then(|| TIMELINE_STOP_FENCE.announce());
     let work = std::sync::Arc::new(std::sync::Mutex::new(Some(ScrobbleWork {
@@ -5156,117 +5152,77 @@ pub(crate) fn scrobble_stop(
         mark_played,
     })));
     let worker = work.clone();
-    let join_generation = SCROBBLE_JOIN.reserve();
+    // These carry a position for a specific item, so the stops run one after another: a stop still
+    // in flight is waited for by the next one's worker, never by this thread.
+    let turn = SCROBBLE_JOIN.reserve();
     let h = nj_base::task::spawn_small_keeping("scrobble", move || {
-        let work = { worker.lock().unwrap_or_else(|e| e.into_inner()).take() };
-        if let Some(work) = work {
-            work.run();
-        }
+        SCROBBLE_JOIN.in_turn(turn, || {
+            let work = { worker.lock().unwrap_or_else(|e| e.into_inner()).take() };
+            if let Some(work) = work {
+                work.run();
+            }
+        });
     });
-    if let Some(handle) = h {
-        SCROBBLE_JOIN.install(join_generation, handle);
-    } else {
+    if h.is_none() {
         // Thread refusal is extraordinarily rare, but dropping the old reporter handle and
         // opening the stop fence would recreate the exact new-before-old race. Pay the old
         // synchronous cost on this failure path and preserve ordering.
         let _block = nj_base::task::allow_blocking(
             const { &nj_base::task::BlockingLabel::new("scrobble stop (worker thread refused)") },
         );
-        let work = { work.lock().unwrap_or_else(|e| e.into_inner()).take() };
-        if let Some(work) = work {
-            work.run();
-        }
-        SCROBBLE_JOIN.complete_spawn_refusal(join_generation);
+        SCROBBLE_JOIN.in_turn(turn, || {
+            let work = { work.lock().unwrap_or_else(|e| e.into_inner()).take() };
+            if let Some(work) = work {
+                work.run();
+            }
+        });
     }
 }
 
-struct ScrobbleJoinState {
-    generation: u64,
-    completed: u64,
-    spawn_pending: bool,
-    joining: bool,
-    handle: Option<(u64, std::thread::JoinHandle<()>)>,
-}
-
+/// The turns of the [`scrobble_stop`] workers: each runs when every stop before it is done, and
+/// [`drain_scrobble`] waits for all of them.
 struct ScrobbleJoin {
-    state: std::sync::Mutex<ScrobbleJoinState>,
+    /// Turns reserved, and turns done.
+    state: std::sync::Mutex<(u64, u64)>,
     changed: std::sync::Condvar,
 }
 
 impl ScrobbleJoin {
     const fn new() -> Self {
-        Self {
-            state: std::sync::Mutex::new(ScrobbleJoinState {
-                generation: 0,
-                completed: 0,
-                spawn_pending: false,
-                joining: false,
-                handle: None,
-            }),
-            changed: std::sync::Condvar::new(),
-        }
+        Self { state: std::sync::Mutex::new((0, 0)), changed: std::sync::Condvar::new() }
     }
 
-    /// Publish unfinished work before spawning it. A concurrent drain then waits for handle
-    /// installation (or synchronous refusal completion) instead of seeing a false idle window.
+    fn lock(&self) -> std::sync::MutexGuard<'_, (u64, u64)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The next turn, taken before its worker is spawned, so that a drain sees it from here on.
     fn reserve(&self) -> u64 {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        debug_assert_eq!(state.completed, state.generation);
-        debug_assert!(!state.spawn_pending && !state.joining && state.handle.is_none());
-        state.generation = state
-            .generation
-            .checked_add(1)
-            .expect("scrobble generation exhausted");
-        state.spawn_pending = true;
-        state.generation
+        let mut state = self.lock();
+        state.0 += 1;
+        state.0
     }
 
-    fn install(&self, generation: u64, handle: std::thread::JoinHandle<()>) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        debug_assert_eq!(state.generation, generation);
-        debug_assert!(state.spawn_pending && state.handle.is_none());
-        state.handle = Some((generation, handle));
-        state.spawn_pending = false;
-        self.changed.notify_all();
-    }
-
-    fn complete_spawn_refusal(&self, generation: u64) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        debug_assert_eq!(state.generation, generation);
-        state.completed = state.completed.max(generation);
-        state.spawn_pending = false;
-        self.changed.notify_all();
+    /// Run `work` once the turns before `turn` are done. The turn is done however `work` ends.
+    fn in_turn(&self, turn: u64, work: impl FnOnce()) {
+        struct Done<'a>(&'a ScrobbleJoin, u64);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.lock().1 = self.1;
+                self.0.changed.notify_all();
+            }
+        }
+        drop(self.changed.wait_while(self.lock(), |(_, done)| *done + 1 < turn).unwrap_or_else(|e| e.into_inner()));
+        let _done = Done(self, turn);
+        work();
     }
 
     fn drain(&self) {
-        loop {
-            let (generation, handle) = {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    if state.completed >= state.generation {
-                        return;
-                    }
-                    if !state.spawn_pending && !state.joining {
-                        if let Some((generation, handle)) = state.handle.take() {
-                            state.joining = true;
-                            break (generation, handle);
-                        }
-                    }
-                    state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
-                }
-            };
-            nj_base::task::join("scrobble", handle);
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.completed = state.completed.max(generation);
-            state.joining = false;
-            self.changed.notify_all();
-            // Another generation may have been reserved as soon as this one completed.
-        }
+        drop(self.changed.wait_while(self.lock(), |(reserved, done)| done < reserved).unwrap_or_else(|e| e.into_inner()));
     }
 }
 
-/// The final scrobble still in flight, with a shared completion barrier so every concurrent
-/// drainer waits even after one of them has taken ownership of the JoinHandle.
+/// The stops still in flight.
 static SCROBBLE_JOIN: ScrobbleJoin = ScrobbleJoin::new();
 
 /// One ordered network-effect lane for progress publication. The route lease is revalidated only
@@ -5370,10 +5326,10 @@ impl Drop for TimelineStopCompletion {
 
 /// Wait for pending [`scrobble_stop`] work to finish its ordered timeline/transcode attempts.
 ///
-/// Production uses this before another stop, before Retry starts a replacement encoder, and at
+/// Production uses this before Retry starts a replacement encoder, on the resolve worker, and at
 /// `nj_run` exit. The exit wait matters because the process is about to die and a detached worker
-/// dies with it; the other waits preserve ordering without putting routine BACK teardown on the
-/// SDL thread.
+/// dies with it. The SDL thread does not call it while the app runs: a server slow to answer would
+/// freeze the app there.
 pub(crate) fn drain_scrobble() {
     SCROBBLE_JOIN.drain();
 }
