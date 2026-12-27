@@ -25,7 +25,7 @@
 //! only BACK at the root dismisses; its replay canon carries the page path like Tracks'.
 //!
 //! **The `Focusable` half is real now (restructure phase 12, D2).** Each panel's own
-//! `*Part` wrapper (`appkit::track_menu::TrackMenuPart`, `appkit::chapters_panel::ChaptersPart`,
+//! `*Part` wrapper (`appkit::track_menu::TrackMenuPart`, `appkit::card_strip::CardStripPart`,
 //! `appkit::info_panel::InfoPanelPart`, `appkit::more_menu::MoreMenuPart`) answers the Engine's query
 //! protocol (§7.1) over that panel's real row geometry, and [`PlayerOverlayScreen::step`] no
 //! longer moves focus BY HAND: a direction falls through (`Handled::No`) to the engine's own
@@ -41,7 +41,8 @@ use std::borrow::Cow;
 use std::os::raw::c_int;
 
 use crate::screens::registry::{AppFx, AppLike, PlayerReq};
-use crate::appkit::chapters_panel::{chapter_count, ChaptersPart};
+use crate::appkit::card_strip::{CardStripPart, CardStripState};
+use crate::appkit::chapters_panel::{self, chapter_count};
 use crate::ui::consts;
 use crate::ui::frame::Budget;
 use crate::appkit::info_panel::InfoPanelPart;
@@ -219,9 +220,23 @@ impl LogicalState for PlayerOverlayArg {
 pub(crate) enum Panel {
     Tracks(crate::appkit::track_menu::TrackMenuState),
     Info(crate::appkit::info_panel::InfoPanelState),
-    Chapters(crate::appkit::chapters_panel::ChaptersState),
+    /// One of the card strips; [`StripSource`] says what its cards are.
+    Strip { strip: CardStripState, source: StripSource },
     More(crate::appkit::more_menu::MoreMenuState),
     Timing(TimingCapsule),
+}
+
+/// What a card strip lists.
+pub(crate) enum StripSource {
+    Chapters,
+}
+
+impl StripSource {
+    fn count(&self, meta: crate::metadata::MetadataView<'_>) -> usize {
+        match self {
+            StripSource::Chapters => chapter_count(meta),
+        }
+    }
 }
 
 pub(crate) struct PlayerOverlayScreen {
@@ -280,7 +295,7 @@ impl PlayerOverlayScreen {
             })),
             OverlayKind::Info => Panel::Info(crate::appkit::info_panel::InfoPanelState::new(meta.now_playing())),
             OverlayKind::Chapters => {
-                Panel::Chapters(crate::appkit::chapters_panel::ChaptersState::new(meta))
+                Panel::Strip { strip: chapters_panel::open(meta), source: StripSource::Chapters }
             }
             OverlayKind::More { quality: false } => {
                 Panel::More(crate::appkit::more_menu::MoreMenuState::new(ps))
@@ -337,7 +352,7 @@ impl PlayerOverlayScreen {
         match &self.panel {
             Panel::Tracks(p) => p.sel(),
             Panel::Info(p) => p.sel(),
-            Panel::Chapters(p) => p.sel(),
+            Panel::Strip { strip, .. } => strip.sel(),
             Panel::More(p) => p.sel(),
             // Timing exposes no rows and no cursor — the capsule is driven entirely by its own
             // `key()`, never by the engine's focus movement.
@@ -551,8 +566,8 @@ impl PlayerOverlayScreen {
                 if let Some(action) = action { Self::ask(fx, PlayerReq::Info(action)); }
                 self.closing(fx);
             }
-            Panel::Chapters(p) => {
-                let ns = p.on_ok(H::metadata(cx));
+            Panel::Strip { strip, source: StripSource::Chapters } => {
+                let ns = chapters_panel::seek_ns(H::metadata(cx), strip.sel());
                 self.dismiss(fx);
                 if ns >= 0 {
                     Self::ask(fx, PlayerReq::SeekTo(ns));
@@ -602,7 +617,7 @@ impl PlayerOverlayScreen {
                 p.on_right(ps);
                 self.moved(fx);
             }
-            (Panel::Chapters(_), Key::Down) | (Panel::Info(_), Key::Down) => {
+            (Panel::Strip { .. }, Key::Down) | (Panel::Info(_), Key::Down) => {
                 self.dismiss(fx);
                 Self::ask(fx, PlayerReq::FocusTabs);
                 self.closing(fx);
@@ -706,7 +721,7 @@ impl PlayerOverlayScreen {
                     }
                 }
                 self.dismiss(fx);
-                if matches!(self.panel, Panel::Info(_) | Panel::Chapters(_)) {
+                if matches!(self.panel, Panel::Info(_) | Panel::Strip { .. }) {
                     self.closing(fx);
                 }
                 Handled::Yes
@@ -767,7 +782,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
                 match &mut self.panel {
                     Panel::Tracks(p) => p.focus_key(to.elem),
                     Panel::Info(p) => p.set_focus(i),
-                    Panel::Chapters(p) => p.set_sel(i),
+                    Panel::Strip { strip, .. } => strip.set_sel(i),
                     Panel::More(p) => { p.focus_key(to.elem); }
                     // Timing has no cursor the engine could have moved — its own `key()` owns
                     // every press and always returns `Handled::Yes`, so this arm is unreached for
@@ -820,7 +835,9 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
                 match &mut self.panel {
                     Panel::Tracks(p) => p.update(dt, cx.measure, ps, H::metadata(cx)),
                     Panel::Info(p) => p.update(dt),
-                    Panel::Chapters(p) => p.update(dt, H::metadata(cx)),
+                    Panel::Strip { strip, source } => {
+                        strip.update(dt, source.count(H::metadata(cx)), ["chapters.scroll", "chapters.scale"])
+                    }
                     Panel::More(p) => p.update(dt, cx.measure, ps),
                     Panel::Timing(p) => p.update(dt),
                 }
@@ -851,7 +868,7 @@ impl PlayerOverlayScreen {
         match &self.panel {
             Panel::Tracks(p) => TrackMenuPart { state: p, entry: self.entry, group: Self::GROUP }.draw(f, Rect::FULL),
             Panel::Info(p) => InfoPanelPart { state: p, entry: self.entry, group: Self::GROUP }.draw(f, Rect::FULL),
-            Panel::Chapters(p) => ChaptersPart { state: p, entry: self.entry, group: Self::GROUP, count: chapter_count(H::metadata(f.cx)) }.draw(f, Rect::FULL),
+            Panel::Strip { strip, source } => CardStripPart { state: strip, entry: self.entry, group: Self::GROUP, count: source.count(H::metadata(f.cx)) }.draw(f, Rect::FULL),
             Panel::More(p) => MoreMenuPart { state: p, entry: self.entry, group: Self::GROUP }.draw(f, Rect::FULL),
             // Timing owns its own key ladder and never asks the engine for focus, so it has no
             // per-row geometry to register — `draw`, below, paints the capsule itself.
@@ -863,7 +880,7 @@ impl PlayerOverlayScreen {
 /// **Real per-row groups, delegated to whichever panel is ACTIVE** (restructure phase 12, D2 —
 /// see `screens/player/mod.rs`'s own `Focusable` impl for the sibling case). Each panel exposes
 /// its own row geometry through a `*Part` wrapper (`appkit::track_menu::TrackMenuPart`,
-/// `appkit::chapters_panel::ChaptersPart`, `appkit::info_panel::InfoPanelPart`,
+/// `appkit::card_strip::CardStripPart`, `appkit::info_panel::InfoPanelPart`,
 /// `appkit::more_menu::MoreMenuPart`), built fresh per query over a SHARED reference to the panel's
 /// own state — every method here is `&self`, and so is every method on this screen's own
 /// `Focusable` impl (§7.1: "the engine never mutates a screen"), which is why each wrapper's
@@ -875,7 +892,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
         match &self.panel {
             Panel::Tracks(p) => TrackMenuPart { state: p, entry: self.entry, group: Self::GROUP }.groups(cx, out),
             Panel::Info(p) => InfoPanelPart { state: p, entry: self.entry, group: Self::GROUP }.groups(cx, out),
-            Panel::Chapters(p) => ChaptersPart { state: p, entry: self.entry, group: Self::GROUP, count: chapter_count(H::metadata(cx)) }.groups(cx, out),
+            Panel::Strip { strip, source } => CardStripPart { state: strip, entry: self.entry, group: Self::GROUP, count: source.count(H::metadata(cx)) }.groups(cx, out),
             Panel::More(p) => MoreMenuPart { state: p, entry: self.entry, group: Self::GROUP }.groups(cx, out),
             // Timing declares no group at all — the capsule's own `key()` swallows every press
             // (`Handled::Yes`) before the engine's focus machinery ever sees one.
@@ -886,7 +903,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
         match &self.panel {
             Panel::Tracks(p) => TrackMenuPart { state: p, entry: self.entry, group: Self::GROUP }.group_of(key, cx),
             Panel::Info(p) => InfoPanelPart { state: p, entry: self.entry, group: Self::GROUP }.group_of(key, cx),
-            Panel::Chapters(p) => ChaptersPart { state: p, entry: self.entry, group: Self::GROUP, count: chapter_count(H::metadata(cx)) }.group_of(key, cx),
+            Panel::Strip { strip, source } => CardStripPart { state: strip, entry: self.entry, group: Self::GROUP, count: source.count(H::metadata(cx)) }.group_of(key, cx),
             Panel::More(p) => MoreMenuPart { state: p, entry: self.entry, group: Self::GROUP }.group_of(key, cx),
             Panel::Timing(_) => None,
         }
@@ -895,7 +912,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
         match &self.panel {
             Panel::Tracks(p) => TrackMenuPart { state: p, entry: self.entry, group: Self::GROUP }.neighbour(key, dir, cx),
             Panel::Info(p) => InfoPanelPart { state: p, entry: self.entry, group: Self::GROUP }.neighbour(key, dir, cx),
-            Panel::Chapters(p) => ChaptersPart { state: p, entry: self.entry, group: Self::GROUP, count: chapter_count(H::metadata(cx)) }.neighbour(key, dir, cx),
+            Panel::Strip { strip, source } => CardStripPart { state: strip, entry: self.entry, group: Self::GROUP, count: source.count(H::metadata(cx)) }.neighbour(key, dir, cx),
             Panel::More(p) => MoreMenuPart { state: p, entry: self.entry, group: Self::GROUP }.neighbour(key, dir, cx),
             Panel::Timing(_) => Step::Edge,
         }
@@ -904,7 +921,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
         match &self.panel {
             Panel::Tracks(p) => TrackMenuPart { state: p, entry: self.entry, group: Self::GROUP }.place(key, cx, at),
             Panel::Info(p) => InfoPanelPart { state: p, entry: self.entry, group: Self::GROUP }.place(key, cx, at),
-            Panel::Chapters(p) => ChaptersPart { state: p, entry: self.entry, group: Self::GROUP, count: chapter_count(H::metadata(cx)) }.place(key, cx, at),
+            Panel::Strip { strip, source } => CardStripPart { state: strip, entry: self.entry, group: Self::GROUP, count: source.count(H::metadata(cx)) }.place(key, cx, at),
             Panel::More(p) => MoreMenuPart { state: p, entry: self.entry, group: Self::GROUP }.place(key, cx, at),
             Panel::Timing(_) => None,
         }
@@ -913,7 +930,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
         match &self.panel {
             Panel::Tracks(p) => TrackMenuPart { state: p, entry: self.entry, group: Self::GROUP }.reconcile(want, cx),
             Panel::Info(p) => InfoPanelPart { state: p, entry: self.entry, group: Self::GROUP }.reconcile(want, cx),
-            Panel::Chapters(p) => ChaptersPart { state: p, entry: self.entry, group: Self::GROUP, count: chapter_count(H::metadata(cx)) }.reconcile(want, cx),
+            Panel::Strip { strip, source } => CardStripPart { state: strip, entry: self.entry, group: Self::GROUP, count: source.count(H::metadata(cx)) }.reconcile(want, cx),
             Panel::More(p) => MoreMenuPart { state: p, entry: self.entry, group: Self::GROUP }.reconcile(want, cx),
             Panel::Timing(_) => want,
         }
@@ -922,7 +939,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
         match &self.panel {
             Panel::Tracks(p) => TrackMenuPart { state: p, entry: self.entry, group: Self::GROUP }.seat(g, from, cx),
             Panel::Info(p) => InfoPanelPart { state: p, entry: self.entry, group: Self::GROUP }.seat(g, from, cx),
-            Panel::Chapters(p) => ChaptersPart { state: p, entry: self.entry, group: Self::GROUP, count: chapter_count(H::metadata(cx)) }.seat(g, from, cx),
+            Panel::Strip { strip, source } => CardStripPart { state: strip, entry: self.entry, group: Self::GROUP, count: source.count(H::metadata(cx)) }.seat(g, from, cx),
             Panel::More(p) => MoreMenuPart { state: p, entry: self.entry, group: Self::GROUP }.seat(g, from, cx),
             Panel::Timing(_) => FocusKey { entry: self.entry, elem: 0 },
         }
@@ -966,7 +983,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
             match &self.panel {
                 Panel::Tracks(p) => p.warm_open(cx.measure),
                 Panel::More(p) => p.warm_open(cx.measure),
-                Panel::Info(_) | Panel::Chapters(_) | Panel::Timing(_) => {}
+                Panel::Info(_) | Panel::Strip { .. } | Panel::Timing(_) => {}
             }
         }
     }
@@ -985,7 +1002,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
             Panel::Tracks(_) => crate::ui::screen::Scrim::over_video(DIM_PLAYER, self.corners),
             Panel::More(_) => crate::ui::screen::Scrim::over_video(DIM_SHEET, self.corners),
             // The capsule sits over the video like the Info card and the Chapters strip — no dim.
-            Panel::Info(_) | Panel::Chapters(_) | Panel::Timing(_) => crate::ui::screen::Scrim::NONE,
+            Panel::Info(_) | Panel::Strip { .. } | Panel::Timing(_) => crate::ui::screen::Scrim::NONE,
         }
     }
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, H>) {
@@ -1003,7 +1020,9 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
         match &mut self.panel {
             Panel::Tracks(p) => p.draw(appear, measure),
             Panel::Info(p) => p.draw(ps, appear, measure, H::metadata(f.cx)),
-            Panel::Chapters(p) => p.draw(ps, appear, measure, H::metadata(f.cx)),
+            Panel::Strip { strip, source: StripSource::Chapters } => {
+                chapters_panel::draw(strip, ps, appear, measure, H::metadata(f.cx))
+            }
             Panel::More(p) => p.draw(appear, measure),
             // Fixed y, never the live caption's own baseline — see `player_hud::CAPSULE_BOTTOM_Y`.
             Panel::Timing(p) => p.draw(crate::appkit::player_hud::CAPSULE_BOTTOM_Y, appear),
@@ -1026,7 +1045,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
         match &self.panel {
             Panel::Tracks(p) => p.transitioning(),
             Panel::More(p) => p.transitioning(),
-            Panel::Info(_) | Panel::Chapters(_) | Panel::Timing(_) => false,
+            Panel::Info(_) | Panel::Strip { .. } | Panel::Timing(_) => false,
         }
     }
     fn as_any(&self) -> Option<&dyn std::any::Any> {
