@@ -405,13 +405,13 @@ No optional `dolby_vision` C API, XML or serde feature is enabled.
 
 | Package | Version | Declared licence | Copyright |
 |---|---|---|---|
-| anyhow | 1.0.104 | MIT OR Apache-2.0 | David Tolnay |
+| anyhow | 1.0.105 | MIT OR Apache-2.0 | David Tolnay |
 | bitstream-io | 4.10.0 | MIT/Apache-2.0 | 2017 Brian Langenberger |
 | bitvec | 1.1.1 | MIT | Copyright (c) 2018 myrrlyn (Alexander Payne) |
 | bitvec_helpers | 4.0.2 | MIT | Copyright (c) 2026 quietvoid |
 | crc | 3.4.0 | MIT OR Apache-2.0 | 2017 crc-rs Developers |
 | crc-catalog | 2.5.0 | MIT OR Apache-2.0 | Akhil Velagapudi |
-| dolby_vision | 3.4.0 | MIT | Copyright (c) 2026 quietvoid. Parses and rewrites Dolby Vision RPUs for the Profile 7 to 8.1 conversion (`ff.rs`); used unmodified, with no optional features |
+| dolby_vision | 3.5.0 | MIT | Copyright (c) 2026 quietvoid. Parses and rewrites Dolby Vision RPUs for the Profile 7 to 8.1 conversion (`ff.rs`); used unmodified, with no optional features |
 | funty | 2.0.0 | MIT | Copyright (c) 2020 myrrlyn (Alexander Payne) |
 | no_std_io2 | 0.9.4 | Apache-2.0 OR MIT | 2020-2021 Brendan Molloy |
 | radium | 0.7.0 | MIT | Copyright (c) 2019 kneecaw (Nika Layzell) |

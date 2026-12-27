@@ -137,46 +137,185 @@ fn profile_5_is_corrected_too() {
     assert_eq!((parse(&out).dovi_profile, offsets(&out)), (5, Some((0, 0, 0, 0))));
 }
 
+/// `rbsp` with the CRC of its content, as an RPU NAL unit with emulation prevention.
+fn sealed(mut rbsp: Vec<u8>) -> Vec<u8> {
+    let end = rbsp.len() - 1;
+    let right = crc(&rbsp[1..end - 4]).to_be_bytes();
+    rbsp[end - 4..end].copy_from_slice(&right);
+    let mut nal = vec![0x7c, 0x01];
+    let mut zeros = 0;
+    for byte in rbsp {
+        if zeros >= 2 && byte <= 3 {
+            nal.push(3);
+            zeros = 0;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        nal.push(byte);
+    }
+    nal
+}
+
+fn bits(bytes: &[u8]) -> Vec<bool> {
+    bytes.iter().flat_map(|byte| (0..8).rev().map(move |i| byte >> i & 1 == 1)).collect()
+}
+
+fn bytes(bits: &[bool]) -> Vec<u8> {
+    bits.chunks(8).map(|byte| (0..8).fold(0, |v, i| v << 1 | u8::from(byte.get(i) == Some(&true)))).collect()
+}
+
+/// `width` bits of `value`, most significant first.
+fn field(value: u64, width: u32) -> impl Iterator<Item = bool> {
+    (0..width).rev().map(move |i| value >> i & 1 == 1)
+}
+
 /// An RPU with a level 8 block of a length the parser does not know, and a right CRC.
 fn unknown_to_the_parser() -> Vec<u8> {
     let mut rbsp = sei_rbsp(&cm_v4()[2..]);
     rbsp[1225 / 8] ^= 0x80 >> (1225 % 8);
-    let end = rbsp.len() - 1;
     assert!(!crc_is_right(&rbsp));
-    let right = crc(&rbsp[1..end - 4]).to_be_bytes();
-    rbsp[end - 4..end].copy_from_slice(&right);
-    assert!(crc_is_right(&rbsp));
-    [vec![0x7c, 0x01], rbsp].concat()
+    let nal = sealed(rbsp);
+    assert!(crc_is_right(&sei_rbsp(&nal[2..])));
+    nal
 }
 
-/// The parser panics on a level 8 block of a length it does not know. The film goes on as it did
-/// without the parser, and the rest of it is not tried.
+/// The parser refuses a level 8 block of a length it does not know. The film goes on as it did without
+/// the parser, and the rest of it is not tried.
 #[test]
-fn a_block_the_parser_does_not_know_does_not_end_the_film() {
+fn a_block_the_parser_does_not_know_leaves_the_film_as_it_was() {
     let unknown = unknown_to_the_parser();
-    assert!(std::panic::catch_unwind(|| DoviRpu::parse_rpu(&unknown[2..]).is_ok()).is_err(), "what the test is about");
+    let error = DoviRpu::parse_unspec62_nalu(&unknown).map(|_| ()).unwrap_err();
+    assert!(format!("{error:#}").contains("level 8"), "what the test is about: {error:#}");
     let mut conversion = DvP7Conversion::default();
     assert_eq!(fed_with(SPS_3840X1604, &unknown, &mut conversion), unknown);
     assert_eq!(fed_with(SPS_3840X1604, &cm_v4(), &mut conversion), cm_v4());
 }
 
-/// The panic hook asks this to tell the parser's panic from a crash.
+/// A damaged RPU says nothing about the ones after it.
 #[test]
-fn a_panic_of_the_parser_is_an_expected_one() {
-    static SEEN: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
-    let _serial = nj_base::testlock::serial();
-    let (before, here) = (std::panic::take_hook(), std::thread::current().id());
-    std::panic::set_hook(Box::new(move |_| {
-        if std::thread::current().id() == here {
-            SEEN.lock().unwrap().push(nj_base::unwind::expected());
+fn a_damaged_rpu_costs_only_its_own_frame() {
+    let mut damaged = cm_v4();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 0x10;
+    let mut conversion = DvP7Conversion::default();
+    assert_eq!(fed_with(SPS_3840X1604, &damaged, &mut conversion), damaged);
+    assert_eq!(offsets(&fed_with(SPS_3840X1604, &cm_v4(), &mut conversion)), Some((0, 0, 0, 0)));
+}
+
+/// `rpu` with a second piece in its first curve, mapped the other way (MMR) than the first (polynomial).
+/// The parser takes it and the writer cannot: no writer of ours or of the crate can make one.
+fn with_mixed_mapping(rpu: &[u8]) -> Vec<u8> {
+    let mut rpu = parse(rpu);
+    let curve = &mut rpu.rpu_data_mapping.as_mut().unwrap().curves[0];
+    curve.num_pivots_minus2 = 1;
+    curve.pivots = vec![0, 512, 1023];
+    let poly = curve.polynomial.as_mut().unwrap();
+    poly.poly_order_minus1.push(0);
+    poly.linear_interp_flag.push(false);
+    poly.poly_coef_int.push([0, 1].into_iter().collect());
+    poly.poly_coef.push([0x2a_aaaa, 0x55_5555].into_iter().collect());
+    rpu.modified = true;
+    let written = sei_rbsp(&rpu.write_hevc_unspec62_nalu().unwrap()[2..]);
+    // The second piece: mapping_idc 0, order 1, no interpolation, and the two coefficients above.
+    let piece: Vec<bool> = [true, true, false, true].into_iter().chain(field(0x2a_aaaa, 23))
+        .chain([false, true, false]).chain(field(0x55_5555, 23)).collect();
+    // mapping_idc 1, order 1, a constant and seven coefficients, all zero: 18 bytes longer.
+    let zero = || std::iter::once(true).chain(field(0, 23));
+    let mmr: Vec<bool> = [false, true, false, false, false].into_iter().chain((0..8).flat_map(|_| zero())).collect();
+    let mut content = bits(&written);
+    let at = content.windows(piece.len()).position(|window| window == piece).unwrap();
+    content.splice(at..at + piece.len(), mmr);
+    let nal = sealed(bytes(&content));
+    let curve = &parse(&nal).rpu_data_mapping.unwrap().curves[0];
+    assert!(curve.polynomial.is_some() && curve.mmr.is_some(), "what the test is about");
+    nal
+}
+
+#[test]
+fn what_the_writer_cannot_take_is_not_written() {
+    let p8 = with_mixed_mapping(&p81((0, 0, 276, 277)));
+    assert_eq!(fed(SPS_3840X1604, &p8), p8);
+    // A Profile 7 RPU with a minimal enhancement layer keeps its curves in 8.1, so it is dropped.
+    let mel = with_mixed_mapping(&rpu_fixture_nal(include_bytes!("../../tests/fixtures/dovi-p7-mel-rpu.bin")));
+    assert_eq!(rewrite_dv_rpu_p7_to_p81(&mel, &mut ActiveArea::default()), None);
+    // Data behind the metadata that the writer would put elsewhere: the conversion would leave it unreadable.
+    // One damaged byte of the header makes the rest of a real RPU such data.
+    let rbsp = sei_rbsp(&p7()[2..]);
+    let trailing = (1..12)
+        .flat_map(|at| (0..=255).map(move |byte| (at, byte)))
+        .map(|(at, byte)| sealed([&rbsp[..at], &[byte], &rbsp[at + 1..]].concat()))
+        .find(|nal| DoviRpu::parse_unspec62_nalu(nal).is_ok_and(|rpu| rpu.dovi_profile == 7 && rpu.remaining.is_some() && rpu.write_rpu().is_err()))
+        .expect("what the test is about");
+    assert_eq!(rewrite_dv_rpu_p7_to_p81(&trailing, &mut ActiveArea::default()), None);
+    // The largest number there is, which a release build reads out of 64 zeros, a one and 64 ones.
+    let largest: [fn(&mut DoviRpu); 9] = [
+        |rpu| rpu.header.prev_vdr_rpu_id = u64::MAX,
+        |rpu| rpu.rpu_data_mapping.as_mut().unwrap().vdr_rpu_id = u64::MAX,
+        |rpu| rpu.rpu_data_mapping.as_mut().unwrap().num_x_partitions_minus1 = u64::MAX,
+        |rpu| rpu.rpu_data_mapping.as_mut().unwrap().num_y_partitions_minus1 = u64::MAX,
+        |rpu| rpu.rpu_data_mapping.as_mut().unwrap().nlq.as_mut().unwrap().vdr_in_max_int[2] = u64::MAX,
+        |rpu| rpu.rpu_data_mapping.as_mut().unwrap().nlq.as_mut().unwrap().linear_deadzone_slope_int[2] = u64::MAX,
+        |rpu| rpu.rpu_data_mapping.as_mut().unwrap().nlq.as_mut().unwrap().linear_deadzone_threshold_int[2] = u64::MAX,
+        |rpu| rpu.vdr_dm_data.as_mut().unwrap().current_dm_metadata_id = u64::MAX,
+        |rpu| rpu.vdr_dm_data.as_mut().unwrap().scene_refresh_flag = u64::MAX,
+    ];
+    for set in largest {
+        let mut rpu = parse(&p7());
+        assert!(can_be_written(&rpu));
+        set(&mut rpu);
+        assert!(!can_be_written(&rpu));
+    }
+}
+
+/// Real RPUs, damaged, and each with a CRC that is right, so that the parser reads them: every byte changed,
+/// cut after every byte, and a huge number where a small one may have stood.
+fn damaged(rpu: &[u8], mut feed: impl FnMut(&[u8])) {
+    let mut feed = |rbsp: Vec<u8>| feed(&sealed(rbsp));
+    let rbsp = sei_rbsp(&rpu[2..]);
+    let end = rbsp.iter().rposition(|byte| *byte == 0x80).unwrap();
+    let (content, tail) = (&rbsp[..end - 4], [0, 0, 0, 0, 0x80]);
+    for at in 1..content.len() {
+        feed([&content[..at], &[content[at] ^ 0xff], &content[at + 1..], &tail].concat());
+        feed([&content[..at], &tail].concat());
+    }
+    let content = bits(content);
+    for at in (8..content.len()).filter(|at| content[*at]).step_by(6) {
+        // ue(v) of 2^41 - 2.
+        let huge = field(0, 40).chain([true]).chain(field(u64::MAX, 40));
+        let spliced: Vec<bool> = content[..at].iter().copied().chain(huge).chain(content[at + 1..].iter().copied()).collect();
+        feed([&bytes(&spliced)[..], &tail].concat());
+    }
+}
+
+/// Whether `run` ends without a panic. One is allowed: the bit reader overflows on a number that starts
+/// with 64 zeros, which a build with overflow checks, as this one is, turns into a panic and the
+/// television's release build does not.
+fn no_panic(run: impl FnOnce()) -> bool {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(()) => true,
+        Err(panic) => {
+            assert_eq!(panic.downcast_ref::<&str>(), Some(&"attempt to shift left with overflow"));
+            false
         }
-    }));
-    let unknown = unknown_to_the_parser();
-    let out = fed_with(SPS_3840X1604, &unknown, &mut DvP7Conversion::default());
-    std::panic::set_hook(before);
-    assert_eq!(out, unknown);
-    assert_eq!(*SEEN.lock().unwrap(), [true]);
-    assert!(!nj_base::unwind::expected(), "the mark ends with the call");
+    }
+}
+
+/// Nothing panics, and what is rewritten can be read back.
+#[test]
+fn damaged_metadata_neither_panics_nor_is_rewritten_into_something_unreadable() {
+    let mel = rpu_fixture_nal(include_bytes!("../../tests/fixtures/dovi-p7-mel-rpu.bin"));
+    let (mut fed, mut overflowed) = (0, 0);
+    for rpu in [cm_v4(), p7(), mel] {
+        damaged(&rpu, |nal| {
+            fed += 1;
+            overflowed += u32::from(!no_panic(|| {
+                let mut area = ActiveArea { cropped: Some((3840, 1604)), ..Default::default() };
+                for out in [area.rewrite(nal), rewrite_dv_rpu_p7_to_p81(nal, &mut area)].into_iter().flatten() {
+                    parse(&out);
+                }
+            }));
+        });
+    }
+    assert!(overflowed * 20 < fed, "the reader's overflow is the rare one: {overflowed} of {fed}");
 }
 
 /// Profile 7 on its way to 8.1: `dovi_tool`'s conversion, with the offsets cleared where the bars are gone.

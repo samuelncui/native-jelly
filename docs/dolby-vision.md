@@ -37,7 +37,7 @@ than the measured 1/2/4 set, but reserved/unknown identifiers are not claimed he
 fallback formats.
 
 **Profile 7 is converted to single-layer Profile 8.1 on the feed path.**
-The client uses quietvoid's `dolby_vision` 3.4.0 Rust API, the implementation behind
+The client uses quietvoid's `dolby_vision` 3.5.0 Rust API, the implementation behind
 libdovi and dovi_tool, with optional features disabled. For HEVC P7 with an enhancement
 layer and compatibility id 6, `packet_to_annexb` removes UNSPEC63 and nonzero-layer NALs
 and converts UNSPEC62 RPUs with `ConversionMode::To81`, as `dovi_tool -m 2` does.

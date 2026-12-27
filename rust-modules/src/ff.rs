@@ -3643,6 +3643,13 @@ fn rewrite_dv_rpu_p7_to_p81(nal: &[u8], active_area: &mut dv_active_area::Active
     if rpu.dovi_profile != 7 {
         return (rpu.dovi_profile == 8).then(|| active_area.rewrite(nal).unwrap_or_else(|| nal.to_vec()));
     }
+    // The conversion writes without comparing CRCs. Data behind the metadata, which the writer does not put
+    // back where it was when the metadata ends inside a byte, would leave an RPU that cannot be read. Without
+    // DM data the conversion itself can move that end, by the curves it replaces.
+    let misplaced = rpu.remaining.is_some() && (rpu.vdr_dm_data.is_none() || rpu.write_rpu().is_err());
+    if !dv_active_area::can_be_written(&rpu) || misplaced {
+        return None;
+    }
     active_area.correct(&mut rpu);
     rpu.convert_with_mode(dolby_vision::rpu::ConversionMode::To81).ok()?;
     rpu.write_hevc_unspec62_nalu().ok()

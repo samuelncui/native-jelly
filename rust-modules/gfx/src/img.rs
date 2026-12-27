@@ -1,7 +1,7 @@
 //! Rust replacement for src/img.c — image decode + GL upload, same C ABI (img.h).
 //! Runs on the poster worker threads (decode) + the GL/main thread (upload).
 //!
-//! **What the panic guard actually covers.** The `catch_expected` below turns a decoder *panic* — a
+//! **What the panic guard actually covers.** The `catch_unwind` below turns a decoder *panic* — a
 //! bounds or arithmetic failure inside the pure-Rust JPEG/PNG decoders on a truncated or malformed
 //! file — into a NULL return, so a bad poster is a missing tile instead of a dead app, and so no
 //! unwind reaches the C caller. It does **not** make decoding "never crash the app", which is what
@@ -11,7 +11,7 @@
 //! is exactly how you reach one. Bounding the allocation is therefore a separate, explicit job that
 //! the guard cannot do for us; see [`decode_limits`].
 use std::os::raw::{c_int, c_uchar, c_uint, c_void};
-use std::panic::AssertUnwindSafe;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 extern "C" {
@@ -20,7 +20,6 @@ extern "C" {
 }
 
 use nj_base::eventlog::log;
-use nj_base::unwind::catch_expected;
 
 /// The decode budget, sized for THIS device. `image`'s defaults are not one: `max_image_width` and
 /// `max_image_height` default to `None` — no dimension cap at all — and `max_alloc` to **512 MiB**,
@@ -82,7 +81,7 @@ pub fn img_decode_owned(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
     let len = data.len();
-    // decode inside catch_expected so a decoder panic can't unwind into C. `ImageReader` rather than
+    // decode inside catch_unwind so a decoder panic can't unwind into C. `ImageReader` rather than
     // the `load_from_memory` one-liner purely so the limits above can be attached — that helper
     // hard-codes `Limits::default()` internally, with no way to pass any.
     //
@@ -90,7 +89,7 @@ pub fn img_decode_owned(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     // "no image came back" covers both a corrupt file and one this device refuses to decode, and
     // those want opposite responses (ignore it vs. re-open the numbers in `decode_limits`). Same
     // `img: decode-none` prefix, so anything grepping the event log for it still matches.
-    let decoded = catch_expected(AssertUnwindSafe(
+    let decoded = catch_unwind(AssertUnwindSafe(
         || -> Result<(u32, u32, Vec<u8>), String> {
             let mut rdr = image::ImageReader::new(std::io::Cursor::new(data))
                 .with_guessed_format()
@@ -225,7 +224,7 @@ fn decode_sheet(data: &[u8], max_w: u32, max_h: u32) -> Option<image::DynamicIma
     {
         return None;
     }
-    catch_expected(AssertUnwindSafe(|| {
+    catch_unwind(AssertUnwindSafe(|| {
         let reader = || {
             image::ImageReader::new(std::io::Cursor::new(data))
                 .with_guessed_format()

@@ -25,7 +25,7 @@ const COST_AFTER: u32 = 1_000;
 pub(super) struct ActiveArea {
     /// The picture's size where it is smaller than its canvas, else nothing is to be done.
     cropped: Option<(u32, u32)>,
-    /// The parser gave up on this stream's RPUs.
+    /// The parser does not know this stream's RPUs.
     unreadable: bool,
     logged: bool,
     rpus: u32,
@@ -44,21 +44,25 @@ impl ActiveArea {
     }
 
     /// The RPU NAL unit to feed instead of `nal`, or `None` where that one is right, or cannot be read and
-    /// written without a doubt. The stream plays without the parser as well, so the parser must not end it:
-    /// it allocates by the lengths it reads before it compares the CRC, which is therefore compared here
-    /// first, and it panics on what it does not know, such as a level 8 of a new length.
+    /// written without a doubt. The stream plays without the parser as well, so the parser must not end it.
+    /// An intact RPU that the parser refuses, such as one with a level 8 of a new length, stands for the
+    /// stream's kind, and the rest of the stream is left alone; a damaged one costs only its own frame.
     pub(super) fn rewrite(&mut self, nal: &[u8]) -> Option<Vec<u8>> {
         self.cropped.filter(|_| !self.unreadable)?;
         let started = std::time::Instant::now();
         let rbsp = sei_rbsp(nal.get(2..)?);
-        let rewritten = if crc_is_right(&rbsp) {
-            nj_base::unwind::catch_expected(std::panic::AssertUnwindSafe(|| self.rewrite_rbsp(&rbsp))).unwrap_or_else(|_| {
-                self.unreadable = true;
-                crate::player::log("ff: Dolby Vision active area: this stream's RPUs are not known to the parser, fed as they are");
+        let rewritten = match DoviRpu::parse_rpu(&rbsp) {
+            Ok(rpu) => self.rewrite_parsed(rpu),
+            // The parser compares the CRC before it reads anything, but its error does not say which it was.
+            Err(error) => {
+                if crc_is_right(&rbsp) {
+                    self.unreadable = true;
+                    crate::player::log(&format!(
+                        "ff: Dolby Vision active area: this stream's RPUs are not known to the parser, fed as they are: {error:#}"
+                    ));
+                }
                 None
-            })
-        } else {
-            None
+            }
         };
         self.spent += started.elapsed();
         self.rpus = self.rpus.saturating_add(1);
@@ -72,9 +76,11 @@ impl ActiveArea {
         })
     }
 
-    fn rewrite_rbsp(&mut self, rbsp: &[u8]) -> Option<Vec<u8>> {
-        let mut rpu = DoviRpu::parse_rpu(rbsp).ok()?;
+    fn rewrite_parsed(&mut self, mut rpu: DoviRpu) -> Option<Vec<u8>> {
         self.right_offsets(&rpu)?;
+        if !can_be_written(&rpu) {
+            return None;
+        }
         // Written back unchanged, it has to come out with the CRC it came with. Then the four offsets are
         // all that changes below.
         rpu.write_rpu().ok()?;
@@ -105,6 +111,27 @@ impl ActiveArea {
         area.set_offsets(right.0, right.1, right.2, right.3);
         rpu.modified = true;
     }
+}
+
+/// Whether the writer can take a parsed RPU: it panics, or asks for half a gigabyte, on two things that
+/// the parser lets through (`dolby_vision` 3.5.0).
+///
+/// - A curve whose pieces mix polynomial and MMR mapping: the writer reads every piece as the one kind.
+/// - A number of all ones, the largest `ue(v)` there is, in a field whose value nothing checks: the writer
+///   adds 1 to it.
+pub(super) fn can_be_written(rpu: &DoviRpu) -> bool {
+    let header = [rpu.header.prev_vdr_rpu_id];
+    let mapping = rpu.rpu_data_mapping.iter().flat_map(|mapping| {
+        [mapping.vdr_rpu_id, mapping.num_x_partitions_minus1, mapping.num_y_partitions_minus1]
+    });
+    let nlq = rpu.rpu_data_mapping.iter().filter_map(|mapping| mapping.nlq.as_ref()).flat_map(|nlq| {
+        [nlq.vdr_in_max_int, nlq.linear_deadzone_slope_int, nlq.linear_deadzone_threshold_int].concat()
+    });
+    let dm = rpu.vdr_dm_data.iter().flat_map(|dm| [dm.current_dm_metadata_id, dm.scene_refresh_flag]);
+    let one_kind = rpu.rpu_data_mapping.iter().flat_map(|mapping| &mapping.curves).all(|curve| {
+        curve.polynomial.is_none() || curve.mmr.is_none()
+    });
+    one_kind && header.into_iter().chain(mapping).chain(nlq).chain(dm).all(|value| value != u64::MAX)
 }
 
 /// Left, right, top, bottom.
