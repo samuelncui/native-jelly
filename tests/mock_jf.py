@@ -8,10 +8,13 @@ so committed fixtures remain scrub-free. Serve until Ctrl-C:
 
 `--seed N` serves a generated library instead (movie, show, mixed and home video libraries), the
 same for the same seed, for the simulator's focus flows (`tests/focusfp.sh --server jf`).
+
+Either way the app can be controlled as another client would control it: see `Session`.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import random
@@ -120,9 +123,117 @@ def json_bytes(obj) -> bytes:
     return json.dumps(obj).encode()
 
 
+class Session:
+    """The app's session, the only one this mock knows, as another client sees and controls it.
+
+    A test does what a phone does, on the server's own routes:
+
+        GET  /Sessions                               is it listed, and what does it report
+        POST /Sessions/session1/Playing/Pause        Unpause, PlayPause, Stop, NextTrack, ...
+        POST /Sessions/session1/Playing/Seek?seekPositionTicks=600000000
+        POST /Sessions/session1/Command              {"Name": "SetAudioStreamIndex", "Arguments": {"Index": "2"}}
+
+    The app is listed while it has a socket open and has registered, and a command is a 404 while it
+    is not. Like the server, this one forgets the registration when it starts again.
+    """
+
+    ID = "session1"
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sockets = []
+        self.capabilities = {}
+        self.report = {}
+
+    def rows(self) -> list:
+        if not self.sockets or not self.capabilities.get("SupportsMediaControl"):
+            return []
+        state = {k: self.report.get(k) for k in ("PositionTicks", "CanSeek", "IsPaused", "AudioStreamIndex",
+                                                 "SubtitleStreamIndex", "MediaSourceId", "PlayMethod")}
+        row = {"Id": self.ID, "UserId": USER_ID, "SupportsRemoteControl": True, "Capabilities": self.capabilities,
+               "PlayState": {k: v for k, v in state.items() if v is not None}}
+        if self.report:
+            row["NowPlayingItem"] = {"Id": self.report.get("ItemId")}
+        return [row]
+
+    def send(self, kind: str, data: dict) -> bool:
+        with self.lock:
+            if not self.rows():
+                return False
+            self.sockets[-1].sendall(frame(json_bytes({"MessageId": "0" * 32, "Data": data, "MessageType": kind})))
+            return True
+
+    def hold(self, connection, rfile) -> None:
+        """One socket's life: ask for a sign of life, answer each, until the client is gone."""
+        with self.lock:
+            self.sockets.append(connection)
+            connection.sendall(frame(json_bytes({"MessageId": "0" * 32, "Data": 60, "MessageType": "ForceKeepAlive"})))
+        try:
+            while True:
+                opcode, payload = read_frame(rfile)
+                if opcode == 8:
+                    return
+                if opcode == 1 and json.loads(payload).get("MessageType") == "KeepAlive":
+                    with self.lock:
+                        connection.sendall(frame(json_bytes({"MessageId": "0" * 32, "MessageType": "KeepAlive"})))
+        except (OSError, struct.error, ValueError):
+            return
+        finally:
+            with self.lock:
+                self.sockets.remove(connection)
+
+
+def frame(text: bytes) -> bytes:
+    """One text message as a server's websocket frame (RFC 6455 section 5.2)."""
+    n = len(text)
+    return b"\x81" + (bytes([n]) if n < 126 else b"\x7e" + struct.pack(">H", n)) + text
+
+
+def read_frame(rfile) -> tuple:
+    """The next frame of a client, whose frames are masked and, here, short."""
+    first, second = struct.unpack("BB", rfile.read(2))
+    n = second & 0x7F
+    if n == 126:
+        n, = struct.unpack(">H", rfile.read(2))
+    mask = rfile.read(4)
+    return first & 0x0F, bytes(b ^ mask[i % 4] for i, b in enumerate(rfile.read(n)))
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(f"mock_jf: {fmt % args}", flush=True)
+
+    def _controlled(self, body=None) -> bool:
+        """Answer a request that is about controlling the app. `False`: this is not one."""
+        url, session = urlparse(self.path), self.server.session
+        parts = url.path.strip("/").split("/")
+        if self.command == "GET" and parts == ["socket"]:
+            answer = base64.b64encode(hashlib.sha1(
+                (self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            self.connection.sendall(("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                                     f"Sec-WebSocket-Accept: {answer}\r\n\r\n").encode())
+            self.close_connection = True
+            session.hold(self.connection, self.rfile)
+        elif self.command == "GET" and parts == ["Sessions"]:
+            self._send(200, json_bytes(session.rows()))
+        elif self.command == "POST" and parts == ["Sessions", "Capabilities", "Full"]:
+            session.capabilities = json.loads(body)
+            self._send(204, b"")
+        elif self.command == "POST" and parts[:2] == ["Sessions", session.ID]:
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            if parts[2:] == ["Command"]:
+                sent = session.send("GeneralCommand", {**json.loads(body), "ControllingUserId": USER_ID})
+            elif parts[2] == "Playing" and len(parts) == 4:
+                seek = {"SeekPositionTicks": int(query["seekPositionTicks"])} if "seekPositionTicks" in query else {}
+                sent = session.send("Playstate", {"Command": parts[3], **seek, "ControllingUserId": USER_ID})
+            else:
+                return False
+            self._send(204 if sent else 404, b"")
+        else:
+            if self.command == "POST" and parts[:2] == ["Sessions", "Playing"]:
+                session.report = {} if parts[-1] == "Stopped" else json.loads(body)
+            return False
+        return True
 
     def _send(self, status: int, body: bytes, ctype="application/json"):
         self.send_response(status)
@@ -132,6 +243,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self._controlled():
+            return
         path = urlparse(self.path).path.rstrip("/") or "/"
         if path == "/System/Info/Public":
             return self._send(200, json_bytes({
@@ -182,6 +295,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0") or 0)
         body = self.rfile.read(length) if length else b""
+        if self._controlled(body):
+            return
         path = urlparse(self.path).path.rstrip("/") or "/"
         if path == "/Users/Configuration":
             CONFIG.clear()
@@ -644,6 +759,8 @@ class SeededHandler(Handler):
         self._send(404, b"{}")
 
     def do_GET(self):
+        if self._controlled():
+            return
         path, q = self._request()
         if path in self.FIXED_GET:
             return super().do_GET()
@@ -674,8 +791,11 @@ class SeededHandler(Handler):
         if path in self.FIXED_POST:
             return super().do_POST()
         length = int(self.headers.get("Content-Length", "0") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
         try:
-            body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+            if self._controlled(raw):
+                return
+            body = json.loads(raw or b"{}")
         except ValueError:
             return self._unknown()
         library = self.server.library
@@ -713,10 +833,10 @@ class SeededHandler(Handler):
 
 
 def make_server(host: str, port: int, seed: int | None = None) -> ThreadingHTTPServer:
-    if seed is None:
-        return ThreadingHTTPServer((host, port), Handler)
-    httpd = ThreadingHTTPServer((host, port), SeededHandler)
-    httpd.library, httpd.lock, httpd.unknown = SeededLibrary(seed), threading.Lock(), []
+    httpd = ThreadingHTTPServer((host, port), Handler if seed is None else SeededHandler)
+    httpd.session = Session()
+    if seed is not None:
+        httpd.library, httpd.lock, httpd.unknown = SeededLibrary(seed), threading.Lock(), []
     return httpd
 
 

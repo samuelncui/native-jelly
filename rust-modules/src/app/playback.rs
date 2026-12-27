@@ -688,6 +688,7 @@ pub(crate) fn player_requests(
                     exit_player(ps, pa, refresh_hubs_at, pages);
                 }
             }
+            PlayerReq::Step { forward } => step_item(ps, pa, forward, refresh_hubs_at, pages, bridge),
             PlayerReq::Tune { up } => {
                 if let Some(row) = crate::route::adjacent_channel(ps, up) {
                     tune_channel(ps, pa, pages, bridge, row);
@@ -1236,14 +1237,7 @@ pub(crate) unsafe fn activate_player_row(
         // Recheck at activation: a queued press must not navigate an outgoing item's neighbour.
         let current = crate::appkit::player_hud::slot(ps, bridge.metadata_view());
         if !current.is_discs() || !current.enabled(btn) { return; }
-        if forward && ps.cinema.is_some() {
-            finish_playback(ps, pa, refresh_hubs_at, pages, bridge);
-        } else if !forward && crate::player::intended_pos_ns(ps) >= 5_000_000_000 {
-            request_seek(0);
-            resume_if_paused(pa);
-        } else if let Some(u) = crate::route::adjacent_episode(ps, forward) {
-            let _ = play_queue_episode(ps, pa, HUD_LINGER_MS, pages, bridge, u);
-        }
+        step_item(ps, pa, forward, refresh_hubs_at, pages, bridge);
     } else if btn == crate::appkit::player_hud::BTN_MORE {
         // …so the discs are what row 1 holds — the complement of the arm above, and the row's only
         // other occupant. OK on a control disc PRESENTS its panel on this page's own stack.
@@ -1263,6 +1257,30 @@ pub(crate) unsafe fn activate_player_row(
             player.hud.extend(now, HUD_LINGER_MS);
         }
         player.publish();
+    }
+}
+
+/// **Next and Previous**, for the transport's buttons and for another client's commands
+/// (`PlayerReq::Step`): on to the next episode; back to the start of this item, and from its first
+/// five seconds to the previous episode. A clip before a film can only be passed over, and a live
+/// channel has no start to go back to. Nothing where there is no neighbour.
+fn step_item(
+    ps: &mut crate::route::PlaybackSession,
+    pa: &mut crate::player::adapter::PlayerAdapter,
+    forward: bool,
+    refresh_hubs_at: &mut u32,
+    pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    bridge: &mut super::bridge::Bridge,
+) {
+    if ps.cinema.is_some() {
+        if forward {
+            finish_playback(ps, pa, refresh_hubs_at, pages, bridge);
+        }
+    } else if !forward && !crate::route::is_live(ps) && crate::player::intended_pos_ns(ps) >= 5_000_000_000 {
+        request_seek(0);
+        resume_if_paused(pa);
+    } else if let Some(u) = crate::route::adjacent_episode(ps, forward) {
+        let _ = play_queue_episode(ps, pa, HUD_LINGER_MS, pages, bridge, u);
     }
 }
 

@@ -4993,6 +4993,93 @@ mod lifecycle_regression_tests {
         }
     }
 
+    /// A command from another Jellyfin client, carried out as a frame carries it out.
+    fn remote(app: &mut App, command: crate::jf::remote_control::Command, now: u32) {
+        let requests = super::super::remote_control::carry_out(app, command, now).into_iter().collect();
+        let ctrl = Frame::begin(&app.player.session, app.bridge.metadata_view()).ctrl;
+        player_requests(&mut app.player.repair, &mut app.player.session, &mut app.adapters.player, requests, now, ctrl, false,
+            &mut app.refresh_hubs_at, &mut app.pages, &mut app.bridge, &mut app.ok_armed, &mut app.input.press, &mut app.repause_at);
+    }
+
+    /// **Whoever controls the playback from another device is there**, as somebody who presses a key
+    /// is: the next episode starts without the question. Without a player a command is nothing.
+    #[test]
+    fn a_command_from_another_client_ends_the_idle_time() {
+        use crate::jf::remote_control::Command;
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED a_command_from_another_client_ends_the_idle_time: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::Countdown);
+        let _still = StillWatchingGuard::set(crate::route::StillWatching::Episodes2);
+        let idle = rig.app.last_input;
+        remote(&mut rig.app, Command::Pause, 5_000);
+        assert_eq!((rig.app.last_input, paused()), (idle, false), "nothing is playing");
+
+        let mut t = playing_inside_final_credits(&mut rig);
+        an_hour_without_input(&mut rig.app, t);
+        remote(&mut rig.app, Command::Resume, t);
+        assert_eq!(rig.app.last_input, t);
+        t += crate::appkit::up_next::COUNTDOWN_MS;
+        settle(&mut rig.app, &mut t);
+        assert!(!asking(&rig.app));
+        assert_eq!(crate::route::requested_rk(&rig.app.player.session), "2", "the next episode starts by itself");
+    }
+
+    /// Next from another client answers the open question, and Stop leaves the player.
+    #[test]
+    fn another_client_can_answer_the_question_and_leave_the_player() {
+        use crate::jf::remote_control::Command;
+        let _serial = nj_base::testlock::serial();
+        for (command, goes_on) in [(Command::Next, true), (Command::Stop, false)] {
+            let Some(mut rig) = Rig::new() else {
+                eprintln!("SKIPPED another_client_can_answer_the_question_and_leave_the_player: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::Countdown);
+            let _still = StillWatchingGuard::set(crate::route::StillWatching::Episodes2);
+            let mut t = playing_inside_final_credits(&mut rig);
+            an_hour_without_input(&mut rig.app, t);
+            t += crate::appkit::up_next::COUNTDOWN_MS;
+            settle(&mut rig.app, &mut t);
+            assert!(asking(&rig.app), "premise");
+            remote(&mut rig.app, command, t);
+            settle(&mut rig.app, &mut t);
+            assert_eq!(crate::route::requested_rk(&rig.app.player.session), if goes_on { "2" } else { "1" }, "{command:?}");
+            assert_eq!(super::super::bridge::player(&rig.app.pages).is_some(), goes_on, "{command:?}");
+            assert!(!asking(&rig.app), "{command:?}");
+        }
+    }
+
+    /// Next and Previous take the way of the transport's buttons: Previous goes back to the start
+    /// first and does nothing in a clip before a film, whose button is off, and Next goes on.
+    #[test]
+    fn next_and_previous_from_another_client_do_what_the_buttons_do() {
+        use crate::jf::remote_control::Command;
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED next_and_previous_from_another_client_do_what_the_buttons_do: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let _mode = NextEpisodeGuard::set(crate::route::NextEpisodeMode::AfterCredits); // no offer in the row
+        let t = playing_inside_final_credits(&mut rig); // 30 s in
+        let clip = crate::route::Cinema { movie: Default::default(), clips: [Default::default()].into(), index: 0, tracks: None };
+        rig.app.player.session.cinema = Some(clip);
+        remote(&mut rig.app, Command::Previous, t);
+        assert_eq!(seek_pending(), -1, "in a clip");
+        rig.app.player.session.cinema = None;
+        remote(&mut rig.app, Command::Previous, t);
+        assert_eq!(seek_pending(), 0, "to the start");
+        assert_eq!(crate::route::requested_rk(&rig.app.player.session), "1");
+        remote(&mut rig.app, Command::Next, t);
+        assert_eq!(crate::route::requested_rk(&rig.app.player.session), "2", "on to the next episode");
+        assert!(super::super::bridge::player(&rig.app.pages).is_some());
+    }
+
     /// The connection is wanted only while the switch is on and the app is on screen.
     #[test]
     fn remote_control_is_connected_only_while_it_is_allowed_and_on_screen() {

@@ -25,6 +25,7 @@
 mod ass_subtitles;
 pub(crate) mod input;
 mod seek_jump;
+mod remote_command;
 pub(crate) mod overlay;
 #[cfg(test)]
 mod overlay_tests;
@@ -2368,9 +2369,9 @@ mod scrub_ownership_tests {
 
     /// The playback globals these cases read, restored on the way out. Held together with
     /// `testlock::serial()` by every caller: `duration_ns`/`playpos_ns`/`paused` are crate-wide.
-    struct Fixture(i64, i64, bool, u8, bool);
+    pub(super) struct Fixture(i64, i64, bool, u8, bool);
     impl Fixture {
-        fn new(paused: bool) -> Self {
+        pub(super) fn new(paused: bool) -> Self {
             use std::sync::atomic::Ordering::Relaxed;
             let was = Fixture(
                 crate::player::SHARED.duration_ns.load(Relaxed),
@@ -2479,13 +2480,13 @@ mod scrub_ownership_tests {
         )
     }
 
-    fn tick(page: &mut PlayerScreen, ms: u32) -> (Handled, Vec<PlayerReq>) {
+    pub(super) fn tick(page: &mut PlayerScreen, ms: u32) -> (Handled, Vec<PlayerReq>) {
         run(page, ScreenEvent::Tick(Tick { ms, dt_us: 16_000 }))
     }
 
     /// Every request that MOVES THE PLAYHEAD, whichever variant carries it — so a case counts
     /// seeks rather than asserting on one spelling of them.
-    fn seeks(reqs: Vec<PlayerReq>) -> Vec<PlayerReq> {
+    pub(super) fn seeks(reqs: Vec<PlayerReq>) -> Vec<PlayerReq> {
         reqs.into_iter()
             .filter(|r| matches!(r, PlayerReq::SeekTo(_) | PlayerReq::CommitSeek(_)))
             .collect()
