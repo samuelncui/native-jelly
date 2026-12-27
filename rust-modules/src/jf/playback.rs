@@ -360,11 +360,11 @@ pub(crate) struct ProfileAsk {
     /// Offer a conversion the bitmap formats as `Embed`. Withdrawn only to ask again for a text
     /// track the server answered as an embedded bitmap ([`Reask::Sidecar`]).
     pub embed_bitmap: bool,
-    /// A Live TV channel. Its progressive conversion is asked as MPEG-TS, not Matroska: for an
-    /// open live stream Jellyfin 12 answers a Matroska target with a `TranscodingUrl` naming no
-    /// codec at all (`/videos/<id>/stream?…&TranscodeReasons=VideoCodecNotSupported`), which
-    /// copies the channel's own MPEG-2 through, while an MPEG-TS target gets a real encode
-    /// (`stream.ts?VideoCodec=h264…`; both measured on a DVB-style channel, 2026-12-07).
+    /// A Live TV channel. Its conversion is asked as MPEG-TS, progressive or HLS: for an open live
+    /// stream Jellyfin 12 answers a Matroska or fMP4 target with a `TranscodingUrl` naming no codec
+    /// at all (`/videos/<id>/stream?…&TranscodeReasons=…`), which copies the channel's own MPEG-2
+    /// through, while an MPEG-TS target gets a real encode (`stream.ts?VideoCodec=h264…`, or
+    /// `master.m3u8` for HLS; measured on a DVB-style channel, 2026-12-07 and, for HLS, 2026-12-27).
     pub live: bool,
 }
 
@@ -415,8 +415,9 @@ pub(crate) fn device_profile(caps: &crate::catalog::capabilities::Capabilities, 
     let transcoding = match (ask.forced, ask.hls) {
         (true, _) => Vec::new(),
         // fMP4 segments (HLS PR-3): the player parses `#EXT-X-MAP` init maps and feeds fMP4/TS.
+        // A channel's are MPEG-TS ([`ProfileAsk::live`]).
         (false, Some(secs)) => vec![json!({
-            "Container": "mp4",
+            "Container": if ask.live { "ts" } else { "mp4" },
             "Type": "Video",
             "VideoCodec": hls_target_video,
             "AudioCodec": target_audio,
@@ -1801,6 +1802,17 @@ mod tests {
         assert_eq!(t["Context"], "Streaming");
         assert_eq!(t["VideoCodec"], "h264,hevc");
         assert_eq!(t["AudioCodec"], "eac3,ac3,aac,dts", "the progressive profile's list");
+    }
+
+    /// An open live stream asked for fMP4 segments is answered with a URL that names no codec, and
+    /// the server then copies the channel's own video, MPEG-2 included.
+    #[test]
+    fn a_channels_hls_conversion_asks_for_ts_segments_and_a_films_for_fmp4() {
+        for (live, container) in [(true, "ts"), (false, "mp4")] {
+            let p = profile(&ProfileAsk { direct: false, forced: false, ceiling: None, burn: false, hls: Some(2), embed_bitmap: true, live });
+            assert_eq!(p["TranscodingProfiles"][0]["Protocol"], "hls", "live: {live}");
+            assert_eq!(p["TranscodingProfiles"][0]["Container"], container, "live: {live}");
+        }
     }
 
     #[test]
