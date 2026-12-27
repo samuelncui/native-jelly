@@ -3,7 +3,7 @@
 //! The server only passes commands on. It lists this television for the other clients of the same
 //! user while two things hold: a socket opened with this sign-in's token is up, and the client has
 //! said over HTTP that it takes media commands. The second is kept in the server's memory only, so
-//! it is said again after every open ([`serve`]).
+//! it is said again after every open, and every so often while the socket stands ([`REGISTER_EVERY`]).
 //!
 //! **A socket that looks open may be dead.** The server asks for a sign of life every so many
 //! seconds (`ForceKeepAlive`). A client that misses it is taken off the list without a word: its
@@ -54,10 +54,21 @@ fn capabilities() -> serde_json::Value {
     })
 }
 
+/// How often the registration is repeated while the connection stands. Other clients may list only
+/// the devices that were active of late: Streamyfin asks the server for those of the last 6 minutes.
+/// To the server neither the answered `KeepAlive`s nor reading the library is activity, but a
+/// registration is. It also brings back one that the server has lost.
+const REGISTER_EVERY: Duration = Duration::from_secs(4 * 60);
+
 /// Hold one connection: open it, register, and hand on commands until the other end of `stop` is
 /// dropped (`Ok`) or the connection ends (`Err`, why, for the event log). Blocks for as long as
 /// that takes. `up` is told once the server lists this television.
-pub(crate) fn serve(client: &Client, stop: &UnixStream, up: impl FnOnce(), mut command: impl FnMut(Command)) -> Result<(), String> {
+pub(crate) fn serve(client: &Client, stop: &UnixStream, up: impl FnOnce(), command: impl FnMut(Command)) -> Result<(), String> {
+    serve_registering(REGISTER_EVERY, client, stop, up, command)
+}
+
+/// [`serve`] with [`REGISTER_EVERY`] as an argument, which a test cannot wait out.
+pub(crate) fn serve_registering(every: Duration, client: &Client, stop: &UnixStream, up: impl FnOnce(), mut command: impl FnMut(Command)) -> Result<(), String> {
     let jf = client.jf().ok_or("not a Jellyfin server")?;
     let (origin, auth) = (client.origin(), jf.auth_header());
     // The socket does not go through `crate::http`, which asks this for every other request.
@@ -65,18 +76,21 @@ pub(crate) fn serve(client: &Client, stop: &UnixStream, up: impl FnOnce(), mut c
         return Err("this connection may not carry a sign-in".into());
     }
     let mut socket = WebSocket::connect(&format!("{}/socket", origin.server_url()), &[auth], stop)?;
-    let registered = still_wanted(stop).and_then(|()| match jf.post_ok("/Sessions/Capabilities/Full", Some(&capabilities())) {
-        true => Ok(()),
+    let register = || still_wanted(stop).and_then(|()| match jf.post_ok("/Sessions/Capabilities/Full", Some(&capabilities())) {
+        true => Ok(Instant::now() + every),
         false => Err("the server did not take the registration".into()),
     });
-    if let Err(why) = registered {
-        socket.close();
-        return Err(why);
-    }
+    let mut register_at = match register() {
+        Ok(next) => next,
+        Err(why) => {
+            socket.close();
+            return Err(why);
+        }
+    };
     up();
     let mut alive = KeepAlive::default();
     loop {
-        match socket.next(alive.due, stop)? {
+        match socket.next(Some(alive.due.map_or(register_at, |due| due.min(register_at))), stop)? {
             Event::Stopped => {
                 socket.close();
                 return Ok(());
@@ -92,6 +106,9 @@ pub(crate) fn serve(client: &Client, stop: &UnixStream, up: impl FnOnce(), mut c
         }
         if alive.step(Instant::now())? {
             socket.send_text(r#"{"MessageType":"KeepAlive"}"#)?;
+        }
+        if Instant::now() >= register_at {
+            register_at = register()?;
         }
     }
 }

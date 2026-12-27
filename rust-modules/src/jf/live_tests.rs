@@ -212,6 +212,39 @@ fn live_playback_decisions_reports_and_watched_state() {
     let _ = ids::guid_of_key(&rk).expect("interned");
 }
 
+/// A client that lists only the devices that were active lately finds this one for as long as it is
+/// connected, because the registration is repeated. The answered signs of life are not enough.
+#[test]
+#[ignore]
+fn a_resting_connection_stays_active_by_repeating_the_registration() {
+    use super::remote_control::serve_registering;
+    use std::time::Duration;
+    let _g = nj_base::testlock::serial();
+    let app = need_live!().client;
+    assert!(nj_net::net::curl_ready());
+    let jf = app.jf().unwrap();
+    let device = jf.identity().device_id;
+    let window = 5;
+    for (every, found) in [(Duration::from_secs(2), true), (Duration::from_secs(600), false)] {
+        let (open, stop) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (up_tx, up) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let held = scope.spawn(|| serve_registering(every, &app, &stop, || up_tx.send(()).unwrap(), |_| {}));
+            up.recv_timeout(Duration::from_secs(20)).expect("connected and registered");
+            // Longer than two signs of life, which are 30 s apart. Nothing is asked meanwhile.
+            std::thread::sleep(Duration::from_secs(65));
+            let listed = |query: &str| {
+                let sessions: Vec<serde_json::Value> = jf.get(&format!("/Sessions{query}")).unwrap();
+                sessions.iter().any(|s| s["DeviceId"] == device.as_str())
+            };
+            assert_eq!(listed(&format!("?activeWithinSeconds={window}")), found, "every {every:?}");
+            assert!(listed(""), "connected all the time");
+            drop(open);
+            assert_eq!(held.join().unwrap(), Ok(()));
+        });
+    }
+}
+
 /// What another client sees and does: this one appears in the list of devices it may control once
 /// its socket is up, gets the commands sent there, and is off the list when the socket is closed.
 #[test]

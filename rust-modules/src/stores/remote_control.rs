@@ -252,6 +252,14 @@ mod tests {
         head
     }
 
+    /// Accept a registration and answer it.
+    fn registered(server: &TcpListener, status: &str) {
+        let (mut post, _) = server.accept().unwrap();
+        let head = request(&post);
+        assert!(head.starts_with("POST /Sessions/Capabilities/Full HTTP/1.1\r\n"), "{head}");
+        write!(post, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    }
+
     /// Accept a client's socket and its registration; answers the socket.
     fn listed(server: &TcpListener) -> TcpStream {
         let (mut socket, _) = server.accept().unwrap();
@@ -259,11 +267,36 @@ mod tests {
         assert!(head.starts_with("GET /socket HTTP/1.1\r\n") && head.contains("Token=\"sample\""), "{head}");
         let key = head.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap();
         write!(socket, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {}\r\n\r\n", nj_net::net::ws::accept_of(key)).unwrap();
-        let (mut post, _) = server.accept().unwrap();
-        let head = request(&post);
-        assert!(head.starts_with("POST /Sessions/Capabilities/Full HTTP/1.1\r\n"), "{head}");
-        write!(post, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        registered(server, "204 No Content");
         socket
+    }
+
+    /// While nothing else happens on the connection, the registration is said again and again, and
+    /// a server that does not take one is no longer connected to.
+    #[test]
+    fn the_registration_is_repeated_while_the_connection_stands() {
+        let _serial = nj_base::testlock::serial();
+        if !nj_net::net::curl_ready() { return; }
+        reset_servers_for_test();
+        grant::reset_for_test();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = Origin::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        crate::jf::seat::register(&origin);
+        let id = register_for_test("server", "127.0.0.1", i32::from(listener.local_addr().unwrap().port()), "sample", "client");
+        let server = std::thread::spawn(move || {
+            let mut socket = listed(&listener);
+            registered(&listener, "204 No Content");
+            registered(&listener, "503 Service Unavailable");
+            let mut rest = Vec::new();
+            socket.read_to_end(&mut rest).unwrap();
+            assert!(rest.is_empty(), "nothing was sent here meanwhile");
+        });
+        let (_open, stop) = UnixStream::pair().unwrap();
+        let held = crate::jf::remote_control::serve_registering(Duration::from_millis(20), crate::catalog::client_for(id).unwrap(), &stop, || {}, |_| {});
+        assert_eq!(held, Err("the server did not take the registration".into()));
+        server.join().unwrap();
+        crate::jf::seat::forget(&origin);
+        reset_servers_for_test();
     }
 
     fn say(socket: &mut TcpStream, text: &str) {
