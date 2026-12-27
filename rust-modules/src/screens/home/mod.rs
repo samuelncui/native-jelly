@@ -2174,9 +2174,8 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                         self.visible_activation = from.map(|key| key.elem);
                     }
                 }
-                // A hover moves focus, never the page: the pointer scrolls by the screen's edges
-                // (and a click by what it clicked). Every other move brings the page to the focus.
-                if *by != By::Pointer {
+                // A page the pointer holds stays; one it does not hold comes to the focus.
+                if !cx.focus.page_held {
                     match to_loc {
                         Some(Located::Hero(_)) => self.snap_target = 0.0,
                         Some(Located::Item(_, _)) => self.snap_target = 1.0,

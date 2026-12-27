@@ -284,7 +284,8 @@ pub struct FocusRead<K> {
     /// **The page stands where the pointer put it**, not where the focus would bring it. A wheel, the
     /// glide at the top or bottom edge and a hover set it: a hover moves the focus and never the page.
     /// A key's move of the focus, a restore and a click clear it. While it is set a page leaves its
-    /// scroll alone; otherwise it follows `current`.
+    /// scroll alone; otherwise it follows `current`. Ask this, never who moved the focus: a focus
+    /// that moves by itself, because a refresh removed its element, does not take the page back.
     pub page_held: bool,
 }
 

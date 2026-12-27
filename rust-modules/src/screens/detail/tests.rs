@@ -3742,6 +3742,38 @@ fn the_sideways_glide_moves_the_related_shelf_and_the_episode_strip() {
     clear();
 }
 
+/// **A refresh that takes the focused card away moves nothing on a detail page the pointer holds**:
+/// neither the page nor the shelf follows the focus to the neighbour it went to by itself.
+#[test]
+fn a_removed_focus_moves_no_detail_page_the_pointer_holds() {
+    let sid = ServerId::UNSET;
+    let mut page = detail(sid, "show");
+    page.related = (1..=12).map(|i| collection_member(sid, &format!("r{i}"))).collect();
+    page.extras = (1..=12).map(|i| crate::metadata::Extra { rk: format!("x{i}"), ..Default::default() }).collect();
+    let _guard = install(page);
+    let mut screen = bare(&_guard, sid, "show");
+    let measure = crate::ui::fixture::FixtureMeasure;
+    let input = |kind| ScreenEvent::Input(InputEvent { at: Default::default(),
+        source: nj_machine::machine::Source::Script, kind });
+    let y = {
+        let d = screen.detail(test_store().view()).unwrap();
+        let sec = section::SectionId::Related;
+        screen.section_top(sec.raw(), d, &measure) - screen.scroll.pos + screen.block_h(sec.raw(), d, &measure) / 2.0
+    };
+    let gone = screen.engine_key(related::elem(0).unwrap()).unwrap();
+    let near = screen.engine_key(related::elem(1).unwrap()).unwrap();
+    for _ in 0..40 { step_held(&mut screen, &input(InputKind::Pan { dx: 20.0, x: 1900.0, y }), Some(gone), true); }
+    for _ in 0..40 { step_held(&mut screen, &input(InputKind::Wheel { dy: -0.05 }), Some(gone), true); }
+    let stands = (screen.scroll_target, screen.related.scroll_x());
+    assert!(stands.0 > 0.0 && stands.1 == 800.0, "premise: the page and the shelf glided: {stands:?}");
+    let entry = screen.entry;
+    step_held(&mut screen, &ScreenEvent::FocusMoved { from: Some(FocusKey { entry, elem: gone }),
+        to: FocusKey { entry, elem: near }, by: By::Reconcile }, Some(near), true);
+    for i in 1..=60 { step_held(&mut screen, &ScreenEvent::Tick(Tick { ms: i * 16, dt_us: 16_667 }), Some(near), true); }
+    assert_eq!((screen.scroll_target, screen.related.scroll_x()), stands);
+    clear();
+}
+
 /// Extras and similar titles land above About, and similar titles below a focused Cast card. The
 /// section the viewer is in stays where it is drawn, with the scroll and with its target.
 #[test]

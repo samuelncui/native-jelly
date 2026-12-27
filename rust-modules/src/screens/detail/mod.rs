@@ -1702,10 +1702,11 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 if matches!(by, By::Dir | By::Pointer) {
                     self.open_at = None;
                 }
-                // A hover moves focus, never the page: the pointer scrolls by the screen's edges
-                // (and a click by what it clicked, the `Input` arm).
-                if *by != By::Pointer { self.release_glides(); }
-                if !cx.focus.page_held { self.reveal_focus(Some(*to), cx.measure, meta); }
+                // A page the pointer holds stays; one it does not hold comes to the focus.
+                if !cx.focus.page_held {
+                    self.release_glides();
+                    self.reveal_focus(Some(*to), cx.measure, meta);
+                }
                 if let Some(located) = self.locate(to.elem, meta) {
                     if let Located::Season(i) = located {
                         if matches!(by, By::Dir | By::Pointer) {

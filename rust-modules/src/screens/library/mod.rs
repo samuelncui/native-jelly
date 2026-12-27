@@ -1019,8 +1019,9 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                 let grid_focus = Some(*to).filter(|key| key.entry == self.entry)
                     .and_then(|key| self.pair.detail.index_of(key.elem));
                 self.pair.detail.focus_row(grid_focus.map(|index| index / self.layout.cols()), matches!(by, By::Dir | By::Pointer));
-                // A key's move along a shelf brings it back to its focus; a hover does not.
-                if *by != By::Pointer {
+                // A key's move along a shelf brings it back to its focus; a shelf on a page the
+                // pointer holds stays.
+                if !cx.focus.page_held {
                     for shelf in &mut self.shelves {
                         if shelf.elems.contains(&to.elem) { shelf.motion.unfree(); }
                     }

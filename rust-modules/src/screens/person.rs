@@ -1490,7 +1490,7 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                 {
                     self.header_marked = true;
                 }
-                if *by != By::Pointer { self.unfree_shelf(to.elem, cx); }
+                if !cx.focus.page_held { self.unfree_shelf(to.elem, cx); }
                 fx.invalidate(Provenance::Input);
                 Handled::Yes
             }
@@ -2192,6 +2192,30 @@ mod tests {
         assert!(s.scroll_target > rolled && s.scroll_target < 5.0 * SCR_H, "and ends with its content: {}", s.scroll_target);
         run(&mut s, frame(), false);
         assert_eq!(s.scroll_target, 0.0, "a page that is let go follows its focus");
+        store.run(PersonCmd::Reset);
+    }
+
+    /// A refresh that takes the focused card away leaves the shelf the pointer glided where it is.
+    #[test]
+    fn a_removed_focus_moves_no_person_shelf_the_pointer_holds() {
+        let _serial = nj_base::testlock::serial();
+        let (mut store, mut s) = seed(12, 0);
+        let measure = FixtureMeasure;
+        let (gone, near) = (focus_of(&s, &store, 0, 0), focus_of(&s, &store, 0, 1));
+        s.shelves[0].glide(500.0, 12, &SHELF_STYLE);
+        let run = |s: &mut PersonScreen, ev: ScreenEvent<PersonHost>| {
+            let mut context = cx(&measure, store.view());
+            context.focus.current = Some(near);
+            context.focus.page_held = true;
+            let mut present = nj_machine::present::Present::new();
+            let mut out = Vec::new();
+            let mut fx = Effects::new(&mut out, nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)),
+                &mut present);
+            Machine::<PersonHost>::step(s, &ev, &context, &mut fx);
+        };
+        run(&mut s, ScreenEvent::FocusMoved { from: Some(gone), to: near, by: By::Reconcile });
+        for _ in 0..60 { run(&mut s, ScreenEvent::Tick(Tick { ms: 0, dt_us: 16_667 })); }
+        assert_eq!(s.shelves[0].scroll_x(), 500.0);
         store.run(PersonCmd::Reset);
     }
 
