@@ -32,6 +32,8 @@ impl PlayerScreen {
         self.hud.dismissed = false;
         self.hud.extend(now, input::HUD_LINGER_MS);
         let request = match command {
+            // `app::remote_control` starts it, whatever page is on top.
+            Command::Play(_) => None,
             Command::Pause => Some(PlayerReq::Transport(Some(false))),
             Command::Resume => Some(PlayerReq::Transport(Some(true))),
             Command::Toggle => Some(PlayerReq::Transport(None)),
@@ -114,7 +116,7 @@ mod tests {
             let mut rig = Rig::new();
             rig.page.hud.dismissed = true;
             assert!(!rig.page.hud_up(&rig.ps, 1_000));
-            assert_eq!(rig.ask(command, 1_000), request, "{command:?}");
+            assert_eq!(rig.ask(command.clone(), 1_000), request, "{command:?}");
             assert!(rig.page.hud_up(&rig.ps, 1_000) && !rig.page.hud_up(&rig.ps, 1_000 + input::HUD_LINGER_MS), "{command:?}");
         }
         assert_eq!(Rig::new().ask(Command::Stop, 1_000), Some(PlayerReq::Exit));
@@ -133,7 +135,7 @@ mod tests {
             (Command::Seek(42 * S), 1_900, 42 * S),
             (Command::Seek(4_000 * S), 2_200, 97 * S), // never into the last three seconds
         ] {
-            assert_eq!(rig.ask(command, at), None);
+            assert_eq!(rig.ask(command.clone(), at), None);
             // CommitSeek keeps the paused film paused
             assert_eq!(seeks(tick(&mut rig.page, at + 16).1), vec![PlayerReq::CommitSeek(target)], "{command:?}");
             assert!(seeks(tick(&mut rig.page, at + 32).1).is_empty());
@@ -166,7 +168,7 @@ mod tests {
         player::SHARED.duration_ns.store(0, std::sync::atomic::Ordering::Relaxed);
         let mut rig = Rig::new();
         for command in [Command::Seek(30 * S), Command::FastForward, Command::Rewind] {
-            assert_eq!(rig.ask(command, 1_000), None);
+            assert_eq!(rig.ask(command.clone(), 1_000), None);
             assert!(seeks(tick(&mut rig.page, 1_016).1).is_empty(), "{command:?}");
         }
     }
@@ -177,7 +179,7 @@ mod tests {
         let _f = Fixture::new(false);
         player::swap_state_for_test(PlaybackState::Error);
         for command in [Command::Resume, Command::Next, Command::FastForward, Command::Seek(S)] {
-            assert_eq!(Rig::new().ask(command, 1_000), None, "{command:?}");
+            assert_eq!(Rig::new().ask(command.clone(), 1_000), None, "{command:?}");
         }
         assert_eq!(Rig::new().ask(Command::Stop, 1_000), Some(PlayerReq::Exit));
     }

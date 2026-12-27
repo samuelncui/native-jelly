@@ -789,6 +789,26 @@ pub(crate) fn exit_player(
     refresh_hubs_at: &mut u32,
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
 ) {
+    end_playback(ps, pa, pages);
+    // **The return is a `PopTo` of the ORIGIN ENTRY** (§5.1) — the page that was on top when the
+    // push was asked for, captured at the player's own mount and read back off the instance. It
+    // replaces `App.play_from: Node` plus `enter_node` plus `Trail::ensure`, which between them
+    // said "re-derive a page from a remembered description, then make the history agree". An
+    // entry needs no re-deriving and there is no second history to reconcile. A stale entry falls
+    // through `nav_pop_to`'s Home floor; a live Content entry with no identity takes the explicit
+    // Home floor in `return_from_player`, preserving `return_page`'s old anti-strand contract.
+    return_from_player(pages);
+    *refresh_hubs_at = clock::now().wrapping_add(800).max(1);
+}
+
+/// End the playback the player page is showing, and everything that belonged to it: the half of
+/// [`exit_player`] that does not leave the page, for a title that takes its place there
+/// (`content::play_chosen`).
+pub(super) fn end_playback(
+    ps: &mut crate::route::PlaybackSession,
+    pa: &mut crate::player::adapter::PlayerAdapter,
+    pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
+) {
     ps.cinema = None;
     ps.sleep = crate::route::SleepTimer::OFF;
     crate::route::cancel_play(ps); // BACK during a load: supersede, drop the landing
@@ -802,15 +822,6 @@ pub(crate) fn exit_player(
     // lives on `ps.jail_load_blocked`, and `cancel_play` at the top of this function clears it
     // via `clear_play_verdict` the same way it clears a `/decision` refusal — see that function's
     // doc for why a verdict left standing described the item the user walked away from.
-    // **The return is a `PopTo` of the ORIGIN ENTRY** (§5.1) — the page that was on top when the
-    // push was asked for, captured at the player's own mount and read back off the instance. It
-    // replaces `App.play_from: Node` plus `enter_node` plus `Trail::ensure`, which between them
-    // said "re-derive a page from a remembered description, then make the history agree". An
-    // entry needs no re-deriving and there is no second history to reconcile. A stale entry falls
-    // through `nav_pop_to`'s Home floor; a live Content entry with no identity takes the explicit
-    // Home floor in `return_from_player`, preserving `return_page`'s old anti-strand contract.
-    return_from_player(pages);
-    *refresh_hubs_at = clock::now().wrapping_add(800).max(1);
 }
 
 /// The episode is OVER — drained to EOS, or the user skipped a `final` credits marker.

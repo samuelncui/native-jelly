@@ -34,11 +34,11 @@ them and turns each one off, and Delete all local data removes them.
 Settings › Allow control from other devices is off until you turn it on. While it is on, you are
 signed in and Native Jelly is on screen, it keeps one connection to your Jellyfin server open and
 tells the server, at the start and again every few minutes, that this television takes playback
-commands: pause, seek, next, previous, stop, and the choice of audio and subtitle track. The server
-then lists the television, under its device name and as active, to your other Jellyfin clients and to
-whoever else it allows to control your devices, and passes their commands on. Turning the switch
-off, signing out or leaving Native Jelly closes the connection. While the switch is off there is no
-such connection and nothing is sent for it.
+commands: play a title, pause, seek, next, previous, stop, and the choice of audio and subtitle
+track. The server then lists the television, under its device name and as active, to your other
+Jellyfin clients and to whoever else it allows to control your devices, and passes their commands on.
+Turning the switch off, signing out or leaving Native Jelly closes the connection. While the switch is
+off there is no such connection and nothing is sent for it.
 
 ## Data stored on this television
 

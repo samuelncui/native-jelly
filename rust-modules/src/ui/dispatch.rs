@@ -71,6 +71,13 @@ where
         if groups.iter().any(|group| group.id == named) || !members.iter().any(|m| m.elem == pill) { return target; }
         FocusTarget::Elem(FocusKey { entry: self.entry, elem: pill })
     }
+
+    /// `elem` belongs to a strip that is not composed yet. A page that comes back is asked about its
+    /// focus before that when the page that left wore no strip, such as the player. The next frame has
+    /// the strip and asks again.
+    fn awaits_strip(&self, elem: &H::Elem) -> bool {
+        self.strip.is_none() && self.page.strip_reachable() && elem.index().is_some_and(|i| i >= STRIP_BASE)
+    }
 }
 
 impl<H: Host> Focusable<H> for PageWithStrip<'_, H>
@@ -129,6 +136,7 @@ where
                     elem: members.iter().find(|m| m.elem == want.elem)
                         .or_else(|| self.strip_fallback.and_then(|key| members.iter().find(|m| m.elem == key)))
                         .unwrap_or(&members[0]).elem },
+            _ if self.awaits_strip(&want.elem) => want,
             _ => self.page.reconcile(want, cx),
         }
     }
@@ -2247,7 +2255,7 @@ where
         let Some(view) = Self::owner_view(&self.nav, key.entry) else { return false; };
         let Split { views, measure, .. } = rig.split();
         let cx = parts.cx::<H>(views, measure);
-        view.place(&key.elem, &cx, At::SpringTarget).is_some()
+        view.awaits_strip(&key.elem) || view.place(&key.elem, &cx, At::SpringTarget).is_some()
             && (!check_group || view.group_of(&key.elem, &cx) == group)
     }
 

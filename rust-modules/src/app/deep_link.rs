@@ -58,20 +58,11 @@ static LAUNCH: Mutex<Option<DeepLink>> = Mutex::new(None);
 /// SAM relaunched the running app; the loop raises the window and arms any link in [`LAUNCH`].
 static RELAUNCHED: AtomicBool = AtomicBool::new(false);
 
-/// A Jellyfin GUID in any of its spellings, normalized; `None` for anything else.
-fn guid(s: &str) -> Option<String> {
-    if !s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-        return None;
-    }
-    let n = crate::jf::ids::normalize(s);
-    (n.len() == 32).then_some(n)
-}
-
 /// An optional GUID key: absent or null is `None`, a present non-GUID refuses the whole link.
 fn opt_guid(v: &serde_json::Value, key: &str) -> Result<Option<String>, ()> {
     match v.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
-        Some(s) => s.as_str().and_then(guid).map(Some).ok_or(()),
+        Some(s) => s.as_str().and_then(crate::jf::ids::guid).map(Some).ok_or(()),
     }
 }
 

@@ -9,7 +9,7 @@ import urllib.request
 import zlib
 from urllib.parse import quote
 
-from mock_jf import make_server
+from mock_jf import USER_ID, make_server
 
 # The server is on loopback; a proxy from the environment must not be asked for it.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -283,6 +283,10 @@ class Controlled(unittest.TestCase):
         post("/Sessions/Playing", {"ItemId": movie, "PositionTicks": 5, "IsPaused": False, "CanSeek": True})
         [row] = self.server.get("/Sessions")
         self.assertEqual((row["NowPlayingItem"]["Id"], row["PlayState"]["PositionTicks"]), (movie, 5))
+        post(f"/Sessions/session1/Playing?playCommand=PlayNow&itemIds={movie},{'a' * 32}&startPositionTicks=5&subtitleStreamIndex=-1")
+        self.assertEqual(self.message(stream), {"MessageId": "0" * 32, "MessageType": "Play", "Data": {
+            "PlayCommand": "PlayNow", "ItemIds": [movie, "a" * 32], "StartPositionTicks": 5, "SubtitleStreamIndex": -1,
+            "ControllingUserId": USER_ID}})
         post("/Sessions/session1/Playing/Seek?seekPositionTicks=600000000")
         asked = self.message(stream)
         self.assertEqual((asked["MessageType"], asked["Data"]["Command"], asked["Data"]["SeekPositionTicks"]),

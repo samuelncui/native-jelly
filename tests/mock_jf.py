@@ -129,6 +129,9 @@ class Session:
     A test does what a phone does, on the server's own routes:
 
         GET  /Sessions                               is it listed, and what does it report
+        POST /Sessions/session1/Playing?playCommand=PlayNow&itemIds=ID,ID
+                                                     and startPositionTicks, startIndex, mediaSourceId,
+                                                     audioStreamIndex, subtitleStreamIndex
         POST /Sessions/session1/Playing/Pause        Unpause, PlayPause, Stop, NextTrack, ...
         POST /Sessions/session1/Playing/Seek?seekPositionTicks=600000000
         POST /Sessions/session1/Command              {"Name": "SetAudioStreamIndex", "Arguments": {"Index": "2"}}
@@ -223,6 +226,10 @@ class Handler(BaseHTTPRequestHandler):
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             if parts[2:] == ["Command"]:
                 sent = session.send("GeneralCommand", {**json.loads(body), "ControllingUserId": USER_ID})
+            elif parts[2:] == ["Playing"]:
+                numbers = ("startPositionTicks", "startIndex", "audioStreamIndex", "subtitleStreamIndex")
+                data = {k[0].upper() + k[1:]: int(v) if k in numbers else v for k, v in query.items()}
+                sent = session.send("Play", {**data, "ItemIds": query["itemIds"].split(","), "ControllingUserId": USER_ID})
             elif parts[2] == "Playing" and len(parts) == 4:
                 seek = {"SeekPositionTicks": int(query["seekPositionTicks"])} if "seekPositionTicks" in query else {}
                 sent = session.send("Playstate", {"Command": parts[3], **seek, "ControllingUserId": USER_ID})

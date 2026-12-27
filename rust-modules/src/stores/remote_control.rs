@@ -12,9 +12,15 @@
 //! its own. A server says goodbye when it restarts, and a client that takes that for the end is
 //! gone from the others' lists until its next start.
 //!
+//! A title to play comes as an id, and what the player needs to know of it is asked of the server
+//! first ([`RemoteControl::look_up`]), as the signed-in user: that is also what refuses a title this
+//! user may not see.
+//!
 //! [`Machine`] is pure: it reads no clock, starts nothing and holds no channel.
 use crate::catalog::ServerId;
-use crate::jf::remote_control::Command;
+use crate::catalog_fetch::PmsMovie;
+use crate::jf::remote_control::{Command, Play};
+use crate::metadata::TrackChoice;
 use nj_base::eventlog::log;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -121,6 +127,32 @@ fn hold(target: Target, stop: &UnixStream, tx: &Sender<News>) {
     }
 }
 
+/// A title another client chose, as the player takes it.
+pub(crate) struct Chosen {
+    pub(crate) movie: PmsMovie,
+    pub(crate) start_ns: i64,
+    pub(crate) tracks: Option<TrackChoice>,
+}
+
+fn chosen(target: Target, play: &Play) -> Result<Chosen, String> {
+    let client = target.client().ok_or("the sign-in changed")?;
+    let mut item = crate::jf::remote_control::item(client, play)?;
+    let live = item.kind == "TvChannel";
+    let video = item.media_type.as_deref() == Some("Video") && !item.is_folder && item.kind != "Program";
+    if !live && !video {
+        return Err("it is nothing this app plays".into());
+    }
+    // A row plays its first version.
+    if let Some(at) = play.version.as_ref().and_then(|id| item.media_sources.iter().position(|s| crate::jf::ids::normalize(&s.id) == *id)) {
+        item.media_sources.swap(0, at);
+    }
+    Ok(Chosen {
+        movie: crate::catalog_fetch::jf_row::row(&item, client.id(), 0),
+        start_ns: if live { 0 } else { play.start_ns },
+        tracks: (play.audio.is_some() || play.subtitle.is_some()).then_some(TrackChoice { audio: play.audio, subtitle: play.subtitle }),
+    })
+}
+
 /// The machine and the connection it asks for.
 #[derive(Default)]
 pub(crate) struct RemoteControl {
@@ -128,13 +160,62 @@ pub(crate) struct RemoteControl {
     link: Option<Link>,
     /// Why the last attempt ended, so that a server that stays away is logged once.
     logged: String,
+    /// The title being looked up, for the sign-in it was chosen under.
+    look_up: Option<(Target, Receiver<Result<Chosen, String>>)>,
 }
 
 impl RemoteControl {
+    /// Ask the server about the title another client wants played, in place of one still asked
+    /// about: the last choice counts.
+    pub(crate) fn look_up(&mut self, play: Play) {
+        let Some(target) = Target::current() else { return };
+        let (tx, answer) = std::sync::mpsc::channel();
+        // A thread that could not be had drops `tx`, and that is the answer then.
+        let _ = nj_base::task::spawn_small("remote play", move || {
+            let _ = tx.send(chosen(target, &play));
+            nj_machine::idle::invalidate();
+        });
+        self.look_up = Some((target, answer));
+    }
+
+    /// The title is not wanted any more.
+    pub(crate) fn drop_look_up(&mut self) {
+        self.look_up = None;
+    }
+
+    #[cfg(all(test, feature = "hostsim"))]
+    pub(crate) fn is_looking_up(&self) -> bool {
+        self.look_up.is_some()
+    }
+
+    /// Has the title been looked up, with the answer still to be taken?
+    #[cfg(all(test, feature = "hostsim"))]
+    pub(crate) fn has_answer(&mut self) -> bool {
+        let Some((_, answer)) = &mut self.look_up else { return false };
+        let Ok(found) = answer.try_recv() else { return false };
+        let (tx, again) = std::sync::mpsc::channel();
+        let _ = tx.send(found);
+        *answer = again;
+        true
+    }
+
+    /// The answer to [`Self::look_up`], once.
+    pub(crate) fn looked_up(&mut self) -> Option<Result<Chosen, String>> {
+        let answer = match self.look_up.as_ref()?.1.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            answer => answer.unwrap_or_else(|_| Err("the worker is gone".into())),
+        };
+        self.look_up = None;
+        Some(answer)
+    }
+
     /// One frame, on the main thread. Never blocks. Returns what other clients asked for.
     pub(crate) fn tick(&mut self, now: u32, wanted: Option<Target>) -> Vec<Command> {
         if wanted.is_none() {
             self.logged.clear();
+        }
+        if self.look_up.as_ref().is_some_and(|(target, _)| Some(*target) != wanted) {
+            self.look_up = None;
         }
         let target = self.machine.tick(now, wanted);
         if self.link.as_ref().map(|link| link.target) != target {
@@ -304,6 +385,56 @@ mod tests {
         socket.write_all(text.as_bytes()).unwrap();
     }
 
+    /// The server's own word on an item decides. The version that was named is the one that plays,
+    /// with the tracks named for it, a channel starts live, and what is no video, or not to be had
+    /// by this user, is refused.
+    #[test]
+    fn a_chosen_title_is_what_the_server_says_it_is() {
+        const VERSION: &str = "000000000000000000000000000000b2";
+        let _serial = nj_base::testlock::serial();
+        if !nj_net::net::curl_ready() { return; }
+        reset_servers_for_test();
+        grant::reset_for_test();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = Origin::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        crate::jf::seat::register_with(&origin, crate::jf::seat::Seat { user_id: "member".into(), ..Default::default() });
+        set_current(register_for_test("server", "127.0.0.1", i32::from(listener.local_addr().unwrap().port()), "sample", "client"));
+        let items = [
+            (200, format!(r#""Type":"Movie","MediaType":"Video","MediaSources":[{{"Id":"a1","Container":"mkv"}},{{"Id":"{VERSION}","Container":"mp4"}}]"#)),
+            (200, r#""Type":"Episode","MediaType":"Video""#.into()),
+            (200, r#""Type":"TvChannel","MediaType":"Video""#.into()),
+            (200, r#""Type":"Series","MediaType":"Unknown","IsFolder":true"#.into()),
+            (200, r#""Type":"Audio","MediaType":"Audio","MediaSources":[{"Id":"a1"}]"#.into()),
+            (404, String::new()),
+        ];
+        let answers = items.clone();
+        let server = std::thread::spawn(move || for (status, item) in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            let head = request(&stream);
+            assert!(head.starts_with("GET /Items/000000000000000000000000000000a1?userId=member "), "{head}");
+            let body = if status == 200 { format!(r#"{{"Id":"000000000000000000000000000000a1","Name":"A film",{item}}}"#) } else { String::new() };
+            write!(stream, "HTTP/1.1 {status} -\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let play = Play {
+            item: "000000000000000000000000000000a1".into(),
+            start_ns: 5, version: Some(VERSION.into()), audio: Some(3), subtitle: Some(0),
+        };
+        let answers: Vec<_> = items.iter().map(|_| chosen(Target::current().unwrap(), &play)
+            .map(|c| (c.movie.kind, c.movie.part, c.start_ns, c.tracks))).collect();
+        server.join().unwrap();
+        let tracks = Some(TrackChoice { audio: Some(3), subtitle: Some(0) });
+        assert_eq!(answers, [
+            Ok((0, format!("/Videos/000000000000000000000000000000a1/stream.mp4?static=true&MediaSourceId={VERSION}"), 5, tracks)),
+            Ok((3, String::new(), 5, tracks)),
+            Ok((crate::catalog_fetch::KIND_CHANNEL, "/LiveTv/Channels/000000000000000000000000000000a1".into(), 0, tracks)),
+            Err("it is nothing this app plays".into()),
+            Err("it is nothing this app plays".into()),
+            Err("the server answered 404 for the item".into()),
+        ]);
+        crate::jf::seat::forget(&origin);
+        reset_servers_for_test();
+    }
+
     /// Through the registry, libcurl and a loopback server: the commands that arrive, a clean close
     /// that is followed by another connection, and the end when nothing is wanted any more.
     #[test]
@@ -340,7 +471,7 @@ mod tests {
         let mut await_command = |control: &mut RemoteControl| loop {
             clock += 100;
             assert!(clock < 2_000_000, "no command came within 20 s");
-            if let Some(command) = control.tick(clock, wanted).first() { return *command; }
+            if let Some(command) = control.tick(clock, wanted).pop() { return command; }
             std::thread::sleep(Duration::from_millis(1));
         };
         assert_eq!(await_command(&mut control), Command::Pause);

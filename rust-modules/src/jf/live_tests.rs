@@ -250,7 +250,7 @@ fn a_resting_connection_stays_active_by_repeating_the_registration() {
 #[test]
 #[ignore]
 fn another_client_finds_this_one_and_its_commands_arrive() {
-    use super::remote_control::{serve, Command};
+    use super::remote_control::{item, serve, Command, Play};
     use std::sync::mpsc;
     use std::time::Duration;
     let _g = nj_base::testlock::serial();
@@ -263,6 +263,13 @@ fn another_client_finds_this_one_and_its_commands_arrive() {
     let phone = phone.jf().unwrap();
     let me = phone.user_id().unwrap();
     let device = app.jf().unwrap().identity().device_id;
+    let films: serde_json::Value = phone.get(&format!("/Items?userId={me}&Recursive=true&IncludeItemTypes=Movie&Limit=1")).unwrap();
+    let film = ids::guid(films["Items"][0]["Id"].as_str().expect("a film on the server")).unwrap();
+    let play = Play { item: film.clone(), start_ns: 30_000_000_000, version: Some(film.clone()), audio: Some(2), subtitle: Some(0) };
+    let read = item(&app, &play).unwrap();
+    assert_eq!((read.kind.as_str(), read.media_type.as_deref(), read.media_sources.len()), ("Movie", Some("Video"), 1));
+    let gone = item(&app, &Play { item: "0123456789abcdef0123456789abcdef".into(), ..Default::default() });
+    assert_eq!(gone.err().as_deref(), Some("the server answered 404 for the item"));
     let listed = || {
         let sessions: Vec<serde_json::Value> = phone.get(&format!("/Sessions?controllableByUserId={me}")).unwrap();
         sessions.into_iter().find(|s| s["DeviceId"] == device.as_str())
@@ -294,6 +301,11 @@ fn another_client_finds_this_one_and_its_commands_arrive() {
         assert!(phone.post_ok(&format!("/Sessions/{id}/Command"), Some(&body)), "{name}");
         assert_eq!(commands.recv_timeout(wait), Ok(asked), "{name}");
     }
+
+    let chosen = |how: &str| phone.post_ok(&format!("/Sessions/{id}/Playing?playCommand={how}&itemIds={film}&startPositionTicks=300000000\
+        &mediaSourceId={film}&audioStreamIndex=1&subtitleStreamIndex=-1"), None::<&()>);
+    assert!(chosen("PlayNext") && chosen("PlayNow"));
+    assert_eq!(commands.recv_timeout(wait), Ok(Command::Play(play)), "PlayNext is not carried out");
 
     // Past the server's 60 seconds, so that only an answered sign of life keeps the client listed.
     std::thread::sleep(Duration::from_secs(95));

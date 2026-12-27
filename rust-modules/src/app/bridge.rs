@@ -2996,7 +2996,7 @@ fn tracks_probe(d: &Dispatcher<AppHost>) -> (bool, i32) {
     (true, page)
 }
 
-fn surface_up(d: &Dispatcher<AppHost>, which: impl Fn(&AppArg) -> bool) -> bool {
+pub(super) fn surface_up(d: &Dispatcher<AppHost>, which: impl Fn(&AppArg) -> bool) -> bool {
     d.nav
         .modals
         .surfaces
@@ -3107,6 +3107,11 @@ pub(crate) fn owns_input(d: &Dispatcher<AppHost>) -> bool {
 /// page of the family to be up (`nativejelly-legaldoc`, `nativejelly-alert`).
 pub(crate) fn surface_word(d: &Dispatcher<AppHost>) -> Option<&'static str> {
     d.top_surface_name()
+}
+
+/// A page change is asked for or in its transition: the page on top is about to be another one.
+pub(crate) fn page_changes(d: &Dispatcher<AppHost>) -> bool {
+    d.has_pending_navigation() || d.nav.tabs.stack.pending_dest().is_some()
 }
 
 /// The host page under the surfaces is FROZEN (§8.3): the loop skips its update.

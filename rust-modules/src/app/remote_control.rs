@@ -1,8 +1,10 @@
 //! **Another Jellyfin client controls this television**: the loop's half. Each frame it says what
 //! should be connected (`stores::remote_control` does the rest) and turns what arrived into the
 //! requests the player page makes of its own keys, so that a command and a key take one way from
-//! there (`playback::player_requests`).
+//! there (`playback::player_requests`). A title to play takes the way of Play on its own page
+//! (`content::play_chosen`), whatever page the viewer is on.
 use super::*;
+use crate::jf::remote_control::Command;
 use crate::screens::registry::PlayerReq;
 use crate::stores::remote_control::Target;
 
@@ -22,7 +24,18 @@ pub(super) fn step(app: &mut App, now: u32) -> Vec<PlayerReq> {
     app.remote_control.tick(now, wanted).into_iter().filter_map(|command| carry_out(app, command, now)).collect()
 }
 
-pub(super) fn carry_out(app: &mut App, command: crate::jf::remote_control::Command, now: u32) -> Option<PlayerReq> {
+pub(super) fn carry_out(app: &mut App, command: Command, now: u32) -> Option<PlayerReq> {
+    if let Command::Play(play) = command {
+        match refusal(app) {
+            Some(why) => log(&format!("remote control: Play refused: {why}")),
+            None => app.remote_control.look_up(play),
+        }
+        return None;
+    }
+    if command == Command::Stop {
+        app.remote_control.drop_look_up();
+        super::content::drop_held_feature();
+    }
     let Some(player) = super::bridge::player_mut(&mut app.pages) else {
         log(&format!("remote control: {command:?}, but nothing is playing"));
         return None;
@@ -36,4 +49,37 @@ pub(super) fn carry_out(app: &mut App, command: crate::jf::remote_control::Comma
         super::bridge::dismiss_player_overlays(&mut app.pages);
     }
     request
+}
+
+/// Why nothing may be started on the page in front of the viewer. The sign-in whose commands arrive
+/// here is not yet, or no longer, somebody sitting down to watch: it has to be chosen, or answered
+/// for, on the television first.
+fn refusal(app: &App) -> Option<&'static str> {
+    match app.route() {
+        AppArg::Login => Some("the sign-in page is up"),
+        AppArg::Profiles => Some("the page that asks who is watching is up"),
+        AppArg::Onboard => Some("the first-run pages are up"),
+        _ => super::bridge::consent_up(&app.pages).then_some("the first-run pages are up"),
+    }
+}
+
+/// Play the title that was chosen, once the server has said what it is. A page change under way
+/// ends first, because the player goes over the page the viewer arrives at.
+pub(super) fn play_looked_up(app: &mut App, now: u32) {
+    if super::bridge::page_changes(&app.pages) {
+        return;
+    }
+    let Some(answer) = app.remote_control.looked_up() else { return };
+    let chosen = match refusal(app) {
+        Some(why) => Err(why.to_owned()),
+        None => answer,
+    };
+    match chosen {
+        Ok(chosen) => {
+            log(&format!("remote control: Play rk={} from {} s", chosen.movie.rk, chosen.start_ns / 1_000_000_000));
+            app.last_input = now;
+            super::content::play_chosen(app, chosen, now);
+        }
+        Err(why) => log(&format!("remote control: Play refused: {why}")),
+    }
 }

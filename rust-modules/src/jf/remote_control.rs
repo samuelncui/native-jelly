@@ -20,9 +20,11 @@ use serde::Deserialize;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-/// What another client can ask of the playback on this television.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What another client can ask of this television.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
+    /// Play this title.
+    Play(Play),
     Pause,
     Resume,
     Toggle,
@@ -39,15 +41,40 @@ pub(crate) enum Command {
     Subtitle(i64),
 }
 
+/// A title to play, as the other client named it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Play {
+    /// The item's normalized GUID.
+    pub item: String,
+    /// Where to start, in nanoseconds: the beginning when the client named no position. The web
+    /// client names the one to resume at, and for "from the beginning" it leaves the field out.
+    pub start_ns: i64,
+    /// The media source (the version), as a normalized GUID, when one was chosen.
+    pub version: Option<String>,
+    /// The tracks that were chosen, with this app's ids for them; subtitle 0 is off.
+    pub audio: Option<i64>,
+    pub subtitle: Option<i64>,
+}
+
+/// The item a [`Play`] names, as the signed-in user may see it, or why there is none.
+pub(crate) fn item(client: &Client, play: &Play) -> Result<super::models::BaseItemDto, String> {
+    let jf = client.jf().ok_or("not a Jellyfin server")?;
+    let user = jf.user_id().ok_or("the server did not say who is signed in")?;
+    match jf.get_status(&super::api::Q::new(format!("/Items/{}", play.item)).s("userId", &user).build()) {
+        (Some(_), Some(item)) => Ok(item),
+        (Some(status), None) => Err(format!("the server answered {status} for the item")),
+        (None, _) => Err("the server did not answer".into()),
+    }
+}
+
 /// The general commands this app carries out. Pause, seek and their like are no general commands:
 /// every client that takes media control is sent them.
 const SUPPORTED_COMMANDS: [&str; 2] = ["SetAudioStreamIndex", "SetSubtitleStreamIndex"];
 
 /// The body of `POST /Sessions/Capabilities/Full`: what this app can be asked to do, and no more.
-/// The list of media types it can be told to start is empty, because it is not.
 fn capabilities() -> serde_json::Value {
     serde_json::json!({
-        "PlayableMediaTypes": [],
+        "PlayableMediaTypes": ["Video"],
         "SupportedCommands": SUPPORTED_COMMANDS,
         "SupportsMediaControl": true,
         "SupportsPersistentIdentifier": true,
@@ -179,6 +206,23 @@ fn parse(text: &str) -> Message {
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
+    struct PlayRequest {
+        play_command: String,
+        #[serde(default)]
+        item_ids: Vec<String>,
+        #[serde(default)]
+        start_index: Option<usize>,
+        #[serde(default)]
+        start_position_ticks: Option<i64>,
+        #[serde(default)]
+        media_source_id: Option<String>,
+        #[serde(default)]
+        audio_stream_index: Option<i64>,
+        #[serde(default)]
+        subtitle_stream_index: Option<i64>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
     struct General {
         name: String,
         #[serde(default)]
@@ -223,7 +267,20 @@ fn parse(text: &str) -> Message {
             };
             (name, asked)
         }
-        "Play" => (message_type, None),
+        "Play" => {
+            let Some(asked) = data::<PlayRequest>(text) else { return not_carried_out(&message_type) };
+            // The one to start with. The rest is a queue, which this app has only for a series: its
+            // own next episode follows. `PlayNext` and `PlayLast` add to a queue.
+            let item = asked.item_ids.get(asked.start_index.unwrap_or(0)).and_then(|id| super::ids::guid(id));
+            let play = item.filter(|_| asked.play_command == "PlayNow").map(|item| Play {
+                item,
+                start_ns: super::ticks::to_ns(asked.start_position_ticks.unwrap_or(0)),
+                version: asked.media_source_id.as_deref().and_then(super::ids::guid),
+                audio: asked.audio_stream_index.map(super::ids::track_id).filter(|id| *id > 0),
+                subtitle: asked.subtitle_stream_index.map(super::ids::track_id),
+            });
+            (asked.play_command, play.map(Command::Play))
+        }
         _ => return Message::Notice,
     };
     command.map_or_else(|| not_carried_out(&name), Message::Command)
@@ -245,6 +302,10 @@ mod tests {
 
     fn general(name: &str, arguments: &str) -> String {
         format!(r#"{{"MessageId":"3d87ff794e014f46a385a84a9aa766b0","Data":{{"Name":"{name}","ControllingUserId":"00000000000000000000000000000001","Arguments":{{{arguments}}}}},"MessageType":"GeneralCommand"}}"#)
+    }
+
+    fn play(command: &str, rest: &str) -> String {
+        format!(r#"{{"MessageId":"3d87ff794e014f46a385a84a9aa766b0","Data":{{{rest},"PlayCommand":"{command}","ControllingUserId":"00000000000000000000000000000001"}},"MessageType":"Play"}}"#)
     }
 
     fn ignored(name: &str) -> Message {
@@ -276,7 +337,17 @@ mod tests {
         assert_eq!(parse(r#"{"MessageId":"3516e03cfbaa49878c00d9933adcca85","Data":60,"MessageType":"ForceKeepAlive"}"#), Message::ForceKeepAlive(Duration::from_secs(60)));
         assert_eq!(parse(r#"{"MessageId":"44374c0d36364e14afd0b53a38874318","MessageType":"KeepAlive"}"#), Message::KeepAlive);
 
-        assert_eq!(parse(r#"{"MessageId":"c2","Data":{"ItemIds":["000000000000000000000000000000a1"],"StartPositionTicks":300000000,"PlayCommand":"PlayNow","ControllingUserId":"00000000000000000000000000000001","SubtitleStreamIndex":0,"AudioStreamIndex":2,"StartIndex":0},"MessageType":"Play"}"#), ignored("Play"));
+        let (film, other) = ("000000000000000000000000000000a1", "000000000000000000000000000000a2");
+        assert_eq!(parse(&play("PlayNow", &format!(r#""ItemIds":["{film}"],"StartPositionTicks":300000000,"SubtitleStreamIndex":0,"AudioStreamIndex":2,"MediaSourceId":"{other}","StartIndex":0"#))),
+            Message::Command(Command::Play(Play { item: film.into(), start_ns: 30_000_000_000, version: Some(other.into()), audio: Some(3), subtitle: Some(1) })));
+        // the server lists the episodes that follow behind the one that was chosen
+        assert_eq!(parse(&play("PlayNow", &format!(r#""ItemIds":["{film}","{other}"]"#))),
+            Message::Command(Command::Play(Play { item: film.into(), ..Default::default() })));
+        assert_eq!(parse(&play("PlayNow", &format!(r#""ItemIds":["{film}","{other}"],"StartIndex":1,"SubtitleStreamIndex":-1,"AudioStreamIndex":-1"#))),
+            Message::Command(Command::Play(Play { item: other.into(), subtitle: Some(0), ..Default::default() })));
+        for queued in ["PlayNext", "PlayLast"] {
+            assert_eq!(parse(&play(queued, &format!(r#""ItemIds":["{film}"]"#))), ignored(queued));
+        }
         assert_eq!(parse(&general("SetVolume", r#""Volume":"35""#)), ignored("SetVolume"));
         assert_eq!(parse(&general("ToggleMute", "")), ignored("ToggleMute"));
         assert_eq!(parse(&general("GoHome", "")), ignored("GoHome"));
@@ -300,6 +371,10 @@ mod tests {
         assert_eq!(parse(&general("SetAudioStreamIndex", r#""Index":"two""#)), ignored("SetAudioStreamIndex"));
         assert_eq!(parse(r#"{"MessageType":"Playstate"}"#), ignored("Playstate"));
         assert_eq!(parse(&general("The Name of a Film (2001)", "")), ignored("a command without a name"));
+        for nothing_to_play in [r#""ItemIds":[]"#, r#""StartIndex":0"#, r#""ItemIds":["../Users"]"#,
+            r#""ItemIds":["000000000000000000000000000000a1"],"StartIndex":1"#] {
+            assert_eq!(parse(&play("PlayNow", nothing_to_play)), ignored("PlayNow"), "{nothing_to_play}");
+        }
         for nothing in ["", "[]", "{}", "42"] {
             assert_eq!(parse(nothing), Message::Notice, "{nothing}");
         }
@@ -308,7 +383,7 @@ mod tests {
     #[test]
     fn only_what_is_carried_out_is_registered() {
         let said = capabilities();
-        assert_eq!(said["PlayableMediaTypes"], serde_json::json!([]));
+        assert_eq!(said["PlayableMediaTypes"], serde_json::json!(["Video"]));
         assert_eq!(said["SupportsMediaControl"], true);
         for name in said["SupportedCommands"].as_array().unwrap() {
             assert!(matches!(parse(&general(name.as_str().unwrap(), r#""Index":"1""#)), Message::Command(_)), "{name}");
