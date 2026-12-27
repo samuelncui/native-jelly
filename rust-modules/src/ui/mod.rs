@@ -148,7 +148,7 @@ pub fn guard(f: impl FnOnce()) {
         nj_gfx::gfx::clip_clear();
         // Log the FIRST recovery only. `app::install_panic_logger` already writes the panic's
         // message + source location to BOTH the event log and the persistent crash log for every
-        // panic, so the only news here is "the frame was dropped and the GL clip was released" —
+        // panic that is not caught on purpose, so the only news here is "the frame was dropped and the GL clip was released" —
         // and the thing that panics in a draw panics 60x/sec, so repeating this line would double
         // an already-flooding stream while telling nobody anything new. One line marks that the
         // barrier is what is keeping the app alive; the hook's lines say what is wrong.

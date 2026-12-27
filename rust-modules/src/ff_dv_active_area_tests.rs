@@ -137,10 +137,8 @@ fn profile_5_is_corrected_too() {
     assert_eq!((parse(&out).dovi_profile, offsets(&out)), (5, Some((0, 0, 0, 0))));
 }
 
-/// The parser panics on a level 8 block of a length it does not know. The film goes on as it did
-/// without the parser, and the rest of it is not tried.
-#[test]
-fn a_block_the_parser_does_not_know_does_not_end_the_film() {
+/// An RPU with a level 8 block of a length the parser does not know, and a right CRC.
+fn unknown_to_the_parser() -> Vec<u8> {
     let mut rbsp = sei_rbsp(&cm_v4()[2..]);
     rbsp[1225 / 8] ^= 0x80 >> (1225 % 8);
     let end = rbsp.len() - 1;
@@ -148,11 +146,37 @@ fn a_block_the_parser_does_not_know_does_not_end_the_film() {
     let right = crc(&rbsp[1..end - 4]).to_be_bytes();
     rbsp[end - 4..end].copy_from_slice(&right);
     assert!(crc_is_right(&rbsp));
-    let unknown = [vec![0x7c, 0x01], rbsp].concat();
+    [vec![0x7c, 0x01], rbsp].concat()
+}
+
+/// The parser panics on a level 8 block of a length it does not know. The film goes on as it did
+/// without the parser, and the rest of it is not tried.
+#[test]
+fn a_block_the_parser_does_not_know_does_not_end_the_film() {
+    let unknown = unknown_to_the_parser();
     assert!(std::panic::catch_unwind(|| DoviRpu::parse_rpu(&unknown[2..]).is_ok()).is_err(), "what the test is about");
     let mut conversion = DvP7Conversion::default();
     assert_eq!(fed_with(SPS_3840X1604, &unknown, &mut conversion), unknown);
     assert_eq!(fed_with(SPS_3840X1604, &cm_v4(), &mut conversion), cm_v4());
+}
+
+/// The panic hook asks this to tell the parser's panic from a crash.
+#[test]
+fn a_panic_of_the_parser_is_an_expected_one() {
+    static SEEN: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+    let _serial = nj_base::testlock::serial();
+    let (before, here) = (std::panic::take_hook(), std::thread::current().id());
+    std::panic::set_hook(Box::new(move |_| {
+        if std::thread::current().id() == here {
+            SEEN.lock().unwrap().push(nj_base::unwind::expected());
+        }
+    }));
+    let unknown = unknown_to_the_parser();
+    let out = fed_with(SPS_3840X1604, &unknown, &mut DvP7Conversion::default());
+    std::panic::set_hook(before);
+    assert_eq!(out, unknown);
+    assert_eq!(*SEEN.lock().unwrap(), [true]);
+    assert!(!nj_base::unwind::expected(), "the mark ends with the call");
 }
 
 /// Profile 7 on its way to 8.1: `dovi_tool`'s conversion, with the offsets cleared where the bars are gone.

@@ -52,7 +52,7 @@ impl ActiveArea {
         let started = std::time::Instant::now();
         let rbsp = sei_rbsp(nal.get(2..)?);
         let rewritten = if crc_is_right(&rbsp) {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.rewrite_rbsp(&rbsp))).unwrap_or_else(|_| {
+            nj_base::unwind::catch_expected(std::panic::AssertUnwindSafe(|| self.rewrite_rbsp(&rbsp))).unwrap_or_else(|_| {
                 self.unreadable = true;
                 crate::player::log("ff: Dolby Vision active area: this stream's RPUs are not known to the parser, fed as they are");
                 None

@@ -65,7 +65,8 @@ pub(crate) fn desktop_window_size() -> (c_int, c_int) {
 /// an empty `/var/log/reports/librdx/`.
 ///
 /// The line this hook writes is also the crash channel's PANIC input: `telemetry::crashreport`
-/// reads the log on the next launch, hashes the message and sends the location only.
+/// reads the log on the next launch, hashes the message and sends the location only. So a panic that
+/// is caught on purpose (`nj_base::unwind::catch_expected`) goes to the event log alone.
 pub(crate) fn install_panic_logger() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -83,13 +84,15 @@ pub(crate) fn install_panic_logger() {
         let thread = cur.name().unwrap_or("?");
         let line = format!("*** RUST PANIC [{thread}] at {loc}: {msg}");
         log(&line);
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&nj_base::paths::in_runtime_dir(nj_base::paths::runtime_file::CRASH))
-        {
-            let _ = writeln!(f, "{line}");
+        if !nj_base::unwind::expected() {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&nj_base::paths::in_runtime_dir(nj_base::paths::runtime_file::CRASH))
+            {
+                let _ = writeln!(f, "{line}");
+            }
         }
         default(info); // preserve default behaviour (stderr -> nativejelly-stderr.log)
     }));
@@ -115,6 +118,24 @@ pub(super) fn finish_graphics<T>(owner: T, delete_context: impl FnOnce(), quit_s
     drop(owner);
     delete_context();
     quit_sdl();
+}
+
+#[cfg(test)]
+mod panic_logger_tests {
+    #[test]
+    fn a_panic_caught_on_purpose_is_not_recorded_as_a_crash() {
+        let _serial = nj_base::testlock::serial();
+        super::install_panic_logger();
+        // The crash log is append-only and may hold an earlier run's lines: the markers are this run's.
+        let [caught, ours] = ["caught on purpose", "a fault of ours"].map(|what| format!("{what}, run {}", std::process::id()));
+        assert!(nj_base::unwind::catch_expected(|| panic!("{caught}")).is_err());
+        let _ = std::panic::catch_unwind(|| panic!("{ours}"));
+        let _ = std::panic::take_hook();
+        let crash = nj_base::paths::in_runtime_dir(nj_base::paths::runtime_file::CRASH);
+        let recorded = std::fs::read_to_string(crash).unwrap_or_default();
+        assert!(!recorded.contains(&caught), "{recorded}");
+        assert!(recorded.contains(&ours), "{recorded}");
+    }
 }
 
 #[cfg(test)]
