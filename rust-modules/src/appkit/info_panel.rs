@@ -392,17 +392,18 @@ impl InfoPanelState {
         // row's contribution is gated on `n > 0` — whether the chip row ACTUALLY has something to draw
         // — not `has_tags`; see the comment above where `chips`/`n` are built for why those are two
         // different questions once a fit can drop every candidate.
-        let span = title_h
-            + if syn_h > 0.0 { gap_title + syn_h } else { 0.0 }
-            + if n > 0 { gap_tags + tag_h } else { 0.0 };
+        // A channel's tag row is its programme's channel and times, which stand right under its name,
+        // before what it is about: whichever comes first under the title takes the title's distance.
+        let (tag_gap, syn_gap) = if live && n > 0 { (gap_title, gap_tags) } else { (gap_tags, gap_title) };
+        let tag_block = if n > 0 { tag_gap + tag_h } else { 0.0 };
+        let syn_block = if syn_h > 0.0 { syn_gap + syn_h } else { 0.0 };
+        let span = title_h + syn_block + tag_block;
         let mut ty = cyt + (ch - span) * 0.5;
         title_v.draw(p, Rect::new(tx, ty, tw, 0.0));
         ty += title_h;
-        // the programme's channel and times stand right under its name, before what it is about
-        let tags_y = if live { ty } else { ty + if syn_h > 0.0 { gap_title + syn_h } else { 0.0 } };
+        let (tags_y, syn_y) = if live { (ty, ty + tag_block) } else { (ty + syn_block, ty) };
         if syn_h > 0.0 {
-            let above = if live && n > 0 { gap_tags + tag_h } else { 0.0 };
-            syn_v.draw(p, Rect::new(tx, ty + above + gap_title, tw, 0.0));
+            syn_v.draw(p, Rect::new(tx, syn_y + syn_gap, tw, 0.0));
         }
         // metadata line (genres · year · duration) + capability badges, centred on the tag row —
         // `chips`/`n` were already measured and fit above, so this is draw-only.
@@ -423,7 +424,7 @@ impl InfoPanelState {
         // promise once it crosses a border. [`chips_that_fit`] is the pure packer that turns the
         // measured candidates into a cut, so the maths is pinned by a host test with no font involved.
         if n > 0 {
-            let my = tags_y + gap_tags + tag_h * 0.5; // vertical centre of the tag row
+            let my = tags_y + tag_gap + tag_h * 0.5; // vertical centre of the tag row
             let mut mx = tx;
             for (i, chip) in chips.iter().take(n).enumerate() {
                 if i > 0 {
