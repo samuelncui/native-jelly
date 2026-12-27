@@ -290,6 +290,14 @@ fn a_chosen_audio_track_that_cannot_direct_play_is_converted_not_swapped() {
     });
     assert_eq!(playback_info_body(&requests)["AudioStreamIndex"], 2, "a carried id still yields to smart direct play");
     assert_eq!(plan.acodec, "ac3");
+
+    // …and so does the TrueHD track that was on in the title before: it converts nothing.
+    let (plan, requests) = resolve_jf(playback_info(true, "mkv", streams, None), default_user(), audio(), Vec::new(), |env| {
+        let before = env.cached_item.as_ref().expect("item");
+        env.carried = Some(super::super::plan::previous_tracks(before, 2, 0, false));
+    });
+    assert_eq!(playback_info_body(&requests)["EnableDirectPlay"], true);
+    assert_eq!(plan.acodec, "ac3");
 }
 
 /// **A chosen Off beats a subtitle the user's preferences would turn on** (`SubtitleMode::Always`
@@ -673,6 +681,11 @@ fn an_external_file_that_starts_by_itself_is_asked_for_on_every_path() {
     let (plan, requests) = resolve_jf(playback_info(true, "mkv", HEVC_EAC3, None), me(), eac3_only(), tracks(), |_| {});
     assert_eq!(playback_info_body(&requests)["SubtitleStreamIndex"], 2, "a direct play");
     assert_eq!((plan.sub_sidecar_sid, plan.sub_sid), (Some(3), 0));
+    // The same for a file that is kept from before, which the rule here would not give.
+    let (plan, requests) = resolve_jf(playback_info(true, "mkv", HEVC_EAC3, None),
+        user_config(None, true, Some("eng"), "None"), eac3_only(), tracks(), |env| env.subtitle_override = Some(3));
+    assert_eq!(playback_info_body(&requests)["SubtitleStreamIndex"], 2, "a kept file, on a direct play");
+    assert_eq!(plan.sub_sidecar_sid, Some(3));
 
     resolve_and_apply_jf(
         playback_info(false, "mkv", &truehd_streams(&subs), Some(&truehd_remux_url())),

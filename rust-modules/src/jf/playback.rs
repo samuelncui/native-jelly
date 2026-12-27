@@ -1294,6 +1294,8 @@ impl Jf<'_> {
             subtitle: lang(c.subtitle_language_preference),
             subtitle_mode: c.subtitle_mode,
             play_default_audio_track: c.play_default_audio_track,
+            remember_audio: c.remember_audio_selections.unwrap_or(true),
+            remember_subtitles: c.remember_subtitle_selections.unwrap_or(true),
         })
     }
 
@@ -1430,6 +1432,10 @@ pub struct LanguagePrefs {
     pub subtitle_mode: String,
     /// `PlayDefaultAudioTrack` — the file's default track wins over the language preference.
     pub play_default_audio_track: bool,
+    /// `RememberAudioSelections` / `RememberSubtitleSelections` ("Set audio/subtitle track based
+    /// on previous item" in the web client).
+    pub remember_audio: bool,
+    pub remember_subtitles: bool,
 }
 
 #[cfg(test)]

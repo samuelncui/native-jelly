@@ -444,3 +444,112 @@ fn only_an_eac3_atmos_track_is_logged_as_declared_immersive() {
         assert!(line.contains(codec) && line.contains("not declared"), "{codec}: {line}");
     }
 }
+
+fn worded(id: i64, lang: &str, codec: &str, title: &str) -> crate::metadata::Stream {
+    crate::metadata::Stream {
+        id,
+        index: id - 1,
+        lang_code: lang.into(),
+        codec: codec.into(),
+        display_title: title.into(),
+        ..Default::default()
+    }
+}
+
+/// **The web client's score** (`rankStreamType`): codec 1, place among the tracks of the kind 1,
+/// display title 2, language other than `und` 2; 3 or more is the same track.
+#[test]
+fn the_track_of_the_next_title_is_scored_as_the_web_client_scores_it() {
+    let before = [worded(1, "eng", "srt", "English"), worded(2, "chi", "ass", "Chinese")];
+    let untagged = [worded(1, "und", "srt", ""), worded(2, "und", "srt", "")];
+    let cases: &[(&str, &[crate::metadata::Stream], usize, &[crate::metadata::Stream], Option<i64>)] = &[
+        ("the same list", &before, 1, &before, Some(2)),
+        ("the same index but another language and title", &before, 1,
+            &[worded(1, "eng", "srt", "English"), worded(2, "fre", "ass", "French")], None),
+        ("the same title and language at another place", &before, 1,
+            &[worded(1, "chi", "srt", "Chinese"), worded(2, "eng", "srt", "English")], Some(1)),
+        ("the track is missing", &before, 1, &[worded(1, "eng", "srt", "English")], None),
+        ("a language with the codec is enough", &before, 1,
+            &[worded(1, "chi", "ass", "Other"), worded(2, "eng", "srt", "English")], Some(1)),
+        ("a language alone is not", &before, 1, &[worded(1, "chi", "srt", "Other")], None),
+        ("`und` is no language: codec and place are 2 points", &untagged, 0, &untagged, None),
+        ("only codec and place alike", &before, 0, &[worded(1, "ger", "srt", "German")], None),
+        ("the codes compare as sent", &before, 1, &[worded(1, "zho", "srt", "Other")], None),
+        ("the higher score wins", &before, 1,
+            &[worded(1, "chi", "ass", "Other"), worded(2, "chi", "ass", "Chinese")], Some(2)),
+        ("a tie goes to the first", &before, 1,
+            &[worded(3, "chi", "ass", "Other"), worded(4, "eng", "srt", "x"), worded(5, "chi", "ass", "Other")], Some(3)),
+    ];
+    for (name, previous, place, next, wanted) in cases {
+        let playing = crate::metadata::PlayingItem::with_subs(previous.to_vec());
+        let PreviousSubtitle::Track(prev) =
+            previous_tracks(&playing, 0, previous[*place].id, false).subtitle.expect("a track was on")
+        else {
+            panic!("{name}: a track was on");
+        };
+        assert_eq!(rank_stream_type(&prev, next, |_| true), *wanted, "{name}");
+    }
+}
+
+/// A track that cannot be drawn or played is no candidate, though it keeps its place in the count.
+#[test]
+fn a_track_that_takes_no_part_is_not_carried() {
+    let before = [worded(1, "eng", "srt", "English"), worded(2, "chi", "srt", "Chinese")];
+    let playing = crate::metadata::PlayingItem::with_subs(before.to_vec());
+    let Some(PreviousSubtitle::Track(prev)) = previous_tracks(&playing, 0, 2, false).subtitle else {
+        panic!("a track was on");
+    };
+    let next = [worded(1, "eng", "srt", "English"), worded(2, "chi", "dvb_teletext", "Chinese"), worded(3, "chi", "srt", "Other")];
+    assert_eq!(rank_stream_type(&prev, &next, |s| s.codec == "srt"), Some(3));
+}
+
+/// Off is carried only when it was somebody's choice.
+#[test]
+fn subtitles_the_rule_left_off_are_not_carried() {
+    let playing = crate::metadata::PlayingItem::with_subs(vec![worded(1, "eng", "srt", "English")]);
+    assert_eq!(previous_tracks(&playing, 0, 0, false).subtitle, None);
+    assert_eq!(previous_tracks(&playing, 0, 0, true).subtitle, Some(PreviousSubtitle::Off));
+}
+
+/// **A remembered track is the server's default that its own rule does not give.** The rule's answer
+/// is left to this client, whose "Prefer external subtitles" still moves it.
+#[test]
+fn a_remembered_track_is_told_from_the_rules_own_answer() {
+    let file = crate::metadata::Stream { external: true, key: "/s".into(), ..worded(1, "eng", "srt", "") };
+    let marked = |s: crate::metadata::Stream| crate::metadata::Stream { server_default: true, ..s };
+    let own = |id: i64, default: bool| crate::metadata::Stream { default, ..worded(id, "eng", "srt", "") };
+    let kept = |subs: Vec<crate::metadata::Stream>, remember: bool| {
+        let playing = crate::metadata::PlayingItem::with_subs(subs);
+        let prefs = SubtitleLangPrefs { language: None, mode: SubtitleMode::Default, prefer_external: true };
+        keep_tracks(None, Default::default(), &playing, (remember, remember), AudioLangPrefs::default(), prefs, |_| true)
+            .subtitle
+    };
+    // A file comes first in the server's rule, so its default on a flagged track is remembered.
+    assert_eq!(kept(vec![file.clone(), marked(own(2, true))], true), Some(2), "a file comes first for the server");
+    assert_eq!(kept(vec![marked(file.clone()), own(2, true)], true), None, "the rule's answer");
+    assert_eq!(kept(vec![own(2, true), marked(own(3, false))], true), Some(3));
+    assert_eq!(kept(vec![own(2, true), marked(own(3, false))], false), None, "the setting is off");
+    let off = crate::metadata::Stream { server_off: true, ..own(2, true) };
+    assert_eq!(kept(vec![off.clone()], true), Some(0));
+    assert_eq!(kept(vec![off], false), None);
+    let undrawable = crate::metadata::Stream { codec: "dvb_teletext".into(), ..marked(own(3, false)) };
+    assert_eq!(kept(vec![own(2, true), undrawable], true), None, "the usual rule decides");
+}
+
+/// The same for audio, with the server's order: preferred language, default.
+#[test]
+fn a_remembered_audio_track_is_told_from_the_rules_own_answer() {
+    let mut playing = crate::metadata::PlayingItem::with_subs(Vec::new());
+    let kept = |playing: &crate::metadata::PlayingItem, usable: bool| {
+        keep_tracks(None, Default::default(), playing, (true, true),
+            AudioLangPrefs { language: Some("jpn"), prefer_default: false }, SubtitleLangPrefs::default(), move |_| usable)
+            .audio
+    };
+    playing.audio = vec![worded(1, "eng", "ac3", ""), worded(2, "jpn", "ac3", "")];
+    playing.audio[1].server_default = true;
+    assert_eq!(kept(&playing, true), None, "the preference's own answer");
+    playing.audio[1].server_default = false;
+    playing.audio[0].server_default = true;
+    assert_eq!(kept(&playing, true), Some(1));
+    assert_eq!(kept(&playing, false), None, "a forced direct play cannot take it");
+}

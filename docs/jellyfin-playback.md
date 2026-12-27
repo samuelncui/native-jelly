@@ -138,9 +138,40 @@ prints all of this once per process:
 jf: capabilities video=h264,hevc audio=aac,ac3,eac3 channels=- containers=mkv,mp4,m4v,mov max=3840x2176 bitrate=unbounded dv=… hdr10=yes hlg=yes hw_decode=yes passthrough=unknown table=measured
 ```
 
+## Which tracks start
+
+For audio and for subtitles, the first of these that names a track
+(`route::plan::keep_tracks`, one function for every way into playback):
+
+1. **The track that was on in the title before**, when playback goes from one title to the next
+   (the end of an episode, Up Next, Next, Previous, a drawn shuffle). This is the web client's
+   `autoSetNextTracks` (jellyfin-web `playbackmanager.js`, read at v12.4): each track of the new
+   title scores same codec 1, same place among the tracks of its kind 1, same `DisplayTitle` 2 and
+   same language other than `und` 2, and the best with 3 or more is taken
+   (`route::plan::rank_stream_type`). Whether somebody picked the track or the rule did makes no
+   difference. Off is carried when somebody chose it; subtitles that the rule left off are not. In
+   the web client a carried track also beats one chosen for the title in the queue, and so it does
+   here. A Cinema Mode clip carries nothing to the film.
+2. **The choice made for this title**: the track chooser on its page, a command from another
+   client, or a retry.
+3. **The track the server remembers** for the user and the title, Off included. The server names it
+   as `DefaultAudioStreamIndex` / `DefaultSubtitleStreamIndex` of the item's media source and does
+   not say whether that is a memory or its own rule's answer
+   (`MediaSourceManager.SetDefault{Audio,Subtitle}StreamIndex`, v12.4). The client applies the
+   server's rule to the same tracks, without *Prefer external subtitles*: a different answer is a
+   remembered one, and an equal one is left to the rule below. Where the two rules differ for
+   another reason (Jellyfin 10.10), the client starts what the server names, as the web client
+   does. A remembered Off is on the server only if the client that played the title reported it.
+4. The rule: the audio preferences (`route::plan::audio_intents`), and "Subtitles" below.
+
+1 and 3 obey the user's `RememberAudioSelections` and `RememberSubtitleSelections`, on when the
+server does not send them. A subtitle the client cannot draw takes no part. An audio track the
+television cannot play is carried only into a conversion that happens anyway: unlike a pick on the
+title's page it never causes one, and direct play takes the track the rule would take.
+
 ## Subtitles
 
-Which one starts: the track the viewer picked before playing, else the one the server's own rule
+Which one starts when nothing above names a track: the one the server's own rule
 gives (`MediaStreamSelector.GetDefaultSubtitleStreamIndex`, which `route::plan::choose_subtitle`
 follows; read on `master` 2026-12-25). Servers 10.11 and 12.0 have the same rule, except that the
 order between the spellings of one language (`GetLanguageRank`) is on `master` only. Servers 10.10
@@ -323,6 +354,9 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | Smart is judged by the audio that will play, also on a conversion | `plan_tests::smart_subtitles_are_judged_by_the_audio_a_conversion_carries` |
 | *Prefer external subtitles*, on and off | `track_selection_tests::preferring_external_subtitles_moves_only_the_files_a_viewer_can_mean`, `plan_tests::a_playback_follows_the_external_subtitle_setting` |
 | An external file that starts by itself, on a direct play and on a conversion | `plan_tests::an_external_file_that_starts_by_itself_is_asked_for_on_every_path` |
+| The next episode keeps the track that was on, and Off | `carried_tracks_tests::the_next_episode_keeps_the_subtitle_that_was_on`, `carried_tracks_tests::off_picked_by_hand_carries_to_the_next_episode` |
+| A title played again takes what the server remembers | `carried_tracks_tests::a_title_the_viewer_comes_back_to_keeps_the_tracks_the_server_remembers` |
+| The score, and a remembered track told from the rule's answer | `track_selection_tests::the_track_of_the_next_title_is_scored_as_the_web_client_scores_it`, `track_selection_tests::a_remembered_track_is_told_from_the_rules_own_answer` |
 | Conversion carries the preferred text subtitle as the server's file, video copied | `plan_tests::a_conversion_carries_the_preferred_subtitle_as_the_servers_external_file` |
 | Muxed subtitle drawn at the output's ordinal 0 | `plan_tests::an_embedded_subtitle_is_drawn_from_the_converted_streams_own_ordering` |
 | `Encode` is the server's burn; nothing drawn | `plan_tests::an_encoded_subtitle_is_the_servers_burn_and_the_client_draws_nothing` |
@@ -363,9 +397,6 @@ the server's resume point; next episode; a user without transcoding permission (
 
 ## Limitations
 
-* The subtitle the server remembers for an item (`RememberSubtitleSelections`) is not used. The
-  server answers it as the source's `DefaultSubtitleStreamIndex`, which this client does not read,
-  so every playback applies the rule under "Subtitles" again.
 * HDR10 support and the volume read are verified from the platform's own tools and replies, not
   yet from the jailed app on a set. Whether the app may call `com.webos.service.audio/getVolume` is
   unmeasured; if it may not, the fields stay omitted.

@@ -42,6 +42,8 @@ struct PlaybackRequest {
     /// The shuffle this item plays in ([`request_play_shuffled`]), carried to every queue
     /// neighbour started from it, and to a retry. `None` plays in the series' order.
     order: Option<std::sync::Arc<[String]>>,
+    /// What was on in the title this one follows ([`request_play_up_next`]).
+    carried: Option<super::plan::PreviousTracks>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,6 +287,12 @@ pub(crate) struct PlaybackSession {
     /// client-rendered on direct play (`player::request_subtitle`), and on a conversion however the
     /// negotiation delivered it ([`Self::cur_sub_delivery`]: drawn by the client, or burned).
     cur_sub_sid: i64,
+    /// [`Self::cur_sub_sid`] is 0 because somebody chose Off, which the next title keeps. Nothing
+    /// being on by the rule is not a choice.
+    sub_off: bool,
+    /// This request's title has had a playable plan, so its ids say what was on. Until then they are
+    /// only the reset values, which a retry must not repeat and a next title must not describe.
+    tracks_installed: bool,
     /// Is [`Self::cur_sub_sid`] an external sidecar (`metadata::Stream::sidecar_renderable`) rather
     /// than an embedded (in-container) track? Meaningless when `cur_sub_sid == 0`. Issue #266 I6:
     /// this is what tells `route::decision::facts`'s [`super::plan::SubtitleEffect::Sidecar`]
@@ -482,6 +490,8 @@ impl PlaybackSession {
         cur_sid: ServerId::UNSET,
         cur_audio: None,
         cur_sub_sid: 0,
+        sub_off: false,
+        tracks_installed: false,
         cur_sub_sidecar: false,
         cur_sub_delivery: None,
         cur_sub_pref_lang: None,
@@ -580,6 +590,8 @@ impl PlaybackSession {
             cur_sid,
             cur_audio,
             cur_sub_sid,
+            sub_off,
+            tracks_installed,
             cur_sub_sidecar,
             cur_sub_delivery,
             cur_sub_pref_lang,
@@ -642,6 +654,8 @@ impl PlaybackSession {
             cur_sid: *cur_sid,
             cur_audio: cur_audio.clone(),
             cur_sub_sid: *cur_sub_sid,
+            sub_off: *sub_off,
+            tracks_installed: *tracks_installed,
             cur_sub_sidecar: *cur_sub_sidecar,
             cur_sub_delivery: cur_sub_delivery.clone(),
             cur_sub_pref_lang: cur_sub_pref_lang.clone(),
@@ -6290,6 +6304,8 @@ impl ResolveEnv {
             sub_sid: cur_sub_sid(ps),
             subtitle_override: None,
             prefer_external_subtitles: crate::catalog::session::peek().prefer_external_subtitles,
+            carried: None,
+            off_unchosen: false,
             audio_explicit: false,
             cached_item: meta.cached_playing(sid, rk, ""),
             quality: quality(),
@@ -6554,6 +6570,7 @@ pub(crate) fn request_play_with(
             preview: false,
             tracks: tracks.filter(|t| !t.is_unset()),
             order: None,
+            carried: None,
         },
         resume_ns,
         None,
@@ -6591,6 +6608,7 @@ pub(crate) fn request_preview(
             preview: true,
             tracks: None,
             order: None,
+            carried: None,
         },
         0,
         None,
@@ -6688,6 +6706,10 @@ fn request_play_inner(
         s.cur_audio = None;
         s.cur_sub_sid = 0;
         s.cur_sub_sidecar = false;
+        if retry.is_none() {
+            s.sub_off = false; // a retry is the same title
+            s.tracks_installed = false;
+        }
         // The outgoing item's enhancement outcome is not this one's; the landing installs its own.
         s.cur_enhancement = EnhancementOutcome::Off;
         // Retire the OUTGOING item's queue before its successor resolves: this names the episode
@@ -6724,6 +6746,11 @@ fn request_play_inner(
     env.start_ns = resume_ns;
     env.omit_queue_continuous = crate::metadata::context_omits_queue_continuous(ctx);
     env.queue_order = request.order.clone();
+    // What a retry repeats. One of a title that never started asks as the first request did.
+    let installed = retry.filter(|_| ps.tracks_installed);
+    if installed.is_none() {
+        env.carried = request.carried.clone();
+    }
     env.set_preview(request.preview);
     if let Some(retry) = retry {
         apply_retry_enhancement(&mut env, retry);
@@ -6731,13 +6758,16 @@ fn request_play_inner(
         // retry is the SAME item: override the fresh defaults with the selection captured before
         // that reset so a rescue does not silently turn subtitles/audio back to server default.
         env.direct_play_mode = retry.direct_play_mode;
+    }
+    if let Some(retry) = installed {
         env.audio_sid = retry.audio_sid;
         env.sub_sid = retry.sub_sid;
         env.subtitle_override = Some(retry.sub_sid);
+        env.off_unchosen = !ps.sub_off;
     }
-    // The viewer's pre-play choice. A retry already carries the selection the first attempt
-    // installed (which is this choice), so it applies only to a fresh request.
-    if let (None, Some(choice)) = (retry, request.tracks) {
+    // The viewer's pre-play choice. A retry of a title that started already carries the selection
+    // that attempt installed (which is this choice).
+    if let (None, Some(choice)) = (installed, request.tracks) {
         if let Some(audio) = choice.audio {
             env.audio_sid = audio;
             env.audio_explicit = true;
@@ -7103,7 +7133,14 @@ pub(crate) fn request_play_up_next(ps: &mut PlaybackSession, meta: &mut crate::s
     };
     // A neighbour of a shuffled episode is the shuffle's next one, so the order travels on.
     let order = ps.request.as_ref().and_then(|r| r.order.clone());
-    request_play_ordered(ps, meta, sid, u, ctx, resume_ns, order)
+    // The one way to a next title, so the one place that describes what was on in this one. Before
+    // this one has landed there is nothing to describe, and what it was given goes on.
+    let carried = meta.view().playing()
+        .filter(|_| ps.tracks_installed)
+        .filter(|p| ps.request.as_ref().is_some_and(|r| r.sid == p.sid && r.rk == p.rk))
+        .map(|p| super::plan::previous_tracks(p, cur_audio_sid(ps), cur_sub_sid(ps), ps.sub_off))
+        .or_else(|| ps.request.as_ref().and_then(|r| r.carried.clone()));
+    request_play_ordered(ps, meta, sid, u, ctx, resume_ns, order, carried)
 }
 
 /// A series' Shuffle, drawn by the server: its first episode's queue row and the whole order.
@@ -7134,7 +7171,7 @@ pub(crate) fn request_play_shuffled(
     ctx: &str,
     resume_ns: i64,
 ) -> bool {
-    request_play_ordered(ps, meta, item_sid(s.sid), s.first.clone(), ctx, resume_ns, Some(s.order.clone()))
+    request_play_ordered(ps, meta, item_sid(s.sid), s.first.clone(), ctx, resume_ns, Some(s.order.clone()), None)
 }
 
 fn request_play_ordered(
@@ -7145,6 +7182,7 @@ fn request_play_ordered(
     ctx: &str,
     resume_ns: i64,
     order: Option<std::sync::Arc<[String]>>,
+    carried: Option<super::plan::PreviousTracks>,
 ) -> bool {
     let title = if u.show_title.is_empty() { u.ep_title } else { u.show_title };
     request_play_inner(
@@ -7161,6 +7199,7 @@ fn request_play_ordered(
             preview: false,
             tracks: None,
             order,
+            carried,
         },
         resume_ns,
         None,
@@ -7305,6 +7344,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
     } else {
         String::new()
     };
+    let playable = !plan.url.is_empty();
     let resolve_failed = plan_resolve_failure(plan.url.is_empty(), plan.verdict.is_some(), plan.no_answer);
     meta.run(crate::stores::metadata::MetadataCmd::InstallPlaying(
         plan.playing,
@@ -7399,6 +7439,8 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
             // the part/show-selected subtitle (0 = none), so the menu checkmark, the timeline report
             // and any later transcode of this item all agree with what the renderer is told below
             cur_sub_sid: plan.sub_sid,
+            sub_off: s.sub_off || plan.sub_off,
+            tracks_installed: s.tracks_installed || playable,
             // Negative = an external sidecar the client draws itself (`sub_render_ordinal`'s own
             // convention); `None` (Off) never sets `sub_sid` either, so this reads `false` for it.
             cur_sub_sidecar: plan.sub_render_ordinal.is_some_and(|ord| ord < 0),
@@ -9197,6 +9239,7 @@ pub(crate) fn commit_subtitle_selection(
     }
     crate::player::request_subtitle(sub_idx);
     set_subtitle(ps, stream_id);
+    ps.sub_off = stream_id == 0;
     // `sub_idx` is `metadata::sub_render_ordinal`'s own convention: negative for an external
     // sidecar (and for Off, where `stream_id == 0` disambiguates), non-negative for an embedded
     // track. Issue #266 I6 reads this back through `facts` to tell a sidecar (unaffected by the
@@ -9410,6 +9453,10 @@ mod retranscode_claim_tests;
 mod subtitle_style_tests;
 
 #[cfg(test)]
+#[path = "decision_carried_tracks_tests.rs"]
+mod carried_tracks_tests;
+
+#[cfg(test)]
 #[path = "carried_audio_tests.rs"]
 mod carried_audio_tests;
 
@@ -9561,7 +9608,7 @@ pub(crate) fn live_session_for_test(channels: &[(&str, &str)], playing: &str) ->
     let mut ps = PlaybackSession::IDLE;
     ps.request = Some(PlaybackRequest { sid: ServerId::from_raw(0), rk: playing.into(), part: part(playing),
         vcodec: String::new(), acodec: String::new(), title: String::new(), ctx: String::new(), preview: false,
-        tracks: None, order: None });
+        tracks: None, order: None, carried: None });
     ps.cur_sid = ServerId::from_raw(0);
     ps.cur_rk = playing.into();
     ps.queue = channels.iter().map(|(rk, number)| crate::catalog::QueueRow {

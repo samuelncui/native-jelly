@@ -223,6 +223,7 @@ pub(super) struct JfLoopback {
     info: std::sync::Arc<std::sync::Mutex<String>>,
     converted: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     by_request: std::sync::Arc<std::sync::Mutex<Option<fn(&serde_json::Value) -> String>>>,
+    items: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 impl JfLoopback {
@@ -246,6 +247,8 @@ impl JfLoopback {
         let converted_answer = converted.clone();
         let by_request = std::sync::Arc::new(std::sync::Mutex::new(None::<fn(&serde_json::Value) -> String>));
         let by_request_answer = by_request.clone();
+        let items = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let item_answers = items.clone();
         let handle = std::thread::spawn(move || {
             loop {
                 match nj_base::testnet::accept(&listener) {
@@ -304,6 +307,10 @@ impl JfLoopback {
                                 left -= k;
                                 std::thread::sleep(std::time::Duration::from_millis(40));
                             }
+                        } else if let Some(item) = item_answers.lock().unwrap_or_else(|e| e.into_inner()).iter()
+                            .find(|(guid, _)| path.starts_with(&format!("/Items/{guid}?"))).map(|(_, item)| item.clone())
+                        {
+                            write_json(&mut socket, item.as_bytes());
                         } else if line.starts_with("GET ") {
                             let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         } else {
@@ -329,7 +336,14 @@ impl JfLoopback {
             ..Default::default()
         });
         let _ = jf_rk();
-        JfLoopback { sid, done, handle, log, info, converted, by_request }
+        JfLoopback { sid, done, handle, log, info, converted, by_request, items }
+    }
+
+    /// Answer every later read of the item `guid` with `item` (a `BaseItemDto`).
+    pub(super) fn answer_item(&self, guid: &str, item: &str) {
+        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        items.retain(|(known, _)| known != guid);
+        items.push((guid.to_owned(), item.to_owned()));
     }
 
     /// Answer every later `PlaybackInfo` with `info`.

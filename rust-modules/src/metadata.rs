@@ -890,6 +890,18 @@ pub(crate) struct Stream {
     /// Video track only: chroma subsampling as PMS spells it, e.g. `"4:2:0"`.
     pub(crate) chroma: String,
     pub(crate) title: String,
+    /// The server's `DisplayTitle`, as sent: one of the things the next title's tracks are
+    /// compared by (`route::plan::rank_stream_type`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) display_title: String,
+    /// The server names this track as the version's default: its own rule's answer, or the track
+    /// it remembers for this user (`route::plan::keep_tracks` tells them apart).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) server_default: bool,
+    /// On a subtitle track: the server's default for the version is Off (index -1), which only a
+    /// remembered choice gives.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) server_off: bool,
     pub(crate) sdh: bool,
     pub(crate) ad: bool,
     pub(crate) forced: bool,
@@ -2483,6 +2495,9 @@ fn convert_streams(streams: &[crate::catalog::Stream]) -> Streams {
             forced: s.forced != 0,
             default: s.is_default != 0,
             title: s.title.clone(),
+            display_title: s.display_title.clone(),
+            server_default: s.server_default,
+            server_off: s.server_off,
             // embedded container streams carry no delivery key; sidecars do
             external: s.stream_type == 3 && !s.key.is_empty(),
             key: s.key.clone(),
