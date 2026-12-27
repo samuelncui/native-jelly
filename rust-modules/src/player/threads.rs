@@ -183,7 +183,7 @@ struct Due {
     first: bool,
     /// A picture has been presented this session (`SHARED.seen_frame`).
     presented: bool,
-    /// The duration is known.
+    /// The duration is known, or there is none to wait for: a channel has none.
     duration_known: bool,
     /// A seek is in flight; the position is the old one.
     seeking: bool,
@@ -193,22 +193,22 @@ struct Due {
     heartbeat: bool,
 }
 
-/// Whether to report now. Nothing until a picture is on the panel and the duration is known —
-/// there is no playback to report before that — and nothing while a seek is in flight, whose
-/// position is the one being left. Then: at once the first time (`/Sessions/Playing`), and after
-/// that on the heartbeat or a nudge.
+/// Whether to report now. Nothing until a picture is on the panel and the duration is known, where
+/// there is one — there is no playback to report before that — and nothing while a seek is in
+/// flight, whose position is the one being left. Then: at once the first time
+/// (`/Sessions/Playing`), and after that on the heartbeat or a nudge.
 fn report_due(d: Due) -> bool {
     d.presented && d.duration_known && !d.seeking && (d.first || d.nudged || d.heartbeat)
 }
 
 /// What the reporter reads off the shared clock when it wakes: the [`Due`] facts and the duration
-/// it would report, ns. `first`, `nudged` and `heartbeat` are the reporter's own.
-fn sample_due(first: bool, nudged: bool, heartbeat: bool) -> (Due, i64) {
+/// it would report, ns. `first`, `nudged` and `heartbeat` are the reporter's own, `live` its lease's.
+fn sample_due(first: bool, nudged: bool, heartbeat: bool, live: bool) -> (Due, i64) {
     let dur = SHARED.duration_ns.load(Ordering::Relaxed);
     let due = Due {
         first,
         presented: SHARED.seen_frame.load(Ordering::Relaxed),
-        duration_known: dur > 0,
+        duration_known: dur > 0 || live,
         seeking: SHARED.seeking.load(Ordering::Relaxed),
         nudged,
         heartbeat,
@@ -253,6 +253,7 @@ pub(crate) fn timeline_thread(
             last.is_none(),
             nudged,
             last.is_some_and(|at| at.elapsed() >= interval),
+            lease.live,
         );
         if !report_due(due) {
             continue;
@@ -296,6 +297,13 @@ mod tests {
         assert!(report_due(at_start), "no ten-second wait for the start");
         assert!(!report_due(Due { presented: false, ..at_start }), "nothing played yet");
         assert!(!report_due(Due { duration_known: false, ..at_start }));
+        // what the reporter samples where no length is known: a film's still comes, a channel has none
+        let _g = nj_base::testlock::serial();
+        SHARED.reset_session();
+        SHARED.seen_frame.store(true, Ordering::Relaxed);
+        let first = [false, true].map(|live| report_due(sample_due(true, false, false, live).0));
+        SHARED.reset_session();
+        assert_eq!(first, [false, true]);
         let playing = Due { first: false, ..at_start };
         assert!(!report_due(playing), "between heartbeats, nothing");
         assert!(report_due(Due { heartbeat: true, ..playing }));
@@ -316,8 +324,8 @@ mod tests {
         // What the progressive demuxer's open does for a pipe-written Matroska: no Duration.
         let _ = crate::ff::publish_open_duration(0, FILM_NS);
         SHARED.seen_frame.store(true, Ordering::Relaxed);
-        let (first, dur) = sample_due(true, false, false);
-        let (heartbeat, _) = sample_due(false, false, true);
+        let (first, dur) = sample_due(true, false, false, false);
+        let (heartbeat, _) = sample_due(false, false, true, false);
         SHARED.reset_session();
 
         assert!(report_due(first), "/Sessions/Playing goes with the first picture: {first:?}");

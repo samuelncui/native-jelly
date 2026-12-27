@@ -290,9 +290,14 @@ struct Session {
     /// `PlaybackStartTimeTicks` — UTC of the first report for this playback, held so every later
     /// report states the same start rather than re-deriving a drifting one.
     start_time_ticks: i64,
+    /// Where the player's clock stood at a channel's first report. That clock is the broadcast's
+    /// and says nothing by itself, so a channel's position is the time since then.
+    channel_from_ms: Option<i64>,
     /// The live stream this playback opened (Live TV), closed when the playback stops or is
     /// replaced: the server counts a live stream's consumers and holds the tuner while any remain.
     live_stream_id: Option<String>,
+    /// A Live TV channel ([`Negotiated::live`]).
+    live: bool,
     /// When this entry was last written, in table order: the eviction key.
     seq: u64,
 }
@@ -789,7 +794,7 @@ fn report_body(
         play_session_id: s.play_session_id.clone(),
         position_ticks: ticks::from_ms(time_ms),
         is_paused: paused,
-        can_seek: true,
+        can_seek: !s.live,
         audio_stream_index: s.audio_index,
         subtitle_stream_index: s.subtitle_index,
         play_method: s.play_method.as_str().into(),
@@ -1046,7 +1051,9 @@ impl Jf<'_> {
             subtitle_index: ask.subtitle_index,
             started: false,
             start_time_ticks: 0,
+            channel_from_ms: None,
             live_stream_id: src.live_stream_id.clone().filter(|id| !id.is_empty()),
+            live: src.is_infinite_stream,
             seq: 0,
         });
         let path = if super::url::has_api_key(&path) { path } else { super::url::with_api_key(&path, &self.token()) };
@@ -1110,6 +1117,7 @@ impl Jf<'_> {
             update_session(spec.session, |s| {
                 s.started = p.started;
                 s.start_time_ticks = p.start_time_ticks;
+                s.channel_from_ms = p.channel_from_ms; // the player goes on on the same clock
             });
         }
         negotiation
@@ -1186,8 +1194,8 @@ impl Jf<'_> {
 
     /// Release this client's consumer of an opened live stream (`POST /LiveStreams/Close`, 204;
     /// NOT `/LiveTv/LiveStreams/Close`, which 404s on 10.10 through 12). The server closes the
-    /// tuner when the last consumer goes. A failure is logged and not retried: the server also
-    /// expires an unread stream, and a retry loop would hold the stop.
+    /// tuner when the last consumer goes, and not before. A failure is logged and not retried,
+    /// because a retry loop would hold the stop.
     fn close_live_stream(&self, live_stream_id: &str) {
         let path = super::api::Q::new("/LiveStreams/Close").s("liveStreamId", live_stream_id).build();
         match self.status(&path, crate::http::Method::Post, None) {
@@ -1228,6 +1236,7 @@ impl Jf<'_> {
             .filter(|id| !id.is_empty() && *id != "0")
             .map(str::to_string);
         let paused = r.state == TimelineState::Paused;
+        let time_ms = if s.live { (r.time_ms - *s.channel_from_ms.get_or_insert(r.time_ms)).max(0) } else { r.time_ms };
         match r.state {
             // A playback that never put a picture on the panel is no playback: end its encoder and
             // report nothing — its stop's position (0, or wherever the load stopped) would
@@ -1243,24 +1252,25 @@ impl Jf<'_> {
                 // as the server is concerned: say so first, or the stop arrives for a session it
                 // never saw begin.
                 if !s.started {
-                    s.started = self.report("/Sessions/Playing", &s, r.time_ms, paused, playlist_item_id.clone(), false);
+                    s.started = self.report("/Sessions/Playing", &s, time_ms, paused, playlist_item_id.clone(), false);
                 }
                 drop_session(r.session);
-                let reported = self.report("/Sessions/Playing/Stopped", &s, r.time_ms, paused, playlist_item_id, false);
-                // After the stop, as the web client does: the report names the stream it closes.
-                if let Some(id) = s.live_stream_id.as_deref() {
+                let reported = self.report("/Sessions/Playing/Stopped", &s, time_ms, paused, playlist_item_id, false);
+                // The server closes the live stream that the report names. Viewers of one channel
+                // share its stream, and a second close would count for another of them.
+                if let Some(id) = s.live_stream_id.as_deref().filter(|_| !reported) {
                     self.close_live_stream(id);
                 }
                 reported
             }
             _ if !s.started => {
-                let ok = self.report("/Sessions/Playing", &s, r.time_ms, paused, playlist_item_id, false);
+                let ok = self.report("/Sessions/Playing", &s, time_ms, paused, playlist_item_id, false);
                 s.started = ok;
                 put_session(r.session, s);
                 ok
             }
             _ => {
-                let ok = self.report("/Sessions/Playing/Progress", &s, r.time_ms, paused, playlist_item_id, false);
+                let ok = self.report("/Sessions/Playing/Progress", &s, time_ms, paused, playlist_item_id, false);
                 // The start stamp is this session's and outlives the local copy above.
                 put_session(r.session, s);
                 ok

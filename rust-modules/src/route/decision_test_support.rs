@@ -189,11 +189,16 @@ pub(super) const LIVE_STREAM_ID: &str = "e2329f4997b378e64ccf8fa396deb76e_af999c
 /// tuner: an `Http` source with no length or runtime, `IsInfiniteStream`, a `LiveStreamId`, and
 /// streams whose `Index` is -1 (the server probed the live stream, not a file).
 pub(super) fn live_info() -> String {
+    live_info_answering(true, None)
+}
+
+/// [`live_info`], played directly or from the `TranscodingUrl`.
+pub(super) fn live_info_answering(direct: bool, url: Option<&str>) -> String {
     playback_info(
-        true,
+        direct,
         "ts",
         r#"{"Type":"Video","Codec":"h264","Index":-1,"Width":1280,"Height":720},{"Type":"Audio","Codec":"aac","Index":-1,"Channels":2}"#,
-        None,
+        url,
     )
     .replacen(
         r#""Protocol":"File""#,
@@ -223,6 +228,7 @@ pub(super) struct JfLoopback {
     info: std::sync::Arc<std::sync::Mutex<String>>,
     converted: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     by_request: std::sync::Arc<std::sync::Mutex<Option<fn(&serde_json::Value) -> String>>>,
+    refuse_stops: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl JfLoopback {
@@ -246,6 +252,8 @@ impl JfLoopback {
         let converted_answer = converted.clone();
         let by_request = std::sync::Arc::new(std::sync::Mutex::new(None::<fn(&serde_json::Value) -> String>));
         let by_request_answer = by_request.clone();
+        let refuse_stops = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let refusing = refuse_stops.clone();
         let handle = std::thread::spawn(move || {
             loop {
                 match nj_base::testnet::accept(&listener) {
@@ -304,6 +312,8 @@ impl JfLoopback {
                                 left -= k;
                                 std::thread::sleep(std::time::Duration::from_millis(40));
                             }
+                        } else if path == "/Sessions/Playing/Stopped" && refusing.load(Ordering::Relaxed) {
+                            let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         } else if line.starts_with("GET ") {
                             let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         } else {
@@ -329,7 +339,12 @@ impl JfLoopback {
             ..Default::default()
         });
         let _ = jf_rk();
-        JfLoopback { sid, done, handle, log, info, converted, by_request }
+        JfLoopback { sid, done, handle, log, info, converted, by_request, refuse_stops }
+    }
+
+    /// Answer every later `Stopped` report with an error.
+    pub(super) fn refuse_stops(&self) {
+        self.refuse_stops.store(true, Ordering::Relaxed);
     }
 
     /// Answer every later `PlaybackInfo` with `info`.

@@ -1078,6 +1078,8 @@ pub(crate) struct TimelineLease {
     /// Every stop announced before this Engine was published must finish its final old-playback
     /// timeline effect before this reporter may send the replacement playback's first update.
     required_stop: u64,
+    /// The playback is a channel ([`is_live`]), which has no length to wait for.
+    pub(crate) live: bool,
 }
 
 #[derive(Clone)]
@@ -9244,6 +9246,7 @@ pub(crate) fn begin_timeline_reporting(ps: &PlaybackSession) -> Option<TimelineL
     Some(TimelineLease {
         engine_epoch: control.engine_epoch,
         required_stop,
+        live: is_live(ps),
     })
 }
 

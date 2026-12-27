@@ -3471,6 +3471,8 @@ mod lifecycle_regression_tests {
     const LIFECYCLE_NEXT: &str = "0000000000002aaaaaaaaaaaaaaaaaaa";
     const LIFECYCLE_REPLACEMENT: &str = "0000000000003aaaaaaaaaaaaaaaaaaa";
     const LIFECYCLE_SERIES: &str = "00000000000ffaaaaaaaaaaaaaaaaaaa";
+    /// A Live TV channel, played from the live stream its negotiation opens.
+    const LIFECYCLE_CHANNEL: &str = "0000000000004aaaaaaaaaaaaaaaaaaa";
 
     /// The part key a Jellyfin item plays from: its static stream, naming its media source.
     fn lifecycle_part(guid: &str) -> String {
@@ -3499,6 +3501,9 @@ mod lifecycle_regression_tests {
             .find(|g| path.contains(g));
         if path.starts_with("/Users/Me") {
             return Some(r#"{"Id":"lifecycle-user","Name":"lifecycle","Configuration":{"PlayDefaultAudioTrack":true,"SubtitleMode":"Default"}}"#.into());
+        }
+        if path.contains(LIFECYCLE_CHANNEL) && path.contains("/PlaybackInfo") {
+            return Some(r#"{"MediaSources":[{"Id":"live-source","Container":"ts","Protocol":"Http","IsInfiniteStream":true,"LiveStreamId":"live-lifecycle","SupportsDirectPlay":true,"SupportsDirectStream":true,"SupportsTranscoding":true,"MediaStreams":[{"Type":"Video","Codec":"h264","Index":0},{"Type":"Audio","Codec":"aac","Index":1,"Channels":2,"IsDefault":true}]}],"PlaySessionId":"ps-lifecycle"}"#.into());
         }
         if path.contains("/PlaybackInfo") {
             let guid = guid?;
@@ -4635,6 +4640,63 @@ mod lifecycle_regression_tests {
         settle(&mut rig.app, t);
         assert!(super::super::bridge::player(&rig.app.pages).is_some(), "the player is on top");
         origin
+    }
+
+    /// **A channel is a playback to the server like any other**, though it has no length: the start
+    /// goes with its first picture, a pause at once, and the stop with its end. Without them the
+    /// server, and every client that asks it what this television plays, goes on without a word of
+    /// it, and nothing closes the live stream. The channel's own clock is the broadcast's, so the
+    /// position counts from the first picture.
+    #[test]
+    fn a_channel_is_reported_from_its_first_picture_to_its_end() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::serving(false) else {
+            eprintln!("SKIPPED a_channel_is_reported_from_its_first_picture_to_its_end: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let mut t = product_transition(&mut rig.app);
+        settle(&mut rig.app, &mut t);
+        let channel = crate::jf::ids::rating_key(LIFECYCLE_CHANNEL);
+        assert!(crate::route::request_play(&mut rig.app.player.session, rig.app.bridge.metadata_mut(), rig.sid, &channel,
+            &crate::jf::convert::live_part(LIFECYCLE_CHANNEL), "", "", "Channel", "", 0));
+        rig.accept_start();
+        rig.release.send(()).unwrap();
+        poll_until("the channel did not start", || { step(&mut rig.app, &mut t, vec![]); rig.app.adapters.player.is_live() });
+        // The rig has no pipeline: from here on this is one that took the channel.
+        let start = rig.app.adapters.player.engine().unwrap().route_start;
+        assert!(crate::route::settle_route_start(&mut rig.app.player.session, start, crate::route::RouteStartResult::Started));
+        let reports = |rig: &Rig| -> Vec<(String, serde_json::Value)> {
+            rig.requests.lock().unwrap().iter().filter(|r| r.starts_with("POST /Sessions/Playing")).map(|r| {
+                let (line, body) = r.split_once('\n').unwrap();
+                (line.split(' ').nth(1).unwrap().to_owned(), serde_json::from_str(body).unwrap())
+            }).collect()
+        };
+        let at = |s: i64| crate::player::SHARED.playpos_ns.store((95_443 + s) * 1_000_000_000, std::sync::atomic::Ordering::Relaxed);
+        at(0);
+        crate::player::SHARED.seen_frame.store(true, std::sync::atomic::Ordering::Relaxed);
+        poll_until("the server was not told of the channel", || reports(&rig).len() == 1);
+        at(7);
+        set_paused(true);
+        crate::player::report_now();
+        poll_until("the server was not told of the pause", || reports(&rig).len() == 2);
+        at(9);
+        exit_player(&mut rig.app.player.session, &mut rig.app.adapters.player, &mut rig.app.refresh_hubs_at, &mut rig.app.pages);
+        crate::route::drain_scrobble();
+
+        let sent = reports(&rig);
+        assert_eq!(sent.iter().map(|(path, r)| (path.as_str(), r["PositionTicks"].as_i64().unwrap(), r["IsPaused"].as_bool().unwrap())).collect::<Vec<_>>(), [
+            ("/Sessions/Playing", 0, false),
+            ("/Sessions/Playing/Progress", 70_000_000, true),
+            ("/Sessions/Playing/Stopped", 90_000_000, false),
+        ]);
+        for (_, r) in &sent {
+            assert_eq!((r["ItemId"].as_str(), r["MediaSourceId"].as_str(), r["LiveStreamId"].as_str(), r["CanSeek"].as_bool()),
+                (Some(LIFECYCLE_CHANNEL), Some("live-source"), Some("live-lifecycle"), Some(false)));
+        }
+        // The server closes the stream that the stop names; a second close would take it from
+        // another viewer of the same channel, who shares it.
+        assert!(!rig.requests.lock().unwrap().iter().any(|r| r.starts_with("POST /LiveStreams/Close")));
     }
 
     /// BACK as the remote spells it (ESC — the dev remote's own spelling of BACK in the field

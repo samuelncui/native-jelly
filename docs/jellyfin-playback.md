@@ -206,8 +206,8 @@ resumed conversion re-negotiate under a new `PlaySessionId` (web does the same i
   ones send `/Progress` with the same stamp, `IsPaused`, positions in ticks, the indexes,
   `PlaylistItemId` when the queue has one.
 * When the reporter reports (`player::threads::timeline_thread`): `/Sessions/Playing` as soon as
-  the Engine has presented its first picture (`SHARED.seen_frame`) and knows the duration — not
-  after a first 10-second wait. A direct play reads the duration from the file and an HLS
+  the Engine has presented its first picture (`SHARED.seen_frame`) and knows the duration, if there
+  is one — not after a first 10-second wait. A direct play reads the duration from the file and an HLS
   conversion from its playlist; the progressive Matroska conversion is written to a pipe and
   carries none, so its open publishes the media source's `RunTimeTicks`, which the negotiation
   carries on `Negotiated::runtime_ns` and the route on to the demuxer (`ff::open_duration_ns`). It
@@ -219,6 +219,10 @@ resumed conversion re-negotiate under a new `PlaySessionId` (web does the same i
   its report from the new Engine's reporter at its first picture. Nudges that arrive together are
   one report. A report the route cannot take yet (resolving, applying, starting) is retried, not
   dropped (`route::TimelineTick::Deferred`).
+* A Live TV channel is reported the same way, without waiting for a length, which it does not have.
+  Its reports name the `LiveStreamId` and `CanSeek: false`. The player's clock is the broadcast's
+  there, so `PositionTicks` is the time since the first report, as in the web client. The server
+  counts the play, and keeps neither a position nor a watched mark for a channel.
 * No `EventName` is sent: the 12.0 `PlaybackProgressInfo` has no such field
   (`docs/jf-api/jellyfin-openapi-12.0.json`); `IsPaused` carries the transport state.
 * A replacement (`transcode(spec)` with `spec.continues` = the session the playback reports under)
@@ -236,6 +240,11 @@ resumed conversion re-negotiate under a new `PlaySessionId` (web does the same i
   never sees a stop for a session it did not see start. One that never presented a picture (a
   failed load, BACK while loading — `TimelineReport::presented`) reports neither: only its encoder
   is ended, because its stop's position would overwrite the resume point.
+* A `Stopped` closes the live stream it names on the server (`SessionManager.OnPlaybackStopped`; from
+  10.11 on for a session whose start or progress named it too). All viewers of a channel share one
+  stream, which the server closes when as many closes as opens have come, and not before. So the
+  client sends `POST /LiveStreams/Close` only where no `Stopped` has done it: for a playback that
+  never presented a picture, a preview, a replaced negotiation, and a stop the server did not take.
 * `IsMuted`/`VolumeLevel` are the television's: the player renders at full level, so the set's
   volume is what the viewer hears. Each progress report nudges one long-lived worker to read
   `luna://com.webos.service.audio/getVolume`, and the report carries the last answer. While
@@ -332,6 +341,9 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | First report at the first picture; heartbeat, nudge, seek waits | `player::threads::tests::the_first_report_goes_with_the_first_picture` |
 | A nudge wakes the playing reporter at once | `player::threads::tests::a_nudge_wakes_the_current_reporter_at_once` |
 | A short playback reports its start before its stop | `jf_session_tests::a_short_playback_reports_its_start_before_its_stop` |
+| A channel's reports, from its first picture to its stop | `app::run::lifecycle_regression_tests::a_channel_is_reported_from_its_first_picture_to_its_end` |
+| A channel's stream closed once, by its stop | `jf_session_tests::stopping_a_live_channel_closes_its_live_stream_once`, `a_live_channel_whose_stop_is_refused_…` |
+| A converted channel, and one whose Engine is gone | `jf_session_tests::a_converted_channel_reports_through_a_replacement`, `leaving_a_failed_channel_reports_its_stop` |
 | No picture, no report; encoder ended | `jf_session_tests::a_playback_that_never_showed_a_picture_reports_nothing_and_ends_its_encoder` |
 
 Live (`jf::live_tests`, `--ignored`, needs a test server): negotiation, ranged direct-play GET,
@@ -351,7 +363,7 @@ the server's resume point; next episode; a user without transcoding permission (
   yet from the jailed app on a set. Whether the app may call `com.webos.service.audio/getVolume` is
   unmeasured; if it may not, the fields stay omitted.
 * `ETag` on media sources is not modelled. Live TV opens its stream with `AutoOpenLiveStream`, plays
-  the answer's `LiveStreamId` and closes it with `POST /LiveStreams/Close` when the playback ends.
+  the answer's `LiveStreamId`, and its stop report closes it.
 * HLS is asked for only by an HLS contract, which is Auto mid-play and its rung candidates. A first
   play under Auto is still progressive, bounded by the bitrate test. The HLS exchange is measured
   against a live 12.0 server (`docs/jf-spikes.md` S5). The player's segment loop on Jellyfin

@@ -2271,6 +2271,14 @@ pub(crate) fn stop_bufferfeed(ps: &mut crate::route::PlaybackSession, pa: &mut s
     teardown(ps, pa, false);
 }
 
+/// What the server is told at the end of the playback the route holds: its item, `pos_ns` and the
+/// length, both in ms. `None` for one that was never opened far enough to know its length, which
+/// has no position to save. A channel has no length, and is reported without.
+fn final_report(ps: &crate::route::PlaybackSession, pos_ns: i64) -> Option<(String, i64, i64)> {
+    let (rk, dur) = (crate::route::cur_rk(ps), SHARED.duration_ns.load(Ordering::Relaxed));
+    (!rk.is_empty() && (dur > 0 || crate::route::is_live(ps))).then(|| (rk, pos_ns / 1_000_000, dur / 1_000_000))
+}
+
 /// Report the end of a playback whose Engine is already gone: the session's telemetry, and the stop
 /// at `pos_ns` that makes the server keep the position and close the session. The item's duration
 /// outlives the Engine (`Shared::reset_session_for_reload`). `presented`: a picture is known to have
@@ -2280,9 +2288,8 @@ pub(crate) fn stop_bufferfeed(ps: &mut crate::route::PlaybackSession, pa: &mut s
 pub(crate) fn report_stop_without_engine(ps: &mut crate::route::PlaybackSession, pos_ns: i64, presented: bool) {
     let dur = SHARED.duration_ns.load(Ordering::Relaxed);
     crate::player::report::ended(ps, pos_ns, dur);
-    let rk = crate::route::cur_rk(ps);
-    let final_report = (!rk.is_empty() && dur > 0).then(|| (rk, pos_ns / 1_000_000, dur / 1_000_000));
-    crate::route::scrobble_stop(ps, final_report, None, presented);
+    let report = final_report(ps, pos_ns);
+    crate::route::scrobble_stop(ps, report, None, presented);
 }
 
 /// Suspend for an app-switch: tear the pipeline down (webOS reclaims the video plane while we're
@@ -2402,21 +2409,7 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
     }
     // Read before teardown clears it with the session, like the position below.
     let presented = SHARED.seen_frame.load(Ordering::Relaxed);
-    let final_report = if for_reload {
-        None
-    } else {
-        let rk = crate::route::cur_rk(ps);
-        let dur = SHARED.duration_ns.load(Ordering::Relaxed);
-        if !rk.is_empty() && dur > 0 {
-            Some((
-                rk,
-                SHARED.playpos_ns.load(Ordering::Relaxed) / 1_000_000,
-                dur / 1_000_000,
-            ))
-        } else {
-            None
-        }
-    };
+    let final_report = if for_reload { None } else { final_report(ps, SHARED.playpos_ns.load(Ordering::Relaxed)) };
 
     // 1. unblock every thread (abort queues, close the demux socket)
     if let Some(st) = eng.report_stop.take() {

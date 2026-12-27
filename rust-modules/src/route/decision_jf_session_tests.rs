@@ -643,6 +643,21 @@ fn a_playback_that_never_showed_a_picture_reports_nothing_and_ends_its_encoder()
 
 // ---- Live TV ---------------------------------------------------------------------------------
 
+fn channel_request(lb: &JfLoopback, preview: bool) -> PlaybackRequest {
+    PlaybackRequest {
+        sid: lb.sid,
+        rk: jf_rk(),
+        part: "/LiveTv/Channels/ch1".into(),
+        vcodec: String::new(),
+        acodec: String::new(),
+        title: "Channel".into(),
+        ctx: String::new(),
+        preview,
+        tracks: None,
+        order: None,
+    }
+}
+
 fn live_closes(seen: &[JfRequest]) -> Vec<&JfRequest> {
     posts(seen, "/LiveStreams/Close")
 }
@@ -670,7 +685,9 @@ fn a_live_channel_is_opened_and_played_from_its_live_stream() {
 
 /// **Every open is closed, once.** The server counts a live stream's consumers and holds the tuner
 /// while any remain, so a playback that ends without `POST /LiveStreams/Close` keeps the tuner
-/// busy for everyone in the house. The stop closes it after its report.
+/// busy for everyone in the house. The server closes the one that the stop's report names. Viewers
+/// of one channel share its stream, so a second close would count for another of them and take the
+/// picture away there.
 #[test]
 fn stopping_a_live_channel_closes_its_live_stream_once() {
     let mut ps = PlaybackSession::IDLE;
@@ -681,10 +698,75 @@ fn stopping_a_live_channel_closes_its_live_stream_once() {
     stop(&lb, "jf-remote", 5_000, true);
     let seen = lb.finish();
 
+    let stopped = posts(&seen, "/Sessions/Playing/Stopped");
+    assert_eq!(stopped.len(), 1, "{seen:?}");
+    assert_eq!(stopped[0].json()["LiveStreamId"], LIVE_STREAM_ID);
+    assert!(live_closes(&seen).is_empty(), "{seen:?}");
+}
+
+/// A channel that the server converts reports the same way, and goes on doing so when the conversion
+/// is replaced: no second start, and the position counts on.
+#[test]
+fn a_converted_channel_reports_through_a_replacement() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let lb = loopback(live_info_answering(false, Some(&format!(
+        "/videos/{JF_GUID}/stream.ts?VideoCodec=h264&AudioCodec=aac&LiveStreamId={LIVE_STREAM_ID}&TranscodeReasons=VideoCodecNotSupported&PlaySessionId=ps-loopback"
+    ))));
+    let contract = crate::catalog::EncodeContract { no_video_copy: true, ..Default::default() };
+    encode(&lb, "jf-live-1", "", 0, contract);
+    report(&lb, "jf-live-1", crate::catalog::TimelineState::Playing, 95_443_000);
+    encode(&lb, "jf-live-2", "jf-live-1", 0, contract);
+    report(&lb, "jf-live-2", crate::catalog::TimelineState::Playing, 95_463_000);
+    stop(&lb, "jf-live-2", 95_473_000, true);
+    let seen = lb.finish();
+
+    let sent: Vec<_> = seen.iter().filter(|r| r.line.starts_with("POST /Sessions/Playing")).map(|r| {
+        let body = r.json();
+        assert_eq!((&body["PlayMethod"], &body["CanSeek"], &body["LiveStreamId"]), (&"Transcode".into(), &false.into(), &LIVE_STREAM_ID.into()));
+        (r.line.split(' ').nth(1).unwrap(), body["PositionTicks"].as_i64().unwrap() / 10_000_000)
+    }).collect();
+    assert_eq!(sent, [("/Sessions/Playing", 0), ("/Sessions/Playing/Progress", 20), ("/Sessions/Playing/Stopped", 30)]);
+    assert!(live_closes(&seen).is_empty(), "{seen:?}");
+}
+
+/// Leaving a channel whose pipeline failed, and whose Engine is gone, reports its stop as well.
+#[test]
+fn leaving_a_failed_channel_reports_its_stop() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let lb = loopback(live_info());
+    negotiate_direct(&lb);
+    (ps.cur_rk, ps.cur_sid, ps.sess) = (jf_rk(), lb.sid, "jf-remote".into());
+    ps.request = Some(channel_request(&lb, false));
+    report(&lb, "jf-remote", crate::catalog::TimelineState::Playing, 1_000);
+    note_engine_failure(&mut ps, crate::player::RuntimeFailure::PlaybackInterrupted, 5_000_000_000);
+    crate::player::SHARED.duration_ns.store(0, Ordering::Relaxed);
+    let mut pa = crate::player::adapter::PlayerAdapter::new(unsafe { nj_base::task::MainThread::assume() });
+    crate::player::stop_bufferfeed(&mut ps, &mut pa);
+    drain_scrobble();
+    let seen = lb.finish();
+
+    let stopped = posts(&seen, "/Sessions/Playing/Stopped");
+    assert_eq!(stopped.len(), 1, "{seen:?}");
+    assert_eq!((&stopped[0].json()["PositionTicks"], &stopped[0].json()["LiveStreamId"]), (&40_000_000_i64.into(), &LIVE_STREAM_ID.into()));
+}
+
+/// A server that did not take the stop has closed nothing: the client closes the stream itself.
+#[test]
+fn a_live_channel_whose_stop_is_refused_closes_its_live_stream_itself() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let lb = loopback(live_info());
+    negotiate_direct(&lb);
+    report(&lb, "jf-remote", crate::catalog::TimelineState::Playing, 1_000);
+    lb.refuse_stops();
+    stop(&lb, "jf-remote", 5_000, true);
+    let seen = lb.finish();
+
     let closes = live_closes(&seen);
     assert_eq!(closes.len(), 1, "{seen:?}");
     assert_eq!(query_param(&closes[0].line, "liveStreamId"), Some(LIVE_STREAM_ID), "{}", closes[0].line);
-    assert!(seen.iter().position(|r| r.line.contains("/Sessions/Playing/Stopped")) < seen.iter().position(|r| r.line.contains("/LiveStreams/Close")));
 }
 
 /// A channel stopped before its first picture opened the tuner all the same: it reports nothing
@@ -732,18 +814,7 @@ fn stopping_a_live_preview_closes_its_live_stream_and_reports_nothing() {
     ps.cur_sid = lb.sid;
     ps.sess = "jf-remote".into();
     ps.preview = true;
-    ps.request = Some(PlaybackRequest {
-        sid: lb.sid,
-        rk: jf_rk(),
-        part: "/LiveTv/Channels/ch1".into(),
-        vcodec: String::new(),
-        acodec: String::new(),
-        title: "Channel".into(),
-        ctx: String::new(),
-        preview: true,
-        tracks: None,
-        order: None,
-    });
+    ps.request = Some(channel_request(&lb, true));
     scrobble_stop(&mut ps, None, None, false);
     assert!(lb.await_line("/LiveStreams/Close"), "the preview's stop closed nothing");
     let seen = lb.finish();
