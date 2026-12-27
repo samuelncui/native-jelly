@@ -3741,7 +3741,9 @@ mod repair_confirmation_tests {
                 let place = |r: &PlayerReq| matches!(r, PlayerReq::CommitSeek(_) | PlayerReq::SeekTo(_));
                 assert_eq!(has(pressed(sym, wcode), place), seeks, "{kind}: {key}");
             }
-            for (key, wcode, up) in [("channel up", consts::WCODE_CH_UP_KEY, true), ("channel down", consts::WCODE_CH_DOWN_KEY, false)] {
+            // 480 and 481 are what the MR26GA Magic Remote sends for its channel keys (webOS 11.2).
+            for (key, wcode, up) in [("channel up", consts::WCODE_CH_UP_KEY, true), ("channel down", consts::WCODE_CH_DOWN_KEY, false),
+                ("channel up, MR26GA", 480, true), ("channel down, MR26GA", 481, false)] {
                 let tuned = pressed(0, wcode).iter().any(|r| matches!(r, PlayerReq::Tune { up: tuned } if *tuned == up));
                 assert_eq!(tuned, tunes, "{kind}: {key}");
             }
