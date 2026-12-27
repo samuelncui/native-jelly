@@ -1148,6 +1148,11 @@ impl Bridge {
         self.stores.metadata.pump_season_with_gate(&self.stores.landgate)
     }
 
+    /// The programme on air on the channel that plays — `app/run.rs`, while the player is open.
+    pub(crate) fn follow_channel(&mut self) -> bool {
+        self.stores.metadata.follow_channel(&self.stores.landgate, nj_base::wallclock::unix_s())
+    }
+
     /// The `MetadataStore`'s cross-source alt-sources resolve, scoped by this owner's retained
     /// Browse directory — `app/run.rs`'s route-unconditional pump.
     pub(crate) fn metadata_pump_alt_sources(&mut self) -> bool {

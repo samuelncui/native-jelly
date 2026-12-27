@@ -3,7 +3,7 @@
 //! column of action buttons. Opened from the HUD's "Info" tab; app.rs routes D-pad/OK/BACK here
 //! while it's open and hides the normal transport middle behind it. Data from crate::metadata.
 #![allow(dead_code)]
-use crate::metadata::{self, What};
+use crate::metadata::{self, NowPlaying, What};
 use crate::ui::consts::{SCR_H, SCR_W};
 use crate::ui::frame::Budget;
 use crate::ui::geom::IndexElem;
@@ -20,33 +20,39 @@ use crate::ui::{Painter, Rect, View};
 use std::ffi::CString;
 use std::os::raw::c_int;
 
-/// [`actions`]'s fixed length: it always returns two labels, only their TEXT depends on
-/// `of_show`. Every caller that only needs the count (focus bounds, group sizing) uses this
-/// constant instead of building the whole array, which is what lets those call sites avoid
-/// needing a `MetadataView` at all.
-const N_ACTIONS: usize = 2;
-
 #[derive(Clone, Debug, PartialEq)]
-pub enum InfoAction {
-    None,
+pub(crate) enum InfoAction {
     FromBeginning,
     GoToDetail(String), // rk to open: the show (episode) or the movie
+    LiveTv,
 }
+
+/// One button of the card.
+struct Act {
+    label: &'static str,
+    icon: Icon,
+    does: InfoAction,
+}
+
+/// At most this many buttons ([`actions`]).
+const MAX_ACTIONS: usize = 2;
 
 /// The card's whole state, owned by the container that mounts this panel — the modal PHASE and the
 /// appear spring belong to `ui::containers::modal::ModalStack` now, not to this struct; `draw`
 /// takes the appear fraction as a parameter instead of stepping its own `Popover`.
 pub(crate) struct InfoPanelState {
     focus: c_int, // index into the action-button column
-    /// The action column's FOCUS POP — one spring per button ([`crate::ui::widgets::CtlPop`]). Two,
-    /// the whole of [`actions`].
-    ctl_pop: crate::ui::widgets::CtlPop<2>,
+    /// What the card offers for the item it was opened on. The count never changes under the focus.
+    actions: Vec<Act>,
+    /// The action column's FOCUS POP — one spring per button ([`crate::ui::widgets::CtlPop`]).
+    ctl_pop: crate::ui::widgets::CtlPop<MAX_ACTIONS>,
 }
 
 impl InfoPanelState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(now: Option<&NowPlaying>) -> Self {
         InfoPanelState {
             focus: 0,
+            actions: actions(now),
             ctl_pop: crate::ui::widgets::CtlPop::new(),
         }
     }
@@ -61,7 +67,7 @@ impl InfoPanelState {
     /// true when focus is on the last action button — a further DOWN should leave the card (back to
     /// the tabs) rather than staying pinned to the bottom row
     pub(crate) fn at_last(&self) -> bool {
-        self.focus >= N_ACTIONS as c_int - 1
+        self.focus >= self.actions.len() as c_int - 1
     }
 
     /// **Write back the engine's own focus cursor** (restructure phase 12): the Column group
@@ -74,22 +80,8 @@ impl InfoPanelState {
 
     /// activate the focused action — dismissing the card afterward is the container's job now, not
     /// this method's.
-    pub(crate) fn on_ok(&self, meta: metadata::MetadataView<'_>) -> InfoAction {
-        let f = self.focus;
-        if f <= 0 {
-            return InfoAction::FromBeginning;
-        }
-        // second action opens the show (episode) or the movie
-        let rk = meta
-            .now_playing()
-            .and_then(|n| n.page.clone())
-            .or_else(|| meta.current_playing().map(|d| d.rk.clone()))
-            .unwrap_or_default();
-        if rk.is_empty() {
-            InfoAction::None
-        } else {
-            InfoAction::GoToDetail(rk)
-        }
+    pub(crate) fn on_ok(&self) -> Option<InfoAction> {
+        self.actions.get(self.focus.max(0) as usize).map(|act| act.does.clone())
     }
 
     /// **Which action button `focus` is on, if it is in the column at all** — asked by
@@ -104,7 +96,7 @@ impl InfoPanelState {
     fn ctl_index(&self) -> Option<usize> {
         usize::try_from(self.focus)
             .ok()
-            .filter(|&i| i < N_ACTIONS)
+            .filter(|&i| i < self.actions.len())
     }
 
     pub(crate) fn update(&mut self, dt: f32) {
@@ -129,30 +121,14 @@ impl InfoPanelState {
             .alpha(appear)
             .translate(0.0, crate::ui::popover::Popover::RISE * (1.0 - appear));
 
-        // Resolve the playing leaf's fields: `now_playing` describes the episode (show title + SxEy
-        // + its still) or the movie; the loaded `Detail` backs the capability badges + genres.
-        let big_title = np
-            .map(|n| n.title.clone())
-            .or_else(|| d.map(|x| x.title.clone()))
-            .unwrap_or_default();
-        // An episode, and an extra of a show, stand here with their own name.
-        let own_name = np.and_then(|n| match &n.what {
-            What::Episode { name, .. } | What::Extra { name, of_show: true, .. } => Some(name.clone()),
-            What::Film | What::Extra { .. } | What::Channel { .. } => None,
-        });
-        let summary = np
-            .map(|n| n.summary.clone())
+        // Resolve the playing leaf's fields: `now_playing` describes the item; the loaded `Detail` backs
+        // the capability badges + genres, and what the item itself leaves empty.
+        let words = np.map(words).unwrap_or_default();
+        let live = np.is_some_and(|n| matches!(n.what, What::Channel { .. }));
+        let summary = Some(words.text)
             .filter(|s| !s.is_empty())
             .or_else(|| d.map(|x| x.summary.clone()))
             .unwrap_or_default();
-        let year = np
-            .map(|n| n.year)
-            .or_else(|| d.map(|x| x.year))
-            .unwrap_or(0);
-        let dur_ms = np
-            .map(|n| n.dur_ms)
-            .or_else(|| d.map(|x| x.dur_ms))
-            .unwrap_or(0);
         let rating = np
             .map(|n| n.rating.clone())
             .filter(|s| !s.is_empty())
@@ -204,10 +180,15 @@ impl InfoPanelState {
                 270,
                 0,
             );
-            if t != 0 {
+            let still = Rect::new(sx, sy, sw, sh);
+            if t != 0 && live {
+                // a channel's logo is shown whole, as on its tile
+                p.rrect(still, 16.0, 16.0, theme::CARD_PLACEHOLDER);
+                p.tex(t, crate::ui::widgets::channel_logo_rect(still, tw, th), 0.0, theme::TINT_WHITE);
+                drawn = true;
+            } else if t != 0 {
                 // cropped to the 16:9 box, never squashed: a 4:3 still or a movie's art of any
                 // aspect comes back at its own shape (`minSize=1` covers the box, it does not fit it)
-                let still = Rect::new(sx, sy, sw, sh);
                 let uv = still.cover_uv(tw, th, crate::ui::Crop::Centre);
                 p.tex_uv(t, uv, still, 16.0, theme::TINT_WHITE);
                 drawn = true;
@@ -223,18 +204,13 @@ impl InfoPanelState {
         }
 
         // action buttons (right column)
-        let acts = actions(meta);
         let focus = self.focus;
         let env = crate::ui::Env::inert();
-        for (i, label) in acts.iter().enumerate() {
-            let icon = if i == 0 {
-                Icon::Play
-            } else {
-                Icon::Info
-            };
-            if let Ok(cs) = CString::new(*label) {
-                crate::ui::widgets::Button::new(cs.as_ptr(), theme::size::BODY, button_rect(i, measure))
-                    .icon(icon)
+        for (i, act) in self.actions.iter().enumerate() {
+            if let Ok(cs) = CString::new(act.label) {
+                let rect = button_rect(i, self.actions.len(), measure);
+                crate::ui::widgets::Button::new(cs.as_ptr(), theme::size::BODY, rect)
+                    .icon(act.icon)
                     .focused(i as c_int == focus)
                     .scale(self.ctl_pop.scale(i))
                     .draw(&env, p);
@@ -244,14 +220,13 @@ impl InfoPanelState {
         // text block (between the still and the buttons): title + synopsis + tags, cap-band centred as a
         // group. Title is the playing leaf's own name (episode name / movie title) — the show-title +
         // SxEy treatment lives on the transport HUD under the playbar, not this card.
-        let bx = button_rect(0, measure).x; // the action column's own left edge, every row shares it
+        let bx = button_rect(0, self.actions.len(), measure).x; // the action column's own left edge, every row shares it
         let tx = sx + sw + 34.0;
         let tright = bx - 34.0;
         let tw = tright - tx;
         let white = theme::TEXT_PRIMARY;
         let dim = theme::TEXT_SECONDARY;
 
-        let info_title = own_name.unwrap_or_else(|| big_title.clone());
         // What the server is actually sending, straight off the resolved route — see `playback_now`.
         // `has_url`, not `!url().is_empty()`: this card sits on the one route exempt from the idle
         // present gate, so it draws at ~60/s, and `url()` clones the longest string in the app (a
@@ -274,8 +249,7 @@ impl InfoPanelState {
         // pixel" stop being the same question, and centring the title/synopsis group as though a tag
         // row existed would leave a blank gap where one doesn't. So the row's actual chip COUNT, `n`,
         // has to be known before `span` is computed, not decided by a separate boolean.
-        let has_tags = year > 0
-            || dur_ms > 0
+        let has_tags = !words.facts.is_empty()
             || !rating.is_empty()
             || d.map(|x| !x.genres.is_empty()).unwrap_or(false)
             || !subs.is_empty()
@@ -293,12 +267,7 @@ impl InfoPanelState {
                     meta.push(g.clone());
                 }
             }
-            if year > 0 {
-                meta.push(year.to_string());
-            }
-            if dur_ms > 0 {
-                meta.push(crate::ui::fmt::dur_short(dur_ms));
-            }
+            meta.extend(words.facts);
             let meta_line = (!meta.is_empty()).then(|| meta.join("   \u{b7}   "));
 
             // …then the live playback fact, in its own quieter ink. It is a separate run rather than
@@ -407,7 +376,7 @@ impl InfoPanelState {
 
         // title (1 line, elided) + synopsis (up to 2 lines, ellipsized) through the shared TextView —
         // its wrap is memoised internally, replacing this panel's old hand-rolled wrap2/WrapCache.
-        let title_v = TextView::new(&info_title, theme::size::TITLE, white)
+        let title_v = TextView::new(&words.title, theme::size::TITLE, white)
             .bold()
             .max_lines(1);
         let syn_v = TextView::new(&summary, theme::size::LABEL, dim)
@@ -429,10 +398,11 @@ impl InfoPanelState {
         let mut ty = cyt + (ch - span) * 0.5;
         title_v.draw(p, Rect::new(tx, ty, tw, 0.0));
         ty += title_h;
+        // the programme's channel and times stand right under its name, before what it is about
+        let tags_y = if live { ty } else { ty + if syn_h > 0.0 { gap_title + syn_h } else { 0.0 } };
         if syn_h > 0.0 {
-            ty += gap_title;
-            syn_v.draw(p, Rect::new(tx, ty, tw, 0.0));
-            ty += syn_h;
+            let above = if live && n > 0 { gap_tags + tag_h } else { 0.0 };
+            syn_v.draw(p, Rect::new(tx, ty + above + gap_title, tw, 0.0));
         }
         // metadata line (genres · year · duration) + capability badges, centred on the tag row —
         // `chips`/`n` were already measured and fit above, so this is draw-only.
@@ -453,8 +423,7 @@ impl InfoPanelState {
         // promise once it crosses a border. [`chips_that_fit`] is the pure packer that turns the
         // measured candidates into a cut, so the maths is pinned by a host test with no font involved.
         if n > 0 {
-            ty += gap_tags;
-            let my = ty + tag_h * 0.5; // vertical centre of the tag row
+            let my = tags_y + gap_tags + tag_h * 0.5; // vertical centre of the tag row
             let mut mx = tx;
             for (i, chip) in chips.iter().take(n).enumerate() {
                 if i > 0 {
@@ -478,7 +447,7 @@ impl InfoPanelState {
 }
 
 /// **The Engine-shaped view of this card** (restructure phase 12): one `Column` focus group over
-/// the two action buttons, built fresh by `screens::player::overlay::PlayerOverlayScreen` each
+/// the action buttons, built fresh by `screens::player::overlay::PlayerOverlayScreen` each
 /// frame from a `&InfoPanelState` — the same borrowed-view shape `appkit::more_menu::MoreMenuPart`/
 /// `appkit::track_menu::TrackMenuPart` use for the other player panels, so the card answers the same
 /// [`Focusable`]/[`Part`] query protocol they do. DOWN off the last button is `EdgeRule::Screen` —
@@ -508,18 +477,18 @@ where
             reachable: AxisMask::VERTICAL,
             edge: [EdgeRule::Stop, EdgeRule::Screen, EdgeRule::Stop, EdgeRule::Stop],
             extent: card_geometry().0,
-            len: N_ACTIONS,
+            len: self.state.actions.len(),
             elem: ElemKind::Control,
         });
     }
     fn group_of(&self, key: &H::Elem, _cx: &Cx<'_, H>) -> Option<GroupId> {
-        ((key.index()? as usize) < N_ACTIONS).then_some(self.group)
+        ((key.index()? as usize) < self.state.actions.len()).then_some(self.group)
     }
     fn neighbour(&self, key: FocusKey<H::Elem>, dir: Dir, _cx: &Cx<'_, H>) -> Step<H::Elem> {
         let Some(i) = key.elem.index() else {
             return Step::Edge;
         };
-        let n = N_ACTIONS as u32;
+        let n = self.state.actions.len() as u32;
         match dir {
             Dir::Up if i > 0 => Step::Move(FocusKey { entry: self.entry, elem: H::Elem::of_index(i - 1) }),
             Dir::Down if i + 1 < n => Step::Move(FocusKey { entry: self.entry, elem: H::Elem::of_index(i + 1) }),
@@ -528,10 +497,11 @@ where
     }
     fn place(&self, key: &H::Elem, cx: &Cx<'_, H>, _at: At) -> Option<Placed> {
         let i = key.index()? as usize;
-        if i >= N_ACTIONS {
+        let n = self.state.actions.len();
+        if i >= n {
             return None;
         }
-        let r = button_rect(i, cx.measure);
+        let r = button_rect(i, n, cx.measure);
         Some(Placed {
             rect: r,
             rest_rect: r,
@@ -540,7 +510,7 @@ where
         })
     }
     fn reconcile(&self, want: FocusKey<H::Elem>, _cx: &Cx<'_, H>) -> FocusKey<H::Elem> {
-        let i = (want.elem.index().unwrap_or(0) as usize).min(N_ACTIONS.saturating_sub(1));
+        let i = (want.elem.index().unwrap_or(0) as usize).min(self.state.actions.len().saturating_sub(1));
         FocusKey { entry: self.entry, elem: H::Elem::of_index(i as u32) }
     }
     fn seat(&self, _g: GroupId, _from: Placed, _cx: &Cx<'_, H>) -> FocusKey<H::Elem> {
@@ -560,8 +530,9 @@ where
     /// owned `InfoPanelState` from `PlayerOverlayScreen::draw` (see the struct doc above).
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, H>, _rect: Rect) {
         let p = Painter::root();
-        for i in 0..N_ACTIONS {
-            let r = button_rect(i, f.measure);
+        let n = self.state.actions.len();
+        for i in 0..n {
+            let r = button_rect(i, n, f.measure);
             f.stop(
                 p,
                 Stop {
@@ -580,27 +551,54 @@ where
     }
 }
 
-/// whether the playing item belongs to a show (→ "Go to Show") rather than to a movie ("Go to Movie").
-/// Without a `now_playing` the page on top answers, where it is about what plays.
-fn of_show(meta: metadata::MetadataView<'_>) -> bool {
-    meta.now_playing()
-        .map(|n| matches!(n.what, What::Episode { .. } | What::Extra { of_show: true, .. }))
-        .unwrap_or_else(|| meta.current_playing().is_some_and(|d| d.is_show))
+/// What the card says in words of what plays: its title, its text, and the facts in its line — the year and
+/// length of a film or an episode, the channel and the times of a programme.
+#[derive(Default, Debug, PartialEq)]
+struct Words {
+    title: String,
+    text: String,
+    facts: Vec<String>,
 }
 
-/// the action-button labels for the playing item. An ARRAY, not a `Vec`: the count is fixed at
-/// [`N_ACTIONS`] (it is what `CtlPop`'s const generic is sized from) — every caller that only
-/// needs the count uses that constant instead, so this is called only where the actual label TEXT
-/// is drawn ([`InfoPanelState::draw`]).
-fn actions(meta: metadata::MetadataView<'_>) -> [&'static str; 2] {
-    [
-        nj_platform::i18n::msg::widgets_info_from_beginning(),
-        if of_show(meta) {
-            nj_platform::i18n::msg::widgets_info_go_show()
-        } else {
-            nj_platform::i18n::msg::widgets_info_go_movie()
-        },
-    ]
+fn words(now: &NowPlaying) -> Words {
+    let year = (now.year > 0).then(|| now.year.to_string());
+    let length = (now.dur_ms > 0).then(|| crate::ui::fmt::dur_short(now.dur_ms));
+    let own = |title: &str| Words {
+        title: title.to_owned(),
+        text: now.summary.clone(),
+        facts: year.into_iter().chain(length).collect(),
+    };
+    match &now.what {
+        // an extra of a show stands here with its own name, like an episode
+        What::Episode { name, .. } | What::Extra { name, of_show: true, .. } => own(name),
+        What::Channel { on_air: Some(on_air) } => {
+            let clock = crate::ui::fmt::local_time_of_day;
+            let times = on_air.times.map(|(start, end)| format!("{} \u{2013} {}", clock(start), clock(end)));
+            Words {
+                title: on_air.name.clone(),
+                text: on_air.overview.clone(),
+                facts: std::iter::once(now.title.clone()).chain(times).collect(),
+            }
+        }
+        What::Film | What::Extra { .. } | What::Channel { on_air: None } => own(&now.title),
+    }
+}
+
+/// What the card offers. A channel has no beginning to go back to and no page of its own; the page it is on
+/// is Live TV. Without a page of its title an item offers no way there.
+fn actions(now: Option<&NowPlaying>) -> Vec<Act> {
+    use nj_platform::i18n::msg;
+    if now.is_some_and(|n| matches!(n.what, What::Channel { .. })) {
+        return vec![Act { label: msg::widgets_player_live_tv(), icon: Icon::Show, does: InfoAction::LiveTv }];
+    }
+    let of_show = now.is_some_and(|n| matches!(n.what, What::Episode { .. } | What::Extra { of_show: true, .. }));
+    let go_to = now.and_then(|n| n.page.clone()).map(|rk| Act {
+        label: if of_show { msg::widgets_info_go_show() } else { msg::widgets_info_go_movie() },
+        icon: Icon::Info,
+        does: InfoAction::GoToDetail(rk),
+    });
+    std::iter::once(Act { label: msg::widgets_info_from_beginning(), icon: Icon::Play, does: InfoAction::FromBeginning })
+        .chain(go_to).collect()
 }
 
 /// The card's own rect and its side padding — **pure**, since every input is a fixed layout
@@ -615,22 +613,22 @@ fn card_geometry() -> (Rect, f32) {
     (Rect::new(cx, cyt, cw, ch), 28.0f32)
 }
 
-/// The `i`-th action button's rect, widened for the longest translated action label. The same
+/// The `i`-th of `n` action buttons' rect, widened for the longest translated action label. The same
 /// measured formula [`InfoPanelPart::place`] answers the focus engine with, so a stop built from it lands
 /// on the pixel the button was drawn at.
-fn button_rect(i: usize, measure: &dyn nj_machine::machine::Measure) -> Rect {
+fn button_rect(i: usize, n: usize, measure: &dyn nj_machine::machine::Measure) -> Rect {
     let (card, pad) = card_geometry();
     let labels = [
         nj_platform::i18n::msg::widgets_info_from_beginning_c(),
         nj_platform::i18n::msg::widgets_info_go_show_c(),
         nj_platform::i18n::msg::widgets_info_go_movie_c(),
+        nj_platform::i18n::msg::widgets_player_live_tv_c(),
     ];
     let bw = labels.iter().map(|label| {
         crate::ui::widgets::Button::pill_w_measured(label, theme::size::BODY, true, false, measure)
     }).fold(352.0f32, f32::max);
     let bh = 70.0f32;
     let bx = card.x + card.w - pad - bw;
-    let n = N_ACTIONS;
     let total_bh = n as f32 * bh + n.saturating_sub(1) as f32 * 16.0;
     let by0 = card.y + (card.h - total_bh) * 0.5;
     Rect::new(bx, by0 + i as f32 * (bh + 16.0), bw, bh)
@@ -1033,11 +1031,16 @@ mod focus_tests {
         })
     }
 
-    /// **UP/DOWN step by one button and clamp at both ends** over the fixed two-button column.
+    /// The card of a film with a page of its own, which has two buttons.
+    fn film_card() -> InfoPanelState {
+        InfoPanelState::new(Some(&NowPlaying { page: Some("film".into()), ..Default::default() }))
+    }
+
+    /// **UP/DOWN step by one button and clamp at both ends** over the two-button column.
     #[test]
     fn up_down_step_by_one_and_clamp_at_both_ends() {
         let e = EntryId(6);
-        let st = InfoPanelState::new();
+        let st = film_card();
         let part = InfoPanelPart { state: &st, entry: e, group: GroupId(0) };
         with_cx(e, |cx| {
             let step = |i: u32, dir: Dir| {
@@ -1061,13 +1064,13 @@ mod focus_tests {
     #[test]
     fn place_matches_the_draw_formula() {
         let e = EntryId(6);
-        let st = InfoPanelState::new();
+        let st = film_card();
         let part = InfoPanelPart { state: &st, entry: e, group: GroupId(0) };
         with_cx(e, |cx| {
-            for i in 0..N_ACTIONS as u32 {
+            for i in 0..2u32 {
                 let placed = <InfoPanelPart as Focusable<HostFixture>>::place(&part, &i, cx, At::Drawn)
                     .expect("both buttons are placeable");
-                let want = button_rect(i as usize, cx.measure);
+                let want = button_rect(i as usize, 2, cx.measure);
                 assert_eq!(
                     (placed.rect.x, placed.rect.y, placed.rect.w, placed.rect.h),
                     (want.x, want.y, want.w, want.h)
@@ -1081,7 +1084,7 @@ mod focus_tests {
     #[test]
     fn the_two_buttons_share_a_column_and_stack_in_draw_order() {
         let measure = crate::ui::fixture::FixtureMeasure;
-        let (a, b) = (button_rect(0, &measure), button_rect(1, &measure));
+        let (a, b) = (button_rect(0, 2, &measure), button_rect(1, 2, &measure));
         assert_eq!(a.x, b.x);
         assert_eq!(a.w, b.w);
         assert!(a.y < b.y, "From Beginning sits above the second action");
@@ -1092,7 +1095,7 @@ mod focus_tests {
     #[test]
     fn down_off_the_last_button_is_the_screens_edge() {
         let e = EntryId(6);
-        let st = InfoPanelState::new();
+        let st = film_card();
         let part = InfoPanelPart { state: &st, entry: e, group: GroupId(0) };
         with_cx(e, |cx| {
             let mut groups = Vec::new();
@@ -1103,62 +1106,45 @@ mod focus_tests {
         });
     }
 
+    /// What the card says and offers for each kind of item.
     #[test]
-    fn go_to_after_a_trailer_opens_the_loaded_parent() {
+    fn the_card_of_each_kind() {
+        use nj_platform::i18n::msg;
         let _g = nj_base::testlock::serial();
-        test_store().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(None));
-        crate::metadata::set_current_for_test(test_store().state_mut(), Some(crate::metadata::Detail {
-            rk: "parent-movie".into(),
-            kind: "movie".into(),
-            ..Default::default()
-        }));
-        let mut movie = InfoPanelState::new();
-        movie.set_focus(1);
-        assert_eq!(
-            movie.on_ok(test_store().view()),
-            InfoAction::GoToDetail("parent-movie".into())
-        );
-        assert!(!of_show(test_store().view()), "a movie parent labels Go to Movie");
-
-        crate::metadata::set_current_for_test(test_store().state_mut(), Some(crate::metadata::Detail {
-            rk: "parent-show".into(),
-            kind: "show".into(),
-            is_show: true,
-            ..Default::default()
-        }));
-        let mut show = InfoPanelState::new();
-        show.set_focus(1);
-        assert_eq!(show.on_ok(test_store().view()), InfoAction::GoToDetail("parent-show".into()));
-        assert!(of_show(test_store().view()), "a show parent labels Go to Show");
-
-        crate::metadata::set_current_for_test(test_store().state_mut(), Some(crate::metadata::Detail {
-            sid: crate::catalog::ServerId::UNSET,
-            rk: "parent-show".into(),
-            kind: "show".into(),
-            is_show: true,
-            title: "Show".into(),
-            extras: vec![crate::metadata::Extra {
-                rk: "9".into(),
-                title: "Official Trailer".into(),
-                dur_ms: 120_000,
-                part: "/p".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }));
-        let trailer = metadata::PlayItem::for_test(crate::catalog::ServerId::UNSET, "9", "/p");
-        test_store().run(crate::stores::metadata::MetadataCmd::AskFor(trailer.into()));
-        let mut playing = InfoPanelState::new();
-        playing.set_focus(1);
-        assert_eq!(playing.on_ok(test_store().view()), InfoAction::GoToDetail("parent-show".into()));
-        assert!(of_show(test_store().view()), "an installed show-trailer card still says Go to Show");
-        assert_eq!(
-            test_store().view().now_playing().map(|n| n.dur_ms),
-            Some(120_000),
-            "the extra's duration, not the show's"
-        );
-
-        test_store().run(crate::stores::metadata::MetadataCmd::SetNowPlaying(None));
-        crate::metadata::set_current_for_test(test_store().state_mut(), None);
+        nj_base::wallclock::pin(1_765_000_000); // a pinned clock reads as UTC
+        let of = |what: What, page: Option<&str>| NowPlaying {
+            what, title: "Title".into(), summary: "About it.".into(), year: 2019, dur_ms: 8_100_000,
+            page: page.map(str::to_owned), ..Default::default()
+        };
+        let channel = |on_air| NowPlaying { what: What::Channel { on_air }, title: "Channel".into(), ..Default::default() };
+        let news = |times| Some(metadata::Programme { name: "News".into(), overview: "Of the day.".into(), times });
+        let named = |name: &str| name.to_owned();
+        let extra = |of_show| What::Extra { name: named("First Look"), trailer: true, of_show };
+        let go = |rk: &str| InfoAction::GoToDetail(rk.into());
+        let (first, movie, show, live) = (msg::widgets_info_from_beginning(), msg::widgets_info_go_movie(),
+            msg::widgets_info_go_show(), msg::widgets_player_live_tv());
+        let long = vec![named("2019"), named("2h 15m")];
+        for (now, title, text, facts, buttons) in [
+            (of(What::Film, Some("film")), "Title", "About it.", long.clone(), vec![(first, InfoAction::FromBeginning), (movie, go("film"))]),
+            (of(What::Film, None), "Title", "About it.", long.clone(), vec![(first, InfoAction::FromBeginning)]),
+            (of(What::Episode { name: named("Pilot"), season: 1, index: 1 }, Some("show")), "Pilot", "About it.", long.clone(),
+                vec![(first, InfoAction::FromBeginning), (show, go("show"))]),
+            (of(extra(false), Some("film")), "Title", "About it.", long.clone(), vec![(first, InfoAction::FromBeginning), (movie, go("film"))]),
+            (of(extra(true), Some("show")), "First Look", "About it.", long, vec![(first, InfoAction::FromBeginning), (show, go("show"))]),
+            (channel(None), "Channel", "", vec![], vec![(live, InfoAction::LiveTv)]),
+            (channel(news(Some((1_765_000_800, 1_765_004_400)))), "News", "Of the day.", vec![named("Channel"), named("06:00 \u{2013} 07:00")],
+                vec![(live, InfoAction::LiveTv)]),
+            (channel(news(None)), "News", "Of the day.", vec![named("Channel")], vec![(live, InfoAction::LiveTv)]),
+        ] {
+            assert_eq!(words(&now), Words { title: title.into(), text: text.into(), facts }, "{now:?}");
+            let mut card = InfoPanelState::new(Some(&now));
+            let offered: Vec<_> = (0..card.actions.len()).map(|i| {
+                card.set_focus(i as c_int);
+                (card.actions[i].label, card.on_ok().unwrap())
+            }).collect();
+            assert_eq!(offered, buttons, "{now:?}");
+            assert!(card.at_last());
+        }
+        nj_base::wallclock::pin(0);
     }
 }

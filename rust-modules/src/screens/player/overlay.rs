@@ -278,7 +278,7 @@ impl PlayerOverlayScreen {
             OverlayKind::Tracks { tab } => Panel::Tracks(nj_base::diag::spans::span("tmnew", || {
                 crate::appkit::track_menu::TrackMenuState::new(ps, meta, tab, subtitle_yours_langs(ps, meta))
             })),
-            OverlayKind::Info => Panel::Info(crate::appkit::info_panel::InfoPanelState::new()),
+            OverlayKind::Info => Panel::Info(crate::appkit::info_panel::InfoPanelState::new(meta.now_playing())),
             OverlayKind::Chapters => {
                 Panel::Chapters(crate::appkit::chapters_panel::ChaptersState::new(meta))
             }
@@ -448,18 +448,15 @@ impl PlayerOverlayScreen {
         None
     }
 
-    /// **The Info card's DEFERRED press, read back on the spring-back.** Its two actions are
+    /// **The Info card's DEFERRED press, read back on the spring-back.** Its actions are
     /// control faces with a pop of their own, so its OK arm only asks the loop for
     /// [`PlayerReq::ArmInfoPress`]; the loop's press machine commits one frame later, and this is
     /// how it asks the panel what the press meant. `None` for the other three, whose OK acts at
     /// once — asking any of them is a caller confusion rather than a state, so it cannot be a
     /// silent no-op that returns an action.
-    pub(crate) fn info_press_action(
-        &mut self,
-        meta: crate::metadata::MetadataView<'_>,
-    ) -> Option<crate::appkit::info_panel::InfoAction> {
-        match &mut self.panel {
-            Panel::Info(p) => Some(p.on_ok(meta)),
+    pub(crate) fn info_press_action(&self) -> Option<crate::appkit::info_panel::InfoAction> {
+        match &self.panel {
+            Panel::Info(p) => p.on_ok(),
             _ => None,
         }
     }
@@ -549,9 +546,9 @@ impl PlayerOverlayScreen {
                 MoreOk::Navigated => self.moved(fx),
             },
             Panel::Info(p) => {
-                let action = p.on_ok(H::metadata(cx));
+                let action = p.on_ok();
                 self.dismiss(fx);
-                Self::ask(fx, PlayerReq::Info(action));
+                if let Some(action) = action { Self::ask(fx, PlayerReq::Info(action)); }
                 self.closing(fx);
             }
             Panel::Chapters(p) => {

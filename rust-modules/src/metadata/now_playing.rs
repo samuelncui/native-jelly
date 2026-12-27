@@ -1,6 +1,7 @@
 //! What plays, for the transport and the Info card: one description for each playback, whichever way it
 //! was started. Nothing can be asked for without one ([`PlayItem`]). The store writes it when the player is
 //! asked for an item ([`ask_for`]), and when that item lands ([`sync_now_playing`]).
+use super::on_air::{Follow, Programme};
 use super::{retire_playing_item, Detail, Episode, Extra, MetadataState};
 use crate::catalog::{QueueRow, ServerId};
 use crate::catalog_fetch::{PmsMovie, KIND_CHANNEL};
@@ -19,8 +20,9 @@ pub(crate) enum What {
     Extra { name: String, trailer: bool, of_show: bool },
     /// A Live TV channel. [`NowPlaying::title`] is its name.
     Channel {
-        /// The programme on air, where the server has a guide.
-        on_air: Option<String>,
+        /// The programme on air, where the server has a guide. A list names it; the rest of it comes with the
+        /// first read of the channel ([`super::on_air`]).
+        on_air: Option<Programme>,
     },
 }
 
@@ -146,6 +148,7 @@ pub(super) fn ask_for(state: &mut MetadataState, item: &Arc<PlayItem>) -> bool {
     };
     state.now = Some(open.or(known).unwrap_or_else(|| item.now.clone()));
     state.asked = Some(item.clone());
+    state.follow = Follow::from_now_on(state.now.as_ref().expect("just described"));
     // one at a time: what the player read for the item before this one is over
     state.pages.retain(|page| page.playing.is_none()
         || same_leaf((page.sid, &page.rk), (sid, rk))
@@ -255,8 +258,9 @@ impl NowPlaying {
 
     /// A channel, whose card and whose place in a queue both name the programme on air.
     fn channel(name: &str, on_air: &str, logo: &str) -> Self {
+        let on_air = (!on_air.is_empty()).then(|| Programme { name: on_air.to_owned(), ..Default::default() });
         Self {
-            what: What::Channel { on_air: (!on_air.is_empty()).then(|| on_air.to_owned()) },
+            what: What::Channel { on_air },
             title: name.to_owned(),
             thumb: logo.to_owned(),
             ..Default::default()
@@ -378,7 +382,7 @@ mod tests {
             title: "Show".into(), dur_ms: 90_000, page: Some("show".into()), ..Default::default()
         });
 
-        let channel = |on_air: Option<&str>| NowPlaying { what: What::Channel { on_air: on_air.map(str::to_owned) },
+        let channel = |on_air: Option<&str>| NowPlaying { what: What::Channel { on_air: on_air.map(|name| Programme { name: name.into(), ..Default::default() }) },
             title: "Channel 1".into(), thumb: "/logo".into(), ..Default::default() };
         let row = |on_air: &str| QueueRow { sid, rk: "1".into(), title: "Channel 1".into(), summary: on_air.into(),
             thumb: "/logo".into(), part: "/live".into(), ..Default::default() };

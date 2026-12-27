@@ -418,14 +418,21 @@ fn a_click_no_longer_scans_pixels_or_dismisses_inside_step() {
     }
 }
 
+/// The Info card over a film with a page of its own.
+fn info_of_a_film(ps: &crate::route::PlaybackSession) -> PlayerOverlayScreen {
+    let mut meta = crate::stores::metadata::MetadataStore::default();
+    meta.run(crate::stores::metadata::MetadataCmd::SetNowPlaying(Some(crate::metadata::NowPlaying {
+        page: Some("film".into()), ..Default::default()
+    })));
+    PlayerOverlayScreen::new(ps, meta.view(), ENTRY, OverlayKind::Info)
+}
+
 /// **(D2 repro)** `groups()` publishes the ACTIVE panel's real row count. On 2790f47a this
-/// answered one `Free` region of `len: 1` no matter what — `Info` always has exactly two action
-/// buttons regardless of what is playing, so this needs no external data to be a clean assertion
-/// either way, and it is the exact case the package brief names.
+/// answered one `Free` region of `len: 1` no matter what — `Info` has two action buttons for a film.
 #[test]
 fn groups_publishes_the_active_panels_real_row_count() {
     let ps = crate::route::PlaybackSession::IDLE;
-    let page = PlayerOverlayScreen::new(&ps, crate::stores::metadata::MetadataStore::default().view(), ENTRY, OverlayKind::Info);
+    let page = info_of_a_film(&ps);
     let mut groups = Vec::new();
     Focusable::<TestHost>::groups(&page, &cx(), &mut groups);
     assert_eq!(groups.len(), 1, "one focus group for the action column");
@@ -440,7 +447,7 @@ fn groups_publishes_the_active_panels_real_row_count() {
 #[test]
 fn place_answers_each_rows_own_rect_not_one_full_screen_stop() {
     let ps = crate::route::PlaybackSession::IDLE;
-    let page = PlayerOverlayScreen::new(&ps, crate::stores::metadata::MetadataStore::default().view(), ENTRY, OverlayKind::Info);
+    let page = info_of_a_film(&ps);
     let first: Placed = Focusable::<TestHost>::place(&page, &0u32, &cx(), At::Drawn).expect("row 0 places");
     let second: Placed = Focusable::<TestHost>::place(&page, &1u32, &cx(), At::Drawn).expect("row 1 places");
     assert_ne!(
@@ -466,7 +473,7 @@ fn place_answers_each_rows_own_rect_not_one_full_screen_stop() {
 #[test]
 fn focus_moved_writes_the_new_cursor_into_the_open_panel() {
     let ps = crate::route::PlaybackSession::IDLE;
-    let mut page = PlayerOverlayScreen::new(&ps, crate::stores::metadata::MetadataStore::default().view(), ENTRY, OverlayKind::Info);
+    let mut page = info_of_a_film(&ps);
     assert_eq!(page.sel(), 0);
     let (_, reqs, _) = deliver(
         &mut page,

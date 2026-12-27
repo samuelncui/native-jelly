@@ -95,6 +95,10 @@
 //! prove it was ever restored — until it was added back beside `pump_detail()` in `run.rs`; see
 //! `pump_wiring_tests` below for the regression pin a fixture-less `run.rs` cannot otherwise get.
 //!
+//! `follow_channel` is the fourth of them, and the one with a condition: `update()` calls it while the
+//! player is open. It takes the answer to what is on air on the channel that plays, and asks again when it
+//! is time (`metadata::on_air`).
+//!
 //! ## 3. `Spot`'s new location and shape
 //!
 //! `Spot` moved from `ui::detail` to `crate::metadata` (this phase; see `crate::metadata::Spot`'s
@@ -315,6 +319,13 @@ impl MetadataStore {
     #[cfg(test)]
     pub(crate) fn adapter_for_test(&self) -> Arc<crate::metadata::MetadataAdapter> {
         self.adapter.clone()
+    }
+
+    /// The programme on air on the channel that plays ([`crate::metadata::follow_channel`]).
+    pub(crate) fn follow_channel(&mut self, gate: &nj_machine::landgate::Gate, now_s: i64) -> bool {
+        let changed = crate::metadata::follow_channel(&mut self.state, &self.adapter, gate, now_s);
+        if changed { self.bump(); }
+        changed
     }
 
     /// Route-unconditional landing/spawn pass across detail, season and alt-sources — the same

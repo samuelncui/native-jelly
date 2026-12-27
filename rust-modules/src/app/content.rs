@@ -516,7 +516,7 @@ mod held_feature_tests {
     /// Ask for `item` through the door every page uses, as after an episode, and give the player back:
     /// (the description, the Info card's second action).
     fn asked_after_an_episode(open: Option<crate::metadata::Detail>, item: PlayItem)
-        -> (crate::metadata::NowPlaying, crate::appkit::info_panel::InfoAction) {
+        -> (crate::metadata::NowPlaying, Option<crate::appkit::info_panel::InfoAction>) {
         let mut session = crate::route::PlaybackSession::default();
         let show = crate::metadata::Detail {
             rk: "show".into(), kind: "show".into(), is_show: true, title: "Show".into(),
@@ -535,15 +535,16 @@ mod held_feature_tests {
             crate::metadata::set_current_for_test(test_store().state_mut(), Some(open));
         }
         ask(item);
-        let mut card = crate::appkit::info_panel::InfoPanelState::new();
+        let described = test_store().view().now_playing().cloned().unwrap();
+        let mut card = crate::appkit::info_panel::InfoPanelState::new(Some(&described));
         card.set_focus(1);
-        let seen = (test_store().view().now_playing().cloned().unwrap(), card.on_ok(test_store().view()));
+        let seen = (described, card.on_ok());
         test_store().run(crate::stores::metadata::MetadataCmd::Reset);
         seen
     }
 
-    fn go(rk: &str) -> crate::appkit::info_panel::InfoAction {
-        crate::appkit::info_panel::InfoAction::GoToDetail(rk.into())
+    fn go(rk: &str) -> Option<crate::appkit::info_panel::InfoAction> {
+        Some(crate::appkit::info_panel::InfoAction::GoToDetail(rk.into()))
     }
 
     #[test]
@@ -555,7 +556,7 @@ mod held_feature_tests {
         assert_eq!(described, crate::metadata::NowPlaying {
             what: What::Channel { on_air: None }, title: "Channel 1".into(), ..Default::default()
         });
-        assert_eq!(go_to, crate::appkit::info_panel::InfoAction::None, "the show's page is not the channel's");
+        assert_eq!(go_to, None, "the show's page is not the channel's");
     }
 
     /// An episode's card knows its show, its season and its number: nothing is made up for it until the

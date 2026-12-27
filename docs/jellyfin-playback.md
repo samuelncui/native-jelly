@@ -359,6 +359,7 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | A channel's stream closed once, by its stop | `jf_session_tests::stopping_a_live_channel_closes_its_live_stream_once`, `a_live_channel_whose_stop_is_refused_…` |
 | A converted channel | `jf_session_tests::a_converted_channel_reports_through_a_replacement` |
 | A channel stays one, whatever its source says of itself | `jf_session_tests::a_channel_stays_one_whatever_its_source_says` |
+| What is on air on a channel, and when it is asked again | `app::run::lifecycle_regression_tests::a_channel_says_what_is_on_air_and_leads_to_live_tv`, `metadata::on_air::tests::the_programme_follows_the_guide` |
 | A channel started again asks for no place in it | `app::run::lifecycle_regression_tests::a_channel_started_again_asks_for_no_place_in_it` |
 | One stop for a playback whose Engine is gone, by every way out | `app::run::lifecycle_regression_tests::a_playback_that_lost_its_engine_reports_its_stop_once_when_it_is_left`, `a_sleep_timer_that_ran_out_in_the_background_…` |
 | Nothing for one that failed before its first picture | `app::run::lifecycle_regression_tests::a_playback_that_failed_before_its_first_picture_reports_nothing` |

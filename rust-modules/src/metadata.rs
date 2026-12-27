@@ -6,6 +6,8 @@
 use std::os::raw::c_int;
 mod now_playing;
 pub(crate) use now_playing::{NowPlaying, PlayItem, What};
+mod on_air;
+pub(crate) use on_air::{follow_channel, Programme};
 use now_playing::{ask_for, sync_now_playing};
 #[cfg(test)]
 use now_playing::set_now_playing;
@@ -135,6 +137,8 @@ pub(crate) struct MetadataState {
     /// The leaf the player was asked for last ([`ask_for`]). `now` is about this one.
     asked: Option<std::sync::Arc<PlayItem>>,
     now: Option<NowPlaying>,
+    /// What is on air on that leaf, when it is a channel.
+    follow: on_air::Follow,
     playing: Option<PlayingItem>,
     /// Segments the user has already skipped in THIS playback — see the retired `SKIPPED` static's
     /// doc.
@@ -245,6 +249,8 @@ pub(crate) struct MetadataAdapter {
     alt_results: std::sync::Mutex<Vec<AltResult>>,
     season_gen: std::sync::atomic::AtomicU32,
     season_results: std::sync::Mutex<Vec<SeasonResult>>,
+    on_air_gen: std::sync::atomic::AtomicU32,
+    on_air: std::sync::Mutex<Option<on_air::Read>>,
     tracker: std::sync::Mutex<record::Tracker>,
     /// TEST ONLY: the detail fetches [`request_detail`] admitted, parked here instead of on a
     /// worker thread — see [`MetadataAdapter::run_held_detail_fetches_for_test`].
@@ -263,6 +269,8 @@ impl Default for MetadataAdapter {
             alt_results: std::sync::Mutex::new(Vec::new()),
             season_gen: std::sync::atomic::AtomicU32::new(0),
             season_results: std::sync::Mutex::new(Vec::new()),
+            on_air_gen: std::sync::atomic::AtomicU32::new(0),
+            on_air: std::sync::Mutex::new(None),
             tracker: std::sync::Mutex::new(record::Tracker::new(false)),
             #[cfg(test)]
             held_detail: std::sync::Mutex::new(Vec::new()),
@@ -2078,6 +2086,7 @@ fn reset(state: &mut MetadataState, adapter: &MetadataAdapter) {
     clear(state, adapter);
     state.asked = None;
     state.now = None;
+    state.follow = Default::default();
     state.playing = None;
     state.skipped.clear();
 }

@@ -136,7 +136,7 @@ fn the_title_block_of_each_kind() {
         (of(What::Extra { name: named("First Look"), trailer: true, of_show: false }), "Trailer", "First Look"),
         (of(What::Extra { name: named("First Look"), trailer: false, of_show: true }), "Extra", "First Look"),
         (of(What::Channel { on_air: None }), "Live TV", "Title"),
-        (of(What::Channel { on_air: Some(named("Test Card Hour")) }), "Live TV \u{b7} Test Card Hour", "Title"),
+        (of(What::Channel { on_air: Some(crate::metadata::Programme { name: named("Test Card Hour"), ..Default::default() }) }), "Live TV \u{b7} Test Card Hour", "Title"),
     ] {
         assert_eq!(block(now.clone()), (line.to_owned(), title.to_owned()), "{now:?}");
     }

@@ -2437,6 +2437,10 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         if app.bridge.metadata_pump_season() {
             nj_machine::idle::invalidate(); // a season landing rewrites the episode row under us
         }
+        // What is on air changes under a channel that goes on playing.
+        if playback_may_run(app) && super::bridge::player(&app.pages).is_some() && app.bridge.follow_channel() {
+            nj_machine::idle::invalidate();
+        }
         // D7: the continuation half of `activate_card`'s show/season Play — see
         // `App::menu_play_await`/`input::menu_play_tick`'s own doc. Right beside the pump above
         // for the same route-unconditional reason: the press that armed the wait may have come
@@ -3535,6 +3539,9 @@ mod lifecycle_regression_tests {
         }
         if path.starts_with("/MediaSegments/") {
             return Some(r#"{"Items":[],"TotalRecordCount":0}"#.into());
+        }
+        if path.starts_with(&format!("/Items/{LIFECYCLE_CHANNEL}?")) {
+            return Some(format!(r#"{{"Id":"{LIFECYCLE_CHANNEL}","Name":"Channel","Type":"TvChannel","CurrentProgram":{{"Id":"{LIFECYCLE_NEXT}","Name":"News","Type":"Program","Overview":"Of the day.","StartDate":"2026-12-07T04:00:00.0000000Z","EndDate":"2099-12-07T05:00:00.0000000Z"}}}}"#));
         }
         if path.starts_with("/Items/") && !path.contains("/Images/") {
             return match guid? {
@@ -4730,6 +4737,40 @@ mod lifecycle_regression_tests {
         // The server closes the stream that the stop names; a second close would take it from
         // another viewer of the same channel, who shares it.
         assert_eq!(live_closes(&rig), 0);
+    }
+
+    /// What is on air comes with the channel's own item, which is all that is read to describe it. The
+    /// Info card says it, and its button leads to the page the channel is on.
+    #[test]
+    fn a_channel_says_what_is_on_air_and_leads_to_live_tv() {
+        use crate::metadata::What;
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::serving(false) else {
+            eprintln!("SKIPPED a_channel_says_what_is_on_air_and_leads_to_live_tv: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        let mut t = started(&mut rig, true);
+        let on_air = |rig: &Rig| match &rig.app.bridge.metadata_view().now_playing().unwrap().what {
+            What::Channel { on_air } => on_air.clone(),
+            other => panic!("{other:?}"),
+        };
+        poll_until("the programme did not land", || { step(&mut rig.app, &mut t, vec![]); on_air(&rig).is_some() });
+        settle(&mut rig.app, &mut t);
+        let programme = on_air(&rig).unwrap();
+        assert_eq!((programme.name.as_str(), programme.overview.as_str()), ("News", "Of the day."));
+        assert!(programme.times.is_some_and(|(start, end)| start < end));
+        assert!(rig.app.bridge.metadata_view().current().is_none(), "no page is read for a channel, which has none");
+
+        super::super::bridge::open_player_overlay(&rig.app.player.session, rig.app.bridge.metadata_view(), &mut rig.app.pages,
+            crate::screens::player::overlay::OverlayKind::Info);
+        settle(&mut rig.app, &mut t);
+        unsafe { crate::app::playback::commit_info_press(&mut rig.app.player.session, &mut rig.app.adapters.player,
+            &mut rig.app.refresh_hubs_at, &mut rig.app.pages, &mut rig.app.bridge); }
+        settle(&mut rig.app, &mut t);
+        assert!(matches!(rig.app.route(), AppArg::LiveTv { sid } if sid == rig.sid));
+        assert!(!rig.app.adapters.player.is_live(), "the channel has been left");
+        crate::route::drain_scrobble();
     }
 
     /// What became of the Engine before the player was left.

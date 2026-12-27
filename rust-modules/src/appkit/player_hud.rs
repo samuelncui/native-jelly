@@ -1698,7 +1698,7 @@ pub(crate) fn title_block(now: &NowPlaying) -> (CString, CString) {
         What::Extra { name, .. } => (msg::browse_extra_extra().to_owned(), name),
         What::Channel { on_air } => {
             let live = msg::widgets_player_live_tv();
-            (on_air.as_ref().map_or_else(|| live.to_owned(), |on_air| format!("{live} \u{b7} {on_air}")), &now.title)
+            (on_air.as_ref().map_or_else(|| live.to_owned(), |on_air| format!("{live} \u{b7} {}", on_air.name)), &now.title)
         }
     };
     (CString::new(line).unwrap_or_default(), CString::new(title.as_str()).unwrap_or_default())

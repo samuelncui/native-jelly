@@ -449,7 +449,7 @@ pub(crate) unsafe fn commit_info_press(
     bridge: &mut super::bridge::Bridge,
 ) {
     let Some(action) = super::bridge::player_overlay_mut(pages)
-        .and_then(|o| o.info_press_action(bridge.metadata_view()))
+        .and_then(|o| o.info_press_action())
     else {
         return;
     };
@@ -1052,25 +1052,28 @@ fn apply_info_action(
             // `exit_player`'s doc warns a new exit path re-introduces). The override is the one
             // real difference: the Info card's "Go to Show/Movie" always lands on THIS rk's page,
             // whatever origin route the ritual would otherwise have chosen.
-            if !rk.is_empty() {
-                // The played leaf's server, read BEFORE the exit ritual — `NowPlaying::page` is that
-                // item's own show, so it is on the same machine, and the store this reads is torn
-                // down below.
-                let sid = bridge.metadata_view().playing()
-                    .map(|p| p.sid)
-                    .unwrap_or_else(crate::catalog::current_server);
-                exit_player(ps, pa, refresh_hubs_at, pages);
-                // A LANDING, not a navigation, so the page is SHOWN rather than pushed blindly:
-                // the exit above has usually already put this very page on top (the show playback
-                // started from), and `show_page` is a no-op there. It is also strictly better than
-                // the flag it replaces — a Library -> detail -> play -> "Go to Show" returns to
-                // the Library instead of to Home.
-                super::bridge::show_page(pages, AppArg::Content(
-                    crate::screens::registry::ContentArg::Detail { sid, rk: rk.clone() },
-                ));
-            }
+            // The played leaf's server, read BEFORE the exit ritual — `NowPlaying::page` is that
+            // item's own show, so it is on the same machine, and the store this reads is torn
+            // down below.
+            let sid = bridge.metadata_view().playing()
+                .map(|p| p.sid)
+                .unwrap_or_else(crate::catalog::current_server);
+            exit_player(ps, pa, refresh_hubs_at, pages);
+            // A LANDING, not a navigation, so the page is SHOWN rather than pushed blindly:
+            // the exit above has usually already put this very page on top (the show playback
+            // started from), and `show_page` is a no-op there. It is also strictly better than
+            // the flag it replaces — a Library -> detail -> play -> "Go to Show" returns to
+            // the Library instead of to Home.
+            super::bridge::show_page(pages, AppArg::Content(
+                crate::screens::registry::ContentArg::Detail { sid, rk },
+            ));
         }
-        crate::appkit::info_panel::InfoAction::None => {}
+        crate::appkit::info_panel::InfoAction::LiveTv => {
+            // The page a channel is on, of its own server, from wherever it was started.
+            let sid = crate::route::item_sid(crate::route::cur_sid(ps));
+            exit_player(ps, pa, refresh_hubs_at, pages);
+            super::bridge::nav_select_tab(pages, AppArg::LiveTv { sid });
+        }
     }
 }
 
