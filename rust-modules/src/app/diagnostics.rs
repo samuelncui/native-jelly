@@ -740,10 +740,9 @@ fn pipeline_rows(ps: &crate::route::PlaybackSession, d: &crate::player::Diag, pr
         format!(
             "{} / {}",
             crate::ui::fmt::clock(d.pos_ns / 1_000_000),
-            if d.dur_ns > 0 {
-                crate::ui::fmt::clock(d.dur_ns / 1_000_000)
-            } else {
-                "?".into()
+            match d.length {
+                crate::player::Length::Known(ns) => crate::ui::fmt::clock(ns / 1_000_000),
+                crate::player::Length::Unknown | crate::player::Length::Endless => "?".into(),
             },
         ),
     ));
@@ -2295,7 +2294,7 @@ mod tests {
             video_w: 3_840,
             video_h: 2_160,
             pos_ns: 3_600_000_000_000,
-            dur_ns: 7_200_000_000_000,
+            length: crate::player::Length::Known(7_200_000_000_000),
             fed_v_pts: 10_400_000_000,
             fed_a_pts: 10_000_000_000,
             abr_kbps: 20_000,

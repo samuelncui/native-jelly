@@ -2,7 +2,7 @@
 //! SendPtr spawn seam. The demux thread body is `ff::demux` (libavformat over a custom
 //! AVIO on stream.rs); its HttpStream box lives in the Engine (main owns it, closes it
 //! to interrupt, and outlives the threads).
-use super::SHARED;
+use super::{Length, SHARED};
 use std::os::raw::c_char;
 use std::sync::atomic::Ordering;
 
@@ -202,13 +202,18 @@ fn report_due(d: Due) -> bool {
 }
 
 /// What the reporter reads off the shared clock when it wakes: the [`Due`] facts and the duration
-/// it would report, ns. `first`, `nudged` and `heartbeat` are the reporter's own, `live` its lease's.
-fn sample_due(first: bool, nudged: bool, heartbeat: bool, live: bool) -> (Due, i64) {
-    let dur = SHARED.duration_ns.load(Ordering::Relaxed);
+/// it would report, ns: 0 for a playback that has none. `first`, `nudged` and `heartbeat` are the
+/// reporter's own.
+fn sample_due(first: bool, nudged: bool, heartbeat: bool) -> (Due, i64) {
+    let (duration_known, dur) = match SHARED.length.load() {
+        Length::Unknown => (false, 0),
+        Length::Known(ns) => (true, ns),
+        Length::Endless => (true, 0),
+    };
     let due = Due {
         first,
         presented: SHARED.seen_frame.load(Ordering::Relaxed),
-        duration_known: dur > 0 || live,
+        duration_known,
         seeking: SHARED.seeking.load(Ordering::Relaxed),
         nudged,
         heartbeat,
@@ -253,7 +258,6 @@ pub(crate) fn timeline_thread(
             last.is_none(),
             nudged,
             last.is_some_and(|at| at.elapsed() >= interval),
-            lease.live,
         );
         if !report_due(due) {
             continue;
@@ -301,7 +305,10 @@ mod tests {
         let _g = nj_base::testlock::serial();
         SHARED.reset_session();
         SHARED.seen_frame.store(true, Ordering::Relaxed);
-        let first = [false, true].map(|live| report_due(sample_due(true, false, false, live).0));
+        let first = [Length::Unknown, Length::Endless].map(|length| {
+            SHARED.length.store(length);
+            report_due(sample_due(true, false, false).0)
+        });
         SHARED.reset_session();
         assert_eq!(first, [false, true]);
         let playing = Due { first: false, ..at_start };
@@ -324,8 +331,8 @@ mod tests {
         // What the progressive demuxer's open does for a pipe-written Matroska: no Duration.
         let _ = crate::ff::publish_open_duration(0, FILM_NS);
         SHARED.seen_frame.store(true, Ordering::Relaxed);
-        let (first, dur) = sample_due(true, false, false, false);
-        let (heartbeat, _) = sample_due(false, false, true, false);
+        let (first, dur) = sample_due(true, false, false);
+        let (heartbeat, _) = sample_due(false, false, true);
         SHARED.reset_session();
 
         assert!(report_due(first), "/Sessions/Playing goes with the first picture: {first:?}");

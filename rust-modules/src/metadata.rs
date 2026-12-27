@@ -92,7 +92,7 @@ impl<'a> MetadataView<'a> {
         if self.playing_markers().iter().any(|m| m.kind == MarkerKind::Credits) {
             return None;
         }
-        let dur_ms = head.dur_ns / 1_000_000;
+        let dur_ms = head.dur_ns? / 1_000_000;
         let pos_ms = head.pos_ns / 1_000_000;
         tail_marker(pos_ms, dur_ms)
     }
@@ -106,7 +106,7 @@ impl<'a> MetadataView<'a> {
 
 /// The playhead facts [`MetadataView::active_marker`] and [`MetadataView::synthesized_tail_marker`]
 /// window the skip-segment and Up Next offers against. The data layer does not read the player: the
-/// caller samples `player::is_playing(ps)`, `player::playpos_ns()` and `player::duration_ns()` once
+/// caller samples `player::is_playing(ps)`, `player::playpos_ns()` and `player::length()` once
 /// per frame (the HUD's `slot`) and passes them in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Playhead {
@@ -115,8 +115,8 @@ pub(crate) struct Playhead {
     pub(crate) playing: bool,
     /// The playback position, nanoseconds (`player::playpos_ns`).
     pub(crate) pos_ns: i64,
-    /// The media duration, nanoseconds (`player::duration_ns`).
-    pub(crate) dur_ns: i64,
+    /// The media duration, nanoseconds, where there is a known one (`player::length`).
+    pub(crate) dur_ns: Option<i64>,
 }
 
 /// One Metadata owner's main-thread-only logical state (`docs/stores-as-machines.md`). Production

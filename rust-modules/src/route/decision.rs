@@ -1085,8 +1085,6 @@ pub(crate) struct TimelineLease {
     /// Every stop announced before this Engine was published must finish its final old-playback
     /// timeline effect before this reporter may send the replacement playback's first update.
     required_stop: u64,
-    /// The playback is a channel ([`is_live`]), which has no length to wait for.
-    pub(crate) live: bool,
 }
 
 #[derive(Clone)]
@@ -7485,6 +7483,12 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
         crate::player::request_subtitle(ord);
     }
     adopt_subtitle_delivery(ps);
+    // Whether what plays has a length is the request's to say; how long it is, the demuxer measures.
+    crate::player::SHARED.length.store(if is_live(ps) && !ps.url.is_empty() {
+        crate::player::Length::Endless
+    } else {
+        crate::player::Length::Unknown
+    });
     // A retry or a remembered per-item correction carried its subtitle offset through the reset
     // (`reset_track_selection`); hold it to the range of the subtitle that actually landed, so an
     // advance never outlives its sidecar.
@@ -9260,7 +9264,6 @@ pub(crate) fn begin_timeline_reporting(ps: &PlaybackSession) -> Option<TimelineL
     Some(TimelineLease {
         engine_epoch: control.engine_epoch,
         required_stop,
-        live: is_live(ps),
     })
 }
 

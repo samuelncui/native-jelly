@@ -12,7 +12,7 @@
 //! run on the main thread too and deliberately do not take one: they only publish to `SHARED`.
 use super::shared::{HlsPlayCompletion, HlsPrimeKind, Stage};
 use super::SeekMode;
-use super::{log, sink, threads, ACB_OK, PTYPE, SHARED, TX};
+use super::{log, sink, threads, Length, ACB_OK, PTYPE, SHARED, TX};
 use crate::aq::{AuNode, AuQueue};
 use nj_net::stream::HttpStream;
 use nj_base::task::MainThread;
@@ -2273,13 +2273,17 @@ pub(crate) fn stop_bufferfeed(ps: &mut crate::route::PlaybackSession, pa: &mut s
 }
 
 /// What the server is told at the end of the playback the route holds: its item, `pos_ns` and the
-/// length, both in ms. `None` where no playback is left to end, and for one that was never opened far
-/// enough to know its length, which has no position to save. A channel has no length, and is reported
-/// without.
+/// length, both in ms. `None` while the length is not known: the playback was never opened far enough
+/// to have a position to save, or a real stop has ended it already. A channel has no length, and is
+/// reported without.
 fn final_report(ps: &crate::route::PlaybackSession, pos_ns: i64) -> Option<(String, i64, i64)> {
-    let (rk, dur) = (crate::route::cur_rk(ps), SHARED.duration_ns.load(Ordering::Relaxed));
-    let over = rk.is_empty() || !crate::route::has_url(ps); // a real stop clears the URL
-    (!over && (dur > 0 || crate::route::is_live(ps))).then(|| (rk, pos_ns / 1_000_000, dur / 1_000_000))
+    let dur = match SHARED.length.load() {
+        Length::Unknown => return None,
+        Length::Known(ns) => ns,
+        Length::Endless => 0,
+    };
+    let rk = crate::route::cur_rk(ps);
+    (!rk.is_empty()).then(|| (rk, pos_ns / 1_000_000, dur / 1_000_000))
 }
 
 /// Suspend for an app-switch: tear the pipeline down (webOS reclaims the video plane while we're
@@ -2351,7 +2355,7 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
             let (pos_ns, presented) = (SHARED.playpos_ns.load(Ordering::Relaxed), std::mem::take(&mut ps.presented));
             let report = final_report(ps, pos_ns);
             if report.is_some() {
-                crate::player::report::ended(ps, pos_ns, SHARED.duration_ns.load(Ordering::Relaxed));
+                crate::player::report::ended(ps, pos_ns, SHARED.length.load());
             }
             crate::route::scrobble_stop(ps, report, None, presented);
             crate::route::clear_engine_failure(ps);
@@ -2403,7 +2407,7 @@ fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::Pla
         crate::player::report::ended(
             ps,
             SHARED.playpos_ns.load(Ordering::Relaxed),
-            SHARED.duration_ns.load(Ordering::Relaxed),
+            SHARED.length.load(),
         );
     }
     // Read before teardown clears them with the session. A reload keeps both for the end.

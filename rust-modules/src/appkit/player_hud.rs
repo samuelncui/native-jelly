@@ -1,6 +1,6 @@
 //! The player transport HUD. Composed from retui widgets (Spinner / TransportButton / TabPill /
 //! ProgressBar-style scrubber) drawn through a `Painter`, reading the live playback state via
-//! crate::player (TX + playpos_ns/duration_ns) and the route HUD strings via
+//! crate::player (TX + playpos_ns/length) and the route HUD strings via
 //! route::title_cptr/ctxline_cptr. The video-overlay subtitle draws below stay on the raw text/tex
 //! primitives (they composite directly over the video plane, outside the transport HUD).
 #![allow(dead_code)]
@@ -14,6 +14,7 @@ use crate::ui::widgets::{
     ControlGround, Spinner, StatusKind, StatusOverlay, TabPill, TransportButton,
 };
 use crate::catalog::session::PlayerTitle;
+use crate::player::Length;
 use crate::ui::hero_logo::LogoRung;
 use crate::ui::{Env, Painter, Rect, View};
 use std::ffi::CString;
@@ -61,13 +62,13 @@ fn fmt_time(ns: i64, neg: bool) -> String {
 }
 
 /// **When the title will end** (issue #109), as UTC seconds: `now_ms` plus what is left at the
-/// playhead the bar shows. 0 when there is nothing honest to say — no duration (Live TV, a probe
-/// that has not answered), a playhead at or past the end, or a wall clock that never ran. The sum
-/// stands still while playback runs (the remaining time shrinks as the clock advances) and moves
-/// while paused, which is the web client's behaviour too. Added in milliseconds and rounded down
-/// once: rounding the clock and the remainder separately makes the sum alternate by a second.
-fn ends_at_unix_s(now_ms: i64, dur_ns: i64, pos_ns: i64) -> i64 {
-    if now_ms <= 0 || dur_ns <= 0 || pos_ns >= dur_ns {
+/// playhead the bar shows. 0 when there is nothing honest to say — no known length, a playhead at or
+/// past the end, or a wall clock that never ran. The sum stands still while playback runs (the
+/// remaining time shrinks as the clock advances) and moves while paused, which is the web client's
+/// behaviour too. Added in milliseconds and rounded down once: rounding the clock and the remainder separately makes the sum alternate by a second.
+fn ends_at_unix_s(now_ms: i64, length: Length, pos_ns: i64) -> i64 {
+    let Length::Known(dur_ns) = length else { return 0 };
+    if now_ms <= 0 || pos_ns >= dur_ns {
         return 0;
     }
     (now_ms + (dur_ns - pos_ns.max(0)) / 1_000_000) / 1000
@@ -129,9 +130,13 @@ impl ClockWarm {
             crate::player::TX.scrub_ns.load(Relaxed),
             crate::player::playpos_ns(),
         );
-        let dur = crate::player::duration_ns();
-        self.queue(pos, dur);
-        self.queue_ends(ends_at_unix_s(nj_base::wallclock::unix_ms(), dur, pos));
+        let length = crate::player::length_for(ps);
+        match length {
+            Length::Known(dur) => self.queue(pos, dur),
+            Length::Unknown => self.queue(pos, 0),
+            Length::Endless => {} // a label stands in for the clocks
+        }
+        self.queue_ends(ends_at_unix_s(nj_base::wallclock::unix_ms(), length, pos));
     }
 
     /// Queue the "ends at" label for `end_s` ([`ends_at_unix_s`]; 0 for none), formatted again only
@@ -911,7 +916,7 @@ pub(crate) fn slot(ps: &crate::route::PlaybackSession, meta: crate::metadata::Me
     let head = crate::metadata::Playhead {
         playing: crate::player::is_playing(ps),
         pos_ns: crate::player::playpos_ns(),
-        dur_ns: crate::player::duration_ns(),
+        dur_ns: if let Length::Known(ns) = crate::player::length() { Some(ns) } else { None },
     };
     // Server marker first; the synthesized tail only exists where credits DETECTION does not
     // (a Plex Pass server feature) — see `metadata::synthesized_tail_marker` — and only to feed
@@ -1790,15 +1795,14 @@ pub(crate) enum Knob {
 pub(crate) struct Playbar {
     /// the DISPLAYED playhead (a seek target, a scrub preview or the published position)
     pub(crate) pos_ns: i64,
-    pub(crate) dur_ns: i64,
+    /// Without an end ([`Length::Endless`], a Live TV channel) there is nothing to seek either: the bar
+    /// stands full at the live edge and the clocks give way to a LIVE label.
+    pub(crate) length: Length,
     pub(crate) knob: Knob,
     /// the state read-out beside the elapsed clock, from [`transport_mark`]
     pub(crate) mark: TransportMark,
     /// drives the inline spinner's rotation
     pub(crate) now: u32,
-    /// A Live TV channel ([`crate::route::is_live`]): no duration and nothing to seek, so the bar
-    /// stands full at the live edge and the clocks give way to a LIVE label.
-    pub(crate) live_edge: bool,
     /// When the title ends, UTC seconds ([`ends_at_unix_s`]); 0 draws no label. The detail page's
     /// trailer transport leaves it 0: a trailer's end is not what the viewer is asking about.
     pub(crate) ends_at_s: i64,
@@ -1836,18 +1840,14 @@ impl Playbar {
         // Gated on `busy`, not on `loading()`: with `loading()` the transport lit the same spinner
         // the centred read-out was already showing, for the whole of every load AND every seek.
         let paused = crate::player::TX.paused.load(Relaxed);
+        let length = crate::player::length_for(ps);
         Self {
             pos_ns: dispos,
-            dur_ns: crate::player::duration_ns(),
+            length,
             knob,
             mark: transport_mark(paused, busy, scrub >= 0, dispos, livepos, since_play_ms),
             now,
-            live_edge: crate::route::is_live(ps),
-            ends_at_s: if crate::route::is_live(ps) {
-                0
-            } else {
-                ends_at_unix_s(nj_base::wallclock::unix_ms(), crate::player::duration_ns(), dispos)
-            },
+            ends_at_s: ends_at_unix_s(nj_base::wallclock::unix_ms(), length, dispos),
         }
     }
 }
@@ -1864,14 +1864,11 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
     let sy = SB_Y;
     let sh = SB_H;
     let dispos = bar.pos_ns;
-    let dur = bar.dur_ns;
     let now = bar.now;
-    let frac = if bar.live_edge {
-        1.0
-    } else if dur > 0 {
-        (dispos as f64 / dur as f64).clamp(0.0, 1.0)
-    } else {
-        0.0
+    let frac = match bar.length {
+        Length::Endless => 1.0,
+        Length::Known(dur) => (dispos as f64 / dur as f64).clamp(0.0, 1.0),
+        Length::Unknown => 0.0,
     };
     p.rect(Rect::new(sx, sy, sw, sh), sh * 0.5, track, track, 0.0);
     let fw = (sw as f64 * frac) as f32;
@@ -1921,7 +1918,7 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
     // elapsed under the playhead (':' centered on the knob, clamped to the bar); remaining at the
     // right — hidden once the moving elapsed label would overlap it (near the end of the movie).
     let ty = sy + 30.0;
-    let (el_l, el_r) = if bar.live_edge {
+    let (el_l, el_r) = if bar.length == Length::Endless {
         // A live stream's position is only how long this tuner has been open, and it has no
         // remaining time: the label says where the playhead is instead.
         let label = nj_platform::i18n::msg::widgets_player_live();
@@ -1942,7 +1939,12 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
             measure,
         )
     };
-    let rem = fmt_time(dur - dispos, true);
+    let left = match bar.length {
+        Length::Known(dur) => Some(dur - dispos),
+        Length::Unknown => Some(-dispos),
+        Length::Endless => None,
+    };
+    let rem = fmt_time(left.unwrap_or(0), true);
     // MEASURE the label, never estimate it. `chars * CAPTION * 0.52` was an Arial-calibrated
     // constant guarding a real behaviour — the remaining clock hides before the moving elapsed
     // clock can reach it — and it only ever worked because it over-estimated: under Arial it
@@ -1958,7 +1960,7 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
         .collect();
     let rem_w = measure.width_str(&rem_tmpl, theme::size::CAPTION, true);
     let rem_l = sx + sw - rem_w;
-    let rem_shown = !bar.live_edge && el_r + 20.0 < rem_l;
+    let rem_shown = left.is_some() && el_r + 20.0 < rem_l;
     if rem_shown {
         if let Ok(cs) = CString::new(rem.as_str()) {
             p.text(cs.as_ptr(), sx + sw, ty, theme::size::CAPTION, dim, 2, 0);
@@ -1966,7 +1968,7 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
     }
     // "Ends at 21:45" under the remaining clock, level with the bottom tabs (issue #109): on the
     // clocks' own row the moving elapsed clock would reach it long before the end.
-    if bar.ends_at_s > 0 && !bar.live_edge {
+    if bar.ends_at_s > 0 {
         if let Ok(cs) = CString::new(ends_at_text(bar.ends_at_s)) {
             let y = nj_gfx::text::text_vcenter_y(theme::size::CAPTION, 0, tab_row_cy());
             p.text(cs.as_ptr(), sx + sw, y, theme::size::CAPTION, dim, 2, 0);
@@ -2161,8 +2163,8 @@ pub(crate) fn draw_hud(
         let bar=Playbar::live(ps,busy,focus,row.since_play_ms(now),now);
         draw_playbar(p,bar,measure);
         let scrub=crate::player::TX.scrub_ns.load(Relaxed);
-        if scrub>=0 {
-            preview.draw(ps,scrub,bar.dur_ns,now,Rect::new(SB_X,SB_Y,sb_w(),SB_H),BTN_Y-theme::size::TITLE as f32);
+        if let (true, Length::Known(dur)) = (scrub >= 0, bar.length) {
+            preview.draw(ps,scrub,dur,now,Rect::new(SB_X,SB_Y,sb_w(),SB_H),BTN_Y-theme::size::TITLE as f32);
         } else {preview.release();}
     } // end `if transport`
 
@@ -2250,7 +2252,7 @@ mod tests {
         let _g = nj_base::testlock::serial();
         const NOW: i64 = 1_700_000_000 - 1_700_000_000 % 86_400 + 20 * 3600 + 10 * 60;
         let min = 35 * 60 * 1_000_000_000;
-        assert_eq!(ends_at_unix_s(NOW * 1000, 120 * 60 * 1_000_000_000, 85 * 60 * 1_000_000_000), NOW + 35 * 60);
+        assert_eq!(ends_at_unix_s(NOW * 1000, Length::Known(120 * 60 * 1_000_000_000), 85 * 60 * 1_000_000_000), NOW + 35 * 60);
         // The words around `fmt::time_of_day`, whose own tests hold the zone and the midnight wrap.
         let end = NOW + min / 1_000_000_000;
         let read = crate::ui::fmt::time_of_day(end, crate::ui::fmt::local_offset_s(end));
@@ -2261,23 +2263,25 @@ mod tests {
     /// end have no end time to state: the label is absent, never "Ends at <now>".
     #[test]
     fn there_is_no_end_time_without_a_duration_or_remaining_time() {
-        assert_eq!(ends_at_unix_s(1_000, 0, 0), 0);
-        assert_eq!(ends_at_unix_s(1_000, -1, 0), 0);
-        assert_eq!(ends_at_unix_s(1_000, 60_000_000_000, 60_000_000_000), 0);
-        assert_eq!(ends_at_unix_s(1_000, 60_000_000_000, 90_000_000_000), 0);
-        assert_eq!(ends_at_unix_s(0, 60_000_000_000, 0), 0, "a clock that never ran is not a time");
+        let minute = Length::Known(60_000_000_000);
+        assert_eq!(ends_at_unix_s(1_000, Length::Unknown, 0), 0);
+        assert_eq!(ends_at_unix_s(1_000, Length::Endless, 0), 0);
+        assert_eq!(ends_at_unix_s(1_000, minute, 60_000_000_000), 0);
+        assert_eq!(ends_at_unix_s(1_000, minute, 90_000_000_000), 0);
+        assert_eq!(ends_at_unix_s(0, minute, 0), 0, "a clock that never ran is not a time");
     }
 
-    /// The strings a playbar draws at `pos_min` of a 120-minute item.
-    fn playbar_runs(pos_min: i64, live_edge: bool, ends_at_s: i64) -> Vec<crate::ui::draw_census::TextRun> {
+    const TWO_HOURS: Length = Length::Known(120 * 60_000_000_000);
+
+    /// The strings a playbar draws at `pos_min` of an item this long.
+    fn playbar_runs(pos_min: i64, length: Length, ends_at_s: i64) -> Vec<crate::ui::draw_census::TextRun> {
         const MIN_NS: i64 = 60_000_000_000;
         let bar = Playbar {
             pos_ns: pos_min * MIN_NS,
-            dur_ns: 120 * MIN_NS,
+            length,
             knob: Knob::Tick,
             mark: TransportMark::None,
             now: 0,
-            live_edge,
             ends_at_s,
         };
         crate::ui::draw_census::capture_runs(|| {
@@ -2292,7 +2296,7 @@ mod tests {
         let _g = nj_base::testlock::serial();
         let end = 1_700_000_000;
         let labels = [0, 60, 90, 102, 114, 119].map(|pos_min| {
-            let runs = playbar_runs(pos_min, false, end);
+            let runs = playbar_runs(pos_min, TWO_HOURS, end);
             let label = runs.into_iter().find(|r| r.text == ends_at_text(end));
             label.unwrap_or_else(|| panic!("no end time at minute {pos_min}"))
         });
@@ -2305,10 +2309,10 @@ mod tests {
     #[test]
     fn a_live_stream_and_an_unknown_duration_draw_no_end_time() {
         let _g = nj_base::testlock::serial();
-        let end = 1_700_000_000;
-        for (live_edge, ends_at_s) in [(true, end), (false, 0)] {
-            let runs = playbar_runs(60, live_edge, ends_at_s);
-            assert!(!runs.iter().any(|r| r.text == ends_at_text(end)), "{runs:?}");
+        let now_ms = 1_700_000_000_000;
+        for length in [Length::Endless, Length::Unknown] {
+            let runs = playbar_runs(60, length, ends_at_unix_s(now_ms, length, 0));
+            assert!(!runs.iter().any(|r| r.at.y > SB_Y + 30.0 + theme::size::CAPTION as f32), "{length:?}: {runs:?}");
         }
     }
 
@@ -2321,7 +2325,7 @@ mod tests {
         const DUR_NS: i64 = 7_200_000_000_000;
         const POS_NS: i64 = DUR_NS - 100_300_000_000;
         const NOW_MS: i64 = 1_700_000_040_000 - 100_300 + 500;
-        let end = |t_ms: i64| ends_at_unix_s(NOW_MS + t_ms, DUR_NS, POS_NS + t_ms * 1_000_000);
+        let end = |t_ms: i64| ends_at_unix_s(NOW_MS + t_ms, Length::Known(DUR_NS), POS_NS + t_ms * 1_000_000);
         for t_ms in (0..2_000).step_by(100) {
             assert_eq!(end(t_ms), end(0), "after {t_ms} ms");
         }

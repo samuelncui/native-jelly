@@ -39,6 +39,7 @@ use nj_machine::machine::{
     LogicalState, Machine,
 };
 use crate::appkit::player_hud::{self, ControlSlot, SubtitleBitmaps, TransportRow};
+use crate::player::Length;
 use crate::ui::screen::{
     Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, FocusSource, Focusable, GroupKind, GroupSpec,
     HitSource, Hover, Placed, RenderStrategy, Screen, ScreenEvent, Seat, Step, Stop,
@@ -904,8 +905,7 @@ impl PlayerScreen {
                 Handled::Yes
             }
             e if e == ELEM_SCRUB => {
-                let dur = crate::player::duration_ns();
-                if dur > 0 {
+                if let Length::Known(dur) = crate::player::length() {
                     self.queued_jump = None;
                     self.hud.nav.focus = 0;
                     self.scrub.ns = self.pointed_ns(x, dur);
@@ -957,8 +957,7 @@ impl PlayerScreen {
         if !self.scrub.drag {
             return Handled::No;
         }
-        let dur = crate::player::duration_ns();
-        if dur > 0 {
+        if let Length::Known(dur) = crate::player::length() {
             self.scrub.ns = self.pointed_ns(x, dur);
         }
         self.hud.dismissed = false;
@@ -1239,7 +1238,8 @@ impl PlayerScreen {
         meta: crate::metadata::MetadataView<'_>,
     ) {
         let fwd = matches!(key, consts::Key::Right { .. });
-        let dur = crate::player::duration_ns();
+        let length = crate::player::length();
+        let seekable = matches!(length, Length::Known(_));
         // A key gesture SUPERSEDES a pointer one, and throws its preview away rather than hopping
         // from it — `key_scrub`'s own first act, when the flag was `Pointer::drag`. The pointer's
         // release is never going to arrive as far as this gesture is concerned, so a preview left
@@ -1248,12 +1248,12 @@ impl PlayerScreen {
             self.scrub.drag = false;
             self.scrub.ns = -1;
         }
-        let act = input::scrub_press(self.hud.visible_at_press, self.hud.nav.focus, dur > 0);
+        let act = input::scrub_press(self.hud.visible_at_press, self.hud.nav.focus, seekable);
         self.hud.extend(now, input::HUD_LINGER_MS);
         match act {
             input::ScrubPress::Reveal => {
                 self.hud.nav.focus = 0;
-                if dur > 0 {
+                if seekable {
                     self.scrub.begin(now, fwd); // a reveal retires on its key-up (`handle_key`), or settles unmoved
                     self.scrub.reveal = true;
                     self.scrub.ns = self.jump_position(ps);
@@ -1268,6 +1268,7 @@ impl PlayerScreen {
                     (self.hud.nav.tab + if fwd { 1 } else { -1 }).clamp(0, max_tab);
             }
             input::ScrubPress::Jump => {
+                let Length::Known(dur) = length else { return };
                 // scrubber focus, FRESH press: the Skip interval hop, and NOTHING committed yet.
                 // The press is a change of target, so the settle time starts over from it
                 // (`step_settle_commit`); a held key's steps move it again, and a rapid burst of
@@ -1305,10 +1306,14 @@ impl PlayerScreen {
                 self.scrub.t = now;
                 nj_base::eventlog::log("scrub: hold engaged");
             }
-            if self.scrub.ns >= 0 && !self.scrub.drag {
+            let within = match crate::player::length() {
+                Length::Known(dur) if self.scrub.ns >= 0 && !self.scrub.drag => Some(dur),
+                _ => None,
+            };
+            if let Some(dur) = within {
                 let was = self.scrub.ns;
                 let step = self.scrub.dir as i64 * input::scrub_step_ns();
-                self.scrub.ns = Scrub::clamp_target(was + step, crate::player::duration_ns());
+                self.scrub.ns = Scrub::clamp_target(was + step, dur);
                 // Real travel is what turns a reveal into a scrub, and every move of the target
                 // starts the settle time over (`step_settle_commit`).
                 if self.scrub.ns != was {
@@ -2367,19 +2372,19 @@ mod scrub_ownership_tests {
     }
 
     /// The playback globals these cases read, restored on the way out. Held together with
-    /// `testlock::serial()` by every caller: `duration_ns`/`playpos_ns`/`paused` are crate-wide.
-    struct Fixture(i64, i64, bool, u8, bool);
+    /// `testlock::serial()` by every caller: `length`/`playpos_ns`/`paused` are crate-wide.
+    struct Fixture(Length, i64, bool, u8, bool);
     impl Fixture {
         fn new(paused: bool) -> Self {
             use std::sync::atomic::Ordering::Relaxed;
             let was = Fixture(
-                crate::player::SHARED.duration_ns.load(Relaxed),
+                crate::player::SHARED.length.load(),
                 crate::player::SHARED.playpos_ns.load(Relaxed),
                 crate::player::TX.paused.load(Relaxed),
                 crate::player::swap_state_for_test(crate::player::PlaybackState::Playing),
                 crate::player::SHARED.seeking.swap(false, Relaxed),
             );
-            crate::player::SHARED.duration_ns.store(DUR, Relaxed);
+            crate::player::SHARED.length.store(Length::Known(DUR));
             crate::player::SHARED.playpos_ns.store(0, Relaxed);
             crate::player::TX.paused.store(paused, Relaxed);
             was
@@ -2388,7 +2393,7 @@ mod scrub_ownership_tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             use std::sync::atomic::Ordering::Relaxed;
-            crate::player::SHARED.duration_ns.store(self.0, Relaxed);
+            crate::player::SHARED.length.store(self.0);
             crate::player::SHARED.playpos_ns.store(self.1, Relaxed);
             crate::player::TX.paused.store(self.2, Relaxed);
             crate::player::restore_state_for_test(self.3);

@@ -38,10 +38,6 @@ pub(crate) fn set_resume_pend(v: bool) {
     crate::player::TX.resume_pend.store(v, Relaxed)
 }
 #[inline]
-pub(crate) fn dur() -> i64 {
-    crate::player::duration_ns()
-}
-#[inline]
 pub(crate) fn playpos() -> i64 {
     crate::player::playpos_ns()
 }

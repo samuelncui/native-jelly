@@ -1809,24 +1809,24 @@ fn ok_toggles_the_trailers_pause_and_play_pause_pick_a_direction() {
     clear();
 }
 
-/// `trailer_act`'s `Scrub` arm reads `player::duration_ns()`/`playpos_ns()` on `Down`
+/// `trailer_act`'s `Scrub` arm reads `player::length()`/`playpos_ns()` on `Down`
 /// (`Transport::scrub_fresh`'s own doc: passed in rather than read inside `trailer.rs`, but
 /// `trailer_act` is exactly the one caller that does the reading). Those are the crate-wide
 /// `SHARED` atomics — held together with the `testlock::serial()` guard `install` already hands
 /// back (construct the fixture AFTER it, never beside a second `serial()`: that lock is a plain
 /// mutex and taking it twice on one thread hangs the suite rather than failing it), same as
-/// `screens::player::mod`'s own scrub `Fixture`. `duration_ns` must be positive or
+/// `screens::player::mod`'s own scrub `Fixture`. The length must be known or
 /// `scrub_fresh` is a deliberate no-op (nothing to scrub within).
-struct DurationFixture(i64, i64);
+struct DurationFixture(crate::player::Length, i64);
 impl DurationFixture {
     const DUR: i64 = 100_000_000_000;
     fn new() -> Self {
         use std::sync::atomic::Ordering::Relaxed;
         let was = DurationFixture(
-            crate::player::SHARED.duration_ns.load(Relaxed),
+            crate::player::SHARED.length.load(),
             crate::player::SHARED.playpos_ns.load(Relaxed),
         );
-        crate::player::SHARED.duration_ns.store(Self::DUR, Relaxed);
+        crate::player::SHARED.length.store(crate::player::Length::Known(Self::DUR));
         crate::player::SHARED.playpos_ns.store(0, Relaxed);
         was
     }
@@ -1834,7 +1834,7 @@ impl DurationFixture {
 impl Drop for DurationFixture {
     fn drop(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
-        crate::player::SHARED.duration_ns.store(self.0, Relaxed);
+        crate::player::SHARED.length.store(self.0);
         crate::player::SHARED.playpos_ns.store(self.1, Relaxed);
     }
 }

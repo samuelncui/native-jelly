@@ -3429,13 +3429,13 @@ impl DetailScreen {
                     self.trailer_ctl.scrub_fresh(
                         fwd,
                         now,
-                        crate::player::duration_ns(),
+                        crate::player::length(),
                         crate::player::playpos_ns(),
                     );
                     None
                 }
                 Edge::Repeat => {
-                    self.trailer_ctl.scrub_repeat(now, held_ms, crate::player::duration_ns());
+                    self.trailer_ctl.scrub_repeat(now, held_ms, crate::player::length());
                     None
                 }
                 Edge::Up => None, // the settle time commits (`step_settle_commit`)

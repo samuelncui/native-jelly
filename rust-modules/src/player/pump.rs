@@ -5,7 +5,7 @@ use super::engine::{
     arm_live_clock_prime, drain_aq, feed_both_lanes, feed_sample, Engine, Source,
 };
 use super::shared::{HlsPauseCompletion, HlsPrimeKind, HlsSeekPause, Stage};
-use super::{seek_mode, SeekMode, ACB_OK, SHARED, TX};
+use super::{seek_mode, Length, SeekMode, ACB_OK, SHARED, TX};
 use nj_base::task::MainThread;
 use std::os::raw::{c_char, c_long};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -822,8 +822,8 @@ const EOS_TAIL_NS: i64 = 1_000_000_000;
 /// (`Shared::pipeline_eos`), or the playhead is within [`EOS_TAIL_NS`] of the duration. The
 /// duration is the longest track's, so a film whose audio outlasts its video by more than the
 /// tail never gets there on the arithmetic alone.
-fn stream_ended(pos_ns: i64, duration_ns: i64, pipeline_eos: bool) -> bool {
-    pipeline_eos || (duration_ns > 0 && pos_ns >= duration_ns - EOS_TAIL_NS)
+fn stream_ended(pos_ns: i64, length: Length, pipeline_eos: bool) -> bool {
+    pipeline_eos || matches!(length, Length::Known(ns) if pos_ns >= ns - EOS_TAIL_NS)
 }
 
 /// Settle a synchronous native reload effect.  A failed `start_bufferfeed` used to be only a log:
@@ -1163,7 +1163,7 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
         }
     }
 
-    // The producer died before publishing a duration: the EOS path is gated on `duration_ns > 0`
+    // The producer died before publishing a duration: the EOS path is gated on a known length
     // so it can NEVER fire, and the player used to sit on a black screen forever with no error
     // and no exit. Surface it instead — BACK is already the escape.
     //
@@ -1568,7 +1568,7 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
         // leaves the engine flushed and re-posts the target for exactly this branch to reload at.
         && !(eng.flushed && eng.rebase_pending && !seek_reloads(seek_mode()))
         && eng.stage >= Stage::Playing
-        && SHARED.duration_ns.load(Relaxed) > 0
+        && matches!(SHARED.length.load(), Length::Known(_))
         && (is_transcode || SHARED.file_size.load(Relaxed) > 0)
     {
         TX.seek_to_ns.store(-1, Relaxed);
@@ -1969,14 +1969,14 @@ pub(crate) fn pump(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapt
     });
 
     if eng.eos_pushed && !SHARED.ended.load(Relaxed) {
-        let dur = SHARED.duration_ns.load(Relaxed);
+        let length = SHARED.length.load();
         let pos = SHARED.playpos_ns.load(Relaxed);
-        if stream_ended(pos, dur, SHARED.pipeline_eos.load(Relaxed)) {
+        if stream_ended(pos, length, SHARED.pipeline_eos.load(Relaxed)) {
             SHARED.ended.store(true, Relaxed);
             super::log(&format!(
                 "EOS reached: playpos={}s/{}s → ended",
                 pos / 1_000_000_000,
-                dur / 1_000_000_000
+                if let Length::Known(ns) = length { ns / 1_000_000_000 } else { 0 }
             ));
         }
     }
@@ -1989,7 +1989,7 @@ mod tests {
         hls_buffered_ms, native_clock_silence_ms, native_clock_stopped, open_failure_action,
         prime_before_play, rebuffer_request_is_current, should_begin_hls_rebuffer,
         OpenFailureAction, CLOCK_WATCH_SINCE_MS, NATIVE_CLOCK_STOPPED_MS, SHARED,
-        direct_hold_may_begin, stall_hold_applies, stream_ended,
+        direct_hold_may_begin, stall_hold_applies, stream_ended, Length,
     };
 
     /// Issue #63: a Direct Play stream that ran dry stalled with no hold, so the viewer's
@@ -2041,10 +2041,11 @@ mod tests {
     #[test]
     fn the_pipelines_end_of_stream_ends_a_film_whose_audio_outlasts_its_video() {
         const S: i64 = 1_000_000_000;
-        assert!(!stream_ended(5894 * S, 5897 * S, false), "short of the duration, nothing said");
-        assert!(stream_ended(5894 * S, 5897 * S, true), "the pipeline said it reached the end");
-        assert!(stream_ended(5896_500_000_000, 5897 * S, false), "within the tail, as before");
-        assert!(!stream_ended(5894 * S, 0, false), "no duration, no arithmetic");
+        assert!(!stream_ended(5894 * S, Length::Known(5897 * S), false), "short of the duration, nothing said");
+        assert!(stream_ended(5894 * S, Length::Known(5897 * S), true), "the pipeline said it reached the end");
+        assert!(stream_ended(5896_500_000_000, Length::Known(5897 * S), false), "within the tail, as before");
+        assert!(!stream_ended(5894 * S, Length::Unknown, false), "no duration, no arithmetic");
+        assert!(!stream_ended(5894 * S, Length::Endless, false), "a broadcast ends when the pipeline says so");
     }
     use std::sync::atomic::Ordering::{Relaxed, Release};
 
@@ -2341,7 +2342,7 @@ mod native_seek_pump_tests {
             let mut eng = super::super::engine::streaming_engine_for_test(epoch);
             eng.stage = Stage::Playing;
             pa.install(eng);
-            SHARED.duration_ns.store(7_200_000_000_000, Relaxed);
+            SHARED.length.store(Length::Known(7_200_000_000_000));
             SHARED.file_size.store(50_000_000_000, Relaxed);
             SHARED.playpos_ns.store(60_000_000_000, Relaxed);
             crate::player::set_seek_mode(SeekMode::NativeSeek);

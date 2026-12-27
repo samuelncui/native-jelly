@@ -3930,7 +3930,7 @@ mod lifecycle_regression_tests {
         app.pages.input.hit.fill(vec![Stop { key, rect, rest_rect: rect, clip: Rect::FULL,
             hover: Hover::Ignore, activate: Activate::Direct }]);
         app.pages.input.hit.swap();
-        crate::player::SHARED.duration_ns.store(100_000_000_000, Ordering::Relaxed);
+        crate::player::SHARED.length.store(crate::player::Length::Known(100_000_000_000));
         for (index, input) in std::mem::take(&mut app.inputs).into_iter().enumerate() {
             super::super::bridge::frame(&mut app.pages, &mut app.bridge,
                 Tick { ms: 1_000 + index as u32 * 500, dt_us: 16_000 }, vec![input]);
@@ -4645,7 +4645,7 @@ mod lifecycle_regression_tests {
     fn playing(rig: &mut Rig, channel: bool) -> u32 {
         let mut t = started(rig, channel);
         if !channel {
-            crate::player::SHARED.duration_ns.store(600_000_000_000, Ordering::Relaxed);
+            crate::player::SHARED.length.store(crate::player::Length::Known(600_000_000_000));
         }
         crate::player::SHARED.playpos_ns.store(first_picture_ns(channel), Ordering::Relaxed);
         crate::player::SHARED.seen_frame.store(true, Ordering::Relaxed);
@@ -4835,7 +4835,7 @@ mod lifecycle_regression_tests {
             };
             let mut t = started(&mut rig, channel);
             if !channel {
-                crate::player::SHARED.duration_ns.store(600_000_000_000, Ordering::Relaxed);
+                crate::player::SHARED.length.store(crate::player::Length::Known(600_000_000_000));
             }
             if refused {
                 crate::route::feed_native_audio_for_test(&mut rig.app.player.session, "no such codec", 2);
@@ -5606,7 +5606,7 @@ mod lifecycle_regression_tests {
             let origin = episode_from_its_page(&mut rig, &mut t);
             set_sleep(&mut rig, crate::route::SleepChoice::Minutes(15));
             crate::player::SHARED.playpos_ns.store(300_000_000_000, std::sync::atomic::Ordering::Relaxed);
-            crate::player::SHARED.duration_ns.store(600_000_000_000, std::sync::atomic::Ordering::Relaxed);
+            crate::player::SHARED.length.store(crate::player::Length::Known(600_000_000_000));
             if watched {
                 // the report that goes with the first picture
                 let playing = crate::catalog::client_for(rig.sid).expect("the rig's server").timeline(&crate::catalog::TimelineReport {
@@ -5682,7 +5682,7 @@ mod lifecycle_regression_tests {
             }
             // halfway, with a picture on screen: a stop there is reported, and is no watched mark by itself
             crate::player::SHARED.playpos_ns.store(300_000_000_000, std::sync::atomic::Ordering::Relaxed);
-            crate::player::SHARED.duration_ns.store(600_000_000_000, std::sync::atomic::Ordering::Relaxed);
+            crate::player::SHARED.length.store(crate::player::Length::Known(600_000_000_000));
             crate::player::SHARED.seen_frame.store(true, std::sync::atomic::Ordering::Relaxed);
             // in a healthy pipeline: the rig's engine has no media, and a failed one with a picture on
             // screen is released by the pump, which takes the end of the stream back
@@ -5722,7 +5722,7 @@ mod lifecycle_regression_tests {
         settle(&mut rig.app, &mut t);
         assert!(asking(&rig.app), "premise: the question is open");
         crate::player::SHARED.playpos_ns.store(300_000_000_000, std::sync::atomic::Ordering::Relaxed);
-        crate::player::SHARED.duration_ns.store(600_000_000_000, std::sync::atomic::Ordering::Relaxed);
+        crate::player::SHARED.length.store(crate::player::Length::Known(600_000_000_000));
         // and a healthy one: the rig's engine has no media, and a failed pipeline with a picture
         // on screen is released before the timer can leave it
         crate::player::SHARED.pb_state.store(crate::player::PlaybackState::Playing as u8, std::sync::atomic::Ordering::Relaxed);

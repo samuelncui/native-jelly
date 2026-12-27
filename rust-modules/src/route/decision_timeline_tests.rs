@@ -449,7 +449,7 @@ fn a_shuffled_episodes_up_next_keeps_the_shuffle() {
 }
 
 /// **Only a Live TV channel's session is live.** The transport draws a live one full at the live
-/// edge, with a LIVE label for its clocks (`appkit::player_hud::Playbar::live_edge`); a film is not.
+/// edge, with a LIVE label for its clocks (`player::Length::Endless`); a film is not.
 #[test]
 fn a_channel_part_makes_the_session_live() {
     let mut ps = crate::route::PlaybackSession::IDLE;
