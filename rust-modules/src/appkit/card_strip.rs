@@ -1,7 +1,8 @@
 //! **The card strip over the transport**: one horizontal row of cards (a 16:9 picture over two
 //! lines of text) that the player's overlays open from the row under the transport. LEFT/RIGHT move,
 //! the focused card stays in the second slot, and OK is the owner's. What a card shows is handed in
-//! ([`StripCard`]): the Chapters strip (`appkit/chapters_panel.rs`) is one user.
+//! ([`StripCard`]): the Chapters strip (`appkit/chapters_panel.rs`) and the Channels strip
+//! (`appkit/channels_panel.rs`) are its users.
 #![allow(dead_code)]
 use crate::ui::consts::{MARGIN_X, SCR_W};
 use crate::ui::frame::Budget;
@@ -29,12 +30,17 @@ const CARD_RAD: f32 = 10.0;
 /// step over that control's 1.25 so a 288-wide still reads as selected, not merely edged.
 const FOCUS_RING_W: f32 = 2.5;
 use crate::ui::widgets::CARD_FOCUS_SCALE;
+/// The disc that marks the card of what plays now, and its distance from the card's corner.
+const MARK_D: f32 = 36.0;
+const MARK_INSET: f32 = 10.0;
 
 /// What one card shows: its picture, and the two lines under it.
 pub(crate) struct StripCard<'a> {
     pub(crate) art: Art<'a>,
     pub(crate) title: String,
     pub(crate) detail: String,
+    /// The card is what plays now; it wears a mark in its corner.
+    pub(crate) marked: bool,
 }
 
 /// The strip's whole state, owned by the container that mounts the panel — the modal PHASE and
@@ -123,6 +129,12 @@ impl CardStripState {
                 // lagging a resting box. Full strength whenever focused — the pop already animates the
                 // geometry; fading the rim with it would blank the selection mark on every LEFT/RIGHT.
                 p.rring(frame.scaled(scale), CARD_RAD, FOCUS_RING_W, theme::CONTROL_RIM_FOCUS_UNKEYED);
+            }
+            if shown.marked {
+                let r = if focused { frame.scaled(scale) } else { frame };
+                let disc = Rect::new(r.x + MARK_INSET, r.y + MARK_INSET, MARK_D, MARK_D);
+                p.rrect(disc, MARK_D * 0.5, MARK_D * 0.5, theme::ACCENT);
+                crate::ui::icons::draw(p, crate::ui::icons::Icon::Play, disc.inset(MARK_D * 0.25), theme::INK_ON_ACCENT);
             }
             // the two lines beneath the card
             let ty = CARD_TOP + CARD_H + 26.0;

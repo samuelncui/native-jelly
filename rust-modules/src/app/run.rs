@@ -2557,12 +2557,13 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                         //
                         // `transport` is the other per-frame fact the instance cannot resolve for
                         // itself: the transport's MIDDLE is hidden behind an open Info card or
-                        // Chapters strip, and which panel is up is the container's answer.
+                        // card strip, and which panel is up is the container's answer.
                         let busy = crate::appkit::player_hud::busy(&app.player.session);
                         let bare_middle = !matches!(
                             super::bridge::player_overlay_kind(&app.pages),
                             Some(crate::screens::player::overlay::OverlayKind::Info)
                                 | Some(crate::screens::player::overlay::OverlayKind::Chapters)
+                                | Some(crate::screens::player::overlay::OverlayKind::Channels)
                         );
                         // Both subtitle paths lift clear of the transport for the same reason and
                         // by the same test — an open track menu counts, since that is exactly when

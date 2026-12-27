@@ -123,6 +123,17 @@ pub(crate) enum HudPolicy {
     Hidden,
 }
 
+/// The panel the pill `tab` of the row under the transport opens.
+pub(crate) fn tab_overlay(tab: i32, second: Option<player_hud::SecondTab>) -> Option<overlay::OverlayKind> {
+    use player_hud::SecondTab;
+    match (tab, second) {
+        (0, _) => Some(overlay::OverlayKind::Info),
+        (1, Some(SecondTab::Chapters)) => Some(overlay::OverlayKind::Chapters),
+        (1, Some(SecondTab::Channels)) => Some(overlay::OverlayKind::Channels),
+        _ => None,
+    }
+}
+
 pub(crate) struct PlayerScreen {
     entry: EntryId,
     /// The transport HUD's timer, cursor, dismissal and control-row edges.
@@ -706,7 +717,8 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
                         self.handle_key(ps, consts::classify_input(*key, *sym, *wcode), *edge, *held_ms, input.at.ms, fx, H::metadata(cx))
                     }
                     InputKind::Click { hit, x, .. } => {
-                        self.handle_click(ps, *hit, *x, input.at.ms, fx)
+                        let second = player_hud::second_tab(ps, H::metadata(cx));
+                        self.handle_click(ps, *hit, *x, second, input.at.ms, fx)
                     }
                     // §7.5: a drag drives its CONTROL. Only the scrubber has one here, and only
                     // once a click has seated the gesture on it — a drag that began anywhere else
@@ -863,6 +875,7 @@ impl PlayerScreen {
         ps: &crate::route::PlaybackSession,
         hit: Option<u32>,
         x: f32,
+        second: Option<player_hud::SecondTab>,
         now: u32,
         fx: &mut Effects<'_, H>,
     ) -> Handled {
@@ -929,12 +942,9 @@ impl PlayerScreen {
                 let tab = e - ELEM_TAB_BASE;
                 self.hud.nav.focus = 2;
                 self.hud.nav.tab = tab as i32;
-                let kind = if tab == 0 {
-                    overlay::OverlayKind::Info
-                } else {
-                    overlay::OverlayKind::Chapters
-                };
-                Self::ask(fx, PlayerReq::OpenOverlay(kind));
+                if let Some(kind) = tab_overlay(tab as i32, second) {
+                    Self::ask(fx, PlayerReq::OpenOverlay(kind));
+                }
                 Handled::Yes
             }
             _ => Handled::No,
@@ -1099,7 +1109,7 @@ impl PlayerScreen {
             }
             Key::Ok => {
                 match edge {
-                    Edge::Down => self.key_ok(now, fx),
+                    Edge::Down => self.key_ok(player_hud::second_tab(ps, meta), now, fx),
                     // …and the pointer button's own release, which the loop spells as this edge.
                     Edge::Up => self.handle_release(now, fx),
                     Edge::Repeat => {}
@@ -1150,7 +1160,7 @@ impl PlayerScreen {
     /// which the loop's existing commit-frame dispatch resolves through `activate_player_row`), the
     /// immediate tabs-row overlay open, or — everywhere else, exactly as the old ladder's `else`
     /// arm — a plain play/pause toggle. Port of `key_ok`'s `Route::Player` arm.
-    fn key_ok<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) {
+    fn key_ok<H: AppLike>(&mut self, second: Option<player_hud::SecondTab>, now: u32, fx: &mut Effects<'_, H>) {
         let vis = self.hud.visible_at_press;
         if vis && self.hud.nav.focus == 1 {
             if self.slot.moves_playback(self.hud.nav.btn) {
@@ -1158,14 +1168,7 @@ impl PlayerScreen {
             }
             Self::ask(fx, PlayerReq::ArmControlRow);
         } else if vis && self.hud.nav.focus == 2 {
-            let kind = if self.hud.nav.tab == 0 {
-                Some(overlay::OverlayKind::Info)
-            } else if self.hud.nav.tab == 1 {
-                Some(overlay::OverlayKind::Chapters)
-            } else {
-                None
-            };
-            if let Some(kind) = kind {
+            if let Some(kind) = tab_overlay(self.hud.nav.tab, second) {
                 Self::ask(fx, PlayerReq::OpenOverlay(kind));
             }
         } else if !vis && self.skip_may_stand_alone() {
@@ -1263,7 +1266,7 @@ impl PlayerScreen {
                 self.hud.nav.btn = self.slot.neighbour(self.hud.nav.btn, fwd);
             }
             input::ScrubPress::Tabs => {
-                let max_tab = if crate::appkit::chapters_panel::has_chapters(meta) { 1 } else { 0 };
+                let max_tab = i32::from(player_hud::second_tab(ps, meta).is_some());
                 self.hud.nav.tab =
                     (self.hud.nav.tab + if fwd { 1 } else { -1 }).clamp(0, max_tab);
             }
@@ -1422,15 +1425,15 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Focusable<H> for Pl
             len: row_len,
             elem: crate::ui::screen::ElemKind::Control,
         });
-        let has_ch = crate::appkit::chapters_panel::has_chapters(H::metadata(cx));
+        let second = player_hud::second_tab(H::session(cx), H::metadata(cx));
         out.push(GroupSpec {
             id: GROUP_TABS,
             kind: GroupKind::Row { wrap: false },
             seat: Seat::First,
             reachable: AxisMask::BOTH,
             edge: [EdgeRule::Screen; 4],
-            extent: player_hud::tab_hit_rect(0, has_ch, cx.measure).unwrap_or(Rect::FULL),
-            len: if has_ch { 2 } else { 1 },
+            extent: player_hud::tab_hit_rect(0, second, cx.measure).unwrap_or(Rect::FULL),
+            len: if second.is_some() { 2 } else { 1 },
             elem: crate::ui::screen::ElemKind::Control,
         });
         if matches!(
@@ -1491,7 +1494,7 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Focusable<H> for Pl
             }
             e if (ELEM_TAB_BASE..ELEM_FAILURE_BASE).contains(&e) => player_hud::tab_hit_rect(
                 (e - ELEM_TAB_BASE) as i32,
-                crate::appkit::chapters_panel::has_chapters(H::metadata(cx)),
+                player_hud::second_tab(H::session(cx), H::metadata(cx)),
                 cx.measure,
             )?,
             e if (ELEM_FAILURE_BASE..ELEM_FAILURE_END).contains(&e) => {
@@ -3680,9 +3683,29 @@ mod repair_confirmation_tests {
         assert!(digit_at(&mut page, &ps, '1', Edge::Down, 5_000).is_empty(), "channel 1 is playing");
     }
 
+    /// Which pills stand under the transport: *Info*, and beside it *Chapters* for a film that has
+    /// them or *Channels* for a channel with another to tune.
+    #[test]
+    fn the_pill_beside_info_is_chapters_or_channels_or_none() {
+        use player_hud::{second_tab, SecondTab};
+        let film = crate::route::PlaybackSession::IDLE;
+        let alone = crate::route::live_session_for_test(&[("10", "1")], "10");
+        let several = crate::route::live_session_for_test(&[("10", "1"), ("20", "2")], "10");
+        let mut store = crate::stores::metadata::MetadataStore::default();
+        assert_eq!(second_tab(&film, store.view()), None, "a film without chapters");
+        assert_eq!(second_tab(&alone, store.view()), None, "nothing else to tune");
+        assert_eq!(second_tab(&several, store.view()), Some(SecondTab::Channels));
+        let mut item = crate::metadata::PlayingItem::with_subs(Vec::new());
+        item.chapters = vec![crate::metadata::Chapter { index: 1, start_ms: 0, title: String::new(), thumb: String::new() }];
+        store.run(crate::stores::metadata::MetadataCmd::InstallPlaying(Some(item)));
+        assert_eq!(second_tab(&film, store.view()), Some(SecondTab::Chapters));
+        assert_eq!(tab_overlay(1, second_tab(&film, store.view())), Some(overlay::OverlayKind::Chapters));
+        assert_eq!(tab_overlay(1, None), None);
+    }
+
     /// **What the remote does on each kind of playback.** OK pauses them all. A place is chosen, by the
     /// scrubber or a jump, only where there is a known length to choose it in, and the channel keys tune
-    /// only a channel.
+    /// only a channel, whose lineup is what the pill beside *Info* opens.
     #[test]
     fn what_the_keys_do_on_each_kind_of_playback() {
         use crate::player::{Length, PlaybackState, SHARED};
@@ -3722,6 +3745,13 @@ mod repair_confirmation_tests {
                 let tuned = pressed(0, wcode).iter().any(|r| matches!(r, PlayerReq::Tune { up: tuned } if *tuned == up));
                 assert_eq!(tuned, tunes, "{kind}: {key}");
             }
+            let mut page = PlayerScreen::new(EntryId(1));
+            page.hud.visible_at_press = true;
+            (page.hud.nav.focus, page.hud.nav.tab) = (2, 1);
+            let ok = InputKind::Key { key: nj_machine::machine::Key::Other, sym: consts::SDLK_RETURN, wcode: 0, edge: Edge::Down, at_edge: false, held_ms: 0 };
+            let opened = deliver(&mut page, &ps, None, ScreenEvent::Input(InputEvent { kind: ok, at: Tick::default(), source: Source::Sdl }));
+            let lineup = vec![PlayerReq::OpenOverlay(overlay::OverlayKind::Channels)];
+            assert_eq!(opened, if tunes { lineup } else { Vec::new() }, "{kind}: the pill beside Info");
         }
         crate::player::restore_state_for_test(state);
         SHARED.reset_session();

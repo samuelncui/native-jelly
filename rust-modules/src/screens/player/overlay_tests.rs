@@ -45,11 +45,13 @@ impl Host for TestHost {
 
 impl crate::screens::registry::PlayerLike for TestHost {
     fn session<'a>(_cx: &Cx<'a, Self>) -> &'a crate::route::PlaybackSession {
-        crate::route::idle_session_for_test()
+        TEST_SESSION.get().unwrap_or_else(crate::route::idle_session_for_test)
     }
 }
 
 thread_local! {
+    /// What [`TestHost`] publishes as the playback session, where a test needs a channel.
+    static TEST_SESSION: std::cell::Cell<Option<&'static crate::route::PlaybackSession>> = const { std::cell::Cell::new(None) };
     // TEST ONLY: see `screens::detail::tests`'s `TEST_METADATA` for why this lives here rather
     // than being threaded as a parameter.
     static TEST_METADATA: std::cell::UnsafeCell<crate::stores::metadata::MetadataStore> =
@@ -164,7 +166,8 @@ fn press_commit(page: &mut PlayerOverlayScreen, id: u32) -> (Handled, Vec<Player
 }
 
 /// The three panels a viewer reads WHILE the film runs. `More` is deliberately not here.
-const MODAL: [(OverlayKind, &str); 3] = [
+const MODAL: [(OverlayKind, &str); 4] = [
+    (OverlayKind::Channels, "Channels"),
     (OverlayKind::Tracks { tab: 0 }, "Menu (tracks)"),
     (OverlayKind::Info, "Info"),
     (OverlayKind::Chapters, "Chapters"),
@@ -1015,6 +1018,7 @@ fn the_player_panels_dim_through_the_container_from_the_playing_items_corners() 
         (OverlayKind::More { quality: false }, DIM_SHEET),
         (OverlayKind::Info, 0.0),
         (OverlayKind::Chapters, 0.0),
+        (OverlayKind::Channels, 0.0),
     ] {
         let page = PlayerOverlayScreen::new(&ps, store.view(), ENTRY, kind);
         let scrim = Screen::<TestHost>::scrim(&page);
@@ -1102,10 +1106,14 @@ fn every_panel_row_the_dpad_reaches_is_clickable_with_the_pointer() {
         OverlayKind::Tracks { tab: 1 },
         OverlayKind::Info,
         OverlayKind::Chapters,
+        OverlayKind::Channels,
         OverlayKind::More { quality: false },
         OverlayKind::More { quality: true },
     ] {
-        let page = PlayerOverlayScreen::new(&ps, crate::stores::metadata::MetadataStore::default().view(), ENTRY, kind);
+        TEST_SESSION.set((kind == OverlayKind::Channels).then(|| {
+            &*Box::leak(Box::new(crate::route::live_session_for_test(&[("10", "1"), ("20", "2")], "10")))
+        }));
+        let page = PlayerOverlayScreen::new(TEST_SESSION.get().unwrap_or(&ps), crate::stores::metadata::MetadataStore::default().view(), ENTRY, kind);
         let cx = cx();
         let mut f = DrawFrame::new(&cx, crate::ui::Painter::root());
         page.record_stops(&mut f);
@@ -1131,7 +1139,7 @@ fn every_panel_row_the_dpad_reaches_is_clickable_with_the_pointer() {
                 }
             }
         }
-        if matches!(kind, OverlayKind::Info | OverlayKind::More { .. }) {
+        if matches!(kind, OverlayKind::Info | OverlayKind::Channels | OverlayKind::More { .. }) {
             assert!(!rows.is_empty(), "{kind:?} always has rows to press");
         }
         let gaps = pointer_gaps(&mut map, ENTRY, &rows);
@@ -1149,6 +1157,7 @@ fn every_kind_is_listed_once() {
         OverlayKind::Tracks { .. }
         | OverlayKind::Info
         | OverlayKind::Chapters
+        | OverlayKind::Channels
         | OverlayKind::More { .. }
         | OverlayKind::Timing => OverlayKind::ALL.iter().any(|a| a.slot() == k.slot()),
     };
@@ -1156,4 +1165,66 @@ fn every_kind_is_listed_once() {
     slots.sort_unstable();
     assert_eq!(slots, (0..OverlayKind::ALL.len() as u8).collect::<Vec<_>>());
     assert!(OverlayKind::ALL.into_iter().all(listed));
+}
+
+/// Publish a session playing channel `playing` of a three-channel lineup, and open the Channels strip
+/// over it.
+fn channels_strip(playing: &str) -> (PlayerOverlayScreen, &'static crate::route::PlaybackSession) {
+    let ps = Box::leak(Box::new(crate::route::live_session_for_test(&[("10", "1"), ("20", "2"), ("30", "3")], playing)));
+    TEST_SESSION.set(Some(ps));
+    (PlayerOverlayScreen::new(ps, test_store().view(), ENTRY, OverlayKind::Channels), ps)
+}
+
+fn tunes(reqs: &[PlayerReq]) -> Vec<&PlayerReq> {
+    reqs.iter().filter(|r| matches!(r, PlayerReq::Tune { .. } | PlayerReq::TuneTo { .. })).collect()
+}
+
+#[test]
+fn the_channel_strip_opens_on_the_playing_channel_and_the_keys_walk_it() {
+    let (mut page, ..) = channels_strip("20");
+    assert_eq!(page.sel(), 1);
+    let step = |dir| <PlayerOverlayScreen as Focusable<TestHost>>::neighbour(&page, FocusKey { entry: ENTRY, elem: 1 }, dir, &cx());
+    assert!(matches!(step(crate::ui::screen::Dir::Left), crate::ui::screen::Step::Move(k) if k.elem == 0));
+    assert!(matches!(step(crate::ui::screen::Dir::Right), crate::ui::screen::Step::Move(k) if k.elem == 2));
+
+    deliver(&mut page, ScreenEvent::FocusMoved { from: None, to: FocusKey { entry: ENTRY, elem: 2 }, by: By::Dir });
+    let (_, reqs, dismissed) = press_commit(&mut page, 0);
+    assert!(dismissed);
+    assert_eq!(tunes(&reqs), vec![&PlayerReq::TuneTo { rk: "30".into() }], "the request a typed number makes");
+}
+
+#[test]
+fn ok_on_the_playing_channel_or_back_closes_the_strip_and_tunes_nothing() {
+    let (mut page, ..) = channels_strip("20");
+    let (_, reqs, dismissed) = press_commit(&mut page, 0);
+    assert!(dismissed && tunes(&reqs).is_empty(), "{reqs:?}");
+
+    let (mut page, ..) = channels_strip("20");
+    let (_, reqs, dismissed) = press(&mut page, 0, WCODE_BACK, Edge::Down);
+    assert!(dismissed && tunes(&reqs).is_empty(), "{reqs:?}");
+    assert_eq!(reqs, vec![PlayerReq::ExtendHud(super::input::HUD_LINGER_MS)], "as BACK closes the chapters");
+}
+
+#[test]
+fn a_click_on_a_channel_card_tunes_it() {
+    let (mut page, ..) = channels_strip("20");
+    let (_, reqs, dismissed) = activate(&mut page, 0);
+    assert!(dismissed);
+    assert_eq!(tunes(&reqs), vec![&PlayerReq::TuneTo { rk: "10".into() }]);
+}
+
+/// A lineup read longer ago than the Live TV page lets its guide grow is read again, once.
+#[test]
+fn an_old_lineup_is_read_once_when_the_strip_opens() {
+    let (mut page, ..) = channels_strip("20");
+    let mut reads = |ms| {
+        let mut out = Vec::new();
+        let mut present = nj_machine::present::Present::new();
+        page.step(&ScreenEvent::Tick(Tick { ms, dt_us: 16_000 }), &cx(),
+            &mut Effects::new(&mut out, MachineId::Instance(INST), &mut present));
+        out.into_iter().filter(|e| matches!(e.fx, Fx::App(AppFx::LiveLineup { .. }))).count()
+    };
+    let due = crate::jf::livetv::REFRESH_MS;
+    assert_eq!(reads(due), 1);
+    assert_eq!(reads(due + 16), 0);
 }

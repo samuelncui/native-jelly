@@ -41,6 +41,7 @@ pub(crate) fn draw(
                 ch.title.clone()
             },
             detail: crate::ui::fmt::clock(ch.start_ms),
+            marked: false,
         }
     });
 }

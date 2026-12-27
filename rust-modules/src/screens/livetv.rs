@@ -31,7 +31,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use crate::catalog::ServerId;
 use crate::catalog_fetch::PmsMovie;
-use crate::jf::livetv::{Channel, Error, Guide, Programme};
+use crate::jf::livetv::{Channel, Error, Guide, Programme, REFRESH_MS};
 use crate::appkit::channel_entry::{self, NumberEntry};
 use crate::metadata::{NowPlaying, PlayItem, What};
 use crate::screens::registry::{tile_facts, AppFx, AppLike, ContentReq, HomeTab};
@@ -55,9 +55,6 @@ use nj_platform::i18n::msg;
 
 pub(crate) const NAME: &str = "livetv";
 pub(crate) const SHAPE: &str = "LiveTv{sid:u32,busy:bool,failed:bool,age:?u32,guide:bool,read:i64,offset:i64,channels:[{id:str,name:str,number:str,favourite:bool,thumb:str,programmes:[{name:str,start:i64,end:i64}]}],favourites:bool,scroll:f32,velocity:f32,pan:f32,pan_velocity:f32,list_scroll:f32,list_velocity:f32,typed:str,jump:Option<u32>}";
-
-/// How old the guide may grow before it is read again.
-pub(crate) const REFRESH_MS: u32 = 5 * 60 * 1000;
 
 const TOOLS: GroupId = GroupId(1);
 const GUIDE: GroupId = GroupId(2);

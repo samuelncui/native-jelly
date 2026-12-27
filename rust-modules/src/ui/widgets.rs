@@ -1166,7 +1166,7 @@ pub(crate) const DISC_ICON_RATIO: f32 = 0.54;
 /// scale that no block spacing may use, which is worse than an honest constant with a home.
 pub(crate) const CTRL_GAP: f32 = 20.0;
 
-/// A media card shared by the episode picker and the chapters strip so they resolve + animate
+/// A media card of a still, so that the Up Next tile and the rows of stills resolve + animate
 /// identically: the thumbnail (at `res`, or a dark placeholder), a focus scale-pop about the centre +
 /// the focus treatment (soft drop-shadow + top sheen) when `focused` (the caller owns the `scale`
 /// spring).

@@ -1349,6 +1349,23 @@ impl Jf<'_> {
             .map(|e| convert::item(e, 0))).collect()
     }
 
+    /// The server's channels in its order, each with the programme on now.
+    fn live_channels(&self, uid: &str) -> Option<Vec<BaseItemDto>> {
+        let r: QueryResult<BaseItemDto> = self.get(&super::api::Q::new("/LiveTv/Channels")
+            .s("userId", uid).b("AddCurrentProgram", true).b("EnableUserData", false)
+            .s("ImageTypeLimit", "1").s("EnableImageTypes", "Primary").build())?;
+        Some(r.items)
+    }
+
+    /// Each channel's key with the programme on air on it, empty where its guide has nothing on:
+    /// what the player's channel strip reads again once the lineup it holds is old.
+    pub fn lineup_on_air(&self) -> Option<Vec<(String, String)>> {
+        Some(self.live_channels(&self.user_id()?)?.iter().map(|it| {
+            let channel = convert::channel(it);
+            (channel.rating_key, channel.summary)
+        }).collect())
+    }
+
     /// A bounded episode neighbourhood in the server's series order, or in `order` when the
     /// episode is one of a shuffle's. Every episode start refreshes it, so Previous survives
     /// Next/Up Next without retaining a stale Plex queue.
@@ -1364,10 +1381,7 @@ impl Jf<'_> {
         let mut rows = vec![convert::item(&it, 0)];
         if it.kind == "TvChannel" {
             rows = vec![convert::channel(&it)];
-            let r: Option<QueryResult<BaseItemDto>> = self.get(&super::api::Q::new("/LiveTv/Channels")
-                .s("userId", &uid).b("AddCurrentProgram", true).b("EnableUserData", false)
-                .s("ImageTypeLimit", "1").s("EnableImageTypes", "Primary").build());
-            let channels = r.map(|r| r.items).unwrap_or_default();
+            let channels = self.live_channels(&uid).unwrap_or_default();
             if let Some(at) = channels.iter().position(|c| ids::normalize(&c.id) == guid) {
                 let numbered: Vec<_> = channels.iter().zip(convert::lineup_numbers(&channels)).collect();
                 rows = channel_queue(&numbered, at).into_iter().map(|(it, number)| {

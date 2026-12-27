@@ -137,6 +137,12 @@ pub(crate) enum AppFx {
         sid: crate::catalog::ServerId,
         reply: std::sync::mpsc::Sender<Result<crate::jf::livetv::Guide, crate::jf::livetv::Error>>,
     },
+    /// Read the programme on air on each channel of `sid`'s lineup
+    /// ([`crate::jf::playback`]'s `lineup_on_air`) off the loop, for the player's channel strip.
+    LiveLineup {
+        sid: crate::catalog::ServerId,
+        reply: std::sync::mpsc::Sender<Option<crate::appkit::channels_panel::OnAir>>,
+    },
     /// Mark item `id` (a row key or an item id) a favourite of `sid`'s user (`on`), or unmark it
     /// ([`crate::jf::favourites::set`]) off the loop; the reply echoes both and whether the server
     /// took it. The Live TV channels, the detail page and the person page all mark through it.
@@ -328,6 +334,8 @@ pub(crate) enum PlayerReq {
     /// and the panel stays up. `true` = the key was PLAY, `false` = PAUSE; a PLAYPAUSE toggle is
     /// neither and is carried as `None`.
     Transport(Option<bool>),
+    /// The programmes of `sid`'s lineup, read again for the channel strip (`route::update_lineup`).
+    LineupRead { sid: crate::catalog::ServerId, on_air: crate::appkit::channels_panel::OnAir },
     /// Seek to this position in ns and resume if paused — the Chapters strip's OK.
     SeekTo(i64),
     /// **Commit a SCRUB to this position, and leave a paused film paused** (restructure phase 12,

@@ -1558,6 +1558,13 @@ impl Bridge {
                     nj_machine::idle::invalidate();
                 });
             }
+            AppFx::LiveLineup { sid, reply } => {
+                nj_base::task::spawn_small("live-lineup", move || {
+                    let on_air = crate::catalog::client_for(sid).and_then(|c| c.jf()?.lineup_on_air());
+                    let _ = reply.send(on_air);
+                    nj_machine::idle::invalidate();
+                });
+            }
             AppFx::Favourite { sid, id, on, reply } => {
                 nj_base::task::spawn_small("favourite", move || {
                     let taken = crate::jf::favourites::set(sid, &id, on);
@@ -2029,7 +2036,8 @@ fn page_probe(d: &Dispatcher<AppHost>, rig: &Bridge) -> String {
         let infolast = matches!(surface.map(|s| s.panel()), Some(Panel::Info(p)) if p.at_last());
         let menu = is(|k| matches!(k, OverlayKind::Tracks { .. }));
         let info = is(|k| matches!(k, OverlayKind::Info));
-        let chap = is(|k| matches!(k, OverlayKind::Chapters));
+        // the card strip: chapters, or a channel's lineup
+        let chap = is(|k| matches!(k, OverlayKind::Chapters | OverlayKind::Channels));
         let more = is(|k| matches!(k, OverlayKind::More { .. }));
         let _ = write!(
             out,

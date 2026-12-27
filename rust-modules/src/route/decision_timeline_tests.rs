@@ -567,3 +567,18 @@ fn a_typed_channel_is_tuned_from_the_queue() {
 fn rk(ps: &crate::route::PlaybackSession, up: bool) -> Option<String> {
     crate::route::adjacent_channel(ps, up).map(|r| r.rk)
 }
+
+/// The programmes read again for the channel strip change no channel's place, and count as read now.
+#[test]
+fn a_lineup_read_again_keeps_its_order_and_takes_the_programmes() {
+    let mut ps = crate::route::live_session_for_test(&[("10", "1"), ("20", "2"), ("30", "3")], "10");
+    ps.set_now(900_000);
+    let sid = crate::route::cur_sid(&ps);
+    let read = vec![("30".to_string(), "News".to_string()), ("10".into(), "Film".into()), ("99".into(), "Gone".into())];
+    crate::route::update_lineup(&mut ps, crate::catalog::ServerId::from_raw(sid.raw() + 1), read.clone());
+    assert_eq!(crate::route::lineup_age_ms(&ps, 900_000), 900_000, "another server's answer is not taken");
+    crate::route::update_lineup(&mut ps, sid, read);
+    let rows: Vec<_> = crate::route::channel_lineup(&ps.publication()).iter().map(|r| (r.rk.clone(), r.summary.clone())).collect();
+    assert_eq!(rows, [("10".into(), "Film".into()), ("20".into(), String::new()), ("30".into(), "News".into())]);
+    assert_eq!(crate::route::lineup_age_ms(&ps.publication(), 900_500), 500);
+}

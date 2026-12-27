@@ -394,6 +394,8 @@ pub(crate) struct PlaybackSession {
     /// have to be carried by a dozen functions that have no other use for it — which is how the
     /// second clock read this replaces got there in the first place.
     now_ms: u32,
+    /// The [`now_ms`](Self::now_ms) at which `queue` was installed or its programmes read again.
+    queue_read_ms: u32,
     /// This session is a hero preview. Skips watch-state writes and must not be repaired onto
     /// the player route.
     preview: bool,
@@ -493,6 +495,7 @@ impl PlaybackSession {
         up_next: None,
         queue: SharedQueue::EMPTY,
         now_ms: 0,
+        queue_read_ms: 0,
         preview: false,
         resolved_as_preview: false,
         attempt_caps: None,
@@ -589,6 +592,7 @@ impl PlaybackSession {
             stream_immersive,
             up_next,
             now_ms,
+            queue_read_ms,
             queue,
             preview: _,
             resolved_as_preview,
@@ -650,6 +654,7 @@ impl PlaybackSession {
             stream_immersive: *stream_immersive,
             up_next: up_next.clone(),
             now_ms: *now_ms,
+            queue_read_ms: *queue_read_ms,
             queue: queue.clone(),
             // A screen copy is not the live preview. The loop reads the real session.
             preview: false,
@@ -7187,6 +7192,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
             stream_immersive: plan.immersive,
             up_next: plan.up_next,
             queue: plan.queue.into(),
+            queue_read_ms: now_ms,
             // The frame tick is the MACHINE's, not the plan's: a landing replaces the session's
             // contents and must not rewind the stamp `Player::set_now` wrote this iteration.
             now_ms,
@@ -9305,6 +9311,22 @@ pub(crate) fn adjacent_channel(ps: &PlaybackSession, up: bool) -> Option<crate::
     let row = &ps.queue[to];
     (to != at && row.kind == crate::jf::convert::CHANNEL_KIND && row.sid == cur_sid(ps) && !row.rk.is_empty())
         .then(|| row.clone())
+}
+
+/// How long ago the playing queue was read, for a channel's lineup the age of its programmes; `now_ms`
+/// is the frame tick.
+pub(crate) fn lineup_age_ms(ps: &PlaybackSession, now_ms: u32) -> u32 { now_ms.wrapping_sub(ps.queue_read_ms) }
+
+/// The programmes of `sid`'s lineup read again (`(key, programme)`): each channel of the playing
+/// lineup takes its own, and keeps its place.
+pub(crate) fn update_lineup(ps: &mut PlaybackSession, sid: ServerId, on_air: Vec<(String, String)>) {
+    if !is_live(ps) || sid != cur_sid(ps) { return; }
+    let on_air: std::collections::HashMap<String, String> = on_air.into_iter().collect();
+    ps.queue = ps.queue.iter().cloned().map(|mut row| {
+        if let Some(name) = on_air.get(&row.rk) { row.summary.clone_from(name); }
+        row
+    }).collect::<Vec<_>>().into();
+    ps.queue_read_ms = ps.now_ms;
 }
 
 /// A playing Live TV channel's lineup, in the server's order (`jf::playback::create_play_queue`):

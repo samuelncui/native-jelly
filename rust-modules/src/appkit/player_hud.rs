@@ -1389,7 +1389,7 @@ pub(crate) const ELEM_SCRUB: u32 = 0;
 /// `+ 0..items()` for whatever occupies the row — the discs, the Skip pill, or both Up Next
 /// buttons, each at its own rect ([`ControlSlot::item_rect`]).
 pub(crate) const ELEM_ROW_BASE: u32 = 10;
-/// `+ 0..=1` — Info, then Chapters when the item has any.
+/// `+ 0..=1` — Info, then the [`SecondTab`] when there is one.
 pub(crate) const ELEM_TAB_BASE: u32 = 20;
 /// `+ 0..actions().len()` — the failure read-out's row, one element per
 /// [`crate::player::FailureAction`] in [`FailureReadout::actions`] order: the only controls a
@@ -1427,21 +1427,44 @@ const fn tab_row_cy() -> f32 {
     (SB_Y + SCR_H) * 0.5
 }
 
+/// The pill beside *Info*: what the row under the transport opens besides the card.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SecondTab {
+    /// The chapters of what plays.
+    Chapters,
+    /// The lineup, while a Live TV channel plays and there is another to tune.
+    Channels,
+}
+
+pub(crate) fn second_tab(ps: &crate::route::PlaybackSession, meta: crate::metadata::MetadataView<'_>) -> Option<SecondTab> {
+    if crate::appkit::channels_panel::count(ps) > 1 {
+        Some(SecondTab::Channels)
+    } else {
+        crate::appkit::chapters_panel::has_chapters(meta).then_some(SecondTab::Chapters)
+    }
+}
+
+/// The pills' labels, left to right.
+fn tab_labels(second: Option<SecondTab>) -> impl Iterator<Item = &'static str> {
+    let second = second.map(|tab| match tab {
+        SecondTab::Chapters => nj_platform::i18n::msg::widgets_player_chapters(),
+        SecondTab::Channels => nj_platform::i18n::msg::jellyfin_livetv_channels(),
+    });
+    std::iter::once(nj_platform::i18n::msg::widgets_player_info()).chain(second)
+}
+
 /// One bottom tab's rect, matching the left-to-right layout [`draw_hud`] lays the pills out with.
-pub(crate) fn tab_hit_rect(idx: i32, has_chapters: bool, measure: &dyn nj_machine::machine::Measure) -> Option<Rect> {
-    let tabs: &[&str] = if has_chapters { &[nj_platform::i18n::msg::widgets_player_info(), nj_platform::i18n::msg::widgets_player_chapters()] } else { &[nj_platform::i18n::msg::widgets_player_info()] };
-    let label = *tabs.get(idx as usize)?;
+pub(crate) fn tab_hit_rect(idx: i32, second: Option<SecondTab>, measure: &dyn nj_machine::machine::Measure) -> Option<Rect> {
     let ph = BTN_S;
     let py = tab_row_cy() - ph * 0.5;
     let mut px = SB_X;
-    for (i, l) in tabs.iter().enumerate() {
+    for (i, l) in tab_labels(second).enumerate() {
         let pw = TabPill::width_measured(l, theme::size::BODY, measure);
         if i as i32 == idx {
             return Some(Rect::new(px, py, pw, ph));
         }
         px += pw + 16.0;
     }
-    let _ = label;
     None
 }
 
@@ -2178,21 +2201,16 @@ pub(crate) fn draw_hud(
         } else {preview.release();}
     } // end `if transport`
 
-    // bottom tabs as pills — Chapters only appears when the item actually has chapters
-    let tabs: &[&str] = if crate::appkit::chapters_panel::has_chapters(meta) {
-        &[nj_platform::i18n::msg::widgets_player_info(), nj_platform::i18n::msg::widgets_player_chapters()]
-    } else {
-        &[nj_platform::i18n::msg::widgets_player_info()]
-    };
+    // bottom tabs as pills — Info, and the one other thing there is to open
     // tabs match the transport control buttons' height (BTN_S), centred vertically between the
     // play bar (scrubber, at SB_Y) and the bottom edge of the screen
     let ph = BTN_S; // = 64, same as the Subtitles/Audio buttons
     let py = tab_row_cy() - ph * 0.5;
     let mut px = SB_X;
-    for (i, label) in tabs.iter().enumerate() {
+    for (i, label) in tab_labels(second_tab(ps, meta)).enumerate() {
         let (focused, selected) = hud_tab_state(transport, focus, tab, i as i32);
         let pw = TabPill::width_measured(label, theme::size::BODY, measure);
-        if let Ok(cs) = CString::new(*label) {
+        if let Ok(cs) = CString::new(label) {
             TabPill::new(cs.as_ptr(), theme::size::BODY, Rect::new(px, py, pw, ph))
                 .focused(focused)
                 .selected(selected)
