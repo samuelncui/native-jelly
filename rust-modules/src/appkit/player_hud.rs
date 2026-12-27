@@ -1998,8 +1998,7 @@ pub(crate) fn draw_playbar(p: Painter, bar: Playbar, measure: &dyn nj_machine::m
     };
     let left = match bar.length {
         Length::Known(dur) => Some(dur - dispos),
-        Length::Unknown => Some(-dispos),
-        Length::Endless => None,
+        Length::Unknown | Length::Endless => None,
     };
     let rem = fmt_time(left.unwrap_or(0), true);
     // MEASURE the label, never estimate it. `chars * CAPTION * 0.52` was an Arial-calibrated
@@ -2342,6 +2341,15 @@ mod tests {
             let runs = playbar_runs(60, length, ends_at_unix_s(now_ms, length, 0));
             assert!(!runs.iter().any(|r| r.at.y > SB_Y + 30.0 + theme::size::CAPTION as f32), "{length:?}: {runs:?}");
         }
+    }
+
+    /// A title still loading has a place and no length yet: nothing is said about what remains,
+    /// rather than "-0:00".
+    #[test]
+    fn a_length_not_known_yet_draws_no_remaining_time() {
+        let _g = nj_base::testlock::serial();
+        let texts: Vec<String> = playbar_runs(3, Length::Unknown, 0).into_iter().map(|r| r.text).collect();
+        assert_eq!(texts, ["3:00"]);
     }
 
     /// An end that falls just past a minute boundary reads the same minute all through playback,
