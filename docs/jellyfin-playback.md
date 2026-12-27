@@ -355,7 +355,7 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | First report at the first picture; heartbeat, nudge, seek waits | `player::threads::tests::the_first_report_goes_with_the_first_picture` |
 | A nudge wakes the playing reporter at once | `player::threads::tests::a_nudge_wakes_the_current_reporter_at_once` |
 | A short playback reports its start before its stop | `jf_session_tests::a_short_playback_reports_its_start_before_its_stop` |
-| A channel's reports, from its first picture to its stop | `app::run::lifecycle_regression_tests::a_channel_is_reported_from_its_first_picture_to_its_end` |
+| Each kind of playback (film, episode, extra and channel; a film and a channel converted too) from its first picture to its stop: its description, its reports, and where it goes on after an app switch | `app::run::lifecycle_regression_tests::every_kind_of_playback_goes_the_same_way` |
 | A channel's stream closed once, by its stop | `jf_session_tests::stopping_a_live_channel_closes_its_live_stream_once`, `a_live_channel_whose_stop_is_refused_…` |
 | A converted channel | `jf_session_tests::a_converted_channel_reports_through_a_replacement` |
 | A channel stays one, whatever its source says of itself | `jf_session_tests::a_channel_stays_one_whatever_its_source_says` |

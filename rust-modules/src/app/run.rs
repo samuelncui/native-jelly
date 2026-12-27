@@ -3492,7 +3492,7 @@ mod lifecycle_regression_tests {
             ),
             None => r#""Type":"Movie""#.to_string(),
         };
-        format!(r#"{{"Id":"{guid}","Name":"{title}",{kind},"RunTimeTicks":600000000,"MediaSources":[{source}]}}"#)
+        format!(r#"{{"Id":"{guid}","Name":"{title}",{kind},"ProductionYear":2019,"OfficialRating":"PG","RunTimeTicks":600000000,"MediaSources":[{source}]}}"#)
     }
 
     /// The fixture's answer to one request line, or `None` for its empty reply (404 for a GET,
@@ -4663,15 +4663,20 @@ mod lifecycle_regression_tests {
         t
     }
 
+    fn channel(sid: crate::catalog::ServerId) -> PlayItem {
+        PlayItem { rk: crate::jf::ids::rating_key(LIFECYCLE_CHANNEL), ..PlayItem::channel_for_test(sid, LIFECYCLE_CHANNEL) }
+    }
+
     /// The film, or the channel, with an Engine and a pipeline that took it, and no picture yet.
-    fn started(rig: &mut Rig, channel: bool) -> u32 {
+    fn started(rig: &mut Rig, live: bool) -> u32 {
+        let item = if live { channel(rig.sid) } else { film(rig.sid, "1", LIFECYCLE_FIRST) };
+        start(rig, item)
+    }
+
+    /// [`started`], for any item.
+    fn start(rig: &mut Rig, item: PlayItem) -> u32 {
         let mut t = product_transition(&mut rig.app);
         settle(&mut rig.app, &mut t);
-        let item = if channel {
-            PlayItem { rk: crate::jf::ids::rating_key(LIFECYCLE_CHANNEL), ..PlayItem::channel_for_test(rig.sid, LIFECYCLE_CHANNEL) }
-        } else {
-            film(rig.sid, "1", LIFECYCLE_FIRST)
-        };
         assert!(crate::route::request_play(&mut rig.app.player.session, rig.app.bridge.metadata_mut(), item, 0, None));
         rig.accept_start();
         rig.release.send(()).unwrap();
@@ -4701,42 +4706,153 @@ mod lifecycle_regression_tests {
         rig.requests.lock().unwrap().iter().filter(|r| r.starts_with("POST /LiveStreams/Close")).count()
     }
 
-    /// **A channel is a playback to the server like any other**, though it has no length: the start
-    /// goes with its first picture, a pause at once, and the stop with its end. Without them the
-    /// server, and every client that asks it what this television plays, goes on without a word of
-    /// it, and nothing closes the live stream. The channel's own clock is the broadcast's, so the
-    /// position counts from the first picture.
-    #[test]
-    fn a_channel_is_reported_from_its_first_picture_to_its_end() {
-        let _serial = nj_base::testlock::serial();
-        let Some(mut rig) = Rig::serving(false) else {
-            eprintln!("SKIPPED a_channel_is_reported_from_its_first_picture_to_its_end: \
-                lifecycle fixture worker thread could not be spawned");
-            return;
-        };
-        playing(&mut rig, true);
-        let at = |s: i64| crate::player::SHARED.playpos_ns.store(first_picture_ns(true) + s * 1_000_000_000, Ordering::Relaxed);
+    /// What one kind of playback does, from its start to its end.
+    #[derive(Debug, PartialEq)]
+    struct Played {
+        /// The line over the title on the transport, and the title.
+        transport: [String; 2],
+        /// Where the Info card's last button leads.
+        leads_to: crate::appkit::info_panel::InfoAction,
+        /// What is known of its length before the stream has said anything.
+        length: crate::player::Length,
+        /// The reports of its first picture, of a pause seven seconds later and of its end two seconds after
+        /// that: the position in seconds, and whether it is paused.
+        told: Vec<(String, i64, bool)>,
+        /// What every report says of it: whether it can be sought, and the live stream it plays from. `None`
+        /// where there was no report to say so.
+        can_seek: Option<bool>,
+        live_stream: Option<&'static str>,
+        /// Where it is told to begin after an app switch, in seconds; `None` for no place at all.
+        begins_again_at: Option<i64>,
+        /// The live streams that the client closes itself.
+        closes: usize,
+    }
+
+    /// Play `item` from its start to its end, by what each place in the app makes of it. `runs` is its length
+    /// in seconds, once its stream has said so.
+    fn play_through(rig: &mut Rig, item: PlayItem, runs: Option<i64>) -> Played {
+        use crate::player::{Length, SHARED};
+        let live = item.is_live();
+        start(rig, item);
+        let length = crate::player::length_for(&rig.app.player.session);
+        if let Some(seconds) = runs { SHARED.length.store(Length::Known(seconds * 1_000_000_000)); }
+        let at = |s: i64| SHARED.playpos_ns.store(first_picture_ns(live) + s * 1_000_000_000, Ordering::Relaxed);
+        at(0);
+        SHARED.seen_frame.store(true, Ordering::Relaxed);
+        let told = live || runs.is_some();
+        if told { poll_until("the server was not told of the first picture", || reports(rig).len() == 1); }
+        poll_until("what is on air was not read", || {
+            rig.app.bridge.follow_channel();
+            !matches!(rig.app.bridge.metadata_view().now_playing().unwrap().what, crate::metadata::What::Channel { on_air: None })
+        });
+        let now = rig.app.bridge.metadata_view().now_playing().unwrap().clone();
+        let (line, title) = crate::appkit::player_hud::title_block(&now);
+        let mut card = crate::appkit::info_panel::InfoPanelState::new(Some(&now));
+        while !card.at_last() { card.set_focus(card.sel() + 1); }
+
         at(7);
         set_paused(true);
         crate::player::report_now();
-        poll_until("the server was not told of the pause", || reports(&rig).len() == 2);
+        if told { poll_until("the server was not told of the pause", || reports(rig).len() == 2); }
+
         at(9);
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+        event(&mut rig.app, &mut fr, 0x104);
+        rig.app.ev[..4].copy_from_slice(&0x106u32.to_ne_bytes());
+        unsafe { ingest_sdl_event_with_window(&mut rig.app, &mut fr, |_| {}); }
+        assert!(rig.app.adapters.player.is_live(), "it goes on after the app switch");
+        let begins_again_at = if crate::route::is_transcoding(&rig.app.player.session) {
+            let asked = rig.requests.lock().unwrap().iter().rfind(|r| r.contains("/PlaybackInfo")).cloned().unwrap();
+            let ask: serde_json::Value = serde_json::from_str(asked.split_once('\n').unwrap().1).unwrap();
+            ask["StartTimeTicks"].as_i64().filter(|ticks| *ticks != 0).map(|ticks| ticks / 10_000_000)
+        } else {
+            Some(SHARED.seek_to_ns.load(Ordering::Relaxed)).filter(|ns| *ns >= 0).map(|ns| ns / 1_000_000_000)
+        };
+
         exit_player(&mut rig.app.player.session, &mut rig.app.adapters.player, &mut rig.app.refresh_hubs_at, &mut rig.app.pages);
         crate::route::drain_scrobble();
-
-        let sent = reports(&rig);
-        assert_eq!(sent.iter().map(|(path, r)| (path.as_str(), r["PositionTicks"].as_i64().unwrap(), r["IsPaused"].as_bool().unwrap())).collect::<Vec<_>>(), [
-            ("/Sessions/Playing", 0, false),
-            ("/Sessions/Playing/Progress", 70_000_000, true),
-            ("/Sessions/Playing/Stopped", 90_000_000, false),
-        ]);
-        for (_, r) in &sent {
-            assert_eq!((r["ItemId"].as_str(), r["MediaSourceId"].as_str(), r["LiveStreamId"].as_str(), r["CanSeek"].as_bool()),
-                (Some(LIFECYCLE_CHANNEL), Some("live-source"), Some("live-lifecycle"), Some(false)));
+        let sent = reports(rig);
+        for (_, r) in sent.iter().filter(|_| live) {
+            assert_eq!((r["ItemId"].as_str(), r["MediaSourceId"].as_str()), (Some(LIFECYCLE_CHANNEL), Some("live-source")));
         }
-        // The server closes the stream that the stop names; a second close would take it from
-        // another viewer of the same channel, who shares it.
-        assert_eq!(live_closes(&rig), 0);
+        Played {
+            transport: [line, title].map(|text| text.into_string().unwrap()),
+            leads_to: card.on_ok().unwrap(),
+            length,
+            told: sent.iter().map(|(path, r)| (path.rsplit('/').next().unwrap().to_owned(),
+                r["PositionTicks"].as_i64().unwrap() / 10_000_000, r["IsPaused"].as_bool().unwrap())).collect(),
+            can_seek: sent.first().map(|_| sent.iter().all(|(_, r)| r["CanSeek"] == true)),
+            live_stream: sent.iter().any(|(_, r)| r["LiveStreamId"] == "live-lifecycle").then_some("live-lifecycle"),
+            begins_again_at,
+            closes: live_closes(rig),
+        }
+    }
+
+    /// **Every kind of playback goes the same way**: it is described from its start, the server is told of its
+    /// first picture, of a pause and of its end, an app switch goes on with it, and its card leads somewhere.
+    /// What a kind has of its own stands in its row, so a new kind, or something new that every playback
+    /// does, belongs in this table.
+    ///
+    /// A channel has no length and no place in it. Its clock is the stream's own, so its position counts from
+    /// its first picture, and it begins again where the broadcast is. The server closes the live stream that
+    /// the stop names. Viewers of one channel share that stream, so the client closes only the one of a
+    /// conversion that it has replaced: a second close would take the picture from another viewer.
+    #[test]
+    fn every_kind_of_playback_goes_the_same_way() {
+        use crate::appkit::info_panel::InfoAction::{GoToDetail, LiveTv};
+        use crate::catalog_fetch::PmsMovie;
+        use crate::player::Length;
+        let _serial = nj_base::testlock::serial();
+        let told = |from: i64| vec![("Playing".to_owned(), from, false), ("Progress".into(), from + 7, true), ("Stopped".into(), from + 9, false)];
+        let on_demand = |transport: [&str; 2], page: &str| Played {
+            transport: transport.map(Into::into),
+            leads_to: GoToDetail(page.into()),
+            length: Length::Unknown,
+            told: told(300),
+            can_seek: Some(true),
+            live_stream: None,
+            begins_again_at: Some(309),
+            closes: 0,
+        };
+        let film_line = ["2019 \u{b7} PG \u{b7} 1m", "First"];
+        let on_channel = |closes| Played {
+            transport: ["Live TV \u{b7} News", "Channel"].map(Into::into),
+            leads_to: LiveTv,
+            length: Length::Endless,
+            told: told(0),
+            can_seek: Some(false),
+            live_stream: Some("live-lifecycle"),
+            begins_again_at: None,
+            closes,
+        };
+        let card = |sid| PmsMovie { sid, rk: "1".into(), title: "First".into(), part: lifecycle_part(LIFECYCLE_FIRST), year: 2019,
+            rating: "PG".into(), dur_ns: 60_000_000_000, ..Default::default() };
+        let film = |sid| PlayItem::card(&card(sid));
+        let episode = |sid| PlayItem::card(&PmsMovie { kind: 3, show_title: "Series".into(),
+            show_rk: crate::jf::ids::rating_key(LIFECYCLE_SERIES), season_index: 1, ep_index: 1, ..card(sid) });
+        let extra = |sid| PlayItem::extra(
+            &crate::metadata::Detail { sid, rk: "film".into(), kind: "movie".into(), title: "Film".into(), ..Default::default() },
+            &crate::metadata::Extra { rk: "1".into(), part: lifecycle_part(LIFECYCLE_FIRST), title: "First Look".into(),
+                subtype: "trailer".into(), ..Default::default() });
+        type Item<'a> = &'a dyn Fn(crate::catalog::ServerId) -> PlayItem;
+        let length = Some(600);
+        for (kind, item, converted, runs, played) in [
+            ("film", &film as Item, false, length, on_demand(film_line, "1")),
+            ("converted film", &film, true, length, on_demand(film_line, "1")),
+            // nothing is told of it until its stream or the server says how long it is
+            ("film of unknown length", &film, false, None, Played { told: vec![], can_seek: None, ..on_demand(film_line, "1") }),
+            ("episode", &episode, false, length, on_demand(["S1, E1 \u{b7} First", "Series"], &crate::jf::ids::rating_key(LIFECYCLE_SERIES))),
+            ("extra", &extra, false, length, on_demand(["Trailer", "First Look"], "film")),
+            ("channel", &channel, false, None, on_channel(0)),
+            ("converted channel", &channel, true, None, on_channel(1)),
+        ] {
+            let Some(mut rig) = Rig::fixture(kind == "episode", converted) else {
+                eprintln!("SKIPPED every_kind_of_playback_goes_the_same_way: lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let item = item(rig.sid);
+            assert_eq!(play_through(&mut rig, item, runs), played, "{kind}");
+        }
     }
 
     /// What is on air comes with the channel's own item, which is all that is read to describe it. The

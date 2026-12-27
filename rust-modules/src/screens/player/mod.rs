@@ -3680,6 +3680,53 @@ mod repair_confirmation_tests {
         assert!(digit_at(&mut page, &ps, '1', Edge::Down, 5_000).is_empty(), "channel 1 is playing");
     }
 
+    /// **What the remote does on each kind of playback.** OK pauses them all. A place is chosen, by the
+    /// scrubber or a jump, only where there is a known length to choose it in, and the channel keys tune
+    /// only a channel.
+    #[test]
+    fn what_the_keys_do_on_each_kind_of_playback() {
+        use crate::player::{Length, PlaybackState, SHARED};
+        use std::sync::atomic::Ordering::Relaxed;
+        let _g = nj_base::testlock::serial();
+        let film = || crate::route::PlaybackSession::IDLE;
+        let channel = || crate::route::live_session_for_test(&[("10", "1"), ("20", "2")], "10");
+        let state = crate::player::swap_state_for_test(PlaybackState::Playing);
+        for (kind, ps, length, seeks, tunes) in [
+            ("a film, an episode or an extra", film(), Length::Known(100_000_000_000), true, false),
+            ("one whose length is not known yet", film(), Length::Unknown, false, false),
+            ("a channel", channel(), Length::Endless, false, true),
+        ] {
+            SHARED.length.store(length);
+            SHARED.playpos_ns.store(0, Relaxed);
+            let pressed = |sym, wcode| {
+                let mut page = PlayerScreen::new(EntryId(1));
+                page.hud.visible_at_press = true;
+                let mut asked = Vec::new();
+                for (edge, ms) in [(Edge::Down, 0), (Edge::Up, 10)] {
+                    let kind = InputKind::Key { key: nj_machine::machine::Key::Other, sym, wcode, edge, at_edge: false, held_ms: 0 };
+                    asked.extend(deliver(&mut page, &ps, None, ScreenEvent::Input(InputEvent { kind, at: Tick { ms, dt_us: 0 }, source: Source::Sdl })));
+                }
+                for ms in (16..3_000).step_by(16) {
+                    asked.extend(deliver(&mut page, &ps, None, ScreenEvent::Tick(Tick { ms, dt_us: 16_000 })));
+                }
+                asked
+            };
+            let has = |asked: Vec<PlayerReq>, what: fn(&PlayerReq) -> bool| asked.iter().any(what);
+            assert!(has(pressed(consts::SDLK_RETURN, 0), |r| matches!(r, PlayerReq::Transport(None))), "{kind}: OK");
+            for (key, sym, wcode) in [("left", consts::SDLK_LEFT, 0), ("right", consts::SDLK_RIGHT, 0),
+                ("rewind", 0, consts::WCODE_REWIND), ("fast forward", 0, consts::WCODE_FASTFORWARD)] {
+                let place = |r: &PlayerReq| matches!(r, PlayerReq::CommitSeek(_) | PlayerReq::SeekTo(_));
+                assert_eq!(has(pressed(sym, wcode), place), seeks, "{kind}: {key}");
+            }
+            for (key, wcode, up) in [("channel up", consts::WCODE_CH_UP_KEY, true), ("channel down", consts::WCODE_CH_DOWN_KEY, false)] {
+                let tuned = pressed(0, wcode).iter().any(|r| matches!(r, PlayerReq::Tune { up: tuned } if *tuned == up));
+                assert_eq!(tuned, tunes, "{kind}: {key}");
+            }
+        }
+        crate::player::restore_state_for_test(state);
+        SHARED.reset_session();
+    }
+
     /// OK takes the number typed and BACK drops it, and neither release reaches the transport.
     #[test]
     fn ok_and_back_answer_the_number_badge() {

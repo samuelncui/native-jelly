@@ -288,6 +288,15 @@ something.
   failure without repeating route preparation, and applies the saved clock only after `Started`.
   Preserve the suspend/reload pairing if you touch playback.
 
+## Every kind of playback is one playback
+
+A film, an episode, an extra and a Live TV channel take the same way from the request to the stop. What
+plays is a `metadata::PlayItem`, and what only its kind has is in its `What`; how long it is, is a
+`Length`. What every playback does never asks whether it is a channel. What depends on the kind
+matches on `What` or `Length`, so the compiler names each place that a new kind needs. The two tables `every_kind_of_playback_goes_the_same_way` (`app/run.rs`) and
+`what_the_keys_do_on_each_kind_of_playback` (`screens/player/mod.rs`) run every kind through it: a new
+thing that a playback does gets a column there, and a new kind a row.
+
 ## Verifying playback changes
 
 Direct-play AVIO retries cut sized HTTP bodies at the next unread byte, with a shared
