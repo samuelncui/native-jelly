@@ -613,7 +613,9 @@ HUD on hiding it; the next BACK, over bare video, leaves. A released LEFT/RIGHT 
 waiting to commit lands first, so the hide never discards a chosen seek. It changes BACK alone:
 Stop always leaves, and while a load spinner holds the HUD up (connecting, buffering) BACK still
 leaves rather than doing nothing visible. A seek's spinner yields to a dismissal, so there BACK
-hides the HUD like anywhere else. The pointer goes away with the HUD (§1.3).
+hides the HUD like anywhere else. The pointer goes away with the HUD (§1.3). If the pointer alone
+brings the HUD back and BACK is pressed again within the HUD's 4.5 s, that BACK leaves: two in a row
+always do, however unsteady the hand is.
 
 While a playback **failure** owns the frame (§5.10), exactly three keys act and everything else
 is swallowed, because nothing else on that frame is drawn: **OK** opens the shared quality ladder on

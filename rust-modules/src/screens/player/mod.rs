@@ -683,6 +683,12 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
             }
             ScreenEvent::Input(input) => {
                 let ps = H::session(cx);
+                match &input.kind {
+                    InputKind::Key { key, sym, wcode, edge: Edge::Down, .. }
+                        if consts::classify_input(*key, *sym, *wcode) != consts::Key::Back => self.hud.back_hid = None,
+                    InputKind::Click { .. } => self.hud.back_hid = None,
+                    _ => {}
+                }
                 if let InputKind::Key { key, sym, wcode, edge, .. } = &input.kind {
                     if let Some(handled) = self.channel_key(ps, consts::classify_input(*key, *sym, *wcode), *sym,
                         *edge, input.at.ms, fx) {
@@ -1114,9 +1120,13 @@ impl PlayerScreen {
     /// Does this BACK hide the transport rather than leave? Only with the option On, only if the
     /// transport was on screen when the key went down (`visible_at_press`, sampled before the
     /// press cleared any dismissal), and only if a dismissal would actually take it down now.
+    ///
+    /// Not a second time within the transport's own linger when only the pointer has brought it back
+    /// since (`HudState::back_hid`): two BACKs in a row leave, whatever the hand on the remote does.
     fn back_hides_transport(&self, ps: &crate::route::PlaybackSession, now: u32) -> bool {
         crate::route::back_hides_controls() == crate::route::BackHidesControls::On
             && self.hud.visible_at_press
+            && !self.hud.back_hid.is_some_and(|at| now.wrapping_sub(at) < input::HUD_LINGER_MS)
             && !input::hud_visible(ps, now, 0, false, true)
     }
 
@@ -1129,6 +1139,7 @@ impl PlayerScreen {
             self.commit_scrub(fx);
         }
         self.dismiss_transport();
+        self.hud.back_hid = Some(now);
         Self::ask(fx, PlayerReq::PointerAway { at: now });
     }
 
@@ -2699,6 +2710,55 @@ mod scrub_ownership_tests {
         let hidden = !page.hud_up(ps, 1_000);
         crate::player::restore_state_for_test(was);
         assert!(!reqs.contains(&PlayerReq::Exit) && hidden, "BACK over a seek's spinner hides the transport, asked for {reqs:?}");
+    }
+
+    /// **Two BACKs in a row leave**, when all that brought the controls back in between is the pointer:
+    /// a hand that trembles must not be able to keep a viewer in the player. A key, a click or an Up
+    /// Next offer in between, or more time than the controls linger, and BACK hides them again.
+    #[test]
+    fn a_second_back_leaves_when_only_the_pointer_brought_the_controls_back() {
+        use crate::route::BackHidesControls;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        struct Restore(BackHidesControls);
+        impl Drop for Restore { fn drop(&mut self) { crate::route::restore_back_hides_controls(self.0); } }
+        let _restore = Restore(crate::route::back_hides_controls());
+        crate::route::restore_back_hides_controls(BackHidesControls::On);
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        // a press as the loop delivers it: what was on screen is sampled first
+        let press = |page: &mut PlayerScreen, sym: u32, wcode: u32, ms: u32| {
+            page.hud.note_fresh_press(ps, ms, false);
+            key_w(page, sym, wcode, Edge::Down, ms).1
+        };
+        let point = |page: &mut PlayerScreen, ms: u32| {
+            pointer(page, InputKind::Pointer { x: 900.0, y: 400.0, hit: None }, ms);
+            assert!(page.hud_up(ps, ms), "premise: the pointer brings the controls");
+        };
+        let linger = input::HUD_LINGER_MS;
+        type Between = fn(&mut PlayerScreen, u32);
+        let nothing: Between = |_, _| {};
+        for (what, between, second_at, leaves) in [
+            ("the pointer alone", nothing, 1_500, true),
+            ("the pointer alone, at the end of the linger", nothing, 1_000 + linger - 1, true),
+            ("more time than the linger", nothing, 1_000 + linger, false),
+            ("an arrow key", |page, ms| { key(page, consts::SDLK_DOWN, Edge::Down, ms); }, 1_500, false),
+            ("a number key", |page, ms| { key(page, u32::from(b'5'), Edge::Down, ms); }, 1_500, false),
+            ("a notch of the wheel", |page, ms| { pointer(page, InputKind::Key { key: nj_machine::machine::Key::Down, sym: 0, wcode: 0,
+                edge: Edge::Down, at_edge: false, held_ms: 0 }, ms); }, 1_500, false),
+            ("a click on the picture", |page, ms| { pointer(page, InputKind::Click { x: 900.0, y: 400.0, hit: None }, ms); }, 1_500, false),
+            ("an Up Next offer", |page, ms| page.hud.raise_for_offer(ms, 0), 1_500, false),
+        ] {
+            let mut page = page_on_the_bar();
+            page.hud.until = 60_000;
+            assert!(!press(&mut page, 0, WCODE_BACK, 1_000).contains(&PlayerReq::Exit), "{what}: the first BACK hides");
+            key_w(&mut page, 0, WCODE_BACK, Edge::Up, 1_100);
+            between(&mut page, 1_300);
+            point(&mut page, second_at - 1);
+            let asked = press(&mut page, 0, WCODE_BACK, second_at);
+            assert_eq!(asked.contains(&PlayerReq::Exit), leaves, "{what}: {asked:?}");
+            assert_eq!(page.hud_up(ps, second_at), leaves, "{what}: a BACK that does not leave has hidden them");
+        }
     }
 
     /// **A BACK that hides the controls keeps the seek the viewer already chose.** A released
