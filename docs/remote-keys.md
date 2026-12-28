@@ -299,7 +299,7 @@ punctuation press — which is harmless, because the PIN pad has neither a HUD n
 
 Three things stay unconditional, each for its own reason. `held.down_sym` is bookkeeping about the
 physical key: without it, a held unsupported key's auto-repeats would each arrive as a fresh press.
-The D-pad cursor gate is already narrower than `is_bound` — it takes the four plain direction syms
+Putting the pointer away is already narrower than `is_bound` — it takes the four plain direction syms
 and nothing else. And the caller's `last_input` stamp is a local, read only by arms that run in the
 same loop iteration, so an unbound press cannot carry it anywhere.
 

@@ -713,8 +713,8 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
                     InputKind::Drag { x, .. } => self.handle_drag(*x, input.at.ms),
                     // Pointer MOTION over the bare transport raises it and clears a hand
                     // dismissal, which is how a Magic Remote user finds the HUD over full-screen
-                    // video. `app/run.rs`'s own motion arm did this and then RETURNED, so the page
-                    // never saw a pointer event at all.
+                    // video. The loop sends none while a key has the pointer away
+                    // (`app::input::Pointer`).
                     InputKind::Pointer { .. } => {
                         self.drop_transport_tap();
                         self.seek_burst.reset();
@@ -1077,7 +1077,7 @@ impl PlayerScreen {
             Key::Stop | Key::Back => {
                 if edge == Edge::Down {
                     if matches!(key, Key::Back) && self.back_hides_transport(ps, now) {
-                        self.hide_on_back(fx);
+                        self.hide_on_back(now, fx);
                     } else {
                         Self::ask(fx, PlayerReq::Exit);
                     }
@@ -1122,13 +1122,14 @@ impl PlayerScreen {
 
     /// BACK's hide: a pending seek that is not a reveal and not still held lands now rather than
     /// leaving with the transport; then the transport goes down. A reveal (at the current position)
-    /// or a preview whose key is still held is abandoned with it.
-    fn hide_on_back<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
+    /// or a preview whose key is still held is abandoned with it. The pointer goes too.
+    fn hide_on_back<H: AppLike>(&mut self, now: u32, fx: &mut Effects<'_, H>) {
         if self.scrub.commit_at != 0 && self.scrub.ns >= 0 && !self.scrub.reveal && !self.scrub.hold {
             nj_base::eventlog::log(&format!("scrub: tap commit on hide {}s", self.scrub.ns / 1_000_000_000));
             self.commit_scrub(fx);
         }
         self.dismiss_transport();
+        Self::ask(fx, PlayerReq::PointerAway { at: now });
     }
 
     /// **The one spelling of "take the transport down and drop the gesture"** — BACK (with the
@@ -2673,7 +2674,7 @@ mod scrub_ownership_tests {
         assert!(page.hud_up(ps, 1_000));
         let (handled, reqs) = key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_000);
         assert_eq!(handled, Handled::Yes);
-        assert!(reqs.is_empty(), "On: the first BACK asks for nothing, got {reqs:?}");
+        assert_eq!(reqs, vec![PlayerReq::PointerAway { at: 1_000 }], "On: the first BACK only puts the pointer away");
         assert!(!page.hud_up(ps, 1_000), "…and the transport is down");
         // The next BACK arrives the way the loop delivers every bound key: `note_fresh_press`
         // samples what was on screen (nothing) and clears the dismissal, then the screen sees it.
@@ -2697,7 +2698,7 @@ mod scrub_ownership_tests {
         let reqs = key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_000).1;
         let hidden = !page.hud_up(ps, 1_000);
         crate::player::restore_state_for_test(was);
-        assert!(reqs.is_empty() && hidden, "BACK over a seek's spinner hides the transport, asked for {reqs:?}");
+        assert!(!reqs.contains(&PlayerReq::Exit) && hidden, "BACK over a seek's spinner hides the transport, asked for {reqs:?}");
     }
 
     /// **A BACK that hides the controls keeps the seek the viewer already chose.** A released
@@ -3523,7 +3524,7 @@ mod scrub_ownership_tests {
             page.record_stops(&mut f, false);
             map.fill(f.into_stops());
             map.swap();
-            map.note_dpad();
+            map.note_notch();
 
             // All four ck events enter before another frame can paint. Motion reveals the HUD
             // state, but click still resolves against the LAST presented frame's empty hit map.
@@ -3536,15 +3537,15 @@ mod scrub_ownership_tests {
             assert!(!page.scrub.drag);
 
             // A separate pm token lets a frame present the HUD before pd/ck. Register precisely
-            // the stops the production draw uses, then keep D-pad hover suppression armed at the
+            // the stops the production draw uses, then keep the wheel's hover suppression armed at the
             // SAME point: even with zero pointer travel, a click on a drawn control must work.
             let mut f = DrawFrame::new(&cx, crate::ui::Painter::root());
             page.record_stops(&mut f, true);
             map.fill(f.into_stops());
             map.swap();
-            map.note_dpad();
+            map.note_notch();
             let hit = map.resolve(Some(ENTRY), PointerKind::Click, 1400.0, y, None);
-            assert!(map.dpad_mode, "the hover gate remains armed");
+            assert!(map.notched, "the hover gate remains armed");
             assert_eq!(hit.hit.map(|key| key.elem), Some(player_hud::ELEM_SCRUB));
             let (_, reqs) = pointer(&mut page,
                 InputKind::Click { x: 1400.0, y, hit: hit.hit.map(|key| key.elem) }, 1_040);

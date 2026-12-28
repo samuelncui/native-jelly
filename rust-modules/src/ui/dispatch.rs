@@ -870,7 +870,7 @@ where
         for mut ev in inputs {
             if presses(&ev.kind) { self.page_image.touch(); }
             // the Input machine's own half first (§3.4): keyboard ownership, the press edges,
-            // dpad mode, the pointer resolved against the hit map
+            // the pointer resolved against the hit map
             let pointer = match ev.kind {
                 InputKind::Pointer { x, y, .. } => Some((PointerKind::Move, x, y)),
                 InputKind::Click { x, y, .. } => Some((PointerKind::Click, x, y)),
@@ -978,9 +978,6 @@ where
                     self.input.cancel_press();
                 }
                 InputKind::Key { key, edge, .. } => {
-                    if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) && edge == Edge::Down {
-                        self.input.hit.note_dpad();
-                    }
                     if key == Key::Ok {
                         match edge {
                             Edge::Up => self.input.release(tick.ms),

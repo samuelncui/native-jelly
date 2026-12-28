@@ -951,9 +951,13 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         // may follow from it: the key held down stays held, a click on its way is not cancelled, a
         // panel or the player's controls do not take it.
         if matches!(wcode, WCODE_POINTER_SHOWN | WCODE_POINTER_HIDDEN) {
-            if wcode == WCODE_POINTER_HIDDEN && (state & 0xff) == 1 {
-                // resting at an edge it no longer scrolls the page
-                app.ptr.edge.stop();
+            if (state & 0xff) != 1 {
+                return;
+            }
+            if wcode == WCODE_POINTER_SHOWN {
+                app.ptr.shown(clock::now());
+            } else {
+                app.ptr.hidden();
                 app.inputs.push(nj_machine::machine::InputEvent {
                     at: nj_machine::machine::Tick { ms: clock::now(), dt_us: 0 },
                     source: nj_machine::machine::Source::Sdl,
@@ -1012,6 +1016,9 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
                 // Jellyfin login, playlists, RootBack) keep deleting while held. Any other key's
                 // repeat has no reader.
                 app.hold.beat(sym, tree_tick.ms);
+                if is_arrow(key) {
+                    app.ptr.put_away(tree_tick.ms, "an arrow key"); // held, it goes on shaking the remote
+                }
                 if super::input::forwards_native_repeat(sym) {
                     app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
                 }
@@ -1179,27 +1186,22 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         }
     } else if et == SDL_MOUSEMOTION {
         app.last_input = clock::now();
-        app.ptr.last_motion = app.last_input;
-        app.ptr.cur_hidden = false;
         let (mx, my) = ptr_xy(&app.ev);
         if app.boot_initial.is_none() {
             app.rec.input(super::recorder::enc_pointer("pointer", mx as i32, my as i32));
         }
-        if app.ptr.prev_mx >= 0.0 {
-            app.ptr.mot_accum += (mx - app.ptr.prev_mx).abs() + (my - app.ptr.prev_my).abs();
+        // What a BACK does with the pointer is the page's to say, and the page gets it only with the
+        // rest of this batch: a movement behind it in the same batch must not bring back what it hides.
+        let back_waits = app.inputs.iter().any(|event| matches!(event.kind, nj_machine::machine::InputKind::Key {
+            key: nj_machine::machine::Key::Back, edge: nj_machine::machine::Edge::Down, .. }));
+        if !app.ptr.moved(mx, my, app.last_input) || back_waits {
+            return;
         }
-        app.ptr.prev_mx = mx;
-        app.ptr.prev_my = my;
         // **The BARE transport's pointer, handed to the page that owns it** (phase 12,
         // PX-PLAYER). This arm used to raise the HUD and move the scrub preview HERE, on the
         // screen's own fields, and then `return` — so the player page never saw a pointer event
         // at all, and the drag preview kept reading a flag whose producer had become unreachable.
         // Both halves are `PlayerScreen`'s now; what is left is the choice of EVENT.
-        //
-        // It stays AHEAD of the D-pad accumulation gate below, deliberately and as it always was:
-        // over full-screen video a mouse nudge is how the transport is found, and 120 px of
-        // accumulated travel is not what that costs. (`ui::hit`'s own dpad gate still suppresses
-        // hover-driven focus underneath, which is the half that rule is actually about.)
         //
         // A button held down makes this a DRAG rather than a move — §7.5, the one pointer kind
         // that drives a control with no hover and no click.
@@ -1214,12 +1216,6 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
                 super::bridge::pointer_input(mx, my, at)
             });
             return;
-        }
-        if app.ptr.dpad_mode {
-            if app.ptr.mot_accum < 120.0 {
-                return;
-            }
-            app.ptr.dpad_mode = false;
         }
         // Hover is the tree's on every screen it owns — `ui::route_screen`'s rule 11
         // ("hover parks focus on every screen in the family") is the HIT MAP's job now.
@@ -1255,10 +1251,9 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
                 app.rec.input(super::recorder::enc_pointer("click", cx as i32, cy as i32));
             }
         }
-        // The button is DOWN from here until its up, which is the whole of what the pointer
-        // machine now records about it: motion in that window is a DRAG (§7.5) rather than a
-        // move, and the idle-cursor hide below leaves a held pointer alone.
-        app.ptr.button_down = true;
+        // The button is DOWN from here until its up: motion in that window is a DRAG (§7.5) rather
+        // than a move, and the idle-cursor hide below leaves a held pointer alone.
+        app.ptr.pressed(app.last_input);
         // A FRESH click supersedes a press still in flight from the previous one — the
         // pointer's twin of `begin_fresh_press`'s nav-key abort. Without it, clicking a
         // control and then something else inside the ~210 ms commit window let the first
@@ -1395,6 +1390,7 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             // user's own cadence, and a tick is a press, not a repeat.
             app.ptr.last_wheel = app.last_input;
             app.inputs.extend(super::bridge::wheel_input(dy, at));
+            app.pages.input.hit.note_notch();
         }
     } else if et == SDL_TEXTINPUT {
         // The television's own keyboard committing text. Route-UNCONDITIONAL, and
@@ -1781,7 +1777,7 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // the pointer resting at an edge glides the page or the row under it (`input::EdgeScroll`)
         app.ptr.edge.page(app.pages.nav.top_page().map(|page| page.id));
         if !matches!(app.route(), AppArg::Player)
-            && !app.ptr.dpad_mode
+            && !app.ptr.is_away()
             && !app.ptr.button_down
             && super::bridge::page_glides(&app.pages)
         {
@@ -3324,6 +3320,64 @@ mod lifecycle_regression_tests {
         }
     }
 
+    /// A movement to `(x, y)` at `now`: does it reach the page?
+    fn movement_counts(app: &mut App, x: i32, y: i32, now: u32) -> bool {
+        clock::set_replay(now);
+        let mut fr=Frame::begin(&app.player.session, app.bridge.metadata_view());
+        app.ev=[0;128];
+        app.ev[20..24].copy_from_slice(&x.to_ne_bytes());
+        app.ev[24..28].copy_from_slice(&y.to_ne_bytes());
+        event(app,&mut fr,SDL_MOUSEMOTION);
+        app.inputs.drain(..).any(|e| matches!(e.kind, nj_machine::machine::InputKind::Pointer { .. }))
+    }
+
+    /// A trembling hand's movements from `now` on, one every 16 ms: does one of them reach the page?
+    fn tremor_counts(app: &mut App, now: u32, ms: u32) -> bool {
+        (0..ms / 16).any(|i| movement_counts(app, 900 + [0, 9, -4, 14][i as usize % 4], 400 + [0, -8, 11][i as usize % 3], now + i * 16))
+    }
+
+    /// **A pointer that an arrow key has put away stays away until the hand really moves it, on a page
+    /// and in the player**, through the real loop. A held arrow goes on putting it away, a click brings
+    /// it back at once, a turn of the wheel scrolls and does not.
+    #[test]
+    fn an_arrow_key_puts_the_pointer_away_on_a_page_and_in_the_player() {
+        let _serial=nj_base::testlock::serial();
+        for (name, page) in [("Home", AppArg::Home), ("the player", AppArg::Player)] {
+            let mut app=app();
+            super::super::bridge::show_page(&mut app.pages, page);
+            frame(&mut app,0);
+            assert!(movement_counts(&mut app, 900, 400, 1_000), "with no key before it, the smallest movement counts");
+            let key=|app: &mut App, ev: [u8; 128], et: u32, now: u32| {
+                clock::set_replay(now);
+                let mut fr=Frame::begin(&app.player.session, app.bridge.metadata_view());
+                app.ev=ev;
+                event(app,&mut fr,et);
+                app.inputs.clear();
+            };
+            key(&mut app, crate::app::events::encode_key(SDLK_DOWN, 0, true), SDL_KEYDOWN, 2_000);
+            for t in (2_050..3_000).step_by(50) {
+                key(&mut app, crate::app::events::encode_key_repeat(SDLK_DOWN, 0), SDL_KEYDOWN, t);
+                assert!(!movement_counts(&mut app, 900 + (t as i32 - 2_000) / 2, 400, t + 1), "{name}: held");
+            }
+            key(&mut app, crate::app::events::encode_key(SDLK_DOWN, 0, false), SDL_KEYUP, 3_000);
+            assert!(!tremor_counts(&mut app, 3_000, 5_000), "{name}: a trembling hand");
+            app.ev=[0;128];
+            app.ev[20..24].copy_from_slice(&(-1i32).to_ne_bytes());
+            app.ev[32..36].copy_from_slice(&(-1f32).to_ne_bytes());
+            let mut fr=Frame::begin(&app.player.session, app.bridge.metadata_view());
+            event(&mut app,&mut fr,SDL_MOUSEWHEEL);
+            assert!(!app.inputs.is_empty() && app.ptr.is_away(), "{name}: the wheel does what it does");
+            app.inputs.clear();
+            assert!(!movement_counts(&mut app, 900, 400, 9_000));
+            assert!(movement_counts(&mut app, 940, 400, 9_020), "{name}: a real movement");
+
+            key(&mut app, crate::app::events::encode_key(SDLK_DOWN, 0, true), SDL_KEYDOWN, 10_000);
+            key(&mut app, [0;128], SDL_MOUSEBUTTONDOWN, 10_020);
+            key(&mut app, [0;128], SDL_MOUSEBUTTONUP, 10_040);
+            assert!(movement_counts(&mut app, 901, 400, 10_060), "{name}: after a click");
+        }
+    }
+
     /// **The television's word on its pointer is no key**: it comes while an arrow is held, since the
     /// arrow is what hides the pointer, and the hold goes on as if nothing had come. It wakes no
     /// controls and cancels no click either.
@@ -3998,15 +4052,14 @@ mod lifecycle_regression_tests {
                 app.ev[24..28].copy_from_slice(&y.to_ne_bytes());
                 event(&mut app,&mut fr,et);
                 steps.push((app.inputs.iter().map(|e|super::super::bootstrap::effects::input(e).unwrap()).collect::<Vec<_>>(),
-                    app.ptr.button_down,app.ptr.prev_mx.to_bits(),app.ptr.mot_accum.to_bits()));
+                    app.ptr.button_down,app.ptr.is_away(),app.ptr.last_motion));
                 app.inputs.clear();
             }
             app.ev=encode_key(crate::ui::consts::SDLK_DOWN,0,true);
             event(&mut app,&mut fr,SDL_KEYDOWN);
-            assert!(app.ptr.dpad_mode);
-            assert_eq!(app.ptr.mot_accum,0.0);
+            assert!(app.ptr.is_away());
             steps.push((app.inputs.iter().map(|e|super::super::bootstrap::effects::input(e).unwrap()).collect::<Vec<_>>(),
-                app.ptr.button_down,app.ptr.prev_mx.to_bits(),app.ptr.mot_accum.to_bits()));
+                app.ptr.button_down,app.ptr.is_away(),app.ptr.last_motion));
             app.inputs.clear();
             app.ev=[0;128];
             app.ev[24..28].copy_from_slice(&300i32.to_ne_bytes());
@@ -4014,7 +4067,7 @@ mod lifecycle_regression_tests {
                 app.ev[20..24].copy_from_slice(&x.to_ne_bytes());
                 event(&mut app,&mut fr,SDL_MOUSEMOTION);
                 steps.push((app.inputs.iter().map(|e|super::super::bootstrap::effects::input(e).unwrap()).collect::<Vec<_>>(),
-                    app.ptr.button_down,app.ptr.prev_mx.to_bits(),app.ptr.mot_accum.to_bits()));
+                    app.ptr.button_down,app.ptr.is_away(),app.ptr.last_motion));
                 app.inputs.clear();
             }
             observed.push(steps);
@@ -4552,6 +4605,7 @@ mod lifecycle_regression_tests {
             &mut rig.app.ok_armed,
             &mut rig.app.input.press,
             &mut rig.app.repause_at,
+            &mut rig.app.ptr,
         );
         frame(&mut rig.app, 48);
         assert!(super::super::bridge::player(&rig.app.pages).is_none());
@@ -5723,12 +5777,78 @@ mod lifecycle_regression_tests {
         assert!(super::super::bridge::player(&rig.app.pages).unwrap().hud_up(&rig.app.player.session, now),
             "premise: the controls are on screen");
         let first = press(&mut rig.app, now);
-        assert!(first.is_empty(), "the first BACK only hides the controls, asked for {first:?}");
+        assert_eq!(first, vec![crate::screens::registry::PlayerReq::PointerAway { at: now }],
+            "the first BACK only hides the controls, and the pointer with them");
         assert!(!super::super::bridge::player(&rig.app.pages).unwrap().hud_up(&rig.app.player.session, now + 32),
             "…and they are down");
         let second = press(&mut rig.app, now + 500);
         assert!(second.contains(&crate::screens::registry::PlayerReq::Exit),
             "a BACK over bare video leaves, asked for {second:?}");
+    }
+
+    /// **A BACK that hides the controls takes the pointer along**, through the real loop: the hand that
+    /// pressed it trembles, and neither that nor a pointer the television lights again brings the
+    /// controls back. A real movement does, and so does the smallest one where no key hid them.
+    #[test]
+    fn a_back_that_hides_the_controls_puts_the_pointer_away() {
+        use crate::route::BackHidesControls;
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED a_back_that_hides_the_controls_puts_the_pointer_away: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        struct Restore(BackHidesControls, u8);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::route::restore_back_hides_controls(self.0);
+                crate::player::restore_state_for_test(self.1);
+            }
+        }
+        let _restore = Restore(crate::route::back_hides_controls(),
+            crate::player::swap_state_for_test(crate::player::PlaybackState::Playing));
+        crate::route::restore_back_hides_controls(BackHidesControls::On);
+        rig.request();
+        rig.resolve();
+        rig.accept_start();
+        frame(&mut rig.app, 16);
+        crate::player::swap_state_for_test(crate::player::PlaybackState::Playing);
+
+        // one frame at `now` with these events in its batch, in this order: are the controls up after it?
+        let controls = |app: &mut App, now: u32, events: &[(u32, [u8; 128])]| -> bool {
+            clock::set_replay(now);
+            let mut fr = Frame::begin(&app.player.session, app.bridge.metadata_view());
+            fr.now = now;
+            for (et, ev) in events {
+                app.ev = *ev;
+                event(app, &mut fr, *et);
+            }
+            let inputs = std::mem::take(&mut app.inputs);
+            super::super::bridge::frame(&mut app.pages, &mut app.bridge,
+                nj_machine::machine::Tick { ms: now, dt_us: 16_000 }, inputs);
+            super::super::content::content_requests(app, &fr);
+            super::super::bridge::player(&app.pages).expect("still in the player").hud_up(&app.player.session, now)
+        };
+        let at = |x: i32, y: i32| {
+            let mut ev = [0u8; 128];
+            ev[20..24].copy_from_slice(&x.to_ne_bytes());
+            ev[24..28].copy_from_slice(&y.to_ne_bytes());
+            (SDL_MOUSEMOTION, ev)
+        };
+        let key = |wcode: u32, down: bool| (if down { SDL_KEYDOWN } else { SDL_KEYUP }, crate::app::events::encode_key(0, wcode, down));
+        let app = &mut rig.app;
+        assert!(!controls(app, 100_000, &[]), "premise: the bare film");
+        assert!(controls(app, 100_016, &[at(900, 400)]), "the smallest movement brings the controls");
+        // the movement behind the BACK comes in its batch, before the page has heard of the key
+        assert!(!controls(app, 101_000, &[key(crate::ui::consts::WCODE_BACK, true), at(903, 401)]));
+        assert!(!controls(app, 101_016, &[key(crate::ui::consts::WCODE_BACK, false), key(WCODE_POINTER_SHOWN, true), at(899, 402)]));
+        assert!(app.ptr.is_away());
+        for i in 0..300 {
+            assert!(!controls(app, 101_032 + i * 16, &[at(900 + [0, 9, -4, 14][i as usize % 4], 400)]), "the hand trembles, frame {i}");
+        }
+        assert!(!controls(app, 107_000, &[key(WCODE_POINTER_SHOWN, true)]), "the television's pointer alone raises nothing");
+        assert!(!controls(app, 107_016, &[at(900, 400)]));
+        assert!(controls(app, 107_032, &[at(940, 400)]), "a real movement brings the controls");
     }
 }
 

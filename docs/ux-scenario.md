@@ -81,6 +81,13 @@ reach the same handlers the keys do. When the television hides the pointer it te
 [remote-keys.md](remote-keys.md) §2), and the page is the D-pad's again: a glide ends, and a focus that
 the pointer has scrolled off the screen shows itself.
 
+**A key that puts the pointer away keeps it away.** An arrow key does so on every page and in the
+player, and so does a BACK that hides the player's controls (§6.4). From then on movement does
+nothing, because the hand that pressed the key is still shaking. The pointer is back once it has gone
+32 px in a straight line, starting 350 ms after the key or later; a pause of more than 300 ms starts
+that line anew, so a trembling hand never adds up to one. A click brings it back at once. With no such
+key before it, the smallest movement counts, and over the bare film it brings the controls.
+
 **The wheel and the screen's edges scroll a page; a hover never does.** On every page that scrolls,
 a notch of the wheel moves the page by a fixed distance and leaves the focus where it is, and so
 does a pointer resting at the top or bottom edge. A page that fits the screen stays as it is. A
@@ -606,7 +613,7 @@ HUD on hiding it; the next BACK, over bare video, leaves. A released LEFT/RIGHT 
 waiting to commit lands first, so the hide never discards a chosen seek. It changes BACK alone:
 Stop always leaves, and while a load spinner holds the HUD up (connecting, buffering) BACK still
 leaves rather than doing nothing visible. A seek's spinner yields to a dismissal, so there BACK
-hides the HUD like anywhere else.
+hides the HUD like anywhere else. The pointer goes away with the HUD (§1.3).
 
 While a playback **failure** owns the frame (§5.10), exactly three keys act and everything else
 is swallowed, because nothing else on that frame is drawn: **OK** opens the shared quality ladder on
