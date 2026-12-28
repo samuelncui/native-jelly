@@ -6392,6 +6392,23 @@ pub(crate) fn pump_queue(ps: &mut PlaybackSession) -> Option<Option<ChannelPress
     Some(press)
 }
 
+/// The queue as a start that could not read it leaves it, with the repeated read under way. The
+/// returned call is that read answering with what the start had read.
+#[cfg(all(test, feature = "hostsim"))]
+pub(crate) fn unread_queue_for_test(ps: &mut PlaybackSession) -> impl FnOnce() {
+    let info = QueueInfo {
+        id: ps.pq_id.clone(),
+        item_id: ps.pq_item_id.clone(),
+        up_next: ps.up_next.take(),
+        rows: Some(ps.queue.to_vec()),
+        ..Default::default()
+    };
+    ps.queue = SharedQueue::UNREAD;
+    let answer = std::sync::Arc::new(std::sync::OnceLock::new());
+    ps.repeat.answer = Some(answer.clone());
+    move || { let _ = answer.set(info); }
+}
+
 /// Fetch the next episode's still before the control that shows it appears.
 fn warm_up_next(_ps: &PlaybackSession) {
     // The host test binary has no GL symbols; this prefetch is visual-only and production-only.
