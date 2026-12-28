@@ -946,6 +946,22 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             (state & 0xff) == 1,
             state & 0x100 != 0,
         ));
+        // The television's word on its pointer, which comes as a key: without a release, and so from
+        // the second time on as a repeat. Nobody pressed anything, so nothing that follows from a key
+        // may follow from it: the key held down stays held, a click on its way is not cancelled, a
+        // panel or the player's controls do not take it.
+        if matches!(wcode, WCODE_POINTER_SHOWN | WCODE_POINTER_HIDDEN) {
+            if wcode == WCODE_POINTER_HIDDEN && (state & 0xff) == 1 {
+                // resting at an edge it no longer scrolls the page
+                app.ptr.edge.stop();
+                app.inputs.push(nj_machine::machine::InputEvent {
+                    at: nj_machine::machine::Tick { ms: clock::now(), dt_us: 0 },
+                    source: nj_machine::machine::Source::Sdl,
+                    kind: nj_machine::machine::InputKind::PointerHidden,
+                });
+            }
+            return;
+        }
         // **Does the TREE own this key?** (phase 5b, `app/bridge.rs`'s coexistence
         // contract.) Asked once, here, above all three edges — because the dispatcher's
         // press machine wants ALL of them: `Edge::Down` arms, `Edge::Repeat` is the
@@ -962,11 +978,6 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
             ms: clock::now(),
             dt_us: 0,
         };
-        // The television hid the pointer: resting at an edge it no longer scrolls the page. Here, ahead
-        // of whoever takes the key, because a hidden pointer is a fact about the pointer.
-        if wcode == WCODE_POINTER_HIDDEN {
-            app.ptr.edge.stop();
-        }
         if (state & 0xff) != 1 {
             if tree_owns_key {
                 app.inputs.push(super::bridge::key_input(sym, wcode, state, 0, tree_tick, nj_machine::machine::Source::Sdl));
@@ -1107,52 +1118,8 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
         // now, so `tree_owns_key` above already took every key on this route and returned —
         // this chain can never see one.
         // ---- and the arms on key IDENTITY, which the routes above have already had
-        // their pick of. Still one `else if` chain, still in this order: four of its
-        // nine tests carry a route term as well as a key one (this first arm, Stop, the
-        // player's LEFT/RIGHT and the Library pager), so the order is behaviour too.
-        //
-        // The plain syms only (`alt: false`) — the alternate D-pad codes reach no arm
-        // that navigates a non-player screen. See `Key::Left`, which carries that
-        // asymmetry between this test and the player's scrub arm below.
-        if !matches!(app.route(), AppArg::Player)
-            && matches!(
-                key,
-                Key::Up
-                    | Key::Down
-                    | Key::Left { alt: false }
-                    | Key::Right { alt: false }
-            )
-        {
-            // Every non-player route reaching this far down the ladder is an OWNED page
-            // (Home/Library/Search included, since the Search cutover), and an owned page's
-            // directions are taken by `tree_owns_key`'s arm well above this chain — this branch
-            // is reached by nothing and does nothing (`key_move_focus`, the function that used
-            // to live here, was itself already an unconditional no-op and is retired). The
-            // condition stays so this arm keeps its PRECEDENCE over `wcode == WCODE_POINTER_HIDDEN`
-            // below for the documented direction+wcode-hidden combination noted there; removing
-            // the branch instead of its body would let that combination fall through to it.
-        } else if wcode == WCODE_POINTER_HIDDEN {
-            // LG pointer auto-hidden: nothing to do here.
-            //
-            // THE RAW `wcode`, not `Key::PointerHidden`, and this is the one arm in the
-            // ladder that cannot use the classified value. Its precedence here is
-            // ROUTE-DEPENDENT: the nav arm above it is `!Player && <direction>`, so for
-            // an event carrying BOTH a direction sym and this wcode, Home moves focus
-            // (the nav arm wins, being higher) while the player swallows it (the nav arm
-            // is skipped, and this one catches it before the scrub arm below).
-            //
-            // `classify` is a pure function of the pair and cannot express that — it has
-            // one linear order and no route. Ordering it directions-first reproduces
-            // Home and makes the player SEEK on a pointer notification; ordering it
-            // pointer-first reproduces the player and freezes Home's navigation. So the
-            // classifier keeps directions first (Home correct) and the raw test stays
-            // here, at the position that was always the player's answer.
-            //
-            // Whether any real event carries that pair is unrecorded: nothing in the
-            // tree names the sym beside wcode 0x1e4, `remote_token_key` never emits it,
-            // and the simulator cannot produce one — so `tools/keytable.py` is blind to
-            // this by construction. Settling it needs a `key` line off the television.
-        } else if matches!(key, Key::Ok) {
+        // their pick of.
+        if matches!(key, Key::Ok) {
             key_ok(&mut app.player.session,
                 &mut app.adapters.player,
                 app.last_input,
@@ -3318,13 +3285,23 @@ mod lifecycle_regression_tests {
             "the resting pointer glides the page up on every frame after the dwell: {wheels:?}");
     }
 
-    /// **A pointer the television hides stops the glide, through the real loop**, though the page
-    /// takes the notice too: it is the page's to show the focus where it stands.
+    /// The television says that it hides or shows its pointer as a key that never comes up: after the
+    /// first time the driver stamps it as a repeat.
+    fn pointer_notice(app: &mut App, wcode: u32, repeat: bool) {
+        let mut fr=Frame::begin(&app.player.session, app.bridge.metadata_view());
+        app.ev=if repeat { crate::app::events::encode_key_repeat(0, wcode) }
+            else { crate::app::events::encode_key(0, wcode, true) };
+        event(app,&mut fr,SDL_KEYDOWN);
+    }
+
+    /// **A pointer the television hides stops the glide, through the real loop, and one it shows does
+    /// not.** The page is told that the pointer is gone, however the driver stamps the notice: it is the
+    /// page's to show the focus where it stands.
     #[test]
     fn a_pointer_that_hides_at_an_edge_ends_the_glide_through_the_real_loop() {
         let _serial=nj_base::testlock::serial();
-        // the first notice, and one the driver stamps as a repeat
-        for repeat in [false, true] {
+        for (wcode, repeat) in [(WCODE_POINTER_HIDDEN, false), (WCODE_POINTER_HIDDEN, true), (WCODE_POINTER_SHOWN, false), (WCODE_POINTER_SHOWN, true)] {
+            let hides=wcode == WCODE_POINTER_HIDDEN;
             let mut app=app();
             super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
             frame(&mut app,0);
@@ -3340,12 +3317,36 @@ mod lifecycle_regression_tests {
                 app.inputs.drain(..).any(|e| matches!(e.kind, nj_machine::machine::InputKind::Wheel { .. }))
             }).count();
             assert!(glides(&mut app,1_000) > 40, "premise: the page glides");
-            app.ev=if repeat { crate::app::events::encode_key_repeat(0, WCODE_POINTER_HIDDEN) }
-                else { crate::app::events::encode_key(0, WCODE_POINTER_HIDDEN, true) };
+            pointer_notice(&mut app, wcode, repeat);
+            let told: Vec<_>=app.inputs.iter().map(|e| matches!(e.kind, nj_machine::machine::InputKind::PointerHidden)).collect();
+            assert_eq!(told, vec![true; usize::from(hides)], "the page is told that it hides, and nothing else");
+            assert_eq!(glides(&mut app,2_000) == 0, hides, "{wcode}, repeat {repeat}");
+        }
+    }
+
+    /// **The television's word on its pointer is no key**: it comes while an arrow is held, since the
+    /// arrow is what hides the pointer, and the hold goes on as if nothing had come. It wakes no
+    /// controls and cancels no click either.
+    #[test]
+    fn a_pointer_notice_neither_ends_a_held_key_nor_counts_as_one() {
+        let _serial=nj_base::testlock::serial();
+        for wcode in [WCODE_POINTER_SHOWN, WCODE_POINTER_HIDDEN] {
+            let mut app=app();
+            super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+            frame(&mut app,0);
+            let mut fr=Frame::begin(&app.player.session, app.bridge.metadata_view());
+            app.ev=crate::app::events::encode_key(SDLK_RIGHT, 0, true);
             event(&mut app,&mut fr,SDL_KEYDOWN);
-            assert_eq!(app.inputs.iter().filter(|e| matches!(e.kind, nj_machine::machine::InputKind::Key { wcode: WCODE_POINTER_HIDDEN, .. })).count(),
-                usize::from(!repeat), "the page takes the notice");
-            assert_eq!(glides(&mut app,2_000), 0, "repeat {repeat}");
+            app.ok_armed=true;
+            app.inputs.clear();
+            let last=app.last_input;
+            pointer_notice(&mut app, wcode, true);
+            assert_eq!((app.down_sym, app.ok_armed, app.last_input), (SDLK_RIGHT, true, last), "{wcode}");
+            assert!(app.hold.holding());
+            app.inputs.clear();
+            app.ev=crate::app::events::encode_key_repeat(SDLK_RIGHT, 0);
+            event(&mut app,&mut fr,SDL_KEYDOWN);
+            assert!(app.inputs.is_empty(), "the held arrow's own repeat is still a repeat");
         }
     }
 

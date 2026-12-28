@@ -1971,6 +1971,15 @@ where
                 if let Some(elem) = pressed {
                     self.pressed_pill = elem.filter(|elem| elem.index().is_some_and(|i| i >= STRIP_BASE));
                 }
+                // The television hid the pointer, which is nothing for a screen to answer. A page rolled
+                // by the wheel or the edge glide leaves the focus behind: the focus now shows itself, as
+                // webOS' own focus library does it, and the page stays where it is.
+                if let ScreenEvent::Input(InputEvent { kind: InputKind::PointerHidden, .. }) = &ev {
+                    if let (Some(entry), true, false) = (self.owner_entry(), self.engine_page(), self.input.keyboard) {
+                        self.focus_what_shows(rig, &addressed, entry, super::screen::By::Pointer, out, tap);
+                    }
+                    return;
+                }
                 // OK on what the pointer has scrolled out of sight brings the focus to what shows and
                 // opens nothing. Before the page's own answer: some pages take OK themselves.
                 if let (InputOwner::Entry(entry), ScreenEvent::Input(InputEvent {
@@ -2158,17 +2167,9 @@ where
                 self.seat(rig, parts, id, entry, target, pressed, restored, out, tap);
             }
             ScreenEvent::Input(InputEvent {
-                kind: InputKind::Key { key, edge, at_edge, wcode, .. },
+                kind: InputKind::Key { key, edge, at_edge, .. },
                 ..
             }) if handled == Handled::No && engine && *edge != Edge::Up => {
-                // A page rolled by the wheel or the edge glide leaves the focus behind. When the
-                // television hides the pointer the focus shows itself, as webOS' own focus library does
-                // it, and the page stays where it is. An OK that comes first does the same
-                // (`execute_deliver`).
-                if *edge == Edge::Down && *wcode == super::consts::WCODE_POINTER_HIDDEN {
-                    self.focus_what_shows(rig, parts, entry, super::screen::By::Pointer, out, tap);
-                    return;
-                }
                 let dir = match key {
                     Key::Up => Some(Dir::Up),
                     Key::Down => Some(Dir::Down),
@@ -2816,7 +2817,7 @@ mod focus_out_of_sight_tests {
         input(r, InputKind::Key { key, sym: 0, wcode: 0, edge: Edge::Up, at_edge: false, held_ms: 0 });
     }
     fn pointer_hides(r: &mut Rolled) {
-        input(r, InputKind::Key { key: Key::Other, sym: 0, wcode: crate::ui::consts::WCODE_POINTER_HIDDEN, edge: Edge::Down, at_edge: false, held_ms: 0 });
+        input(r, InputKind::PointerHidden);
     }
     fn focus(r: &Rolled) -> u32 { r.0.focus().unwrap().elem }
     fn heard(r: &Rolled) -> String {

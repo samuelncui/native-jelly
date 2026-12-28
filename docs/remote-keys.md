@@ -124,11 +124,20 @@ before `SDL_Init` (§5).
 | `48..=57` | `sym` | `screens::profiles`, PIN keypad | type that digit into the PIN. `screens::profiles::digit_of` also reads the range out of `wcode`, where it is **not** a digit — §9. |
 | `48..=57` | `sym` | `appkit::channel_entry`, on the Live TV tab and over a playing Live TV channel | type a channel number: the tab selects the channel, the player tunes it; `0` typed first over the player tunes the previous channel when no number begins with 0. `sym` only, never `wcode`. |
 
-### Swallowed
+### The television's word on its pointer, which is no key
 
-| Code | Field | `Key` | What it does |
+| Code | Field | Name | What it does |
 | --- | --- | --- | --- |
-| `484` (`0x1e4`) | `wcode` | `PointerHidden` | the Magic Remote reporting its pointer auto-hid. The ladder's arm has an empty body — the press is consumed there rather than reaching the arms below. evdev 614, an LG-private code and not a key. |
+| `484` | `wcode` only | `WCODE_POINTER_SHOWN` | the television shows the Magic Remote's pointer. evdev 614, an LG-private code. |
+| `485` | `wcode` only | `WCODE_POINTER_HIDDEN` | the television hides it: a glide at the edge of the screen ends, and a page that the pointer has scrolled shows its focus. |
+
+LG's `SDL_webOS.h` calls them `SDL_WEBOS_SCANCODE_CURSOR_SHOW` and `SDL_WEBOS_SCANCODE_CURSOR_HIDE`.
+Measured on an LG OLED G6 (webOS 11.2) on 2026-12-29: `SDL_webOSCursorVisibility(1)` is answered with
+484, and a key that hides the pointer is followed by 485. `sym` is 0, and no key-up ever comes, so
+SDL stamps every one after the first as a repeat.
+
+`app/run.rs` takes both ahead of everything that answers a key, and `classify` does not know them.
+Nobody pressed anything: a key that is held stays held, and no screen sees them as a press.
 
 ### Reachable but deliberately unbound
 

@@ -77,8 +77,9 @@ LEFT do the same thing there (`ui/consts.rs`, the `Key::Left` doc). This asymmet
 ### 1.3 Pointer
 
 The Magic Remote's pointer is supported everywhere as a peer of the D-pad: motion, hover and click
-reach the same handlers the keys do, and the remote reports pointer auto-hide (keycode `0x1e4`) so
-the UI can drop back to D-pad focus cleanly.
+reach the same handlers the keys do. When the television hides the pointer it tells the app (485 in
+[remote-keys.md](remote-keys.md) §2), and the page is the D-pad's again: a glide ends, and a focus that
+the pointer has scrolled off the screen shows itself.
 
 **The wheel and the screen's edges scroll a page; a hover never does.** On every page that scrolls,
 a notch of the wheel moves the page by a fixed distance and leaves the focus where it is, and so
