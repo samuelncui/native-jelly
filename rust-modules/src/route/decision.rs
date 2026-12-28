@@ -1019,6 +1019,7 @@ struct AppliedRouteProjection {
     audio: Option<CarriedAudio>,
     subtitle_sid: i64,
     subtitle_sidecar: bool,
+    subtitle_off: bool,
     subtitle_delivery: Option<crate::catalog::SubtitleDelivery>,
     stream_vcodec: String,
     stream_acodec: String,
@@ -1040,6 +1041,7 @@ fn route_projection(ps: &PlaybackSession) -> AppliedRouteProjection {
         audio: s.cur_audio.clone(),
         subtitle_sid: s.cur_sub_sid,
         subtitle_sidecar: s.cur_sub_sidecar,
+        subtitle_off: s.sub_off,
         subtitle_delivery: s.cur_sub_delivery.clone(),
         stream_vcodec: s.stream_vcodec.clone(),
         stream_acodec: s.stream_acodec.clone(),
@@ -1061,6 +1063,7 @@ fn install_route_projection(ps: &mut PlaybackSession, projection: &AppliedRouteP
         s.cur_audio = projection.audio.clone();
         s.cur_sub_sid = projection.subtitle_sid;
         s.cur_sub_sidecar = projection.subtitle_sidecar;
+        s.sub_off = projection.subtitle_off;
         s.cur_sub_delivery = projection.subtitle_delivery.clone();
         s.stream_vcodec = projection.stream_vcodec.clone();
         s.stream_acodec = projection.stream_acodec.clone();
@@ -4336,10 +4339,12 @@ pub(crate) fn rollback_original_recovery(ps: &mut PlaybackSession) -> Option<Ori
     // on `PendingOriginal::previous`): put back whatever the trial left there.
     let kept_subtitle_sid = ps.cur_sub_sid;
     let kept_subtitle_sidecar = ps.cur_sub_sidecar;
+    let kept_sub_off = ps.sub_off;
     let kept_auto_original = ps.auto_original.clone();
     install_route_projection(ps, &pending.previous);
     ps.cur_sub_sid = kept_subtitle_sid;
     ps.cur_sub_sidecar = kept_subtitle_sidecar;
+    ps.sub_off = kept_sub_off;
     ps.auto_original = kept_auto_original;
     if let Some(rung) = restored_hls {
         install_active_hls(&pending.encoder, &pending.previous.url, rung);
