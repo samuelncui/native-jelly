@@ -274,7 +274,8 @@ opens its stream once and closes it once.
 * **Its end closes it**, by the `Stopped` that names it (`SessionManager.OnPlaybackStopped`; from 10.11 on
   only for a session that reported playing it, while the server knows of any). The client sends
   `POST /LiveStreams/Close` itself only where no `Stopped` has done it (`Jf::release`): for a plan that was
-  refused or given up, a preview, a playback that never presented a picture, and a stop the server did not take.
+  refused or given up (unless the channel goes on playing from the same stream), a preview, a playback that
+  never presented a picture, and a stop the server did not take.
 * **Leaving the app ends the playback**, and coming back asks for the channel again, like *Try again*
   (`app::lifecycle::restore_parked`). It plays then, also when it was paused. Jellyfin's Android TV client
   stops when it is left, too (`CustomPlaybackOverlayFragment.onStop`).
@@ -301,8 +302,8 @@ else than the resolve asked for. Positions are reported in ticks
 resume percentages, `docs/jf-spikes.md`).
 
 A Live TV channel has no place to resume at (`player::Length::Endless`). Whatever starts it again, the
-way back into the app, a retry or a change of track or quality, starts where the broadcast is: no
-`StartTimeTicks` is sent, because the server bounds it by the item's length only (`EncodingHelper.GetFastSeekCommandLineParameter`),
+way back into the app, a retry or a change of track or quality, starts where the broadcast is: PlaybackInfo is
+asked with `StartTimeTicks` 0, because the server bounds it by the item's length only (`EncodingHelper.GetFastSeekCommandLineParameter`),
 and a direct play is not sought. Jellyfin serves a live stream from its newest bytes once it has been
 open for ten seconds (`LiveStream.GetStream`), so its first keyframe can carry any time, and the
 player always rebases it (`engine::first_keyframe_rebase`).
