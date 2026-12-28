@@ -239,6 +239,12 @@ class FixedAnswers(unittest.TestCase):
         self.assertEqual(server.get(f"/Items/{found[0]['Id']}")["Type"], "BoxSet")
         self.assertEqual(server.get(f"/Items/{video}/Collections")["Items"], [])
 
+    def test_what_plays_says_that_it_is_video(self):
+        server = Server(None)
+        self.addCleanup(server.close)
+        for iid in ("c" * 32, "8" * 32):
+            self.assertEqual(server.get(f"/Items/{iid}").get("MediaType"), "Video", iid)
+
     def test_latest_and_filters_are_not_taken_for_an_item(self):
         server = Server(None)
         self.addCleanup(server.close)
