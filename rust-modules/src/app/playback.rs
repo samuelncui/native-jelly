@@ -408,16 +408,17 @@ pub(super) fn start_playback_with<R: PlaybackResources>(
     //
     // **Both paths, because there are two.** An ordinary start flips the route and the page mounts
     // next frame, so the pin is SEEDED for that mount; an auto-advance chain (episode → episode →
-    // …) re-enters here with the player already on screen and never passes through `exit_player`,
-    // so the live instance is reset in place. Stamped from NOW rather than from the keypress —
+    // …) or a title chosen on another client re-enters here with the player already on screen and
+    // never passes through `exit_player`, so the live instance is reset in place, the seek it still
+    // waited for included: that one was in the title before. Stamped from NOW rather than from the keypress —
     // callers used to pass `last_input + HUD_LINGER_MS`, a timestamp taken BEFORE the blocking
     // resolve above, so a load longer than the 4.5 s linger expired the HUD before it was ever
     // drawn and the user got a blank screen instead of a transport.
     bridge.seed_player_hud(hud_ms);
     if let Some(player) = super::bridge::player_mut(pages) {
+        player.transport_reset(false);
         player.hud = HudState::IDLE;
         player.scrub = Scrub::IDLE;
-        player.up_next.reset();
         player.still_watching_over();
         player.hud.extend(clock::now(), hud_ms);
         player.publish();
