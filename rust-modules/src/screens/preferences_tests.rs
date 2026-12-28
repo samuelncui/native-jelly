@@ -295,6 +295,34 @@ fn an_account_switch_flips_in_place_writes_its_field_and_falls_back_when_the_wri
     }
 }
 
+/// BACK waits for a switch's write, so a failure still has a page to say it and offer Retry.
+#[test]
+fn back_is_held_while_an_account_switch_is_being_written() {
+    let _serial = nj_base::testlock::serial();
+    let _session = crate::catalog::session::TempSession::new("pref-switch-back");
+    let account = Account::new("pref-switch-back", 16, AudioPreferences::default());
+    let mut page = loaded_audio_page(&account);
+    let key = RowId::Switch(&REMEMBER_AUDIO).key().0;
+    let back = || ScreenEvent::Input(InputEvent { at: Tick::default(), source: nj_machine::machine::Source::RemoteFifo,
+        kind: InputKind::Key { key: Key::Back, edge: Edge::Down, sym: 0, wcode: 0, at_edge: false, held_ms: 0 } });
+    let handled = |page: &mut PreferencesPage| {
+        let mut out = Vec::new();
+        let mut present = Present::new();
+        page.step(&back(), &context(key), &mut Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present))
+    };
+    assert_eq!(handled(&mut page), Handled::No, "nothing in flight");
+    let emitted = drive(&mut page, ScreenEvent::Activate(key), key);
+    let Some(Fx::App(AppFx::Preferences(PreferenceCmd::Save { reply, .. }))) = emitted.into_iter().map(|e| e.fx)
+        .find(|f| matches!(f, Fx::App(AppFx::Preferences(_)))) else { panic!("OK asks for the write") };
+    assert_eq!(handled(&mut page), Handled::Yes, "swallowed until the receipt lands");
+    let mut answer = account.reply(AudioPreferences::default());
+    answer.outcome = Err(PreferenceError::Unavailable);
+    reply.send(answer).unwrap();
+    drive(&mut page, tick(), key);
+    assert!(page.form.index_of(&RowId::Retry).is_some(), "the failure offers Retry");
+    assert_eq!(handled(&mut page), Handled::No);
+}
+
 /// A switch write that failed leaves its error on the list only until the list takes a newer
 /// confirmed snapshot, from a picker that saved afterwards.
 #[test]
