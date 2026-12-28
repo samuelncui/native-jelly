@@ -153,11 +153,11 @@ A switch in its row, off by default and saved on this television (`prefer_extern
 because Jellyfin has no user setting for it. On, a text file beside the video starts before the
 tracks inside it when it is in the subtitle language or names no language; with no subtitle language
 set, any text file does. A file in another language gives way to full embedded subtitles in the
-subtitle language. The setting works in the modes that start subtitles by themselves: `Default`,
-`Always`, and `Smart` when the audio is not in the subtitle language. In the last two a file without
-a language then also starts where the server's rule finds no track. The rule is
-`route::plan::choose_subtitle`; the row is a `Switch` of `screens::preferences`, the form of an
-On/Off setting on these pages.
+subtitle language, in `Default` only to those that are flagged as default in the video. The setting
+works in the modes that start subtitles by themselves: `Default`, `Always`, and `Smart` when the
+audio is not in the subtitle language. In the last two a file without a language then also starts
+where the server's rule finds no track. The rule is `route::plan::choose_subtitle`; the row is a
+`Switch` of `screens::preferences`, the form of an On/Off setting on these pages.
 
 ## Verification boundary
 
