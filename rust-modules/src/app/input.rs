@@ -1237,11 +1237,8 @@ pub(crate) fn is_arrow(key: Key) -> bool {
 /// **The two GLOBAL effects of a fresh press, and the guard that decides whether they happen** —
 /// the half of [`begin_fresh_press`] that LG checklist item 40 is about, and its only caller.
 ///
-/// Split out for one blunt reason: `begin_fresh_press` calls `hide_cursor`, which names a
-/// webOS-only SDL symbol, so a host test that reaches it fails at `ld` rather than at an assertion
-/// (the boundary the testing section of `docs/agent-reference.md` describes — the crate links today only
-/// because nothing reachable from a test calls it and the linker dead-strips it). This half touches
-/// no SDL at all, so the invariant is gradeable by `make check` instead of only by a television.
+/// Split out so that the invariant can be graded by itself, without the pointer and the held key of
+/// the rest of the press.
 pub(crate) fn note_global_press(
     ps: &crate::route::PlaybackSession,
     sym: c_uint,
