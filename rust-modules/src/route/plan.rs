@@ -1289,7 +1289,8 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         tracks.iter().enumerate().find(|(_, t)| t.id == wanted_audio
             && audio_direct_plays_with(caps, env.direct_play_mode, &t.codec, t.channels))
             .map(|(i, t)| (i as i32, t.codec.to_lowercase(), t.id))
-            .or_else(|| (!forced && !audio_explicit && !rung_converts).then(|| pick_dp_audio_mode(caps, tracks, acodec, audio_prefs, DirectPlayMode::Auto)).flatten())
+            .or_else(|| (!forced && !audio_explicit && !rung_converts).then(|| stand_in_audio(caps, tracks, wanted_audio)
+                .or_else(|| pick_dp_audio_mode(caps, tracks, acodec, audio_prefs, DirectPlayMode::Auto))).flatten())
     } else if rk.is_empty() {
         None
     } else {
@@ -2046,6 +2047,21 @@ pub(super) fn keep_tracks(
             .or(chosen.subtitle)
             .or_else(|| remember_subtitles.then(remembered_subtitle).flatten()),
     }
+}
+
+/// The first direct-playable track in the language of `wanted`, which cannot direct-play: what a
+/// preference for that language takes ([`AudioIntent::Language`]). `None` leaves the usual order.
+fn stand_in_audio(
+    caps: &nj_platform::devcaps::Caps, tracks: &[crate::metadata::Stream], wanted: i64,
+) -> Option<(i32, String, i64)> {
+    let language = &tracks.iter().find(|s| s.id == wanted)?.lang_code;
+    if language_undefined(language) {
+        return None;
+    }
+    let i = tracks.iter().position(|s| {
+        audio_direct_plays_with(caps, DirectPlayMode::Auto, &s.codec, s.channels) && lang_matches(language, &s.lang_code)
+    })?;
+    Some((i as i32, tracks[i].codec.to_lowercase(), tracks[i].id))
 }
 
 /// The audio track the server's rule names (`MediaStreamSelector.GetDefaultAudioStreamIndex`): the

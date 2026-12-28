@@ -318,6 +318,38 @@ fn a_kept_audio_track_is_not_swapped_under_a_rung_that_converts_anyway() {
     }
 }
 
+/// A kept TrueHD track that only converts is stood in for by the first playable one of its
+/// language, before the account's usual order, which would take the English default.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_kept_audio_track_that_cannot_direct_play_is_stood_in_for_by_its_language() {
+    let streams = r#"{"Type":"Video","Codec":"hevc","Index":0},{"Type":"Audio","Codec":"truehd","Index":1,"Channels":8}"#;
+    let track = |index, codec: &str, channels, lang: &str, default, title: &str| {
+        let mut s = jf_track(index, codec, channels, lang, default);
+        s.display_title = title.into();
+        s
+    };
+    let wanted = |lang| track(1, "truehd", 8, lang, false, "Japanese - Dolby TrueHD - 7.1");
+    let english = || track(2, "eac3", 6, "eng", true, "English - Dolby Digital+ - 5.1 - Default");
+    // (the tracks, the stream index asked for)
+    let cases = [
+        (vec![wanted("jpn"), english(), track(3, "eac3", 6, "jpn", false, "Japanese - Dolby Digital+ - 5.1"),
+            track(4, "ac3", 2, "jpn", false, "Commentary - Japanese - Dolby Digital - Stereo")], 3),
+        (vec![wanted("jpn"), english(), track(3, "ac3", 6, "ja", false, "Japanese - Dolby Digital - 5.1")], 3),
+        // Nothing playable in the language, or no language to go by: the usual order.
+        (vec![wanted("jpn"), english(), track(3, "ac3", 6, "fra", false, "French - Dolby Digital - 5.1")], 2),
+        (vec![wanted(""), english(), track(3, "ac3", 6, "", false, "Dolby Digital - 5.1")], 2),
+    ];
+    for (tracks, index) in cases {
+        let (_, requests) = resolve_jf(playback_info(true, "mkv", streams, None), default_user(), tracks, Vec::new(), |env| {
+            let item = env.cached_item.as_ref().expect("item");
+            env.carried = Some(super::super::plan::previous_tracks(item, 2, 0, false));
+        });
+        let body = playback_info_body(&requests);
+        assert_eq!((&body["AudioStreamIndex"], &body["EnableDirectPlay"]), (&index.into(), &true.into()), "{body}");
+    }
+}
+
 /// **A chosen Off beats a subtitle the user's preferences would turn on** (`SubtitleMode::Always`
 /// with a matching track).
 #[test]
