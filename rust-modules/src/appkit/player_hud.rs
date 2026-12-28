@@ -1465,6 +1465,12 @@ pub(crate) fn tabs(ps: &crate::route::PlaybackSession, meta: crate::metadata::Me
     ].into_iter().filter_map(|(tab, there)| there.then_some(tab)).collect()
 }
 
+/// The pill of `tabs` that the cursor `tab` stands on: its own, or *Info* while that one is not in the row,
+/// as while the title that plays is being asked for again.
+pub(crate) fn tab_under(tab: HudTab, tabs: &[HudTab]) -> HudTab {
+    if tabs.contains(&tab) { tab } else { HudTab::Info }
+}
+
 /// The rects of `tabs`' pills, as [`draw_hud`] lays them out.
 pub(crate) fn tab_rects(tabs: &[HudTab], measure: &dyn nj_machine::machine::Measure) -> Vec<Rect> {
     let mut x = SB_X;
@@ -2212,6 +2218,7 @@ pub(crate) fn draw_hud(
     // tabs match the transport control buttons' height (BTN_S), centred vertically between the
     // play bar (scrubber, at SB_Y) and the bottom edge of the screen
     let tabs = tabs(ps, meta);
+    let tab = tab_under(tab, &tabs);
     for (&pill, rect) in tabs.iter().zip(tab_rects(&tabs, measure)) {
         let (focused, selected) = hud_tab_state(transport, focus, tab, pill);
         if let Ok(cs) = CString::new(pill.label()) {

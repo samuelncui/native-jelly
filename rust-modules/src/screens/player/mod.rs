@@ -123,14 +123,14 @@ pub(crate) enum HudPolicy {
     Hidden,
 }
 
-/// The panel the pill `tab` of the row under the transport opens; `None` for one that is not in the row.
-pub(crate) fn tab_overlay(tab: HudTab, tabs: &[HudTab]) -> Option<overlay::OverlayKind> {
-    tabs.contains(&tab).then_some(match tab {
+/// The panel that the pill under the cursor `tab` opens ([`player_hud::tab_under`]).
+pub(crate) fn tab_overlay(tab: HudTab, tabs: &[HudTab]) -> overlay::OverlayKind {
+    match player_hud::tab_under(tab, tabs) {
         HudTab::Info => overlay::OverlayKind::Info,
         HudTab::Chapters => overlay::OverlayKind::Chapters,
         HudTab::Channels => overlay::OverlayKind::Channels,
         HudTab::Episodes => overlay::OverlayKind::Episodes,
-    })
+    }
 }
 
 pub(crate) struct PlayerScreen {
@@ -1182,9 +1182,7 @@ impl PlayerScreen {
 
     /// Open what the pill under the cursor is for.
     fn open_tab<H: AppLike>(&self, tabs: &[HudTab], fx: &mut Effects<'_, H>) {
-        if let Some(kind) = tab_overlay(self.hud.nav.tab, tabs) {
-            Self::ask(fx, PlayerReq::OpenOverlay(kind));
-        }
+        Self::ask(fx, PlayerReq::OpenOverlay(tab_overlay(self.hud.nav.tab, tabs)));
     }
 
     /// Press the lone Skip pill, by OK or by a click. The dismissal is renewed, not merely left
@@ -3763,6 +3761,16 @@ mod repair_confirmation_tests {
         plays_an_episode(&["1", "2"], true);
         assert_eq!(deliver(&mut page, &ps, None, key_event(consts::SDLK_RETURN, 0)), [PlayerReq::OpenOverlay(Chapters)],
             "the season has come in before it");
+
+        // While the same title is asked for again its chapters are not there: the cursor stands on Info until
+        // they are back.
+        let under = |page: &PlayerScreen| player_hud::tab_under(page.hud.nav.tab, &player_hud::tabs(&ps, test_store().view()));
+        let playing = test_store().view().playing().cloned();
+        test_store().run(crate::stores::metadata::MetadataCmd::InstallPlaying(None));
+        assert_eq!(under(&page), HudTab::Info);
+        assert_eq!(deliver(&mut page, &ps, None, key_event(consts::SDLK_RETURN, 0)), [PlayerReq::OpenOverlay(Info)]);
+        test_store().run(crate::stores::metadata::MetadataCmd::InstallPlaying(playing));
+        assert_eq!(under(&page), HudTab::Chapters);
     }
 
     /// **What the remote does on each kind of playback.** OK pauses them all. A place is chosen, by the

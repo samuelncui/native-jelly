@@ -128,12 +128,16 @@ impl CardStripState {
             let pop = if focused { crate::ui::widgets::pop_factor(scale, CARD_FOCUS_SCALE) } else { 0.0 };
             crate::ui::widgets::card(p, frame, shown.art, CARD_RAD, focused, scale, pop);
             let drawn = if focused { frame.scaled(scale) } else { frame };
-            if shown.seen == PosterMark::Watched {
+            if shown.seen != PosterMark::None {
                 widgets::art_scrim(p, drawn, CARD_RAD, widgets::STILL_SCRIM_H_1, widgets::STILL_SCRIM_A);
+            }
+            if shown.seen == PosterMark::Watched {
                 widgets::still_line(p, drawn, shown.seen, "", "", false, false, measure);
             }
             if let Some(frac) = shown.progress {
-                widgets::progress_bar(p, drawn, CARD_RAD, 5.0, frac);
+                // the rim takes the edge of the focused card, so its bar stands on the rim
+                let rim = if focused { FOCUS_RING_W } else { 0.0 };
+                widgets::progress_bar(p, drawn, CARD_RAD, 5.0 + rim, frac);
             }
             if focused {
                 // Same scaled frame `card()` draws into, so the rim rides the focus pop rather than
@@ -402,6 +406,30 @@ mod focus_tests {
             assert_eq!(<CardStripPart as Focusable<HostFixture>>::group_of(&part, &0u32, cx), Some(GroupId(0)));
             assert_eq!(<CardStripPart as Focusable<HostFixture>>::group_of(&part, &3u32, cx), None);
         });
+    }
+
+    /// A tick and a bar can be read on a light picture too: both stand on the scrim that they have on the
+    /// title's page. The rim of the focused card is drawn last, and a card without either has no scrim.
+    #[test]
+    fn a_tick_and_a_bar_stand_on_a_scrim() {
+        // the draw census's names for what `Painter` is asked to draw
+        const SCRIM: u64 = 21;
+        const BAR: u64 = 2;
+        const RIM: u64 = 3;
+        let drawn = |seen, progress, sel| {
+            let strip = CardStripState::at(sel);
+            let card = |_| StripCard { art: Art::Thumb { sid: 0, key: "", res: (480, 270) }, title: String::new(),
+                detail: String::new(), marked: false, seen, progress };
+            let all = crate::ui::draw_census::capture(|| crate::ui::record_walk(|| strip.draw(1.0, &crate::ui::fixture::FixtureMeasure, 2, card)));
+            all.into_iter().filter(|(tag, r)| [SCRIM, BAR, RIM].contains(tag) && r.x < MARGIN_X + CARD_W * 0.5)
+                .map(|(tag, _)| tag).collect::<Vec<_>>()
+        };
+        for (sel, rim) in [(0, vec![RIM]), (1, vec![])] {
+            let with = |under: &[u64]| [under, &rim].concat();
+            assert_eq!(drawn(PosterMark::None, None, sel), with(&[]));
+            assert_eq!(drawn(PosterMark::Watched, None, sel), with(&[SCRIM]), "watched, focus on {sel}");
+            assert_eq!(drawn(PosterMark::InProgress, Some(0.5), sel), with(&[SCRIM, BAR, BAR]), "begun, focus on {sel}");
+        }
     }
 
     /// A list of several hundred cards asks for the ones in view only.

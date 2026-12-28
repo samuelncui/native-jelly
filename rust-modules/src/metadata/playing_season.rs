@@ -105,9 +105,12 @@ fn take_in(state: &mut MetadataState, gate: &nj_machine::landgate::Gate) -> bool
     });
     if landed.is_some() { season.out = None; }
     let Some(listed) = landed.flatten() else { return false };
-    season.listed = Some(listed);
     season.fresh = true;
-    true
+    // The row can be open. An answer that takes the episode from one of its cards is not taken: the list goes on
+    // as it is while the player stays in this season.
+    let moves = season.episodes().iter().enumerate().any(|(i, card)| listed.episodes.get(i).is_none_or(|now| now.rk != card.rk));
+    if !moves { season.listed = Some(listed); }
+    !moves
 }
 
 /// What to read now, and where to answer: the server, the episode, its season's key where that is known.
@@ -275,6 +278,23 @@ mod tests {
         start(&mut store, "1");
         assert!(listed(&store).is_empty(), "started from elsewhere");
         assert!(asked(&mut store, SeasonNeed::Button).is_some());
+    }
+
+    /// A refresh leaves every card on its episode, because the row can be open with the focus on one: it is taken
+    /// with an episode more at the end, and not with one more before the others or one that is gone.
+    #[test]
+    fn a_refresh_puts_no_other_episode_on_a_card() {
+        let _g = nj_base::testlock::serial();
+        for (now, then) in [(vec!["1", "2", "3"], vec!["1", "2", "3"]), (vec!["0", "1", "2"], vec!["1", "2"]), (vec!["2"], vec!["1", "2"]),
+            (vec!["1"], vec!["1", "2"]), (vec![], vec!["1", "2"])] {
+            let mut store = MetadataStore::default();
+            season_for_test(&mut store, &["1", "2"], "1");
+            store.run(MetadataCmd::InstallPlaying(Some(PlayingItem::with_subs(Vec::new()))));
+            let (_, reply) = asked(&mut store, SeasonNeed::Row).unwrap();
+            reply.send(Some(season(&now))).unwrap();
+            assert!(asked(&mut store, SeasonNeed::Row).is_none(), "asked once");
+            assert_eq!(listed(&store), then, "the server lists {now:?}");
+        }
     }
 
     /// An answer for a season that no longer plays goes nowhere, and does not stand in for the one that does.

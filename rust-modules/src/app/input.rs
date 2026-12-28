@@ -1675,9 +1675,8 @@ pub(crate) unsafe fn key_ok(
             *ok_armed = true;
         } else if vis && focus == 2 {
             let tabs = crate::appkit::player_hud::tabs(ps, bridge.metadata_view());
-            if let Some(kind) = crate::screens::player::tab_overlay(tab, &tabs) {
-                super::bridge::open_player_overlay(ps, bridge.metadata_view(), pages, kind);
-            }
+            let kind = crate::screens::player::tab_overlay(tab, &tabs);
+            super::bridge::open_player_overlay(ps, bridge.metadata_view(), pages, kind);
         } else {
             let np = !super::lifecycle::viewer_paused();
             if np {
