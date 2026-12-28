@@ -276,6 +276,7 @@ impl PlayerScreen {
         if !for_reload {
             self.seek_burst.reset();
             self.queued_jump = None;
+            self.instant_press_armed = false;
             self.hud.until = 0;
             self.hud.dismissed = false;
             self.hud.last_offer = None;
@@ -2569,8 +2570,10 @@ mod scrub_ownership_tests {
         player::swap_state_for_test(PlaybackState::Seeking);
         key(&mut page, consts::WCODE_FASTFORWARD, Edge::Down, 1_100);
         key(&mut page, consts::WCODE_FASTFORWARD, Edge::Up, 1_101);
+        page.instant_press_armed = true;
         page.transport_reset(false);
         assert_eq!(page.take_queued_jump(), None, "another item cannot inherit the target");
+        assert!(!page.instant_press_armed, "a key still held must not drag the next item");
         key(&mut page, consts::WCODE_FASTFORWARD, Edge::Down, 1_200);
         key(&mut page, consts::WCODE_FASTFORWARD, Edge::Up, 1_201);
         player::swap_state_for_test(PlaybackState::Error);
