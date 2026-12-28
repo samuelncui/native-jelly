@@ -50,8 +50,6 @@ struct PageWithStrip<'a, H: Host> {
     strip: Option<(GroupSpec, &'a [super::containers::tabs::StripMember<H::Elem>])>,
     strip_fallback: Option<H::Elem>,
     entry: EntryId,
-    /// The page's route wears the tab bar, so a bar is published for it whenever it is on top.
-    wears_strip: bool,
 }
 
 impl<H: Host> PageWithStrip<'_, H>
@@ -72,16 +70,6 @@ where
         self.page.groups(cx, &mut groups);
         if groups.iter().any(|group| group.id == named) || !members.iter().any(|m| m.elem == pill) { return target; }
         FocusTarget::Elem(FocusKey { entry: self.entry, elem: pill })
-    }
-
-    /// `elem` belongs to a strip that is not composed yet. A page that comes back is asked about its
-    /// focus before that when the page that left wore no strip, such as the player. The next frame has
-    /// the strip and asks again. A page whose route wears no tab bar (a collection, a person) waits
-    /// for nothing: the frame that pushes it still composes it with the bar of the page before, and a
-    /// pill it took from that one is its own to reconcile once the bar is gone.
-    fn awaits_strip(&self, elem: &H::Elem) -> bool {
-        self.strip.is_none() && self.wears_strip && self.page.strip_reachable()
-            && elem.index().is_some_and(|i| i >= STRIP_BASE)
     }
 }
 
@@ -141,7 +129,6 @@ where
                     elem: members.iter().find(|m| m.elem == want.elem)
                         .or_else(|| self.strip_fallback.and_then(|key| members.iter().find(|m| m.elem == key)))
                         .unwrap_or(&members[0]).elem },
-            _ if self.awaits_strip(&want.elem) => want,
             _ => self.page.reconcile(want, cx),
         }
     }
@@ -801,10 +788,10 @@ where
         let inst = e.inst.as_ref()?;
         let page: &dyn Screen<H> = &*inst.screen;
         let is_top_page = nav.top_page().map(|t| t.id) == Some(entry);
-        let strip = (is_top_page && page.strip_reachable() && !nav.tabs.strip.is_empty())
-            .then(|| (nav.tabs.strip_group(), nav.tabs.strip.as_slice()));
-        let wears_strip = e.arg.chrome() == nj_machine::machine::Chrome::TabBar;
-        Some(PageWithStrip { page, strip, strip_fallback: nav.tabs.strip_fallback, entry, wears_strip })
+        let members = nav.tabs.worn_strip();
+        let strip = (is_top_page && page.strip_reachable() && !members.is_empty())
+            .then(|| (nav.tabs.strip_group(), members));
+        Some(PageWithStrip { page, strip, strip_fallback: nav.tabs.strip_fallback, entry })
     }
 
     /// **Is this frame's picture a hardware VIDEO PLANE?** (spec §9, §16 risk 10.)
@@ -1572,7 +1559,7 @@ where
                     let hover = if entry.inst.as_ref().is_some_and(|i| i.screen.strip_reachable()) {
                         super::screen::Hover::Focus
                     } else { super::screen::Hover::Ignore };
-                    stops.extend(nav.tabs.strip.iter().map(|member| Stop {
+                    stops.extend(nav.tabs.worn_strip().iter().map(|member| Stop {
                         key: FocusKey { entry: entry.id, elem: member.elem },
                         rect: member.drawn, rest_rect: member.target, clip: member.clip,
                         hover, activate: Activate::Direct,
@@ -2261,7 +2248,7 @@ where
         let Some(view) = Self::owner_view(&self.nav, key.entry) else { return false; };
         let Split { views, measure, .. } = rig.split();
         let cx = parts.cx::<H>(views, measure);
-        view.awaits_strip(&key.elem) || view.place(&key.elem, &cx, At::SpringTarget).is_some()
+        view.place(&key.elem, &cx, At::SpringTarget).is_some()
             && (!check_group || view.group_of(&key.elem, &cx) == group)
     }
 
@@ -3079,7 +3066,7 @@ mod edge_back_tests {
         let ok = || ScreenEvent::PressCommit(nj_machine::machine::PressId(1));
         assert_eq!(press(&mut d, &mut rig, first, ok(), EMPTY.start, 16), Some((true, first)), "from the root");
         assert_eq!(press(&mut d, &mut rig, second, ok(), EMPTY.start + 1, 80), Some((true, second)), "from another tab");
-        assert_eq!(press(&mut d, &mut rig, first, ok(), DEPTH_BASE + 1, 160), Some((true, first)), "a page without the named group");
+        assert_eq!(press(&mut d, &mut rig, first, ok(), EMPTY.end, 160), Some((true, first)), "a page without the named group");
         assert_eq!(press(&mut d, &mut rig, 0, ScreenEvent::Activate(second), EMPTY.start + 2, 240), Some((true, second)), "a click, focus on the page");
     }
 

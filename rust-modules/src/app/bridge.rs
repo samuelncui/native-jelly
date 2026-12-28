@@ -831,6 +831,9 @@ impl Bridge {
         self.with_home(d, |home, _, _| home.snap_pos()).unwrap_or(0.0)
     }
 
+    /// Publishes the bar for a page that wears it. A page without it leaves the bar as it was: the
+    /// container shows it to no such page (`TabContainer::worn_strip`), and the page that comes back
+    /// finds it on the frame of the page change, which is after this one ran.
     fn capture_chrome(&mut self, d: &mut Dispatcher<AppHost>) {
         let route = d.top_arg().cloned().unwrap_or(AppArg::Home);
         let route = &route;
@@ -855,9 +858,6 @@ impl Bridge {
             } else { self.chrome.position(tab).unwrap_or(0) as u32 };
             let selected = self.navigation_presentation().view_tab.unwrap_or(self.chrome_selection) as i32;
             self.chrome.members(selected, Self::home_focus(d), self.strip.scroll_pos(), &mut d.nav.tabs.strip);
-        } else {
-            d.nav.tabs.strip.clear();
-            d.nav.tabs.strip_fallback = None;
         }
     }
 

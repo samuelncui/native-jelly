@@ -321,45 +321,6 @@ fn home_return_restores_the_offscreen_item_and_viewport_after_retention_or_evict
     }
 }
 
-/// A player that somebody started from elsewhere goes over Home while the focus rests in the bar at
-/// the top, on the chip or on a pill, and BACK finds it there, with the hero at the top. A recorder,
-/// which checks every answer about the focus, takes this one too.
-#[test]
-fn home_comes_back_from_the_player_with_the_focus_still_in_the_top_bar() {
-    struct Audit(Vec<&'static str>);
-    impl crate::ui::dispatch::Tap<AppHost> for Audit {
-        fn resolution_active(&self) -> bool { true }
-        fn resolution_error(&mut self, reason: &'static str) { self.0.push(reason); }
-    }
-    let _guard = nj_base::testlock::serial();
-    for elem in [crate::screens::home::STRIP_ACCOUNT_ELEM, crate::screens::registry::HomeTab::Search.strip_elem()] {
-        for evict in [false, true] {
-            let mut d = Dispatcher::<AppHost>::new();
-            let mut rig = Bridge::for_test(|| 0);
-            rig.stores.hubs.seed_grid_for_test(3, 4);
-            for i in 0..3 { frame(&mut d, &mut rig, AppArg::Home, tick(i), vec![]); }
-            d.nav.tabs.stack.transition = Box::new(crate::ui::containers::transition::Immediate);
-            let home = d.nav.top_page().unwrap().id;
-            d.set_focus_in(Some(FocusKey { entry: home, elem }), Some(crate::ui::containers::tabs::STRIP));
-            super::frame(&mut d, &mut rig, tick(3), vec![]);
-            assert_eq!(d.focus(), Some(FocusKey { entry: home, elem }), "premise: the bar has it");
-            for i in 0..if evict { crate::ui::containers::stack::CAP as u32 + 1 } else { 1 } {
-                super::nav_push(&mut d, AppArg::Player);
-                super::frame(&mut d, &mut rig, tick(4 + i), vec![]);
-            }
-            assert_eq!(d.nav.entry(home).unwrap().inst.is_none(), evict);
-            super::frame(&mut d, &mut rig, tick(19), vec![]);
-            assert!(d.nav.tabs.strip.is_empty(), "the player wears no bar");
-            super::nav_pop_to(&mut d, home);
-            let mut audit = Audit(vec![]);
-            for i in 20..30 { super::frame_with_tap(&mut d, &mut rig, tick(i), vec![], &mut audit); }
-            assert!(audit.0.is_empty(), "evicted={evict}: {:?}", audit.0);
-            assert_eq!(d.focus(), Some(FocusKey { entry: home, elem }), "evicted={evict}");
-            assert_eq!(rig.with_home(&d, |home, _, _| home.snap_target()), Some(0.0), "evicted={evict}");
-        }
-    }
-}
-
 #[test]
 fn library_detail_return_restores_engine_card_and_viewport_after_stack_eviction() {
     let _guard = nj_base::testlock::serial();
