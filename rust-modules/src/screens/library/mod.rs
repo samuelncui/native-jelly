@@ -1234,11 +1234,11 @@ impl<H: LibraryLike> Machine<H> for LibraryScreen {
                         });
                         if let Some(shelf) = under.and_then(|index| self.shelves.get_mut(index)) {
                             let style = if shelf.landscape { &RowStyle::EPISODE } else { &RowStyle::HOME };
-                            shelf.motion.glide(dx, shelf.elems.len(), style);
                             fx.invalidate(Provenance::Input);
+                            return shelf.motion.glide(dx, shelf.elems.len(), style);
                         }
                     }
-                    return Handled::Yes;
+                    return Handled::No;
                 }
                 if let InputKind::Wheel { dy } = input.kind {
                     self.scroll_target = crate::ui::card_row::wheel(self.scroll_target, dy,

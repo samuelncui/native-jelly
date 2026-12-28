@@ -1772,11 +1772,9 @@ impl<H: ContentLike + crate::screens::registry::MetadataLike> Machine<H> for Det
                 // The pointer's sideways glide moves the row under it, left where it put it until
                 // a key's move or a click.
                 if let InputKind::Pan { dx, y, .. } = input.kind {
-                    if dx.is_finite() && !self.full_trailer() {
-                        self.pan_row(dx, y, meta, cx.measure);
-                        fx.invalidate(Provenance::Input);
-                    }
-                    return Handled::Yes;
+                    if !dx.is_finite() || self.full_trailer() { return Handled::No; }
+                    fx.invalidate(Provenance::Input);
+                    return self.pan_row(dx, y, meta, cx.measure);
                 }
                 // A wheel (and the pointer's edge glide, a fractional one) moves the page itself,
                 // focus staying where it is, as the Library's does.
@@ -2980,24 +2978,26 @@ impl DetailScreen {
     /// **The pointer's sideways glide over the page** (`InputKind::Pan`): the section drawn at
     /// screen `y` moves by `dx` px if it is a row (Related, a collection, Extras, Cast or the
     /// episode strip).
-    fn pan_row(&mut self, dx: f32, y: f32, meta: crate::metadata::MetadataView<'_>, measure: &dyn nj_machine::machine::Measure) {
+    fn pan_row(&mut self, dx: f32, y: f32, meta: crate::metadata::MetadataView<'_>, measure: &dyn nj_machine::machine::Measure) -> Handled {
         use section::SectionId;
-        let Some(d) = self.detail(meta) else { return };
+        let Some(d) = self.detail(meta) else { return Handled::No };
         let (sections, n) = self.sections(Some(d));
         let Some(sec) = sections[..n].iter().copied().find(|&sec| {
             let top = self.section_top(sec, d, measure) - self.scroll.pos;
             y >= top && y < top + self.block_h(sec, d, measure)
-        }) else { return };
+        }) else { return Handled::No };
         if sec == SectionId::Related.raw() {
-            self.related.glide(dx, d.related.len(), &RowStyle::HOME);
+            self.related.glide(dx, d.related.len(), &RowStyle::HOME)
         } else if sec == SectionId::Collections.raw() {
-            self.collection.glide(dx, collection::len(d), &RowStyle::HOME);
+            self.collection.glide(dx, collection::len(d), &RowStyle::HOME)
         } else if sec == SectionId::Extras.raw() {
-            self.extras.glide(dx, extras::len(d), &RowStyle::EPISODE);
+            self.extras.glide(dx, extras::len(d), &RowStyle::EPISODE)
         } else if sec == SectionId::Cast.raw() {
-            self.cast.glide(dx, d.credits_len(), &RowStyle::CAST);
+            self.cast.glide(dx, d.credits_len(), &RowStyle::CAST)
         } else if sec == SectionId::Episode.raw() {
-            self.episodes.glide(dx, d.episodes.len(), &episodes::STYLE);
+            self.episodes.glide(dx, d.episodes.len(), &episodes::STYLE)
+        } else {
+            Handled::No
         }
     }
 

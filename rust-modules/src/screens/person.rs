@@ -1564,11 +1564,11 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
                         *y >= top && *y < top + flow.height(i + 1)
                     });
                     if let Some(kind) = under.map(|i| kinds[i]) {
-                        self.shelves[kind].glide(*dx, p.shelf(kind).len(), &SHELF_STYLE);
                         fx.invalidate(Provenance::Input);
+                        return self.shelves[kind].glide(*dx, p.shelf(kind).len(), &SHELF_STYLE);
                     }
                 }
-                Handled::Yes
+                Handled::No
             }
             ScreenEvent::StoreChanged(ord, _) if *ord == crate::stores::StoreId::Person.ord() => {
                 self.header_dirty = true;

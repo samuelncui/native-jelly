@@ -414,9 +414,10 @@ impl<H: AppLike> Machine<H> for FavouritesScreen {
                     let at = |i| top(&kinds, i, |i| self.rows[i].motion.band_expand()) - self.scroll.pos;
                     if let Some(i) = (0..kinds.len()).find(|&i| dx.is_finite() && *y >= at(i) && *y < at(i + 1)) {
                         let row = &mut self.rows[i];
-                        row.motion.glide(*dx, row.elems.len(), &row.kind.style());
                         fx.invalidate(Provenance::Input);
+                        return row.motion.glide(*dx, row.elems.len(), &row.kind.style());
                     }
+                    return Handled::No;
                 }
                 // A click brings the page to what it clicked, the way a key's move does.
                 InputKind::Click { hit: Some(hit), .. } => {

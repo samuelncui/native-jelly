@@ -2097,12 +2097,12 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                     });
                     if let (Some(row), Some(n)) = (under, under.and_then(|row| self.rows.get(row)).map(|hub| hub.elems.len())) {
                         if let Some(shelf) = self.grid.shelves.get_mut(row) {
-                            shelf.glide(*dx, n, &RowStyle::HOME);
                             fx.invalidate(Provenance::Input);
+                            return shelf.glide(*dx, n, &RowStyle::HOME);
                         }
                     }
                 }
-                Handled::Yes
+                Handled::No
             }
             // A wheel (and the pointer's edge glide, a small one every frame) moves the page
             // itself, focus staying where it is: down from the hero into the shelves, then through

@@ -354,10 +354,11 @@ impl<H: SearchLike> Machine<H> for SearchScreen {
                         let at = |i| layout::top(&kinds[..n], i, |i| self.rows[i].motion.band_expand()) - self.scroll.pos;
                         if let Some(i) = (0..n).find(|&i| *y >= at(i) && *y < at(i + 1)) {
                             let row = &mut self.rows[i];
-                            row.motion.glide(*dx, row.elems.len(), &layout::style(row.kind));
                             fx.invalidate(Provenance::Input);
+                            return row.motion.glide(*dx, row.elems.len(), &layout::style(row.kind));
                         }
                     }
+                    return Handled::No;
                 }
                 // A click brings the page to what it clicked, the way a key's move does.
                 InputKind::Click { hit: Some(hit), .. } => {

@@ -2015,6 +2015,12 @@ where
                 drop(fx);
                 drop(cx);
                 present.set_scope(nj_machine::present::Scope::Page);
+                // A shelf that slid under the pointer took its focused card along (`CardRow::glide`).
+                if let (ScreenEvent::Input(InputEvent { kind: InputKind::Pan { .. }, .. }), Handled::Yes, Some(entry)) =
+                    (&ev, handled, nav.entry_of_instance(id))
+                {
+                    self.input.engine.hold_page(entry, true);
+                }
                 // §7.3 step 1: the owner had first refusal; an unhandled BACK is the container's.
                 // This is the ONE place a BACK becomes `pending_back`, and it is reached by two
                 // roads: the physical key, and an `EdgeRule::Nav(NavOpKind::Back)` that
@@ -2789,7 +2795,7 @@ mod page_hold_tests {
         assert_eq!(input(InputKind::Wheel { dy: -0.4 }), Some(true));
         assert_eq!(input(InputKind::Click { x: 0.0, y: 0.0, hit: Some(0) }), Some(false));
         assert_eq!(input(InputKind::Click { x: 0.0, y: 0.0, hit: None }), None);
-        assert_eq!(input(InputKind::Pan { dx: 9.0, x: 0.0, y: 0.0 }), None);
+        assert_eq!(input(InputKind::Pan { dx: 9.0, x: 0.0, y: 0.0 }), None, "the page says whether a shelf slides there");
     }
 }
 
