@@ -601,7 +601,7 @@ impl DetailScreen {
             return None;
         }
         let ep = self.detail(meta)?.episodes.get(i)?;
-        Some((ep.rk.clone(), episodes::watch_state(ep)))
+        Some((ep.rk.clone(), crate::appkit::episode_state::of(ep).mark))
     }
 
     pub(crate) fn focused_season(

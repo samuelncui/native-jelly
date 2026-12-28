@@ -1375,11 +1375,11 @@ fn menu_arm(app: &mut App, fr: &mut Frame) {
         }
         if nj_base::devtrig::flag("info") {
             crate::app::bridge::open_player_overlay(&mut app.player.session, app.bridge.metadata_view(), &mut app.pages, crate::screens::player::overlay::OverlayKind::Info);
-            pin_headless_hud(app, fr.now, Some(0));
+            pin_headless_hud(app, fr.now, Some(crate::appkit::player_hud::HudTab::Info));
         }
         if nj_base::devtrig::flag("chapters") {
             crate::app::bridge::open_player_overlay(&mut app.player.session, app.bridge.metadata_view(), &mut app.pages, crate::screens::player::overlay::OverlayKind::Chapters);
-            pin_headless_hud(app, fr.now, Some(1));
+            pin_headless_hud(app, fr.now, Some(crate::appkit::player_hud::HudTab::Chapters));
         }
     }
 }

@@ -1153,6 +1153,11 @@ impl Bridge {
         self.stores.metadata.follow_channel(&self.stores.landgate, nj_base::wallclock::unix_s())
     }
 
+    /// The season of the episode that plays — `app/run.rs`, while the player is open.
+    pub(crate) fn follow_season(&mut self, need: crate::metadata::SeasonNeed) -> bool {
+        self.stores.metadata.follow_season(&self.stores.landgate, need)
+    }
+
     /// The `MetadataStore`'s cross-source alt-sources resolve, scoped by this owner's retained
     /// Browse directory — `app/run.rs`'s route-unconditional pump.
     pub(crate) fn metadata_pump_alt_sources(&mut self) -> bool {
@@ -2036,8 +2041,8 @@ fn page_probe(d: &Dispatcher<AppHost>, rig: &Bridge) -> String {
         let infolast = matches!(surface.map(|s| s.panel()), Some(Panel::Info(p)) if p.at_last());
         let menu = is(|k| matches!(k, OverlayKind::Tracks { .. }));
         let info = is(|k| matches!(k, OverlayKind::Info));
-        // the card strip: chapters, or a channel's lineup
-        let chap = is(|k| matches!(k, OverlayKind::Chapters | OverlayKind::Channels));
+        // the card strip: chapters, a channel's lineup or an episode's season
+        let chap = is(|k| matches!(k, OverlayKind::Chapters | OverlayKind::Channels | OverlayKind::Episodes));
         let more = is(|k| matches!(k, OverlayKind::More { .. }));
         let _ = write!(
             out,

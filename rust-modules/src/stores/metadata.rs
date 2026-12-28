@@ -77,6 +77,8 @@
 //! - `InstallPlaying(Option<PlayingItem>)` → `metadata::install_playing` — the playback plan's leaf
 //!   (`route.rs`).
 //! - `MarkSkipped(Marker)` → `metadata::mark_skipped`.
+//! - `LeaveEpisode(at)` → `metadata::playing_season::leave` — Previous, Next, Up Next and the row of episodes: the
+//!   season's list goes on with the next episode, and says where this one was left.
 //! - `AskFor(PlayItem)` → `metadata::ask_for` — every play request: `now_playing()` is about this item
 //!   from here on, and the track store of the one before is gone. An item that no open page describes is
 //!   read, as by `RequestPlaying`.
@@ -97,7 +99,8 @@
 //!
 //! `follow_channel` is the fourth of them, and the one with a condition: `update()` calls it while the
 //! player is open. It takes the answer to what is on air on the channel that plays, and asks again when it
-//! is time (`metadata::on_air`).
+//! is time (`metadata::on_air`). `follow_season` goes with it: the season of the episode that plays, which is
+//! read when the player shows something of it (`metadata::playing_season`).
 //!
 //! ## 3. `Spot`'s new location and shape
 //!
@@ -201,6 +204,9 @@ pub(crate) enum MetadataCmd {
     /// The playback plan's leaf (`route.rs`).
     InstallPlaying(Option<crate::metadata::PlayingItem>),
     MarkSkipped(crate::metadata::Marker),
+    /// The player goes from its episode to another one, and leaves it at this place, in ms, which counts as
+    /// watched or not; `None` where the server is told nothing.
+    LeaveEpisode(Option<(i64, bool)>),
     /// The player was asked for this item: describe it and forget the one before.
     AskFor(Arc<crate::metadata::PlayItem>),
     /// Install the copies resolved for `(sid, rk)` by the alt-sources worker — the Also-Available
@@ -324,6 +330,13 @@ impl MetadataStore {
     /// The programme on air on the channel that plays ([`crate::metadata::follow_channel`]).
     pub(crate) fn follow_channel(&mut self, gate: &nj_machine::landgate::Gate, now_s: i64) -> bool {
         let changed = crate::metadata::follow_channel(&mut self.state, &self.adapter, gate, now_s);
+        if changed { self.bump(); }
+        changed
+    }
+
+    /// The season of the episode that plays ([`crate::metadata::follow_season`]).
+    pub(crate) fn follow_season(&mut self, gate: &nj_machine::landgate::Gate, need: crate::metadata::SeasonNeed) -> bool {
+        let changed = crate::metadata::follow_season(&mut self.state, gate, need);
         if changed { self.bump(); }
         changed
     }

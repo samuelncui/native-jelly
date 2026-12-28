@@ -8,6 +8,10 @@ mod now_playing;
 pub(crate) use now_playing::{NowPlaying, PlayItem, What};
 mod on_air;
 pub(crate) use on_air::{follow_channel, Programme};
+mod playing_season;
+pub(crate) use playing_season::{follow_season, SeasonNeed};
+#[cfg(test)]
+pub(crate) use playing_season::season_for_test;
 use now_playing::{ask_for, sync_now_playing};
 #[cfg(test)]
 use now_playing::set_now_playing;
@@ -44,6 +48,15 @@ impl<'a> MetadataView<'a> {
     }
     pub(crate) fn now_playing(&self) -> Option<&'a NowPlaying> {
         self.state.now.as_ref()
+    }
+    /// The item the player was asked for last, which `now_playing` describes.
+    pub(crate) fn asked(&self) -> Option<&'a PlayItem> {
+        self.state.asked.as_deref()
+    }
+    /// The season of the episode that plays: its episodes that the server has a file for, in its order.
+    /// Empty for anything else, and until it is known.
+    pub(crate) fn playing_season(&self) -> &'a [Episode] {
+        self.state.season.episodes()
     }
     /// The current item where it is what plays: the item itself, the show of the episode, the title of
     /// the extra. A page of another title can lie under the player, and that one says nothing about it.
@@ -139,6 +152,8 @@ pub(crate) struct MetadataState {
     now: Option<NowPlaying>,
     /// What is on air on that leaf, when it is a channel.
     follow: on_air::Follow,
+    /// The season of that leaf, when it is an episode.
+    season: playing_season::PlayingSeason,
     playing: Option<PlayingItem>,
     /// Segments the user has already skipped in THIS playback — see the retired `SKIPPED` static's
     /// doc.
@@ -1009,6 +1024,9 @@ pub(crate) struct Episode {
     pub(crate) rating: String,
     pub(crate) vcodec: String, // Media[0].videoCodec (for the direct-play/transcode decision)
     pub(crate) acodec: String, // Media[0].audioCodec
+    /// The server lists it without having a file for it (`catalog::Metadata::missing`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) missing: bool,
 }
 
 /// One slot per [`Spot`] section id. Section 6 is extras, 7 the collection shelf. Do not shrink
@@ -2000,7 +2018,7 @@ pub(crate) fn install_for_test(state: &mut MetadataState, d: Option<Detail>) {
 ///   bar until a refetch, which reads as the row having done nothing.
 ///
 /// `resume_ms` is cleared with the flag for the same reason `pms::set_watched` clears it: the
-/// still's own resolver (`ui::detail::ep_state`) reads progress ahead of the watched mark, so an
+/// still's own resolver (`appkit::episode_state`) reads progress ahead of the watched mark, so an
 /// episode keeping its old `viewOffset` would still draw its resume bar and no check.
 ///
 /// Every open page is asked, the covered ones too: a title can be the item of one and a tile of
@@ -2087,6 +2105,7 @@ fn reset(state: &mut MetadataState, adapter: &MetadataAdapter) {
     state.asked = None;
     state.now = None;
     state.follow = Default::default();
+    state.season = Default::default();
     state.playing = None;
     state.skipped.clear();
 }
@@ -3023,6 +3042,7 @@ fn convert_episode(x: &crate::catalog::Metadata) -> Episode {
         rating: x.content_rating.clone(),
         vcodec: media0.map(|m| m.video_codec.clone()).unwrap_or_default(),
         acodec: media0.map(|m| m.audio_codec.clone()).unwrap_or_default(),
+        missing: x.missing,
     }
 }
 
@@ -3876,6 +3896,10 @@ pub(crate) fn run(state: &mut MetadataState, adapter: &std::sync::Arc<MetadataAd
             .is_some_and(|d| d.select_tracks(&part, choice)),
         MetadataCmd::InstallPlaying(p) => {
             install_playing(state, p);
+            true
+        }
+        MetadataCmd::LeaveEpisode(at) => {
+            playing_season::leave(state, at);
             true
         }
         MetadataCmd::MarkSkipped(m) => {

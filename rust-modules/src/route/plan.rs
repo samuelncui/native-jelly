@@ -762,6 +762,26 @@ pub(crate) struct UpNext {
 
 
 impl UpNext {
+    /// Episode `rk` of the season that plays, chosen by the viewer.
+    pub(crate) fn of_season(meta: crate::metadata::MetadataView<'_>, rk: &str) -> Option<UpNext> {
+        let ep = meta.playing_season().iter().find(|ep| ep.rk == rk)?.clone();
+        let show = meta.now_playing()?;
+        Some(UpNext {
+            rk: ep.rk,
+            part: ep.part,
+            vcodec: ep.vcodec,
+            acodec: ep.acodec,
+            show_title: show.title.clone(),
+            show_rk: show.page.clone().unwrap_or_default(),
+            ep_title: ep.title,
+            season: ep.season,
+            index: ep.index,
+            thumb: ep.thumb,
+            dur_ms: ep.dur_ms,
+            resume_ms: ep.resume_ms,
+        })
+    }
+
     /// The episode as the player is asked for it.
     pub(super) fn into_item(self, sid: ServerId) -> crate::metadata::PlayItem {
         use crate::metadata::{NowPlaying, PlayItem, What};

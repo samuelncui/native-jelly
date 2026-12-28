@@ -547,6 +547,7 @@ pub fn item(it: &BaseItemDto, section_id: i64) -> Metadata {
         parent_title,
         grandparent_rating_key: grand_rk,
         grandparent_title: grand_title,
+        missing: k == "episode" && it.location_type.as_deref() == Some("Virtual"),
         leaf_count,
         viewed_leaf_count,
         view_count: if ud.played { ud.play_count.max(1) } else { 0 },
@@ -800,10 +801,12 @@ mod tests {
     fn an_episode_borrows_its_series_poster_and_logo() {
         let ep: BaseItemDto = serde_json::from_str(r#"{"Id":"aaaaaaaaaaaaa000000000000000000b","Type":"Episode","Name":"E",
             "SeriesId":"bbbbbbbbbbbbb000000000000000000c","SeriesName":"S","SeasonId":"ccccccccccccc000000000000000000d",
-            "SeasonName":"Season 1","IndexNumber":3,"ParentIndexNumber":1,"SeriesPrimaryImageTag":"sp",
+            "SeasonName":"Season 1","IndexNumber":3,"ParentIndexNumber":1,"SeriesPrimaryImageTag":"sp","LocationType":"FileSystem",
             "ParentLogoItemId":"bbbbbbbbbbbbb000000000000000000c","ImageTags":{"Primary":"still"}}"#).unwrap();
         let m = item(&ep, 0);
         assert_eq!((m.index, m.parent_index), (3, 1));
+        let without_a_file = BaseItemDto { location_type: Some("Virtual".into()), ..ep.clone() };
+        assert_eq!((m.missing, item(&without_a_file, 0).missing), (false, true));
         assert_eq!(m.grandparent_title, "S");
         assert_eq!(m.parent_title, "Season 1");
         assert_eq!(m.grandparent_rating_key, ids::intern("bbbbbbbbbbbbb000000000000000000c").to_string());

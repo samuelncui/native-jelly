@@ -384,13 +384,15 @@ Automated (host, `make check`; loopback Jellyfin in `route/decision_test_support
 | First report at the first picture; heartbeat, nudge, seek waits | `player::threads::tests::the_first_report_goes_with_the_first_picture` |
 | A nudge wakes the playing reporter at once | `player::threads::tests::a_nudge_wakes_the_current_reporter_at_once` |
 | A short playback reports its start before its stop | `jf_session_tests::a_short_playback_reports_its_start_before_its_stop` |
-| Each kind of playback (film, episode, extra and channel; a film and a channel converted too) from its first picture to its stop: its description, its reports, and where it goes on after an app switch | `app::run::lifecycle_regression_tests::every_kind_of_playback_goes_the_same_way` |
+| Each kind of playback (film, episode, extra and channel; a film and a channel converted too) from its first picture to its stop: its description, its reports, what can be opened under the transport, and where it goes on after an app switch | `app::run::lifecycle_regression_tests::every_kind_of_playback_goes_the_same_way` |
 | A channel's stream closed once, by its stop | `jf_session_tests::stopping_a_live_channel_closes_its_live_stream_once`, `a_live_channel_whose_stop_is_refused_…` |
 | One stream for a channel that goes on, also when the server closed it or somebody else watches | `jf_session_tests::a_channel_that_goes_on_keeps_its_one_live_stream` |
 | Nothing left open by a preview or a refusal | `jf_session_tests::a_preview_and_its_playback_each_close_their_own_live_stream`, `a_channel_that_is_refused_leaves_no_live_stream_open` |
 | A converted channel | `jf_session_tests::a_converted_channel_reports_through_a_replacement` |
 | A channel stays one, whatever its source says of itself | `jf_session_tests::a_channel_stays_one_whatever_its_source_says` |
 | What is on air on a channel, and when it is asked again | `app::run::lifecycle_regression_tests::a_channel_says_what_is_on_air_and_leads_to_live_tv`, `metadata::on_air::tests::the_programme_follows_the_guide` |
+| An episode chosen from the season that plays: one stop for the one before, and its marks read after that | `app::run::lifecycle_regression_tests::an_episode_is_chosen_from_the_season_that_plays` |
+| When a season is read, again after a failure, and never for one that no longer plays | `metadata::playing_season::tests` |
 | A channel started again asks for no place in it, and has one stream open | `app::run::lifecycle_regression_tests::a_channel_started_again_asks_for_no_place_in_it` |
 | One stop for a playback whose Engine is gone, by every way out | `app::run::lifecycle_regression_tests::a_playback_that_lost_its_engine_reports_its_stop_once_when_it_is_left`, `a_sleep_timer_that_ran_out_in_the_background_…` |
 | Nothing for one that failed before its first picture | `app::run::lifecycle_regression_tests::a_playback_that_failed_before_its_first_picture_reports_nothing` |

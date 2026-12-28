@@ -373,7 +373,7 @@ fn state_rows(
 /// showing — its still, title, full summary and air date are all right there. A row that navigates
 /// away from a page to show less of what that page already shows is not an action.
 ///
-/// `mark` is exact here — `detail::focused_episode` resolves it through the same `ep_state` that
+/// `mark` is exact here — `detail::focused_episode` resolves it through the same `appkit::episode_state` that
 /// draws the still's own state line, so the tile and the menu opened on it cannot describe one
 /// episode two ways — and with no nav group there is no separator either ([`build`]'s rule: the
 /// divider only exists when there is a group above it). An episode is a LEAF, so all three states are

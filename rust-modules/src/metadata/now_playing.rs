@@ -2,7 +2,7 @@
 //! was started. Nothing can be asked for without one ([`PlayItem`]). The store writes it when the player is
 //! asked for an item ([`ask_for`]), and when that item lands ([`sync_now_playing`]).
 use super::on_air::{Follow, Programme};
-use super::{retire_playing_item, Detail, Episode, Extra, MetadataState};
+use super::{playing_season, retire_playing_item, Detail, Episode, Extra, MetadataState};
 use crate::catalog::{QueueRow, ServerId};
 use crate::catalog_fetch::{PmsMovie, KIND_CHANNEL};
 use std::sync::Arc;
@@ -149,6 +149,7 @@ pub(super) fn ask_for(state: &mut MetadataState, item: &Arc<PlayItem>) -> bool {
     state.now = Some(open.or(known).unwrap_or_else(|| item.now.clone()));
     state.asked = Some(item.clone());
     state.follow = Follow::from_now_on(state.now.as_ref().expect("just described"));
+    if !retried { playing_season::ask_for(state, sid, rk); }
     // one at a time: what the player read for the item before this one is over
     state.pages.retain(|page| page.playing.is_none()
         || same_leaf((page.sid, &page.rk), (sid, rk))

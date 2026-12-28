@@ -1,8 +1,8 @@
 //! **The card strip over the transport**: one horizontal row of cards (a 16:9 picture over two
 //! lines of text) that the player's overlays open from the row under the transport. LEFT/RIGHT move,
 //! the focused card stays in the second slot, and OK is the owner's. What a card shows is handed in
-//! ([`StripCard`]): the Chapters strip (`appkit/chapters_panel.rs`) and the Channels strip
-//! (`appkit/channels_panel.rs`) are its users.
+//! ([`StripCard`]): the Chapters strip (`appkit/chapters_panel.rs`), the Channels strip
+//! (`appkit/channels_panel.rs`) and the Episodes strip (`appkit/episodes_panel.rs`) are its users.
 #![allow(dead_code)]
 use crate::ui::consts::{MARGIN_X, SCR_W};
 use crate::ui::frame::Budget;
@@ -13,7 +13,7 @@ use crate::ui::screen::{
     Hover, Part, Placed, Seat, Step, Stop,
 };
 use crate::ui::theme;
-use crate::ui::widgets::Art;
+use crate::ui::widgets::{self, Art, PosterMark};
 use crate::ui::{Painter, Rect, Spring};
 use std::ffi::CString;
 use std::os::raw::c_int;
@@ -41,6 +41,9 @@ pub(crate) struct StripCard<'a> {
     pub(crate) detail: String,
     /// The card is what plays now; it wears a mark in its corner.
     pub(crate) marked: bool,
+    /// Whether the viewer has watched it, and how much of it, on the picture as on the title's page.
+    pub(crate) seen: PosterMark,
+    pub(crate) progress: Option<f32>,
 }
 
 /// The strip's whole state, owned by the container that mounts the panel — the modal PHASE and
@@ -124,15 +127,22 @@ impl CardStripState {
             let frame = Rect::new(x, CARD_TOP, CARD_W, CARD_H);
             let pop = if focused { crate::ui::widgets::pop_factor(scale, CARD_FOCUS_SCALE) } else { 0.0 };
             crate::ui::widgets::card(p, frame, shown.art, CARD_RAD, focused, scale, pop);
+            let drawn = if focused { frame.scaled(scale) } else { frame };
+            if shown.seen == PosterMark::Watched {
+                widgets::art_scrim(p, drawn, CARD_RAD, widgets::STILL_SCRIM_H_1, widgets::STILL_SCRIM_A);
+                widgets::still_line(p, drawn, shown.seen, "", "", false, false, measure);
+            }
+            if let Some(frac) = shown.progress {
+                widgets::progress_bar(p, drawn, CARD_RAD, 5.0, frac);
+            }
             if focused {
                 // Same scaled frame `card()` draws into, so the rim rides the focus pop rather than
                 // lagging a resting box. Full strength whenever focused — the pop already animates the
                 // geometry; fading the rim with it would blank the selection mark on every LEFT/RIGHT.
-                p.rring(frame.scaled(scale), CARD_RAD, FOCUS_RING_W, theme::CONTROL_RIM_FOCUS_UNKEYED);
+                p.rring(drawn, CARD_RAD, FOCUS_RING_W, theme::CONTROL_RIM_FOCUS_UNKEYED);
             }
             if shown.marked {
-                let r = if focused { frame.scaled(scale) } else { frame };
-                let disc = Rect::new(r.x + MARK_INSET, r.y + MARK_INSET, MARK_D, MARK_D);
+                let disc = Rect::new(drawn.x + MARK_INSET, drawn.y + MARK_INSET, MARK_D, MARK_D);
                 p.rrect(disc, MARK_D * 0.5, MARK_D * 0.5, theme::ACCENT);
                 crate::ui::icons::draw(p, crate::ui::icons::Icon::Play, disc.inset(MARK_D * 0.25), theme::INK_ON_ACCENT);
             }
@@ -152,9 +162,12 @@ impl CardStripState {
     }
 }
 
-/// The cards of `count` that are on screen at `scroll` (the shared cull primitive).
+/// The cards of `count` that are on screen at `scroll` (the shared cull primitive), found from the scroll and
+/// not by a walk over all of them.
 fn in_view(count: usize, scroll: f32) -> impl Iterator<Item = usize> {
-    (0..count).filter(move |&i| crate::ui::on_axis(MARGIN_X + i as f32 * (CARD_W + CARD_GAP) - scroll, CARD_W, SCR_W, 0.0))
+    let shown = move |i: &usize| crate::ui::on_axis(card_rect(*i, scroll).x, CARD_W, SCR_W, 0.0);
+    let first = ((scroll - MARGIN_X) / (CARD_W + CARD_GAP)).max(0.0) as usize;
+    (first..count).skip_while(move |i| !shown(i)).take_while(shown)
 }
 
 fn scroll_target(sel: c_int) -> f32 {

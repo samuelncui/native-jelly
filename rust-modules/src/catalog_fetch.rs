@@ -138,7 +138,7 @@ impl PmsMovie {
     /// `viewOffset` the server never cleared, and counting it as in-progress drew a 100%-full bar
     /// that read as a rendering bug — and, once the poster's mark became the watched disc
     /// (2026-08-13), also suppressed the disc that item should be wearing, so a finished movie could
-    /// end up with a full bar and no check. `ui::detail::ep_state` has always applied this rule to
+    /// end up with a full bar and no check. `appkit::episode_state` has always applied this rule to
     /// an episode still; now a poster and the filmstrip beside it cannot describe one item two ways.
     pub(crate) fn resume_frac(&self) -> Option<f32> {
         (self.resume_ms > 0 && self.dur_ns > 0

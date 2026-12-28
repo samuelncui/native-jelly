@@ -336,6 +336,8 @@ pub(crate) enum PlayerReq {
     Transport(Option<bool>),
     /// The programmes of `sid`'s lineup, read again for the channel strip (`route::update_lineup`).
     LineupRead { sid: crate::catalog::ServerId, on_air: crate::appkit::channels_panel::OnAir },
+    /// Start episode `rk` of the season that plays, where the viewer left it — the Episodes strip's OK.
+    PlayEpisode { rk: String },
     /// Seek to this position in ns and resume if paused — the Chapters strip's OK.
     SeekTo(i64),
     /// **Commit a SCRUB to this position, and leave a paused film paused** (restructure phase 12,
@@ -568,7 +570,7 @@ pub(crate) enum ItemMenuKind {
         from_deck: bool,
     },
     /// The detail page's episode filmstrip. `mark` is resolved by the page through the same
-    /// `ep_state` that draws the still's own state line, so the tile and the menu opened on it
+    /// `appkit::episode_state` that draws the still's own state line, so the tile and the menu opened on it
     /// cannot describe one episode two ways.
     Episode { mark: crate::ui::widgets::PosterMark },
     /// The detail page's season tabs.

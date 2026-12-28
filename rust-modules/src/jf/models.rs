@@ -280,6 +280,8 @@ pub struct BaseItemDto {
     pub series_name: Option<String>,
     pub season_id: Option<String>,
     pub season_name: Option<String>,
+    /// `FileSystem | Remote | Virtual | Offline`; an episode without a file is `Virtual`.
+    pub location_type: Option<String>,
     pub child_count: Option<i64>,
     pub recursive_item_count: Option<i64>,
     pub status: Option<String>,

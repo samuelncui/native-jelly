@@ -5034,7 +5034,7 @@ struct ScrobbleWork {
 
 /// Is `ms` into an item `dur_ms` long at or past the point where Jellyfin marks it played from a
 /// stop? False for an unknown duration. Past it, a second mark would only count a second play.
-fn past_watched_threshold(ms: i64, dur_ms: i64) -> bool {
+pub(crate) fn past_watched_threshold(ms: i64, dur_ms: i64) -> bool {
     dur_ms > 0 && ms.saturating_mul(100) >= dur_ms.saturating_mul(90)
 }
 
@@ -6884,14 +6884,10 @@ pub(crate) fn item_sid(sid: ServerId) -> ServerId {
 /// time this reads it — an aliasing bug the borrow checker cannot see through a `'static`. Callers
 /// clone (`route::up_next().cloned()`); the signature is what forces them to.
 pub(crate) fn request_play_up_next(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::MetadataStore, u: UpNext, resume_ns: i64) -> bool {
-    // The successor comes out of the PlayQueue of the item now playing, so its server is that
-    // item's — [`cur_sid`], not whatever surface is behind the player. Falls back to the browsing
-    // surface only if nothing is playing, which the Up Next control cannot actually reach.
-    let sid = if cur_sid(ps).is_set() {
-        cur_sid(ps)
-    } else {
-        surface_sid()
-    };
+    // The successor comes out of the queue or the season of the item that plays, so its server is that
+    // item's, not whatever surface is behind the player. An episode can be chosen from the season before
+    // the item has been resolved, when [`cur_sid`] still names the one before it.
+    let sid = item_sid(asked_for(ps).0);
     // A neighbour of a shuffled episode is the shuffle's next one, so the order travels on.
     let order = ps.request.as_ref().and_then(|r| r.order.clone());
     request_new(ps, meta, u.into_item(sid), resume_ns, PlaybackRequest { order, ..Default::default() })

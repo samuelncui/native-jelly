@@ -1389,7 +1389,7 @@ pub(crate) const ELEM_SCRUB: u32 = 0;
 /// `+ 0..items()` for whatever occupies the row — the discs, the Skip pill, or both Up Next
 /// buttons, each at its own rect ([`ControlSlot::item_rect`]).
 pub(crate) const ELEM_ROW_BASE: u32 = 10;
-/// `+ 0..=1` — Info, then the [`SecondTab`] when there is one.
+/// `+ 0..tabs().len()` — the pills under the transport, by their place in [`tabs`].
 pub(crate) const ELEM_TAB_BASE: u32 = 20;
 /// `+ 0..actions().len()` — the failure read-out's row, one element per
 /// [`crate::player::FailureAction`] in [`FailureReadout::actions`] order: the only controls a
@@ -1427,45 +1427,53 @@ const fn tab_row_cy() -> f32 {
     (SB_Y + SCR_H) * 0.5
 }
 
-/// The pill beside *Info*: what the row under the transport opens besides the card.
+/// A pill of the row under the transport: what it opens. The cursor holds one of these and not a place in
+/// the row, because the row changes under it: chapters and a season are known only once they have been read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum SecondTab {
+pub(crate) enum HudTab {
+    /// The Info card.
+    Info,
     /// The chapters of what plays.
     Chapters,
     /// The lineup, while a Live TV channel plays and there is another to tune.
     Channels,
+    /// The season, while an episode plays that is not alone in it.
+    Episodes,
 }
 
-pub(crate) fn second_tab(ps: &crate::route::PlaybackSession, meta: crate::metadata::MetadataView<'_>) -> Option<SecondTab> {
-    if crate::appkit::channels_panel::count(ps) > 1 {
-        Some(SecondTab::Channels)
-    } else {
-        crate::appkit::chapters_panel::has_chapters(meta).then_some(SecondTab::Chapters)
-    }
-}
-
-/// The pills' labels, left to right.
-fn tab_labels(second: Option<SecondTab>) -> impl Iterator<Item = &'static str> {
-    let second = second.map(|tab| match tab {
-        SecondTab::Chapters => nj_platform::i18n::msg::widgets_player_chapters(),
-        SecondTab::Channels => nj_platform::i18n::msg::jellyfin_livetv_channels(),
-    });
-    std::iter::once(nj_platform::i18n::msg::widgets_player_info()).chain(second)
-}
-
-/// One bottom tab's rect, matching the left-to-right layout [`draw_hud`] lays the pills out with.
-pub(crate) fn tab_hit_rect(idx: i32, second: Option<SecondTab>, measure: &dyn nj_machine::machine::Measure) -> Option<Rect> {
-    let ph = BTN_S;
-    let py = tab_row_cy() - ph * 0.5;
-    let mut px = SB_X;
-    for (i, l) in tab_labels(second).enumerate() {
-        let pw = TabPill::width_measured(l, theme::size::BODY, measure);
-        if i as i32 == idx {
-            return Some(Rect::new(px, py, pw, ph));
+impl HudTab {
+    fn label(self) -> &'static str {
+        use nj_platform::i18n::msg;
+        match self {
+            HudTab::Info => msg::widgets_player_info(),
+            HudTab::Chapters => msg::widgets_player_chapters(),
+            HudTab::Channels => msg::jellyfin_livetv_channels(),
+            HudTab::Episodes => msg::widgets_player_episodes(),
         }
-        px += pw + 16.0;
     }
-    None
+}
+
+/// The pills of the row under the transport, left to right. The one answer to what is in it: the draw, the
+/// pointer's stops and the keys all go by it.
+pub(crate) fn tabs(ps: &crate::route::PlaybackSession, meta: crate::metadata::MetadataView<'_>) -> Vec<HudTab> {
+    use crate::appkit::{channels_panel, chapters_panel, episodes_panel};
+    [
+        (HudTab::Info, true),
+        (HudTab::Channels, channels_panel::count(ps) > 1),
+        (HudTab::Episodes, episodes_panel::count(meta) > 1),
+        (HudTab::Chapters, chapters_panel::has_chapters(meta)),
+    ].into_iter().filter_map(|(tab, there)| there.then_some(tab)).collect()
+}
+
+/// The rects of `tabs`' pills, as [`draw_hud`] lays them out.
+pub(crate) fn tab_rects(tabs: &[HudTab], measure: &dyn nj_machine::machine::Measure) -> Vec<Rect> {
+    let mut x = SB_X;
+    tabs.iter().map(|tab| {
+        let w = TabPill::width_measured(tab.label(), theme::size::BODY, measure);
+        let rect = Rect::new(x, tab_row_cy() - BTN_S * 0.5, w, BTN_S);
+        x += w + 16.0;
+        rect
+    }).collect()
 }
 
 /// Is the failure read-out's row ON SCREEN — a failure owns the frame. The row always holds at
@@ -1597,8 +1605,8 @@ fn draw_clock(
 
 /// An open Info/Chapters panel owns input; its retained HUD tab indicates mode only.
 /// Returning to the transport restores its actionable tab focus without losing that cursor.
-fn hud_tab_state(transport: bool, focus: i32, tab: i32, index: i32) -> (bool, bool) {
-    let current = tab == index;
+fn hud_tab_state(transport: bool, focus: i32, tab: HudTab, pill: HudTab) -> (bool, bool) {
+    let current = tab == pill;
     (transport && focus == 2 && current, !transport && current)
 }
 
@@ -2115,7 +2123,7 @@ pub(crate) fn draw_hud(
     busy: Busy,
     focus: i32,
     btn: i32,
-    tab: i32,
+    tab: HudTab,
     now: u32,
     transport: bool,
     measure: &dyn nj_machine::machine::Measure,
@@ -2200,17 +2208,14 @@ pub(crate) fn draw_hud(
         } else {preview.release();}
     } // end `if transport`
 
-    // bottom tabs as pills — Info, and the one other thing there is to open
+    // bottom tabs as pills — Info, and whatever else there is to open
     // tabs match the transport control buttons' height (BTN_S), centred vertically between the
     // play bar (scrubber, at SB_Y) and the bottom edge of the screen
-    let ph = BTN_S; // = 64, same as the Subtitles/Audio buttons
-    let py = tab_row_cy() - ph * 0.5;
-    let mut px = SB_X;
-    for (i, label) in tab_labels(second_tab(ps, meta)).enumerate() {
-        let (focused, selected) = hud_tab_state(transport, focus, tab, i as i32);
-        let pw = TabPill::width_measured(label, theme::size::BODY, measure);
-        if let Ok(cs) = CString::new(label) {
-            TabPill::new(cs.as_ptr(), theme::size::BODY, Rect::new(px, py, pw, ph))
+    let tabs = tabs(ps, meta);
+    for (&pill, rect) in tabs.iter().zip(tab_rects(&tabs, measure)) {
+        let (focused, selected) = hud_tab_state(transport, focus, tab, pill);
+        if let Ok(cs) = CString::new(pill.label()) {
+            TabPill::new(cs.as_ptr(), theme::size::BODY, rect)
                 .focused(focused)
                 .selected(selected)
                 // Same row band, same ramp, same ground as the transport discs — everything the
@@ -2218,7 +2223,6 @@ pub(crate) fn draw_hud(
                 .ground(ControlGround::Unkeyed)
                 .draw(&e, p);
         }
-        px += pw + 16.0;
     }
 }
 
@@ -2226,8 +2230,8 @@ pub(crate) fn draw_hud(
 /// ([`crate::ui::consts::SAFE`]). Private geometry, so the rects are built where they are drawn
 /// rather than restated in the module that grades them.
 ///
-/// The bottom tab row is measured at its widest — `Info` + `Chapters`, the pair an item with
-/// chapters draws — because a pill's width is the label's and the audit has to grade the widest
+/// The bottom tab row is measured at its widest — `Info`, `Episodes` and `Chapters`, which an episode
+/// with chapters draws — because a pill's width is the label's and the audit has to grade the widest
 /// state a screen can be in, not the one a screenshot happened to catch. That measurement needs a
 /// font, which the host suite cannot link, so it is bounded by the row's OWN height instead: what
 /// the audit is about here is the row's left edge and its BOTTOM, and both are font-independent.
@@ -2262,12 +2266,12 @@ mod tests {
 
     #[test]
     fn chapter_panel_retains_selection_without_borrowing_hud_focus() {
-        assert_eq!(super::hud_tab_state(false, 2, 1, 1), (false, true));
-        assert_eq!(super::hud_tab_state(false, 2, 1, 0), (false, false));
-        assert_eq!(super::hud_tab_state(true, 2, 1, 1), (true, false));
-        assert_eq!(super::hud_tab_state(true, 0, 1, 1), (false, false));
+        assert_eq!(super::hud_tab_state(false, 2, HudTab::Chapters, HudTab::Chapters), (false, true));
+        assert_eq!(super::hud_tab_state(false, 2, HudTab::Chapters, HudTab::Info), (false, false));
+        assert_eq!(super::hud_tab_state(true, 2, HudTab::Chapters, HudTab::Chapters), (true, false));
+        assert_eq!(super::hud_tab_state(true, 0, HudTab::Chapters, HudTab::Chapters), (false, false));
         // The same ownership rule covers Info, without conflating it with Chapters.
-        assert_eq!(super::hud_tab_state(false, 2, 0, 0), (false, true));
+        assert_eq!(super::hud_tab_state(false, 2, HudTab::Info, HudTab::Info), (false, true));
     }
 
     use super::*;

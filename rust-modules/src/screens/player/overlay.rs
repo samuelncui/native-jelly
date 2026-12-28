@@ -44,6 +44,7 @@ use crate::screens::registry::{AppFx, AppLike, PlayerReq};
 use crate::appkit::card_strip::{CardStripPart, CardStripState};
 use crate::appkit::channels_panel::{self, LineupRead};
 use crate::appkit::chapters_panel::{self, chapter_count};
+use crate::appkit::episodes_panel;
 use crate::ui::consts;
 use crate::ui::frame::Budget;
 use crate::appkit::info_panel::InfoPanelPart;
@@ -88,6 +89,8 @@ pub(crate) enum OverlayKind {
     Chapters,
     /// The channel strip (`appkit/channels_panel.rs`), while a Live TV channel plays.
     Channels,
+    /// The strip of the season (`appkit/episodes_panel.rs`), while an episode plays.
+    Episodes,
     /// The `…` overflow popover (`appkit/more_menu.rs`). `quality` opens it focused on the active
     /// quality rung — the failure read-out's recovery path, which is also why this is the one
     /// overlay whose style `survives_failure`.
@@ -106,11 +109,12 @@ impl OverlayKind {
     /// navigation tests), so a new kind is added here once rather than to each of them.
     /// `every_kind_is_listed_once` fails to compile when a variant is added and not listed.
     #[cfg(test)]
-    pub(crate) const ALL: [OverlayKind; 6] = [
+    pub(crate) const ALL: [OverlayKind; 7] = [
         OverlayKind::Tracks { tab: 0 },
         OverlayKind::Info,
         OverlayKind::Chapters,
         OverlayKind::Channels,
+        OverlayKind::Episodes,
         OverlayKind::More { quality: false },
         OverlayKind::Timing,
     ];
@@ -137,6 +141,7 @@ impl OverlayKind {
             OverlayKind::More { .. } => 3,
             OverlayKind::Timing => 4,
             OverlayKind::Channels => 5,
+            OverlayKind::Episodes => 6,
         }
     }
 
@@ -146,6 +151,7 @@ impl OverlayKind {
             OverlayKind::Info => "info",
             OverlayKind::Chapters => "chapters",
             OverlayKind::Channels => "channels",
+            OverlayKind::Episodes => "episodes",
             OverlayKind::More { .. } => "more",
             OverlayKind::Timing => "timing",
         }
@@ -164,6 +170,7 @@ impl OverlayKind {
             | OverlayKind::Info
             | OverlayKind::Chapters
             | OverlayKind::Channels
+            | OverlayKind::Episodes
             | OverlayKind::More { .. } => {
                 HudPolicy::Lifted
             }
@@ -218,7 +225,8 @@ impl LogicalState for PlayerOverlayArg {
             OverlayKind::More { quality } => {
                 c.bool(quality);
             }
-            OverlayKind::Info | OverlayKind::Chapters | OverlayKind::Channels | OverlayKind::Timing => {}
+            OverlayKind::Info | OverlayKind::Chapters | OverlayKind::Channels | OverlayKind::Episodes
+            | OverlayKind::Timing => {}
         }
     }
     fn probe(&self, out: &mut String) {
@@ -240,6 +248,7 @@ pub(crate) enum Panel {
 pub(crate) enum StripSource {
     Chapters,
     Channels(LineupRead),
+    Episodes,
 }
 
 impl StripSource {
@@ -247,6 +256,7 @@ impl StripSource {
         match self {
             StripSource::Chapters => chapter_count(meta),
             StripSource::Channels(_) => channels_panel::count(ps),
+            StripSource::Episodes => episodes_panel::count(meta),
         }
     }
 }
@@ -313,6 +323,9 @@ impl PlayerOverlayScreen {
                 strip: channels_panel::open(ps),
                 source: StripSource::Channels(LineupRead::default()),
             },
+            OverlayKind::Episodes => {
+                Panel::Strip { strip: episodes_panel::open(meta), source: StripSource::Episodes }
+            }
             OverlayKind::More { quality: false } => {
                 Panel::More(crate::appkit::more_menu::MoreMenuState::new(ps))
             }
@@ -598,6 +611,14 @@ impl PlayerOverlayScreen {
                 }
                 self.closing(fx);
             }
+            Panel::Strip { strip, source: StripSource::Episodes } => {
+                let rk = episodes_panel::pick(H::metadata(cx), strip.sel());
+                self.dismiss(fx);
+                if let Some(rk) = rk {
+                    Self::ask(fx, PlayerReq::PlayEpisode { rk });
+                }
+                self.closing(fx);
+            }
             // Unreachable in practice: Timing publishes no focus group and no `ElemKind::Bare`
             // row (`Focusable::groups` answers empty, `key()` returns `Handled::Yes` for every
             // key before `Machine::step` ever reaches its `Activate`/`PressCommit` arms), so
@@ -866,6 +887,7 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
                         let count = source.count(ps, H::metadata(cx));
                         match source {
                             StripSource::Chapters => strip.update(dt, count, ["chapters.scroll", "chapters.scale"]),
+                            StripSource::Episodes => strip.update(dt, count, ["episodes.scroll", "episodes.scale"]),
                             StripSource::Channels(read) => {
                                 strip.update(dt, count, ["channels.scroll", "channels.scale"]);
                                 // Programmes older than the Live TV page lets its own grow are read once.
@@ -1067,6 +1089,9 @@ impl<H: crate::screens::registry::PlayerLike + crate::screens::registry::Metadat
             }
             Panel::Strip { strip, source: StripSource::Channels(_) } => {
                 channels_panel::draw(strip, ps, appear, measure, H::metadata(f.cx))
+            }
+            Panel::Strip { strip, source: StripSource::Episodes } => {
+                episodes_panel::draw(strip, ps, appear, measure, H::metadata(f.cx))
             }
             Panel::More(p) => p.draw(appear, measure),
             // Fixed y, never the live caption's own baseline — see `player_hud::CAPSULE_BOTTOM_Y`.

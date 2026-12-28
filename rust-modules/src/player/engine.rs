@@ -2295,6 +2295,14 @@ fn final_report(ps: &crate::route::PlaybackSession, pos_ns: i64) -> Option<(Stri
     (!rk.is_empty()).then(|| (rk, pos_ns / 1_000_000, dur / 1_000_000))
 }
 
+/// Where a stop now would leave the title, in ms, and whether the server will count it as watched: what a list
+/// says of it until the server is asked. `None` where the stop has nothing to tell.
+pub(crate) fn leaves_at(ps: &crate::route::PlaybackSession) -> Option<(i64, bool)> {
+    let shown = ps.presented || SHARED.seen_frame.load(Ordering::Relaxed);
+    let (_, at_ms, dur_ms) = final_report(ps, SHARED.playpos_ns.load(Ordering::Relaxed)).filter(|_| shown)?;
+    Some((at_ms, ps.finished || crate::route::past_watched_threshold(at_ms, dur_ms)))
+}
+
 /// Suspend for an app-switch: tear the pipeline down (webOS reclaims the video plane while we're
 /// backgrounded) but PRESERVE the playback session — keep the URL + transcode session, and
 /// don't scrobble "stopped". This makes the foreground restore a clean same-item reload

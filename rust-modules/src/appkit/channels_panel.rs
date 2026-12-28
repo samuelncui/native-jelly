@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use crate::appkit::card_strip::{CardStripState, StripCard};
 use crate::metadata::{MetadataView, What};
 use crate::ui::tile::{TileFacts, TileKind};
-use crate::ui::widgets::Art;
+use crate::ui::widgets::{Art, PosterMark};
 
 /// Each channel's key and the programme on air on it.
 pub(crate) type OnAir = Vec<(String, String)>;
@@ -65,6 +65,8 @@ pub(crate) fn draw(
             },
             detail: programme.to_owned(),
             marked,
+            seen: PosterMark::None,
+            progress: None,
         }
     });
 }

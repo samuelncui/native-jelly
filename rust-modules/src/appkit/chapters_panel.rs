@@ -9,7 +9,7 @@
 //! the SHOW, and a show container carries no `Chapter[]`.
 use crate::appkit::card_strip::{CardStripState, StripCard};
 use crate::metadata;
-use crate::ui::widgets::Art;
+use crate::ui::widgets::{Art, PosterMark};
 
 /// The strip as it opens: on the chapter that contains the current playhead.
 pub(crate) fn open(meta: metadata::MetadataView<'_>) -> CardStripState {
@@ -42,6 +42,8 @@ pub(crate) fn draw(
             },
             detail: crate::ui::fmt::clock(ch.start_ms),
             marked: false,
+            seen: PosterMark::None,
+            progress: None,
         }
     });
 }

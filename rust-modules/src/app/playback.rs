@@ -650,6 +650,11 @@ pub(crate) fn player_requests(
                 }
             }
             PlayerReq::LineupRead { sid, on_air } => crate::route::update_lineup(ps, sid, on_air),
+            PlayerReq::PlayEpisode { rk } => {
+                if let Some(u) = crate::route::UpNext::of_season(bridge.metadata_view(), &rk) {
+                    let _ = play_queue_episode(ps, pa, HUD_LINGER_MS, pages, bridge, u);
+                }
+            }
             PlayerReq::TuneTo { rk } => {
                 if let Some(row) = crate::route::queued_channel(ps, &rk) {
                     tune_channel(ps, pa, pages, bridge, row);
@@ -944,6 +949,7 @@ fn play_queue_episode(
     log(&format!("up next: S{}E{} rk={}", u.season, u.index, u.rk));
     let resume = crate::metadata::resume_ns(u.resume_ms, u.dur_ms);
     close_player_overlays(pages);
+    bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::LeaveEpisode(crate::player::engine::leaves_at(ps)));
     crate::player::stop_bufferfeed(ps, pa);
     if !crate::route::request_play_up_next(ps, bridge.metadata_mut(), u, resume) {
         return false;

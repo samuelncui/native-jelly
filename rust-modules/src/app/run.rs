@@ -675,9 +675,9 @@ unsafe fn ingress_token(app: &mut App, fr: &mut Frame, token: &str) -> bool {
 /// One helper rather than three copies of `set_hud(now + HUD_HEADLESS_MS)`: the deadline and the
 /// cursor are the player INSTANCE's since restructure phase 9, so every one of those copies would
 /// have had to learn the same `player_mut` lookup and the same `publish`. `tab` parks the bottom
-/// tab row (the Info card is tab 0, the Chapters strip tab 1) and moves the ring onto it; `None`
-/// leaves the cursor alone, which is what the track menu and the auto-pause script want.
-pub(crate) fn pin_headless_hud(app: &mut App, now: u32, tab: Option<i32>) {
+/// tab row and moves the ring onto it; `None` leaves the cursor alone, which is what the track menu
+/// and the auto-pause script want.
+pub(crate) fn pin_headless_hud(app: &mut App, now: u32, tab: Option<crate::appkit::player_hud::HudTab>) {
     if let Some(player) = super::bridge::player_mut(&mut app.pages) {
         player.hud.extend(now, HUD_HEADLESS_MS);
         if let Some(tab) = tab {
@@ -1473,6 +1473,19 @@ unsafe fn ingest_sdl_event_with_window(app: &mut App, fr: &mut Frame,
 /// does not reopen WindowActivity; a parked session must first claim its foreground Load.
 fn playback_may_run(app: &App) -> bool {
     app.window_activity.allow_present(true) && !app.player.lifecycle.awaiting_load()
+}
+
+/// What the player shows of the season of the episode that plays, or is about to: its row opens from the
+/// buttons under the transport, so the row is due once those have the focus. Nothing while a stop is on its
+/// way to the server: an answer from before it does not know how far that episode was watched.
+fn season_need(app: &App, now: u32) -> crate::metadata::SeasonNeed {
+    use crate::metadata::SeasonNeed;
+    match super::bridge::player(&app.pages) {
+        Some(player) if player.hud_up(&app.player.session, now) && crate::route::timeline_stops_settled() => {
+            if player.hud.nav.focus == 2 { SeasonNeed::Row } else { SeasonNeed::Button }
+        }
+        _ => SeasonNeed::Nothing,
+    }
 }
 
 /// Does the end of the item playing start the next episode by itself?
@@ -2443,9 +2456,13 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         if app.bridge.metadata_pump_season() {
             nj_machine::idle::invalidate(); // a season landing rewrites the episode row under us
         }
-        // What is on air changes under a channel that goes on playing.
-        if playback_may_run(app) && super::bridge::player(&app.pages).is_some() && app.bridge.follow_channel() {
-            nj_machine::idle::invalidate();
+        // What is on air changes under a channel that goes on playing, and an episode's season is read
+        // when the player shows something of it.
+        if playback_may_run(app) && super::bridge::player(&app.pages).is_some() {
+            let need = season_need(app, fr.now);
+            if app.bridge.follow_channel() | app.bridge.follow_season(need) {
+                nj_machine::idle::invalidate();
+            }
         }
         // D7: the continuation half of `activate_card`'s show/season Play — see
         // `App::menu_play_await`/`input::menu_play_tick`'s own doc. Right beside the pump above
@@ -2571,6 +2588,7 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                             Some(crate::screens::player::overlay::OverlayKind::Info)
                                 | Some(crate::screens::player::overlay::OverlayKind::Chapters)
                                 | Some(crate::screens::player::overlay::OverlayKind::Channels)
+                                | Some(crate::screens::player::overlay::OverlayKind::Episodes)
                         );
                         // Both subtitle paths lift clear of the transport for the same reason and
                         // by the same test — an open track menu counts, since that is exactly when
@@ -2850,13 +2868,13 @@ pub(crate) unsafe fn report(app: &mut App, fr: &mut Frame) {
                 crate::focusprobe::Hud {
                     focus: HudNav::HOME.focus,
                     btn: HudNav::HOME.btn,
-                    tab: HudNav::HOME.tab,
+                    tab: HudNav::HOME.tab as i32,
                     visible: false,
                 },
                 |player| crate::focusprobe::Hud {
                     focus: player.hud.nav.focus,
                     btn: player.hud.nav.btn,
-                    tab: player.hud.nav.tab,
+                    tab: player.hud.nav.tab as i32,
                     visible: player.hud.visible(&app.player.session, app.last_input, paused()),
                 },
             )
@@ -3477,6 +3495,8 @@ mod lifecycle_regression_tests {
     const LIFECYCLE_NEXT: &str = "0000000000002aaaaaaaaaaaaaaaaaaa";
     const LIFECYCLE_REPLACEMENT: &str = "0000000000003aaaaaaaaaaaaaaaaaaa";
     const LIFECYCLE_SERIES: &str = "00000000000ffaaaaaaaaaaaaaaaaaaa";
+    /// The season of the fixture series' two episodes.
+    const LIFECYCLE_SEASON: &str = "0000000000005aaaaaaaaaaaaaaaaaaa";
     /// A Live TV channel, played from the live stream its negotiation opens.
     const LIFECYCLE_CHANNEL: &str = "0000000000004aaaaaaaaaaaaaaaaaaa";
 
@@ -3496,7 +3516,7 @@ mod lifecycle_regression_tests {
         );
         let kind = match episode {
             Some(index) => format!(
-                r#""Type":"Episode","SeriesId":"{LIFECYCLE_SERIES}","SeriesName":"Series","ParentIndexNumber":1,"IndexNumber":{index}"#
+                r#""Type":"Episode","SeriesId":"{LIFECYCLE_SERIES}","SeriesName":"Series","SeasonId":"{LIFECYCLE_SEASON}","ParentIndexNumber":1,"IndexNumber":{index}"#
             ),
             None => r#""Type":"Movie""#.to_string(),
         };
@@ -3547,6 +3567,9 @@ mod lifecycle_regression_tests {
         }
         if path.starts_with("/MediaSegments/") {
             return Some(r#"{"Items":[],"TotalRecordCount":0}"#.into());
+        }
+        if path.starts_with(&format!("/Items/{LIFECYCLE_SEASON}?")) {
+            return Some(format!(r#"{{"Id":"{LIFECYCLE_SEASON}","Name":"Season 1","Type":"Season","SeriesId":"{LIFECYCLE_SERIES}"}}"#));
         }
         if path.starts_with(&format!("/Items/{LIFECYCLE_CHANNEL}?")) {
             return Some(format!(r#"{{"Id":"{LIFECYCLE_CHANNEL}","Name":"Channel","Type":"TvChannel","CurrentProgram":{{"Id":"{LIFECYCLE_NEXT}","Name":"News","Type":"Program","Overview":"Of the day.","StartDate":"2026-12-07T04:00:00.0000000Z","EndDate":"2099-12-07T05:00:00.0000000Z"}}}}"#));
@@ -4745,6 +4768,8 @@ mod lifecycle_regression_tests {
         transport: [String; 2],
         /// Where the Info card's last button leads.
         leads_to: crate::appkit::info_panel::InfoAction,
+        /// What can be opened under the transport, without chapters.
+        row: Vec<crate::appkit::player_hud::HudTab>,
         /// What is known of its length before the stream has said anything.
         length: crate::player::Length,
         /// The reports of its first picture, of a pause seven seconds later and of its end two seconds after
@@ -4777,6 +4802,12 @@ mod lifecycle_regression_tests {
             rig.app.bridge.follow_channel();
             !matches!(rig.app.bridge.metadata_view().now_playing().unwrap().what, crate::metadata::What::Channel { on_air: None })
         });
+        let episode = matches!(rig.app.bridge.metadata_view().now_playing().unwrap().what, crate::metadata::What::Episode { .. });
+        poll_until("the season was not read", || {
+            rig.app.bridge.follow_season(crate::metadata::SeasonNeed::Button);
+            !episode || !rig.app.bridge.metadata_view().playing_season().is_empty()
+        });
+        let row = crate::appkit::player_hud::tabs(&rig.app.player.session, rig.app.bridge.metadata_view());
         let now = rig.app.bridge.metadata_view().now_playing().unwrap().clone();
         let (line, title) = crate::appkit::player_hud::title_block(&now);
         let mut card = crate::appkit::info_panel::InfoPanelState::new(Some(&now));
@@ -4815,6 +4846,7 @@ mod lifecycle_regression_tests {
         Played {
             transport: [line, title].map(|text| text.into_string().unwrap()),
             leads_to: card.on_ok().unwrap(),
+            row,
             length,
             told: sent.iter().map(|(path, r)| (path.rsplit('/').next().unwrap().to_owned(),
                 r["PositionTicks"].as_i64().unwrap() / 10_000_000, r["IsPaused"].as_bool().unwrap())).collect(),
@@ -4838,6 +4870,7 @@ mod lifecycle_regression_tests {
     #[test]
     fn every_kind_of_playback_goes_the_same_way() {
         use crate::appkit::info_panel::InfoAction::{GoToDetail, LiveTv};
+        use crate::appkit::player_hud::HudTab;
         use crate::catalog_fetch::PmsMovie;
         use crate::player::Length;
         let _serial = nj_base::testlock::serial();
@@ -4845,6 +4878,7 @@ mod lifecycle_regression_tests {
         let on_demand = |transport: [&str; 2], page: &str| Played {
             transport: transport.map(Into::into),
             leads_to: GoToDetail(page.into()),
+            row: vec![HudTab::Info],
             length: Length::Unknown,
             told: told(300),
             can_seek: Some(true),
@@ -4856,6 +4890,7 @@ mod lifecycle_regression_tests {
         let on_channel = || Played {
             transport: ["Live TV \u{b7} News", "Channel"].map(Into::into),
             leads_to: LiveTv,
+            row: vec![HudTab::Info],
             length: Length::Endless,
             told: [told(0), vec![("Playing".into(), 0, false), ("Stopped".into(), 2, false)]].concat(),
             can_seek: Some(false),
@@ -4879,7 +4914,8 @@ mod lifecycle_regression_tests {
             ("converted film", &film, true, length, on_demand(film_line, "1")),
             // nothing is told of it until its stream or the server says how long it is
             ("film of unknown length", &film, false, None, Played { told: vec![], can_seek: None, ..on_demand(film_line, "1") }),
-            ("episode", &episode, false, length, on_demand(["S1, E1 \u{b7} First", "Series"], &crate::jf::ids::rating_key(LIFECYCLE_SERIES))),
+            ("episode", &episode, false, length, Played { row: vec![HudTab::Info, HudTab::Episodes],
+                ..on_demand(["S1, E1 \u{b7} First", "Series"], &crate::jf::ids::rating_key(LIFECYCLE_SERIES)) }),
             ("extra", &extra, false, length, on_demand(["Trailer", "First Look"], "film")),
             ("channel", &channel, false, None, on_channel()),
             ("converted channel", &channel, true, None, on_channel()),
@@ -4890,6 +4926,88 @@ mod lifecycle_regression_tests {
             };
             let item = item(rig.sid);
             assert_eq!(play_through(&mut rig, item, runs), played, "{kind}");
+        }
+    }
+
+    /// **An episode is chosen from the season that plays.** Its page is not open, so the season is read, once,
+    /// after the episode has started. OK on another card goes the way of Next: the server is told of the end of
+    /// the playing one once, where it was left, and the other one starts. The list stays and says where that
+    /// was, so the viewer can go straight back to it. It is read again when the focus is on the row of buttons,
+    /// once the server knows of that end.
+    #[test]
+    fn an_episode_is_chosen_from_the_season_that_plays() {
+        use crate::player::SHARED;
+        use crate::screens::player::overlay::OverlayKind;
+        use crate::ui::consts::{SDLK_DOWN, SDLK_RETURN, SDLK_RIGHT};
+        let _serial = nj_base::testlock::serial();
+        let press = |rig: &mut Rig, t: &mut u32, syms: &[u32]| for sym in syms {
+            for (edge, down) in [(SDL_KEYDOWN, true), (SDL_KEYUP, false)] {
+                clock::set_replay(*t);
+                let mut fr = Frame::begin(&rig.app.player.session, rig.app.bridge.metadata_view());
+                fr.now = *t;
+                rig.app.ev = encode_key(*sym, 0, down);
+                event(&mut rig.app, &mut fr, edge);
+                step(&mut rig.app, t, vec![]);
+            }
+            settle(&mut rig.app, t);
+        };
+        let season = |rig: &Rig| rig.app.bridge.metadata_view().playing_season().iter().map(|ep| (ep.rk.clone(), ep.resume_ms)).collect::<Vec<_>>();
+        let sent = |rig: &Rig, is: &dyn Fn(&str) -> bool| rig.requests.lock().unwrap().iter().enumerate()
+            .filter(|(_, r)| is(r.as_str())).map(|(at, _)| at).collect::<Vec<_>>();
+        let reads = |rig: &Rig| sent(rig, &|r| r.starts_with("GET /Shows/") && r.contains(&format!("SeasonId={LIFECYCLE_SEASON}")));
+        // Once `rk` has its Engine: the place it was told to begin at, -1 for none.
+        let began_at = |rig: &mut Rig, t: &mut u32, rk: &str| {
+            poll_until("the other episode was not asked for", || {
+                step(&mut rig.app, t, vec![]);
+                rig.app.bridge.metadata_view().asked().unwrap().rk == rk
+            });
+            await_engine(rig, t);
+            crate::route::drain_scrobble();
+            SHARED.seek_to_ns.load(Ordering::Relaxed)
+        };
+        let first_picture = || {
+            SHARED.length.store(crate::player::Length::Known(60_000_000_000));
+            SHARED.playpos_ns.store(20_000_000_000, Ordering::Relaxed);
+            SHARED.seen_frame.store(true, Ordering::Relaxed);
+        };
+        for straight_back in [false, true] {
+            let Some(mut rig) = Rig::serving(true) else {
+                eprintln!("SKIPPED an_episode_is_chosen_from_the_season_that_plays: \
+                    lifecycle fixture worker thread could not be spawned");
+                return;
+            };
+            let item = PlayItem::card(&crate::catalog_fetch::PmsMovie { sid: rig.sid, kind: 3, rk: "1".into(), title: "First".into(),
+                show_title: "Series".into(), part: lifecycle_part(LIFECYCLE_FIRST), season_index: 1, ep_index: 1, dur_ns: 60_000_000_000, ..Default::default() });
+            let mut t = start(&mut rig, item);
+            first_picture();
+            let as_read = vec![("1".to_string(), 0), ("2".to_string(), 0)];
+            poll_until("the season was not read", || { step(&mut rig.app, &mut t, vec![]); season(&rig) == as_read });
+            assert_eq!(reads(&rig).len(), 1);
+
+            press(&mut rig, &mut t, &[SDLK_DOWN, SDLK_RIGHT, SDLK_RETURN]);
+            assert_eq!(super::super::bridge::player_overlay_kind(&rig.app.pages), Some(OverlayKind::Episodes));
+            press(&mut rig, &mut t, &[SDLK_RIGHT, SDLK_RETURN]);
+            assert_eq!(began_at(&mut rig, &mut t, "2"), -1, "one that was not begun starts at its beginning");
+            first_picture();
+            assert_eq!(super::super::bridge::player_overlay_kind(&rig.app.pages), None);
+            let stops: Vec<_> = reports(&rig).into_iter().filter(|(path, _)| path.ends_with("/Stopped")).map(|(_, r)| r["PositionTicks"].as_i64()).collect();
+            assert_eq!(stops, [Some(200_000_000)], "told once, where it was left");
+            settle(&mut rig.app, &mut t);
+            assert_eq!(season(&rig), [("1".to_string(), 20_000), ("2".to_string(), 0)]);
+            assert_eq!(reads(&rig).len(), 1, "the season is there without a read");
+
+            if straight_back {
+                rig.app.pages.emit(nj_machine::machine::MachineId::Nav, nj_machine::machine::Fx::App(crate::screens::registry::AppFx::Player(
+                    crate::screens::registry::PlayerReq::PlayEpisode { rk: "1".into() })));
+                assert_eq!(began_at(&mut rig, &mut t, "1"), 20_000_000_000, "it goes on where it was left");
+                assert_eq!(reads(&rig).len(), 1);
+            } else {
+                press(&mut rig, &mut t, &[SDLK_DOWN]);
+                poll_until("the server was not asked again", || { step(&mut rig.app, &mut t, vec![]); reads(&rig).len() == 2 });
+                let stopped = sent(&rig, &|r| r.starts_with("POST /Sessions/Playing/Stopped"));
+                assert!(stopped[0] < reads(&rig)[1], "the server did not know yet where the first one was left");
+                poll_until("its answer was not taken", || { step(&mut rig.app, &mut t, vec![]); season(&rig) == as_read });
+            }
         }
     }
 

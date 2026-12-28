@@ -660,7 +660,7 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   (`mod.rs` `Painter`/`View`), reusable components (`widgets.rs`/`table.rs`/`label.rs`/`icons.rs`),
   and, since phase 9 (Player was the last), no legacy screens at all — every route mounts an owned
   screen under `screens/`. The player's drawing/state modules (`appkit/player_hud.rs`,
-  `track_menu.rs`, `info_panel.rs`, `card_strip.rs` (with `chapters_panel.rs` and `channels_panel.rs`), `up_next.rs`, `more_menu.rs`,
+  `track_menu.rs`, `info_panel.rs`, `card_strip.rs` (with `chapters_panel.rs`, `channels_panel.rs` and `episodes_panel.rs`), `up_next.rs`, `more_menu.rs`,
   `timing_capsule.rs`, `skip_pill.rs`) and the Sources row model (`appkit/source_list.rs`) live in
   `rust-modules/src/appkit/`, the layer between `ui/` and `screens/` for widgets several screens
   share — they name application types, so not `ui/`, and the `sibling` gate keeps them out of
