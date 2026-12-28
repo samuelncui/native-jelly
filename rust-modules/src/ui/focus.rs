@@ -406,10 +406,14 @@ impl<K: Copy + Eq + Hash> FocusEngine<K> {
 
     /// After a landing and before draw (§7.3 step 6): the owner's pure `reconcile` on the
     /// current key; a different answer is a `Reconcile` move. A page that had nothing to focus when it
-    /// was entered has no key yet: it is entered again, until something of it has landed.
+    /// was entered has no key yet: it is entered again, until something of it has landed, and that seat is
+    /// a `Reconcile` move too, the one cause a recording has for what is answered here.
     pub fn reconcile<H: Host<Elem = K>>(&mut self, owner: InputOwner, f: &dyn Focusable<H>, cx: &Cx<'_, H>) -> Outcome<K> {
         let Some(cur) = self.current(owner) else {
-            return self.enter(owner, f, FocusTarget::FirstInGroup(GroupId(0)), None, cx);
+            return match self.enter(owner, f, FocusTarget::FirstInGroup(GroupId(0)), None, cx) {
+                Outcome::Moved { from, to, .. } => Outcome::Moved { from, to, by: By::Reconcile },
+                nothing => nothing,
+            };
         };
         let want = f.reconcile(cur, cx);
         if want == cur {

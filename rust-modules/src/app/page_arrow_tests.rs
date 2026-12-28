@@ -8,7 +8,8 @@ use crate::screens::home::STRIP_ACCOUNT_ELEM;
 use crate::screens::registry::HomeTab;
 use crate::ui::containers::tabs::STRIP;
 use crate::ui::containers::transition::PageDip;
-use crate::ui::dispatch::STRIP_BASE;
+use crate::ui::dispatch::{FocusAnswer, Tap, STRIP_BASE};
+use super::super::recorder::Recplay;
 use nj_machine::machine::Key;
 
 /// Every page there is: the list that the heartbeat's words come from, and the choice of a playlist
@@ -23,10 +24,10 @@ fn pages() -> Vec<AppArg> {
 fn own_places(page: &AppArg) -> usize {
     match page {
         // One: the picker without a user, the player without a film, the tab that could not be read.
-        AppArg::Profiles | AppArg::Player | AppArg::Home | AppArg::Search | AppArg::LiveTv { .. }
+        AppArg::Profiles | AppArg::Player | AppArg::Search | AppArg::LiveTv { .. }
         | AppArg::Favourites { .. } => 1,
         AppArg::Login | AppArg::Playlists { .. } | AppArg::Content(ContentArg::Detail { .. }) => 2,
-        AppArg::Onboard | AppArg::Library | AppArg::Content(ContentArg::Person { .. } | ContentArg::Collection(_)) => 3,
+        AppArg::Onboard | AppArg::Home | AppArg::Library | AppArg::Content(ContentArg::Person { .. } | ContentArg::Collection(_)) => 3,
         AppArg::LibraryMenu(_) | AppArg::AccountMenu | AppArg::ItemMenu(_) | AppArg::PlayerOverlay(_)
         | AppArg::AltSources(_) | AppArg::Versions(_) | AppArg::TrackChoice(_) | AppArg::TracksPanel(_)
         | AppArg::AboutPanel | AppArg::PersonBio | AppArg::CollectionAbout | AppArg::Settings(_)
@@ -34,7 +35,15 @@ fn own_places(page: &AppArg) -> usize {
     }
 }
 
-/// Reads a title's, a person's or a collection's page.
+/// Home's shelves are read before it opens, and it has no server that would answer with others.
+fn shelve(page: &AppArg, rig: &mut Bridge) {
+    if *page == AppArg::Home {
+        crate::catalog::reset_servers_for_test();
+        rig.stores.hubs.seed_grid_for_test(3, 4);
+    }
+}
+
+/// Reads a title's, a person's or a collection's page once it is open.
 fn land(page: &AppArg, rig: &mut Bridge) {
     let titles = || (0..9).map(|i| crate::catalog_fetch::PmsMovie {
         rk: format!("7000{i}"), title: format!("Film {i}"), ..Default::default() }).collect();
@@ -49,18 +58,30 @@ fn land(page: &AppArg, rig: &mut Bridge) {
     }
 }
 
-/// What a recorder, which checks every answer about the focus, objects to.
-#[derive(Default)]
-struct Audit(Vec<&'static str>);
-impl crate::ui::dispatch::Tap<AppHost> for Audit {
+/// The app's own recorder, for the answers about the focus: it writes down each and has to be able to read it
+/// again. `objections` is what it and the dispatcher, which checks each answer for it, refuse.
+struct Audit { recorder: Recplay, objections: Vec<&'static str> }
+
+impl Audit {
+    fn new() -> Self {
+        let initial = super::super::bootstrap::Initial::synthetic_home(1, 32517, None).unwrap();
+        let recorder = Recplay::recording_with_sink(&initial, Box::new(crate::ui::rec::MemSink::default())).unwrap();
+        Self { recorder, objections: vec![] }
+    }
+}
+
+impl Tap<AppHost> for Audit {
     fn resolution_active(&self) -> bool { true }
-    fn resolution_error(&mut self, reason: &'static str) { self.0.push(reason); }
+    fn resolution_error(&mut self, reason: &'static str) { self.objections.push(reason); }
+    fn resolve_focus(&mut self, f: u64, phase: u8, entry: EntryId, actual: Option<FocusAnswer<u32>>)
+        -> Option<FocusAnswer<u32>> { self.recorder.resolve_focus(f, phase, entry, actual) }
 }
 
 /// The app with the Library open and the focus on a film.
 struct App {
     d: Dispatcher<AppHost>,
     rig: Bridge,
+    audit: Audit,
     n: u32,
     _session: crate::catalog::session::TempSession,
     _serial: nj_base::testlock::Serial,
@@ -74,12 +95,11 @@ impl App {
         let sids = ["page-arrows-a", "page-arrows-b"].map(|id|
             crate::catalog::register_for_test(id, "127.0.0.1", 9, "synthetic", "fixture"));
         crate::catalog::set_current(sids[0]);
-        let mut app = Self { d: Dispatcher::new(), rig: Bridge::for_test(|| 0), n: 0, _session, _serial };
+        let mut app = Self { d: Dispatcher::new(), rig: Bridge::for_test(|| 0), audit: Audit::new(), n: 0, _session, _serial };
         app.rig.stores.browse.borrow_mut().seed_registered_table_for_test(sids);
         app.rig.refresh_browse_directory();
         app.rig.browse_run(crate::stores::browse::BrowseCmd::SetCur(0));
         app.rig.stores.browse.borrow_mut().seed_items_for_test(120);
-        app.rig.stores.hubs.seed_grid_for_test(3, 4);
         show_page(&mut app.d, AppArg::Library);
         app.frame(None);
         Bridge::library_command(&mut app.d, crate::screens::registry::LibraryCmd::FocusGrid { row: 1, col: 1 });
@@ -100,25 +120,25 @@ impl App {
     }
 
     /// One frame. Whatever page is on top after it has the bar if, and only if, its route wears it, and
-    /// the focus is on that page. Answers with what a recorder objects to.
-    fn frame(&mut self, key: Option<Key>) -> Vec<&'static str> {
+    /// the focus is on that page; and what was answered about the focus can be recorded.
+    fn frame(&mut self, key: Option<Key>) {
         let now = tick(self.n);
         self.n += 1;
-        let mut audit = Audit::default();
-        frame_with_tap(&mut self.d, &mut self.rig, now, key.map_or(vec![], |key| script_key(key, now)), &mut audit);
+        frame_with_tap(&mut self.d, &mut self.rig, now, key.map_or(vec![], |key| script_key(key, now)), &mut self.audit);
         let top = self.d.nav.top_page().unwrap();
         let wears = Bridge::draws_chrome_for(&top.arg);
         let (page, focus) = (super::super::words::route_word(&top.arg), self.d.focus());
         assert!(focus.is_none_or(|key| key.entry == top.id && (wears || key.elem < STRIP_BASE)),
             "{page}, frame {}: {focus:?} is not on this page", self.n);
         assert_eq!(!self.d.nav.tabs.worn_strip().is_empty(), wears, "{page}, frame {}: the bar", self.n);
-        audit.0
+        assert!(self.audit.objections.is_empty(), "{page}, frame {}: {:?}", self.n, self.audit.objections);
     }
 
     /// Opens `page` over the one on top, through the page change of the app.
     fn open(&mut self, page: AppArg) {
         let before = self.d.nav.top_page().unwrap().id;
         self.d.nav.tabs.stack.transition = Box::new(PageDip::new());
+        shelve(&page, &mut self.rig);
         nav_push(&mut self.d, page);
         self.frames(20);
         assert_ne!(self.d.nav.top_page().unwrap().id, before, "premise: the page is open");
@@ -178,6 +198,7 @@ fn every_page_with_the_bar_comes_back_from_the_player_with_the_focus_still_in_it
                 // These two seat their own first element whenever they are mounted.
                 if evict && matches!(page, AppArg::Search | AppArg::Playlists { .. }) { continue; }
                 let mut app = App::on_library();
+                shelve(&page, &mut app.rig);
                 show_page(&mut app.d, page.clone());
                 app.frames(10);
                 app.press_in_bar(elem);
@@ -191,12 +212,11 @@ fn every_page_with_the_bar_comes_back_from_the_player_with_the_focus_still_in_it
                 app.frames(2);
                 nav_pop_to(&mut app.d, entry);
                 for _ in 0..10 {
-                    let objections = app.frame(None);
-                    let page = super::super::words::route_word(&page);
-                    assert_eq!(app.d.focus(), focus, "{page}, evicted={evict}");
-                    assert!(objections.is_empty(), "{page}, evicted={evict}: {objections:?}");
+                    app.frame(None);
+                    assert_eq!(app.d.focus(), focus, "{}, evicted={evict}", super::super::words::route_word(&page));
                 }
                 if page == AppArg::Home {
+                    assert!(app.rig.hubs.view().hub_count() > 0, "premise: Home has shelves, evicted={evict}");
                     assert_eq!(app.rig.with_home(&app.d, |home, _, _| home.snap_target()), Some(0.0), "evicted={evict}");
                 }
             }
