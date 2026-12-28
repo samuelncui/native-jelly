@@ -300,6 +300,24 @@ fn a_chosen_audio_track_that_cannot_direct_play_is_converted_not_swapped() {
     assert_eq!(plan.acodec, "ac3");
 }
 
+/// A quality rung below the source converts whatever is asked, so the kept TrueHD track goes into
+/// that conversion; under a rung the source fits, its AC-3 sibling still plays directly.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_kept_audio_track_is_not_swapped_under_a_rung_that_converts_anyway() {
+    let streams = r#"{"Type":"Video","Codec":"hevc","Index":0},{"Type":"Audio","Codec":"truehd","Index":1,"Channels":8},{"Type":"Audio","Codec":"ac3","Index":2,"Channels":6}"#;
+    let audio = || vec![jf_track(1, "truehd", 8, "eng", true), jf_track(2, "ac3", 6, "eng", false)];
+    for (quality, index) in [(Quality::P720, 1), (Quality::P1080High, 2)] {
+        let (_, requests) = resolve_jf(playback_info(true, "mkv", streams, None), default_user(), audio(), Vec::new(), |env| {
+            let item = env.cached_item.as_mut().expect("item");
+            item.bitrate = 10_000;
+            env.carried = Some(super::super::plan::previous_tracks(item, 2, 0, false));
+            env.quality = quality;
+        });
+        assert_eq!(playback_info_body(&requests)["AudioStreamIndex"], index, "{quality:?}");
+    }
+}
+
 /// **A chosen Off beats a subtitle the user's preferences would turn on** (`SubtitleMode::Always`
 /// with a matching track).
 #[test]

@@ -1280,11 +1280,16 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
         .as_ref()
         .map(|p| p.audio.as_slice())
         .unwrap_or(&[]);
+    // A quality rung the source exceeds converts whatever is asked, so there the wanted track
+    // needs no stand-in that plays directly.
+    let bitrate = plan.playing.as_ref().map(|p| p.bitrate).filter(|&v| v > 0).unwrap_or(env.src_kbps);
+    let rung_converts = bitrate > 0 && src_w > 0 && src_h > 0
+        && !quality_policy(playback_quality, true, bitrate, src_w, src_h).direct_play;
     let audio_sel = if wanted_audio > 0 {
         tracks.iter().enumerate().find(|(_, t)| t.id == wanted_audio
             && audio_direct_plays_with(caps, env.direct_play_mode, &t.codec, t.channels))
             .map(|(i, t)| (i as i32, t.codec.to_lowercase(), t.id))
-            .or_else(|| (!forced && !audio_explicit).then(|| pick_dp_audio_mode(caps, tracks, acodec, audio_prefs, DirectPlayMode::Auto)).flatten())
+            .or_else(|| (!forced && !audio_explicit && !rung_converts).then(|| pick_dp_audio_mode(caps, tracks, acodec, audio_prefs, DirectPlayMode::Auto)).flatten())
     } else if rk.is_empty() {
         None
     } else {
@@ -1355,12 +1360,7 @@ pub(super) fn build_stream(rk: &str, part: &str, vcodec: &str, acodec: &str, env
     plan.src_dv_decision = dv_decision;
     plan.src_fps = plan.playing.as_ref().map_or(0.0, |p| p.video_fps);
     plan.src_measure = (env.src_kbps, src_w, src_h);
-    plan.transport_kbps = plan
-        .playing
-        .as_ref()
-        .map(|p| p.bitrate)
-        .filter(|&v| v > 0)
-        .unwrap_or(env.src_kbps);
+    plan.transport_kbps = bitrate;
     // A Live TV channel's row knows nothing of its stream until the server opens the tuner, so the
     // local gates have no codecs or container to judge: offer direct play wherever the user's
     // policy allows it, and the server decides from the DeviceProfile, which states what the panel
