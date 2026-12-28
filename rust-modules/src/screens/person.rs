@@ -767,12 +767,13 @@ impl PersonScreen {
         Rect::new(MARGIN_X, HEADER_TOP, 0.0, self.header.exp_h.max(1.0))
     }
 
-    /// The actual drawn/clickable header band. `place` and the hit-map stop both return this exact
-    /// rectangle; the Favourite pill overlaps it but is registered later and therefore wins z.
+    /// The actual drawn/clickable header band, where the page has scrolled it. `place` and the hit-map
+    /// stop both return this exact rectangle; the Favourite pill overlaps it but is registered later
+    /// and therefore wins z.
     fn header_rect(&self) -> Rect {
         Rect::new(
             MARGIN_X,
-            HEADER_TOP,
+            HEADER_TOP - self.scroll.scroll.pos,
             SCR_W - 2.0 * MARGIN_X,
             self.header.exp_h.max(1.0),
         )
@@ -2216,6 +2217,44 @@ mod tests {
         run(&mut s, ScreenEvent::FocusMoved { from: Some(gone), to: near, by: By::Reconcile });
         for _ in 0..60 { run(&mut s, ScreenEvent::Tick(Tick { ms: 0, dt_us: 16_667 })); }
         assert_eq!(s.shelves[0].scroll_x(), 500.0);
+        store.run(PersonCmd::Reset);
+    }
+
+    /// **The header is where the page has scrolled it.** A person with both shelves has a page longer than
+    /// the screen: at its end the first shelf's heading stands where the header was, and a click there
+    /// opened the biography.
+    #[test]
+    fn a_header_the_wheel_has_scrolled_takes_no_click_where_it_was() {
+        use crate::ui::hit::{HitMap, PointerKind};
+        let _serial = nj_base::testlock::serial();
+        let (mut store, mut s) = seed(12, 12);
+        let measure = FixtureMeasure;
+        s.remeasure_header(store.view().current().unwrap(), &measure);
+        let clicked = |s: &PersonScreen, y: f32| {
+            let context = cx(&measure, store.view());
+            let mut frame = DrawFrame::new(&context, crate::ui::Painter::root());
+            s.record_stops(&mut frame, store.view().current().unwrap(), None);
+            let mut hit = HitMap::new();
+            hit.fill(frame.into_stops());
+            hit.swap();
+            hit.resolve(Some(s.entry), PointerKind::Click, MARGIN_X + 1.0, y, None).hit.map(|key| key.elem)
+        };
+        let was = Rect::new(MARGIN_X, HEADER_TOP, 1.0, s.header.exp_h);
+        assert_eq!(clicked(&s, was.cy()), Some(HEADER_ELEM));
+        let wheel = InputEvent { at: Tick::default(), source: nj_machine::machine::Source::Script, kind: InputKind::Wheel { dy: -500.0 } };
+        for ev in [ScreenEvent::Input(wheel), ScreenEvent::Tick(Tick { ms: 0, dt_us: 16_667 })] {
+            let mut context = cx(&measure, store.view());
+            context.focus.page_held = true;
+            let (mut present, mut out) = (nj_machine::present::Present::new(), Vec::new());
+            Machine::<PersonHost>::step(&mut s, &ev, &context, &mut Effects::new(&mut out,
+                nj_machine::machine::MachineId::Instance(nj_machine::machine::InstanceId(0)), &mut present));
+        }
+        let end = s.scroll_target;
+        s.scroll.scroll.jump(end);
+        let heading = s.shelf_row_y(store.view().current().unwrap(), 0) - 10.0;
+        assert!(was.contains(MARGIN_X, heading) && heading > was.y + was.h - end, "premise: below the header, where it was");
+        assert_eq!(clicked(&s, heading), None);
+        assert_eq!(clicked(&s, was.y + was.h - end - 2.0), Some(HEADER_ELEM), "what still shows of it is still the header");
         store.run(PersonCmd::Reset);
     }
 
